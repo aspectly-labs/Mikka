@@ -6,15 +6,17 @@ import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { db } from '@/lib/db'
+import { captureDatabaseQuery } from '@/lib/db/commit-effects'
 import { issueListChanged } from '@/lib/live/lists'
 import { reviewTaskChanged } from '@/lib/coding-workspace/review-sessions'
-import { issueRelationsChanged, relationIds } from '@/lib/live/issue-detail'
+import { issueDeletionChanged, issueRelationsChanged, relationIds } from '@/lib/live/issue-detail'
 import { issues, issueMembers, issueVersions } from '@/lib/db/schema'
 import { requireIssueAccess, requireIssueAccessWithoutBody } from '@/lib/issue-access'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { issueVisibilityPredicate } from '@/lib/issue-visibility-policy'
 import { issueView, syncWorkspaceTaskPrefix, taskIdentifiers } from '@/lib/task-identifier-server'
-import { issueRestoreDeadline, readIssueMetadata, withIssueMetadata, type IssueMetadata } from '@/lib/issue-metadata'
+import { issueRestoreDeadline, readIssueMetadata, withIssueDeletion, withIssueMetadata, withNewIssueMetadata, type IssueMetadata } from '@/lib/issue-metadata'
+import { copyableTaskLabelReferences, invalidTaskLabelReference } from '@/lib/task-labels/references'
 import { allocateIssueNumbers } from '@/lib/issue-numbering'
 import { createsIssueCycle } from '@/lib/issue-relations'
 import { activityActor } from '@/lib/activity-actor'
@@ -37,9 +39,9 @@ export async function listIssueConnections(id: string) {
  * owner, for copying a whole subtask tree.
  */
 type ConnectionAccess = { issue: Pick<typeof issues.$inferSelect, 'id' | 'userId' | 'workspaceId' | 'ownershipState' | 'scopeVersion' | 'content'>;
-  user: Awaited<ReturnType<typeof requireIssueAccess>>['user']; teamId: string | null }
+  user: Awaited<ReturnType<typeof requireIssueAccess>>['user'] }
 async function issueConnections(id: string, reach: 'linked' | 'all', known?: ConnectionAccess) {
-  const { issue, user, teamId } = known ?? await requireIssueAccessWithoutBody(id, { projection: 'lock' })
+  const { issue, user } = known ?? await requireIssueAccessWithoutBody(id, { projection: 'lock' })
   return withIssueReadTransaction(async tx => {
   const [locked] = await tx.select({ workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, content: issueAttrsContent }).from(issues).where(eq(issues.id, id)).for('share')
   requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
@@ -58,16 +60,11 @@ async function issueConnections(id: string, reach: 'linked' | 'all', known?: Con
   // Only each row's metadata is used: read the body's attrs, never every task's whole body.
   // Reuse the locked task's freshly checked tenant; team links only name rows.
   const rows = await tx.select({ id: issues.id, ownerId: issues.userId, issuedIdentifier: issues.issuedIdentifier, title: issues.title, status: issues.status, priority: issues.priority, scope: issues.scope, workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, revision: issues.revision, content: issueAttrsContent, createdAt: issues.createdAt }).from(issues)
-    .where(and(eq(issues.userId, issue.userId), related, issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [issue.workspaceId!] }))).orderBy(desc(issues.updatedAt))
+    .where(and(eq(issues.userId, issue.userId), related, issueVisibilityPredicate(user.id, [issue.workspaceId!]))).orderBy(desc(issues.updatedAt))
   const live = rows.filter(row => !readIssueMetadata(row.content).deletedAt)
-  // The entry lookup is complete for this one task. Its missing link is only
-  // a same-operation naming fact; larger relation sets need their full read.
-  const knownTeams = reach === 'linked' && !teamId && live.length === 1 && live[0].id === id
-    ? new Map<string, { key: string; number: number }>() : undefined
   // The private whole-owner copy consumes structure only; labels belong to the public linked view.
   const identifiers = reach === 'linked'
-    ? await taskIdentifiers(live.map(row => ({ id: row.id, ownerId: row.ownerId, scope: row.scope,
-      number: readIssueMetadata(row.content).number, issuedIdentifier: row.issuedIdentifier })), tx, knownTeams)
+    ? await taskIdentifiers(live, tx)
     : new Map<string, string | null>()
   return live.map(({ content, issuedIdentifier: _issuedIdentifier, ...row }) => ({ ...row, identifier: identifiers.get(row.id) ?? null, metadata: readIssueMetadata(content) }))
   })
@@ -226,8 +223,11 @@ export async function createLinkedIssue(input: { id: string; revision: number; k
         // writer (issue-create, the insert allocator) takes them in that order.
         if (ownership.scope === 'workspace') await syncWorkspaceTaskPrefix(workspace.id, tx)
         const number = await allocateIssueNumbers(tx, ownerId, originals.length + 1)
-        const newMetadata = { ...metadata, number, parentId: child ? source.id : null, blockedByIds: [], relatedIds: [], duplicateOfId: null, favoriteUserIds: [], subscriberUserIds: [], deletedAt: null, assignee: child || source.userId === user.id ? metadata.assignee : null, delegate: child || source.userId === user.id ? metadata.delegate : null }
-        const [created] = await tx.insert(issues).values({ id: crypto.randomUUID(), userId: ownerId, ...ownership, title: parsed.data.title ?? t('defaultDuplicateTitle', { title: source.title.slice(0, 195) }), content: withIssueMetadata(child ? { type: 'doc', content: [{ type: 'paragraph' }] } : source.content, newMetadata), status: 'todo', priority: source.priority, revision: 1 }).returning()
+        const childMetadata = originals.map(original => readIssueMetadata(original.content))
+        const [copiedLabels, ...copiedChildLabels] = await copyableTaskLabelReferences(tx, workspace.id, [metadata, ...childMetadata])
+        const newMetadata = { ...metadata, ...copiedLabels, number, parentId: child ? source.id : null, blockedByIds: [], relatedIds: [], duplicateOfId: null, favoriteUserIds: [], subscriberUserIds: [], deletedAt: null, assignee: child || source.userId === user.id ? metadata.assignee : null, delegate: child || source.userId === user.id ? metadata.delegate : null }
+        const body = child ? { type: 'doc', content: [{ type: 'paragraph' }] } : source.content
+        const [created] = await tx.insert(issues).values({ id: crypto.randomUUID(), userId: ownerId, ...ownership, title: parsed.data.title ?? t('defaultDuplicateTitle', { title: source.title.slice(0, 195) }), content: withNewIssueMetadata(body, newMetadata), status: 'todo', priority: source.priority, revision: 1 }).returning()
         const versions: typeof issueVersions.$inferInsert[] = [{ id: crypto.randomUUID(), issueId: created.id, userId: ownerId, revision: 1, title: created.title, content: created.content, status: created.status, priority: created.priority, ...activityActor(user.id) }]
         const policies: Array<{ id: string; parentId: string | null }> = [{ id: created.id, parentId: child ? source.id : null }]
         await issueListChanged(tx, created.id)
@@ -239,12 +239,12 @@ export async function createLinkedIssue(input: { id: string; revision: number; k
           const mapping = new Map([[source.id, created.id]])
           const copyValues: Array<typeof issues.$inferInsert> = []
           for (const [index, original] of originals.entries()) {
-            const currentMetadata = readIssueMetadata(original.content)
+            const currentMetadata = childMetadata[index]
             const parentId = currentMetadata.parentId!
             const id = crypto.randomUUID()
             const mappedParentId = mapping.get(parentId)!
-            const copyMetadata = { ...currentMetadata, number: number + index + 1, parentId: mappedParentId, blockedByIds: [], relatedIds: [], duplicateOfId: null, favoriteUserIds: [], subscriberUserIds: [], deletedAt: null, assignee: source.userId === user.id ? currentMetadata.assignee : null, delegate: source.userId === user.id ? currentMetadata.delegate : null }
-            copyValues.push({ id, userId: ownerId, ...ownership, title: original.title, content: withIssueMetadata(original.content, copyMetadata), status: 'todo', priority: original.priority, revision: 1 })
+            const copyMetadata = { ...currentMetadata, ...copiedChildLabels[index], number: number + index + 1, parentId: mappedParentId, blockedByIds: [], relatedIds: [], duplicateOfId: null, favoriteUserIds: [], subscriberUserIds: [], deletedAt: null, assignee: source.userId === user.id ? currentMetadata.assignee : null, delegate: source.userId === user.id ? currentMetadata.delegate : null }
+            copyValues.push({ id, userId: ownerId, ...ownership, title: original.title, content: withNewIssueMetadata(original.content, copyMetadata), status: 'todo', priority: original.priority, revision: 1 })
             policies.push({ id, parentId: mappedParentId })
             mapping.set(original.id, id)
           }
@@ -270,6 +270,7 @@ export async function createLinkedIssue(input: { id: string; revision: number; k
       return result
     } catch (error) {
       if (error instanceof ActionFailureError) throw error
+      if (invalidTaskLabelReference(error)) return { error: 'issueMetadataInvalid' }
       return { error: 'issueCreateFailed' }
     }
   })
@@ -330,10 +331,11 @@ export async function setIssueDeleted(input: { id: string; revision?: number; re
         if (!latest || (!input.restore && latest.revision !== input.revision)) return { error: 'issueOutdated' }
         const metadata = readIssueMetadata(latest.content)
         if (input.restore && metadata.deletedAt && Date.now() > issueRestoreDeadline(metadata.deletedAt)) return { error: 'issueRestoreWindow' }
-        const [saved] = await tx.update(issues).set({ content: withIssueMetadata(latest.content, { ...metadata, deletedAt: input.restore ? null : new Date().toISOString() }), revision: latest.revision + 1, updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).returning()
+        if (!input.restore || metadata.deletedAt) await issueDeletionChanged(captureDatabaseQuery(tx), latest, Boolean(input.restore))
+        const content = withIssueDeletion(latest.content, input.restore ? null : new Date().toISOString())
+        const [saved] = await tx.update(issues).set({ content, revision: latest.revision + 1, updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).returning()
         reviewTaskChanged(tx, latest, saved)
         await issueListChanged(tx, saved.id, true)
-        await issueRelationsChanged(tx, [saved.id])
         return { issue: await issueView(saved, tx) }
       }))
       // A deleted task's running work stops now; nothing rechecks it later (decision 2026-11-17-2215).

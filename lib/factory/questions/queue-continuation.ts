@@ -3,7 +3,8 @@ import { scheduleThreadTitle } from '@/lib/thread-title-schedule';
 import { hostedSnapshot } from '../../cloud-computer/sponsored-task';
 import { copyRunPrompt } from '../../run-prompt-copy';
 import type { Pool, PoolClient } from 'pg';
-import type { agentRuns } from '../../db/schema';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { agentRuns } from '../../db/schema';
 import { retryWorkerDefinition } from '../../agent-kit/worker';
 import { runMayUseCredentialSql } from '../../personal-policy';
 import { jsonbSafeUuidSql } from '../../primitives/jsonb-predicates';
@@ -33,7 +34,7 @@ export async function admitCloudQuestionContinuation(
   }
   const fail = (): never => { throw new FactoryError('factoryQuestionContinuationUnavailable'); };
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', userId, input.issueId])]);
-  const { rows: [origin] } = await tx.query<typeof agentRuns.$inferSelect & { machineState: string; sandboxId: string; snapshotId: string; templateKind: string | null; machineEpoch: number; machineOperationId: string; retainedRepository: string; admittedRepository: string | null; preparedCheckpoint?: {instanceId:string;id:string;sha256:string}; targetId: string | null; filesystemSnapshotId: string | null; snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string }>(`SELECT r.*,repo."repoPath" AS "retainedRepository",m.lifecycle->>'sponsoredRepositoryKey' AS "admittedRepository",m.state AS "machineState",m."operationId" AS "machineOperationId",kept.id AS "sandboxId",m.lifecycle->'sponsoredPreparedCheckpoint' AS "preparedCheckpoint",m."snapshotId",m."templateKind",m.epoch AS "machineEpoch",m."targetId",m."filesystemSnapshotId",m."snapshotOperationId",m."snapshotTakenAt",m."snapshotState"
+  const { rows: [origin] } = await tx.query<typeof agentRuns.$inferSelect & { machineState: string; sandboxId: string; snapshotId: string; templateKind: string | null; machineEpoch: number; machineOperationId: string; retainedRepository: string; admittedRepository: string | null; preparedCheckpoint?: {instanceId:string;id:string;sha256:string}; targetId: string | null; filesystemSnapshotId: string | null; snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string }>(`SELECT r.*,r.thread_id AS "threadId",repo."repoPath" AS "retainedRepository",m.lifecycle->>'sponsoredRepositoryKey' AS "admittedRepository",m.state AS "machineState",m."operationId" AS "machineOperationId",kept.id AS "sandboxId",m.lifecycle->'sponsoredPreparedCheckpoint' AS "preparedCheckpoint",m."snapshotId",m."templateKind",m.epoch AS "machineEpoch",m."targetId",m."filesystemSnapshotId",m."snapshotOperationId",m."snapshotTakenAt",m."snapshotState"
     FROM agent_runs r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
     JOIN bots bot ON bot.id=b."botId" AND bot."ownerId"=b."ownerId" AND bot."workspaceId"=b."workspaceId"
@@ -53,7 +54,7 @@ export async function admitCloudQuestionContinuation(
       AND c.epoch=credential."connectionRevision" AND c.state='connected' AND c.paused=false
       AND c.provider=CASE a.harness WHEN 'codex' THEN 'codex' WHEN 'claude_code' THEN 'claude' END
     WHERE r.id=$1 AND r."userId"=$2 AND r."issueId"=$3 AND r."agentId"=$4 AND r."deviceRepoId"=$5
-      AND b."workspaceId"=$7
+      AND b."workspaceId"=$7 AND r."workspaceId"=b."workspaceId" AND r.thread_id IS NOT NULL
       AND r.status=CASE WHEN $10::uuid IS NULL THEN 'stopped' ELSE 'failed' END AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL
       AND (r."agentDefinition"->'apiKey' IS NULL OR r."agentDefinition"->'apiKey'='null'::jsonb)
       AND (m.state IN ('running','paused') OR ($12='blocked' AND m.state='error')) AND kept.id IS NOT NULL
@@ -104,9 +105,13 @@ export async function queueCloudQuestionContinuation(
   const entry = resolveRunOrigin({ sourceRun: origin, defaultOrigin: origin.source === 'mcp' ? 'api' : 'automation' });
   // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
   scheduleThreadTitle(tx, runId, userId, 'created')
-  await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",source,status,kind,"baseBranch",prompt,"agentDefinition",attempt,"promptTaskStart","promptTaskLength",origin,"originRef")
-    VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued',$9,$10,$11,$12,$13,$14,$15,$16,$17)`, [runId,userId,origin.issueId,origin.agentId,origin.deviceId,origin.deviceRepoId,origin.botId,origin.source,origin.kind,origin.baseBranch,prompt,JSON.stringify(retryWorkerDefinition(origin.agentDefinition,prompt)),origin.attempt,copied.promptTaskStart,copied.promptTaskLength,
-    entry.origin, entry.originRef ? JSON.stringify(entry.originRef) : null]);
+  await drizzle(tx).insert(agentRuns).values({
+    id: runId, userId, workspaceId: binding.workspaceId, threadId: origin.threadId, issueId: origin.issueId,
+    agentId: origin.agentId, deviceId: origin.deviceId, deviceRepoId: origin.deviceRepoId, botId: origin.botId,
+    source: origin.source, status: 'queued', kind: origin.kind, baseBranch: origin.baseBranch, attempt: origin.attempt,
+    ...copied, agentDefinition: retryWorkerDefinition(origin.agentDefinition, prompt),
+    origin: entry.origin, originRef: entry.originRef ?? null,
+  });
   await tx.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [runId,binding.botId,binding.workspaceId,userId]);
   // Same transfer shape as adoptTaskMachine: history retains its scope; only
   // the task's own new run takes custody of the existing sandbox.

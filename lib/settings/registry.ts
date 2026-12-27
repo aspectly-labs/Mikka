@@ -6,22 +6,11 @@ import { workVisibilitySchema } from '@mikka/protocol/work-visibility'
 import { archiveIdleDays } from '@/lib/conversation-directory-input'
 import { DEFAULT_DND_SCHEDULE, DND_DAYS, DND_TIME_PATTERN, NOTIFICATION_SOUNDS } from '@/lib/push-allowed'
 import { DEFAULT_TITLE_TRIGGERS, THREAD_TITLE_TRIGGERS, TITLE_INSTRUCTIONS_MAX } from '@/lib/thread-title'
-import {
-  BACKGROUND_EFFECTS,
-  CODE_SIZES,
-  CHAT_FONTS,
-  COLOR_SCHEMES,
-  DEFAULT_UI,
-  DIFF_COLORS,
-  DIFF_VIEWS,
-  HEX_COLOR_PATTERN,
-  HIDDEN_FILES,
-  RAIL_PAGE_IDS,
-  RUN_KEY_ACTIONS,
-  SIDEBAR_LAYOUTS,
-  UI_THEME_IDS,
-} from '@/lib/ui-preferences'
 import { pullRequestBranchPrefix, pullRequestTitlePrefix, reviewIgnoredPaths, reviewModel, REVIEW_OUTPUTS, REVIEW_SEVERITIES } from '@/lib/code-review/settings-contract'
+import {
+  BACKGROUND_EFFECTS, CHAT_FONTS, CODE_SIZES, COLOR_SCHEMES, DIFF_COLORS, DIFF_VIEWS, HEX_COLOR_PATTERN,
+  HIDDEN_FILES, RAIL_PAGE_IDS, RUN_KEY_ACTIONS, SIDEBAR_LAYOUTS, UI_THEME_IDS,
+} from '@/lib/ui-preferences'
 import { settingMetadata } from './metadata'
 
 export type ReviewSettingMirror =
@@ -60,320 +49,272 @@ const personalAccount = {
 const dndDaysGuard = z.array(z.enum(DND_DAYS)).max(7).refine(days => new Set(days).size === days.length, { message: 'Duplicate days' })
 
 /** Adding a scalar field here gives it validation, typed persistence, reset and schema search. */
-export const SETTINGS_REGISTRY = {
-  ...shortcutFields,
+const fields = {
   archiveIdleAfterDays: {
-    ...inherited, key: 'archiveIdleAfterDays', group: 'threads', page: 'threads',
-    ...settingMetadata('archiveIdleAfterDays'),
+    ...inherited, group: 'threads', page: 'threads',
     type: 'integer', guard: z.literal(archiveIdleDays), defaultValue: 30, options: [...archiveIdleDays],
     personalContext: 'account',
   },
   threadTitleInstructions: {
-    ...inherited, key: 'threadTitleInstructions', group: 'threads', page: 'threads',
-    ...settingMetadata('threadTitleInstructions'),
+    ...inherited, group: 'threads', page: 'threads',
     type: 'string', guard: z.string().trim().max(TITLE_INSTRUCTIONS_MAX), defaultValue: '',
     personalContext: 'workspace',
   },
   threadTitleTriggers: {
-    ...inherited, key: 'threadTitleTriggers', group: 'threads', page: 'threads',
-    ...settingMetadata('threadTitleTriggers'),
+    ...inherited, group: 'threads', page: 'threads',
     type: 'string', guard: z.enum(THREAD_TITLE_TRIGGERS), defaultValue: DEFAULT_TITLE_TRIGGERS, options: [...THREAD_TITLE_TRIGGERS],
     personalContext: 'workspace',
   },
   appearanceSync: {
-    ...personalAccount, key: 'appearanceSync', group: 'appearance', page: 'appearance',
-    ...settingMetadata('appearanceSync'),
-    type: 'boolean', guard: z.boolean(), defaultValue: DEFAULT_UI.appearanceSync,
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   appearanceColorScheme: {
-    ...personalAccount, key: 'appearanceColorScheme', group: 'appearance', page: 'appearance',
-    ...settingMetadata('appearanceColorScheme'),
-    type: 'string', guard: z.enum(COLOR_SCHEMES), defaultValue: DEFAULT_UI.colorScheme, options: [...COLOR_SCHEMES],
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'string', guard: z.enum(COLOR_SCHEMES), defaultValue: 'system', options: [...COLOR_SCHEMES],
   },
   appearanceTheme: {
-    ...personalAccount, key: 'appearanceTheme', group: 'appearance', page: 'appearance',
-    ...settingMetadata('appearanceTheme'),
-    type: 'string', guard: z.enum(UI_THEME_IDS), defaultValue: DEFAULT_UI.themeId, options: [...UI_THEME_IDS],
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'string', guard: z.enum(UI_THEME_IDS), defaultValue: 'mikka', options: [...UI_THEME_IDS],
   },
   appearanceAccentColor: {
-    ...personalAccount, key: 'appearanceAccentColor', group: 'appearance', page: 'appearance',
-    ...settingMetadata('appearanceAccentColor'),
-    type: 'string', guard: z.string().regex(HEX_COLOR_PATTERN), defaultValue: DEFAULT_UI.accent,
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'string', guard: z.string().regex(HEX_COLOR_PATTERN), defaultValue: '#2365db',
   },
   appearanceBackgroundEffect: {
-    ...personalAccount, key: 'appearanceBackgroundEffect', group: 'appearance', page: 'appearance',
-    ...settingMetadata('appearanceBackgroundEffect'),
-    type: 'string', guard: z.enum(BACKGROUND_EFFECTS), defaultValue: DEFAULT_UI.backgroundEffect, options: [...BACKGROUND_EFFECTS],
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'string', guard: z.enum(BACKGROUND_EFFECTS), defaultValue: 'colorful', options: [...BACKGROUND_EFFECTS],
   },
   codeFontSize: {
-    ...personalAccount, key: 'codeFontSize', group: 'appearance', page: 'appearance',
-    ...settingMetadata('codeFontSize'),
-    type: 'string', guard: z.enum(CODE_SIZES), defaultValue: DEFAULT_UI.codeSize, options: [...CODE_SIZES],
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'string', guard: z.enum(CODE_SIZES), defaultValue: 'default', options: [...CODE_SIZES],
   },
   chatFont: {
-    ...personalAccount, key: 'chatFont', group: 'appearance', page: 'appearance',
-    ...settingMetadata('chatFont'),
-    type: 'string', guard: z.enum(CHAT_FONTS), defaultValue: DEFAULT_UI.chatFont, options: [...CHAT_FONTS],
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'string', guard: z.enum(CHAT_FONTS), defaultValue: 'default', options: [...CHAT_FONTS],
   },
   diffView: {
-    ...personalAccount, key: 'diffView', group: 'appearance', page: 'appearance',
-    ...settingMetadata('diffView'),
-    type: 'string', guard: z.enum(DIFF_VIEWS), defaultValue: DEFAULT_UI.diffView, options: [...DIFF_VIEWS],
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'string', guard: z.enum(DIFF_VIEWS), defaultValue: 'unified', options: [...DIFF_VIEWS],
   },
   diffColors: {
-    ...personalAccount, key: 'diffColors', group: 'appearance', page: 'appearance',
-    ...settingMetadata('diffColors'),
-    type: 'string', guard: z.enum(DIFF_COLORS), defaultValue: DEFAULT_UI.diffColor, options: [...DIFF_COLORS],
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'string', guard: z.enum(DIFF_COLORS), defaultValue: 'redGreen', options: [...DIFF_COLORS],
   },
   hiddenFiles: {
-    ...personalAccount, key: 'hiddenFiles', group: 'appearance', page: 'appearance',
-    ...settingMetadata('hiddenFiles'),
-    type: 'string', guard: z.enum(HIDDEN_FILES), defaultValue: DEFAULT_UI.hiddenFiles, options: [...HIDDEN_FILES],
+    ...personalAccount, group: 'appearance', page: 'appearance',
+    type: 'string', guard: z.enum(HIDDEN_FILES), defaultValue: 'generated', options: [...HIDDEN_FILES],
   },
   sidebarPages: {
-    ...personalAccount, key: 'sidebarPages', group: 'interface', page: 'preferences',
-    ...settingMetadata('sidebarPages'),
+    ...personalAccount, group: 'interface', page: 'preferences',
     type: 'string-array', guard: z.array(z.enum(RAIL_PAGE_IDS)).max(RAIL_PAGE_IDS.length), defaultValue: [...RAIL_PAGE_IDS], options: [...RAIL_PAGE_IDS],
   },
   sidebarLayout: {
-    ...personalAccount, key: 'sidebarLayout', group: 'interface', page: 'preferences',
-    ...settingMetadata('sidebarLayout'),
-    type: 'string', guard: z.enum(SIDEBAR_LAYOUTS), defaultValue: DEFAULT_UI.sidebarLayout, options: [...SIDEBAR_LAYOUTS],
+    ...personalAccount, group: 'interface', page: 'preferences',
+    type: 'string', guard: z.enum(SIDEBAR_LAYOUTS), defaultValue: 'hybrid', options: [...SIDEBAR_LAYOUTS],
   },
   pinPages: {
-    ...personalAccount, key: 'pinPages', group: 'interface', page: 'preferences',
-    ...settingMetadata('pinPages'),
-    type: 'boolean', guard: z.boolean(), defaultValue: DEFAULT_UI.pinPages,
+    ...personalAccount, group: 'interface', page: 'preferences',
+    type: 'boolean', guard: z.boolean(), defaultValue: false,
   },
   openInDesktop: {
-    ...personalAccount, key: 'openInDesktop', group: 'interface', page: 'preferences',
-    ...settingMetadata('openInDesktop'),
-    type: 'boolean', guard: z.boolean(), defaultValue: DEFAULT_UI.openInDesktop,
+    ...personalAccount, group: 'interface', page: 'preferences',
+    type: 'boolean', guard: z.boolean(), defaultValue: false,
   },
   scrollNewToTop: {
-    ...personalAccount, key: 'scrollNewToTop', group: 'interface', page: 'preferences',
-    ...settingMetadata('scrollNewToTop'),
-    type: 'boolean', guard: z.boolean(), defaultValue: DEFAULT_UI.scrollNewToTop,
+    ...personalAccount, group: 'interface', page: 'preferences',
+    type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   enterAction: {
-    ...personalAccount, key: 'enterAction', group: 'interface', page: 'preferences',
-    ...settingMetadata('enterAction'),
-    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: DEFAULT_UI.enterAction, options: [...RUN_KEY_ACTIONS],
+    ...personalAccount, group: 'interface', page: 'preferences',
+    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: 'steer', options: [...RUN_KEY_ACTIONS],
   },
   modEnterAction: {
-    ...personalAccount, key: 'modEnterAction', group: 'interface', page: 'preferences',
-    ...settingMetadata('modEnterAction'),
-    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: DEFAULT_UI.modEnterAction, options: [...RUN_KEY_ACTIONS],
+    ...personalAccount, group: 'interface', page: 'preferences',
+    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: 'interrupt', options: [...RUN_KEY_ACTIONS],
   },
   altEnterAction: {
-    ...personalAccount, key: 'altEnterAction', group: 'interface', page: 'preferences',
-    ...settingMetadata('altEnterAction'),
-    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: DEFAULT_UI.altEnterAction, options: [...RUN_KEY_ACTIONS],
+    ...personalAccount, group: 'interface', page: 'preferences',
+    type: 'string', guard: z.enum(RUN_KEY_ACTIONS), defaultValue: 'queue', options: [...RUN_KEY_ACTIONS],
   },
   gitAuthorName: {
-    ...inherited, key: 'gitAuthorName', group: 'git', page: 'git',
-    ...settingMetadata('gitAuthorName'),
+    ...inherited, group: 'git', page: 'git',
     type: 'string', guard: gitAuthorNameSchema, defaultValue: '',
     personalContext: 'workspace',
   },
   gitAuthorEmail: {
-    ...inherited, key: 'gitAuthorEmail', group: 'git', page: 'git',
-    ...settingMetadata('gitAuthorEmail'),
+    ...inherited, group: 'git', page: 'git',
     type: 'string', guard: gitAuthorEmailSchema, defaultValue: '',
     personalContext: 'workspace',
   },
   subagentMaxConcurrent: {
-    key: 'subagentMaxConcurrent', scope: ['workspace'], group: 'threads', page: 'threads',
-    ...settingMetadata('subagentMaxConcurrent'),
+    scope: ['workspace'], group: 'threads', page: 'threads',
     type: 'integer', guard: z.number().int().min(1).max(20), defaultValue: 6,
     personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace',
   },
   requireTwoFactor: {
-    key: 'requireTwoFactor', scope: ['workspace'], personalOverride: false, writeAccess: { workspace: 'admin' },
-    group: 'identity', page: 'identity', ...settingMetadata('requireTwoFactor'), personalContext: 'workspace',
+    scope: ['workspace'], personalOverride: false, writeAccess: { workspace: 'admin' },
+    group: 'identity', page: 'identity', personalContext: 'workspace',
     type: 'boolean', guard: z.boolean(), defaultValue: false,
   },
   skillPublishingPolicy: {
-    key: 'skillPublishingPolicy', scope: ['workspace'], personalOverride: false, writeAccess: { workspace: 'admin' },
-    group: 'skills', page: 'skills', ...settingMetadata('skillPublishingPolicy'), personalContext: 'workspace',
+    scope: ['workspace'], personalOverride: false, writeAccess: { workspace: 'admin' },
+    group: 'skills', page: 'skills', personalContext: 'workspace',
     type: 'string', guard: z.enum(['open', 'review', 'off']), defaultValue: 'open', options: ['open', 'review', 'off'],
   },
   prAutoOpen: {
-    ...inherited, key: 'prAutoOpen',
-    group: 'git', page: 'git', ...settingMetadata('prAutoOpen'), personalContext: 'workspace',
+    ...inherited,
+    group: 'git', page: 'git', personalContext: 'workspace',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   prWakeOnReview: {
-    ...inherited, key: 'prWakeOnReview',
-    group: 'git', page: 'git', ...settingMetadata('prWakeOnReview'), personalContext: 'workspace',
+    ...inherited,
+    group: 'git', page: 'git', personalContext: 'workspace',
     type: 'boolean', guard: z.boolean(), defaultValue: false,
   },
   prWakeOnCiFailure: {
-    ...inherited, key: 'prWakeOnCiFailure',
-    group: 'git', page: 'git', ...settingMetadata('prWakeOnCiFailure'), personalContext: 'workspace',
+    ...inherited,
+    group: 'git', page: 'git', personalContext: 'workspace',
     type: 'boolean', guard: z.boolean(), defaultValue: false,
   },
   prWakeOnConflict: {
-    ...inherited, key: 'prWakeOnConflict',
-    group: 'git', page: 'git', ...settingMetadata('prWakeOnConflict'), personalContext: 'workspace',
+    ...inherited,
+    group: 'git', page: 'git', personalContext: 'workspace',
     type: 'boolean', guard: z.boolean(), defaultValue: false,
   },
   prTitlePrefix: {
-    ...inherited, key: 'prTitlePrefix', group: 'git', page: 'git',
-    ...settingMetadata('prTitlePrefix'),
+    ...inherited, group: 'git', page: 'git',
     type: 'string', guard: pullRequestTitlePrefix, defaultValue: '', personalContext: 'workspace', mirror: { table: 'pull-request', column: 'titlePrefix' },
   },
   prBranchPrefix: {
-    ...inherited, key: 'prBranchPrefix', group: 'git', page: 'git',
-    ...settingMetadata('prBranchPrefix'),
+    ...inherited, group: 'git', page: 'git',
     type: 'string', guard: pullRequestBranchPrefix, defaultValue: 'mikka', personalContext: 'workspace', mirror: { table: 'pull-request', column: 'branchPrefix' },
   },
   prAutoMerge: {
-    ...inherited, key: 'prAutoMerge', group: 'git', page: 'git',
-    ...settingMetadata('prAutoMerge'),
+    ...inherited, group: 'git', page: 'git',
     type: 'boolean', guard: z.boolean(), defaultValue: false, personalContext: 'workspace', mirror: { table: 'pull-request', column: 'autoMerge' },
   },
   prDraft: {
-    ...inherited, key: 'prDraft', group: 'git', page: 'git',
-    ...settingMetadata('prDraft'),
+    ...inherited, group: 'git', page: 'git',
     type: 'boolean', guard: z.boolean(), defaultValue: false, personalContext: 'workspace', mirror: { table: 'pull-request', column: 'draft' },
   },
   codeReviewModel: {
-    key: 'codeReviewModel', scope: ['workspace'], group: 'code-review', page: 'review-config',
-    ...settingMetadata('codeReviewModel'),
+    scope: ['workspace'], group: 'code-review', page: 'review-config',
     type: 'string', guard: reviewModel, defaultValue: '', personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace', mirror: { table: 'code-review', column: 'model' },
   },
   codeReviewSeverity: {
-    key: 'codeReviewSeverity', scope: ['workspace'], group: 'code-review', page: 'review-config',
-    ...settingMetadata('codeReviewSeverity'),
+    scope: ['workspace'], group: 'code-review', page: 'review-config',
     type: 'string', guard: z.enum(REVIEW_SEVERITIES), defaultValue: 'medium', options: [...REVIEW_SEVERITIES], personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace', mirror: { table: 'code-review', column: 'severity' },
   },
   codeReviewIgnoredPaths: {
-    key: 'codeReviewIgnoredPaths', scope: ['workspace'], group: 'code-review', page: 'review-config',
-    ...settingMetadata('codeReviewIgnoredPaths'),
+    scope: ['workspace'], group: 'code-review', page: 'review-config',
     type: 'string-array', guard: reviewIgnoredPaths, defaultValue: [], personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace', mirror: { table: 'code-review', column: 'ignoredPaths' },
   },
   codeReviewOutput: {
-    key: 'codeReviewOutput', scope: ['workspace'], group: 'code-review', page: 'review-config',
-    ...settingMetadata('codeReviewOutput'),
+    scope: ['workspace'], group: 'code-review', page: 'review-config',
     type: 'string', guard: z.enum(REVIEW_OUTPUTS), defaultValue: 'comments', options: [...REVIEW_OUTPUTS], personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace', mirror: { table: 'code-review', column: 'output' },
   },
   workspaceInstructions: {
-    key: 'workspaceInstructions', scope: ['workspace'], group: 'instructions', page: 'instructions',
-    ...settingMetadata('workspaceInstructions'),
+    scope: ['workspace'], group: 'instructions', page: 'instructions',
     type: 'string', guard: z.string().trim().max(2000), defaultValue: '',
     personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace',
   },
   newWorkVisibility: {
-    ...inherited, key: 'newWorkVisibility', group: 'work-creation', page: 'general',
-    ...settingMetadata('newWorkVisibility'),
+    ...inherited, group: 'work-creation', page: 'general',
     type: 'string', guard: workVisibilitySchema, defaultValue: 'private', options: ['private', 'shared'],
     personalContext: 'workspace',
   },
   allowPrivateNewWork: {
-    key: 'allowPrivateNewWork', scope: ['workspace'], group: 'work-creation', page: 'general',
-    ...settingMetadata('allowPrivateNewWork'),
+    scope: ['workspace'], group: 'work-creation', page: 'general',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
     personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace',
   },
   threadShareVisibility: {
-    key: 'threadShareVisibility', scope: ['workspace'], group: 'sharing', page: 'general',
-    ...settingMetadata('threadShareVisibility'),
+    scope: ['workspace'], group: 'sharing', page: 'general',
     type: 'string', guard: z.enum(['private', 'workspace', 'link']), defaultValue: 'private', options: ['private', 'workspace', 'link'],
     personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace',
   },
   artifactShareVisibility: {
-    key: 'artifactShareVisibility', scope: ['workspace'], group: 'sharing', page: 'general',
-    ...settingMetadata('artifactShareVisibility'),
+    scope: ['workspace'], group: 'sharing', page: 'general',
     type: 'string', guard: z.enum(['private', 'workspace', 'link']), defaultValue: 'link', options: ['private', 'workspace', 'link'],
     personalOverride: false, writeAccess: { workspace: 'admin' }, personalContext: 'workspace',
   },
   protectManualThreadTitles: {
-    ...inherited, key: 'protectManualThreadTitles', group: 'threads', page: 'threads',
-    ...settingMetadata('protectManualThreadTitles'),
+    ...inherited, group: 'threads', page: 'threads',
     type: 'boolean', guard: z.boolean(), defaultValue: true, personalContext: 'workspace',
   },
   keepPinnedThreadsActive: {
-    ...inherited, key: 'keepPinnedThreadsActive', group: 'threads', page: 'threads',
-    ...settingMetadata('keepPinnedThreadsActive'),
+    ...inherited, group: 'threads', page: 'threads',
     type: 'boolean', guard: z.boolean(), defaultValue: true, personalContext: 'workspace',
   },
   memoryAutoApprove: {
-    ...personalAccount, key: 'memoryAutoApprove', group: 'memory', page: 'instructions',
-    ...settingMetadata('memoryAutoApprove'),
+    ...personalAccount, group: 'memory', page: 'instructions',
     type: 'boolean', guard: z.boolean(), defaultValue: false,
   },
   dndEnabled: {
-    ...personalAccount, key: 'dndEnabled', group: 'notifications', page: 'notifications',
-    ...settingMetadata('dndEnabled'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: DEFAULT_DND_SCHEDULE.enabled,
   },
   dndStart: {
-    ...personalAccount, key: 'dndStart', group: 'notifications', page: 'notifications',
-    ...settingMetadata('dndStart'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'string', guard: z.string().regex(DND_TIME_PATTERN), defaultValue: DEFAULT_DND_SCHEDULE.start,
   },
   dndEnd: {
-    ...personalAccount, key: 'dndEnd', group: 'notifications', page: 'notifications',
-    ...settingMetadata('dndEnd'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'string', guard: z.string().regex(DND_TIME_PATTERN), defaultValue: DEFAULT_DND_SCHEDULE.end,
   },
   dndDays: {
-    ...personalAccount, key: 'dndDays', group: 'notifications', page: 'notifications',
-    ...settingMetadata('dndDays'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'string-array', guard: dndDaysGuard, defaultValue: [...DEFAULT_DND_SCHEDULE.days], options: [...DND_DAYS],
   },
   notifyMobileDecide: {
-    ...personalAccount, key: 'notifyMobileDecide', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notifyMobileDecide'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   notifyMobileReview: {
-    ...personalAccount, key: 'notifyMobileReview', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notifyMobileReview'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   notifyMobileFinished: {
-    ...personalAccount, key: 'notifyMobileFinished', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notifyMobileFinished'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   notifyMobileBriefing: {
-    ...personalAccount, key: 'notifyMobileBriefing', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notifyMobileBriefing'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   notifyDesktopDecide: {
-    ...personalAccount, key: 'notifyDesktopDecide', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notifyDesktopDecide'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   notifyDesktopReview: {
-    ...personalAccount, key: 'notifyDesktopReview', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notifyDesktopReview'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   notifyDesktopFinished: {
-    ...personalAccount, key: 'notifyDesktopFinished', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notifyDesktopFinished'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   notifyDesktopBriefing: {
-    ...personalAccount, key: 'notifyDesktopBriefing', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notifyDesktopBriefing'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   notifyEmailInvitations: {
-    ...personalAccount, key: 'notifyEmailInvitations', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notifyEmailInvitations'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'boolean', guard: z.boolean(), defaultValue: true,
   },
   notificationSound: {
-    ...personalAccount, key: 'notificationSound', group: 'notifications', page: 'notifications',
-    ...settingMetadata('notificationSound'),
+    ...personalAccount, group: 'notifications', page: 'notifications',
     type: 'string', guard: z.enum(NOTIFICATION_SOUNDS), defaultValue: 'default', options: [...NOTIFICATION_SOUNDS],
   },
-} satisfies Record<string, SettingDefinition>
+} satisfies Record<string, Omit<SettingDefinition, 'key' | 'label' | 'keywords'>>
+
+type FieldKey = keyof typeof fields
+const registeredFields = Object.fromEntries(
+  (Object.keys(fields) as FieldKey[]).map(key => [key, { key, ...fields[key], ...settingMetadata(key) }]),
+) as { [K in FieldKey]: (typeof fields)[K] & Pick<SettingDefinition, 'key' | 'label' | 'keywords'> }
+
+export const SETTINGS_REGISTRY = { ...shortcutFields, ...registeredFields } satisfies Record<string, SettingDefinition>
 
 export type SettingKey = keyof typeof SETTINGS_REGISTRY
 export type SettingValueFor<K extends SettingKey> = z.output<(typeof SETTINGS_REGISTRY)[K]['guard']>

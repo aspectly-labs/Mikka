@@ -17,9 +17,9 @@ import { createSessionClient, decodeWire, smokeAcceptanceAccount, selectAcceptan
 export const ORIGIN = 'https://app.aspectlylabs.com'
 export const CASES = Object.freeze([
   { id: 'claude', harness: 'claude_code', model: 'claude-haiku-5-5', title: '核对领域模型上线与迁移说明',
-    work: '审阅当前仓库的 README、开发/部署文档和已有数据库迁移。对照 Epic #1687 的 Workspace 级 Project、稳定 Task 编号、Team 归档保留和未知归属隔离要求，交付一份有文件定位的上线核对报告。Mikka 本体重点核对 docs/operations/domain-model-rollout.md 与实际 migration/backfill 顺序；其他仓库则明确说明现有结构如何接入这些约束。只报告可从实际文件证实的缺口；不存在的文件或契约必须标为未验证，不猜测。' },
+    work: '审阅当前仓库的 README、开发/部署文档和已有数据库迁移。对照 Epic #1687 的稳定 Task 编号、Team 归档保留和未知归属隔离要求，以及 #4066 的旧 Project 退役和历史保留，交付一份有文件定位的上线核对报告。Mikka 本体重点核对 docs/operations/domain-model-rollout.md 与实际 migration/backfill 顺序；其他仓库则明确说明现有结构如何接入这些约束。只报告可从实际文件证实的缺口；不存在的文件或契约必须标为未验证，不猜测。' },
   { id: 'codex', harness: 'codex', model: 'gpt-6-luna', title: '审阅项目仓库环境准入与历史兼容',
-    work: '审阅当前仓库的执行、CI 和环境配置约束，交付 Epic #1687 的 Project/Repository/Environment 准入与历史兼容核对报告。Mikka 本体重点检查 lib/project-resources、queue/claim 和 daemon 的配置冻结、归档拒绝和 continuation；其他仓库则据其真实 README/CI 配置列出接入时需要的 branch、runtime、harness 约束。列出具体文件依据、风险和行动项；没有依据的部分标为未验证，不宣称已做生产测试。' },
+    work: '审阅当前仓库的执行、CI 和环境配置约束，交付 Epic #1687 / #4066 的 Workspace 仓库和 Environment 准入与历史保留核对报告。Mikka 本体重点检查 lib/project-resources、queue/claim 和 daemon 的配置冻结、归档拒绝和 continuation；其他仓库则据其真实 README/CI 配置列出接入时需要的 branch、runtime、harness 约束。列出具体文件依据、风险和行动项；没有依据的部分标为未验证，不宣称已做生产测试。' },
 ])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA = /^[0-9a-f]{40}$/
@@ -27,9 +27,8 @@ const REPOSITORY = /^v2\/github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/
 const TERMINAL = new Set(['succeeded', 'completed', 'failed', 'stopped', 'cancelled'])
 const SUCCESS = new Set(['succeeded', 'completed'])
 const codes = new Set(['target_refused', 'inputs_conflict', 'mode_invalid', 'scope_invalid', 'scope_required', 'timeout_invalid', 'build_changed',
-  'provision_permission', 'provision_ambiguous', 'provision_conflict',
-  'response_invalid', 'http_refused', 'rpc_refused', 'login_failed', 'identity_failed', 'workspace_mismatch', 'project_missing',
-  'project_archived', 'repository_denied', 'environment_missing', 'environment_incompatible', 'bot_missing', 'bot_busy',
+  'response_invalid', 'http_refused', 'rpc_refused', 'login_failed', 'identity_failed', 'workspace_mismatch',
+  'repository_denied', 'environment_missing', 'environment_incompatible', 'bot_missing', 'bot_busy',
   'chat_model_unbounded', 'paid_fallback_enabled', 'review_model_unbounded', 'profile_inventory_truncated', 'source_missing',
   'source_unavailable', 'profile_invalid', 'profile_unavailable', 'case_already_exists', 'task_scan_incomplete',
   'task_invalid', 'task_scope_mismatch', 'dispatch_refused', 'dispatch_missing', 'dispatch_multiple', 'stream_invalid',
@@ -68,15 +67,15 @@ export function domainOptions(env = process.env) {
     && env.GITHUB_REF === 'refs/heads/main' && env.GITHUB_EVENT_NAME === 'workflow_dispatch'
     && SHA.test(env.DOMAIN_MODEL_SHA ?? '') && env.GITHUB_SHA === env.DOMAIN_MODEL_SHA, 'target_refused')
   const mode = env.DOMAIN_MODEL_MODE ?? 'preflight'
-  check(['preflight', 'provision', 'active'].includes(mode), 'mode_invalid')
+  check(['preflight', 'active'].includes(mode), 'mode_invalid')
   const timeoutMs = Number(env.DOMAIN_MODEL_TIMEOUT_MS ?? 480000)
   check(Number.isSafeInteger(timeoutMs) && timeoutMs >= 1000 && timeoutMs <= 600000, 'timeout_invalid')
   let scope = null
   if (env.DOMAIN_MODEL_SCOPE?.trim()) {
     try { scope = JSON.parse(env.DOMAIN_MODEL_SCOPE) } catch { throw new DomainError('scope_invalid', 'json') }
-    check(exact(scope, ['workspaceId', 'projectId', 'repositoryKey', 'baseBranch', 'environmentId', 'botId', 'models'])
+    check(exact(scope, ['workspaceId', 'repositoryKey', 'baseBranch', 'environmentId', 'botId', 'models'])
       && ['workspaceId', 'botId'].every(key => uuid(scope[key]))
-      && ['projectId', 'environmentId'].every(key => scope[key] === undefined || uuid(scope[key]))
+      && (scope.environmentId === undefined || uuid(scope.environmentId))
       && REPOSITORY.test(scope.repositoryKey ?? '') && scope.repositoryKey.split('/').every(part => !['.', '..'].includes(part))
       && (scope.baseBranch === undefined || typeof scope.baseBranch === 'string' && scope.baseBranch.length > 0 && scope.baseBranch.length <= 250
         && ![...scope.baseBranch].some(char => char.charCodeAt(0) <= 32 || '~^:?*[\\'.includes(char))
@@ -89,9 +88,7 @@ export function domainOptions(env = process.env) {
         && (model.profileId === undefined || uuid(model.profileId)), 'scope_invalid', item.id)
     }
   }
-  check(mode === 'preflight' || scope, 'scope_required')
-  check(mode !== 'active' || scope.projectId && scope.environmentId, 'scope_required')
-  check(mode !== 'provision' || !scope.projectId && scope.baseBranch && scope.repositoryKey === 'v2/github.com/alexj11324/mikka', 'scope_invalid', 'provision')
+  check(mode !== 'active' || scope?.environmentId, 'scope_required')
   return { sha: env.DOMAIN_MODEL_SHA, mode, scope, timeoutMs }
 }
 
@@ -124,13 +121,13 @@ export function domainClient(fetchImpl = fetch) {
 }
 
 async function inventory(client, shared) {
-  const [projects, bots, resources, github, management, order, keys] = await Promise.all([
-    client.rpc('projects.listWorkspaceProjects', [shared.workspaceId]), client.rpc('bots.listBots', []),
+  const [bots, resources, github, management, order, keys] = await Promise.all([
+    client.rpc('bots.listBots', []),
     client.rpc('project-resources.listProjectResources', [shared.workspaceId]), client.json('/api/integrations/github'),
     client.json('/api/factory/agent-profiles?workspaceId=' + shared.workspaceId + '&location=cloud'),
     client.rpc('model-order.getModelOrder', [shared.workspaceId]), client.json('/api/settings/api-keys?workspace=' + shared.workspaceId),
   ])
-  check(Array.isArray(projects) && Array.isArray(bots) && Array.isArray(resources.environments)
+  check(Array.isArray(bots) && Array.isArray(resources.environments)
     && Array.isArray(github.repositories) && github.viewerId === shared.ownerId && Array.isArray(management.profiles)
     && Array.isArray(management.catalog?.models) && Array.isArray(order.candidates), 'response_invalid')
   chatFallback(keys)
@@ -138,7 +135,7 @@ async function inventory(client, shared) {
   const sources = order.candidates.filter(row => row.source?.kind === 'subscription' && uuid(row.source.connectionId)
     && row.credentialOwnerId === shared.ownerId && CASES.some(item => row.harness === item.harness && row.model === item.model))
   const sharedEnvironments = resources.environments.filter(row => row.scope === 'workspace')
-  return { projects, bots, resources: { ...resources, environments: sharedEnvironments }, github, management, sources, keys }
+  return { bots, resources: { ...resources, environments: sharedEnvironments }, github, management, sources, keys }
 }
 const sameSource = (row, item, connectionId) => row?.harness === item.harness && row?.model === item.model
   && row.source?.kind === 'subscription' && row.source.connectionId === connectionId
@@ -182,98 +179,30 @@ async function basicScope(client, shared, state, scope) {
     && CASES.some(item => item.model === menu.current.modelId && item.harness === (menu.current.provider === 'claude' ? 'claude_code' : menu.current.provider))
     && (menu.current.available === true || menu.current.availability === 'checking'), 'chat_model_unbounded')
   reviewGuard(state, scope, menu.current.modelId)
-  return { repository, chatModelId: menu.current.modelId }
+  return menu.current.modelId
 }
 
 async function selectedScope(client, shared, state, scope) {
-  const { repository, chatModelId } = await basicScope(client, shared, state, scope)
-  const project = state.projects.find(row => row.id === scope.projectId && row.workspaceId === scope.workspaceId)
-  check(project, 'project_missing'); check(!project.archivedAt, 'project_archived')
+  const chatModelId = await basicScope(client, shared, state, scope)
   const environmentId = scope.environmentId
   const environment = state.resources.environments.find(row => row.id === environmentId && row.workspaceId === scope.workspaceId
     && row.scope === 'workspace' && !row.archivedAt)
   check(environment, 'environment_missing')
   const repo = environment.repositories.find(row => row.key === scope.repositoryKey)
-  check(scope.baseBranch === undefined || scope.baseBranch === repo?.baseBranch, 'repository_denied')
+  check(repo && (scope.baseBranch === undefined || scope.baseBranch === repo.baseBranch), 'repository_denied')
   const config = environment.configuration
   check(config && ['any', 'cloud'].includes(config.runtime), 'environment_incompatible')
-  return { project, environment, repository, summary: { projectId: project.id, projectRevision: project.revision,
-    coordinatorModel: chatModelId,
-    policyRevision: state.resources.policy.revision, repositoryKey: scope.repositoryKey, baseBranch: repo?.baseBranch ?? null,
+  return { environment, summary: { coordinatorModel: chatModelId,
+    policyRevision: state.resources.policy.revision, repositoryKey: scope.repositoryKey, baseBranch: repo.baseBranch,
     environmentId, environmentRevision: environment.revision, runtime: config.runtime, harness: config.harness } }
 }
 
 export function caseFingerprint(options, item) {
   const s = options.scope
-  return hash(JSON.stringify([1687, options.sha, s.workspaceId, s.projectId, s.repositoryKey, s.environmentId,
+  return hash(JSON.stringify([1687, options.sha, s.workspaceId, s.repositoryKey, s.environmentId,
     s.baseBranch ?? null, s.botId, item.id, s.models[item.id].connectionId, s.models[item.id].profileId ?? null]))
 }
 
-/** Project/environment create APIs allocate IDs on the server. A retained,
- * actor-owned Project carries the recovery receipt. A lost environment response
- * blocks a rerun until an operator supplies an exact visible environment ID;
- * name matching or an automatic second create would manufacture duplicates. */
-async function provisionScope(client, shared, state, options, report, pin) {
-  const scope = options.scope
-  await basicScope(client, shared, state, scope)
-  for (const item of CASES) modelSource(state, scope, item)
-  const current = await client.json('/api/workspace?workspace=' + scope.workspaceId)
-  check(current.workspace?.id === scope.workspaceId && current.currentUserId === shared.ownerId
-    && ['owner', 'admin'].includes(current.role), 'provision_permission')
-  const fingerprint = hash(JSON.stringify([1687, shared.ownerId, scope.workspaceId, scope.botId, scope.repositoryKey, scope.baseBranch]))
-  const marker = '内部配置引用：Epic #1687；fingerprint=' + fingerprint
-  const description = environmentId => '持续保留领域模型上线、稳定身份与仓库环境兼容性的实际审阅报告。\n\n' + marker
-    + '\n环境回执：' + (environmentId ?? 'pending')
-  const candidates = state.projects.filter(row => row.description?.includes(marker))
-  check(candidates.length <= 1, 'provision_ambiguous')
-  let project = candidates[0], createdNow = false
-  const receipt = report.provision = { status: 'pending', fingerprint, objectsRetained: true,
-    models: CASES.map(item => ({ case: item.id, available: modelSource(state, scope, item).available })) }
-  if (project) {
-    const tail = project.description.slice(project.description.lastIndexOf('\n环境回执：') + '\n环境回执：'.length)
-    check(project.userId === shared.ownerId && project.leadUserId === shared.ownerId && project.workspaceId === scope.workspaceId
-      && !project.archivedAt && (tail === 'pending' || uuid(tail)) && project.description === description(tail === 'pending' ? null : tail), 'provision_conflict')
-    receipt.environmentId = tail === 'pending' ? undefined : tail
-    if (scope.environmentId) check(!receipt.environmentId || receipt.environmentId === scope.environmentId, 'provision_conflict')
-  }
-  let environmentId = scope.environmentId ?? receipt.environmentId
-  const compatibleEnvironment = environment => {
-    const config = environment?.configuration
-    check(environment?.workspaceId === scope.workspaceId && environment.scope === 'workspace' && !environment.archivedAt && config?.runtime === 'cloud' && config.harness === 'any'
-      && !config.setup && Object.keys(config.variables ?? {}).length === 0 && (config.secretIds ?? []).length === 0
-      && environment.repositories.some(row => row.key === scope.repositoryKey && row.baseBranch === scope.baseBranch && row.primary), 'provision_conflict', 'environment')
-  }
-  if (environmentId) compatibleEnvironment(state.resources.environments.find(row => row.id === environmentId))
-  await pin()
-  if (!project) {
-    const created = await client.rpc('projects.saveProject', [{ workspaceId: scope.workspaceId, name: '领域模型上线审阅',
-      summary: '核对 Project、Task 身份与仓库环境的上线约束，保留每次审阅报告。', description: description(environmentId),
-      status: 'started', priority: 'normal', lead: '', leadUserId: shared.ownerId, memberIds: [shared.ownerId], startDate: '', targetDate: '' }])
-    project = created.project; createdNow = true
-    check(uuid(project?.id) && project.workspaceId === scope.workspaceId && project.userId === shared.ownerId
-      && project.leadUserId === shared.ownerId && project.description === description(environmentId), 'provision_conflict')
-  }
-  receipt.projectId = project.id
-  if (!environmentId) {
-    check(createdNow, 'provision_ambiguous', 'environment_receipt_required')
-    const created = await client.rpc('project-resources.saveEnvironment', [{ workspaceId: scope.workspaceId, name: '领域模型只读审阅',
-      scope: 'workspace', repositories: [{ key: scope.repositoryKey, clone: 'start', baseBranch: scope.baseBranch, primary: true }],
-      configuration: { runtime: 'cloud', harness: 'any', variables: {}, secretIds: [] } }])
-    check(uuid(created.id), 'provision_conflict'); environmentId = created.id; receipt.environmentId = environmentId
-  }
-  if (project.description !== description(environmentId)) {
-    check(!(project.issueIds?.length), 'provision_conflict')
-    project = (await client.rpc('projects.updateProjectProperties', [{ workspaceId: scope.workspaceId, id: project.id,
-      revision: project.revision, changes: { description: description(environmentId) } }])).project
-    check(project?.id === receipt.projectId && project.description === description(environmentId), 'provision_conflict')
-  }
-  const activeScope = { ...scope, projectId: project.id, environmentId }
-  const verified = await selectedScope(client, shared, await inventory(client, shared), activeScope)
-  compatibleEnvironment(verified.environment)
-  check(verified.project.description === description(environmentId) && verified.project.userId === shared.ownerId
-    && verified.project.leadUserId === shared.ownerId && verified.project.memberIds?.includes(shared.ownerId), 'provision_conflict')
-  Object.assign(receipt, { status: 'provisioned', environmentId, selection: verified.summary, activeScope })
-}
 export function caseDocument(options, item) {
   const fingerprint = caseFingerprint(options, item)
   return { fingerprint, content: { type: 'doc', content: [item.work,
@@ -555,15 +484,11 @@ async function runCase(client, shared, options, item, deps, pin) {
     record.phase = 'task_create'
     const { issue } = await createDomainIssue(client, shared, item, document)
     check(uuid(issue?.id) && Number.isInteger(issue.revision), 'task_invalid'); record.issueId = issue.id
-    // The acceptance Project retains its reports. Its membership does not select an Environment.
-    const { issue: grouped } = await client.rpc('projects.moveIssueToProject', [{ workspaceId: shared.workspaceId,
-      issueId: issue.id, revision: issue.revision, projectId: options.scope.projectId }])
-    check(grouped?.id === issue.id && grouped.projectId === options.scope.projectId && Number.isInteger(grouped.revision), 'task_scope_mismatch')
     await client.rpc('environments.setTaskEnvironment', [{ workspaceId: shared.workspaceId, issueId: issue.id,
-      revision: grouped.revision, environmentId: options.scope.environmentId }])
+      revision: issue.revision, environmentId: options.scope.environmentId }])
     const saved = (await client.rpc('issues.getIssue', [issue.id])).issue
     check(saved?.id === issue.id && saved.userId === shared.ownerId && saved.workspaceId === shared.workspaceId
-      && saved.projectId === options.scope.projectId && saved.environmentId === options.scope.environmentId && typeof saved.identifier === 'string' && saved.identifier.length > 0
+      && saved.environmentId === options.scope.environmentId && typeof saved.identifier === 'string' && saved.identifier.length > 0
       && textOf(saved.content).includes('fingerprint=' + document.fingerprint), 'task_scope_mismatch')
     record.identifier = saved.identifier
     check(!deps.signal?.aborted, 'interrupted')
@@ -577,7 +502,7 @@ async function runCase(client, shared, options, item, deps, pin) {
       client.rpc('issues.getIssue', [record.issueId]), client.rpc('task-domain.getTaskPresentation', [record.issueId]),
     ])
     check(settled?.id === record.issueId && settled.userId === shared.ownerId && settled.workspaceId === shared.workspaceId
-      && settled.projectId === options.scope.projectId && settled.environmentId === options.scope.environmentId && settled.identifier === record.identifier, 'task_scope_mismatch')
+      && settled.environmentId === options.scope.environmentId && settled.identifier === record.identifier, 'task_scope_mismatch')
     const closed = ['done', 'canceled', 'duplicate'].includes(settled.status)
     check(presentation.version === 1 && ['backlog', 'todo', 'doing', 'review', 'done', 'canceled', 'duplicate'].includes(settled.status)
       && presentation.primaryStatus === settled.status
@@ -610,18 +535,13 @@ async function preflightSummary(client, shared, state, options) {
   const context = await client.json('/api/workspace?workspace=' + shared.workspaceId)
   check(context.currentUserId === shared.ownerId && context.workspace?.id === shared.workspaceId
     && ['owner', 'admin', 'member', 'guest'].includes(context.role), 'workspace_mismatch')
-  const projects = []
-  for (const project of state.projects.toSorted((a, b) => a.id.localeCompare(b.id)).slice(0, 25)) {
-    check(uuid(project.id) && project.workspaceId === shared.workspaceId, 'response_invalid')
-    projects.push({ projectId: project.id, revision: project.revision, archived: Boolean(project.archivedAt) })
-  }
-  const summary = { workspaceId: shared.workspaceId, workspaceRole: context.role, canProvision: ['owner', 'admin'].includes(context.role),
-    selectionRequired: !options.scope?.projectId || !options.scope?.environmentId,
-    counts: { projects: state.projects.length, bots: state.bots.length, environments: state.resources.environments.length,
+  const summary = { workspaceId: shared.workspaceId, workspaceRole: context.role,
+    selectionRequired: !options.scope?.environmentId,
+    counts: { bots: state.bots.length, environments: state.resources.environments.length,
       profiles: state.management.profiles.length, sharedSmallModelSources: state.sources.length, authorizedRepositories: state.github.repositories.length },
     authorizedRepositoryKeys: state.github.repositories.map(row => 'v2/github.com/' + row.fullName?.toLowerCase()).filter(key => REPOSITORY.test(key)).sort().slice(0, 25),
     authorizedRepositoriesTruncated: state.github.repositories.length > 25,
-    projectsTruncated: state.projects.length > 25, projects, botIds: state.bots.map(row => row.id).filter(uuid).sort().slice(0, 25),
+    botIds: state.bots.map(row => row.id).filter(uuid).sort().slice(0, 25),
     botsTruncated: state.bots.length > 25, environmentsTruncated: state.resources.environments.length > 25,
     environments: state.resources.environments.slice(0, 25).map(row => ({ environmentId: row.id, revision: row.revision, archived: Boolean(row.archivedAt),
       scope: row.scope, runtime: row.configuration.runtime, harness: row.configuration.harness, repositoryCount: row.repositories.length,
@@ -632,7 +552,7 @@ async function preflightSummary(client, shared, state, options) {
       fixed: row.model?.mode === 'fixed', permittedSmallModel: CASES.some(item => row.model?.harness === item.harness && row.model?.model === item.model && row.model?.source?.kind === 'subscription') })),
     apiKeyFallbackDisabled: state.keys.apiKeyAfterQuota === false,
     ownChatKeyFallbackReachable: chatFallback(state.keys).reachable }
-  if (options.scope?.projectId && options.scope?.environmentId) {
+  if (options.scope?.environmentId) {
     try {
       const selected = await selectedScope(client, shared, state, options.scope)
       summary.selection = selected.summary; summary.activeScopeVerified = true
@@ -684,10 +604,7 @@ export async function runDomainAcceptance({ env = process.env, fetchImpl = fetch
     const state = await inventory(client, shared)
     report.preflight = await preflightSummary(client, shared, state, options)
     if (options.mode === 'preflight') report.status = report.preflight.failure || report.preflight.models?.some(row => !row.ready) ? 'blocked' : 'preflight_complete'
-    else if (options.mode === 'provision') {
-      await provisionScope(client, shared, state, options, report, pin)
-      report.status = 'provisioned'
-    } else {
+    else {
       shared.botId = options.scope.botId
       const deps = { WebSocketImpl, now, signal, observe, cleanupClient, workDeadline }
       for (const item of CASES) {
@@ -729,7 +646,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       await writeFile('production-work-domain-report/report.json', JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
       console.log('Domain acceptance: ' + report.status)
       process.removeListener('SIGTERM', stop); process.removeListener('SIGINT', stop)
-      if (!['preflight_complete', 'provisioned', 'execution_observed_pending_snapshot_review'].includes(report.status)) process.exitCode = 1
+      if (!['preflight_complete', 'execution_observed_pending_snapshot_review'].includes(report.status)) process.exitCode = 1
     }
   } catch (error) { console.error('Domain acceptance: ' + JSON.stringify(publicFailure(error))); process.exitCode = 1 }
 }

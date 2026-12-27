@@ -95,7 +95,7 @@ test(
       });
       await pool.query(`CREATE TABLE "user" (id text PRIMARY KEY); INSERT INTO "user" VALUES ('alice'),('bob');
       CREATE TABLE devices (id uuid PRIMARY KEY,"ownerId" text,kind text,"removedAt" timestamptz,"lastSeenAt" timestamptz,"sessionOpenedAt" timestamptz,"sessionClosedAt" timestamptz,enabled boolean,"autoSchedule" boolean,"deviceType" text,name text,harnesses jsonb,"createdAt" timestamptz DEFAULT now());
-      CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"archivedAt" timestamptz);
+      CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"archivedAt" timestamptz,"createdAt" timestamptz DEFAULT now());
       CREATE TABLE mikka_workspaces (id uuid PRIMARY KEY,kind text NOT NULL DEFAULT 'team' CHECK (kind IN ('personal','team')), "requireTwoFactor" boolean, "twoFactorRequiredAt" timestamptz);
       CREATE TABLE mikka_workspace_members ("workspaceId" uuid,"userId" text,name text,status text);
       CREATE TABLE byos_connections (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,epoch bigint,state text,provider text,"accountLabel" text,quota jsonb,"removedAt" timestamptz,paused boolean NOT NULL DEFAULT false,"modelSettings" jsonb);
@@ -104,6 +104,7 @@ test(
       CREATE TABLE user_e2b_keys ("userId" text PRIMARY KEY);
       CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,status text,"stopRequestedAt" timestamptz,"leaseExpiresAt" timestamptz,"updatedAt" timestamptz);
       CREATE TABLE byos_native_runs ("runId" uuid PRIMARY KEY,"bindingId" uuid)`);
+      await pool.query(await readFile(new URL("../drizzle/20261101140000_coordinator_bots.sql", import.meta.url), "utf8"));
       await pool.query(
         await readFile(
           new URL(
@@ -518,10 +519,14 @@ test(
       const frozen = await freezeBotModel({ownerId:alice.ownerId,workspaceId:alice.workspaceId,botId:secondBot},dependencies);
       assert.equal((frozen.modelSelection as { bindingId?: string } | undefined)?.bindingId,copiedBinding,'execution uses its stored hidden binding after model list deduplication');
       const catalogue = (await settings.botModels(alice))[0];
-      await settings.setBotModel(alice,null,catalogue.bindingId);
+      await pool.query('INSERT INTO coordinator_bots ("ownerId","workspaceId","botId") VALUES ($1,$2,$3)', [alice.ownerId, alice.workspaceId, bot]);
+      await settings.setBotModel(alice,bot,catalogue.bindingId);
       const coordinator = await freezeBotModel({ownerId:alice.ownerId,workspaceId:alice.workspaceId,botId:null},dependencies);
       assert.equal(coordinator.modelSelection?.modelId,'dynamic-model','refreshed catalogue bindings support Coordinator execution');
-      assert.equal((await (await import('./bot-model-menu')).botModelMenu(pool,settings,alice,secondBot)).current.id,catalogue.bindingId,'the picker shows the visible option for a saved copied binding');
+      const menu = await (await import('./bot-model-menu')).botModelMenu(pool,settings,alice,secondBot);
+      const optionForSavedBinding = menu.groups.flatMap(group => group.options).find(option => option.modelId === 'dynamic-model' && option.route?.connectionId === connection);
+      assert.ok(optionForSavedBinding);
+      assert.equal(menu.current.id,optionForSavedBinding.id,'the picker shows the visible option for the saved copied binding');
       const unbound = {ownerId:'bob',workspaceId:randomUUID(),botId:randomUUID()};
       await pool.query('INSERT INTO mikka_workspaces(id) VALUES ($1)', [unbound.workspaceId]);
       await pool.query(`INSERT INTO mikka_workspace_members VALUES ($1,'bob','Bob','active')`, [unbound.workspaceId]);
@@ -553,14 +558,15 @@ test(
       assert.deepEqual(teamBinding,{workspaceId:teamB.workspaceId,connectionWorkspace:alice.workspaceId},'the connection keeps the workspace it was made in; nothing is re-issued');
       const teamCoordinator = await freezeBotModel({ownerId:alice.ownerId,workspaceId:teamB.workspaceId,botId:null},dependencies);
       assert.equal(teamCoordinator.modelSelection?.workspaceId,teamB.workspaceId,'her Coordinator in team B uses her subscription too');
-      // Unshared, it is hers alone.
-      assert.equal((await settings.botModels({ownerId:'bob',workspaceId:teamB.workspaceId})).length,0,'another member of team B never sees or uses it');
-      await assert.rejects(freezeBotModel({ownerId:'bob',workspaceId:teamB.workspaceId,botId:bobBot},dependencies),{code:'executionModelUnknown'},'another member\'s bot asks for a model');
-      await assert.rejects(settings.bindingForBot({ownerId:'bob',workspaceId:teamB.workspaceId},null,catalogue.bindingId),{code:'account_unavailable'},'another member\'s binding is a borrow refusal, not an unknown model');
-      await assert.rejects(settings.setBotModel({ownerId:'bob',workspaceId:teamB.workspaceId},bobBot,catalogue.bindingId),{code:'executionModelUnknown'});
+      const teammate = { ownerId: bob.ownerId, workspaceId: teamB.workspaceId };
+      assert.equal((await settings.botModels(teammate)).length,0,'another member of team B never sees or uses it');
+      await assert.rejects(freezeBotModel({ ...teammate, botId: bobBot },dependencies),{code:'executionModelUnknown'},'another member\'s bot asks for a model');
+      await assert.rejects(settings.bindingForBot(teammate,null,catalogue.bindingId),{code:'account_unavailable'},'another member\'s binding is a borrow refusal, not an unknown model');
+      await assert.rejects(settings.setBotModel(teammate,bobBot,catalogue.bindingId),{code:'executionModelUnknown'});
+      await assert.rejects(settings.setTemporaryBotModel(teammate, bobBot, catalogue.bindingId), { code: 'account_unavailable' });
       // A choice borrowed before owner-only stays stored under the member: the run refuses it.
       await pool.query('INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4)',['bob',teamB.workspaceId,bobBot,catalogue.bindingId]);
-      await assert.rejects(freezeBotModel({ownerId:'bob',workspaceId:teamB.workspaceId,botId:bobBot},dependencies),{code:'account_unavailable'},'a member\'s stored borrow refuses as unavailable, not an unknown model');
+      await assert.rejects(freezeBotModel({ ...teammate, botId: bobBot },dependencies),{code:'account_unavailable'},'a member\'s stored borrow refuses as unavailable, not an unknown model');
       await pool.query('DELETE FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2',['bob',teamB.workspaceId]);
       // Team B's admin switch 团队权限 › 订阅与 API Key off (decision 2026-11-27-1740): her own subscription does not serve there.
       await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,false)',[teamB.workspaceId]);
@@ -573,9 +579,9 @@ test(
       assert.ok((await settings.botModels(teamB)).length > 0,'admin switch on: her menu offers it again');
       assert.ok((await freezeBotModel({ownerId:alice.ownerId,workspaceId:teamB.workspaceId,botId:teamBot},dependencies)).modelSelection,'admin switch on: her own bot uses her subscription');
       // A subscription serves its owner only (decision 2026-11-17): bob's bot never runs on hers.
-      await assert.rejects(freezeBotModel({ownerId:'bob',workspaceId:teamB.workspaceId,botId:bobBot},dependencies),{code:'executionModelUnknown'},'bob\'s bot asks for his own model');
+      await assert.rejects(freezeBotModel({ ...teammate, botId: bobBot },dependencies),{code:'executionModelUnknown'},'bob\'s bot asks for his own model');
       await assert.rejects(freezeBotModel({ownerId:'bob',workspaceId:teamB.workspaceId,botId:null},dependencies),{code:'executionModelUnknown'},'bob\'s Coordinator never uses another member\'s subscription');
-      assert.equal((await settings.botModels({ownerId:'bob',workspaceId:teamB.workspaceId})).length,0,'bob is never offered her credential');
+      assert.equal((await settings.botModels(teammate)).length,0,'bob is never offered her credential');
       assert.ok((await freezeBotModel({ownerId:alice.ownerId,workspaceId:teamB.workspaceId,botId:teamBot},dependencies)).modelSelection,'hers still works');
       sessionOwner = null;
       await assert.rejects(actions.listBotModels());

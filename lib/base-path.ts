@@ -1,7 +1,7 @@
 import { getPublicBasePath } from './env/public.ts'
 
 // The app is served under a path prefix (app.aspectlylabs.com/mikka), fixed in
-// lib/base-path-config.mjs and inlined as MIKKA_BASE_PATH by
+// @mikka/protocol/app-paths and inlined as MIKKA_BASE_PATH by
 // apps/frontend/vite.config.mjs. The router adds it to link and redirect
 // targets, but not to fetch(), plain <a href>, window.location or absolute
 // URLs, so those go through withBasePath.

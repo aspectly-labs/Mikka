@@ -31,12 +31,7 @@ export function wakeCoordinatorAfterCommit(executor: object, userId: string, eve
       const { afterJob } = await import('../background')
       afterJob('after:coordinator-wake', () => wake(userId), { orRun: true })
     })
-  } catch { /* an executor without commit tracking: the slow reconciliation sweep recovers it */ }
-}
-
-/** wakeCoordinatorAfterCommit after the current request, for a write that has already committed. */
-export function wakeCoordinatorSoon(userId: string) {
-  // The selected bot model and the person's cloud binding are checked after the write,
-  // when the committed binding can be read; never query inside this callback.
-  void import('../background').then(({ afterJob }) => afterJob('after:coordinator-wake', () => wake(userId), { orRun: true })).catch(() => {})
+  } catch {
+    // boundary-fallback: DB executor without commit-hook tracking falls back to the durable coordinator_events reconciliation sweep
+  }
 }

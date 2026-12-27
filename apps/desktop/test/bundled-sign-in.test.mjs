@@ -164,7 +164,6 @@ test('browser callback failure is not replaced by an auth success or another sig
 
 test('without the official web UI the handoff follows the link 「Continue as」 holds', () => {
   const external = 'http://localhost:3000/mikka/en/sign-in?desktop=1&desktop_state=abcdefghijklmnop&desktop_callback=http%3A%2F%2F127.0.0.1%3A4567%2Fauth%2Fcallback&desktop_next=%2Fsettings'
-  // lib/desktop-auth.ts desktopAuthReturnPath(state, next, callback) under the /mikka base path.
   assert.equal(continueHref(external), 'http://localhost:3000/mikka/api/desktop/return?state=abcdefghijklmnop&next=%2Fsettings&callback=http%3A%2F%2F127.0.0.1%3A4567%2Fauth%2Fcallback')
   assert.equal(new URL(continueHref(external.replace('/en/sign-in', '/sign-in'))).pathname, '/mikka/api/desktop/return')
   for (const broken of [external.replace('desktop=1', 'desktop=0'), external.replace(/&desktop_callback=[^&]+/, ''), external.replace('/sign-in', '/sign-up')])

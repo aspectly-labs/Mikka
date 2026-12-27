@@ -134,7 +134,7 @@ async function readMobileTask(user: Exclude<IssueReader, string>, workspaceId: s
   const metadata = readIssueMetadata(issue.content)
   const owner = taskWorkOwner(metadata)
   const blockerIds = metadata.blockedByIds ?? []
-  const visibleBlockers = blockerIds.length ? await issueVisibility(user, false, workspaceId, db, { onlyIssueIds: blockerIds }) : null
+  const visibleBlockers = blockerIds.length ? await issueVisibility(user, false, workspaceId) : null
   const [identifiers, runs, [decoration], versions, [document], labels, blockers, assignees] = await Promise.all([
     taskIdentifiers([{ id, ownerId: issue.userId, scope: issue.scope, number: metadata.number, issuedIdentifier: issue.issuedIdentifier }]),
     db.select({ ...taskStateRunColumns, pullRequest: runPublications.pullRequest,

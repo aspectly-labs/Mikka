@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { balancePoints, HOSTED_STATES, hostedRefusal, refusalOffer, type HostedUsage } from './hosted-usage'
+import { balancePoints, HOSTED_STATES, hostedRefusal } from './hosted-usage'
 
 test('finds the hosted refusal code in a failed turn', () => {
   for (const state of HOSTED_STATES.filter(state => state !== 'ready')) assert.equal(hostedRefusal(state), state)
@@ -16,34 +16,4 @@ test('shows the allowance and purchased points as one balance, 100 points per do
   assert.equal(balancePoints({ verified: true, free: 734_999, purchased: 2_000_000 }), 273)
   assert.equal(balancePoints({ verified: false, free: 0, purchased: -5 }), 0)
   assert.equal(balancePoints({ verified: true, free: 0, plan: 2_340_000, purchased: 10_000 }), 235)
-})
-
-test('the refusal line offers only what the person\'s state allows', () => {
-  const usage = (over: Partial<HostedUsage>): HostedUsage => ({ state: 'points_exhausted', balance: { verified: false, free: 0, purchased: 0 }, personal: true, subscribed: false, ...over })
-  // Out of Mikka 额度 in a personal workspace: 充值 (and 选择套餐) and 连接订阅; no card verification any more.
-  assert.deepEqual(refusalOffer('points_exhausted', usage({})), { transient: false, billing: false, card: false, connect: true, topUp: true })
-  assert.deepEqual(refusalOffer('verification_required', usage({})), { transient: false, billing: false, card: false, connect: true, topUp: true })
-  assert.deepEqual(refusalOffer('free_allowance_used', usage({})), { transient: false, billing: false, card: false, connect: true, topUp: true })
-  // A team: 打开计费, even with a subscription connected, since retrying would not help.
-  assert.deepEqual(refusalOffer('points_exhausted', usage({ personal: false, subscribed: true })), { transient: false, billing: true, card: false, connect: false, topUp: false })
-  assert.deepEqual(refusalOffer('usage_in_progress', usage({ personal: false })), { transient: true, billing: false, card: false, connect: false, topUp: false })
-  // A subscription connected: still out of credits, with 改用我的订阅 offered by the card.
-  assert.deepEqual(refusalOffer('points_exhausted', usage({ subscribed: true })), { transient: false, billing: false, card: false, connect: false, topUp: true })
-  assert.deepEqual(refusalOffer('platform_paused', usage({})), { transient: false, billing: false, card: false, connect: true, topUp: false })
-  assert.deepEqual(refusalOffer('usage_in_progress', usage({})), { transient: true, billing: false, card: false, connect: false, topUp: false })
-  // Before the state is read, nothing is offered that may turn out wrong.
-  assert.deepEqual(refusalOffer('points_exhausted', null), { transient: false, billing: false, card: false, connect: false, topUp: false })
-  assert.deepEqual(refusalOffer('usage_budget_exhausted', usage({})), { transient: false, billing: true, card: false, connect: false, topUp: false })
-})
-
-test('a refused turn moves to the person\'s own subscription: the first in the menu\'s order', async () => {
-  const { ownSubscriptionOption } = await import('../bot-model-menu-view')
-  const option = (id: string, provider: string) => ({ id, modelId: id, provider })
-  assert.equal(ownSubscriptionOption({ groups: [{ kind: 'hosted', options: [option('h', 'mikka')] }, { kind: 'shared', provider: 'claude', owner: '林二', options: [option('s', 'claude')] }] }), null, 'a teammate\'s shared subscription is not the person\'s own')
-  assert.equal(ownSubscriptionOption({ groups: [{ kind: 'subscription', provider: 'claude', owner: '林二', credentialLabel: '林二', options: [option('s', 'claude')] }] }), null, 'a shared subscription group cannot become an own-account recovery option')
-  assert.deepEqual(ownSubscriptionOption({ groups: [
-    { kind: 'hosted', options: [option('h', 'mikka')] },
-    { kind: 'subscription', provider: 'claude', plan: 'Max', options: [option('opus', 'claude'), option('sonnet', 'claude')] },
-    { kind: 'subscription', provider: 'codex', plan: 'Pro', options: [option('gpt', 'codex')] },
-  ] }), { option: 'opus', provider: 'claude', plan: 'Max' })
 })

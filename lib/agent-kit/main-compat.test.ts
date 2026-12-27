@@ -3,6 +3,7 @@ import {randomUUID} from 'node:crypto'
 import {afterEach, before, beforeEach, mock, test} from 'node:test'
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
+import { cloudCheckout, cloudRunInsert, cloudWorkThread, queueSql, type QueueQuery } from '../../tests/support/cloud-queue-sql'
 import type { PoolClient } from 'pg'
 import {defaultRunPolicy} from '@mikka/protocol/agent-policy'
 import {REPO_ORIGIN_HEADER, CUSTOM_TASK_BRANCH_HEADER, RUN_CREDENTIALS_HEADER} from '@mikka/protocol/device'
@@ -69,7 +70,7 @@ stub('../device-route.ts',{withDeviceRoute:<T>(handler:T)=>handler})
 stub('../device-session.ts',{deviceSessionHeld:async()=>true})
 let selectIndex=0
 let mismatch: string|undefined
-let currentRun: {id:string;userId:string;workspaceId:string|null;agentId:string;deviceId:string;deviceRepoId:string;issueId:string;baseBranch:null;kind:string;prompt:string;agentDefinition:ReturnType<typeof frozen>|null;status:string;stopRequestedAt:Date|null;leaseExpiresAt:Date|null}
+let currentRun: {id:string;threadId:string|null;userId:string;workspaceId:string|null;agentId:string;deviceId:string;deviceRepoId:string;issueId:string;baseBranch:null;kind:string;prompt:string;agentDefinition:ReturnType<typeof frozen>|null;status:string;stopRequestedAt:Date|null;leaseExpiresAt:Date|null}
 let requestedRunId=randomUUID()
 let stopDuringToken=false,revokeDuringToken=false,memberActive=true,memberLease=false,applicationLease=false
 let repositoryDenied=false
@@ -80,7 +81,7 @@ const tableName=(value:Record<symbol,unknown>)=>String(value[Object.getOwnProper
 const issueFixture=()=>({id:issueId,userId:owner,workspaceId:mismatch==='issue-workspace'?otherWorkspace:workspace,ownershipState:mismatch==='unresolved-issue'?'unresolved':'bound',scope:'personal',content:{type:'doc'}})
 const tx={select(){let table='';const query={from(value:Record<symbol,unknown>){table=tableName(value);return query},innerJoin(){return query},where(){return query},async for(){lockOrder.push(table);if(table==='issues')return [issueFixture()];if(table==='agent_runs')return [{run:{...currentRun},enabled:true}];throw new Error(`Unexpected claim response lock: ${table}`)}};return query}}
 const db={select:()=>{let table='';const query={from(value:Record<symbol,unknown>){table=tableName(value);return query},where(){return query},async limit(){
- if(selectIndex++===0)currentRun={id:requestedRunId,userId:mismatch==='run'?'other-owner':owner,workspaceId:mismatch==='unresolved-run'?null:mismatch==='run-workspace'?otherWorkspace:workspace,agentId,deviceId,deviceRepoId:repoId,issueId,baseBranch:null,kind:'implement',prompt:'task',agentDefinition:definition,status:'queued',stopRequestedAt:null,leaseExpiresAt:null}
+ if(selectIndex++===0)currentRun={id:requestedRunId,threadId:mismatch==='unbound'?null:randomUUID(),userId:mismatch==='run'?'other-owner':owner,workspaceId:mismatch==='unresolved-run'?null:mismatch==='run-workspace'?otherWorkspace:workspace,agentId,deviceId,deviceRepoId:repoId,issueId,baseBranch:null,kind:'implement',prompt:'task',agentDefinition:definition,status:'queued',stopRequestedAt:null,leaseExpiresAt:null}
  if(table==='agent_runs')return [{...currentRun}]
  if(table==='agents')return [{id:agentId,userId:mismatch==='agent'?'other-owner':owner,deviceId:randomUUID(),harness:'claude_code'}]
  if(table==='device_repos')return [{id:repoId,userId:mismatch==='repo'?'other-owner':owner,deviceId:mismatch==='device'?randomUUID():deviceId,baseBranch:'main',repoPath:mismatch==='legacy-key'?'github.com/example/repo':'v2/github.com/example/repo',remoteUrl:mismatch==='repo-url'?'https://github.com:8443/example/repo.git':'https://github.com/example/repo.git'}]
@@ -200,10 +201,9 @@ stub('../db/index.ts',{
  },
  async query(raw:string,args:unknown[]=[]){
   const sql=compactSql(raw)
-  assert.ok(sql.includes('WITH RECURSIVE')&&sql.includes('agent_runs'),`Unexpected claim pool query: ${sql}`)
-  assert.equal(args[0],requestedRunId);assert.equal(args[1],owner)
-  const now=new Date()
-  return {rows:[{depthExceeded:false,rootRunId:requestedRunId,runId:requestedRunId,status:currentRun.status,outcome:null,pauseReason:null,failureDetails:null,stopRequestedAt:currentRun.stopRequestedAt??null,createdAt:now,finishedAt:null,factoryStage:null,rootCreatedAt:now}]}
+  assert.ok(sql.includes('agent_runs') && sql.endsWith('SELECT root FROM assigned WHERE id=$1::uuid'), `Unexpected claim pool query: ${sql}`)
+  assert.deepEqual(args,[requestedRunId,owner])
+  return {rows:mismatch==='missing-root'?[]:[{root:requestedRunId}]}
  }},
  withDatabaseClient:async<T>(client:typeof applicationClient,operation:()=>Promise<T>)=>{
   assert.equal(client,applicationClient)
@@ -276,11 +276,13 @@ const assertCliPolicy=(body:{policy:ReturnType<typeof defaultRunPolicy>;policyRe
 const queueRepository={repoPath:'v2/gitlab.com/example/repo',remoteUrl:'https://gitlab.com/example/repo.git',baseBranch:'main'}
 function cloudQueueFixture(instructions='Review',priorRun?:Record<string,unknown>) {
  const calls:{sql:string;args:unknown[]}[]=[]
+ const thread=cloudWorkThread({botId,workspaceId:workspace,ownerId:owner,issueId,environmentId:randomUUID()})
+ let insertedDefinition:string|undefined
  let connected=false,transactionOpen=false,insertedRunId:string|undefined,connections=0,releases=0
  const client={
   release(){assert.equal(connected,true);assert.equal(transactionOpen,false);connected=false;releases++},
-  async query(raw:string,args:unknown[]=[]){
-   const sql=compactSql(raw);calls.push({sql:raw,args})
+  async query(raw:QueueQuery,args:unknown[]=[]){
+   const sql=compactSql(queueSql(raw));calls.push({sql:queueSql(raw),args})
    assert.equal(scheduledAfter.length,0,'a queue write cannot schedule response work before its COMMIT')
    assert.equal(connected,true);assert.equal(memberLease,true);requireResourceLease(owner,workspace)
    if(sql==='BEGIN'){assert.deepEqual(args,[]);assert.equal(transactionOpen,false);transactionOpen=true;return {...fixtureRows([]),command:sql}}
@@ -291,23 +293,20 @@ function cloudQueueFixture(instructions='Review',priorRun?:Record<string,unknown
     assert.ok(args[0]===`computer-policy:${workspace}`||(priorRun&&typeof args[0]==='string'&&/^computer-task:[0-9a-f]{64}$/.test(args[0])))
     return fixtureRows([])
    }
-   if(sql===compactSql(`SELECT m."deviceId",a.instructions,a.harness,repo."baseBranch" FROM bots b
+   if(sql===compactSql(`SELECT m."deviceId",a.instructions,a.harness,repo."baseBranch",repo."repoPath",repo."remoteUrl" FROM "bots" b
     JOIN bot_desktops desktop ON desktop."botId"=b.id AND desktop."ownerId"=b."ownerId" AND desktop."workspaceId"=b."workspaceId"
     JOIN cloud_machines m ON m."workspaceId"=b."workspaceId" AND m."ownerId"=b."ownerId"
-    JOIN devices dev ON dev.id=m."deviceId" AND dev."ownerId"=b."ownerId" AND dev.kind='cloud' AND dev.enabled=true
-    JOIN agents a ON a.id=$4 AND a."userId"=b."ownerId" AND a."deviceId"=dev.id
+    JOIN "devices" dev ON dev.id=m."deviceId" AND dev."ownerId"=b."ownerId" AND dev.kind='cloud' AND dev.enabled=true
+    JOIN "agents" a ON a.id=$1 AND a."userId"=b."ownerId" AND a."deviceId"=dev.id
     JOIN bot_cloud_runtimes runtime ON runtime."botId"=b.id AND runtime."ownerId"=b."ownerId" AND runtime."workspaceId"=b."workspaceId"
       AND runtime."agentId"=a.id AND runtime.harness=a.harness
-    JOIN device_repos repo ON repo.id=$5 AND repo."deviceId"=dev.id AND repo."userId"=b."ownerId"
-    WHERE b.id=$1 AND b."ownerId"=$2 AND b."workspaceId"=$3 AND b."archivedAt" IS NULL
+    JOIN "device_repos" repo ON repo.id=$2 AND repo."deviceId"=dev.id AND repo."userId"=b."ownerId"
+    WHERE ("b"."id" = $3 and "b"."ownerId" = $4 and "b"."workspaceId" = $5 and "b"."archivedAt" is null)
       AND (repo."remoteUrl" IS NOT NULL OR repo.id=runtime."repoId")
       AND (repo."remoteUrl" IS NOT NULL OR NOT EXISTS (SELECT 1 FROM workspace_computer_policies p WHERE p."workspaceId"=b."workspaceId" AND p.permission='deny'))
     FOR SHARE OF b,desktop,m,dev,a,runtime,repo`)){
-    assert.deepEqual(args,[botId,owner,workspace,agentId,repoId])
-    return fixtureRows([{deviceId,instructions,harness:'codex',baseBranch:queueRepository.baseBranch}])
-   }
-   if(sql==='SELECT "repoPath","remoteUrl" FROM device_repos WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3 FOR SHARE'){
-    assert.deepEqual(args,[repoId,owner,deviceId]);return fixtureRows([{...queueRepository}])
+    assert.deepEqual(args,[agentId,repoId,botId,owner,workspace])
+    return fixtureRows([{deviceId,instructions,harness:'codex',...queueRepository}])
    }
    if(sql===compactSql(`SELECT r."userId",r."issueId",r."agentId",r."deviceId",r."deviceRepoId",r.prompt,r."agentDefinition",r."dispatchFingerprint",r."botId" AS "runBotId",b."botId",b."workspaceId"
         FROM agent_runs r LEFT JOIN computer_run_bindings b ON b."runId"=r.id WHERE r.id=$1`)){
@@ -323,19 +322,16 @@ function cloudQueueFixture(instructions='Review',priorRun?:Record<string,unknown
     assert.equal(args[0],owner);return fixtureRows([])
    }
    const identity=identityFixtureQuery(sql,args);if(identity)return identity
-   if(sql==='SELECT 1 FROM device_repos WHERE id=$1 AND "userId"=$2 AND "repoPath" LIKE \'v2/github.com/%\''){
-    assert.deepEqual(args,[repoId,owner]);assert.equal(queueRepository.repoPath.startsWith('v2/github.com/'),false)
-    return fixtureRows([])
-   }
-   if(sql===compactSql(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","dispatchFingerprint","promptTaskStart","promptTaskLength","workspaceId",origin,"originRef")
-      VALUES ($1,$2,$3,$4,$5,$6,'queued','implement',$7,$8,$9,$10,$11,0,$12,$13,$14,$15)`)){
-    assert.equal(insertedRunId,undefined);assert.equal(args.length,15);assert.match(String(args[0]),/^[0-9a-f-]{36}$/)
-    assert.deepEqual(args.slice(1,7),[owner,issueId,agentId,deviceId,repoId,queueRepository.baseBranch])
-    assert.equal(args[8],botId);assert.equal(args[12],workspace)
-    // M0 provenance rides on the same insert; these fixtures name no entry, so the
-    // helper default applies and no ref is written.
-    assert.equal(args[13],'web');assert.equal(args[14],null)
-    insertedRunId=String(args[0]);return fixtureRows([])
+   const work=thread.query(raw,args)
+   if(work)return work
+   const run=cloudRunInsert(sql,args,thread.id)
+   if(run){
+    assert.equal(insertedRunId,undefined);assert.equal(args.length,20);assert.match(String(run.id),/^[0-9a-f-]{36}$/)
+    assert.deepEqual([run.userId,run.issueId,run.agentId,run.deviceId,run.deviceRepoId,run.baseBranch],[owner,issueId,agentId,deviceId,repoId,queueRepository.baseBranch])
+    assert.equal(run.botId,botId);assert.equal(run.workspaceId,workspace);assert.equal(run.promptTaskStart,0)
+    assert.ok(typeof run.agentDefinition==='string')
+    insertedDefinition=run.agentDefinition
+    insertedRunId=String(run.id);return {rows:[],rowCount:1}
    }
    if(sql.includes('FROM workspace_setting_values') && sql.includes('FROM personal_setting_values')){
     assert.deepEqual(args,[workspace,'newWorkVisibility','allowPrivateNewWork',owner,workspace,'newWorkVisibility','allowPrivateNewWork'])
@@ -358,22 +354,12 @@ function cloudQueueFixture(instructions='Review',priorRun?:Record<string,unknown
  observeCommitEffects(client as unknown as PoolClient)
  const pool={
   connect:async()=>{assert.equal(connected,false);assert.equal(memberLease,true);requireResourceLease(owner,workspace);connected=true;connections++;return client},
-  query:async(raw:string,args:unknown[])=>{
-   calls.push({sql:raw,args});assert.equal(memberLease,false);assert.equal(connected,false)
-   assert.equal(compactSql(raw),compactSql(`SELECT repo."repoPath",repo."remoteUrl",a.harness,
-        CASE WHEN source.id IS NULL OR ($7::boolean AND source."agentDefinition"#>>'{projectExecution,environment,chosen}' IS DISTINCT FROM 'true') THEN repo."baseBranch"
-          WHEN source."agentDefinition"->'projectExecution' IS NOT NULL THEN source."agentDefinition"->'projectExecution'->>'baseBranch'
-          ELSE source."baseBranch" END AS "baseBranch",
-        CASE WHEN source."agentDefinition"#>>'{projectExecution,environment,chosen}'='true' THEN source."agentDefinition"#>>'{projectExecution,environment,id}' END AS "chosenEnvironmentId"
-      FROM device_repos repo JOIN agents a ON a.id=$2 AND a."userId"=$3
-      JOIN issues i ON i.id=$4 AND i."workspaceId"=$5 AND i."ownershipState"='bound'
-      LEFT JOIN agent_runs source ON source.id=$6 AND source."userId"=$3 AND source."issueId"=i.id AND source."workspaceId"=i."workspaceId"
-      WHERE repo.id=$1 AND repo."userId"=$3`))
-   assert.deepEqual(args,[repoId,agentId,owner,issueId,workspace,null,false])
-   return fixtureRows([{...queueRepository,harness:'codex'}])
+  query:async(raw:QueueQuery,args:unknown[])=>{
+   calls.push({sql:queueSql(raw),args});assert.equal(memberLease,false);assert.equal(connected,false)
+   return cloudCheckout(raw,args,{owner,workspaceId:workspace,issueId,agentId,repoId,repository:queueRepository,harness:'codex'})
   },
  } as unknown as Parameters<typeof queue>[0]
- return {pool,calls,assertClosed(){assert.equal(connected,false);assert.equal(transactionOpen,false);assert.equal(connections,releases)},connections:()=>connections}
+ return {pool,calls,snapshot:()=>JSON.parse(insertedDefinition!),assertClosed(){assert.equal(connected,false);assert.equal(transactionOpen,false);assert.equal(connections,releases)},connections:()=>connections}
 }
 test('local claim uses frozen harness and exact subscription despite Agent edits',async()=>{
  definition={...frozen(),model:'frozen-model',cliModelSelection:'explicit'}
@@ -438,6 +424,17 @@ test('local and cloud claim responses withhold secrets when owner membership is 
   assert.deepEqual(resourceReads,['policy','project']);assert.equal(memberLease,false)
  }
 })
+test('claim rejects unbound runs and runs without a valid root before issuing credentials',async()=>{
+ for(const hosted of [true,false])for(const target of ['unbound','missing-root']){
+  cloud=hosted; mismatch=target; selectIndex=0
+  const response=await request()
+  assert.equal(response.status,409)
+  assert.deepEqual(await response.json(),{error:'Run ownership unavailable.'})
+  assert.equal(claimed.mock.callCount(),0)
+  assert.equal(cloudClaimed.mock.callCount(),0)
+  assert.equal(prepared.mock.callCount(),0)
+ }
+})
 test('claim responses require a resolved run tenant and the same bound issue tenant',async()=>{
  for(const target of ['unresolved-run','run-workspace','issue-workspace','unresolved-issue']){mismatch=target;selectIndex=0;const response=await request();assert.equal(response.status,409,target);const text=await response.text();for(const field of ['prompt','synthetic-only','subscriptionBinding'])assert.equal(text.includes(field),false,`${target}: ${field}`)}
 })
@@ -458,7 +455,8 @@ test('cloud queue captures exact worker and parent snapshot in the same transact
  const fixture=cloudQueueFixture('Cloud review'),{calls}=fixture
  const parent={id:randomUUID(),status:'running' as const,snapshot:makeSnapshot(randomUUID(),2,DEFAULT_AGENT_DEFINITION,'HOST',{harness:'codex',model:null})}
  await queue(fixture.pool,{userId:owner,workspaceId:workspace},{botId,issueId,agentId,deviceRepoId:repoId,title:'Review',body:'synthetic',model:binding.modelId,execution:parent})
- const insert=calls.find(c=>c.sql.startsWith('INSERT INTO agent_runs'))!;const snapshot=JSON.parse(insert.args[9] as string);assert.equal(snapshot.harness,'codex');assert.equal(snapshot.subscription.bindingId,binding.id);assert.equal(snapshot.parent.executionId,parent.id);assert.equal(calls.at(-1)!.sql,'COMMIT');assert.ok(calls.some(c=>c.sql.startsWith('INSERT INTO computer_run_bindings')))
+ const snapshot=fixture.snapshot();assert.equal(snapshot.harness,'codex');assert.equal(snapshot.subscription.bindingId,binding.id);assert.equal(snapshot.parent.executionId,parent.id);assert.equal(calls.at(-1)!.sql,'COMMIT');assert.ok(calls.some(c=>c.sql.startsWith('INSERT INTO computer_run_bindings')))
+ assert.equal(snapshot.repositoryAdmission,undefined,'GitLab tasks do not acquire GitHub publication authority')
  assert.deepEqual(snapshot.projectExecution,{version:1,workspaceId:workspace,projectId:null,projectRevision:null,policyRevision:0,repositoryKey:queueRepository.repoPath,baseBranch:queueRepository.baseBranch,environment:null})
  assert.deepEqual(resourceReads,['policy','project']);fixture.assertClosed()
  assert.ok(scheduledAfter.length>0,'the committed queue reaches the real response scheduler')
@@ -470,7 +468,7 @@ test('with versioned definitions off, a cloud run still freezes its Agent and cr
  process.env.MIKKA_AGENT_KIT='0'
  const fixture=cloudQueueFixture(),{calls}=fixture
  await queue(fixture.pool,{userId:owner,workspaceId:workspace},{botId,issueId,agentId,deviceRepoId:repoId,title:'Review',body:'',model:binding.modelId})
- const insert=calls.find(c=>c.sql.startsWith('INSERT INTO agent_runs'))!;const snapshot=JSON.parse(insert.args[9] as string)
+ const snapshot=fixture.snapshot()
  assert.equal(snapshot.harness,'codex');assert.equal(snapshot.subscription.bindingId,binding.id);assert.equal(calls.at(-1)!.sql,'COMMIT');fixture.assertClosed()
 })
 // The hosted runner starts a subscription run only on that subscription's own model: a cloud subscription run
@@ -483,8 +481,7 @@ test('a cloud subscription run must name its model explicitly with versioned def
  }
  assert.equal(calls.length,0,'nothing is read or written for a run without its model')
  await queue(pool,{userId:owner,workspaceId:workspace},{botId,issueId,agentId,deviceRepoId:repoId,title:'Review',body:'',model:binding.modelId})
- const insert=calls.find(call=>call.sql.startsWith('INSERT INTO agent_runs'))!
- const snapshot=JSON.parse(insert.args[9] as string)
+ const snapshot=fixture.snapshot()
  assert.equal(snapshot.cliModelSelection,'explicit');assert.equal(snapshot.model,binding.modelId);assert.equal(snapshot.subscription.modelId,binding.modelId)
  assert.equal(snapshot.subscription.bindingId,binding.id);assert.equal(calls.at(-1)!.sql,'COMMIT');fixture.assertClosed()
 })
@@ -492,7 +489,7 @@ test('cloud request replay cannot substitute another parent execution',async()=>
  const fixture=cloudQueueFixture('Review',{userId:owner,issueId,agentId,deviceId,deviceRepoId:repoId,runBotId:botId,botId,workspaceId:workspace,prompt:runPrompt('Review','','Review'),agentDefinition:{harness:'codex',parent:{executionId:randomUUID()}}})
  const parent={id:randomUUID(),status:'running' as const,snapshot:makeSnapshot(randomUUID(),2,DEFAULT_AGENT_DEFINITION,'HOST',{harness:'codex',model:null})}
  await assert.rejects(queue(fixture.pool,{userId:owner,workspaceId:workspace},{botId,issueId,agentId,deviceRepoId:repoId,title:'Review',body:'',model:binding.modelId,execution:parent,idempotencyKey:'same-call'}),/Task request changed/)
- assert.equal(fixture.calls.some(call=>call.sql.startsWith('INSERT INTO ')),false);assert.equal(fixture.calls.at(-1)?.sql,'ROLLBACK');fixture.assertClosed()
+ assert.equal(fixture.calls.some(call=>/^insert into /i.test(call.sql)),false);assert.equal(fixture.calls.at(-1)?.sql,'ROLLBACK');fixture.assertClosed()
  assert.equal(scheduledAfter.length,0,'a refused queue schedules no response work')
 })
 

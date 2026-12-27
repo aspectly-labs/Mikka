@@ -1,8 +1,7 @@
-import { and, desc, eq, gt, inArray, isNull, or, sql } from 'drizzle-orm'
+import { and, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
-import { agentRuns, agents, conversationMembers, coordinatorBots, coordinatorSessions, devices, bots, conversations, groupTurns } from '@/lib/db/schema'
+import { agentRuns, agents, conversationMembers, coordinatorSessions, devices, bots, conversations, groupTurns } from '@/lib/db/schema'
 import type * as schema from '@/lib/db/schema'
-import { coordinatorLeaseActive } from '@/lib/coordinator/lease'
 import { deviceSessionOpen } from './device-presence'
 import { WORKING_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { runBotName } from '@/lib/run-bot-name'
@@ -25,7 +24,6 @@ export type ActiveAgent = {
   shape?: string
 }
 
-export const COORDINATOR_NAME = 'Coordinator'
 
 type Database = NodePgDatabase<typeof schema>
 type ActiveRunRow = { agentId: string; name: string; runId: string; issueId: string | null; status: string; startedAt: Date }
@@ -91,46 +89,53 @@ export async function listActiveAgents(database: Database, userId: string, now =
   const botIds = members?.bots ?? []
   if (members && !agentIds.length && !botIds.length) return []
   const startedAt = sql<Date>`coalesce(${agentRuns.startedAt}, ${agentRuns.createdAt})`.mapWith(agentRuns.createdAt)
-  const [rows, [session], workingBots] = await Promise.all([
+  const [rows, chatBots, groupActors] = await Promise.all([
     members && !agentIds.length ? [] :
     database.select({ agentId: agents.id, name: runBotName, runId: agentRuns.id, issueId: agentRuns.issueId, status: agentRuns.status, startedAt })
       .from(agentRuns)
       .innerJoin(agents, and(eq(agents.id, agentRuns.agentId), eq(agents.userId, userId), members ? inArray(agents.id, agentIds) : undefined))
       .leftJoin(devices, and(eq(devices.id, agentRuns.deviceId), eq(devices.ownerId, userId)))
       .where(and(
-        eq(agentRuns.userId, userId),
+        eq(agentRuns.userId, userId), ne(agentRuns.kind, 'group_chat'),
         // Token-bound readers must not project runs from another workspace.
         workspaceId ? eq(agentRuns.workspaceId, workspaceId) : undefined,
         inArray(agentRuns.status, [...WORKING_RUN_STATUSES]),
         or(gt(agentRuns.leaseExpiresAt, now), and(isNull(agentRuns.leaseExpiresAt), deviceSessionOpen)),
       )),
-    // The Coordinator's chat is its bot row's (coordinator_bots).
-    database.select({ botId: coordinatorBots.botId, leaseHolder: coordinatorSessions.leaseHolder, leaseUntil: coordinatorSessions.leaseUntil, updatedAt: coordinatorSessions.updatedAt })
-      .from(coordinatorSessions).innerJoin(coordinatorBots, and(eq(coordinatorBots.botId, coordinatorSessions.botId), eq(coordinatorBots.ownerId, userId), workspaceId ? eq(coordinatorBots.workspaceId, workspaceId) : undefined, members ? inArray(coordinatorBots.botId, botIds) : undefined))
-      .where(eq(coordinatorSessions.userId, userId)).orderBy(desc(coordinatorSessions.updatedAt)).limit(1),
-    members && !botIds.length ? [] :
-    database.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, startedAt: groupTurns.updatedAt })
+    // Personal chat activity is not a group turn; a group only reports work in that conversation.
+    conversationId ? [] : database.select({ id: bots.id, name: bots.name, color: bots.color, shape: bots.shape, startedAt: coordinatorSessions.updatedAt })
+      .from(coordinatorSessions).innerJoin(bots, and(eq(bots.id, coordinatorSessions.botId), eq(bots.ownerId, userId),
+        workspaceId ? eq(bots.workspaceId, workspaceId) : undefined, isNull(bots.archivedAt)))
+      .where(and(eq(coordinatorSessions.userId, userId), isNotNull(coordinatorSessions.leaseHolder), gt(coordinatorSessions.leaseUntil, now))),
+    database.select({ botId: bots.id, botName: bots.name, color: bots.color, shape: bots.shape, agentId: agents.id, agentName: agents.name, startedAt: groupTurns.updatedAt })
       .from(groupTurns)
       .innerJoin(conversations, and(eq(conversations.id, groupTurns.conversationId), eq(conversations.createdBy, userId)))
-      .innerJoin(bots, and(eq(bots.id, groupTurns.botId), eq(bots.ownerId, userId), eq(bots.workspaceId, conversations.workspaceId), members ? inArray(bots.id, botIds) : undefined))
+      .leftJoin(bots, and(eq(bots.id, groupTurns.botId), eq(bots.ownerId, userId), eq(bots.workspaceId, conversations.workspaceId), members ? (botIds.length ? inArray(bots.id, botIds) : sql`false`) : undefined))
+      .leftJoin(agents, and(eq(agents.id, groupTurns.agentId), eq(agents.userId, userId), members ? (agentIds.length ? inArray(agents.id, agentIds) : sql`false`) : undefined))
       .where(and(
-        eq(groupTurns.status, 'running'),
-        gt(groupTurns.updatedAt, new Date(now.getTime() - 60_000)),
-        workspaceId ? eq(bots.workspaceId, workspaceId) : undefined,
-        // A member bot only counts when it is working in *this* group (#101):
-        // the roster filter limits who appears, not where the turn runs.
+        eq(groupTurns.status, 'running'), gt(groupTurns.updatedAt, new Date(now.getTime() - 60_000)),
+        workspaceId ? eq(conversations.workspaceId, workspaceId) : undefined,
+        // A member only counts when working in *this* group (#101): the roster filter limits who appears, not where the turn runs.
         conversationId ? eq(groupTurns.conversationId, conversationId) : undefined,
+        or(isNotNull(bots.id), isNotNull(agents.id)),
       )),
   ])
   const list = mergeAgentRuns(rows)
-  const byBot = new Map<string, typeof workingBots[number]>()
-  for (const row of workingBots) if (!byBot.has(row.id) || row.startedAt < byBot.get(row.id)!.startedAt) byBot.set(row.id, row)
-  for (const row of byBot.values()) list.push({ ...row, kind: 'bot', avatarUrl: null, startedAt: row.startedAt.toISOString(), state: 'working', runId: null, issueId: null })
-  if (coordinatorLeaseActive(session, now)) {
-    // coordinator_sessions has no turn start column yet, so startedAt uses updatedAt for now
-    // (bumped when a turn takes or renews the lease). Replace once a real start time is stored.
-    list.push({ id: session!.botId, kind: 'coordinator', name: COORDINATOR_NAME, avatarUrl: null, startedAt: session!.updatedAt.toISOString(), state: 'working', runId: null, issueId: null })
+  const byAgent = new Map(list.map(entry => [entry.id, entry]))
+  const byBot = new Map<string, typeof chatBots[number]>()
+  for (const row of chatBots) if (!byBot.has(row.id) || row.startedAt < byBot.get(row.id)!.startedAt) byBot.set(row.id, row)
+  for (const row of groupActors) {
+    if (row.botId) {
+      if (!byBot.has(row.botId) || row.startedAt < byBot.get(row.botId)!.startedAt)
+        byBot.set(row.botId, { id: row.botId, name: row.botName!, color: row.color!, shape: row.shape!, startedAt: row.startedAt })
+    } else if (row.agentId) {
+      const at = row.startedAt.toISOString(), existing = byAgent.get(row.agentId)
+      if (existing) { existing.state = 'working'; if (at < existing.startedAt) existing.startedAt = at }
+      else { const entry: ActiveAgent = { id: row.agentId, kind: 'agent', name: row.agentName!, avatarUrl: null, startedAt: at, state: 'working', runId: null, issueId: null }; byAgent.set(entry.id, entry); list.push(entry) }
+    }
   }
+  for (const row of byBot.values()) list.push({ ...row, kind: 'bot', avatarUrl: null, startedAt: row.startedAt.toISOString(), state: 'working', runId: null, issueId: null })
+
   return sortActiveAgents(list)
 }
 

@@ -10,6 +10,14 @@ const NOT_CHOSEN = { code: 'executionModelUnknown' }
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const scope = { ownerId: 'alice', botId: null, workspaceId: id(2) }
 const binding = { id: id(3), ownerId: 'alice', consumerId: id(1), workspaceId: id(2), connectionId: id(4), connectionRevision: 7, modelId: 'subscription-model', route: 'claude_cpa' }
+// A default route resolves to this real Bot; it never gets a model credential of its own.
+mock.module(new URL('./coordinator/coordinator-bot.ts', import.meta.url).href, { namedExports: {
+  chatBotId: async (ownerId: string, botId: string | null, workspaceId: string, options: unknown) => {
+    assert.equal(ownerId, scope.ownerId); assert.equal(workspaceId, scope.workspaceId)
+    assert.equal(botId, null); assert.deepEqual(options, { backfill: false })
+    return binding.consumerId
+  },
+} })
 let selected: string | undefined
 let available: { bindingId: string; provider?: string }[] = []
 let savedBinding: Pick<BotSubscriptionChoice, 'bindingId'> & Partial<BotSubscriptionChoice> | undefined
@@ -147,7 +155,7 @@ test('the Bot\'s saved effort is frozen with the turn\'s model, read once in the
   const frozen = await freezeBotModel({ ...scope, workspaceId: null }, noSubscription)
   assert.deepEqual(frozen, { harness: 'ai_sdk', model: CREDITS_MODEL, effort: 'high' })
   assert.equal(workspaceCalls, 1, 'the workspace is resolved once for the model and its effort')
-  assert.deepEqual(effortReads, [[{ ownerId: 'alice', workspaceId: id(2) }, null]])
+  assert.deepEqual(effortReads, [[{ ownerId: 'alice', workspaceId: id(2) }, binding.consumerId]])
 })
 
 test('a saved choice whose account is gone, with nothing bound, asks for a model instead of a silent default', async () => {
@@ -225,7 +233,8 @@ test('Coordinator still freezes an available or selected subscription with owner
     const frozen = await freezeBotModel(scope, dependencies)
     assert.equal(frozen.model, binding.modelId)
     assert.equal((frozen.modelSelection as { bindingId?: string } | undefined)?.bindingId, binding.id)
-    assert.equal(frozen.modelSelection?.coordinator, true)
+    assert.equal(frozen.modelSelection?.coordinator, undefined)
+    assert.equal(frozen.modelSelection?.consumerId, binding.consumerId)
     const foreign = { ...dependencies, service: () => ({ repository: {
       binding: async () => ({ ...binding, ownerId: 'other' }),
     } }) as unknown as SubscriptionService }
@@ -327,7 +336,7 @@ test('a saved subscription freezes its exact model without unrelated catalogue w
     connectionState = 'connected'
     const frozen = await freezeBotModel(scope, dependencies)
     assert.deepEqual(frozen, { harness: 'ai_sdk', model: modelId, modelSelection: {
-      coordinator: true, type: 'subscription', bindingId: current.id, ownerId: scope.ownerId,
+      type: 'subscription', bindingId: current.id, ownerId: scope.ownerId,
       consumerId: current.consumerId, workspaceId: scope.workspaceId, connectionId: current.connectionId,
       connectionRevision: 7, modelId, route,
     } })
@@ -361,7 +370,7 @@ test('a saved exhausted subscription retains its same-model quota fallback witho
     models: [binding.modelId], mine: true, name: 'Own fallback key' }]
   const frozen = await freezeBotModel(scope, noSubscription)
   assert.deepEqual(frozen, { harness: 'ai_sdk', model: binding.modelId, modelSelection: {
-    coordinator: true, type: 'api_key', keyId: id(9), ownerId: scope.ownerId,
+    consumerId: binding.consumerId, type: 'api_key', keyId: id(9), ownerId: scope.ownerId,
     workspaceId: scope.workspaceId, modelId: binding.modelId,
     afterQuota: { subscription: 'claude', plan: 'Max', keyProvider: 'deepseek', keyName: 'Own fallback key' },
   } })

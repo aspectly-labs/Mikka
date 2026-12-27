@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, dirname, resolve } from 'node:path'
+import yaml from 'js-yaml'
 
 function fixture(t) {
   const root=mkdtempSync(join(tmpdir(),'mikka-ci-trust-'))
@@ -48,8 +49,9 @@ test('first-introduction workflow runs trusted legacy inventory and forces full 
   f.git('add','.');f.git('commit','-qm','candidate adds selector')
   const event=join(f.root,'event.json'),output=join(f.root,'output'),summary=join(f.root,'summary')
   writeFileSync(event,JSON.stringify({pull_request:{base:{sha:base},head:{sha:f.git('rev-parse','HEAD')}}}))
-  const workflow=readFileSync('.github/workflows/ci-selection.yml','utf8')
-  const body=workflow.split('      - id: select\n')[1].split('        run: |\n')[1].split('\n').map(l=>l.slice(10)).join('\n')
+  const workflow=yaml.load(readFileSync('.github/workflows/ci-selection.yml','utf8'))
+  const body=workflow.jobs.select.steps.find(step=>step.id==='select')?.run
+  assert.equal(typeof body,'string')
   execFileSync('bash',['-e','-c',body],{cwd:f.root,env:{...f.env,GITHUB_EVENT_PATH:event,GITHUB_OUTPUT:output,GITHUB_STEP_SUMMARY:summary},stdio:'pipe'})
   const result=readFileSync(output,'utf8')
   for(const key of ['core','integration','source','daemon','desktop','analytics','db']) assert(result.includes(`${key}=true`))
@@ -113,19 +115,22 @@ test('authenticated batch PRs use merge-group lane selection while retaining the
   f.git('add', '.'); f.git('commit', '-qm', 'queue policy change')
   const head = f.git('rev-parse', 'HEAD')
   const repository = 'aspectly-labs/Mikka'
-  for (const [name, eventName, event, expected] of [
+  for (const [name, eventName, event, expected, policySha = base] of [
     ['batch', 'pull_request', { pull_request: { user: { login: 'mergify[bot]' }, base: { sha: base }, head: { sha: head, ref: 'mergify/merge-queue/main/batch-1', repo: { full_name: repository } } } }, true],
     ['ordinary PR', 'pull_request', { pull_request: { user: { login: 'alexj11324' }, base: { sha: base }, head: { sha: head, ref: 'mergify/merge-queue/main/batch-1', repo: { full_name: repository } } } }, false],
     ['merge group', 'merge_group', { merge_group: { base_sha: base, head_sha: head } }, true],
+    ['invalid policy SHA', 'merge_group', { merge_group: { base_sha: base, head_sha: head } }, true, 'invalid'],
   ]) {
     const eventPath = join(f.root, 'event.json'), result = join(f.root, 'selection.json')
     writeFileSync(eventPath, JSON.stringify(event))
     execFileSync(process.execPath, [resolve('scripts/ci/select.mjs')], { cwd: f.root, env: { ...f.env,
-      CI_CANDIDATE_ROOT: f.root, CI_SELECTION_FILE: result, CI_BASE: '', CI_HEAD: '', GITHUB_EVENT_NAME: eventName,
+      CI_CANDIDATE_ROOT: f.root, CI_SELECTION_FILE: result, CI_POLICY_SHA: policySha,
+      CI_BASE: '', CI_HEAD: '', GITHUB_EVENT_NAME: eventName,
       GITHUB_REPOSITORY: repository, GITHUB_EVENT_PATH: eventPath, GITHUB_OUTPUT: '', GITHUB_STEP_SUMMARY: '', NX_DAEMON: 'false' }, stdio: 'pipe' })
     const selection = JSON.parse(readFileSync(result, 'utf8'))
     assert.equal(selection.full, true, name)
     assert.equal(selection.desktop, expected, name)
     assert.deepEqual(selection.db_suites, ['test:fixture-db'], name)
+    assert.equal(selection.policy_sha, name === 'invalid policy SHA' ? undefined : base, name)
   }
 })

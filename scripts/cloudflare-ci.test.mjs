@@ -14,10 +14,10 @@ const githubApiEnvironment = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'alexj
 const env = githubApiEnvironment
 const context = sourceContext(env, publicSha, privateSha)
 const receipt = { version: 1, context, provider: context.provider, publicSha, privateSha, target: 'native-api', publication: 'none',
-  overlayCheckout: { repository: 'alexj11324/mikka-hosted-ui', requestedSha: privateSha, actualSha: privateSha },
+  overlayCheckout: { repository: 'aspectly-labs/Mikka-frontend', requestedSha: privateSha, actualSha: privateSha },
   stages: ['public-install', 'private-install', 'script-tests'].map(name => ({ name, exit: 0 })) }
 
-test('the native build belongs to the public checkout and pins the private overlay', () => {
+test('the native build belongs to the public checkout and pins the frontend checkout', () => {
   assert.equal(context.publicSha, publicSha)
   assert.equal(context.privateSha, privateSha)
   assert.throws(() => sourceContext({ ...env, GITHUB_SHA: privateSha }, publicSha, privateSha), /CI_PUBLIC_SOURCE_MISMATCH/)
@@ -130,8 +130,8 @@ test('API workflow keeps source qualification unprivileged and publication on th
   assert.ok(publish.includes('include-hidden-files: true'))
   assert.ok(!workflow.includes('WORKERS_CI'))
   const plan = sections['service-plan']
-  for (const condition of ["github.repository_id == '1427517699'", "github.actor_id == '183887963'",
-    "github.triggering_actor == 'alexj11324'", "github.event_name == 'push'", "github.ref == 'refs/heads/main'"])
+  for (const condition of ["github.repository_id == '1427517699'", "github.event_name == 'workflow_dispatch'",
+    "github.run_attempt == '1'", "inputs.overlay_sha == ''", "github.ref == 'refs/heads/main'"])
     assert.ok(plan.split('\n').find(line => line.trim().startsWith('if:')).includes(condition), condition)
   assert.ok(!plan.includes("github.event_name == 'pull_request'"), 'the protected environment rejects every PR ref, including the owner\'s')
   assert.ok(plan.includes('needs: source'))
@@ -142,7 +142,7 @@ test('API workflow keeps source qualification unprivileged and publication on th
   const build = sections['service-build']
   assert.ok(build.includes('needs: service-plan'))
   assert.ok(build.includes("if: needs.service-plan.outputs.changed == 'true'"))
-  assert.ok(build.includes("(matrix.service == 'api' || matrix.service == 'web') && secrets.HOSTED_UI_READ_KEY || ''"))
+  assert.doesNotMatch(workflow, /HOSTED_UI_READ_KEY|MIKKA_HOSTED_UI_GITHUB_OWNER/)
   assert.ok(build.includes('environment: cloudflare-runtime-release'))
   for (const step of ['Build and verify service', 'Publish immutable service image', 'Upload service artifact', 'Upload service cache receipt']) assert.ok(build.includes('name: ' + step), step)
   const qualification = sections['litellm-qualification']
@@ -180,7 +180,9 @@ test('the unified service producer retains the existing image qualification gate
   const build = await readFile(new URL('./release/service-build-ci.mjs', import.meta.url), 'utf8')
   for (const gate of ["run('node', ['--test', ...tests], 'TASK_TESTS')",
     "run('python3', ['cloudflare/task-sandbox/native-history.test.py'], 'TASK_HISTORY')",
-    "run('bash', ['scripts/release/verify-task-image.sh', tag], 'TASK_VERIFY')"]) assert.ok(build.includes(gate), gate)
+    "run('bash', ['scripts/release/verify-task-image.sh', tag], 'TASK_VERIFY')",
+    "run('node', ['--test', 'cloudflare/api/start.test.mjs', ...ingressTests], 'API_INGRESS_TESTS')",
+    "run('node', ['--test', ...webTests], 'WEB_TESTS')"]) assert.ok(build.includes(gate), gate)
   const eve = build.slice(build.indexOf('const sourceDirectory = await mkdtemp'), build.indexOf("await artifact('worker', 'workers/eve-runtime.mjs')"))
   for (const gate of [
     'await stageContext(sourceDirectory, input.files)',
@@ -188,13 +190,19 @@ test('the unified service producer retains the existing image qualification gate
     'command(bin, args, { cwd: sourceDirectory, env, stage })',
     "runEve('bash', ['scripts/build-cloudflare-eve-image.sh', '--independent'], 'EVE_OFFLINE_COMPILE')",
   ]) assert.ok(eve.includes(gate), gate)
-  for (const script of ['cloudflare/litellm/worker.test.mjs', 'deploy/litellm/offline-check.sh', 'deploy/litellm/conversion-check.sh']) assert.equal(build.split(script).length - 1, 2, 'new and cached images both qualify: ' + script)
+  assert.equal(build.split("'LITELLM_TESTS'").length - 1, 2, 'new and cached images both run every LiteLLM package contract test')
+  const qualification = build.slice(build.indexOf('async function qualifyCachedLiteLlm'))
+  assert.ok(qualification.indexOf('QUALIFICATION_INSTALL') !== -1 && qualification.indexOf('QUALIFICATION_INSTALL') < qualification.indexOf("'LITELLM_TESTS'"), 'cached qualification installs the root test closure before package tests')
+  for (const script of ['deploy/litellm/offline-check.sh', 'deploy/litellm/conversion-check.sh']) assert.equal(build.split(script).length - 1, 2, 'new and cached images both qualify: ' + script)
   const task = await readFile(new URL('./release/verify-task-image.sh', import.meta.url), 'utf8')
   for (const gate of ['--network none --cap-drop ALL --security-opt=no-new-privileges', '--user 1000:1000',
     'claude --version', 'codex --version', '--cap-add NET_ADMIN', 'review-guest-image.test.py',
     'guard.py prepare-cloudflare', 'guard.py verify', '0:1000:660', 'aiohttp.__version__']) assert.ok(task.includes(gate), gate)
   const conversion = await readFile(new URL('../deploy/litellm/conversion-check.sh', import.meta.url), 'utf8')
   assert.match(conversion, /grep -qx '# pass 13'\n[^\n]*grep -qx '# skipped 0'\n/)
+  const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.ok(manifest.scripts['test:model-gateway-litellm'].includes('cloudflare/litellm/compatibility-live.test.mjs'),
+    'the conversion proof must compose the owning LiteLLM live compatibility test')
   const candidate = await readFile(new URL('../.github/workflows/ci-merge-candidate.yml', import.meta.url), 'utf8')
   for (const name of ['cloudflare-eve-image.yml', 'cloudflare-task-sandbox.yml', 'cloudflare-litellm-image.yml']) {
     const workflow = await readFile(new URL('../.github/workflows/' + name, import.meta.url), 'utf8')
@@ -217,14 +225,11 @@ test('a transferred public workflow retains the repository and actor pins while 
   assert.throws(() => sourceContext({ ...transferred, GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF }, publicSha, privateSha), /CI_WORKFLOW_REQUIRED/)
 })
 
-test('private UI ownership can move independently of operations during the staged transfer', () => {
-  for (const privateOwner of ['', 'alexj11324', 'aspectly-labs']) {
-    for (const uiOwner of ['', 'alexj11324', 'aspectly-labs']) {
-      const env = { MIKKA_PRIVATE_GITHUB_OWNER: privateOwner, MIKKA_HOSTED_UI_GITHUB_OWNER: uiOwner }
-      assert.equal(privateMikkaRepository('mikka-hosted-ui', env), `${uiOwner || privateOwner || 'alexj11324'}/mikka-hosted-ui`)
-      assert.equal(privateMikkaRepository('mikka-cloud', env), `${privateOwner || 'alexj11324'}/mikka-cloud`)
-    }
+test('only the operations repository can be selected for private checkout', () => {
+  for (const owner of ['', 'alexj11324', 'aspectly-labs']) {
+    const env = { MIKKA_PRIVATE_GITHUB_OWNER: owner }
+    assert.equal(privateMikkaRepository('mikka-cloud', env), `${owner || 'alexj11324'}/mikka-cloud`)
+    assert.throws(() => privateMikkaRepository('mikka-hosted-ui', env), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
   }
-  assert.throws(() => privateMikkaRepository('mikka-hosted-ui', { MIKKA_HOSTED_UI_GITHUB_OWNER: 'foreign' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
-  assert.throws(() => privateMikkaRepository('mikka-cloud', { MIKKA_PRIVATE_GITHUB_OWNER: 'foreign', MIKKA_HOSTED_UI_GITHUB_OWNER: 'aspectly-labs' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
+  assert.throws(() => privateMikkaRepository('mikka-cloud', { MIKKA_PRIVATE_GITHUB_OWNER: 'foreign' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
 })

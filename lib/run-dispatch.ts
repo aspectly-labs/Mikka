@@ -10,7 +10,6 @@ import { notifyDeviceWork } from './device-gateway-notify'
 import { runListChanged } from './live/lists'
 import { runChanged } from './live/panels'
 import type { RunOrigin, RunOriginRef } from './run-origin'
-import { ensureWorkThreadForRun } from './threads/runtime-wiring'
 
 /** Reuse this key for retries of one logical dispatch, including after a lost response. */
 export const dispatchRequestKey = z.string().trim().min(1).max(200)
@@ -38,12 +37,12 @@ export function dispatchFingerprint(input: DispatchInput & DispatchCredential): 
 }
 
 /**
- * Called only after queueRun checks current issue, agent and repository access.
+ * Synthetic transaction fixtures only. Real queueRun admission lives in run-admission-store.
  * Locks and the request record live in the same transaction as the new run.
  * Lock order is always request key, then issue; unkeyed calls take only issue.
  */
 export async function insertRunOnce(database: Pick<typeof db, 'transaction'>, userId: string, input: DispatchInput,
-  brief: { deviceId: string; baseBranch: string; prompt: string; botId?:string|null; workspaceId?: string | null; threadId?: string | null; environmentId?: string | null; createWorkThread?: boolean; agentDefinition?:typeof agentRuns.$inferInsert.agentDefinition
+  brief: { deviceId: string; baseBranch: string; prompt: string; botId?: string | null
     /** Evidence-only entry provenance; this legacy path is host/tests only. */ origin?: RunOrigin; originRef?: RunOriginRef | null }): Promise<DispatchResult> {
   const result = await database.transaction(async tx => {
     const hash = input.requestKey ? dispatchFingerprint(input) : null
@@ -67,21 +66,9 @@ export async function insertRunOnce(database: Pick<typeof db, 'transaction'>, us
     await tx.insert(agentRuns).values({
       id: runId, userId, issueId: input.issueId, agentId: input.agentId, deviceId: brief.deviceId,
       deviceRepoId: input.deviceRepoId, status: 'queued', kind: 'implement', baseBranch: brief.baseBranch,
-      botId:brief.botId??null, agentDefinition:brief.agentDefinition??null, prompt: brief.prompt, dispatchKey: input.requestKey ?? null, dispatchFingerprint: hash,
+      botId: brief.botId ?? null, prompt: brief.prompt, dispatchKey: input.requestKey ?? null, dispatchFingerprint: hash,
       origin: brief.origin ?? 'factory', originRef: brief.originRef ?? null,
     })
-    if (brief.workspaceId && (brief.threadId || brief.createWorkThread)) {
-      await ensureWorkThreadForRun(tx, {
-        runId,
-        workspaceId: brief.workspaceId,
-        ownerId: userId,
-        threadId: brief.threadId ?? null,
-        botId: brief.botId ?? null,
-        environmentId: brief.environmentId ?? null,
-        issueId: input.issueId,
-        createIfMissing: brief.createWorkThread,
-      })
-    }
     await runListChanged(tx, runId)
     await runChanged(tx, runId)
     return { runId, status: 'queued' as const, replayed: false }

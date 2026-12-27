@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agentStretches, taskThreadRoots, canReadThread, projectIssueThreads, taskFreeThreadMembers, threadName, threadQuestionRunId, threadQuestionView, threadTime, withRunChain } from './issue-threads'
-import type { RunChain } from './run-chain'
+import { latestConversationRun, canReadThread, projectIssueThreads, threadName, threadQuestionRunId, threadQuestionView, withRunChain } from './issue-threads'
 import type { RunFailure } from '@mikka/protocol/run-failure'
+import type { RunChain } from './threads/read'
 
 const make = (id: string, userId = 'teammate', issueId = 'issue') => ({
   id, issueId, userId, status: 'running', prompt: 'Route group replies\nthen run e2e', report: { summary: 'Done' }, error: null,
@@ -81,7 +81,7 @@ test('the conversation and activity read the pause reason from the displayed att
   const [thread] = projectIssueThreads([root], 'issue', 'viewer', new Set(['viewer']))
   assert.equal(threadQuestionView(thread).pauseReason, 'quota_exhausted')
   const tail = { ...thread.attempts[0], runId: 'child', attempt: 2, pauseReason: 'human_control' as const, stopRequestedAt: null }
-  const resumed = withRunChain(thread, { rootRunId: 'root', latestRunId: 'child', attempts: [
+  const resumed = withRunChain(thread, { threadId: 'work', rootRunId: 'root', latestRunId: 'child', attempts: [
     { ...thread.attempts[0], stopRequestedAt: null }, tail,
   ] })
   assert.equal(threadQuestionView(resumed).pauseReason, 'human_control')
@@ -92,8 +92,8 @@ test('a resumed question is one thread: its run chain folds the continuation int
   const members = new Set(['viewer'])
   const origin = { ...make('origin', 'viewer'), status: 'succeeded', prompt: 'Speed up the home page', createdAt: new Date('2026-01-01T00:00:00Z') }
   const attempt = (runId: string, n: number, status: string, minute: number) => ({ runId, attempt: n, status, stopRequestedAt: null, createdAt: new Date(`2026-01-01T00:0${minute}:00Z`), finishedAt: null })
-  const chain = (status: string): RunChain => ({ rootRunId: 'origin', latestRunId: 'next', attempts: [attempt('origin', 1, 'succeeded', 0), attempt('next', 2, status, 5)] })
-  // The read path lists chain roots only (lib/run-chain.ts listIssueRunChains); the continuation is an attempt, not a row.
+  const chain = (status: string): RunChain => ({ threadId: 'work', rootRunId: 'origin', latestRunId: 'next', attempts: [attempt('origin', 1, 'succeeded', 0), attempt('next', 2, status, 5)] })
+  // The read path lists chain roots only (lib/threads/read.ts listIssueRunChains); the continuation is an attempt, not a row.
   const threads = projectIssueThreads([origin], 'issue', 'viewer', members).map(thread => withRunChain(thread, chain('queued')))
   assert.deepEqual(threads.map(thread => thread.id), ['origin'])
   assert.equal(threads[0].detail?.name, 'Speed up the home page')
@@ -123,7 +123,7 @@ test('a one-run thread is its own chain: the question is read on it once it ende
   assert.deepEqual([running.rootRunId, running.latestRunId, running.continuation], ['solo', 'solo', null])
   assert.equal(threadQuestionRunId(running), null)
   const [ended] = projectIssueThreads([{ ...make('solo', 'viewer'), status: 'stopped' }], 'issue', 'viewer', new Set(['viewer']))
-  assert.equal(threadQuestionRunId(withRunChain(ended, null)), 'solo')
+  assert.equal(threadQuestionRunId(ended), 'solo')
   assert.deepEqual(threadQuestionView({ ...ended, question: 'waiting' }), { question: 'waiting', waiting: true, status: 'stopped', outcome: null, runId: 'solo', stopping: false })
 })
 
@@ -152,7 +152,7 @@ test('a stale wake failure cannot replace a claimed continuation or an ordinary 
 test('opening the queued child directly keeps its blocked question wake recoverable', () => {
   const questionWake = { generation: '41500000-0000-4000-8000-000000000010', error: 'Original task machine unavailable' }
   const [child] = projectIssueThreads([{ ...make('child', 'viewer'), status: 'queued' }], 'issue', 'viewer', new Set(['viewer']))
-  const thread = withRunChain(child, { rootRunId: 'origin', latestRunId: 'child', attempts: [
+  const thread = withRunChain(child, { threadId: 'work', rootRunId: 'origin', latestRunId: 'child', attempts: [
     { runId: 'origin', attempt: 1, status: 'stopped', stopRequestedAt: null, createdAt: new Date(0), finishedAt: new Date(1) },
     { runId: 'child', attempt: 2, status: 'queued', stopRequestedAt: null, createdAt: new Date(2), finishedAt: null },
   ] })
@@ -169,26 +169,6 @@ test('a continuation without its origin in view never shows raw markdown as its 
   const [orphan] = projectIssueThreads([{ ...make('next', 'viewer'), prompt: '# Thread question abc' }], 'issue', 'viewer', new Set(['viewer']))
   assert.equal(orphan.detail?.name, 'Thread question abc')
   assert.equal(threadName('## **Ship** it', 'x'), 'Ship it')
-})
-
-test('a thread time is never in the future relative to now', () => {
-  const now = new Date('2026-01-01T00:00:00Z')
-  assert.equal(threadTime({ createdAt: new Date('2026-01-01T00:00:01Z'), finishedAt: null }, now).getTime(), now.getTime())
-  assert.equal(threadTime({ createdAt: new Date('2025-12-31T23:59:00Z'), finishedAt: null }, now).getTime(), new Date('2025-12-31T23:59:00Z').getTime())
-})
-
-test('a thread with no task: its owner reads it while an active member of its bot\'s workspace; nobody else does', () => {
-  const bot = (members: string[] | null) => ({ workspaceMemberIds: members })
-  // Owner, still an active member of the workspace of the bot that dispatched it.
-  assert.equal(canReadThread('owner', 'owner', taskFreeThreadMembers('owner', bot(['owner', 'teammate']))), true)
-  // A teammate in the same workspace sees no one else's thread (canReadThread, unchanged).
-  assert.equal(canReadThread('owner', 'teammate', taskFreeThreadMembers('owner', bot(['owner', 'teammate']))), false)
-  // The owner left the bot's workspace, or the workspace is gone: no one reads it.
-  assert.equal(canReadThread('owner', 'owner', taskFreeThreadMembers('owner', bot(['teammate']))), false)
-  assert.equal(canReadThread('owner', 'owner', taskFreeThreadMembers('owner', bot(null))), false)
-  // No bot dispatched it: its owner alone.
-  assert.equal(canReadThread('owner', 'owner', taskFreeThreadMembers('owner', null)), true)
-  assert.equal(canReadThread('owner', 'stranger', taskFreeThreadMembers('owner', null)), false)
 })
 
 test('a thread with no task projects as itself, and never into a task\'s list', () => {
@@ -208,11 +188,13 @@ test('thread lists expose only compact diagnostics, including the latest continu
   assert.equal(foreign.detail, null)
   assert.doesNotMatch(JSON.stringify(foreign), /private provider response|APIError/)
   const [own] = projectIssueThreads([{ ...make('root', 'viewer'), failureDetails: failure }], 'issue', 'viewer', members)
-  const chain: RunChain = { rootRunId: 'root', latestRunId: 'next', attempts: [
+  const chain: RunChain = { threadId: 'work', rootRunId: 'root', latestRunId: 'next', attempts: [
     { runId: 'root', attempt: 1, status: 'failed', failureDetails: failure, stopRequestedAt: null, createdAt: new Date(), finishedAt: new Date() },
     { runId: 'next', attempt: 2, status: 'failed', failureDetails: { ...failure, runId: 'next', code: 'run_quota_exceeded', category: 'quota' }, stopRequestedAt: null, createdAt: new Date(), finishedAt: new Date() },
   ] }
   const resumed = withRunChain(own, chain)
+  assert.equal(resumed.threadId, 'work')
+  assert.equal('threadId' in withRunChain(foreign, chain), false)
   assert.equal(resumed.failureDetails?.code, 'run_quota_exceeded')
   assert.equal(resumed.failureDetails?.runId, 'next')
   assert.doesNotMatch(JSON.stringify(resumed), /private provider response|APIError/)
@@ -220,51 +202,21 @@ test('thread lists expose only compact diagnostics, including the latest continu
   assert.equal(succeeding.failureDetails, null, 'a successful continuation does not retain the root failure')
 })
 
-test('agentStretches joins consecutive threads by one Agent, oldest first (2026-11-09-0045)', () => {
-  const t = (id: string, at: number, harness: string | null) => ({ id, createdAt: new Date(at), detail: harness ? { harness, agentId: `${harness}-agent` } : null })
-  const out = agentStretches([t('c', 3, 'codex'), t('a', 1, 'claude_code'), t('b', 2, 'claude_code'), t('d', 4, 'claude_code'), t('h1', 5, null), t('h2', 6, null)])
-  assert.deepEqual(out.map(s => [s.agent, s.first.id, s.last.id, s.ids]), [
-    ['claude_code', 'a', 'b', ['a', 'b']], ['codex', 'c', 'c', ['c']], ['claude_code', 'd', 'd', ['d']], [null, 'h1', 'h2', ['h1', 'h2']],
-  ])
-  assert.deepEqual(agentStretches([]), [])
-  // A Factory check by another Agent is its result card, not a switch.
-  const checks = agentStretches([{ ...t('i', 1, 'claude_code'), kind: 'implement' }, { ...t('r', 2, 'codex'), kind: 'acceptance' }, { ...t('v', 3, 'claude_code'), kind: 'review' }])
-  assert.deepEqual(checks.map(s => [s.agent, s.ids]), [['claude_code', ['i']]])
-})
-
-test('agentStretches does not merge distinct Agents that share a harness and Profile', () => {
-  const t = (id: string, at: number, agentId: string) => ({ id, createdAt: new Date(at), detail: { harness: 'codex', agentId, profile: null } })
-  const out = agentStretches([t('a', 1, 'agent-a'), t('b', 2, 'agent-b')])
-  assert.deepEqual(out.map(stretch => [stretch.agentId, stretch.ids]), [['agent-a', ['a']], ['agent-b', ['b']]])
-})
-
-test('agentStretches also splits where the custom Agent 配置 changes (2026-11-10)', () => {
-  const t = (id: string, at: number, profile: string | null) => ({ id, createdAt: new Date(at), detail: { harness: 'codex', profile: profile ? { id: profile } : null } })
-  const out = agentStretches([t('a', 1, null), t('b', 2, 'review'), t('c', 3, 'review'), t('d', 4, 'docs'), t('e', 5, null)])
-  assert.deepEqual(out.map(s => [s.profile, s.ids]), [[null, ['a']], ['review', ['b', 'c']], ['docs', ['d']], [null, ['e']]])
-})
-
-test('the newest visible conversational continuation owns replies even after a private run or a Factory check', () => {
-  const visible = new Set(['teammate', 'viewer'])
-  const [first] = projectIssueThreads([make('first', 'viewer')], 'issue', 'viewer', visible)
-  const [later] = projectIssueThreads([make('second', 'viewer')], 'issue', 'viewer', visible)
-  const [redacted] = projectIssueThreads([make('other')], 'issue', 'viewer', visible)
-  first.latestRunId = 'resumed'
-  first.attempts.push({ ...first.attempts[0], runId: 'resumed', createdAt: new Date('2026-01-03') })
-  later.createdAt = new Date('2026-01-02')
-  later.attempts[0].createdAt = later.createdAt
-  const review = { ...later, id: 'review', kind: 'acceptance', createdAt: new Date('2026-01-04') }
-  for (const list of [[redacted, later, review, first], [first, review, later, redacted]]) {
-    const { readable, reply } = taskThreadRoots(list)
-    assert.deepEqual(readable.map(run => run.id), ['first', 'second', 'review'])
-    assert.equal(reply?.latestRunId, 'resumed')
+test('the newest authorized continuation owns replies, never a Factory check or child run', () => {
+  const [redacted] = projectIssueThreads([make('other')], 'issue', 'viewer', new Set(['teammate', 'viewer']))
+  assert.equal(redacted.detail, null)
+  const earlier = { runId: 'second', createdAt: '2026-01-02' }
+  const resumed = { runId: 'resumed', createdAt: '2026-01-03', kind: 'implement' }
+  const excluded = [
+    { runId: 'review', createdAt: '2026-01-04', kind: 'acceptance' },
+    { runId: 'side', createdAt: '2026-01-05', threadRelation: 'side' },
+    { runId: 'child', createdAt: '2026-01-06', threadRelation: 'subagent' },
+  ]
+  assert.equal(latestConversationRun(excluded), null)
+  for (const runs of [[earlier, ...excluded, resumed], [resumed, ...excluded, earlier]]) {
+    assert.equal(latestConversationRun(runs), 'resumed')
   }
-  assert.equal(taskThreadRoots([review, redacted]).reply, null)
-
-  // Side and subagent child runs on a task must never hijack the main conversation reply target.
-  const side = { ...later, id: 'side-1', latestRunId: 'side-1', threadRelation: 'side' as const, createdAt: new Date('2026-01-05'), attempts: [{ ...later.attempts[0], runId: 'side-1', createdAt: new Date('2026-01-05') }] }
-  const subagent = { ...later, id: 'sub-1', latestRunId: 'sub-1', threadRelation: 'subagent' as const, createdAt: new Date('2026-01-06'), attempts: [{ ...later.attempts[0], runId: 'sub-1', createdAt: new Date('2026-01-06') }] }
-  assert.equal(taskThreadRoots([first, side, subagent]).reply?.latestRunId, 'resumed')
+  assert.equal(latestConversationRun([resumed, { ...resumed, runId: 'z', kind: 'plan' }]), 'z')
 })
 
 test('only an authorized thread owner sees the runtime-observed model in the task work list', () => {

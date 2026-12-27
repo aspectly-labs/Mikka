@@ -27,13 +27,13 @@ on:
         required: false
         type: string
       domain_model_mode:
-        description: Inspect scope, provision retained domain objects without prompts, or submit two useful reports
+        description: Inspect scope or submit two reports using an existing shared Environment
         required: false
         type: choice
-        options: [preflight, provision, active]
+        options: [preflight, active]
         default: preflight
       domain_model_scope:
-        description: Explicit JSON workspaceId/botId/repositoryKey/models, baseBranch for provision, projectId/environmentId for active
+        description: Explicit JSON workspaceId/botId/repositoryKey/models, environmentId for active, optional baseBranch
         required: false
         type: string
       audit_recover_lease_run:
@@ -272,6 +272,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - run: node --test scripts/ops/production-smoke.test.mjs
       - name: Resolve the serving API route inventory
         run: node scripts/ops/deployed-route-inventory.mjs

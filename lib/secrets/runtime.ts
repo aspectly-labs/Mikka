@@ -19,11 +19,11 @@ import { effectiveSecretDelivery, type SecretDelivery } from './delivery'
 const guardSecretsDb: typeof import('./store').guardSecretsDb = async (work, onUnique) => (await import('./store')).guardSecretsDb(work, onUnique)
 
 type Env = Readonly<Record<string, string | undefined>>
-export interface RuntimeSecret { id?: string; name: string; kind: 'secret' | 'env'; value: string; delivery?: SecretDelivery; revision?: string }
+interface RuntimeSecret { id?: string; name: string; kind: 'secret' | 'env'; value: string; delivery?: SecretDelivery; revision?: string }
 
 type SecretRevisionRow = Pick<typeof userSecrets.$inferSelect, 'id' | 'name' | 'kind' | 'ciphertext' | 'iv' | 'keyVersion' | 'delivery'> & { scopeType?: string; scopeRef?: string }
 /** Note edits do not revoke a grant. Re-sealing, scope and delivery changes do. */
-export function secretRevision(row: SecretRevisionRow): string {
+function secretRevision(row: SecretRevisionRow): string {
   return createHash('sha256').update(JSON.stringify([row.id, row.name, row.kind, row.scopeType ?? null,
     row.scopeRef ?? null, row.ciphertext, row.iv, row.keyVersion, effectiveSecretDelivery(row.delivery)])).digest('hex')
 }
@@ -117,7 +117,7 @@ export function remoteRepositoryRef(remoteUrl: string | null | undefined): strin
  * A person's own secrets, decrypted (user_secrets; decision 2026-11-02-2120). Only ever loaded for
  * the owner of the run or Bot they are injected into.
  */
-export async function loadUserRuntimeSecrets(ownerId: string, env: Env = runtimeEnv()): Promise<RuntimeSecret[]> {
+async function loadUserRuntimeSecrets(ownerId: string, env: Env = runtimeEnv()): Promise<RuntimeSecret[]> {
   const rows = await guardSecretsDb(() => db.select().from(userSecrets).where(eq(userSecrets.userId, ownerId)))
   return rows.map(row => {
     try { return { id: row.id, name: row.name, kind: row.kind, value: openSecret(row, userSecretAad(row), env), delivery: effectiveSecretDelivery(row.delivery), revision: secretRevision(row) } } catch (error) {

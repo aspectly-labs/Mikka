@@ -508,8 +508,8 @@ dbTest('initial claim repository handoff removes a real cloud repos request with
 })
 
 dbTest('an owned device lists authorized active thread roots from the current workspace only', async t => {
-  const [{ createRequestDatabaseScope, pool }, { activeThreadsOnOwnedDevice }] = await Promise.all([
-    import('./db'), import('./conversation-directory'),
+  const [{ createRequestDatabaseScope, db, pool }, { activeThreadsOnOwnedDevice }, { createThread }] = await Promise.all([
+    import('./db'), import('./conversation-directory'), import('./threads/store'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = 'device-threads-' + randomUUID(), peer = 'device-peer-' + randomUUID()
@@ -530,25 +530,27 @@ dbTest('an owned device lists authorized active thread roots from the current wo
     const device = randomUUID(), spare = randomUUID(), agent = randomUUID()
     await pool.query(`INSERT INTO devices(id,"ownerId",name,kind) VALUES ($1,$3,'mine','local'),($2,$3,'spare','local')`, [device,spare,owner])
     await pool.query(`INSERT INTO agents(id,"userId",name,harness) VALUES($1,$2,'device test','codex')`, [agent,owner])
-    const seedRun = async (status: string, workspace = home, machine = device, previous?: string) => {
-      const id = randomUUID()
-      await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId","deviceId",status,"continuesRunId")
-        VALUES($1,$2,$3,$4,$5,$6,$7)`, [id,owner,workspace,agent,machine,status,previous ?? null])
-      return id
+    const { seedRun } = await import('../tests/support/workspace-admin-db')
+    const onDevice = async (status: string, workspace = home, machine = device, previous?: { id: string; threadId: string }) => {
+      const threadId = previous?.threadId ?? (await createThread(db, { workspaceId: workspace, ownerId: owner })).id
+      const id = await seedRun(pool, {
+        userId: owner, workspaceId: workspace, agentId: agent, deviceId: machine, status, continuesRunId: previous?.id, threadId,
+      })
+      return { id, threadId }
     }
-    const root = await seedRun('succeeded', home, spare)
-    await seedRun('waiting_input', home, device, root)
-    const terminal = await seedRun('running')
-    await seedRun('succeeded', home, device, terminal)
-    const moved = await seedRun('running')
-    await seedRun('running', home, spare, moved)
-    const queued = await seedRun('queued')
-    const replaced = await seedRun('succeeded', home, spare)
-    await seedRun('running', home, device, replaced)
-    await pool.query('UPDATE agent_runs SET "threadReplacedBy"=$2 WHERE id=$1', [replaced, root])
-    await seedRun('running', team)
+    const root = await onDevice('succeeded', home, spare)
+    await onDevice('waiting_input', home, device, root)
+    const terminal = await onDevice('running')
+    await onDevice('succeeded', home, device, terminal)
+    const moved = await onDevice('running')
+    await onDevice('running', home, spare, moved)
+    const queued = await onDevice('queued')
+    const replaced = await onDevice('succeeded', home, spare)
+    await onDevice('running', home, device, replaced)
+    await pool.query('UPDATE agent_runs SET "threadReplacedBy"=$2 WHERE id=$1', [replaced.id, root.id])
+    await onDevice('running', team)
     const read = (actor: string, workspace: string, after?: string) => activeThreadsOnOwnedDevice(pool, actor, workspace, device, after)
-    const threads = [{id: root, status: 'waiting_input'}, {id: queued, status: 'queued'}].sort((a,b) => a.id.localeCompare(b.id))
+    const threads = [{id: root.id, status: 'waiting_input'}, {id: queued.id, status: 'queued'}].sort((a,b) => a.id.localeCompare(b.id))
     assert.deepEqual(await read(owner,home), {threads, cursor:null})
     assert.deepEqual(await read(owner,home,threads[0].id), {threads:threads.slice(1), cursor:null})
     assert.equal(await read(peer,other), null)

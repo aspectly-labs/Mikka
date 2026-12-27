@@ -1,5 +1,5 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { CredentialError } from './contracts'
+import { CredentialError } from '@mikka/protocol/credential-contracts'
 import { readEnv } from '@/lib/env/server'
 
 export type SecretFingerprint = { digest: string; length: number }

@@ -10,8 +10,6 @@ export interface BotEnvironmentRef {
   environmentId: string | null
   /** Retired column (drizzle/20261120044916): read only when the Bot has no Environment yet. */
   repository: string | null
-  /** Coordinator is workspace-level (environmentId = null) and never binds a single Environment. */
-  coordinator?: boolean
 }
 
 /** A live Environment a Bot can bind, as the New Bot window and Bot profile list it. */
@@ -20,7 +18,7 @@ export interface BotEnvironmentOption { id: string; name: string; repositoryKeys
 const keysOf = (value: unknown) => Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
 
 /** The repositories of a live Environment in this workspace, or null when it is missing or archived. */
-export async function environmentRepositories(workspaceId: string, environmentId: string): Promise<string[] | null> {
+async function environmentRepositories(workspaceId: string, environmentId: string): Promise<string[] | null> {
   const { rows: [row] } = await workspaceDb.execute<{ repositoryKeys: unknown }>(sql`select configuration->'repositoryKeys' as "repositoryKeys"
     from workspace_environments where id=${environmentId} and "workspaceId"=${workspaceId} and "archivedAt" is null and scope='workspace'`)
   if (!row) return null

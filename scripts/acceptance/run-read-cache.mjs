@@ -11,7 +11,7 @@ import { promisify, stripVTControlCharacters } from 'node:util'
 import { loadEnvironment, assertDeploymentIdentity, EnvironmentError } from '../test-accounts/environment.mjs'
 import { runReadCacheAcceptance, publicFailure, ReadCacheAcceptanceError } from './read-cache.mjs'
 import { productionApplication } from '../../apps/desktop/test/production-application.mjs'
-import { WRITTEN_LOCALE_COOKIES } from '../../i18n/locale-cookie.mjs'
+import { WRITTEN_LOCALE_COOKIES } from '@mikka/protocol/locale-cookie'
 
 const ownedFailures = new WeakMap()
 const networkErrors = new Set(['ECONNREFUSED', 'ECONNRESET', 'EPIPE', 'ENOTFOUND', 'EAI_AGAIN', 'ETIMEDOUT', 'UND_ERR_ABORTED', 'UND_ERR_SOCKET', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'ABORT_ERR', 'AbortError', 'TimeoutError'])

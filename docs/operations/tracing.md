@@ -302,8 +302,10 @@ groups like a route.
   Unrelated root jobs use the ordinary rate; child jobs retain their ancestry.
 
 The `cron:suggestions-reconcile` span records the existing business result under
-`mikka.cron.suggestions_reconcile.*`. `result` is `ok`, `failed` or
-`unconfigured`, matching the route's status decision. `suggestions_settlement`,
+`mikka.cron.suggestions_reconcile.*`. `result` is `ok` (200), `deferred` (202),
+`failed` (502) or `unconfigured` (503). A deferred GitHub scan has saved progress
+and omits `github_errors` because it has yet to attempt redelivery.
+`suggestions_settlement`,
 `factory_settlement` and `relay_settlement` report `fulfilled` or `rejected`.
 Fulfilled branches can report individual failures. `suggestions_failed`,
 `github_configured`, `github_errors`, `factory_enabled` and `factory_failed`

@@ -26,6 +26,12 @@ test('stale generated block counterexample is rewritten by docs generation', () 
   assert.match(generated, /mikka-cloud-computer/)
 })
 
+test('machine-size documentation rows come from the shared task-machine catalogue', () => {
+  const generated = renderGenerated('<!-- generated:machine-sizes -->\nwrong\n<!-- /generated:machine-sizes -->')
+  assert.match(generated, /@mikka\/protocol\/task-machine-grant/)
+  assert.match(generated, /\| `standard-4-16` \| 4 \| 16 \| \$0\.4 \|/)
+})
+
 test('pending register validates and unregistered pending text counterexample fails', async () => {
   assert.deepEqual(validatePendingRegister(), [])
   assert.deepEqual(await pendingLintProblems(), [])
