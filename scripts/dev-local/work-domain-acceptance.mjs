@@ -269,21 +269,23 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
   assert.equal(sharedView.completion, null)
   assert.deepEqual([sharedView.state, sharedView.reason, sharedView.blockedBy, sharedView.group], ['todo', null, null, 'todo'])
   await denied(accounts.peer, 'task-domain.getTaskPresentation', [taskB.id], ['issueNotFound', 'workspaceAccessDenied'])
-  const wanted = [taskA.id, peerTask.id, taskB.id, personalTask.id, randomUUID(), taskA.id]
+  const visible = new Set([taskA.id, peerTask.id])
+  const wanted = [...visible, taskB.id, personalTask.id, randomUUID(), taskA.id]
   for (const account of [accounts.owner, accounts.peer]) {
     const batch = await rpc(account, 'task-domain.getTaskPresentations', { workspaceId, issueIds: wanted })
     assert.equal(batch.version, 1)
     assert.equal(batch.workspaceId, workspaceId)
-    assert.deepEqual(Object.keys(batch.items).sort(), [taskA.id, peerTask.id].sort(), 'batch omits foreign, personal, missing and duplicate Task IDs')
-    for (const id of [taskA.id, peerTask.id]) {
+    assert.deepEqual(new Set(Object.keys(batch.items)), visible, 'batch omits foreign, personal, missing and duplicate Task IDs')
+    for (const id of visible) {
       assert.deepEqual(batch.items[id], await rpc(account, 'task-domain.getTaskPresentation', id), 'batch and detail use the same authorized projection')
     }
     assert.deepEqual(await rpc(account, 'task-domain.getTaskPresentations', { workspaceId, issueIds: [] }), { version: 1, workspaceId, items: {} })
   }
   await denied(accounts.peer, 'task-domain.getTaskPresentations', [{ workspaceId: b.workspaceId, issueIds: [taskB.id] }], ['workspaceAccessDenied'])
   await denied(accounts.peer, 'task-domain.getTaskPresentations', [{ workspaceId: b.workspaceId, issueIds: [] }], ['workspaceAccessDenied'])
-  const maximumBatch = [taskA.id, peerTask.id, ...Array.from({ length: 198 }, () => randomUUID())]
-  assert.deepEqual(Object.keys((await rpc(accounts.peer, 'task-domain.getTaskPresentations', { workspaceId, issueIds: maximumBatch })).items).sort(), [taskA.id, peerTask.id].sort())
+  const maximumBatch = [...visible, ...Array.from({ length: 198 }, () => randomUUID())]
+  const maximum = await rpc(accounts.peer, 'task-domain.getTaskPresentations', { workspaceId, issueIds: maximumBatch })
+  assert.deepEqual(new Set(Object.keys(maximum.items)), visible)
   for (const input of [
     { workspaceId, issueIds: [...maximumBatch, randomUUID()] },
     { workspaceId, issueIds: [taskA.id], userId: accounts.owner.userId },
@@ -305,10 +307,11 @@ export async function verifyWorkDomain({ accounts, pool, rpc, switchTo, a, b, ta
     await membership('active')
     await switchTo(accounts.peer, workspaceId)
   }
-  assert.deepEqual(Object.keys((await rpc(accounts.peer, 'task-domain.getTaskPresentations', { workspaceId, issueIds: [taskA.id, peerTask.id] })).items).sort(), [taskA.id, peerTask.id].sort())
+  const restored = await rpc(accounts.peer, 'task-domain.getTaskPresentations', { workspaceId, issueIds: [...visible] })
+  assert.deepEqual(new Set(Object.keys(restored.items)), visible)
   assert.deepEqual(await factoryHistory(), originalFactory, 'Project and Team lifecycle must preserve Factory history')
   assert.deepEqual(await identities(), originalIdentities)
   await noRuns()
   await evidence('task-domain detail and one batch report the same business/Factory/Run state; batches omit foreign/missing Tasks and duplicate IDs, empty batches still enforce membership, and Shared Task access cannot reveal another owner’s Factory; all original history remains unchanged')
-  await evidence('mobile Cookie HTTP returns the identical authorized batch with private/no-store; 200 IDs work, 201 IDs/forged authority/malformed input/oversized bodies are rejected; current Workspace and fresh membership also govern empty batches, and explicit reactivation restores access without creating Runs')
+  await evidence('The desktop RPC accepts 200 IDs and rejects 201 IDs, forged authority and malformed IDs. Suspension denies both empty and populated batches. Reactivation restores access without creating Runs.')
 }
