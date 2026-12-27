@@ -1140,7 +1140,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     assert.deepEqual((await bots.listOwnerBots(p.id, team.id)).map(bot => bot.id), [teamBot], 'stable across reads')
     // Its chat summary is under the same id, so the list draws one entry from it.
     await pool.query(`INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,$3,1,'{"role":"assistant","content":"Morning"}')`, [randomUUID(), p.id, botId])
-    const summaries = await store.botChats(p.id)
+    const summaries = (await store.botChatSnapshot(p.id)).items
     assert.deepEqual(Object.keys(summaries), [botId])
     assert.equal(summaries[botId].line, 'Morning')
   })

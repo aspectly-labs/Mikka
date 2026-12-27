@@ -166,11 +166,7 @@ test('detail and activity revalidate current access while returning only changed
     assert.equal(edge.revision, 103)
     assert.equal(first.snapshot.predecessor?.revision, 102, 'private predecessor is the actual adjacent prior revision')
     assert.equal(edge.descriptionChanged, true, 'SQL derives the page-boundary change against its predecessor')
-    const { deriveIssueActivity } = await import('../lib/issue-activity')
-    assert.ok(deriveIssueActivity(first.snapshot.items, [], Infinity, first.snapshot.predecessor).some(event => event.source?.kind === 'revision' && event.source.revision === 103), 'oldest page event can be derived using its predecessor')
-    const sentinel = first.snapshot.items.at(-1)!
-    assert.equal(sentinel.revision, 103)
-    const second = successful(await read(() => loadEarlierIssueActivity(id, sentinel.revision, sentinel.id)))
+    const second = successful(await read(() => loadEarlierIssueActivity(id, edge.revision, edge.id)))
     assert.ok(second.page)
     assert.equal(second.page.items.length, 100)
     assert.equal(second.page.items[0].revision, 102)

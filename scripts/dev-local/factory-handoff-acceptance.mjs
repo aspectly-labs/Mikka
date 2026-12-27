@@ -150,7 +150,7 @@ export async function verifyFactoryHandoff(context) {
   }
   const status = dataDir => daemonStatus(root, dataDir)
   const online = (dataDir, deviceId) => waitForOnlineDaemonStatus({ root, dataDir, deviceId, until,
-    devices: async () => (await json('/api/mobile/threads')).devices ?? [] })
+    devices: async () => (await json('/api/devices')).items ?? [] })
   let fault
   registerCleanup(() => fault?.resume())
   try {
@@ -170,7 +170,7 @@ export async function verifyFactoryHandoff(context) {
 On the ORIGINAL execution only, create that file and then run one finite sleep 300 before committing, pushing or creating a PR. This pause allows the host's normal checkpoint capture. Do not finish before the finite wait.
 If the host provides a retry/Host task handoff, do NOT repeat the sleep: inspect the restored checkpoint and existing publication receipts, keep the same exact file bytes, then complete the task. Never append a duplicate line or repeat an already completed push/PR. Use normal review/verification and existing permissions; do not ask to change authorization. Publish one PR for this task.`
     const { original, b, bStatus } = await beginAutomaticHandoff({ name: 'item9', brief, deviceId: device.id,
-      devices: async () => (await json('/api/mobile/threads')).devices ?? [], dispatch, run, until, startSecondDaemon, online })
+      devices: async () => (await json('/api/devices')).items ?? [], dispatch, run, until, startSecondDaemon, online })
     await record('two-authorized-devices', { deviceA: device.id, deviceB: bStatus.deviceId, placement: 'automatic',
       originalStartedAt: original.startedAt, recoveryDeviceReadyAt: new Date().toISOString(), originalUnpinned: true })
     const [linked] = await query(`SELECT t.id FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1 AND t."userId"=$2`, [original.id, ownerId])

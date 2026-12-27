@@ -17,7 +17,7 @@ import { ISSUE_STATUS_CODES } from '@/lib/issue-meta'
 import { pullRequestSchema, readIssueMetadata, type IssuePullRequest } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { issueVisibility, type IssueReader } from '@/lib/issue-visibility'
-import { taskSchedule } from '@/lib/task-block-runs'
+import { taskSchedule } from '@/lib/task-schedule'
 import { taskPresentationsInput, type TaskPresentationsInput } from '@/lib/task-presentation-input'
 import { taskPresentation, type TaskPresentation } from '@/lib/task-presentation'
 import { readTaskStateRuns } from '@/lib/task-state-read'
@@ -48,7 +48,7 @@ async function taskRows(reader: Reader, workspaceId: string, ids: readonly strin
   const rows = await db.select({ id: issues.id, userId: issues.userId, workspaceId: issues.workspaceId,
     ownershipState: issues.ownershipState, scope: issues.scope, scopeVersion: issues.scopeVersion,
     status: issues.status, identifier: issues.issuedIdentifier, content: issueAttrsContent,
-    schedule: taskSchedule(issues.id, reader.id, workspaceId) }).from(issues)
+    schedule: taskSchedule(reader.id, workspaceId) }).from(issues)
     .where(and(inArray(issues.id, [...ids]), visibility.predicate))
   // Preserve the legacy JSON-null mikka/orvilo tombstone check as issueForUser.
   return rows.map(row => ({ ...row, metadata: readIssueMetadata(row.content) })).filter(row => !row.metadata.deletedAt)

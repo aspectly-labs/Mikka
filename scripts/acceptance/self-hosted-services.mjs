@@ -373,7 +373,14 @@ export async function runAcceptance(env = process.env) {
       await chatRequest(`/mikka/api/agents/eve/v1/session?botId=${bot.id}`, { method: 'POST', expected: [202], headers: { 'x-mikka-submission-id': randomUUID() }, body: { message: `selfhost_turn_${number}`, clientContext: { botId: bot.id } } })
       const deadline = Date.now() + 45_000
       for (;;) {
-        const chat = await (await chatRequest(`/mikka/api/mobile/chat?bot=${bot.id}`)).json()
+        const chatResponse = await chatRequest(turn === 1 ? '/mikka/api/desktop/rpc' : '/mikka/api/rpc', {
+          method: 'POST',
+          headers: turn === 1 ? {} : { 'x-mikka-rpc': '1', 'sec-fetch-site': 'same-origin' },
+          body: { version: 1, action: 'coordinator.syncCoordinatorChat', args: [bot.id] },
+        })
+        const envelope = await chatResponse.json()
+        check(envelope.ok && envelope.result?.chat?.botId === bot.id, 'CHAT_UNAVAILABLE')
+        const chat = envelope.result.chat
         if (!(chat.enabled === true && !chat.error && !chat.failure)) {
           report.chatObservation = { turn, ...chatObservation(chat, reply) }
         }

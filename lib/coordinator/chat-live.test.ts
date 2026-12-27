@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -48,11 +49,15 @@ test('the official Web observer negotiates revisions and only forwards new valid
 
 test('bot chat and issue threads invalidate only their own workspace queries', { skip: needsOfficialUi }, async () => {
   const file = join(officialCheckout!, 'packages/patterns/src/liveInvalidation.ts')
-  const { shouldInvalidateWorkspaceQuery } = await import(pathToFileURL(file).href)
-  const scope = 'owner'
+  const { refreshWorkspaceQueries } = await import(pathToFileURL(file).href)
+  const { QueryClient } = createRequire(file)('@tanstack/react-query')
   for (const [key, kind] of [['chat', 'bot_chat'], ['issueThreads', 'issue_threads']]) {
-    const events = [{ kind, id: 'issue' }]
-    assert.equal(shouldInvalidateWorkspaceQuery({ scope, events, queryKey: [scope, key, 'issue'] }), true)
-    assert.equal(shouldInvalidateWorkspaceQuery({ scope, events, queryKey: ['other', key, 'issue'] }), false)
+    const client = new QueryClient()
+    const own = ['owner', key, 'issue'], other = ['other', key, 'issue']
+    client.setQueryData(own, null)
+    client.setQueryData(other, null)
+    await refreshWorkspaceQueries(client, 'owner', 'workspace', [{ kind, id: 'issue' }])
+    assert.equal(client.getQueryState(own).isInvalidated, true)
+    assert.equal(client.getQueryState(other).isInvalidated, false)
   }
 })

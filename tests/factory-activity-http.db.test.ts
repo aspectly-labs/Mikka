@@ -15,7 +15,7 @@ import { assertDeploymentIdentity, EnvironmentError } from '../scripts/test-acco
 import { acquireTestAccounts, recordAuthenticationSecrets, type AccountScope } from '../scripts/test-accounts/session.mjs'
 import { capturePosterBinary } from '../lib/captures/poster-binary.mjs'
 import { decode, DESKTOP_RPC_VERSION, encode } from '../lib/desktop-rpc/wire'
-import type { FactoryActivityView } from '../lib/factory/activity'
+type FactoryActivityView = Awaited<ReturnType<typeof import('../lib/factory/activity').readFactoryActivity>> & { liveWorkspaceId: string | null }
 import type { FactoryExecutionView } from '../lib/factory/execution-view'
 import { assertE2eTarget, disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'

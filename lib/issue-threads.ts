@@ -77,7 +77,7 @@ interface IssueThreadAttempt {
   finishedAt: Date | null
 }
 
-export type ThreadQuestion = 'waiting' | 'resuming' | null
+type ThreadQuestion = 'waiting' | 'resuming' | null
 
 export function withRunChain(thread: IssueThread, chain: RunChain): IssueThread {
   const attempts = chain.attempts.map(attempt => ({ ...(attempt.pauseReason ? { pauseReason: attempt.pauseReason } : {}), ...(attempt.failureDetails ? { failureDetails: readCompactRunFailure(attempt.failureDetails) } : {}), ...(attempt.stage ? { stage: attempt.stage } : {}), runId: attempt.runId, attempt: attempt.attempt, status: attempt.status, outcome: attempt.outcome ?? null,
@@ -100,24 +100,6 @@ export function threadQuestionRunId(thread: Pick<IssueThread, 'attempts'>) {
   if (!tail) return null
   if (!runIsActive(tail.status)) return tail.runId
   return tail.status === 'queued' && thread.attempts.length > 1 ? thread.attempts.at(-2)!.runId : null
-}
-
-/**
- * The one place the list row, header and composer read a question and the live run from.
- * The live run is the chain's newest attempt (`continuation`, else the thread's own run):
- * status, send and stop follow it. An answered question whose continuation has not started
- * shows as the run it is about to continue: the same running state, nothing new.
- */
-export function threadQuestionView(thread: { id: string; status: string; pauseReason?: ThreadRunAttempt['pauseReason']; outcome?: string | null; stopping?: boolean; question: ThreadQuestion; questionWake?: IssueThread['questionWake']; continuation?: IssueThread['continuation'] }) {
-  const next = thread.continuation ?? null
-  // A failed wake offers Retry on this child. The committed answer stays in
-  // resuming, so ordinary Send cannot replay it or create another run.
-  const live = next ?? { pauseReason: thread.pauseReason, id: thread.id, status: thread.status, outcome: thread.outcome ?? null, stopping: !!thread.stopping }
-  if (live.status === 'queued' && thread.question === 'resuming' && (next || thread.questionWake))
-    return { question: 'resuming' as const, waiting: false, status: thread.questionWake ? 'failed' : 'running', outcome: null, runId: live.id, stopping: false }
-  const active = runIsActive(live.status)
-  const question = active ? null : thread.question
-  return { ...(live.pauseReason ? { pauseReason: live.pauseReason } : {}), question, waiting: question === 'waiting', status: question === 'resuming' ? 'running' : live.status, outcome: live.outcome ?? null, runId: live.id, stopping: active && live.stopping }
 }
 
 export const ISSUE_THREAD_LIMIT = 20
@@ -209,15 +191,4 @@ export function isReadOnlyForHuman(run: {
   kind?: string | null; threadRelation?: string | null; independentCheck?: boolean; subagent?: boolean
 }) {
   return Boolean(run.independentCheck || run.subagent || run.threadRelation === 'subagent' || (run.kind && !isThreadRun({ kind: run.kind })))
-}
-
-/** Pick the newest authorized conversation, including continuations of older roots. */
-export function latestConversationRun(runs: readonly { runId: string; kind?: string; threadRelation?: string | null; createdAt: Date | string }[]): string | null {
-  let latest: { runId: string; time: number } | null = null
-  for (const run of runs) {
-    if (!isThreadRun(run)) continue
-    const time = new Date(run.createdAt).getTime()
-    if (!latest || time > latest.time || (time === latest.time && run.runId > latest.runId)) latest = { runId: run.runId, time }
-  }
-  return latest?.runId ?? null
 }

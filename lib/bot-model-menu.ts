@@ -49,8 +49,7 @@ export async function botModelMenu(
   scope: ExecutionSettingsScope,
   botId: string | null,
   now = Date.now(),
-  inspectPreference = false,
-): Promise<BotModelMenu & { preferenceState?: "absent" | "present" }> {
+): Promise<BotModelMenu> {
   const [{ usableApiKeys }, { hostedPointsHere }] = await Promise.all([
     import("./model-api-keys"), import("./points-fallback"),
   ]);
@@ -197,8 +196,7 @@ export async function botModelMenu(
     ? await subscriptionPickerHealth(pool, scope.ownerId, preference.selected)
     : savedKey?.modelsError === "invalid" ? modelRouteRejection("keyRefused")?.health : undefined;
   return { groups, models, preferredRoutes: {}, current, chat,
-    ...(unavailableSelection ? { unavailableSelection } : {}),
-    ...(inspectPreference ? { preferenceState: !preference.key && preference.selected === undefined ? "absent" as const : "present" as const } : {}) };
+    ...(unavailableSelection ? { unavailableSelection } : {}) };
 }
 
 /** Read only known, owned subscription entries. Missing and foreign entries have the same response. */

@@ -42,7 +42,7 @@ const PERSONAL_INSTRUCTIONS_MAX = 2000
 const personalInstructionsSchema = z.string().transform(text => text.trim())
   .refine(text => [...text].length <= PERSONAL_INSTRUCTIONS_MAX, { message: 'personalInstructionsTooLong' })
 
-export const preferencesPatch = z.object({
+const preferencesPatch = z.object({
   archiveIdleAfterDays: z.literal(archiveIdleDays),
   proactive: z.boolean(), pushDecide: z.boolean(), pushReview: z.boolean(), pushFinished: z.boolean(), pushBriefing: z.boolean(),
   organizationInvitationEmails: z.boolean(), pushWhen: z.enum(PUSH_WHEN), memoryEnabled: z.boolean(),

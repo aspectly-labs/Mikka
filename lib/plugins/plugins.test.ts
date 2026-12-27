@@ -8,7 +8,7 @@ import { fetchSkillSource } from './skill-source'
 import { pinnedLookup, publicMcpFetch } from './public-fetch'
 import { runMcpCommand } from './mcp'
 import { createPersonalMcpRuntime } from './mcp'
-import { assertCatalogToolkit, findCredentialAlternative, isNoAuthToolkit, listStoreCatalog, resetStoreCatalogCache } from './catalog'
+import { assertCatalogToolkit, isNoAuthToolkit, listStoreCatalog, resetStoreCatalogCache } from './catalog'
 import { executeComposioAction } from '@/lib/composio-actions'
 
 test('MCP input rejects credential URLs, private targets, forwarded headers and credential moves', () => {
@@ -141,21 +141,6 @@ for (const type of ['http', 'sse'] as const) test(`real MCP ${type} handshake, d
     assert.deepEqual(await runtime('peer', snapshot, { serverId }), { error: 'mcpUnavailable' })
     assert.deepEqual(await runtime('owner', { servers: [], skills: [] }, { serverId }), { error: 'mcpNotEnabledForExecution' })
   } finally { stream?.end(); server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve())) }
-})
-
-test('OAuth-only apps link to a unique matching API-key variant, not an unrelated or ambiguous one', () => {
-  const variants = [
-    { id: 'snowflake', name: 'Snowflake', connect: 'oauthSetupRequired' as const },
-    { id: 'snowflake_basic', name: 'Snowflake Basic', connect: 'credentials' as const },
-    { id: 'ahrefs_mcp', name: 'Ahrefs MCP', connect: 'oauthSetupRequired' as const },
-    { id: 'ahrefs', name: 'Ahrefs', connect: 'credentials' as const },
-    { id: 'airtable', name: 'Airtable', connect: 'credentials' as const },
-  ]
-  assert.deepEqual(findCredentialAlternative(variants[0], variants), { id: 'snowflake_basic', name: 'Snowflake Basic' })
-  assert.deepEqual(findCredentialAlternative(variants[2], variants), { id: 'ahrefs', name: 'Ahrefs' })
-  assert.equal(findCredentialAlternative(variants[4], variants), null)
-  assert.equal(findCredentialAlternative({ id: 'unknown', connect: 'unsupported' }, variants), null)
-  assert.equal(findCredentialAlternative(variants[0], [...variants, { id: 'snowflake_api', name: 'Snowflake API', connect: 'credentials' as const }]), null)
 })
 
 test('store lists every Composio toolkit but local ones and own integrations, in Composio order, with how each connects', async () => {
