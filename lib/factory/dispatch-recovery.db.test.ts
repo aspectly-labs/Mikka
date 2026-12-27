@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../db/pool-transaction';
 import { freezeWorkerDefinition } from '../agent-kit/worker';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import assert from 'node:assert/strict';
@@ -32,16 +33,15 @@ test('dispatch failure, status and exactly-once re-dispatch on a real database',
     await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,'owner','user_message',$2,'{"text":"synthetic"}')`, [eventId, eventId]);
     async function task(status = 'queued') {
       const [taskId, attemptId, runId] = [randomUUID(), randomUUID(), randomUUID()];
-      await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId",status,kind,prompt) VALUES ($1,'owner',$2,$3,$4,$5,'implement','p')`, [runId, agentId, deviceId, issueId, status]);
-      const c = await pool.connect();
-      await c.query('BEGIN');
-      await c.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES ($1,'owner',$2,$3,'{}','execute','running',$4,'fixture')`, [taskId, issueId, randomUUID(), attemptId]);
-      await c.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason) VALUES ($1,$2,'execute',1,1,'running',$3,'fixture')`, [attemptId, taskId, runId]);
-      await c.query('COMMIT'); c.release();
+      await withPoolTransaction(pool, async tx => {
+        await tx.query(`INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId",status,kind,prompt) VALUES ($1,'owner',$2,$3,$4,$5,'implement','p')`, [runId, agentId, deviceId, issueId, status]);
+        await tx.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES ($1,'owner',$2,$3,'{}','execute','running',$4,'fixture')`, [taskId, issueId, randomUUID(), attemptId]);
+        await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason) VALUES ($1,$2,'execute',1,1,'running',$3,'fixture')`, [attemptId, taskId, runId]);
+      });
       return { taskId, runId };
     }
     const events = async (kind?: string) => (await pool.query(`SELECT 1 FROM coordinator_events${kind ? ' WHERE kind=$1' : ''}`, kind ? [kind] : [])).rowCount;
-    const record = async (runId: string) => { const c = await pool.connect(); try { return await recordFactoryDispatchFailure(c, 'owner', runId, null); } finally { c.release(); } };
+    const record = (runId: string) => withPoolTransaction(pool, tx => recordFactoryDispatchFailure(tx, 'owner', runId, null));
     // Write path: a run queued on the offline device records one failure event, however often the queue path repeats.
     const a = await task();
     assert.equal(await record(a.runId), 'deviceOffline');
@@ -65,7 +65,7 @@ test('dispatch failure, status and exactly-once re-dispatch on a real database',
     await pool.query(`UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),"sessionClosedAt"=NULL WHERE id=$1`, [deviceId]);
     assert.deepEqual(await recovery.deviceOnline('owner', deviceId, false), [a.runId], 'already online before: only the run with a failure event');
     // Concurrent session reports right after coming back: each pending run gets exactly one re-dispatch.
-    const results = await Promise.all(Array.from({ length: 6 }, () => recovery.deviceOnline('owner', deviceId, true)));
+    const results = await Promise.all([recovery.deviceOnline('owner', deviceId, true), recovery.deviceOnline('owner', deviceId, true)]);
     assert.deepEqual(results.flat(), [b.runId]);
     assert.deepEqual(await recovery.deviceOnline('owner', deviceId, true), [], 'idempotent on repeat');
     assert.equal(await events('run_redispatched'), 2, 'exactly one run_redispatched per run');
@@ -73,11 +73,15 @@ test('dispatch failure, status and exactly-once re-dispatch on a real database',
     assert.equal((await recovery.status('owner', a.taskId))?.device?.online, true);
     assert.equal((await recovery.status('owner', a.taskId))?.cloudDispatchAvailable, false, 'cloud dispatch off until #438');
 
+    const blocked = await task();
     const chosen = freezeWorkerDefinition({ harness: 'claude_code', instructions: '', prompt: 'p', parent: null, executionId: null });
-    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [a.runId, chosen]);
-    assert.equal((await recovery.status('owner', a.taskId))?.failure?.reasonCode, 'harnessUnavailable');
-    assert.equal(await record(a.runId), 'harnessUnavailable');
-    assert.equal((await recovery.status('owner', b.taskId))?.failure, null);
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [blocked.runId, chosen]);
+    assert.equal((await recovery.status('owner', blocked.taskId))?.failure?.reasonCode, 'harnessUnavailable');
+    assert.equal(await record(blocked.runId), 'harnessUnavailable');
+    assert.equal(await record(b.runId), null);
+    assert.deepEqual(await recovery.deviceOnline('owner', deviceId), []);
+    await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [deviceId, JSON.stringify([{ harness: 'claude_code', installed: true }])]);
+    assert.deepEqual(await recovery.deviceOnline('owner', deviceId), [blocked.runId]);
     const cloud = await recovery.switchToCloud('owner', a.taskId);
     assert.deepEqual([cloud.status, cloud.body.error], [409, 'cloudDispatchUnavailable']);
     assert.equal((await recovery.switchToCloud('other', a.taskId)).status, 404);

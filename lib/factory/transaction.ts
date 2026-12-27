@@ -1,6 +1,7 @@
 import { drizzle } from "drizzle-orm/node-postgres";
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import type { db } from "../db";
+import { connectForCommitEffects } from "../db/commit-effects";
 
 type DispatchDatabase = Pick<typeof db, "select" | "transaction">;
 type DispatchTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -101,3 +102,25 @@ export async function rollbackFactoryTransaction(tx: PoolClient) {
 }
 /** Also clear state if a transport failure prevents ordinary rollback. */
 export function forgetFactoryTransaction(tx: PoolClient) { factoryTransactions.delete(tx); }
+
+/** Run work inside an existing transaction or own a commit-observed Factory transaction. */
+export async function withFactoryTransaction<T>(
+  pool: Pick<Pool, "connect">,
+  fn: (tx: PoolClient) => Promise<T>,
+  existing?: PoolClient,
+): Promise<T> {
+  if (existing) return fn(existing);
+  const tx = await connectForCommitEffects(pool);
+  try {
+    await beginFactoryTransaction(tx);
+    const result = await fn(tx);
+    await commitFactoryTransaction(tx);
+    return result;
+  } catch (error) {
+    await rollbackFactoryTransaction(tx);
+    throw error;
+  } finally {
+    forgetFactoryTransaction(tx);
+    tx.release();
+  }
+}
