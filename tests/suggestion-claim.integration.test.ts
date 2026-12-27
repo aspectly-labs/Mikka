@@ -96,6 +96,8 @@ check('failed insert rolls claim back; a successful send has an idempotent recei
   assert.deepEqual(await action(retry), { queued: true })
   await db.execute(sql`update coordinator_events set payload=payload-'submissionId' where payload ? 'submissionId'`)
   assert.deepEqual(await action(retry), { queued: true }, 'an existing pre-echo receipt still recovers the same send')
+  await db.update(suggestions).set({ actionTitle: 'Changed after claim' }).where(eq(suggestions.id, retry))
+  assert.deepEqual(await action(retry), { error: 'submissionConflict', params: undefined })
   assert.equal((await db.select().from(coordinatorEvents)).length, 1)
   assert.equal(wakes(), 3)
 })
