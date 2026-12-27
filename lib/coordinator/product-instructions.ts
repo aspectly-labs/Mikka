@@ -3,49 +3,32 @@ import { SCHEDULE_INSTRUCTIONS } from '@/lib/schedules/instructions'
 import { FACTORY_QUESTION_INSTRUCTIONS, FACTORY_CHECK_RECOVERY_INSTRUCTIONS } from '@/lib/factory/instructions'
 import { personalMailboxEnabled } from '@/lib/personal-mailbox-config'
 import { personalMailboxInstructions } from '@/lib/personal-mailbox-instructions'
-import { snapshotMailboxTools } from '@/lib/personal-mailbox-capability'
-import type { MailboxToolName } from '@mikka/protocol/mailbox'
 import { definitionInstructions, type DefinitionSnapshot } from '@/lib/agent-kit/definition'
 import { executionInstructions } from '@/lib/agent-kit/execution-instructions'
 import { cachedContextLines, instructionsWithWorkspace, promptWithCachedContext } from '@/lib/coordinator/context'
 import { COORDINATOR_INSTRUCTIONS } from '@/lib/coordinator/instructions'
 import { withPersonalInstructionText } from '@/lib/coordinator/personal-instructions'
-import { botInstructions } from '@/lib/coordinator/bot-instructions'
-import { readScopedPromptInstructionsForBot } from '@/lib/coordinator/environment-instructions'
+import { formatBotInstructions } from '@/lib/coordinator/bot-instructions'
 import { withCoordinatorPresentation } from '@/lib/coordinator/native-prompt'
 import { loadProductPromptContext } from '@/lib/coordinator/prompt-context'
-import { readWorkspaceInstructionsForBot } from '@/lib/coordinator/workspace-instructions'
+import { readScopedPromptInstructionsForBot } from '@/lib/coordinator/workspace-instructions'
 import { composeLayeredStandingInstructions } from '@/lib/instructions/merge'
 import { assertContextScopeBoundary } from '@/lib/instructions/context-scope'
-import { ActionFailureError } from '@/lib/action-error'
 
 /** Product context only: eve supplies history and owns pruning and compaction. */
 export async function composeEveInstructions(userId: string, botId: string, snapshot?: DefinitionSnapshot, nativeTurn?: { sessionId: string; turnId: string }, nativePolicy?: Pick<DefinitionSnapshot, 'definition' | 'effectiveTools' | 'personalPlugins'>) {
-  snapshot = snapshot ? { ...snapshot, personalPlugins: snapshot.personalPlugins ? { ...snapshot.personalPlugins, skills: [] } : undefined } : undefined
   const policy = nativePolicy ?? snapshot
-  const [conversation, scopedInstructions, workspaceInstructions] = await Promise.all([
+  const [conversation, scoped] = await Promise.all([
     loadProductPromptContext(userId, botId),
-    readScopedPromptInstructionsForBot(userId, botId).catch(error => {
-      if (error instanceof ActionFailureError && error.code === 'botNotFound') {
-        return { environmentId: null, environmentInstructions: '', botInstructions: '' }
-      }
-      throw error
-    }),
-    readWorkspaceInstructionsForBot(userId, botId).catch(error => {
-      // Existing pre-bot previews have platform/personal context only. An
-      // unowned or missing bot never reveals a workspace; a real bot's current
-      // membership/policy refusal must still fail the prompt.
-      if (error instanceof ActionFailureError && error.code === 'botNotFound') return ''
-      throw error
-    }),
+    readScopedPromptInstructionsForBot(userId, botId),
   ])
   const { memory } = conversation
-  const mailboxTools: readonly MailboxToolName[] = []
   const githubScope = { hosted: true, readOnly: false, effectiveTools: policy?.effectiveTools }
   // Hosted and native Coordinators share the same Markdown presentation rules.
-  const host = snapshot ? executionInstructions(snapshot) : await botInstructions(userId, botId, COORDINATOR_INSTRUCTIONS)
+  const host = snapshot ? executionInstructions(snapshot) : formatBotInstructions(COORDINATOR_INSTRUCTIONS, scoped)
   const base = withCoordinatorPresentation(nativePolicy ? definitionInstructions(host, nativePolicy.definition) : host)
-  const instructions = personalMailboxEnabled() && policy ? personalMailboxInstructions(base, snapshotMailboxTools(policy).filter(name => mailboxTools.includes(name))) : base
+  // The host policy applies here even when no mailbox tools have been granted to the turn.
+  const instructions = personalMailboxEnabled() && policy ? personalMailboxInstructions(base, []) : base
   const factoryPolicy = deploymentSwitch('factoryRouting') && deploymentSwitch('factoryLifecycle') ? FACTORY_QUESTION_INSTRUCTIONS + FACTORY_CHECK_RECOVERY_INSTRUCTIONS : ''
   // The person's 个人指令 sit after the rules and before the memory, marked as theirs.
   // The person's own GitHub account, so the Bot looks a repository up instead of asking which account it is under.
@@ -54,11 +37,11 @@ export async function composeEveInstructions(userId: string, botId: string, snap
   const { memoryForBotPrompt } = await import('@/lib/profile/memory')
   const layeredInstructions = composeLayeredStandingInstructions(
     instructions,
-    [
-      { layer: 'workspace', content: workspaceInstructions },
-      { layer: 'environment', sourceId: scopedInstructions.environmentId, content: scopedInstructions.environmentInstructions },
-      { layer: 'bot', sourceId: botId, content: scopedInstructions.botInstructions },
-    ],
+    scoped ? [
+      { layer: 'workspace', content: scoped.workspaceInstructions },
+      { layer: 'environment', sourceId: scoped.environmentId, content: scoped.environmentInstructions },
+      { layer: 'bot', sourceId: botId, content: scoped.botInstructions },
+    ] : [],
     instructionsWithWorkspace,
   )
   if (conversation.memoryEnabled) {
