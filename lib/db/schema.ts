@@ -1544,11 +1544,6 @@ export const PUSH_WHEN = ['always', 'away'] as const
 export type PushWhen = (typeof PUSH_WHEN)[number]
 export type { SendKey } from '../send-key'
 
-/**
- * The app's 通知 and 记忆 settings (docs/design/mobile.md). The push flags pick
- * which of the Coordinator's own messages reach the phone; 主动消息 itself is
- * attention_settings.enabled. No row means the defaults.
- */
 export const userPreferences = pgTable('user_preferences', {
   userId: text('userId').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
   pushDecide: boolean('pushDecide').notNull().default(true),
