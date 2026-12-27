@@ -11,7 +11,7 @@ import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
 export interface AgentScope { ownerId: string; botId: string | null; workspaceId: string | null }
 export interface DefinitionVersion { id: string; version: number; definition: AgentDefinition; digest: string; source: 'builtin' | 'user' | 'improvement'; base_version: string | null; created_at?: Date | string }
 export interface AgentExecution { id: string; snapshot: DefinitionSnapshot; status: 'running' | 'completed' | 'failed' }
-interface ExecutionState { id: string; status: AgentExecution['status']; tool_allowed: boolean; failure_cases: boolean; revision: number; revision_id: string }
+interface ExecutionState { status: AgentExecution['status']; tool_allowed: boolean; failure_cases: boolean; revision: number; revision_id: string }
 interface FinishedExecution { failureCases: boolean; revision: number; revisionId: string }
 export interface ImprovementProposal { id: string; baseline_id: string; candidate_id: string; evidence: FailureEvidence[]; rationale: string; status: 'proposed' | 'approved' | 'rejected' }
 export interface EvaluationRecord { id: string; proposal_id: string; mode: 'fixture' | 'live'; model: string | null; status: 'running' | 'completed' | 'failed'; reports: { baseline: EvalReport; candidate: EvalReport } | null }
@@ -161,23 +161,16 @@ export class AgentKitStore {
   /** The checks a hook makes, without the snapshot. The snapshot is immutable
    * (agent_kit_snapshot_guard), so these facts are read from the row itself
    * under the same lock, never from a cached copy; status is always fresh. */
-  private executionState(client: PoolClient, scope: AgentScope, target: string, toolName: string | null, lock?: boolean): Promise<ExecutionState>
-  private executionState(client: PoolClient, scope: AgentScope, target: { executionKey: string }, toolName: null, lock: true): Promise<ExecutionState | null>
-  private async executionState(client: PoolClient, scope: AgentScope, target: string | { executionKey: string }, toolName: string | null, lock = false): Promise<ExecutionState | null> {
-    await this.authority(client,scope)
-    const byId = typeof target === 'string'
-    const value = byId ? uuid(target) : target.executionKey
-    // The ordinary id projection stays unchanged. Recovery selects the id in
-    // this same scoped/locked query, never by loading the immutable snapshot.
-    const query = byId
-      ? `select status,coalesce(snapshot->'effectiveTools' ? $4::text,false) as tool_allowed,coalesce(snapshot->'definition'->'hooks' ? 'failure_cases',false) as failure_cases,${jsonbSafeIntSql('snapshot', 'revision')} as revision,snapshot->>'revisionId' as revision_id from agent_kit_executions where owner_id=$1 and bot_key=$2 and id=$3${lock ? ' for update' : ''}`
-      : `select id,status,coalesce(snapshot->'effectiveTools' ? $4::text,false) as tool_allowed,coalesce(snapshot->'definition'->'hooks' ? 'failure_cases',false) as failure_cases,${jsonbSafeIntSql('snapshot', 'revision')} as revision,snapshot->>'revisionId' as revision_id from agent_kit_executions where owner_id=$1 and bot_key=$2 and execution_key=$3 for update`
-    const { rows } = await client.query<ExecutionState>(query,[...params(scope),value,toolName ?? ''])
-    if (!rows[0]) {
-      if (!byId) return null
-      throw new AgentKitError('agentExecutionNotFound',404)
-    }
-    return { ...rows[0], id:byId ? value : rows[0].id }
+  private async executionState(client: PoolClient, scope: AgentScope, executionId: string, toolName: string | null, lock = false): Promise<ExecutionState> {
+    await this.authority(client, scope)
+    const { rows } = await client.query<ExecutionState>(
+      `select status,coalesce(snapshot->'effectiveTools' ? $4::text,false) as tool_allowed,
+        coalesce(snapshot->'definition'->'hooks' ? 'failure_cases',false) as failure_cases,
+        ${jsonbSafeIntSql('snapshot', 'revision')} as revision,snapshot->>'revisionId' as revision_id
+        from agent_kit_executions where owner_id=$1 and bot_key=$2 and id=$3${lock ? ' for update' : ''}`,
+      [...params(scope), uuid(executionId), toolName ?? ''])
+    if (!rows[0]) throw new AgentKitError('agentExecutionNotFound', 404)
+    return rows[0]
   }
   /** Whether the execution is still running, read fresh without its snapshot. */
   async executionStatus(scope: AgentScope, id: string) { return this.transaction(async client => (await this.executionState(client,scope,id,null)).status) }
@@ -217,29 +210,17 @@ export class AgentKitStore {
   async finishExecution(scope: AgentScope, executionId: string, status: 'completed' | 'failed', failure?: FailureCode): Promise<FinishedExecution> {
     return this.transaction(async client => {
       const execution = await this.executionState(client,scope,executionId,null,true)
-      return this.finishExecutionState(client,scope,execution,status,failure)
-    })
-  }
-  /** Terminal preparation recovery only: begin may have committed before its step could return an id. */
-  async failExecutionByKey(scope: AgentScope, executionKey: string): Promise<FinishedExecution | null> {
-    z.string().min(1).max(240).parse(executionKey)
-    return this.transaction(async client => {
-      const execution = await this.executionState(client,scope,{ executionKey },null,true)
-      return execution ? this.finishExecutionState(client,scope,execution,'failed','turn_failed') : null
-    })
-  }
-  private async finishExecutionState(client: PoolClient, scope: AgentScope, execution: ExecutionState, status: 'completed' | 'failed', failure?: FailureCode): Promise<FinishedExecution> {
-    const executionId = execution.id
-    await this.event(client,scope,executionId,'finished','run_finished',{ status, failure:failure ?? null })
-    if (execution.status === 'running') await client.query('update agent_kit_executions set status=$2,finished_at=now() where id=$1',[executionId,status])
-    if (failure && execution.failure_cases) {
-      const previous = await client.query('select 1 from agent_kit_events where execution_id=$1 and event_key=$2',[executionId,'failure'])
-      if (!previous.rowCount) {
-        const evidence: FailureEvidence = { executionId,code:failure,toolName:null }
-        await this.event(client,scope,executionId,'failure','failure_case',{ evidence, testCase:caseFromFailure(evidence) })
+      await this.event(client,scope,executionId,'finished','run_finished',{ status, failure:failure ?? null })
+      if (execution.status === 'running') await client.query('update agent_kit_executions set status=$2,finished_at=now() where id=$1',[executionId,status])
+      if (failure && execution.failure_cases) {
+        const previous = await client.query('select 1 from agent_kit_events where execution_id=$1 and event_key=$2',[executionId,'failure'])
+        if (!previous.rowCount) {
+          const evidence: FailureEvidence = { executionId,code:failure,toolName:null }
+          await this.event(client,scope,executionId,'failure','failure_case',{ evidence, testCase:caseFromFailure(evidence) })
+        }
       }
-    }
-    return { failureCases:execution.failure_cases,revision:execution.revision,revisionId:execution.revision_id }
+      return { failureCases:execution.failure_cases,revision:execution.revision,revisionId:execution.revision_id }
+    })
   }
   async dataset(scope: AgentScope) {
     return this.transaction(async client => {
