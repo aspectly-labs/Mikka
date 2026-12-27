@@ -97,7 +97,11 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
           // "use client" is a boundary in the server compiler. Every module
           // here is already browser-only, and server imports fail above.
           if (warning.code === 'MODULE_LEVEL_DIRECTIVE' && warning.message.includes('use client')) return
-          defaultHandler(warning)
+          // Vite promotes unresolved imports to errors without the Rolldown code.
+          try { defaultHandler(warning) } catch (error) {
+            error.code ??= warning.code
+            throw error
+          }
         },
       },
     },
