@@ -115,7 +115,6 @@ import { createHostedBotRunner } from "./subscription-hosted-runner"
 import { ComputerBroker } from "./computer/broker.mjs"
 import { detectComputerDriver, executeDriver, type ComputerDriver } from "./computer/driver.mjs"
 import { createHostedComputerExecutor, type CredentialExecutorAuthority } from "./computer/credential-executor"
-import { DeviceWorkSignal } from "./device-work-signal"
 import { localComputerMcp } from "./computer/local-grant.mjs"
 
 export * from "./server-link"
@@ -263,8 +262,6 @@ export class Daemon {
   private blocked: "update_required" | "gateway_required" | null = null
   /** The release a 426 or npm named for a daemon that must update. */
   private requiredVersion: string | undefined
-  /** Gateway pushes for computer reviews (and other non-run-control waits). */
-  private readonly workSignal = new DeviceWorkSignal()
   /** The last report the server took, as sent; a report goes out only when this changes. */
   private lastReport: string | undefined
   /** The socket opened since the last report: send one even if nothing changed. */
@@ -685,7 +682,7 @@ export class Daemon {
       open: this.options.link.openDeviceGateway?.bind(this.options.link),
       onOpen: () => this.onSessionOpen(),
       onClose: (error, opened) => this.onSessionClose(error, opened),
-      onWorkAvailable: () => { this.options.link.invalidateRunControls?.(); this.workSignal.notify() },
+      onWorkAvailable: () => this.options.link.invalidateRunControls?.(),
       onWork: () => this.sessionPass(),
       verdict: error => this.sessionVerdict(error),
       random: this.options.random,
@@ -731,7 +728,6 @@ export class Daemon {
       this.log.info("the server has a device gateway again")
     }
     this.supervisor.sessionOpened()
-    this.workSignal.setConnected(true)
     // A push may have been lost while the socket was down: every live run checks again.
     this.options.link.invalidateRunControls?.()
     this.log.info({ device_id: this.device.deviceId }, "device session open")
@@ -740,7 +736,6 @@ export class Daemon {
   private onSessionClose(error: unknown, opened: boolean) {
     const wasOpen = this.sessionOpen
     this.sessionOpen = false
-    this.workSignal.setConnected(false)
     this.supervisor.sessionClosed()
     if (this.server === "online") this.server = "offline"
     if (this.stopped || this.blocked === "update_required") return
@@ -795,7 +790,6 @@ export class Daemon {
     this.blocked = "update_required"
     this.server = "offline"
     this.sessionOpen = false
-    this.workSignal.setConnected(false)
     this.supervisor?.sessionClosed()
     this.log.error({ version: DAEMON_VERSION, latest: latest ?? null },
       "this daemon is too old for the server and stopped connecting; update it (npm install -g @aspectlylabs/mikka@latest, or update Mikka Desktop)")

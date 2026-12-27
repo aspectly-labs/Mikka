@@ -255,10 +255,13 @@ it('an open, idle session makes no request for an hour: one ticket, one read, on
 })
 
 it('a push reads again; the report goes out once per open and then only when something changed', async () => {
-  const { start, daemon, named } = sessionDaemon()
+  const invalidateRunControls = vi.fn()
+  const { start, daemon, named } = sessionDaemon({ invalidateRunControls })
   start()
   await vi.advanceTimersByTimeAsync(0)
+  invalidateRunControls.mockClear()
   last().emit('message', { data: 'work' })
+  expect(invalidateRunControls).toHaveBeenCalledOnce()
   await vi.advanceTimersByTimeAsync(0)
   expect(named('fetchCommands').length).toBe(2)
   expect(named('report').length).toBe(1)
