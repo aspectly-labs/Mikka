@@ -1,4 +1,5 @@
 import { DECISION_MODEL } from './decision'
+import { priorHistory } from '../eve/history'
 import type { DecisionExecution } from './decide'
 import assert from 'node:assert/strict'
 import { decisionTimeoutMs } from './decision-timeout'
@@ -34,16 +35,18 @@ dbTest('trusted host notices and legacy receipts keep masked display projection 
   await scope.run(async () => {
     await db.execute(sql`insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values (${owner},'Display fixture',${`${owner}@example.invalid`},true,now(),now())`)
     await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await fixtureWorkspace(owner), name: 'Display fixture' })
+    const noticeId = randomUUID()
     const notice = {
       role: 'user', content: '[Event] quota switched',
       mikkaDisplay: { version: 1, kind: 'event', line: { kind: 'other', title: null, status: null, issueId: null, runId: null } },
       mikkaEvent: { packet: '{}', eventKind: 'quota_switch', observedState: null, notice: { kind: 'quotaSwitch', subscription: 'codex', plan: null, keyProvider: 'example', keyName: null } },
     }
-    await db.insert(schema.coordinatorMessages).values({ id: randomUUID(), userId: owner, botId, position: 1, message: notice })
+    await db.insert(schema.coordinatorMessages).values({ id: noticeId, userId: owner, botId, position: 1, message: notice })
     const view = await store.chatView(owner, 200, botId)
     assert.deepEqual([view.items[0].from, view.items[0].text, view.items[0].notice?.kind], ['event', '', 'quotaSwitch'])
     assert.equal((await store.botChats(owner))[botId].line, null)
-    assert.ok(!(await store.loadConversation(owner, botId)).messages.some(({ message }) => 'mikkaDisplay' in message), 'presentation is not a provider option')
+    assert.deepEqual(await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' }),
+      [{ id: noticeId, role: 'user', text: notice.content }], 'the importer leaves presentation metadata in storage')
 
     const token = 'ghu_' + 'T'.repeat(36), text = `[Welcome] Please explain this literal protocol example ${token}`
     const masked = text.replace(token, '[secret:github-token]')
@@ -107,13 +110,14 @@ dbTest('failed wake state stays with its owner and bot, and active leases/replie
     assert.equal((await store.chatView(peer, 200, peerBotId)).streamRunId, undefined, 'a peer cannot receive the run')
     assert.equal((await store.chatView(owner, 200, botId)).working, true, 'a real turn supersedes old wake errors')
 
-    const streamId = 'wrun_recovered-turn:0'
-    await db.insert(schema.coordinatorMessages).values({ id: randomUUID(), userId: owner, botId, position: 2, message: { role: 'assistant', content: 'Recovered reply', mikkaStreamId: streamId } })
+    const streamId = 'wrun_recovered-turn:0', replyId = randomUUID()
+    await db.insert(schema.coordinatorMessages).values({ id: replyId, userId: owner, botId, position: 2, message: { role: 'assistant', content: 'Recovered reply', mikkaStreamId: streamId } })
     const finishing = await store.chatView(owner, 200, botId)
     assert.deepEqual(finishing.persistedStreamIds, [streamId])
     assert.equal(finishing.streamRunId, 'wrun_recovered-turn')
     assert.deepEqual([finishing.working, finishing.error], [false, null], 'its stored reply ends the working state')
-    assert.ok((await store.loadConversation(owner, botId)).messages.every(({ message }) => !('mikkaStreamId' in message)), 'stream markers never reach the model history')
+    const imported = await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' })
+    assert.deepEqual(imported.at(-1), { id: replyId, role: 'assistant', text: 'Recovered reply' }, 'stream markers stay in storage')
 
     await db.update(schema.coordinatorSessions).set({ leaseUntil: new Date(Date.now() - 1) }).where(and(eq(schema.coordinatorSessions.userId, owner), eq(schema.coordinatorSessions.botId, botId)))
     assert.equal((await store.chatView(owner, 200, botId)).streamRunId, undefined, 'expired leases cannot attach')
@@ -159,9 +163,10 @@ dbTest('a bot and the Coordinator keep their own conversation, inbox and memory'
     assert.deepEqual(coordinatorView.items.map(item => item.position), [1, 2])
 
     await store.editMemory(userId, () => ({ memory: '- likes short replies', result: null }), botId)
-    assert.equal((await store.loadConversation(userId, botId)).memory, '- likes short replies')
-    assert.equal((await store.loadConversation(userId, coordinator)).memory, '', "a bot's memory is its own")
-    assert.deepEqual(await store.loadConversation(userId + '-other', botId), { summary: null, memory: '', messages: [] })
+    const { loadProductPromptContext } = await import('./prompt-context')
+    assert.equal((await loadProductPromptContext(userId, botId)).memory, '- likes short replies')
+    assert.equal((await loadProductPromptContext(userId, coordinator)).memory, '', "a bot's memory is its own")
+    assert.deepEqual(await loadProductPromptContext(userId + '-other', botId), { memory: '', personalInstructions: '', memoryEnabled: true })
 
     const summaries = await store.botChats(userId)
     assert.deepEqual(Object.keys(summaries).sort(), [botId, coordinator].sort())
@@ -297,15 +302,16 @@ dbTest('重新发送 retries a failed message in place: marked once, left out of
     assert.equal(await store.sendRetryOf(owner, botId, failed.position, send(owner, botId, '帮我看看 CI 为什么红了')), null, 'a later click sends nothing either')
 
     await db.update(schema.coordinatorEvents).set({ deliveredAt: new Date() }).where(eq(schema.coordinatorEvents.userId, owner))
+    const replacement = randomUUID(), reply = randomUUID()
     await db.insert(schema.coordinatorMessages).values([
-      { id: randomUUID(), userId: owner, botId, position: 2, message: { role: 'user', content: '帮我看看 CI 为什么红了' } },
-      { id: randomUUID(), userId: owner, botId, position: 3, message: { role: 'assistant', content: '看过了。' } },
+      { id: replacement, userId: owner, botId, position: 2, message: { role: 'user', content: '帮我看看 CI 为什么红了' } },
+      { id: reply, userId: owner, botId, position: 3, message: { role: 'assistant', content: '看过了。' } },
     ])
     const view = await store.chatView(owner, 200, botId)
     assert.deepEqual(view.items.map(item => [item.from, item.text, item.failure ?? null]), [['person', '帮我看看 CI 为什么红了', null], ['coordinator', '看过了。', null]])
-    const context = await store.loadConversation(owner, botId)
-    assert.deepEqual(context.messages.map(({ message }) => [message.role, message.content]), [['user', '帮我看看 CI 为什么红了'], ['assistant', '看过了。']])
-    assert.ok(context.messages.every(({ message }) => !('mikkaRetried' in message)), 'the model never sees the mark')
+    assert.deepEqual(await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' }), [
+      { id: replacement, role: 'user', text: '帮我看看 CI 为什么红了' }, { id: reply, role: 'assistant', text: '看过了。' },
+    ])
     assert.ok((await store.chatView(other, 200, otherBot)).items[0].failure)
   })
 })
@@ -351,7 +357,7 @@ dbTest('structured failures survive a fresh chat read and stay out of model/list
   const [{ createRequestDatabaseScope, db }, schema, store, { eq, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('./store'), import('drizzle-orm'),
   ])
-  const owner = `test-run-failure-${randomUUID()}`, holder = 'wrun_structured_failure'
+  const owner = `test-run-failure-${randomUUID()}`, holder = 'wrun_structured_failure', failedId = randomUUID()
   const scope = createRequestDatabaseScope(databaseUrl!)
   let botId = '', version = '', storedFailure: ReturnType<typeof captureRunFailure> | undefined
   t.after(async () => { await scope.close() })
@@ -360,7 +366,7 @@ dbTest('structured failures survive a fresh chat read and stay out of model/list
     botId = (await seedCoordinator(owner)).botId
     storedFailure = captureRunFailure({ statusCode: 400, responseBody: JSON.stringify({ error: { type: 'invalid_request_error', message: 'The provider does not support this request format.' } }) }, { provider: 'codex', credential: 'subscription', runId: holder, appVersion: 'a'.repeat(40) })
     await db.insert(schema.coordinatorMessages).values({
-      id: randomUUID(), userId: owner, botId, position: 1,
+      id: failedId, userId: owner, botId, position: 1,
       message: { role: 'user', content: 'A private synthetic request for the bot.', mikkaFailure: 'subscription_generation_failed', mikkaFailureDetails: storedFailure },
     })
     await db.insert(schema.coordinatorSessions).values({ userId: owner, botId, lastError: 'subscription_generation_failed', lastErrorAt: new Date(), lastFailure: storedFailure })
@@ -377,8 +383,8 @@ dbTest('structured failures survive a fresh chat read and stay out of model/list
   await reloaded.run(async () => {
     const chat = await store.chatView(owner, 200, botId)
     assert.deepEqual(chat.failureDetails, storedFailure, 'a new request/database scope reads the persisted record')
-    const context = await store.loadConversation(owner, botId)
-    assert.ok(context.messages.every(row => !('mikkaFailureDetails' in row.message)))
+    assert.deepEqual(await priorHistory({ ownerId: owner, botId, workspaceId: await fixtureWorkspace(owner), surface: 'web' }),
+      [{ id: failedId, role: 'user', text: 'A private synthetic request for the bot.' }], 'failure details stay in storage')
     assert.doesNotMatch(JSON.stringify(await store.botChats(owner)), /providerMessage|The provider does not support/)
     await assert.rejects(store.chatView('another-owner', 200, botId), { code: 'botNotFound' }, 'a foreign owner is refused before any failure details can be read')
     const altered = { ...chat.failureDetails!, occurredAt: new Date(Date.parse(chat.failureDetails!.occurredAt) + 1000).toISOString() }

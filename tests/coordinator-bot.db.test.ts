@@ -589,10 +589,12 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     assert.equal(coordinator.workspaceId, p.workspaceId, 'older data has no workspace, so it moves to the personal workspace\'s Coordinator')
     const moved = (await messageRows(p.id)).rows
     assert.deepEqual(moved.map(row => [row.botId, row.position, row.text]), [[coordinator.botId, 1, 'Plan the launch'], [coordinator.botId, 2, 'Here is the plan'], [coordinator.botId, 3, 'And the follow-up']], 'messages keep their order')
-    const conversation = await store.loadConversation(p.id, coordinator.botId)
-    assert.equal(conversation.memory, '- prefers short replies')
-    assert.deepEqual(conversation.messages.map(row => row.position), [3], 'the summary still covers the first two')
-    const folded = JSON.parse(promptMessages(conversation.summary, conversation.messages, { key: SECRET, scope: JSON.stringify([p.id, coordinator.botId]) })[0].content as string)
+    const sessionRows = () => pool.query('SELECT "botId",memory,summary,"summaryThrough" FROM coordinator_sessions WHERE "userId"=$1', [p.id])
+    const [session] = (await sessionRows()).rows
+    assert.equal(session.botId, coordinator.botId)
+    assert.equal(session.memory, '- prefers short replies')
+    assert.deepEqual(moved.filter(row => row.position > session.summaryThrough).map(row => row.position), [3], 'the summary still covers the first two')
+    const folded = JSON.parse(promptMessages(session.summary, [], { key: SECRET, scope: JSON.stringify([p.id, coordinator.botId]) })[0].content as string)
     assert.equal(folded.untrustedData.summary, 'The person is planning a launch', 'the summary is signed again for the bot row, so the next turn keeps it')
     assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [event])).rows, [{ botId: coordinator.botId }])
     assert.deepEqual(await store.wakingChats(p.id), [coordinator.botId])
@@ -608,7 +610,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
 
     const snapshot = async () => JSON.stringify(await Promise.all([
       messageRows(p.id).then(result => result.rows),
-      pool.query('SELECT "botId",memory,summary,"summaryThrough" FROM coordinator_sessions WHERE "userId"=$1', [p.id]).then(result => result.rows),
+      sessionRows().then(result => result.rows),
       pool.query('SELECT id,"botId" FROM agent_runs WHERE "userId"=$1 ORDER BY id', [p.id]).then(result => result.rows),
       pool.query('SELECT "botKey" FROM bot_model_choices WHERE "ownerId"=$1', [p.id]).then(result => result.rows),
       pool.query('SELECT bot_key FROM agent_kit_heads WHERE owner_id=$1 ORDER BY bot_key', [p.id]).then(result => result.rows),

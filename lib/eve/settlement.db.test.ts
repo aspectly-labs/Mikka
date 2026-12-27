@@ -11,6 +11,7 @@ if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Eve settlement te
 test('host settlement receipts preserve product publication across native RPC retries', {skip:!valid}, async t => {
   const {pool} = await import('../db')
   for (const migration of ['20261112030100_eve_sessions.sql','20261112030200_eve_settlements.sql','20261112030500_eve_outcome_deliveries.sql']) await pool.query(await readFile(new URL('../../drizzle/'+migration,import.meta.url),'utf8'))
+  const {priorHistory} = await import('./history')
   const {finishEveTurn} = await import('./settlement')
   const {registerSession} = await import('./scope')
   const ownerId='eve-settlement-'+randomUUID(),botId=randomUUID(),workspaceId=randomUUID()
@@ -433,6 +434,7 @@ test('host settlement receipts preserve product publication across native RPC re
       const position=Number((await pool.query('SELECT coalesce(max(position),0) last FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2',[ownerId,botId])).rows[0].last)+1
       const original=randomUUID()
       await pool.query('INSERT INTO coordinator_messages(id,"userId","botId",position,message)VALUES($1,$2,$3,$4,$5)',[original,ownerId,botId,position,{role:'user',content:'Original failed resend',mikkaFailure:'turn_failed'}])
+      assert.deepEqual((await priorHistory(scope)).at(-1),{id:original,role:'user',text:'Original failed resend'})
       const submissionId=randomUUID()
       const request=(id:string)=>new Request('https://app.test/eve/v1/session/wrun_fixture',{method:'POST',headers:{'x-mikka-submission-id':id}})
       const firstRequest=request(submissionId)
@@ -448,6 +450,9 @@ test('host settlement receipts preserve product publication across native RPC re
       const rows=(await pool.query('SELECT position,message,"createdAt" FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2 ORDER BY position',[ownerId,botId])).rows
       assert.equal(chatItems(rows).filter(item=>item.text==='Original failed resend').length,0)
       assert.equal(chatItems(rows).filter(item=>item.text==='Retry replacement').length,1)
+      const imported=await priorHistory(scope)
+      assert.ok(!imported.some(item=>item.id===original))
+      assert.equal(imported.filter(item=>item.text==='Retry replacement').length,1)
       assert.equal((await pool.query('SELECT payload->>\'retryOf\' retry FROM coordinator_events WHERE id=$1',[first.eventId])).rows[0].retry,String(position))
     })
     await t.test('a native failure before HTTP acknowledgement still follows its original user message',async()=>{
@@ -562,6 +567,7 @@ test('host settlement receipts preserve product publication across native RPC re
       }),/submissionConflict/)
       await selected.promise
       try {
+        assert.equal((await priorHistory(scope)).at(-1)?.text,'An older failed request','an in-flight retry has no committed marker')
         if(competingAction==='edit'){
           // At this point an Edit has removed the transcript row and has not
           // yet submitted its replacement. The old event is still latest.

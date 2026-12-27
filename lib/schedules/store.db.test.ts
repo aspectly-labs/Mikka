@@ -469,9 +469,11 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     await store().completeRead(owner,botId,inbox.scheduledRead!,'Read-only result',streamId)
     assert.equal((await pool.query('SELECT message FROM coordinator_messages WHERE id=$1',[read.operation_id])).rows[0].message.mikkaStreamId,streamId,'scheduled reply and stream identity persist atomically')
     assert.ok((await request.run(()=>coordinator.chatView(owner,200,botId))).persistedStreamIds?.includes(streamId))
-    const modelHistory=(await request.run(()=>coordinator.loadConversation(owner,botId))).messages
-    assert.ok(modelHistory.every(({message})=>!('mikkaStreamId' in message)&&!('mikkaScheduleResult' in message)))
-    assert.ok(modelHistory.every(({message})=>message.role!=='assistant'||message.content!==''),'status-only receipts do not become empty model messages')
+    const {priorHistory}=await import('../eve/history')
+    const modelHistory=await request.run(()=>priorHistory({ownerId:owner,botId,workspaceId:workspace,surface:'web'}))
+    assert.deepEqual(modelHistory.find(message=>message.id===read.operation_id),{id:read.operation_id,role:'assistant',text:'Read-only result'})
+    assert.ok(modelHistory.every(message=>!('mikkaStreamId' in message)&&!('mikkaScheduleResult' in message)))
+    assert.ok(modelHistory.every(message=>message.text?.trim()),'status-only receipts do not become empty model messages')
     const holder=(await pool.query('SELECT "leaseHolder" FROM coordinator_sessions WHERE "userId"=$1 AND "botId"=$2',[owner,botId])).rows[0].leaseHolder
     await request.run(()=>coordinator.releaseLease(owner,holder,botId))
     const human=randomUUID();await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'user_message',$4,'{"text":"Create a reminder"}','attention')`,[human,owner,botId,human])
