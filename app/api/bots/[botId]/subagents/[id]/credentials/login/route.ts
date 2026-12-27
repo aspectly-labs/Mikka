@@ -7,7 +7,6 @@ export const POST = defineRoute<'session', 'pat-scoped', { botId: string; id: st
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
   },
   ({ request, params }) => subagentCredentialRoute(request, params.botId, params.id, 'login'),
 )

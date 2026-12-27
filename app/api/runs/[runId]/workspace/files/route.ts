@@ -79,7 +79,6 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
     onWorkspaceError: () => Response.json({ ok: false, code: 'workspace_not_found' }, { status: 404, headers }),
   },
   gitPost,

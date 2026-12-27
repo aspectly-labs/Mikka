@@ -1,5 +1,5 @@
 import { cloudComputerTasksEnabled } from '@/lib/cloud-computer-flag'
-import { auth, apiWorkspaceAllowed, type ApiSession } from '@/lib/api-auth'
+import { getApiSession, apiWorkspaceAllowed, type ApiSession } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
 import { workspaceDb } from '@/lib/workspace-db'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
@@ -16,7 +16,7 @@ const handle = (session: ApiSession, reverifyOnWrite = false) => createComputerP
   withMember: async (request, workspaceId, admin, operation) => {
     // Revalidate credentials after body streaming completes so a stalled write cannot outlive revocation.
     const current = reverifyOnWrite && admin
-      ? await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } })
+      ? await getApiSession({ headers: request.headers, query: { disableCookieCache: true } })
       : session
     if (!current?.user || current.user.id !== session.user.id || !apiWorkspaceAllowed(current, workspaceId)) return null
     try {

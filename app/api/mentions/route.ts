@@ -1,5 +1,5 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
-import { auth, apiWorkspaceAllowed } from '@/lib/api-auth'
+import { getApiSession, apiWorkspaceAllowed } from '@/lib/api-auth'
 import { actAs } from '@/lib/acting-user'
 import { SearchInputError } from '@/lib/issue-search'
 import { parseInput, UnsupportedSourceError } from '@/lib/federated-search/input'
@@ -17,7 +17,7 @@ const headers = { 'Cache-Control': 'private, no-store', Vary: 'Cookie, Authoriza
  * reads shaped like a picker page. */
 async function handleGET(request: Request) {
   try {
-    const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
+    const session = await getApiSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user) return RouteResponse.json({ error: 'authRequired' }, { status: 401, headers })
     const params = new URL(request.url).searchParams
     const type = params.get('type')

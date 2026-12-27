@@ -2,7 +2,7 @@ import 'server-only'
 import { notifySubagentEvents } from '@/lib/computer/event-log'
 import type { LiveScope } from '@/lib/live/scope'
 import { getVercelOidcToken } from '@vercel/oidc'
-import { auth } from '@/lib/api-auth'
+import { getApiSession } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { resolveSubagentBrowserTarget, resolveThreadBrowserTarget } from '@/lib/cloud-computer/subagent-browser'
@@ -19,7 +19,7 @@ import { readEnv, runtimeEnv } from '@/lib/env/server'
 export const credentialStore = new CredentialStore(pool, credentialKms('app'))
 export async function credentialActor({ headers }: Pick<Request, 'headers'>) {
   if (!credentialVaultEnabled()) throw new CredentialError()
-  const session = await auth.api.getSession({ headers })
+  const session = await getApiSession({ headers })
   if (!session?.user) throw new CredentialError('credential_auth_required', 401)
   const context = await loadWorkspaceContext(undefined, session.user)
   const auditActor = session.tokenWorkspaceId

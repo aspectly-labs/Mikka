@@ -3,8 +3,8 @@ import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
-import { auth } from '../../api-auth'
-import { writeAllowed } from '../../mobile-api'
+import { getApiSession } from '../../api-auth'
+import { nativeWriteAllowed } from '../../http-security'
 import { pool } from '../../db'
 import { workspacePool } from '../../workspace-db'
 import { loadWorkspaceContext, WorkspaceError } from '../../workspace-access'
@@ -30,9 +30,9 @@ export class TaskReviewDenied extends Error {
  * and credential authority, then masks and serializes synchronously. */
 export function taskReviewHttp(work: (input: TaskReviewHttpInput) => Promise<TaskReviewHttpResult>) {
   return async ({ request, params }: { request: Request; params: { taskId: string } }) => {
-    const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
+    const session = await getApiSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user) return Response.json({ error: 'authRequired' }, { status: 401, headers })
-    if (request.method !== 'GET' && !session.tokenWorkspaceId && !writeAllowed(request))
+    if (request.method !== 'GET' && !session.tokenWorkspaceId && !nativeWriteAllowed(request))
       return Response.json({ error: 'workspace_not_found' }, { status: 403, headers })
     try {
       const taskId = z.uuid().parse(params.taskId), query = new URL(request.url).searchParams

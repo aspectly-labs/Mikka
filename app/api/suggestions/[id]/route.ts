@@ -9,7 +9,7 @@ export const DELETE = defineRoute<'session', 'none', { id: string }>(
     route: '/api/suggestions/[id]',
     auth: 'session',
     origin: 'same-origin-or-desktop',
-    workspace: 'none', write: true,
+    workspace: 'none',
   },
   async ({ request, user, params }) => {
     const headers = { 'Cache-Control': 'no-store' }

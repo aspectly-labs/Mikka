@@ -1,7 +1,7 @@
 import { factoryHumanWorkspaceResponse } from '@/lib/factory/workspace-http';
 import { humanSessionHeaders } from '@/lib/desktop-rpc/handler';
 import { RouteResponse } from '@/lib/server-runtime/server';
-import { auth } from '@/lib/api-auth';
+import { getApiSession } from '@/lib/api-auth';
 import { factoryLifecycleEnabled, factoryRuntimeForBot } from '@/lib/factory/runtime';
 import { handleFactoryQuestionList } from '@/lib/factory/questions/ask-user';
 import { defineRoute } from '@/lib/primitives/define-route'
@@ -10,7 +10,7 @@ async function unguardedGET(request: Request) {
   if (!factoryLifecycleEnabled()) return RouteResponse.json({error:'factoryLifecycleUnavailable'},{status:404});
   const sessionHeaders=request.headers.has('authorization')?humanSessionHeaders(request):request.headers;
   if (!sessionHeaders) return RouteResponse.json({error:'authRequired'},{status:401});
-  const session=await auth.api.getSession({headers:sessionHeaders,query:{disableCookieCache:true}});
+  const session=await getApiSession({headers:sessionHeaders,query:{disableCookieCache:true}});
   if (!session?.user) return RouteResponse.json({error:'authRequired'},{status:401});
   return factoryHumanWorkspaceResponse(session?.user, async () => {
     // The selected workspace bounds the human question collection.

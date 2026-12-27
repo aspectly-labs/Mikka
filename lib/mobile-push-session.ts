@@ -4,7 +4,9 @@ import { db, pool, withDatabaseClient } from '@/lib/db'
 import { mobilePushTokens } from '@/lib/db/schema'
 import type { ApiSession } from '@/lib/api-auth'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
-import { json, unauthorized } from '@/lib/mobile-api'
+import { routeJson as json } from '@/lib/primitives/define-route'
+
+export const unauthorized = () => json({ error: 'authRequired' }, 401)
 
 type PushSession = { userId: string; sessionId: string }
 

@@ -52,10 +52,10 @@ async function readPlanReceipt(tx: Parameters<typeof eveGoalBlocksPlan>[0], scop
 
 async function resolveHumanSessionId(request: Request, ownerId: string) {
   if (!request.headers.has('authorization') && !request.headers.has('cookie')) return undefined
-  const { auth } = await import('../api-auth')
+  const { getApiSession } = await import('../api-auth')
   const headers = new Headers(request.headers)
   if (headers.has('authorization')) headers.delete('cookie')
-  const session = await auth.api.getSession({ headers, query: { disableCookieCache: true } })
+  const session = await getApiSession({ headers, query: { disableCookieCache: true } })
   return session?.user.id === ownerId && !session.tokenWorkspaceId ? session.session.id : undefined
 }
 

@@ -5,12 +5,12 @@ import { loadWorkspaceContext, WorkspaceError } from '../workspace-access'
 import type { ReviewActor } from './diff/authority'
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { auth, type ApiSession } from '../api-auth'
+import { getApiSession, type ApiSession } from '../api-auth'
 
 /** A device round trip can outlive a session/PAT revocation. Reauthenticate
  * immediately before returning protected source or reference metadata. */
 export async function workspaceSessionStillValid(request: Request, expected: ApiSession): Promise<boolean> {
-  const current = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
+  const current = await getApiSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
   return Boolean(current && current.user.id === expected.user.id && current.session.id === expected.session.id &&
     current.tokenWorkspaceId === expected.tokenWorkspaceId)
 }
@@ -41,7 +41,7 @@ export function runWorkspaceHttp(kind: 'git' | 'diff', work: (context: RunWorksp
   bodyBytes = 32 * 1024) {
   const headers = runWorkspaceHeaders
   return async ({ request, params }: { request: Request; params: { runId: string; snapshotId?: string } }) => {
-    const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
+    const session = await getApiSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
     if (!session?.user) return Response.json({ ok: false, code: 'authRequired' }, { status: 401, headers })
     if (request.method !== 'GET' && !session.tokenWorkspaceId && request.headers.get('origin') !== new URL(request.url).origin)
       return Response.json({ ok: false, code: 'workspace_not_found' }, { status: 403, headers })

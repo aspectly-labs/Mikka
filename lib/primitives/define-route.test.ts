@@ -15,10 +15,8 @@ import {
   IDEMPOTENCY_KEY_HEADER,
   LEGACY_PROJECT_API_DEPRECATION,
   REQUEST_ID_HEADER,
-  checkMobileWriteOrigin,
   createRouteGuard,
   defineRoute,
-  resolveApiAuthSession,
   routeError,
   routeJson,
   type RouteGuardDependencies,
@@ -85,9 +83,7 @@ function makeHarness(overrides: Partial<RouteGuardDependencies> = {}) {
       sessionCalls.push({ headers: new Headers(options.headers), query: options.query })
       return currentSession
     },
-    mobileUser: async () => currentSession?.user ?? null,
-    writeAllowed: request =>
-      checkMobileWriteOrigin(request, { appOrigin: CONFIGURED_ORIGIN, mobileAppOrigin: 'mikka://' }),
+    appOrigin: CONFIGURED_ORIGIN,
     loadWorkspaceContext: async (requestedId, user) => {
       workspaceCalls.push({ requestedId, userId: user?.id })
       return loadedWorkspace
@@ -171,7 +167,7 @@ test('origin: native-mobile-allowed allows mikka://, expo-origin, appOrigin, sam
   const harness = makeHarness()
   let reached = 0
   const handler = harness.guard(
-    { auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'none', write: true },
+    { auth: 'session', origin: 'native-mobile-allowed', workspace: 'none' },
     async ({ user }) => {
       reached++
       return routeJson({ userId: user.id })
@@ -211,7 +207,7 @@ test('origin: native-mobile-allowed allows mikka://, expo-origin, appOrigin, sam
 test('origin: same-origin-or-desktop allows desktop/same-origin and rejects mikka:// and cross-site browsers', async () => {
   const harness = makeHarness()
   const handler = harness.guard(
-    { auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none', write: true },
+    { auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none' },
     async ({ user }) => routeJson({ userId: user.id }),
   )
 
@@ -235,39 +231,18 @@ test('origin: same-origin-or-desktop allows desktop/same-origin and rejects mikk
   }
 })
 
-test('origin: any with write: true still enforces writeAllowed', async () => {
-  const harness = makeHarness()
-  const handler = harness.guard(
-    { auth: 'session', origin: 'any', workspace: 'none', write: true },
-    async () => routeJson({ ok: true }),
-  )
-
-  assert.equal((await handler(req('/api/test', { method: 'POST', headers: { origin: 'mikka://app' } }))).status, 200)
-  const denied = await handler(req('/api/test', { method: 'POST', headers: { origin: 'https://evil.test' } }))
-  assert.equal(denied.status, 403)
-  assert.deepEqual(await denied.json(), { error: 'originNotAllowed' })
-})
-
-test('auth: session and mobile-or-session return 401 when unauthenticated and record user logs when authenticated', async () => {
+test('auth: session returns 401 when unauthenticated and records the authenticated user', async () => {
   const harness = makeHarness()
   harness.setSession(null)
   const sessionRoute = harness.guard(
     { auth: 'session', origin: 'any', workspace: 'none' },
     async ({ user }) => routeJson({ id: user.id }),
   )
-  const mobileRoute = harness.guard(
-    { auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'none' },
-    async ({ user }) => routeJson({ id: user.id }),
-  )
-
-  for (const route of [sessionRoute, mobileRoute]) {
-    const res = await route(req())
-    assert.equal(res.status, 401)
-    assert.deepEqual(await res.json(), { error: 'authRequired' })
-  }
-
+  const res = await sessionRoute(req())
+  assert.equal(res.status, 401)
+  assert.deepEqual(await res.json(), { error: 'authRequired' })
   harness.setSession(makeHumanSession('user-42'))
-  const ok = await mobileRoute(req())
+  const ok = await sessionRoute(req())
   assert.equal(ok.status, 200)
   assert.deepEqual(await ok.json(), { id: 'user-42' })
   assert.equal(harness.loggedUsers.at(-1), 'user-42')
@@ -430,7 +405,7 @@ test('workspace: pat-scoped enforces PAT workspace fencing on header, params, an
   let handlerCalls = 0
   const handler = harness.guard(
     {
-      auth: 'mobile-or-session',
+      auth: 'session',
       origin: 'native-mobile-allowed',
       workspace: 'pat-scoped',
       workspaceId: ({ params }) => params.workspaceId,
@@ -641,7 +616,6 @@ test('disableRefresh, fail-closed onOriginFailure/onAuthError, and zero-arg publ
       origin: 'same-origin-or-desktop',
       workspace: 'none',
       freshSession: true,
-      write: true,
       onOriginFailure: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
       onAuthFailure: () => Response.json({ error: 'unauthorized' }, { status: 401 }),
     },
@@ -708,13 +682,13 @@ test('disableRefresh, fail-closed onOriginFailure/onAuthError, and zero-arg publ
   assert.equal((await zeroArgRoute()).status, 200)
 })
 
-test('onWorkspaceError preserves anti-enumeration 404 fail-closed and resolveApiAuthSession handles getApiSession-only mocks', async () => {
+test('onWorkspaceError preserves anti-enumeration 404 fail-closed', async () => {
   const harness = makeHarness()
   let handlerCalls = 0
 
   const antiEnumRoute = harness.guard(
     {
-      auth: 'mobile-or-session',
+      auth: 'session',
       origin: 'any',
       workspace: 'pat-scoped',
       onWorkspaceError: () => routeJson({ error: 'issueNotFound' }, 404),
@@ -765,24 +739,6 @@ test('onWorkspaceError preserves anti-enumeration 404 fail-closed and resolveApi
   assert.equal(closed.status, 403)
   assert.deepEqual(await closed.json(), { error: 'workspaceAccessDenied' })
 
-  // resolveApiAuthSession supports both `{ auth: { api: { getSession } } }` and `{ getApiSession }` shapes.
-  const expected = makeHumanSession('user-mock')
-  const viaAuth = await resolveApiAuthSession(
-    { auth: { api: { getSession: async () => expected } } },
-    { headers: new Headers() },
-  )
-  assert.equal(viaAuth?.user.id, 'user-mock')
-
-  const viaDirect = await resolveApiAuthSession(
-    { getApiSession: async () => expected },
-    { headers: new Headers() },
-  )
-  assert.equal(viaDirect?.user.id, 'user-mock')
-
-  await assert.rejects(
-    () => resolveApiAuthSession({ auth: {} }, { headers: new Headers() }),
-    /api-auth session getter unavailable/,
-  )
 })
 
 test('Stripe headers: X-Request-Id and API version/floor headers are attached to every defineRoute response', async () => {
@@ -850,7 +806,6 @@ test('Stripe declarative bodySchema + maxBodyBytes validates typed payloads and 
       auth: 'session',
       origin: 'same-origin-or-desktop',
       workspace: 'member',
-      write: true,
       bodySchema: schema,
       maxBodyBytes: 128,
     },

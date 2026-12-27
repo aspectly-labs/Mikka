@@ -1,6 +1,6 @@
 import { factoryHumanWorkspaceResponse } from '@/lib/factory/workspace-http';
 import { RouteResponse } from "@/lib/server-runtime/server";
-import { auth } from "@/lib/api-auth";
+import { getApiSession } from "@/lib/api-auth";
 import { factoryApprovals, factoryMerges } from "@/lib/factory/server";
 import { GitHubAccessError, githubUserToken } from "@/lib/github/user-access";
 import { handleFactoryApproval } from "@/lib/factory/approval-http";
@@ -15,7 +15,7 @@ async function respond(
   // Do not permit delegated OAuth/worker credentials to acquire a human actor.
   const authorization = request.headers.get("authorization");
   const session = await factoryBrowserSession(request, (headers) =>
-    auth.api.getSession({ headers, query: { disableCookieCache: true } }),
+    getApiSession({ headers, query: { disableCookieCache: true } }),
   );
   const expectedOwner = request.headers.get('x-mikka-expected-owner');
   if (expectedOwner && expectedOwner !== session?.user.id) return RouteResponse.json({ error: 'authRequired' }, { status: 401 });

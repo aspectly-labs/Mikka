@@ -18,10 +18,9 @@ class GitHubAccessError extends Error {
 class CloudServiceError extends Error {
   constructor(readonly code: string) { super(code) }
 }
-stub('../../../../lib/api-auth.ts', { auth })
+stub('../../../../lib/api-auth.ts', { getApiSession: auth.api.getSession })
 stub('../../../../lib/auth.ts', { auth })
 stub('../../../../lib/fresh-session.ts', { withFreshSession: (fn: () => unknown) => fn() })
-stub('../../../../lib/request-log.ts', { noteLogRpcAction: () => {}, noteLogUser: () => {}, withRequestLog: (_path: string, handler: unknown) => handler })
 stub('../../../../lib/github/cloud.ts', { useCloudGitHub: async () => cloud })
 stub('../../../../lib/cloud-services/errors.ts', { CloudServiceError, cloudErrorStatus: () => 403 })
 stub('../../../../lib/github/connection.ts', {

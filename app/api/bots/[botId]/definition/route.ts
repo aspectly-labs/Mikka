@@ -1,4 +1,4 @@
-import { auth, apiWorkspaceAllowed } from '@/lib/api-auth'
+import { getApiSession, apiWorkspaceAllowed } from '@/lib/api-auth'
 import { AgentKitError } from '@/lib/agent-kit/store'
 import { createAgentDefinitionHandler } from '@/lib/agent-kit/http'
 import { agentKitEnabled,agentKitStore,agentScope,agentKitDefaults } from '@/lib/agent-kit/service'
@@ -15,7 +15,7 @@ const dependencies: Omit<Parameters<typeof createAgentDefinitionHandler>[0], 'au
   enabled:agentKitEnabled,
   scope:async (ownerId,botId,request) => {
     const scope = await agentScope(ownerId,botId)
-    const session = await auth.api.getSession({ headers:request.headers,query:{ disableCookieCache:true } })
+    const session = await getApiSession({ headers:request.headers,query:{ disableCookieCache:true } })
     if (!session || session.user.id !== ownerId || (scope.workspaceId && !apiWorkspaceAllowed(session,scope.workspaceId))) throw new AgentKitError('agentScopeNotFound',404)
     return scope
   },store:agentKitStore,defaults:agentKitDefaults(),
@@ -33,6 +33,6 @@ export const GET = defineRoute<'session', 'pat-scoped', { botId: string }>(
   ({ request, params, user }) => handler(request, params.botId, user.id),
 )
 export const POST = defineRoute<'session', 'pat-scoped', { botId: string }>(
-  { auth: 'session', origin: 'same-origin-or-desktop', workspace: 'pat-scoped', freshSession: true, write: true },
+  { auth: 'session', origin: 'same-origin-or-desktop', workspace: 'pat-scoped', freshSession: true },
   ({ request, params, user }) => handler(request, params.botId, user.id),
 )

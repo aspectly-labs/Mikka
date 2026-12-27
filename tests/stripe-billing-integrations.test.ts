@@ -183,7 +183,7 @@ before(async () => {
 
   mock.module('@/lib/api-auth', {
     namedExports: {
-      auth: authMock,
+      getApiSession: authMock.api.getSession,
       apiWorkspaceAllowed: (session: MockSession, workspaceId: string) =>
         !session.tokenWorkspaceId || session.tokenWorkspaceId.toLowerCase() === workspaceId.toLowerCase(),
     },

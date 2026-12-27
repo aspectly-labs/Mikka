@@ -24,7 +24,6 @@ export const DELETE = defineRoute<'human-session-only', 'none', Record<string, s
     auth: 'human-session-only',
     origin: 'same-origin-or-desktop',
     workspace: 'none',
-    write: true,
     freshSession: true,
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: targetSchema,

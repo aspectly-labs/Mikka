@@ -9,10 +9,10 @@ const transcribed: { userId: string; workspaceId: string; size: number }[] = []
 let failWith: Error | null = null
 
 mock.module('@/lib/api-auth', { namedExports: {
-  auth: { api: { getSession: async () => signedIn ? { user: { id: 'user-1' }, tokenWorkspaceId } : null } },
+  getApiSession: async () => signedIn ? { user: { id: 'user-1' }, tokenWorkspaceId } : null,
   apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) => !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,
 } })
-mock.module('@/lib/mobile-api', { namedExports: { writeAllowed: () => true } })
+
 mock.module('@/lib/chat-attachments/extract', { namedExports: { ChatFileError: FakeChatFileError } })
 mock.module('@/lib/workspace-access', { namedExports: { WorkspaceError: FakeWorkspaceError, loadWorkspaceContext: async () => ({ workspace: { id: 'ws-1' } }) } })
 mock.module('@/lib/chat-attachments/transcribe', { namedExports: { transcribeChatAudio: async (userId: string, workspaceId: string, audio: Uint8Array) => {

@@ -102,7 +102,6 @@ export const POST = defineRoute<'session', 'member', Record<string, string>, unk
     origin: 'same-origin-or-desktop',
     workspace: 'member',
     workspaceId: workspaceIdQuery,
-    write: true,
     idempotency: 'optional',
     maxBodyBytes: 16_384,
     bodySchema: createBotSchema,

@@ -65,7 +65,6 @@ export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
     freshSession: true,
-    write: true,
     idempotency: 'optional',
     maxBodyBytes: MAX_BODY_BYTES,
     bodySchema: deleteCredentialSchema,

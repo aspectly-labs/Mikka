@@ -23,7 +23,6 @@ export const HTTP_METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'PA
 export const VALID_AUTH = new Set([
   'public',
   'session',
-  'mobile-or-session',
   'human-session-only',
   'cron-secret',
   'webhook-signature',

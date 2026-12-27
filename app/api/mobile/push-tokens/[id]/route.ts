@@ -1,7 +1,6 @@
 import { z } from 'zod'
-import { json, unauthorized } from '@/lib/mobile-api'
-import { pushSession, removePushBinding } from '@/lib/mobile-push-session'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { unauthorized, pushSession, removePushBinding } from '@/lib/mobile-push-session'
+import { defineRoute, routeJson as json } from '@/lib/primitives/define-route'
 
 export const DELETE = defineRoute<'human-session-only', 'none', { id: string }>(
   {
@@ -10,7 +9,6 @@ export const DELETE = defineRoute<'human-session-only', 'none', { id: string }>(
     onAuthFailure: unauthorized,
     origin: 'native-mobile-allowed',
     workspace: 'none',
-    write: true,
     freshSession: true,
   },
   ({ session, params }) => {

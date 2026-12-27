@@ -19,11 +19,7 @@ const queries: { sql: string; params: unknown[] }[] = []
 
 mock.module('@/lib/api-auth', {
   namedExports: {
-    auth: {
-      api: {
-        getSession: async () => (signedIn ? { user: { id: 'user-1', email: 'u@example.test', name: 'User' }, tokenWorkspaceId } : null),
-      },
-    },
+    getApiSession: async () => (signedIn ? { user: { id: 'user-1', email: 'u@example.test', name: 'User' }, tokenWorkspaceId } : null),
     apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) =>
       !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,
   },

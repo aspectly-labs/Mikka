@@ -122,11 +122,10 @@ test('definition HTTP reuses request admission and preserves fresh revocation ch
     await runtime.close()
   }
   const { auth: provider } = await import('../auth')
-  const api = await import('../api-auth')
-  const originalAuth = api.auth.api.getSession
-  mock.method(api.auth.api, 'getSession', async (options: Parameters<typeof originalAuth>[0]) => {
+  const originalAuth = provider.api.getSession
+  mock.method(provider.api, 'getSession', async (options: Parameters<typeof originalAuth>[0]) => {
     const observation = active.getStore()
-    if (observation) { observation.authReads++; assert.equal(options.query?.disableCookieCache, true) }
+    if (observation) { observation.authReads++; assert.equal(options?.query?.disableCookieCache, true) }
     return originalAuth(options)
   })
   const auth = await provider.$context

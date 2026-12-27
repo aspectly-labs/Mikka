@@ -8,7 +8,7 @@ const runId = '20000000-0000-4000-8000-000000000001'
 const rootRunId = '20000000-0000-4000-8000-000000000002'
 const state = { tabs: ['runs', 'files'], active: 'files', open: true }
 const origin = 'https://mikka.example'
-mock.module(new URL('../../../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async () => signedIn ? { user: identity } : null } } } })
+mock.module(new URL('../../../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async () => signedIn ? { user: identity } : null } })
 mock.module(new URL('../../../../../lib/thread-panel.ts', import.meta.url).href, { namedExports: {
   threadPanelStateSchema: (await import('../../../../../lib/thread-panel-schema')).threadPanelStateSchema,
   threadPanelAccess: async (user: { id: string }, id: string, run: string) => { assert.equal(user.id, identity.id); assert.equal(id, issueId); assert.equal(run, runId); return allowed ? rootRunId : null },

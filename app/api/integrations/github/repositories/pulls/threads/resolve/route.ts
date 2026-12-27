@@ -13,7 +13,6 @@ export const POST = defineRoute<'human-session-only', 'none'>(
     origin: 'native-mobile-allowed',
     workspace: 'none',
     freshSession: true,
-    write: true,
   },
   pullMutation(
     pullThreadResolveInput,

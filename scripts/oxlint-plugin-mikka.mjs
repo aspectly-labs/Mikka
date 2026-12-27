@@ -146,7 +146,7 @@ export const DIRECT_LOW_LEVEL_CLIENT_PACKAGES = Object.freeze([
 ])
 
 export const CANONICAL_PRIMITIVE_SYMBOLS = Object.freeze(new Set([
-  'defineRoute', 'createRouteGuard', 'resolveApiAuthSession', 'workspaceErrorResponse', 'checkMobileWriteOrigin',
+  'defineRoute', 'createRouteGuard', 'workspaceErrorResponse',
   'toMikkaErrorContract', 'isMikkaErrorContract', 'attachErrorContract',
   'jsonbFlagIsTrue', 'jsonbFlagIsNotTrue', 'jsonbFlagIsNotFalse', 'jsonbSafeBool', 'jsonbUnsetOrFalse',
   'jsonbText', 'jsonbSafeInt', 'jsonbSafeBigInt', 'jsonbSafeNumeric', 'jsonbSafeDouble', 'jsonbSafeUuid',

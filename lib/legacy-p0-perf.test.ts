@@ -234,7 +234,7 @@ before(async () => {
   })
   mock.module('./api-auth.ts', {
     namedExports: {
-      auth: { api: { getSession: async () => authSession } },
+      getApiSession: async () => authSession,
     },
   })
   mock.module('./coordinator/store.ts', {

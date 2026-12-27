@@ -87,7 +87,6 @@ export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }, unk
     workspaceId: workspaceIdQuery,
     onWorkspaceError: botNotFoundOnWorkspaceError,
     freshSession: true,
-    write: true,
     idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: patchSchema,

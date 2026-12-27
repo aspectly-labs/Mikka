@@ -1,8 +1,7 @@
 import { z } from 'zod'
 import { pool } from '@/lib/db'
-import { pushSession, removePushBinding, withPushSession } from '@/lib/mobile-push-session'
-import { json, unauthorized } from '@/lib/mobile-api'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { unauthorized, pushSession, removePushBinding, withPushSession } from '@/lib/mobile-push-session'
+import { defineRoute, routeJson as json } from '@/lib/primitives/define-route'
 
 /** Existing subscriptions can be inspected and revoked until their sessions expire. */
 export const GET = defineRoute(
@@ -41,7 +40,6 @@ export const DELETE = defineRoute(
     onAuthFailure: unauthorized,
     origin: 'native-mobile-allowed',
     workspace: 'none',
-    write: true,
     freshSession: true,
     maxBodyBytes: 1024,
     bodySchema: unsubscribe,

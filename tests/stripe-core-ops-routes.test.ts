@@ -186,7 +186,6 @@ before(async () => {
   })
   mock.module('@/lib/api-auth', {
     namedExports: {
-      auth: { api: { getSession: async () => currentSession } },
       getApiSession: async () => currentSession,
     },
   })

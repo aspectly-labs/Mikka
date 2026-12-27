@@ -1,9 +1,9 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { auth, type ApiSession } from '@/lib/api-auth'
+import type { ApiSession } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
-import { writeAllowed } from '@/lib/mobile-api'
+import { nativeWriteAllowed } from '@/lib/http-security'
 import { ActionFailureError } from '@/lib/action-error'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { accessibleProjectNames, withReadableProject } from '@/lib/project-access'
@@ -283,10 +283,10 @@ async function serveAuthorizedDrive(ctx: DriveServeContext): Promise<Response> {
 }
 
 /** First HTTP surface over the existing volume, CAS and object-store implementation. */
-export async function driveResponse(request: Request, operation: Operation, params: Params = {}, authenticatedSession?: ApiSession): Promise<Response> {
-  const session = authenticatedSession ?? (params.organizationId ? await organizationSession(request, params.organizationId) : await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } }))
-  if (!session?.user) return json({ error: 'authRequired' }, 401)
-  if (request.method !== 'GET' && !writeAllowed(request)) return json({ error: 'originNotAllowed' }, 403)
+export async function driveResponse(request: Request, operation: Operation, params: Params, authenticatedSession?: ApiSession): Promise<Response> {
+  const session = authenticatedSession ?? (params.organizationId && await organizationSession(request, params.organizationId))
+  if (!session || !session.user) return json({ error: 'authRequired' }, 401)
+  if (!authenticatedSession && request.method !== 'GET' && !nativeWriteAllowed(request)) return json({ error: 'originNotAllowed' }, 403)
   try {
     const loc = await resolveDriveLocation(request, operation, params, session.user.id)
     const { search, located, workspaceId } = loc

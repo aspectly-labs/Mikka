@@ -106,7 +106,6 @@ export const DELETE = defineRoute<'session', 'none', Record<string, string>, unk
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'none',
-    write: true,
     freshSession: true,
     idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,

@@ -7,7 +7,7 @@ const session = { user: { id: 'reader' }, session: { id: 'initial' } }
 const getSession = mock.fn(async () => session)
 mock.module('@/lib/api-auth', {
   namedExports: {
-    auth: { api: { getSession } },
+    getApiSession: getSession,
     apiWorkspaceAllowed: (_session: unknown, id: string) => id === workspace,
   },
 })

@@ -9,9 +9,9 @@ import type { ApiSession } from '@/lib/api-auth'
 import { ACTION_ERROR_CODES } from '@/lib/action-result'
 import * as cronAuth from '@/lib/cron-auth'
 import * as desktopAuth from '@/lib/desktop-auth'
-import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
+import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { withFreshSession } from '@/lib/fresh-session'
-import { hasPatAuthorizationHeader } from '@/lib/http-security'
+import { hasPatAuthorizationHeader, isPatSession, nativeWriteAllowed } from '@/lib/http-security'
 import { isMikkaErrorContract, type MikkaErrorContract } from './error-contract'
 import * as requestLog from '@/lib/request-log'
 import { tokenWorkspace } from '@/lib/tokens/principal'
@@ -21,7 +21,6 @@ import { selectedWorkspaceId, workspaceSelection } from '@/lib/workspace-selecti
 const ROUTE_AUTH_MODES = [
   'public',
   'session',
-  'mobile-or-session',
   'human-session-only',
   'cron-secret',
   'webhook-signature',
@@ -54,7 +53,7 @@ export const LEGACY_PROJECT_API_DEPRECATION = Object.freeze({
 })
 export const DEFAULT_MAX_BODY_BYTES = 262_144
 
-type SessionAuthMode = 'session' | 'mobile-or-session' | 'human-session-only'
+type SessionAuthMode = 'session' | 'human-session-only'
 type RouteAuthMode = (typeof ROUTE_AUTH_MODES)[number]
 type RouteOriginPolicy = (typeof ROUTE_ORIGIN_POLICIES)[number]
 type RouteWorkspacePolicy = (typeof ROUTE_WORKSPACE_POLICIES)[number]
@@ -106,12 +105,10 @@ type RouteSpecBase<
   TBody = undefined,
   Idempotency extends RouteIdempotencyPolicy | undefined = RouteIdempotencyPolicy | undefined,
 > = {
-  /** Route template for structured logging (`withRequestLog`), e.g. `/api/mobile/preferences`. */
+  /** Route template for structured logging (`withRequestLog`), e.g. `/api/chat/attachments`. */
   route?: string
   /** Explicit origin / CSRF boundary. */
   origin: RouteOriginPolicy
-  /** Enforces `writeAllowed` when true (in addition to stricter `origin` policies). */
-  write?: boolean
   /** Forces database-fresh session reads (`disableCookieCache: true` inside `withFreshSession`). */
   freshSession?: boolean
   /** Prevents Better Auth from renewing/extending the session cookie on read (`disableRefresh: true`). */
@@ -199,20 +196,14 @@ export type RouteContext<
 
 export type RouteGuardDependencies = {
   getSession: (options: { headers: Headers; query?: SessionQuery }) => Promise<ApiSession | null>
-  mobileUser: (request: Request) => Promise<ApiSession['user'] | null>
-  writeAllowed: (request: Request) => boolean
-  desktopSameOrigin: (request: Request) => boolean
   cronUnauthorized: (request: Request) => Promise<Response | null>
   loadWorkspaceContext: (
     requestedId?: string,
     authenticatedUser?: ApiSession['user'],
   ) => Promise<LoadedWorkspaceContext>
   noteLogUser: (userId: string | null | undefined) => void
-  mobileAppOrigin: string
+  appOrigin?: string
 }
-
-type ResolvedDependencies = Omit<RouteGuardDependencies, 'writeAllowed' | 'desktopSameOrigin' | 'mobileAppOrigin'>
-  & Partial<Pick<RouteGuardDependencies, 'writeAllowed' | 'desktopSameOrigin' | 'mobileAppOrigin'>>
 
 type AnyRouteSpec<
   P extends RouteHandlerParams = RouteHandlerParams,
@@ -230,7 +221,7 @@ export const NO_STORE_PUBLIC_HEADERS = { 'Cache-Control': 'no-store' } as const
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const IDEMPOTENCY_KEY_PATTERN = /^[\x20-\x7e]{1,255}$/
 const SAFE_PARAM_PATTERN = /^[A-Za-z0-9_.-]{1,128}$/
-const SESSION_AUTH_SET = new Set<string>(['session', 'mobile-or-session', 'human-session-only'])
+const SESSION_AUTH_SET = new Set<string>(['session', 'human-session-only'])
 const AUTH_MODE_SET = new Set<string>(ROUTE_AUTH_MODES)
 const ORIGIN_POLICY_SET = new Set<string>(ROUTE_ORIGIN_POLICIES)
 const WORKSPACE_POLICY_SET = new Set<string>(ROUTE_WORKSPACE_POLICIES)
@@ -437,35 +428,12 @@ function wrapReplayedRequest(request: Request, bytes: Uint8Array<ArrayBuffer>): 
   })
 }
 
-/** Pure mobile-compatible write origin check matching `lib/mobile-api.ts#writeAllowed`. */
-export function checkMobileWriteOrigin(
-  request: Request,
-  options: { appOrigin?: string; mobileAppOrigin?: string } = {},
-): boolean {
-  const mobilePrefix = options.mobileAppOrigin ?? 'mikka://'
-  const origin = request.headers.get('origin') ?? request.headers.get('expo-origin')
-  return !origin
-    || origin === new URL(request.url).origin
-    || (Boolean(options.appOrigin) && origin === options.appOrigin)
-    || origin.startsWith(mobilePrefix)
-}
-
 function extractTokenWorkspaceId(session: ApiSession | null | undefined): string | undefined {
   if (!session) return undefined
   const principal = session.user[enterprisePrincipal]
   return session.tokenWorkspaceId
     ?? session.user[tokenWorkspace]
     ?? (principal?.kind === 'pat' ? principal.workspaceId : undefined)
-}
-
-export function isPatSession(session: ApiSession | null | undefined): boolean {
-  if (!session) return false
-  return Boolean(
-    session.tokenId
-    || session.tokenWorkspaceId
-    || session.user[tokenWorkspace]
-    || session.user[enterprisePrincipal]?.kind === 'pat',
-  )
 }
 
 /** Converts a `WorkspaceError` into a canonical 403/409 JSON response without echoing untrusted error text. */
@@ -487,49 +455,12 @@ export function workspaceErrorResponse(error: WorkspaceError): Response {
   return routeJson({ error: knownCode ?? 'generic' }, 409)
 }
 
-function sessionFromUser(user: ApiSession['user']): ApiSession {
-  const principal: EnterprisePrincipal | undefined = user[enterprisePrincipal]
-  const patWorkspaceId = user[tokenWorkspace]
-    ?? (principal?.kind === 'pat' ? principal.workspaceId : undefined)
-  const patTokenId = principal?.kind === 'pat' ? principal.tokenId : undefined
-  const sessionId = principal?.kind === 'session'
-    ? principal.sessionId
-    : patTokenId
-      ? `pat:${patTokenId}`
-      : 'mobile-session'
-  return {
-    user,
-    session: { id: sessionId },
-    ...(patWorkspaceId ? { tokenWorkspaceId: patWorkspaceId } : {}),
-    ...(patTokenId ? { tokenId: patTokenId } : {}),
-  }
-}
-
-export async function resolveApiAuthSession(
-  apiAuth: {
-    auth?: { api?: { getSession?: RouteGuardDependencies['getSession'] } }
-    getApiSession?: RouteGuardDependencies['getSession']
-  },
-  options: Parameters<RouteGuardDependencies['getSession']>[0],
-): Promise<ApiSession | null> {
-  if (typeof apiAuth.auth?.api?.getSession === 'function') {
-    return apiAuth.auth.api.getSession(options)
-  }
-  if (typeof apiAuth.getApiSession === 'function') {
-    return apiAuth.getApiSession(options)
-  }
-  throw new Error('api-auth session getter unavailable')
-}
-
-const defaultDependencies: ResolvedDependencies = {
-  getSession: async options => resolveApiAuthSession(await import('@/lib/api-auth'), options),
-  mobileUser: async request => (await import('@/lib/mobile-api')).mobileUser(request),
+const defaultDependencies: RouteGuardDependencies = {
+  getSession: async options => (await import('@/lib/api-auth')).getApiSession(options),
   cronUnauthorized: request => cronAuth.cronUnauthorized(request),
   loadWorkspaceContext: async (requestedId, authenticatedUser) =>
     (await import('@/lib/workspace-access')).loadWorkspaceContext(requestedId, authenticatedUser),
-  noteLogUser: userId => {
-    if (typeof requestLog.noteLogUser === 'function') requestLog.noteLogUser(userId)
-  },
+  noteLogUser: requestLog.noteLogUser,
 }
 
 function guardCustomResponse<T>(
@@ -554,45 +485,17 @@ function authFailureResponse(spec: Pick<AnyRouteSpec, 'onAuthFailure'>, reason: 
   )
 }
 
-async function isNativeMobileOriginAllowed(request: Request, deps: ResolvedDependencies): Promise<boolean> {
-  let writeAllowed = deps.writeAllowed
-  let mobilePrefix = deps.mobileAppOrigin ?? 'mikka://'
-  if (!writeAllowed) {
-    const [mobileApi, authConfig] = await Promise.all([import('@/lib/mobile-api'), import('@/lib/auth-config')])
-    writeAllowed = mobileApi.writeAllowed
-    mobilePrefix = authConfig.MOBILE_APP_ORIGIN
-  }
-  if (!writeAllowed(request)) return false
-
-  const origin = request.headers.get('origin')
-  const expoOrigin = request.headers.get('expo-origin')
-  // Reject cross-site browser requests even when Origin is omitted, unless the caller carries the native mobile scheme.
-  if (
-    request.headers.get('sec-fetch-site') === 'cross-site'
-    && !(origin?.startsWith(mobilePrefix) || expoOrigin?.startsWith(mobilePrefix))
-  ) {
-    return false
-  }
-  // When both Origin and Expo-Origin are sent, verify Expo-Origin is not a foreign origin either.
-  if (origin && expoOrigin) {
-    const synthetic = new Request(request.url, { method: request.method, headers: { 'expo-origin': expoOrigin } })
-    if (!writeAllowed(synthetic)) return false
-  }
-  return true
-}
-
-async function checkRouteOrigin(
+function checkRouteOrigin(
   request: Request,
-  spec: Pick<AnyRouteSpec, 'origin' | 'write' | 'onOriginFailure'>,
-  deps: ResolvedDependencies,
-): Promise<Response | null> {
+  spec: Pick<AnyRouteSpec, 'origin' | 'onOriginFailure'>,
+  deps: RouteGuardDependencies,
+): Response | null {
   let allowed = true
   if (spec.origin === 'same-origin-or-desktop') {
-    const check = deps.desktopSameOrigin ?? desktopAuth.desktopSameOriginRequest
     const expoOrigin = request.headers.get('expo-origin')
-    allowed = check(request) && (expoOrigin === null || expoOrigin === new URL(request.url).origin)
-  } else if (spec.origin === 'native-mobile-allowed' || spec.write === true) {
-    allowed = await isNativeMobileOriginAllowed(request, deps)
+    allowed = desktopAuth.desktopSameOriginRequest(request) && (expoOrigin === null || expoOrigin === new URL(request.url).origin)
+  } else if (spec.origin === 'native-mobile-allowed') {
+    allowed = nativeWriteAllowed(request, deps.appOrigin)
   }
   if (allowed) return null
   return guardCustomResponse(
@@ -607,7 +510,7 @@ async function authenticateRoute<TWebhook>(
   request: Request,
   spec: AnyRouteSpec<RouteHandlerParams, TWebhook>,
   sessionQuery: SessionQuery | undefined,
-  deps: ResolvedDependencies,
+  deps: RouteGuardDependencies,
 ): Promise<Response | { session: ApiSession | null; webhook: TWebhook | undefined }> {
   if (spec.auth === 'public') return { session: null, webhook: undefined }
   if (spec.auth === 'cron-secret') {
@@ -644,12 +547,7 @@ async function authenticateRoute<TWebhook>(
 
   let session: ApiSession | null
   try {
-    if (spec.auth === 'mobile-or-session' && !spec.freshSession && !spec.disableRefresh) {
-      const user = await deps.mobileUser(request)
-      session = user ? sessionFromUser(user) : null
-    } else {
-      session = await deps.getSession({ headers, ...(sessionQuery ? { query: sessionQuery } : {}) })
-    }
+    session = await deps.getSession({ headers, ...(sessionQuery ? { query: sessionQuery } : {}) })
   } catch (error) {
     return guardCustomResponse(spec.onAuthError, error, status => status >= 500 && status <= 599, () => { throw error })
   }
@@ -816,17 +714,16 @@ function createRouteExecutor<
   spec: RouteSpec<Auth, Workspace, P, TWebhook, TBody, Idempotency>,
   handler: (ctx: RouteContext<Auth, Workspace, P, TWebhook, TBody, Idempotency>) => Promise<Response> | Response,
   sessionQuery: SessionQuery | undefined,
-  deps: ResolvedDependencies,
+  deps: RouteGuardDependencies,
 ): PublicRouteHandler<P> {
   return async (maybeRequest, context) => {
     const request = maybeRequest as Request
-    const requestId = (typeof requestLog.currentRequestId === 'function' ? requestLog.currentRequestId() : undefined)
-      ?? resolveRequestId(maybeRequest)
+    const requestId = requestLog.currentRequestId() ?? resolveRequestId(maybeRequest)
     let idempotencyKey: string | undefined
 
     const run = async (): Promise<Response> => {
       // 1. Origin / CSRF boundary (fail fast before any session or database I/O).
-      const originDenied = await checkRouteOrigin(request, spec, deps)
+      const originDenied = checkRouteOrigin(request, spec, deps)
       if (originDenied) return originDenied
 
       // 2. Authentication boundary.
@@ -889,23 +786,13 @@ function createRouteExecutor<
  * Production routes should import `defineRoute` directly.
  */
 export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
-  const resolvedDeps: ResolvedDependencies = {
-    getSession: deps.getSession ?? defaultDependencies.getSession,
-    mobileUser: deps.mobileUser ?? defaultDependencies.mobileUser,
-    writeAllowed: deps.writeAllowed,
-    desktopSameOrigin: deps.desktopSameOrigin,
-    cronUnauthorized: deps.cronUnauthorized ?? defaultDependencies.cronUnauthorized,
-    loadWorkspaceContext: deps.loadWorkspaceContext ?? defaultDependencies.loadWorkspaceContext,
-    noteLogUser: deps.noteLogUser ?? defaultDependencies.noteLogUser,
-    mobileAppOrigin: deps.mobileAppOrigin,
-  }
+  const resolvedDeps = { ...defaultDependencies, ...deps }
 
   function defineRoute<
     P extends RouteHandlerParams = Record<string, string>,
   >(
     spec: RouteSpec<'public', 'none', P> & {
       origin: 'any'
-      write?: false
       route?: undefined
       bodySchema?: undefined
       maxBodyBytes?: undefined
@@ -949,7 +836,7 @@ export function createRouteGuard(deps: Partial<RouteGuardDependencies> = {}) {
       : execute
 
     return (
-      spec.route && typeof requestLog.withRequestLog === 'function'
+      spec.route
         ? requestLog.withRequestLog(spec.route, withFreshness as RouteHandler<P>, undefined, { resolveRequestId })
         : withFreshness
     ) as PublicRouteHandler<P>

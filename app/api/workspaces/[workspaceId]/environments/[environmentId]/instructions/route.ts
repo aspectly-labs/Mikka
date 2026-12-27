@@ -30,7 +30,6 @@ export const PATCH = defineRoute<'session', 'pat-scoped', { workspaceId: string;
     workspace: 'pat-scoped',
     workspaceId: ({ params }) => params.workspaceId,
     freshSession: true,
-    write: true,
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: patchEnvironmentInstructionsBodySchema,
   },

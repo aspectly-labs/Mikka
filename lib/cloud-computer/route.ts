@@ -3,7 +3,7 @@ import { RouteResponse } from '@/lib/server-runtime/server'
 import { afterJob } from '@/lib/background'
 import { z } from 'zod'
 import { start } from 'workflow/api'
-import { auth } from '@/lib/api-auth'
+import { getApiSession } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { ComputerError } from '@/lib/computer/store'
@@ -22,7 +22,7 @@ export async function subagentRoute(
 ) {
   const response = (body: unknown, status = 200) => RouteResponse.json(body, { status, headers })
   try {
-    const session = await auth.api.getSession({ headers: request.headers })
+    const session = await getApiSession({ headers: request.headers })
     if (!session?.user) return response({ error: 'authRequired' }, 401)
     if (request.method !== 'GET' && request.headers.get('origin') !== new URL(request.url).origin) return response({ error: 'Invalid origin' }, 403)
     z.uuid().parse(botId); if (id) z.uuid().parse(id)

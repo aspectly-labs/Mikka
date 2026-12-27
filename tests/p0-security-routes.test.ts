@@ -80,12 +80,9 @@ before(async () => {
   mock.module('@/lib/fresh-session', {
     namedExports: { withFreshSession: (fn: () => unknown) => fn() },
   })
-  mock.module('@/lib/request-log', {
-    namedExports: { withRequestLog: (_: string, handler: unknown) => handler, noteLogUser: () => {}, noteLogRpcAction: () => {} },
-  })
   mock.module('@/lib/api-auth', {
     namedExports: {
-      auth: { api: { getSession: async () => apiSession } },
+      getApiSession: async () => apiSession,
       apiWorkspaceAllowed: (session: TestSession, wsId: string) =>
         !session.tokenWorkspaceId || session.tokenWorkspaceId === wsId,
     },
@@ -95,17 +92,6 @@ before(async () => {
       auth: { api: { getSession: async () => browserSession } },
       authBaseURL: ORIGIN,
       MOBILE_APP_ORIGIN: 'mikka://',
-    },
-  })
-  mock.module('@/lib/mobile-api', {
-    namedExports: {
-      NO_STORE: { 'Cache-Control': 'private, no-store' },
-      json: (body: unknown, status = 200) =>
-        new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
-      mobileUser: async () => apiSession?.user ?? null,
-      writeAllowed: () => true,
-      unauthorized: () => new Response(JSON.stringify({ error: 'authRequired' }), { status: 401 }),
-      forbiddenOrigin: () => new Response(JSON.stringify({ error: 'originNotAllowed' }), { status: 403 }),
     },
   })
   mock.module('@/lib/db', {

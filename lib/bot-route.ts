@@ -1,7 +1,7 @@
 import 'server-only'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
-import { auth, apiWorkspaceAllowed } from '@/lib/api-auth'
+import { getApiSession, apiWorkspaceAllowed } from '@/lib/api-auth'
 import { ActionFailureError } from '@/lib/action-error'
 import { loadWorkspaceContext, WorkspaceError } from '@/lib/workspace-access'
 
@@ -17,7 +17,7 @@ const forbidden = new Set(['workspaceAccessDenied'])
  */
 export async function botRoute(request: Request, { botId }: { botId: string },
   work: (scope: { userId: string; workspaceId: string; botId: string }) => Promise<unknown>) {
-  const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } })
+  const session = await getApiSession({ headers: request.headers, query: { disableCookieCache: true } })
   if (!session) return botResponse({ error: 'authRequired' }, 401)
   if (!z.uuid().safeParse(botId).success) return botResponse({ error: 'botNotFound' }, 404)
   if (request.method !== 'GET' && request.headers.get('origin') !== new URL(request.url).origin) return botResponse({ error: 'invalidOrigin' }, 403)

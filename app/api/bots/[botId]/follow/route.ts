@@ -7,7 +7,6 @@ const handle = defineRoute<'session', 'pat-scoped', { botId: string }>(
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
   },
   ({ request, params }) => botRoute(request, params, async ({ userId, workspaceId, botId }) =>
     (await import('@/lib/bot-access')).followBot({ userId, workspaceId }, botId, request.method === 'PUT')),

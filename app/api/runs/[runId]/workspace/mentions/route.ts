@@ -19,7 +19,6 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
     freshSession: true,
-    write: true,
     onWorkspaceError: () => Response.json({ ok: false, code: 'workspace_not_found' }, { status: 404, headers }),
   },
   async ({ request, params, session, user }) => {

@@ -26,9 +26,6 @@ stub("../../../../../../../lib/auth.ts", {
 stub("../../../../../../../lib/desktop-rpc/handler.ts", {
   humanSessionHeaders: (request: Request) => request.headers,
 });
-stub("../../../../../../../lib/request-log.ts", {
-  noteLogUser: () => {}, noteLogRpcAction: () => {}, withRequestLog: (_path: string, handler: unknown) => handler,
-});
 class MockGitHubAccessError extends Error {
   constructor(
     readonly code: string,

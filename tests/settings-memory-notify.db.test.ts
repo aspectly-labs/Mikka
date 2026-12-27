@@ -78,7 +78,6 @@ before(async () => {
   mock.module('@/lib/intl/i18n-server', { namedExports: { getLocale: async () => 'en', getTranslations: async () => Object.assign((key: string) => key, { has: () => true }) } })
   mock.module('@/lib/session', { namedExports: { getSession: async () => currentUser ? { user: currentUser, session: { id: sessionId } } : null } })
   mock.module('@/lib/api-auth', { namedExports: {
-    auth: { api: { getSession: async () => currentUser ? { user: currentUser, session: { id: sessionId } } : null } },
     getApiSession: async () => currentUser ? { user: currentUser, session: { id: sessionId } } : null,
     apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) =>
       !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,

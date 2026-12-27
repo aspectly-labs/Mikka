@@ -53,17 +53,16 @@ async function parseJsonRequestBody(
  * and optimistic concurrency guarantees as the server action and Desktop RPC.
  */
 export const POST = defineRoute<
-  'mobile-or-session',
+  'session',
   'pat-scoped',
   { artifactId: string }
 >(
   {
     // semantic-lint-allow: no-direct-tenant-sql — route template literal, not SQL
     route: '/api/artifacts/[artifactId]/versions',
-    auth: 'mobile-or-session',
+    auth: 'session',
     origin: 'native-mobile-allowed',
     workspace: 'pat-scoped',
-    write: true,
     freshSession: true,
     // Bounded cleanly above ARTIFACT_MAX_BYTES.markdown (1_000_000) + 128 KiB JSON overhead.
     maxBodyBytes: 1_000_000 + 128 * 1024,

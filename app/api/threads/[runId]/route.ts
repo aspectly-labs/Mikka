@@ -15,7 +15,6 @@ const spec = {
   auth: 'session',
   origin: 'same-origin-or-desktop',
   workspace: 'pat-scoped',
-  write: true,
 } as const
 
 export const PATCH = defineRoute<'session', 'pat-scoped', { runId: string }>(spec, async ({ request, params, user }) => {

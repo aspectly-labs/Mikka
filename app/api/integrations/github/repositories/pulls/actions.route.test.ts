@@ -4,7 +4,6 @@ import { after, before, beforeEach, mock, test } from "node:test";
 import { startGitHubAccessHttp } from "../../../../../../tests/fakes/github-access-http.mjs";
 
 let owner: string | null = "owner";
-let originOk = true;
 const SHA = "a".repeat(40);
 let prDraft = false;
 let prState: "OPEN" | "CLOSED" | "MERGED" = "OPEN";
@@ -13,12 +12,6 @@ const stub = (path: string, namedExports: Record<string, unknown>) =>
   mock.module(new URL(path, import.meta.url).href, { namedExports });
 
 stub("../../../../../../lib/api-auth.ts", {
-  auth: {
-    api: {
-      getSession: async () =>
-        owner ? { user: { id: owner }, session: { id: "s1" } } : null,
-    },
-  },
   getApiSession: async () =>
     owner ? { user: { id: owner }, session: { id: "s1" } } : null,
 });
@@ -35,15 +28,6 @@ stub("../../../../../../lib/auth.ts", {
 });
 stub("../../../../../../lib/desktop-rpc/handler.ts", {
   humanSessionHeaders: (request: Request) => request.headers,
-});
-stub("../../../../../../lib/mobile-api.ts", {
-  writeAllowed: () => originOk,
-  mobileUser: async () => (owner ? { id: owner } : null),
-});
-stub("../../../../../../lib/request-log.ts", {
-  noteLogUser: () => {},
-  noteLogRpcAction: () => {},
-  withRequestLog: (_path: string, handler: unknown) => handler,
 });
 stub("../../../../../../lib/github/app-config.ts", {
   readGitHubAppConfig: async () => ({ id: "4840908", source: "database" }),
@@ -219,7 +203,6 @@ after(async () => {
 
 beforeEach(() => {
   owner = "owner";
-  originOk = true;
   prDraft = false;
   prState = "OPEN";
 });
@@ -341,7 +324,6 @@ test("PR action routes enforce human-session auth, PAT refusal, CSRF origin chec
   );
 
   // Origin disallowed -> 403
-  originOk = false;
   assert.equal(
     (
       await viewedRoute.POST(
@@ -350,12 +332,11 @@ test("PR action routes enforce human-session auth, PAT refusal, CSRF origin chec
           number: 7,
           path: "lib/a.ts",
           viewed: true,
-        }),
+        }, { origin: "https://outside.example" }),
       )
     ).status,
     403,
   );
-  originOk = true;
 
   // Invalid JSON / invalid schema -> 400
   assert.equal((await replyRoute.POST(post("threads/reply", "{bad"))).status, 400);

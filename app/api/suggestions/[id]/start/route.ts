@@ -14,7 +14,7 @@ export const POST = defineRoute<'session', 'none', { id: string }>(
     route: '/api/suggestions/[id]/start',
     auth: 'session',
     origin: 'same-origin-or-desktop',
-    workspace: 'none', write: true,
+    workspace: 'none',
   },
   async ({ request, session, params }) => {
     const respond = (value: unknown, status: number) => RouteResponse.json(value, { status, headers: { 'Cache-Control': 'private, no-store' } })
