@@ -113,7 +113,6 @@ export const DELEGATED_SUBSCRIPTS = [
 // auto-discovered into the standard leg.
 const EXCLUDED_PREEXISTING_UNOWNED = new Set([
   'lib/abuse/workflow-model.test.ts',
-  'lib/agent-history-import.test.ts',
   'lib/auth-email.test.ts',
   'lib/cloud-computer/runtime.test.ts',
   'lib/computer/handler.test.ts',
@@ -124,7 +123,6 @@ const EXCLUDED_PREEXISTING_UNOWNED = new Set([
   'lib/eve/approval-recovery.test.ts',
   'lib/first-touch.test.ts',
   'lib/live/lists.targets.test.ts',
-  'lib/postgres-text.test.ts',
   'lib/rich-text/comments-model.test.ts',
   'lib/thread-commands.test.ts',
   'lib/workspace-navigation.test.ts',
