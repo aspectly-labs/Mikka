@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
+import { desktopActions } from './registry'
 import { z } from 'zod'
 import { createBrowserRpc } from '../browser-rpc/handler'
 import { createDesktopRpc, desktopBearerHeaders, humanSessionHeaders } from './handler'
@@ -234,13 +235,27 @@ test('Board status moves accept an optional checked block change across the shar
   }
 })
 
-test('explicit schemas and function map have exactly matching action names', () => {
-  const registry = readFileSync(new URL('./registry.ts', import.meta.url), 'utf8')
-  const registered = [...registry.matchAll(/^  '([^']+)':/gm)].map(match => match[1]).sort()
+test('the live RPC surface matches the input schemas and the released output ledger', () => {
+  const ledger = JSON.parse(readFileSync(new URL('../../scripts/desktop-output-schema-baseline.json', import.meta.url), 'utf8'))
+  const registered = Object.keys(desktopActions).sort()
+  assert.deepEqual(registered, [...ledger.frozenActions, ...ledger.unfrozenActions].sort())
   assert.deepEqual(registered, Object.keys(desktopActionSchemas).sort())
   for (const name of registered) {
     assert.ok(name.length <= 120, name)
     assert.match(name, /^[a-z][\w-]*\.[a-z]\w*$/i)
+  }
+})
+
+test('the server never exposes other module exports or inherited properties', async () => {
+  const handle = createDesktopRpc({
+    authenticate: async () => sessions.get(tokenA)!,
+    scope: withDesktopSession,
+    actions: desktopActions,
+  })
+  for (const name of ['settings-activity.listActivity', 'desktop.desktopConfig', 'account.constructor', 'toString']) {
+    const response = await handle(request(name))
+    assert.equal(response.status, 404, name)
+    assert.equal(response.headers.get('x-mikka-action-not-found'), '1', name)
   }
 })
 
@@ -366,7 +381,6 @@ test('bundled desktop accepts merged threads and group mentions', () => {
 })
 
 test('retired model favorite RPCs are removed while model menu, route and option RPCs stay registered', () => {
-  const registry = readFileSync(new URL('./registry.ts', import.meta.url), 'utf8')
   const retired = [
     'execution-settings.addModelFavorite',
     'execution-settings.updateModelFavorite',
@@ -376,7 +390,7 @@ test('retired model favorite RPCs are removed while model menu, route and option
   ]
   for (const name of retired) {
     assert.equal(Object.hasOwn(desktopActionSchemas, name), false, `${name} must not have an RPC schema`)
-    assert.equal(registry.includes(`'${name}':`), false, `${name} must not be registered in registry.ts`)
+    assert.equal(Object.hasOwn(desktopActions, name), false, `${name} must not be registered in registry.ts`)
   }
   assert.equal(desktopActionSchemas['execution-settings.getBotModelMenu'].safeParse([null]).success, true)
   assert.equal(desktopActionSchemas['execution-settings.refreshBotModelMenuAction'].safeParse([owner]).success, true)
@@ -386,16 +400,15 @@ test('retired model favorite RPCs are removed while model menu, route and option
   assert.equal(desktopActionSchemas['execution-settings.setChatModelOptions'].safeParse([owner, { modes: { fast: false, ultrafast: false, pro: false, daybreak: true } }]).success, true)
   assert.equal(desktopActionSchemas['execution-settings.setChatModelOptions'].safeParse([owner, { modes: { fast: true, ultrafast: false, pro: false, daybreak: true } }]).success, true)
   assert.equal(Object.hasOwn(desktopActionSchemas, 'model-api-keys.refreshApiKeyDaybreak'), true)
-  assert.equal(registry.includes(`'model-api-keys.refreshApiKeyDaybreak':`), true)
+  assert.equal(Object.hasOwn(desktopActions, 'model-api-keys.refreshApiKeyDaybreak'), true)
   assert.equal(desktopActionSchemas['model-api-keys.refreshApiKeyDaybreak'].safeParse([owner]).success, true)
   assert.equal(desktopActionSchemas['model-api-keys.refreshApiKeyDaybreak'].safeParse(['not-a-uuid']).success, false)
 })
 
 test('artifacts.saveArtifactVersion RPC is registered and rejects forged authority or malformed inputs', () => {
-  const registry = readFileSync(new URL('./registry.ts', import.meta.url), 'utf8')
   const action = 'artifacts.saveArtifactVersion'
   assert.equal(Object.hasOwn(desktopActionSchemas, action), true)
-  assert.equal(registry.includes(`'${action}':`), true)
+  assert.equal(Object.hasOwn(desktopActions, action), true)
   const schema = desktopActionSchemas[action]
   assert.equal(schema.safeParse([owner, { content: '# Edited' }]).success, true)
   assert.equal(schema.safeParse([owner, { title: 'Spec v2', content: '# Edited', expectedVersion: 2 }]).success, true)
