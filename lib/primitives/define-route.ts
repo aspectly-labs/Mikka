@@ -468,8 +468,8 @@ export function isPatSession(session: ApiSession | null | undefined): boolean {
   )
 }
 
-/** Converts a `WorkspaceError` into a canonical 403/409 JSON response without echoing untrusted error text. */
-function workspaceErrorResponse(error: WorkspaceError): Response {
+/** @public Converts a `WorkspaceError` into a canonical 403/409 JSON response without echoing untrusted error text. */
+export function workspaceErrorResponse(error: WorkspaceError): Response {
   const knownCode = ACTION_ERROR_CODE_SET.has(error.code) ? error.code : null
   if (FORBIDDEN_WORKSPACE_CODES.has(error.code)) {
     return routeJson({ error: knownCode ?? 'workspaceAccessDenied' }, 403)
