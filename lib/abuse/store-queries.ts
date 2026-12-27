@@ -10,7 +10,7 @@ export type HostedBalance = { verified: boolean; free: number; plan: number; pur
 
 export const expiredMachineHold = `state='unknown' AND COALESCE("machineCompute"->>'source'='cloudflare_cgroup_list',false)
   AND "createdAt" < now() - interval '24 hours'`
-const abandonedHold = `"settledAt" IS NULL AND (("createdAt" < now() - interval '10 minutes'
+const abandonedHold = `"settledAt" IS NULL AND "metronomeDueAt" IS NULL AND (("createdAt" < now() - interval '10 minutes'
   AND (state='pending' OR (state='unknown' AND "generationId" IS NULL))) OR (${expiredMachineHold}))`
 export const releaseMachineHold = `"machineCompute"="machineCompute"||'{"outcome":"measurement_expired"}'::jsonb,
   "machineComputeReviewAt"=NULL`

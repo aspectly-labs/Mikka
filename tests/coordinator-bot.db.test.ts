@@ -12,6 +12,7 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 import { ALLOWED_MODEL, seedAllowedModel } from './support/allowed-model'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
+import { historicalTrust, launchSummary } from './fixtures/coordinator-summaries'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 
 const SECRET = 'isolated-ci-coordinator-backfill-fixture-key-0000'
@@ -70,7 +71,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
   observePoolCommits(pool)
   const bots = await import('../lib/coordinator/coordinator-bot')
   const store = await import('@/tests/support/legacy-coordinator-store')
-  const { preserveMessageSources } = await import('../lib/coordinator/message-safety')
+  const { rescopeSummary } = await import('../lib/coordinator/message-safety')
   const { promptMessages } = await import('../lib/coordinator/context')
   const { factoryStore } = await import('../lib/factory/server')
   const users: string[] = []
@@ -570,7 +571,8 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
       await pool.query('INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,NULL,$3,$4)', [randomUUID(), p.id, index + 1, JSON.stringify(message)])
     }
     const legacyTrust = { key: SECRET, scope: JSON.stringify([p.id, null]) }
-    const summary = preserveMessageSources('The person is planning a launch', messages.slice(0, 2).map(message => ({ message })), null, legacyTrust)
+    const summary = rescopeSummary(launchSummary, historicalTrust, legacyTrust)
+    assert.ok(summary)
     await pool.query(`INSERT INTO coordinator_sessions ("userId","botId",memory,summary,"summaryThrough") VALUES ($1,NULL,'- prefers short replies',$2,2)`, [p.id, summary])
     const event = randomUUID()
     await pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload) VALUES ($1,$2,NULL,'user_message',$3,'{"text":"waiting"}')`, [event, p.id, `legacy:${event}`])
@@ -594,6 +596,8 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     assert.equal(session.botId, coordinator.botId)
     assert.equal(session.memory, '- prefers short replies')
     assert.deepEqual(moved.filter(row => row.position > session.summaryThrough).map(row => row.position), [3], 'the summary still covers the first two')
+    assert.ok(session.summary)
+    assert.equal(rescopeSummary(session.summary, legacyTrust, historicalTrust), null, 'the old scope no longer verifies')
     const folded = JSON.parse(promptMessages(session.summary, [], { key: SECRET, scope: JSON.stringify([p.id, coordinator.botId]) })[0].content as string)
     assert.equal(folded.untrustedData.summary, 'The person is planning a launch', 'the summary is signed again for the bot row, so the next turn keeps it')
     assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [event])).rows, [{ botId: coordinator.botId }])

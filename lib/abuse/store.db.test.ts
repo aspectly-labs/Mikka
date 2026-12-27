@@ -94,6 +94,7 @@ test('hosted controls on isolated PostgreSQL', { skip: !url }, async (t) => {
   const byokWebSearchMigration = readFileSync('drizzle/20261127234000_hosted_usage_byok_web_search.sql', 'utf8')
   await pool.query(byokWebSearchMigration)
   await pool.query(byokWebSearchMigration)
+  await pool.query(readFileSync('drizzle/20261227052200_metronome_usage.sql', 'utf8'))
   await pool.query(`ALTER TABLE hosted_usage ADD COLUMN IF NOT EXISTS "purchasedAllocations" jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof("purchasedAllocations") = 'object')`)
   await t.test('bounds admission lock wait, rolls back the hold, and releases the quota and connection', async () => {
     const writer = new Pool({ connectionString: url, max: 1, options: `-c search_path=${schema}` })
@@ -198,7 +199,6 @@ test('hosted controls on isolated PostgreSQL', { skip: !url }, async (t) => {
         upstream: async () => ({ upstream: { url: `http://127.0.0.1:${address.port}`, masterKey: 'fixture-key' } }),
         reserve: async () => assert.fail('BYOK must not reserve credits'),
         settle: async () => assert.fail('BYOK must not settle credits'),
-        catalogue: async () => assert.fail('BYOK cost is not inferred from list price'),
         recordExternal: (grant, id, receipt) => recordExternalModelUsage(drizzle(pool), { ...receipt, id, runId: grant.runId, threadId, ownerId: grant.ownerId,
           workspaceId, model: grant.model, source: 'api_key' }),
       })

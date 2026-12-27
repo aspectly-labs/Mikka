@@ -13,6 +13,8 @@ export interface CatalogModel {
   maxTokens: number | null
   /** USD per million tokens, the provider's list price. */
   pricing: { input: number; output: number; cacheRead?: number; cacheWrite?: number } | null
+  variableProvider?: boolean
+  variableContext?: boolean
   tags: string[]
   /** Reasoning efforts the model takes, empty when it has none. */
   reasoning: string[]
@@ -46,11 +48,6 @@ export function catalogIdFor(modelId: string): string | null {
     alibaba: 'alibaba', zhipu: 'zai', minimax: 'minimax', mistral: 'mistral', meta: 'meta', xai: 'spacexai' }
   const vendor = prefix[modelVendor(clean)]
   return vendor && clean ? `${vendor}/${clean}` : null
-}
-
-/** A catalogue entry by id in the supplied Gateway response. */
-export function catalogModel(id: string, list: readonly CatalogModel[]): CatalogModel | undefined {
-  return list.find(model => model.id === id)
 }
 
 const tokenCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
@@ -93,13 +90,20 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   const entry = raw as Record<string, unknown>
   const id = typeof entry.id === 'string' ? entry.id : ''
   const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
-  if (!isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
+  if (typeof entry.owned_by !== 'string' || !entry.owned_by || !isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
   const { contextWindow, pricing, reasoning } = modelDetails(entry)
+  const price = entry.pricing as Record<string, unknown> | undefined
+  const variableContext = ['input', 'output', 'input_cache_read', 'input_cache_write'].some(field => {
+    const tiers = price?.[`${field}_tiers`]
+    return Array.isArray(tiers) && tiers.some(tier => tier.cost !== price?.[field])
+  })
   const speedModes = extractProviderSpeedModes(entry)
   return {
-    id, vendor: typeof entry.owned_by === 'string' ? entry.owned_by : id.split('/')[0],
+    id, vendor: entry.owned_by,
     name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : cleanModelId(id),
     contextWindow, maxTokens: tokenCount(entry.max_tokens), pricing, tags, reasoning,
+    ...(variableContext ? { variableContext } : {}),
+    ...(price?.varies_by_provider === true ? { variableProvider: true } : {}),
     ...(speedModes && speedModes.length ? { speedModes } : {}),
   }
 }

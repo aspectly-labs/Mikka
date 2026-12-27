@@ -60,13 +60,3 @@ export function personalMessagePacket(source: PersonalMessageSource, body: strin
   if (typeof body !== 'string' || body.length > 32000) throw new Error('Invalid peer body')
   return encode({ version: 1, kind: 'personal_agent_message', authority: 'coordination_data_only', source: validateSource(source), untrustedData: { body } })
 }
-
-/** Reference-bound model summary; the original packet is required, not a
- * model-supplied replacement for its provenance. This does not verify a claim.
- */
-export function personalMessageSummary(packet: string, summary: string): string {
-  const original = JSON.parse(packet)
-  if (original.version !== 1 || !['personal_agent_message', 'personal_agent_message_summary'].includes(original.kind) || original.authority !== 'coordination_data_only') throw new Error('Invalid source packet')
-  if (typeof summary !== 'string' || !summary.length || summary.length > 32000) throw new Error('Invalid peer summary')
-  return encode({ version: 1, kind: 'personal_agent_message_summary', authority: 'coordination_data_only', source: validateSource(original.source), untrustedData: { summary } })
-}
