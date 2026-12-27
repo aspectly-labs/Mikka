@@ -1,7 +1,6 @@
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { hostedRefusal } from '@/lib/billing/hosted-usage'
-import { subscriptionRefusal, type SubscriptionRefusalNotice } from '@/lib/subscription-refusal'
-import { chatBalanceRefusal } from '@/lib/chat-balance'
+import { chatBalanceRefusal, CLOUD_STREAM_STEP, subscriptionRefusal, type SubscriptionRefusalNotice } from './primitives/error-input'
 import { cloudErrorCode, type CloudErrorCode } from '@/lib/cloud-services/errors'
 import { parseCodedErrorText } from '@mikka/protocol/coded-error'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
@@ -52,10 +51,6 @@ export function chatFailure(chat: { working: boolean; error: string | null; caus
 // The code alone, or ending a wrapped message (`Error: …`, `Step "…" failed after 3 retries: …`).
 const CODE = /(?:^|: )([a-zA-Z][a-zA-Z0-9_.:-]*(?: \([a-z][a-z0-9_]*\))?)$/
 const REFERENCED_CODE = /^[a-zA-Z][a-zA-Z0-9_.:-]{0,127} · ref [A-Za-z0-9_-]{1,128}$/
-// The model streaming boundary stores its closed refusal inside this SDK
-// envelope. Presentation only: tool text and other workflow steps do not
-// establish a cloud refusal, provider fallback or credential health.
-const CLOUD_STREAM_STEP = /^Step "step\/\/@ai-sdk\/workflow@\d+\.\d+\.\d+(?:-[a-z0-9.-]+)?(?:\+[a-z0-9.-]+)?\/\/doStreamStep" failed after \d+ retries:\s*/
 
 function failureOf(chat: { working: boolean; error: string | null; items?: readonly { from: string; pending?: true; native?:true }[] }): ChatFailure | null {
   if (chat.working) return null

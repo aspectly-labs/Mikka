@@ -31,6 +31,9 @@ mock.module(new URL('../../../../lib/cloud-computer/orphan-sandboxes.ts', import
 } })
 let backstops = 0
 const recoverReplies = mock.fn(async () => 1)
+mock.module(new URL('../../../../lib/thread-pull-recovery.ts', import.meta.url).href, { namedExports: {
+  recoverThreadPullMerges: async () => {},
+} })
 mock.module(new URL('../../../../lib/thread-delivery-queue.ts', import.meta.url).href, { namedExports: {
   recoverStandaloneReplies: recoverReplies,
   recoverGitHubThreadEvents: async () => 0,
@@ -42,6 +45,7 @@ mock.module(new URL('../../../../lib/db/index.ts', import.meta.url).href, { name
 // A developer's object storage configuration can enable archive pruning.
 // Exercise the sweep without opening a database or touching external storage.
 mock.module(new URL('../../../../lib/cloud-computer/task-workspace-archive-store.ts', import.meta.url).href, { namedExports: {
+  portableTaskArchiveEnabled: () => true,
   pruneTaskWorkspaceArchives: async () => false,
 } })
 let swept: number[] = []

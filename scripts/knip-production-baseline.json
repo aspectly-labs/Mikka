@@ -424,7 +424,6 @@
     "export::lib/factory/check-independence.ts::FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION",
     "export::lib/factory/checks.ts::producerCommandObservations",
     "export::lib/factory/cloud-stage-handoff.ts::handoffFactoryCloudStage",
-    "export::lib/factory/dispatch-recovery.ts::FACTORY_CLOUD_DISPATCH_AVAILABLE",
     "export::lib/factory/dispatch-recovery.ts::factoryDeviceOnline",
     "export::lib/factory/dispatch-recovery.ts::factoryDispatchClarification",
     "export::lib/factory/dispatch-recovery.ts::factoryDispatchFailureReason",
@@ -1040,7 +1039,6 @@
     "type::lib/usage/read.ts::UsageRow",
     "type::lib/workspace-access.ts::WorkspaceSettings",
     "type::lib/workspace-switcher.ts::WorkspaceSwitcher",
-    "type::packages/daemon/src/computer/credential-executor.ts::CredentialIntent",
-    "type::packages/daemon/src/run-drive.ts::DriveCall"
+    "type::packages/daemon/src/computer/credential-executor.ts::CredentialIntent"
   ]
 }
