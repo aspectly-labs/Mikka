@@ -18,7 +18,7 @@ import type { SpanHandle } from "../tracing"
 import type { WorktreeManager } from "../worktrees"
 import { fixedCheckSnapshot } from "./check"
 import { quotaStopApplies } from "./quota-exhausted"
-import type { RunJournal } from "./journal"
+import type { JournalEntry, RunJournal } from "./journal"
 
 export interface PublicationDeps {
   /** Same daemon-owned root used for the run's CLI, credentials and verification. */
@@ -82,14 +82,14 @@ interface PublicationContext {
 
 interface FinishContext {
   runId: string
-  journal: Pick<RunJournal, "get" | "update">
+  entry?: JournalEntry
   active?: RunStop & {
     span?: SpanHandle
     safePoint?: HandoffReport["safePoint"]
     session: Pick<AgentSession, "runtimeModel"> | null
   }
   closeOutput(report: HandoffReport, planning: boolean): void
-  setState(state: RunState, extra?: { error?: string; stopReason?: StopReason }): void
+  setState(state: RunState, extra?: { error?: string; stopReason?: StopReason; waitingQuestionId?: string }): void
   complete(completion: RunCompletion): void
 }
 
@@ -180,7 +180,7 @@ export function finishRun(
   report: HandoffReport = baseReport(error),
   failureDetails?: RunFailure,
 ) {
-  const { runId, journal, active } = context
+  const { runId, entry, active } = context
   // Report collection and capture uploads can await after the provider's
   // terminal event. A stop received in that interval still owns completion.
   const stopped = pendingStop(active)
@@ -191,7 +191,6 @@ export function finishRun(
   active?.span?.set("mikka.outcome", stopReason)
   // The kind the orchestrator dispatched, not what the agent said: an
   // agent must not be able to make a run read as a planning one (ADR ORV-205).
-  const entry = journal.get(runId)
   const planning = entry?.assignment.kind === "plan"
   // A repository handoff, like a blocked question, keeps the original
   // checkout for continuation/history; explicit cancellation can discard it.
@@ -243,19 +242,13 @@ export function finishRun(
     if (!failed && !planning && !readOnlyTask)
       error ??= "Submitted, but no verify command ran; the work is unverified"
   }
-  if (
-    (stopReason === "asked_human" || stopReason === "blocked") &&
-    report.question
-  ) {
-    journal.update(runId, {
-      waitingQuestionId: report.question.questionId,
-    })
-  }
   // A provider's terminal failure is an ordinary iterator result, not a
   // throw. Mark its run span explicitly without passing private CLI text.
   if (state === 'failed') active?.span?.fail({ name: 'RunFailure' }, stopReason)
   context.setState(state, {
     stopReason,
+    ...((stopReason === "asked_human" || stopReason === "blocked") && report.question
+      ? { waitingQuestionId: report.question.questionId } : {}),
     ...(error ? { error } : {}),
   })
   const terminalFailure = state === "failed" && !stopped

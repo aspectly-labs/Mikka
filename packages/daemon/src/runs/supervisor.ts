@@ -957,7 +957,7 @@ export class RunSupervisor {
     active?.toolApproval?.revoke()
     const recorded = finishRun({
       runId,
-      journal: this.deps.journal,
+      entry: this.deps.journal.get(runId),
       active,
       closeOutput: (report, planning) => {
         this.emitPlanCards(runId, report, planning)
@@ -1027,6 +1027,7 @@ export class RunSupervisor {
       worktree?: string
       error?: string
       stopReason?: StopReason
+      waitingQuestionId?: string
     } = {},
   ) {
     if (extra.error !== undefined) extra = { ...extra, error: this.maskers.get(runId)?.text(extra.error) ?? extra.error }

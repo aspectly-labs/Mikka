@@ -78,7 +78,7 @@ it("completes a late cancellation with the journal's source commit, not the agen
   const complete = vi.fn()
   finishRun({
     runId: runAssignment.runId,
-    journal: { get: () => journalEntry, update: vi.fn() },
+    entry: journalEntry,
     active: { cancelRequested: true, session: null },
     closeOutput: vi.fn(),
     setState,
