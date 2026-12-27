@@ -204,11 +204,11 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
     assert.deepEqual(statusEvents.rows, [{ kind: 'issue_done', botId: coordinator }])
     const receipt = await pool.query('SELECT effects FROM issue_tool_calls WHERE "userId"=$1 AND "toolCallId"=$2', [owner, completeCall])
     assert.deepEqual(receipt.rows, [{ effects: [] }], 'the committed Coordinator event already wakes its owner')
-    // Pre-existing tool receipts may still have a pending wake from an earlier deployment.
+    // Replay is read-only even when a pre-cutover receipt has a legacy wake.
     await pool.query('UPDATE issue_tool_calls SET effects=$3::jsonb WHERE "userId"=$1 AND "toolCallId"=$2', [owner, updateCall, JSON.stringify([{ kind: 'wake', userId: owner }])])
     assert.deepEqual(await updateIssue(owner, { issueId: id, title: 'Updated title', status: 'doing' }, actor, updateCall), changed)
     const replayedWake = await pool.query('SELECT effects FROM issue_tool_calls WHERE "userId"=$1 AND "toolCallId"=$2', [owner, updateCall])
-    assert.deepEqual(replayedWake.rows, [{ effects: [] }], 'the existing receipt replays and clears its wake')
+    assert.deepEqual(replayedWake.rows, [{ effects: [{ kind: 'wake', userId: owner }] }], 'replay leaves the receipt untouched')
     assert.deepEqual(await updateIssue(stranger, { issueId: id, title: 'Unauthorized' }, actor, `foreign-${randomUUID()}`), { error: 'issueNotFound' })
     assert.ok('id' in await createIssue(stranger, { title: 'Separate owner' }, actor, callId), 'same tool call id is scoped to owner')
     // MCP writes name the Coordinator by its old system actor; the registered tools write as its bot row.

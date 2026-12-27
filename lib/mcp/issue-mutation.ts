@@ -6,7 +6,6 @@ import { coordinatorEvents, devices, issueToolCalls } from '@/lib/db/schema'
 import { dispatchTaskIntent } from '@/lib/task-create-command'
 import { taskDestinationSchema } from '@/lib/task-destination'
 import { requireIssueAccess } from '@/lib/issue-access'
-import { runIssueEffect } from '@/lib/issue-effects'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 
 export class IssueToolCallConflict extends Error {
@@ -36,10 +35,9 @@ export async function idempotentIssueMutation<T extends { id: string } & Record<
   if (chatRequest) toolCallId = `chat-create:${inputHash}`
   const workspaceId = taskReaderScope(userId).workspaceId
   if (!workspaceId) throw new IssueToolCallConflict()
-  let key = and(eq(issueToolCalls.userId, userId), eq(issueToolCalls.toolCallId, toolCallId))
   // Nested actions use savepoints. Keep membership pinned until this outer
   // transaction, which commits the mutation and its replay receipt, finishes.
-  const committed = await withTaskWorkspace(userId, workspaceId, () => db.transaction(async tx => withDatabaseTransaction(tx, async () => {
+  return withTaskWorkspace(userId, workspaceId, () => db.transaction(async tx => withDatabaseTransaction(tx, async () => {
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${'issue-tool:' + JSON.stringify([userId, toolCallId])}, 0))`)
     if (chatRequest) {
       const [source] = await tx.select().from(coordinatorEvents).where(and(eq(coordinatorEvents.id, chatRequest.eventId),
@@ -66,36 +64,30 @@ export async function idempotentIssueMutation<T extends { id: string } & Record<
           where "userId"=${userId} and "workspaceId"=${workspaceId} and "taskId"=${event.issueId}
           and "requestId"::text=${String(event.payload.taskCreationRequestId)}`)
         if (!proof.rowCount) throw new IssueToolCallConflict()
-        return { result: await readCommandTask(event.issueId), effects: [] }
+        return readCommandTask(event.issueId)
       }
     }
     if (event?.issueId) {
       // The explicit task request already owns one immutable creation. A new
       // model call after failure reuses its receipt rather than creating again.
-      const [bound] = await tx.select().from(issueToolCalls).where(and(eq(issueToolCalls.userId, userId),
+      const [bound] = await tx.select({ result: issueToolCalls.result, issueId: issueToolCalls.issueId }).from(issueToolCalls).where(and(eq(issueToolCalls.userId, userId),
         eq(issueToolCalls.operation, 'create_issue'), eq(issueToolCalls.issueId, event.issueId))).limit(1)
       if (!bound) throw new IssueToolCallConflict()
       await requireIssueAccess(bound.issueId)
-      key = and(eq(issueToolCalls.userId, userId), eq(issueToolCalls.toolCallId, bound.toolCallId))
-      return { result: bound.result as T, effects: bound.effects }
+      return bound.result as T
     }
-    const [prior] = await tx.select().from(issueToolCalls).where(key).limit(1)
+    const [prior] = await tx.select({
+      operation: issueToolCalls.operation, inputHash: issueToolCalls.inputHash, issueId: issueToolCalls.issueId, result: issueToolCalls.result,
+    }).from(issueToolCalls).where(and(eq(issueToolCalls.userId, userId), eq(issueToolCalls.toolCallId, toolCallId))).limit(1)
     if (prior) {
       if (prior.operation !== operation || prior.inputHash !== inputHash) throw new IssueToolCallConflict()
       if (taskEvent && event?.issueId !== prior.issueId) throw new IssueToolCallConflict()
       await requireIssueAccess(prior.issueId)
-      return { result: prior.result as T, effects: prior.effects }
+      return prior.result as T
     }
     const result = await mutate()
     if (event) await tx.update(coordinatorEvents).set({ issueId: result.id }).where(eq(coordinatorEvents.id, event.id))
-    const receipt = { userId, operation, toolCallId, inputHash, issueId: result.id, result, effects: [] }
-    await tx.insert(issueToolCalls).values(receipt)
-    return receipt
+    await tx.insert(issueToolCalls).values({ userId, operation, toolCallId, inputHash, issueId: result.id, result })
+    return result
   })))
-  // A failed wake leaves the original receipt retryable.
-  if (committed.effects.length) {
-    for (const effect of committed.effects) await runIssueEffect(effect)
-    await db.update(issueToolCalls).set({ effects: [] }).where(key)
-  }
-  return committed.result
 }

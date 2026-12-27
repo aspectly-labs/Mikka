@@ -6,22 +6,19 @@ import { actingContext } from '@/lib/activity-actor'
 import { workspaceMembers, workspaces } from '@/lib/db/workspace-schema'
 import { organizationWorkspaces } from '@/lib/db/governance-schema'
 
-type Receipt = { userId: string; toolCallId: string; operation: string; inputHash: string; issueId: string; result: Record<string, unknown>; effects: unknown[] }
+type Receipt = { userId: string; toolCallId: string; operation: string; inputHash: string; issueId: string; result: Record<string, unknown> }
 const receipts = new Map<string, Receipt>()
 const issues: string[] = []
 const dialect = new PgDialect()
 const workspaceId = '53100000-0000-4000-8000-000000000001'
 const key = (condition: SQL) => JSON.stringify(dialect.sqlToQuery(condition).params)
 let allowed = true
-const wake = mock.fn(async (_userId: string) => {})
 const access = mock.fn(async () => { if (!allowed) throw new Error('issueNotFound') })
-mock.module('@/lib/coordinator/wake', { namedExports: { wakeCoordinator: wake } })
 mock.module('@/lib/issue-access', { namedExports: { requireIssueAccess: access } })
 const queryExecutor = {
   async execute(query: SQL) { assert.match(dialect.sqlToQuery(query).sql, /pg_advisory_xact_lock/); assert.match(String(dialect.sqlToQuery(query).params[0]), /^issue-tool:/) },
   select() { return { from() { return { where(condition: SQL) { return { async limit() { const row = receipts.get(key(condition)); return row ? [structuredClone(row)] : [] } } } } } } },
   insert() { return { async values(receipt: Receipt) { receipts.set(JSON.stringify([receipt.userId, receipt.toolCallId]), structuredClone(receipt)) } } },
-  update() { return { set(values: Partial<Receipt>) { return { async where(condition: SQL) { const row = receipts.get(key(condition)); assert.ok(row); Object.assign(row, structuredClone(values)) } } } } },
 }
 const executor = {
   ...queryExecutor,
@@ -70,22 +67,7 @@ before(async () => {
   const implementation = (await import('./issue-mutation')).idempotentIssueMutation
   mutate = (userId, ...args) => actingContext.run({ userId, tokenWorkspaceId: workspaceId }, () => implementation(userId, ...args))
 })
-beforeEach(() => { receipts.clear(); issues.length = 0; allowed = true; wake.mock.resetCalls(); access.mock.resetCalls() })
-
-test('replaying an older receipt retries a failed wake without repeating the mutation', async () => {
-  const change = mock.fn(async () => ({ id: 'issue', title: 'Original title' }))
-  const request = () => mutate('owner', 'create_issue', 'call', { title: 'Original title' }, change)
-  await request()
-  const [receipt] = receipts.values()
-  receipt.effects.push({ kind: 'wake', userId: receipt.userId })
-  wake.mock.mockImplementationOnce(async () => { throw new Error('temporary wake failure') })
-  await assert.rejects(request(), /temporary wake failure/)
-  assert.deepEqual(await request(), { id: 'issue', title: 'Original title' })
-  assert.equal(access.mock.callCount(), 2, 'each replay rechecks access')
-  await request()
-  assert.equal(change.mock.callCount(), 1)
-  assert.deepEqual(wake.mock.calls.map(call => call.arguments), [['owner'], ['owner']], 'a successful wake clears the receipt')
-})
+beforeEach(() => { receipts.clear(); issues.length = 0; allowed = true; access.mock.resetCalls() })
 
 test('validation failure rolls back the partial write and leaves no receipt', async () => {
   await assert.rejects(mutate('owner', 'create_issue', 'call', {}, async () => {
@@ -94,7 +76,6 @@ test('validation failure rolls back the partial write and leaves no receipt', as
   }), /memberNotJoined/)
   assert.deepEqual(issues, [])
   assert.equal(receipts.size, 0)
-  assert.equal(wake.mock.callCount(), 0)
 })
 
 test('receipts are owner scoped, compare normalized payloads and reject revoked access', async () => {

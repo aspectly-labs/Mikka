@@ -181,13 +181,10 @@ test('provider policy preserves task tenancy and independent membership gates on
     try { await check(`http://127.0.0.1:${(server.address() as {port:number}).port}`) }
     finally { await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve())) }
   }
-  await scopeSubtest(t, 'old receipts cannot publish a personal task without a user choice', async () => {
+  await scopeSubtest(t, 'a personal task cannot be published without a user choice', async () => {
     const id=randomUUID();fixtureIds.push(id)
     await registeredTask(pool, owner, workspace, id, client => client.query('insert into issues (id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") values ($1,$2,\'Ship team work urgently\',$3,\'todo\',\'normal\',\'personal\',$4,\'bound\')',[id,owner,doc,workspace]))
     await pool.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)',[id,team,workspace,owner])
-    const { runIssueEffect } = await import('../lib/issue-effects')
-    await runIssueEffect({ kind: 'scope', issueId: id })
-    await runIssueEffect({ kind: 'sync', issueId: id })
     await assert.rejects(pool.query('update issues set scope=\'workspace\',"scopeConfidence"=0.99 where id=$1 and "scopeSetBy"=\'agent\'',[id]),(error:unknown)=>(error as {code:string}).code==='23514')
     assert.deepEqual((await pool.query('select scope,"scopeSetBy" from issues where id=$1',[id])).rows[0],{scope:'personal',scopeSetBy:'agent'})
     assert.equal((await pool.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[id])).rows[0].n,0)
