@@ -26,8 +26,7 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
   const { organizationResourceAllowed } = await import('../governance/resource-access')
   const { createOrganizationAuditExport, readOrganizationAuditExport, applyOrganizationAuditRetention } = await import('../governance/audit-export')
   const { commitIdentityChange, deliverIdentityAudits } = await import('./audit-outbox')
-  const { provisionOrganizationPlan } = await import('./provisioning')
-  const { provisionWorkspacePlan } = await import('../governance/provisioning')
+  const { provisionPlan } = await import('../governance/provisioning')
   const { manageIdentity } = await import('./management')
   t.after(async () => { await Promise.all([pool.end(), workspacePool.end(), appPool.end()]) })
   const owner = { id: randomUUID(), name: 'Organization owner', email: `${randomUUID()}@org-fixture.example.invalid` }
@@ -248,27 +247,27 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
   await t.test('operator Enterprise grants serialize expected-plan changes and preserve historical seat metadata without payments', async () => {
     const grant = { organizationId, expectedPlan: 'free', plan: 'enterprise', source: 'cloud', seatLimit: 2,
       expiresAt: new Date(Date.now() + 3600_000).toISOString(), reason: 'evaluation', operator: 'enterprise-fixture' }
-    const preview = await provisionOrganizationPlan(pool, grant)
+    const preview = await provisionPlan(pool, 'organization', grant)
     assert.equal(preview.applied, false); assert.equal(preview.activeHumans, 2); assert.equal(preview.after.plan, 'enterprise')
     assert.equal((await pool.query('select plan from mikka_organization_entitlements where "organizationId"=$1', [organizationId])).rows[0].plan, 'free')
-    const concurrent = await Promise.allSettled([provisionOrganizationPlan(pool, grant, { apply: true }), provisionOrganizationPlan(pool, grant, { apply: true })])
+    const concurrent = await Promise.allSettled([provisionPlan(pool, 'organization', grant, { apply: true }), provisionPlan(pool, 'organization', grant, { apply: true })])
     assert.equal(concurrent.filter(result => result.status === 'fulfilled').length, 1)
     const rejected = concurrent.find(result => result.status === 'rejected') as PromiseRejectedResult
     assert.equal(rejected.reason.detail, 'invalid_request')
-    assert.equal((await provisionOrganizationPlan(pool, { ...grant, expectedPlan: 'enterprise' }, { apply: true })).changed, false)
+    assert.equal((await provisionPlan(pool, 'organization', { ...grant, expectedPlan: 'enterprise' }, { apply: true })).changed, false)
     assert.equal((await pool.query('select count(*) from mikka_organization_audit_events where "organizationId"=$1 and action=\'entitlement.changed\'', [organizationId])).rows[0].count, '1')
-    await assert.rejects(provisionOrganizationPlan(pool, { ...grant, source: 'license' }, { apply: true }), error => (error as { detail?: string }).detail === 'invalid_request')
-    const reduced = await provisionOrganizationPlan(pool, { ...grant, expectedPlan: 'enterprise', seatLimit: 1, reason: 'correction' }, { apply: true })
+    await assert.rejects(provisionPlan(pool, 'organization', { ...grant, source: 'license' }, { apply: true }), error => (error as { detail?: string }).detail === 'invalid_request')
+    const reduced = await provisionPlan(pool, 'organization', { ...grant, expectedPlan: 'enterprise', seatLimit: 1, reason: 'correction' }, { apply: true })
     assert.equal(reduced.overLimit, false)
     assert.equal(reduced.after.activeHumanLimit, null)
     assert.equal(reduced.activeHumans, 2, 'legacy seat metadata cannot restrict or evict members')
-    await provisionOrganizationPlan(pool, { ...grant, expectedPlan: 'enterprise', reason: 'correction' }, { apply: true })
+    await provisionPlan(pool, 'organization', { ...grant, expectedPlan: 'enterprise', reason: 'correction' }, { apply: true })
   })
   await t.test('a bound Workspace cannot acquire a dormant local grant behind its Organization plan', async () => {
     const grant = { workspaceId: wsA, expectedPlan: 'free', plan: 'pro', source: 'cloud', seatLimit: 20,
       expiresAt: null, reason: 'evaluation', operator: 'enterprise-fixture' }
     for (const apply of [false, true]) {
-      await assert.rejects(provisionWorkspacePlan(pool, grant, { apply }), error => (error as { detail?: string }).detail === 'workspace_attached')
+      await assert.rejects(provisionPlan(pool, 'workspace', grant, { apply }), error => (error as { detail?: string }).detail === 'workspace_attached')
     }
     assert.equal((await pool.query('select count(*) from mikka_workspace_entitlements where "workspaceId"=$1', [wsA])).rows[0].count, '0')
     assert.equal((await pool.query('select plan from mikka_organization_entitlements where "organizationId"=$1', [organizationId])).rows[0].plan, 'enterprise')
@@ -276,21 +275,34 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
   await t.test('the operator CLI previews, applies once and refuses bound Workspace grants without printing rejected input', async () => {
     const grant = { organizationId, expectedPlan: 'enterprise', plan: 'enterprise', source: 'cloud', seatLimit: 3,
       expiresAt: new Date(Date.now() + 3600_000).toISOString(), reason: 'correction', operator: 'cli-fixture' }
-    const invoke = (script: 'organization-plan' | 'team-plan', input: unknown, args: string[] = []) => spawnSync(process.execPath,
-      ['--conditions=react-server', '--import', 'tsx', `scripts/${script}.mjs`, ...args],
+    const invoke = (target: 'organization' | 'workspace', input: unknown, args: string[] = []) => spawnSync(process.execPath,
+      ['--conditions=react-server', '--import', 'tsx', 'scripts/cli/plan-grant.mjs', target, ...args],
       { cwd: new URL('../..', import.meta.url), env: process.env, encoding: 'utf8', input: typeof input === 'string' ? input : JSON.stringify(input), timeout: 15_000, maxBuffer: 65_536 })
     const before = Number((await pool.query('select count(*) from mikka_organization_audit_events where "organizationId"=$1 and action=\'entitlement.changed\'', [organizationId])).rows[0].count)
-    const preview = invoke('organization-plan', grant)
+    const preview = invoke('organization', grant)
     assert.equal(preview.status, 0, preview.stderr); assert.equal(JSON.parse(preview.stdout).applied, false)
     assert.equal((await pool.query('select "seatLimit" from mikka_organization_entitlements where "organizationId"=$1', [organizationId])).rows[0].seatLimit, 2)
-    const applied = invoke('organization-plan', grant, ['--apply'])
+    for (const rejected of [
+      invoke('workspace', grant, ['--apply']),
+      invoke('organization', { ...grant, workspaceId: wsA }, ['--apply']),
+      invoke('organization', { ...grant, plan: 'pro' }, ['--apply']),
+      invoke('organization', grant, ['--apply', '--apply']),
+      invoke('organization', { ...grant, expiresAt: new Date(0).toISOString() }, ['--apply']),
+      invoke('organization', { ...grant, plan: 'free' }, ['--apply']),
+    ]) {
+      assert.equal(rejected.status, 1)
+      assert.equal(rejected.stdout, '')
+      assert.ok(!rejected.stderr.includes(organizationId))
+    }
+    assert.equal((await pool.query('select "seatLimit" from mikka_organization_entitlements where "organizationId"=$1', [organizationId])).rows[0].seatLimit, 2)
+    const applied = invoke('organization', grant, ['--apply'])
     assert.equal(applied.status, 0, applied.stderr); assert.equal(JSON.parse(applied.stdout).after.activeHumanLimit, null)
-    const repeated = invoke('organization-plan', grant, ['--apply'])
+    const repeated = invoke('organization', grant, ['--apply'])
     assert.equal(repeated.status, 0, repeated.stderr); assert.equal(JSON.parse(repeated.stdout).changed, false)
     assert.equal(Number((await pool.query('select count(*) from mikka_organization_audit_events where "organizationId"=$1 and action=\'entitlement.changed\'', [organizationId])).rows[0].count), before + 1)
-    const malformed = invoke('organization-plan', '"fixture-private-input')
+    const malformed = invoke('organization', '"fixture-private-input')
     assert.equal(malformed.status, 1); assert.equal(malformed.stdout, ''); assert.ok(!malformed.stderr.includes('fixture-private-input'))
-    const bound = invoke('team-plan', { workspaceId: wsA, expectedPlan: 'free', plan: 'pro', source: 'cloud', seatLimit: 20, expiresAt: null, reason: 'evaluation', operator: 'cli-fixture' }, ['--apply'])
+    const bound = invoke('workspace', { workspaceId: wsA, expectedPlan: 'free', plan: 'pro', source: 'cloud', seatLimit: 20, expiresAt: null, reason: 'evaluation', operator: 'cli-fixture' }, ['--apply'])
     assert.equal(bound.status, 1); assert.match(bound.stderr, /workspace_attached/); assert.equal(bound.stdout, '')
     assert.equal((await pool.query('select count(*) from mikka_workspace_entitlements where "workspaceId"=$1', [wsA])).rows[0].count, '0')
   })
