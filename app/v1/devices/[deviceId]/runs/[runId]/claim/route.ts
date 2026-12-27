@@ -414,7 +414,7 @@ async function acquireRunLease(ctx: ClaimProjectContext, policy: ClaimPolicy, pr
   let factoryClaim: Record<string, unknown> = {}, factoryToken: Awaited<ReturnType<typeof issueRunToken>> | undefined
   let portableTaskWorkspace: ReturnType<typeof portableTaskWorkspaceReceiptSchema.parse> | undefined, fromEnvironmentSnapshot = false
   const portableTask = Boolean(issueId) && device.kind === 'cloud' && Boolean(repo.remoteUrl)
-  const canCapturePortableTask = portableTask && !run.agentDefinition?.readOnly && (await import('@/lib/cloud-computer/e2b-task-workspace-archive')).portableTaskArchiveEnabled()
+  const canCapturePortableTask = portableTask && !run.agentDefinition?.readOnly && (await import('@/lib/cloud-computer/task-workspace-archive-store')).portableTaskArchiveEnabled()
   const beforeClaim = async (tx: import('pg').PoolClient) => {
     if (!await deviceSessionHeld(tx, deviceId)) return false
     if (policy.subscription && !await nativeRunBinding(tx, caller.userId, agent.id, harness, policy.subscription.workspaceId, policy.subscription.id)) return false

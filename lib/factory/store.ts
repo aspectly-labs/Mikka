@@ -332,7 +332,7 @@ async function applyCancelOrRevokeChange(
 async function allowedSource(
   tx: PoolClient, userId: string, eventId: string,
   { issueId, botId }: Pick<FactoryTask, "issueId" | "botId">,
-  { lock = true, withPayload, sinceEventId }: { lock?: boolean; withPayload?: boolean; sinceEventId?: string },
+  { lock = true, withPayload, clarification }: { lock?: boolean; withPayload?: boolean; clarification?: FactoryTask },
 ) {
   // Coordinator backfill may move a null-Bot source. Keep it pinned through the write.
   const { rows } = await tx.query(
@@ -340,9 +340,14 @@ async function allowedSource(
       WHERE e.id=$1 AND e."userId"=$2 AND e.kind='user_message' AND e."botId" IS NOT DISTINCT FROM $3::uuid
         AND (e."issueId" IS NULL OR e."issueId"=$4)
         AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM bots b WHERE b.id=$3 AND b."ownerId"=$2))
-        ${sinceEventId ? 'AND e.id<>$5 AND e."createdAt">=(SELECT "createdAt" FROM coordinator_events WHERE id=$5)' : ''}
+        ${clarification ? `AND e.id<>$5 AND e."createdAt">=(SELECT "createdAt" FROM coordinator_events WHERE id=$5)
+          AND NOT EXISTS (
+            SELECT 1 FROM factory_events f WHERE f."taskId"=$6
+              AND f.result#>>'{task,attemptId}'=$7 AND f.request#>>'{change,action}'='resolve'
+              AND lower(f.request#>>'{change,sourceEventId}')=e.id::text
+          )` : ''}
         ${lock && botId === null ? 'FOR SHARE OF e' : ''}`,
-    [eventId, userId, botId, issueId, ...(sinceEventId ? [sinceEventId] : [])],
+    [eventId, userId, botId, issueId, ...(clarification ? [clarification.sourceEventId, clarification.id, clarification.attemptId] : [])],
   );
   return rows.length === 1 ? rows[0] : undefined;
 }
@@ -356,7 +361,7 @@ async function applyResolveChange(
   freshAttempt: FreshAttemptFn,
 ) {
   if (task.stage !== "clarify" || task.status !== "waiting") fail("factoryTransition");
-  if (!(await allowedSource(tx, userId, change.sourceEventId, task, { sinceEventId: task.sourceEventId })))
+  if (!(await allowedSource(tx, userId, change.sourceEventId, task, { clarification: task })))
     fail("factorySourceMismatch");
   const stage = routeStage({ ...change, outcome: factoryOutcome(task) });
   task.reason = change.rationale;

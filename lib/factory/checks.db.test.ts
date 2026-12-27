@@ -341,10 +341,6 @@ test(
           return originalFetch(resource, options);
         },
       );
-      // Production bundles these modules. Warm the offline tsx loader before
-      // opening the real ten-second invocation reservation, so cold compilation
-      // under the full source suite is not mistaken for an expired model lease.
-      await Promise.all([import('../abuse/runtime'),import('../abuse/alerts'),import('../credit-shares'),import('../model-admission/runtime')]);
       const modelInvoke: NonNullable<
         FactoryCheckRecoveryDependencies["invoke"]
       > = async (purpose, input, questions, signal) => {
@@ -3128,29 +3124,24 @@ test(
         async () => {
           const { snapshot } = await failedReview(),
             input = { binding: factoryBinding(snapshot.task) };
-          let release!: () => void, started!: () => void;
-          const wait = new Promise<void>((resolve) => {
-              release = resolve;
-            }),
-            ready = new Promise<void>((resolve) => {
-              started = resolve;
-            });
+          const ready = Promise.withResolvers<void>();
+          const release = Promise.withResolvers<void>();
           chosenAction = "retry_check";
           const count = modelCalls;
           beforeModel = async () => {
-            started();
-            await wait;
+            beforeModel = undefined;
+            ready.resolve();
+            await release.promise;
           };
           const first = recoverRaw("owner", input);
           try {
-            await ready;
+            await ready.promise;
             const second = await recoverRaw("owner", input);
             assert.ok("pending" in second);
             assert.equal(second.reason, "decision_in_progress");
             assert.equal(modelCalls, count + 1);
           } finally {
-            release();
-            beforeModel = undefined;
+            release.resolve();
           }
           const winner = await first;
           assert.ok("task" in winner);
