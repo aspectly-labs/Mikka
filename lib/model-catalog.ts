@@ -50,11 +50,6 @@ export function catalogIdFor(modelId: string): string | null {
   return vendor && clean ? `${vendor}/${clean}` : null
 }
 
-/** A catalogue entry by id in the supplied Gateway response. */
-export function catalogModel(id: string, list: readonly CatalogModel[]): CatalogModel | undefined {
-  return list.find(model => model.id === id)
-}
-
 const tokenCount = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
 
 /** Project only fields declared by this endpoint. Never join catalogues by name. */
