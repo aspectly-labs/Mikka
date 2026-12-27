@@ -31,7 +31,7 @@ import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectExe
 type Run = typeof agentRuns.$inferSelect
 type Query = Pick<Pool | PoolClient, 'query'>
 type Scope = { ownerId: string; workspaceId: string; botId: string | null }
-type Continuation = { runId: string; previousRunId: string; deviceId: string; cloud: boolean; workspaceId: string }
+type Continuation = { runId: string; previousRunId: string; deviceId: string; workspaceId: string }
 // JSONB cannot store NUL separators used by the in-memory dispatch key.
 const attemptKey = (entry: OrderEntry) => encodeURIComponent(entryKey(entry))
 const choice = (entry: OrderEntry): ModelFallbackChoice => ({ harness: entry.harness, model: entry.model, source: entry.source.kind })
@@ -255,7 +255,7 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
         if (!retired && target && source.agentDefinition && source.issueId) {
           const created = await createProviderContinuationRun(pool, client, source, issue, target)
           receipt = { ...receipt, state: 'switched', to: choice(target.entry), retryRunId: created.runId, nextDefinitionDigest: created.definitionDigest }
-          continuation = { runId: created.runId, previousRunId: source.id, deviceId: target.deviceId, cloud: target.kind === 'cloud', workspaceId: target.workspaceId }
+          continuation = { runId: created.runId, previousRunId: source.id, deviceId: target.deviceId, workspaceId: target.workspaceId }
         }
         await client.query(`UPDATE agent_runs SET report=COALESCE(report,'{}'::jsonb)||jsonb_build_object('modelFallback',$3::jsonb),"updatedAt"=now() WHERE id=$1 AND "userId"=$2`, [source.id, source.userId, JSON.stringify(receipt)])
         await runListChanged(client, source.id)
@@ -285,8 +285,7 @@ async function replayContinuation(pool: Pool, source: Run, receipt: ModelFallbac
   if (!source.workspaceId || !next?.deviceId || next.workspaceId !== source.workspaceId || next.stopRequestedAt ||
     next.status !== 'queued' || !await providerContinuationLaunchMatches(pool, source, next)) return null
   await assertRunProjectResources(pool, next)
-  return { runId: next.id, previousRunId: source.id, deviceId: next.deviceId,
-    cloud: next.agentDefinition?.executionIdentity?.billingAccount.runtime.kind === 'e2b', workspaceId: source.workspaceId }
+  return { runId: next.id, previousRunId: source.id, deviceId: next.deviceId, workspaceId: source.workspaceId }
 }
 
 /** The existing dispatcher retains all owner, workspace, location and device
@@ -436,7 +435,8 @@ export async function launchProviderContinuation(userId: string, continuation: C
     next.deviceId !== continuation.deviceId || !await providerContinuationLaunchMatches(pool, source, next)) return
   try {
     await withRunProjectResources(pool, next, async () => {
-      if (continuation.cloud) {
+      const runtime = next.agentDefinition?.executionIdentity?.billingAccount.runtime.kind
+      if (runtime === 'e2b' || runtime === 'cloudflare_sponsored') {
         const [{ start }, { factoryCloudStageHandoff }] = await Promise.all([import('workflow/api'), import('@/workflows/factory-stage/workflow')])
         await start(factoryCloudStageHandoff, [{ userId, workspaceId: continuation.workspaceId }, continuation.previousRunId, continuation.runId, true])
       }
