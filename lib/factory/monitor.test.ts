@@ -1262,7 +1262,7 @@ test(
         },
       );
       await t.test("a completed source sends notice and evidence to one follow-up only after commit", { timeout: 30000 }, async () => {
-        const owner = "monitor-closed-owner";
+        const owner = "closed-monitor-owner";
         const key = "workspace:completed";
         await ensureOwner(owner);
         const original = await issue(owner, key);
