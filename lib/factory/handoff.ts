@@ -1,8 +1,9 @@
 import { withFactoryBackgroundWorkspace } from './background-workspace'
 import { createHash } from 'node:crypto'
 import { deploymentSwitch } from '../deployment-switches'
-import { escapeLiteral, type Pool, type PoolClient, type QueryResult } from 'pg'
-import type { FactoryTask } from './store'
+import { escapeLiteral, type Pool, type PoolClient } from 'pg'
+import { withPoolTransaction } from '../db/pool-transaction'
+import { isSelectResult, type FactoryTask } from './store'
 import { factoryEventId } from './event-id'
 import { maskFactoryNote } from './note-mask'
 import { copyRunPrompt, type RunPromptSource, type CopiedRunPrompt } from '../run-prompt-copy'
@@ -13,13 +14,6 @@ function sanitize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sanitize)
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, sanitize(entry)]))
   return value
-}
-
-function isSelectResult(value: unknown): value is Pick<QueryResult, 'command' | 'rows'> {
-  if (!value || typeof value !== 'object') return false
-  const result = value as Partial<QueryResult>
-  return result.command === 'SELECT' && Array.isArray(result.rows)
-    && result.rows.every(row => row !== null && typeof row === 'object' && !Array.isArray(row))
 }
 
 /** Copy approved planning evidence, never the planner's session or permissions. */
@@ -126,25 +120,23 @@ export async function factoryRecoveryHandoff(pool: Pool, run: { id: string; user
   const source = typeof input === 'string' ? { prompt: input } : input
   const { prompt } = source
   if (!deploymentSwitch('factoryRouting') || !deploymentSwitch('factoryLifecycle')) return { ...copyRunPrompt(source), briefing: '' }
-  return withFactoryBackgroundWorkspace(pool, run.userId, { kind: 'run', id: run.id }, async () => {
-  const tx = existing ?? await pool.connect()
-  try {
-    if (!existing) await tx.query('BEGIN')
-    const { factoryClaimTask } = await import('./claim')
-    const identity = await factoryClaimTask(tx, run.id)
-    if (!identity) { if (!existing) await tx.query('COMMIT'); return { ...copyRunPrompt(source), briefing: '' } }
-    const { factoryRuntimeForBot } = await import('./runtime')
-    const task = await factoryRuntimeForBot(identity.botId).store.lockTask(tx, run.userId, identity.id)
-    const handoff = await persistFactoryHandoff(tx, task)
-    const effects = handoff.externalEffects
-    const uncertain = effects.effects.some(e => ['reserved', 'uncertain'].includes(e.status))
-      || effects.operations.some(o => ['executing', 'uncertain'].includes(o.status))
-      || effects.publications.some(p => p.status === 'processing')
-    const currentRequest = await (await import('./checks')).currentFactoryRequest(tx, task)
-    const suffix = factoryHandoffPrompt(handoff)
-    if (!existing) await tx.query('COMMIT')
-    return { ...copyRunPrompt(source, currentRequest + prompt.slice(0, 100000 - currentRequest.length - suffix.length) + suffix, currentRequest), briefing: currentRequest + suffix,
-      ...(uncertain ? { blocked: 'An external action may already have happened. Reconcile its existing receipt before resuming on another machine.' } : {}) }
-  } catch (error) { if (!existing) await tx.query('ROLLBACK'); throw error } finally { if (!existing) tx.release() }
+  return withFactoryBackgroundWorkspace(pool, run.userId, { kind: 'run', id: run.id }, () => {
+    const work = async (tx: PoolClient) => {
+      const { factoryClaimTask } = await import('./claim')
+      const identity = await factoryClaimTask(tx, run.id)
+      if (!identity) return { ...copyRunPrompt(source), briefing: '' }
+      const { factoryRuntimeForBot } = await import('./runtime')
+      const task = await factoryRuntimeForBot(identity.botId).store.lockTask(tx, run.userId, identity.id)
+      const handoff = await persistFactoryHandoff(tx, task)
+      const effects = handoff.externalEffects
+      const uncertain = effects.effects.some(e => ['reserved', 'uncertain'].includes(e.status))
+        || effects.operations.some(o => ['executing', 'uncertain'].includes(o.status))
+        || effects.publications.some(p => p.status === 'processing')
+      const currentRequest = await (await import('./checks')).currentFactoryRequest(tx, task)
+      const suffix = factoryHandoffPrompt(handoff)
+      return { ...copyRunPrompt(source, currentRequest + prompt.slice(0, 100000 - currentRequest.length - suffix.length) + suffix, currentRequest), briefing: currentRequest + suffix,
+        ...(uncertain ? { blocked: 'An external action may already have happened. Reconcile its existing receipt before resuming on another machine.' } : {}) }
+    }
+    return existing ? work(existing) : withPoolTransaction(pool, work)
   }, existing)
 }
