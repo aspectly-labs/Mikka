@@ -5,6 +5,7 @@ import { factoryCheckIndependent } from "./check-independence";
 import { recordMonitorIncidentState } from "./monitor-incidents";
 import { factoryScopeAllows, type FactoryIssueScope } from "./scope";
 import { lockSkillPublication } from "../self-improvement/activation";
+import { withPoolTransaction } from "../db/pool-transaction";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { factoryBinding, bindingSchema, FactoryError } from "./contract";
@@ -469,20 +470,8 @@ export function createFactoryMonitor(
     const parsed = inputSchema.safeParse(raw);
     if (!parsed.success) fail("factoryInvalid");
     const input = parsed.data;
-    const transact = async () => {
-      const tx = existing ?? (await pool.connect());
-      try {
-        if (!existing) await tx.query("BEGIN");
-        const result = await consumeMonitorInTx(tx, store, authorize, workspaceKey, appendEvidence, userId, input);
-        if (!existing) await tx.query("COMMIT");
-        return result;
-      } catch (error) {
-        if (!existing) await tx.query("ROLLBACK");
-        throw error;
-      } finally {
-        if (!existing) tx.release();
-      }
-    };
+    const run = (tx: PoolClient) => consumeMonitorInTx(tx, store, authorize, workspaceKey, appendEvidence, userId, input);
+    const transact = () => (existing ? run(existing) : withPoolTransaction(pool, run));
     return withWorkspace ? withWorkspace(userId, input.binding.taskId, transact, existing) : transact();
   }
   return {
