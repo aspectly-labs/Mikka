@@ -85,12 +85,15 @@ test('retirement or a non-review completion wakes its chat without a publication
 })
 
 test('malformed terminal replay acknowledges without another mutation or callback', async () => {
+  const postRaw = (body: string) => route.POST(new Request(`https://example.test/mikka/v1/runs/${runId}/complete`, { method: 'POST', body }), { params: Promise.resolve({ runId }) })
   replayStatus = 'succeeded'
   assert.equal((await post({ stopReason: 'submitted' })).status, 204)
+  assert.equal((await postRaw('{invalid')).status, 204)
   assert.equal(persist.mock.callCount(), 0)
   assert.deepEqual(effects, [])
   replayStatus = 'running'
   assert.equal((await post({ stopReason: 'submitted' })).status, 400)
+  assert.equal((await postRaw('{invalid')).status, 400)
 })
 
 test('invalid skill evidence returns a conflict before capture, publication or dispatch', async () => {

@@ -228,7 +228,6 @@ export const ACTION_ERROR_CODES = [
   'timeZoneInvalid',
   'personalInstructionsTooLong',
   'dailySuggestionsNeedMemory',
-  'suggestionSourceInvalid',
   'avatarInvalidType',
   'avatarTooLarge',
   'passwordIncorrect',

@@ -28,21 +28,13 @@ export interface SavedArtifactVersion {
   artifact: (ArtifactDetail & { live: ListLiveRead }) | null
 }
 
-async function getReader(fresh = false) {
+async function getReader(fresh = false): Promise<ArtifactEditor & { [tokenWorkspace]: string }> {
   const session = await auth.api.getSession({ headers: await headers(), ...(fresh ? { query: { disableCookieCache: true } } : {}) })
   if (!session?.user) throw new ActionFailureError('authRequired')
   const context = await loadWorkspaceContext(undefined, session.user)
-  return { id: session.user.id, [tokenWorkspace]: context.workspace.id, [enterprisePrincipal]: { kind: 'session' as const, sessionId: session.session.id } }
-}
-
-async function getEditor(): Promise<ArtifactEditor> {
-  const session = await auth.api.getSession({ headers: await headers(), query: { disableCookieCache: true } })
-  if (!session?.user) throw new ActionFailureError('authRequired')
-  const context = await loadWorkspaceContext(undefined, session.user)
-  const authorName = session.user.name?.trim() || session.user.email?.trim() || 'User'
   return {
     id: session.user.id,
-    authorName,
+    authorName: session.user.name?.trim() || session.user.email?.trim() || 'User',
     [tokenWorkspace]: context.workspace.id,
     [enterprisePrincipal]: { kind: 'session' as const, sessionId: session.session.id },
   }
@@ -104,7 +96,7 @@ export async function saveArtifactVersion(
   input: SaveArtifactVersionInput,
 ): Promise<ActionResult<SavedArtifactVersion>> {
   return runAction(async () => {
-    const editor = await getEditor()
+    const editor = await getReader(true)
     const parsed = artifactSaveVersionInput.safeParse([artifactId, input])
     if (!parsed.success) throw new ActionFailureError('validationGeneric')
     const [id, payload] = parsed.data
