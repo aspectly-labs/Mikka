@@ -5,21 +5,33 @@ import { AgentProfileError, agentProfileDigest, agentProfileInstructions, conten
 import { agentProfileSkillsCatalog, resolveAgentProfileSkills } from './agent-profile-skills'
 import { createAgentProfileHandler } from './agent-profile-http'
 import { agentProfileReferenceSchema } from './agent-profile-reference'
+import { dispatchInput } from '../run-dispatch'
 import { factoryDispatchSchema } from './dispatch-schema'
 
 const profile = () => parseAgentProfile({ name: 'Backend', harness: 'codex', model: { mode: 'inherit' }, skills: ['systematic-debugging'], instructions: 'Private project guidance.' })
 
+test('dispatch keys are optional, bounded and normalized with caller parameters', () => {
+  const input = { issueId: randomUUID(), agentId: randomUUID(), deviceRepoId: randomUUID() }
+  assert.equal(dispatchInput.safeParse(input).success, true)
+  for (const requestKey of ['', '   ', 'k'.repeat(201)]) assert.equal(dispatchInput.safeParse({ ...input, requestKey }).success, false)
+  assert.deepEqual(dispatchInput.parse({ ...input, requestKey: ' work-1 ', note: ' hello ' }), { ...input, requestKey: 'work-1', note: 'hello' })
+})
+
 test('task Profile references accept only Default or a UUID; host continuation flags are not public', () => {
   const binding = { taskId: randomUUID(), issueId: randomUUID(), attemptId: randomUUID(), candidateId: null, revision: 1 }
   const input = { binding, agentId: randomUUID(), deviceRepoId: randomUUID() }
+  const local = { issueId: binding.issueId, agentId: input.agentId, deviceRepoId: input.deviceRepoId }
   for (const profileId of ['default', randomUUID()]) {
     assert.equal(agentProfileReferenceSchema.parse(profileId), profileId)
     assert.equal(factoryDispatchSchema.parse({ ...input, profileId }).profileId, profileId)
+    assert.equal(dispatchInput.parse({ ...local, profileId }).profileId, profileId)
   }
   for (const profileId of ['Default', 'auto', 'legacy', ' default', '', 'not-a-profile', null, { id: 'default' }]) {
     assert.equal(agentProfileReferenceSchema.safeParse(profileId).success, false)
     assert.equal(factoryDispatchSchema.safeParse({ ...input, profileId }).success, false)
+    assert.equal(dispatchInput.safeParse({ ...local, profileId }).success, false)
   }
+  assert.equal('defaultOnly' in dispatchInput.parse({ ...local, defaultOnly: true }), false)
   assert.equal(factoryDispatchSchema.safeParse({ ...input, defaultOnly: true }).success, false)
   assert.equal(factoryDispatchSchema.safeParse({ ...input, profileId: 'default', defaultOnly: true }).success, false)
 })
