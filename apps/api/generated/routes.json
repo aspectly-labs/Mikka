@@ -1268,7 +1268,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "e67ade510488fc235e4a9795196f2789903a7d2fd45cad0e3728e0cedadd3612"
+      "sourceHash": "f5f3f8c836c6e70b973b719b01687a162f6e7943c452d2e5011e8987743e632e"
     },
     {
       "path": "/mikka/api/factory/tasks/route",
@@ -1277,7 +1277,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "e362c5c3f380b60180a9444392427a86c43114e76d1fc1581d468477fb323c4e"
+      "sourceHash": "03ac69c366f6b2fd5244db195cae1e70dba941c315cfff098113b85adfe37a41"
     },
     {
       "path": "/mikka/api/factory/tasks/[taskId]",

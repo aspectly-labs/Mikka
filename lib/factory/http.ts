@@ -1,10 +1,13 @@
 import { deploymentSwitch } from '@/lib/deployment-switches'
-import { runtimeEnv, type EnvMap } from '@/lib/env/server';
+import { issueMutationsEnabled } from "@/lib/coordinator/issue-tools-enabled";
+import { RouteResponse } from "@/lib/server-runtime/server";
+import { factoryDispatchSchema, type FactoryDispatchInput } from "./dispatch-schema";
+import type { FactoryDispatchResult } from "./dispatch";
 import { maskFactoryNote } from "./note-mask";
 import { logCodedError } from "@mikka/protocol/coded-error";
 import { z } from "zod";
 import type { Pool } from "pg";
-import { revisionBindingSchema, FactoryError } from "./contract";
+import { factoryBinding, revisionBindingSchema, FactoryError } from "./contract";
 import type { createFactoryStore } from "./store";
 import type { FactoryTaskReader } from "./task-view";
 
@@ -23,16 +26,54 @@ export function factoryWriteOriginAllowed(req: Pick<FactoryRequest, "origin" | "
   return (origin?.protocol === "http:" || origin?.protocol === "https:") && origin.origin === URL.parse(req.url)?.origin;
 }
 
-/** Both route and dispatch require issue mutations and the Coordinator's routing and lifecycle switches. */
-export function factoryMutationEnabled(issueMutations: boolean, env: EnvMap = runtimeEnv()): boolean {
-  return issueMutations && deploymentSwitch('factoryRouting', env) && deploymentSwitch('factoryLifecycle', env);
+/** Human text the ledger persists (factory_tasks.route/reason, factory_events.request) is masked first. */
+function maskRouteText(body: unknown): unknown {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return body;
+  const out: Record<string, unknown> = { ...(body as Record<string, unknown>) };
+  if (typeof out.rationale === "string") out.rationale = maskFactoryNote(out.rationale);
+  for (const key of ["missingInformation", "missingPermissions"] as const) {
+    const list = out[key];
+    if (Array.isArray(list)) out[key] = list.map((item) => (typeof item === "string" ? maskFactoryNote(item) : item));
+  }
+  return out;
 }
 
-export function factoryRoutingError(error: unknown) {
-  if (!(error instanceof FactoryError)) throw error;
-  const status = error.code === "factoryNotFound" || error.code === "factoryLifecycleUnavailable" ? 404
-    : error.code === "factoryInvalid" ? 422 : 409;
-  return { status, body: { error: error.code } };
+/** The registered endpoint chooses the operation. Route replays return 200.
+ * Dispatch replays use the original attempt and masked input from the ledger. */
+export async function handleFactoryPost(
+  request: Request,
+  userId: string | null,
+  operation: { route: FactoryStore["route"] } | { dispatch: (userId: string, input: FactoryDispatchInput) => Promise<FactoryDispatchResult> },
+) {
+  const reply = (status: number, body: unknown) =>
+    RouteResponse.json(body, { status, headers: { "Cache-Control": "private, no-store" } });
+  if (!userId) return reply(401, { error: "authRequired" });
+  if (!factoryWriteOriginAllowed({ origin: request.headers.get("origin"), url: request.url }))
+    return reply(403, { error: "originRejected" });
+  if (!issueMutationsEnabled() || !deploymentSwitch("factoryRouting") || !deploymentSwitch("factoryLifecycle"))
+    return reply(404, { error: "factoryLifecycleUnavailable" });
+
+  let body: unknown;
+  try {
+    body = await request.json();
+  } catch {
+    return reply(422, { error: "factoryInvalid" });
+  }
+  try {
+    if ("route" in operation) {
+      const { task } = await operation.route(userId, maskRouteText(body));
+      return reply(200, { taskId: task.id, stage: task.stage, status: task.status, binding: factoryBinding(task), task });
+    }
+    const parsed = factoryDispatchSchema.safeParse(body);
+    if (!parsed.success) throw new FactoryError("factoryInvalid");
+    const { task, runId, replayed, binding } = await operation.dispatch(userId, parsed.data);
+    return reply(replayed ? 200 : 201, { taskId: task.id, runId, stage: task.stage, status: task.status, replayed, binding, task });
+  } catch (error) {
+    if (!(error instanceof FactoryError)) throw error;
+    const status = error.code === "factoryNotFound" || error.code === "factoryLifecycleUnavailable" ? 404
+      : error.code === "factoryInvalid" ? 422 : 409;
+    return reply(status, { error: error.code });
+  }
 }
 
 const controlSchema = z
