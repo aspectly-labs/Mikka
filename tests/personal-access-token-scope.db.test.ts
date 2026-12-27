@@ -196,6 +196,22 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     } finally { await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=ANY($1::uuid[])`, [[otherRun, otherTaskRun]]) }
   })
 
+  await t.test('saved tool output follows the selected attempt within the current thread', async t => {
+    const { GET } = await import('../app/api/threads/[runId]/steps/[stepId]/output/route')
+    const { rows: [{ thread_id: threadId }] } = await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [ownRun])
+    const retry = await seedWorkRun(pool, { userId: owner, workspaceId: ws.id, agentId: agent,
+      botId: ownBot, issueId: ownIssue, threadId, retryOf: ownRun })
+    t.after(async () => { await pool.query('DELETE FROM agent_runs WHERE id=$1', [retry]) })
+    const output = (stepId: string) => call(GET, `/api/threads/${ownRun}/steps/${stepId}/output`, { runId: ownRun, stepId })
+    for (const id of [ownRun, retry, otherRun]) {
+      await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES($1,$2,1,$3)',
+        [randomUUID(), id, { type: 'tool-output-available', toolCallId: 'read:1', output: id }])
+    }
+    assert.equal((await output(`${retry.toUpperCase()}:read:1`)).body.output, retry)
+    assert.equal((await output('read:1')).body.output, ownRun)
+    assert.equal((await output(`${otherRun}:read:1`)).status, 404)
+  })
+
   await t.test('thread selection applies workspace filtering before the result limit', async () => {
     const list = await import('../app/api/mobile/threads/route')
     const { rows } = await pool.query<{ id: string }>(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","botId","issueId",status,"finishedAt")
