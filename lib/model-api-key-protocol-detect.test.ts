@@ -2,19 +2,13 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import test from 'node:test'
 import {
-  API_KEY_PROTOCOLS,
   apiKeyChatBaseUrl,
-  apiKeyEndpoint,
-  customHeadersSchema,
   customModelsUrl,
   gatewayKeyHarnesses,
   liteLlmByokRoute,
-  MAX_CUSTOM_HEADER_NAME_BYTES,
-  MAX_CUSTOM_HEADER_VALUE_BYTES,
-  MAX_CUSTOM_HEADERS,
   parseCustomHeaders,
 } from './model-api-key-providers'
-import { detectApiKeyProtocol, verifyApiKey } from './model-api-keys'
+import { detectApiKeyProtocol, verifyApiKey } from './model-api-key-catalogue'
 import { upstreamRequest } from './model-gateway/upstream'
 import { desktopActionSchemas } from './desktop-rpc/schemas'
 
@@ -22,7 +16,6 @@ const fakeSecret = (label: string) => `test-${label}-${randomBytes(12).toString(
 const publicResolve = async () => ['93.184.216.34']
 
 test('customModelsUrl builds protocol-appropriate endpoints for all 4 protocols', () => {
-  assert.deepEqual([...API_KEY_PROTOCOLS], ['anthropic', 'openai', 'openai_responses', 'gemini'])
   assert.equal(customModelsUrl('https://api.example.com/v1/', 'openai'), 'https://api.example.com/v1/models')
   assert.equal(customModelsUrl('https://api.example.com/v1', 'openai_responses'), 'https://api.example.com/v1/models')
   assert.equal(customModelsUrl('https://anthropic.example.com/', 'anthropic'), 'https://anthropic.example.com/v1/models')
@@ -34,23 +27,23 @@ test('customModelsUrl builds protocol-appropriate endpoints for all 4 protocols'
 test('routing supports openai_responses and gemini alongside legacy openai rows', () => {
   const responses = { provider: 'custom' as const, protocol: 'openai_responses' as const, baseUrl: 'https://resp.example.com/v1', responsesApi: true }
   assert.equal(apiKeyChatBaseUrl(responses), 'https://resp.example.com/v1')
-  assert.deepEqual(apiKeyEndpoint(responses, 'codex'), { protocol: 'openai_responses', baseUrl: 'https://resp.example.com/v1' })
   assert.deepEqual(gatewayKeyHarnesses(responses), ['claude_code', 'codex'])
   assert.deepEqual(liteLlmByokRoute(responses, 'codex'), { provider: 'openai', apiBase: 'https://resp.example.com/v1', chatCompletionsOnly: false })
   assert.deepEqual(liteLlmByokRoute(responses, 'claude_code'), { provider: 'openai', apiBase: 'https://resp.example.com/v1', chatCompletionsOnly: false })
 
   const gemini = { provider: 'custom' as const, protocol: 'gemini' as const, baseUrl: 'https://gemini.example.com', responsesApi: true }
   assert.equal(apiKeyChatBaseUrl(gemini), 'https://gemini.example.com')
-  assert.equal(apiKeyEndpoint(gemini, 'claude_code'), null)
-  assert.equal(apiKeyEndpoint(gemini, 'codex'), null)
   assert.deepEqual(gatewayKeyHarnesses(gemini), ['claude_code', 'codex'])
   assert.deepEqual(liteLlmByokRoute(gemini, 'claude_code'), { provider: 'gemini', apiBase: 'https://gemini.example.com', chatCompletionsOnly: false })
   assert.deepEqual(liteLlmByokRoute(gemini, 'codex'), { provider: 'gemini', apiBase: 'https://gemini.example.com', chatCompletionsOnly: false })
 })
 
-test('customHeadersSchema strictly validates names, values, blocked headers, count and byte limits', () => {
-  const valid = customHeadersSchema.parse({ 'X-Title': 'Mikka', 'CF-Access-Client-Id': 'abc-123' })
-  assert.deepEqual(valid, { 'X-Title': 'Mikka', 'CF-Access-Client-Id': 'abc-123' })
+test('the update RPC rejects the full request if any header fails the stored-header policy', () => {
+  const id = '10000000-0000-4000-8000-000000000003'
+  const check = (customHeaders: Record<string, string>) =>
+    desktopActionSchemas['model-api-keys.updateApiKey'].safeParse([id, { customHeaders }])
+  const valid = check({ ' X-Title ': 'Mikka', 'CF-Access-Client-Id': 'abc-123' })
+  assert.deepEqual(valid.data, [id, { customHeaders: { 'X-Title': 'Mikka', 'CF-Access-Client-Id': 'abc-123' } }])
 
   const blocked = [
     'Host', 'content-length', 'Transfer-Encoding', 'Connection', 'Cookie',
@@ -58,20 +51,22 @@ test('customHeadersSchema strictly validates names, values, blocked headers, cou
     'X-Forwarded-For', 'Origin', 'Referer', 'Keep-Alive', 'Upgrade',
   ]
   for (const name of blocked) {
-    assert.equal(customHeadersSchema.safeParse({ [name]: 'val' }).success, false, `must block ${name}`)
+    assert.equal(check({ 'X-Title': 'ok', [name]: 'val' }).success, false, `must block ${name}`)
   }
 
   // Case-insensitive duplicates
-  assert.equal(customHeadersSchema.safeParse({ 'X-Tenant': 'a', 'x-tenant': 'b' }).success, false)
+  assert.equal(check({ 'X-Tenant': 'a', 'x-tenant': 'b' }).success, false)
   // Invalid name characters & CRLF injection in value
-  assert.equal(customHeadersSchema.safeParse({ 'Bad Header': 'val' }).success, false)
-  assert.equal(customHeadersSchema.safeParse({ 'X-Test': 'ok\r\nInjected: yes' }).success, false)
-  assert.equal(customHeadersSchema.safeParse({ 'X-Test': 'ok\nInjected: yes' }).success, false)
+  assert.equal(check({ 'Bad Header': 'val' }).success, false)
+  assert.equal(check({ 'X-Test': 'ok\r\nInjected: yes' }).success, false)
+  assert.equal(check({ 'X-Test': 'ok\nInjected: yes' }).success, false)
   // Size & count limits
-  const tooMany = Object.fromEntries(Array.from({ length: MAX_CUSTOM_HEADERS + 1 }, (_, i) => [`X-H-${i}`, '1']))
-  assert.equal(customHeadersSchema.safeParse(tooMany).success, false)
-  assert.equal(customHeadersSchema.safeParse({ ['X-' + 'a'.repeat(MAX_CUSTOM_HEADER_NAME_BYTES)]: '1' }).success, false)
-  assert.equal(customHeadersSchema.safeParse({ 'X-Big': 'a'.repeat(MAX_CUSTOM_HEADER_VALUE_BYTES + 1) }).success, false)
+  const tooMany = Object.fromEntries(Array.from({ length: 21 }, (_, i) => [`X-H-${i}`, '1']))
+  assert.equal(check(tooMany).success, false)
+  assert.equal(check({ ['a'.repeat(129)]: '1' }).success, false)
+  assert.equal(check({ 'X-Big': 'a'.repeat(2049) }).success, false)
+  const oversized = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`X-H-${i}`, 'a'.repeat(2048)]))
+  assert.equal(check(oversized).success, false)
 
   // parseCustomHeaders strips blocked/invalid entries defensively
   assert.deepEqual(parseCustomHeaders({ Authorization: 'Bearer evil', 'X-Title': 'Good', 'X-Bad': 'a\r\nb' }), { 'X-Title': 'Good' })
@@ -91,22 +86,22 @@ test('verifyApiKey sends protocol-specific auth headers, parses models, and forw
     return Response.json({ data: [{ id: 'model-a' }, { id: 'model-b' }] })
   }) as typeof fetch
 
-  const openaiRes = await verifyApiKey({ modelsUrl: 'https://oai.example.com/v1/models', auth: 'openai', customHeaders: { 'X-Tenant': 't1', authorization: 'Bearer override' } }, key, mockFetch)
+  const openaiRes = await verifyApiKey({ provider: 'custom', baseUrl: 'https://oai.example.com/v1', protocol: 'openai', customHeaders: { 'X-Tenant': 't1', authorization: 'Bearer override' } }, key, mockFetch)
   assert.deepEqual(openaiRes, { ok: true, models: ['model-a', 'model-b'] })
   assert.equal(seen[0].headers.authorization, `Bearer ${key}`)
   assert.equal(seen[0].headers['X-Tenant'], 't1')
 
-  const respRes = await verifyApiKey({ modelsUrl: 'https://resp.example.com/v1/models', auth: 'openai_responses' }, key, mockFetch)
+  const respRes = await verifyApiKey({ provider: 'custom', baseUrl: 'https://resp.example.com/v1', protocol: 'openai_responses' }, key, mockFetch)
   assert.deepEqual(respRes, { ok: true, models: ['model-a', 'model-b'] })
   assert.equal(seen[1].headers.authorization, `Bearer ${key}`)
 
-  const anthRes = await verifyApiKey({ modelsUrl: 'https://anth.example.com/v1/models', auth: 'anthropic', customHeaders: { 'X-Org': 'org1' } }, key, mockFetch)
+  const anthRes = await verifyApiKey({ provider: 'custom', baseUrl: 'https://anth.example.com/v1', protocol: 'anthropic', customHeaders: { 'X-Org': 'org1' } }, key, mockFetch)
   assert.deepEqual(anthRes, { ok: true, models: ['model-a', 'model-b'] })
   assert.equal(seen[2].headers['x-api-key'], key)
   assert.equal(seen[2].headers['anthropic-version'], '2023-06-01')
   assert.equal(seen[2].headers['X-Org'], 'org1')
 
-  const gemRes = await verifyApiKey({ modelsUrl: 'https://gem.example.com/v1beta/models', auth: 'gemini', customHeaders: { 'X-Project': 'p1' } }, key, mockFetch)
+  const gemRes = await verifyApiKey({ provider: 'custom', baseUrl: 'https://gem.example.com', protocol: 'gemini', customHeaders: { 'X-Project': 'p1' } }, key, mockFetch)
   assert.deepEqual(gemRes, { ok: true, models: ['gemini-2.5-pro', 'gemini-2.5-flash'] })
   assert.equal(seen[3].headers['x-goog-api-key'], key)
   assert.equal(seen[3].headers['X-Project'], 'p1')
@@ -117,12 +112,12 @@ test('detectApiKeyProtocol enforces SSRF checks and rejects invalid customHeader
   let calls = 0
   const noFetch = (async () => { calls++; return new Response('', { status: 500 }) }) as typeof fetch
 
-  await assert.rejects(detectApiKeyProtocol('http://public.example.com/v1', key, { env: {}, fetch: noFetch, resolve: publicResolve }), { code: 'apiKeyBaseUrlInvalid' })
-  await assert.rejects(detectApiKeyProtocol('https://127.0.0.1/v1', key, { env: {}, fetch: noFetch, resolve: publicResolve }), { code: 'apiKeyBaseUrlInvalid' })
-  await assert.rejects(detectApiKeyProtocol('https://169.254.169.254/latest', key, { env: {}, fetch: noFetch, resolve: publicResolve }), { code: 'apiKeyBaseUrlInvalid' })
-  await assert.rejects(detectApiKeyProtocol('https://private.example.com/v1', key, { env: {}, fetch: noFetch, resolve: async () => ['10.0.0.5'] }), { code: 'apiKeyBaseUrlInvalid' })
-  await assert.rejects(detectApiKeyProtocol('https://user:pass@public.example.com/v1', key, { env: {}, fetch: noFetch, resolve: publicResolve }), { code: 'apiKeyBaseUrlInvalid' })
-  await assert.rejects(detectApiKeyProtocol('https://public.example.com/v1', key, { env: {}, fetch: noFetch, resolve: publicResolve, customHeaders: { Cookie: 'session=abc' } }), { code: 'validationGeneric' })
+  await assert.rejects(detectApiKeyProtocol({ baseUrl: 'http://public.example.com/v1', apiKey: key }, { env: {}, fetch: noFetch, resolve: publicResolve }), { code: 'apiKeyBaseUrlInvalid' })
+  await assert.rejects(detectApiKeyProtocol({ baseUrl: 'https://127.0.0.1/v1', apiKey: key }, { env: {}, fetch: noFetch, resolve: publicResolve }), { code: 'apiKeyBaseUrlInvalid' })
+  await assert.rejects(detectApiKeyProtocol({ baseUrl: 'https://169.254.169.254/latest', apiKey: key }, { env: {}, fetch: noFetch, resolve: publicResolve }), { code: 'apiKeyBaseUrlInvalid' })
+  await assert.rejects(detectApiKeyProtocol({ baseUrl: 'https://private.example.com/v1', apiKey: key }, { env: {}, fetch: noFetch, resolve: async () => ['10.0.0.5'] }), { code: 'apiKeyBaseUrlInvalid' })
+  await assert.rejects(detectApiKeyProtocol({ baseUrl: 'https://user:pass@public.example.com/v1', apiKey: key }, { env: {}, fetch: noFetch, resolve: publicResolve }), { code: 'apiKeyBaseUrlInvalid' })
+  await assert.rejects(detectApiKeyProtocol({ baseUrl: 'https://public.example.com/v1', apiKey: key, customHeaders: { Cookie: 'session=abc' } }, { env: {}, fetch: noFetch, resolve: publicResolve }), { code: 'validationGeneric' })
   assert.equal(calls, 0)
 })
 
@@ -131,10 +126,11 @@ test('detectApiKeyProtocol probes endpoints in parallel, detects each protocol, 
   const headerVal = fakeSecret('hdr-val')
 
   // OpenAI detection
-  const openaiDetected = await detectApiKeyProtocol('https://oai.example.com/v1', key, {
+  const openaiDetected = await detectApiKeyProtocol({
+    baseUrl: 'https://oai.example.com/v1', apiKey: key, customHeaders: { 'X-Client-Tag': headerVal },
+  }, {
     env: {},
     resolve: publicResolve,
-    customHeaders: { 'X-Client-Tag': headerVal },
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input)
       const headers = init?.headers as Record<string, string>
@@ -150,7 +146,7 @@ test('detectApiKeyProtocol probes endpoints in parallel, detects each protocol, 
   assert.equal(JSON.stringify(openaiDetected).includes(headerVal), false)
 
   // Anthropic detection
-  const anthropicDetected = await detectApiKeyProtocol('https://anth.example.com', key, {
+  const anthropicDetected = await detectApiKeyProtocol({ baseUrl: 'https://anth.example.com', apiKey: key }, {
     env: {},
     resolve: publicResolve,
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -165,7 +161,7 @@ test('detectApiKeyProtocol probes endpoints in parallel, detects each protocol, 
   assert.deepEqual(anthropicDetected, { protocol: 'anthropic', models: ['claude-sonnet-4-5'] })
 
   // Gemini detection
-  const geminiDetected = await detectApiKeyProtocol('https://gem.example.com', key, {
+  const geminiDetected = await detectApiKeyProtocol({ baseUrl: 'https://gem.example.com', apiKey: key }, {
     env: {},
     resolve: publicResolve,
     fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -181,7 +177,7 @@ test('detectApiKeyProtocol probes endpoints in parallel, detects each protocol, 
 
   // Invalid key (401) throws apiKeyInvalid without leaking key
   try {
-    await detectApiKeyProtocol('https://fail.example.com/v1', key, {
+    await detectApiKeyProtocol({ baseUrl: 'https://fail.example.com/v1', apiKey: key }, {
       env: {},
       resolve: publicResolve,
       fetch: (async () => new Response('unauthorized', { status: 401 })) as typeof fetch,
@@ -194,7 +190,7 @@ test('detectApiKeyProtocol probes endpoints in parallel, detects each protocol, 
 
   // Unavailable (all 404/500) throws apiKeyUnverifiable without leaking key
   await assert.rejects(
-    detectApiKeyProtocol('https://down.example.com/v1', key, {
+    detectApiKeyProtocol({ baseUrl: 'https://down.example.com/v1', apiKey: key }, {
       env: {},
       resolve: publicResolve,
       fetch: (async () => new Response('', { status: 503 })) as typeof fetch,
@@ -254,7 +250,7 @@ test('desktopActionSchemas validates detectProtocol, 4 protocols, and customHead
   assert.equal(desktopActionSchemas['model-api-keys.detectProtocol'].safeParse([{ baseUrl: 'https://api.example.com/v1', apiKey: key, customHeaders: { 'X-Title': 'Mikka' } }]).success, true)
   assert.equal(desktopActionSchemas['model-api-keys.detectProtocol'].safeParse([{ baseUrl: 'https://api.example.com/v1', apiKey: key, customHeaders: { Authorization: 'Bearer nope' } }]).success, false)
 
-  for (const protocol of API_KEY_PROTOCOLS) {
+  for (const protocol of ['anthropic', 'openai', 'openai_responses', 'gemini']) {
     assert.equal(
       desktopActionSchemas['model-api-keys.createApiKey'].safeParse([{
         provider: 'custom',
