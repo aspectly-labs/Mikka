@@ -175,7 +175,7 @@ let forkRoute: typeof import('../app/api/threads/[runId]/fork/route')
 let sideRoute: typeof import('../app/api/threads/[runId]/side-threads/route')
 let messageRefs: typeof import('./message-references')
 let queryVersionMod: typeof import('./db/query-version')
-let agentRunsMod: typeof import('./agent-runs')
+let agentRunsMod: typeof import('./agent-runs-messages')
 let attentionStore: typeof import('./attention/store')
 
 before(async () => {
@@ -267,7 +267,7 @@ before(async () => {
   sideRoute = await import('../app/api/threads/[runId]/side-threads/route')
   messageRefs = await import('./message-references')
   queryVersionMod = await import('./db/query-version')
-  agentRunsMod = await import('./agent-runs')
+  agentRunsMod = await import('./agent-runs-messages')
   attentionStore = await import('./attention/store')
 })
 
@@ -578,7 +578,7 @@ test('P0 #5: readRunMessages defaults to bounded newest tail and supports explic
   assert.deepEqual(bounded.map(row => row.id), ['m-1', 'm-2'], 'tail query reverses back into chronological order')
   const boundedQuery = sqlLog.find(entry => entry.sql.includes('from "run_messages"'))!
   assert.match(boundedQuery.sql, /order by "run_messages"\."createdAt" desc.*"run_messages"\."id" desc limit \$/i)
-  assert.ok(boundedQuery.params.includes(agentRunsMod.RUN_MESSAGES_LIMIT))
+  assert.ok(boundedQuery.params.includes(1_000))
 
   sqlLog = []
   const full = await agentRunsMod.readRunMessages(OWNER, [ROOT_RUN], { limit: null })

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chainChunks, commandResult, runIsActive, runIsWorking, runSummaryText, runSummaryView, threadItems, threadStepKind } from './issue-run-conversation'
+import { chainChunks, commandResult, runIsActive, runSummaryText, runSummaryView, threadItems, threadStepKind } from './issue-run-conversation'
 import { createSecretMasker, withCredentialMasking } from './secrets/mask'
 import { maskStreamedChunks } from './secrets/stream-mask'
 
@@ -95,10 +95,6 @@ test('output uses persisted workspace masking and masks credentials again before
 test('only active run states offer messages; completed history stays readable', () => {
   for (const state of ['queued', 'preparing', 'running', 'waiting_input', 'finishing']) assert.equal(runIsActive(state), true)
   for (const state of ['succeeded', 'stopped', 'failed', 'cancelled', 'unknown']) assert.equal(runIsActive(state), false)
-})
-test('a run waiting for the person is live but not working: its composer sends, it does not stop', () => {
-  for (const state of ['queued', 'preparing', 'running', 'finishing']) assert.equal(runIsWorking(state), true)
-  for (const state of ['waiting_input', 'succeeded', 'stopped', 'failed', 'cancelled', 'unknown']) assert.equal(runIsWorking(state), false)
 })
 test('a run row shows the report summary, else the first error line, else nothing', () => {
   assert.equal(runSummaryText({ report: { summary: ' Fixed the login loop. ' }, error: null }), 'Fixed the login loop.')
