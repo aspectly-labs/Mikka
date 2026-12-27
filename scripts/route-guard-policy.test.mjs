@@ -60,9 +60,9 @@ test('the current repository is permanently locked at 0 unguarded routes and inc
   const guardedFiles = result.scan.guarded.map(entry => entry.file)
   for (const flagship of [
     'app/api/health/route.ts',
-    'app/api/mobile/bots/route.ts',
-    'app/api/mobile/chat-order/route.ts',
-    'app/api/mobile/preferences/route.ts',
+    'app/api/artifacts/[artifactId]/route.ts',
+    'app/api/mobile/chat/image/route.ts',
+    'app/api/mobile/open/route.ts',
   ]) {
     assert.ok(guardedFiles.includes(flagship), `expected ${flagship} to be guarded`)
   }

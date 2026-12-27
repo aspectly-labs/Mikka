@@ -46,7 +46,7 @@ import {
 } from './agent-runs-dispatch'
 import { readRunMessages } from './agent-runs-messages'
 
-export { addRunMessage, readRunMessages, type AccountPeerMessageAdmission } from './agent-runs-messages'
+export { addRunMessage, type AccountPeerMessageAdmission } from './agent-runs-messages'
 export type { FactoryRunSelection } from './agent-runs-dispatch'
 
 /** Which entry asked for the run. `source` keeps its own legacy meaning
@@ -334,7 +334,6 @@ export async function visibleRuns(reader: IssueReader, input: RunListFilter & { 
   })
 }
 
-export const RUN_MESSAGES_LIMIT = 1_000
 const RUN_CHUNKS_LIMIT = 5_000
 
 export async function readRun(

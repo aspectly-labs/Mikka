@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { freshChunks, groupThreads, LAST_REPLY_CHARS, lastReplyUpdate, nextReply, pullRequestsOf, replyLine, THREAD_GROUPS, threadGroup, type GroupIssue, type StoredReply, type ThreadOutcome } from './thread-groups'
+import { freshChunks, LAST_REPLY_CHARS, lastReplyUpdate, nextReply, replyLine, threadGroup, type GroupIssue, type StoredReply, type ThreadOutcome } from './thread-groups'
 
 const thread = (status: string, issueId: string | null = 'task', extra: { outcome?: ThreadOutcome | null; createdAt?: string; id?: string } = {}) =>
   ({ id: extra.id ?? status, status, issueId, createdAt: extra.createdAt ?? '2026-10-28T10:00:00Z', outcome: extra.outcome ?? null })
@@ -8,10 +8,6 @@ const pr = (number: number, state: 'open' | 'merged' | 'closed') => ({ url: `htt
 const task = (status: string, ...pullRequests: ReturnType<typeof pr>[]): GroupIssue => ({ status, metadata: { pullRequests } })
 const group = (t: ReturnType<typeof thread>, issue?: GroupIssue) => threadGroup(t, issue)
 const ENDED = ['succeeded', 'stopped', 'failed', 'cancelled']
-
-test('groups run 等待你 → 进行中 → 受阻 → 空闲 → 已解决: what needs the person comes first (R-52)', () => {
-  assert.deepEqual(THREAD_GROUPS, ['waiting', 'running', 'blocked', 'idle', 'resolved'])
-})
 
 test('进行中: queued, preparing, running, finishing, whatever the task or outcome', () => {
   for (const status of ['queued', 'preparing', 'running', 'finishing']) {
@@ -63,33 +59,6 @@ test('not judged yet: a failed run is 受阻, any other ended run 等待你, nev
     assert.equal(group(thread(status), task('doing')), 'waiting', status)
     assert.equal(group(thread(status, null)), 'waiting', status)
   }
-})
-
-test('a task\'s failed retries fold into its newest thread, which stays unresolved', () => {
-  // The ZHIX-2 shape: one README task, many runs that failed or finished blocked.
-  const runs = Array.from({ length: 16 }, (_, index) => thread(index % 2 ? 'failed' : 'succeeded', 'zhix-2', {
-    id: `run-${index}`, createdAt: `2026-10-31T${String(index + 1).padStart(2, '0')}:00:00Z`, outcome: index % 2 ? 'failed' : 'blocked',
-  }))
-  const groups = groupThreads([...runs, thread('running', 'other', { id: 'live' })], id => id === 'zhix-2' ? task('todo') : task('doing'))
-  assert.deepEqual(groups.resolved, [])
-  assert.deepEqual(groups.blocked.map(row => [row.id, row.attempts]), [['run-15', 16]])
-  assert.deepEqual(groups.running.map(row => [row.id, row.attempts]), [['live', 1]])
-})
-
-test('a superseded failed run no longer resolves itself: the task\'s newest run decides', () => {
-  const failed = thread('failed', 'a', { id: 'old', createdAt: '2026-10-27T10:00:00Z', outcome: 'failed' })
-  const retry = thread('failed', 'a', { id: 'retry', createdAt: '2026-10-28T10:00:00Z', outcome: 'blocked' })
-  const groups = groupThreads([failed, retry], () => task('doing'))
-  assert.deepEqual(groups.blocked.map(row => [row.id, row.attempts]), [['retry', 2]])
-  assert.deepEqual(groups.resolved, [])
-  // A retry that got it done resolves the task's row.
-  const done = groupThreads([failed, { ...retry, status: 'succeeded', outcome: 'done' as const }], () => task('doing'))
-  assert.deepEqual(done.resolved.map(row => row.id), ['retry'])
-})
-
-test('threads without a task are their own rows', () => {
-  const groups = groupThreads([thread('stopped', null, { id: 'x', outcome: 'idle' }), thread('stopped', null, { id: 'y', outcome: 'idle' })], () => undefined)
-  assert.deepEqual(groups.idle.map(row => [row.id, row.attempts]), [['x', 1], ['y', 1]])
 })
 
 test('a reply opening is one plain line', () => {
@@ -161,15 +130,4 @@ test('the reply stops at 240 characters; once full only its time moves', () => {
   assert.equal(full.lastReply, long + 'x'.repeat(10))
   assert.deepEqual(nextReply(full, [{ type: 'text-delta', id: 'a', delta: 'more' }]), full)
   assert.equal(Array.from(nextReply({ lastReply: null, lastReplyPart: null }, [{ type: 'text-delta', id: 'a', delta: '字'.repeat(300) }])!.lastReply!).length, LAST_REPLY_CHARS)
-})
-
-test('a bot\'s PRs come from the tasks its threads worked on', () => {
-  const issues = [
-    { id: 'a', metadata: { pullRequests: [pr(247, 'open')] } },
-    { id: 'b', metadata: { pullRequests: [pr(251, 'open'), pr(250, 'closed')] } },
-    { id: 'c', metadata: { pullRequests: [pr(240, 'merged')] } },
-    { id: 'other', metadata: { pullRequests: [pr(9, 'open')] } },
-  ]
-  const rows = pullRequestsOf([thread('succeeded', 'a'), thread('running', 'b'), thread('succeeded', 'c'), thread('succeeded', 'b'), thread('running', null)], issues)
-  assert.deepEqual(rows.map(row => [row.number, row.group, row.issueId, row.state]), [[247, 'review', 'a', 'open'], [251, 'running', 'b', 'open'], [240, 'merged', 'c', 'merged']])
 })
