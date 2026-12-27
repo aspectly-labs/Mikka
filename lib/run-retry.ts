@@ -10,7 +10,11 @@ import { copyRunPrompt, protectedTaskEnd, type RunPromptSource, type CopiedRunPr
 
 // A retry stays on its sibling thread. Only the root owns the edge to the parent.
 export function retryFields({ id, threadRelation }: { id: string; threadRelation: string | null }, attempt: number) {
-  return { retryOf: id, attempt, threadRelation: threadRelation === 'fork' || threadRelation === 'side' ? threadRelation : null } as const
+  return {
+    retryOf: id,
+    attempt,
+    threadRelation: threadRelation === 'fork' || threadRelation === 'side' || threadRelation === 'subagent' ? threadRelation : null,
+  } as const
 }
 
 /** The server upload clock is authoritative for recovery freshness. */

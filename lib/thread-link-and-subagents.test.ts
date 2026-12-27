@@ -143,6 +143,7 @@ function fakeQuery(sql: string, params: unknown[] = []) {
   if (normalized.startsWith('SELECT c.id, c."threadRelation", c.kind, latest.status, latest.outcome,')) {
     assert.match(normalized, /CROSS JOIN LATERAL/)
     assert.match(normalized, /r\."deletedAt" IS NULL/)
+    assert.match(normalized, /r\.id = c\.id/)
     assert.match(normalized, /r\.thread_id = c\.thread_id/)
     assert.match(normalized, /WHERE c\."parentRunId" = \$1 AND c\."userId" = \$2 AND c\."deletedAt" IS NULL/)
     const rows = [...state.runs.values()]
@@ -223,7 +224,7 @@ before(async () => {
   mock.module('@/lib/group-task-links', { namedExports: { linkedTasksForChats: async () => new Map() } })
   mock.module('@/lib/db', {
     namedExports: {
-      pool: { query: async (sql: string, params?: unknown[]) => fakeQuery(sql, params) },
+      pool: { query: async (sql: string | { text: string; values?: unknown[] }, params?: unknown[]) => typeof sql === 'string' ? fakeQuery(sql, params) : fakeQuery(sql.text, sql.values ?? params) },
       withDatabaseClient: async (_client: unknown, work: () => unknown) => work(),
       db: {
         select: () => {
@@ -364,7 +365,7 @@ test('listSubagentRuns projects finishedAt as ISO string or null', async () => {
   assert.equal(cards[1].finishedAt, null)
 })
 
-test('conversationDirectory excludes subagent child runs and searches by task identifier as well as title', async () => {
+test('conversationDirectory excludes side and subagent child runs and searches by task identifier as well as title', async () => {
   let capturedSql = ''
   const fakeDb = {
     async query(sql: string) {
@@ -383,7 +384,7 @@ test('conversationDirectory excludes subagent child runs and searches by task id
     },
   }
   const page = await directory.conversationDirectory(fakeDb, { id: OWNER, [tokenWorkspace]: WORKSPACE }, WORKSPACE, { search: 'fro-42' })
-  assert.match(capturedSql, /root\."threadRelation" IS DISTINCT FROM 'subagent'/)
+  assert.match(capturedSql, /COALESCE\(root\."threadRelation", ''\) NOT IN \('side', 'subagent'\)/)
   assert.match(capturedSql, /strpos\(lower\(coalesce\(identifier,''\)\),lower\(\$\d+\)\)>0/)
   assert.equal(page.items.length, 1)
   assert.equal(page.items[0].id, ROOT_RUN)

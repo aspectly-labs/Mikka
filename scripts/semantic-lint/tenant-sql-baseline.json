@@ -667,13 +667,11 @@
     "fingerprints": {
       "097f95e667541281a396468a": 1,
       "1e71b85f016e7fc7e1280091": 1,
-      "20d4fb730b451a766dabf393": 1,
       "2b596307fe2f7d59a654635a": 1,
       "2b8fe1c396f45a771aa76b50": 1,
       "338a37dd8714c2176e908bee": 1,
       "38ad943fae3437ea2ced88b3": 1,
       "40319c4a63aac7e45d36ee2e": 1,
-      "429bd5b195d22758da681edc": 1,
       "45b61ff6a9066ea7fa835312": 1,
       "4d2cd3d03e5b39101be22ffd": 1,
       "4e0cda083b0d68287ada4680": 1,
@@ -2373,7 +2371,6 @@
   },
   "lib/thread-commands.ts": {
     "fingerprints": {
-      "1aebea68941919bb1060efae": 1,
       "85a0ef5c2215eeb454b8d63b": 1,
       "ad2c914d6388f4030042ff38": 1,
       "f4b2e7eba2f5cc734fe32400": 1
@@ -2439,7 +2436,6 @@
       "6d3d2ac8f474f062181fac01": 1,
       "73ab8f72e5d8e56a7258ba9e": 1,
       "a63ff156d1fde8c4dc07af51": 1,
-      "d42331763600cf129d9f64b5": 1,
       "f134f2dfe382763d1f065ca4": 1,
       "f4ec0fd4c0b10de82fabab9a": 1,
       "fb6031ff697d74c9bebcc068": 1

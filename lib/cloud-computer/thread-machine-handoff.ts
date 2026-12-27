@@ -2,9 +2,9 @@ import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { PgDialect } from 'drizzle-orm/pg-core'
-import { sql } from 'drizzle-orm'
-import { agentRuns, bots, issues, threads } from '../db/schema'
+import { alias, PgDialect } from 'drizzle-orm/pg-core'
+import { and, eq, sql } from 'drizzle-orm'
+import { agentRuns, agents, bots, deviceRepos, issues, threads } from '../db/schema'
 import { runChanged } from '../live/panels'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { taskActivityChanged } from '../factory/activity-live'
@@ -61,7 +61,26 @@ async function retainThreadMachineForHandoffLocked(client: PoolClient, actor: Ac
     await (await import('../coding-workspace/review-sessions')).fenceReviewSessions(client, { runIds: [runId] }, 'machine_changed')
     return false
   }
-  const { rows: [placement] } = await client.query(THREAD_MACHINE_SQL.handoffPlacement, [nextRunId, actor.userId, machine.repoId])
+  if (!machine.repoId) return false
+  const sourceRepo = alias(deviceRepos, 'source')
+  const targetRepo = alias(deviceRepos, 'target')
+  const [placement] = await drizzle(client)
+    .select({
+      sourcePath: sourceRepo.repoPath,
+      sourceRemote: sourceRepo.remoteUrl,
+      targetPath: targetRepo.repoPath,
+      targetRemote: targetRepo.remoteUrl,
+      harness: sql<string>`COALESCE(${agentRuns.agentDefinition}->>'harness', ${agents.harness})`,
+      agentDefinition: agentRuns.agentDefinition,
+      threadRelation: agentRuns.threadRelation,
+      retryOf: agentRuns.retryOf,
+      continuesRunId: agentRuns.continuesRunId,
+    })
+    .from(agentRuns)
+    .innerJoin(agents, and(eq(agents.id, agentRuns.agentId), eq(agents.userId, agentRuns.userId)))
+    .innerJoin(targetRepo, and(eq(targetRepo.id, agentRuns.deviceRepoId), eq(targetRepo.userId, agentRuns.userId)))
+    .innerJoin(sourceRepo, and(eq(sourceRepo.id, machine.repoId), eq(sourceRepo.userId, agentRuns.userId)))
+    .where(and(eq(agentRuns.id, nextRunId), eq(agentRuns.userId, actor.userId)))
   const nextKind = placement?.targetRemote ? placement.harness === 'claude_code' ? 'claude' : placement.harness === 'codex' ? 'codex' : null : 'desktop'
   const targetCompute = admittedTaskCompute(placement?.agentDefinition)
   const sourceCompute = admittedTaskCompute(run.agentDefinition)
@@ -136,7 +155,15 @@ export async function adoptTaskMachine(
       AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind}))
     ORDER BY m."lastActiveAt" DESC LIMIT 1 FOR UPDATE OF m`)
   if (!previous) {
-    const busy = await client.query(THREAD_MACHINE_SQL.adoptBusyCheck, [actor.userId, actor.workspaceId, run.issueId, runId, run.repoPath, run.remoteUrl, templateKind])
+    const busy = await db.execute(sql`SELECT 1 FROM thread_machines m
+      JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
+      JOIN ${deviceRepos} repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
+      WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
+        AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread} AND m.state='paused'
+        AND m."sandboxId" IS NOT NULL AND (m."workerLeaseUntil">now() OR r.status NOT IN ('succeeded','failed','stopped','cancelled')
+          OR ${sql.raw(THREAD_MACHINE_SQL.unconfirmedNativeExitSql)})
+        AND repo."repoPath"=${run.repoPath} AND repo."remoteUrl" IS NOT DISTINCT FROM ${run.remoteUrl}
+        AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind})) LIMIT 1`)
     if (busy.rowCount) throw new ComputerError(409, 'Task runtime maintenance in progress')
     return null
   }

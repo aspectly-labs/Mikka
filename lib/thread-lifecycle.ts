@@ -289,17 +289,23 @@ export async function listThreadChildren(user: ApiUser, runId: string): Promise<
   if (!source) return null
   const root = await readThreadRootRunId(pool, user.id, source.id)
   if (!root) return null
-  const { rows } = await pool.query(
-    `SELECT c.id, c."threadRelation", c.kind, latest.status, latest.outcome, coalesce(latest.title, c.title) AS title, c."sourceMessageId", c."createdAt", latest."finishedAt"
-     FROM agent_runs c CROSS JOIN LATERAL (
-       SELECT r.status, r.outcome, r.title, r."finishedAt" FROM agent_runs r
-       WHERE r.thread_id = c.thread_id AND r."userId" = c."userId" AND r."workspaceId" IS NOT DISTINCT FROM c."workspaceId"
-         AND r."issueId" IS NOT DISTINCT FROM c."issueId" AND r."deletedAt" IS NULL AND r.kind <> 'group_chat'
-       ORDER BY (r.id = c.id), r."createdAt" DESC, r.id DESC LIMIT 1
-     ) latest
-     WHERE c."parentRunId" = $1 AND c."userId" = $2 AND c."deletedAt" IS NULL ORDER BY c."createdAt", c.id`,
-    [root, user.id],
-  )
+  const { rows } = await drizzle(pool).execute<Run>(sql`
+    SELECT c.id, c."threadRelation", c.kind, latest.status, latest.outcome,
+           coalesce(latest.title, c.title) AS title, c."sourceMessageId", c."createdAt", latest."finishedAt"
+    FROM ${agentRuns} c
+    CROSS JOIN LATERAL (
+      SELECT r.status, r.outcome, r.title, r."finishedAt"
+      FROM ${agentRuns} r
+      WHERE r.id = c.id
+         OR (c.thread_id IS NOT NULL AND r.thread_id = c.thread_id
+             AND r."userId" = c."userId"
+             AND r."workspaceId" IS NOT DISTINCT FROM c."workspaceId"
+             AND r."issueId" IS NOT DISTINCT FROM c."issueId"
+             AND r."deletedAt" IS NULL AND r.kind <> 'group_chat')
+      ORDER BY (r.id = c.id), r."createdAt" DESC, r.id DESC LIMIT 1
+    ) latest
+    WHERE c."parentRunId" = ${root} AND c."userId" = ${user.id} AND c."deletedAt" IS NULL
+    ORDER BY c."createdAt", c.id`)
   return rows
 }
 

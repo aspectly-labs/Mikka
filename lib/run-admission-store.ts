@@ -51,6 +51,21 @@ const admissionColumns = {
   threadId: agentRuns.threadId, threadRelation: agentRuns.threadRelation,
 }
 
+/** Sibling continuations and retries compete only with their own thread; primary runs ignore independent siblings. */
+function siblingAdmissionScope(
+  input: { delegation?: unknown; fork?: unknown; frozenSourceRunId?: string; retryAttempt?: number; factoryContext?: { repositoryThread?: unknown } },
+  source: { id: string; attempt: number; threadId: string | null; threadRelation: string | null } | undefined,
+) {
+  const retry = input.frozenSourceRunId && source ? retryFields(source, input.retryAttempt ?? source.attempt) : null
+  const siblingRelation = !input.delegation && !input.fork && !input.factoryContext?.repositoryThread && source
+    ? retry?.threadRelation ?? (source.threadRelation === 'fork' || source.threadRelation === 'side' ? source.threadRelation : null)
+    : null
+  const activeScope = siblingRelation && source?.threadId
+    ? eq(agentRuns.threadId, source.threadId)
+    : or(isNull(agentRuns.threadRelation), notInArray(agentRuns.threadRelation, ['fork', 'side', 'subagent']))
+  return { retry, siblingRelation, activeScope }
+}
+
 /** Existing rows and JSON only: admission, run and publication commit together. */
 export async function acceptLocalRun(input: {
   id: string; userId: string; issueId: string; agentId: string; deviceId: string; deviceRepoId: string
@@ -219,11 +234,7 @@ export async function acceptLocalRun(input: {
         return { runId: prior.id }
       }
     }
-    const retry = input.frozenSourceRunId && source ? retryFields(source, input.retryAttempt ?? source.attempt) : null
-    // An independent sibling competes only with its own attempts.
-    const activeScope = source?.threadId && (retry?.threadRelation || (!input.continuation && source.threadRelation === 'fork'))
-      ? eq(agentRuns.threadId, source.threadId)
-      : or(isNull(agentRuns.threadRelation), notInArray(agentRuns.threadRelation, ['fork', 'side']))
+    const { retry, siblingRelation, activeScope } = siblingAdmissionScope(input, source)
     const actives = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.userId, input.userId), eq(agentRuns.issueId, task.id), inArray(agentRuns.status, [...UNFINISHED_RUN_STATUSES]), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued')), activeScope))
     // Delegation admits only while the declared parent is this task's one live
     // run (docs/factory/3089-run-delegation.md). Validate the caller's declared
@@ -281,7 +292,7 @@ export async function acceptLocalRun(input: {
     scheduleThreadTitle(tx, input.id, input.userId, 'created')
     const request = storedRunSettings(event?.run, input.requestEventId)
     const conversationPinnedAt = publication && input.requestEventId && !input.continuation && !input.sourceRunId && request.pin ? sql`clock_timestamp()` : null
-    await tx.insert(agentRuns).values({ id: input.id, threadId, continuesRunId, conversationPinnedAt, workspaceId: task.workspaceId, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.fork?.parentRunId ?? input.subagent?.parentRunId ?? null, ...(retry ?? { threadRelation: input.fork || (continuesRunId && source?.threadRelation === 'fork') ? 'fork' as const : input.subagent ? 'subagent' as const : null }), name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
+    await tx.insert(agentRuns).values({ id: input.id, threadId, continuesRunId, conversationPinnedAt, workspaceId: task.workspaceId, userId: input.userId, botId: input.botId, issueId: task.id, agentId: input.agentId, deviceId: input.deviceId, deviceRepoId: repo.id, status: 'queued', kind: 'implement', source: input.source ?? null, origin: input.origin, originRef: input.originRef ?? null, baseBranch: effectiveBaseBranch, ...copyRunPrompt({ prompt: input.prompt, promptTaskStart: input.promptTaskStart ?? 0, promptTaskLength: input.promptTaskLength ?? null }), agentDefinition: { ...definition, ...(input.delegation ? { delegation: { parentRunId: input.delegation.parentRunId } } : {}) }, dispatchKey: input.dispatch?.requestKey ?? null, dispatchFingerprint: dispatchHash, parentRunId: input.fork?.parentRunId ?? input.subagent?.parentRunId ?? null, ...(retry ?? { threadRelation: input.fork ? 'fork' as const : input.subagent ? 'subagent' as const : siblingRelation }), name: input.subagent?.name ?? null, profile: input.subagent?.profile ?? null, brief: input.subagent?.brief ?? null })
     if (!sourceId && !input.factoryContext?.repositoryThread) {
       const visibilityEvent = input.factoryContext?.sourceEventId ?? input.requestEventId
       const settings = visibilityEvent === input.requestEventId ? request : await requestedRunSettings(client, input.userId, visibilityEvent)

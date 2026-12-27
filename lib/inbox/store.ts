@@ -119,7 +119,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
           WITH RECURSIVE ${latestThreadRunsSql('r."userId"=$1 AND r."workspaceId"=$2 AND r."issueId" IS NULL')}
           SELECT a.id AS attempt_id,latest.id AS latest_id FROM assigned a JOIN latest USING (root)
           JOIN agent_runs root ON root.id=latest.root
-          WHERE root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL AND root."threadRelation" IS DISTINCT FROM 'subagent'
+          WHERE root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL AND COALESCE(root."threadRelation", '') NOT IN ('side', 'fork', 'subagent')
         ) work ON work.attempt_id=id
         WHERE "threadReplacedBy" IS NULL AND "deletedAt" IS NULL AND ($5::uuid IS NULL OR id=work.latest_id)
       ) r CROSS JOIN LATERAL (SELECT ${runAttention} AS reason) request

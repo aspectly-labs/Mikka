@@ -527,19 +527,29 @@ test('enrichSideNoteEvents resolves pending, answered (lastReply & chunk fallbac
 })
 
 test('retried side thread clears stale failure in enrichSideNoteEvents and listThreadChildren and never inherits primary Factory failure', async () => {
-  const [{ enrichSideNoteEvents }, { readThreadFactoryTaskId }] = await Promise.all([import('@/lib/thread-commands'), import('@/lib/factory/thread-task-read')])
+  const [{ enrichSideNoteEvents }, { readThreadFactoryTaskId }, { conversationDirectory }] = await Promise.all([
+    import('@/lib/thread-commands'), import('@/lib/factory/thread-task-read'), import('@/lib/conversation-directory'),
+  ])
   const { workspace, agentId, issueId, rootId: parentId } = await fixture()
   const failedSideId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'failed' })
   const retryId = randomUUID(), plainForkId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
   const factoryForkId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
-  kept.push(failedSideId, retryId, plainForkId, factoryForkId)
+  const legacyNullThreadSideId = randomUUID()
+  kept.push(failedSideId, retryId, plainForkId, factoryForkId, legacyNullThreadSideId)
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$1,"threadRelation"='side',error='old failure',outcome='failed',"finishedAt"=now()-interval '5 seconds' WHERE id=$2`, [parentId, failedSideId])
   await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf","threadRelation",thread_id,"createdAt") SELECT $1,"userId","agentId","workspaceId","issueId",'running',$2,'side',thread_id,"createdAt" FROM agent_runs WHERE id=$2`, [retryId, failedSideId])
-  const staleInput: { systemEvent: import('@mikka/protocol/slash-commands').SystemEventData }[] = [{ systemEvent: { kind: 'side_note', question: 'Q-retry', sideRunId: failedSideId, status: 'failed', error: 'old failure' } }]
-  const [pending] = await enrichSideNoteEvents(pool, owner.id, staleInput)
+  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,outcome,"lastReply","parentRunId","threadRelation",thread_id) VALUES ($1,$2,$3,$4,$5,'succeeded','done','Legacy null thread answer.',$6,'side',NULL)`, [legacyNullThreadSideId, owner.id, agentId, workspace.id, issueId, parentId])
+  const staleInput: { systemEvent: import('@mikka/protocol/slash-commands').SystemEventData }[] = [
+    { systemEvent: { kind: 'side_note', question: 'Q-retry', sideRunId: failedSideId, status: 'failed', error: 'old failure' } },
+    { systemEvent: { kind: 'side_note', question: 'Q-legacy', sideRunId: legacyNullThreadSideId, status: 'pending' } },
+  ]
+  const [pending, legacyEnriched] = await enrichSideNoteEvents(pool, owner.id, staleInput)
   assert.deepEqual(pending?.systemEvent.kind === 'side_note' ? [pending.systemEvent.status, pending.systemEvent.error] : null, ['pending', undefined])
-  const runningChild = (await listThreadChildren(owner, parentId))?.find(c => c.id === failedSideId)
+  assert.deepEqual(legacyEnriched?.systemEvent.kind === 'side_note' ? [legacyEnriched.systemEvent.status, legacyEnriched.systemEvent.answer] : null, ['answered', 'Legacy null thread answer.'])
+  const childrenNow = await listThreadChildren(owner, parentId)
+  const runningChild = childrenNow?.find(c => c.id === failedSideId)
   assert.deepEqual([runningChild?.status, runningChild?.finishedAt], ['running', null])
+  assert.equal(childrenNow?.find(c => c.id === legacyNullThreadSideId)?.status, 'succeeded')
   await pool.query(`UPDATE agent_runs SET status='succeeded',outcome='done',title='Resolved side retry',"titleSource"='manual',"lastReply"='Fresh retry answer.',"finishedAt"=now() WHERE id=$1`, [retryId])
   const [answered] = await enrichSideNoteEvents(pool, owner.id, staleInput)
   assert.deepEqual(answered?.systemEvent.kind === 'side_note' ? [answered.systemEvent.status, answered.systemEvent.answer, answered.systemEvent.error] : null, ['answered', 'Fresh retry answer.', undefined])
@@ -547,6 +557,8 @@ test('retried side thread clears stale failure in enrichSideNoteEvents and listT
   assert.deepEqual([doneChild?.status, doneChild?.outcome, doneChild?.title, Boolean(doneChild?.finishedAt)], ['succeeded', 'done', 'Resolved side retry', true])
 
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$1,"threadRelation"='fork' WHERE id=ANY($2::uuid[])`, [parentId, [plainForkId, factoryForkId]])
+  const directoryIds = new Set((await conversationDirectory(pool, owner, workspace.id, { archived: 'any' })).items.map(item => item.id))
+  assert.deepEqual([directoryIds.has(parentId), directoryIds.has(plainForkId), directoryIds.has(failedSideId)], [true, true, false])
   const [e1, f1, a1, e2, f2, a2] = Array.from({ length: 6 }, () => randomUUID())
   const tx = await pool.connect()
   try {

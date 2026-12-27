@@ -445,17 +445,24 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.equal((await list(owner, other, 'done')).items.length, 0)
     await assert.rejects(list(owner, workspace, 'done', 50, 'invalid'), { code: 'inboxInvalid' })
   })
-  await t.test('failed side, fork, subagent, or soft-deleted runs never pollute primary task Inbox attention', async () => {
-    const cleanIssue = randomUUID(), agent = randomUUID()
+  await t.test('failed side, fork, subagent, or soft-deleted runs never pollute primary task or standalone Inbox attention', async () => {
+    const cleanIssue = randomUUID(), agent = randomUUID(), standaloneThreads: string[] = [], standaloneRuns: string[] = []
     await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,number,"workspaceId","ownershipState") VALUES($1,$2,'Clean','{"attrs":{"mikka":{}}}','todo','normal','workspace',99,$3,'bound')`, [cleanIssue, owner, workspace])
     await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance) VALUES('task',$1,$2,$3,'shared','created')`, [cleanIssue, workspace, owner])
     try {
       await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","workspaceId",status,outcome,"deletedAt","createdAt") VALUES($1,$2,$3,$4,$5,'succeeded','done',NULL,now()-interval '2 minutes'),($6,$2,$3,$4,$5,'failed','failed',now(),now())`, [randomUUID(), owner, cleanIssue, agent, workspace, randomUUID()])
-      for (const rel of ['side', 'fork', 'subagent'] as const)
+      for (const rel of ['side', 'fork', 'subagent'] as const) {
+        const stThread = randomUUID(), stRun = randomUUID()
+        standaloneThreads.push(stThread); standaloneRuns.push(stRun)
+        await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES($1,$2,$3)', [stThread, workspace, owner])
         await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","workspaceId",status,outcome,"threadRelation","createdAt") VALUES($1,$2,$3,$4,$5,'failed','failed',$6,now()-interval '1 minute'),($7,$8,$3,$4,$5,'waiting_input','needs_input',$6,now()-interval '30 seconds')`, [randomUUID(), owner, cleanIssue, agent, workspace, rel, randomUUID(), peer])
-      assert.deepEqual([(await readTaskAttention(pool, owner, workspace, [cleanIssue])).has(cleanIssue), (await list(owner, workspace, 'pending')).items.some(i => i.id === cleanIssue), (await list(peer, workspace, 'pending')).items.some(i => i.id === cleanIssue)], [false, false, false])
+        await pool.query(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status,outcome,"threadRelation",thread_id) VALUES($1,$2,$3,$4,'failed','failed',$5,$6)`, [stRun, owner, agent, workspace, rel, stThread])
+      }
+      const ownerPending = (await list(owner, workspace, 'pending')).items
+      assert.deepEqual([(await readTaskAttention(pool, owner, workspace, [cleanIssue])).has(cleanIssue), ownerPending.some(i => i.id === cleanIssue || standaloneRuns.includes(i.id)), (await list(peer, workspace, 'pending')).items.some(i => i.id === cleanIssue)], [false, false, false])
     } finally {
-      await pool.query('DELETE FROM agent_runs WHERE "issueId"=$1', [cleanIssue])
+      await pool.query('DELETE FROM agent_runs WHERE "issueId"=$1 OR id=ANY($2::uuid[])', [cleanIssue, standaloneRuns])
+      await pool.query('DELETE FROM threads WHERE id=ANY($1::uuid[])', [standaloneThreads])
       await pool.query('DELETE FROM resource_access_policies WHERE kind=\'task\' AND id=$1', [cleanIssue])
       await pool.query('DELETE FROM issues WHERE id=$1', [cleanIssue])
     }

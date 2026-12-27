@@ -2161,6 +2161,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         assert.deepEqual([ownFixture.calls, (await machine(retry)).sandboxId, (await machine(own.primary.runId)).sandboxId], [[`connect:${own.sibling.sandboxId}`], own.sibling.sandboxId, own.primary.sandboxId])
 
         const noVm = await pair(relation, false), freshRetry = await retryOf(noVm, relation), freshFixture = fake()
+        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '5 minutes' WHERE "runId"=$1`, [noVm.primary.runId])
         await assert.rejects(ensureThreadMachine(pool, actor, freshRetry, freshFixture.provider))
         assert.deepEqual(freshFixture.calls, ['create'])
         assert.notEqual((await machine(freshRetry)).sandboxId, noVm.primary.sandboxId)

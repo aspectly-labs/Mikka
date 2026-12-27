@@ -135,8 +135,8 @@ export function bindFactoryStoreWorkspace(pool: Pick<Pool, 'query'>, store: Stor
 
 type Questions = ReturnType<typeof createFactoryQuestions>
 export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questions: Questions, botId: string | null): Questions {
-  const question = <T>(userId: string, id: string, work: () => Promise<T>) =>
-    withFactoryBackgroundWorkspace(pool, userId, { kind: 'question', id, botId }, work)
+  const question = <T>(userId: string, id: string, work: () => Promise<T>, existing?: PoolClient) =>
+    withFactoryBackgroundWorkspace(pool, userId, { kind: 'question', id, botId }, work, existing)
   const run = <T>(userId: string, id: string, work: () => Promise<T>, existing?: PoolClient) =>
     withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id }, work, existing)
   return {
@@ -149,7 +149,7 @@ export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questio
       const id = uuid(runId)
       const { rows: [q] } = await (existing ?? pool).query<{ id: string }>(
         'SELECT id FROM factory_questions WHERE "continuationRunId"=$1 AND "userId"=$2', [id, userId])
-      return q ? withFactoryBackgroundWorkspace(pool, userId, { kind: 'question', id: q.id }, () => questions.settle(userId, id, existing), existing) : null
+      return q ? question(userId, q.id, () => questions.settle(userId, id, existing), existing) : null
     },
     escalate: async (...args: Parameters<Questions['escalate']>) => question(args[0], factoryBackgroundReference(args[1], 'questionId'), () => questions.escalate(...args)),
     answer: async (...args: Parameters<Questions['answer']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.answer(...args)),
