@@ -61,7 +61,7 @@ stub('../github/user-access.ts', { readAuthorizedIssue: forbidden })
 stub('../pending-action-store.ts', { writeAccountAction: forbidden })
 stub('../issue-access.ts', { issueForUser: forbidden, requireUser: forbidden })
 stub('../telegram/client.ts', { postTelegramText: forbidden })
-stub('../attention/store.ts', { recordDecision: forbidden, settleTurn: forbidden })
+stub('../attention/store.ts', { recordDecision: forbidden })
 stub('../../workflows/coordinator/tool-scope.ts', { assertNativeToolScope: forbidden })
 
 let composeEveInstructions: typeof import('./product-instructions')['composeEveInstructions']

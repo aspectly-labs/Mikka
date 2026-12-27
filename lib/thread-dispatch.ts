@@ -13,7 +13,6 @@ import { continuationNote } from '@/lib/thread-continuation'
 import { withTaskDispatchLock } from '@/lib/task-dispatch-lock'
 import { jsonbFlagIsTrueSql } from './primitives/jsonb-predicates'
 import { currentTaskThreadRunSql } from './task-thread-run'
-export { continuationNote } from '@/lib/thread-continuation'
 
 // Ordinary dispatch follows the person's primary thread. Explicit forks and
 // side threads on the same task keep independent execution histories.

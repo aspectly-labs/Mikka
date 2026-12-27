@@ -1,5 +1,4 @@
 import { z } from 'zod'
-import { pullRequestBody } from '@mikka/protocol/orchestrator'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { bodyWithPublicationEvidence, factoryPullRequestText, validPublicationEvidence, type PublicationEvidence } from '@/lib/captures/publication-contract'
 import { maskCredentials } from '@/lib/secrets/mask'
@@ -263,16 +262,31 @@ async function finalizePullRequest(initialPr: PullRequestRecord, ctx: Publicatio
   return { url: pr.html_url, ...(pr.title ? { title: pr.title } : {}), state: pr.merged_at ? 'merged' : pr.state === 'closed' ? 'closed' : pr.draft ? 'draft' : 'open', ...lines, ...review, ...(evidenceDigest ? { evidenceDigest } : {}), ...(autoMergeEnabled ? { autoMergeEnabled } : {}), ...(autoMergeError ? { autoMergeError } : {}), ...(autoMergeRetryable ? { autoMergeRetryable: true } : {}), ...(autoMergeRetryAt ? { autoMergeRetryAt } : {}) }
 }
 
-function buildCreatePullRequestBody(options: OpenRunPullRequestOptions, marker: string, visualEvidence: PublicationEvidence | undefined): string {
-  const prose = visualEvidence ? factoryPullRequestText(options.issueId)
-    : { key: options.identifier, title: maskCredentials(options.title), summary: maskCredentials(options.summary) }
+function createPullRequestText({ options, marker, visualEvidence, titlePrefix }: PublicationContext) {
+  const { key, title, summary } = visualEvidence
+    ? factoryPullRequestText(options.issueId)
+    : {
+        key: options.identifier,
+        title: `${options.identifier}: ${maskCredentials(options.title)}`,
+        summary: maskCredentials(options.summary),
+      }
+  const description = [
+    summary.trim(),
+    `Opened by Mikka for ${key}. Later fix rounds push to this branch.`,
+  ]
+    .filter(Boolean)
+    .join('\n\n---\n\n')
+    .slice(0, 60_000)
   const draftNote = !options.draft ? '' : options.verificationStatus === 'passed' ? '\n\nOpened as a draft by the pull request defaults.'
     : options.verificationStatus === 'failed' ? '\n\nVerification failed. This draft needs human review.'
     : '\n\nVerification was not run: no repository verification command is configured. This draft needs human review.'
-  const body = `${pullRequestBody(undefined, prose)}${draftNote}\n\n${marker}`
+  const body = `${description}${draftNote}\n\n${marker}`
   const value = visualEvidence ? bodyWithPublicationEvidence(body, options.issueId, visualEvidence) : body
   if (!value) throw new PublicationError('pull_request_conflict')
-  return value
+  return {
+    title: (titlePrefix ? `${titlePrefix} ${title}` : title).slice(0, 256),
+    body: value,
+  }
 }
 
 /**
@@ -345,10 +359,9 @@ export async function openRunPullRequest(options: OpenRunPullRequestOptions): Pr
     created = parse(prSchema, await write(async () => {
       if (visualEvidence) await assertHeadUnchanged()
       return request(`${path}/pulls`, writeToken, { method: 'POST', body: {
-        title: `${titlePrefix ? `${titlePrefix} ` : ''}${visualEvidence ? factoryPullRequestText(options.issueId).title : `${options.identifier}: ${maskCredentials(options.title)}`}`.slice(0, 256),
+        ...createPullRequestText(ctx),
         head: options.branch, base: options.baseBranch ?? binding.defaultBranch,
         ...(options.draft ? { draft: true } : {}),
-        body: buildCreatePullRequestBody(options, marker, visualEvidence),
       } })
     }))
   } catch (error) {

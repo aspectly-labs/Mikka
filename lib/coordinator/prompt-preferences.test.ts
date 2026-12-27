@@ -60,7 +60,7 @@ const database = {
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 stub('../db/index.ts', { db: database, pool: null, withDatabaseClient: forbidden, withDatabaseTransaction: forbidden })
 stub('../attention/store.ts', {
-  setAttentionEnabled: forbidden, recordDecision: forbidden, settleTurn: forbidden,
+  setAttentionEnabled: forbidden, recordDecision: forbidden,
 })
 stub('../agent-runs.ts', { addRunMessage: forbidden, queueRun: forbidden, queueFactoryRun: forbidden, readRun: forbidden, requestRunStop: forbidden, visibleRuns: forbidden })
 stub('../issue-visibility.ts', { issueVisibility: forbidden })

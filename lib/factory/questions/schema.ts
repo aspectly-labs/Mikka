@@ -1,8 +1,7 @@
 import { z } from "zod";
-import { runQuestion, RUN_QUESTION_KINDS } from "@mikka/protocol/run";
+import { runQuestion } from "@mikka/protocol/run";
 import { bindingSchema } from "../contract";
 
-export const QUESTION_KINDS = RUN_QUESTION_KINDS;
 export const QUESTION_STATUSES = [
   "open",
   "waiting_user",
@@ -15,7 +14,9 @@ export const QUESTION_STATUSES = [
   "superseded",
 ] as const;
 export const PENDING_QUESTION_STATUSES = ["open", "waiting_user", "resuming", "blocked"] as const satisfies readonly (typeof QUESTION_STATUSES)[number][];
-export type QuestionKind = (typeof QUESTION_KINDS)[number];
+/** The durable workflow and its owning task exchange only a wake generation. */
+export type QuestionWake = { eventId: string; generation: string };
+export type QuestionKind = QuestionHandoff["kind"];
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
 const text = z.string().trim().min(1).max(4000);
 
@@ -23,7 +24,7 @@ const text = z.string().trim().min(1).max(4000);
 export const questionHandoffSchema = runQuestion;
 export type QuestionHandoff = z.infer<typeof questionHandoffSchema>;
 
-export const questionReferenceSchema = z
+const questionReferenceSchema = z
   .object({
     questionId: z.uuid().transform(value => value.toLowerCase()),
     questionRevision: z.number().int().positive(),

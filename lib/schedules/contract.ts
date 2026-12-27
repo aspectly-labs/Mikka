@@ -36,25 +36,25 @@ export const taskSchema = z.discriminatedUnion('kind', [
 ])
 export type DispatchTask = Extract<z.infer<typeof taskSchema>, { kind: 'dispatch_task' }>
 /** GitHub events an automation can run on: those the GitHub App subscribes to (decision 2026-11-15-1704). */
-export const GITHUB_TRIGGER_EVENTS = [
+const GITHUB_TRIGGER_EVENTS = [
   'pull_request_opened', 'draft_opened', 'pull_request_pushed', 'pull_request_merged', 'pull_request_closed', 'label_change',
   'issue_opened', 'comment', 'review_submitted', 'review_comment', 'checks_completed', 'checks_failed',
 ] as const
 export type GitHubTriggerEvent = typeof GITHUB_TRIGGER_EVENTS[number]
 /** These deliveries include the PR itself, independently of the sender, commenter or reviewer. */
-export function supportsPullAuthors(event: GitHubTriggerEvent) {
+function supportsPullAuthors(event: GitHubTriggerEvent) {
   return event.startsWith('pull_request_') || event === 'draft_opened' || event === 'review_submitted' || event === 'review_comment'
 }
-export const githubLogin = z.string().trim().min(1).max(39).regex(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/)
+const githubLogin = z.string().trim().min(1).max(39).regex(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/)
 /** A repository as the workspace names it, `v2/github.com/<owner>/<name>` in lower case. */
 const githubRepositoryKey = z.string().regex(/^v2\/github\.com\/[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/)
 /** Linear events an automation can run on (decision 2026-11-15-1930): those the Linear app's webhook already sends. */
-export const LINEAR_TRIGGER_EVENTS = ['issue_created', 'issue_status_changed', 'issue_label_added', 'issue_assigned', 'comment_created'] as const
+const LINEAR_TRIGGER_EVENTS = ['issue_created', 'issue_status_changed', 'issue_label_added', 'issue_assigned', 'comment_created'] as const
 export type LinearTriggerEvent = typeof LINEAR_TRIGGER_EVENTS[number]
 export const slackReactionName = z.string().trim().regex(/^[a-z0-9_+'-]{1,100}$/)
 
 /** Slack events an automation can run on (decision 2026-11-15-2010); reaction_added needs the app's reactions subscription. */
-export const SLACK_TRIGGER_EVENTS = ['message', 'mention', 'reaction_added'] as const
+const SLACK_TRIGGER_EVENTS = ['message', 'mention', 'reaction_added'] as const
 export type SlackTriggerEvent = typeof SLACK_TRIGGER_EVENTS[number]
 const eventTriggerSchema = z.discriminatedUnion('source', [
   z.object({

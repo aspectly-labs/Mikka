@@ -79,7 +79,7 @@ export const AUDIT_ACTIONS = {
   'billing.credit_share_changed': 'billing',
 } as const satisfies Record<string, AuditCategory>
 
-export type AuditAction = keyof typeof AUDIT_ACTIONS
+type AuditAction = keyof typeof AUDIT_ACTIONS
 
 // Per-action metadata allowlist. Every key an action may store is listed here
 // (and nothing else is accepted), so UI ICU templates can use them as named

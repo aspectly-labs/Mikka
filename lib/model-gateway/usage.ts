@@ -84,21 +84,13 @@ export function readGatewayReceipt(protocol: GatewayProtocol, body: string) {
   return { messageId, cost, usage }
 }
 
-/** Anthropic bills a 5-minute cache write at 1.25 times the input price. */
-const CACHE_WRITE_FACTOR = 1.25
-
-/**
- * The request's cost in micro-USD at the model's list price, with no markup
- * (decision 2026-11-15-1900). Cached input is billed at the cache-read price
- * when the catalogue has one. Null when the model has no price.
- */
+// The list price comes from this request's Gateway response. Missing rates require reconciliation.
 export function gatewayCostMicroUsd(model: Pick<CatalogModel, 'pricing'> | undefined, usage: GatewayUsage): number | null {
   const price = model?.pricing
   if (!price) return null
-  const read = Math.min(usage.cacheReadTokens, usage.inputTokens)
-  const write = Math.min(usage.cacheWriteTokens, usage.inputTokens - read)
-  const plain = usage.inputTokens - read - write
-  // Pricing is USD per million tokens, so one token costs `price` micro-USD.
-  const micro = plain * price.input + read * (price.cacheRead ?? price.input) + write * price.input * CACHE_WRITE_FACTOR + usage.outputTokens * price.output
-  return Math.ceil(micro)
+  const { inputTokens, outputTokens, cacheReadTokens: read, cacheWriteTokens: write } = usage
+  const plain = inputTokens - read - write
+  if (plain < 0 || (read && price.cacheRead === undefined) || (write && price.cacheWrite === undefined)) return null
+  return Math.ceil(plain * price.input + (read ? read * price.cacheRead! : 0)
+    + (write ? write * price.cacheWrite! : 0) + outputTokens * price.output)
 }

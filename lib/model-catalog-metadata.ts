@@ -1,10 +1,8 @@
 /**
  * Single static model-metadata boundary (Issue #3342, G4).
  *
- * Centralizes every frozen historical model identifier, native CLI tier/effort
- * table, and gateway provider default alias in one pure, client-safe catalog
- * metadata module so runtime routing, governance, coordinator, and factory
- * modules never hardcode upstream model IDs directly.
+ * Centralizes frozen historical identifiers and native CLI tier/effort
+ * metadata in one pure, client-safe catalog module.
  *
  * Canonical entries are keyed by `vendor/model` (matching `lib/model-catalog.ts`);
  * native CLI lookup tables derive the bare runtime identifier from the canonical key.
@@ -78,14 +76,6 @@ export function catalogSupportedModelEfforts(model: string, harness: OrderHarnes
   const models = CATALOG_EFFORT_MODELS[harness]
   return Object.hasOwn(models, model) ? models[model] : NO_EFFORTS
 }
-
-/** Hosted upstream default model aliases for registered Eve Software Factory providers (#3082). */
-export const EVE_FACTORY_PROVIDER_DEFAULT_MODELS = Object.freeze({
-  'vercel-ai-gateway': 'vercel-ai-gateway/anthropic/claude-sonnet-4.5',
-  'openrouter': 'openrouter/anthropic/claude-sonnet-4.5',
-  'bedrock': 'bedrock/anthropic.claude-sonnet-4-5',
-  'vertex-ai': 'vertex_ai/claude-sonnet-4-5',
-} as const)
 
 /** Historical receipt identifier retained for persisted decision receipts; new calls use `mikka-decision`. */
 export const LEGACY_DECISION_MODEL = 'openai/gpt-6-luna-decisions' as const

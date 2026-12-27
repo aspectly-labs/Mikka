@@ -48,6 +48,9 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     process.env.MIKKA_BYOS_ENABLED = "1";
     process.env.MIKKA_LITELLM_URL = "https://models.example.test/v1";
     process.env.MIKKA_LITELLM_MASTER_KEY = "synthetic-claim-only";
+    const fetch = globalThis.fetch
+    t.mock.method(globalThis, 'fetch', (url: RequestInfo | URL, init?: RequestInit) =>
+      url === 'https://models.example.test/v1/mikka/catalog' ? Promise.resolve(Response.json({ data: [] })) : fetch(url, init))
     process.env.E2B_API_KEY = "synthetic-thread-stop-e2b-key";
     const db = await import("../db");
     appPool = db.pool;
@@ -71,12 +74,6 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     const actor = { userId: owner, workspaceId } as Parameters<typeof ensureThreadMachine>[1];
     await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [workspaceId]);
     const { addApiKey } = await import("../model-api-keys");
-    const { modelCatalog, resetModelCatalogForTests } = await import("../model-catalog-server");
-    resetModelCatalogForTests();
-    t.after(() => resetModelCatalogForTests());
-    await modelCatalog(async () => Response.json({
-      data: [{ id: "fixture/gateway-model", type: "language", tags: ["tool-use"] }],
-    }));
     const modelList = (async () => Response.json({ data: [{ id: "key-model-a" }] })) as unknown as typeof fetch;
     await addApiKey(pool, owner, { provider: "anthropic", apiKey: `sk-ant-${randomBytes(16).toString("hex")}` }, { env: process.env, fetch: modelList });
     const queueStandaloneRun = async () => {
