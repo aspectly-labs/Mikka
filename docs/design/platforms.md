@@ -25,7 +25,7 @@ and live-push tickets out of the renderer.
 | Native folder picker (`device.pickRepo`) | no | yes, native dialog and Git repository validation |
 | Quota snapshot from the local daemon (`quota.get`) | no | yes |
 | Stable preview scheme (`preview.html`) | no | yes, bounded in-memory opaque previews |
-| Local settings storage | no | no, application settings remain shared server data |
+| Native preferences (`appSettings.read`, `appSettings.write`) | no | yes, login on supported systems, tray visibility and sleep prevention |
 
 ## Rules
 
@@ -46,9 +46,9 @@ and live-push tickets out of the renderer.
   state with Electron's OS-backed `safeStorage`; unavailable or insecure storage
   fails closed. Google/GitHub authentication stays in the system browser and
   returns through the existing one-use PKCE loopback exchange. The renderer
-  receives only the safe user summary and public session id. Saved tabs and
-  general local settings remain deferred. Updates use `electron-updater`
-  against published GitHub Releases; draft releases are not offered.
+  receives only the safe user summary and public session id. Native preferences
+  stay on this computer. Updates use `electron-updater` with published GitHub
+  Releases and exclude drafts.
 - The bundled desktop connects to Mikka Cloud or a self-hosted server (#1557,
   [decision](decisions/2026-11-06-2300-desktop-connects-to-self-hosted-servers.md)).
   Each stored account names its server; main sends an account's bearer only to
