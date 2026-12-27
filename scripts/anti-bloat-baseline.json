@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2355,
-    "totalProductionLines": 218083
+    "totalProductionLines": 218054
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
