@@ -3,7 +3,6 @@ import type { Pool, PoolClient } from "pg";
 import { createHash, randomUUID } from "node:crypto";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { orchestratorSettings } from "@mikka/protocol/orchestrator";
 import { invokeDecision, type DecisionExecution } from "../coordinator/decide";
 import {
   DECISION_MODEL,
@@ -18,6 +17,7 @@ import { factoryEventId } from "./event-id";
 import { digest as factoryCheckObservationDigest } from "./evidence";
 import { redactFactoryCheckText } from "./checks";
 import {
+  MAX_FIX_ATTEMPTS,
   readFactoryCheckFailure,
   checkFactoryRecoveryBudget,
   recoveryFail as fail,
@@ -260,7 +260,7 @@ async function prepareRecoveryInvocation(
   }>('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, reservationId]);
   if (old?.result.status === "invoking" && Date.parse(old.result.expiresAt) > Date.now())
     return { kind: "done", done: pending(binding, "decision_in_progress") };
-  if ((old?.result.tries ?? 0) >= orchestratorSettings({}).maxFixAttempts)
+  if ((old?.result.tries ?? 0) >= MAX_FIX_ATTEMPTS)
     return { kind: "done", done: pending(binding, "decision_budget_exhausted") };
   const collected = dependencies.collectImages
     ? await dependencies.collectImages(tx, state)

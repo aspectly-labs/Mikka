@@ -22,7 +22,7 @@ type ReconcilerDeps = { pool: Pool; store: FactoryStore; questions?: FactoryQues
 
 /** A failed run or a failed verify gate is a visible failed attempt that
  * re-enters the existing repair loop (retry at execute, repair from
- * review/verify/monitor) under the check-recovery cap (maxFixAttempts). Past
+ * review/verify/monitor) under the check-recovery cap (MAX_FIX_ATTEMPTS). Past
  * the cap the task stays failed with reasonCode repair_budget_exhausted. */
 export async function failIntoRepairLoop(
   tx: PoolClient, store: FactoryStore, userId: string, task: FactoryTask,
