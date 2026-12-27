@@ -128,7 +128,7 @@ function choice<T extends string>(answers: Answers, name: string, values: readon
   return answer?.type === 'choice' && (values as readonly string[]).includes(answer.choice) ? answer.choice as T : null
 }
 
-export interface Judgment { level: JudgedLevel; handOver: boolean; assessment: Assessment; continues: string | null }
+interface Judgment { level: JudgedLevel; handOver: boolean; assessment: Assessment; continues: string | null }
 
 /** The model's answers as given; null when they are unusable (no level). */
 export function readJudgment(answers: Answers, matterIds: readonly string[]): Judgment | null {

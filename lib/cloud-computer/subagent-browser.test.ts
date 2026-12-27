@@ -9,10 +9,12 @@ let rows: Record<string, unknown>[] = []
 let browserState: { targetId: string; url?: string; guarded?: boolean } | Error | null = { targetId: 'target-one' }
 let installed = 0, granted: { role?: string } | null = null
 let services: Awaited<ReturnType<typeof startExternalServices>>, sandboxId = ''
-const saved = Object.fromEntries(['E2B_API_URL', 'E2B_SANDBOX_URL', 'E2B_HTTP_VERSION', 'HTTPS_PROXY', 'https_proxy'].map(key => [key, process.env[key]]))
+const saved = Object.fromEntries(['MIKKA_EDITION', 'E2B_API_URL', 'E2B_SANDBOX_URL', 'E2B_HTTP_VERSION', 'HTTPS_PROXY', 'https_proxy'].map(key => [key, process.env[key]]))
 
 mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: {
-  pool: { query: async () => ({ rows }) },
+  pool: { query: async (sql: string) => ({
+    rows: sql.includes('e2b_compute_leases') ? [{ providerScope: 'team:other' }] : rows,
+  }) },
 } })
 mock.module(new URL('../secrets/e2b-resource.ts', import.meta.url).href, { namedExports: {
   e2bResourceAccount: async () => ({ apiKey: LOCAL_E2B_KEY, scope: 'personal' }),
@@ -21,8 +23,11 @@ mock.module(new URL('../secrets/e2b-resource.ts', import.meta.url).href, { named
 } })
 mock.module(new URL('../secrets/e2b-runtime.ts', import.meta.url).href, { namedExports: {
   environmentSnapshotScope: () => 'team:test',
-  e2bApiKey: async () => LOCAL_E2B_KEY,
-  sandboxKeyOwner: async () => 'owner',
+  sandboxKeyOwner: async (workspaceId: string, id: string) => {
+    assert.equal(workspaceId, input.workspaceId)
+    assert.equal(id, sandboxId)
+    return 'owner'
+  },
   computerTemplate: () => 'desktop',
   withE2BErrors: async (_owner: string, _creating: boolean, operation: () => Promise<unknown>) => operation(),
 } })
@@ -55,7 +60,20 @@ after(async () => {
 const machine = (extra: Record<string, unknown> = {}) => ({ runId: RUN, ownerId: 'owner', workspaceId: 'workspace-one', state: 'running', sandboxId, targetId: 'target-one', epoch: 1, botId: 'bot', ...extra })
 const input = { userId: 'owner', workspaceId: 'workspace-one', runId: RUN }
 
-beforeEach(() => { rows = [machine()]; browserState = { targetId: 'target-one' }; installed = 0; granted = null })
+beforeEach(() => {
+  process.env.MIKKA_EDITION = 'community'
+  rows = [machine()]
+  browserState = { targetId: 'target-one' }
+  installed = 0
+  granted = null
+})
+
+test('a cloud lease under another provider account cannot grant a viewer', async () => {
+  process.env.MIKKA_EDITION = 'cloud'
+  await assert.rejects(resolveThreadBrowserViewer(input), { code: 'e2b_unavailable' })
+  assert.equal(installed, 0)
+  assert.equal(granted, null)
+})
 
 test('a view ticket is minted only against a live browser registration', async () => {
   const viewer = await resolveThreadBrowserViewer(input)
