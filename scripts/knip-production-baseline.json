@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1046,
+  "count": 1043,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -106,7 +106,6 @@
     "export::lib/attention/judgment.ts::attentionQuestions",
     "export::lib/attention/judgment.ts::attentionState",
     "export::lib/attention/judgment.ts::readJudgment",
-    "export::lib/attention/store.ts::attentionEnabled",
     "export::lib/attention/store.ts::recordDecision",
     "export::lib/attention/store.ts::settleTurn",
     "export::lib/audit/events.ts::AUDIT_ACTIONS",
@@ -636,7 +635,6 @@
     "export::lib/posthog-server.ts::clearFlagCache",
     "export::lib/posthog-server.ts::FLAG_CACHE_MS",
     "export::lib/preferences.ts::DEFAULT_PREFERENCES",
-    "export::lib/preferences.ts::PERSONAL_INSTRUCTIONS_MAX",
     "export::lib/primitives/define-route.ts::checkMobileWriteOrigin",
     "export::lib/primitives/define-route.ts::createRouteGuard",
     "export::lib/primitives/define-route.ts::resolveApiAuthSession",
@@ -803,7 +801,6 @@
     "export::lib/suggestions/notification.ts::slackNotification",
     "export::lib/suggestions/reconcile.ts::needsReconnect",
     "export::lib/suggestions/reconcile.ts::PEOPLE_PER_RUN",
-    "export::lib/suggestions/store.ts::dailySuggestionsOn",
     "export::lib/suggestions/triggers.ts::needsConfig",
     "export::lib/swr/cache-scope.ts::authorizedCacheWorkspace",
     "export::lib/swr/cache-scope.ts::liveHomeWorkspaceHint",
