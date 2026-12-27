@@ -869,12 +869,6 @@
       "dc95da7950caf0318817ae3b": 1
     }
   },
-  "lib/computer/run-binding.ts": {
-    "fingerprints": {
-      "baa9cbb90423e0ebc9ef1e88": 1,
-      "eb042e36b5631e606efe5117": 1
-    }
-  },
   "lib/computer/run-model.ts": {
     "fingerprints": {
       "44761633961b07a29e18d872": 1,
