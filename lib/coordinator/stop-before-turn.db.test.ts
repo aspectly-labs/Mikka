@@ -48,7 +48,7 @@ dbTest('Stop ends accepted input no turn has taken: the message stays, a stopped
     const view = await store.chatView(owner.id, 200, owner.botId)
     assert.equal(view.working, false)
     assert.deepEqual(view.items.map(item => [item.from, item.text, Boolean(item.stopped)]), [['person', 'Check the dark theme too', false], ['coordinator', '', true]])
-    assert.equal((await store.botChats(owner.id))[owner.botId].working, false, 'the sidebar stops spinning with it')
+    assert.equal(((await store.botChatSnapshot(owner.id)).items)[owner.botId].working, false, 'the sidebar stops spinning with it')
     // eve accepting it afterwards (the web send raced the stop) projects nothing more and asks its caller to stop the turn.
     assert.equal(await markEventAccepted({ ownerId: owner.id, botId: owner.botId, workspaceId: owner.workspaceId, surface: 'web' }, eventId), true)
     assert.equal((await f.messages(owner.id, owner.botId)).length, 2)

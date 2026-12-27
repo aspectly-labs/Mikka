@@ -1,6 +1,7 @@
 // Real model/tool acceptance. Call from the owning local account-lease harness.
 // Every definition, Bot and message is created through authenticated APIs.
 // Database access is read-only evidence; it never grants capabilities or inserts mail.
+import { accountRpc } from '../acceptance/rpc-actions.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -29,7 +30,7 @@ export async function verifyMailbox({ accounts, pool, progress = async () => {},
   const evidence = async (account, botId, since) => {
     const executions = await query('select id,status,snapshot from agent_kit_executions where owner_id=$1 and bot_key=$2 and started_at>=$3 order by started_at', [account.userId, botId, since])
     if (!executions.length || executions.some(value => value.status === 'running')) return null
-    const view = await json(account, `/api/mobile/chat?bot=${botId}`)
+    const view = await accountRpc(account, 'coordinator.pollCoordinatorChat', [botId], signal)
     if (view.error) throw new Error(`Mailbox chat failed: ${view.error}`)
     if (view.working) return null
     assert.ok(executions.every(value => value.status === 'completed'), 'Mailbox definition execution failed')
@@ -56,7 +57,7 @@ export async function verifyMailbox({ accounts, pool, progress = async () => {},
     return waitTools(account, botId, since, expected)
   }
   const create = async (account, name, instructions) => {
-    const bot = await json(account, '/api/mobile/bots', { name: `${name} ${marker.slice(-8)}`, color: 'bleu', shape: 'cercle' })
+    const bot = await accountRpc(account, 'bots.createBot', [{ name: `${name} ${marker.slice(-8)}`, color: 'bleu', shape: 'cercle' }], signal)
     const current = await json(account, `/api/bots/${bot.id}/definition`)
     const definition = { ...current.definition, instructions, tools }
     const saved = await json(account, `/api/bots/${bot.id}/definition`, { action: 'save', definition, expectedVersion: current.version, requestId: randomUUID() })

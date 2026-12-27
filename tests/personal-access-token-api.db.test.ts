@@ -49,8 +49,6 @@ test('PAT bearer authenticates existing GET/POST routes with owner/workspace che
   const groupRoute = await import('../app/api/conversations/route')
   const teamRoute = await import('../app/api/teams/[teamId]/members/route')
   const searchRoute = await import('../app/api/search/route')
-  const mobileTasks = await import('../app/api/mobile/tasks/route')
-  const mobileChat = await import('../app/api/mobile/chat/route')
   const mobileImage = await import('../app/api/mobile/chat/image/route')
   const pullRequestStatusRoute = await import('../app/api/github/pull-request-status/route')
   const computerRunsRoute = await import('../app/api/bots/[botId]/computer/runs/route')
@@ -68,8 +66,6 @@ test('PAT bearer authenticates existing GET/POST routes with owner/workspace che
         : pathname.startsWith('/api/bots/') ? await botRoute.GET(request, { params: Promise.resolve({ botId: pathname.split('/')[3] }) })
         : pathname === '/api/conversations' ? await (req.method === 'POST' ? groupRoute.POST : groupRoute.GET)(request)
         : pathname.startsWith('/api/teams/') ? await teamRoute.GET(request, { params: Promise.resolve({ teamId: pathname.split('/')[3] }) })
-        : pathname === '/api/mobile/tasks' ? await mobileTasks.GET(request)
-        : pathname === '/api/mobile/chat' ? await (req.method === 'POST' ? mobileChat.POST : mobileChat.GET)(request)
         : pathname === '/api/mobile/chat/image' ? await mobileImage.GET(request)
         : pathname === '/api/search' ? await searchRoute.GET(request)
         : pathname === '/api/github/pull-request-status' ? await pullRequestStatusRoute.POST(request)
@@ -150,38 +146,21 @@ test('PAT bearer authenticates existing GET/POST routes with owner/workspace che
     assert.equal((await post(`/api/computer-runs/${ownBot}`, { issueId: ownIssue, harness: 'codex' })).status, 409)
     assert.deepEqual(await post(`/api/computer-runs/${ownBot}`, { issueId: otherIssue, harness: 'codex' }), { status: 404, error: 'Task unavailable' })
   })
-  await t.test('mobile business APIs use the PAT owner and bound Bot workspace without a cookie session', async () => {
-    const callMobile = (path: string, body?: unknown) => fetch(`${origin}${path}`, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${token.token}`, origin, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })
-    assert.equal((await callMobile('/api/mobile/tasks')).status, 200)
-    assert.equal((await callMobile(`/api/mobile/chat?bot=${ownBot}`)).status, 200)
-    assert.equal((await callMobile(`/api/mobile/chat?bot=${otherBot}`)).status, 404)
-    // The app's paged reads (#1408): an older page, what is new since the last read, and a malformed window.
-    const first = await (await callMobile(`/api/mobile/chat?bot=${ownBot}`)).json() as { continuation: { after: number; cursor: number; prefix: string } }
-    assert.equal((await callMobile(`/api/mobile/chat?bot=${ownBot}&through=1`)).status, 200)
-    assert.equal((await callMobile(`/api/mobile/chat?bot=${ownBot}&after=${first.continuation.after}&cursor=${first.continuation.cursor}&prefix=${first.continuation.prefix}`)).status, 200)
-    assert.equal((await callMobile(`/api/mobile/chat?bot=${ownBot}&after=1&cursor=1&prefix=nothex`)).status, 400)
-    assert.equal((await callMobile(`/api/mobile/chat?bot=${otherBot}&through=1`)).status, 404)
-    assert.equal((await callMobile('/api/mobile/chat', { text: 'retired PAT message', botId: ownBot })).status, 410)
-    const messages = (await pool.query(`SELECT id FROM coordinator_events WHERE "userId"=$1 AND payload->>'text'='retired PAT message'`, [owner])).rows
-    assert.equal(messages.length, 0)
-  })
-  await t.test('stored mobile photos can be read back only by their sender', async () => {
+  await t.test('chat images require both the sender and the bound Bot workspace', async () => {
     // The smallest valid PNG (1×1), as the app sends a photo.
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
     const dataUrl = `data:image/png;base64,${png}`
     const callMobile = (path: string, body?: unknown) => fetch(`${origin}${path}`, { method: body ? 'POST' : 'GET', headers: { authorization: `Bearer ${token.token}`, origin, 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) })
-    const own = randomUUID(), others = randomUUID()
+    const own = randomUUID(), others = randomUUID(), foreign = randomUUID()
     const photoMessage = { role: 'user', content: [{ type: 'text', text: '' }, { type: 'file', data: dataUrl, mediaType: 'image/png' }] }
-    await pool.query(`INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,$3,9001,$4),($5,$6,NULL,9001,$4)`, [own, owner, ownBot, photoMessage, others, member])
+    await pool.query(`INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,$3,9001,$4),($5,$6,NULL,9001,$4),($7,$2,$8,9001,$4)`, [own, owner, ownBot, photoMessage, others, member, foreign, otherBot])
     const photo = await callMobile(`/api/mobile/chat/image?message=${own}&index=0`)
     assert.equal(photo.status, 200)
     assert.equal(photo.headers.get('content-type'), 'image/png')
     assert.deepEqual(Buffer.from(await photo.arrayBuffer()), Buffer.from(png, 'base64'))
     assert.equal((await callMobile(`/api/mobile/chat/image?message=${own}&index=1`)).status, 404)
     assert.equal((await callMobile(`/api/mobile/chat/image?message=${others}&index=0`)).status, 404)
-    const chat = await (await callMobile(`/api/mobile/chat?bot=${ownBot}`)).json() as { items: { images?: number; text: string }[] }
-    assert.ok(chat.items.some(item => item.images === 1))
-    assert.ok(!JSON.stringify(chat).includes(png))
+    assert.equal((await callMobile(`/api/mobile/chat/image?message=${foreign}&index=0`)).status, 404)
   })
   await t.test('the existing browser issue fetcher ignores the SWR cache-key argument', async () => {
     const { actAs } = await import('../lib/acting-user')

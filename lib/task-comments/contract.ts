@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { ThreadMessage, ThreadRecord } from '@/lib/task-discussion'
+import type { ThreadMessage } from '@/lib/task-discussion'
 
 // A task's comments (the discussions in its document, lib/task-discussion.ts):
 // edit, delete, reactions and inline files. Shared by the server actions
@@ -82,19 +82,6 @@ export type TaskCommentState = {
 
 /** A deleted message: no body and no files, kept so the thread's replies keep their place. */
 export const isDeletedMessage = (message: Pick<ThreadMessage, 'deletedAt'>) => typeof message.deletedAt === 'string'
-
-/**
- * The messages a thread shows. A deleted message is shown (as 「评论已删除」)
- * only where removing it would break the thread: the thread's first comment
- * while it has replies, or a message a live reply answers. Other deleted
- * replies are hidden, as Linear and GitHub drop them.
- */
-export function visibleThreadMessages(thread: Pick<ThreadRecord, 'messages'>): ThreadMessage[] {
-  const live = thread.messages.filter(message => !isDeletedMessage(message))
-  if (!live.length) return []
-  const answered = new Set(live.map(message => message.replyToMessageId).filter(Boolean))
-  return thread.messages.filter((message, index) => !isDeletedMessage(message) || index === 0 || answered.has(message.id))
-}
 
 /** Hosted editor contract: inline atom inside a paragraph, without child content.
  * { type: 'taskFile', attrs: { id, name, size, mediaType } } uses the inline upload

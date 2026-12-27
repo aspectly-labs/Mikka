@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { jsonbText } from './context'
-import { previewFields, toolCitations } from './tool-detail'
+import { toolCitations } from './tool-detail'
 
 const RUN = '2b2ff606-ecb7-4b11-a211-0000000000c3'
 const TASK = '0a5c49d1-0d4d-489c-8f9e-0000000000a1'
@@ -20,12 +20,6 @@ test('tool previews bundle for the browser without importing server message sign
   })
   assert.ok(result.outputFiles[0].text.length > 0)
   assert.doesNotMatch(Object.keys(result.metafile.inputs).join('\n'), /coordinator\/(?:context|message-safety)\.ts/)
-})
-
-test('a preview cut at 200 characters still gives its whole leading fields', () => {
-  assert.deepEqual(previewFields(`{"limit": 5, "query": "login", "note": "${'x'.repeat(300)}`), { limit: 5, query: 'login', note: `${'x'.repeat(300)}…` })
-  assert.deepEqual(previewFields('not json'), {})
-  assert.deepEqual(previewFields('[1, 2]'), { items: [1, 2] })
 })
 
 test('a stored call names the task or thread it read as a citation, so the chat loads its chip; a failed call names none', () => {

@@ -3,12 +3,13 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import { db } from './db'
 import { issueDocuments, issues } from './db/schema'
 import { loadIssueDocument, readIssueThreads } from './task-comments/issue-document'
-import type { FactoryStageComment } from './task-activity-timeline'
+
+export type FactoryStageComment = { threadId: string; messageId: string }
 
 /** Correlate this projection with an already-authorized Task document.
  * The caller intersects the result with the messages in that document before
  * sending a source identity to a client. */
-export function taskDocumentStageComments(issueId: typeof issues.id | typeof issueDocuments.issueId, workspaceId: string) {
+function taskDocumentStageComments(issueId: typeof issues.id | typeof issueDocuments.issueId, workspaceId: string) {
   return sql<FactoryStageComment[]>`(
     SELECT COALESCE(json_agg(json_build_object('threadId', u."taskId", 'messageId', u."commentId")
       ORDER BY u."taskId", u."commentId"), '[]'::json)
