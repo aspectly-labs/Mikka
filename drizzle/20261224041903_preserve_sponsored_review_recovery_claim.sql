@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #4505 Replace the review trigger function without rewriting rows. Future revocations can only clear the matching machine claim.
 -- target: MIKKA_DATABASE_URL
 
 -- An obsolete guest lease still needs to be revoked. Only its own machine
