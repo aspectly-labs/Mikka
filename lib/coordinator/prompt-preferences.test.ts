@@ -79,7 +79,6 @@ const database = {
       // This fixture has no attention row, matching the original true default.
       if (joined) return [{ preferences: row ? { ...row } : null, proactive: null }]
       if (!row) return []
-      if (selection && 'text' in selection) return [{ text: row.personalInstructions }]
       return [{ ...row }]
     })()
     const q = {
@@ -104,8 +103,6 @@ stub('../issue-visibility.ts', { issueVisibility: forbidden })
 stub('../issue-access.ts', { issueForUser: forbidden, requireUser: forbidden })
 stub('../task-identifier-server.ts', { taskIdentifiers: forbidden, taskPrefixInput: forbidden, issueView: forbidden, syncWorkspaceTaskPrefix: forbidden, taskIdentifierNamespaceInUse: forbidden })
 stub('../artifacts/store.ts', { artifactSummaries: forbidden })
-stub('./bot-instructions.ts', { botInstructions: forbidden })
-stub('./workspace-instructions.ts', { readWorkspaceInstructionsForBot: async () => '' })
 stub('./execution-context.ts', { executionContextParts: async () => ({ models: 'Synthetic allowed models', live: 'Synthetic current availability' }) })
 stub('./github-context.ts', { githubPromptContext: async () => 'Synthetic authorized repositories' })
 stub('../profile/memory.ts', { memoryForBotPrompt: async (who: string, botId: string, enabled?: boolean, nativeTurn?: unknown) => { profileReads.push({ owner: who, bot: botId, enabled, nativeTurn }); return profileText } })
@@ -120,9 +117,8 @@ stub('../github/user-access.ts', { readAuthorizedIssue: forbidden, githubReposit
 stub('../pending-action-store.ts', { writeAccountAction: forbidden })
 stub('../telegram/client.ts', { postTelegramText: forbidden })
 stub('../../workflows/coordinator/tool-scope.ts', { assertNativeToolScope: forbidden })
-stub('./environment-instructions.ts', {
-  instructionsWithEnvironment: (_instructions: string) => _instructions,
-  readScopedPromptInstructionsForBot: async () => ({ environmentId: null, environmentInstructions: '', botInstructions: '' }),
+stub('./workspace-instructions.ts', {
+  readScopedPromptInstructionsForBot: async () => ({ workspaceInstructions: '', environmentId: null, environmentInstructions: '', botInstructions: '' }),
 })
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteResponse: Response, after: () => {} } })
 
@@ -200,16 +196,14 @@ test('prompt reader keeps missing-row defaults, owner scope and the legacy/nativ
   assert.equal('personalInstructions' in legacy, false)
 })
 
-test('already-read personal formatter preserves bytes and the legacy reader still reads each invocation', async () => {
+test('personal instructions use the supplied preference snapshot without a second read', async () => {
   const plugins = { servers: [], skills: [] }
   const text = preferences[owner].personalInstructions
-  const legacy = await personal.withPersonalInstructions(owner, 'Synthetic rules', plugins)
-  const before = reads.length
-  assert.equal(await personal.withPersonalInstructionText(owner, 'Synthetic rules', text, plugins), legacy)
-  assert.equal(reads.length, before)
   preferences[owner].personalInstructions = ''
-  assert.equal(await personal.withPersonalInstructions(owner, 'Synthetic rules', plugins), 'Synthetic rules')
-  assert.equal(reads.filter(row => row.kind === 'preferences').length, 2)
+  const prompt = await personal.withPersonalInstructionText(owner, 'Synthetic rules', text, plugins)
+  assert.equal(prompt, instructionsWithPersonal('Synthetic rules', text))
+  assert.equal(await personal.withPersonalInstructionText(owner, 'Synthetic rules', '', plugins), 'Synthetic rules')
+  assert.equal(reads.length, 0)
 })
 
 test('product preference and memory reads overlap without reading history', async () => {
