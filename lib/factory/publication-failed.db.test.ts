@@ -99,7 +99,7 @@ test('B2/B4: failed publications are terminal and a superseded candidate invalid
     const c1 = await pool.connect(), c2 = await pool.connect();
     try {
       await c1.query('BEGIN'); await c2.query('BEGIN');
-      // Both retries pass the "no live row" check; the second blocks on the partial key.
+      // Both retries use the same logical key. The second waits for the first transaction.
       const won = await reservePublication(c1, row(a2));
       let settled = false;
       const lost = reservePublication(c2, row(a3)).finally(() => { settled = true; });

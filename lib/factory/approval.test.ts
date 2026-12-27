@@ -314,6 +314,21 @@ test(
         assert.equal(legacy?.publicationId, finished.publicationId);
       });
 
+      await t.test("legacy publish cannot recreate a missing reservation from an approval", async () => {
+        const state = await prepare();
+        const approved = await local.approve(actor, await request(state));
+        const files = await readdir(directory, { recursive: true });
+        // An older approval with no durable publication has no effect key to consume.
+        const removed = await pool.query(
+          'DELETE FROM factory_publications WHERE "taskId"=$1 AND "approvalId"=$2',
+          [state.task.id, approved.approvalId],
+        );
+        assert.equal(removed.rowCount, 1);
+        await rejects(() => local.publish(actor, publication(approved)), "factoryApprovalInvalid");
+        assert.deepEqual((await local.ledger(actor, state.task.id)).publications, []);
+        assert.deepEqual(await readdir(directory, { recursive: true }), files);
+      });
+
       await t.test('reservation SQL failure rolls back the approval, lifecycle events and publish transition together', async () => {
         const state = await prepare(), req = await request(state);
         await pool.query(`CREATE FUNCTION reject_approval_reservation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reservation write failed'; END $$; CREATE TRIGGER reject_approval_reservation BEFORE INSERT ON factory_publications FOR EACH ROW WHEN (NEW."taskId"='${state.task.id}'::uuid) EXECUTE FUNCTION reject_approval_reservation()`);
