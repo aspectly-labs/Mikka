@@ -221,36 +221,6 @@ export function createSkillActivationAdapters(dependencies: SkillActivationDepen
   }));
 }
 
-/** Caller holds the Factory task and issue locks; withdrawal and approval revocation commit together. */
-export async function withdrawSkillApproval(
-  tx: PoolClient,
-  task: FactoryTask,
-  approvalId: string,
-) {
-  const {
-    rows: [activation],
-  } = await tx.query(
-    `SELECT l.* FROM improvement_skill_lifecycle l JOIN factory_publications p ON p.id=l."publicationId"
-    WHERE l."approvalId"=$1 AND l.operation='activate' AND l."userId"=$2 AND p."taskId"=$3 AND p.action='activate_skill'`,
-    [approvalId, task.userId, task.id],
-  );
-  if (!activation) return;
-  await lockSkillScope(tx, task.userId, task.issueId, activation.repoId);
-  await tx.query(
-    `INSERT INTO improvement_skill_lifecycle(id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId")
-    VALUES($1,$2,$3,$4,$5,'withdraw',$6,$7) ON CONFLICT ("publicationId",operation) DO NOTHING`,
-    [
-      randomUUID(),
-      task.userId,
-      task.issueId,
-      activation.repoId,
-      activation.versionId,
-      activation.publicationId,
-      approvalId,
-    ],
-  );
-}
-
 export async function lockSkillPublication(
   tx: PoolClient,
   receipt: {
