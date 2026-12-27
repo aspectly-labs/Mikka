@@ -34,6 +34,14 @@
     "typescript": "^5.9.3"
   },
   "exports": {
-    "./test/query-diagnostics": "./test/db-query-diagnostics.cjs"
+    "./scripts/renderer-requests": "./scripts/renderer-requests.mjs",
+    "./test/docker-environment": "./test/docker-environment.mjs",
+    "./test/local-install": "./src/main/local-install.ts",
+    "./test/native-account": "./test/native-account.mjs",
+    "./test/native-resources": "./test/native-resources.mjs",
+    "./test/production-application": "./test/production-application.mjs",
+    "./test/query-diagnostics": "./test/db-query-diagnostics.cjs",
+    "./test/ssh-bridge": "./test/ssh-bridge.ts",
+    "./test/ssh-install": "./src/main/ssh-install.ts"
   }
 }

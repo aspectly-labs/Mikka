@@ -64,6 +64,10 @@ export class RetainedTaskMachineUnavailable extends ComputerError {
   constructor() { super(503, 'Retained task machine unavailable') }
 }
 
+export class FactoryHandoffClosed extends ComputerError {
+  constructor(readonly retryAt?: number) { super(409, 'Factory handoff is no longer available') }
+}
+
 /** A different Run of this Task holds the machine, not another worker for this Run. */
 export class TaskMachineOccupied extends ComputerError {
   constructor() { super(409, 'Thread provisioning in progress') }
@@ -208,7 +212,6 @@ export const THREAD_MACHINE_SQL = {
   ensureLookupRun: `SELECT r.* FROM agent_runs r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
     WHERE r.id=$1 AND r."userId"=$2 AND b."workspaceId"=$3 AND r."workspaceId"=b."workspaceId"`,
-  taskOwnerIssue: 'SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2',
   provisionRun: (refreshRuntime: boolean) => `SELECT r.*${refreshRuntime ? ',r."stopRequestedAt"::text AS "registrationStopRequestedAt"' : ''},r."baseBranch" AS "runBaseBranch",COALESCE(r."agentDefinition"->>'harness',agent.harness) AS "runHarness",b."workspaceId",b."botId" AS "runtimeBotId",repo."repoPath",repo."remoteUrl",repo."baseBranch",repo."verifyCommand"
       FROM agent_runs r JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
       LEFT JOIN agents agent ON agent.id=r."agentId"

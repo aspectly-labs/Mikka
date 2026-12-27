@@ -59,9 +59,8 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
   // including running machines whose individual Workflow ended or disappeared.
   const taskMachines = runs('taskMachines') ? await swept('taskMachines', reconcileDueThreadMachines(pool), failures) : null
   if (!only) await swept('taskWorkspaceArchives', (async () => {
-    const { portableTaskArchiveEnabled } = await import('@/lib/cloud-computer/e2b-task-workspace-archive')
+    const { portableTaskArchiveEnabled, pruneTaskWorkspaceArchives } = await import('@/lib/cloud-computer/task-workspace-archive-store')
     if (!portableTaskArchiveEnabled()) return
-    const { pruneTaskWorkspaceArchives } = await import('@/lib/cloud-computer/task-workspace-archive-store')
     const signal = AbortSignal.timeout(15_000)
     for (let index = 0; index < 10 && await pruneTaskWorkspaceArchives(pool, signal); index++) { /* bounded cleanup */ }
   })(), failures)
@@ -72,6 +71,7 @@ export async function recoverRuns(groupTurns: (work: () => Promise<unknown>) => 
     const { reportOrphanSandboxes } = await import('@/lib/cloud-computer/orphan-sandboxes')
     await reportOrphanSandboxes(pool)
   })(), failures)
+  if (runs('pullMerges')) await swept('pullMerges', (await import('./thread-pull-recovery')).recoverThreadPullMerges(pool), failures)
   if (runs('standaloneReplies')) await swept('standaloneReplies', (await import('./thread-delivery-queue')).recoverStandaloneReplies(pool), failures)
   if (runs('threadEvents') && eveEventSubscriptionsEnabled()) {
     await swept('threadEvents', (await import('./thread-delivery-queue')).recoverGitHubThreadEvents(pool), failures)
