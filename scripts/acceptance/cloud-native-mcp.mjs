@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
 import * as api from './cloud-startup.mjs'
 import { nativeProbeCommand, nativeReceipt } from './coding-workspace.mjs'
-import { readRunFailure } from '../../packages/protocol/src/run-failure.ts'
+import { readRunFailure } from '@mikka/protocol/run-failure'
 import { OWNED_CODEX_ACTOR, ownedCodexAccount, selectOwnedCodexWorkspace } from './owned-codex-actor.mjs'
 
 const ORIGIN = 'https://app.aspectlylabs.com', ENDPOINT = 'https://mcp.deepwiki.com/mcp'

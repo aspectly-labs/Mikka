@@ -31,7 +31,9 @@ const workflowDirectory = await mkdtemp(join(tmpdir(), 'mikka-mvp-workflow-'))
 await indexMvpResource('workflow-directory', workflowDirectory)
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const preload = fileURLToPath(new URL('../tests/mvp/preload.mjs', import.meta.url))
-const child = spawn(process.execPath, ['--import', preload, 'scripts/start-app.mjs', '--port', '3100'], {
+// The readiness probe and the browser must use the same configured HTTP authority.
+const { hostname, port } = new URL(MVP_ORIGIN)
+const child = spawn(process.execPath, ['--import', preload, 'scripts/start-app.mjs', '--hostname', hostname, '--port', port], {
   cwd: fileURLToPath(new URL('..', import.meta.url)), stdio: 'inherit',
   env: { ...process.env, MIKKA_LITELLM_MASTER_KEY: MVP_DECISION_KEY, MIKKA_LITELLM_URL: 'http://127.0.0.1:3191/litellm',
     MIKKA_BYOS_ENABLED:'1',MIKKA_BYOS_WORKER_BINARY:fileURLToPath(new URL('../tests/mvp/subscription-worker.mjs',import.meta.url)),

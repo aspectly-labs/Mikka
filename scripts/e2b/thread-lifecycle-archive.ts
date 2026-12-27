@@ -5,7 +5,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { RunCheckpoint } from '@mikka/protocol/device'
-import { applyCheckpoint } from '../../packages/daemon/src/agents/checkpoint'
+import { applyCheckpoint } from '@mikka/daemon/checkpoint'
 
 export const ARCHIVE_BASELINE = 'Disposable lifecycle baseline\n'
 export const ARCHIVE_GIT_ENV = {

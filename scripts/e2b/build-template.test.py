@@ -915,7 +915,8 @@ class WorkerHash(unittest.TestCase):
             git = lambda *args: subprocess.run(['git', '-c', 'user.email=t@t', '-c', 'user.name=t', *args], cwd=temp, check=True, capture_output=True)
             write = lambda path, text: (Path(temp, path).parent.mkdir(parents=True, exist_ok=True), Path(temp, path).write_text(text))
             git('init', '-q')
-            for path in ('package.json', 'packages/daemon/a.ts', 'scripts/e2b/official-files.py', 'scripts/e2b/build-template.py', 'app/page.tsx'):
+            for path in ('package.json', 'packages/daemon/a.ts', 'scripts/e2b/official-files.py', 'scripts/e2b/build-template.py',
+                         'scripts/e2b/acceptance-bootstrap.mts', 'app/page.tsx'):
                 write(path, 'one')
             git('add', '-A'); git('commit', '-qm', 'one')
             root, bt.ROOT = bt.ROOT, Path(temp)
@@ -933,10 +934,14 @@ class WorkerHash(unittest.TestCase):
                 write('scripts/e2b/viewer-gateway.py', 'guard'); git('add', '.'); git('commit', '-qm', 'viewer guard')
                 self.assertNotEqual(bt.worker_hash('HEAD'), recipe)
                 viewer = bt.worker_hash('HEAD')
-                write('scripts/e2b/acceptance-bootstrap.mts', 'candidate helper'); git('add', '.'); git('commit', '-qm', 'candidate helper')
+                write('scripts/e2b/acceptance-bootstrap.mts', 'legacy candidate helper'); git('commit', '-qam', 'legacy candidate helper')
+                legacy_helper = bt.worker_hash('HEAD')
+                self.assertNotEqual(legacy_helper, viewer)
+                Path(temp, 'scripts/e2b/acceptance-bootstrap.mts').unlink()
+                write('packages/daemon/acceptance/acceptance-bootstrap.mts', 'candidate helper'); git('add', '-A'); git('commit', '-qm', 'move candidate helper')
                 helper = bt.worker_hash('HEAD')
-                self.assertNotEqual(helper, viewer)
-                write('scripts/e2b/acceptance-bootstrap.mts', 'changed candidate helper'); git('commit', '-qam', 'candidate helper change')
+                self.assertNotEqual(helper, legacy_helper)
+                write('packages/daemon/acceptance/acceptance-bootstrap.mts', 'changed candidate helper'); git('commit', '-qam', 'candidate helper change')
                 self.assertNotEqual(bt.worker_hash('HEAD'), helper)
             finally:
                 bt.ROOT = root

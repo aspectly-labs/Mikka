@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { encode, decode } from '../../lib/desktop-rpc/wire.ts'
-import { USER_ERROR_CODES } from '../../packages/protocol/src/user-error-codes.ts'
+import { USER_ERROR_CODES } from '@mikka/protocol/user-error-codes'
 import { createSessionClient, smokeAcceptanceAccount, selectAcceptanceTeam, restoreAcceptanceWorkspace,
   chooseOwnChatModel, startupFailure } from './cloud-startup.mjs'
 import { CORE_ORIGIN, assertCoreProductionTarget, attestCoreProduction, coreTargetFailure } from './self-hosted-production-target.mjs'

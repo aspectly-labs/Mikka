@@ -1,3 +1,4 @@
+import { seedBoundBot } from '../../tests/support/workspace-admin-db';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
 import { builtinGateway } from '../builtin-gateway/runtime';
 import { syncFactoryPresentation } from './stage-progress';
@@ -25,6 +26,9 @@ import {
   type RunPolicy,
 } from "@mikka/protocol/agent-policy";
 import { Pool } from "pg";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { admitWorkThread } from "../threads/store";
+import { hasGoalCompletionReceipt } from "../thread-goal-completion";
 import { assertE2eTarget } from "../../tests/helpers/e2e-target.mjs";
 import { createRequestDatabaseScope } from "../db";
 import { observePoolCommits } from "../db/commit-effects";
@@ -155,7 +159,7 @@ test(
       const coordinatorBot = randomUUID();
       const createFactoryQuestions: typeof rawQuestions = (...args) =>
         bindFactoryQuestionsWorkspace(args[0], rawQuestions(...args), coordinatorBot);
-      await db.query(`INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,'owner','Coordinator')`,[coordinatorBot,billingWorkspaceId]);
+      await seedBoundBot(db, billingWorkspaceId, 'owner', { id: coordinatorBot, name: 'Coordinator' });
       await db.query(`INSERT INTO coordinator_bots("ownerId","workspaceId","botId") VALUES('owner',$1,$2)`,[billingWorkspaceId,coordinatorBot]);
       const usage = new HostedUsageStore(db);
       await usage.verify(billingWorkspaceId, "synthetic-factory-customer", `factory-${billingWorkspaceId}`);
@@ -202,10 +206,10 @@ test(
         independent: factoryCheckIndependent,
         gates: factoryCheckGates,
       });
-      const queue: FactoryQueue = async (tx, user, input, botId) => {
+      const queue: FactoryQueue = async (tx, user, input, botId, context) => {
         const id = randomUUID();
         await tx.query(
-          `INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued','Synthetic queue input, no provider')`,
+          `INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","botId","continuesRunId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued','Synthetic queue input, no provider')`,
           [
             id,
             user,
@@ -214,6 +218,7 @@ test(
             deviceId,
             input.deviceRepoId,
             botId,
+            context.previousRunId,
           ],
         );
         return { runId: id };
@@ -569,6 +574,71 @@ test(
           );
       }
       const state = (id: string) => store.read("owner", id);
+      for (const result of [
+        { state: 'succeeded', stopReason: 'goal_finished' },
+        { state: 'stopped', stopReason: 'goal_stopped' },
+      ] as const) await t.test(`native Goal ${result.state} waits for the owner without creating a delivery candidate`, async () => {
+        const issueId = randomUUID();
+        const sourceEventId = randomUUID();
+        await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope)
+          VALUES ($1,'owner','Goal fixture','{}','todo','normal',$2,'bound','workspace')`, [issueId, billingWorkspaceId]);
+        await db.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
+          VALUES ($1,'owner',$2,'user_message',$1::uuid::text,'{"text":"Verify the fixture"}')`, [sourceEventId, coordinatorBot]);
+        const routed = await store.route('owner', {
+          issueId, sourceEventId, eventId: randomUUID(), rationale: 'Goal requested',
+          missingInformation: [], missingPermissions: [], needsSpec: false,
+        });
+        const { runId } = await start(routed.task);
+        const goalId = randomUUID();
+        const def = freezeWorkerDefinition({ harness: 'codex', instructions: '', prompt: 'Verify the fixture', parent: null, executionId: null });
+        const codexGoal = { id: goalId, runId, objective: 'Verify the fixture', tokenBudget: 1_000 };
+        const sessionId = `goal-${runId}`;
+        const goalRun = { id: runId, sessionId, agentDefinition: { ...def, codexGoal } };
+        const goalStatus = result.state === 'succeeded' ? 'complete' : 'budgetLimited';
+        const receiptDb = drizzle(db);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, goalRun, result.stopReason), false);
+        await db.query(`INSERT INTO run_goal_progress (run_id,seq,data) VALUES ($1,1,$2)`,
+          [runId, { goalId, sessionId, status: goalStatus, tokensUsed: 500, timeUsedSeconds: 17 }]);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: def }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoal: { ...codexGoal, id: randomUUID() } } }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, agentDefinition: { ...def, codexGoal: { ...codexGoal, runId: randomUUID() } } }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, { ...goalRun, sessionId: 'old-native-session' }, result.stopReason), false);
+        assert.equal(await hasGoalCompletionReceipt(receiptDb, goalRun, result.stopReason), true);
+        await db.query(`UPDATE agent_runs SET status=$3,"stopReason"=$4,"finishedAt"=now(),"sessionId"=$2 WHERE id=$1`,
+          [runId, sessionId, result.state, result.stopReason]);
+        await reconcile.run('owner', runId);
+        const finished = await state(routed.task.id);
+        assert.equal(finished.task.status, 'waiting');
+        assert.equal(finished.task.stage, 'execute');
+        assert.equal(finished.task.candidateId, null);
+        assert.deepEqual(finished.candidates, []);
+      });
+      for (const result of [
+        { state: 'succeeded', stopReason: 'plan_finished', taskState: 'waiting' },
+        { state: 'failed', stopReason: 'error', taskState: 'failed' },
+      ] as const) await t.test(`composer Plan ${result.state} holds for the owner without creating a candidate`, async () => {
+        const issueId = randomUUID();
+        const sourceEventId = randomUUID();
+        await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,"workspaceId","ownershipState",scope)
+          VALUES ($1,'owner','Plan fixture','{}','todo','normal',$2,'bound','workspace')`, [issueId, billingWorkspaceId]);
+        await db.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
+          VALUES ($1,'owner',$2,'user_message',$1::uuid::text,'{"text":"Plan the work"}')`, [sourceEventId, coordinatorBot]);
+        const routed = await store.route('owner', {
+          issueId, sourceEventId, eventId: randomUUID(), rationale: 'Plan requested',
+          missingInformation: [], missingPermissions: [], needsSpec: false,
+        });
+        const { runId } = await start(routed.task);
+        await db.query(`UPDATE agent_runs SET status=$3,"stopReason"=$4,"finishedAt"=now(),
+          "sessionId"=$2,report='{"verify":{"status":"not_run"}}',
+          "agentDefinition"=coalesce("agentDefinition",'{}'::jsonb) || '{"followUpControl":{"kind":"plan","task":"Plan the work"}}'
+          WHERE id=$1`, [runId, `plan-${runId}`, result.state, result.stopReason]);
+        await reconcile.run('owner', runId);
+        const finished = await state(routed.task.id);
+        assert.equal(finished.task.status, result.taskState);
+        assert.equal(finished.task.stage, 'execute');
+        assert.equal(finished.task.candidateId, null);
+        assert.deepEqual(finished.candidates, []);
+      });
       // Native events are synthetic fixtures in the already migrated isolated PG.
       // The production dispatch, assignment and observation readers remain real.
       const handoffText = 'mikka-group-policy-v3\npath=claude-code\nstatus=ready\n';
@@ -1520,9 +1590,11 @@ test(
         const { rows: [prior] } = await db.query('SELECT * FROM agent_runs WHERE id=$1',[original.runId]);
         const childId = randomUUID();
         const definition = (await import('../agent-kit/worker')).apiKeyWorkerDefinition(prior.agentDefinition, prior.prompt, { keyId: randomUUID(), model: prior.agentDefinition.model ?? 'gpt-5' });
-        await db.query(`UPDATE agent_runs SET status='failed',"stopReason"='quota_exhausted',"finishedAt"=now(),"sessionId"='paused-check-session' WHERE id=$1`,[prior.id]);
-        await db.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf")
-          SELECT $2,"userId","issueId","agentId","deviceId","deviceRepoId","botId",kind,'queued',prompt,"baseBranch",$3,id FROM agent_runs WHERE id=$1`,[prior.id,childId,JSON.stringify(definition)]);
+        const originalThreadId = randomUUID();
+        await db.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [originalThreadId,prior.workspaceId,prior.issueId]);
+        await db.query(`UPDATE agent_runs SET thread_id=$2,status='failed',"stopReason"='quota_exhausted',"finishedAt"=now(),"sessionId"='paused-check-session' WHERE id=$1`,[prior.id,originalThreadId]);
+        await db.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf",thread_id)
+          SELECT $2,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,'queued',prompt,"baseBranch",$3,id,thread_id FROM agent_runs WHERE id=$1`,[prior.id,childId,JSON.stringify(definition)]);
         await reconcile("owner");
         const snapshot = await state(pending.task.id);
         assert.equal(snapshot.task.stage,stage);assert.equal(snapshot.task.status,'running');
@@ -1530,8 +1602,14 @@ test(
         assert.equal(snapshot.attempts.at(-1)!.runId,childId);
         const assignmentTx = await db.connect();
         try { const assignment = await factoryCheckAssignment(assignmentTx,'owner',childId);assert.equal(assignment.baseBranch,prior.baseBranch); } finally { assignmentTx.release(); }
-        const { rows: [child] } = await db.query('SELECT "retryOf","sessionId" FROM agent_runs WHERE id=$1',[childId]);
+        const { rows: [child] } = await db.query('SELECT "retryOf","sessionId",thread_id FROM agent_runs WHERE id=$1',[childId]);
         assert.equal(child.retryOf,null);assert.equal(child.sessionId,null);
+        assert.ok(child.thread_id);
+        assert.notEqual(child.thread_id,originalThreadId);
+        const { readOwnedThread } = await import('../thread-lifecycle-owner');
+        const actor = { ownerId: 'owner', workspaceId: prior.workspaceId };
+        assert.equal((await readOwnedThread(db, { ...actor, runId: originalThreadId }))?.latestRunId, prior.id);
+        assert.equal((await readOwnedThread(db, { ...actor, runId: child.thread_id }))?.latestRunId, childId);
       });
       for (const race of ["cancel", "access-loss"] as const)
         await t.test(`dispatch blocked observation cannot overwrite ${race}`, async () => {
@@ -1845,8 +1923,11 @@ test(
           if (hosted) await db.query('UPDATE device_repos SET "repoPath"=$2 WHERE id=$1',[childRepo,retainedRepository]);
           if (hosted) Object.assign(definition,{taskMachine:{provider:'cloudflare',payer:'mikka',ownerId:'owner',
             taskId:pending.task.issueId,workspaceId:billingWorkspaceId,botId:coordinatorBot,repositoryKey:retainedRepository,requestEventId:randomUUID()}});
-          await db.query("UPDATE agent_runs SET \"deviceId\"=$2,\"deviceRepoId\"=$3,\"agentDefinition\"=$4,status='stopped',\"stopReason\"='asked_human',\"sessionId\"=$5,report=$6 WHERE id=$1",
-            [origin.runId, childDevice, childRepo, JSON.stringify(definition), nativeSession, JSON.stringify({ question: { questionId: randomUUID(), kind: 'decision', question: 'Which acceptance path?', options: ['A', 'B'] } })]);
+          const threadId = await admitWorkThread(drizzle(db), {
+            ownerId: 'owner', workspaceId: billingWorkspaceId, issueId: pending.task.issueId, botId: coordinatorBot, environmentId: null,
+          });
+          await db.query("UPDATE agent_runs SET \"deviceId\"=$2,\"deviceRepoId\"=$3,\"agentDefinition\"=$4,status='stopped',\"stopReason\"='asked_human',\"sessionId\"=$5,report=$6,thread_id=$7 WHERE id=$1",
+            [origin.runId, childDevice, childRepo, JSON.stringify(definition), nativeSession, JSON.stringify({ question: { questionId: randomUUID(), kind: 'decision', question: 'Which acceptance path?', options: ['A', 'B'] } }), threadId]);
           await db.query('INSERT INTO computer_run_bindings("runId","botId","workspaceId","ownerId") VALUES($1,$2,$3,\'owner\')', [origin.runId, coordinatorBot, billingWorkspaceId]);
           await db.query('INSERT INTO thread_machines("runId","workspaceId","ownerId","botId","issueId","snapshotId","operationId",state,"sandboxId","deviceId","repoId") VALUES($1,$2,\'owner\',$3,$4,\'codex\',$5,$6,$7,$8,$9)',
             [origin.runId, billingWorkspaceId, coordinatorBot, pending.task.issueId, randomUUID(), machineState, sandboxId, childDevice, childRepo]);
@@ -1895,6 +1976,7 @@ test(
           }
           const resumed = await cloudQuestions.answer({ source: 'human', userId: 'owner', sessionId: browserSessionId }, answer);
           const run = (await db.query('SELECT * FROM agent_runs WHERE id=$1', [resumed.continuationRunId])).rows[0];
+          assert.equal(run.thread_id, threadId);
           assert.equal(run.issueId, pending.task.issueId);
           assert.equal(run.botId, coordinatorBot);
           assert.equal(run.deviceId, childDevice);
@@ -3383,7 +3465,7 @@ test(
             await db.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Fresh check',$2,true,now(),now())`, [userId, `${userId}@example.invalid`]);
             await db.query('INSERT INTO mikka_workspaces(id,"userId",name,slug) VALUES($1,$2,\'Fresh check\',$3)', [workspaceId, userId, `fresh-${workspaceId}`]);
             await db.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,$2,'Fresh check',$3,'admin','active')`, [workspaceId, userId, `${userId}@example.invalid`]);
-            await db.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Fresh task Bot\')', [botId, workspaceId, userId]);
+            await seedBoundBot(db, workspaceId, userId, { id: botId, name: 'Fresh task Bot' });
             await setE2BKey(userId, workspaceId, { apiKey: `e2b-offline-fixture-${randomUUID()}` }, { verify: async () => ({ ok: true }) });
             const key = await addApiKey(db, userId, { provider: 'deepseek', apiKey: `sk-offline-fixture-${randomUUID()}` },
               { fetch: (async () => Response.json({ data: [{ id: 'deepseek-flash' }] })) as typeof fetch });
@@ -3392,7 +3474,7 @@ test(
             const runtime = await ensureBotCloudRuntime(db, actor, botId, { harness: 'codex' });
             assert.ok(runtime);
             const otherBot = randomUUID();
-            await db.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Other owned Bot\')', [otherBot, workspaceId, userId]);
+            await seedBoundBot(db, workspaceId, userId, { id: otherBot, name: 'Other owned Bot' });
             assert.ok(await ensureBotCloudRuntime(db, actor, otherBot, { harness: 'codex' }));
             const parent = async () => (await db.query(`SELECT to_jsonb(m) AS machine,to_jsonb(d) AS device FROM cloud_machines m JOIN devices d ON d.id=m."deviceId"
               WHERE m."ownerId"=$1 AND m."workspaceId"=$2`, [userId, workspaceId])).rows[0];
@@ -3638,4 +3720,3 @@ test('isolated PG: producer command records bind owner/session/candidate and ret
     await admin.end()
   }
 })
-

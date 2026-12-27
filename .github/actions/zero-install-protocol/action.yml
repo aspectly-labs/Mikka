@@ -1,0 +1,7 @@
+name: Link zero-install protocol runfiles
+description: Materialize the declared protocol runfiles symlink before zero-install release validation imports package exports.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: node scripts/release/zero-install-protocol.mjs

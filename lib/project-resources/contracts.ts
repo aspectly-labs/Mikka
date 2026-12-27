@@ -49,12 +49,12 @@ export function portableEnvironmentDefinition(configuration: EnvironmentConfigur
 
 /** 'personal' (「仅我」): visible to and usable by its owner only. 'workspace': shared with every member. */
 export const ENVIRONMENT_SCOPES = ['personal', 'workspace'] as const
-export const environmentScope = z.enum(ENVIRONMENT_SCOPES)
+const environmentScope = z.enum(ENVIRONMENT_SCOPES)
 export type EnvironmentScope = z.infer<typeof environmentScope>
 /** 'start': cloned when the machine starts (configuration.repositoryKeys). 'demand': cloned when a run first needs it. */
 export const ENVIRONMENT_REPOSITORY_CLONES = ['start', 'demand'] as const
-export type EnvironmentRepositoryClone = (typeof ENVIRONMENT_REPOSITORY_CLONES)[number]
-export const environmentRepository = z.object({
+type EnvironmentRepositoryClone = (typeof ENVIRONMENT_REPOSITORY_CLONES)[number]
+const environmentRepository = z.object({
   key: projectRepositoryKey,
   clone: z.enum(ENVIRONMENT_REPOSITORY_CLONES).default('start'),
   /** The branch runs check out when they name none; null is the repository's default branch. */
@@ -67,7 +67,7 @@ export const environmentRepositories = z.array(environmentRepository).max(100)
   .refine(rows => new Set(rows.map(row => row.key)).size === rows.length)
   .refine(rows => rows.filter(row => row.primary).length <= 1)
 export const ENVIRONMENT_INSTRUCTIONS_MAX = 2000
-export const environmentInstructionsSchema = z.string()
+const environmentInstructionsSchema = z.string()
   .transform(text => text.trim())
   .refine(text => [...text].length <= ENVIRONMENT_INSTRUCTIONS_MAX, { message: 'personalInstructionsTooLong' })
 
@@ -119,41 +119,13 @@ export const repositoryBindingInput = z.object({
   repositoryKey: projectRepositoryKey, baseBranch: projectBranch.nullable().default(null),
   environmentId: z.uuid().nullable().default(null), isPrimary: z.boolean().default(false),
 }).strict()
-export const maxProjectRepositories = 100
-const projectRepositoryAddition = z.object({
-  repoFullName: z.string().regex(/^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_.-]{1,100}$/i)
-    .refine(name => {
-      const repository = name.slice(name.indexOf('/') + 1)
-      return repository !== '.' && repository !== '..' && !repository.startsWith('-') && !repository.toLowerCase().endsWith('.git')
-    }),
-  baseBranch: z.union([z.literal(''), projectBranch]).optional(),
-  mode: z.enum(['primary', 'lazy']).optional(),
-}).strict()
-export const addProjectRepositoriesBody = z.object({ repos: z.array(projectRepositoryAddition).max(maxProjectRepositories) }).strict()
-
-export const projectResourcesInput = z.object({
-  workspaceId: z.uuid(), projectId: z.uuid(), revision: z.number().int().positive(),
-  repositories: z.array(repositoryBindingInput).max(maxProjectRepositories),
-  environmentIds: z.array(z.uuid()).max(100), defaultEnvironmentId: z.uuid().nullable(),
-}).strict().refine(value => value.repositories.filter(item => item.isPrimary).length <= 1)
-  .refine(value => new Set(value.repositories.map(item => item.repositoryKey)).size === value.repositories.length)
-  .refine(value => !value.defaultEnvironmentId || value.environmentIds.includes(value.defaultEnvironmentId))
-  .refine(value => value.repositories.every(item => !item.environmentId || value.environmentIds.includes(item.environmentId)))
-export const projectResourceMutation = projectResourcesInput.or(
-  addProjectRepositoriesBody.extend({ workspaceId: z.uuid(), projectId: z.uuid() }),
-)
 export const listDependencyRepositoriesInput = z.object({ workspaceId: z.uuid(), projectId: z.uuid() }).strict()
-export const projectEnvironmentVariableInput = z.object({ workspaceId: z.uuid(), projectId: z.uuid(), name: envName }).strict()
 export const projectPullAuthorInput = listDependencyRepositoriesInput.extend({
   readerId: z.string().min(1).max(128), repository: projectRepositoryKey, query: z.string().trim().min(1).max(39).regex(/^[A-Za-z0-9-]+$/),
 })
 export const replaceDependencyRepositoriesInput = listDependencyRepositoriesInput.extend({
   revision: z.number().int().positive(), repos: z.array(z.string().regex(/^[1-9][0-9]{0,29}$/)).max(100),
 }).refine(input => new Set(input.repos).size === input.repos.length)
-export const projectDefaultEnvironmentInput = z.object({
-  workspaceId: z.uuid(), projectId: z.uuid(), revision: z.number().int().positive(),
-  environmentId: z.uuid().nullable(),
-}).strict()
 /** `projectId` is accepted and ignored for one release: setup history belongs to the environment. */
 export const projectSetupScope = z.object({
   workspaceId: z.uuid(), projectId: z.uuid().optional(), environmentId: z.uuid(),

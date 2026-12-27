@@ -1,6 +1,7 @@
 import 'server-only'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { causeFields } from '@mikka/protocol/coded-error'
 import { isCloudEdition } from '@/lib/edition'
 import { machineCommitted } from '@/lib/live/computer-state'
 
@@ -79,7 +80,9 @@ async function recoverInitialCloudMachines(pool: Pick<Pool, 'query'>, limit: num
         recovered += committed.rowCount
         await machineCommitted(pool, row.ownerId, row.workspaceId)
       }
-    } catch { /* A bounded next timer retries an uncertain provider observation. */ }
+    } catch (error) {
+      console.warn('[computer-reconcile] initial allocation recovery deferred', { causes: causeFields(error) })
+    }
   }
   return recovered
 }

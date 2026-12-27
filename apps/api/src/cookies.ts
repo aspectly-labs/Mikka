@@ -1,5 +1,5 @@
 import { serialize, type SerializeOptions } from 'cookie'
-import { parseRequestCookies } from './request-cookies.mjs'
+import { parseRequestCookies } from '@mikka/protocol/http-cookies'
 
 export type CookieOptions = SerializeOptions
 export type CookieValue = { name: string; value: string } & CookieOptions

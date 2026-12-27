@@ -1,16 +1,46 @@
+import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync } from 'node:fs'
-import { resolve } from 'node:path'
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync } from 'node:fs'
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { publishedReadActions, rendererActionContract } from '@mikka/protocol/renderer-actions'
 
 export const SHA40 = /^[0-9a-f]{40}$/
-export const REQUIRED_UI_POLICY_CHECKS = new Set(['Cloudflare UI Policy', 'UI policy'])
+export const REQUIRED_UI_POLICY_CHECKS = new Set(['frontend-required'])
 export const ALLOWED_PROBE_ENV_KEYS = Object.freeze([
   'PATH',
   'LANG',
   'LC_ALL',
   'TZ',
 ])
+
+/**
+ * Reads a candidate-emitted artifact only when its canonical parent remains
+ * inside the declared build root and the final entry is a non-symlink regular
+ * file. This keeps artifact inspection from following links outside the
+ * isolated build tree or blocking on a candidate-created non-regular file.
+ */
+export function readContainedRegularFile(rootDirectory, relativePath) {
+  const rootReal = realpathSync(rootDirectory)
+  const target = resolve(rootReal, relativePath)
+  const rel = relative(rootReal, target)
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
+    throw new Error('Artifact path must remain inside the build root')
+  }
+  if (realpathSync(dirname(target)) !== dirname(target)) {
+    throw new Error('Artifact parent must not traverse a symlink')
+  }
+  if (!lstatSync(target).isFile()) throw new Error('Artifact must be a regular file')
+  const fd = openSync(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+  try {
+    const stat = fstatSync(fd)
+    if (!stat.isFile()) throw new Error('Artifact must be a regular file')
+    if (stat.size > 1024 * 1024) throw new Error('Artifact exceeds the renderer manifest size bound')
+    return readFileSync(fd, 'utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
 
 /**
  * Strictly validates docs/operations/releases/deploy-build-inputs.json.
@@ -185,13 +215,13 @@ export function selectPairingCandidates({
 }
 
 /**
- * Determines whether a set of GitHub check runs on the private UI PR satisfies
+ * Determines whether a set of GitHub check runs on the frontend PR satisfies
  * the UI policy requirement (completed + success on a recognized UI policy check).
  */
 export function hasPassingUiPolicyCheck(checkRuns) {
   if (!Array.isArray(checkRuns)) return false
   return checkRuns.some(
-    run => REQUIRED_UI_POLICY_CHECKS.has(run?.name) && run?.status === 'completed' && run?.conclusion === 'success',
+    run => run?.app?.slug === 'github-actions' && REQUIRED_UI_POLICY_CHECKS.has(run.name) && run?.status === 'completed' && run?.conclusion === 'success',
   )
 }
 
@@ -336,9 +366,9 @@ function runQuiet(bin, args, { cwd, env, timeoutMs = 300_000 }) {
 }
 
 /**
- * Verifies one exact (integrationDir, mainDir, overlaySha) pairing using two
- * pre-installed independent checkouts (`integrationDir` with `.hosted-ui/` and
- * clean `mainDir` with its own pre-installed `node_modules`). Never runs host
+ * Verifies one exact frontend pairing in a pre-installed integrationDir.
+ * Integration compares diagnostics to an independent mainDir checkout.
+ * Release requires a clean typecheck without a baseline. Never runs host
  * `git checkout` or `pnpm install` after candidate code executes.
  *
  * When `dockerImage` is supplied (a digest-pinned Node 24 + Git image), every
@@ -348,6 +378,7 @@ function runQuiet(bin, args, { cwd, env, timeoutMs = 300_000 }) {
  */
 export function verifyPairingInWorkspace({
   integrationDir,
+  sourceCommit,
   mainDir,
   overlaySha,
   mode,
@@ -358,9 +389,9 @@ export function verifyPairingInWorkspace({
     throw new Error('verifyPairingInWorkspace requires a 40-char hex overlaySha')
   }
   const absIntegration = resolve(integrationDir)
-  const absMain = resolve(mainDir)
+  const absMain = mode === 'release' ? null : resolve(mainDir)
   const overlayDir = resolve(absIntegration, '.hosted-ui')
-  if (!existsSync(resolve(overlayDir, 'tsconfig.json')) || !existsSync(absMain)) {
+  if (!existsSync(resolve(overlayDir, 'tsconfig.json')) || (absMain && !existsSync(absMain))) {
     return {
       compatible: false,
       mode,
@@ -376,6 +407,7 @@ export function verifyPairingInWorkspace({
   const integrationProbeVars = {
     HOME: '/tmp',
     TMPDIR: '/tmp',
+    ...(sourceCommit && { MIKKA_BUILD_REVISION: sourceCommit, MIKKA_PUBLIC_BUILD: sourceCommit }),
     MIKKA_UI_OVERLAY_DIR: overlayDir,
     MIKKA_UI_OVERLAY_SHA: overlaySha,
     MIKKA_DEPLOYMENT_STAGE: 'preview',
@@ -412,43 +444,43 @@ export function verifyPairingInWorkspace({
   let actionContractOk = false
   let auditOk = false
   if (webBuild.ok) {
-    const contractScript = `
-      import assert from 'node:assert/strict'
-      import { readFile } from 'node:fs/promises'
-      import { rendererActionContract } from './lib/renderer-actions.mjs'
-      import { publishedReadActions } from './scripts/acceptance/read-action-transport.mjs'
-      const manifest = JSON.parse(await readFile('apps/frontend/dist/web/renderer-manifest.json', 'utf8'))
+    // The promotion verdict is owned by the verifier revision, not by the
+    // candidate branch being built. Validate the emitted wire artifact with
+    // this revision's contract so older candidate source layouts do not false-fail.
+    try {
+      const manifest = JSON.parse(readContainedRegularFile(absIntegration, 'apps/frontend/dist/web/renderer-manifest.json'))
       assert.notEqual(manifest.headless, true)
-      const contract = rendererActionContract(manifest)
-      assert.ok(contract.usedActions.length > 0)
-      publishedReadActions(manifest)
-    `
-    const contractCheck = runOnIntegration(nodeBin, ['--import', 'tsx', '--input-type=module', '-e', contractScript], 60_000)
-    actionContractOk = contractCheck.ok
+      publishedReadActions(rendererActionContract(manifest))
+      actionContractOk = true
+    } catch {
+      actionContractOk = false
+    }
 
     const auditCheck = runOnIntegration(nodeBin, ['scripts/release/hosted-ui.mjs', 'audit', 'apps/frontend/dist/web'], 60_000)
     auditOk = auditCheck.ok
   }
 
   // 2. Zero-regression overlay TypeScript contract check against separate read-only main checkout.
-  const intTsrs = resolve(absIntegration, 'node_modules/.bin/tsrs')
-  const intTsc = existsSync(intTsrs) ? intTsrs : resolve(absIntegration, 'node_modules/.bin/tsc')
-  const integrationTypecheck = runOnIntegration(
-    intTsc,
-    ['--noEmit', '--incremental', 'false', '-p', resolve(overlayDir, 'tsconfig.json')],
-    180_000,
-  )
+  // The frontend root project only checks tests. Also check the application and its
+  // workspace dependencies with the pinned compiler, without invoking package scripts.
+  const checkProjects = directory => ['-c', [
+    'status=0',
+    'for project in apps/web packages/client packages/ui packages/patterns .; do',
+    '  "$1/node_modules/.bin/tsc" --noEmit --incremental false -p "$1/$project/tsconfig.json" || status=1',
+    'done',
+    'exit "$status"',
+  ].join('\n'), 'frontend-check', directory]
+  const integrationTypecheck = runOnIntegration('sh', checkProjects(overlayDir), 180_000)
 
   let newTypeErrorCount = 0
   let newErrorCodes = []
   const integrationErrors = parseOverlayTypeErrors(integrationTypecheck.output)
   if (!integrationTypecheck.ok && integrationErrors.size === 0) {
     newTypeErrorCount = -1
+  } else if (!absMain) {
+    newTypeErrorCount = integrationErrors.size
   } else if (integrationErrors.size > 0) {
     const mainOverlayMountTarget = resolve(absMain, '.hosted-ui')
-    const mainTsrs = resolve(absMain, 'node_modules/.bin/tsrs')
-    const mainTsc = existsSync(mainTsrs) ? mainTsrs : resolve(absMain, 'node_modules/.bin/tsc')
-
     let mainTypecheck
     if (dockerImage) {
       // Ensure mountpoint exists inside absMain before mounting absMain read-only.
@@ -467,7 +499,7 @@ export function verifyPairingInWorkspace({
           { source: overlayDir, target: mainOverlayMountTarget, readOnly: true },
         ],
         envVars: mainProbeVars,
-        cmd: [mainTsc, '--noEmit', '--incremental', 'false', '-p', resolve(mainOverlayMountTarget, 'tsconfig.json')],
+        cmd: ['sh', ...checkProjects(mainOverlayMountTarget)],
       })
       mainTypecheck = runQuiet('docker', dockerArgs, { cwd: absMain, env: hostMinimalEnv, timeoutMs: 180_000 })
     } else {
@@ -475,8 +507,7 @@ export function verifyPairingInWorkspace({
         ? mainOverlayMountTarget
         : overlayDir
       mainTypecheck = runQuiet(
-        mainTsc,
-        ['--noEmit', '--incremental', 'false', '-p', resolve(mainOverlayPath, 'tsconfig.json')],
+        'sh', checkProjects(mainOverlayPath),
         { cwd: absMain, env: buildMinimalProbeEnv(env, { HOME: '/tmp', TMPDIR: '/tmp' }), timeoutMs: 180_000 },
       )
     }
@@ -525,6 +556,10 @@ export function main(argv = process.argv.slice(2)) {
   if (command === 'plan-auto-sync') {
     const input = JSON.parse(readFileSync(0, 'utf8'))
     process.stdout.write(`${JSON.stringify(evaluateAutoSyncPlan(input))}\n`)
+    return
+  }
+  if (command === 'check-frontend') {
+    process.stdout.write(String(hasPassingUiPolicyCheck(JSON.parse(readFileSync(0, 'utf8')))))
     return
   }
   if (command === 'select-candidates') {

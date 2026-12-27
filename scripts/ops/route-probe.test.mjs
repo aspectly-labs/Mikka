@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import { routeProbePlan, runRouteProbe } from './route-probe.mjs'
-import { internalOnlyPath, internalOnlyRoutes } from '../../cloudflare/api/ingress/internal-only.mjs'
+import { internalOnlyPath } from '@mikka/protocol/internal-api-routes'
 
 const manifest = routes => ({ version: 1, basePath: '/mikka', routes })
 const route = (path = '/mikka/api/items/[id]', methods = ['GET', 'POST']) => ({ path, methods })
@@ -113,11 +113,9 @@ test('the probe and the public ingress worker agree on every internal-only route
   const source = await readFile(new URL('./route-probe.mjs', import.meta.url), 'utf8')
   const worker = await readFile(new URL('../../cloudflare/api/ingress/worker.mjs', import.meta.url), 'utf8')
   for (const text of [source, worker]) {
-    assert.match(text, /import \{ internalOnlyPath \} from '[./]+(?:cloudflare\/api\/ingress\/)?internal-only\.mjs'/)
+    assert.match(text, /import \{ internalOnlyPath \} from '@mikka\/protocol\/internal-api-routes'/)
     assert.doesNotMatch(text, /internal\/subscription\/chat|subscriptionChatPath/)
   }
-  // apps/api/scripts/cloudflare-api.test.mjs runs this same probe against the real ingress worker.
-  assert.deepEqual(internalOnlyRoutes, [subscriptionChat])
-  for (const path of [subscriptionChat, subscriptionChat + '/', '/mikka/api/internal/%73ubscription/chat']) assert.equal(internalOnlyPath(path), true)
-  for (const path of ['/mikka/api/internal/subscription', '/mikka/api/internal/subscription/chats', '/mikka/api/version']) assert.equal(internalOnlyPath(path), false)
+  // apps/api/scripts/cloudflare-api.test.mjs runs this same probe against the real ingress worker;
+  // the exact route inventory/comparison contract is owned and tested by @mikka/protocol.
 })

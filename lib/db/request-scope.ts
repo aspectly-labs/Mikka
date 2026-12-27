@@ -7,6 +7,7 @@ import { deviceScopedPool, readUnderAuthority } from './device-scope'
 import { sampleClient } from './egress-sample'
 import { samplePoolTransport } from './transport-sample'
 import { manageDatabasePool } from './pool-lifecycle'
+import { DEFAULT_POOL_LIMITS } from './execution-deadline'
 import { COMMIT_EXECUTOR, observePoolCommits } from './commit-effects'
 import { withIndependentTransactionBoundary } from './transaction-boundary'
 import { isProductionEnv } from '@/lib/env/public'
@@ -15,7 +16,7 @@ import { readEnv, runtimeEnv } from '@/lib/env/server'
 const defaultConnectionString = mikkaDatabaseURL(runtimeEnv())
 
 function createPool(connectionString = defaultConnectionString, scope: 'default' | 'request' = 'default') {
-  const pool = manageDatabasePool(new Pool({ connectionString, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 20000 }))
+  const pool = manageDatabasePool(new Pool({ connectionString, ...DEFAULT_POOL_LIMITS }))
   observePoolCommits(pool)
   pool.on('connect', client => sampleClient(client))
   samplePoolTransport(pool, scope)

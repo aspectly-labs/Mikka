@@ -3,7 +3,7 @@ import { runMessagePrompt } from './run-message-prompt'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { runPrompt } from './run-prompt'
-import { runInstructions } from '../packages/daemon/src/agents/run-context'
+import { runInstructions } from '@mikka/daemon/run-context'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 
 test('a queued GitHub task does not contradict the authenticated agent delivery rules', () => {

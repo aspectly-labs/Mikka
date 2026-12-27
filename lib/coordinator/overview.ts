@@ -11,7 +11,7 @@ import { tokenScopeFilter } from '../tokens/scope'
  */
 export interface CoordinatorOverview {
   needsYou: NeedsYouItem[]
-  running: { runId: string; issueId: string | null; title: string | null; status: string; updatedAt: string }[]
+  running: { runId: string; threadId: string | null; issueId: string | null; title: string | null; status: string; updatedAt: string }[]
   pullRequests: {
     issueId: string
     title?: string | null
@@ -42,8 +42,8 @@ export async function readCoordinatorOverview(user: OverviewUser, workspaceId?: 
   const namedParams = workspaceId ? [workspaceId] : []
   const [needsYou, running, pullRequests] = await Promise.all([
     listNeedsYou(user),
-    pool.query<{ runId: string; issueId: string | null; title: string | null; status: string; updatedAt: Date }>(
-      `SELECT r.id AS "runId", r."issueId", i.title, r.status, r."updatedAt"
+    pool.query<{ runId: string; threadId: string | null; issueId: string | null; title: string | null; status: string; updatedAt: Date }>(
+      `SELECT r.id AS "runId", r.thread_id AS "threadId", r."issueId", coalesce(r.title,i.title) AS title, r.status, r."updatedAt"
        FROM agent_runs r LEFT JOIN issues i ON i.id = r."issueId"
        WHERE r."userId" = $1 AND r.status IN ('queued', 'running')${runScope.sql}
        ORDER BY r."updatedAt" DESC LIMIT 20`, [user.id, ...runScope.params]),

@@ -102,7 +102,7 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       state: () => ipcRenderer.invoke(IPC.sshState),
       local: () => ipcRenderer.invoke(IPC.sshLocal),
       restartLocal: () => ipcRenderer.invoke(IPC.sshRestartLocal),
-      autoLocal: (action: unknown) => ipcRenderer.invoke(IPC.sshAutoLocal, action),
+      autoLocal: () => ipcRenderer.invoke(IPC.sshAutoLocal),
     },
     device: {
       status: () => ipcRenderer.invoke(IPC.deviceStatus),
@@ -112,9 +112,14 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       revealRepo: (path: unknown) => ipcRenderer.invoke(IPC.deviceRevealRepo, path),
       openRepoTerminal: (path: unknown) => ipcRenderer.invoke(IPC.deviceOpenRepoTerminal, path),
       agentLogins: () => ipcRenderer.invoke(IPC.deviceAgentLogins),
+      agentHistory: () => ipcRenderer.invoke(IPC.deviceAgentHistory),
+      importAgentHistory: (sourceId: unknown) => ipcRenderer.invoke(IPC.deviceImportAgentHistory, sourceId),
     },
     quota: {
       get: () => ipcRenderer.invoke(IPC.quotaGet),
+    },
+    preview: {
+      html: (html: unknown) => ipcRenderer.invoke(IPC.previewHtml, html),
     },
     appSettings: {
       read: () => ipcRenderer.invoke(IPC.appSettingsRead),

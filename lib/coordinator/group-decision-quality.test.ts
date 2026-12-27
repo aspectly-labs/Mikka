@@ -4,7 +4,7 @@ import test from 'node:test'
 import { createGroupDecisionTrace, groupDecisionReceipt, groupDecisionSteps } from './group-decision-trace'
 import { compareGroupPolicies, evaluateGroupDecisions, groupTraceObservation, type GroupEvalCase, type GroupEvalObservation } from './group-decision-eval'
 import { getGroupDecisionPolicy, GROUP_BASELINE_VERSION, GROUP_POLICY_VERSION, GROUP_LIVE_POLICY_VERSION, GROUP_PREVIOUS_POLICY_VERSION, GROUP_V2_POLICY_VERSION, GROUP_V3_POLICY_VERSION } from './group-decision-policy'
-import { groupFeedbackInput } from './group-decision-feedback'
+import { groupFeedbackInput, handleGroupDecisionQuality } from './group-decision-feedback'
 import { groupDecisionReplayInput } from './group-decision-replay-api'
 import type { GroupDecisionStep } from './group-decision-chain'
 import { DECISION_MODEL } from './decision'
@@ -115,4 +115,26 @@ test('v4 is live while historical v1, v2 and v3 receipts keep their original ver
     assert.equal(groupDecisionReplayInput.safeParse({caseId:'small-talk',policyVersion}).success,true)
   }
   assert.equal(groupDecisionReplayInput.safeParse({caseId:'small-talk',policyVersion:GROUP_PREVIOUS_POLICY_VERSION}).success,false)
+})
+
+test('decision reads hold the client until commit or rollback settles', async () => {
+  for (const allowed of [true, false]) {
+    const events: string[] = []
+    const client = {
+      async query(text: string) {
+        if (text === 'COMMIT' || text === 'ROLLBACK') {
+          await Promise.resolve()
+          events.push(text)
+        }
+        return { rows: text.includes('FOR SHARE') ? [{ workspaceId: 'workspace' }] : [] }
+      },
+      release() { events.push('release') },
+    }
+    const pool = { connect: async () => client } as unknown as import('pg').Pool
+    const result = await handleGroupDecisionQuality(pool, async () => allowed, {
+      userId: 'user', conversationId: crypto.randomUUID(), method: 'GET', origin: null, host: 'host',
+    })
+    assert.equal(result.status, allowed ? 200 : 404)
+    assert.deepEqual(events, [allowed ? 'COMMIT' : 'ROLLBACK', 'release'])
+  }
 })

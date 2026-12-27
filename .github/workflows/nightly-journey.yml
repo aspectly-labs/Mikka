@@ -43,6 +43,8 @@ jobs:
       CI: 'true'
       MIKKA_MVP_E2E: '1'
       MIKKA_TEST_MODE: '1'
+      MIKKA_LOCAL_TEST_ACCOUNTS: '1'
+      MIKKA_EDITION: cloud
       MIKKA_DATABASE_URL: postgresql://e2e:e2e-local-only@127.0.0.1:5432/mikka_e2e
       DATABASE_URL: postgresql://e2e:e2e-local-only@127.0.0.1:5432/mikka_e2e
       E2E_DATABASE_URL: postgresql://e2e:e2e-local-only@127.0.0.1:5432/mikka_e2e

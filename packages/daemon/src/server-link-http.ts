@@ -38,7 +38,12 @@ import {
   HOSTED_API_HEADERS,
   hostedApiUpgrade,
   REPO_ORIGIN_HEADER,
+  STANDALONE_THREAD_HEADER,
+  STANDALONE_PRELAUNCH_HEADER,
   PROJECT_ENVIRONMENT_HEADER,
+  CODEX_GOAL_HEADER,
+  CODEX_GOAL_RESUME_HEADER,
+  CLAUDE_GOAL_HEADER,
   ENVIRONMENT_SNAPSHOT_HEADER,
   PORTABLE_TASK_WORKSPACE_HEADER,
   ENVIRONMENT_REPOSITORIES_HEADER,
@@ -47,7 +52,7 @@ import {
   MODEL_GATEWAY_LOOPBACK_HEADER,
   RUN_CREDENTIALS_HEADER,
   INITIAL_REPOSITORY_HEADER,
-  CUSTOM_TASK_BRANCH_HEADER,
+  CUSTOM_TASK_BRANCH_HEADER, NATIVE_PR_SUBSCRIPTIONS_HEADER,
   MAILBOX_NOTICE_HEADER,
   ACTIVE_TURN_STEER_HEADER,
   RUN_CONTROL_COMMANDS_HEADER,
@@ -70,6 +75,8 @@ import {
   runCommandsResponse,
   daemonVersionsSchema,
   runCompletePath,
+  runCompletion,
+  RUN_LEASE_MS,
   runEventsAccepted,
   type DeviceReport,
   type DeviceReportResult,
@@ -337,7 +344,12 @@ export class HttpServerLink implements ServerLink {
           [SKILL_ARTIFACT_HEADER]: '1',
           [TEAM_SKILL_HEADER]: '1',
           [REPO_ORIGIN_HEADER]: '1',
+          [STANDALONE_THREAD_HEADER]: '1',
+          [STANDALONE_PRELAUNCH_HEADER]: '1',
           [PROJECT_ENVIRONMENT_HEADER]: '1',
+          [CODEX_GOAL_HEADER]: '1',
+          [CODEX_GOAL_RESUME_HEADER]: '1',
+          [CLAUDE_GOAL_HEADER]: '1',
           [ENVIRONMENT_SNAPSHOT_HEADER]: '1',
           [PORTABLE_TASK_WORKSPACE_HEADER]: '1',
           [ENVIRONMENT_REPOSITORIES_HEADER]: '1',
@@ -347,6 +359,7 @@ export class HttpServerLink implements ServerLink {
           [TASK_SECRETS_HEADER]: TASK_SECRETS_VERSION,
           [RUN_CREDENTIALS_HEADER]: '1',
           [CUSTOM_TASK_BRANCH_HEADER]: '1',
+          [NATIVE_PR_SUBSCRIPTIONS_HEADER]: '1',
           [TASK_MCP_HEADER]: TASK_MCP_VERSION,
           [TASK_MCP_TOOL_FILTER_HEADER]: '1',
           ...(initialRepository ? { [INITIAL_REPOSITORY_HEADER]: '1' } : {}),
@@ -486,6 +499,8 @@ export class HttpServerLink implements ServerLink {
       devicePaths.claim(checkId(deviceId), checkId(runId)),
       { schema: runAssignmentSchema, claimOf: runId, signal, initialRepository: options?.initialRepository }
     )
+    if (assignment.issueId === null && (assignment.runId !== runId || assignment.deviceId !== deviceId))
+      throw new Error('Unexpected standalone thread assignment')
     const model = assignment.modelCredential
     if (model?.kind === 'provider' && new URL(model.baseUrl).protocol === 'http:'
       && new URL(model.baseUrl).origin !== new URL(this.baseUrl).origin) throw new Error('Loopback model gateway unavailable')
@@ -672,8 +687,18 @@ export class HttpServerLink implements ServerLink {
   }
 
   async completeRun(runId: string, completion: RunCompletion) {
-    await this.call("POST", runCompletePath(checkId(runId)), {
-      body: completion,
-    })
+    try {
+      await this.call("POST", runCompletePath(checkId(runId)), { body: completion })
+    } catch (error) {
+      // A different replica may still have the old completion schema. Keep
+      // the exact receipt in the outbox for at most one execution lease.
+      const point = completion.report.safePoint
+      if (error instanceof DaemonError && error.code === 400 && refusalCode(error.data) === "Invalid completion." &&
+        point?.session === "not_started" && runCompletion.safeParse(completion).success &&
+        Date.now() < Date.parse(point.observedAt) + RUN_LEASE_MS) {
+        throw new ServerUnreachableError(error)
+      }
+      throw error
+    }
   }
 }

@@ -16,7 +16,7 @@ import { cleanupTaskSecrets, exactCleanupClient } from './task-secrets-cleanup.m
 import { startFixture } from './task-secrets-fixture-runtime.mjs'
 import { cleanupCase } from './cloud-startup.mjs'
 import { canaryWindow, createOwnerIdleVerifier, createProductionCanary, productionDelivery } from './task-secrets-production-canary.mjs'
-import { startTaskSecretBridge } from '../../packages/daemon/src/task-secret-bridge.ts'
+import { startTaskSecretBridge } from '@mikka/daemon/task-secret-bridge'
 import { issueEgressCapability } from '../../lib/secrets/egress-capability.ts'
 import { executeEgressRequest } from '../../lib/secrets/egress-http.ts'
 import { taskSecretEgressResponse } from '../../lib/secrets/egress-route.ts'

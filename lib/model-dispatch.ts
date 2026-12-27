@@ -1,18 +1,17 @@
 import 'server-only'
-import { createHash } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import { cloudModelSupport } from './cloud-template-models'
 import type { Pool } from 'pg'
 import { defaultAgentCopy } from './agent-copy'
 import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
-import { credentialStates, creditsModelSpeedModes, dispatchOrder, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
-import { entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
+import { credentialStates, creditsModelSpeedModes, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
+import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
 import { supportedModelEfforts, type ModelRoutingEffort, type ModelSpeedMode } from './model-routing'
-export { workerModelDispatchFromTarget } from './agent-kit/worker'
 
 /**
  * Where a new run goes and on which model (decision 2026-11-02-1400): the
@@ -88,8 +87,9 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const excluded = new Set(dependencies.excludeEntryKeys)
   const allowedAgent = (entry: Pick<OrderEntry, 'harness'>) => (!dependencies.harness || entry.harness === dependencies.harness)
     && (!asked?.harness || entry.harness === asked.harness)
-  // With no Agent named, the 优先使用的 Agent's own list first, then the other's (decision 2026-11-05-0400).
-  const order = { ...stored, entries: dispatchOrder(stored.entries, stored.preferredHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
+  const targetHarness = effectiveAgentHarness(stored.entries, stored.preferredHarness, asked?.harness ?? dependencies.harness ?? exact?.harness)
+  // Single-Agent dispatch only (decision 2026-11-17-1800): never include another Agent's entries as fallback.
+  const order = { ...stored, entries: entriesForAgent(stored.entries, targetHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
   // A model the thread named: the first credential that offers it on that Agent (its own entry if it is listed).
   if (exact && (!allowedAgent(exact) || (explicit && (explicit.harness !== exact.harness || explicit.model !== exact.model)) || !candidates.some(candidate => entryKey(candidate) === entryKey(exact)))) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }
   const picked = exact ?? (explicit ? order.entries.find(entry => entry.harness === explicit.harness && entry.model === explicit.model)
@@ -114,7 +114,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // later source. Keep the dispatch spending fence through that pending entry.
   const pendingAt = deferStaleQuota ? entries.findIndex(entry => states.get(entry.id)?.quotaCheckPending) : -1
   const plannedEntries = pendingAt < 0 ? entries : entries.slice(0, pendingAt + 1)
-  let plan = planDispatch({ entries: chosen ? [] : plannedEntries, explicit: chosen ?? null, location: order.location, devices, credential: entry => {
+  let plan = planDispatch({ entries: chosen ? [] : plannedEntries, harness: targetHarness, explicit: chosen ?? null, location: order.location, devices, credential: entry => {
     const state = states.get(entry.id)
     return deferStaleQuota && state?.quotaCheckPending ? { usable: true } : state?.credential ?? { usable: false, reason: 'missing' }
   }, cloudReady: ready, cloudModel: entry => cloudModelSupport(entry, dependencies.cloudPurpose) })
@@ -222,8 +222,7 @@ export async function bindAgentToConnection(pool: Pick<Pool, 'query'>, scope: Or
     'SELECT id,"connectionId"::text AS "connectionId","modelId","connectionRevision"::text AS "connectionRevision","workspaceId" FROM byos_bindings WHERE "ownerId"=$1 AND "consumerId"=$2 AND route=$3 ORDER BY "createdAt" DESC,id DESC LIMIT 1',
     [connection.ownerId, agentId, route])
   if (latest && latest.connectionId === connectionId && latest.modelId === model && latest.connectionRevision === connection.epoch && latest.workspaceId === scope.workspaceId) return latest.id
-  const hash = createHash('sha256').update(JSON.stringify(['model-order-binding', connection.ownerId, scope.workspaceId, agentId, route, connectionId, connection.epoch, model])).digest('hex')
-  const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`
+  const { id } = stableIdentity(JSON.stringify(['model-order-binding', connection.ownerId, scope.workspaceId, agentId, route, connectionId, connection.epoch, model]))
   const inserted = await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId","createdAt")
     SELECT $1,$2,$3,$4,c.id,c.epoch,$5,$6,clock_timestamp() FROM byos_connections c WHERE c.id::text=$7 AND c."ownerId"=$2 AND c.state='connected' AND c.paused=false AND c.epoch::text=$8
       AND ${runMayUseCredentialSql('c."ownerId"', '$9', '$3')}

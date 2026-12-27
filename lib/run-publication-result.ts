@@ -20,6 +20,7 @@ export const PUBLICATION_ERRORS = {
   publication_mismatch: 'The reported push does not match the server-issued issue branch.',
   factory_public_evidence_required: 'Record visual evidence, check it contains no private data, and mark it safe to share before handing over the pull request.',
   issue_unavailable: 'The task is no longer available to this thread.',
+  pull_request_missing: 'The executing Agent must open the pull request on the task branch and hand it in.',
   pull_request_limit: 'The task already has the maximum number of pull request links.',
   pull_request_denied: 'Opening pull requests is set to deny in Plugins › GitHub. The pushed branch is preserved.',
   pull_request_setting_unavailable: 'The pull request setting could not be read. The pushed branch is preserved and opening is retried.',

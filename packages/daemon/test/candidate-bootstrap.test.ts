@@ -7,7 +7,7 @@ import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
 import { anonymousClaudeHintSchema } from '@mikka/protocol/claude-startup'
 import { anonymousCodexHintSchema } from '@mikka/protocol/codex-startup'
 import { consumeCloudBootstrap, installCloudCredential, watchCloudBootstraps } from '../src/cloud-bootstrap'
-import { holdCandidateRegistration, publishCandidateBootstrap, readCandidateStart, waitForCandidateStart } from '../../../scripts/e2b/acceptance-bootstrap.mts'
+import { holdCandidateRegistration, publishCandidateBootstrap, readCandidateStart, waitForCandidateStart } from '../acceptance/acceptance-bootstrap.mts'
 import { cleanupTempDirs, tempDir } from './helpers'
 
 afterEach(cleanupTempDirs)

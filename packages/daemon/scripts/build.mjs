@@ -24,7 +24,38 @@ const entryPoints = {
   mikka: 'bin/mikka.ts', main: 'src/main.ts', cli: 'src/cli.ts',
   client: 'src/rpc/client.ts', env: 'src/env.ts', paths: 'src/paths.ts',
   'http-link': 'src/server-link-http.ts', login: 'src/login.ts', log: 'src/log.ts',
+  'device-status': 'src/device-status.ts',
   sandbox: 'src/agents/sandbox.ts',
+  checkpoint: 'src/agents/checkpoint.ts',
+  worktrees: 'src/worktrees.ts',
+  'run-context': 'src/agents/run-context.ts',
+  'task-secret-bridge': 'src/task-secret-bridge.ts',
+  journal: 'src/runs/journal.ts',
+  'coding-workspace-diff': 'src/coding-workspace/diff.ts',
+  'coding-workspace-files': 'src/coding-workspace/files.ts',
+  'coding-workspace-git': 'src/coding-workspace/git.ts',
+  'coding-workspace-git-parse': 'src/coding-workspace/git-parse.ts',
+  repositories: 'src/repositories.ts',
+  'tool-approval': 'src/agents/tool-approval.ts',
+  'subscription-local-runner': 'src/subscription-local-runner.ts',
+  'rpc-server': 'src/rpc/server.ts',
+  'run-mailbox': 'src/run-mailbox.ts',
+  'mikka-mcp-backend': 'src/agents/mikka-mcp-backend.mjs',
+  'cloud-registration': 'src/cloud-registration.ts',
+  'computer-broker': 'src/computer/broker.mjs',
+  'github-credentials': 'src/agents/github-credentials.mjs',
+  'mcp-check': 'src/mcp-check.ts',
+  supervisor: 'src/runs/supervisor.ts',
+  permissions: 'src/permissions.ts',
+  'device-gateway': 'src/device-gateway.ts',
+  'local-git-origin': 'src/agents/local-git-origin.ts',
+  'codex-generation-telemetry': 'src/codex-generation-telemetry.ts',
+  outbox: 'src/outbox.ts',
+  tracing: 'src/tracing.ts',
+  'harness-install': 'src/harness-install.ts',
+  'subscription-preflight': 'src/subscription-preflight.ts',
+  'cloud-bootstrap': 'src/cloud-bootstrap.ts',
+  'capture-video': 'src/agents/capture-video.mjs',
 }
 const result = await build({
   absWorkingDir: root, entryPoints, outdir: out, bundle: true,
@@ -80,7 +111,14 @@ for (const directory of [...bundledPackages].sort()) {
   for (const file of notices) notice += `\n### ${file}\n\n\`\`\`text\n${(await readFile(resolve(directory, file), 'utf8')).trimEnd()}\n\`\`\`\n`
   await appendFile(resolve(out, 'THIRD_PARTY_NOTICES.md'), notice)
 }
-const exports = Object.fromEntries(Object.entries(source.exports).map(([key]) => [key, `./${key === '.' ? 'main' : key.slice(2)}.js`]))
+const workspaceOnlyExports = new Set(source.workspaceOnlyExports ?? [])
+for (const key of workspaceOnlyExports) if (!Object.hasOwn(source.exports, key)) throw new Error(`Unknown daemon workspace-only export: ${key}`)
+// Workspace-only exports are development/test visibility contracts. They are
+// not npm runtime entrypoints, so the published tarball must not advertise
+// dangling JavaScript paths for JSON metadata or build/test helpers.
+const exports = Object.fromEntries(Object.entries(source.exports)
+  .filter(([key]) => !workspaceOnlyExports.has(key))
+  .map(([key]) => [key, `./${key === '.' ? 'main' : key.slice(2)}.js`]))
 await writeFile(resolve(out, 'package.json'), `${JSON.stringify({
   name: packageName, version: source.version, description: source.description,
   gitHead: source.gitHead,

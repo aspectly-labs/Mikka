@@ -1,3 +1,4 @@
+import { causeFields } from '@mikka/protocol/coded-error'
 import type { ComposioActionName, ComposioActionResult } from '@/lib/composio-actions'
 import type { ExternalNotification } from '@/lib/suggestions/notification'
 
@@ -32,7 +33,7 @@ export async function fullSource(notification: ExternalNotification, runComposio
       return thread ? thread.slice(0, SOURCE_MAX) : null
     }
   } catch (error) {
-    console.error('Attention reread failed', error instanceof Error ? error.message : error)
+    console.error('Attention reread failed', { causes: causeFields(error) })
   }
   return null
 }

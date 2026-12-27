@@ -4,6 +4,7 @@ import test from 'node:test'
 import { Pool } from 'pg'
 import { isE2eTarget } from '../tests/helpers/e2e-target.mjs'
 import { reconcileDue } from './reconcile-due'
+import { runRecoveryDueSweeps } from './run-recovery-due'
 import { nextScheduleDue } from './schedules/store'
 import { cleanupWorkspaceEphemera } from './coding-workspace/retention'
 import { COORDINATOR_WAKE_SCOPES_SQL, MAX_WAKE_ATTEMPTS } from './coordinator/wake-recovery'
@@ -18,7 +19,8 @@ if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Reconcile tests r
 const TABLES = ['coordinator_events', 'coordinator_sessions', 'user_schedules', 'schedule_occurrences', 'inbox_snoozes', 'inbox_conversation_snoozes', 'agent_runs', 'devices', 'cloud_machines', 'e2b_compute_leases', 'hosted_usage',
   'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns', 'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events',
   'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'account_deletion_jobs', 'account_deletion_guards', 'account_storage_retirements', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments', 'workspace_storage_uploads',
-  'workspace_audit_retention', 'workspace_audit_events', 'workspace_deletions', 'workspace_audit_outbox', 'mobile_push_receipts', 'coding_workspace_requests', 'coding_workspace_mentions', 'pending_actions', 'agent_kit_executions']
+  'workspace_audit_retention', 'workspace_audit_events', 'workspace_deletions', 'workspace_audit_outbox', 'mobile_push_receipts', 'coding_workspace_requests', 'coding_workspace_mentions', 'pending_actions', 'agent_kit_executions', 'thread_queued_messages',
+  'billing_entitlement_outbox', 'computer_run_bindings']
 
 test('the safety-net check names exactly the jobs with work already due', { skip: !valid }, async t => {
   const schema = `reconcile_due_${randomUUID().replaceAll('-', '')}`
@@ -39,12 +41,30 @@ test('the safety-net check names exactly the jobs with work already due', { skip
   const pool = new Pool({ connectionString: target, options: `-c search_path=${schema}`, max: 2 })
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
   const due = (factoryLifecycle = true) => reconcileDue(pool, { factoryLifecycle, workspace: pool })
-  const none = { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false }
+  const none = { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, pushReceipts: false, workspaceEphemera: false, writeReceipts: false, billingEntitlements: false }
   const clear = async () => { for (const table of TABLES) await pool.query(`DELETE FROM ${table}`) }
   const event = (values: string) => pool.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey",payload,"nextWakeAt","wakeLeaseUntil",tier,"deliveredAt") VALUES ($1,'owner',$2,'user_message',$3,'{}',${values})`, [randomUUID(), randomUUID(), randomUUID()])
 
   await t.test('idle: nothing is due, so the sweep does nothing else', async () => {
     assert.deepEqual(await due(), none)
+  })
+
+  await t.test('a lost standalone reply wake alone makes recovery due after park', async () => {
+    const id = randomUUID()
+    const workspaceId = randomUUID()
+    await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId",thread_id,kind,status,outcome)
+      VALUES ($1,'owner',$2,$3,$4,'implement','succeeded','resolved')`, [id, randomUUID(), workspaceId, randomUUID()])
+    await pool.query(`INSERT INTO thread_machines ("runId","ownerId","workspaceId",state,"sandboxId","snapshotId","operationId",lifecycle,"lifecycleAt")
+      VALUES ($1,'owner',$2,'paused','retained','snapshot',$3,
+        '{"observedStatus":"succeeded","observedStop":false,"observedClosed":false}',now()+interval '7 days')`, [id, workspaceId, randomUUID()])
+    assert.deepEqual(await due(), none)
+    await pool.query(`INSERT INTO thread_queued_messages (id,"requestId","requestedRunId","userId","workspaceId","rootRunId","runId",text)
+      VALUES ($1,$2,$3,'owner',$4,$3,$3,'Follow up')`, [randomUUID(), randomUUID(), id, workspaceId])
+    assert.deepEqual(await due(), { ...none, recovery: true })
+    assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['standaloneReplies']))
+    await pool.query(`UPDATE thread_queued_messages SET status='sent' WHERE "rootRunId"=$1`, [id])
+    assert.deepEqual(await due(), none)
+    await clear()
   })
 
   await t.test('expired upload receipts wake account cleanup if its timer was lost', async () => {
@@ -54,7 +74,15 @@ test('the safety-net check names exactly the jobs with work already due', { skip
     await clear()
   })
 
-
+  await t.test('a billing entitlement is due until the APP receipt is acknowledged', async t => {
+    const eventId = randomUUID()
+    await pool.query(`INSERT INTO billing_entitlement_outbox ("eventId","workspaceId","subscriptionId",plan,revision,"billingModel")
+      VALUES ($1,$2,'sub_fixture','pro',1,'resource_v1')`, [eventId, randomUUID()])
+    t.after(async () => { await pool.query('DELETE FROM billing_entitlement_outbox WHERE "eventId"=$1', [eventId]) })
+    assert.deepEqual(await due(), { ...none, billingEntitlements: true })
+    await pool.query('UPDATE billing_entitlement_outbox SET "deliveredAt"=now() WHERE "eventId"=$1', [eventId])
+    assert.deepEqual(await due(), none)
+  })
   await t.test('artifact retirement only selects a due typed key for a writable account', async () => {
     await pool.query(`INSERT INTO account_storage_retirements ("userId","storageKey","artifactRetryAt") VALUES
       ('owner','legacy',NULL),('owner','future',now()+interval '1 hour'),('guarded','current',now()-interval '1 minute')`)

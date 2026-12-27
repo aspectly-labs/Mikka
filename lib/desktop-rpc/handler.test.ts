@@ -328,13 +328,17 @@ test('cached list cursors retain each reader limit, old calls and unique bounded
   }
 })
 
-test('cached chat metadata repair is literal, bounded and cannot authorize another reader', () => {
+test('chat continuations bound citation IDs and reject obsolete disk hints or forged authority', () => {
   for (const name of ['coordinator.pollCoordinatorChat', 'coordinator.syncCoordinatorChat'] as const) {
     const schema = desktopActionSchemas[name]
-    const continuation = { after: 2, cursor: 1, prefix: 'a'.repeat(32), restoreToolMetadata: true, sourceIds: [owner], artifactIds: [peer] }
+    const continuation = { after: 2, cursor: 1, prefix: 'a'.repeat(32), sourceIds: [owner], artifactIds: [peer] }
     assert.equal(schema.safeParse([]).success, true)
     assert.equal(schema.safeParse([null, undefined, continuation]).success, true)
-    for (const change of [{ restoreToolMetadata: false }, { restoreToolMetadata: 'true' }, { sourceIds: Array(401).fill(owner) }, { artifactIds: Array(401).fill(peer) }, { ownerId: peer }]) {
+    assert.equal(schema.safeParse([null, 'not-a-version', continuation]).success, false)
+    for (const change of [
+      { after: -1 }, { cursor: Number.MAX_SAFE_INTEGER + 1 }, { prefix: 'invalid' },
+      { restoreToolMetadata: true }, { sourceIds: Array(401).fill(owner) }, { artifactIds: Array(401).fill(peer) }, { ownerId: peer },
+    ]) {
       assert.equal(schema.safeParse([null, undefined, { ...continuation, ...change }]).success, false)
     }
   }
@@ -415,3 +419,24 @@ test('artifacts.saveArtifactVersion RPC is registered and rejects forged authori
   }
 })
 
+
+test('producer outputs are schema-checked before encoding without leaking internals', async () => {
+  const canary = 'PRIVATE_OUTPUT_SHAPE_CANARY'
+  const handle = createDesktopRpc({
+    authenticate: async () => ({ user: { id: owner }, session: { id: 'session' } }),
+    scope: withDesktopSession,
+    actions: {
+      'fixture.read': { args: z.tuple([]), result: z.strictObject({ id: z.uuid() }), invoke: async () => { throw new Error('unreachable') } },
+      'fixture.badOutput': { args: z.tuple([]), result: z.strictObject({ id: z.uuid() }), invoke: async () => ({ id: canary }) },
+      'fixture.goodOutput': { args: z.tuple([]), result: z.strictObject({ id: z.uuid() }), invoke: async () => ({ id: owner }) },
+    } as never,
+  })
+  const bad = await handle(request('fixture.badOutput'))
+  assert.equal(bad.status, 500)
+  const raw = await bad.text()
+  assert.equal(raw.includes(canary), false)
+  assert.deepEqual(JSON.parse(raw), { version: 1, ok: false, error: { code: 'desktop_rpc_failed' } })
+  const good = await handle(request('fixture.goodOutput'))
+  assert.equal(good.status, 200)
+  assert.deepEqual(decode((await good.json()).result), { id: owner })
+})

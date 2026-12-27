@@ -3,8 +3,8 @@ import { createHmac } from 'node:crypto'
 import test from 'node:test'
 import { homeScopeProof, readHomeScopeProof } from './home-scope-proof'
 import { liveChannelId } from './scope'
-import { deviceGatewayTicketValid } from '../device-gateway-ticket'
-import { readDevicePresenceGrant } from '../device-presence-grant'
+import { deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
+import { readDevicePresenceGrant } from '@mikka/protocol/device-presence'
 
 const now = 1_800_000_000_000, secret = 'local-home-scope-proof-test'
 const scope = { ownerId: 'owner', workspaceId: '19df8afd-0f8c-4c6b-bc9c-20df0b046a72' }

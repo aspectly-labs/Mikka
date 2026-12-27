@@ -13,11 +13,9 @@ export {
   PLAN_CAPABILITY_PROFILES,
   WORKSPACE_CAPABILITY_OWNERS,
   resolveWorkspaceCapabilities,
-  resolveWorkspaceEdition,
   workspaceCapabilitiesSchema,
   type PlanEntitlementOverrides,
   type WorkspaceCapabilities,
-  type WorkspaceEdition,
 }
 
 /** Pure product entitlements. Authorization must be checked independently. */
@@ -26,7 +24,6 @@ export type Plan = 'free' | 'pro' | 'enterprise'
 export const ORGANIZATION_MODEL_PROVIDERS = ['litellm', 'openai-subscription', 'anthropic-subscription', 'api-key'] as const
 export type PlanGrant = { plan: Plan; source: 'cloud' | 'license'; seatLimit: number | null; expiresAt: Date | null;
   billingPlan?: Plan; billingExpiresAt?: Date | null }
-export type GovernanceFeature = 'usageExport' | 'approvalTemplates'
 export type Entitlements = {
   plan: Plan
   edition: WorkspaceEdition

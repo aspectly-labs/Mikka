@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One bounded normal-owner production API proof. It runs no daemon service,
 // agents, model calls, cloud machines or SQL. Credentials never enter reports.
-import { readRendererActions } from '../../lib/renderer-actions.mjs'
+import { publishedActions, readRendererActions } from '@mikka/protocol/renderer-actions'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -9,7 +9,6 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { encode, decode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
 import { responseCookieJar } from '../acceptance/read-cache-production.mjs'
-import { publishedActions } from '../acceptance/read-action-transport.mjs'
 import { assertCurrentMain, waitForWebDeployment } from '../release/web-deploy.mjs'
 import { DeployedTargetError, deployedTargetGuard, assertDeployedTarget, publicTargetFailure } from '../acceptance/deployed-target.mjs'
 import { TeamWorkspaceError, selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceRpc, publicTeamWorkspaceFailure } from '../acceptance/team-workspace.mjs'
@@ -111,8 +110,8 @@ export function newEnrollmentCredential(before, after) {
 
 async function repositoryClient() {
   const [{ HttpServerLink, SessionRejectedError }, { DAEMON_VERSION }, { DAEMON_PROTOCOL_VERSION }] =
-    await Promise.all([import('../../packages/daemon/src/server-link-http.ts'),
-      import('../../packages/daemon/src/paths.ts'), import('../../packages/protocol/src/daemon.ts')])
+    await Promise.all([import('@mikka/daemon/http-link'),
+      import('@mikka/daemon/paths'), import('@mikka/protocol/daemon')])
   check(/^\d+\.\d+\.\d+$/.test(DAEMON_VERSION) && Number.isSafeInteger(DAEMON_PROTOCOL_VERSION),
     'client_contract_unavailable')
   return { version: DAEMON_VERSION, protocolVersion: DAEMON_PROTOCOL_VERSION,

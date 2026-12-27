@@ -2,7 +2,7 @@ import { withDeviceRoute } from '@/lib/device-route'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import type { DeviceGatewayTicket } from '@mikka/protocol/device'
 import { authenticateDevice, ownsDevice } from '@/lib/device-link'
-import { deviceGatewayTicket } from '@/lib/device-gateway-ticket'
+import { deviceGatewayTicket } from '@mikka/protocol/device-gateway'
 import { gatewayConfig, gatewayURL } from '@/lib/builtin-gateway/config'
 import { pool } from '@/lib/db'
 

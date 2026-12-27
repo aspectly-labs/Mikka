@@ -4,8 +4,12 @@
 // typed error below, which the app turns into an update prompt.
 import { coerce, gte, valid } from "semver"
 import { z } from "zod"
+import {
+  CLIENT_VERSION_HEADER as clientVersionHeader,
+  UPDATE_REQUIRED_STATUS as updateRequiredStatus,
+} from './version-constants.mjs'
 
-export const CLIENT_VERSION_HEADER = "x-mikka-client-version"
+export const CLIENT_VERSION_HEADER = clientVersionHeader
 export const CLIENT_VERSION_PARAM = "client_version"
 
 /** Hosted wire compatibility is independent of app/store versions (an iOS OTA
@@ -48,7 +52,7 @@ export function clientKindOf(value: string | null | undefined): ClientKind {
 }
 
 /** HTTP status for "update required" (426 Upgrade Required). */
-export const UPDATE_REQUIRED_STATUS = 426
+export const UPDATE_REQUIRED_STATUS = updateRequiredStatus
 
 export const updateRequiredError = z.object({
   error: z.literal("update_required"),

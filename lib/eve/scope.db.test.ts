@@ -145,6 +145,46 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       await assert.rejects(assertEveScope(scope))
       await assert.rejects(assertSessionScope(scope,sessionId))
     })
+    await t.test('two Bots can plan concurrently while each keeps its turn separate', async () => {
+      const { seedCoordinator } = await import('../../tests/support/coordinator-bot')
+      const personal = await seedCoordinator(other)
+      const peerBot = randomUUID()
+      const first = { ...scope, ...personal, ownerId: other }
+      const peer = { ...first, botId: peerBot }
+      const firstSession = 'wrun_' + randomUUID()
+      const peerSession = 'wrun_' + randomUUID()
+      try {
+        await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name)VALUES($1,$2,$3,'Planning peer')`, [peerBot, other, personal.workspaceId])
+        await Promise.all([registerSession(first, firstSession), registerSession(peer, peerSession)])
+        const { acceptEveMessage } = await import('./submission')
+        const { readEveTurnSource } = await import('./turn-source')
+        const send = (target: typeof first, message: string, policy?: 'steer', context = {}) =>
+          acceptEveMessage(target, message, context, new Request('https://app.example/eve/v1/session'), policy)
+        await assert.rejects(send(first, '/plan'), /messageRequired/)
+        await assert.rejects(send(first, '/plan Review the release', 'steer'), /validationGeneric/)
+        await assert.rejects(send(first, '/plan Review the release', undefined, { taskTitle: 'Conflicting task' }), /validationGeneric/)
+        const [a, b, normal] = await Promise.all([
+          send(first, '/plan Review the release'),
+          send(peer, '/plan Review the onboarding flow'),
+          send(peer, 'Continue the onboarding work'),
+        ])
+        const bindings = [
+          { sessionId: firstSession, turnId: 'plan_a', source: a, scope: first, expected: true },
+          { sessionId: peerSession, turnId: 'plan_b', source: b, scope: peer, expected: true },
+          { sessionId: peerSession, turnId: 'normal_b', source: normal, scope: peer, expected: false },
+        ]
+        await Promise.all(bindings.map(async binding => {
+          await pool.query('INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id) VALUES($1,$2,$3)',
+            [binding.sessionId, binding.turnId, binding.source.eventId])
+          assert.equal((await readEveTurnSource(binding.scope, binding)).planMode, binding.expected)
+        }))
+        await assert.rejects(readEveTurnSource(first, bindings[1]!), /notFound/)
+        assert.equal((await pool.query('SELECT 1 FROM coordinator_events WHERE "botId"=$1', [first.botId])).rowCount, 1)
+      } finally {
+        await pool.query('DELETE FROM bots WHERE id=ANY($1::uuid[])', [[first.botId, peerBot]])
+        await pool.query('DELETE FROM mikka_workspaces WHERE id=$1', [personal.workspaceId])
+      }
+    })
   }finally{
     await pool.query('DELETE FROM bots WHERE id=ANY($1::uuid[])',[[botId,otherBot]])
     await pool.query('DELETE FROM mikka_workspaces WHERE id=$1',[workspaceId])

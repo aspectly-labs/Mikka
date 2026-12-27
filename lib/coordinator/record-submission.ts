@@ -10,8 +10,10 @@ import { MESSAGE_MAX } from '../message-limits'
 import { taskDestinationSchema, type TaskDestination } from '../task-destination'
 import { dispatchTaskIntent, type DispatchTaskIntent } from '../task-create-command'
 import { taskTitleInputSchema } from '../task-title-input'
+import { taskRunSettingsSchema, type TaskRunSettings } from '../task-run-settings-schema'
 import { splitChatFiles } from '@mikka/protocol/chat-attachments'
 import { agentProfileReferenceSchema } from '../factory/agent-profile-reference'
+import { factoryExecutionEnvelopeSchema, type FactoryExecutionEnvelope } from '../factory/execution-envelope'
 
 /** Personal Coordinator HTTP contract. Question/approval fields are not supported. */
 export const personalSubmissionInput = z.object({
@@ -51,6 +53,7 @@ export type PersonalSubmissionOptions = {
   botId: string | null
   images?: readonly UserImageInput[]
   taskDestination?: TaskDestination
+  threadRunSettings?: TaskRunSettings
   profileId?: string
   taskTitle?: string
   taskCommand?: DispatchTaskIntent
@@ -58,8 +61,11 @@ export type PersonalSubmissionOptions = {
   humanSessionId?: string
   filesValidated?: true
   turnPolicy?: 'queue' | 'steer'
+  planMode?: true
+  planSessionId?: string
   retryOf?: number
   taskRequestSourceEventId?: string
+  factoryExecution?: FactoryExecutionEnvelope
   schedule?: {
     scheduleId: string
     occurrenceId: string
@@ -85,6 +91,7 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
   }
   const images = normalizeUserImages(options.images)
   const taskDestination = options.taskDestination ? taskDestinationSchema.parse(options.taskDestination) : undefined
+  const threadRunSettings = options.threadRunSettings ? taskRunSettingsSchema.parse(options.threadRunSettings) : undefined
   const profileId = agentProfileReferenceSchema.optional().parse(options.profileId)
   const taskCommand = dispatchTaskIntent.optional().parse(options.taskCommand)
   if (taskCommand && !submissionId) throw new SubmissionConflictError()
@@ -92,12 +99,14 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
   const mentions = options.mentions?.length ? (await import('@mikka/protocol/slash-commands')).structuredMentionsSchema.parse(options.mentions) : undefined
   const retryOf = z.number().int().positive().optional().parse(options.retryOf)
   const taskRequestSourceEventId=z.uuid().optional().parse(options.taskRequestSourceEventId)
+  const factoryExecution = factoryExecutionEnvelopeSchema.optional().parse(options.factoryExecution)
   // An automation's run: the person's own request, sent by their schedule.
   const schedule=z.object({ scheduleId: z.uuid(), occurrenceId: z.uuid(), event: z.literal(true).optional(), webhook: z.literal(true).optional(), linear: z.literal(true).optional(), slack: z.literal(true).optional(), codeReview: z.literal(true).optional() }).strict().optional().parse(options.schedule)
   const dedupeKey = submissionId
     ? submissionKey(userId, botId, submissionId)
     : `user_message:${randomUUID()}`
-  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
+  const planSessionId = options.planMode ? options.planSessionId : undefined
+  const event = { userId, botId, kind: 'user_message' as const, dedupeKey, issueId: null, runId: null, payload: { text, source: 'person', ...(options.turnPolicy === 'steer' ? { turnPolicy: 'steer' } : {}), ...(options.planMode ? { planMode: true } : {}), ...(planSessionId ? { planSessionId } : {}), ...(submissionId ? { submissionId } : {}), ...(taskCommand ? { taskCommand, taskCreationRequestId: submissionId } : {}), ...(images.length ? { images } : {}), ...(taskDestination ? { taskDestination } : {}), ...(threadRunSettings ? { threadRunSettings } : {}), ...(profileId ? { profileId } : {}), ...(taskTitle ? { taskTitle } : {}), ...(mentions?.length ? { mentions } : {}), ...(retryOf?{retryOf}:{}),...(taskRequestSourceEventId?{taskRequestSourceEventId}:{}),...(factoryExecution?{factoryExecution}:{}),...(schedule?{schedule}:{}),...(options.humanSessionId ? { humanSessionId: options.humanSessionId } : {}) } }
   const [inserted] = await executor.insert(coordinatorEvents).values({ id: randomUUID(), ...event })
     .onConflictDoNothing({ target: coordinatorEvents.dedupeKey }).returning({ id: coordinatorEvents.id })
   if (inserted) return { duplicate: false, eventId: inserted.id }
@@ -107,6 +116,7 @@ export async function recordPersonalSubmission(executor: Executor, userId: strin
     .from(coordinatorEvents).where(eq(coordinatorEvents.dedupeKey, dedupeKey)).limit(1)
   if (!prior) throw new Error('personalSubmissionUnavailable')
   if (!submissionId || prior.userId !== userId || prior.botId !== botId || prior.kind !== event.kind || (prior.issueId !== null && !taskDestination && !taskCommand) || prior.runId !== null || !isDeepStrictEqual(withoutHostSession(prior.payload, submissionId), withoutHostSession(event.payload, submissionId))) throw new SubmissionConflictError()
+  if (prior.payload.planSessionId && prior.payload.planSessionId !== planSessionId) throw new SubmissionConflictError()
   return { duplicate: true, eventId: prior.id }
 }
 
@@ -121,7 +131,7 @@ export async function personalSubmissionEventId(executor:Pick<typeof db,'select'
 // a prior API message to browser authorization or rewrite its original receipt.
 // A host-only audience label added after that receipt is not part of its body.
 function withoutHostSession(payload: Record<string, unknown>, requestId?: string) {
-  const { humanSessionId: _hostSession, source, submissionId, ...content } = payload
+  const { humanSessionId: _hostSession, planSessionId: _planSession, planDeliveryId: _planDelivery, source, submissionId, ...content } = payload
   // Older rows omit the echoed operation key. A different one remains a conflict.
   if (submissionId !== undefined && submissionId !== requestId) content.submissionId = submissionId
   if(source!==undefined && source!=='person')return {...content,source}

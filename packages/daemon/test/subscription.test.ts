@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import {
   subscriptionFixture,
   SUBSCRIPTION_TEST_NOW as NOW,
-} from "../../../tests/fixtures/subscription"
+} from "@mikka/protocol/test-fixtures/subscription"
 import { ClaudeAdapter } from "../src/adapters/claude"
 import { CodexAdapter } from "../src/adapters/codex"
 import type {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { daemonStatusSchema } from '../../packages/protocol/src/daemon'
+import { daemonStatusSchema } from '@mikka/protocol/daemon'
 import { assertOnlineDaemonStatus, waitForOnlineDaemonStatus } from './factory-handoff-acceptance.mjs'
 
 test('handoff uses the actual protocol connectivity enum and binds the owned RPC directory/device', () => {

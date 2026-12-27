@@ -212,9 +212,9 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
     const runId = randomUUID(), repoId = randomUUID(), deviceId = randomUUID(), tokenId = randomUUID(), agentId = randomUUID()
     const dataDir = join(root, 'daemon'), worktree = join(dataDir, 'worktrees', runId)
     const remote = `https://github.com/mikka-http-fixtures/${runId}.git`, repositoryKey = remoteKey(remote)
-    const { daemonPaths } = await import('../../packages/daemon/src/paths')
-    const { RepositoryCache } = await import('../../packages/daemon/src/repositories')
-    const { WorktreeManager } = await import('../../packages/daemon/src/worktrees')
+    const { daemonPaths } = await import('@mikka/daemon/paths')
+    const { RepositoryCache } = await import('@mikka/daemon/repositories')
+    const { WorktreeManager } = await import('@mikka/daemon/worktrees')
     const paths = daemonPaths(dataDir), repository = new RepositoryCache(paths.repos).pathFor(remote)
     const seed = join(root, 'seed')
     const source = 'export const answer = 42\nexport const transport = "real HTTP and daemon"\n'
@@ -243,10 +243,14 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
     // Local devices use ordinary credentials. Bound tokens are exclusively
     // cloud-machine credentials and would correctly fail real local HTTP auth.
     await pool.query('INSERT INTO device_tokens(id,"userId","tokenHash") VALUES($1,$2,$3)', [tokenId, owner, hashDeviceToken(credential)])
-    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","deviceTokenId",status,"worktreePath","finishedAt","agentDefinition")
-      VALUES($1,$2,$3,$4,$5,$6,$7,'succeeded',$8,now(),$9)`, [runId, owner, issueId, agentId, deviceId, repoId, tokenId, worktree,
-      { executionIdentity: { workspaceId }, repositoryAdmission: { workspaceId, remoteKey: repositoryKey } }])
-    const { RunJournal } = await import('../../packages/daemon/src/runs/journal')
+    const { admitWorkThread } = await import('../../lib/threads/store')
+    const threadId = await admitWorkThread(db, { workspaceId, ownerId: owner, issueId, botId: null, environmentId: null })
+    const { agentRuns } = await import('../../lib/db/schema')
+    const storedRun = { userId: owner, workspaceId, threadId, issueId, agentId, deviceId,
+      deviceRepoId: repoId, deviceTokenId: tokenId, status: 'succeeded' as const, finishedAt: sql`now()` }
+    await db.insert(agentRuns).values({ ...storedRun, id: runId, worktreePath: worktree,
+      agentDefinition: sql`${JSON.stringify({ executionIdentity: { workspaceId }, repositoryAdmission: { workspaceId, remoteKey: repositoryKey } })}::jsonb` })
+    const { RunJournal } = await import('@mikka/daemon/journal')
     await writeFile(paths.device, JSON.stringify({ credential, deviceId, workspaceId }), { mode: 0o600 })
     new RunJournal(paths.journal).put({
       assignment: runAssignmentSchema.parse({ runId, issueId, repoId, deviceId, remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Retained source fixture', kind: 'implement' }),
@@ -262,8 +266,8 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
     appPool = (await import('../../lib/db')).pool; workspacePool = (await import('../../lib/workspace-db')).workspacePool
     // The daemon has its own strict TypeScript program. Keep execution real
     // without compiling its CLI/adapters under Next's global ProcessEnv types.
-    const linkModule: Record<string, unknown> = await import(new URL('../../packages/daemon/src/server-link-http.ts', import.meta.url).href)
-    const mainModule: Record<string, unknown> = await import(new URL('../../packages/daemon/src/main.ts', import.meta.url).href)
+    const linkModule: Record<string, unknown> = await import('@mikka/daemon/http-link')
+    const mainModule: Record<string, unknown> = await import('@mikka/daemon')
     assert.equal(typeof linkModule.HttpServerLink, 'function')
     assert.equal(typeof mainModule.startDaemon, 'function')
     const link: unknown = Reflect.construct(linkModule.HttpServerLink as Function, [`${origin}/mikka`])
@@ -867,10 +871,8 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
         await writeFile(join(attemptWorktree, 'src/example.ts'), content)
         const admission = admitRepositoryTask({ userId: owner, issueId, deviceId, agentId, remoteKey: repositoryKey,
           remoteUrl: remote, targetBranch: `mikka/run-${id}`, workspaceId, now: new Date() })
-        await pool.query(`INSERT INTO agent_runs(id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","deviceTokenId",status,"worktreePath","finishedAt","agentDefinition","retryOf","continuesRunId")
-          VALUES($1,$2,$3,$4,$5,$6,$7,$8,'succeeded',$9,now(),$10,$11,$12)`,
-        [id, owner, workspaceId, issueId, agentId, deviceId, repoId, tokenId, attemptWorktree,
-          { executionIdentity: { workspaceId }, repositoryAdmission: admission }, relation === 'retryOf' ? parentId : null, relation === 'continuesRunId' ? parentId : null])
+        await db.insert(agentRuns).values({ ...storedRun, id, worktreePath: attemptWorktree, [relation]: parentId,
+          agentDefinition: sql`${JSON.stringify({ executionIdentity: { workspaceId }, repositoryAdmission: admission })}::jsonb` })
         journal.put({ assignment: runAssignmentSchema.parse({ runId: id, issueId, repoId, deviceId, remoteUrl: remote,
           baseBranch: 'main', harness: 'codex', prompt: 'Retained personal attempt fixture', kind: 'implement' }),
         state: 'succeeded', sessionId: null, worktree: attemptWorktree, baseCommit: headSha, lastSeq: 0,
@@ -914,7 +916,7 @@ export function registerHTTPDaemonAcceptance(kind: 'shared' | 'personal') {
       })
       assert.equal(staleSend.status, 409)
       assert.deepEqual(await staleSend.json(), { error: 'workspace_snapshot_outdated' })
-      const { readRunChain } = await import('../../lib/run-chain')
+      const { readRunChain } = await import('../../lib/threads/read')
       const chain = await readRunChain(pool, owner, attempts[1]!.id)
       assert.ok(chain); assert.equal(chain.rootRunId, runId); assert.equal(chain.latestRunId, attempts[1]!.id)
       assert.deepEqual(chain.attempts.map(attempt => attempt.runId), [runId, ...attempts.map(attempt => attempt.id)])

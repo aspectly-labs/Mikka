@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { streamText, simulateReadableStream } from 'ai'
 import { MockLanguageModelV3 } from 'ai/test'
 import { invalidateSubscriptionConnection } from '@mikka/protocol/subscription'
-import { subscriptionFixture, SUBSCRIPTION_TEST_NOW as NOW } from '../tests/fixtures/subscription'
+import { subscriptionFixture, SUBSCRIPTION_TEST_NOW as NOW } from '@mikka/protocol/test-fixtures/subscription'
 import { agentModelSourceSchema, resolveAgentModel } from './agent-model'
 import { resolveSubscriptionModel } from './subscription-model'
 

@@ -3,7 +3,7 @@ import test from 'node:test'
 import { createRunGitHubTokenExchange, type RunGitHubScope } from './run-token-exchange'
 import { GitHubAccessError } from './user-access-error'
 import { RUN_GITHUB_ERROR_CODES } from './run-token-failure'
-import { RUN_GITHUB_ERROR_MESSAGES } from '../../packages/daemon/src/agents/github-credentials.mjs'
+import { RUN_GITHUB_ERROR_MESSAGES } from '@mikka/daemon/github-credentials'
 
 const scope: RunGitHubScope = { runId: 'run-one', userId: 'owner' }
 const now = Date.parse('2026-11-02T00:00:00Z')
@@ -98,7 +98,7 @@ test('every code the server returns has words the daemon can show', () => {
 // (production, 2026-11-02 21:08Z, daemon 0.0.310). The released helper must still work.
 for (const [label, load] of [
   ['daemon 0.0.310 (released)', () => import('./fixtures/github-credentials-0.0.310.mjs')],
-  ['current daemon', () => import('../../packages/daemon/src/agents/github-credentials.mjs')],
+  ['current daemon', () => import('@mikka/daemon/github-credentials')],
 ] as const) {
   test(`${label}: its git credential helper gets the owner's token from today's answer`, async () => {
     const { mkdtemp, rm, writeFile } = await import('node:fs/promises')

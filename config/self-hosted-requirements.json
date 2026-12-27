@@ -1,4 +1,54 @@
 {
+  "lib/subscription-http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The subscription HTTP boundary validates actions locally before invoking the installation's configured subscription service.",
+    "test": "lib/subscription-http.test.ts",
+    "suite": "test:byos"
+  },
+  "lib/workspace-selection.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Parses an optional workspace query locally. Bot instructions retain membership and token checks when a request selects a workspace.",
+    "test": "tests/instructions-extension.db.test.ts",
+    "suite": "test:project-resources-db"
+  },
+  "lib/billing/points.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The catalog and server use the same conversion of 100 points per USD for credit balances.",
+    "test": "lib/billing/hosted-usage.test.ts",
+    "suite": "test:hosted-usage"
+  },
+  "lib/tenant-data/export-readers.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Account export pages use the installation database and verify export authorization before and after each read.",
+    "test": "lib/account/export-authorization.db.test.ts",
+    "suite": "test:account-db"
+  },
+  "lib/settings/device-repositories.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Device owners manage repository settings on the local database. Deletion refuses repositories used by unfinished runs or active thread machines.",
+    "test": "tests/settings-ws-g.db.test.ts",
+    "suite": "test:workspace-admin-db"
+  },
+  "lib/billing/stripe.ts": {
+    "mode": "optional-cloud",
+    "environment": [
+      "MIKKA_EDITION",
+      "STRIPE_SECRET_KEY",
+      "STRIPE_WEBHOOK_SECRET",
+      "STRIPE_TEAM_PRICE_ID",
+      "STRIPE_TEAM_RESOURCE_PRICE_ID",
+      "STRIPE_PRO_RESOURCE_PRICE_ID",
+      "STRIPE_ENTERPRISE_RESOURCE_PRICE_ID"
+    ],
+    "behavior": "Community installations keep credit conversion metadata without offering Stripe top-ups. Cloud top-ups require payment fulfillment and a return origin, independently of subscription prices.",
+    "test": "lib/billing/catalog.test.ts",
+    "suite": "test:settings-backend"
+  },
   "drizzle/20261120052721_agent_profile_chromatic_colors.sql": {
     "mode": "built-in",
     "environment": [],
@@ -6,47 +56,12 @@
     "test": "lib/factory/agent-profile.db.test.ts",
     "suite": "test:factory-routing-db"
   },
-  "lib/project-resources/device-checkouts.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Use the installation database under the existing active Project content lease to list, set or clear only the signed-in person's local-device Git directory bookmarks.",
-    "test": "tests/device-project-checkouts.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
   "drizzle/20261117062300_device_project_checkouts.sql": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Store private Git directory bookmarks scoped to their account, local device and Project. Device removal and Project or account deletion erase the associated bookmarks.",
     "test": "tests/device-project-checkouts.db.test.ts",
     "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/devices/[deviceId]/project-checkout/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Save a private checkout bookmark for an owned local device and a readable active Project. No filesystem access or execution is granted.",
-    "test": "tests/device-project-checkouts.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/devices/[deviceId]/project-checkout/clear/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Clear only the signed-in person’s checkout bookmark for the specified local device and active Project.",
-    "test": "tests/device-project-checkouts.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/projects/[projectId]/device-checkouts/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read only the signed-in person’s local checkout bookmarks for an active, readable Project.",
-    "test": "tests/device-project-checkouts.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "lib/subscription-ui.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Checks a subscription sign-in's provider page (Claude's localhost return for the desktop app, or Claude Code's code page for the web and phones) and reads the clipboard for 粘贴 in the person's own browser. No installation dependency.",
-    "test": "lib/subscription-ui.test.ts",
-    "suite": "test:byos"
   },
   "app/actions/bots.ts": {
     "mode": "built-in",
@@ -62,12 +77,19 @@
     "test": "lib/bot-lifecycle.db.test.ts",
     "suite": "test:bot-chats-db"
   },
-  "app/api/workspaces/[workspaceId]/projects/[projectId]/setup/route.ts": {
+  "app/actions/_internal/agents-auth.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Reads the active Project repository and branch bindings, selected Environment overrides, and current setup recipes through the same binding selection used for Run admission. Reading never approves or runs a recipe.",
-    "test": "tests/project-setup-history.db.test.ts",
-    "suite": "test:project-resources-db"
+    "behavior": "Check work thread access in PostgreSQL and keep group reply status out of work history.",
+    "test": "tests/thread-detail-bytes.db.test.ts",
+    "suite": "test:activity-actor-db"
+  },
+  "app/actions/_internal/agents-workspace.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Close a terminal or preview only after confirming the session owner, task permissions and current lease in PostgreSQL.",
+    "test": "lib/coding-workspace/review-authority.db.test.ts",
+    "suite": "test:coding-workspace-db"
   },
   "app/actions/agents.ts": {
     "mode": "built-in",
@@ -93,7 +115,7 @@
   "app/actions/project-resources.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Signed-in members read setup history of environments they can see; restoring a recipe requires managing that environment. Members share their personal environments; owners or administrators take shared ones back. The retired Project binding writers answer projectBindingsRetired.",
+    "behavior": "Signed-in members read setup history of environments they can see; restoring a recipe requires managing that environment. Members share their personal environments; owners or administrators take shared ones back.",
     "test": "tests/project-resources.db.test.ts",
     "suite": "test:project-resources-db"
   },
@@ -688,27 +710,6 @@
     "test": "lib/coding-workspace/terminal/http.test.ts",
     "suite": "test:coding-workspace-review-runtime"
   },
-  "app/api/organizations/[organizationId]/projects/[projectId]/environment-variables/[name]/value/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read one ordinary value through the active Organization attachment, membership and the Project's current content access using the installation PostgreSQL databases.",
-    "test": "tests/project-resources.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/projects/[projectId]/environment-variables/[name]/value/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read a named ordinary variable from the accessible project's active default environment in the selected workspace using the installation PostgreSQL database.",
-    "test": "tests/project-resources.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
-  "app/api/workspaces/[workspaceId]/projects/[projectId]/repos/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Retired: an authorized Workspace caller receives 410 projectBindingsRetired; repositories belong to an environment.",
-    "test": "tests/environment-scope.db.test.ts",
-    "suite": "test:project-resources-db"
-  },
   "app/api/workspaces/[workspaceId]/service-identities/[identityId]/credential/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1161,13 +1162,6 @@
     "test": "tests/resource-access.db.test.ts",
     "suite": "test:visibility-db"
   },
-  "app/api/workspaces/[workspaceId]/project-visibility-default/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads or updates the current Organization member’s new Project sharing default using the installation Workspace database.",
-    "test": "tests/resource-access.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "app/api/workspaces/[workspaceId]/personal-default-project/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1272,6 +1266,13 @@
     "test": "lib/plugins/live-apps.test.ts",
     "suite": "test:plugins"
   },
+  "lib/artifacts/limits.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Strip legacy inline comparison markers from artifact text before storing a version.",
+    "test": "lib/artifacts/artifacts.test.ts",
+    "suite": "test:artifacts"
+  },
   "lib/artifacts/storage.ts": {
     "mode": "operator-configured",
     "environment": [
@@ -1325,33 +1326,19 @@
     "test": "lib/auth-cookies.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/client-runtime/location.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read and write the browser's location as router state, stripping the deployment base path and separating locale segments. An installation that serves auth as a server document keeps those links on the server entry.",
-    "test": "lib/server-runtime/runtime-entrypoints.test.ts",
-    "suite": "test:lib-units"
-  },
-  "lib/client-runtime/navigation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Expose the browser router hooks. Route assets are already in the bundle, so a prefetch resolves without any server read.",
-    "test": "lib/client-runtime/location.test.ts",
-    "suite": "test:integrations"
-  },
-  "lib/intl/i18n-client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Expose the client translation hooks directly over use-intl instead of a framework package. Messages are bundled, so no installation value is read.",
-    "test": "lib/date-only.test.ts",
-    "suite": "test:issues"
-  },
   "lib/intl/i18n-server.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Translate on the server from the locale of the request in scope, falling back to the default locale when the request carries none.",
     "test": "lib/server-runtime/runtime-entrypoints.test.ts",
     "suite": "test:lib-units"
+  },
+  "lib/rich-text/comments-model.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Store task discussions in the Yjs threads map, preserving explicit message identifiers and assigning stable positional identifiers to new messages.",
+    "test": "lib/task-comments/document.test.ts",
+    "suite": "test:issues"
   },
   "lib/server-only.ts": {
     "mode": "built-in",
@@ -1395,33 +1382,12 @@
     "test": "lib/server-runtime/runtime-entrypoints.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/auth-error.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Map OAuth account-linking and single sign-on refusals to the installation sign-in flow.",
-    "test": "lib/auth-error.test.ts",
-    "suite": "test:auth-composio"
-  },
-  "lib/board-filters.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Resolve saved board project names to the installation's visible project IDs and retain UUID filters across renames.",
-    "test": "lib/board-filters.test.ts",
-    "suite": "test:issues"
-  },
   "lib/bot-model-menu-view.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Render the selected model while the installation saves the selection and reconcile the acknowledged choice.",
-    "test": "lib/bot-model-menu-view.test.ts",
-    "suite": "test:issues"
-  },
-  "lib/bot-model-optimistic.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Preview only an existing authorized chat-model option while its write is pending; the server still owns validation, persistence, and rollback in both cloud and self-hosted editions.",
-    "test": "lib/bot-model-optimistic.test.ts",
-    "suite": "test:execution-rules"
+    "behavior": "Group available model routes by model and order subscriptions, personal keys, shared keys and hosted credits.",
+    "test": "lib/model-capabilities.test.ts",
+    "suite": "test:lib-units"
   },
   "lib/browser-rpc/session.ts": {
     "mode": "built-in",
@@ -1464,7 +1430,7 @@
       "MIKKA_CLOUD_WORKER_URL"
     ],
     "behavior": "Only a sponsored task with an authorized grant starts its Cloudflare machine. The handoff requires a configured HTTPS worker artifact origin and ordinary self-hosted tasks do not provision this service.",
-    "test": "apps/api/scripts/cloudflare-api.test.mjs"
+    "test": "cloudflare/api/ingress/task-machine.test.mjs"
   },
   "lib/cloud-computer/sponsored-task.ts": {
     "mode": "optional-cloud",
@@ -1821,15 +1787,6 @@
     "test": "lib/reconcile-due.db.test.ts",
     "suite": "test:run-recovery-db"
   },
-  "lib/credentials/runtime-identity.ts": {
-    "mode": "optional-cloud",
-    "environment": [
-      "CREDENTIAL_RUNTIME",
-      "CREDENTIAL_ENVIRONMENT"
-    ],
-    "behavior": "Community installations leave Cloudflare runtime selection unset. Configured Cloudflare runtimes require an explicit environment and obtain a bounded identity token through the private service binding.",
-    "test": "lib/credentials/runtime-identity.test.mjs"
-  },
   "lib/db/commit-effects.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1854,6 +1811,13 @@
     "behavior": "Use canonical Workspace database schema for Organization invitations and member-only admission, without a second ACL fact source.",
     "test": "tests/organization-invitations.db.test.ts",
     "suite": "test:organization-invitations-db"
+  },
+  "lib/db/pool-transaction.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Commit successful changes and roll back refused writes on the same pooled PostgreSQL connection before releasing it.",
+    "test": "lib/plugins/workspace-servers.db.test.ts",
+    "suite": "test:plugins-db"
   },
   "lib/db/request-scope.ts": {
     "mode": "built-in",
@@ -1956,13 +1920,6 @@
     "test": "lib/device-enrollment.db.test.ts",
     "suite": "test:device-enrollment-db"
   },
-  "lib/directory-pulls.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Groups visible conversation publications by canonical GitHub pull request and filters locally by published state.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
-  },
   "lib/dispatch-delegate.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1983,13 +1940,6 @@
     "behavior": "Use the existing local database or configured object store, and stop reading bytes at the requested file limit.",
     "test": "lib/drive/server.db.test.ts",
     "suite": "test:drive-db"
-  },
-  "lib/drive/client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Use the installed same-origin Drive API, scope caches by workspace and account, and upload bytes before publishing the manifest.",
-    "test": "lib/drive/client.test.ts",
-    "suite": "test:drive"
   },
   "lib/drive/server.ts": {
     "mode": "built-in",
@@ -2045,13 +1995,13 @@
       "MIKKA_TASK_MACHINE_BRIDGE_TOKEN"
     ],
     "behavior": "The trusted host authenticates each fixed internal task operation, including human review. Community installations without the optional bridge cannot allocate a sponsored task.",
-    "test": "apps/api/scripts/cloudflare-api.test.mjs"
+    "test": "cloudflare/api/ingress/task-machine.test.mjs"
   },
   "lib/eve/cloudflare-task-connection.ts": {
     "mode": "optional-cloud",
     "environment": [],
     "behavior": "The Cloudflare sandbox adapter requires an injected workspace binding and a scoped grant. Ordinary Compose installations do not supply the private binding.",
-    "test": "apps/api/scripts/cloudflare-api.test.mjs"
+    "test": "cloudflare/api/ingress/process-socket.test.mjs"
   },
   "lib/eve/host-authorization.mjs": {
     "mode": "built-in",
@@ -2066,13 +2016,6 @@
     "behavior": "Native Eve definitions read the configured Bot capabilities. Actual product actions resolve their existing execution audit and authorization on the application host.",
     "test": "lib/eve/product-definitions.test.ts",
     "suite": "test:eve-product-tool"
-  },
-  "lib/named-conversation-model.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The conversation composer uses the existing model selector only for a single responding Bot present in the current owner’s authorized Bot list. It requires no external service.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
   },
   "lib/eve/product-rpc.ts": {
     "mode": "operator-configured",
@@ -2101,11 +2044,11 @@
     "test": "lib/eve/runtime.test.ts",
     "suite": "test:eve"
   },
-  "lib/eve/session-control-delivery.mjs": {
+  "packages/protocol/src/node-session-control-delivery.mjs": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Propagate only a verified native cancel or end request to its own session wake, across asynchronous calls from the official Eve channel.",
-    "test": "lib/eve/session-control-delivery.test.mjs"
+    "test": "packages/protocol/src/node-session-control-delivery.test.mjs"
   },
   "lib/factory/checks.ts": {
     "mode": "built-in",
@@ -2156,13 +2099,6 @@
     "test": "lib/factory/reconcile-pending.test.ts",
     "suite": "test:factory"
   },
-  "lib/factory/review-change.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Send the existing rejection operation to the selected server using its original review binding and event ID.",
-    "test": "lib/factory/approval.db.test.ts",
-    "suite": "test:factory-approval-db"
-  },
   "lib/github/ci-suite-event.ts": {
     "mode": "operator-configured",
     "environment": [],
@@ -2176,13 +2112,6 @@
     "behavior": "For a configured GitHub App, use the installation PostgreSQL publication and run records to enqueue a Coordinator wake only for an ended run on the same repository and pull-request head.",
     "test": "lib/github/publication-webhook.db.test.ts",
     "suite": "test:run-publication-db"
-  },
-  "lib/github/comment-mention.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Recognizes mentions on GitHub pull requests and returns delivery identities without retaining comment text. The caller may supply its configured GitHub App slug.",
-    "test": "lib/github/comment-mention.test.ts",
-    "suite": "test:github"
   },
   "lib/github/publication-webhook.ts": {
     "mode": "operator-configured",
@@ -2294,19 +2223,19 @@
     "test": "tests/workspace-service-identities.db.test.ts",
     "suite": "test:visibility-db"
   },
+  "lib/group-conversations-directory.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check the request origin and lock the current group membership until decision feedback or replay commits or rolls back.",
+    "test": "lib/coordinator/group-decision-quality.db.test.ts",
+    "suite": "test:group-turns"
+  },
   "lib/group-task-links.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Read the current requester's Chat to Task bindings for the directory and decision context only after installation workspace, membership and Task authorization.",
     "test": "tests/task-presentation.db.test.ts",
     "suite": "test:task-presentation-db"
-  },
-  "lib/group-messages.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Use the installation's authenticated same-origin group API for reading, sending and voluntarily leaving. A departed member loses message and member caches; a later read remains unauthorized.",
-    "test": "lib/group-messages.test.ts",
-    "suite": "test:issue-search"
   },
   "lib/group-read-receipts.ts": {
     "mode": "built-in",
@@ -2321,27 +2250,6 @@
     "behavior": "Compute the same scoped message ID on the client and server. Existing PostgreSQL serialization and the current membership grant govern each retry.",
     "test": "lib/group-conversations.test.ts",
     "suite": "test:groups"
-  },
-  "lib/hooks/chat-delivery-state.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Journal immutable browser commands before preflight, retain failed or interrupted sends, and retry the same command without a hosted service.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
-  },
-  "lib/hooks/use-task-continuation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Paged task lists fetch the next authorized cursor on demand and discard previous pages when the current view changes.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
-  },
-  "lib/inbox/client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read the selected workspace Inbox and submit authorized lifecycle commands through the connected installation, preserving the server receipt and opaque pagination cursor.",
-    "test": "lib/inbox/workspace.test.ts",
-    "suite": "test:factory"
   },
   "lib/inbox/store.ts": {
     "mode": "built-in",
@@ -2412,19 +2320,19 @@
     "test": "lib/live/lists.db.test.ts",
     "suite": "test:live-db"
   },
+  "lib/live/issue-detail.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Task deletion and restoration invalidate only the known task ID for active readers authorized before and after commit. Linked task panels retain their own audiences.",
+    "test": "lib/live/panels.db.test.ts",
+    "suite": "test:live-db"
+  },
   "lib/live/panels.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Resolve bound, undeleted task IDs in the application database and their active recipients in the workspace database. Personal task notifications reach only the owner.",
     "test": "lib/live/notify-workspace.db.test.ts",
     "suite": "test:live-db"
-  },
-  "lib/live/preparation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Bind live channel preparation and cleanup to the active provider lifetime.",
-    "test": "lib/live/channels.test.ts",
-    "suite": "test:device-gateway"
   },
   "lib/mobile-plugin-connections.ts": {
     "mode": "operator-configured",
@@ -2470,13 +2378,6 @@
     "test": "lib/legacy-chat-content.test.ts",
     "suite": "test:agent"
   },
-  "lib/platform/public-origin.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Links and daemon commands follow the selected installation's HTTP origin and base path. Unsafe backend addresses and out-of-scope service paths are rejected.",
-    "test": "lib/platform/public-origin.test.ts",
-    "suite": "test:platform"
-  },
   "lib/preferences.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2484,11 +2385,25 @@
     "test": "lib/live/chat-preferences.db.test.ts",
     "suite": "test:live-db"
   },
-  "lib/renderer-actions.mjs": {
+  "packages/protocol/src/renderer-actions.mjs": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Read the published web action manifest for the selected deployment. When the legacy manifest returns HTTP 404, use the release action contract with the same deployment pin and validate its compiler inventory.",
-    "test": "apps/api/scripts/cloudflare-web.test.mjs"
+    "behavior": "Own the published web action manifest contract, compiler inventory validation, six measured read-action publication rule and deployment-pinned legacy fallback.",
+    "test": "packages/protocol/src/renderer-actions.test.mjs"
+  },
+  "lib/analytics-policy.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Share the document opt-in marker used by the bounded replay acceptance check.",
+    "test": "tests/replay-readiness.test.mjs",
+    "suite": "test:analytics"
+  },
+  "lib/web-connection/assets.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Load private artifact previews and downloads only from the selected server under the current session.",
+    "test": "lib/web-connection/client.test.ts",
+    "suite": "test:api"
   },
   "lib/replay-readiness.ts": {
     "mode": "built-in",
@@ -2503,13 +2418,6 @@
     "behavior": "A run can use an installed toolkit only through the authorized account, tool list and scoped run token.",
     "test": "lib/run-app-mcp.test.ts",
     "suite": "test:integrations"
-  },
-  "lib/run-chain.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Search authorized workspace conversations by their own titles, including task-free historical runs. Page by activity after resolving continuation chains in installation PostgreSQL.",
-    "test": "tests/thread-title.db.test.ts",
-    "suite": "test:run-publication-db"
   },
   "lib/run-completion-effects.ts": {
     "mode": "built-in",
@@ -2541,20 +2449,15 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Recognize local authentication documents and valid Workspace and Organization invitations so invitees can sign in even when Workspace bootstrap is unavailable.",
-    "test": "apps/frontend/scripts/auth-only-bootstrap.test.mjs"
+    "test": "lib/auth-return.test.ts",
+    "suite": "test:auth-return"
   },
-  "lib/settings-data.ts": {
+  "lib/settings/device-policy-http.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Team home reads the complete authorized Task count from this server using the existing authenticated Team directory request and PostgreSQL.",
-    "test": "tests/team-visibility.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "lib/settings-navigation.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Keep the departing workspace in browser history when an authenticated user changes workspaces. Preserve the existing task URL and history state.",
-    "test": "tests/settings-navigation.test.mjs"
+    "behavior": "Device and billing settings enforce cookie write origins and preserve workspace and device ownership checks on the installation database.",
+    "test": "tests/settings-ws-g.db.test.ts",
+    "suite": "test:workspace-admin-db"
   },
   "lib/short-title-server.ts": {
     "mode": "built-in",
@@ -2650,6 +2553,13 @@
     "test": "lib/schedules/slack-events.test.ts",
     "suite": "test:schedules"
   },
+  "lib/stable-identity.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Derive stable identifiers from operation seeds, preserving personal workspace IDs and their collision fallback.",
+    "test": "tests/personal-workspace.db.test.ts",
+    "suite": "test:workspace-admin-db"
+  },
   "lib/standalone-chat-controls.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2670,20 +2580,6 @@
     "behavior": "Derive installation read-cache scope from the authorized workspace membership.",
     "test": "tests/read-cache-scope.db.test.ts",
     "suite": "test:activity-actor-db"
-  },
-  "lib/swr/keys.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "A confirmed Task status change revalidates the current viewer’s mounted Task presentation reads in its workspace.",
-    "test": "lib/coordinator/chat-read-client.test.ts",
-    "suite": "test:read-cache"
-  },
-  "lib/swr/read-observer.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Observe committed, discarded and superseded fetches inside their scoped SWR snapshot.",
-    "test": "lib/live/channel.test.ts",
-    "suite": "test:device-gateway"
   },
   "lib/task-activity-timeline.ts": {
     "mode": "built-in",
@@ -2713,13 +2609,6 @@
     "test": "tests/team-issue-create.db.test.ts",
     "suite": "test:scope-detachment-db"
   },
-  "lib/task-collection.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The client groups the authorized task presentations and keeps waiting tasks associated with their actual Bot.",
-    "test": "lib/task-collection.test.ts",
-    "suite": "test:issues"
-  },
   "lib/task-create-command.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2730,8 +2619,8 @@
   "lib/task-create-form.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "The shared task form preserves its create or dispatch intent and accepts the matching server receipt.",
-    "test": "lib/shared-client-contracts.test.ts",
+    "behavior": "Build a backlog draft from the submitted text and task status without a hosted service.",
+    "test": "lib/task-create-form.test.ts",
     "suite": "test:lib-units"
   },
   "lib/task-create-only.ts": {
@@ -2754,13 +2643,6 @@
     "behavior": "PostgreSQL records the task returned for an idempotent create request and returns its original identity on retry.",
     "test": "tests/task-create-only.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
-  },
-  "lib/task-description.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Classifies existing task content locally for display on supported clients.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
   },
   "lib/task-discussion.ts": {
     "mode": "built-in",
@@ -2804,13 +2686,6 @@
     "test": "tests/task-list-pages.db.test.ts",
     "suite": "test:task-presentation-db"
   },
-  "lib/task-presentation-batch.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Native and Web readers request at most 200 distinct tasks per page and reject a workspace mismatch.",
-    "test": "lib/shared-client-contracts.test.ts",
-    "suite": "test:lib-units"
-  },
   "lib/task-presentation-read.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2824,12 +2699,6 @@
     "behavior": "Project the viewer's pending Inbox reason into the board's Agent activity mark while preserving the underlying task lifecycle.",
     "test": "lib/task-presentation.test.ts",
     "suite": "test:issues"
-  },
-  "lib/task-project-options.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Project choices preserve their authorized record IDs, including when names are duplicated or a project is renamed.",
-    "test": "scripts/issue-metadata.test.mjs"
   },
   "lib/task-resource-registration.ts": {
     "mode": "built-in",
@@ -2887,12 +2756,19 @@
     "test": "lib/task-work-pulls.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/thread-child-entries.ts": {
+  "lib/threads/invariants.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Places a child conversation's task card in the conversation it checks, at the time it started.",
-    "test": "lib/thread-child-entries.test.ts",
+    "behavior": "Enforces rigid Bot Environment binding, immutable Thread Environment, and same-Environment work-thread reparenting rules (blocking bot_home and cross-Environment reparenting).",
+    "test": "lib/threads/invariants.test.ts",
     "suite": "test:lib-units"
+  },
+  "lib/threads/store.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Persists first-class threads, unique bot_home threads, reparenting mutations, and direct agent_runs.thread_id links in the installation PostgreSQL database.",
+    "test": "tests/thread-first-schema.db.test.ts",
+    "suite": "test:bot-threads-db"
   },
   "lib/task-work-read.ts": {
     "mode": "built-in",
@@ -2954,13 +2830,6 @@
     "test": "tests/thread-continue.db.test.ts",
     "suite": "test:bot-threads-db"
   },
-  "lib/thread-read-client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Post same-origin reader acknowledgements to the installation’s own conversation read endpoint.",
-    "test": "lib/thread-reads.db.test.ts",
-    "suite": "test:conversation-reads"
-  },
   "lib/thread-reads.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2997,13 +2866,6 @@
     ],
     "behavior": "Self-hosted installations build the server and its authentication and status pages from public source. Official Web and Desktop releases require a verified private checkout and its required slot exports.",
     "test": "lib/ui-overlay.test.mjs"
-  },
-  "lib/web-connection/mobile-task-location.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Keep the entity out of the physical official URL and invalidate the in-memory route when the active server or account changes.",
-    "test": "lib/mobile-web-target.test.ts",
-    "suite": "test:mobile"
   },
   "lib/workspace-db.ts": {
     "mode": "built-in",
@@ -3304,7 +3166,7 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Adds the nullable chosen credits model to bot_model_choices; existing rows read as no choice.",
-    "test": "tests/main-thread-model.db.test.ts",
+    "test": "tests/bot-settings.db.test.ts",
     "suite": "test:bot-threads-db"
   },
   "drizzle/20261115204738_model_gateway_tokens.sql": {
@@ -3348,13 +3210,6 @@
     "behavior": "Agent profiles hold content only (instructions and skills), read from the installation database.",
     "test": "lib/factory/agent-profile.test.ts",
     "suite": "test:factory"
-  },
-  "lib/main-thread-model.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads a chat's runnable model from the installation database; dispatch never inherits it (every dispatch names its Agent).",
-    "test": "tests/main-thread-model.db.test.ts",
-    "suite": "test:bot-threads-db"
   },
   "lib/model-api-keys.ts": {
     "mode": "built-in",
@@ -3450,13 +3305,6 @@
     "test": "lib/run-credential-source.test.ts",
     "suite": "test:subscription-usability"
   },
-  "lib/setup-checklist.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Works out the setup checklist from the installation's own data.",
-    "test": "lib/onboarding.db.test.ts",
-    "suite": "test:onboarding-db"
-  },
   "app/api/integrations/github/repositories/pulls/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -3519,6 +3367,13 @@
     "behavior": "Verifies the installation's existing GitHub authority for the selected repository before returning visible metadata for an immutable revision. Missing GitHub configuration or a denied repository cannot return a tree.",
     "test": "lib/github/user-access.test.ts",
     "suite": "test:github"
+  },
+  "lib/coding-workspace/http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Git and diff requests use the installation's session or scoped PAT and local workspace membership. The server rechecks access before returning repository data.",
+    "test": "lib/coding-workspace/http-daemon.db.test.ts",
+    "suite": "test:coding-workspace-db"
   },
   "lib/coding-workspace/diff/github-manifest.ts": {
     "mode": "built-in",
@@ -3737,13 +3592,6 @@
     "test": "lib/pull-request-diff.test.ts",
     "suite": "test:github-pulls"
   },
-  "lib/state-mark.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The one mark registry: a status, priority, thread group or run indicator in, the shape and tone every surface draws out. Pure data, no installation dependency.",
-    "test": "lib/state-mark.test.ts",
-    "suite": "test:lib-units"
-  },
   "drizzle/20261120045013_pull_pins_and_saved_views.sql": {
     "mode": "built-in",
     "environment": [],
@@ -3821,13 +3669,6 @@
     "test": "tests/task-create-only.db.test.ts",
     "suite": "test:coordinator-issue-create-db"
   },
-  "lib/task-due-presets.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Pure local-date shortcuts for a new task's due date; no external service.",
-    "test": "lib/task-due-presets.test.ts",
-    "suite": "test:issues"
-  },
   "lib/model-gateway/litellm-client.ts": {
     "mode": "operator-configured",
     "environment": [
@@ -3852,7 +3693,7 @@
     "test": "lib/model-admission/revocation-postpay.db.test.ts",
     "suite": "test:model-admission-db"
   },
-  "lib/model-gateway/protocol-fields.mjs": {
+  "packages/protocol/src/model-gateway-protocol-fields.mjs": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Projects only supported public protocol fields before server-owned LiteLLM routing and credentials are attached, excluding task-supplied proxy control fields and mock responses.",
@@ -3871,6 +3712,20 @@
     "environment": [],
     "behavior": "A signed-in person reads one pull request of a repository their GitHub connection admits: summary, checks on its current head and reviews. Uses the installation's own GitHub connection; without one it returns a GitHub authorization error and changes nothing.",
     "test": "lib/github/pull-detail.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "lib/github/pull-detail-map.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Project GitHub thread comments consistently for detail reads and replies on the connected installation.",
+    "test": "lib/github/pull-actions.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "lib/github/pull-detail-schema.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Parse comment fields using the same wire contract for GitHub detail reads and replies.",
+    "test": "lib/github/pull-actions.test.ts",
     "suite": "test:github-pulls"
   },
   "lib/github/pull-detail.ts": {
@@ -4262,13 +4117,6 @@
     "test": "lib/factory/agent-profile.test.ts",
     "suite": "test:factory"
   },
-  "lib/api-key-models-view.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Pure projection partitioning an API key’s discovered models into recognized and unrecognized entries with select-all state; no network or credentials.",
-    "test": "lib/api-key-models-view.test.ts",
-    "suite": "test:lib-units"
-  },
   "lib/computer/preview-transport.ts": {
     "mode": "operator-configured",
     "environment": [
@@ -4288,14 +4136,54 @@
     "test": "lib/tracing/tracing.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/credentials/kms.ts": {
+  "packages/credential-security/src/access.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Generate and hash one-use credential nonces, authorize browser callers only through owner/workspace/bot rows, and map encrypted database rows to the shared envelope shape for the application and broker.",
+    "test": "lib/credentials/store.db.test.ts",
+    "suite": "test:credentials-db"
+  },
+  "packages/credential-security/src/browser.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use the lease-supplied trusted browser gateway capability for guarded CDP operations; plaintext is inserted only into the observed bound input and is never returned to callers.",
+    "test": "lib/credentials/credentials.test.ts",
+    "suite": "test:credentials"
+  },
+  "packages/credential-security/src/page-binding.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Fail closed unless the one-use credential lease still binds the same trusted owner, workspace, bot, subagent, target, document epoch, loader, permission version and canonical origin.",
+    "test": "lib/credentials/credentials.test.ts",
+    "suite": "test:credentials"
+  },
+  "packages/credential-security/src/fill.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Consume a durable credential lease once, recheck its trusted binding in the installation PostgreSQL transaction, apply session or password material only under the browser guard, and commit credential audit/subagent resume facts before reporting success.",
+    "test": "lib/computer/event-broker.db.test.ts",
+    "suite": "test:live-db"
+  },
+  "packages/subagent-events/src/locking.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Serialize subagent event sequence allocation per owner/workspace stream in PostgreSQL after the writer's business-row lock and until commit.",
+    "test": "lib/computer/event-log.db.test.ts",
+    "suite": "test:live-db"
+  },
+  "packages/credential-security/src/kms.ts": {
     "mode": "operator-configured",
     "environment": [
-      "CREDENTIAL_MASTER_KEY"
+      "CREDENTIAL_MASTER_KEY",
+      "CREDENTIAL_APP_ROLE_ARN",
+      "CREDENTIAL_BROKER_ROLE_ARN",
+      "AWS_REGION",
+      "CREDENTIAL_KMS_KEY_ARN",
+      "CREDENTIAL_RUNTIME",
+      "CREDENTIAL_ENVIRONMENT"
     ],
     "behavior": "Community credential storage wraps per-secret encryption keys with the installation master key; hosted AWS KMS role access uses the runtime-specific platform identity (Cloudflare workload identity or Vercel OIDC).",
-    "test": "lib/credentials/local-kms.test.ts",
-    "suite": "test:service-config"
+    "test": "packages/credential-security/src/kms.test.mts"
   },
   "lib/due-timer-owner.ts": {
     "mode": "built-in",
@@ -4405,26 +4293,9 @@
     "environment": [
       "MIKKA_PUBLIC_BUILD"
     ],
-    "behavior": "A page compares the application build inlined at build time with the server's and offers a reload after a deploy; without a build constant it never asks. It requires no external service.",
+    "behavior": "Expose the inlined build and check the minimum desktop version. A removed action stops same-origin application requests while leaving the public version endpoint available.",
     "test": "lib/app-build.test.ts",
     "suite": "test:platform"
-  },
-  "lib/computer/client.ts": {
-    "mode": "built-in",
-    "environment": [
-      "MIKKA_PUBLIC_COMPUTER_MOCK"
-    ],
-    "behavior": "The computer client calls the installation's authenticated computer routes; MIKKA_PUBLIC_COMPUTER_MOCK=1 plays the in-page demo instead. It requires no external service.",
-    "test": "lib/computer/client-deadline.test.ts",
-    "suite": "test:unattended"
-  },
-  "lib/platform/client-config.ts": {
-    "mode": "built-in",
-    "environment": [
-      "MIKKA_DAEMON_PACKAGE_NAME"
-    ],
-    "behavior": "Clients build their daemon install commands with the configured package name, or the official package name when it is unset. It requires no external service.",
-    "test": "apps/desktop/scripts/renderer.test.mjs"
   },
   "lib/posthog-config.ts": {
     "mode": "operator-configured",
@@ -4618,6 +4489,13 @@
     "test": "lib/plugins/workspace-servers.db.test.ts",
     "suite": "test:plugins-db"
   },
+  "app/api/threads/[runId]/spawn.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Thread forks and side threads use the installation database and reject mismatched idempotency keys.",
+    "test": "lib/legacy-p0-perf.test.ts",
+    "suite": "test:lib-units"
+  },
   "app/api/workspaces/[workspaceId]/mcp-servers/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -4729,5 +4607,338 @@
     "behavior": "A signed-in person syncs a changed file's Viewed/Unviewed state on GitHub for an admitted repository pull request using their own GitHub token.",
     "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
     "suite": "test:github-pulls"
+  },
+  "drizzle/20261207000058_agent_runs_issue_on_delete_set_null.sql": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Replaces ON DELETE CASCADE with ON DELETE SET NULL on agent_runs.\"issueId\" so deleting a Task preserves Thread runs and history.",
+    "test": "lib/interop/interop.test.ts",
+    "suite": "test:interop"
+  },
+  "lib/threads/runtime-wiring.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Ensures the canonical Bot Home before interop wake and reads workspace thread metadata in batches.",
+    "test": "lib/interop/interop.test.ts",
+    "suite": "test:interop"
+  },
+  "packages/protocol/src/credential-identity.ts": {
+    "mode": "optional-cloud",
+    "environment": [
+      "CREDENTIAL_RUNTIME",
+      "CREDENTIAL_ENVIRONMENT"
+    ],
+    "behavior": "Community installations leave Cloudflare runtime selection unset. Configured Cloudflare runtimes require an explicit environment and obtain a bounded identity token through the private service binding.",
+    "test": "packages/protocol/src/credential-identity.test.mjs"
+  },
+  "lib/builtin-gateway/scheduler.ts": {
+    "mode": "built-in",
+    "environment": [
+      "BETTER_AUTH_URL",
+      "CRON_SECRET"
+    ],
+    "behavior": "Run the existing quarter-hour cron delivery in-process only for a community self-hosted leader when no external scheduler, cloud edition or Vercel deployment owns it; idle minutes perform no leader read and endpoint failures are isolated until the minute completes.",
+    "test": "lib/builtin-gateway/scheduler.test.ts",
+    "suite": "test:device-gateway"
+  },
+  "lib/factory/execution-envelope.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Unified Warp Factory execution envelope resolver converging side threads, forks, group chat, automations, and web subagents onto resolveFactoryOutcome, stage skipping, fail-closed GitHub write sealing, and canonical factoryWorkStatus.",
+    "test": "lib/factory/execution-envelope.test.ts",
+    "suite": "test:lib-units"
+  },
+  "lib/threads/read.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Direct thread_id-first run lookup helpers replacing retired recursive lib/run-chain callers with bounded pre-migration fallback.",
+    "test": "lib/threads/read.test.ts",
+    "suite": "test:lib-units"
+  },
+  "lib/factory/contract.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Warp Factory stage, outcome, and unified execution outcome resolution contract with fail-closed GitHub write gating.",
+    "test": "lib/factory/contract.test.ts",
+    "suite": "test:factory"
+  },
+  "lib/threads/history-sql.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Bounded SQL predicates and thread-root helpers shared by direct thread readers and historical lineage queries.",
+    "test": "lib/threads/read.test.ts",
+    "suite": "test:lib-units"
+  },
+  "lib/primitives/define-route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Canonical HTTP route boundary wrapper enforcing auth, origin, workspace fencing, Stripe request/idempotency/body/deprecation headers, and typed error contracts.",
+    "test": "scripts/stripe-api-contract-policy.test.mjs"
+  },
+  "lib/cloud-computer/e2b-compute-billing.ts": {
+    "mode": "optional-cloud",
+    "environment": [],
+    "behavior": "Only Cloud uses the compute lease to prove that a sandbox creation request has not been sent. Community installations skip that billing check.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/cloud-computer/sandbox-kill-custody.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Record a pending sandbox deletion in PostgreSQL before calling the configured provider. Retry until deletion and any applicable billing settlement are confirmed.",
+    "test": "lib/cloud-computer/e2b-compute-billing.db.test.ts",
+    "suite": "test:cloud-backend-db"
+  },
+  "lib/cloud-computer/thread-machine-actions.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check the owner, workspace and current lease before starting or stopping a queued machine. Preserve the binding while provider cleanup remains uncertain.",
+    "test": "lib/cloud-computer/thread-machine-stop.db.test.ts",
+    "suite": "test:factory-routing-db"
+  },
+  "lib/cloud-computer/thread-machine-bootstrap.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Release a stopped registration only for its current worker lease so a delayed acknowledgement cannot replace an active worker.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/cloud-computer/thread-machine-handoff.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Transfer a retained machine only within its original owner and workspace, preserving the thread across turns and cancellations.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/computer/claim-continuation.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Select the original workspace and session from the installation database. A retry must match the device and execution identity before reusing a native session.",
+    "test": "tests/claim-response.test.ts",
+    "suite": "test:scope-policy"
+  },
+  "lib/computer/cloud-task-target.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Derive queue run IDs locally and resolve owned task machines in the existing PostgreSQL database.",
+    "test": "lib/eve/factory/contract.test.ts",
+    "suite": "test:eve"
+  },
+  "lib/computer/queue-run.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Resolve the selected model credentials and bind the admitted machine to its owner and workspace using the existing execution provider.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/computer/registration-command.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use the worker epoch on the machine to prevent a delayed or duplicate registration from replacing a newer worker.",
+    "test": "lib/computer/registration-command.test.ts",
+    "suite": "test:cloud-limits"
+  },
+  "lib/run-completion.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Accept completion without a task only for a bound standalone run and retain its queued replies for delivery.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/run-leases-recovery.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "End an incompatible queued run once, revoke its token and notify the owner after commit.",
+    "test": "tests/run-ending-wake.db.test.ts",
+    "suite": "test:run-recovery-db"
+  },
+  "lib/tenant-data/standalone-replies.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Find queued and interrupted replies in PostgreSQL for the same owner and workspace after a successful turn. Exclude stopped or replaced threads.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/tenant-data/thread-bindings.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check ownership and workspace membership of the thread and run before continuing or retrying a standalone turn.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/thread-pull-limits.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Bound the number of published pull requests returned for a thread while preserving owner scoping.",
+    "test": "tests/thread-pulls.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/thread-submission.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Resolve a reply to the current turn of the owned thread even when its history exceeds a single page.",
+    "test": "tests/thread-first-schema.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/queue-cloud.ts": {
+    "mode": "optional-cloud",
+    "environment": [],
+    "behavior": "Queue a standalone turn on the existing cloud machine provider with the selected model and a private thread workspace. Local device threads do not require this provider.",
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/queue-device-target.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Lock the owned thread and verify the selected device and repository before accepting a local turn.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/queue-device.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Queue a local thread on the selected device in PostgreSQL without creating a task. Keep the original device binding for subsequent turns.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/standalone-input.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Validate the requested owner, workspace, replay key, message and optional execution settings at thread submission.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/threads/standalone.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Create or continue an owned work thread in PostgreSQL. Replaying the same request returns the original run and conflicting input is refused.",
+    "test": "tests/thread-continue.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "app/actions/preferences.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Store the detected browser time zone for the signed-in user in PostgreSQL. Preserve any manual selection.",
+    "test": "tests/settings-preferences.db.test.ts",
+    "suite": "test:settings-prefs-db"
+  },
+  "app/api/suggestions/route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "List stored suggestions without side effects. Refresh the signed-in user’s briefing only on an explicit same-origin or desktop request.",
+    "test": "lib/suggestions/briefing-delivery.db.test.ts",
+    "suite": "test:settings-prefs-db"
+  },
+  "lib/factory/questions/store.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Resume a Factory question with the original task's check or monitor assignment in PostgreSQL.",
+    "test": "lib/factory/questions/postgres.test.ts",
+    "suite": "test:factory"
+  },
+  "lib/factory/server.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Dispatch and reconcile tasks with their stored workspace configuration and existing approval gates.",
+    "test": "tests/factory-runtime-freeze.db.test.ts",
+    "suite": "test:factory-all-dispatch-db"
+  },
+  "lib/issue-team-access.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Check current membership in the linked workspace for Telegram tasks, independently of the team used to group tasks.",
+    "test": "tests/issue-search.db.test.ts",
+    "suite": "test:issue-search-db"
+  },
+  "app/api/integrations/github/repositories/request.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Authenticate a human session and validate repository requests before using the existing GitHub connection.",
+    "test": "app/api/integrations/github/repositories/pulls/route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "app/api/integrations/github/repositories/pulls/mutation.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Validate pull request mutations against the existing GitHub connection and write origin.",
+    "test": "app/api/integrations/github/repositories/pulls/actions.route.test.ts",
+    "suite": "test:github-pulls"
+  },
+  "lib/cloud-services/endpoint.ts": {
+    "mode": "optional-cloud",
+    "environment": [],
+    "behavior": "Project optional cloud connection responses and validate redirects for the self-hosted administrator.",
+    "test": "tests/stripe-cloud-conn-routes.test.ts",
+    "suite": "test:cloud-services"
+  },
+  "lib/factory/http.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use existing routing and lifecycle switches and require same-origin Factory writes.",
+    "test": "lib/factory/dispatch-http.test.ts",
+    "suite": "test:factory-routing"
+  },
+  "lib/coding-workspace/git/service.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use operation receipts for both restore and revert after checking workspace access and command preconditions.",
+    "test": "lib/coding-workspace/git/operations.db.test.ts",
+    "suite": "test:coding-workspace-review-db"
+  },
+  "lib/factory/resumed-command-observations.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Validate the task, candidate SHA, native session and execution times once for command and question observations.",
+    "test": "lib/factory/inherited-command-observations.db.test.ts",
+    "suite": "test:factory-checks-db"
+  },
+  "lib/live/groups.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Read group participants and bot groups with workspace membership checks before publishing live updates.",
+    "test": "lib/live/groups.db.test.ts",
+    "suite": "test:live-db"
+  },
+  "lib/live/publish.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Run live notifications after the enclosing database transaction commits and discard rolled-back notifications.",
+    "test": "lib/live/lists.db.test.ts",
+    "suite": "test:live-db"
+  },
+  "lib/factory/check-start-recovery.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Classify blocked check attempts under task and run locks and verify queued replacements against the original check.",
+    "test": "lib/factory/profile-dispatch.db.test.ts",
+    "suite": "test:factory-checks-db"
+  },
+  "lib/api-auth.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Use the installation's session store for fresh human workspace reads and keep delegated tokens scoped to their own workspace.",
+    "test": "tests/personal-access-token-api.db.test.ts",
+    "suite": "test:pat-api-db"
+  },
+  "lib/http-security.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The GitHub link and loopback confirmation require a human session and same-origin browser writes on this installation.",
+    "test": "tests/github-connect-intent.db.test.ts",
+    "suite": "test:github-connections-db"
+  },
+  "lib/factory/task-view.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Read Factory activity and execution from an authorized task snapshot and exclude attempts outside the requesting token's workspace.",
+    "test": "lib/factory/activity.db.test.ts",
+    "suite": "test:factory-activity-db"
+  },
+  "lib/factory/task-view-route.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Serve private Factory activity and execution views under the caller's workspace lease with live scope metadata on success.",
+    "test": "tests/factory-activity-http.db.test.ts",
+    "suite": "test:factory-activity-http-db"
   }
 }

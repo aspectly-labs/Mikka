@@ -12,9 +12,9 @@ const PAGES = 5
  * Bot was invited to), for a person who is a member of that installation; null when they are not, or nothing is installed.
  * Slack itself unreachable throws.
  */
-export async function slackInstallationChannels(app: string, owner: string, workspace: string, send: typeof fetch = fetch): Promise<SlackChannelOption[] | null> {
+export async function slackInstallationChannels(app: string, owner: string, workspace: string, send: typeof fetch = fetch, team?: string): Promise<SlackChannelOption[] | null> {
   let token: string
-  try { token = await installationCredential(pool, { app, owner, workspace }, { settings: true }) }
+  try { token = await installationCredential(pool, { app, owner, workspace, team }, { settings: true }) }
   catch (error) { if (error instanceof Error && error.message === 'slackInstallNotAuthorized') return null; throw error }
   const channels: SlackChannelOption[] = []
   let cursor = ''

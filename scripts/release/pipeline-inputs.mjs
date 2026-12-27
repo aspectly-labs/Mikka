@@ -235,6 +235,17 @@ export async function priorDeployment(api, currentRun, selectedRun, target = 'st
     const isCurrent = String(latest.id) === String(currentRun)
     if (!isCurrent && latest.status !== 'completed') continue
     assert.ok(Number.isSafeInteger(latest.run_attempt) && latest.run_attempt > 0, 'pipeline_deployment_attempt_required')
+    if (!selectedRun && !isCurrent && found && latest.run_attempt === 1) {
+      const updated = githubRunTime(latest.updated_at)
+      const started = githubRunTime(latest.run_started_at)
+      // A completed first attempt last updated before the verified Deploy step began
+      // cannot contain a newer or overlapping writer. Reruns still need per-attempt evidence.
+      if (updated >= started && updated < foundInterval.start) {
+        checkedRunScope(latest, deployment)
+        checkedRunMetadata(latest, { successful: false })
+        continue
+      }
+    }
     // Re-running only failed jobs does not erase an earlier writer. Search
     // every earlier completed attempt, including this run's previous attempt.
     // A fresh selection failure must never hide a partial deployment.
@@ -360,6 +371,13 @@ const attemptStart = run => {
   const at = Date.parse(run.run_started_at ?? '')
   assert.ok(Number.isFinite(at), 'pipeline_deployment_start_required')
   return at
+}
+
+const githubRunTime = value => {
+  const at = typeof value === 'string' ? Date.parse(value) : NaN
+  if (!Number.isFinite(at)) return NaN
+  const iso = new Date(at).toISOString()
+  return value === iso || value === iso.replace(/\.000Z$/, 'Z') ? at : NaN
 }
 
 const deploymentInterval = step => {
@@ -516,7 +534,14 @@ async function daemonFloorReached(api, sourceCommit, npmLatest) {
   const file = await api(`${repository}/contents/${daemonFloorPath}?ref=${sourceCommit}`)
   const text = file?.encoding === 'base64' ? Buffer.from(String(file.content ?? ''), 'base64').toString('utf8') : ''
   // Only a real declaration at the start of a line counts; a commented-out or quoted copy does not.
-  const floor = /^export const MIN_DAEMON_VERSION = '([0-9.]+)'$/m.exec(text)?.[1]
+  let floor = /^export const MIN_DAEMON_VERSION = '([0-9.]+)'$/m.exec(text)?.[1]
+  if (!floor && /^export const MIN_DAEMON_VERSION = minDaemonVersion$/m.test(text)
+      && /import\s*\{[^}]*\bMIN_DAEMON_VERSION\s+as\s+minDaemonVersion\b[^}]*\}\s*from\s*['"]\.\/version-constants\.mjs['"]/.test(text)) {
+    const constantsPath = 'packages/protocol/src/version-constants.mjs'
+    const constantsFile = await api(`${repository}/contents/${constantsPath}?ref=${sourceCommit}`)
+    const constantsText = constantsFile?.encoding === 'base64' ? Buffer.from(String(constantsFile.content ?? ''), 'base64').toString('utf8') : ''
+    floor = /^export const MIN_DAEMON_VERSION = '([0-9.]+)'$/m.exec(constantsText)?.[1]
+  }
   assert.match(floor ?? '', plainVersion, 'pipeline_daemon_floor_unreadable')
   const latest = await npmLatest()
   // An unreadable registry (npmLatestDaemon returns undefined) refuses exactly like a version behind the floor.

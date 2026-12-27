@@ -10,6 +10,8 @@ import * as deviceProtocol from '@mikka/protocol/device'
 import * as harnessProtocol from '@mikka/protocol/harness'
 import * as policySnapshotProtocol from '@mikka/protocol/policy-snapshot'
 import * as repositoryProtocol from '@mikka/protocol/repository'
+import * as runProtocol from '@mikka/protocol/run'
+import * as slashCommandsProtocol from '@mikka/protocol/slash-commands'
 import * as subscriptionProtocol from '@mikka/protocol/subscription'
 import * as taskSecretsProtocol from '@mikka/protocol/task-secrets'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
@@ -39,7 +41,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const projectLease={active:false,guards:0,releases:0}
   const resourceFenceChecks:boolean[]=[]
   const workspaceIds=['bot-workspace','task-workspace']
-  const run={id:'run',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:1,agentDefinition:undefined as {agentProfile?:unknown}|undefined}
+  const run={id:'run',threadId:'thread',userId:'owner',workspaceId:'task-workspace' as string|null,issueId:'issue',agentId:'agent',deviceRepoId:'repo',deviceId:'device',deviceTokenId:null as string|null,status:'queued',kind:'implement',baseBranch:'frozen-sha',prompt:'frozen task',attempt:1,agentDefinition:undefined as {agentProfile?:unknown}|undefined}
   const agent={id:'agent',userId:'owner',harness:'codex'},repo={id:'repo',userId:'owner',deviceId:'device',repoPath:'v2/github.com/mikka-ci/benchmark-claim',remoteUrl:'https://github.com/mikka-ci/benchmark-claim.git',verifyCommand:'mutable-repo-command'}
   const selections=[run,agent,repo]
   // This benchmark fixture has no Profile. Real Profile admission and native
@@ -89,6 +91,8 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@mikka/protocol/harness':harnessProtocol,
     '@mikka/protocol/daemon':daemonProtocol,
     '@mikka/protocol/repository':repositoryProtocol,
+    '@mikka/protocol/run':runProtocol,
+    '@mikka/protocol/slash-commands':slashCommandsProtocol,
     '@mikka/protocol/subscription':subscriptionProtocol,
     '@mikka/protocol/task-secrets':taskSecretsProtocol,
     '@mikka/protocol/policy-snapshot':policySnapshotProtocol,
@@ -140,14 +144,19 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/app-tools-server':{runAppToolkits:async()=>[]},
     '@/lib/run-leases':{failRunForDaemonUpgrade:async()=>{throw Error('The fixture advertises its supported claim protocol')},failQueuedSubscriptionRuntime:async()=>{throw Error('A benchmark without subscriptions must not fail a subscription runtime')}},'@/lib/daemon-release':{daemonTooOld:()=>false},'@/lib/run-retry':{},
     '@/lib/thread-continuation':{continuationFollowUp:()=>null},
+    '@/lib/thread-goal-device':{
+      acceptsClaudeGoal:()=>assert.fail('Benchmark claims in this fixture do not use Claude Goal'),
+      matchesClaudeGoalModel:()=>assert.fail('Benchmark claims in this fixture do not use Claude Goal'),
+    },
     '@/lib/run-completion-effects':{afterRunEnded:async()=>{calls.push('runEnded');return 0}},
     '@/lib/factory/profile-admission':{AgentProfileAdmissionError:class extends Error {},refreshProfileQuota:async()=>{}},
-    '@/lib/factory/profile-native-session':{profileNativeSessionMatches:(before:{agentProfile?:unknown}|null|undefined,after:{agentProfile?:unknown}|null|undefined)=>{
-      assertNoProfile(before);assertNoProfile(after);return true
-    }},
     '@/lib/factory/runtime':{guardFactoryClaim:async()=>{calls.push('guard');if(stopped)throw new FactoryError('stopped');return {preserveQuestionWorktree:true}}},
     '@mikka/protocol/agent-policy':{defaultRunPolicy},
     '@/lib/computer/local-authority':{localComputerAuthority:async()=>null},
+    '@/lib/computer/claim-continuation':{
+      readClaimContinuation:()=>{assert.ok(!('continuesRunId' in run));return {}},
+      readClaimRetry:()=>{assert.ok(!('retryOf' in run));return {}},
+    },
     '@/lib/computer/claim':{claimLocalRun:async(_pool:unknown,_runId:string,_deviceId:string,_lease:Date,_subscription:unknown,guard:(tx:object)=>Promise<boolean>,after:(tx:object)=>Promise<void>)=>{
       assert.equal(projectLease.active,true)
       assertNoProfile(run.agentDefinition)
@@ -177,12 +186,12 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
     '@/lib/model-gateway/token':{mintGatewayToken:async()=>({token:'mkg_'+'a'.repeat(43)})},
     // The real switch, read against this fixture's environment rather than the test process's.
     '@/lib/deployment-switches':{deploymentSwitch:(name:DeploymentSwitch)=>deploymentSwitch(name,env)},
+    '@/lib/eve/subscription-release':{eveEventSubscriptionsEnabled:()=>false},
     '@/lib/env/server':{runtimeEnv:()=>env,readEnv:(name:string)=>(env as Record<string,string|undefined>)[name],envString:(name:string)=>(env as Record<string,string|undefined>)[name]?.trim()||undefined},
     '@/lib/computer/native-run-binding':{nativeRunBinding:async()=>({id:'subscription',ownerId:'owner',consumerId:'agent',workspaceId:'task-workspace',modelId:'native-default',route:'codex_cli'})},
-    '@/lib/personal-policy':{sharedNativeBinding:async()=>null},
+    '@/lib/tenant-data/thread-bindings':{standaloneRunBound:()=>assert.fail('Benchmark claims require a task')},
     // The benchmark device holds its gateway session; the claim checks it inside the transaction.
     '@/lib/device-session':{deviceSessionHeld:async()=>true},
-    '@/lib/secrets/flag':{byoE2BKeyEnabled:()=>false},
     '@/lib/secrets/runtime':{
       taskSecretInjection:async(workspaceId:string|null,repository:string|null,runtimeEnv:unknown,executor:unknown,ownerId:string)=>{
         assert.equal(projectLease.active,true)
@@ -196,7 +205,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
       remoteRepositoryRef:()=>null,
     },
     '@/lib/secrets/task-access':{issueTaskSecretAccess},
-    '@/lib/run-chain':{readRunChain:async()=>null},
+    '@/lib/threads/read':{readThreadRootRunId:async()=>run.id},
     '@/lib/execution-identity':{executionMembersActive:async()=>{throw Error('This benchmark fixture has no frozen workspace Secret authority')}},
     '@/lib/personal-mailbox-config':{personalMailboxEnabled:()=>false},
     '@/lib/factory/questions/continuation-delivery-context':questionDeliveryContext,

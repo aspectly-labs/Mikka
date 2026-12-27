@@ -43,7 +43,7 @@ export function taskSecretsChanged(files) {
     || ['lib/db/secrets-schema.ts', 'lib/run-claim-response.ts', 'app/api/secrets/delivery/route.ts',
       'app/v1/task-secrets/[runId]/route.ts', 'app/v1/devices/[deviceId]/heartbeat/route.ts',
       'app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts', 'packages/daemon/src/task-secret-bridge.ts',
-      'packages/daemon/src/task-env.ts', 'packages/protocol/src/task-secrets.ts', 'packages/protocol/src/device.ts',
+      'packages/protocol/src/task-env.ts', 'packages/protocol/src/task-secrets.ts', 'packages/protocol/src/device.ts',
       '.github/workflows/task-secret-acceptance.yml'].includes(file)
     || /^scripts\/acceptance\/task-secrets(?:-[a-z-]+)?(?:\.test)?\.mjs$/.test(file))
 }

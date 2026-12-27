@@ -42,7 +42,7 @@ export class SubscriptionWorkflowModel implements V4Model {
     const startedAt = Date.now()
     const { resolveSubscriptionWorkflowModel } = await import('./subscription-workflow-model-runtime')
     const { promptPrefix, stepIdentity, timedModelStream } = await import('./model-call-timing')
-    const { SubscriptionCallTiming, withSubscriptionTiming } = await import('../packages/daemon/src/subscription-worker-timing')
+    const { SubscriptionCallTiming, withSubscriptionTiming } = await import('./subscription-worker-timing')
     let requestedAt = Date.now()
     const subscriptionTiming = new SubscriptionCallTiming()
     // Claude gets its provider breakpoints. Supported Codex subscriptions keep

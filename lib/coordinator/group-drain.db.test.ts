@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { dbUrl, seedAgent, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { hostedBillingScope } from '../abuse/context'
 import { handleGroup } from '../group-conversations-store'
 
 test('draining a group looks up its workspace once and bills each message to its sender', { skip: !dbUrl }, async t => {
+  await ownLiveRuntime(t)
   const { pool } = await import('../db')
   const { workspacePool } = await import('../workspace-db')
   t.after(async () => { await Promise.all([pool.end(), workspacePool.end()]) })

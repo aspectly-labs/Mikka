@@ -4,6 +4,14 @@ import { lostRunOutcome, MAX_RUN_ATTEMPTS, pickTakeover, remoteKey, retryNote, r
 
 const run = { attempt: 1, stopRequestedAt: null, issueId: 'issue-1', deviceRepoId: 'repo-1' }
 
+test('a lost native Claude Goal cannot become an ordinary retry', () => {
+  const agentDefinition = { harness: 'claude_code', followUpControl: { kind: 'slash', name: 'goal' } }
+  assert.deepEqual(lostRunOutcome({ ...run, agentDefinition }), {
+    kind: 'failed', error: 'The Goal stopped when its device disconnected.',
+  })
+  assert.deepEqual(lostRunOutcome({ ...run, agentDefinition, stopRequestedAt: new Date() }), { kind: 'stopped' })
+})
+
 test('a run that lost its device is queued again as the next attempt', () => {
   assert.deepEqual(lostRunOutcome(run), { kind: 'retry', attempt: 2 })
   assert.deepEqual(lostRunOutcome({ ...run, attempt: MAX_RUN_ATTEMPTS - 1 }), { kind: 'retry', attempt: MAX_RUN_ATTEMPTS })

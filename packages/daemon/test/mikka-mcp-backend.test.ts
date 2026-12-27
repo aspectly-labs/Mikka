@@ -127,9 +127,29 @@ it('keeps every canonical field identical through the real stdio and official SD
   const actual = await client.listTools()
   expect(actual.tools).toEqual(old.result!.tools)
   expect(actual.tools.map((tool: { name: string }) => tool.name)).toEqual(['submit', 'request_help', 'ask_human', 'report_blocked',
-    'record_decision', 'pr_status', 'delegate_subagent', 'switch_repository', 'submit_capture', 'verify_command', 'inspect_artifact', 'inspect_repository'])
+    'record_decision', 'pr_status', 'delegate_subagent', 'watch_pr', 'stop_pr_watch', 'switch_repository', 'submit_capture', 'verify_command', 'inspect_artifact', 'inspect_repository'])
   await backend.bind(f.config, authority())
   expect((await client.listTools()).tools).toEqual(actual.tools)
+  expect(existsSync(f.config.handoffFile)).toBe(false)
+})
+
+it('forwards each PR subscription tool to the bound endpoint through both native transports', async () => {
+  const api = await httpServer(), f = fixture()
+  const config = { ...f.config, decisionUrl: api.url }
+  const pipe = await stdio(config), backend = prepareMikkaMcpBackend(f.profile), client = await sdk(backend)
+  await backend.bind(config, authority())
+  const calls = [
+    { name: 'watch_pr', arguments: { url: 'https://github.com/example/project/pull/7', headSha: 'a'.repeat(40) } },
+    { name: 'stop_pr_watch', arguments: {} },
+  ]
+  for (const params of calls) {
+    const reply = await pipe.request('tools/call', params)
+    expect(reply.result?.isError).not.toBe(true)
+    expect(await client.callTool(params)).toEqual(reply.result)
+  }
+  expect(api.calls).toEqual(calls.flatMap(params => Array.from({ length: 2 }, () => ({
+    authorization: 'Bearer ' + token, method: 'tools/call', params,
+  }))))
   expect(existsSync(f.config.handoffFile)).toBe(false)
 })
 

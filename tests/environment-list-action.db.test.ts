@@ -76,6 +76,8 @@ test('listEnvironments reads only the reader\'s own workspace, for its members',
     { key: 'v2/github.com/acme/mikka', label: 'acme/mikka' },
   ])
   assert.deepEqual(read.availableSecrets, [])
+  const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
+  assert.equal(desktopActionOutputSchemas['environments.listEnvironments']?.safeParse(read).success, true, 'real environment view matches the frozen output schema')
   assert.equal(read.canManage, false)
   assert.ok(!JSON.stringify(read).includes(theirs.id), 'never another workspace\'s Environment')
 

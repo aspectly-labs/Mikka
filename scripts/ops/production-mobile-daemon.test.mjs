@@ -5,7 +5,7 @@ import { attestDeployedTarget } from '../acceptance/deployed-target.mjs'
 import { encode, decode } from '../../lib/desktop-rpc/wire.ts'
 import { runMobileDaemonProof, newEnrollmentCredential } from './production-mobile-daemon.mjs'
 import { CORE_MODE, CORE_WORKFLOW, CORE_ISSUES, attestCoreProduction } from '../acceptance/self-hosted-production-target.mjs'
-import { liveReady } from '../../lib/live/events.ts'
+import { liveReady } from '@mikka/protocol/live'
 import { recoverCoreCleanup } from './production-mobile-daemon-recovery.mjs'
 
 const id = n => '30000000-0000-4000-8000-' + String(n).padStart(12, '0')

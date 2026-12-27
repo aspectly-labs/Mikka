@@ -3,8 +3,8 @@ import { runMayUseCredentialSql } from './personal-policy'
 import { createSnapshotWorkloadTokenCache } from './infisical-workload'
 import type { Pool } from 'pg'
 import { CodedError, logCodedError } from '@mikka/protocol/coded-error'
-import type { CredentialScope } from '../packages/daemon/src/subscription-worker-client'
-import { currentSubscriptionWorkerTiming } from '../packages/daemon/src/subscription-worker-timing'
+import type { CredentialScope } from './subscription-worker-client'
+import { currentSubscriptionWorkerTiming } from './subscription-worker-timing'
 
 // Only an authorized connected row without a published projection may use the
 // existing custody migration. A rejected lookup is never a preparation hint.

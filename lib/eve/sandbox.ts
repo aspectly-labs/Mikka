@@ -48,10 +48,51 @@ export function createPortableScratchProvider(getStore:()=>Promise<ScratchStore>
     },
   }
 }
-export const PortableScratchSandbox=defineSandboxProvider({
-  name:'mikka-just-bash',
-  environment:()=>createPortableScratchProvider(async()=>{
-    const [{pool,withDatabaseClient},{assertEveScope},{scratchStore}]=await Promise.all([import('../db'),import('./scope'),import('./sandbox-store')])
-    return scratchStore(pool,(scope,tx)=>withDatabaseClient(tx,()=>assertEveScope(scope)))
-  }),
+function scratchProvider() {
+  return createPortableScratchProvider(async () => {
+    const [{ pool, withDatabaseClient }, { assertEveScope }, { scratchStore }] = await Promise.all([
+      import('../db'), import('./scope'), import('./sandbox-store'),
+    ])
+    return scratchStore(pool, (scope, tx) => withDatabaseClient(tx, () => assertEveScope(scope)))
+  })
+}
+
+async function factoryProvider(ctx: SandboxSessionContext) {
+  const { eveFactorySessionAuth } = await import('./factory/session')
+  if (!eveFactorySessionAuth(ctx.session.auth.current ?? ctx.session.auth.initiator)) return null
+  return (await import('./factory/sandbox')).createEveFactorySandboxProvider()
+}
+
+type FactoryProvider = ReturnType<typeof import('./factory/sandbox').createEveFactorySandboxProvider>
+type FactoryState = Parameters<FactoryProvider['resume']>[2]
+
+export const PortableScratchSandbox = defineSandboxProvider({
+  name: 'mikka-just-bash',
+  environment() {
+    const scratch = scratchProvider()
+    return {
+      prepare: scratch.prepare,
+      async start(ctx: SandboxSessionContext, options: undefined, artifact: Readonly<Artifact>) {
+        const factory = await factoryProvider(ctx)
+        return factory ? factory.start(ctx, options, { version: 2, kind: 'eve-factory' }) : scratch.start(ctx, options, artifact)
+      },
+      async resume(ctx: SandboxSessionContext, artifact: Readonly<Artifact>, state: Readonly<State | FactoryState>) {
+        if ('runId' in state) {
+          const factory = await factoryProvider(ctx)
+          if (!factory) throw new Error('workspaceAccessDenied')
+          return factory.resume(ctx, { version: 2, kind: 'eve-factory' }, state)
+        }
+        return scratch.resume(ctx, artifact, state)
+      },
+      async onSessionEnd(ctx: SandboxSessionContext, state: Readonly<State | FactoryState> | null, options: SandboxSessionEndOptions) {
+        const factory = await factoryProvider(ctx)
+        if (state && 'runId' in state) {
+          if (!factory) throw new Error('workspaceAccessDenied')
+          return factory.onSessionEnd(ctx, state, options)
+        }
+        if (!state && factory) return factory.onSessionEnd(ctx, null, options)
+        return scratch.onSessionEnd(ctx, state, options)
+      },
+    }
+  },
 })

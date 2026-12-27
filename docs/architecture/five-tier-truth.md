@@ -1,8 +1,8 @@
 # Five-Tier Truth Model & anti-hardcoding gates
 
-**Audience:** Engineers and coding agents adding configuration, pricing, entitlements, model catalogs, host routing, runtime flags, or localized copy across `aspectly-labs/Mikka` and `mikka-hosted-ui`.
+**Audience:** Engineers and coding agents adding configuration, pricing, entitlements, model catalogs, host routing, runtime flags, or localized copy across `aspectly-labs/Mikka` and `aspectly-labs/Mikka-frontend` (sole active frontend as of 2026-12-25; `mikka-hosted-ui` and `MikkaUI` are frozen/deprecated).
 **Scope:** The five truth tiers (T1–T5), the placement decision rule, the six mechanical CI gates (G1–G6) enforced at zero ratchet baselines, and the four-rule semantic lint gate.
-**Out of scope:** Secret values and private deployment inventories (see private `mikka-cloud/AGENTS.md`), visual token rules ([Design System v2](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/design-system.md)), and historical decision snapshots (`docs/design/decisions.md` is frozen pre-2026-11-01 history and is not operating policy).
+**Out of scope:** Secret values and private deployment inventories (see private `mikka-cloud/AGENTS.md`), frontend token and UI SDK rules (`Mikka-frontend/packages/ui/src/theme.css`, `Mikka-frontend/scripts/rules.mjs`; historical [Design System v2](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/design-system.md) is frozen reference), and historical decision snapshots (`docs/design/decisions.md` is frozen pre-2026-11-01 history and is not operating policy).
 
 Start at the [documentation index](../README.md) for general orientation and [7-layer primitive architecture](primitives.md) for the broader executable gate map. When prose and code disagree, the executable gate wins; update this document in the same pull request.
 
@@ -13,7 +13,7 @@ Every value in Mikka belongs to exactly one tier based on what owns it and how i
 | Tier | Truth class | Owning modules & surfaces | Contract & boundary |
 | --- | --- | --- | --- |
 | **T1** | Structural invariants (code) | `lib/primitives/*`, `lib/db/*`, `lib/governance/capabilities.ts` | Protocol codecs, SQL schemas, auth/tenant isolation invariants, state machines, and Zod schemas. Changing these alters system invariants or wire contracts and legitimately requires code review and deployment. |
-| **T2** | Deployment / environment configuration (validated env boundary) | `lib/env/runtime.mjs`, `lib/env/server.ts`, `lib/env/public.ts`, `lib/env/hosts.ts`, `lib/env/hosts-constants.mjs` (re-exported via `lib/env/index.ts`) | Zod-validated typed helpers with explicit `EnvMap` injection so tests never mutate global `process.env`. Zero raw `process.env` reads and zero hardcoded loopback or internal host strings (`127.0.0.1`, `localhost`, `::1`, `[::1]`, `product.internal`) outside `lib/env/**`. |
+| **T2** | Deployment / environment configuration (validated env boundary) | `lib/env/runtime.mjs`, `lib/env/server.ts`, `lib/env/public.ts`, `lib/env/hosts.ts`, `@mikka/protocol/host-constants` (consumed by `lib/env/hosts.ts`) | Zod-validated typed helpers with explicit `EnvMap` injection so tests never mutate global `process.env`. Zero raw `process.env` reads and zero hardcoded loopback or internal host strings (`127.0.0.1`, `localhost`, `::1`, `[::1]`, `product.internal`) outside `lib/env/**`. |
 | **T3** | Authoritative domain & billing catalog (API / provider / DB) | `WorkspaceCapabilities` (`lib/governance/capabilities.ts`, `lib/governance/policy.ts`, `lib/governance/entitlements.ts`, `lib/governance/lease.ts`), live Stripe-backed `BillingCatalog` (`lib/billing/catalog.ts`, `lib/billing/catalog-client.ts`, `GET /api/billing/catalog` in `app/api/billing/catalog/route.ts`), and model catalog (`lib/model-catalog.ts`, `lib/model-catalog-metadata.ts`, `lib/model-catalog-server.ts`, `lib/model-catalog-snapshot.json`, `lib/model-display-name.ts`) | Server-authoritative plans, pricing, machine SKUs, workspace capabilities, and model catalogs. Routes and UI consume semantic capabilities and catalog entries instead of branching on tier names or hardcoding upstream model IDs or prices. |
 | **T4** | Mutable runtime configuration (Remote Config / flags) | `lib/runtime-config/schema.ts`, `lib/runtime-config/adapters.ts`, `lib/runtime-config/index.ts`, generated [`docs/operations/config-contracts.md`](../operations/config-contracts.md) | Registered in `RUNTIME_CONFIG_DEFINITIONS` (`mikka-config-*`) with strict Zod schemas, safe fallbacks, `[startAt, endAt)` time windows, optional `environments` (`production`, `preview`, `local`) scoping, synchronous non-throwing reads, throttled lazy refresh (no background polling), PostHog `/flags?v=2` + KV/DB composite adapters, and production-guarded test overrides (`overrideRuntimeConfig`). |
 | **T5** | Localized presentation copy | `messages/zh-CN.json`, `messages/en.json` (`messages/*.json`) | ICU-parameterized user-facing copy only. Never hardcode currency prices, billing rates, credit conversion ratios, or machine SKU specs in translation strings; supply dynamic values from T2–T4 data via ICU placeholders. |
@@ -46,9 +46,11 @@ All six anti-hardcoding gates run at **zero ratchet baselines**. The historical 
 | **G5** | `mikka/no-hardcoded-hosts` | `scripts/oxlint-plugin-mikka.mjs` (`.oxlintrc.json`), `pnpm lint:code`, `pnpm test:anti-hardcoding` | Bans literal `127.0.0.1`, `localhost`, `::1`, `[::1]`, and `product.internal` in strings, templates, and regexes outside `lib/env/**` and explicit dev-script/test allowlists. |
 | **G6** | Config & capability contract sync | `scripts/config-contract-sync.mjs`, `pnpm check:config-contracts`, `pnpm docs:check` | Validates every `RUNTIME_CONFIG_DEFINITIONS` entry (`key`, unique `mikka-config-*` flag, `owner`, `description`, optional `environments`, strict Zod `schema`, schema-valid `fallback`), enforces 1:1 owner coverage between `workspaceCapabilitiesSchema` and `WORKSPACE_CAPABILITY_OWNERS`, and verifies [`docs/operations/config-contracts.md`](../operations/config-contracts.md) is freshly generated. |
 
-### Companion hosted-UI gates
+### Companion frontend gates
 
-Private `mikka-hosted-ui` enforces matching zero-baseline AST rules across Mikka-owned UI production directories (`components/mikka/**`, `slots/**`, `web/**`, `core/**`, `hooks/**`, `lib/**`, `utils/**`) via `mikka-hosted-ui/scripts/oxlint-plugin-mikka-ui.mjs`:
+Public `aspectly-labs/Mikka-frontend` (sole active frontend as of 2026-12-25) enforces semantic-token-only styling, package dependency boundaries, UI SDK registry provenance, and bundle budgets via `Mikka-frontend/scripts/rules.mjs`, `Mikka-frontend/scripts/policy.mjs`, and `Mikka-frontend/scripts/budget.mjs`, consuming server-authoritative T3/T4 responses through typed `zod/mini` client contracts rather than hardcoding hosts, plans, or model catalogs.
+
+Frozen/deprecated `mikka-hosted-ui` retains its matching zero-baseline AST rules across Mikka-owned overlay directories (`components/mikka/**`, `slots/**`, `web/**`, `core/**`, `hooks/**`, `lib/**`, `utils/**`) via `mikka-hosted-ui/scripts/oxlint-plugin-mikka-ui.mjs` strictly for critical production hotfixes until archival:
 
 - `mikka-ui/no-raw-process-env` (G1)
 - `mikka-ui/no-plan-name-branching` (G3)
@@ -56,7 +58,7 @@ Private `mikka-hosted-ui` enforces matching zero-baseline AST rules across Mikka
 - `mikka-ui/no-hardcoded-hosts` (G5)
 - `mikka-ui/no-hardcoded-pricing-literals` (UI companion to G2 for inline TSX/TS strings)
 
-As-shipped paid-block vendor directories remain untouched under R-90.
+As-shipped paid-block vendor directories in frozen `mikka-hosted-ui` remain untouched until archival.
 
 ## Semantic lint gate
 

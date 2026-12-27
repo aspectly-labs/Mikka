@@ -1,0 +1,8 @@
+{
+  "name": "@mikka/device-gateway",
+  "private": true,
+  "type": "module",
+  "devDependencies": {
+    "@mikka/protocol": "workspace:*"
+  }
+}

@@ -28,7 +28,7 @@ export async function compileTracing(root, revision) {
 }
 
 /** Called after Nitro and Workflow finish their compiled-output hooks. */
-export async function finalizeBuild({ root, output, preset, revision }) {
+export async function finalizeBuild({ root, output, preset, revision, servedWeb }) {
   root = resolve(root); output = resolve(output)
   if (!within(root, output) || output === root) throw new Error('API_OUTPUT_LOCATION_INVALID')
   if (preset !== 'node-server') throw new Error('API_BUILD_PRESET_UNSUPPORTED')
@@ -45,6 +45,10 @@ export async function finalizeBuild({ root, output, preset, revision }) {
   if (evidence.testDeploymentSha && evidence.testDeploymentSha !== revision) throw new Error('API_TEST_BUILD_SHA_MISMATCH')
   if (evidence.target === 'local-fixture' && (envValue('VERCEL') || envValue('VERCEL_ENV'))) throw new Error('FIXTURE_DEPLOYMENT_FORBIDDEN')
   evidence.overlaySha = envValue('MIKKA_UI_OVERLAY_SHA') || null
+  if (servedWeb) {
+    if (evidence.appBuild !== revision || evidence.overlaySha !== servedWeb.overlaySha) throw new Error('API_NIGHTLY_BUILD_IDENTITY_MISMATCH')
+    evidence.servedWeb = servedWeb
+  }
   evidence.deploymentId = configuredDeploymentId() ?? null
   if (envValue('MIKKA_EDITION') === 'cloud' && evidence.overlaySha && evidence.deploymentId) {
     const { buildCloudflareWorld } = await import('../../../scripts/build-cloudflare-world.mjs')

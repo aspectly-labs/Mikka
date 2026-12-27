@@ -1,4 +1,5 @@
 import 'server-only'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { asSchema } from 'ai'
 import { z } from 'zod'
 import type { EveScope } from './scope'
@@ -34,21 +35,11 @@ export interface EveProductGatewayServices {
 }
 
 async function boundedBody(request: Request) {
-  const reader = request.body?.getReader()
-  if (!reader) return null
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      size += chunk.value.length
-      if (size > 512 * 1024) throw new Error('validationGeneric')
-      chunks.push(chunk.value)
-    }
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
-    catch (error) { throw new Error('validationGeneric', { cause: error }) }
-  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
+  if (!request.body) return null
+  const bytes = await boundedBytes(request.body, 512 * 1024)
+  if (!bytes) throw new Error('validationGeneric')
+  try { return JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) as unknown }
+  catch (error) { throw new Error('validationGeneric', { cause: error }) }
 }
 
 /** Product tools must run in the Mikka host's Workflow world, not eve's independent world. */
@@ -112,8 +103,9 @@ const defaultServices: EveProductGatewayServices = {
         const { finishEveTurn } = await import('./settlement')
         return finishEveTurn(scope, input)
       }
-      const { execution, sourceEventId, scheduledRead, taskEventId, entryOrigin } = await productContext(scope, input)
-      const tools = await productTools(scope, execution, sourceEventId, scheduledRead, taskEventId,entryOrigin,
+      const context = await productContext(scope, input)
+      const { execution, sourceEventId } = context
+      const tools = await productTools(scope, context,
         input.operation === 'execute' ? input.webSearchModel : undefined)
       const tool = Object.hasOwn(tools, input.name) ? tools[input.name] : undefined
       if (!tool?.execute) throw new Error('notFound')
@@ -124,6 +116,8 @@ const defaultServices: EveProductGatewayServices = {
       signal.throwIfAborted()
       const { withEveProductAuthority } = await import('../enterprise/execution-authority')
       const output = await withEveProductAuthority(request, { ...input, executionId: execution?.id }, async () => {
+        const { assertEveGoalCanExecute } = await import('./goal-store')
+        await assertEveGoalCanExecute(scope, input)
         const call = { ...scope, sessionId: input.sessionId, turnId: input.turnId, executionId: execution?.id, sourceEventId, name: input.name, input: checked.value, callId: input.callId }
         const { reviewEveProductApproval, executeEveApprovedWrite } = await import('./product-approval')
         if (input.operation === 'approval') return reviewEveProductApproval(call, signal)

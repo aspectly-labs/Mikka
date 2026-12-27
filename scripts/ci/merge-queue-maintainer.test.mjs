@@ -32,6 +32,9 @@ function assertOwnerCanQueue(candidate) {
   }
   assert.deepEqual(candidate.merge_protections_settings?.auto_merge_conditions, ['label = queue'],
     'the queue label is the only auto-merge condition')
+  assert.deepEqual(candidate.commands_restrictions?.queue?.conditions, [{
+    or: ['sender-permission >= write', { and: ['sender = devin-ai-integration[bot]', 'author = devin-ai-integration[bot]'] }],
+  }], 'the Devin bot may queue only its own pull requests without weakening merge conditions')
   assert.equal(candidate.pull_request_rules, undefined, 'use the Mergify queue for automatic merges')
 }
 

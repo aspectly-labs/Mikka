@@ -38,6 +38,27 @@
     "mikka/no-raw-process-env": "error",
     "mikka/no-plan-name-branching": "error",
     "mikka/no-hardcoded-model-ids": "error",
-    "mikka/no-hardcoded-hosts": "error"
+    "mikka/no-hardcoded-hosts": "error",
+    "mikka/require-suppression-reason": "error",
+    "mikka/no-retired-module-import": [
+      "error",
+      {
+        "baselinePath": "scripts/retired-module-import-baseline.json"
+      }
+    ],
+    "mikka/no-direct-low-level-client": [
+      "error",
+      {
+        "baselinePath": "scripts/l5-direct-client-baseline.json"
+      }
+    ],
+    "mikka/no-handrolled-primitive-or-shim": [
+      "error",
+      {
+        "baselinePath": "scripts/l5-anti-handroll-baseline.json"
+      }
+    ],
+    "mikka/no-test-timeout-or-unreasoned-skip": "error",
+    "mikka/no-raw-mcp-registration": "error"
   }
 }

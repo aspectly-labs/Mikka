@@ -183,3 +183,15 @@ test('both membership fences receive the same owned APP executor and a changed p
   assert.deepEqual(f.releases,[undefined])
  }
 })
+
+test('unconfirmed commit errors preserve the underlying COMMIT failure as cause', async () => {
+  const commitFailure = Object.assign(new Error('synthetic connection drop during commit'), { code: '57P01' })
+  const f = fixture(async statement => {
+    if (statement === 'COMMIT') throw commitFailure
+    return { rows: [] }
+  })
+  await assert.rejects(
+    writeTransaction(f.pool, async tx => { await tx.query('SELECT 1'); return 'ok' }),
+    (error: unknown) => error instanceof MailboxError && error.message === 'writeCommitUnconfirmed' && error.cause === commitFailure,
+  )
+})

@@ -129,7 +129,15 @@ const DELEGATE_SUBAGENT_TOOL = {
     requestKey: { type: 'string', minLength: 1, maxLength: 140, description: 'Idempotency key; a retry of this same call must reuse it.' },
   }, required: ['task', 'requestKey'], additionalProperties: false },
 }
-const WORKER_PROXY_TOOLS = new Set([PR_STATUS_TOOL.name, DELEGATE_SUBAGENT_TOOL.name])
+const PR_WATCH_TOOLS = [
+  { name: 'watch_pr', description: 'Watch CI and reviews for the PR opened by this thread. Continue other work while checks run.',
+    inputSchema: { type: 'object', properties: { url: { type: 'string', format: 'uri' }, headSha: { type: 'string', pattern: '^[a-fA-F0-9]{40}$' } },
+      required: ['url', 'headSha'], additionalProperties: false } },
+  { name: 'stop_pr_watch', description: 'Stop automatic CI and review delivery to this thread.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false } },
+]
+const PR_WATCH_NAMES = new Set(PR_WATCH_TOOLS.map(tool => tool.name))
+const WORKER_PROXY_TOOLS = new Set([PR_STATUS_TOOL.name, DELEGATE_SUBAGENT_TOOL.name, ...PR_WATCH_NAMES])
 
 const stringArray = { type: "array", items: { type: "string" } }
 
@@ -235,6 +243,7 @@ const TOOLS = [
           ...stringArray,
           description: "Questions a human should look at.",
         },
+        awaitingCi: { type: 'string', format: 'uuid', description: 'Active subscription receipt from watch_pr when this Run finished its local work and is waiting for CI.' },
         spec: SPEC_SCHEMA,
         split: SPLIT_SCHEMA,
         previewDatabaseBranch: { type: "string", description: "Name of the preview database branch you actually created or used; omit when none." },
@@ -409,7 +418,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
     let response
     try {
       response = await fetch(decisionMcpUrl, {
-        method: 'POST', redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(20_000)]),
+        method: 'POST', redirect: 'error', signal: AbortSignal.any([lifetime.signal, AbortSignal.timeout(PR_WATCH_NAMES.has(params?.name) ? 90_000 : 20_000)]),
         headers: { authorization: 'Bearer ' + decisionMcpToken, 'content-type': 'application/json', accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2025-06-18',
           ...(decisionTraceparent ? { traceparent: decisionTraceparent } : {}) },
         body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
@@ -839,6 +848,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       ...(typeof args.blockedOn === "string"
         ? { blockedOn: args.blockedOn }
         : {}),
+      ...(kind === 'submit' && typeof args.awaitingCi === 'string' ? { awaitingCi: args.awaitingCi } : {}),
       ...(plan ? { plan } : {}),
       // Kept as sent; the daemon validates and trims each entry.
       ...(typeof args.previewDatabaseBranch === "string" ? { previewDatabaseBranch: args.previewDatabaseBranch } : {}),
@@ -882,6 +892,9 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
         if (decisionMcpAvailable && params?.name === PR_STATUS_TOOL.name) {
           return reply(id, await workerCall(PR_STATUS_TOOL.name, params.arguments ?? {},
             'Pull request status could not be read from Mikka. The run may have no server-issued delivery yet; unknown is not a passing state.'))
+        }
+        if (decisionMcpAvailable && PR_WATCH_NAMES.has(params?.name)) {
+          return reply(id, await workerCall(params.name, params.arguments ?? {}, 'The pull request subscription could not be updated.'))
         }
         if (decisionMcpAvailable && params?.name === DELEGATE_SUBAGENT_TOOL.name) {
           return reply(id, await workerCall(DELEGATE_SUBAGENT_TOOL.name, params.arguments ?? {},
@@ -942,7 +955,7 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
 
   function readTools() {
     return decisionTools().then(decisions => structuredClone([
-      ...TOOLS, ...decisions, ...(decisionMcpAvailable && preparedDecisionCatalogue !== undefined ? [PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL] : []),
+      ...TOOLS, ...decisions, ...(decisionMcpAvailable && preparedDecisionCatalogue !== undefined ? [PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS] : []),
       ...(repositoryRoot ? [REPOSITORY_TOOL] : []),
       ...(profileSkillsDir ? [LOAD_SKILL_TOOL] : []),
       ...(capturesDir ? [CAPTURE_TOOL] : []), ...(factoryVerify ? [VERIFY_TOOL] : []),
@@ -988,7 +1001,7 @@ export function mikkaMcpToolCatalogue({
   factoryVerify = false, artifactInspection = false, profileSkills = false,
 } = {}) {
   return structuredClone([
-    ...TOOLS, ...(decisionCatalogue === undefined ? [] : [readPreparedDecisionCatalogue(decisionCatalogue), PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL]),
+    ...TOOLS, ...(decisionCatalogue === undefined ? [] : [readPreparedDecisionCatalogue(decisionCatalogue), PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS]),
     ...(repositorySelection ? [REPOSITORY_TOOL] : []), ...(captures ? [CAPTURE_TOOL] : []),
     ...(factoryVerify ? [VERIFY_TOOL] : []), ...(artifactInspection ? [ARTIFACT_TOOL, INSPECT_REPOSITORY_TOOL] : []),
     ...(profileSkills ? [LOAD_SKILL_TOOL] : []),

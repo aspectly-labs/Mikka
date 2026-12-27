@@ -4,6 +4,7 @@ import { internalEveHeaders } from './auth'
 import { assertEveScope, type EveScope } from './scope'
 import { resolveEveServerEndpoint } from '../env/hosts'
 import { requestBudgetSignal } from '../request-budget'
+import type { EveEventDelivery } from './submission'
 
 export function eveInternalOrigin() {
   return resolveEveServerEndpoint()
@@ -37,5 +38,5 @@ export async function sendEveEvent(scope: EveScope, eventId: string, budget: Eve
     body: JSON.stringify({ eventId }), signal,
   })
   if (!response.ok) throw new Error('coordinatorUnavailable')
-  return await response.json() as { sessionId: string; deliveryId: string }
+  return await response.json() as EveEventDelivery
 }

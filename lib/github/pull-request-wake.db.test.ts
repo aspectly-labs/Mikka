@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { startGitHubAccessHttp } from '../../tests/fakes/github-access-http.mjs'
 import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
@@ -12,7 +13,10 @@ test('an undecided GitHub conflict uses bounded workflow retries and the existin
   const { id: workspaceId } = await seedWorkspace(database, owner, [{ userId: owner, role: 'admin' }])
   const issueId = await seedIssue(database, owner, workspaceId)
   const agentId = await seedAgent(database, owner)
-  const runId = await seedRun(database, { userId: owner, agentId, issueId, workspaceId, status: 'running' })
+  const { createThread } = await import('../threads/store')
+  const { id: threadId } = await createThread(drizzle(database), { ownerId: owner, workspaceId, issueId })
+  const work = { userId: owner, agentId, issueId, workspaceId, threadId }
+  const runId = await seedRun(database, { ...work, status: 'running' })
   const number = 7, repository = 'fixture/' + randomUUID(), repositoryId = 91, installationId = 11
   const head = 'b'.repeat(40), before = 'a'.repeat(40), url = `https://github.com/${repository}/pull/${number}`
   await database.query(`INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
@@ -114,4 +118,18 @@ test('an undecided GitHub conflict uses bounded workflow retries and the existin
   await scheduled.shift()!()
   assert.equal(checks, beforeStale + 1, 'a stale publication head cannot reach another provider check')
   assert.equal(await messageCount(), 1)
+
+  await database.query('UPDATE agent_runs SET status=$2,"finishedAt"=now() WHERE id=$1', [runId, 'succeeded'])
+  const goalRunId = await seedRun(database, { ...work, continuesRunId: runId, status: 'stopped', stopReason: 'goal_stopped', finishedAt: new Date() })
+  await database.query(`UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1`,
+    [goalRunId, { harness: 'codex', codexGoal: { id: randomUUID(), runId: goalRunId, objective: 'Verify the fixture.', tokenBudget: 1_000 } }])
+  await database.query(`UPDATE run_publications SET "pullRequest"="pullRequest"||jsonb_build_object('headSha',$2::text) WHERE "runId"=$1`, [runId, before])
+  pendingChecks = 0
+  const blockedDelivery = randomUUID()
+  for (let repeat = 0; repeat < 2; repeat += 1) {
+    assert.equal((await send(blockedDelivery)).status, 202)
+    assert.equal(scheduled.length, 0)
+  }
+  assert.equal((await database.query('SELECT count(*)::int AS total FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2', [owner, issueId])).rows[0].total, 2)
+  assert.equal(await messageCount(), 1, 'an older PR cannot restart the Goal as ordinary execution')
 })

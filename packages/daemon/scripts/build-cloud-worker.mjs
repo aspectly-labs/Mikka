@@ -6,7 +6,7 @@ import { copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
-import { WORKER_BOOTSTRAP_BROKER_SOURCE } from '../src/cloud-bootstrap-broker.mjs'
+import { WORKER_BOOTSTRAP_BROKER_SOURCE } from '@mikka/protocol/node-cloud-bootstrap-broker'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 // SDKs with native binaries/relative runtime assets stay installed. Bundle

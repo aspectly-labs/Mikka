@@ -52,7 +52,7 @@ test('eve scheduled turns retain the persisted read-only authority and original 
       await pool.query(await readFile(new URL('../../drizzle/20261112030200_eve_settlements.sql', import.meta.url), 'utf8'))
       const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
       const { turnRequest } = await import('./runtime')
-      const { default: hook } = await import('../../apps/eve/agent/hooks/product')
+      const { default: hook } = await import('@mikka/eve/agent/hooks/product')
       const { handleEveProductRequest } = await import('./product-gateway')
       const { emptySessionView } = await import('eve/events')
       const { scopeAuth, registerSession } = await import('./scope')

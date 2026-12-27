@@ -1,4 +1,4 @@
-import { withTaskEnv } from './task-env'
+import { withTaskEnv } from '@mikka/protocol/task-env'
 // One `git worktree` per run under the daemon's data dir (R4, R11, R12).
 // Local callers pass daemon-owned clone caches, never user checkouts.
 import {
@@ -12,7 +12,7 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs"
-import { lstat, readFile, readdir, rm } from "node:fs/promises"
+import { lstat, readdir, rm } from "node:fs/promises"
 import { dirname, isAbsolute, join, relative, resolve } from "node:path"
 
 import { execa } from "execa"
@@ -22,7 +22,7 @@ import { assertBranchName, worktreeGitDir } from "./agents/publish"
 import { buildChildEnv } from "./env"
 import { assertSafeId } from "./ids"
 import type { SetupRecipe } from "./server-link"
-import { recordTaskArchiveBase, restoreTaskArchive } from './task-workspace-archive.mjs'
+import { recordTaskArchiveBase, restoreTaskArchive } from '@mikka/protocol/node-task-workspace-archive'
 
 /** Repo-root file listing gitignored local files to copy into fresh worktrees (Claude Code / Orca convention). */
 export const WORKTREE_INCLUDE_FILE = ".worktreeinclude"

@@ -12,9 +12,9 @@ import { runAssignmentSchema } from '@mikka/protocol'
 import { remoteKey } from '@mikka/protocol/repository'
 import { workspaceReadReceipt, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
 import { checkpointReviewEvidence, type DiffSnapshot } from '@mikka/protocol/coding-workspace-review'
-import { takeCheckpoint } from '../../../packages/daemon/src/agents/checkpoint'
-import { readWorkspaceDiffReceipt } from '../../../packages/daemon/src/coding-workspace/diff'
-import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
+import { takeCheckpoint } from '@mikka/daemon/checkpoint'
+import { readWorkspaceDiffReceipt } from '@mikka/daemon/coding-workspace-diff'
+import type { JournalEntry } from '@mikka/daemon/journal'
 import { orderMigrations } from '../../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../../tests/support/drop-test-database'
@@ -274,7 +274,7 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       }, mask), { live: f.identity })
     }
     async function sourceHints(ids: string[], userId = owner.id) {
-      const visibility = await issueVisibility(userId, false, undefined, db, { onlyIssueIds: ids, withIdentifierTeams: true })
+      const visibility = await issueVisibility(userId)
       const rows = await db.select({ id: issues.id, codingReview: taskReviewSourceHint }).from(issues)
         .where(and(inArray(issues.id, ids), visibility.predicate))
       return new Map(rows.map(row => [row.id, row.codingReview]))
@@ -536,7 +536,7 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       const { auth } = await import('../../auth')
       const { actAs } = await import('../../acting-user')
       const { enterprisePrincipal } = await import('../../enterprise/principal')
-      const { chatViewState } = await import('../../coordinator/store')
+      const { chatView } = await import('../../coordinator/store')
       const { pollCoordinatorChat } = await import('../../../app/actions/coordinator')
       const { ActionFailureError } = await import('../../action-error')
       const { WorkspaceError } = await import('../../workspace-error')
@@ -565,7 +565,7 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
           const known = initial.version
           const held = { ...initial.continuation, sourceIds: Object.keys(initial.sources), artifactIds: [] }
           const invoke = () => request(async () => name === 'chat view'
-            ? await chatViewState(member.id, 200, botId)
+            ? await chatView(member.id, 200, botId)
             : name === 'full poll' ? await pollCoordinatorChat(botId) : await pollCoordinatorChat(botId, known, held))
           const control = await invoke()
           if (name === 'unchanged poll') assert.ok('unchanged' in control && control.unchanged)

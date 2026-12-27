@@ -15,7 +15,7 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context)
 } })
 const { DeviceSession } = await import('../src/session.ts')
-const { deviceGatewayTicket } = await import('../../../lib/device-gateway-ticket.ts')
+const { deviceGatewayTicket } = await import('@mikka/protocol/device-gateway')
 const { DEVICE_GATEWAY_UPDATE_REQUIRED_CODE, DEVICE_SESSION_CLOSE_GRACE_MS } = await import('../src/session-report.ts')
 
 const secret = 'isolated-session-test-secret'

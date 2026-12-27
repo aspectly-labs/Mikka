@@ -25,7 +25,7 @@ import { handleFactoryApproval } from '../factory/approval-http'
 import { insertRunOnce } from '../run-dispatch'
 import { assertFactoryTransaction, factoryDispatchDatabase } from '../factory/transaction'
 import { digest } from './contract'
-import { verifySkillAssignment } from '../../packages/daemon/src/agents/skill-artifact'
+import { verifySkillAssignment } from '@mikka/protocol/node-skill-artifact'
 
 // Explicit test-only training evaluator fixture; no model evaluation or production acceptance claim.
 const qualityProvider: FailureQualityProvider = async (_tx, _userId, sources) => ({
@@ -43,6 +43,7 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
   await admin.query(`CREATE SCHEMA "${schema}"`);target.searchParams.set('options',`-c search_path=${schema}`)
   const pool=new Pool({connectionString:target.toString(),max:12})
   const closeWorkspace=await bindFixtureWorkspaceDatabase(pool)
+  t.after(async () => (await import('../builtin-gateway/runtime')).builtinGateway()?.stop())
   t.after(async()=>{await closeWorkspace();await pool.end();await admin.end()})
   const dir=new URL('../../drizzle/',import.meta.url)
   for(const name of orderMigrations((await readdir(dir)).filter(n=>n.endsWith('.sql')))) await pool.query(await readFile(new URL(name,dir),'utf8'))

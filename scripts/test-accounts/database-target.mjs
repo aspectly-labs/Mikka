@@ -1,7 +1,7 @@
 // Pure helpers shared by the test-account harness and the app's auth origin
 // check (lib/auth-config.ts). No database driver or network access here.
 // The local-mode rule itself lives in packages/protocol/src/local-test-mode.ts.
-import { localTestAccountsMode, localTestDatabaseUrl } from '../../packages/protocol/src/local-test-mode.ts'
+import { localTestAccountsMode, localTestDatabaseUrl } from '@mikka/protocol/local-test-mode'
 
 export { localTestAccountsMode }
 

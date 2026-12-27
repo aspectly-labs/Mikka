@@ -7,7 +7,7 @@ const forbidden=()=>{effects++;throw new Error('External effect forbidden in off
 const stub=(path:string,namedExports:Record<string,unknown>)=>mock.module(new URL(path,import.meta.url).href,{namedExports})
 stub('../subscription-runtime.ts',{authorizeSubscriptionWorkspace:forbidden,subscriptionRuntime:forbidden})
 stub('../coordinator/bot-instructions.ts',{botInstructions:forbidden})
-stub('../../workflows/coordinator/tools.ts',{createCoordinatorRegistry:forbidden})
+stub('../../workflows/coordinator/tools.ts',{coordinatorTools:forbidden})
 stub('../eve/evaluation-client.ts',{runEveEvaluation:forbidden})
 stub('../eve/evaluation-store.ts',{createEvaluationBinding:forbidden})
 

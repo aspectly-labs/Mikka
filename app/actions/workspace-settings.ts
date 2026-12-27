@@ -1,5 +1,7 @@
 'use server'
 
+import { getLocale } from '@/lib/intl/i18n-server'
+import { renameGeneratedWorkspace } from '@/lib/workspace-name'
 import { withFreshSession } from '@/lib/fresh-session'
 import { cookies, headers } from '@/lib/server-runtime/headers'
 import type { ActionResult } from '@/lib/action-result'
@@ -17,7 +19,9 @@ const COOKIE = 'mikka-workspace'
 export async function getWorkspaceGeneral(workspaceId?: string): Promise<ActionResult<WorkspaceGeneral & { canEdit: boolean; canTransfer: boolean; personal: boolean }>> {
   return workspaceAction(async () => {
     const actor = await currentWorkspaceActor(workspaceId)
-    return readWorkspaceGeneral(actor.userId, actor.workspaceId)
+    const details = await readWorkspaceGeneral(actor.userId, actor.workspaceId)
+    if (details.personal) details.name = renameGeneratedWorkspace(details.name, await getLocale(), actor.name)?.slice(0, 120) ?? details.name
+    return details
   })
 }
 

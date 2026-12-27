@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import test from 'node:test'
-import { configuredResourcePriceIds, defaultResourcePriceId, stripeConfig, stripeForm, stripePost, StripeRequestError, verifyStripeSignature } from './stripe'
+import { configuredResourcePriceIds, defaultResourcePriceId, stripeConfig, stripePost, StripeRequestError, verifyStripeSignature } from './stripe'
 import { resourcePrice, subscriptionEntitlement } from './resource-plan'
 import { purchasedGrantExpiresAt } from './points'
 
-test('config is null without a key; form encoding nests the way Stripe expects', () => {
+test('config is null without a key; form encoding nests the way Stripe expects', async () => {
   assert.equal(stripeConfig({}), null)
   assert.equal(stripeConfig({ STRIPE_SECRET_KEY: 'sk_test_x' }), null)
   assert.deepEqual(stripeConfig({ MIKKA_EDITION: 'cloud', STRIPE_SECRET_KEY: 'sk_test_x', STRIPE_TEAM_PRICE_ID: 'price_1' }), { secretKey: 'sk_test_x', teamPriceId: 'price_1', resourcePriceId: null, webhookSecret: null })
@@ -29,7 +29,10 @@ test('config is null without a key; form encoding nests the way Stripe expects',
     configuredResourcePriceIds({ proResourcePriceId: 'price_same', resourcePriceId: 'price_same', enterpriseResourcePriceId: 'price_ent' }),
     ['price_same', 'price_ent'],
   )
-  assert.deepEqual(stripeForm({ mode: 'subscription', line_items: [{ price: 'p', quantity: 2 }], metadata: { workspaceId: 'w' }, skip: undefined }),
+  let body = ''
+  const capture = (async (_url: string, init: RequestInit) => { body = String(init.body ?? ''); return new Response('{}') }) as unknown as typeof fetch
+  await stripePost({ secretKey: 'sk_test_x', teamPriceId: null, webhookSecret: null }, 'checkout/sessions', { mode: 'subscription', line_items: [{ price: 'p', quantity: 2 }], metadata: { workspaceId: 'w' }, skip: undefined }, capture)
+  assert.deepEqual(body.split('&'),
     ['mode=subscription', 'line_items%5B0%5D%5Bprice%5D=p', 'line_items%5B0%5D%5Bquantity%5D=2', 'metadata%5BworkspaceId%5D=w'])
 })
 
@@ -46,6 +49,22 @@ test('a resource price requires configured identity and explicit resource metada
   assert.throws(() => resourcePrice({ ...price, active: false }, price.id))
   assert.equal(resourcePrice({ ...price, active: false }, price.id, { requireActive: false }).plan, 'pro', 'archiving a price does not invalidate already-paid subscriptions')
   assert.throws(() => resourcePrice({ ...price, recurring: { ...price.recurring, interval: 'year' } }, price.id))
+})
+
+test('new offers require Stripe-authored 1:1 allowance and retain historical compatibility', () => {
+  const metadata = { mikka_billing_model: 'resource_v1', mikka_plan: 'pro' }
+  const price = { id: 'price_configured_allowance', active: true, currency: 'usd', type: 'recurring',
+    billing_scheme: 'per_unit', unit_amount: 2000,
+    recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' }, metadata }
+  const priced = resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '2000' } }, price.id)
+  assert.equal(priced.amountCents, 2000)
+  assert.equal(priced.monthlyPoints, 2000)
+  assert.throws(() => resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '0' } }, price.id), /billing_resource_price_invalid/)
+  assert.throws(() => resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '1500' } }, price.id), /billing_resource_price_invalid/)
+  assert.equal(resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '1500' } }, price.id, { requireActive: false }).monthlyPoints, 1500)
+  assert.throws(() => resourcePrice(price, price.id), /billing_resource_price_invalid/)
+  assert.throws(() => resourcePrice({ ...price, metadata: { ...metadata, mikka_monthly_points: '1500', mikka_seat_model: 'per_seat' } }, price.id), /billing_resource_price_invalid/)
+  assert.equal(resourcePrice({ ...price, active: false }, price.id, { requireActive: false }).monthlyPoints, 2000)
 })
 
 test('top-up grants expire 12 UTC months after purchase including leap days', () => {

@@ -52,14 +52,14 @@ export interface ExitEvent {
 export type AgentReport = Partial<
   Pick<
     HandoffReport,
-    "summary" | "openQuestions" | "nextStep" | "blockedOn" | "plan" | "criteria" | "question" | "previewDatabaseBranch" | "verificationCommand" | "repositorySelection" | "reviewVerdict" | "visualEvidence"
+    "awaitingCi" | "summary" | "openQuestions" | "nextStep" | "blockedOn" | "plan" | "criteria" | "question" | "previewDatabaseBranch" | "verificationCommand" | "repositorySelection" | "reviewVerdict" | "visualEvidence"
   >
 >
 
 /** Adapter output: UI message chunks, then exactly one `exit`. */
 export type AgentEvent = { type: "chunk"; chunk: RunChunk } | { type: 'progress' } | ExitEvent
 
-export interface AgentCapabilities {
+interface AgentCapabilities {
   /** `send` can deliver a user message while a turn is running. */
   supportsInterject: boolean
   /**
@@ -76,7 +76,7 @@ export interface SessionOptions {
   credential?: RunCredential
   /** Trusted server-issued delivery binding, never model-selected. */
   /** The run owner's own GitHub credential for git and gh; `branch` is the task branch a delivering run pushes. */
-  github?: { endpoint: string; repository: string; branch?: string; runToken?: string; issueId: string; token?: string; expiresAt?: string | null }
+  github?: { endpoint: string; repository: string; branch?: string; subscribePr?: boolean; draft?: boolean; runToken?: string; issueId: string | null; token?: string; expiresAt?: string | null }
   /** Host-prepared native gh config; credentials renew in the background. */
   githubEnvironment?: Record<string, string>
   /** Trusted cloud runner: use the task machine's ordinary HOME and environment. */
@@ -98,11 +98,14 @@ export interface SessionOptions {
   runId: string
   /** Question answers must not fall back to a fresh conversation. */
   requireSessionResume?: boolean
+  /** The host-admitted objective for this Codex execution lease. */
+  codexGoal?: import('@mikka/protocol/run').CodexGoalExecution
   /**
    * What the orchestrator dispatched this run for (ADR 0023). A `plan` run
    * is told to write a spec instead of code (ADR ORV-205).
    */
   kind?: RunKind
+  standaloneThread?: boolean
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
   verifyCommand?: string
   /** The run's worktree; the CLI child runs here. */
@@ -149,6 +152,25 @@ export interface SessionOptions {
   effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   /** Server-verified serving speed tier (fast / ultrafast) passed to the native CLI. */
   serviceTier?: 'fast' | 'ultrafast'
+  /** Native Codex Plan Mode for this run, including recovery of the same run. */
+  planTask?: string
+  /** Whether the Factory can resume a native Plan question on this runner. */
+  canAskPlanQuestion?: boolean
+}
+
+export function sessionRunContext(options: SessionOptions) {
+  return {
+    kind: options.kind,
+    worktree: options.cwd,
+    gitWritePaths: options.gitWritePaths,
+    networkAllow: options.networkAllow,
+    policy: options.policy,
+    policyHash: options.policyHash,
+    skills: options.skills,
+    skillReceipt: options.skillReceipt,
+    profileSkills: options.profileSkills,
+    repositorySkills: options.repositorySkills,
+  }
 }
 
 export interface StartOptions extends SessionOptions {
@@ -196,6 +218,8 @@ export interface AgentSession {
   send(text: string, modeOrOptions?: "steer" | SendOptions): Promise<void>
   /** Trigger real harness context compaction when supported (#3333). */
   compact?(instructions?: string): Promise<void>
+  /** Persist a native Goal pause and interrupt its current turn. */
+  pauseGoal?(goalId: string): Promise<void>
   cancel(): Promise<void>
   /**
    * Optional: the daemon stops consuming this session without ending it

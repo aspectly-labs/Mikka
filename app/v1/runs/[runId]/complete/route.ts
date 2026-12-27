@@ -25,7 +25,11 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   const caller = await authenticateDevice(request)
   if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { runId } = await params
-  const parsed = runCompleteRequest.safeParse(await request.json().catch(() => null))
+  const rawBody = await request.json().catch(() => {
+    // boundary-fallback: malformed JSON replay still runs the completed-run idempotency check before returning 400
+    return null
+  })
+  const parsed = runCompleteRequest.safeParse(rawBody)
   if (!parsed.success) {
     // A malformed replay cannot change a completed run. Preserve the daemon's
     // idempotent acknowledgement without skipping valid publication retries.
@@ -39,7 +43,7 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   const failureDetails = completionFailureDetails(parsed.data, runId)
   const { failureDetails: _suppliedFailure, ...body } = parsed.data
   const completion = maskDeep({ ...body, ...(failureDetails ? { failureDetails } : {}) }, await secretMaskerFor({ workspaceId: caller.scopeWorkspaceId, ownerId: caller.userId }))
-  try { result = await persistRunCompletion(caller.userId, runId, completion, caller.scopeDeviceId) }
+  try { result = await persistRunCompletion(caller.userId, runId, completion, caller.scopeDeviceId, caller) }
   catch (error) {
     if (error instanceof ImprovementError) return RouteResponse.json({ error: error.code }, { status: 409 })
     throw error
@@ -52,7 +56,10 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   } else {
     afterJob('after:coordinator-wake', () => wakeCoordinator(result.userId))
     // How it came out, for the right column (R-52); a run still publishing is judged by the minute sweep.
-    afterJob('after:run-outcome-judge', () => judgeRunOutcome(runId).catch(() => null))
+    afterJob('after:run-outcome-judge', () => judgeRunOutcome(runId).catch(() => {
+      // boundary-fallback: optional post-run LLM outcome judge fails soft and is retried by the minute recovery sweep
+      return null
+    }))
   }
   return new RouteResponse(null, { status: 204 })
 }

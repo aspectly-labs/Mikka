@@ -91,14 +91,16 @@ test('page requests never wait for unrelated AI routes or readiness marker files
   // Vite fallback; neither waits for a preview-readiness marker.
   const policy = await readFile(new URL('../apps/api/runtime/http-policy.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(policy, /waitForPreviewReady|PREVIEW_READY_FILE|await ready/)
-  assert.match(policy, /export async function pageResponse/)
+  assert.match(policy, /createHttpPolicy/)
+  const { pageResponse } = await import('../apps/api/runtime/http-policy.mjs')
+  assert.equal(typeof pageResponse, 'function')
   const dev = await readFile(new URL('../apps/api/scripts/dev-http.mjs', import.meta.url), 'utf8')
   assert.doesNotMatch(dev, /waitForPreviewReady|PREVIEW_READY_FILE|await ready/)
-  assert.match(dev, /apps\/frontend\/index\.html/)
+  assert.match(dev, /join\(server\.config\.root, 'index\.html'\)/)
 })
 
 test('preview bootstrap script runs before any application import, and no inline env or retired OpenUI devtools lands in the document', async () => {
-  const runtime = await readFile(new URL('../apps/frontend/scripts/frontend-runtime.mjs', import.meta.url), 'utf8')
+  const runtime = await readFile(new URL('../apps/frontend/src/web/runtime.ts', import.meta.url), 'utf8')
   assert.doesNotMatch(runtime, /openui\.devtools/)
   const html = await readFile(new URL('../apps/frontend/index.html', import.meta.url), 'utf8')
   assert.doesNotMatch(html, /process\.env/)

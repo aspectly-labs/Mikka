@@ -11,7 +11,7 @@ import { createSessionClient, smokeAcceptanceAccount, selectAcceptanceTeam, rest
 import { assertCoreProductionTarget, attestCoreProduction, coreBusinessSelected, CORE_ORIGIN } from './self-hosted-production-target.mjs'
 import { selectInboxProduction, inboxSelectionFailure } from './inbox-production-target.mjs'
 import { inboxBindingJournal, inboxJournalEnvelope, INBOX_JOURNAL_PREFIX, inboxRecoveryFailure, readInboxRecovery } from './inbox-production-recovery.mjs'
-import { liveInvalidation, liveReadiness } from '../../lib/live/events.ts'
+import { liveInvalidation, liveReadiness } from '@mikka/protocol/live'
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 const SHA = /^[a-f0-9]{40}$/

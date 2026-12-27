@@ -1,6 +1,6 @@
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
-import { LIVE_ID } from '@/lib/live/events'
+import { LIVE_ID } from '@mikka/protocol/live'
 import { computerEventCursor } from '@/lib/computer/event-page'
 import { readComputerEvents } from '@/lib/computer/event-log'
 import { defineRoute } from '@/lib/primitives/define-route'

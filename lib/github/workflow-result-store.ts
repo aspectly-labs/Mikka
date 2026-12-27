@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { ActionFailureError } from '@/lib/action-error'
 import { pool } from '@/lib/db'
+import { eveEventSubscriptionsEnabled } from '@/lib/eve/integration-events'
 import { sendEveEvent } from '@/lib/eve/server-client'
 import { pullRequestStatusChanged } from '@/lib/live/pull-requests'
 import { withTaskWorkspace } from '@/lib/task-workspace'
@@ -55,7 +56,7 @@ export async function recordWorkflowResult(database: Pick<Pool, 'connect'>, cand
       await tx.query(`UPDATE run_publications SET "pullRequest"=jsonb_set("pullRequest",'{workflowResults}',
         coalesce("pullRequest"->'workflowResults','{}'::jsonb)||jsonb_build_object($2::text,$3::jsonb)),"updatedAt"=now()
         WHERE "runId"=$1`, [target.runId, String(result.workflowId), JSON.stringify(stamp)])
-      if (target.botId) {
+      if (target.botId && !eveEventSubscriptionsEnabled()) {
         const payload = { source: 'github_workflow_run', workflowId: result.workflowId, workflowRunId: result.workflowRunId,
           attempt: result.attempt, headSha: result.headSha, conclusion: result.conclusion, deliveryId: result.deliveryId,
           text: `GitHub Actions workflow ${result.workflowId}, run ${result.workflowRunId} attempt ${result.attempt}, concluded ${result.conclusion} for commit ${result.headSha}. Inspect the current task and its authorized review or repair flow before acting.` }
@@ -65,7 +66,7 @@ export async function recordWorkflowResult(database: Pick<Pool, 'connect'>, cand
       }
       await pullRequestStatusChanged(tx, [target.issueId])
     }
-    const event = target.botId && (await tx.query<{ id: string }>(`SELECT id FROM coordinator_events WHERE "dedupeKey"=$1
+    const event = target.botId && !eveEventSubscriptionsEnabled() && (await tx.query<{ id: string }>(`SELECT id FROM coordinator_events WHERE "dedupeKey"=$1
       AND "userId"=$2 AND "botId"=$3 AND "issueId"=$4 AND "runId"=$5 AND "deliveredAt" IS NULL`,
       [dedupe, target.ownerId, target.botId, target.issueId, target.runId])).rows[0]
     await tx.query('COMMIT')

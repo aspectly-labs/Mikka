@@ -11,8 +11,8 @@ import { runAssignmentSchema } from '@mikka/protocol'
 import { remoteKey } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, WORKSPACE_MAX_FILE_BYTES, type WorkspaceReadCommand, type WorkspaceReadRequest,
   type WorkspaceReadReceipt, type WorkspaceReadResult } from '@mikka/protocol/coding-workspace'
-import { readWorkspaceReceipt } from '../../packages/daemon/src/coding-workspace/files'
-import type { JournalEntry } from '../../packages/daemon/src/runs/journal'
+import { readWorkspaceReceipt } from '@mikka/daemon/coding-workspace-files'
+import type { JournalEntry } from '@mikka/daemon/journal'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
@@ -167,16 +167,17 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
     }
     async function submissionFixture(cloud = false) {
       const f = await fixture(cloud)
-      // A task-less legacy Run has frozen execution scope, but no admission
-      // receipt. A partial synthetic receipt must not bypass normal admission.
-      await pool.query('UPDATE agent_runs SET "agentDefinition"="agentDefinition"-\'repositoryAdmission\' WHERE id=$1', [f.runId])
+      const { rows: [thread] } = await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES(gen_random_uuid(),$1,$2) RETURNING id', [workspaceId, owner])
+      await pool.query(`UPDATE agent_runs SET thread_id=$2,"dispatchKey"='standalone:'||id::text,"dispatchFingerprint"=repeat('a',64),
+        "agentDefinition"=("agentDefinition"-'repositoryAdmission')||jsonb_build_object('projectExecution',$3::jsonb) WHERE id=$1`,
+      [f.runId, thread.id, { workspaceId, repositoryKey: f.repositoryKey }])
       const { auth } = await import('../auth')
       const session = await (await auth.$context).internalAdapter.createSession(owner)
       assert.ok(session)
       const { value: mention } = await exchange(f, signal => createFileMention(pool, pool, actor, f.runId, f.repoId,
         { kind: 'file', path: 'src/example.ts', range: { startLine: 1, endLine: 1 } }, signal))
       const { value: resolved } = await exchange(f, signal => resolveFileMentions(pool, pool, actor, f.runId, f.repoId, [mention.id], signal))
-      return { f, session, resolved, submitActor: { ...actor, sessionId: session.id } }
+      return { f, threadId: thread.id, session, resolved, submitActor: { ...actor, sessionId: session.id } }
     }
     async function factorySubmissionFixture() {
       const base = await submissionFixture()
@@ -190,6 +191,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         await client.query(`INSERT INTO issues(id,"userId","workspaceId",title,content,status,priority,scope)
           VALUES($1,$2,$3,'Factory context fixture','{"type":"doc","content":[]}','doing','normal','workspace')`, [issueId, owner, workspaceId])
         await client.query('INSERT INTO mikka_team_issues("issueId","teamId","workspaceId","userId") VALUES($1,$2,$3,$4)', [issueId, teamId, workspaceId, owner])
+        await client.query('UPDATE threads SET issue_id=$2 WHERE id=$1', [base.threadId, issueId])
         await client.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=$1', [base.f.runId, issueId])
         await client.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload)
           VALUES($1::uuid,$2,$3,'user_message',$1::text,$4)`, [sourceEventId, owner, issueId, { text: 'Implement the synthetic Factory task' }])
@@ -308,9 +310,14 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       // policy; the frozen machine and current membership still authorize it.
       assert.equal((await resolve(f)).identity.workspaceId, workspaceId)
       await pool.query('DELETE FROM coding_workspace_requests WHERE id=$1', [command.id])
-      // Hard deletion cascades the Run too; an old id never resolves to a
-      // historical checkpoint presented as a live checkout.
+      // Under ADR 2026-12-06-1325 (Thread-first), hard-deleting an optional
+      // Task detaches agent_runs."issueId" (ON DELETE SET NULL) and preserves
+      // the Run with its frozen workspace authority; hard-deleting the Run
+      // itself still rejects so an old id never resolves as a live checkout.
       await pool.query('DELETE FROM issues WHERE id=$1', [issueId])
+      assert.equal((await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [f.runId])).rows[0]?.issueId, null)
+      assert.equal((await resolve(f)).identity.workspaceId, workspaceId)
+      await pool.query('DELETE FROM agent_runs WHERE id=$1', [f.runId])
       await assert.rejects(() => resolve(f), errorCode('workspace_not_found'))
     })
 
@@ -824,8 +831,8 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
     })
 
     await t.test('context observed on Run A never follows its successor or becomes a message to Run B', async () => {
-      const { f: a, resolved, submitActor } = await submissionFixture(), b = await fixture()
-      await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=clock_timestamp()+interval \'1 second\' WHERE id=$1', [b.runId, a.runId])
+      const { f: a, threadId, resolved, submitActor } = await submissionFixture(), b = await fixture()
+      await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,thread_id=$3,"createdAt"=clock_timestamp()+interval \'1 second\' WHERE id=$1', [b.runId, a.runId, threadId])
       const input = { runId: a.runId, repoId: a.repoId, text: 'Use the source observed on A', requestId: randomUUID() }
       await assert.rejects(() => submitFileMentions(pool, pool, submitActor, input, resolved), errorCode('workspace_version_conflict'))
       await assert.rejects(() => submitFileMentions(pool, pool, submitActor, { ...input, runId: b.runId, repoId: b.repoId }, resolved), errorCode('workspace_not_found'))
@@ -890,7 +897,7 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
       // No continuation/retry link: a missing Factory fence would let A pass
       // the independent latest-Run check and incorrectly accept this context.
-      const { readRunChain } = await import('../run-chain')
+      const { readRunChain } = await import('../threads/read')
       assert.equal((await readRunChain(pool, owner, a.runId))?.latestRunId, a.runId)
       assert.equal((await resolve(a)).identity.bindingId, resolved.identity.bindingId)
       assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE id=ANY($1::uuid[]) AND status=\'running\' AND "stopRequestedAt" IS NULL', [[a.runId, b.runId]])).rowCount, 2)
@@ -904,6 +911,81 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
         { runId: a.runId, repoId: a.repoId, text: 'Stale context for the old Factory attempt', requestId: randomUUID() }, resolved), errorCode('workspace_version_conflict'))
       assert.equal((await pool.query('SELECT 1 FROM run_messages WHERE "runId"=ANY($1::uuid[])', [[a.runId, b.runId]])).rowCount, 0)
       assert.deepEqual(await snapshot(), before, 'rejecting stale A must not mutate current B or advance the task again')
+    })
+
+    await t.test('submitFileMentions maps membership revocation to workspace_not_found while propagating abort and commit MailboxErrors', async () => {
+      const { MailboxError } = await import('../mailbox-error')
+      const { f, resolved, submitActor } = await submissionFixture()
+      const input = { runId: f.runId, repoId: f.repoId, text: 'Explain this selected source', requestId: randomUUID() }
+
+      // 1) Signal abort surfaces writeTransactionCancelled (409), not 404 workspace_not_found.
+      const aborted = new AbortController(); aborted.abort()
+      await assert.rejects(
+        () => submitFileMentions(pool, pool, submitActor, input, resolved, aborted.signal),
+        (error: unknown) => error instanceof MailboxError && error.message === 'writeTransactionCancelled' && error.status === 409,
+      )
+
+      // 2) Unconfirmed COMMIT surfaces writeCommitUnconfirmed (409, unconfirmed), not 404.
+      const unconfirmedDb = {
+        connect: async () => {
+          const client = await pool.connect()
+          const origQuery = client.query.bind(client)
+          return new Proxy(client, {
+            get(target, prop) {
+              if (prop === 'query') return (...args: unknown[]) => {
+                if (typeof args[0] === 'string' && args[0].trim().toUpperCase() === 'COMMIT') {
+                  return Promise.reject(new Error('synthetic lost commit ack'))
+                }
+                return Reflect.apply(origQuery, target, args)
+              }
+              const value = Reflect.get(target, prop, target)
+              return typeof value === 'function' ? value.bind(target) : value
+            },
+          })
+        },
+      } as unknown as Pool
+      await assert.rejects(
+        () => submitFileMentions(unconfirmedDb, pool, submitActor, { ...input, requestId: randomUUID() }, resolved),
+        (error: unknown) => error instanceof MailboxError && error.message === 'writeCommitUnconfirmed' && error.commitState === 'unconfirmed',
+      )
+
+      // 3) Committed finalization failure (membership lease close fails after DB commit) surfaces committed MailboxError, not 404.
+      const failingMembershipClose = {
+        connect: async () => {
+          const client = await pool.connect()
+          const origQuery = client.query.bind(client)
+          const origRelease = client.release.bind(client)
+          return new Proxy(client, {
+            get(target, prop) {
+              if (prop === 'query') return (...args: unknown[]) => {
+                const sqlText = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string })?.text
+                if (sqlText && sqlText.trim().toLowerCase() === 'rollback') {
+                  return Promise.reject(new Error('synthetic rollback failure'))
+                }
+                return Reflect.apply(origQuery, target, args)
+              }
+              if (prop === 'release') return () => { origRelease(true); throw new Error('synthetic release failure') }
+              const value = Reflect.get(target, prop, target)
+              return typeof value === 'function' ? value.bind(target) : value
+            },
+          })
+        },
+      } as unknown as Pool
+      await assert.rejects(
+        () => submitFileMentions(pool, failingMembershipClose, submitActor, { ...input, requestId: randomUUID() }, resolved),
+        (error: unknown) => error instanceof MailboxError && error.commitState === 'committed' && error.status === 503,
+      )
+
+      // 4) Revoked workspace membership (403 MailboxError) maps to workspace_not_found.
+      await pool.query('UPDATE mikka_workspace_members SET status=\'removed\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
+      try {
+        await assert.rejects(
+          () => submitFileMentions(pool, pool, submitActor, { ...input, requestId: randomUUID() }, resolved),
+          errorCode('workspace_not_found'),
+        )
+      } finally {
+        await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
+      }
     })
   } finally {
     mock.restoreAll()

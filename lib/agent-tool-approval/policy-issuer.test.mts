@@ -6,7 +6,7 @@ import { BASE_PATH } from '../base-path'
 import * as server from './policy-distribution'
 import { RouteRequest } from '@/lib/server-runtime/server'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
-import { HttpServerLink } from '../../packages/daemon/src/server-link-http'
+import { HttpServerLink } from '@mikka/daemon/http-link'
 
 const origin = 'http://localhost:3100'
 const deviceId = 'bb053a69-908b-420c-925c-78aceb15d0ec'

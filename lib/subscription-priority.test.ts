@@ -4,7 +4,7 @@ import { WORKFLOW_SERIALIZE, WORKFLOW_DESERIALIZE } from '@workflow/serde'
 import { SubscriptionService } from './subscription-service'
 import { SubscriptionWorkflowModel } from './subscription-workflow-model'
 import { ExecutionSettings } from './execution-settings'
-import { subscriptionFixture } from '../tests/fixtures/subscription'
+import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
 import { fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
 
 const priority = { codexServiceTier: 'priority' as const }

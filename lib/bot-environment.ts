@@ -1,6 +1,7 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
+import { projectBotDispatchEnvironment } from '@/lib/bot-projection'
 import { legacyRepositoryKey } from '@/lib/bot-settings'
 import { workspaceDb } from '@/lib/workspace-db'
 
@@ -17,7 +18,7 @@ export interface BotEnvironmentOption { id: string; name: string; repositoryKeys
 const keysOf = (value: unknown) => Array.isArray(value) ? value.filter((key): key is string => typeof key === 'string') : []
 
 /** The repositories of a live Environment in this workspace, or null when it is missing or archived. */
-export async function environmentRepositories(workspaceId: string, environmentId: string): Promise<string[] | null> {
+async function environmentRepositories(workspaceId: string, environmentId: string): Promise<string[] | null> {
   const { rows: [row] } = await workspaceDb.execute<{ repositoryKeys: unknown }>(sql`select configuration->'repositoryKeys' as "repositoryKeys"
     from workspace_environments where id=${environmentId} and "workspaceId"=${workspaceId} and "archivedAt" is null and scope='workspace'`)
   if (!row) return null
@@ -54,11 +55,12 @@ export async function defaultBotEnvironment(ownerId: string, workspaceId: string
  * its retired `repository` value until scripts/bot-environment-backfill.mjs runs.
  */
 export async function botRepository(bot: BotEnvironmentRef): Promise<string | null> {
-  if (bot.environmentId) {
-    const keys = await environmentRepositories(bot.workspaceId, bot.environmentId)
+  const effective = projectBotDispatchEnvironment(bot)
+  if (effective.environmentId) {
+    const keys = await environmentRepositories(bot.workspaceId, effective.environmentId)
     if (keys) return keys[0] ?? null
   }
-  return bot.repository
+  return effective.repository
 }
 
 /**

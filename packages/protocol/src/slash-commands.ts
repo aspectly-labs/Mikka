@@ -29,6 +29,18 @@ export const availableCommandSchema = z.object({
 })
 export type AvailableCommand = z.infer<typeof availableCommandSchema>
 
+export function isNativeThreadPlanHarness(harness: unknown): harness is 'codex' | 'claude_code' {
+  return harness === 'codex' || harness === 'claude_code'
+}
+
+export function isThreadPlanCommand(command: AvailableCommand): boolean {
+  return command.name === 'plan' && (command._meta.source === 'codex' || command._meta.source === 'mikka')
+}
+
+export function isNativeClaudeGoalCommand(command: AvailableCommand | undefined): boolean {
+  return command?._meta.source === 'claude-code' && command.name.toLowerCase() === 'goal'
+}
+
 export const availableCommandsChunkDataSchema = z.object({
   harness: z.enum(['claude_code', 'codex', 'eve', 'mock']),
   commands: z.array(availableCommandSchema).max(500),
@@ -36,7 +48,19 @@ export const availableCommandsChunkDataSchema = z.object({
 })
 export type AvailableCommandsChunkData = z.infer<typeof availableCommandsChunkDataSchema>
 
+export const githubThreadEventSchema = z.object({
+  kind: z.literal('github_event'),
+  id: z.string().min(1).max(256),
+  pullNumber: z.number().int().positive(),
+  pullUrl: z.url(),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/),
+  event: z.enum(['ci_completed', 'ci_failed', 'review', 'conflict', 'merged', 'closed']),
+  occurredAt: z.iso.datetime(),
+})
+export type GitHubThreadEvent = z.infer<typeof githubThreadEventSchema>
+
 export const systemEventDataSchema = z.discriminatedUnion('kind', [
+  githubThreadEventSchema,
   z.object({
     kind: z.literal('local_command_output'),
     text: z.string().max(50_000),
@@ -60,8 +84,8 @@ export const systemEventDataSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('command_blocked'),
     command: z.string().min(1).max(160),
-    originalText: z.string().max(10_000),
-    validCommands: z.array(z.string().max(160)).max(100),
+    originalText: z.string().min(1).max(10_000),
+    validCommands: z.array(z.string().min(1).max(160)).max(500),
     reason: z.enum(['dangerous_passthrough', 'terminal_only', 'host_owned']),
   }),
   z.object({
@@ -162,6 +186,11 @@ export function parseLeadingSlashCommand(text: string): { name: string; args: st
     name: match[1]!,
     args: (match[2] ?? '').trim(),
   }
+}
+
+export function isClaudeGoalControl(harness: string | null | undefined, control: { kind: string; name?: string; args?: string } | undefined): control is { kind: 'slash'; name: string; args?: string } {
+  return harness === 'claude_code' && control?.kind === 'slash' &&
+    typeof control.name === 'string' && normalizeCommandName(control.name).toLowerCase() === 'goal'
 }
 
 export type BlockedCommandCheck =
@@ -332,10 +361,19 @@ export const CODEX_CURATED_COMMANDS: readonly AvailableCommand[] = [
 
 export function normalizeCodexCommands(
   skills?: readonly { name: string; description?: string }[],
+  supportsPlan = false,
 ): AvailableCommand[] {
   const byKey = new Map<string, AvailableCommand>()
   for (const cmd of CODEX_CURATED_COMMANDS) {
     byKey.set(cmd.name.toLowerCase(), { ...cmd, _meta: { ...cmd._meta } })
+  }
+  if (supportsPlan) {
+    byKey.set('plan', {
+      name: 'plan',
+      description: 'Plan the work',
+      input: { hint: '<task>' },
+      _meta: { source: 'codex' },
+    })
   }
   for (const skill of skills ?? []) {
     const cleaned = normalizeCommandName(skill.name)
@@ -395,6 +433,10 @@ export interface HostCommandOptions {
   threadSurface?: 'coding' | 'bot'
   /** Whether `/stop` is currently relevant. Emitted only when explicitly `true`. */
   canStop?: boolean
+  /** The Bot composer can submit a dedicated, queued Plan request. */
+  botPlan?: boolean
+  /** The installed Eve service can start a Goal in this Bot's chat. */
+  botGoal?: boolean
   /** @deprecated Retained for caller compatibility; `/task` is no longer advertised in the `/` menu. */
   hasTask?: boolean
   /**
@@ -435,6 +477,12 @@ export function mikkaHostCommands(options: HostCommandOptions = {}): AvailableCo
     description: 'Switch model',
     _meta: { source: 'mikka', aliases: ['models'] },
   })
+  if (surface === 'bot' && options.botPlan === true) {
+    base.push({ name: 'plan', description: 'Plan the work', input: { hint: '<task>' }, _meta: { source: 'mikka' } })
+  }
+  if (surface === 'bot' && options.botGoal === true) {
+    base.push({ name: 'goal', description: 'Goal', input: { hint: '<objective>' }, _meta: { source: 'mikka' } })
+  }
   if ((caps?.efforts?.length ?? 0) > 0) {
     base.push({
       name: 'reasoning',

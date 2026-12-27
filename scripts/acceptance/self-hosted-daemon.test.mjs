@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { createBrowserRpc } from '../../lib/browser-rpc/handler.ts'
 import { decode, encode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
 import { liveTicket } from '../../lib/live/scope.ts'
-import { devicePresenceGrant } from '../../lib/device-presence-grant.ts'
+import { devicePresenceGrant } from '@mikka/protocol/device-presence'
 import { checkSessionTarget, checkOwnedEnrollment, enrollmentToken, createOwnerRequest, presenceTarget } from './self-hosted-daemon.mjs'
 
 const env = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'aspectly-labs/Mikka', GITHUB_SHA: 'a'.repeat(40),

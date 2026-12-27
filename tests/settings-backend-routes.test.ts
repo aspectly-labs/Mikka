@@ -22,7 +22,7 @@ let auditRoute: typeof import('../app/api/workspaces/[workspaceId]/audit-log/rou
 let stripeRoute: typeof import('../app/api/billing/stripe/route')
 let settingsRoute: typeof import('../app/api/settings/[read]/route')
 let switcherRoute: typeof import('../app/api/workspace/switcher/route')
-const switcherResult = { workspace: { id: workspaceId }, accounts: [] }
+let switcherResult: unknown = { workspace: { id: workspaceId, name: 'Personal', kind: 'personal' }, live: { ownerId: 'admin', workspaceId }, currentAccountId: 'admin', accounts: [{ id: 'admin', email: 'admin@example.com', choices: [{ id: workspaceId, name: 'Personal', kind: 'personal' }] }] }
 const switcherCalls: unknown[][] = []
 let switcherFailure: Error | null = null
 const workspaceBotCalls: unknown[][] = []
@@ -136,9 +136,19 @@ test('workspace switcher refuses a missing session before reading workspace data
   try {
     const response = await switcherRoute.GET(new Request('https://mikka.example/api/workspace/switcher'))
     assert.equal(response.status, 401)
-    assert.deepEqual(await response.json(), { error: 'authRequired' })
+    assert.deepEqual(await response.json(), { error: 'authRequired', code: 'authRequired' })
     assert.equal(switcherCalls.length, 0)
   } finally { user = { id: 'admin' } }
+})
+
+test('workspace switcher fail-closes drifted producer output before wire encoding', async () => {
+  const original = switcherResult
+  switcherResult = { ...(original as Record<string, unknown>), workspace: { id: workspaceId, name: 'Personal', kind: 'personal', legacyExtra: true } }
+  try {
+    const response = await switcherRoute.GET(new Request('https://mikka.example/api/workspace/switcher'))
+    assert.equal(response.status, 500)
+    assert.deepEqual(await response.json(), { error: 'workspaceReadFailed', code: 'workspaceReadFailed' })
+  } finally { switcherResult = original }
 })
 
 test('workspace switcher keeps explicit workspace and membership refusals as 403', async () => {
@@ -148,7 +158,7 @@ test('workspace switcher keeps explicit workspace and membership refusals as 403
       const response = await switcherRoute.GET(new Request('https://mikka.example/api/workspace/switcher'))
       assert.equal(response.status, 403)
       assert.equal(response.headers.get('cache-control'), 'private, no-store')
-      assert.deepEqual(await response.json(), { error: 'FeatureCopy.c_6a0f7116' })
+      assert.deepEqual(await response.json(), { error: 'FeatureCopy.c_6a0f7116', code })
     }
   } finally { switcherFailure = null }
 })
@@ -162,7 +172,7 @@ test('workspace switcher does not turn database or unknown read failures into au
       const response = await switcherRoute.GET(new Request('https://mikka.example/api/workspace/switcher'))
       assert.equal(response.status, 500)
       assert.equal(response.headers.get('cache-control'), 'private, no-store')
-      assert.deepEqual(await response.json(), { error: 'workspaceReadFailed' })
+      assert.deepEqual(await response.json(), { error: 'workspaceReadFailed', code: 'workspaceReadFailed' })
       assert.ok(logged.mock.calls.some(call => call.arguments[0] === 'Workspace switcher could not be loaded' && call.arguments[1] === error.name))
       assert.ok(logged.mock.calls.every(call => !JSON.stringify(call.arguments).includes(error.message)), 'logs must not expose error messages')
     }
@@ -177,7 +187,7 @@ test('workspace switcher keeps an unknown session lookup failure retryable witho
     const response = await switcherRoute.GET(new Request('https://mikka.example/api/workspace/switcher'))
     assert.equal(response.status, 500)
     assert.equal(response.headers.get('cache-control'), 'private, no-store')
-    assert.deepEqual(await response.json(), { error: 'workspaceReadFailed' })
+    assert.deepEqual(await response.json(), { error: 'workspaceReadFailed', code: 'workspaceReadFailed' })
     assert.equal(switcherCalls.length, 0)
     assert.ok(logged.mock.calls.every(call => !JSON.stringify(call.arguments).includes(sessionFailure!.message)), 'logs must not expose session-store messages')
   } finally { sessionFailure = null }

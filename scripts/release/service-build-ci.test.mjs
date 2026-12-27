@@ -136,7 +136,7 @@ async function selectionFixture(t) {
 
 test('automatic builds select an independent compatible UI pin while preserving the serving staging request', async t => {
   const { directory, staging, stagingBytes, select } = await selectionFixture(t)
-  // The older pin predates the client application in core/renderer/ (lib/ui-overlay.mjs OVERLAY_APPLICATION).
+  // The older pin predates the client application in apps/web/ (lib/ui-overlay.mjs OVERLAY_APPLICATION).
   const requiredAdditions = new Set([OVERLAY_APPLICATION.entry])
   for (const pin of [revision, merge]) {
     for (const path of Object.values(OVERLAY_APPLICATION)) {
@@ -174,6 +174,27 @@ test('an unavailable or invalid independent build input fails closed without fal
     assert.equal(result.stderr, 'APPROVED_BUILD_SELECTION_UNAVAILABLE\n')
     assert.equal(result.output, '')
     assert.equal(await readFile(staging, 'utf8'), stagingBytes)
+  }
+})
+
+
+function workflowJobSection(workflow, name) {
+  const start = workflow.indexOf(`  ${name}:
+`)
+  assert.notEqual(start, -1, `${name} job missing`)
+  const rest = workflow.slice(start + name.length + 4)
+  const next = rest.search(/^  [a-z][a-z0-9-]*:$/m)
+  return next === -1 ? rest : rest.slice(0, next)
+}
+
+test('every zero-install service-build runner links protocol before loading the release CLI', async () => {
+  const workflow = await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8')
+  for (const name of ['service-plan', 'service-build', 'litellm-qualification', 'release-manifest']) {
+    const section = workflowJobSection(workflow, name)
+    const link = section.indexOf('uses: ./.github/actions/zero-install-protocol')
+    const consumer = section.indexOf('scripts/release/service-build-ci.mjs')
+    assert.notEqual(consumer, -1, `${name} must use the release CLI`)
+    assert.ok(link !== -1 && link < consumer, `${name} must link zero-install protocol runfiles first`)
   }
 })
 

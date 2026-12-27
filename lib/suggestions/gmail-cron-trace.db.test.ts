@@ -114,7 +114,7 @@ test('authenticated Gmail backfill retains closed decision failures on the Cron 
     const holder = await pool.connect()
     try {
       await holder.query('BEGIN')
-      await holder.query("SELECT pg_advisory_xact_lock(hashtextextended('hosted-free-budget',0))")
+      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`hosted:${workspaceId}`])
       await expectFailure('billing_refused', 'billing_code_55P03')
       assert.equal(calls, 0)
       assert.equal((await pool.query('SELECT id FROM hosted_usage WHERE "workspaceId"=$1', [workspaceId])).rowCount, 0)

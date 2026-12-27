@@ -3,7 +3,7 @@
 import { performance } from 'node:perf_hooks'
 import { readFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { CodexGenerationCollector } from '../../packages/daemon/src/codex-generation-telemetry.ts'
+import { CodexGenerationCollector } from '@mikka/daemon/codex-generation-telemetry'
 
 const traceId = '0123456789abcdef0123456789abcdef', origin = 1793980800000000000n
 const id = value => value.toString(16).padStart(16, '0')

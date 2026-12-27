@@ -10,7 +10,7 @@ import { seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits, databaseCommitScope, captureDatabaseQuery } from '../db/commit-effects'
 import { documentLiveTargets, runLiveTargets, runChanged, threadLiveReferences } from './panels'
-import type { LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveChannelId, type LiveScope } from './scope'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 
@@ -143,6 +143,14 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       const targets = await runLiveTargets(databasePool, databasePool, child, 'run')
       assert.deepEqual(targets, [{ scope: { ownerId: 'owner', workspaceId: personal }, events: [{ kind: 'run', id: child }, { kind: 'run', id: privateRun }] }])
       assert.deepEqual((await runLiveTargets(databasePool, databasePool, child, 'thread'))[0].events, [{ kind: 'thread', id: child }])
+      const thread = randomUUID()
+      await databasePool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES($1,$2,$3,$4)', [thread, personal, 'owner', personalIssue])
+      await databasePool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [thread, child])
+      assert.deepEqual(await runLiveTargets(databasePool, databasePool, child, 'thread'), [{
+        scope: { ownerId: 'owner', workspaceId: personal },
+        events: [{ kind: 'thread', id: child }, { kind: 'thread', id: thread }],
+      }])
+      assert.deepEqual(await runLiveTargets(databasePool, databasePool, child, 'run'), targets)
       await databasePool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='owner'`, [a])
       assert.deepEqual(await runLiveTargets(databasePool, databasePool, teamRun, 'run'), [])
       await databasePool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"='owner'`, [a])
@@ -273,6 +281,33 @@ test('panel notifications follow actual committed writes and persisted owner/wor
         assert.deepEqual(sent.splice(0), [{ scope: { ownerId: 'owner', workspaceId: personal }, events: [{ kind: 'issue_document', id: docId }] }])
       })
     })
+    await t.test('deletion and restore invalidate exactly the readable task in its original workspace', async () => {
+      const { actAs } = await import('../acting-user')
+      const { tokenWorkspace } = await import('../tokens/principal')
+      const { setIssueDeleted } = await import('../../app/actions/issue-operations')
+      await scope.run(async () => {
+        for (const hidden of ['neither', 'task', 'linked', 'both']) {
+          const id = await issue('owner', a)
+          const linked = await issue('owner', a)
+          await databasePool.query(`UPDATE issues SET content=$2 WHERE id=$1`, [linked, { type: 'doc', attrs: { mikka: { relatedIds: [id] } } }])
+          const privateIds = [id, linked].filter((_, i) => hidden === 'both' || hidden === (i ? 'linked' : 'task'))
+          await databasePool.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=ANY($1::uuid[])`, [privateIds])
+          for (const restore of [false, true]) {
+            const result = await actAs({ id: 'owner', [tokenWorkspace]: a }, () => setIssueDeleted({ id, revision: 1, restore }))
+            assert.ok('issue' in result)
+            await drain()
+            const messages = sent.splice(0).filter(target => target.events.some(event => event.id === id || event.id === linked))
+            const events = [{ kind: 'issue_relations', id: linked }, { kind: 'issue_document', id }]
+            if (restore) events.push({ kind: 'issue_relations', id })
+            const peer = events.filter(event => !privateIds.includes(event.id))
+            const expected = [{ scope: { ownerId: 'owner', workspaceId: a }, events }]
+            if (peer.length) expected.push({ scope: { ownerId: 'peer', workspaceId: a }, events: peer })
+            assert.deepEqual(messages.sort((x, y) => x.scope.ownerId.localeCompare(y.scope.ownerId)), expected)
+          }
+        }
+      })
+    })
+
     await t.test('disabling sync preserves the tenant; a committed document change rechecks members and never publishes in the personal workspace', async () => {
       const { changeIssueScopeLocally } = await import('../issue-scope-store')
       const { actAs } = await import('../acting-user')

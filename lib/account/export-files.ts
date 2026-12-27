@@ -4,9 +4,6 @@ import type { Pool } from 'pg'
 import { getArtifactObjectStream } from '@/lib/artifacts/storage'
 import { readAccountExportFileState, scopedAccountExportFileRows, type ExportAuthorization } from '@/lib/tenant-data/export-readers'
 import type { TenantScope } from '@/lib/tenant-scope'
-import { ACCOUNT_EXPORT_PAGE_SIZE } from './export-page'
-
-export { ACCOUNT_EXPORT_PAGE_SIZE }
 
 type FileKind = 'artifact' | 'capture' | 'checkpoint' | 'attachment'
 export interface ExportFile {
@@ -28,8 +25,8 @@ function inlineStream(bytes: Uint8Array): ReadableStream<Uint8Array> {
     controller.enqueue(bytes.subarray(offset, offset + CHUNK_BYTES)); offset += CHUNK_BYTES
   } })
 }
-async function openFile(scope: TenantScope, database: Pool, file: ExportFile, signal: AbortSignal) {
-  const row = await readAccountExportFileState(scope, database, file, true)
+async function openFile(scope: TenantScope, database: Pool, file: ExportFile, signal: AbortSignal, authorization?: ExportAuthorization) {
+  const row = await readAccountExportFileState(scope, database, file, true, false, authorization)
   if (!row) throw new Error('Account export file is no longer available')
   if ('patch' in row && row.patch) return inlineStream(row.patch as Uint8Array)
   if ('inlineContent' in row && row.inlineContent !== null && row.inlineContent !== undefined) return inlineStream(typeof row.inlineContent === 'string' ? Buffer.from(row.inlineContent, 'utf8') : row.inlineContent as Uint8Array)
@@ -54,7 +51,7 @@ export async function* streamExportFiles(scope: TenantScope, database: Pool, opt
     await options.authorization.checkpoint(); options.signal.throwIfAborted()
     if (!file) return
     if (!file.workspaceId || !options.authorization.tenants.includes(file.workspaceId)) throw new Error('Account export workspace access revoked')
-    if (!await readAccountExportFileState(scope, database, file, false, includeUnavailable)) throw new Error('Account export file authorization changed')
+    if (!await readAccountExportFileState(scope, database, file, false, includeUnavailable, options.authorization)) throw new Error('Account export file authorization changed')
   }
   let files = 0, exported = 0, unavailable = 0, bytes = 0, first = true
   for await (const file of scopedAccountExportFileRows(scope, database, options.authorization)) {
@@ -72,7 +69,7 @@ export async function* streamExportFiles(scope: TenantScope, database: Pool, opt
     if (file.size === null || !Number.isSafeInteger(file.size) || file.size < 0 ||
         (sha256 === null ? !versionedAttachment : !/^[a-f0-9]{64}$/.test(sha256)))
       throw new Error('Account export file integrity metadata is missing')
-    const reader = (await openFile(scope, database, file, options.signal)).getReader()
+    const reader = (await openFile(scope, database, file, options.signal, options.authorization)).getReader()
     const hash = createHash('sha256')
     let seen = 0, carry = Buffer.alloc(0), ended = false
     try {
@@ -103,7 +100,11 @@ export async function* streamExportFiles(scope: TenantScope, database: Pool, opt
       yield encoder.encode(sha256 ? '"}' : `","sha256":"${checksum}"}`)
       exported++; bytes += seen
     } finally {
-      if (!ended) await reader.cancel().catch(() => {})
+      if (!ended) {
+        await reader.cancel().catch(() => {
+          // boundary-fallback: preserve primary stream or authorization error if upstream reader cancel also rejects
+        })
+      }
       reader.releaseLock()
     }
   }

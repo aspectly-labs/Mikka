@@ -1,11 +1,12 @@
-import { isLiteLlmRoute } from '../../litellm/request.mjs'
-import { decodeHostedCallId } from '../../../lib/model-gateway/hosted-call-id.mjs'
+import { isLiteLlmRoute } from '@mikka/protocol/model-gateway-routes'
+import { decodeHostedCallId } from '@mikka/protocol/hosted-call-id'
 import { timingSafeEqual } from 'node:crypto'
 import { apiRequest } from './request.mjs'
-import { GITHUB_REDELIVERY_ORIGIN } from '../../../lib/env/hosts-constants.mjs'
+import { GITHUB_REDELIVERY_ORIGIN } from '@mikka/protocol/host-constants'
 
 const no = status => new Response(null, { status, headers: { 'cache-control': 'no-store' } })
 const eveProductHeaders = new Set([
+  'x-mikka-automation-proof', 'x-mikka-integration-proof',
   'x-mikka-eve-scope', 'x-mikka-bot-id', 'x-mikka-submission-id', 'x-mikka-evaluation-id', 'x-mikka-workspace-id', 'x-mikka-locale',
 ])
 const flowPath = '/.well-known/workflow/v1/flow'

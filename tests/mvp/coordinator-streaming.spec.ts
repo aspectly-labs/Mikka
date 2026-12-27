@@ -5,6 +5,7 @@ import { test, expect } from '@playwright/test'
 import { Client, ClientError } from 'eve/client'
 import { acquireTestAccounts } from '../../scripts/test-accounts/session.mjs'
 import { loadEnvironment } from '../../scripts/test-accounts/environment.mjs'
+import { seedBot } from '../support/workspace-admin-db'
 import { assertMvpEnvironment } from './isolated-env.mjs'
 
 // Keep the enrolled local MVP path; all requests use native Eve, with no UI or model turn.
@@ -26,10 +27,9 @@ test('native Eve creates and replays one scoped session without granting another
     }
     const ownerId = accounts.owner.userId, peerId = accounts.peer.userId
     const ownerWorkspace = await workspace(ownerId), peerWorkspace = await workspace(peerId)
-    const ownerBot = randomUUID(), otherBot = randomUUID(), peerBot = randomUUID()
-    for (const [id, owner, workspaceId] of [[ownerBot, ownerId, ownerWorkspace], [otherBot, ownerId, ownerWorkspace], [peerBot, peerId, peerWorkspace]]) {
-      await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,\'Native Eve HTTP fixture\')', [id, owner, workspaceId])
-    }
+    const ownerBot = await seedBot(pool, ownerWorkspace, ownerId, 'Native Eve owner Bot')
+    const otherBot = await seedBot(pool, ownerWorkspace, ownerId, 'Native Eve alternate Bot')
+    const peerBot = await seedBot(pool, peerWorkspace, peerId, 'Native Eve peer Bot')
     const client = async (account: typeof accounts.owner, botId: string) => {
       const state = JSON.parse(await readFile(account.storageStatePath, 'utf8')) as { cookies: { name: string; value: string; domain: string }[] }
       const host = new URL(environment.origin).hostname
@@ -49,10 +49,17 @@ test('native Eve creates and replays one scoped session without granting another
     expect(replay.events.slice(0, initial.events.length)).toEqual(initial.events)
     expect(replay.events.some(event => event.type === 'turn.started' || event.type === 'model.requested')).toBe(false)
     const forbidden = async (target: Client, sessionId: string) => {
-      let status = 0
-      try { await target.sessions.attach(sessionId).snapshot({ signal: AbortSignal.timeout(15_000) }) }
-      catch (error) { status = ClientError.is(error) ? error.status : 0 }
-      expect(status).toBe(404)
+      // Snapshot reads retry 404 while a session may still be starting. This check needs the first response from the same stream route.
+      const events = target.sessions.attach(sessionId).stream({
+        follow: false, reconnect: false, signal: AbortSignal.timeout(15_000),
+      })[Symbol.asyncIterator]()
+      try {
+        const result = await events.next().then(
+          () => ({ kind: 'opened' }),
+          (error: unknown) => ClientError.is(error) ? { kind: 'http', status: error.status } : { kind: 'transport' },
+        )
+        expect(result).toEqual({ kind: 'http', status: 404 })
+      } finally { await events.return?.() }
     }
     await forbidden(await client(accounts.owner, otherBot), first.id)
     await forbidden(await client(accounts.peer, peerBot), first.id)

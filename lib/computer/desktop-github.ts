@@ -6,12 +6,12 @@ import { randomUUID } from 'node:crypto'
  * helper asks the server with the desktop worker's existing device credential
  * (read from the worker's device file each time, so a rotation is followed) and
  * keeps the answer only in a 0600 cache for at most fifty minutes; that cache is
- * a snapshot credential path (packages/daemon/src/credential-globs.ts). No token
+ * a snapshot credential path (@mikka/protocol/credential-globs). No token
  * is in argv, the environment of git, or any file but that cache.
  */
-export const DESKTOP_GITHUB_DIR = '/home/user/.mikka/github'
-export const DESKTOP_GITHUB_HELPER = `${DESKTOP_GITHUB_DIR}/credential.mjs`
-export const DESKTOP_WORKER_DEVICE_FILE = '/home/user/.mikka/worker/device.json'
+const DESKTOP_GITHUB_DIR = '/home/user/.mikka/github'
+const DESKTOP_GITHUB_HELPER = `${DESKTOP_GITHUB_DIR}/credential.mjs`
+const DESKTOP_WORKER_DEVICE_FILE = '/home/user/.mikka/worker/device.json'
 const NODE = '/usr/local/bin/node'
 const REAL_GH = '/usr/bin/gh'
 const GH_WRAPPER = '/usr/local/bin/gh'
@@ -110,6 +110,7 @@ export async function installDesktopGitHub(sandbox: Sandbox, config: ReturnType<
     ].join(' && '), { user: 'root', timeoutMs: 10_000 })
     await sandbox.commands.run(`git config --global --replace-all credential.https://github.com.helper '!${NODE} ${DESKTOP_GITHUB_HELPER} git'`, { user: 'user', timeoutMs: 10_000 })
   } finally {
-    await sandbox.commands.run(`rm -f ${stage}.mjs ${stage}.json ${stage}.gh`, { user: 'root', timeoutMs: 10_000 }).catch(() => undefined)
+    await sandbox.commands.run(`rm -f ${stage}.mjs ${stage}.json ${stage}.gh`, { user: 'root', timeoutMs: 10_000 })
+      .catch(() => console.warn('[desktop-github] staging cleanup failed'))
   }
 }

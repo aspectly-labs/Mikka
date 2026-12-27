@@ -428,7 +428,7 @@ HTTP 适配复用现有 API 的 session/token 解析、日志与 `Cache-Control:
 
 先在权限范围内只取摘要列，Artifact/PR/check 聚合批量取，整个轻量图只在内存里短暂存在；原始对话分段按需读取，每次最多 100 条或 256 KiB，超出返回 continuation，不能静默截断成“完整”。
 
-新增 `project_map` 失效 kind，沿用 `lib/live/events.ts` 的 `{kind,id}` 协议及既有 scoped channel。决定提交、project/issue 关系改变和影响地图的 Factory/run/Artifact 状态提交后合并发送失效通知；回滚不推送。需同步 server 与 gateway 的 allowlist/合同，不能只在应用侧新增枚举。共享内容通知只发给已有权限对应的 channel，不携带节点标题和对话。
+新增 `project_map` 失效 kind，沿用 `@mikka/protocol/live` 的 `{kind,id}` 协议及既有 scoped channel。决定提交、project/issue 关系改变和影响地图的 Factory/run/Artifact 状态提交后合并发送失效通知；回滚不推送。需同步 server 与 gateway 的 allowlist/合同，不能只在应用侧新增枚举。共享内容通知只发给已有权限对应的 channel，不携带节点标题和对话。
 
 通知丢失沿用已建 live 通道的断线/重新连接对账策略；地图不新增高频轮询、不注册一个每节点定时器。GET 的内容版本与 ETag 承担最终一致性，不能只靠一次推送保证永远最新。
 

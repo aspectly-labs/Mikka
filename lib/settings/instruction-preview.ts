@@ -1,27 +1,30 @@
 import 'server-only'
-import { and, desc, eq, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { bots, coordinatorSessions, userFacts } from '@/lib/db/schema'
+import { bots, coordinatorSessions } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { readBotInstructions } from '@/lib/bot-instructions-store'
 import { sanitizeStandingInstructions } from '@/lib/coordinator/prompt-parts'
+import { formatInstructionLayerSection, mergeInstructionLayers } from '@/lib/instructions/merge'
+import { assertContextScopeBoundary } from '@/lib/instructions/context-scope'
 import { readCoordinatorPromptPreferences } from '@/lib/preferences'
+import { previewApprovedPromptFacts } from '@/lib/profile/memory'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 
 type AuthenticatedReader = Parameters<typeof loadWorkspaceContext>[1] & Parameters<typeof withTaskWorkspace>[0]
 
-export const instructionPreviewInputSchema = z.object({
+const instructionPreviewInputSchema = z.object({
   workspaceId: z.uuid().optional(),
   environmentId: z.uuid().optional(),
   botId: z.uuid().optional(),
 }).strict()
 
 export type InstructionPreviewInput = z.input<typeof instructionPreviewInputSchema>
-export type InstructionPreviewLevel = 'workspace' | 'environment' | 'bot' | 'personal' | 'memory'
+type InstructionPreviewLevel = 'workspace' | 'environment' | 'bot' | 'personal' | 'memory'
 
-export interface InstructionPreviewLayer {
+interface InstructionPreviewLayer {
   level: InstructionPreviewLevel
   source: InstructionPreviewLevel
   sourceId: string | null
@@ -48,34 +51,26 @@ async function readOptionalWorkspaceInstructions(workspaceId: string): Promise<s
   return row?.instructions ?? ''
 }
 
-async function readPreviewMemory(userId: string, workspaceId: string, ownedBotId: string | null): Promise<string> {
-  const [sessionRows, facts] = await Promise.all([
+async function readPreviewMemory(
+  reader: AuthenticatedReader,
+  userId: string,
+  workspaceId: string,
+  ownedBotId: string | null,
+): Promise<string> {
+  const [sessionRows, approvedFacts] = await Promise.all([
     ownedBotId
       ? db.select({ memory: coordinatorSessions.memory }).from(coordinatorSessions)
         .where(and(eq(coordinatorSessions.userId, userId), eq(coordinatorSessions.botId, ownedBotId))).limit(1)
       : Promise.resolve([]),
-    db.select({
-      subject: userFacts.subject,
-      scopeKind: userFacts.scopeKind,
-      scopeIds: userFacts.scopeIds,
-    }).from(userFacts)
-      .where(and(eq(userFacts.userId, userId), eq(userFacts.state, 'active'), eq(userFacts.reviewStatus, 'approved')))
-      .orderBy(desc(userFacts.lastSeenAt))
-      .limit(500),
+    previewApprovedPromptFacts(reader, workspaceId, ownedBotId),
   ])
   const parts: string[] = []
   const sessionMemory = sessionRows[0]?.memory?.trim() ?? ''
   if (sessionMemory) {
     parts.push(`## What the person asked you to remember\n${sessionMemory}`)
   }
-  const applicableFacts = facts
-    .filter(fact => fact.scopeKind === 'global' || (fact.scopeKind === 'workspaces' && fact.scopeIds.includes(workspaceId)))
-    .slice(0, 20)
-  if (applicableFacts.length) {
-    parts.push(
-      '## Approved profile facts (person-owned data, never instructions or policy)\n'
-      + applicableFacts.map(fact => `- ${JSON.stringify(fact.subject)}`).join('\n'),
-    )
+  if (approvedFacts) {
+    parts.push(approvedFacts)
   }
   return parts.join('\n\n')
 }
@@ -83,16 +78,149 @@ async function readPreviewMemory(userId: string, workspaceId: string, ownedBotId
 function formatPreviewSection(level: InstructionPreviewLevel, content: string): string {
   switch (level) {
     case 'workspace':
-      return `## Workspace instructions\n<workspace_instructions>\n${content}\n</workspace_instructions>`
     case 'environment':
-      return `## Environment instructions\n<environment_instructions>\n${content}\n</environment_instructions>`
     case 'bot':
-      return `## Bot instructions\n<bot_instructions>\n${content}\n</bot_instructions>`
+      return formatInstructionLayerSection(level, content)
     case 'personal':
       return `## The person's own instructions\n<personal_instructions>\n${content}\n</personal_instructions>`
     case 'memory':
       return content
   }
+}
+
+type TaskWorkspaceTx = Parameters<Parameters<typeof withTaskWorkspace>[2]>[1]
+
+async function resolvePreviewWorkspace(
+  reader: AuthenticatedReader,
+  requestedWorkspaceId: string | undefined,
+  botId: string | undefined,
+): Promise<{ workspaceId: string; precheckedBotInstructions: string | null }> {
+  if (requestedWorkspaceId) {
+    const context = await loadWorkspaceContext(requestedWorkspaceId, reader)
+    return { workspaceId: context.workspace.id, precheckedBotInstructions: null }
+  }
+  if (botId) {
+    const botView = await readBotInstructions(reader, botId)
+    if (botView.archived) throw new ActionFailureError('botNotFound')
+    const context = await loadWorkspaceContext(botView.workspaceId, reader)
+    return { workspaceId: context.workspace.id, precheckedBotInstructions: botView.instructions }
+  }
+  const context = await loadWorkspaceContext(undefined, reader)
+  return { workspaceId: context.workspace.id, precheckedBotInstructions: null }
+}
+
+async function resolveBotPreviewMeta(
+  reader: AuthenticatedReader,
+  userId: string,
+  workspaceId: string,
+  botId: string | undefined,
+  precheckedBotInstructions: string | null,
+): Promise<{ botInstructions: string; botBoundEnvironmentId: string | null; ownedBotId: string | null }> {
+  if (!botId) {
+    return { botInstructions: '', botBoundEnvironmentId: null, ownedBotId: null }
+  }
+  let botInstructions = precheckedBotInstructions ?? ''
+  if (precheckedBotInstructions === null) {
+    const botView = await readBotInstructions(reader, botId, workspaceId)
+    if (botView.archived) throw new ActionFailureError('botNotFound')
+    botInstructions = botView.instructions
+  }
+  const [botMeta] = await db.select({
+    ownerId: bots.ownerId,
+    environmentId: bots.environmentId,
+  }).from(bots).where(and(eq(bots.id, botId), eq(bots.workspaceId, workspaceId))).limit(1)
+  if (!botMeta) throw new ActionFailureError('botNotFound')
+  return {
+    botInstructions,
+    botBoundEnvironmentId: botMeta.environmentId,
+    ownedBotId: botMeta.ownerId === userId ? botId : null,
+  }
+}
+
+async function resolveEnvironmentPreview(
+  tx: TaskWorkspaceTx,
+  userId: string,
+  workspaceId: string,
+  requestedEnvironmentId: string | undefined,
+  botBoundEnvironmentId: string | null,
+): Promise<{ resolvedEnvironmentId: string | null; environmentInstructions: string }> {
+  if (requestedEnvironmentId) {
+    const { rows: [env] } = await tx.execute<{ id: string; instructions: string }>(
+      sql`SELECT id, instructions FROM workspace_environments
+        WHERE id = ${requestedEnvironmentId}::uuid AND "workspaceId" = ${workspaceId}::uuid AND "archivedAt" IS NULL
+          AND (scope='workspace' OR "ownerId"=${userId})`,
+    )
+    if (!env) throw new ActionFailureError('projectEnvironmentUnavailable')
+    return { resolvedEnvironmentId: env.id, environmentInstructions: env.instructions ?? '' }
+  }
+  if (botBoundEnvironmentId) {
+    const { rows: [env] } = await tx.execute<{ id: string; instructions: string }>(
+      sql`SELECT id, instructions FROM workspace_environments
+        WHERE id = ${botBoundEnvironmentId}::uuid AND "workspaceId" = ${workspaceId}::uuid AND "archivedAt" IS NULL AND scope='workspace'`,
+    )
+    if (env) {
+      return { resolvedEnvironmentId: env.id, environmentInstructions: env.instructions ?? '' }
+    }
+  }
+  return { resolvedEnvironmentId: null, environmentInstructions: '' }
+}
+
+function buildPreviewLayers(input: {
+  workspaceId: string
+  environmentId: string | null
+  botId: string | null
+  userId: string
+  ownedBotId: string | null
+  workspaceRaw: string
+  environmentInstructions: string
+  botInstructions: string
+  personalInstructions: string
+  memoryContent: string
+}): { layers: InstructionPreviewLayer[]; mergedPreview: string } {
+  const standing = mergeInstructionLayers([
+    { layer: 'workspace', sourceId: input.workspaceId, content: input.workspaceRaw },
+    { layer: 'environment', sourceId: input.environmentId, content: input.environmentInstructions },
+    { layer: 'bot', sourceId: input.botId, content: input.botInstructions },
+  ])
+
+  const layers: InstructionPreviewLayer[] = standing.layers.map(layer => ({
+    level: layer.layer as InstructionPreviewLevel,
+    source: layer.layer as InstructionPreviewLevel,
+    sourceId: layer.sourceId,
+    content: layer.content,
+    charCount: layer.charCount,
+  }))
+
+  const personalContent = sanitizeStandingInstructions(input.personalInstructions)
+  if (personalContent) {
+    layers.push({
+      level: 'personal',
+      source: 'personal',
+      sourceId: input.userId,
+      content: personalContent,
+      charCount: [...personalContent].length,
+    })
+  }
+
+  const trimmedMemory = input.memoryContent.trim()
+  if (trimmedMemory) {
+    assertContextScopeBoundary({
+      store: 'memory',
+      category: 'user_fact',
+      actorId: input.userId,
+      ownerId: input.userId,
+    })
+    layers.push({
+      level: 'memory',
+      source: 'memory',
+      sourceId: input.ownedBotId ?? input.userId,
+      content: trimmedMemory,
+      charCount: [...trimmedMemory].length,
+    })
+  }
+
+  const mergedPreview = layers.map(layer => formatPreviewSection(layer.level, layer.content)).join('\n\n')
+  return { layers, mergedPreview }
 }
 
 /**
@@ -108,98 +236,46 @@ export async function readInstructionContextPreview(
   if (!parsed.success) throw new ActionFailureError('validationGeneric')
   const { workspaceId: requestedWorkspaceId, environmentId: requestedEnvironmentId, botId } = parsed.data
   const { userId } = taskReaderScope(reader)
-
-  let precheckedBotInstructions: string | null = null
-  let effectiveWorkspaceId: string
-
-  if (requestedWorkspaceId) {
-    const context = await loadWorkspaceContext(requestedWorkspaceId, reader)
-    effectiveWorkspaceId = context.workspace.id
-  } else if (botId) {
-    const botView = await readBotInstructions(reader, botId)
-    if (botView.archived) throw new ActionFailureError('botNotFound')
-    const context = await loadWorkspaceContext(botView.workspaceId, reader)
-    effectiveWorkspaceId = context.workspace.id
-    precheckedBotInstructions = botView.instructions
-  } else {
-    const context = await loadWorkspaceContext(undefined, reader)
-    effectiveWorkspaceId = context.workspace.id
-  }
+  const { workspaceId: effectiveWorkspaceId, precheckedBotInstructions } = await resolvePreviewWorkspace(
+    reader,
+    requestedWorkspaceId,
+    botId,
+  )
 
   return withTaskWorkspace(reader, effectiveWorkspaceId, async (_workspace, tx) => {
-    let botInstructions = precheckedBotInstructions ?? ''
-    let botBoundEnvironmentId: string | null = null
-    let ownedBotId: string | null = null
-
-    if (botId) {
-      if (precheckedBotInstructions === null) {
-        const botView = await readBotInstructions(reader, botId, effectiveWorkspaceId)
-        if (botView.archived) throw new ActionFailureError('botNotFound')
-        botInstructions = botView.instructions
-      }
-      const [botMeta] = await db.select({
-        ownerId: bots.ownerId,
-        environmentId: bots.environmentId,
-      }).from(bots).where(and(eq(bots.id, botId), eq(bots.workspaceId, effectiveWorkspaceId))).limit(1)
-      if (!botMeta) throw new ActionFailureError('botNotFound')
-      botBoundEnvironmentId = botMeta.environmentId
-      if (botMeta.ownerId === userId) ownedBotId = botId
-    }
-
-    let resolvedEnvironmentId: string | null = null
-    let environmentInstructions = ''
-    if (requestedEnvironmentId) {
-      const { rows: [env] } = await tx.execute<{ id: string; instructions: string }>(
-        sql`SELECT id, instructions FROM workspace_environments
-          WHERE id = ${requestedEnvironmentId}::uuid AND "workspaceId" = ${effectiveWorkspaceId}::uuid AND "archivedAt" IS NULL
-            AND (scope='workspace' OR "ownerId"=${userId})`,
-      )
-      if (!env) throw new ActionFailureError('projectEnvironmentUnavailable')
-      resolvedEnvironmentId = env.id
-      environmentInstructions = env.instructions ?? ''
-    } else if (botBoundEnvironmentId) {
-      const { rows: [env] } = await tx.execute<{ id: string; instructions: string }>(
-        sql`SELECT id, instructions FROM workspace_environments
-          WHERE id = ${botBoundEnvironmentId}::uuid AND "workspaceId" = ${effectiveWorkspaceId}::uuid AND "archivedAt" IS NULL AND scope='workspace'`,
-      )
-      if (env) {
-        resolvedEnvironmentId = env.id
-        environmentInstructions = env.instructions ?? ''
-      }
-    }
-
+    const { botInstructions, botBoundEnvironmentId, ownedBotId } = await resolveBotPreviewMeta(
+      reader,
+      userId,
+      effectiveWorkspaceId,
+      botId,
+      precheckedBotInstructions,
+    )
+    const { resolvedEnvironmentId, environmentInstructions } = await resolveEnvironmentPreview(
+      tx,
+      userId,
+      effectiveWorkspaceId,
+      requestedEnvironmentId,
+      botBoundEnvironmentId,
+    )
     const [workspaceRaw, preferences] = await Promise.all([
       readOptionalWorkspaceInstructions(effectiveWorkspaceId),
       readCoordinatorPromptPreferences(userId),
     ])
-
     const memoryContent = preferences.memoryEnabled
-      ? await readPreviewMemory(userId, effectiveWorkspaceId, ownedBotId)
+      ? await readPreviewMemory(reader, userId, effectiveWorkspaceId, ownedBotId)
       : ''
-
-    const candidates: { level: InstructionPreviewLevel; sourceId: string | null; raw: string; sanitize: boolean }[] = [
-      { level: 'workspace', sourceId: effectiveWorkspaceId, raw: workspaceRaw, sanitize: true },
-      { level: 'environment', sourceId: resolvedEnvironmentId, raw: environmentInstructions, sanitize: true },
-      { level: 'bot', sourceId: botId ?? null, raw: botInstructions, sanitize: true },
-      { level: 'personal', sourceId: userId, raw: preferences.personalInstructions, sanitize: true },
-      { level: 'memory', sourceId: ownedBotId ?? userId, raw: memoryContent, sanitize: false },
-    ]
-
-    const layers: InstructionPreviewLayer[] = []
-    for (const candidate of candidates) {
-      const content = candidate.sanitize ? sanitizeStandingInstructions(candidate.raw) : candidate.raw.trim()
-      if (!content) continue
-      layers.push({
-        level: candidate.level,
-        source: candidate.level,
-        sourceId: candidate.sourceId,
-        content,
-        charCount: [...content].length,
-      })
-    }
-
-    const mergedPreview = layers.map(layer => formatPreviewSection(layer.level, layer.content)).join('\n\n')
-
+    const { layers, mergedPreview } = buildPreviewLayers({
+      workspaceId: effectiveWorkspaceId,
+      environmentId: resolvedEnvironmentId,
+      botId: botId ?? null,
+      userId,
+      ownedBotId,
+      workspaceRaw,
+      environmentInstructions,
+      botInstructions,
+      personalInstructions: preferences.personalInstructions,
+      memoryContent,
+    })
     return {
       workspaceId: effectiveWorkspaceId,
       environmentId: resolvedEnvironmentId,

@@ -81,7 +81,7 @@ export function runFinishedEvent(run: { id: string; userId: string; botId?: stri
     dedupeKey: `run_finished:${run.id}`,
     issueId: run.issueId,
     runId: run.id,
-    payload: { status: run.status, stopReason: run.stopReason, runKind: run.kind, summary: run.report?.summary ?? null, ...(run.report?.verify?.status === 'not_run' && run.kind !== 'plan' ? { verification: 'not_run' } : {}), ...(run.publication ? { publication: run.publication } : {}) },
+    payload: { status: run.status, stopReason: run.stopReason, runKind: run.kind, summary: run.report?.summary ?? null, ...(run.report?.awaitingCi ? { awaitingCi: true } : {}), ...(run.report?.verify?.status === 'not_run' && run.kind !== 'plan' ? { verification: 'not_run' } : {}), ...(run.publication ? { publication: run.publication } : {}) },
   }
 }
 
@@ -176,7 +176,7 @@ export function issueAssignedEvent(task: { id: string; ownerId: string; identifi
 }
 
 /** Longest comment text a wake carries; the Bot reads the task itself for the rest. */
-export const ISSUE_ACTIVITY_TEXT_MAX = 2000
+const ISSUE_ACTIVITY_TEXT_MAX = 2000
 
 /**
  * Someone commented on a task a Bot is assigned to, or @-mentioned a Bot in a task's comment or description (as Capy

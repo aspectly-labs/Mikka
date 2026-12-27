@@ -1,7 +1,6 @@
 import { runChanged } from '../live/panels'
 import 'server-only'
-import { botListChanged, runListChanged } from '../live/lists'
-import { randomUUID } from 'node:crypto'
+import { runListChanged } from '../live/lists'
 import type { Pool, PoolClient } from 'pg'
 import type { ComputerState } from '@mikka/protocol/computer'
 import * as provider from './e2b-provider'
@@ -12,12 +11,12 @@ import { computerLiveState } from './state-deadline'
 import { wakeTokens, wakeWorkflowSoon, workflowWakesEnabled } from '@/lib/workflow-wake'
 import { stopRunsForPolicyChange } from '@/lib/run-policy-stop'
 import type { WorkVisibility } from '@mikka/protocol/work-visibility'
-import { connectForCommitEffects } from '@/lib/db/commit-effects'
-import { withTaskWorkspace } from '@/lib/task-workspace'
-import { initializeWorkVisibility } from '@/lib/settings/work-creation'
+import { DEFAULT_BOT_SHAPE } from '@/lib/bot-shapes'
+import { ActionFailureError } from '@/lib/action-error'
+import { causeFields } from '@mikka/protocol/coded-error'
 
 export class ComputerError extends Error {
-  constructor(public status: number, message: string) { super(message) }
+  constructor(public status: number, message: string, options?: ErrorOptions) { super(message, options) }
 }
 export class TaskWorkspaceArchiveUnavailable extends ComputerError {
   static readonly code = 'task_workspace_archive_unavailable'
@@ -33,23 +32,15 @@ export class ComputerStore {
   constructor(private pool: Pool, private runtime = provider) {}
 
   async createBot(actor: Actor, name: string, input: { id?: string; visibility?: WorkVisibility } = {}) {
-    return withTaskWorkspace(actor.userId, actor.workspaceId, async () => {
-      const client = await connectForCommitEffects(this.pool)
-      try {
-        await client.query('BEGIN')
-        const id = input.id ?? randomUUID()
-        const { rows: [created] } = await client.query<Bot>('INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,$3,$4) ON CONFLICT (id) DO NOTHING RETURNING id,name,"workspaceId","ownerId"', [id, actor.workspaceId, actor.userId, name])
-        const bot = created ?? (await client.query<Bot>('SELECT id,name,"workspaceId","ownerId" FROM bots WHERE id=$1 AND "workspaceId"=$2 AND "ownerId"=$3 AND name=$4', [id, actor.workspaceId, actor.userId, name])).rows[0]
-        if (!bot) throw new ComputerError(409, 'Bot request changed')
-        if (created) {
-          await initializeWorkVisibility(client, actor, { kind: 'bot', id, visibility: input.visibility })
-          await botListChanged(client, id)
-        }
-        await client.query('COMMIT')
-        return bot
-      } catch (error) { await client.query('ROLLBACK'); throw error }
-      finally { client.release() }
-    })
+    const { createOwnedBot } = await import('@/lib/bot-create')
+    const owner = { ownerId: actor.userId, workspaceId: actor.workspaceId }
+    try {
+      const { id, name: storedName } = await createOwnedBot(owner, { name, shape: DEFAULT_BOT_SHAPE, visibility: input.visibility }, { requestId: input.id })
+      return { ...owner, id, name: storedName }
+    } catch (error) {
+      if (error instanceof ActionFailureError && error.code === 'submissionConflict') throw new ComputerError(409, 'Bot request changed', { cause: error })
+      throw error
+    }
   }
   async listBots(actor: Actor) {
     return (await this.pool.query<Bot>('SELECT id,name,"workspaceId","ownerId" FROM bots WHERE "workspaceId"=$1 AND "ownerId"=$2 ORDER BY "createdAt"', [actor.workspaceId, actor.userId])).rows
@@ -94,8 +85,8 @@ export class ComputerStore {
       }
       const connectForPolicy = async (ownerId: string, sandboxId: string) => {
         try {
-          return this.runtime.connectComputerForPolicy
-            ? await this.runtime.connectComputerForPolicy(ownerId, sandboxId, client)
+          return this.runtime.connectRunningComputer
+            ? await this.runtime.connectRunningComputer(ownerId, sandboxId, client)
             : await this.runtime.connectComputer(workspaceId, sandboxId, undefined, undefined, true)
         }
         catch (error) {
@@ -131,7 +122,9 @@ export class ComputerStore {
         try {
           const tasks = await this.pool.query<{ id: string }>(`SELECT id FROM bot_subagents WHERE "workspaceId"=$1 AND status IN ('queued','running','needs_you')`, [workspaceId])
           for (const { id } of tasks.rows) wakeWorkflowSoon(wakeTokens.subagent(id))
-        } catch { /* their 2-minute re-check still sees the denial */ }
+        } catch (error) {
+          console.warn('[computer-policy] post-commit subagent wake dispatch failed', { causes: causeFields(error) })
+        }
       }
       return { permission }
     } catch (error) {

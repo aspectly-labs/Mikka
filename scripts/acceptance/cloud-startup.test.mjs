@@ -9,7 +9,7 @@ import { mcpBusinessEvidence, readMcpHttpTiming, readRuntimeTiming, runtimeEvide
 import { secretActionAllowed } from '../../lib/secrets/permissions.ts'
 import { runSummaryView } from '../../lib/issue-run-conversation.ts'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
-import { rawCliShellAvailable } from '../../packages/daemon/src/permissions.ts'
+import { rawCliShellAvailable } from '@mikka/daemon/permissions'
 
 // These cases select a fixture team by its admin's digest (the staging path); the default
 // temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.

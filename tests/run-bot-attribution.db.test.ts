@@ -56,6 +56,9 @@ test('a thread names the Bot that dispatched it, even after that Bot loses its o
   }
 
   const liveBot = await seedBot(pool, ws.id, owner, 'Bot A')
+  const defaultBot = await seedBot(pool, ws.id, owner, 'My default Bot')
+  await pool.query('insert into coordinator_bots ("ownerId","workspaceId","botId") values ($1,$2,$3)', [owner, ws.id, defaultBot])
+  const defaultRun = await run('the default Bot dispatched it', defaultBot, identity(defaultBot))
   const doomedBot = await seedBot(pool, ws.id, owner, 'Bot that is deleted')
   const departedBot = await seedBot(pool, ws.id, owner, "Departed person's Bot")
 
@@ -77,6 +80,10 @@ test('a thread names the Bot that dispatched it, even after that Bot loses its o
     assert.equal(await nameOf(deleted.id), 'Coordinator', 'a deleted Bot cannot name a thread; the Coordinator that ran it does')
     // The ALE-77 case: the Bot row is still there, and so is the record that it dispatched the run.
     assert.equal(await nameOf(takeover.id), "Departed person's Bot", "a Bot awaiting takeover still names the thread it dispatched")
+  })
+
+  await t.test('an existing default Bot uses its saved name', async () => {
+    assert.equal(await nameOf(defaultRun.id), 'My default Bot')
   })
 
   await t.test('a historical run with no recorded identity keeps reading Coordinator', async () => {

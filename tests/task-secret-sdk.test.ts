@@ -6,7 +6,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { promisify } from 'node:util'
 import { taskSecretAccessSchema } from '@mikka/protocol/task-secrets'
-import { startTaskSecretBridge } from '../packages/daemon/src/task-secret-bridge'
+import { startTaskSecretBridge } from '@mikka/daemon/task-secret-bridge'
 
 const execute = promisify(execFile)
 

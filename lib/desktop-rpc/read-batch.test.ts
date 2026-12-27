@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { z } from 'zod'
 import assert from 'node:assert/strict'
 import { ActionFailureError } from '../action-error'
 import { WorkspaceError } from '../workspace-error'
@@ -193,4 +194,21 @@ test('only the validated prepared owner readers contribute revision kinds across
     { ok: true, result: { revisions: { [`task_run_list:${owner}`]: 7 } } },
     { ok: true, result: { revisions: { [`issue_list:${owner}`]: 7 } } },
   ])
+})
+
+test('batch items apply the same producer output schema before aggregation', async () => {
+  const actions = Object.fromEntries(READ_BATCH_ACTIONS.map(name => [name, {
+    args: desktopActionSchemas[name], result: name === 'teams.listTeams' ? z.array(z.string()) : undefined,
+    invoke: async () => name === 'teams.listTeams' ? { not: 'an-array' } : [],
+  }])) as Record<string, DesktopActions[string]>
+  const batch = createReadBatch(() => actions)
+  actions[READ_BATCH_ACTION] = { args: desktopActionSchemas[READ_BATCH_ACTION], invoke: async ([calls]) => batch(calls) }
+  const handle = createDesktopRpc({
+    authenticate: async () => ({ user: { id: owner }, session: { id: 'a' } }),
+    scope: withDesktopSession,
+    actions,
+  })
+  const response = await handle(request([teams]))
+  assert.equal(response.status, 200)
+  assert.deepEqual(decode((await response.json()).result), [{ ok: false, status: 500, error: { code: 'desktop_rpc_failed' } }])
 })

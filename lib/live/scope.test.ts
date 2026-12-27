@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deviceGatewayTicketValid } from '../device-gateway-ticket'
-import { liveInvalidation, liveInvalidations, liveReadiness, liveReady, withoutRevisions } from './events'
+import { deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
+import { liveInvalidation, liveInvalidations, liveReadiness, liveReady, withoutRevisions } from '@mikka/protocol/live'
 import { liveChannelId, liveChannelTicket, liveGatewayConfig, liveTicket } from './scope'
 import { readSessionLiveTicket } from './session-ticket'
 

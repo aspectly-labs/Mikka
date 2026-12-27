@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { afterJob } from '@/lib/background'
 import { githubCandidateIds } from '@/lib/suggestions/notification'
 import { PULL_REQUEST_REFRESH_ACTIONS, reviewRefreshEvent } from './publication-webhook-actions'
@@ -7,30 +8,21 @@ import { completedCiSuite } from './ci-suite-event'
 import { pullWakeEvent } from './pull-request-wake-event'
 import { createHash } from 'node:crypto'
 
-export const GITHUB_WEBHOOK_MAX_BYTES = 1_000_000
+const GITHUB_WEBHOOK_MAX_BYTES = 1_000_000
 const noStore = { 'Cache-Control': 'no-store' }
 
 export async function readGitHubWebhookBody(request: Request, limit = GITHUB_WEBHOOK_MAX_BYTES): Promise<string | null> {
   const declared = request.headers.get('content-length')
   if (declared && (!/^\d+$/.test(declared) || Number(declared) > limit)) return null
   if (!request.body) return ''
-  const reader = request.body.getReader(), chunks: Uint8Array[] = []
-  let length = 0
-  try {
-    for (;;) {
-      const next = await reader.read(); if (next.done) break
-      length += next.value.byteLength
-      if (length > limit) { await reader.cancel(); return null }
-      chunks.push(next.value)
-    }
-  } finally { reader.releaseLock() }
-  return Buffer.concat(chunks).toString('utf8')
+  const bytes = await boundedBytes(request.body, limit)
+  return bytes && Buffer.from(bytes).toString('utf8')
 }
 
 /** Signature verification is the caller's boundary. Official and self-hosted
  * deployments each run this in their own runtime and Workflow environment.
  * Forwarded deliveries await the existing work before acknowledging, so a retry can recover a crash. */
-export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBody: string, options: { defer?: boolean; deliveryId?: string | null } = {}): Promise<Response> {
+export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBody: string, options: { defer?: boolean; deliveryId?: string | null; eveSubscribed?: boolean } = {}): Promise<Response> {
   if (!event || event === 'ping') { noteLogOutcome('ignored'); return new Response(null, { status: 204, headers: noStore }) }
   let payload: Record<string, unknown>
   try { payload = JSON.parse(rawBody) } catch { return new Response('Invalid webhook JSON.', { status: 400, headers: noStore }) }
@@ -47,14 +39,14 @@ export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBod
       return new Response('Automations temporarily unavailable.', { status: 503, headers: noStore })
     }
   }
-  const suite = completedCiSuite(event, payload)
+  const suite = options.eveSubscribed ? null : completedCiSuite(event, payload)
   const hasNotifications = githubCandidateIds(event, payload).length > 0
   const refresh = (event === 'pull_request' && typeof payload.action === 'string' && PULL_REQUEST_REFRESH_ACTIONS.has(payload.action)) || Boolean(reviewCheckEvent(event, payload))
   const review = reviewRefreshEvent(event, payload.action)
   const pr = payload.pull_request as { html_url?: unknown; merged?: unknown; merge_commit_sha?: unknown; head?: { sha?: unknown } } | undefined
   const merged = event === 'pull_request' && payload.action === 'closed' && pr?.merged === true && typeof pr.html_url === 'string'
     ? { url: pr.html_url, headSha: typeof pr.head?.sha === 'string' ? pr.head.sha : null, mergeCommitSha: typeof pr.merge_commit_sha === 'string' ? pr.merge_commit_sha : null } : null
-  const wake = pullWakeEvent(event, payload)
+  const wake = options.eveSubscribed ? null : pullWakeEvent(event, payload)
   if (!wake && !suite && !refresh && !review && !merged && !hasNotifications) { noteLogOutcome(automationEvents ? 'work' : 'ignored'); return new Response(null, { status: automationEvents ? 202 : 204, headers: noStore }) }
   // A suite is a durable resume hint. Persist it before acknowledging GitHub:
   // afterJob work is best-effort and cannot be the only owner of this event.
