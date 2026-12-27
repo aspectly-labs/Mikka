@@ -1,15 +1,17 @@
 import { observePoolCommits } from '../db/commit-effects';
-import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database';
+import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
 import { builtinGateway } from '../builtin-gateway/runtime';
 import { isDeviceOnline } from '@mikka/protocol/device';
 import { claimFixtureFactoryCheck, createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence';
+import { refreshAllowedModelQuota } from '../../tests/support/allowed-model';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
-import { createFactoryDispatch } from "./dispatch";
-import { factoryDispatchDatabase } from "./transaction";
-import { insertRunOnce } from "../run-dispatch";
+import { createFactoryDispatch as rawDispatch } from "./dispatch";
+import { authorizeFactoryDevice, resourceBoundDispatchConstructor } from '../../tests/helpers/factory-resource-boundary';
+import { overrideDeploymentSwitch } from '../deployment-switches';
+import { remoteKey } from '@mikka/protocol/repository';
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import {
@@ -43,7 +45,7 @@ import { registerHooks } from "node:module";
 import test from "node:test";
 import { Pool, type PoolClient } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
-import { evidenceSchema, FactoryError, type FactoryBinding } from "./contract";
+import { evidenceSchema, FactoryError, factoryBinding as binding } from "./contract";
 import { handleFactory } from "./http";
 import { type FactoryTask, type FactorySnapshot } from "./store";
 import {
@@ -139,13 +141,6 @@ if (target) {
       disposableDatabase(process.env, target),
   );
 }
-const binding = (t: FactoryTask): FactoryBinding => ({
-  taskId: t.id,
-  issueId: t.issueId,
-  attemptId: t.attemptId,
-  revision: t.revision,
-  candidateId: t.candidateId,
-});
 const rejects = (fn: () => Promise<unknown>, code: string) =>
   assert.rejects(
     fn,
@@ -175,6 +170,9 @@ test(
     const previousWake = coordinatorWakeTransport.wake;
     coordinatorWakeTransport.wake = async () => undefined;
     t.after(() => { coordinatorWakeTransport.wake = previousWake; });
+    overrideDeploymentSwitch('byos', true);
+    t.after(() => overrideDeploymentSwitch('byos', undefined));
+    const createFactoryDispatch = resourceBoundDispatchConstructor(rawDispatch);
     const fixtureURL = await isolatedPostgresURL(target!);
     const schema = `monitor_195_${randomUUID().replaceAll("-", "")}`;
     const admin = new Pool({ connectionString: fixtureURL, max: 1 });
@@ -184,8 +182,8 @@ test(
       max: 16,
       options: `-c search_path=${schema}`,
     });
-    observePoolCommits(pool);
     const closeWorkspace = await bindFixtureWorkspaceDatabase(pool);
+    const { queueFactoryRun } = await import("../agent-runs");
     const scopes = new Map<string, string>();
     const workspaceFixtures = new Map<string, string>();
     const denied = new Set<string>();
@@ -295,7 +293,7 @@ test(
           f.repoId,
           f.deviceId,
           owner,
-          new URL("../..", import.meta.url).pathname,
+          remoteKey(repository),
           repository,
         ],
       );
@@ -323,7 +321,10 @@ test(
       const id = randomUUID();
       const key = JSON.stringify([owner, workspace]);
       const workspaceId = workspaceFixtures.get(key) ?? await seedFixtureWorkspace(pool, owner, 'team');
-      workspaceFixtures.set(key, workspaceId);
+      if (!workspaceFixtures.has(key)) {
+        await authorizeFactoryDevice(pool, owner, workspaceId, (await ensureOwner(owner)).deviceId);
+        workspaceFixtures.set(key, workspaceId);
+      }
       await pool.query(
         'INSERT INTO issues (id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") VALUES ($1,$2,\'Monitor layer fixture\',\'{"type":"doc","content":[{"type":"paragraph"}]}\',\'todo\',\'normal\',$3,$4,\'bound\')',
         [id, owner, scope, workspaceId],
@@ -658,13 +659,9 @@ test(
         stage: "monitor",
         reason: "Actual local publication complete",
       });
-      const dispatch = createFactoryDispatch(pool, store, (tx, userId, input) =>
-        insertRunOnce(factoryDispatchDatabase(tx), userId, input, {
-          deviceId: f.deviceId,
-          baseBranch: "main",
-          prompt: "Explicit local Harness identity fixture",
-        }),
-      );
+      assert.ok(state.task.workspaceId);
+      await refreshAllowedModelQuota(pool, owner, state.task.workspaceId);
+      const dispatch = createFactoryDispatch(pool, store, queueFactoryRun);
       const dispatched = await dispatch(owner, {
         binding: binding(state.task),
         agentId: f.agentId,
@@ -694,7 +691,7 @@ test(
         runId: id,
       };
     };
-    try {
+    await withFixtureAppDatabase(pool, async () => {
       assert.match(
         (await pool.query("SHOW server_version")).rows[0].server_version,
         /^17\./,
@@ -725,6 +722,7 @@ test(
       // The importer uses the real workspace authority while this suite's app
       // rows live in its isolated schema, as in a split-database deployment.
       const workspaceId = await seedFixtureWorkspace(pool, 'owner', 'team');
+      await authorizeFactoryDevice(pool, 'owner', workspaceId, (await ensureOwner('owner')).deviceId);
       workspaceFixtures.set(JSON.stringify(['owner', 'workspace:a']), workspaceId);
       const { rows: [linearTeam] } = await pool.query(
         "INSERT INTO linear_team_syncs (id,\"ownerId\",\"linearTeamId\",\"linearTeamKey\",\"linearTeamName\",\"workspaceId\") VALUES ($1,'owner','fixture-team','FIX','Fixture team',$2) RETURNING *",
@@ -1520,16 +1518,7 @@ test(
                 reason: "Next V2 bound production observation",
               },
             );
-            const dispatch = createFactoryDispatch(
-              pool,
-              store,
-              (tx, owner, input) =>
-                insertRunOnce(factoryDispatchDatabase(tx), owner, input, {
-                  deviceId: f.deviceId,
-                  baseBranch: "main",
-                  prompt: "Explicit provider protocol fixture",
-                }),
-            );
+            const dispatch = createFactoryDispatch(pool, store, queueFactoryRun);
             const bound = await dispatch("owner", {
               binding: binding(next.task),
               agentId: f.agentId,
@@ -1647,7 +1636,7 @@ test(
           realHarnessAcceptance: false,
         }),
       );
-    } finally {
+    }).finally(async () => {
       await cloud.close();
       await rm(targetRoot, { recursive: true, force: true });
       await builtinGateway()?.stop();
@@ -1655,6 +1644,6 @@ test(
       await pool.end();
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
       await admin.end();
-    }
+    });
   },
 );
