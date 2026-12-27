@@ -1,28 +1,14 @@
 import type { LanguageModel } from 'ai'
-import { supportedModelEfforts, type ModelRoutingEffort, type ModelSpeedMode } from './model-routing'
+import type { ModelRoutingEffort, ModelSpeedMode } from './model-routing'
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 type CallOptions = Parameters<Model['doStream']>[0]
 
-/** The harness family whose effort catalogue a chat model belongs to (lib/model-routing.ts). */
-function familyOf(modelId: string): 'claude_code' | 'codex' {
-  return /(^|\/)(gpt|o\d)/i.test(modelId) ? 'codex' : 'claude_code'
-}
-
-/**
- * The turn froze the provider's effort and speed capabilities. Keep the frozen
- * effort for unknown models, but respect the built-in catalogue for known ones.
- * Callers verify the speed tier against server metadata before passing it here.
- */
+/** Forward the options verified and frozen for this turn. */
 export function withModelOptions(model: Model, { effort, serviceTier }: {
   effort?: ModelRoutingEffort | null
   serviceTier?: ModelSpeedMode
 }): Model {
-  if (effort) {
-    const id = model.modelId.split('/').pop() ?? model.modelId
-    const builtin = supportedModelEfforts(id, familyOf(id))
-    if (builtin.length && !builtin.includes(effort)) effort = undefined
-  }
   if (!effort && !serviceTier) return model
   const anthropicFast = serviceTier === 'fast' && /(^|\/)claude/i.test(model.modelId)
   const extra: NonNullable<CallOptions['providerOptions']> = effort

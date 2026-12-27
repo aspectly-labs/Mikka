@@ -35,6 +35,10 @@ const hostedCalls: unknown[][] = []
 const hostedModel = { modelId: 'hosted-fixture' }
 mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { pool: null } })
 let savedEffort: string | null = null
+let advertisedEfforts: string[] = []
+mock.module('./model-catalog-server', { namedExports: {
+  modelCatalog: async () => [{ id: CREDITS_MODEL, reasoning: advertisedEfforts }],
+} })
 const effortReads: unknown[][] = []
 mock.module(new URL('./bot-model-effort.ts', import.meta.url).href, { namedExports: {
   botModelEffort: async (...args: unknown[]) => { effortReads.push(args.slice(1)); return savedEffort },
@@ -99,6 +103,7 @@ const noSubscription = {
 }
 beforeEach(() => {
   savedEffort = null
+  advertisedEfforts = []
   effortReads.length = 0
   selected = undefined
   available = []
@@ -152,10 +157,17 @@ test('Coordinator on a Mikka 额度 model freezes and resolves that catalogue mo
 test('the Bot\'s saved effort is frozen with the turn\'s model, read once in the turn\'s workspace', async () => {
   selected = CREDITS
   savedEffort = 'high'
+  advertisedEfforts = ['high']
   const frozen = await freezeBotModel({ ...scope, workspaceId: null }, noSubscription)
   assert.deepEqual(frozen, { harness: 'ai_sdk', model: CREDITS_MODEL, effort: 'high' })
   assert.equal(workspaceCalls, 1, 'the workspace is resolved once for the model and its effort')
   assert.deepEqual(effortReads, [[{ ownerId: 'alice', workspaceId: id(2) }, binding.consumerId]])
+})
+
+test('a saved effort is omitted when the route advertises no effort levels', async () => {
+  selected = CREDITS
+  savedEffort = 'high'
+  assert.deepEqual(await freezeBotModel(scope, noSubscription), { harness: 'ai_sdk', model: CREDITS_MODEL })
 })
 
 test('a saved choice whose account is gone, with nothing bound, asks for a model instead of a silent default', async () => {

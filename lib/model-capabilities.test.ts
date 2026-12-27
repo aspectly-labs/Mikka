@@ -3,34 +3,28 @@ import { test } from 'node:test'
 import { resolveModelCapabilities } from './model-capabilities'
 
 test('a provider-listed catalogue decides the levels, lowest first, and keeps levels a run cannot carry apart', () => {
-  const codex = resolveModelCapabilities({ modelId: 'gpt-6.1-sol', provider: 'codex',
+  const codex = resolveModelCapabilities({
     advertisedEfforts: ['max', 'low', 'medium', 'high', 'xhigh', 'ultra'], advertisedDefault: 'low', speedModes: ['fast'] })
   assert.deepEqual(codex.efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
   assert.equal(codex.defaultEffort, 'low')
   assert.equal(codex.effortSource, 'provider')
   assert.deepEqual(codex.providerOnly, ['ultra'])
   assert.deepEqual(codex.speedModes, ['fast'])
-  // gpt-5.5 lists four levels: the picker shows four, not Mikka's five.
-  assert.deepEqual(resolveModelCapabilities({ modelId: 'gpt-5.5', provider: 'codex', advertisedEfforts: ['low', 'medium', 'high', 'xhigh'] }).efforts,
-    ['low', 'medium', 'high', 'xhigh'])
 })
 
-test('a model the provider describes with no levels takes none, even when Mikka\'s list knows it', () => {
-  const none = resolveModelCapabilities({ modelId: 'claude-sonnet-5-5', provider: 'claude', advertisedEfforts: [] })
+test('an empty list is an explicit provider response', () => {
+  const none = resolveModelCapabilities({ advertisedEfforts: [] })
   assert.deepEqual(none.efforts, [])
   assert.equal(none.effortSource, 'provider')
-  // A Gateway model with no reasoning options: no level control.
-  assert.deepEqual(resolveModelCapabilities({ modelId: 'meta/llama-4-maverick', advertisedEfforts: [] }).efforts, [])
 })
 
-test('without a provider catalogue the built-in list answers, by the CLI\'s own model name', () => {
-  const claude = resolveModelCapabilities({ modelId: 'anthropic/claude-opus-5.5' })
-  assert.equal(claude.effortSource, 'builtin')
-  assert.deepEqual(claude.efforts, ['low', 'medium', 'high', 'xhigh', 'max'])
-  assert.deepEqual(resolveModelCapabilities({ modelId: 'gpt-5.5', provider: 'codex' }).efforts, ['low', 'medium', 'high', 'xhigh'])
-  const unknown = resolveModelCapabilities({ modelId: 'deepseek/deepseek-v4-pro' })
-  assert.deepEqual(unknown.efforts, [])
-  assert.equal(unknown.effortSource, 'none')
+test('an unreported list supplies no levels or default', () => {
+  for (const advertisedEfforts of [undefined, null]) {
+    const missing = resolveModelCapabilities({ advertisedEfforts, advertisedDefault: 'high' })
+    assert.deepEqual(missing.efforts, [])
+    assert.equal(missing.defaultEffort, undefined)
+    assert.equal(missing.effortSource, 'none')
+  }
 })
 
 test('route grouping normalizes provider ids and keeps custom endpoints under their own label', async () => {
@@ -51,7 +45,7 @@ test('route grouping normalizes provider ids and keeps custom endpoints under th
 
 test('only advertised modes are selectable; Daybreak combines with speed/Pro only when granted', async () => {
   const { NO_MODES, cyberAccessProgram, daybreakTierFor, daybreakTierFromProgram, modesFor, parseDaybreakAccess, supportedModes } = await import('./model-capabilities')
-  const withDaybreak = resolveModelCapabilities({ modelId: 'gpt-6.1-sol', speedModes: ['fast'], pro: true, daybreak: 'blue' })
+  const withDaybreak = resolveModelCapabilities({ speedModes: ['fast'], pro: true, daybreak: 'blue' })
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, fast: true }), true)
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, daybreak: true }), true)
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, fast: true, daybreak: true }), true)
@@ -61,7 +55,7 @@ test('only advertised modes are selectable; Daybreak combines with speed/Pro onl
   }
   assert.deepEqual(modesFor(withDaybreak, { ...NO_MODES, fast: true, daybreak: true }), { fast: true, ultrafast: false, pro: false, daybreak: true })
 
-  const withoutDaybreak = resolveModelCapabilities({ modelId: 'gpt-6.1-sol', speedModes: ['fast'] })
+  const withoutDaybreak = resolveModelCapabilities({ speedModes: ['fast'] })
   assert.equal(supportedModes(withoutDaybreak, { ...NO_MODES, daybreak: true }), false)
   assert.deepEqual(modesFor(withoutDaybreak, { ...NO_MODES, fast: true, daybreak: true }), { fast: true, ultrafast: false, pro: false, daybreak: false })
 

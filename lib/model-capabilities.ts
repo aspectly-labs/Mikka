@@ -3,17 +3,15 @@
  * the iOS app): its reasoning levels, the provider's default level and its serving speeds. One resolver, so
  * every picker adapts to the model the same way (public decision 2026-11-25-1700).
  *
- * Levels come from the provider first: a subscription's own account catalogue (Codex `/backend-api/codex/models`
+ * Levels come from the provider through a subscription's own account catalogue (Codex `/backend-api/codex/models`
  * `supported_reasoning_levels`, Anthropic `/v1/models` `capabilities.effort`, read by
  * packages/subscription-worker/models.go) and the Gateway catalogue (`reasoning_options`) for Mikka 额度 and API
- * keys. Mikka's built-in list (lib/model-routing.ts `supportedModelEfforts`) answers only for a model no
- * catalogue describes. A level the provider lists but a Mikka run cannot carry yet (Codex's `ultra`) is kept
+ * keys. A level the provider lists but a Mikka run cannot carry yet (Codex's `ultra`) is kept
  * apart as `providerOnly`, never offered.
  *
  * Pure and client-safe; lib/model-capabilities-server.ts reads the catalogues.
  */
-import { MODEL_ROUTING_EFFORTS, supportedModelEfforts, type ModelRoutingEffort, type ModelServiceTier, type ModelSpeedMode } from './model-routing'
-import type { OrderHarness } from './model-order-plan'
+import { MODEL_ROUTING_EFFORTS, type ModelRoutingEffort, type ModelServiceTier, type ModelSpeedMode } from './model-routing'
 import { catalogIdFor } from './model-catalog'
 
 /** OpenAI's Trusted Access for Cyber tiers (「Daybreak」); a route carries at most one. */
@@ -31,8 +29,8 @@ export interface ModelCapabilities {
   efforts: ModelRoutingEffort[]
   /** The provider's own default level, when it names one of `efforts`. */
   defaultEffort?: ModelRoutingEffort
-  /** Where `efforts` came from: the provider's catalogue, Mikka's built-in list, or nothing known. */
-  effortSource: 'provider' | 'builtin' | 'none'
+  /** An explicit empty provider list is distinct from missing capability data. */
+  effortSource: 'provider' | 'none'
   /** Levels the provider lists that a Mikka run cannot carry yet; shown nowhere, kept for diagnostics. */
   providerOnly?: string[]
   /** Serving speeds the provider advertises for this model on this route (`fast`, `ultrafast`). */
@@ -45,7 +43,7 @@ export interface ModelCapabilities {
   daybreak?: DaybreakTier
 }
 
-import { CATALOG_PRO_MODELS, catalogProviderHarness, catalogProviderLab } from './model-catalog-metadata'
+import { CATALOG_PRO_MODELS, catalogProviderLab } from './model-catalog-metadata'
 
 /**
  * The models Pro runs on, centralized in `lib/model-catalog-metadata.ts`
@@ -57,7 +55,7 @@ export const PRO_MODELS: ReadonlySet<string> = CATALOG_PRO_MODELS
  * One model, whatever runs it (Capy's `lab/id-without-prefix`): the routes of the same model — Mikka 额度, a plan, a
  * key — share this key, so the picker lists the model once. The lab is the
  * catalogue's vendor, else the provider's lab, else (a custom provider) the route's label, as Capy's; the id is the
- * bare model id as the CLIs name it (`builtinKey`).
+ * bare model id as the CLIs name it.
  */
 export function modelKeyOf(modelId: string, provider: string, routeLabel = ''): string {
   if (provider === 'custom') return `${routeLabel.trim().toLowerCase() || 'custom'}/${modelId.trim()}`
@@ -72,20 +70,7 @@ export function modelKeyOf(modelId: string, provider: string, routeLabel = ''): 
 
 const RUNNABLE = new Set<string>(MODEL_ROUTING_EFFORTS)
 
-/** Mikka's built-in list names models as their CLIs do (`claude-opus-5-5`, `gpt-6-sol`), without a vendor prefix. */
-function builtinKey(modelId: string): string {
-  const bare = modelId.trim().toLowerCase().split('/').pop() ?? ''
-  return bare.startsWith('claude-') ? bare.replace(/\./g, '-') : bare
-}
-
-/** The CLI family whose built-in list describes a model. */
-function capabilityHarness(modelId: string, provider?: string): OrderHarness {
-  return catalogProviderHarness(provider) ?? (/(^|\/)(gpt|o\d)/i.test(modelId) ? 'codex' : 'claude_code')
-}
-
 export function resolveModelCapabilities(input: {
-  modelId: string
-  provider?: string
   /** The provider's levels for this model; undefined or null when its catalogue said nothing. */
   advertisedEfforts?: readonly string[] | null
   advertisedDefault?: string | null
@@ -103,18 +88,16 @@ export function resolveModelCapabilities(input: {
     ...(input.contextWindow && input.contextWindow > 0 ? { contextWindow: input.contextWindow } : {}),
     ...(input.daybreak ? { daybreak: input.daybreak } : {}),
   }
-  if (input.advertisedEfforts) {
-    const efforts = MODEL_ROUTING_EFFORTS.filter(level => input.advertisedEfforts!.includes(level))
-    const providerOnly = input.advertisedEfforts.filter(level => !RUNNABLE.has(level))
-    const defaultEffort = efforts.find(level => level === input.advertisedDefault)
-    return {
-      efforts, effortSource: 'provider', speedModes, ...context,
-      ...(defaultEffort ? { defaultEffort } : {}),
-      ...(providerOnly.length ? { providerOnly } : {}),
-    }
+  const { advertisedEfforts } = input
+  if (!advertisedEfforts) return { efforts: [], effortSource: 'none', speedModes, ...context }
+  const efforts = MODEL_ROUTING_EFFORTS.filter(level => advertisedEfforts.includes(level))
+  const providerOnly = advertisedEfforts.filter(level => !RUNNABLE.has(level))
+  const defaultEffort = efforts.find(level => level === input.advertisedDefault)
+  return {
+    efforts, effortSource: 'provider', speedModes, ...context,
+    ...(defaultEffort ? { defaultEffort } : {}),
+    ...(providerOnly.length ? { providerOnly } : {}),
   }
-  const builtin = supportedModelEfforts(builtinKey(input.modelId), capabilityHarness(input.modelId, input.provider))
-  return { efforts: [...builtin], effortSource: builtin.length ? 'builtin' : 'none', speedModes, ...context }
 }
 
 /** Capy's modes on a model: at most one of fast, ultrafast and pro; daybreak beside any of them. */

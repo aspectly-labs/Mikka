@@ -74,7 +74,7 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
     if (target.source === 'credits') {
       const entry = gatewayEntry(target.modelId)
       return resolveModelCapabilities({
-        modelId: target.modelId, advertisedEfforts: entry?.reasoning, contextWindow: entry?.contextWindow,
+        advertisedEfforts: entry?.reasoning, contextWindow: entry?.contextWindow,
         speedModes: resolveSpeedModesFromEvidence({ catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags }),
         // Daybreak on Mikka 额度 would be Mikka's own grant; the Gateway catalogue names none, so none is offered.
         pro: proOn('credits', 'mikka', target.modelId),
@@ -83,7 +83,7 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
     if (target.source === 'byok') {
       const entry = gatewayEntryFor(catalog, target.modelId, target.provider)
       return resolveModelCapabilities({
-        modelId: target.modelId, provider: target.provider, advertisedEfforts: entry?.reasoning,
+        advertisedEfforts: entry?.reasoning,
         contextWindow: (entry ?? gatewayEntry(target.modelId))?.contextWindow,
         speedModes: resolveSpeedModesFromEvidence(target.advertisedSpeedModes !== undefined
           ? { advertised: target.advertisedSpeedModes }
@@ -106,7 +106,7 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
           catalogTags: routed?.tags,
         })
     return resolveModelCapabilities({
-      modelId: model, provider: target.provider, speedModes,
+      speedModes,
       // The subscription's own catalogue names no context window; the Gateway's entry for the same model does.
       contextWindow: (routed ?? gatewayEntry(model))?.contextWindow,
       advertisedEfforts: connection?.efforts && Object.hasOwn(connection.efforts, model) ? connection.efforts[model] : undefined,
