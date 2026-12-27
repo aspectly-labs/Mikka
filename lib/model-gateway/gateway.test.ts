@@ -285,14 +285,14 @@ test('frozen run serviceTier injects OpenAI priority/ultrafast and Anthropic fas
   assert.equal((claudeOnOpenAi.calls.fetched[0].init.headers as Record<string, string>)['anthropic-beta'], undefined)
 })
 
-test('only a frozen Pro choice controls Responses reasoning mode; Pro omits effort and speed', async () => {
-  for (const pro of [false, true]) {
-    const fixture = harness({ verify: async () => grant({ harness: 'codex', ...(pro ? { pro: true } : {}) }),
-      answer: () => Response.json({ ok: true }) })
-    await handleModelGateway(post({ input: 'hello', reasoning: { effort: 'high', mode: 'pro' } }), 'openai', 'responses', fixture.dependencies)
-    const body = JSON.parse(String(fixture.calls.fetched[0].init.body))
-    assert.deepEqual(body.reasoning, pro ? { mode: 'pro' } : { effort: 'high' })
-    assert.equal(body.service_tier, undefined)
+test('a frozen Pro run cannot reserve credits, open a key or use native search', async () => {
+  for (const source of [{ kind: 'credits' }, { kind: 'api_key', keyId: 'key' }] as const) {
+    const { calls, dependencies } = harness({ verify: async () => grant({ source, harness: 'codex', pro: true }),
+      upstream: async () => assert.fail('opened a retired route') })
+    const response = await handleModelGateway(post({ input: 'hello', tools: [{ type: 'web_search' }] }), 'openai', 'responses', dependencies)
+    assert.equal(response.status, 403)
+    assert.equal((await response.json()).error.code, 'model_pro_unavailable')
+    assert.deepEqual([calls.reserved, calls.fetched], [[], []])
   }
 })
 
@@ -321,16 +321,16 @@ test('native gateway preserves safe upstream refusal status and protocol error t
 test('Daybreak access_programs.cyber is server-owned on OpenAI BYOK and Codex native Responses only', async () => {
   const openAiByok = { upstream: { url: 'http://litellm:4000', masterKey: 'internal', credential: { key: 'sk-test', provider: 'openai' as const, apiBase: 'https://api.openai.com/v1' } }, daybreakAllowed: true }
 
-  // OpenAI BYOK with verified Daybreak injects access_programs.cyber and combines with Pro/fast.
+  // OpenAI BYOK with verified Daybreak injects access_programs.cyber and preserves ordinary effort.
   const byokDaybreak = harness({
-    verify: async () => grant({ harness: 'codex', source: { kind: 'api_key', keyId: '10000000-0000-4000-8000-000000000003' }, model: 'gpt-6-cyber', pro: true, cyberAccessProgram: 'daybreak_blue' }),
+    verify: async () => grant({ harness: 'codex', source: { kind: 'api_key', keyId: '10000000-0000-4000-8000-000000000003' }, model: 'gpt-6-cyber', cyberAccessProgram: 'daybreak_blue' }),
     upstream: async () => openAiByok,
     answer: () => Response.json({ ok: true }),
   })
-  await handleModelGateway(post({ input: 'audit', access_programs: { cyber: 'daybreak_red' } }), 'openai', 'responses', byokDaybreak.dependencies)
+  await handleModelGateway(post({ input: 'audit', reasoning: { effort: 'high', mode: 'pro' }, access_programs: { cyber: 'daybreak_red' } }), 'openai', 'responses', byokDaybreak.dependencies)
   const byokBody = JSON.parse(String(byokDaybreak.calls.fetched[0].init.body))
   assert.deepEqual(byokBody.access_programs, { cyber: 'daybreak_blue' })
-  assert.deepEqual(byokBody.reasoning, { mode: 'pro' })
+  assert.deepEqual(byokBody.reasoning, { effort: 'high' })
 
   // Live revocation (daybreakAllowed: false) strips Daybreak and any spoofed client access_programs.
   const revoked = harness({
@@ -372,10 +372,11 @@ test('Daybreak access_programs.cyber is server-owned on OpenAI BYOK and Codex na
         },
       }),
     })
-    const res = await handleModelGateway(post({ input: 'audit', access_programs: { cyber: 'daybreak_blue' } }), 'openai', 'responses', fixture.dependencies)
+    const res = await handleModelGateway(post({ input: 'audit', reasoning: { effort: 'low', mode: 'pro' }, access_programs: { cyber: 'daybreak_blue' } }), 'openai', 'responses', fixture.dependencies)
     assert.equal(res.status, 200)
     await res.text()
   }
+  assert.deepEqual(seenNative[0].reasoning, { effort: 'low' })
   assert.deepEqual(seenNative[0].access_programs, { cyber: 'daybreak_red' })
   assert.equal(seenNative[1].access_programs, undefined)
 })

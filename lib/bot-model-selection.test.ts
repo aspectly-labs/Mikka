@@ -33,12 +33,15 @@ let hostedEnabled = true
 mock.module('./enabled-models', { namedExports: { hostedModelEnabled: async () => hostedEnabled } })
 const hostedCalls: unknown[][] = []
 const hostedModel = { modelId: 'hosted-fixture' }
-mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { pool: null } })
 let savedEffort: string | null = null
 const effortReads: unknown[][] = []
-mock.module(new URL('./bot-model-effort.ts', import.meta.url).href, { namedExports: {
-  botModelEffort: async (...args: unknown[]) => { effortReads.push(args.slice(1)); return savedEffort },
-} })
+mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { pool: {
+  async query(sql: string, args: unknown[]) {
+    if (!sql.includes('FROM bot_model_choices')) return { rows: [] }
+    effortReads.push(args)
+    return { rows: [{ effort: savedEffort }] }
+  },
+} } })
 mock.module(new URL('./workspace-db.ts', import.meta.url).href, { namedExports: {
   workspaceDb: { select: () => ({ from: () => ({ where: async () => [{ userId: 'bob', name: 'Public teammate' }] }) }) },
 } })
@@ -155,7 +158,7 @@ test('the Bot\'s saved effort is frozen with the turn\'s model, read once in the
   const frozen = await freezeBotModel({ ...scope, workspaceId: null }, noSubscription)
   assert.deepEqual(frozen, { harness: 'ai_sdk', model: CREDITS_MODEL, effort: 'high' })
   assert.equal(workspaceCalls, 1, 'the workspace is resolved once for the model and its effort')
-  assert.deepEqual(effortReads, [[{ ownerId: 'alice', workspaceId: id(2) }, binding.consumerId]])
+  assert.deepEqual(effortReads, [['alice', id(2), binding.consumerId]])
 })
 
 test('a saved choice whose account is gone, with nothing bound, asks for a model instead of a silent default', async () => {

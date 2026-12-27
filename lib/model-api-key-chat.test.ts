@@ -78,10 +78,10 @@ test('API key chat routes through LiteLLM and reopens authorization at every cal
   keyProvider = 'custom'
   keyDaybreak = { checkedAt: '2026-11-26T00:00:00.000Z', granted: ['chosen-model'], tiers: ['red'], grants: [{ tier: 'red', granted: ['chosen-model'] }] }
   await assert.rejects(async () => resolveApiKeyChatModel({ type: 'api_key', ownerId: 'owner', workspaceId: 'workspace',
-    keyId: 'key', modelId: 'chosen-model', coordinator: true } as never, undefined, false, 'daybreak_red'), /model_daybreak_unavailable/)
+    keyId: 'key', modelId: 'chosen-model', coordinator: true } as never, undefined, 'daybreak_red'), /model_daybreak_unavailable/)
   keyProvider = 'openai'
   const daybreakModel = await resolveApiKeyChatModel({ type: 'api_key', ownerId: 'owner', workspaceId: 'workspace',
-    keyId: 'key', modelId: 'chosen-model', coordinator: true } as never, undefined, false, 'daybreak_red')
+    keyId: 'key', modelId: 'chosen-model', coordinator: true } as never, undefined, 'daybreak_red')
   if (typeof daybreakModel !== 'object' || daybreakModel.specificationVersion !== 'v4') throw Error('Expected a model')
   await daybreakModel.doGenerate({ prompt: [] })
   assert.equal((credentials.at(-1) as { cyberAccessProgram?: string }).cyberAccessProgram, 'daybreak_red')

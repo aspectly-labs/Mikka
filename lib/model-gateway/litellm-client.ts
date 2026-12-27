@@ -7,7 +7,6 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { wrapLanguageModel, type LanguageModel } from 'ai'
 import { setTimeout } from 'node:timers/promises'
 import { gatewayLiteLlm, managedLiteLlmModel } from './config'
-import { modelKeyOf, PRO_MODELS } from '../model-capabilities'
 import { isGatewayGenerationId } from '@mikka/protocol/model-gateway-generation-id'
 import { decodeHostedCallId } from '@mikka/protocol/hosted-call-id'
 import { managedSearchRoute, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './provider-config'
@@ -184,8 +183,8 @@ function providerFields(credential: Credential) {
 
 export function createLiteLLMModel(modelId: string, options: { user?: string; credential?: Credential; callId?: string; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram } = {}) {
   if (options.callId !== undefined && !decodeHostedCallId(options.callId)) throw new Error('hosted_call_identity_invalid')
+  if (options.pro) throw new Error('model_pro_unavailable')
   const config = connection()
-  if (options.pro && !PRO_MODELS.has(modelKeyOf(modelId, options.credential?.provider ?? 'mikka'))) throw new Error('model_pro_unavailable')
   if (options.cyberAccessProgram && options.credential?.provider !== 'openai') throw new Error('model_daybreak_unavailable')
   const transport: typeof fetch = async (input, init) => {
     const headers = new Headers(init?.headers)
@@ -209,10 +208,7 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
       payload.store = false
     }
     delete payload.access_programs
-    if (options.pro) {
-      payload.reasoning = { mode: 'pro' }
-      delete payload.service_tier
-    }
+    delete payload.reasoning?.mode
     if (options.cyberAccessProgram) {
       payload.access_programs = { cyber: options.cyberAccessProgram }
     }
@@ -223,7 +219,7 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
   const target = options.credential ? modelId : managedLiteLlmModel(modelId)
   const responsesModel = (route = target) => createOpenAI({ ...config, fetch: transport }).responses(route)
   const messagesModel = (route = target) => createAnthropic({ baseURL: config.baseURL, authToken: config.apiKey, fetch: transport }).messages(route)
-  const responsesByDefault = Boolean(options.pro || options.cyberAccessProgram)
+  const responsesByDefault = Boolean(options.cyberAccessProgram)
   const model = responsesByDefault ? responsesModel()
     : createOpenAICompatible({ ...config, name: 'litellm', includeUsage: true, supportsStructuredOutputs: true,
         supportedUrls: () => ({ 'image/*': [/^https?:\/\//] }), fetch: transport }).chatModel(target)

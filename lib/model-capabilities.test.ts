@@ -49,13 +49,15 @@ test('route grouping normalizes provider ids and keeps custom endpoints under th
   assert.deepEqual([model.key, model.name, model.routes.map(route => route.id)], [key, 'Opus 4.6', ['subscription', 'apiKey', 'shared', 'hosted']])
 })
 
-test('only advertised modes are selectable; Daybreak combines with speed/Pro only when granted', async () => {
+test('Daybreak combines with advertised speed and never grants Pro', async () => {
   const { NO_MODES, cyberAccessProgram, daybreakTierFor, daybreakTierFromProgram, modesFor, parseDaybreakAccess, supportedModes } = await import('./model-capabilities')
-  const withDaybreak = resolveModelCapabilities({ modelId: 'gpt-6.1-sol', speedModes: ['fast'], pro: true, daybreak: 'blue' })
+  const withDaybreak = resolveModelCapabilities({ modelId: 'gpt-6.1-sol', speedModes: ['fast'], daybreak: 'blue' })
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, fast: true }), true)
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, daybreak: true }), true)
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, fast: true, daybreak: true }), true)
-  assert.equal(supportedModes(withDaybreak, { ...NO_MODES, pro: true, daybreak: true }), true)
+  const stale = { ...withDaybreak, pro: true }
+  assert.equal(supportedModes(stale, { ...NO_MODES, pro: true, daybreak: true }), false)
+  assert.equal(modesFor(stale, { pro: true }).pro, false)
   for (const request of [{ ultrafast: true }, { pro: true, fast: true }, { pro: true, fast: true, daybreak: true }]) {
     assert.equal(supportedModes(withDaybreak, { ...NO_MODES, ...request }), false)
   }

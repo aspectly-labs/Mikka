@@ -45,6 +45,7 @@ test('first selection freezes authoritative model, route, owner, consumer, works
 test('default stays frozen and never constructs a subscription backend', async () => {
   const f=fixture();f.deps.service=() => {throw new Error('backend called')}
   const frozen=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'original-default'},undefined,f.deps)
+  await assert.rejects(resolveFrozenHostedModel(scope,{...frozen,pro:true},f.deps),/model_pro_unavailable/)
   assert.equal((await resolveFrozenHostedModel(scope,frozen,f.deps) as {modelId:string}).modelId,'original-default')
   assert.deepEqual(defaults.at(-1),{scope,model:'original-default'})
 })

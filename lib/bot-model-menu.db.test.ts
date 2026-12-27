@@ -270,20 +270,20 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         await pool.query("UPDATE byos_connections SET paused=false,state='connected' WHERE id=$1", [claude]);
       }
     });
-    await t.test("Pro mode applies on eligible credits routes and clears when switching to a subscription route", async () => {
+    await t.test("a retired Pro choice requires explicit reselection before the next turn", async () => {
       const bot = randomUUID();
       await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)', [bot, alice.ownerId, workspace]);
-      const pro = menu.groups.flatMap(group => group.options).find(route => route.route?.kind === "credits" && route.capabilities?.pro);
-      assert.ok(pro);
-      const modes = { fast: false, ultrafast: false, pro: true, daybreak: false as const };
-      await chooseBotModel(pool, settings, alice, bot, pro.id);
-      await setChatModelSettings(pool, alice, bot, { effort: "high", modes }, pro.capabilities);
-      const proMenu = await botModelMenu(pool, settings, alice, bot);
-      assert.equal(proMenu.chat?.modes?.pro, true);
-      assert.equal(proMenu.chat?.effort, null);
-      await settings.setBotModel(alice, bot, gpt);
-      const seat = await botModelMenu(pool, settings, alice, bot);
-      assert.equal(seat.chat?.modes?.pro, false);
+      const chosen = await chooseBotModel(pool, settings, alice, bot, creditsOptionId("openai/gpt-6-luna"));
+      assert.equal(chosen.current.capabilities?.pro, false);
+      const modes = { fast: false, ultrafast: false, pro: true, daybreak: false };
+      await assert.rejects(setChatModelSettings(pool, alice, bot, { modes }, chosen.current.capabilities), { code: "validationGeneric" });
+      await pool.query('UPDATE bot_model_choices SET pro=true WHERE "botKey"=$1', [bot]);
+      assert.equal((await botModelMenu(pool, settings, alice, bot)).current.kind, "none");
+      await assert.rejects(freezeBotModel({ ...alice, botId: bot }, {
+        service: () => assert.fail("unexpected subscription"), workspace: async () => {},
+      }), { code: "executionModelUnknown" });
+      const seat = await chooseBotModel(pool, settings, alice, bot, gpt);
+      assert.equal(seat.current.kind, "subscription");
       await setChatModelSettings(pool, alice, bot, { effort: "high" }, seat.current.capabilities);
       assert.equal((await botModelMenu(pool, settings, alice, bot)).chat?.effort, "high");
     });
@@ -644,6 +644,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       const reselected = await chooseBotModel(pool, settings, alice, botA, byokOption);
       assert.equal(reselected.chat?.modes?.daybreak, true, "re-selecting the same route keeps Daybreak");
       const switchedModel = await chooseBotModel(pool, settings, alice, botA, `apikey:${openaiKey.id}:gpt-6-luna`);
+      assert.equal(switchedModel.current.capabilities?.pro, false);
       assert.equal(switchedModel.chat?.modes?.daybreak, false, "switching model on the same key clears Daybreak");
 
       // Automatic quota fallback from Daybreak-enabled Codex subscription to a Daybreak-eligible OpenAI BYOK key

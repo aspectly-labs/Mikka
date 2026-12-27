@@ -834,6 +834,13 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal(view.defaultEffort, 'xhigh')
     assert.equal(view.defaultServiceTier, 'ultrafast')
     await device(scope.ownerId, [{ harness: 'codex', installed: true }], true, { name: 'codex-speed-runner' })
+    const keyTarget = { harness: 'codex' as const, model: 'gpt-key-ultra' }
+    const dispatchKey = () => resolveModelDispatch(pool, { ...scope, botId: null }, keyTarget, 'local')
+    assert.equal((await dispatchKey()).kind, 'device')
+    await pool.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","apiKeyId","apiKeyModel",pro)
+      VALUES ($1,$2,'coordinator',$3,$4,true)`, [scope.ownerId, scope.workspaceId, openaiKey.id, keyTarget.model])
+    const blocked = await dispatchKey()
+    assert.equal(blocked.kind === 'none' && blocked.reason, 'pickedUnavailable')
     const ultraRun = await resolveModelDispatch(pool, { ...scope, botId: null }, { harness: 'codex', model: 'gpt-5.3-codex' }, 'local')
     assert.equal(ultraRun.kind === 'device' && ultraRun.serviceTier, 'ultrafast')
     const fastOnlyRun = await resolveModelDispatch(pool, { ...scope, botId: null }, { harness: 'codex', model: 'gpt-fast-only' }, 'local')
