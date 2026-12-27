@@ -40,7 +40,9 @@ test('route grouping normalizes provider ids and keeps custom endpoints under th
   }))
   assert.deepEqual(orderedRouteGroups(groups).map(group => group.kind), ['subscription', 'apiKey', 'shared', 'hosted'])
   const [model] = groupModelOptions(groups)
-  assert.deepEqual([model.key, model.name, model.routes.map(route => route.id)], [key, 'Opus 4.6', ['subscription', 'apiKey', 'shared', 'hosted']])
+  assert.deepEqual([model.key, model.name, model.routes.map(route => route.id)], [key, 'claude-opus-4-6', ['subscription', 'apiKey', 'shared', 'hosted']])
+  const named = { kind: 'hosted' as const, options: [{ ...groups[0].options[0], name: 'Published name' }] }
+  assert.equal(groupModelOptions([...groups.slice(1), named])[0].name, 'Published name')
 })
 
 test('Daybreak needs its own grant and combines with independently offered speed or Pro', async () => {
