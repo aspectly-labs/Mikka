@@ -4,7 +4,7 @@ import { workspacePool } from '@/lib/workspace-db'
 import { ActionFailureError } from '@/lib/action-error'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 
-export type IssueTeamChoice =
+type IssueTeamChoice =
   | { teamId: string }
   | { teamId: null }
   | { error: 'issueTeamRequired'; teams: { id: string; name: string }[] }
