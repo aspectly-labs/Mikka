@@ -1,5 +1,5 @@
 import type { PoolClient } from "pg";
-import { questionFingerprint } from "./questions/contract";
+import { questionFingerprint, type FactoryQuestion } from "./questions/contract";
 
 /** Structural projection of the existing Factory rows, not another stage/state source.
  * Full #192 task types are assignable without importing an unmerged foundation. */
@@ -27,35 +27,6 @@ type FactoryAttempt = {
   runId: string | null;
   sessionId: string | null;
 };
-type FactoryQuestion = {
-  id: string;
-  userId: string;
-  issueId: string;
-  taskId: string;
-  attemptId: string;
-  candidateId: string | null;
-  stage: string;
-  originRunId: string;
-  originSessionId: string;
-  originRevision: number;
-  waitingBinding: {
-    taskId: string;
-    issueId: string;
-    attemptId: string;
-    candidateId: string | null;
-    revision: number;
-  };
-  status: string;
-  answerId: string | null;
-  answerSource: string | null;
-  answerFingerprint: string | null;
-  result: {
-    questionId: string;
-    continuationRunId: string;
-    task: FactoryCheckTaskIdentity & { revision: number };
-  } | null;
-};
-
 type CheckRun = {
   id: string;
   userId: string;
@@ -139,7 +110,7 @@ export async function factoryCheckIndependent(
     // continuationRunId column tracks the latest one.
     const {
       rows: [q],
-    } = await tx.query<FactoryQuestion & { answeredAt: Date | null }>(
+    } = await tx.query<FactoryQuestion>(
       `SELECT * FROM factory_questions WHERE "continuationRunId"=$1
         OR result->>'continuationRunId'=$1::text
         OR EXISTS(SELECT 1 FROM factory_events e

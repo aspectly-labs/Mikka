@@ -15,7 +15,7 @@ export function markPageNeedsRefresh(target?: Pick<Window, 'dispatchEvent'>) {
 }
 
 /** The RPC endpoint answers an action this server no longer has with this response header (lib/desktop-rpc/handler.ts). */
-export const ACTION_NOT_FOUND_HEADER = 'x-mikka-action-not-found'
+const ACTION_NOT_FOUND_HEADER = 'x-mikka-action-not-found'
 
 /** Raised when a removed action retires this page’s requests. */
 export const STALE_BUILD_EVENT = 'mikka:stale-build'

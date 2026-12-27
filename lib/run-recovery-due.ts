@@ -27,7 +27,7 @@ export const PULL_MERGE_RETRY = '15 minutes'
 export const OUTCOME_RETRY_AT_SQL = `("outcomeAt" + greatest(interval '1 hour', "outcomeAt" - coalesce("finishedAt", "updatedAt")))`
 
 /** The run-recovery sweeps (lib/run-recovery.ts), as RUN_RECOVERY_DUE_SQL labels each due time. */
-export const RUN_RECOVERY_SWEEPS = ['leases', 'machines', 'outcomes', 'reviewSessions', 'taskMachines', 'sandboxKills', 'groupTurns', 'tasks', 'threadEvents', 'standaloneReplies', 'pullMerges'] as const
+const RUN_RECOVERY_SWEEPS = ['leases', 'machines', 'outcomes', 'reviewSessions', 'taskMachines', 'sandboxKills', 'groupTurns', 'tasks', 'threadEvents', 'standaloneReplies', 'pullMerges'] as const
 export type RunRecoverySweep = typeof RUN_RECOVERY_SWEEPS[number]
 
 /** Each run-recovery due time, as rows of `at` and the `sweep` that does it; parameters come from runRecoveryDueParams. */

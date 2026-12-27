@@ -61,7 +61,7 @@ export { loadProductPromptContext } from './prompt-context'
 type LoadedConversation = { summary: string | null; memory: string; messages: StoredMessage[] }
 
 /** Hard tail cap on post-summary rows read into a single Coordinator turn if folding lags. */
-export const COORDINATOR_CONVERSATION_ROW_LIMIT = 500
+const COORDINATOR_CONVERSATION_ROW_LIMIT = 500
 
 async function readConversationRows(userId: string, botId: string) {
   const [session] = await db.select().from(coordinatorSessions).where(sessionOf(userId, botId)).limit(1)
