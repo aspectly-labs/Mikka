@@ -5,7 +5,7 @@ import { parseGatewayModel, type CatalogModel } from './model-catalog'
 
 let pending: Promise<CatalogModel[]> | undefined
 
-/** Concurrent readers can share a request. Only the Gateway can offer a model or a price. */
+/** Concurrent readers can share a request. The Gateway only describes models offered on Mikka credits. */
 export function modelCatalog(fetcher: typeof fetch = fetch): Promise<CatalogModel[]> {
   return pending ??= read(fetcher).finally(() => { pending = undefined })
 }

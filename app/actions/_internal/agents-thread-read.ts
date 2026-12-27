@@ -149,24 +149,20 @@ export async function readThreadSummaryImpl(issueId: string | null, runId: strin
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
   if (row.userId !== user.id) return null
   const { runIds, latestRunId } = await requireThreadMembers(row.userId, row.id)
-  const [{ readThreadMachine }, { readThreadLocation }, { readThreadCost }] = await Promise.all([
-    import('@/lib/thread-machine-view'), import('@/lib/thread-summary'), import('@/lib/thread-cost')])
+  const [{ readThreadMachine }, { readThreadLocation }, { readThreadCost }, { readSummaryContext }] = await Promise.all([
+    import('@/lib/thread-machine-view'), import('@/lib/thread-summary'), import('@/lib/thread-cost'), import('@/lib/context-usage-read')])
   const [machine, context, location, threadCost] = await Promise.all([
     readThreadMachine(pool, user.id, runIds),
-    readContextUsage(runIds, row.id, latestRunId),
+    readSummaryContext(pool, runIds, row.id, latestRunId, user.id, row.workspaceId),
     readThreadLocation(pool, user.id, latestRunId),
     row.workspaceId === null ? Promise.resolve(null) : readThreadCost(pool, { ownerId: user.id, workspaceId: row.workspaceId, runId: row.id, groupBy: 'thread' })])
-  const { catalogIdFor, catalogModel } = await import('@/lib/model-catalog')
-  const { modelCatalog } = await import('@/lib/model-catalog-server')
-  const windowModel = context.composerModel?.served ?? context.composerModel?.selected ?? context.model
-  const windowTokens = windowModel ? catalogModel(catalogIdFor(windowModel) ?? windowModel, await modelCatalog())?.contextWindow ?? null : null
   return {
     cost: threadCost?.totals ?? null,
     machine: machine ? { kind: machine.kind, size: location.machineSize, state: machine.state,
       ...(machine.cloud?.compute ? { e2bCompute: machine.cloud.compute } : {}) } : null,
     repository: location.repository,
     branch: location.branch,
-    context: { ...context, windowTokens },
+    context,
   }
 }
 

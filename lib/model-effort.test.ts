@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { withModelOptions } from './model-effort'
-import { extractProviderSpeedModes, resolveSpeedModesFromEvidence } from './model-routing'
+import { extractProviderSpeedModes } from './model-routing'
 
 type Model = Parameters<typeof withModelOptions>[0]
 type Request = Parameters<Model['doStream']>[0]
@@ -49,10 +49,6 @@ test('speed capabilities come strictly from server evidence and withModelOptions
   assert.deepEqual(extractProviderSpeedModes({ supports_fast_mode: true }), ['fast'])
   assert.deepEqual(extractProviderSpeedModes({ tags: ['fast', 'reasoning'] }), ['fast'])
   assert.equal(extractProviderSpeedModes({ id: 'gpt-6-astra' }), undefined)
-  assert.deepEqual(resolveSpeedModesFromEvidence({}), [])
-  assert.deepEqual(resolveSpeedModesFromEvidence({ prioritySupported: true, ultrafastSupported: false }), ['fast'])
-  assert.deepEqual(resolveSpeedModesFromEvidence({ prioritySupported: true, ultrafastSupported: true }), ['fast', 'ultrafast'])
-  assert.deepEqual(resolveSpeedModesFromEvidence({ advertised: [] }), [])
 
   const { model, calls } = recorder('openai/gpt-6-astra')
   await withModelOptions(model, { serviceTier: 'ultrafast' }).doStream({ prompt: [] })

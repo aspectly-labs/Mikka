@@ -36,7 +36,7 @@ test('migration, toggles, source ownership, fresh keys, dispatch filters and row
     let view = await readEnabledModels(pool, scope)
     assert.equal(view.sources.find(item => item.id === source)?.enabledCount, 2, 'legacy old releases stay available')
     assert.deepEqual(view.sources.find(item => item.id === source)?.models.map(({ id, family, known }) => [id, family, known]), [
-      ['claude-opus-4-5', 'Opus', false], ['claude-opus-4-6', 'Opus', true],
+      ['claude-opus-4-5', 'Opus', true], ['claude-opus-4-6', 'Opus', true],
     ])
     assert.equal(await hostedModelEnabled(pool, scope.ownerId), true)
     await assert.rejects(changeEnabledModels(pool, { ...scope, ownerId: 'other' }, source, { kind: 'all', enabled: false }), /executionModelUnknown/)
@@ -58,7 +58,7 @@ test('migration, toggles, source ownership, fresh keys, dispatch filters and row
     assert.equal((await executionModelOptions(pool, scope)).length, 1)
     await pool.query(`UPDATE model_api_keys SET models='["old","new"]' WHERE id=$1`, [key])
     view = await readEnabledModels(pool, scope)
-    assert.deepEqual(view.sources.find(item => item.id === key)?.models, [{ id: 'old', family: null, enabled: true, fresh: false, known: false }, { id: 'new', family: null, enabled: false, fresh: true, known: false }])
+    assert.deepEqual(view.sources.find(item => item.id === key)?.models, [{ id: 'old', family: null, enabled: true, fresh: false, known: true }, { id: 'new', family: null, enabled: false, fresh: true, known: true }])
     const refreshedAt = view.sources.find(item => item.id === key)!.refreshedAt
     assert.ok(refreshedAt && Number.isFinite(Date.parse(refreshedAt)))
     await pool.query(`UPDATE model_api_keys SET models=models,"modelsError"='unavailable',"updatedAt"=now()+interval '1 hour' WHERE id=$1`, [key])

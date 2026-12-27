@@ -28,53 +28,13 @@ import {
   type RunLocation,
   type StoredEntry,
 } from './model-order-plan'
-import { catalogIdFor, type CatalogModel } from './model-catalog'
-import {
-  orderCandidatesWith,
-  readOrderWith,
-  selectedOrderCandidatesWith,
-  type ModelCandidateSnapshot,
-  type OrderScope,
-} from './model-order-candidates'
-import { changeOrderWith, type OrderChange } from './model-order-mutations'
+import { orderCandidates, readOrder, type OrderScope } from './model-order-candidates'
 
-export {
-  creditsModelSpeedModes,
-  jsonBoolMap,
-  liveCatalogIndex,
-  personalRunDefaults,
-  type ModelCandidateSnapshot,
-  type OrderScope,
-} from './model-order-candidates'
-export type { OrderChange } from './model-order-mutations'
+export { orderCandidates, readOrder }
+export { selectedOrderCandidates, personalRunDefaults, type ModelCandidateSnapshot, type OrderScope } from './model-order-candidates'
+export { changeOrder, type OrderChange } from './model-order-mutations'
 export { displayModelOrder } from './model-order-plan'
-
-export function gatewayEntryFor(catalog: ReadonlyMap<string, CatalogModel>, model: string, provider: string): CatalogModel | undefined {
-  const id = catalogIdFor(model)
-  if (!id) return undefined
-  const entry = catalog.get(id)
-  if (!entry) return undefined
-  const directMatch = (provider === 'openai' && entry.vendor === 'openai')
-    || ((provider === 'anthropic' || provider === 'claude') && entry.vendor === 'anthropic')
-    || (provider === 'custom' && model.includes('/'))
-  return directMatch ? entry : undefined
-}
-
-export async function orderCandidates(query: Query, scope: OrderScope, cached: ModelCandidateSnapshot = {}) {
-  return (await orderCandidatesWith(query, scope, gatewayEntryFor, cached)).candidates
-}
-
-export function selectedOrderCandidates(query: Query, scope: OrderScope, entry: OrderEntry) {
-  return selectedOrderCandidatesWith(query, scope, entry, gatewayEntryFor)
-}
-
-export function readOrder(query: Query, scope: OrderScope, candidates?: (OrderCandidate & { provider: string })[]) {
-  return readOrderWith(query, scope, gatewayEntryFor, candidates)
-}
-
-export function changeOrder(pool: Pool, scope: OrderScope, change: OrderChange): Promise<void> {
-  return changeOrderWith(pool, scope, change, gatewayEntryFor)
-}
+export { creditsModelSpeedModes } from './credits-models'
 
 /**
  * 模型与订阅 › 优先使用的模型 and 运行位置 (decision 2026-11-02-1400), per
@@ -273,7 +233,7 @@ export async function poolDevices(query: Query, ownerId: string): Promise<(PoolD
 export function orderView(query: Query, scope: OrderScope, readDevices?: () => Promise<PoolDevice[]>): Promise<OrderView>
 export function orderView(query: Query, scope: OrderScope, readDevices: (() => Promise<PoolDevice[]>) | undefined, projection: 'context'): Promise<OrderContextView>
 export async function orderView(query: Query, scope: OrderScope, readDevices: () => Promise<PoolDevice[]> = () => poolDevices(query, scope.ownerId), projection?: 'context'): Promise<OrderView | OrderContextView> {
-  const { candidates, gatewayCatalog } = await orderCandidatesWith(query, scope, gatewayEntryFor)
+  const candidates = await orderCandidates(query, scope)
   const order = await readOrder(query, scope, candidates)
   const states = await credentialStates(query, scope, order.entries, candidates, Date.now(), { probe: false, display: true })
   const devices = await readDevices()
@@ -310,16 +270,16 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
         : !(ready && cloudModels[entry.id] === 'ready') && !devices.some(device => deviceModel(device, entry)) ? { reason: 'noDevice', device: whyNoDevice(devices, entry) } : null
       return { ...entry, provider: state.provider, agents: agents.get(offerKey(entry)) ?? [entry.harness], block }
     }),
-    candidates: menuCandidates,
+    candidates: projection === 'context' ? menuCandidates.map(({ capabilities: _controls, ...candidate }) => candidate) : menuCandidates,
   }
   if (projection === 'context') return context
   const usable = runnable.filter(entry => credential(entry).usable)
   // Settings › Models adapts its level and speed controls to each model, from the same resolver the chat uses.
-  const capabilityOf = candidates.length ? await (await import('./model-capabilities-server')).modelCapabilityReader(query,
-    candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : []), gatewayCatalog) : undefined
-  const settingsCandidates = capabilityOf ? menuCandidates.map(candidate => ({ ...candidate, capabilities: candidate.source.kind === 'subscription'
-    ? capabilityOf({ source: 'subscription', connectionId: candidate.source.connectionId, provider: candidate.provider, modelId: candidate.model })
-    : capabilityOf({ source: 'byok', provider: candidate.provider, responsesApi: candidate.responsesApi, modelId: candidate.model, ...(candidate.speedModes ? { advertisedSpeedModes: candidate.speedModes } : {}) }) })) : []
+  const subscription = await (await import('./model-capabilities-server')).subscriptionCapabilityReader(query,
+    candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : []))
+  const settingsCandidates = menuCandidates.map(candidate => candidate.source.kind === 'subscription'
+    ? { ...candidate, capabilities: subscription(candidate.source.connectionId, candidate.provider, candidate.model) }
+    : candidate)
   return {
     dispatchOrder: deviceSchedulingView({ location: order.location, entries: runnable, devices, credential, cloudReady: ready, cloudModel: entry => cloudModels[entry.id] }),
     location: order.location,

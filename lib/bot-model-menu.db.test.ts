@@ -614,13 +614,19 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       // OpenAI BYOK key with verified Daybreak red unlocks Daybreak and freezes daybreak_red,
       // but switching from Daybreak-enabled Codex subscription must reset daybreak=false until re-enabled.
       await pool.query(`DELETE FROM model_api_keys WHERE id=$1`, [rejectedFallback.id]);
-      const openaiFetch = (async () => new Response(JSON.stringify({ data: [{ id: "gpt-6-cyber" }, { id: "gpt-6-luna" }] }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+      const openaiFetch = (async () => new Response(JSON.stringify({ data: [{ id: "gpt-6-cyber", context_window: 96000, service_tiers: ["priority"], reasoning_options: [{ values: ["high"] }] }, { id: "gpt-6-luna" }] }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
       const openaiKey = await addApiKey(pool, "alice", { provider: "openai", apiKey: `test-openai-${randomUUID()}` }, { env, fetch: openaiFetch });
       const daybreakGrant = { checkedAt: new Date().toISOString(), granted: ["gpt-6-cyber", "gpt-6-luna"], tiers: ["red"], grants: [{ tier: "red", granted: ["gpt-6-cyber", "gpt-6-luna"] }] };
       await pool.query(`UPDATE model_api_keys SET daybreak=$2::jsonb WHERE id=$1`, [openaiKey.id, JSON.stringify(daybreakGrant)]);
       const byokOption = `apikey:${openaiKey.id}:gpt-6-cyber`;
       await chooseBotModel(pool, settings, alice, botA, byokOption);
       const preByokMenu = await botModelMenu(pool, settings, alice, botA);
+      assert.deepEqual(preByokMenu.current.capabilities?.speedModes, ["fast"]);
+      assert.deepEqual(preByokMenu.current.capabilities?.efforts, ["high"]);
+      assert.equal(preByokMenu.current.capabilities?.contextWindow, 96000);
+      const keyLuna = preByokMenu.groups.flatMap(group => group.options).find(option => option.id === `apikey:${openaiKey.id}:gpt-6-luna`)!;
+      assert.equal(keyLuna.price, undefined, "a same-name credits price does not describe the key");
+      assert.equal(keyLuna.capabilities?.pro, false);
       assert.equal(preByokMenu.chat?.modes?.daybreak, false, "switching to another Daybreak-eligible route clears Daybreak opt-in");
       assert.equal((await freezeBotModel({ ...alice, botId: botA }, dependencies)).cyberAccessProgram, undefined, "switched route must not inherit Daybreak before explicit opt-in");
       await setChatModelSettings(pool, alice, botA, { modes: { fast: false, ultrafast: false, pro: false, daybreak: true } }, preByokMenu.current.capabilities);
