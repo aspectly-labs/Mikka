@@ -136,11 +136,6 @@ const reviseCoordinatorTurnInput = tuple(bot, z.discriminatedUnion('operation', 
   object({ operation: z.literal('edit'), position: positive, requestId: uuid, text: text(10_000).min(1) }),
   object({ operation: z.literal('regenerate'), position: positive, requestId: uuid }),
 ]))
-const findThreadReferencesInput = z.union([
-  tuple(uuid, text(120)),
-  tuple(uuid, text(120), z.enum(['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin']).optional()),
-  tuple(uuid, text(120), z.enum(['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin']).optional(), uuid.optional()),
-])
 
 export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType>): z.ZodType {
   return tuple(z.array(object({ action: z.enum(READ_BATCH_ACTIONS), args: z.array(z.unknown()) }))
@@ -171,7 +166,7 @@ export const rpcSchemaHelpers = {
   secret, scope, secretBase, importBase, document, metadata, orderChange, apiKey,
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
   coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
-  reviseCoordinatorTurnInput, findThreadReferencesInput,
+  reviseCoordinatorTurnInput,
   snapshotInput, candidatesSchema, threadModelChoice,
   conversationTargetInput, directoryInput, projectPullAuthorInput,
   listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput,

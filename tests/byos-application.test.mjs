@@ -510,7 +510,7 @@ test(scenario, { timeout: 90_000 }, async t => {
     if (chat.realLiteLLM) t.diagnostic('Scripted chat crossed pinned LiteLLM, the signed CPA callback and real PostgreSQL')
   } finally {
     await new Promise(resolve => infisical.close(resolve))
-    await Promise.all([pool.end(), (await import('../lib/db/index.ts')).pool.end(), (await import('../lib/workspace-db.ts')).workspacePool.end()])
+    await Promise.all([pool.end(), import('../lib/db/index.ts').then(db => db.pool.end()), import('../lib/workspace-db.ts').then(db => db.workspacePool.end())])
     await rm(directory, { recursive: true, force: true })
   }
 })

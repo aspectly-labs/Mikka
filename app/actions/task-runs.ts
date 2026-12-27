@@ -2,7 +2,6 @@
 
 import type { ConversationTarget, DirectoryInput } from '@/lib/conversation-directory-input'
 import type { ConversationOrganizationChange } from '@/lib/conversation-organization'
-import { readEnv } from '@/lib/env/server'
 import { ActionFailureError } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
@@ -273,22 +272,6 @@ export async function listThreadFolders(): Promise<{ folders: string[] }> {
   return { folders: await listWorkspaceThreadFolders(pool, ownerId, workspaceId) }
 }
 
-/** Connected Slack channels for composer `#` mentions (#3333); returns `{ connected: false, channels: [] }` when Slack is not connected. */
-export async function listComposerSlackChannels(expectedWorkspaceId?: string): Promise<{ connected: boolean; channels: { id: string; name: string; private: boolean }[] }> {
-  const { ownerId, workspaceId } = await conversationActor()
-  if (expectedWorkspaceId && expectedWorkspaceId !== workspaceId) throw new ActionFailureError('validationGeneric')
-  const app = readEnv('SLACK_APP_ID')
-  if (!app) return { connected: false, channels: [] }
-  const { slackInstallationChannels } = await import('@/lib/slack/automation-channels')
-  try {
-    const channels = await slackInstallationChannels(app, ownerId, workspaceId)
-    if (channels === null) return { connected: false, channels: [] }
-    return { connected: true, channels }
-  } catch {
-    return { connected: false, channels: [] }
-  }
-}
-
 export async function deleteAllThreads(input: { workspaceId: string; confirm: true }) {
   if (input?.confirm !== true || !input.workspaceId) return { error: 'validationGeneric' } as const
   const { currentWorkspaceActor } = await import('@/lib/workspace-admin/current')
@@ -315,20 +298,4 @@ export async function listConversationSidebar() {
   const { conversationSidebar } = await import('@/lib/conversation-directory')
   const { pool } = await import('@/lib/db')
   return conversationSidebar(pool, reader, workspaceId, undefined, { nestChecks: true })
-}
-
-/** A workspace switch between composing and searching invalidates the old picker. */
-export async function findThreadReferences(
-  expectedWorkspaceId: string,
-  query: string,
-  kind?: 'task' | 'thread' | 'pr' | 'bot' | 'device' | 'subagent' | 'plugin',
-  runId?: string,
-) {
-  const { reader, workspaceId } = await conversationActor()
-  const { isRunId } = await import('@/lib/thread-lifecycle')
-  if (expectedWorkspaceId !== workspaceId || typeof query !== 'string' || query.length > 120 ||
-    (kind !== undefined && !['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin'].includes(kind)) ||
-    (runId !== undefined && !isRunId(runId))) throw new ActionFailureError('validationGeneric')
-  const { searchThreadReferences } = await import('@/lib/thread-reference-search')
-  return searchThreadReferences(reader, workspaceId, query.trim(), kind, runId ? { runId } : undefined)
 }

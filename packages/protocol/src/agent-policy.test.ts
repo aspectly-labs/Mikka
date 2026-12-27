@@ -5,16 +5,12 @@ import {
   defaultRunPolicy,
   isNoLooserThan,
   legacyApprovalModeSchema,
-  modelForHarness,
   networkAllowSchema,
   PERMISSION_ACTIONS,
   PERMISSION_DEFAULTS,
   READ_ONLY_DENIED,
   readOnlyRunPolicy,
   resolveAgentSettings,
-  resolveDefaultHarness,
-  resolveInstructions,
-  resolveModelByHarness,
   RUN_POLICY_ACTIONS,
   runPolicyDigestInput,
   runPolicySchema,
@@ -28,6 +24,25 @@ describe("run policy compatibility", () => {
     expect(runPolicySchema.safeParse(policy).success).toBe(true)
     expect(runPolicySchema.safeParse({ ...policy, schemaVersion: 999 }).success).toBe(false)
     expect(runPolicySchema.safeParse({ ...policy, permissions: { ...policy.permissions, new_restricted_action: "deny" } }).success).toBe(false)
+  })
+
+  it("validates the optional model on the run assignment", () => {
+    const base = {
+      runId: "r1",
+      issueId: "i1",
+      deviceId: "d1",
+      repoId: "p1",
+      baseBranch: "main",
+      harness: "claude_code" as const,
+      prompt: "x",
+    }
+    expect(runAssignmentSchema.parse({ ...base, model: "sonnet" }).model).toBe(
+      "sonnet"
+    )
+    expect(runAssignmentSchema.parse(base).model).toBeUndefined()
+    for (const model of ["  ", 7, "m".repeat(121)]) {
+      expect(runAssignmentSchema.safeParse({ ...base, model }).success).toBe(false)
+    }
   })
 })
 
@@ -151,67 +166,6 @@ describe("the read-only check role (ADR 0046)", () => {
     const looser = { ...workspace, permissions: { ...workspace.permissions, git_push: "allow" as const } }
     expect(isNoLooserThan({ ...workspace, permissions: { ...workspace.permissions, git_push: "deny" } }, looser)).toBe(false)
     expect(isNoLooserThan({ ...workspace, readOnly: true }, workspace)).toBe(false)
-  })
-})
-
-describe("a person's model per harness (ADR 0060)", () => {
-  it("keeps the harnesses the person set and drops the rest", () => {
-    expect(
-      resolveModelByHarness({ claude_code: "sonnet", codex: "  " })
-    ).toEqual({ claude_code: "sonnet" })
-  })
-
-  it("ignores a harness the protocol has no model for, and a name that is not one", () => {
-    expect(resolveModelByHarness({ mock: "whatever" })).toEqual({})
-    expect(resolveModelByHarness({ claude_code: 7 })).toEqual({})
-    expect(resolveModelByHarness("sonnet")).toEqual({})
-    expect(resolveModelByHarness(null)).toEqual({})
-  })
-
-  it("answers with the model of the harness the run is on, or nothing", () => {
-    const stored = { claude_code: "sonnet", cursor: "gpt-5" }
-    expect(modelForHarness(stored, "claude_code")).toBe("sonnet")
-    expect(modelForHarness(stored, "codex")).toBeNull()
-    // The mock has no model, so it never gets one from a preference.
-    expect(modelForHarness(stored, "mock")).toBeNull()
-  })
-
-  it("travels in the run assignment, and is absent when unset", () => {
-    const base = {
-      runId: "r1",
-      issueId: "i1",
-      deviceId: "d1",
-      repoId: "p1",
-      baseBranch: "main",
-      harness: "claude_code" as const,
-      prompt: "x",
-    }
-    expect(runAssignmentSchema.parse({ ...base, model: "sonnet" }).model).toBe(
-      "sonnet"
-    )
-    expect(runAssignmentSchema.parse(base).model).toBeUndefined()
-    // A blank model is not a model.
-    expect(
-      runAssignmentSchema.safeParse({ ...base, model: "  " }).success
-    ).toBe(false)
-  })
-})
-
-describe("a person's own instructions (ADR 0060)", () => {
-  it("trims what is there and answers null for a blank or a non-string", () => {
-    expect(resolveInstructions("  Read docs/CONTRIBUTING.md. ")).toBe(
-      "Read docs/CONTRIBUTING.md."
-    )
-    expect(resolveInstructions("   ")).toBeNull()
-    expect(resolveInstructions(null)).toBeNull()
-    expect(resolveInstructions(7)).toBeNull()
-  })
-
-  it("reads back only a harness that can be a default", () => {
-    expect(resolveDefaultHarness("codex")).toBe("codex")
-    expect(resolveDefaultHarness("mock")).toBeNull()
-    expect(resolveDefaultHarness("")).toBeNull()
-    expect(resolveDefaultHarness(undefined)).toBeNull()
   })
 })
 

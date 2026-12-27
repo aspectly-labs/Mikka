@@ -1,48 +1,75 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { deploymentSwitch, overrideDeploymentSwitch } from "../deployment-switches";
 import { FactoryError } from "./contract";
-import { factoryRouteEnabled, handleFactoryRoute, maskRouteText } from "./route-http";
+import { handleFactoryPost } from "./http";
 
-const url = "https://app.example/api/factory/tasks/route";
-const base = { userId: "u1", origin: "https://app.example", url, body: { rationale: "x" }, enabled: true };
-const task = { id: "t1", issueId: "i1", attemptId: "a1", candidateId: null, revision: 1, stage: "execute", status: "pending" };
-const never = async () => { throw new Error("route must not be called"); };
+const origin = "https://app.example";
+const request = (headers: HeadersInit = { origin }, body = "{}") =>
+  new Request(origin + "/api/factory/tasks/route", { method: "POST", headers, body });
 
-test("auth, origin and flag gates run before routing", async () => {
-  assert.deepEqual(await handleFactoryRoute(never, { ...base, userId: null }), { status: 401, body: { error: "authRequired" } });
-  assert.deepEqual(await handleFactoryRoute(never, { ...base, origin: "https://evil.example" }), { status: 403, body: { error: "originRejected" } });
-  assert.deepEqual(await handleFactoryRoute(never, { ...base, origin: null }), { status: 403, body: { error: "originRejected" } });
-  assert.deepEqual(await handleFactoryRoute(never, { ...base, enabled: false }), { status: 404, body: { error: "factoryLifecycleUnavailable" } });
+test("Factory write gates reject before reading JSON or touching the store", async () => {
+  const route = async () => { throw new Error("unexpected write"); };
+  async function refused(req: Request, userId: string | null, status: number, error: string) {
+    const result = await handleFactoryPost(req, userId, { route });
+    assert.equal(result.status, status);
+    assert.deepEqual(await result.json(), { error });
+    assert.equal(result.headers.get("cache-control"), "private, no-store");
+    assert.equal(req.bodyUsed, false);
+  }
+  await refused(request(), null, 401, "authRequired");
+  await refused(request({}), "owner", 403, "originRejected");
+  await refused(request({ origin: "https://other.example" }), "owner", 403, "originRejected");
+  for (const name of ["issueTools", "factoryRouting", "factoryLifecycle"] as const) {
+    const body = request({ origin }, name === "factoryLifecycle" ? "{" : "{}");
+    const pending = handleFactoryPost(body, "owner", { route });
+    assert.equal(body.bodyUsed, true);
+    overrideDeploymentSwitch(name, false);
+    try {
+      const stopped = await pending;
+      assert.equal(stopped.status, 404);
+      assert.deepEqual(await stopped.json(), { error: "factoryLifecycleUnavailable" });
+      await refused(request(), "owner", 404, "factoryLifecycleUnavailable");
+    } finally {
+      overrideDeploymentSwitch(name, undefined);
+    }
+  }
+  assert.equal(deploymentSwitch("factoryRouting", { MIKKA_FACTORY_ROUTING_ENABLED: "true" }), false);
+  assert.equal(deploymentSwitch("factoryLifecycle", { MIKKA_FACTORY_LIFECYCLE_ENABLED: "0" }), false);
 });
-test("routed task returns its binding for dispatch", async () => {
-  const ok = async () => async (userId: string, input: unknown) => {
-    assert.equal(userId, "u1"); assert.deepEqual(input, { rationale: "x" });
-    return { task } as never;
-  };
-  assert.deepEqual(await handleFactoryRoute(ok, base), {
-    status: 200,
-    body: { taskId: "t1", stage: "execute", status: "pending", binding: { taskId: "t1", issueId: "i1", attemptId: "a1", candidateId: null, revision: 1 }, task },
-  });
+
+test("invalid JSON and known Factory errors have stable responses, unexpected failures propagate", async () => {
+  const fail = async () => { throw new Error("boom"); };
+  const invalid = await handleFactoryPost(request({ origin }, "{"), "owner", { route: fail });
+  assert.equal(invalid.status, 422);
+  assert.deepEqual(await invalid.json(), { error: "factoryInvalid" });
+  for (const [code, status] of [
+    ["factoryNotFound", 404], ["factoryLifecycleUnavailable", 404], ["factoryInvalid", 422],
+    ["factorySourceMismatch", 409], ["factoryRouteExists", 409], ["factoryReplayMismatch", 409],
+    ["factoryStopped", 409], ["factoryStale", 409],
+  ] as const) {
+    const response = await handleFactoryPost(request(), "owner", { route: async () => { throw new FactoryError(code); } });
+    assert.equal(response.status, status, code);
+    assert.deepEqual(await response.json(), { error: code });
+  }
+  await assert.rejects(handleFactoryPost(request(), "owner", { route: fail }), /boom/);
 });
-test("factory errors map to HTTP codes with exact bodies; others propagate", async () => {
-  const fail = (code: string) => async () => async () => { throw new FactoryError(code); };
-  for (const [code, status] of [["factoryNotFound", 404], ["factoryLifecycleUnavailable", 404], ["factoryInvalid", 422], ["factorySourceMismatch", 409], ["factoryRouteExists", 409], ["factoryReplayMismatch", 409], ["factoryStopped", 409]] as const)
-    assert.deepEqual(await handleFactoryRoute(fail(code), base), { status, body: { error: code } }, code);
-  await assert.rejects(handleFactoryRoute(async () => async () => { throw new Error("boom"); }, base), /boom/);
-});
-test("route gate: issue mutations AND routing AND lifecycle (literal 1)", () => {
-  const on = { MIKKA_FACTORY_ROUTING_ENABLED: "1", MIKKA_FACTORY_LIFECYCLE_ENABLED: "1" };
-  assert.equal(factoryRouteEnabled(true, on), true);
-  assert.equal(factoryRouteEnabled(false, on), false);
-  assert.equal(factoryRouteEnabled(true, { ...on, MIKKA_FACTORY_ROUTING_ENABLED: undefined }), true);
-  assert.equal(factoryRouteEnabled(true, { ...on, MIKKA_FACTORY_LIFECYCLE_ENABLED: "0" }), false);
-  assert.equal(factoryRouteEnabled(true, { ...on, MIKKA_FACTORY_ROUTING_ENABLED: "true" }), false);
-});
-test("persisted human text is masked; other fields and non-objects pass through", () => {
-  const token = "ghp_fixtureFixture1234";
-  const masked = maskRouteText({ issueId: "i", rationale: `use ${token}`, missingInformation: [`token=${token}`, 3], needsSpec: true }) as Record<string, unknown>;
-  assert.ok(!JSON.stringify(masked).includes(token));
-  assert.equal(masked.issueId, "i"); assert.equal(masked.needsSpec, true); assert.equal((masked.missingInformation as unknown[])[1], 3);
-  assert.equal(maskRouteText(null), null);
-  assert.deepEqual(maskRouteText([1]), [1]);
+
+test("routing masks both human lists and leaves invalid shapes for the strict store schema", async () => {
+  const rationale = "use ghp_fixtureFixture1234";
+  const mixed = { rationale, missingInformation: [rationale, 3], missingPermissions: [rationale] };
+  for (const value of [null, [1], mixed]) {
+    const result = await handleFactoryPost(request({ origin }, JSON.stringify(value)), "owner", {
+      async route(_, input) {
+        if (value === mixed) {
+          const masked = input as typeof mixed;
+          assert.match(masked.rationale, /REDACTED/);
+          assert.deepEqual(masked.missingInformation, [masked.rationale, 3]);
+          assert.deepEqual(masked.missingPermissions, [masked.rationale]);
+        } else assert.deepEqual(input, value);
+        throw new FactoryError("factoryInvalid");
+      },
+    });
+    assert.equal(result.status, 422);
+  }
 });

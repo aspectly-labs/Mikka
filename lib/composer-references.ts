@@ -3,9 +3,8 @@ import { splitCitations } from './coordinator/citation-parts'
 /**
  * Typed references in a message (#2924, #2941). The stored form is the message
  * text itself: a task is `[[issue:<id>]]`, a thread `[[run:<id>]]`, an
- * independent chat `[[chat:<id>]]`, a pull request its GitHub URL. The same
- * markers already carry the Coordinator's citations and the thread mentions
- * (lib/thread-references.ts), so every reader of a message sees one syntax.
+ * independent chat `[[chat:<id>]]`, a pull request its GitHub URL. Thread
+ * mentions and Coordinator citations share the same marker syntax.
  * `messageReferences` derives the issue's `references: [{type, id, offset}]`
  * from that text; nothing stores a second copy that could drift from it.
  */

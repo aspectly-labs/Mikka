@@ -11,7 +11,7 @@ import { runAssignmentSchema, type RunAssignment } from '@mikka/protocol'
 import { createHostedBotRunner } from '../src/subscription-hosted-runner'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { CodexAdapter } from '../src/adapters/codex'
-import { NoSandbox } from '../src/agents/sandbox'
+import { spawnCli } from '../src/agents/child'
 import { takeCheckpoint } from '../src/agents/checkpoint'
 import { retainDeliverable, snapshotTree } from '../src/agents/publish'
 import { buildChildEnv } from '../src/env'
@@ -225,7 +225,7 @@ ${marker}`))
   const runner = await createHostedBotRunner({ stateDir, link, journal, binaries: { codex: binary } })
   const supervisor = new RunSupervisor({ journal, adapterStateDir: stateDir, outbox, log,
     worktrees: new WorktreeManager(join(roots.worker, 'worktrees')),
-    adapters: new Map([['codex', new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })]]),
+    adapters: new Map([['codex', new CodexAdapter({ stateDir, binary, spawnCli })]]),
     startSubscription: runner.start,
     prepareRunToolApproval: async assignment => new ToolApprovalGate(assignment.runId, { isLive: () => true }),
     repository: () => ({ repoId, name: 'Retained question fixture', path: repoPath }),

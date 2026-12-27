@@ -55,13 +55,14 @@ test('the browser gate takes the workspace layer only', () => {
   assert.match(authority, /browserPermission\(effect,computer,workspace\)/)
 })
 
-test('every first-class write path reads the workspace app policy, not only the 允许使用的应用 block', () => {
+test('every first-class write path reads the workspace app policy, not only the 允许使用的应用 block', async () => {
   const steps = source['workflows/coordinator/steps.ts']
   assert.match(steps, /writeAccountAction\(userId, action, input, accountId, botId \?\? null\)/)
   const store = source['lib/pending-action-store.ts']
   assert.match(store, /botId: string \| null = null/)
-  const keys = readFileSync(join(root, 'lib/operations/app-permission-keys.ts'), 'utf8')
-  for (const action of ['send_email', 'create_calendar_event', 'update_calendar_event']) {
-    assert.match(keys, new RegExp(`^\\s*${action}: '(gmail|googlecalendar)'`, 'm'), `${action} is in the workspace key map`)
-  }
+  const { COMPOSIO_ACTIONS, isApprovalAction } = await import('../lib/composio-actions.ts')
+  const { WRITE_TOOL_APPS } = await import('../lib/app-policy/apps.ts')
+  const { appWriteExamples } = await import('./support/app-write-examples.ts')
+  const actions = [...Object.keys(COMPOSIO_ACTIONS).filter(isApprovalAction), ...Object.keys(WRITE_TOOL_APPS)]
+  assert.deepEqual(actions.sort(), Object.keys(appWriteExamples).sort())
 })

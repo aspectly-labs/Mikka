@@ -1,31 +1,24 @@
-// The repo's verify command, run by the daemon after a hand-in, with the
-// agent's own (unsandboxed) launcher and a fresh temp dir. The write, read
-// and network lists below describe the run's policy; nothing enforces them
-// (decision 2026-11-01-2335): a read-only run's verify can write the worktree.
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
+// Run a repository's verification command once with a fresh per-run TMPDIR.
+// Publication separately fences the worktree before and after verification.
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs"
 import { join } from "node:path"
 
 import { spawnCli } from "./child"
-import { credentialDenyRead, daemonSecrets } from "./run-context"
-import type { AgentSandbox } from "./sandbox"
 
-export interface VerifyOptions {
+interface VerifyOptions {
   command: string
   /** Real path of the worktree. */
   worktree: string
   /** Daemon-only dir; verify gets a fresh temp dir inside it. */
   tmpRoot: string
-  /** The daemon's data dir; its secrets are unreadable. */
+  /** The daemon's data dir must still resolve at launch. */
   privateDir: string
   /** Daemon-only file for verify's process group id. */
   pidFile: string
-  networkAllow?: readonly string[]
   /** Clean env from `buildChildEnv`. */
   env: Record<string, string>
   timeoutMs: number
   signal?: AbortSignal
-  /** The run is a read-only check (ADR 0046); see the decision above. */
-  readOnly?: boolean
 }
 
 export interface VerifyResult {
@@ -33,113 +26,57 @@ export interface VerifyResult {
   exitCode: number | null
   signal: string | null
   timedOut: boolean
-  /** Last part of stdout and stderr, interleaved, plus sandbox denials. */
+  /** Last part of stdout and stderr, interleaved. */
   output: string
 }
 
 const OUTPUT_TAIL = 4000
-/**
- * bwrap masks a denied file by bind-mounting /dev/null on its path. The
- * daemon replaces some of those files by rename (`runs.json` on every chunk,
- * `device.json` on every sync), and a rename between bwrap's mount and its
- * mount-table check aborts the sandbox before the command runs ("Can't bind
- * mount /oldroot/dev/null on ..."). Such an attempt is started again; one
- * where the command began is never repeated.
- */
-const SETUP_ATTEMPTS = 3
 
-export async function runVerify(
-  sandbox: AgentSandbox,
-  options: VerifyOptions
-): Promise<VerifyResult> {
-  options.signal?.throwIfAborted()
-  // Somewhere the agent could never write: nothing in it was planted.
+export async function runVerify(options: VerifyOptions): Promise<VerifyResult> {
+  const { signal } = options
+  signal?.throwIfAborted()
   mkdirSync(options.tmpRoot, { recursive: true, mode: 0o700 })
-  const tmpDir = mkdtempSync(join(realpathSync(options.tmpRoot), "verify-"))
-  const deadline = Date.now() + options.timeoutMs
+  const marker = realpathSync(options.tmpRoot)
+  const tmpDir = mkdtempSync(join(marker, "verify-"))
   try {
-    for (let attempt = 1; ; attempt++) {
-      const started = join(tmpDir, `.started-${attempt}`)
-      const result = await attemptVerify(sandbox, options, tmpDir, started, deadline - Date.now())
-      if (
-        result.exitCode === 0 ||
-        result.timedOut ||
-        options.signal?.aborted ||
-        existsSync(started) ||
-        attempt >= SETUP_ATTEMPTS
-      )
-        return result
+    realpathSync(options.privateDir)
+    // Carry this run's path as the launch shell's $0. The command itself
+    // still gets an ordinary /bin/sh -c invocation, with no extra arguments.
+    const child = await spawnCli(
+      ["/bin/sh", "-c", 'exec /bin/sh -c "$1"', tmpDir, options.command],
+      {
+        cwd: options.worktree,
+        env: { ...options.env, TMPDIR: tmpDir },
+        pidFile: options.pidFile,
+        marker,
+        signal,
+      }
+    )
+    child.process.stdin.end()
+    let output = ""
+    for (const stream of [child.process.stdout, child.process.stderr]) {
+      stream.setEncoding("utf8")
+      stream.on("data", (data: string) => {
+        output = (output + data).slice(-OUTPUT_TAIL)
+      })
+    }
+    let timedOut = false
+    const abort = () => void child.kill()
+    const timer = setTimeout(() => {
+      timedOut = true
+      abort()
+    }, Math.max(0, options.timeoutMs))
+    signal?.addEventListener("abort", abort, { once: true })
+    // Cancellation can win between the async launch and this listener.
+    if (signal?.aborted) abort()
+    try {
+      const exit = await child.exited
+      return { exitCode: exit.code, signal: exit.signal, timedOut, output }
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", abort)
     }
   } finally {
     rmSync(tmpDir, { recursive: true, force: true })
-  }
-}
-
-async function attemptVerify(
-  sandbox: AgentSandbox,
-  options: VerifyOptions,
-  tmpDir: string,
-  started: string,
-  timeoutMs: number
-): Promise<VerifyResult> {
-  // The marker is written inside the sandbox, so it exists only once the
-  // sandbox is set up and the command is about to run.
-  const child = await spawnCli(
-    sandbox,
-    ["/bin/sh", "-c", ': > "$0" && exec /bin/sh -c "$1"', started, options.command],
-    {
-      cwd: options.worktree,
-      env: { ...options.env, TMPDIR: tmpDir },
-      policy: {
-        allowWrite: options.readOnly ? [tmpDir] : [options.worktree, tmpDir],
-        denyWrite: [
-          join(options.worktree, ".git"),
-          ...(options.readOnly ? [options.worktree] : []),
-        ],
-        denyRead: [
-          ...credentialDenyRead(null),
-          ...daemonSecrets(options.privateDir),
-        ],
-        allowDomains: [...(options.networkAllow ?? [])],
-      },
-      pidFile: options.pidFile,
-      // Every verify of this run carries the temp root in its profile.
-      marker: realpathSync(options.tmpRoot),
-      signal: options.signal,
-    }
-  )
-  child.process.stdin.end()
-  let output = ""
-  for (const stream of [child.process.stdout, child.process.stderr]) {
-    stream.setEncoding("utf8")
-    stream.on("data", (data: string) => {
-      output = (output + data).slice(-OUTPUT_TAIL * 4)
-    })
-  }
-  let timedOut = false
-  const timer = setTimeout(() => {
-    timedOut = true
-    void child.kill()
-  }, Math.max(0, timeoutMs))
-  const abort = () => void child.kill()
-  options.signal?.addEventListener("abort", abort, { once: true })
-  // Cancellation can win between the async launch and this listener.
-  if (options.signal?.aborted) abort()
-  try {
-    const { code, signal } = await child.exited
-    // Sandbox denials explain most surprising failures; stderrTail has them.
-    const denials = child.stderrTail().split("<sandbox_violations>")[1]
-    return {
-      exitCode: code,
-      signal,
-      timedOut,
-      output: [
-        output.slice(-OUTPUT_TAIL),
-        ...(code !== 0 && denials ? [`<sandbox_violations>${denials}`] : []),
-      ].join("\n"),
-    }
-  } finally {
-    clearTimeout(timer)
-    options.signal?.removeEventListener("abort", abort)
   }
 }

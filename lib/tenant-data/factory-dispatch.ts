@@ -1,22 +1,13 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import type { Pool, PoolClient } from 'pg'
+import type { PoolClient } from 'pg'
 import { agents, agentRuns, devices, factoryAttempts, factoryTasks } from '../db/schema'
 
 const dialect = new PgDialect()
 const selection = sql`COALESCE(r."agentDefinition"->>'harness', ag.harness) AS harness,
-  d.id, d.name, d.enabled, d."lastSeenAt", d."sessionOpenedAt", d."sessionClosedAt", d.harnesses`
+  d.id, d.enabled, d."sessionOpenedAt", d."sessionClosedAt", d.harnesses`
 const agent = sql`LEFT JOIN ${agents} ag ON ag.id=r."agentId" AND ag."userId"=r."userId"`
 const device = sql`JOIN ${devices} d ON d.id=r."deviceId" AND d."ownerId"=r."userId"`
-
-export function dispatchForTask(pool: Pool, userId: string, taskId: string) {
-  const query = dialect.sqlToQuery(sql`SELECT a."runId", r.status AS "runStatus", ${selection}
-    FROM ${factoryTasks} t JOIN ${factoryAttempts} a ON a.id=t."attemptId" AND a."taskId"=t.id
-    LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r."userId"=t."userId"
-    ${agent} LEFT ${device}
-    WHERE t.id=${taskId} AND t."userId"=${userId}`)
-  return pool.query(query.sql, query.params)
-}
 
 export function queuedDispatch(tx: PoolClient, userId: string, runId: string, attemptId: string | null) {
   const query = dialect.sqlToQuery(sql`SELECT r."issueId", r."botId", t.id AS "taskId", ${selection}

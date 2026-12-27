@@ -46,7 +46,7 @@ test('personal resources stay private through sharing and audited split-database
     const boundary = '20261110150005_resource_acl.sql'
     await migrate(files.filter(file => file < boundary))
     const owner = `owner-${suffix}`, outsider = `outsider-${suffix}`, member = `member-${suffix}`, service = `service-${suffix}`
-    const personal = randomUUID(), team = randomUUID(), historical = randomUUID(), teamTask = randomUUID(), sharedBot = randomUUID()
+    const personal = randomUUID(), team = randomUUID(), historical = randomUUID(), teamTask = randomUUID()
     for (const id of [owner, outsider, member]) await app.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$1||\'@privacy.example.invalid\',true,now(),now())', [id])
     for (const [id, kind] of [[personal, 'personal'], [team, 'team']]) {
       await ws.query('INSERT INTO mikka_workspaces(id,"userId",name,kind) VALUES($1,$2,\'Privacy fixture\',$3)', [id, owner, kind])
@@ -57,35 +57,36 @@ test('personal resources stay private through sharing and audited split-database
     await insertTask(historical, personal)
     await migrate(files.filter(file => file >= boundary))
     await registeredTask(app, owner, team, teamTask, client => insertTask(teamTask, team, client))
-    await app.query('INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance) VALUES(\'bot\',$1,$2,$3,\'shared\',\'created\')', [sharedBot, personal, owner])
+    for (const kind of ['thread', 'project', 'artifact', 'bot', 'chat']) {
+      await app.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+        VALUES($1,$2,$3,$4,'shared','created')`, [kind, randomUUID(), personal, owner])
+    }
     for (const [kind, subject] of [['account', outsider], ['service', service]]) {
       await app.query('INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities,"expiresAt") VALUES(\'task\',$1,$2,$3,\'{canReadContent}\',\'2030-01-01T00:00:00Z\')', [historical, kind, subject])
     }
     const { pool } = await import('../lib/db'); moduleApp = pool
     const { workspacePool } = await import('../lib/workspace-db'); moduleWs = workspacePool
-    const { changeResourceAccess } = await import('../lib/resource-access/store')
     const { issueForUser } = await import('../lib/issue-access')
     const policies = () => app.query('SELECT kind,id,visibility,revision,provenance,"parentKind","parentId" FROM resource_access_policies ORDER BY kind,id').then(result => result.rows)
     const grants = () => app.query('SELECT * FROM resource_access_grants ORDER BY "resourceKind","resourceId","subjectKind","subjectId"').then(result => result.rows)
     const repairAudits = () => app.query('SELECT "resourceKind","resourceId","actorId",detail FROM resource_access_events WHERE source=\'personal_resource_privacy_repair\' ORDER BY "resourceKind","resourceId"').then(result => result.rows)
     const allowed = (subject: string, kind: string = 'account') => app.query('SELECT mikka_resource_acl_allowed($1,$2,$3,\'task\',$4,\'canReadContent\') AS allowed', [kind, subject, personal, historical]).then(result => result.rows[0].allowed)
 
-    await t.test('personal blanket sharing is refused for every resource kind, even with explicit confirmation', async () => {
-      for (const kind of ['task', 'thread', 'project', 'artifact', 'bot', 'chat'] as const) {
-        const id = randomUUID()
-        await app.query('INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance) VALUES($1,$2,$3,$4,\'private\',\'created\')', [kind, id, personal, owner])
-        const before = await policies(), beforeGrants = await grants()
-        for (const confirmExpansion of [false, true]) await assert.rejects(changeResourceAccess(owner, { kind, id, workspaceId: personal },
-          { expectedRevision: 1, visibility: 'shared', grants: [], confirmExpansion }), { code: 'validationGeneric' })
-        assert.deepEqual(await policies(), before)
-        assert.deepEqual(await grants(), beforeGrants)
-      }
+    await t.test('the Bot owner cannot share a private Bot in a personal Workspace', async () => {
+      const { setBotVisibility } = await import('../lib/bot-access')
+      const id = randomUUID()
+      await app.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,'Personal Bot')`, [id, owner, personal])
+      const before = await policies(), beforeGrants = await grants()
+      assert.equal(before.find(row => row.id === id).visibility, 'private')
+      await assert.rejects(setBotVisibility({ userId: owner, workspaceId: personal }, id, 'shared'), { code: 'botShareUnavailable' })
+      assert.deepEqual(await policies(), before)
+      assert.deepEqual(await grants(), beforeGrants)
     })
 
     await t.test('dry-run changes nothing; apply keeps the Workspace lock, grants and team behavior; replay adds no audit', async () => {
       const before = await policies(), beforeGrants = await grants()
       const dry = await repairPersonalResourcePrivacy(app, ws)
-      assert.equal(dry.dryRun, true); assert.equal(dry.candidates, 2); assert.equal(dry.repaired, 0)
+      assert.equal(dry.dryRun, true); assert.equal(dry.candidates, 6); assert.equal(dry.repaired, 0)
       assert.deepEqual(await policies(), before); assert.deepEqual(await grants(), beforeGrants)
       assert.equal((await repairAudits()).length, 0)
       assert.equal(await allowed(member), true, 'historical shared root admits any account at the pure ACL layer')
@@ -111,7 +112,7 @@ test('personal resources stay private through sharing and audited split-database
         await assert.rejects(contender.query('UPDATE mikka_workspaces SET name=name WHERE id=$1', [personal]), { code: '55P03' })
       } finally { await contender.query('ROLLBACK'); contender.release(); release() }
       const applied = await repairing
-      assert.equal(applied.repaired, 2)
+      assert.equal(applied.repaired, 6)
       assert.deepEqual(await grants(), beforeGrants)
       const after = await policies()
       assert.deepEqual(after.find(row => row.id === teamTask), before.find(row => row.id === teamTask))
@@ -122,7 +123,7 @@ test('personal resources stay private through sharing and audited split-database
       assert.equal(await issueForUser(outsider, historical), null)
       assert.equal((await issueForUser(member, teamTask))?.id, teamTask)
       const events = await repairAudits()
-      assert.equal(events.length, 2)
+      assert.deepEqual(events.map(event => event.resourceKind).sort(), ['artifact', 'bot', 'chat', 'project', 'task', 'thread'])
       for (const event of events) {
         assert.equal(event.actorId, owner)
         assert.equal(event.detail.previousVisibility, 'shared'); assert.equal(event.detail.visibility, 'private')

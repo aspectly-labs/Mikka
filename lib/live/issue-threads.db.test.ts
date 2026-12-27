@@ -9,7 +9,7 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits } from '../db/commit-effects'
-import { issueThreadTargets, runChangeTargets } from './panels'
+import { issueThreadsChanged, runChanged } from './panels'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveChannelId, type LiveScope } from './scope'
 
@@ -53,7 +53,10 @@ test('an issue thread list key reaches every member who can see the issue, after
   const { db, createRequestDatabaseScope, withDatabaseTransaction } = await import('../db/request-scope')
   const scope = createRequestDatabaseScope(target.toString())
   const drain = async () => { while (pending.length) await Promise.all(pending.splice(0).map(work => work())) }
-  const byOwner = () => Object.fromEntries([...sent].sort((a, b) => a.scope.ownerId.localeCompare(b.scope.ownerId)).map(value => [`${value.scope.ownerId}@${value.scope.workspaceId}`, value.events]))
+  const deliveries = async () => {
+    await drain()
+    return sent.splice(0).sort((a, b) => a.scope.ownerId.localeCompare(b.scope.ownerId))
+  }
   try {
     const dir = new URL('../../drizzle/', import.meta.url)
     for (const file of orderMigrations((await readdir(dir)).filter(file => file.endsWith('.sql')))) await database.query(await readFile(new URL(file, dir), 'utf8'))
@@ -93,45 +96,41 @@ test('an issue thread list key reaches every member who can see the issue, after
     const peerRun = await run(teamIssue, 'peer'), freeRun = await run(null)
 
     await t.test('targets follow the issue’s visibility: active workspace members, or the owner of a personal issue', async () => {
-      const teamTargets = await issueThreadTargets(database, database, teamIssue)
-      assert.deepEqual(new Set(teamTargets.map(value => value.scope.ownerId)), new Set(['owner', 'peer']), 'a suspended member and an outsider get nothing')
-      assert.ok(teamTargets.every(value => value.scope.workspaceId === team && value.events.length === 1 && value.events[0].kind === 'issue_threads' && value.events[0].id === teamIssue))
-      assert.deepEqual(await issueThreadTargets(database, database, personalIssue), [{ scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'issue_threads', id: personalIssue }] }])
+      await scope.run(() => issueThreadsChanged(db, teamIssue))
+      assert.deepEqual(await deliveries(), ['owner', 'peer'].map(ownerId => ({
+        scope: { ownerId, workspaceId: team }, events: [{ kind: 'issue_threads', id: teamIssue }],
+      })), 'a suspended member and an outsider get nothing')
+      await scope.run(() => issueThreadsChanged(db, personalIssue))
+      assert.deepEqual(await deliveries(), [{ scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'issue_threads', id: personalIssue }] }])
       await database.query(`UPDATE issues SET content='{"type":"doc","attrs":{"mikka":{"deletedAt":"2026-11-05"}}}' WHERE id=$1`, [personalIssue])
-      assert.deepEqual(await issueThreadTargets(database, database, personalIssue), [], 'a deleted issue notifies nobody')
+      await scope.run(() => issueThreadsChanged(db, personalIssue))
+      assert.deepEqual(await deliveries(), [], 'a deleted issue notifies nobody')
       await database.query(`UPDATE issues SET content='{"type":"doc","content":[]}' WHERE id=$1`, [personalIssue])
     })
 
-    await t.test('a teammate’s run change reaches the owner’s thread list without its run ID', async () => {
-      const targets = await runChangeTargets(database, database, peerRun)
-      const merged = Object.fromEntries(targets.map(value => [value.scope.ownerId, value]))
-      assert.deepEqual(Object.keys(merged).sort(), ['owner', 'peer'])
-      assert.deepEqual(merged.owner.events, [{ kind: 'issue_threads', id: teamIssue }], 'only the run’s owner learns its run ID')
-      assert.deepEqual(merged.peer, { scope: { ownerId: 'peer', workspaceId: team }, events: [{ kind: 'run', id: peerRun }, { kind: 'issue_threads', id: teamIssue }] })
-      assert.ok(!(await runChangeTargets(database, database, freeRun)).some(value => value.events.some(event => event.kind === 'issue_threads')), 'a task-free run has no issue list')
+    await t.test('a task-free run invalidates only its owner’s run key', async () => {
+      await scope.run(() => runChanged(db, freeRun))
+      assert.deepEqual(await deliveries(), [{ scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'run', id: freeRun }] }])
     })
 
     await t.test('the actual stop writer publishes after COMMIT, nothing on rollback, and rechecks membership when sent', async () => {
       const { stopOwnedRun } = await import('../run-control')
-      sent.length = 0
       await assert.rejects(scope.run(() => db.transaction(outer => withDatabaseTransaction(outer, async () => {
         await stopOwnedRun(db, 'peer', peerRun)
         assert.equal(pending.length, 0, 'nothing is scheduled before COMMIT')
         throw new Error('stop rollback')
       }))), /stop rollback/)
-      await drain(); assert.deepEqual(sent, [])
+      assert.deepEqual(await deliveries(), [])
       await scope.run(() => stopOwnedRun(db, 'peer', peerRun))
-      await drain()
-      assert.deepEqual(byOwner(), {
-        [`owner@${team}`]: [{ kind: 'issue_threads', id: teamIssue }],
-        [`peer@${team}`]: [{ kind: 'run', id: peerRun }, { kind: 'issue_threads', id: teamIssue }],
-      })
-      sent.length = 0
+      const list = { kind: 'issue_threads', id: teamIssue }
+      const peer = { scope: { ownerId: 'peer', workspaceId: team }, events: [{ kind: 'run', id: peerRun }, list] }
+      assert.deepEqual(await deliveries(), [
+        { scope: { ownerId: 'owner', workspaceId: team }, events: [list] }, peer,
+      ], 'only the run’s owner learns its run ID, in one request with its list')
       await database.query(`UPDATE agent_runs SET "stopRequestedAt"=NULL WHERE id=$1`, [peerRun])
       await scope.run(() => stopOwnedRun(db, 'peer', peerRun))
       await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='owner'`, [team])
-      await drain()
-      assert.deepEqual(Object.keys(byOwner()), [`peer@${team}`], 'a member removed between COMMIT and delivery receives nothing')
+      assert.deepEqual(await deliveries(), [peer], 'a member removed between COMMIT and delivery receives nothing')
       await database.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"='owner'`, [team])
     })
 

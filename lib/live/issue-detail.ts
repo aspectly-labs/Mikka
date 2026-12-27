@@ -3,9 +3,6 @@ import { liveIdKey, publishLiveTargets, type Target } from './publish'
 import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
 import { readIssueMetadata } from '../issue-metadata'
 import { LIVE_ID, type LiveInvalidation } from '@mikka/protocol/live'
-import { runtimeEnv } from '@/lib/env/server'
-import { armDueTimerAfterCommit } from '../due-timer'
-import { liveGatewayConfig } from './scope'
 
 type Database = Pick<PoolClient, 'query'>
 
@@ -16,12 +13,6 @@ const MAX_CONNECTED = 50
 export function relationIds(content: unknown): string[] {
   const metadata = readIssueMetadata(content as Parameters<typeof readIssueMetadata>[0])
   return [metadata.parentId, metadata.duplicateOfId, ...metadata.blockedByIds, ...metadata.relatedIds].filter((id): id is string => typeof id === 'string' && LIVE_ID.test(id))
-}
-
-/** Who sees an issue's members: the issue body's audience, re-checked when sent. */
-export async function issueMemberTargets(database: Database, workspaceDatabase: Database, issueId: string): Promise<Target[]> {
-  const { documentLiveTargets } = await import('./panels')
-  return (await documentLiveTargets(database, workspaceDatabase, issueId)).map(target => ({ scope: target.scope, events: [{ kind: 'issue_members', id: issueId }] }))
 }
 
 /** A task's change shows in its own connection list and in the list of every
@@ -62,25 +53,6 @@ async function readableTargets(database: Database, targets: Target[]): Promise<T
   return rows
 }
 
-// Capture while the old policy is locked. Revoked readers still need to
-// discard the known ID, but only while active in the same workspace.
-export async function issueAccessChanging(executor: Database, { id, workspaceId }: { id: string; workspaceId: string }) {
-  armDueTimerAfterCommit(executor, 'run-recovery')
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { workspacePool } = await import('../workspace-db')
-  const { documentLiveTargets, issueAudienceTargets } = await import('./panels')
-  const previous = await readableTargets(executor, await documentLiveTargets(executor, workspacePool, id))
-  const readers = new Set(previous.filter(({ scope }) => scope.workspaceId === workspaceId).map(({ scope }) => scope.ownerId))
-  return publishLiveTargets(executor, `issue_document:${id}`, async (database, workspace) => {
-    const targets = await issueAudienceTargets(database, workspace, [id], 'issue_document', null, {
-      workspaceId, readers, events: [{ kind: 'issue_document', id }],
-    })
-    const { known = [], candidates = [] } = Object.groupBy(targets.filter(({ scope }) => scope.workspaceId === workspaceId),
-      ({ scope }) => readers.has(scope.ownerId) ? 'known' : 'candidates')
-    return [...known, ...await readableTargets(database, candidates)]
-  })
-}
-
 // A tombstone is invisible to ordinary document reads. Only prior readers who
 // remain active and authorized after commit may receive the known ID.
 export async function issueDeletionChanged(executor: Database, issue: { id: string; userId: string; scope: string; workspaceId: string | null }, restore: boolean) {
@@ -101,7 +73,11 @@ export async function issueDeletionChanged(executor: Database, issue: { id: stri
 }
 
 /** A member was added to or removed from the issue. */
-export const issueMembersChanged = (executor: object, issueId: string) => publishLiveTargets(executor, `issue-detail:members:${issueId}`, (database, workspace) => issueMemberTargets(database, workspace, issueId))
+export const issueMembersChanged = (executor: object, issueId: string) =>
+  publishLiveTargets(executor, `issue-detail:members:${issueId}`, async (database, workspace) => {
+    const { issueAudienceTargets } = await import('./panels')
+    return issueAudienceTargets(database, workspace, [issueId], 'issue_members')
+  })
 /** These tasks' relations, title, status, priority or deletion changed. Pass a
  * task an edit disconnected too: after COMMIT its metadata no longer names it. */
 export const issueRelationsChanged = (executor: object, issueIds: readonly string[]) => publishLiveTargets(executor, `issue-detail:relations:${liveIdKey(issueIds)}`, (database, workspace) => issueRelationTargets(database, workspace, issueIds))

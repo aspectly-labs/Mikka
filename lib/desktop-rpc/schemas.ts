@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { threadPullMergeInput } from '@/lib/pull-directory-mutations'
 import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
 import { createTokenInput } from '@/lib/tokens/format'
 import { projectInput, projectPatch } from '@/lib/project-input'
@@ -71,7 +72,7 @@ export const desktopActionSchemas = {
   'agents.pauseOrResumeThreadMachine': s.tuple(s.uuid.nullable(), s.uuid, z.enum(['pause', 'resume'])),
   'agents.setThreadMachineKeepAwake': s.tuple(s.uuid.nullable(), s.uuid, s.bool),
   'agents.retryAllQuotaPausedRuns': s.none,
-  'agents.setThreadPullMergeWhenReady': s.tuple(s.uuid.nullable(), s.uuid, s.object({ repo: s.text(200).min(1), number: z.number().int().positive(), headSha: s.text(64).min(40).max(64), enabled: s.bool, confirmFailedChecks: s.bool.optional() })),
+  'agents.setThreadPullMergeWhenReady': s.tuple(s.uuid.nullable(), s.uuid, threadPullMergeInput),
   'agents.syncThreadPullMerges': threadTarget,
   'agents.getThreadGitStatus': threadTarget,
   'agents.getThreadTurnChanges': s.tuple(s.uuid.nullable(), s.uuid, s.uuid),
@@ -169,9 +170,6 @@ export const desktopActionSchemas = {
   'coordinator.reviseCoordinatorTurn': s.reviseCoordinatorTurnInput,
   'coordinator.coordinatorTurnVersions': s.tuple(s.bot),
   'coordinator.sendSuggestion': s.oneId,
-  'coordinator.issueCreationAvailable': s.none,
-  'coordinator.compactBotChat': s.tuple(s.bot.optional()),
-  'coordinator.clearBotChat': s.tuple(s.bot.optional()),
   'coordinator.getBotCommands': s.tuple(s.bot.optional()),
   'desktop-notifications.chooseDesktopNotifications': s.tuple(s.candidatesSchema),
   'execution-settings.getBotModelMenu': s.tuple(s.bot, s.workspace),
@@ -292,7 +290,6 @@ export const desktopActionSchemas = {
   'task-runs.pollTaskRuns': s.none,
   'task-runs.pollThreads': s.tuple(s.version.optional(), s.listPositions(200).optional()),
   'task-runs.syncThreadList': s.tuple(s.version.optional(), s.listPositions(200).optional()),
-  'task-runs.findThreadReferences': s.findThreadReferencesInput,
   'task-runs.listConversations': s.tuple(s.directoryInput),
   'list-views.listPullPins': s.oneId,
   'list-views.setPullPins': s.tuple(s.uuid, z.array(s.text(500)).min(1).max(100), s.bool),
@@ -312,7 +309,6 @@ export const desktopActionSchemas = {
   'task-runs.threadTags': z.union([s.tuple(s.uuid), s.tuple(s.uuid, z.array(s.text(64)).max(20))]),
   'task-runs.threadFolder': z.union([s.tuple(s.uuid), s.tuple(s.uuid, s.text(64).nullable())]),
   'task-runs.listThreadFolders': s.none,
-  'task-runs.listComposerSlackChannels': z.union([s.none, s.tuple(s.uuid.optional())]),
   'task-runs.threadAutomationSeed': s.tuple(s.uuid),
   'task-runs.forkThreadFrom': s.tuple(s.object({ runId: s.uuid, itemId: s.text(200).min(1).nullable().optional(), mode: z.enum(['full', 'summary']), text: s.text(4000), requestId: s.uuid })),
   'team-relations.getIssueTeam': s.oneId,

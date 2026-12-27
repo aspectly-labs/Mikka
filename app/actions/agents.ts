@@ -285,26 +285,25 @@ export async function listThreadPulls(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/pulls', async () => {
     const owned = await readOwnerChainRunIds(issueId, runId)
     if (!owned) return null
-    const pulls = await import('@/lib/thread-pulls')
-    await pulls.drainThreadPullMergeIntents(pool, owned.user.id, owned.runIds)
-    return pulls.listThreadPulls(pool, owned.user.id, owned.runIds)
+    return (await import('@/lib/thread-pulls')).listThreadPulls(pool, owned.user.id, owned.runIds)
   })
 }
-export async function setThreadPullMergeWhenReady(issueId: string | null, runId: string, input: { repo: string; number: number; headSha: string; enabled: boolean; confirmFailedChecks?: boolean }) {
+export async function setThreadPullMergeWhenReady(issueId: string | null, runId: string, input: import('@/lib/pull-directory-mutations').ThreadPullMergeInput) {
   return withDatabaseOperation('/actions/threads/pulls/merge-intent', async () => {
-    const { row, user, issue } = await readableThread(issueId, runId, threadIdentityColumns)
-    const { runIds } = await requireThreadMembers(row.userId, row.id)
-    const pulls = await import('@/lib/thread-pulls')
-    const state = await pulls.setThreadPullMergeIntent(pool, user.id, row.workspaceId, issue?.id ?? null, row.id, input)
-    let outcome: { outcome: string; code: string | null } | null = null
-    if (state === 'armed') {
-      outcome = (await pulls.drainThreadPullMergeIntents(pool, user.id, runIds)).findLast(entry => entry.repo === input.repo && entry.number === input.number) ?? null
-    }
-    return { state, outcome }
+    const owned = await readOwnerChainRunIds(issueId, runId)
+    if (!owned) return null
+    const { setThreadPullMergeIntent, drainThreadPullMergeIntents } = await import('@/lib/thread-pulls')
+    const saved = await setThreadPullMergeIntent(pool, owned.user.id, owned.row.workspaceId, owned.runIds, input)
+    const outcome = saved?.state === 'armed'
+      ? (await drainThreadPullMergeIntents(pool, owned.user.id, owned.runIds, saved.id))[0] ?? null : null
+    return { state: saved?.state ?? null, outcome }
   })
 }
 export async function syncThreadPullMerges(issueId: string | null, runId: string) {
-  return withDatabaseOperation('/actions/threads/pulls/merge-sync', async () => { const owned = await readOwnerChainRunIds(issueId, runId); return owned ? (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, owned.user.id, owned.runIds.slice(-THREAD_PULL_PAGE_SIZE)) : null })
+  return withDatabaseOperation('/actions/threads/pulls/merge-sync', async () => {
+    const owned = await readOwnerChainRunIds(issueId, runId)
+    return owned ? (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, owned.user.id, owned.runIds) : null
+  })
 }
 
 export async function getThreadGitStatus(issueId: string | null, runId: string) {

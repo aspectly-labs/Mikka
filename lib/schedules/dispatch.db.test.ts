@@ -687,9 +687,9 @@ test('dispatch_task automations run as their creator through the existing create
       occurrenceId: second.occurrence.id, single: true, task: selected.task })
     assert.equal(replay.runId, run)
     assert.equal((await fixture.query('SELECT count(*)::int n FROM run_messages WHERE "runId"=ANY($1::uuid[])', [[run, next]])).rows[0].n, 1)
-    const { changeResourceAccess } = await import('../resource-access/store')
-    await changeResourceAccess(member, { kind: 'project', id: projectId, workspaceId: workspace.id },
-      { expectedRevision: 1, visibility: 'private', grants: [{ subjectId: owner, capabilities: ['canReadContent'] }], confirmExpansion: true })
+    await fixture.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='project' AND id=$1`, [projectId])
+    await fixture.query(`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+      VALUES ('project',$1,'account',$2,'{canReadContent}')`, [projectId, owner])
     const third = await runNow(schedule)
     await tick()
     const denied = await occurrence(third.occurrence.id)
