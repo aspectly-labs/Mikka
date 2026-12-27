@@ -504,6 +504,27 @@ test('runtime debt is measured from Git, never added to the writable lib/app bas
   assert.match(f.run().stderr, /cannot add packages\/daemon\/src\/legacy.ts to fileLines/)
 })
 
+test('LOC delta uses the same source revision across parallel reductions and runtime edits', t => {
+  const f = createGitFixture(t)
+  f.write('lib/old.ts', makeLines(6))
+  f.write('app/live.ts', makeLines(1))
+  f.write('packages/daemon/src/live.ts', makeLines(2))
+  assert.equal(f.run(['--write-baseline']).status, 0)
+  f.commit('before batch')
+  rmSync(join(f.root, 'lib/old.ts'))
+  f.commit('merge reduction without ratcheting shared totals')
+  f.write('packages/daemon/src/live.ts', makeLines(5))
+  const next = f.run(['--base', 'HEAD', '--json'])
+  assert.equal(next.status, 0, next.stderr)
+  const report = JSON.parse(next.stdout)
+  assert.equal(report.baselineTotalProductionLines, 3)
+  assert.equal(report.totalProductionLines, 6)
+  assert.equal(report.totalProductionLinesDelta, 3)
+  const unresolved = f.run(['--base', 'missing-base', '--json'])
+  assert.equal(unresolved.status, 1)
+  assert.equal(JSON.parse(unresolved.stdout).totalProductionLinesDelta, null)
+})
+
 test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverged branch merge-base, and shallow PR fail-closed', t => {
   const f = createGitFixture(t)
   f.write('lib/legacy.ts', `${makeLines(460)}export function ok() { try { return 1 } catch {} }\n`)

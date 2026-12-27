@@ -752,9 +752,9 @@ function persistedScan(scan) {
 
 // Read only source blobs. Object IDs keep even paths containing tabs/newlines
 // out of the line-oriented batch protocol. Byte offsets preserve UTF-8 source.
-function runtimeBaseline(root, ref, thresholds) {
+function readComparisonTree(root, ref, thresholds) {
   const options = { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }
-  const tree = execFileSync('git', ['ls-tree', '-r', '-z', ref, '--', ...RUNTIME_ROOTS], options)
+  const tree = execFileSync('git', ['ls-tree', '-r', '-z', ref, '--', ...SCAN_ROOTS], options)
   const files = tree.toString().split('\0').filter(Boolean).map(row => {
     const tab = row.indexOf('\t')
     return { file: row.slice(tab + 1), oid: row.slice(0, tab).split(' ')[2] }
@@ -762,16 +762,22 @@ function runtimeBaseline(root, ref, thresholds) {
   const input = files.map(({ oid }) => `${oid}\n`).join('')
   const blobs = execFileSync('git', ['cat-file', '--batch'], { ...options, input })
   let offset = 0
-  const results = files.map(({ file, oid }) => {
+  // Shared lib/app totals can lag parallel merges. Count all five roots at
+  // the same Git revision, but only parse runtime debt from source.
+  const results = []
+  let totalProductionLines = 0
+  for (const { file, oid } of files) {
     const end = blobs.indexOf(10, offset)
     const [id, kind, size] = blobs.toString('utf8', offset, end).split(' ')
     offset = end + 1 + Number(size)
     if (id !== oid || kind !== 'blob' || blobs[offset] !== 10) throw new Error(`unreadable ${ref}:${file}`)
     const source = blobs.toString('utf8', end + 1, offset)
     offset += 1
-    return inspectAntiBloatSource(file, source, thresholds)
-  })
-  return buildBaselineFromScan({ results, thresholds })
+    if (isRuntime(file)) results.push(inspectAntiBloatSource(file, source, thresholds))
+    else totalProductionLines += countLines(source)
+  }
+  const runtime = buildBaselineFromScan({ results, thresholds })
+  return { runtime, totalProductionLines: totalProductionLines + runtime.summary.totalProductionLines }
 }
 
 function sortRecord(map) {
@@ -1335,12 +1341,6 @@ export function summarizeSubsystemHeatmap(baseline) {
   )
 }
 
-function resolveBaselineProductionLines(baseline, previous) {
-  if (Number.isInteger(previous?.summary?.totalProductionLines)) return previous.summary.totalProductionLines
-  if (Number.isInteger(baseline?.summary?.totalProductionLines)) return baseline.summary.totalProductionLines
-  return null
-}
-
 function formatLineDelta(delta) {
   if (delta === null || delta === undefined) return ''
   if (delta > 0) return ` (delta +${delta})`
@@ -1383,7 +1383,7 @@ export function runAntiBloatPolicy(root = process.cwd(), env = process.env, opti
       baseline,
       previous: null,
       totalProductionLines: 0,
-      baselineTotalProductionLines: resolveBaselineProductionLines(baseline, null),
+      baselineTotalProductionLines: null,
       totalProductionLinesDelta: null,
       problems: schemaProblems,
     }
@@ -1393,14 +1393,13 @@ export function runAntiBloatPolicy(root = process.cwd(), env = process.env, opti
   const explicitBase = options.baseRef ?? ''
   const { base, missingRequiredBase, reason } = resolveRatchetBase(root, env, explicitBase)
   if (missingRequiredBase) {
-    const baselineTotalProductionLines = resolveBaselineProductionLines(baseline, null)
     return {
       scan,
       baseline,
       previous: null,
       totalProductionLines: scan.totalProductionLines,
-      baselineTotalProductionLines,
-      totalProductionLinesDelta: baselineTotalProductionLines === null ? null : scan.totalProductionLines - baselineTotalProductionLines,
+      baselineTotalProductionLines: null,
+      totalProductionLinesDelta: null,
       problems: [`${BASELINE_PATH}: ${reason}`],
     }
   }
@@ -1430,16 +1429,15 @@ export function runAntiBloatPolicy(root = process.cwd(), env = process.env, opti
   const problems = auditAntiBloat(persisted, baseline, previous, { strictRatchet: Boolean(options.strictRatchet) })
   const staleEntries = findStaleBaselineEntries(persisted, baseline)
   const runtime = scan.results.filter(entry => isRuntime(entry.file))
-  let baselineTotalProductionLines = resolveBaselineProductionLines(baseline, previous)
+  let baselineTotalProductionLines = null
   try {
-    const before = runtimeBaseline(root, compareRef, scan.thresholds)
+    const before = readComparisonTree(root, compareRef, scan.thresholds)
     const after = buildBaselineFromScan({ ...scan, results: runtime })
-    checkBaselineMonotonicity(after, before, problems, `runtime vs ${compareRef}`)
-    if (baselineTotalProductionLines !== null) baselineTotalProductionLines += before.summary.totalProductionLines
+    checkBaselineMonotonicity(after, before.runtime, problems, `runtime vs ${compareRef}`)
+    baselineTotalProductionLines = before.totalProductionLines
   } catch (error) {
     if (runtime.length || base) {
       problems.push(`cannot read runtime sources from ${compareRef}: ${error.message}`)
-      baselineTotalProductionLines = null
     }
   }
   const totalProductionLines = scan.totalProductionLines
