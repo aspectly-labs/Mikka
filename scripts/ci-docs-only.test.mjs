@@ -246,7 +246,7 @@ test('a trusted stdin wrapper can import the paired classifier without running i
   assert.equal(output.trim(), 'function')
 })
 
-test('blocking CI checks synthetic PR merge candidates once and preserves every main run', () => {
+test('blocking CI checks synthetic PR merge candidates and coalesces only initial Mergify pushes on main', () => {
   const source = readFileSync('.github/workflows/ui-policy.yml', 'utf8')
   const events = source.split('\npermissions:')[0]
   // Draft and ready-for-review must re-run the merge candidate. The types list
@@ -257,11 +257,14 @@ test('blocking CI checks synthetic PR merge candidates once and preserves every 
   assert.match(source, /name: UI policy \(strict\)/)
   assert.match(source, /name: Production build and browser interactions\n/)
   assert.doesNotMatch(source, /run: pnpm build\n/)
-  for (const workflow of ['ui-policy.yml']) {
-    const text = readFileSync(`.github/workflows/${workflow}`, 'utf8')
-    assert.match(text, /github\.ref == 'refs\/heads\/main' && format\('-\{0\}', github\.run_id\)/)
-    assert.match(text, /cancel-in-progress: \$\{\{ github\.ref != 'refs\/heads\/main' \}\}/)
-  }
+  const { concurrency } = yaml.load(source)
+  const push = { event_name: 'push', ref: 'refs/heads/main', actor: 'mergify[bot]', run_attempt: '1' }
+  const group = (run_id, event) => concurrency.group.replace(/\$\{\{([^}]+)\}\}/g,
+    (_, expression) => runInNewContext(expression, { github: { ...push, run_id, ...event } }))
+  assert.equal(concurrency['cancel-in-progress'], true)
+  assert.equal(group('1'), group('2'))
+  for (const event of [{ actor: 'owner' }, { run_attempt: '2' }, { event_name: 'workflow_dispatch' }, { event_name: 'schedule' }])
+    assert.notEqual(group('1', event), group('2', event))
   assert.match(readFileSync('.github/workflows/browser-gate.yml', 'utf8'), /name: Browser tests \(before merge\)\n/)
 })
 

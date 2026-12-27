@@ -94,6 +94,9 @@ The committed configuration sets the following queue behavior:
 - `优先级: High` assigns high priority; `优先级: Low` assigns low priority.
   A PR with neither label receives Mergify's medium priority. If both match,
   the first rule, High, wins. Use one priority label to make intent clear.
+- A High PR entering the queue can interrupt a lower-priority batch. The
+  interrupted PRs run their checks again afterwards. Reserve High for urgent
+  changes that justify restarting those checks.
 - `max_parallel_checks: 1` runs one active candidate batch at a time so it gets
   the full public-repo GitHub Actions 20-runner concurrency budget instead of
   multiple speculative batches competing for the same runners.
