@@ -93,47 +93,43 @@ Anti-bloat and hard-boundary hygiene follow Mikka's [escalation ladder](../engin
 
 ---
 
-## 7. Mechanical Subtraction Playbook
+## 7. Architecture Subtraction Playbook
 
-Use static scanners and cross-repo searches to pinpoint subtraction targets in seconds rather than manually reading files one by one (Standing Rules #8–#9 in [`AGENTS.md`](../../AGENTS.md)).
+Apply Standing Rules #8–#9 in [`AGENTS.md`](../../AGENTS.md): separate research, implementation, and blind review across subagents, and start every subtraction pass **top-down from product necessity and data ownership**.
 
-### 7.1 Pre-Flight: Zero-Overlap Scoping
+### 7.1 Top-Down Target Selection & Pre-Dispatch Gate
+
+1. **Delegate discovery to read-only research subagents:** Audit whole business subsystems (daemon, desktop, protocol, archived mobile, Actions/RPC, Factory, billing, cloud execution) top-down to answer one question first: *is this entire capability or layer still needed by a real caller?*
+2. **Prefer whole-block retirement or clean replacement:** Delete whole unused route families, dead modules, obsolete adapters, and their dead tests together, or replace a patch-heavy chain cleanly from its minimal business contract.
+3. **Never substitute syntax tinkering for architecture judgment:** Do not pick targets by sorting active files by line count or `catch` count, or by wrapping active handlers in callbacks/helpers that re-indent hundreds of lines to save a few dozen lines.
+4. **Pre-dispatch churn & yield gate:** Estimate net LOC reduction and `+`/`-` churn before launching any write subagent. Reject any slice with high insertion/deletion churn (for example, `+394 / -423` for `-29` net lines), code-golf, or file-splitting. Ship slices that clearly delete substantial dead code or obsolete layers with minimal insertion churn.
+
+### 7.2 Pre-Flight: Zero-Overlap Scoping
 
 1. Fetch the **full paginated** changed-file set across all open PRs (`gh api --paginate repos/<owner>/<repo>/pulls/<n>/files --jq '.[].filename'`) before selecting a module. Pick untouched verticals with zero overlap on module files.
 2. Leave shared shrink-only baseline JSONs (`scripts/anti-bloat-baseline.json`, `scripts/knip-baseline.json`, `scripts/knip-production-baseline.json`, `scripts/semantic-lint/tenant-sql-baseline.json`) untouched unless a gate requires an update, so parallel PRs never collide in the merge queue.
-3. Isolate parallel implementation work in separate git worktrees created from latest `origin/main`, keeping each worktree's `node_modules/@mikka/*` symlinks pointed at its own workspace packages (never another worktree) so `pnpm typecheck` checks the right tree.
+3. Isolate parallel write subagents in separate git worktrees created from latest `origin/main`, keeping each worktree's `node_modules/@mikka/*` symlinks pointed at its own workspace packages (never another worktree) so `pnpm typecheck` checks the right tree.
 
-### 7.2 Dead-Code & Retired-Endpoint Discovery
+### 7.3 Caller Proof & False-Positive Guardrails
 
-1. **Unused files, exports & types:** Run `pnpm test:knip` (or `pnpm exec knip --production`) to list dead files and exports mechanically.
-2. **Zero-caller HTTP / RPC endpoints:** Enumerate `app/api/**/route.ts` and `app/v1/**/route.ts`, then sweep static path segments and backing helper symbols with `rg` across both `Mikka` and `Mikka-frontend` (including `packages/`, `apps/desktop/`, `scripts/`, `config/`, and `tests/`).
-3. **Mandatory false-positive checks before deleting:**
+Use `pnpm test:knip` (`knip --production`) and cross-repo `rg` across `Mikka` and `Mikka-frontend` to **verify** a top-down retirement candidate before deleting any file:
+
+1. **Mandatory false-positive checks:**
    - **Frontend & bundled desktop callers:** Check `Mikka-frontend/` and `apps/desktop/src/main/bundled-web.ts`.
    - **Released-daemon wire compatibility:** Check `packages/daemon/test/fixtures/released-*` before retiring any `/v1/` route or payload field.
-   - **Operator CLI & acceptance scripts:** Check `scripts/cli/` and `scripts/acceptance/`.
-   - **Namespace re-exports:** Verify `knip` unused-export hits are not consumed via `import * as ...`.
+   - **Operator CLI, workers & acceptance scripts:** Check `scripts/cli/`, `scripts/acceptance/`, `apps/api/`, and `cloudflare/`.
+   - **Namespace & dynamic imports:** Verify `knip` unused-export hits are not consumed via `import * as ...` or dynamic `import(...)`.
    - **L5 canonical primitives:** Keep symbols listed in `CANONICAL_PRIMITIVE_SYMBOLS` (`scripts/oxlint-plugin-mikka.mjs`) exported with a `@public` JSDoc tag rather than unexporting them.
-4. **Retire companion registries in the same slice:**
+2. **Retire companion registries in the same slice:**
    - Prune deleted source paths from `config/self-hosted-requirements.json` while preserving UTF-8 punctuation (for example, `ensure_ascii=False` in Python), and verify with `node --test scripts/self-hosted-source.test.mjs`.
    - Regenerate `apps/api/generated/routes.json` and `apps/api/generated/routes.ts` via `node apps/api/scripts/generate-routes.mjs` and confirm `--check` passes.
    - When deleting an entry from `apps/desktop/test/db-query-unattributed-sources.cjs`, update the asserted source counts in `apps/desktop/test/db-metrics.test.mjs` and run `node --test apps/desktop/test/db-metrics.test.mjs`.
    - Delete dead tests that only assert the retired helper, and convert integration tests to assert `404` on retired routes while preserving real lifecycle assertions.
+3. **Preserve hard boundaries:** Keep every auth, session, tenant/workspace isolation, billing/quota, SQL/JSONB, external-IO/webhook, and released-client boundary intact ([Subsystem Boundary Map](#4-subsystem-boundary-map), [Trigger-Evidence Rule](#3-trigger-evidence-rule)).
 
-### 7.3 Structural Deduplication
+### 7.4 Verification, Blind Review & Merge Gate
 
-1. **Rank hotspots mechanically:** Inspect the largest production files and deepest functions via `pnpm check:anti-bloat` (and `scripts/anti-bloat-policy.mjs`) alongside `rg` scans for repeated route/action wrappers, duplicate DB/policy queries, or parallel legacy and canonical implementations.
-2. **Collapse onto one canonical owner:** Route all callers through the single canonical primitive (`defineRoute`, shared domain store/service, or `@mikka/protocol` schema) and delete the superseded path and its redundant wrappers in the same PR.
-3. **Never add dual tracks or pass-through shims:** If a repeated bug or layer keeps accumulating patches, replace the old chain cleanly from the minimal business contract rather than stacking another adapter file.
-
-### 7.4 Defensive-Bloat Removal
-
-1. **Query mechanical scanners first:** Run `pnpm check:anti-bloat` (silent catches, `boundaryFallbacks`, `discardedAllSettled`, nesting/length hotspots), `pnpm lint:semantic`, and `scripts/error-cause-policy.mjs`.
-2. **Sweep trusted internal cores:** Using the [Subsystem Boundary Map](#4-subsystem-boundary-map), run targeted `rg` sweeps inside trusted internal modules for speculative `catch`, `fallback`, `retry`, `compat`, `typeof`, `isRecord`, `??`, and redundant auth/Zod/ownership re-checks that upstream boundaries already enforce.
-3. **Keep hard boundaries, delete untestable internals:** Preserve every auth, session, tenant/workspace isolation, billing/quota, SQL/JSONB, external-IO/webhook, and released-client boundary intact. Delete unreachable internal re-checks, silent error swallowing, and dead compatibility branches that fail the [Trigger-Evidence Rule](#3-trigger-evidence-rule).
-
-### 7.5 Verification, Blind Review & Merge Gate
-
-1. **Prove real subtraction:** Confirm `pnpm check:anti-bloat` reports a negative production line delta (`totalProductionLinesDelta < 0`) and `git diff --numstat origin/main...HEAD` shows net deletion on both production source and total diff, with zero code-golf, indentation churn, or file-splitting.
+1. **Prove real subtraction:** Confirm `pnpm check:anti-bloat` reports a negative production line delta (`totalProductionLinesDelta < 0`) and `git diff --numstat origin/main...HEAD` shows clean net deletion on both production source and total diff with low insertion churn.
 2. **Run local verification gates:** Run `pnpm typecheck`, `pnpm check:anti-bloat`, `pnpm test:knip`, `pnpm lint:code`, `pnpm lint:semantic`, `pnpm check:route-guard`, `pnpm check:architecture-boundaries`, `node apps/api/scripts/generate-routes.mjs --check`, `node --test scripts/self-hosted-source.test.mjs`, and targeted unit tests for the touched module.
 3. **Independent diff-only blind review:** Before pushing or opening a PR, hand only `git diff origin/main...HEAD` plus touched boundary files to a read-only reviewer subagent and resolve all blocking findings.
 4. **Land via Mergify:** Open one focused PR per module, verify CI is green on the latest head, and enqueue strictly via `@Mergifyio queue`.
