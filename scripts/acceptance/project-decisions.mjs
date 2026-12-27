@@ -82,18 +82,15 @@ export function publicFailure(error) {
 export async function readChatState(action, botId) {
   check(uuid(botId), 'bot_scope', 'failed')
   const { chat: value } = await action('syncCoordinatorChat', [botId])
-  const failure = value?.failure
-  const knownFailure = failure === null || (failure && typeof failure === 'object' && !Array.isArray(failure)
-    && (failure.kind === 'failed'
-      || (failure.kind === 'hosted' && typeof failure.code === 'string')
-      || (failure.kind === 'subscription' && typeof failure.notice === 'string')
-      || (failure.kind === 'wake' && ['wake_failed', 'wake_start_unconfirmed', 'wake_exhausted'].includes(failure.code))))
   check(value && typeof value === 'object' && !Array.isArray(value)
     && value.botId === botId && Array.isArray(value.items) && typeof value.working === 'boolean'
     && (value.error === null || typeof value.error === 'string')
     && (value.streamRunId === undefined || typeof value.streamRunId === 'string')
-    && knownFailure, 'response_invalid')
-  return { working: value.working, streamRunId: value.streamRunId ?? null, failed: failure !== null }
+    && value.items.every(item => ['person', 'coordinator', 'event'].includes(item?.from)), 'response_invalid')
+  // Match chatFailure's unanswered-turn rule on the raw Coordinator response.
+  const last = value.items.at(-1)
+  const unanswered = value.items.findLast(item => item.from !== 'event')?.from === 'person' && !last.pending && !last.native
+  return { working: value.working, streamRunId: value.streamRunId ?? null, failed: !value.working && (Boolean(value.error) || unanswered) }
 }
 
 export function triggerGuard(env, event) {

@@ -519,7 +519,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
         const bot = bots.find(bot => bot.id === value)
         const failed = providerFailureAtChat && bot?.sent && bot.item.kind === 'api_key'
         return rpc({ chat: { botId: value, working: false, error: failed ? 'private-provider-error-sentinel' : null,
-          failure: failed ? { kind: 'failed' } : null, items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [] } })
+          items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [] } })
       }
       if (name === 'listConversations') {
         const bot = bots.find(bot => bot.id === value.botId)
@@ -713,7 +713,7 @@ test('the release guard fixes build and apiBuild at the first check', () => {
 })
 
 test('chat reader accepts only its normal route and shape while preserving live control state', async () => {
-  const view = { botId: BOT, items: [{ text: 'private-chat-body' }], working: false, error: 'private-chat-error', failure: { kind: 'failed' },
+  const view = { botId: BOT, items: [{ from: 'coordinator', text: 'private-chat-body' }], working: false, error: 'private-chat-error',
     streamRunId: 'wrun_live_workflow' }
   const action = async (name, args) => {
     assert.equal(name, 'syncCoordinatorChat')
@@ -721,18 +721,20 @@ test('chat reader accepts only its normal route and shape while preserving live 
     return { chat: view }
   }
   assert.deepEqual(await readChatState(action, BOT), { working: false, streamRunId: 'wrun_live_workflow', failed: true })
-  assert.deepEqual(await readChatState(async () => ({ chat: { ...view, working: true, failure: null } }), BOT),
+  assert.deepEqual(await readChatState(async () => ({ chat: { ...view, working: true } }), BOT),
     { working: true, streamRunId: 'wrun_live_workflow', failed: false })
   await assert.rejects(readChatState(async () => { throw Error('must not request another path') }, '../other'), /bot_scope/)
   for (const status of [401, 403, 500])
     await assert.rejects(readChatState(async () => { throw new AcceptanceError('action_refused', 'blocked', { httpStatus: status }) }, BOT),
       error => error.message === 'action_refused' && publicFailure(error).httpStatus === status)
   for (const value of [{ error: 'private-envelope' }, { ...view, botId: id(120) }, { ...view, items: null }, { ...view, working: 'false' },
-    { ...view, error: {} }, { ...view, streamRunId: 123 }, { ...view, failure: { kind: 'unexpected' } }])
+    { ...view, error: {} }, { ...view, streamRunId: 123 }, { ...view, items: [{ from: 'unknown' }] }])
     await assert.rejects(readChatState(async () => ({ chat: value }), BOT), /response_invalid/)
-  for (const failure of [{ kind: 'hosted', code: 'points_exhausted' }, { kind: 'subscription', notice: 'quota' },
-    { kind: 'wake', code: 'wake_exhausted' }, { kind: 'failed' }])
-    assert.equal((await readChatState(async () => ({ chat: { ...view, failure } }), BOT)).failed, true)
+  for (const [items, failed] of [
+    [[], false], [[{ from: 'person' }], true], [[{ from: 'person' }, { from: 'event' }], true],
+    [[{ from: 'person', native: true }], false], [[{ from: 'person', pending: true }], false],
+    [[{ from: 'person' }, { from: 'coordinator' }], false],
+  ]) assert.equal((await readChatState(async () => ({ chat: { ...view, items, error: null } }), BOT)).failed, failed)
 })
 
 
