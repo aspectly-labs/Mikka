@@ -32,20 +32,6 @@ def mcp_timing(run_id, harness):
             'requests': [{'child': 1, 'sequence': 1, 'operation': 'decision_catalogue', 'startedAt': 1040,
                           'endedAt': 1050, 'durationMs': 10, 'status': 200, 'outcome': 'ok'}]}
 
-def bootstrap_acceptance(run_id, harness):
-    base = {'version': 1, 'runIdHash': hashlib.sha256(run_id.encode()).hexdigest()[:16],
-            'harness': harness, 'outcome': 'ok', 'truncated': False}
-    source = 'bootstrap_codex_initialize' if harness == 'codex' else 'bootstrap_claude_start'
-    prepared = {**base, 'startedAt': 1000, 'endedAt': 1500, 'ms': 500, 'source': source,
-                'phases': [{'name': 'daemon.adapter.cli_init.prewarm', 'startMs': 0, 'endMs': 300, 'ms': 300, 'outcome': 'ok'},
-                           {'name': 'daemon.adapter.cli_init', 'startMs': 490, 'endMs': 500, 'ms': 10, 'outcome': 'ok'}]}
-    if harness == 'claude_code':
-        prepared.update(claimAuthentication='oauth_environment', observedAuthSource='oauth_environment')
-    return {'version': 1, 'runIdHash': base['runIdHash'], 'harness': harness, 'source': source,
-            'bootstrapSha256': '1' * 64, 'hintSha256': '2' * 64, 'preparationTiming': prepared,
-            'startupTiming': {**base, 'startedAt': 1200, 'endedAt': 1600, 'ms': 400, 'phases': []}}
-
-
 class ReleaseMetadataTests(unittest.TestCase):
     def test_both_coherent_official_actions_identities_keep_release_metadata(self):
         for owner, owner_id in [('alexj11324', '183887963'), ('aspectly-labs', '359279274')]:

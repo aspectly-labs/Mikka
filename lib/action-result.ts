@@ -247,7 +247,6 @@ export const ACTION_ERROR_CODES = [
   'workspaceIconInvalid',
   'workspaceDeleteNameMismatch',
   'workspaceHasActiveSubscription',
-  'workspaceCannotRemoveSelf',
   'workspaceTransferTargetInvalid',
   'botTransferBusy',
   'botTransferNameConflict',

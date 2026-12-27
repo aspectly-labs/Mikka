@@ -14,7 +14,7 @@ import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, SESSION_LEASE_MS, STANDALONE_PRELAUNCH_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { apiKeyEndpoint } from '../lib/model-api-key-providers'
+import { liteLlmByokRoute } from '../lib/model-api-key-providers'
 import { dbUrl, seedBoundBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
 import { assignTaskEnvironment } from './helpers/run-project-resources'
@@ -265,13 +265,12 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       comments: [{ path: 'alpha.txt', line: 1, side: 'new', body }], note: 'Continue the original native session.', attachedChecks: [] }
     const { POST } = await import('../app/api/tasks/[taskId]/review/send/route')
     const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
-    const { nativeReviewSendReceipt } = await import('../lib/code-review/send-contract')
     const send = async () => {
       const request = new Request(`http://127.0.0.1:3199/api/tasks/${p.issueId}/review/send`, { method: 'POST',
         headers: { authorization: 'Bearer ' + sessionToken, 'x-mikka-workspace-id': p.workspaceId, 'content-type': 'application/json' }, body: JSON.stringify(input) })
       const response = await runRequestScope(createRequestScope(request), () => POST(request, { params: Promise.resolve({ taskId: p.issueId }) }))
       assert.equal(response.status, 200, await response.clone().text())
-      return nativeReviewSendReceipt.parse(await response.json())
+      return await response.json() as { state: string; agent: { batchId: string; delivery?: { kind: string; runId?: string } | null }; github: { state: string } }
     }
     const sent = await send()
     assert.equal(sent.state, 'sent'); assert.equal(sent.agent.delivery?.kind, 'run_continuation'); assert.equal(sent.github.state, 'accepted')
@@ -779,12 +778,11 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   await t.test('cloud queue refuses a key withdrawn after preflight even when another key serves the same model', async () => {
     const p = await person('key-withdrawn-before-cloud-queue')
     const selected = await addKey(p.id, 'anthropic', `sk-ant-${randomBytes(16).toString('hex')}`, ['key-model-a'])
-    // A preset replaces the owner's existing key. Use another preset that
-    // also serves Claude Code; the model list remains this test's fake fetch.
+    // Both presets can serve the selected model through the real gateway route.
     const other = await addKey(p.id, 'deepseek', `sk-${randomBytes(16).toString('hex')}`, ['key-model-a'])
     assert.notEqual(selected.id, other.id)
     for (const key of [selected, other]) {
-      assert.ok(apiKeyEndpoint(key, 'claude_code'))
+      assert.ok(liteLlmByokRoute(key, 'claude_code'))
       assert.ok(key.models.includes('key-model-a'))
     }
     const { agentId, repoId } = await botComputer(p)

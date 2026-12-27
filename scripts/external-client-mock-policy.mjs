@@ -37,7 +37,24 @@ export function externalClientMocks(file, source) {
   return found
 }
 
-export function auditExternalClientMocks(findings, baseline, previous = baseline) {
+export function findStaleExternalClientMocks(findings, baseline) {
+  const counts = new Map()
+  for (const item of findings) {
+    const key = `${item.file}:${item.module}`
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+  }
+  const stale = []
+  for (const [key, count] of Object.entries(baseline)) {
+    if (!Number.isInteger(count) || count < 1) continue
+    const actual = counts.get(key) ?? 0
+    if (actual < count) {
+      stale.push(`${baselinePath}: stale entry (${key}: baseline ${count}, actual ${actual}); ${actual ? `lower to ${actual}` : 'remove entry'}`)
+    }
+  }
+  return stale
+}
+
+export function auditExternalClientMocks(findings, baseline, previous = baseline, options = {}) {
   const errors = [], counts = new Map()
   for (const item of findings) {
     const key = `${item.file}:${item.module}`, count = (counts.get(key) ?? 0) + 1
@@ -47,12 +64,12 @@ export function auditExternalClientMocks(findings, baseline, previous = baseline
   for (const [key, count] of Object.entries(baseline)) {
     if (!Number.isInteger(count) || count < 1 || count > (previous[key] ?? 0)) {
       errors.push(`${baselinePath}: baseline may only shrink (${key})`)
-      continue
     }
-    const actual = counts.get(key) ?? 0
-    if (actual < count) {
-      errors.push(`${baselinePath}: stale entry (${key}: baseline ${count}, actual ${actual}); ${actual ? `lower to ${actual}` : 'remove entry'}`)
-    }
+  }
+  // Only fail on stale lower baseline entries when --strict-ratchet is requested.
+  // Default CI allows unratcheted reductions so parallel PRs do not conflict on shared baselines.
+  if (options.strictRatchet) {
+    errors.push(...findStaleExternalClientMocks(findings, baseline))
   }
   return errors
 }
@@ -92,7 +109,7 @@ export function trustedPolicyBase(root = process.cwd()) {
   return mergeBase('HEAD', 'origin/main')
 }
 
-export function runExternalClientMockPolicy(root = process.cwd()) {
+export function runExternalClientMockPolicy(root = process.cwd(), options = {}) {
   const baseline = JSON.parse(readFileSync(resolve(root, baselinePath), 'utf8'))
   if (Object.keys(baseline).length > 0) {
     return [`${baselinePath}: permanently locked at 0 entries (found ${Object.keys(baseline).length}); use tests/fakes HTTP service instead of provider module mocks`]
@@ -104,11 +121,14 @@ export function runExternalClientMockPolicy(root = process.cwd()) {
   // introducing PR: the baseline only needs the not-above-baseline check.
   const exists = base && execFileSync('git', ['ls-tree', '--name-only', base, '--', baselinePath], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim()
   const previous = exists ? JSON.parse(execFileSync('git', ['show', `${base}:${baselinePath}`], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })) : baseline
-  return auditExternalClientMocks(repositoryExternalClientMocks(root), baseline, previous)
+  return auditExternalClientMocks(repositoryExternalClientMocks(root), baseline, previous, {
+    strictRatchet: Boolean(options.strictRatchet),
+  })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const errors = runExternalClientMockPolicy()
+  const strictRatchet = process.argv.includes('--strict-ratchet')
+  const errors = runExternalClientMockPolicy(process.cwd(), { strictRatchet })
   for (const error of errors) console.error(error)
   process.exitCode = errors.length ? 1 : 0
 }

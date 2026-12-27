@@ -64,7 +64,7 @@ export type DaemonStartupTiming = {
 }
 /** A task's early start, including its wait for checkout, with its own clock
  * origin. It is not a child interval of the later agent_start stage. */
-export type DaemonPreparationTiming = DaemonStartupTiming & { source: 'prepared_agent_start' | 'bootstrap_claude_start' | 'bootstrap_codex_initialize'; claimAuthentication?: 'oauth_environment' | 'ordinary_path' | 'unverified'; observedAuthSource?: 'oauth_environment' | 'oauth_descriptor' | 'non_api_key_unspecified' | 'unknown' }
+export type DaemonPreparationTiming = DaemonStartupTiming & { source: 'prepared_agent_start' }
 type StartupScope = {
   runIdHash: string; harness: Harness; startedAt: number; started: number
   phases: DaemonStartupPhase[]; phaseCount: number; truncated: boolean; closed: boolean
@@ -261,34 +261,6 @@ export class DaemonTracer {
     }, timing => report({ ...timing, source: 'prepared_agent_start' }))
   }
 
-  /** A task-local measurement begins at an accepted bootstrap and is entered
-   * again only by that same candidate's fresh-claim preparation. Its real
-   * earlier clock is retained; no interval is rebased into agent_start. */
-  beginBootstrapPreparation(identity: { runIdHash: string; harness: 'claude_code' | 'codex' }) {
-    const scope: StartupScope = { ...identity, startedAt: Date.now(), started: performance.now(),
-      phases: [], phaseCount: 0, truncated: false, closed: false }
-    let claimAuthentication: NonNullable<DaemonPreparationTiming['claimAuthentication']> = 'unverified'
-    let observedAuthSource: NonNullable<DaemonPreparationTiming['observedAuthSource']> = 'unknown'
-    let receipt: DaemonPreparationTiming | undefined
-    return {
-      authenticate: (source: NonNullable<DaemonPreparationTiming['claimAuthentication']>, observed: NonNullable<DaemonPreparationTiming['observedAuthSource']>) => {
-        if (!scope.closed) { claimAuthentication = source; observedAuthSource = observed }
-      },
-      run: <T>(work: () => Promise<T>): Promise<T> => scope.closed ? this.startupScope.exit(work) : this.startupScope.run(scope, work),
-      finish: (outcome: 'ok' | 'error') => {
-        if (scope.closed) return
-        scope.closed = true
-        receipt = { version: 1, source: identity.harness === 'codex' ? 'bootstrap_codex_initialize' : 'bootstrap_claude_start', ...identity,
-          ...(identity.harness === 'claude_code' ? { claimAuthentication, observedAuthSource } : {}),
-          startedAt: scope.startedAt, endedAt: Date.now(), ms: milliseconds(performance.now() - scope.started), outcome,
-          phases: scope.phases.sort((a, b) => a.startMs - b.startMs),
-          truncated: scope.truncated || scope.phases.length < scope.phaseCount }
-        scope.phases = []
-      },
-      get receipt() { return receipt },
-    }
-  }
-
   private collectStartup<T>(identity: { runIdHash: string; harness: Harness },
     work: (end: (failed: boolean) => void) => Promise<T>, report: (timing: DaemonStartupTiming) => void): Promise<T> {
     const scope: StartupScope = { ...identity, startedAt: Date.now(), started: performance.now(),
@@ -356,14 +328,6 @@ export class DaemonTracer {
     let pending: Promise<T>
     try { pending = this.scope.run(scope, () => work(handle)) } catch (error) { end(error, true); throw error }
     return pending.then(value => { end(); return value }, (error: unknown) => { end(error, true); throw error })
-  }
-
-  /** Carry only the opted-in startup recorder across an already parked Promise. */
-  bindStartupTiming<Args extends unknown[], Result>(work: (...args: Args) => Result): (...args: Args) => Result {
-    const scope = this.startupScope.getStore()
-    return (...args) => scope && !scope.closed
-      ? this.startupScope.run(scope, () => work(...args))
-      : this.startupScope.exit(() => work(...args))
   }
 
   /** The current span plus validated run/session references, for delayed callbacks. */

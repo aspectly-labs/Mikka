@@ -4850,7 +4850,6 @@
     "scheduleBatchNotFound": "找不到此 Webhook 批次。",
     "issueSaveFailed": "保存未成功，请保留当前页面后重试。",
     "teamDeleteNameMismatch": "输入的名称与团队名称不一致。",
-    "workspaceCannotRemoveSelf": "不能移除自己；要退出，使用「离开工作区」。",
     "issueSelfLink": "任务不能关联自身。",
     "memberNotFound": "成员不存在。",
     "scheduleEnvironmentUnavailable": "选择的环境已不可用。",
