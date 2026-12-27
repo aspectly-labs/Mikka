@@ -8,7 +8,6 @@ import { createProductionStripeMeterSettler } from '@/lib/billing/stripe-meter-s
 export const hostedUsage = new HostedUsageStore(pool, {
   metered: isCloudEdition(),
   quota: acquireHostedQuota,
-  workspaceDatabase: workspacePool,
   onSettled: createProductionStripeMeterSettler(pool),
 })
 /**
