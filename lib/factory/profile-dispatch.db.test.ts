@@ -207,7 +207,8 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const retry = (effort: 'high' | 'low') => resolveModelDispatch(pool, f.scope, target.entry, undefined, undefined,
       { ...options, exactEntry: target.entry, withoutCloud: true, requestedModel: { id: target.model, effort } })
     for (const effort of ['high', 'low'] as const) {
-      const cloud = effort === 'high' ? target : await resolve(qualified, effort), device = await retry(effort)
+      const cloud = await resolve(qualified, effort)
+      const device = await retry(effort)
       assert.equal(cloud.kind, 'cloud')
       assert.equal(device.kind, 'device')
       assert.equal(cloud.effort, effort === 'high' ? effort : undefined)

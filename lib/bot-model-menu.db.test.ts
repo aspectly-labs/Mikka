@@ -56,7 +56,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     mock.module(new URL("./workspace-db.ts", import.meta.url).href, { namedExports: { workspaceDb: drizzle(pool), workspacePool: pool } });
     const { parseGatewayModel } = await import("./model-catalog");
     const catalogue = ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"].map(id =>
-      parseGatewayModel({ id, owned_by: id.split("/")[0], type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" },
+      parseGatewayModel({ id, name: "Remote label", owned_by: id.split("/")[0], type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" },
         capabilities: { pro: { supported: id.startsWith("openai/") } } })!);
     let readCatalogue = async () => catalogue;
     mock.module(new URL("./model-catalog-server.ts", import.meta.url).href, { namedExports: { modelCatalog: () => readCatalogue() } });
@@ -322,7 +322,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     const b = await botModelMenu(pool, settings, alice, botB);
     assert.deepEqual([b.current.provider, b.current.chosen], ["claude", false]);
     const coordinator = await botModelMenu(pool, settings, alice, defaultBot);
-    assert.deepEqual([coordinator.current.id, coordinator.current.kind, coordinator.current.chosen, coordinator.current.name], [CREDITS, "hosted", true, "Sonnet 5.5"]);
+    assert.deepEqual([coordinator.current.id, coordinator.current.kind, coordinator.current.chosen, coordinator.current.name], [CREDITS, "hosted", true, "Remote label"]);
 
     // 3. The Coordinator's picker chooses a model only: no Agent (harness) in its menu.
     assert.ok(!JSON.stringify(coordinator).includes("harness"));

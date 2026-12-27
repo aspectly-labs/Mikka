@@ -3,7 +3,6 @@ import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { WorkspaceError } from './workspace-error'
 import { reconcileSubscriptionModels, type ModelSettings } from './enabled-models-policy'
-import { modelDisplayName } from './model-display-name'
 import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 
 /** `manageWorkspaceKeys`: an admin of a team workspace, who also lists and changes the workspace's own keys (decision 2026-11-27-1740). */
@@ -12,7 +11,7 @@ type ModelSourceKind = 'subscription' | 'api_key' | 'hosted'
 export interface EnabledModelsSource {
   id: string; kind: ModelSourceKind
   /** Each source reports its own models. */
-  models: { id: string; family: string | null; enabled: boolean; fresh: boolean; known: boolean }[]
+  models: { id: string; enabled: boolean; fresh: boolean; known: boolean }[]
   enabledCount: number; total: number; freshCount: number; autoEnable?: boolean
   refreshedAt: string | null; refreshError: 'invalid' | 'unavailable' | null
 }
@@ -23,7 +22,7 @@ async function hostedModelIds() {
 }
 const project = (row: SourceRow): EnabledModelsSource => {
   const models = row.ids.map(id => ({
-    id, family: modelDisplayName(id).family, known: !row.refreshError,
+    id, known: !row.refreshError,
     enabled: row.settings?.models[id]?.enabled ?? true, fresh: row.settings?.models[id]?.fresh ?? false,
   }))
   return { id: row.id, kind: row.kind, models, total: models.length, enabledCount: models.filter(item => item.enabled).length,

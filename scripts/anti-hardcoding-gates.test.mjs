@@ -246,7 +246,7 @@ test('G3 no-plan-name-branching: flags plan & plan-derived edition comparisons, 
   )
 })
 
-test('G4 no-hardcoded-model-ids: flags claude/gpt/gemini string, template, and regex literals with broadened boundaries; skips comments, imports, generic parsers, and catalog files', () => {
+test('G4 no-hardcoded-model-ids: flags claude/gpt/gemini string, template, and regex literals with broadened boundaries; skips comments, imports, generic parsers, and fixture files', () => {
   withFixtureRepo(
     {
       'lib/bad-models.ts': [
@@ -272,7 +272,7 @@ test('G4 no-hardcoded-model-ids: flags claude/gpt/gemini string, template, and r
         'export const prefixOnlyRe = /^claude-/',
       ].join('\n'),
       'lib/model-catalog.ts': "export const MODELS = ['anthropic/claude-sonnet-4.5', 'openai/gpt-6-luna', 'google/gemini-3.5-pro']\n",
-      'lib/model-catalog-metadata.ts': "export const META = { 'claude-sonnet-4.5': true }\n",
+      'lib/model-catalog-metadata.ts': "export const LEGACY_DECISION_MODEL = 'openai/gpt-6-luna-decisions' as const\nexport const META = 'claude-sonnet-4.5'\n",
       'lib/model-catalog-server.ts': "export const DEF = 'openai/gpt-6-luna'\n",
       'lib/model-display-name.ts': "export const NAME = 'gemini-3.5-pro'\n",
       'tests/fixtures/models.ts': "export const FIXTURE = 'claude-sonnet-4.5'\n",
@@ -284,13 +284,13 @@ test('G4 no-hardcoded-model-ids: flags claude/gpt/gemini string, template, and r
       // 9 string/template literals (m1..m9) + 4 regex literals (r1..r4) = 13
       assert.equal(g4.length, 13)
 
-      const allowed = runOxlint(
-        'lib/model-catalog.ts',
-        'lib/model-catalog-metadata.ts',
-        'lib/model-catalog-server.ts',
-        'lib/model-display-name.ts',
-        'tests/fixtures/models.ts',
-      )
+      for (const file of ['lib/model-catalog.ts', 'lib/model-catalog-server.ts', 'lib/model-display-name.ts']) {
+        assert.equal(runOxlint(file).status, 1, file)
+      }
+      const metadata = runOxlint('lib/model-catalog-metadata.ts')
+      assert.equal(metadata.diagnostics.length, 1)
+      assert.match(metadata.diagnostics[0].message, /claude-sonnet-4.5/)
+      const allowed = runOxlint('tests/fixtures/models.ts')
       assert.equal(allowed.status, 0)
       assert.equal(allowed.diagnostics.length, 0)
     },

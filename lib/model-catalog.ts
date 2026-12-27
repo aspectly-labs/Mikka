@@ -1,6 +1,5 @@
 /** Client-safe model metadata from the server's Gateway catalogue. */
 import type { ApiKeyPreset } from './model-api-key-providers'
-import { cleanModelId } from './model-display-name'
 import { extractProviderSpeedModes, type ModelSpeedMode } from './model-routing'
 
 export interface CatalogModel {
@@ -80,7 +79,7 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   const id = typeof entry.id === 'string' ? entry.id : ''
   const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
   if (typeof entry.owned_by !== 'string' || !entry.owned_by || !isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
-  const { contextWindow, pricing, reasoning, pro } = modelDetails(entry)
+  const { name, contextWindow, pricing, reasoning, pro } = modelDetails(entry)
   const price = entry.pricing as Record<string, unknown> | undefined
   const variableContext = ['input', 'output', 'input_cache_read', 'input_cache_write'].some(field => {
     const tiers = price?.[`${field}_tiers`]
@@ -88,8 +87,7 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   })
   const speedModes = extractProviderSpeedModes(entry)
   return {
-    id, vendor: entry.owned_by,
-    name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : cleanModelId(id),
+    id, vendor: entry.owned_by, name: name ?? id,
     contextWindow, maxTokens: tokenCount(entry.max_tokens), pricing, tags, reasoning,
     ...(pro && id.startsWith('openai/') && pricing ? { pro } : {}),
     ...(variableContext ? { variableContext } : {}),

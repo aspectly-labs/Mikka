@@ -5,7 +5,6 @@
  */
 
 import { modelKeyOf, type ModelModes } from './model-capabilities'
-import { modelDisplayName } from './model-display-name'
 import type { ModelRouteHealth } from './model-route-rejection'
 
 /** The menu's id for a catalogue model run on Mikka 额度: `credits:<vendor/model>`. */
@@ -133,7 +132,7 @@ export function groupModelOptions(groups: BotModelMenuGroup[]): ModelRouteGroup[
   for (const group of orderedRouteGroups(groups)) {
     for (const option of group.options) {
       const key = option.modelKey ?? modelKeyOf(option.modelId, option.provider, option.route?.label)
-      const model = byModel.get(key) ?? { key, name: option.name ?? modelDisplayName(key).name, routes: [] }
+      const model = byModel.get(key) ?? { key, name: option.name ?? option.modelId ?? key, routes: [] }
       model.routes.push(option)
       byModel.set(key, model)
     }

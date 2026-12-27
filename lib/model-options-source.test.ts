@@ -17,11 +17,6 @@ const NOT_MODEL_OPTIONS = new Map<string, string>([
   // Claude's usage answer names its per-model weekly meters "Opus" and "Sonnet"; matching them reads quota, it offers no model.
   ['lib/subscription-usage.ts "Opus"', 'quota meter name'],
   ['lib/subscription-usage.ts "Sonnet"', 'quota meter name'],
-  // Alex, 2026-11-06: a reported id's display name. These name the series parsed out of an id
-  // (claude-opus-5-5 → 「Opus 5.5」) and order the groups; they never add a model nothing reported.
-  ['lib/model-display-name.ts "Opus"', 'series display name'],
-  ['lib/model-display-name.ts "Sonnet"', 'series display name'],
-  ['lib/model-display-name.ts "Haiku"', 'series display name'],
 ])
 
 function sources(dir: string): string[] {

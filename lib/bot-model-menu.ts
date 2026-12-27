@@ -10,7 +10,6 @@ import { subscriptionAvailability } from "./subscription-quota";
 import { botModelPreference, hostedModels, resolveBotModelChoice } from "./bot-model-choice";
 import { isCloudEdition } from "./edition";
 import { modelKeyOf, modesFor, modesFromTier, supportedModes, tierForModes, type ModelCapabilities, type ModelModes } from "./model-capabilities";
-import { modelDisplayName } from "./model-display-name";
 import { modelEnabled, type ModelSettings } from "./enabled-models-policy";
 import { modelRouteRejection, ModelRouteUnavailable, type ModelRouteHealth } from "./model-route-rejection";
 
@@ -173,8 +172,7 @@ export async function botModelMenu(
     const route = option.route;
     const key = route.source === "byok" && route.connectionId ? keyById.get(route.connectionId) : undefined;
     const modelKey = modelKeyOf(option.modelId, option.provider, key?.name || route.label);
-    const display = modelDisplayName(modelKey);
-    const name = route.source === "credits" && display.family ? display.name : option.name ?? display.name;
+    const name = option.name ?? option.modelId;
     const kind = route.source === "subscription" ? "plan" : route.source === "byok" ? "key" : "credits";
     const capabilities = route.source === "subscription" && route.connectionId
       ? subscription(route.connectionId, option.provider, option.modelId)
