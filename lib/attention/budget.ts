@@ -9,13 +9,13 @@ import type { AttentionLevel } from './judgment'
 
 export const BUDGET_WINDOW_MS = 24 * 60 * 60 * 1000
 
-export const BUDGETS = {
+const BUDGETS = {
   handoff: { limit: 48, spacingMs: 0 },
   notify: { limit: 24, spacingMs: 0 },
 } as const
 export type BudgetKind = keyof typeof BUDGETS
 
-export type BudgetState = { open: true; remaining: number } | { open: false; nextAt: Date }
+type BudgetState = { open: true; remaining: number } | { open: false; nextAt: Date }
 
 /** Whether the cap is open at `now`, given when it was spent. `level` critical skips any spacing. */
 export function budgetState(kind: BudgetKind, spends: readonly Date[], now: Date, level?: AttentionLevel): BudgetState {

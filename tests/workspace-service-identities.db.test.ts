@@ -109,6 +109,38 @@ test('registered service identity routes enforce a fresh Workspace admin through
     assert.equal((await request(other.token, second.id, 'GET', options)).status, 404)
   })
 
+  await t.test('same-origin Members requests can rotate a secret once and cannot revoke a newer revision', async () => {
+    const session = { cookie, origin }
+    const created = await request(session, first.id, 'POST', '', { requestId: randomUUID(), name: 'Session reporter' })
+    assert.equal(created.status, 200)
+    assert.equal(created.body.workspaceId, first.id)
+    const path = '/' + created.body.id
+    const update = { action: 'rename', revision: created.body.revision, name: 'Renamed reporter' }
+    const renamed = await request(session, first.id, 'PATCH', path, update)
+    assert.equal(renamed.body.name, update.name)
+    assert.deepEqual(await request({ cookie }, first.id, 'GET', path), renamed)
+    const projects = path + '/projects'
+    const choices = await request({ cookie }, first.id, 'GET', projects + '?view=choices')
+    assert.deepEqual(choices.body.projects.map((row: { id: string }) => row.id), [project])
+    const assignments = await request(session, first.id, 'PUT', projects, assign)
+    assert.deepEqual(assignments, { status: 200, body: { projectIds: [project] } })
+    assert.deepEqual(await request({ cookie }, first.id, 'GET', projects), assignments)
+    const credential = path + '/credential'
+    const rotate = { action: 'rotate', revision: renamed.body.revision, expiresAt: null }
+    assert.equal((await request(session, first.id, 'POST', credential, { ...rotate, organizationId: randomUUID() })).status, 403)
+    const issued = await request(session, first.id, 'POST', credential, rotate)
+    assert.equal(issued.status, 200)
+    assert.match(issued.body.token, /^mksvc_/)
+    const { body: state } = await request({ cookie }, first.id, 'GET', credential)
+    assert.equal(state.configured, true)
+    assert.equal(Object.hasOwn(state, 'token'), false)
+    const stale = await request(session, first.id, 'POST', credential, { action: 'revoke', revision: rotate.revision })
+    assert.equal(stale.status, 409)
+    assert.equal(stale.body.error.detail, 'service_identity_changed')
+    const revoked = await request(session, first.id, 'POST', credential, { action: 'revoke', revision: state.revision })
+    assert.equal(revoked.body.configured, false)
+  })
+
   await t.test('project assignment uses the canonical ACL and preserves other principals', async () => {
     const serviceAllowed = async (id: string, kind: string) => (await pool.query(
       "SELECT mikka_resource_acl_allowed('service',$1,$2,'project',$3,$4) AS allowed", [identity.id, first.id, id, kind],

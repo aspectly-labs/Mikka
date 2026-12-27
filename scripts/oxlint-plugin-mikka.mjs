@@ -64,7 +64,6 @@ export const RULE_ALLOWLISTS = Object.freeze({
     'lib/governance/policy.ts',
     'lib/governance/capabilities.ts',
     'lib/governance/provisioning.ts',
-    'lib/enterprise/provisioning.ts',
     'lib/billing/catalog.ts',
     'lib/billing/resource-plan.ts',
     'lib/billing/subscription-webhook.ts',
