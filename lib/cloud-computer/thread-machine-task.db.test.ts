@@ -1500,6 +1500,18 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.deepEqual(retained, { snapshotId: 'retired-derived-codex', templateKind: 'codex', sandboxId: before.sandboxId });
       assert.equal((await machine(before.runId)).sandboxId, null);
     });
+    await t.test('a newer paused review VM cannot override the requested E2B size', async () => {
+      const issueId = await task(), writer = await parked(issueId), review = await parked(issueId), next = await run(issueId)
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"='{"taskCompute":{"provider":"e2b","size":"large"}}'
+        WHERE id IN ($1,$2)`, [writer.runId, next])
+      await pool.query(`UPDATE agent_runs SET "agentDefinition"='{"readOnly":true,"taskCompute":{"provider":"e2b","size":"medium"}}'
+        WHERE id=$1`, [review.runId])
+      await pool.query(`UPDATE thread_machines SET "lastActiveAt"=now()-interval '1 minute' WHERE "runId"=$1`, [writer.runId])
+      const { provider, calls } = fake()
+      await assert.rejects(ensureThreadMachine(pool, actor, next, provider))
+      assert.deepEqual(calls, ['create'])
+      assert.equal((await machine(review.runId)).sandboxId, review.sandboxId)
+    })
     await t.test('a derived VM from another official harness cannot be adopted', async () => {
       const issueId = await task(), before = await parked(issueId, { template: 'retired-derived-claude' });
       await pool.query('UPDATE thread_machines SET "templateKind"=$2 WHERE "runId"=$1', [before.runId, 'claude']);
