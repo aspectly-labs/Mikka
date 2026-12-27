@@ -9,12 +9,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
+import { MCP_DRIVE_LIMITS } from '@mikka/protocol/task-mcp'
 import type { RunAssignment } from '@mikka/protocol'
 import { writeJsonAtomic } from './fs-util'
 import { trustedServerEndpoint } from './trusted-endpoint'
 
-const READ_LIMIT = 1024 * 1024
-const WRITE_LIMIT = 4 * 1024 * 1024
 const MAX_FILES = 2000
 const STATE_DIR = '.state'
 
@@ -80,7 +79,7 @@ async function localHash(folder: string, path: string): Promise<string | null | 
       current = join(current, part)
     }
     const info = await lstat(current)
-    if (!info.isFile() || info.size > WRITE_LIMIT) return undefined
+    if (!info.isFile() || info.size > MCP_DRIVE_LIMITS.writeBytes) return undefined
     return sha(await readFile(current))
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
@@ -107,6 +106,43 @@ async function listVolume(call: DriveCall, { scope, scopeId }: DriveSyncScope, v
   return volume
 }
 
+function volumeWriter(call: DriveCall, grant: DriveSyncScope, state: ScopeState) {
+  const { scope, scopeId } = grant
+  let remote: Map<string, string> | undefined
+
+  // A checkpoint can only put observed bytes. An intentional delete goes through drive_write.
+  return async function put(path: string, bytes: Buffer, digest: string, expected?: string) {
+    // Re-read the whole manifest after a head conflict, including paths yet to be uploaded.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!remote) {
+        const volume = await listVolume(call, grant, state.volumeId)
+        remote = new Map(volume.entries.map(e => [e.path, e.sha256]))
+        state.volumeId = volume.id
+        state.headDigest = volume.headDigest
+      }
+      if (remote.get(path) === digest) return 'stored'
+      if (remote.get(path) !== expected) return 'conflict'
+      if (!remote.has(path) && remote.size >= MCP_DRIVE_LIMITS.entries) return 'full'
+      const expectedDigest = state.headDigest ?? '0'.repeat(64)
+      // The same path and digests can recur after a revert. Each new write needs its own receipt.
+      const result = await call('drive_write', { scope, scopeId, ...(state.volumeId && { volumeId: state.volumeId }),
+        path, content: bytes.toString('base64'), encoding: 'base64', expectedDigest, mutationId: randomUUID() })
+      if (result.isError) {
+        if (result.value.error !== 'interop_drive_conflict') throw new Error('drive_write failed')
+        remote = undefined
+        continue
+      }
+      const receipt = receiptSchema.parse(result.value)
+      if (state.volumeId && receipt.volumeId !== state.volumeId) throw new Error('Drive volume changed')
+      state.volumeId = receipt.volumeId
+      state.headDigest = receipt.headDigest
+      remote.set(path, digest)
+      return 'stored'
+    }
+    throw new Error('Drive head moved during sync')
+  }
+}
+
 function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSyncScope) {
   const { scope, scopeId } = grant
   const folder = join(root, scope, scopeId)
@@ -131,7 +167,7 @@ function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSy
       const { path, sizeBytes, sha256 } = entry
       absent.delete(path)
       const target = localDrivePath(folder, path)
-      if (!target || sizeBytes > READ_LIMIT) { complete = false; continue }
+      if (!target || sizeBytes > MCP_DRIVE_LIMITS.readBytes) { complete = false; continue }
       const local = await localHash(folder, path)
       if (local === sha256) { files[path] = sha256; continue }
       if (local !== null && (local === undefined || local !== files[path])) { complete = false; continue }
@@ -140,7 +176,9 @@ function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSy
       const bytes = Buffer.from(result.value.content, 'base64')
       if (sha(bytes) !== sha256) throw new Error('drive_read digest mismatch')
       await mkdir(dirname(target), { recursive: true })
-      await writeFile(target, bytes)
+      // The agent keeps working while Drive is downloading a remote winner.
+      if (await localHash(folder, path) !== local) { complete = false; continue }
+      await writeFile(target, bytes, { flag: local === null ? 'wx' : 'w' })
       files[path] = sha256
     }
     for (const path of absent) {
@@ -154,74 +192,50 @@ function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSy
     const state = { volumeId: id, headDigest, files }
     writeJsonAtomic(file, state)
     baseline = state
-    return complete
+    return state
   }
 
   async function push() {
-    if (!grant.write) return true
-    if (!baseline) return false
+    const state = baseline ?? await pull()
+    if (!grant.write) return complete
     const paths = await walk(folder)
-    const state = { ...baseline, files: { ...baseline.files } }
     const { files } = state
     let synced = Object.keys(files).every(path => paths.has(path))
     let refresh = false
-    let remote: Map<string, string> | undefined
+    const put = volumeWriter(call, grant, state)
+    let changed = false
 
-    // A checkpoint can only put observed bytes. An intentional delete goes through drive_write.
-    async function put(path: string, bytes: Buffer, digest: string, expected?: string) {
-      // Re-read the whole manifest after a head conflict, including paths yet to be uploaded.
-      for (let attempt = 0; attempt < 2; attempt++) {
-        if (!remote) {
-          const volume = await listVolume(call, grant, state.volumeId)
-          remote = new Map(volume.entries.map(e => [e.path, e.sha256]))
-          state.volumeId = volume.id
-          state.headDigest = volume.headDigest
+    try {
+      for (const path of paths) {
+        const target = localDrivePath(folder, path)
+        if (!target || (await lstat(target)).size > MCP_DRIVE_LIMITS.writeBytes) { synced = false; continue }
+        const bytes = await readFile(target)
+        const digest = sha(bytes)
+        if (digest === files[path]) continue
+        const result = await put(path, bytes, digest, files[path])
+        if (result === 'full') { synced = false; continue }
+        if (result === 'conflict') {
+          const copy = conflictPath(path, runId)
+          if (paths.has(copy) || await put(copy, bytes, digest) !== 'stored') { synced = false; continue }
+          files[copy] = digest
+          refresh = true
+          warn?.('drive sync conflict kept as a copy', { scope, path })
         }
-        if (remote.get(path) === digest) return true
-        if (remote.get(path) !== expected) return false
-        const expectedDigest = state.headDigest ?? '0'.repeat(64)
-        // The same path and digests can recur after a revert. Each new write needs its own receipt.
-        const result = await call('drive_write', { scope, scopeId, ...(state.volumeId && { volumeId: state.volumeId }),
-          path, content: bytes.toString('base64'), encoding: 'base64', expectedDigest, mutationId: randomUUID() })
-        if (result.isError) {
-          if (result.value.error !== 'interop_drive_conflict') throw new Error('drive_write failed')
-          remote = undefined
-          continue
-        }
-        const receipt = receiptSchema.parse(result.value)
-        if (state.volumeId && receipt.volumeId !== state.volumeId) throw new Error('Drive volume changed')
-        state.volumeId = receipt.volumeId
-        state.headDigest = receipt.headDigest
-        remote.set(path, digest)
-        return true
+        files[path] = digest
+        changed = true
       }
-      throw new Error('Drive head moved during sync')
+    } finally {
+      // A later failed write must not forget earlier receipts, even if the user reverts a file.
+      if (changed) writeJsonAtomic(file, state)
+      if (refresh || (!complete && changed)) await pull()
     }
-
-    for (const path of paths) {
-      const target = localDrivePath(folder, path)
-      if (!target || (await lstat(target)).size > WRITE_LIMIT) { synced = false; continue }
-      const bytes = await readFile(target)
-      const digest = sha(bytes)
-      if (digest === files[path]) continue
-      if (!await put(path, bytes, digest, files[path])) {
-        const copy = conflictPath(path, runId)
-        if (paths.has(copy) || !await put(copy, bytes, digest)) { synced = false; continue }
-        // Only a confirmed conflict copy allows pull to replace these local bytes.
-        files[copy] = digest
-        refresh = true
-        warn?.('drive sync conflict kept as a copy', { scope, path })
-      }
-      files[path] = digest
-    }
-    if (remote) {
-      writeJsonAtomic(file, state)
-      baseline = state
-    }
-    if (refresh || (!complete && remote)) await pull()
     return synced && complete
   }
-  return { folder: { scope, path: folder, write: grant.write }, pull, push }
+  return {
+    folder: { scope, path: folder, write: grant.write },
+    pull: async () => { await pull(); return complete },
+    push,
+  }
 }
 
 export function createDriveMirror(options: MirrorOptions): RunDrive {
