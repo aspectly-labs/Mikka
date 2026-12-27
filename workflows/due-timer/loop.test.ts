@@ -14,8 +14,9 @@ mock.module('workflow', { namedExports: {
 } })
 mock.module(new URL('../wake.ts', import.meta.url).href, { namedExports: { nudgeWorkflow: async (token: string) => { trace.push(`nudge:${token}`) } } })
 
-let runDueTimer: typeof import('./loop').runDueTimer, DUE_TIMER_LIFETIME_MS: number
-before(async () => { ({ runDueTimer, DUE_TIMER_LIFETIME_MS } = await import('./loop')) })
+let runDueTimer: typeof import('./loop').runDueTimer
+const DUE_TIMER_LIFETIME_MS = 6 * 60 * 60_000
+before(async () => { ({ runDueTimer } = await import('./loop')) })
 const T0 = Date.UTC(2030, 0, 1)
 beforeEach(() => { trace.length = 0; conflict = false; wakeNow = false; mock.timers.reset() })
 
