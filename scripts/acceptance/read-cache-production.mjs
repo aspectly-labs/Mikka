@@ -367,10 +367,9 @@ export async function runProductionReadCache({ env = process.env, event, attesta
     cookies.clear()
     // No rows, identifiers, cursor hashes, cookie material or upstream errors
     // enter evidence. Application/driver SHAs identify the tested deployment.
-    report.reads = measurements.map(({ operation, scenario, httpStatus, httpBytes, jsonBytes, traceId, responseMode, receivedItems, toolMetadataRows }) => ({
+    report.reads = measurements.map(({ operation, scenario, httpStatus, httpBytes, jsonBytes, traceId, responseMode, receivedItems }) => ({
       action: operation, scenario, httpStatus, httpBytes, resultBytes: jsonBytes, traceId,
       ...(responseMode ? { responseMode } : {}), ...(receivedItems === undefined ? {} : { receivedItems }),
-      ...(toolMetadataRows === undefined ? {} : { toolMetadataRows }),
     }))
     report.finishedAt = now()
   }
