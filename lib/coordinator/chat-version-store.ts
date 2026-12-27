@@ -4,8 +4,6 @@ import { db } from '@/lib/db'
 import { coordinatorEvents, coordinatorMessages, coordinatorSessions } from '@/lib/db/schema'
 import { chatProjectionHash } from './chat-projection-version'
 import { coordinatorChatState } from './chat-state'
-import { compactChatToolMetadata } from './chat-projection'
-import type { ChatToolMetadataRow } from './chat-tool-metadata'
 import { coordinatorLeaseActive } from './lease'
 import { nativePendingForChat } from '../eve/pending'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
@@ -27,22 +25,12 @@ export function chatReadObservation(
   }
 }
 
-/** Only aggregates leave PostgreSQL. Restoring tool labels needs the same
- * snapshot as the hash. Ordinary reads skip the metadata projection. */
-export async function chatPrefix(userId: string, botId: string, through: number, cursor?: number) {
-  const parts = cursor === undefined ? sql`null` : compactChatToolMetadata
-  const rows = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message, parts: parts.as('parts') })
+export async function chatPrefix(userId: string, botId: string, through: number) {
+  const rows = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message })
     .from(coordinatorMessages).where(and(messagesOf(userId, botId), sql`${coordinatorMessages.position} <= ${through}`)).orderBy(desc(coordinatorMessages.position)).limit(200).as('chat_prefix')
   const hash = sql<string>`md5(coalesce(string_agg(${rows.id}::text || ':' || md5(${rows.message}::text), ',' order by ${rows.position}), ''))`
-  if (cursor === undefined) {
-    const [result] = await db.select({ hash }).from(rows)
-    return { hash: chatProjectionHash(result.hash), rows: undefined }
-  }
-  const [result] = await db.select({
-    hash,
-    rows: sql<ChatToolMetadataRow[]>`coalesce(jsonb_agg(jsonb_build_object('position', ${rows.position}, 'parts', ${rows.parts}) order by ${rows.position}) filter (where ${rows.position} >= ${Math.max(0, cursor - 199)} and jsonb_array_length(${rows.parts}) > 0), '[]'::jsonb)`,
-  }).from(rows)
-  return { ...result, hash: chatProjectionHash(result.hash) }
+  const [result] = await db.select({ hash }).from(rows)
+  return chatProjectionHash(result.hash)
 }
 
 /** What a chat poll needs to know without reading the conversation: its version and live state. */
