@@ -69,3 +69,21 @@ test('capture provider propagates cancellation to file and command requests', as
   assert.equal(signals.length, 5)
   assert.ok(signals.every(signal => signal === controller.signal))
 })
+
+test('a failed recording stop cleans up the same recording and preserves the provider error', async () => {
+  const failure = new Error('recording unavailable')
+  const commands: string[] = []
+  const sandbox = {
+    commands: {
+      async run(command: string) {
+        commands.push(command)
+        if (command.includes(' stop ')) throw failure
+      },
+    },
+  } as unknown as Parameters<typeof stopScreenRecording>[0]
+  await assert.rejects(stopScreenRecording(sandbox, 2, file.id), error => error === failure)
+  assert.deepEqual(commands, [
+    `bash /opt/mikka/computer/screen-capture.sh stop 2 ${file.id}`,
+    `bash /opt/mikka/computer/screen-capture.sh discard 2 ${file.id}`,
+  ])
+})
