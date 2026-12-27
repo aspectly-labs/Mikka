@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { applySecurityHeaders, isMachinePath, localizePage, pageRedirect, pageResponse } from './http-policy.mjs'
+import { applySecurityHeaders, isMachinePath } from '@mikka/protocol/http-policy'
+import { pageRedirect, pageResponse } from './http-policy.mjs'
 
 const request = (path, init) => new Request(`https://example.test${path}`, init)
 const render = () => '<html lang="zh-CN"><body>shared app</body></html>'
@@ -48,7 +49,6 @@ test('page locale uses the same last valid cookie as the installed SDK without r
     const input = request('/mikka/settings', { headers: { cookie, 'accept-language': 'zh-CN', 'sec-fetch-dest': 'document' } })
     // Frozen from the SDK's cookie parser: the last valid value wins, and any
     // undecodable or unknown value falls back to the default locale.
-    assert.equal(localizePage(input).locale, expected, cookie)
     const response = await pageResponse(input, render)
     assert.equal(response.status, 200, cookie)
     assert.equal(response.headers.get('location'), null, cookie)
@@ -87,7 +87,6 @@ test('a document with only the legacy cookie keeps the choice and writes it unde
 test('the new cookie wins over the legacy one, and Set-Cookie goes out only while either differs', async () => {
   for (const cookie of ['mikka-locale=en; NEXT_LOCALE=zh-CN', 'NEXT_LOCALE=zh-CN; mikka-locale=en']) {
     const input = request('/mikka/settings', { headers: { cookie, 'accept-language': 'zh-CN', 'sec-fetch-dest': 'document' } })
-    assert.equal(localizePage(input).locale, 'en', cookie)
     const response = await pageResponse(input, render)
     assert.equal(response.status, 200, cookie)
     assert.match(await response.text(), /lang="en"/, cookie)
