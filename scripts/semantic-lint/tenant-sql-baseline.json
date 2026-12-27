@@ -2182,9 +2182,7 @@
   "lib/subagent-run-read.ts": {
     "fingerprints": {
       "1a97b78f85ed5dac19e9bae7": 1,
-      "692d152f03bca358f6b50756": 1,
-      "85cc85d1ade9d7d62a170923": 1,
-      "c4d25d6f67172ff68a71edc2": 1
+      "85cc85d1ade9d7d62a170923": 1
     }
   },
   "lib/subscription-repository.ts": {

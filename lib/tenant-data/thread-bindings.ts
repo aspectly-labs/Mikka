@@ -83,6 +83,14 @@ export async function readHumanControlTarget(
   return target && { ...target, planRepository: isNativeThreadPlanHarness(target.harness) && target.repositoryAvailable }
 }
 
+export async function readRunModelSource(q: Pick<PoolClient, 'query'>, ownerId: string, workspaceId: string | null, runId: string) {
+  const statement = dialect.sqlToQuery(sql`SELECT "agentDefinition"->>'modelSource' AS source,
+    "agentDefinition"#>>'{apiKey,keyId}' AS "keyId" FROM ${agentRuns}
+    WHERE id=${runId} AND "userId"=${ownerId} AND "workspaceId" IS NOT DISTINCT FROM ${workspaceId}`)
+  const { rows: [route] } = await q.query<{ source: string | null; keyId: string | null }>(statement.sql, statement.params)
+  return route
+}
+
 export async function executionBinding(q: Query, owner: Owner, runId: string) {
   const statement = dialect.sqlToQuery(sql`SELECT thread_id FROM ${agentRuns}
     WHERE id=${runId} AND ${ownedRuns(owner)}`)
