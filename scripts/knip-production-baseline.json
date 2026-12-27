@@ -424,7 +424,6 @@
     "export::lib/factory/check-independence.ts::FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION",
     "export::lib/factory/checks.ts::producerCommandObservations",
     "export::lib/factory/cloud-stage-handoff.ts::handoffFactoryCloudStage",
-    "export::lib/factory/dispatch-recovery.ts::FACTORY_CLOUD_DISPATCH_AVAILABLE",
     "export::lib/factory/dispatch-recovery.ts::factoryDeviceOnline",
     "export::lib/factory/dispatch-recovery.ts::factoryDispatchClarification",
     "export::lib/factory/dispatch-recovery.ts::factoryDispatchFailureReason",
