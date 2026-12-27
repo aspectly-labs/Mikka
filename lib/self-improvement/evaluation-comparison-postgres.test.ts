@@ -2,13 +2,13 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
-import { projectionTestTarget } from './testing/projection-target'
+import { projectionTestTarget } from '../../tests/support/self-improvement/projection-target'
 import { createSkillComparisonCollector } from './comparison-collector'
 import { createRegisteredSkillEvaluator } from './registered-evaluation'
 import { createSkillEvaluations } from './evaluations'
 import { handleImprovement } from './http'
-import { registeredComparisonFixture } from './testing/registered-comparison-fixture'
-import { syntheticDecision } from './testing/evaluation-fixture'
+import { registeredComparisonFixture } from '../../tests/support/self-improvement/registered-comparison-fixture'
+import { syntheticDecision } from '../../tests/support/self-improvement/evaluation-fixture'
 
 // New retained synthetic projection only. No historical SQL, migration runner,
 // app server, model/provider, existing-row mutation or teardown deletion.
