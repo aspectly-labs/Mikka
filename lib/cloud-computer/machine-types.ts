@@ -163,8 +163,3 @@ export function validateHttpsWorkerOrigin(rawUrl: string | undefined, rejectQuer
 export const cancelQuietly = (target?: { cancel(): Promise<unknown> } | null) =>
   // boundary-fallback: stream or reader may already be consumed, closed, or errored during teardown
   target?.cancel().catch(() => undefined)
-
-/** Teardown-only helper for rethrowing catch blocks: roll back without masking the primary error on a broken connection. */
-export const rollbackAfterError = (client: { query(sql: string): Promise<unknown> }) =>
-  // boundary-fallback: preserve primary transaction error if ROLLBACK fails on a broken connection
-  client.query('ROLLBACK').catch(() => undefined)

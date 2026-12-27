@@ -117,16 +117,6 @@ export function resolveModelCapabilities(input: {
   return { efforts: [...builtin], effortSource: builtin.length ? 'builtin' : 'none', speedModes, ...context }
 }
 
-/** A saved level this model can run, else null (the model's own default). */
-export function effortFor(capabilities: Pick<ModelCapabilities, 'efforts'>, saved: string | null | undefined): ModelRoutingEffort | null {
-  return capabilities.efforts.find(level => level === saved) ?? null
-}
-
-/** A saved speed this model's route advertises, else null (standard). */
-export function speedFor(capabilities: Pick<ModelCapabilities, 'speedModes'>, saved: string | null | undefined): ModelSpeedMode | null {
-  return capabilities.speedModes.find(mode => mode === saved) ?? null
-}
-
 /** Capy's modes on a model: at most one of fast, ultrafast and pro; daybreak beside any of them. */
 export interface ModelModes { fast: boolean; ultrafast: boolean; pro: boolean; daybreak: boolean }
 export const NO_MODES: ModelModes = Object.freeze({ fast: false, ultrafast: false, pro: false, daybreak: false })

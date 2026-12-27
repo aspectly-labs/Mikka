@@ -17,7 +17,7 @@ type Env = Readonly<Record<string, string | undefined>>
  * Managed Payments, on by default for the account, refuses a product without an eligible code
  * (Alex, 2026-11-02: keep Managed Payments). Both the embedded and the hosted Checkout use it.
  */
-export const POINTS_TAX_CODE = 'txcd_10105002'
+const POINTS_TAX_CODE = 'txcd_10105002'
 
 /** Admin-only; the browser supplies dollars, never points, price IDs or redirect URLs. Comes back to 计费. */
 export async function pointsPurchaseUrl(actorId: string, workspaceId: string, amount: number, locale: string, fetchImpl: typeof fetch = fetch, env: Env = runtimeEnv()): Promise<{ url: string }> {

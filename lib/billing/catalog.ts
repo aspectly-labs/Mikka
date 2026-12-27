@@ -43,8 +43,6 @@ import { resourcePrice } from './resource-plan'
 import { configuredResourcePriceIds, pointsCheckoutConfig, stripeConfig, stripeGet, StripeRequestError, type StripeConfig } from './stripe'
 
 export {
-  BILLING_CATALOG_PRICE_CACHE_TTL_MS,
-  checkWorkspaceOfferEligibility,
   MIN_OFFER_CHECKOUT_WINDOW_MS,
   prepareCheckoutOfferCandidate,
   resolveEligibleCheckoutOffer,
