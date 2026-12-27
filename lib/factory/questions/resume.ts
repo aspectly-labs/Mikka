@@ -120,10 +120,12 @@ async function admitCommand(tx: PoolClient, task: FactoryTask, q: FactoryQuestio
 }
 
 type Services = { store: Store; dispatch: Dispatch; host: QuestionHost }
-type Resume = { previous: Run; note: string } & (
+type Resume = { previous: Run & { deviceRepoId: string }; note: string } & (
   | { kind: 'answer'; request: { source: Actor['source']; userId: string; input: Answer }; fingerprint: string; answerText: string }
   | { kind: 'recover'; request: { kind: 'question_recover'; userId: string; input: Recovery }; eventId: string; link: NonNullable<Run['questionContinuation']> }
 )
+
+const hasRepository = (run: Run | undefined): run is Resume['previous'] => Boolean(run?.deviceRepoId)
 
 /** The answer and recovery share one retry, dispatch and link transaction.
  * Only the first answer can write the original receipt and message. */
@@ -133,7 +135,6 @@ async function resume(tx: PoolClient, services: Services, task: FactoryTask, q: 
   const { userId } = task
   const { agentId, deviceRepoId } = previous
   if (questionExpired(q)) fail('factoryQuestionExpired')
-  if (!deviceRepoId) fail('factoryQuestionContinuationUnavailable')
   const recovery = op.kind === 'recover'
   const historyRunId = recovery ? previous.id : undefined
   const eventId = recovery ? factoryEventId('question-recover-attempt', op.request.input.requestId) : factoryEventId('question-next-attempt', q.id)
@@ -224,7 +225,7 @@ async function admitRecovery(tx: PoolClient, task: FactoryTask, q: FactoryQuesti
   const failed = runs.find(r => r.id === input.expectedFailedRunId)
   const { rows: [attempt] } = await tx.query(
     'SELECT "runId" FROM factory_attempts WHERE id=$1 AND "taskId"=$2', [task.attemptId, task.id])
-  if (!origin || !failed || !failed.deviceRepoId || attempt?.runId !== failed.id ||
+  if (!origin || !hasRepository(failed) || attempt?.runId !== failed.id ||
       origin.stopRequestedAt || origin.sessionId !== q.originSessionId) fail('factoryQuestionContinuationUnavailable')
   const { unclaimed, link } = await failedQuestionSource(tx, task, q, failed, origin, true)
   const admitted = await admitCloudQuestionContinuation(tx, userId,
@@ -270,8 +271,8 @@ export function questionResumes(pool: Pool, services: Services,
         assertWaiting(task, q, input.reference)
         await host.lockOrigin?.(userId, q.issueId, q.originRunId, tx)
         const [origin] = await questionRuns(tx, task, [q.originRunId])
-        if (!origin || origin.status !== 'stopped' || origin.sessionId !== q.originSessionId || origin.stopRequestedAt ||
-            !origin.deviceRepoId || !origin.agentId || !origin.deviceId) fail('factoryQuestionRunMismatch')
+        if (!hasRepository(origin) || origin.status !== 'stopped' || origin.sessionId !== q.originSessionId || origin.stopRequestedAt ||
+            !origin.agentId || !origin.deviceId) fail('factoryQuestionRunMismatch')
         if (!['spec', 'execute', 'review', 'verify', 'monitor'].includes(task.stage)) fail('factoryQuestionContinuationUnavailable')
         await admitCommand(tx, task, q, origin.deviceRepoId, source, text)
         await tx.query(`UPDATE factory_questions SET status='answered',"answerId"=$2,"answerSource"=$3,"answerSourceEventId"=$4,
