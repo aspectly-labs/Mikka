@@ -33,7 +33,6 @@
     "export::apps/desktop/src/main/bundled-auth.ts::sameUrlPath",
     "export::apps/desktop/src/main/bundled-protocol.ts::PROXIED_CSP",
     "export::apps/desktop/src/main/bundled-protocol.ts::PROXIED_HTML_CSP",
-    "export::apps/desktop/src/main/bundled-viewer.ts::validViewerGrant",
     "export::apps/desktop/src/main/launch-update.ts::CHECK_TIMEOUT_MS",
     "export::apps/desktop/src/main/launch-update.ts::failureReason",
     "export::apps/desktop/src/main/notification-center.ts::deniedByOs",
