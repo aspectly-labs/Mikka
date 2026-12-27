@@ -9,6 +9,11 @@ export async function POST(request: Request) {
   const auth = await verifyRunToken(request, token)
   if (!auth) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const run = workerRun(auth)
-  const result = await withMailboxDiagnostics(run.id, request.signal, async () => personalWorkerMailbox(run.userId, run.id, await request.json().catch(() => null), auth.token, request.signal))
+  const result = await withMailboxDiagnostics(run.id, request.signal, async () => {
+    let payload: unknown = null
+    try { payload = await request.json() }
+    catch (error) { if (!(error instanceof SyntaxError)) throw error }
+    return personalWorkerMailbox(run.userId, run.id, payload, auth.token, request.signal)
+  })
   return RouteResponse.json(result.body, { status: result.status, headers: { 'Cache-Control': 'private, no-store' } })
 }

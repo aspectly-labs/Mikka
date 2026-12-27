@@ -24,6 +24,11 @@ export function cleanTitle(title: string): string {
   return title.replace(/\s+/g, ' ').trim().slice(0, ARTIFACT_TITLE_MAX)
 }
 
+/** Keep legacy inline comparison markers out of persisted versions. */
+export function stripDiffMarkers(text: string): string {
+  return text.replace(/[\uE000-\uE003]/g, '')
+}
+
 /** A file name for downloads: the title without characters file systems reject. */
 export function artifactFileName(title: string, kind: ArtifactKind, version: number): string {
   const base = cleanTitle(title).replace(/[\\/:*?"<>|\p{Cc}]+/gu, ' ').replace(/\s+/g, ' ').trim() || 'artifact'

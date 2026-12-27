@@ -23,19 +23,3 @@ function lineFor(failure: ChatFailure, locale: 'zh-CN' | 'en'): string {
   if (typeof text !== 'string') throw new Error(`missing message ${message.namespace}.${message.key}`)
   return text
 }
-
-/**
- * Sends `line` to each Telegram chat waiting on the turn and, when the turn
- * carried events that may reach the phone, to the phone. One failing target
- * never stops the others.
- */
-export async function deliverRefusalLine<Target, Event>(line: string, targets: readonly Target[], events: readonly Event[], send: { telegram: (target: Target, text: string) => Promise<void>; push: (text: string, events: Event[]) => Promise<void> }) {
-  const failed: string[] = []
-  for (const target of targets) {
-    try { await send.telegram(target, line) } catch { failed.push('telegram') }
-  }
-  if (events.length) {
-    try { await send.push(line, [...events]) } catch { failed.push('push') }
-  }
-  return { failed }
-}

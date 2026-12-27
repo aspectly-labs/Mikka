@@ -97,7 +97,7 @@ export function signupClientIP(
  * packages/protocol/src/local-test-mode.ts), for
  * `next dev` and `next start` alike; a production database never qualifies.
  */
-export function localTestSignups(env: EnvMap = runtimeEnv()) {
+function localTestSignups(env: EnvMap = runtimeEnv()) {
   return localTestAccountsMode(env)
 }
 /**

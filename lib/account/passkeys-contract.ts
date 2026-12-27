@@ -3,7 +3,7 @@ import { z } from 'zod'
 export const PASSKEY_NAME_MAX = 100
 
 export const passkeyIdSchema = z.string().trim().min(1).max(200)
-export const passkeyNameSchema = z.string().trim().min(1).max(PASSKEY_NAME_MAX)
+const passkeyNameSchema = z.string().trim().min(1).max(PASSKEY_NAME_MAX)
 
 export const renamePasskeyInputSchema = z.strictObject({
   id: passkeyIdSchema,

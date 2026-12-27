@@ -586,6 +586,7 @@ test(
     const { pool } = await import("../db");
     const { workspacePool } = await import("../workspace-db");
     t.after(async () => {
+      await (await import("../builtin-gateway/runtime")).builtinGateway()?.stop();
       await Promise.all([pool.end(), workspacePool.end()]);
     });
     const { actAs } = await import("../acting-user");

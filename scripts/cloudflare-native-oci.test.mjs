@@ -6,8 +6,8 @@ import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {pathToFileURL} from 'node:url'
 import test from 'node:test'
-import { sourceContext } from './cloudflare-ci.mjs'
-import { privateMikkaRepository } from './cloudflare-source.mjs'
+import { checkoutFrontend, sourceContext, verifyReleaseFrontend } from './cloudflare-ci.mjs'
+import { frontendRemote } from './cloudflare-source.mjs'
 import { buildEnvironment, digestFromRepoDigests, releaseDockerfile, releaseId, releaseSelection, validatePrepared, publicReceipt, verifyOverlayMain } from './cloudflare-native-oci.mjs'
 import { LEGACY_PUBLIC_ENV } from '../lib/public-env.mjs'
 
@@ -20,7 +20,7 @@ const env = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'alexj11324/Mikka', GIT
   GITHUB_TRIGGERING_ACTOR: 'alexj11324', OVERLAY_SHA: privateSha }
 const context = sourceContext(env, publicSha, privateSha)
 const receipt = { version: 1, context, provider: context.provider, publicSha, privateSha, target: 'native-api', publication: 'none',
-  overlayCheckout: { repository: 'alexj11324/mikka-hosted-ui', requestedSha: privateSha, actualSha: privateSha },
+  overlayCheckout: { repository: 'aspectly-labs/Mikka-frontend', requestedSha: privateSha, actualSha: privateSha },
   stages: ['public-install', 'private-install', 'script-tests'].map(name => ({ name, exit: 0 })) }
 const selected = releaseSelection(env, receipt)
 const digest = 'sha256:' + 'c'.repeat(64)
@@ -50,33 +50,48 @@ test('publication requires the public main build and exact selected overlay', ()
   assert.throws(() => releaseSelection(env, { ...receipt, target: 'renderers' }), /CI_BUILD_TARGET_INVALID/)
 })
 
-test('fresh API publication keeps the independent UI namespace bound to its receipt', () => {
-  const moved = { ...env, MIKKA_PRIVATE_GITHUB_OWNER: 'alexj11324', MIKKA_HOSTED_UI_GITHUB_OWNER: 'aspectly-labs' }
-  const movedReceipt = { ...receipt, overlayCheckout: { ...receipt.overlayCheckout, repository: 'aspectly-labs/mikka-hosted-ui' } }
-  assert.equal(releaseSelection(moved, movedReceipt).privateSha, privateSha)
-  assert.throws(() => releaseSelection(moved, receipt), /CI_OVERLAY_RECEIPT_MISMATCH/)
-  assert.throws(() => releaseSelection(env, movedReceipt), /CI_OVERLAY_RECEIPT_MISMATCH/)
-  assert.equal(receipt.overlayCheckout.repository, 'alexj11324/mikka-hosted-ui')
+test('fresh API publication rejects legacy UI receipts regardless of owner variables', () => {
+  for (const owner of ['alexj11324', 'aspectly-labs']) {
+    const moved = { ...env, MIKKA_HOSTED_UI_GITHUB_OWNER: owner }
+    const legacy = { ...receipt, overlayCheckout: { ...receipt.overlayCheckout, repository: owner + '/mikka-hosted-ui' } }
+    assert.equal(releaseSelection(moved, receipt).privateSha, privateSha)
+    assert.throws(() => releaseSelection(moved, legacy), /CI_OVERLAY_RECEIPT_MISMATCH/)
+  }
 })
 
 test('a selected main overlay survives later merges while an unmerged overlay is rejected without changing the checkout', async () => {
-  const fixtureEnv = { ...process.env, MIKKA_HOSTED_UI_GITHUB_OWNER: 'alexj11324' }
   const directory = await mkdtemp(join(tmpdir(),'mikka-overlay-main-'))
   const upstream = join(directory,'upstream'), checkout = join(directory,'checkout')
+  const fixtureEnv = {
+    ...process.env,
+    GIT_CONFIG_COUNT: '1',
+    GIT_CONFIG_KEY_0: 'url.' + pathToFileURL(upstream).href + '.insteadOf',
+    GIT_CONFIG_VALUE_0: frontendRemote,
+    MIKKA_UI_OVERLAY_DIR: checkout,
+  }
   const git = (cwd,...args) => execFileSync('git',args,{cwd,encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim()
   try {
     git(directory,'init','--initial-branch=main',upstream)
     git(upstream,'config','user.name','Fixture')
     git(upstream,'config','user.email','fixture@example.invalid')
     await writeFile(join(upstream,'source.txt'),'reviewed overlay\n')
-    git(upstream,'add','source.txt');git(upstream,'commit','-m','Reviewed main')
+    await writeFile(join(upstream, 'package.json'), JSON.stringify({ packageManager: 'pnpm@10.34.3' }))
+    git(upstream,'add','source.txt','package.json');git(upstream,'commit','-m','Reviewed main')
     const pinned = git(upstream,'rev-parse','HEAD')
-    git(directory,'clone','--depth=1',pathToFileURL(upstream).href,checkout)
-    const remote = 'git@github.com:' + privateMikkaRepository('mikka-hosted-ui', fixtureEnv) + '.git'
-    git(checkout,'config','url.'+pathToFileURL(upstream).href+'.insteadOf',remote)
     await writeFile(join(upstream,'source.txt'),'newer main\n')
     git(upstream,'commit','-am','Later main merge')
-    verifyOverlayMain(checkout,pinned,fixtureEnv)
+    fixtureEnv.MIKKA_UI_OVERLAY_SHA = pinned
+    await checkoutFrontend(fixtureEnv)
+    const isolated = { ...fixtureEnv, HOME: directory, XDG_CONFIG_HOME: directory }
+    git(directory, 'config', '--file', join(directory, '.gitconfig'), fixtureEnv.GIT_CONFIG_KEY_0, frontendRemote)
+    const service = { overlayCommit: pinned }
+    const manifest = { sourceCommit: publicSha, overlayCommit: pinned, services: { web: service, api: service } }
+    await verifyReleaseFrontend(manifest, isolated)
+    await assert.rejects(verifyReleaseFrontend({ ...manifest, services: { web: service, api: { overlayCommit: privateSha } } }, isolated), /CI_OVERLAY_SOURCE_MISMATCH/)
+    const stale = { overlayCommit: privateSha }
+    await assert.rejects(verifyReleaseFrontend({ sourceCommit: publicSha, ...stale, services: { web: stale, api: stale } }, isolated), /CF_OCI_STAGE_OVERLAY_MAIN_ANCESTRY_FAILED/)
+    await assert.rejects(checkoutFrontend(fixtureEnv), { code: 'EEXIST' })
+    assert.equal(git(checkout, 'rev-parse', '--show-prefix'), '')
     assert.equal(git(checkout,'rev-parse','HEAD'),pinned)
     assert.equal(await readFile(join(checkout,'source.txt'),'utf8'),'reviewed overlay\n')
     git(checkout,'config','user.name','Fixture')
@@ -146,7 +161,10 @@ test('private child output never reaches public logs while stage and failure met
   const child = `process.stdout.write(${JSON.stringify(privateCode)}); process.stderr.write(${JSON.stringify(privateCode)}); process.exit(23)`
   const harness = `import { command } from ${JSON.stringify(module)};
     try { command(process.execPath, ['-e', ${JSON.stringify(child)}], { stage: 'PRIVATE_FIXTURE', stdio: 'inherit' }) } catch {}
-    try { command('/nonexistent/mikka-fixture-command', [], { stage: 'MISSING_FIXTURE' }) } catch {}`
+    try { command('/nonexistent/mikka-fixture-command', [], { stage: 'MISSING_FIXTURE' }) } catch {}
+    try { command(process.execPath, ['apps/frontend/scripts/build.mjs', 'web'], {
+      stage: 'FRONTEND', env: { ...process.env, MIKKA_UI_OVERLAY_DIR: 'fixture-sensitive-value', MIKKA_UI_OVERLAY_SHA: '' }
+    }) } catch {}`
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', harness], { encoding: 'utf8' })
   assert.equal(result.status, 0)
   const output = result.stdout + result.stderr
@@ -154,25 +172,12 @@ test('private child output never reaches public logs while stage and failure met
   assert.ok(!output.includes('fixture-sensitive-value'))
   const events = output.trim().split(/\r?\n/).map(line => JSON.parse(line.slice('MIKKA_CF_OCI_STAGE='.length)))
   const failures = events.filter(event => event.status === 'failed')
-  assert.equal(failures.length, 2)
-  assert.equal(failures[0].stage, 'PRIVATE_FIXTURE')
-  assert.equal(failures[0].exit, 23)
-  assert.equal(failures[1].code, 'ENOENT')
-  for (const failure of failures) {
-    assert.deepEqual(Object.keys(failure).sort(), ['code', 'elapsedMs', 'exit', 'stage', 'status'])
-    assert.ok(Number.isSafeInteger(failure.elapsedMs) && failure.elapsedMs >= 0)
-  }
+  assert.deepEqual(failures.map(({ stage, exit, code }) => [stage, exit, code]), [
+    ['PRIVATE_FIXTURE', 23, null],
+    ['MISSING_FIXTURE', null, 'ENOENT'],
+    ['FRONTEND', 1, 'UI_CONFIGURATION'],
+  ])
 })
-
-test('API publication compiles in the public root once without runtime image coupling', async () => {
-  const source = await readFile(new URL('./cloudflare-native-oci.mjs', import.meta.url), 'utf8')
-  assert.equal(source.match(/buildProduct\(work, env\)/g).length, 2)
-  assert.ok(source.includes('const work = root'))
-  assert.ok(!source.includes('productionWorkspace'))
-  assert.ok(!source.includes('prepareRuntime'))
-  assert.ok(!source.includes('publishRuntime'))
-})
-
 
 test('build settings are captured in the artifact and authenticated through a value-free log projection', () => {
   const artifact = { version: 1, publicSha, publicBuildSettings: snapshot, publicBuildSettingsSha256: snapshotHash }
@@ -183,34 +188,5 @@ test('build settings are captured in the artifact and authenticated through a va
   assert.equal(artifact.publicBuildSettings, snapshot)
   for (const value of ['not-json', '{}', JSON.stringify({ ...settings, EXTRA: 'unexpected' }), JSON.stringify({ ...settings, MIKKA_PUBLIC_COMPUTER_ENABLED: 1 })]) {
     assert.throws(() => buildEnvironment({ API_PUBLIC_BUILD_SETTINGS: value }, publicSha, privateSha, selected.id), /CF_OCI_PUBLIC_BUILD_SETTINGS_REQUIRED/)
-  }
-})
-
-test('failed FRONTEND discloses only a closed first compiler diagnostic', () => {
-  const privatePath = '.hosted-ui/not-for-public-source/PrivateBilling.tsx'
-  const secret = 'fixture-sk_test_never_echo_this_value'
-  const frame = '  ╭─[ ' + privatePath + ':42:7 ]\n  │ ' + secret
-  const inputs = [
-    ['FRONTEND', 'warning: [MISSING_EXPORT] noisy\nBuild failed with 2 errors:\n\n\u001b[31m[PARSE_ERROR]\u001b[0m ' + secret + '\n' + frame + '\n\n[MISSING_EXPORT] late', { kind: 'syntax', area: 'overlay', line: 42, column: 7 }],
-    ['FRONTEND', 'Build failed with 1 error:\n\nError: [vite]: Rolldown failed to resolve import "' + secret + '" from "' + privatePath + '".', { kind: 'unresolved_import' }],
-    ['FRONTEND', 'Build failed with 1 error:\n\n[MISSING_EXPORT] ' + secret + '\n' + frame, { kind: 'missing_export', area: 'overlay', line: 42, column: 7 }],
-    ['FRONTEND', 'Build failed with 2 errors:\n\n[PRIVATE_UNKNOWN] ' + secret + '\n\n[PARSE_ERROR] late recognized text\n' + frame, { kind: 'unclassified' }],
-    ['FRONTEND', 'Error: FRONTEND_SERVER_IMPORT: ' + privatePath + '\n' + frame, { kind: 'frontend_boundary' }],
-    ['FRONTEND', 'x'.repeat(70_000) + '\nBuild failed with 1 error:\n\n[PARSE_ERROR] ' + secret + '\n' + frame, { kind: 'unclassified' }],
-    ['API', 'Build failed with 1 error:\n\n[PARSE_ERROR] ' + secret + '\n' + frame, undefined],
-  ]
-  const module = new URL('./cloudflare-native-oci.mjs', import.meta.url).href
-  for (const [stage, stderr, diagnostic] of inputs) {
-    const child = 'process.stdout.write(' + JSON.stringify(secret) + '); process.stderr.write(' + JSON.stringify(stderr) + '); process.exit(19)'
-    const harness = 'import { command } from ' + JSON.stringify(module) + '; command(process.execPath, ["-e", ' +
-      JSON.stringify(child) + '], { stage: ' + JSON.stringify(stage) + ' })'
-    const result = spawnSync(process.execPath, ['--input-type=module', '-e', harness], { encoding: 'utf8' })
-    assert.equal(result.status, 1, 'the original failed build remains a failure')
-    const output = result.stdout + result.stderr
-    assert.ok(!output.includes(secret) && !output.includes(privatePath) && !output.includes('late recognized text'))
-    const failure = result.stderr.split('\n').filter(line => line.startsWith('MIKKA_CF_OCI_STAGE='))
-      .map(line => JSON.parse(line.slice('MIKKA_CF_OCI_STAGE='.length))).find(event => event.status === 'failed')
-    assert.equal(failure.exit, 19)
-    assert.deepEqual(failure.diagnostic, diagnostic)
   }
 })

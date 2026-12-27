@@ -8,7 +8,7 @@ const UUID = /^[a-f0-9-]{36}$/
 const TABLES = Object.freeze({
   user: ['user', 'id'], session: ['session', 'id'], account: ['account', 'id'],
   bots: ['bots', 'id'], issues: ['issues', 'id'], issue_versions: ['issue_versions', 'id'],
-  agents: ['agents', 'id'], agent_runs: ['agent_runs', 'id'], run_chunks: ['run_chunks', 'id'],
+  agents: ['agents', 'id'], threads: ['threads', 'id'], agent_runs: ['agent_runs', 'id'], run_chunks: ['run_chunks', 'id'],
   run_messages: ['run_messages', 'id'], coordinator_messages: ['coordinator_messages', 'id'],
   conversation_reads: ['conversation_reads', 'conversationId'],
   // Desktop visual fixtures reserve absent aggregate keys before inserting.

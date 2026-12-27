@@ -1,12 +1,11 @@
-import { privateMikkaRepository } from './cloudflare-source.mjs'
+import { frontendRepository } from './cloudflare-source.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
-import { stripVTControlCharacters } from 'node:util'
 import { buildDeploymentId } from '@mikka/protocol/deployment-id'
-import { childEnvironment, sourceContext, validateReceipt, withOverlayKey } from './cloudflare-ci.mjs'
+import { childEnvironment, sourceContext, validateReceipt } from './cloudflare-ci.mjs'
 import { legacyPublicName } from '../lib/public-env.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -28,7 +27,7 @@ export function releaseId(publicSha, runId, runAttempt) {
 
 export function releaseSelection(env, receipt) {
   const context = sourceContext(env, env.GITHUB_SHA, env.OVERLAY_SHA)
-  validateReceipt(receipt, context, privateMikkaRepository('mikka-hosted-ui', env))
+  validateReceipt(receipt, context)
   return { context, publicSha: context.publicSha, privateSha: context.privateSha,
     id: releaseId(context.publicSha, context.runId, context.runAttempt) }
 }
@@ -60,40 +59,6 @@ export function buildEnvironment(env, publicSha, privateSha, id) {
   }
 }
 
-
-/** Public logs get a closed classification of the first frontend failure.
- * Retain no text, specifier, path, source excerpt, frame or child stack. */
-function frontendFailure(stderr) {
-  const limit = 65_536
-  const raw = Buffer.isBuffer(stderr) ? stderr.subarray(0, limit).toString('utf8') : typeof stderr === 'string' ? stderr.slice(0, limit) : ''
-  const lines = stripVTControlCharacters(raw).split(/\r?\n/)
-  const aggregate = lines.findIndex(line => /^Build failed with \d{1,6} errors?:\s*$/.test(line))
-  if (aggregate === -1) {
-    const first = lines.find(line => /^(?:Error|SyntaxError|TypeError)(?:[: ]|$)/.test(line)) ?? ''
-    if (/^Error: (?:FRONTEND_SERVER_IMPORT|FRONTEND_SERVER_MODULE|FRONTEND_ACTION_NOT_ALLOWED|UI_SLOT_RETIRED)(?=:|$)/.test(first))
-      return { kind: 'frontend_boundary' }
-    if (/^Error: (?:UI_OVERLAY_DIR_REQUIRED_FOR_RELEASE|UI_OVERLAY_DIR_MISSING|UI_OVERLAY_DIR_OUTSIDE_REPOSITORY|UI_OVERLAY_APPLICATION_REQUIRED|UI_OVERLAY_APPLICATION_INVALID)(?=:|$)/.test(first))
-      return { kind: 'overlay_configuration' }
-    if (/^Error \[(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND)\]:/.test(first)) return { kind: 'build_tool_dependency' }
-    if (/^SyntaxError:/.test(first)) return { kind: 'build_tool_syntax' }
-    return { kind: 'unclassified' }
-  }
-  let at = aggregate + 1
-  while (at < lines.length && !lines[at].trim()) at++
-  const first = lines[at] ?? ''
-  if (/^(?:Error: )?\[vite\]: Rolldown failed to resolve import /.test(first)) return { kind: 'unresolved_import' }
-  const code = /^\[([A-Z_]{1,32})\](?:\s|$)/.exec(first)?.[1]
-  const kind = { PARSE_ERROR: 'syntax', MISSING_EXPORT: 'missing_export', UNRESOLVED_IMPORT: 'unresolved_import',
-    UNRESOLVED_ENTRY: 'unresolved_entry', PLUGIN_ERROR: 'plugin_error' }[code]
-  if (!kind) return { kind: 'unclassified' }
-  const frame = /^\s*╭─+\[\s+([^\r\n]{1,1024}):(\d{1,6}):(\d{1,6})\s+\]\s*$/.exec(lines[at + 1] ?? '')
-  if (!frame) return { kind }
-  const file = frame[1].replaceAll('\\', '/')
-  const area = /(?:^|\/)\.hosted-ui\//.test(file) ? 'overlay' : /(?:^|\/)node_modules\//.test(file) ? 'dependency' : 'unclassified'
-  const line = Number(frame[2]), column = Number(frame[3])
-  return { kind, area, line, column }
-}
-
 export function command(bin, args, options = {}) {
   const { cwd = root, env = process.env, stage, ...rest } = options
   if (!/^[A-Z][A-Z0-9_]*$/.test(stage ?? '')) fail('CF_OCI_STAGE_REQUIRED')
@@ -103,9 +68,12 @@ export function command(bin, args, options = {}) {
   try {
     output = execFileSync(bin, args, { cwd, env, timeout: 900000, maxBuffer: 16 * 1024 * 1024, ...rest, stdio: ['pipe', 'pipe', 'pipe'] })
   } catch (error) {
+    // Child diagnostics can contain private paths and source. Publish only known categories.
+    const frontend = stage === 'FRONTEND'
+      ? /^MIKKA_FRONTEND_FAILURE=(UI_CONFIGURATION|PARSE_ERROR|MISSING_EXPORT|UNRESOLVED_IMPORT|UNRESOLVED_ENTRY|PLUGIN_ERROR|BUNDLE_ERROR|BUILD_ERROR)$/m.exec(error.stderr)?.[1]
+      : undefined
     console.error('MIKKA_CF_OCI_STAGE=' + JSON.stringify({ stage, status: 'failed', elapsedMs: Date.now() - started, exit: error.status ?? null,
-      code: /^[A-Z0-9_]+$/.test(error.code ?? '') ? error.code : null,
-      ...(stage === 'FRONTEND' ? { diagnostic: frontendFailure(error.stderr) } : {}) }))
+      code: frontend ?? (/^[A-Z0-9_]+$/.test(error.code ?? '') ? error.code : null) }))
     fail('CF_OCI_STAGE_' + stage + '_FAILED')
   }
   console.log('MIKKA_CF_OCI_STAGE=' + JSON.stringify({ stage, status: 'passed', elapsedMs: Date.now() - started }))
@@ -245,25 +213,15 @@ async function prepareArtifacts(work, selected, env, webRenderer) {
 export async function readSelection(env) {
   const receipt = JSON.parse(await readFile(join(root, '.cloudflare-ci/receipt.json'), 'utf8'))
   const selected = releaseSelection(env, receipt)
-  validateReceipt(receipt, selected.context, privateMikkaRepository('mikka-hosted-ui', env))
   if (git(root, 'rev-parse', 'HEAD') !== selected.publicSha
       || git(join(root, '.hosted-ui'), 'rev-parse', 'HEAD') !== selected.privateSha) fail('CF_OCI_CHECKOUT_DRIFT')
   return { receipt, selected }
 }
 
-export function verifyOverlayMain(work, privateSha, env = process.env) {
-  if (!SHA.test(privateSha ?? '')) fail('CF_OCI_OVERLAY_SOURCE_REQUIRED')
-  const shallow = stdout('git', ['rev-parse', '--is-shallow-repository'], {cwd:work,env,stage:'OVERLAY_HISTORY'})
-  command('git', ['fetch','--quiet','--no-tags','--filter=blob:none',...(shallow === 'true' ? ['--unshallow'] : []),
-    'git@github.com:' + privateMikkaRepository('mikka-hosted-ui', env) + '.git','refs/heads/main'], {cwd:work,env,stage:'OVERLAY_MAIN_FETCH'})
-  command('git', ['merge-base','--is-ancestor',privateSha,'FETCH_HEAD'], {cwd:work,env,stage:'OVERLAY_MAIN_ANCESTRY'})
-}
+export { verifyOverlayMain } from './cloudflare-ci.mjs'
 
 async function prepare() {
   const { selected } = await readSelection(process.env)
-  // The genuine main dispatch authenticates the public source. Verify the
-  // pinned overlay belongs to main without selecting newer bytes for this run.
-  await withOverlayKey(process.env, env => verifyOverlayMain(join(root,'.hosted-ui'),selected.privateSha,env))
   const env = buildEnvironment(process.env, selected.publicSha, selected.privateSha, selected.id)
   const publicBuildSettings = { publicSha: selected.publicSha, privateSha: selected.privateSha, publication: 'registry-only',
     MIKKA_PUBLIC_POSTHOG_KEY: env.MIKKA_PUBLIC_POSTHOG_KEY, MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY: env.MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY,
@@ -358,7 +316,7 @@ async function publish() {
     const broker = digestFromRepoDigests(brokerRefs, process.env.CLOUDFLARE_ACCOUNT_ID, selected.id, 'mikka-credential-broker')
     await readSelection(process.env)
     const receipt = { version: 1, ...selected.context, ...verified,
-      overlayCheckout: { repository: privateMikkaRepository('mikka-hosted-ui'), requestedSha: selected.privateSha, actualSha: selected.privateSha },
+      overlayCheckout: { repository: frontendRepository, requestedSha: selected.privateSha, actualSha: selected.privateSha },
       localImageId: record.localImageId, webRenderer: record.webRenderer,
       brokerImage: broker.image, brokerDigest: broker.digest, brokerLocalImageId: record.brokerLocalImageId,
       brokerOfflineVerification: record.brokerOfflineVerification,

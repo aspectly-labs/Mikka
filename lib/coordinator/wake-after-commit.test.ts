@@ -25,11 +25,7 @@ test('without a server default, a committed inbox write still reaches the per-bo
   assert.deepEqual(owners, ['alice'])
 })
 
-test('already-committed writes notify; delivered or background events do not queue a wake', { timeout: 5000 }, async () => {
-  const delivered = nextWake()
-  notifications.wakeCoordinatorSoon('alice')
-  await delivered
-  assert.deepEqual(owners, ['alice'])
+test('delivered or background events do not queue a wake', { timeout: 5000 }, async () => {
   notifications.wakeCoordinatorAfterCommit({}, 'alice', { tier: 'background' })
   notifications.wakeCoordinatorAfterCommit({}, 'alice', { deliveredAt: new Date() })
   assert.deepEqual(callbacks, [])

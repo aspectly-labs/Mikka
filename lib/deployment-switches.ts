@@ -108,7 +108,7 @@ export type DeploymentSwitch = keyof typeof DEPLOYMENT_SWITCHES
 
 /** Matches deployed capabilities, while retaining explicit local overrides.
  * The cloud deployment keeps its existing remote/legacy rollout behavior. */
-export const PRODUCTION_SWITCH_DEFAULTS: Readonly<Record<DeploymentSwitch, boolean>> = {
+const PRODUCTION_SWITCH_DEFAULTS: Readonly<Record<DeploymentSwitch, boolean>> = {
   credentialVault: true, agentKit: true, agentKitLiveEval: false, cloudComputerTasks: true,
   issueTools: true, factoryRouting: true, factoryLifecycle: true, personalMailbox: true, personalWrites: true, personalSkillOnDemand: true,
   skillModelEvaluation: false, proactiveProfile: false, groupContribution: true,
@@ -126,8 +126,8 @@ export function deploymentName(env: Env = runtimeEnv()): string {
 }
 
 /** The one identity every switch is evaluated for. */
-export const DEPLOYMENT_DISTINCT_ID = 'mikka-deployment'
-export const SWITCH_REFRESH_MS = 60_000
+const DEPLOYMENT_DISTINCT_ID = 'mikka-deployment'
+const SWITCH_REFRESH_MS = 60_000
 const SWITCH_TIMEOUT_MS = 2_000
 
 type Answers = Partial<Record<string, boolean>>
@@ -211,49 +211,11 @@ export async function refreshDeploymentSwitches(token: string | undefined = publ
   if (answers) state.answers = answers
 }
 
-/**
- * Switches decided per person: the flag is evaluated for the person's Mikka
- * user id (the distinct id the browser uses), so it can be on for some people
- * and not others. The same order applies: PostHog's explicit answer, else the
- * old variable, else the default.
- */
+/** Switches decided per person (registered for feature-flags-policy.mjs). */
 export const PERSON_SWITCHES = {} as const satisfies Record<string, Switch>
-
-export type PersonSwitch = keyof typeof PERSON_SWITCHES
-
-const PERSON_CACHE_MAX = 5_000
-const personAnswers = new Map<string, { value: boolean | undefined; at: number }>()
-
-/** Whether the switch's feature is on for this person. Never throws; waits at most SWITCH_TIMEOUT_MS. */
-export async function personSwitch(name: PersonSwitch, userId: string, options: SwitchLookup = {}): Promise<boolean> {
-  return switchForPerson(PERSON_SWITCHES[name], userId, options)
-}
-
-export interface SwitchLookup { env?: Env; token?: string; fetcher?: typeof fetch; now?: number; timeoutMs?: number }
-
-/** The lookup behind personSwitch, for any switch entry; exported for tests. */
-export async function switchForPerson(entry: Switch, userId: string, { env = runtimeEnv(), token = publicEnv('MIKKA_PUBLIC_POSTHOG_KEY'), fetcher = fetch, now = Date.now(), timeoutMs = SWITCH_TIMEOUT_MS }: SwitchLookup = {}): Promise<boolean> {
-  const key = `${entry.flag}|${userId}`
-  let cached = personAnswers.get(key)
-  if (!cached || now - cached.at >= SWITCH_REFRESH_MS) {
-    let value: boolean | undefined = cached?.value
-    if (token) {
-      try {
-        const answers = await evaluate(token, userId, [entry.flag], fetcher, timeoutMs)
-        // An outage keeps what was known for this person.
-        if (answers) value = answers[entry.flag]
-      } catch { /* keeps the previous answer */ }
-    }
-    if (personAnswers.size >= PERSON_CACHE_MAX) personAnswers.clear()
-    cached = { value, at: now }
-    personAnswers.set(key, cached)
-  }
-  return answered(entry, cached.value === undefined ? {} : { [entry.flag]: cached.value }) ?? entry.legacy?.(env) ?? entry.fallback
-}
 
 /** Forgets PostHog's answers; for tests. */
 export function resetDeploymentSwitches() {
-  personAnswers.clear()
   state.answers = {}
   state.at = 0
   state.pending = null

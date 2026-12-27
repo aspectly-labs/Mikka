@@ -6,7 +6,7 @@ import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace } from '../../tests/
 import { cancelAccountDeletion, exportAccountDeletionManifest, readAccountDeletion, requestAccountDeletion, resumeAccountDeletion } from './deletion-jobs'
 import { dueTimerTransport } from '../due-timer'
 import { wakeTransport } from '../workflow-wake'
-import { driveStorageKey } from '../drive/blobs'
+import { driveStorageKey } from '../drive/blob-key'
 
 // Only disposable, matching loopback targets pass the shared fixture's guard.
 test('durable deletion stages preserve data until authorization/cleanup and resume after real DB/object failures', { skip: !dbUrl }, async t => {

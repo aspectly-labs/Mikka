@@ -16,6 +16,31 @@ const bot = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0006'
 const capture = '018fa4f0-79f2-7d5c-a4c4-ef21d19d0007'
 const stamp = '2026-12-05T23:00:00.000Z'
 
+test('thread commands reject execution aliases and require a stop precondition', () => {
+  const reply = desktopActionSchemas['agents.replyToThread']
+  const stop = desktopActionSchemas['agents.stopThread']
+  const input = { threadId: artifact, text: 'Continue', requestId: capture }
+  assert.ok(reply.safeParse([input]).success)
+  for (const extra of [{ issueId: null }, { runId: run }]) assert.equal(reply.safeParse([{ ...input, ...extra }]).success, false)
+  assert.equal(stop.safeParse([{ threadId: artifact }]).success, false)
+  assert.ok(stop.safeParse([{ threadId: artifact, expectedLatestRunId: run }]).success)
+  assert.ok(schema('agents.replyToThread').safeParse({ sent: true, continued: true, runId: run }).success)
+  assert.ok(schema('agents.stopThread').safeParse({ stoppedRunIds: [run] }).success)
+  assert.equal(schema('agents.stopThread').safeParse({ stoppedRunIds: [run, capture] }).success, false)
+})
+
+test('startThread binds a workspace and replay key and returns only a durable Thread receipt', () => {
+  const args = desktopActionSchemas['agents.startThread']
+  const input = { expectedOwnerId: owner, expectedWorkspaceId: workspace, message: 'Investigate', requestId: capture }
+  assert.ok(args.safeParse([input]).success)
+  assert.ok(args.safeParse([{ ...input, botId: null, environmentId: null, machine: { kind: 'device', deviceId: run } }]).success)
+  for (const invalid of [{ issueId: issue }, { requestId: undefined }, { message: ' ' }, { expectedWorkspaceId: undefined }])
+    assert.equal(args.safeParse([{ ...input, ...invalid }]).success, false)
+  const result = schema('agents.startThread')
+  for (const duplicate of [false, true]) assert.ok(result.safeParse({ threadId: artifact, duplicate }).success)
+  assert.equal(result.safeParse({ threadId: artifact, runId: run, duplicate: false }).success, false)
+})
+
 
 function schemaNormalizationProblems(schema: z.ZodType, path = 'root', seen = new Set<z.ZodType>()): string[] {
   if (seen.has(schema)) return []
@@ -892,6 +917,17 @@ test('wave 4 Thread read-only output fixtures pass frozen schemas and reject mal
   }
 })
 
+test('personal token requests preserve a restricted scope set and reject invalid choices before dispatch', () => {
+  const create = desktopActionSchemas['tokens.createAccessToken']
+  const existing = { name: 'Export', expiresAt: stamp }
+  for (const input of [existing, { ...existing, scopes: ['tasks:read'] }]) {
+    assert.deepEqual(create.parse([input, workspace]), [input, workspace])
+  }
+  for (const scopes of [[], ['legacy:full'], ['unknown'], ['runs:read', 'runs:read'], null]) {
+    assert.equal(create.safeParse([{ ...existing, scopes }, workspace]).success, false)
+  }
+})
+
 test('wave 4 read-only RPC input schemas enforce strict arguments and bounds', () => {
   assert.equal(desktopActionSchemas['bots.getBotInstructions'].safeParse([bot]).success, true)
   assert.equal(desktopActionSchemas['bots.getBotInstructions'].safeParse([bot, workspace]).success, true)
@@ -917,4 +953,23 @@ test('wave 4 read-only RPC input schemas enforce strict arguments and bounds', (
 
   assert.equal(desktopActionSchemas['task-runs.readThreadMachineMetrics'].safeParse([run]).success, true)
   assert.equal(desktopActionSchemas['task-runs.readThreadMachineMetrics'].safeParse(['not-a-uuid']).success, false)
+})
+
+test('preferences timezone RPC output schemas accept real runAction failures (including own params: undefined) and valid settings', async () => {
+  const { ActionFailureError, runAction } = await import('@/lib/action-error')
+  const invalidTz = await runAction(async () => { throw new ActionFailureError('timeZoneInvalid') })
+  const authDenied = await runAction(async () => { throw new ActionFailureError('authRequired') })
+  const okSetting = await runAction(async () => ({
+    timeZone: 'Asia/Shanghai',
+    source: 'manual' as const,
+    detected: 'UTC',
+  }))
+
+  assert.equal(schema('preferences.setTimeZone').safeParse(invalidTz).success, true)
+  assert.equal(schema('preferences.setTimeZone').safeParse(authDenied).success, true)
+  assert.equal(schema('preferences.setTimeZone').safeParse(okSetting).success, true)
+  assert.equal(schema('preferences.getTimeZoneSetting').safeParse(authDenied).success, true)
+  assert.equal(schema('preferences.getTimeZoneSetting').safeParse(okSetting).success, true)
+  assert.equal(schema('preferences.setTimeZone').safeParse({ error: 'timeZoneInvalid', extra: true }).success, false)
+  assert.equal(schema('preferences.setTimeZone').safeParse({ error: 'unknownCode', params: undefined }).success, false)
 })

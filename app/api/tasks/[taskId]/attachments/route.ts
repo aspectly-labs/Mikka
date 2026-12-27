@@ -9,10 +9,8 @@ import { defineRoute } from '@/lib/primitives/define-route'
 
 const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 const failure = (error: string, status: number) => Response.json({ error }, { status, headers })
-type Context = { params: Promise<{ taskId: string }> }
 
-async function attachments(request: Request, context: Context, session: ApiSession) {
-  const { taskId: reference } = await context.params
+async function attachments(request: Request, reference: string, session: ApiSession) {
   const params = new URL(request.url).searchParams
   const id = params.get('id')
   const readUrl = request.method === 'GET' && params.get('format') === 'url'
@@ -95,7 +93,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { taskId: string }>(
     onAuthFailure: () => failure('authRequired', 401),
     onWorkspaceError: () => failure('notFound', 404),
   },
-  ({ request, params, session }) => attachments(request, { params: Promise.resolve(params) }, session),
+  ({ request, params, session }) => attachments(request, params.taskId, session),
 )
 const writeSpec = {
   route: '/api/tasks/[taskId]/attachments',
@@ -109,5 +107,5 @@ const writeSpec = {
   onOriginFailure: () => failure('originNotAllowed', 403),
   onWorkspaceError: () => failure('notFound', 404),
 } as const
-export const POST = defineRoute<'session', 'pat-scoped', { taskId: string }>(writeSpec, ({ request, params, session }) => attachments(request, { params: Promise.resolve(params) }, session))
-export const DELETE = defineRoute<'session', 'pat-scoped', { taskId: string }>(writeSpec, ({ request, params, session }) => attachments(request, { params: Promise.resolve(params) }, session))
+export const POST = defineRoute<'session', 'pat-scoped', { taskId: string }>(writeSpec, ({ request, params, session }) => attachments(request, params.taskId, session))
+export const DELETE = defineRoute<'session', 'pat-scoped', { taskId: string }>(writeSpec, ({ request, params, session }) => attachments(request, params.taskId, session))

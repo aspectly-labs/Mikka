@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { mock } from 'node:test'
 import { promisify } from 'node:util'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { runAssignmentSchema } from '@mikka/protocol'
 import { remoteKey } from '@mikka/protocol/repository'
@@ -93,6 +94,8 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
     const { validateReviewAnchor } = await import('./patch')
     const { reviewFeedbackText } = await import('./feedback')
     const { deliverAgentReview, readAgentReviewBatch } = await import('./agent-delivery')
+    const { createThread } = await import('../../threads/store')
+    const db = drizzle(pool)
     appPool = (await import('../../db')).pool; workspacePool = (await import('../../workspace-db')).workspacePool
     const deps = { database: pool, membership: pool }
     const git = async (cwd: string, ...args: string[]) => (await execute('git', ['-C', cwd,
@@ -150,10 +153,11 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
         remoteKey: repositoryKey, remoteUrl: remote, targetBranch, workspaceId: where.id, now: new Date() })
       assert.ok(admission, 'the run-message path validates a complete owner-credential repository admission')
       const definition = { executionIdentity: { workspaceId: where.id }, repositoryAdmission: admission }
+      const { id: threadId } = await createThread(db, { workspaceId: where.id, ownerId: owner.id, issueId: taskId })
       await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId","deviceTokenId",
-        status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'Implement the original task.','implement')`,
-      [runId, owner.id, taskId, botId, agentId, deviceId, repoId, tokenId, worktree, definition])
+        status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind,thread_id,"workspaceId")
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'Implement the original task.','implement',$11,$12)`,
+      [runId, owner.id, taskId, botId, agentId, deviceId, repoId, tokenId, worktree, definition, threadId, where.id])
       const identity = (await resolveRunWorktree(pool, pool, who, runId, repoId)).identity
       const entry: JournalEntry = { assignment: runAssignmentSchema.parse({ runId, issueId: taskId, repoId, deviceId,
         remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Implement the original task.', kind: 'implement' }),
@@ -209,7 +213,7 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
         batches: (await pool.query('SELECT * FROM coding_workspace_review_batches WHERE "boardId"=$1 ORDER BY id', [scope.boardId])).rows,
         comments: (await pool.query('SELECT id,draft FROM coding_workspace_review_comments WHERE "boardId"=$1 ORDER BY id', [scope.boardId])).rows,
       })
-      return { owner, member, outsider, where, elsewhere, who, runId, repoId, taskId, botId, deviceId, agentId,
+      return { owner, member, outsider, where, elsewhere, who, runId, threadId, repoId, taskId, botId, deviceId, agentId,
         tokenId, definition, snapshot, scope, source, worktree, comments, addComment, input, deliver, read, rows, write, boardRevision }
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>
@@ -417,9 +421,9 @@ test('agent review delivery with PostgreSQL 17 and real Git source proofs', { sk
     await t.test('a newer successor Run rejects the old source review instead of redirecting its message', async () => {
       const f = await fixture(), successor = randomUUID()
       await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId","deviceTokenId",
-        status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind,"retryOf")
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'A newer successor task.','implement',$11)`,
-      [successor, f.owner.id, f.taskId, f.botId, f.agentId, f.deviceId, f.repoId, f.tokenId, f.worktree, f.definition, f.runId])
+        status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind,"retryOf",thread_id,"workspaceId")
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'A newer successor task.','implement',$11,$12,$13)`,
+      [successor, f.owner.id, f.taskId, f.botId, f.agentId, f.deviceId, f.repoId, f.tokenId, f.worktree, f.definition, f.runId, f.threadId, f.where.id])
       const receipt = await f.deliver(await f.input())
       assert.equal(receipt.state, 'rejected'); assert.equal(receipt.reason, 'source_changed'); assert.equal(receipt.delivery, null)
       await unchanged(f)

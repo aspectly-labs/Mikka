@@ -169,10 +169,13 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     const {rows:[agent]} = await pool.query('select id from agents where "userId"=$1 and "deviceId"=$2 and harness=\'codex\'',[owner.id,deviceId])
     const {ensureDeviceRepository} = await import('../lib/device-repositories.ts')
     const repo = await ensureDeviceRepository(owner.id,deviceId,remote)
+    const {createThread} = await import('../lib/threads/store.ts')
+    const {drizzle} = await import('drizzle-orm/node-postgres')
+    const {id:threadId} = await createThread(drizzle(pool),{ownerId:owner.id,workspaceId:owner.workspace,issueId:taskId})
     const original = randomUUID(), anchor = randomUUID()
-    await pool.query(`insert into agent_runs(id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId",title,"titleSource",status,"startedAt","finishedAt","lastReply",prompt,"agentDefinition")
-      values($1,$2,$3,$4,$5,$6,$7,'Recorded history','manual','succeeded',now()-interval '5 min',now()-interval '1 min','Earlier answer','Read local fixture',$8)`,
-      [original,owner.id,owner.workspace,taskId,agent.id,deviceId,repo.id,{harness:'codex',model:'selfhost-ci',modelSource:'native-default',readOnly:true}])
+    await pool.query(`insert into agent_runs(id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId",title,"titleSource",status,"startedAt","finishedAt","lastReply",prompt,"agentDefinition",thread_id)
+      values($1,$2,$3,$4,$5,$6,$7,'Recorded history','manual','succeeded',now()-interval '5 min',now()-interval '1 min','Earlier answer','Read local fixture',$8,$9)`,
+      [original,owner.id,owner.workspace,taskId,agent.id,deviceId,repo.id,{harness:'codex',model:'selfhost-ci',modelSource:'native-default',readOnly:true},threadId])
     await pool.query(`insert into run_messages(id,"runId","userId",text,origin,"deliveredAt","createdAt") values($1,$2,$3,'WAIT','owner',now()-interval '4 min',now()-interval '4 min')`,[randomUUID(),original,owner.id])
     await pool.query(`insert into run_chunks(id,"runId",seq,chunk,"createdAt") values($1,$2,1,$3,now()-interval '3 min')`,[randomUUID(),original,{type:'text-delta',id:anchor,delta:'Earlier answer'}])
     const {runId} = await rpc('agents.createThreadReplyVersion',[{issueId:taskId,runId:original,
@@ -202,7 +205,7 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     assert.equal((await peer.request(deviceDirectory)).status,404)
     const {rows:[active]} = await pool.query(`select r."worktreePath" as checkout from agent_runs r join device_tokens t on t.id=r."deviceTokenId"
       where r.id=$1 and r."userId"=$2 and r."workspaceId"=$3 and r."issueId"=$4 and r."continuesRunId"=$5 and r."deviceId"=$6
-      and t."userId"=r."userId" and r."startedAt" is not null`,[runId,owner.id,owner.workspace,taskId,original,deviceId])
+      and r.thread_id=$7 and t."userId"=r."userId" and r."startedAt" is not null`,[runId,owner.id,owner.workspace,taskId,original,deviceId,threadId])
     assert.equal(active?.checkout,join(dataDir,'worktrees',runId))
     assert.equal(execFileSync('git',['-C',active.checkout,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),base)
     t.diagnostic('The signed directory returned the stable root as running. Device token, Task, new Run and local Git HEAD matched. Peer received 404.')
