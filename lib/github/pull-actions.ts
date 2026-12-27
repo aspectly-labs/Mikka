@@ -74,6 +74,25 @@ function refusalResult(
   return { kind: "refused", code };
 }
 
+async function withReviewAction<T>(
+  userId: string,
+  repo: string,
+  number: number,
+  deps: PullActionsDependencies,
+  codes: { forbidden: string; notFound?: string; default: string },
+  run: (detail: PullDetail, token: string) => Promise<T>,
+): Promise<T | { kind: "refused"; code: string }> {
+  const detail = await deps.detail(userId, repo, number);
+  const token = await resolvePullUserToken(userId, deps);
+  if (!token)
+    return { kind: "refused", code: "githubReviewAuthorizationRequired" };
+  try {
+    return await run(detail, token);
+  } catch (error) {
+    return refusalResult(error, codes);
+  }
+}
+
 /** Reply to an inline review thread on an admitted PR, verified to belong to this PR. */
 export async function replyToPullThread(
   userId: string,
@@ -81,18 +100,12 @@ export async function replyToPullThread(
   deps: PullActionsDependencies,
 ): Promise<PullThreadReplyResult> {
   const input = pullThreadReplyInput.parse(raw);
-  const detail = await deps.detail(userId, input.repo, input.number);
-  const token = await resolvePullUserToken(userId, deps);
-  if (!token)
-    return { kind: "refused", code: "githubReviewAuthorizationRequired" };
-  try {
+  return withReviewAction(userId, input.repo, input.number, deps, threadCodes, async (detail, token) => {
     if (!(await ensureThreadOwnedByPull(detail, token, input.threadId, deps)))
       return { kind: "refused", code: "githubThreadNotFound" };
     const comment = await deps.replyThread(token, input.threadId, input.body);
     return { kind: "replied", threadId: input.threadId, comment };
-  } catch (error) {
-    return refusalResult(error, threadCodes);
-  }
+  });
 }
 
 /** Resolve or unresolve an inline review thread on an admitted PR, verified to belong to this PR. */
@@ -102,23 +115,12 @@ export async function setPullThreadResolved(
   deps: PullActionsDependencies,
 ): Promise<PullThreadResolveResult> {
   const input = pullThreadResolveInput.parse(raw);
-  const detail = await deps.detail(userId, input.repo, input.number);
-  const token = await resolvePullUserToken(userId, deps);
-  if (!token)
-    return { kind: "refused", code: "githubReviewAuthorizationRequired" };
-  try {
+  return withReviewAction(userId, input.repo, input.number, deps, threadCodes, async (detail, token) => {
     if (!(await ensureThreadOwnedByPull(detail, token, input.threadId, deps)))
       return { kind: "refused", code: "githubThreadNotFound" };
     const updated = await deps.resolveThread(token, input.threadId, input.resolved);
-    return {
-      kind: "updated",
-      threadId: updated.threadId,
-      isResolved: updated.isResolved,
-      resolvedBy: updated.resolvedBy,
-    };
-  } catch (error) {
-    return refusalResult(error, threadCodes);
-  }
+    return { kind: "updated", threadId: updated.threadId, isResolved: updated.isResolved, resolvedBy: updated.resolvedBy };
+  });
 }
 
 /** Post a top-level discussion comment (IssueComment) on an admitted PR as the signed-in person. */
@@ -128,21 +130,10 @@ export async function postPullIssueComment(
   deps: PullActionsDependencies,
 ): Promise<PullIssueCommentResult> {
   const input = pullIssueCommentInput.parse(raw);
-  const detail = await deps.detail(userId, input.repo, input.number);
-  const token = await resolvePullUserToken(userId, deps);
-  if (!token)
-    return { kind: "refused", code: "githubReviewAuthorizationRequired" };
-  try {
-    const comment = await deps.createIssueComment(
-      token,
-      detail.repo,
-      input.number,
-      input.body,
-    );
-    return { kind: "commented", comment };
-  } catch (error) {
-    return refusalResult(error, reviewCodes);
-  }
+  return withReviewAction(userId, input.repo, input.number, deps, reviewCodes, async (detail, token) => ({
+    kind: "commented",
+    comment: await deps.createIssueComment(token, detail.repo, input.number, input.body),
+  }));
 }
 
 /**
@@ -209,20 +200,9 @@ export async function setPullFileViewed(
   deps: PullActionsDependencies,
 ): Promise<PullFileViewedResult> {
   const input = pullFileViewedInput.parse(raw);
-  const detail = await deps.detail(userId, input.repo, input.number);
-  const token = await resolvePullUserToken(userId, deps);
-  if (!token)
-    return { kind: "refused", code: "githubReviewAuthorizationRequired" };
-  try {
+  return withReviewAction(userId, input.repo, input.number, deps, reviewCodes, async (detail, token) => {
     const pullRequestId = await resolvePullNodeId(detail, token, deps);
     await deps.setFileViewed(token, pullRequestId, input.path, input.viewed);
-    return {
-      kind: "updated",
-      path: input.path,
-      viewed: input.viewed,
-      state: input.viewed ? "VIEWED" : "UNVIEWED",
-    };
-  } catch (error) {
-    return refusalResult(error, reviewCodes);
-  }
+    return { kind: "updated", path: input.path, viewed: input.viewed, state: input.viewed ? "VIEWED" : "UNVIEWED" };
+  });
 }

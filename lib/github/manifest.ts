@@ -17,9 +17,8 @@ const hash = (value: string) => createHash('sha256').update(value).digest('hex')
 
 export type GitHubAppTemplate = { permissions: Readonly<Record<string, 'read' | 'write' | 'admin'>>; events: readonly string[] }
 export function githubAppManifest({ origin, serverName, template, basePath = BASE_PATH }: { origin: string; serverName?: string; template: GitHubAppTemplate; basePath?: string }) {
-  let site: URL
-  try { site = new URL(origin) } catch (error) { throw new GitHubAppSetupError('origin', 400, error) }
-  if (site.origin !== origin || !['http:', 'https:'].includes(site.protocol) || site.username || site.password) throw new GitHubAppSetupError('origin', 400)
+  const site = URL.parse(origin)
+  if (!site || site.origin !== origin || !['http:', 'https:'].includes(site.protocol) || site.username || site.password) throw new GitHubAppSetupError('origin', 400)
   const name = (serverName?.trim() || site.hostname).slice(0, 26)
   const url = (path: string) => new URL(withBasePath(path, basePath), site.origin).toString()
   return {

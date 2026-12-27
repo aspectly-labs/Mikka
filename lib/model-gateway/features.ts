@@ -5,7 +5,7 @@
  */
 import { z } from 'zod'
 
-export const GATEWAY_FEATURES = ['strict', 'customTools', 'fallbacks', 'thinking'] as const
+const GATEWAY_FEATURES = ['strict', 'customTools', 'fallbacks', 'thinking'] as const
 export type GatewayFeature = (typeof GATEWAY_FEATURES)[number]
 /** Absent or true means on. */
 export type GatewayFeatures = Partial<Record<GatewayFeature, boolean>>
