@@ -110,14 +110,8 @@ export async function selectTeamWorkspace({ ownerId, json, onSelected,
   check(matches.length > 0, 'team_admin_missing')
   check(matches.length === 1, 'team_admin_ambiguous')
   const { workspaceId, adminId } = matches[0]
-  const response = await request('/mikka/api/rpc', {
-    version: DESKTOP_RPC_VERSION, action: 'workspace.switchWorkspace', args: [workspaceId],
-  }, 'switch_request')
-  check(response?.version === DESKTOP_RPC_VERSION && response.ok === true, 'switch_response')
-  let switched
-  try { switched = decode(response.result) }
-  catch (error) { throw new TeamWorkspaceError('switch_response', { cause: error }) }
-  check(switched?.ok === true && switched.data?.workspaceId === workspaceId, 'switch_response')
+  const switched = await rpc(request, 'workspace.switchWorkspace', [workspaceId], 'switch_response', 'switch_request')
+  check(switched?.workspaceId === workspaceId, 'switch_response')
   const selected = await request('/mikka/api/workspace', undefined, 'workspace_read')
   check(selected?.currentUserId === ownerId && selected.workspace?.id === workspaceId &&
     selected.workspace.kind === 'team' && ['member', 'admin'].includes(selected.role) &&
@@ -159,12 +153,16 @@ export function isStaleTemporaryTeam(name, now = Date.now) {
   return Number.isFinite(at) && now() - at > TEMPORARY_TEAM_TTL_MS
 }
 
-async function rpc(request, action, args, detail) {
-  const response = await request('/mikka/api/rpc', { version: DESKTOP_RPC_VERSION, action, args }, detail)
+async function rpc(request, action, args, detail, requestDetail = detail) {
+  const response = await request('/mikka/api/rpc', { version: DESKTOP_RPC_VERSION, action, args }, requestDetail)
   check(response?.version === DESKTOP_RPC_VERSION && response.ok === true, detail)
   let value
   try { value = decode(response.result) }
   catch (error) { throw new TeamWorkspaceError(detail, { cause: error }) }
+  if (action === 'workspace-settings.deleteWorkspace') {
+    check(Number.isSafeInteger(value?.deleted?.members) && value.deleted.members > 0, detail)
+    return value
+  }
   check(value?.ok === true, detail)
   return value.data
 }

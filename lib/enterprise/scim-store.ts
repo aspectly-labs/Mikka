@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { applyScimPatch, parseScim, ScimError, scimGroupInput, scimUserInput, type ScimGroupDocument, type ScimUserDocument } from './scim-protocol'
+import { withExecutionDeadlineTransaction } from '../db/execution-deadline'
 import { armDueTimerSoon } from '../due-timer'
 import { lockOrganizationLiveAuthority, revokeOrganizationLiveCapabilities } from './live-store'
 
@@ -258,29 +259,24 @@ export class ScimStore {
 
   /** Administrative revocation fences sign-in and provisioning before asynchronous workspace cleanup. */
   async revokeConnection(organizationId: string, connectionId: string, beforeCommit?: (tx: PoolClient, connection: ScimConnection) => Promise<void>, options: { deferDelivery?: boolean } = {}) {
-    const tx = await this.pool.connect()
-    let connection: ScimConnection
-    try {
-      await tx.query('begin')
-      await tx.query("set local lock_timeout='5s'; set local statement_timeout='10s'")
+    const connection = await withExecutionDeadlineTransaction(this.pool, 'governanceWrite', async tx => {
       const { rows: [found] } = await tx.query<ScimConnection>('select id,"organizationId","providerId" from enterprise_scim_connection where id=$1 and "organizationId"=$2 for update', [connectionId, organizationId])
       if (!found) throw new ScimError(404, '', 'Provisioning connection not found')
-      connection = found
-      await tx.query('update enterprise_scim_connection set "revokedAt"=coalesce("revokedAt",now()),fence=fence+1 where id=$1', [connection.id])
+      await tx.query('update enterprise_scim_connection set "revokedAt"=coalesce("revokedAt",now()),fence=fence+1 where id=$1', [found.id])
       const { rows: users } = await tx.query<DirectoryUser>(`update enterprise_scim_user set active=false,document=jsonb_set(document,'{active}','false'::jsonb),
-        revision=revision+case when active then 1 else 0 end,"updatedAt"=now() where "connectionId"=$1 returning *`, [connection.id])
+        revision=revision+case when active then 1 else 0 end,"updatedAt"=now() where "connectionId"=$1 returning *`, [found.id])
       // Finish every session mutation before taking remaining cap row locks.
       // A native session DELETE must never wait on a cap we hold while this
       // transaction is waiting for that same session row.
       for (const user of users) {
         await this.queueRevocation(tx, user, true)
-        await this.enqueueChange(tx, connection, 'Users', user.id, user.deleted ? 'deleted' : 'suspended')
+        await this.enqueueChange(tx, found, 'Users', user.id, user.deleted ? 'deleted' : 'suspended')
       }
       for (const user of users) if (user.userId) await revokeOrganizationLiveCapabilities(tx, organizationId, user.userId)
-      if (beforeCommit) await beforeCommit(tx, connection)
-      await tx.query('commit')
-      armDueTimerSoon('audit-retention')
-    } catch (error) { await tx.query('rollback'); throw error } finally { tx.release() }
+      if (beforeCommit) await beforeCommit(tx, found)
+      return found
+    })
+    armDueTimerSoon('audit-retention')
     if (!options.deferDelivery) await this.drain(connection)
     return connection
   }

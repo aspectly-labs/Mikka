@@ -81,8 +81,8 @@ async function findIssueForUser(reader: IssueReader, id: string, includeDeleted:
   // The team link is needed for the caller's team id or a token's workspace check; a plain session read skips it.
   const access = withTeam || workspaceId ? await issueTeamAccess(id, userId) : null
   const predicate = verifiedWorkspaceId && verifiedWorkspaceId === workspaceId
-    ? issueVisibilityPredicate(userId, { allowedIds: [], workspaceIds: [verifiedWorkspaceId] }, includeDeleted)
-    : (await issueVisibility(reader, includeDeleted, workspaceId, executor, { onlyIssueIds: [id], withTeamLinks: false })).predicate
+    ? issueVisibilityPredicate(userId, [verifiedWorkspaceId], includeDeleted)
+    : (await issueVisibility(reader, includeDeleted, workspaceId)).predicate
   const [row] = withoutBody === 'lock'
     ? await executor.select({ issue: issueLockColumns }).from(issues).where(and(eq(issues.id, id), predicate)).limit(1)
     : withoutBody

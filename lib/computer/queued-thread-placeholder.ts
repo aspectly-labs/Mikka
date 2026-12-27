@@ -5,10 +5,7 @@ import { jsonbSafeBigIntSql, jsonbSafeDoubleSql, jsonbSafeUuidSql } from '../pri
 const recoveryClaimKeys = `ARRAY['reconcileId','reconcileUntil']`
 const recoveryVersionSql = `COALESCE(${jsonbSafeBigIntSql('m.lifecycle', 'reconcileVersion')},0)`
 const recoveryObservationSql = `(m.lifecycle-${recoveryClaimKeys}-ARRAY['owner','reconcileVersion'])`
-const reconcileUntilSql = `COALESCE(${jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil')},0)`
-const activeRecoveryClaimSql = `${reconcileUntilSql} > EXTRACT(EPOCH FROM clock_timestamp())*1000`
-export const nativePlaceholderReconcileUntilSql = `CASE WHEN ${activeRecoveryClaimSql} THEN ${reconcileUntilSql} END`
-export const nativePlaceholderRecoveryIdleSql = `NOT (${activeRecoveryClaimSql})`
+export const reconcileUntilSql = `COALESCE(${jsonbSafeDoubleSql('m.lifecycle', 'reconcileUntil')},0)`
 // Clear an expired callback and fence even a pre-claim read of the original
 // placeholder whose lifecycleAt was already NULL.
 export const retireNativePlaceholderLifecycleSql = `(m.lifecycle-${recoveryClaimKeys})||jsonb_build_object('reconcileVersion',${recoveryVersionSql}+1)`

@@ -2,7 +2,7 @@ import { z } from 'zod'
 import { PublicationError } from '@/lib/run-publication-result'
 
 export type ReviewCheckState = 'passed' | 'failed' | 'pending' | 'skipped'
-export type ReviewCheck = { id: number; state: ReviewCheckState; at: string }
+type ReviewCheck = { id: number; state: ReviewCheckState; at: string }
 export type ReviewChecks = { headSha: string; complete: boolean; updatedAt: string; entries: Record<string, ReviewCheck> }
 export type ReviewCheckCounts = Record<ReviewCheckState, number>
 const sha = z.string().regex(/^[a-f0-9]{40,64}$/i)
@@ -85,7 +85,9 @@ function checkEntryName(key: string): string {
     const parts = JSON.parse(key) as unknown
     if (Array.isArray(parts) && parts[0] === 'check' && typeof parts[3] === 'string') return parts[3]
     if (Array.isArray(parts) && parts[0] === 'status' && typeof parts[1] === 'string') return parts[1]
-  } catch { /* A malformed key is unknown, never fabricated. */ }
+  } catch {
+    // boundary-fallback: persisted JSONB snapshot check keys may be malformed JSON; return 'unknown' rather than fabricating a check name
+  }
   return 'unknown'
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { provisionWorkspacePlan } from '../lib/governance/provisioning'
+import { provisionPlan } from '../lib/governance/provisioning'
 
 let currentActor: { id: string; workspaceId?: string } | null = null
 mock.module('@/lib/auth', {
@@ -419,6 +419,16 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
     assert.equal(patched.verifyCommand, 'pnpm check:migrations')
     assert.equal(patched.localPath, '/Users/alice/src/mikka')
 
+    // PATCH by key cannot fill a missing clone URL or create a repository.
+    await pool.query('UPDATE device_repos SET "remoteUrl"=NULL WHERE id=$1', [created.id])
+    const ssh = 'git@github.com:aspectly-labs/Mikka.git'
+    const byKey = await deviceReposRoute.PATCH(jsonReq(url, 'PATCH', { repository: ssh, localPath: null }), repoCtx(boundDeviceA))
+    assert.deepEqual(await byKey.json(), { ...patched, remoteUrl: null, localPath: null })
+    const restored = await deviceReposRoute.PUT(jsonReq(url, 'PUT', { repository: ssh }), repoCtx(boundDeviceA))
+    assert.deepEqual(await restored.json(), { ...patched, remoteUrl: ssh, localPath: null })
+    const alias = await deviceReposRoute.PUT(jsonReq(url, 'PUT', { repoKey: created.repoKey }), repoCtx(boundDeviceA))
+    assert.deepEqual(await alias.json(), { ...patched, remoteUrl: ssh, localPath: null })
+
     const listRes = await deviceReposRoute.GET(jsonReq(url), repoCtx(boundDeviceA))
     assert.equal(listRes.status, 200)
     const listed = await listRes.json()
@@ -447,6 +457,9 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
       id: created.id,
       repoKey: 'v2/github.com/aspectly-labs/mikka',
     })
+    const missing = await deviceReposRoute.PATCH(jsonReq(url, 'PATCH', { repoKey: created.repoKey, baseBranch: null }), repoCtx(boundDeviceA))
+    assert.equal(missing.status, 404)
+    assert.deepEqual(await missing.json(), { error: 'repoNotFound' })
   })
 
   await t.test('billing settings expose stripe_portal receipt ownership, persist disabled auto-recharge limits, refuse enabled=true with provider_unsupported and reject non-owners/non-admins', async () => {
@@ -694,10 +707,10 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
   })
 
   await t.test('governance usage JSON and CSV support groupBy=environment and reject non-admin/cross-workspace callers', async () => {
-    await provisionWorkspacePlan(
-      pool,
+    await provisionPlan(
+      pool, 'workspace',
       { workspaceId: workspaceA.id, plan: 'pro', expectedPlan: 'free', source: 'cloud', seatLimit: 20, expiresAt: null, reason: 'evaluation', operator: 'wsg-fixture' },
-      { mode: 'cloud', apply: true },
+      { apply: true },
     )
     const envProd = randomUUID()
     const envStaging = randomUUID()

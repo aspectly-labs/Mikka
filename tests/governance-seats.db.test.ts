@@ -15,7 +15,7 @@ import { acquireWorkspaceMembership } from '../lib/workspace-membership-guard'
 import { acquireHostedQuota } from '../lib/governance/hosted-quota'
 import { acceptHumanInvitation, updateHumanMembership } from '../lib/governance/member-admission'
 import { HostedUsageStore } from '../lib/abuse/store'
-import { provisionWorkspacePlan } from '../lib/governance/provisioning'
+import { provisionPlan } from '../lib/governance/provisioning'
 
 const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
@@ -95,7 +95,7 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
       const statuses = await db.select({ status: workspaceSchema.workspaceInvitations.status }).from(workspaceSchema.workspaceInvitations).where(eq(workspaceSchema.workspaceInvitations.workspaceId, id))
       assert.deepEqual(statuses.map(row => row.status).sort(), ['accepted', 'accepted'])
       assert.equal(outcomes.filter(value => value.status === 'fulfilled').length, 2)
-      assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).length, 6)
+      assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).current, 6)
     })
 
     await t.test('restoring a member and accepting an invitation both succeed without a seat charge', async () => {
@@ -104,7 +104,7 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
       for (let i = 0; i < 10; i++) await db.insert(workspaceSchema.workspaceInvitations).values({ id: randomUUID(), workspaceId: id, userId: 'human-0', email: `${i}@invite.invalid`, role: 'member', tokenHash: randomUUID(), expiresAt: new Date(Date.now() + 60000) })
       const outcomes = await Promise.allSettled([admit(id, 'suspended', 'cloud', true), accept(id, 'accepted')])
       assert.equal(outcomes.filter(value => value.status === 'fulfilled').length, 2)
-      assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).length, 6)
+      assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).current, 6)
     })
 
     await t.test('expired grants lower capacity without blocking new shared members', async () => {
@@ -114,35 +114,41 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
       await admit(id, 'paid-new')
       await db.update(workspaceEntitlements).set({ expiresAt: new Date(0) }).where(eq(workspaceEntitlements.workspaceId, id))
       await admit(id, 'expired-new')
-      assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).length, 10)
+      assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).current, 10)
       await db.transaction(tx => assertActiveHumanAdmission(tx, id, 'paid-new', 'cloud'))
       assert.equal((await db.transaction(tx => lockWorkspaceEntitlements(tx, id, 'cloud'))).entitlements.plan, 'free')
     })
 
-    await t.test('operator provisioning is explicit, audited, atomic and preserves over-limit humans', async () => {
+    await t.test('operator provisioning is explicit, audited, atomic and preserves over-limit humans', async t => {
+      const edition = process.env.MIKKA_EDITION
+      process.env.MIKKA_EDITION = 'cloud'
+      t.after(() => {
+        if (edition === undefined) delete process.env.MIKKA_EDITION
+        else process.env.MIKKA_EDITION = edition
+      })
       const id = await workspace(7)
       const input = { workspaceId: id, expectedPlan: 'free', plan: 'pro', source: 'cloud', seatLimit: 20, expiresAt: null, reason: 'evaluation', operator: 'operator-fixture' }
-      const preview = await provisionWorkspacePlan(pool, input, { mode: 'cloud' })
+      const preview = await provisionPlan(pool, 'workspace', input)
       assert.equal(preview.applied, false)
       assert.equal((await pool.query('select count(*)::int as n from mikka_workspace_entitlements where "workspaceId"=$1', [id])).rows[0].n, 0)
       assert.equal((await pool.query('select count(*)::int as n from workspace_audit_outbox where "workspaceId"=$1', [id])).rows[0].n, 0)
       await pool.query('alter table workspace_audit_outbox add constraint fixture_refuse_audit check (false) not valid')
-      await assert.rejects(provisionWorkspacePlan(pool, input, { mode: 'cloud', apply: true }))
+      await assert.rejects(provisionPlan(pool, 'workspace', input, { apply: true }))
       await pool.query('alter table workspace_audit_outbox drop constraint fixture_refuse_audit')
       assert.equal((await pool.query('select count(*)::int as n from mikka_workspace_entitlements where "workspaceId"=$1', [id])).rows[0].n, 0, 'audit failure rolls the entitlement grant back')
-      await provisionWorkspacePlan(pool, input, { mode: 'cloud', apply: true })
-      await assert.rejects(provisionWorkspacePlan(pool, input, { mode: 'cloud', apply: true }), (error: unknown) => error instanceof GovernanceError && error.detail === 'plan_changed')
-      const down = await provisionWorkspacePlan(pool, { ...input, expectedPlan: 'pro', plan: 'free', seatLimit: null, reason: 'downgrade' }, { mode: 'cloud', apply: true })
+      await provisionPlan(pool, 'workspace', input, { apply: true })
+      await assert.rejects(provisionPlan(pool, 'workspace', input, { apply: true }), (error: unknown) => error instanceof GovernanceError && error.detail === 'plan_changed')
+      const down = await provisionPlan(pool, 'workspace', { ...input, expectedPlan: 'pro', plan: 'free', seatLimit: null, reason: 'downgrade' }, { apply: true })
       assert.equal(down.overLimit, false)
       assert.equal(down.activeHumans, 7)
-      assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).length, 7)
+      assert.equal((await db.transaction(tx => activeHumanSeats(tx, id, null))).current, 7)
       await admit(id, 'after-downgrade')
       const events = (await pool.query('select payload from workspace_audit_outbox where "workspaceId"=$1 order by "createdAt"', [id])).rows
       assert.equal(events.length, 2)
       assert.equal(events[0].payload.action, 'workspace.entitlements_changed')
       assert.deepEqual(events.map(row => row.payload.metadata.toPlan), ['pro', 'free'])
-      await assert.rejects(provisionWorkspacePlan(pool, { ...input, source: 'license' }, { mode: 'cloud', apply: true }), GovernanceError)
-      await assert.rejects(provisionWorkspacePlan(pool, { ...input, workspaceId: await workspace(1, 'personal') }, { mode: 'cloud', apply: true }), GovernanceError)
+      await assert.rejects(provisionPlan(pool, 'workspace', { ...input, source: 'license' }, { apply: true }), GovernanceError)
+      await assert.rejects(provisionPlan(pool, 'workspace', { ...input, workspaceId: await workspace(1, 'personal') }, { apply: true }), GovernanceError)
     })
 
     await t.test('the plan lease takes workspace before membership, so a concurrent suspension does not deadlock', async () => {
@@ -269,7 +275,8 @@ test('real PostgreSQL serializes seats across acceptance and restoration', { ski
 
     await t.test('personal owner and workspace classification are enforced below the application', async () => {
       const id = await workspace(1, 'personal')
-      await assert.rejects(admit(id, 'peer', 'selfhost'))
+      await db.transaction(tx => assertActiveHumanAdmission(tx, id, 'human-0', 'selfhost'))
+      await assert.rejects(admit(id, 'peer', 'selfhost'), { detail: 'seat_limit' })
       await assert.rejects(pool.query('update mikka_workspaces set kind=\'team\' where id=$1', [id]), /immutable/)
       await assert.rejects(pool.query('update mikka_workspaces set "userId"=\'other-owner\' where id=$1', [id]), /immutable/)
       await assert.rejects(pool.query('insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values($1,\'peer\',\'peer\',\'peer\',\'member\',\'suspended\')', [id]), /only its owner/)

@@ -16,7 +16,7 @@ export interface FactoryCheckCriterion {
   command: string | null;
   exitCode: number | null;
 }
-export interface FactoryCheckResult {
+interface FactoryCheckResult {
   attemptId: string;
   stage: "review" | "verify" | "monitor";
   /** Closed union, same values as the factory_attempts CHECK constraint. Rows with any other value are dropped. */
@@ -32,7 +32,7 @@ export interface FactoryCheckResult {
   verify: { status: VerifyStatus; command: string | null; exitCode: number | null } | null;
 }
 /** B11 header (the rest of #445's list fields, on the detail). */
-export interface FactoryDelivery {
+interface FactoryDelivery {
   candidateSha: string | null;
   previewDatabaseBranch: string | null;
   machineName: string | null;

@@ -24,13 +24,13 @@ import { TeamSkillStore } from './team-skills'
 const authorize: Parameters<typeof createSkillAssignments>[1] = async (userId, issueId, tx) =>
   Boolean(await issueForUser(userId, issueId, false, drizzle(tx)))
 // Same read-only check role as Factory verification, frozen for both arms.
-export const benchmarkPolicy:RunPolicy = {
+const benchmarkPolicy:RunPolicy = {
   readOnly:true, networkAllow:[], permissions:{install_dependency:'deny',write_outside_repo:'deny',git_push:'deny',network:'allow'},
 }
-export const loadSkillComparison=createSkillComparisonCollector(pool,
+const loadSkillComparison=createSkillComparisonCollector(pool,
   async(userId,issueId)=>Boolean(await issueForUser(userId,issueId,false,drizzle(pool))),getArtifactObject)
 const evaluateSkillEffect=createConfiguredSkillEvaluator({loadComparison:loadSkillComparison,invokeDecision})
-export const skillEffectEvaluator: typeof evaluateSkillEffect = async (userId, proposal) => {
+const skillEffectEvaluator: typeof evaluateSkillEffect = async (userId, proposal) => {
   const tx = await pool.connect()
   let taskScope: Awaited<ReturnType<typeof lockCliTaskScope>>
   try { taskScope = await lockCliTaskScope(tx, userId, proposal.issueId) }

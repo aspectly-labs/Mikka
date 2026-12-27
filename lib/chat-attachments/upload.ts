@@ -160,7 +160,11 @@ export async function completeChatFile(
     })
     await client.query('COMMIT')
     // Retain the staging key in the row: a holder can PUT again until expiry.
-    if (stagingKey) await deleteArtifactObject(stagingKey, AbortSignal.timeout(10_000)).catch(() => {})
+    if (stagingKey) {
+      await deleteArtifactObject(stagingKey, AbortSignal.timeout(10_000)).catch(() => {
+        // boundary-fallback: committed attachment already uses its final key; durable cleanup retires expired R2 staging objects
+      })
+    }
     return publicFile({ ...row, mediaType })
   } catch (error) {
     if (error instanceof ObjectStorageReadError && (error.code === 404 || error.code === 412)) {

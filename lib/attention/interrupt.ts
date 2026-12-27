@@ -13,8 +13,8 @@ type Answers = ReadonlyMap<string, Exclude<DecisionAnswer, { type: 'refusal' }>>
 const YES = 0.5
 
 /** When to look at it again; a window, since the Decisions API answers typed questions only. */
-export const RETRY_WINDOWS = { '30m': 30 * 60_000, '2h': 2 * 3_600_000, '8h': 8 * 3_600_000, '24h': 24 * 3_600_000 } as const
-export type RetryWindow = keyof typeof RETRY_WINDOWS
+const RETRY_WINDOWS = { '30m': 30 * 60_000, '2h': 2 * 3_600_000, '8h': 8 * 3_600_000, '24h': 24 * 3_600_000 } as const
+type RetryWindow = keyof typeof RETRY_WINDOWS
 const RETRY_CHOICES: { value: RetryWindow; description: string }[] = [
   { value: '30m', description: 'In about half an hour.' },
   { value: '2h', description: 'In about two hours.' },

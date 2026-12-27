@@ -8,12 +8,12 @@ import { runtimeEnv } from '@/lib/env/server'
 const uuid = z.uuid()
 const sha = z.string().regex(/^[a-f0-9]{40}$/)
 const digest = z.string().regex(/^[a-f0-9]{64}$/)
-export const publicCaptureSchema = z.object({
+const publicCaptureSchema = z.object({
   captureId: uuid, kind: z.enum(['image', 'video']), contentType: z.enum(CAPTURE_CONTENT_TYPES),
   size: z.number().int().positive(), durationMs: z.number().int().nonnegative().nullable(),
   url: z.string().url(), sha256: digest,
 }).strict()
-export const publicationEvidenceSchema = z.object({
+const publicationEvidenceSchema = z.object({
   version: z.literal(1), taskId: uuid, candidateId: uuid, runId: uuid, sha,
   userId: z.string().min(1), issueId: uuid, digest,
   captures: z.array(publicCaptureSchema).min(1).max(40),
@@ -23,8 +23,8 @@ export type PublicationEvidence = z.infer<typeof publicationEvidenceSchema>
 
 /** Public capture links use only the existing revocable share route. */
 export function publicCaptureToken(value: string, env: Readonly<Record<string, string | undefined>> = runtimeEnv()) {
-  let url: URL
-  try { url = new URL(value) } catch { return null }
+  const url = URL.parse(value)
+  if (!url) return null
   const loopback = isLoopbackHost(url.hostname, { allowSubdomain: true }) || url.hostname.endsWith(`.${LOCALHOST_HOSTNAME}`) || url.hostname.startsWith('[')
     || /^\d+(?:\.\d+){3}$/.test(url.hostname)
   const localFixture = loopback && url.protocol === 'http:' && localTestAccountsMode(env)
@@ -56,8 +56,8 @@ export function validPublicationEvidence(value: unknown): PublicationEvidence | 
   return result
 }
 
-export const PR_EVIDENCE_START = '<!-- mikka-visual-evidence:start -->'
-export const PR_EVIDENCE_END = '<!-- mikka-visual-evidence:end -->'
+const PR_EVIDENCE_START = '<!-- mikka-visual-evidence:start -->'
+const PR_EVIDENCE_END = '<!-- mikka-visual-evidence:end -->'
 
 /** Task titles and implementation prose are private unless separately shared.
  * The full summary remains in the authenticated acceptance Artifact. */
@@ -67,7 +67,7 @@ export function factoryPullRequestText(issueId: string) {
 }
 
 /** Titles are generated, so captured personal data never becomes public PR prose. */
-export function publicationEvidenceMarkdown(evidence: PublicationEvidence) {
+function publicationEvidenceMarkdown(evidence: PublicationEvidence) {
   return [PR_EVIDENCE_START, '## Visual verification', `Commit: \`${evidence.sha}\``,
     ...evidence.captures.map((capture, index) => capture.kind === 'image'
       ? `![Screenshot ${index + 1}](${capture.url})`

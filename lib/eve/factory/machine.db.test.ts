@@ -7,7 +7,7 @@ import { Pool } from 'pg'
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { hostedSnapshot } from '../../cloud-computer/sponsored-task'
 import { machineChunkMicroUsd, machineListUsageMicroUsd, machineSkuGeometry, machineSkuListPrice, MACHINE_CHUNK_MS } from '../../cloud-computer/machine-pricing'
-import { dbUrl, seedAgent, seedUser, seedWorkspace } from '../../../tests/support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBoundBot, seedUser, seedWorkspace } from '../../../tests/support/workspace-admin-db'
 
 type MeterSample =
   | { index: number; provisionedMs: number; activeVcpuMs: number; observedAt: number }
@@ -37,6 +37,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
 
   // Local HTTP mock for the internal Cloudflare task-machine bridge.
   let failOpen = false
+  let failCleanup = false
   let nextMeterSample: Omit<Extract<MeterSample, { provisionedMs: number }>, 'index' | 'observedAt'> = {
     provisionedMs: 120_000,
     activeVcpuMs: 30_000,
@@ -72,6 +73,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
       return reply({ state: 'running', instanceId })
     }
     if (path === '/v1/status') {
+      if (failCleanup) return reply({ error: 'cleanup_outage' }, 503)
       const state = startedOps.get(body.grant.operationId)
       if (!state) return reply({ state: 'absent' })
       return reply(state.stopped
@@ -79,6 +81,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
         : { state: 'running', instanceId: state.instanceId })
     }
     if (path === '/v1/park') {
+      if (failCleanup) return reply({ error: 'cleanup_outage' }, 503)
       parkedOperations.push(body.grant.operationId)
       const state = startedOps.get(body.grant.operationId)
       if (!state) return reply({ state: 'absent' })
@@ -86,6 +89,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
       return reply({ state: 'stopped', instanceId: state.instanceId, stoppedAt: new Date().toISOString(), outcome: 'settled' })
     }
     if (path === '/v1/compute-meter') {
+      if (failCleanup) return reply({ error: 'cleanup_outage' }, 503)
       const idx = body.index ?? 0
       meterRequests.push({ operationId: body.grant.operationId, index: idx, rollover: Boolean(body.rollover) })
       const state = startedOps.get(body.grant.operationId)
@@ -127,7 +131,8 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
     await new Promise<void>(resolve => server.close(() => resolve()))
   })
 
-  const { pool } = await import('@/lib/db')
+  const { db, pool } = await import('@/lib/db')
+  const { admitWorkThread } = await import('../../threads/store')
   const { workspacePool } = await import('@/lib/workspace-db')
   t.after(() => Promise.allSettled([pool.end(), workspacePool.end()]))
 
@@ -143,7 +148,7 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
   const repoId = randomUUID()
   const repoKey = 'v2/github.com/example/eve-factory-billing'
   const remoteUrl = 'https://github.com/example/eve-factory-billing.git'
-  const botId = randomUUID()
+  const botId = await seedBoundBot(fixture, workspaceId, ownerId, { name: 'Factory Bot' })
   const agentId = await seedAgent(fixture, ownerId)
   await fixture.query(
     `INSERT INTO devices (id,"ownerId",name,kind,enabled,harnesses)
@@ -154,11 +159,6 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
     `INSERT INTO device_repos (id,"userId","deviceId","repoPath","remoteUrl","baseBranch")
      VALUES ($1,$2,$3,$4,$5,'main')`,
     [repoId, ownerId, deviceId, repoKey, remoteUrl],
-  )
-  await fixture.query(
-    `INSERT INTO bots (id,"ownerId","workspaceId",name)
-     VALUES ($1,$2,$3,'Factory Bot')`,
-    [botId, ownerId, workspaceId],
   )
 
   const seedFactoryRun = async (options: { metered: boolean }) => {
@@ -207,10 +207,11 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
       undefined,
       workspaceId,
     )
+    const threadId = await admitWorkThread(db, { workspaceId, ownerId, issueId, botId, environmentId: null })
     await fixture.query(
-      `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","workspaceId")
-       VALUES ($1,$2,$3,$4,$5,$6,'queued','execute','main','Fix issue',$7,$8,$9)`,
-      [runId, ownerId, issueId, agentId, deviceId, repoId, botId, JSON.stringify(definition), workspaceId],
+      `INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId",status,kind,"baseBranch",prompt,"botId","agentDefinition","workspaceId",thread_id)
+       VALUES ($1,$2,$3,$4,$5,$6,'queued','execute','main','Fix issue',$7,$8,$9,$10)`,
+      [runId, ownerId, issueId, agentId, deviceId, repoId, botId, JSON.stringify(definition), workspaceId, threadId],
     )
     await fixture.query(
       `INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)`,
@@ -311,6 +312,18 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
     [`machine:${failedRun.runId}:${failedOpId}:0`],
   )
   assert.deepEqual(failedRow, { state: 'settled', cost: 0, outcome: 'not_started' })
+
+  // 3b) Simultaneous open + cleanup outage preserves the original CloudflareTaskProviderError (never wraps in AggregateError).
+  const { CloudflareTaskProviderError } = await import('../cloudflare-task-bridge')
+  failOpen = true
+  failCleanup = true
+  const outageRun = await seedFactoryRun({ metered: true })
+  await assert.rejects(
+    () => openEveFactoryMachine(pool, actor, outageRun.runId),
+    (error: unknown) => !(error instanceof AggregateError) && error instanceof CloudflareTaskProviderError && error.status === 503,
+  )
+  failOpen = false
+  failCleanup = false
 
   // 4) Legacy run without taskCompute still falls back to legacy prepaid chunk billing.
   const legacyRun = await seedFactoryRun({ metered: false })

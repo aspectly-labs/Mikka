@@ -4,7 +4,7 @@ import { WorkspaceGitError } from '@mikka/protocol/coding-workspace-git'
 import type { WorkspaceQuery } from '../identity'
 
 export type GitOperationKind = 'revert' | 'restore' | 'save' | 'rename' | 'delete'
-export type GitOperationState = 'previewed' | 'delivering' | 'applied' | 'failed' | 'undone'
+type GitOperationState = 'previewed' | 'delivering' | 'applied' | 'failed' | 'undone'
 export type GitOperationRow = {
   operationId: string; runId: string; repoId: string; ownerId: string; workspaceId: string
   kind: GitOperationKind; state: GitOperationState; requestFingerprint: string
@@ -55,7 +55,7 @@ export async function insertPreview(database: Query, input: {
   return existing
 }
 
-export async function readOperation(database: Query, ownerId: string, operationId: string) {
+async function readOperation(database: Query, ownerId: string, operationId: string) {
   const { rows: [row] } = await database.query<GitOperationRow>(`SELECT ${columns} FROM coding_workspace_git_operations
     WHERE "operationId"=$1 AND "ownerId"=$2`, [operationId, ownerId])
   return row ?? null

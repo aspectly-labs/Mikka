@@ -3,22 +3,18 @@ import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../db/schema'
-import { fenceWatchdogFactoryRuns, lockBoundQueuedComputerRun } from '../tenant-data/thread-bindings'
 import { factoryChanged } from '../live/factory'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
-import { FactoryError } from './contract'
+import { factoryBinding, FactoryError } from './contract'
 import { ActionFailureError } from '../action-error'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
+import { fenceFactoryRuns } from '../tenant-data/thread-bindings'
+import { lockApprovedHandoff, factoryProgressAtSql, factoryProgressDeadline } from './approved-spec-handoff'
 import { factoryEventId } from './event-id'
-import { factoryBinding } from './dispatch'
 import { persistFactoryHandoff } from './handoff'
 import type { FactoryTask, createFactoryStore } from './store'
-import { factoryProgressAtSql, factoryStageProgressDeadline } from './stage-progress-window'
-import { admittedTaskCompute, hasApprovedFirstTaskCheckout } from '../cloud-computer/task-compute-provider'
-import { stopOwnedRun } from '../run-control'
-import { factoryDispatchDatabase } from './transaction'
 
 export const WATCHDOG_MAX_RECOVERIES = 3
 const TERMINAL = ['succeeded', 'completed', 'failed', 'stopped', 'cancelled']
@@ -40,7 +36,7 @@ export function factoryWatchdogDecision(value: Progress, now: Date) {
   }
   if (value.runStatus && TERMINAL.includes(value.runStatus) && value.task.status === 'running') return 'reconcile' as const
   if (value.task.status === 'pending' && !value.activeRun && ['execute', 'review', 'verify'].includes(value.task.stage)) return 'dispatch' as const
-  if (['pending', 'running'].includes(value.task.status) && now.getTime() >= factoryStageProgressDeadline(value.task.stage, value.progressAt)) return 'stalled' as const
+  if (['pending', 'running'].includes(value.task.status) && now.getTime() >= factoryProgressDeadline(value.task.stage, value.progressAt)) return 'stalled' as const
   return 'wait' as const
 }
 
@@ -52,26 +48,6 @@ export type WatchdogDependencies = { runtime(botId: string | null): Runtime; dis
   /** Recover outside task locks, then launch only after reconciliation adopts it. */
   recoverProvider?(userId: string, runId: string): Promise<(() => Promise<void>) | undefined>
   recoverQuestion?(userId: string, runId: string, now: Date): Promise<{ handled: boolean; launched: boolean }>
-}
-
-/** A pristine queue reservation has no daemon to acknowledge a stop. A
- * legacy in-flight restore, by contrast, may own the only live checkout. */
-async function stopUnstartedApprovedE2BHandoff(tx: PoolClient, task: FactoryTask, runId: string, now: Date, stalled: boolean) {
-  if (!['running', 'blocked'].includes(task.status) || task.stage !== 'execute' || !task.workspaceId) return
-  const actor = { userId: task.userId, workspaceId: task.workspaceId }
-  const run = await lockBoundQueuedComputerRun(tx, actor, runId, task.issueId)
-  if (!run || admittedTaskCompute(run.agentDefinition)?.provider !== 'e2b' || !await hasApprovedFirstTaskCheckout(tx, run)) return
-  const { approvedSpecParkHandoff } = await import('./approved-spec-handoff')
-  const { approvedHandoffCustody } = await import('./cloud-stage-handoff')
-  const approval = await approvedSpecParkHandoff(tx, actor, runId, task.issueId, task.attemptId)
-  if (!approval) return
-  const { custody, reconcileUntil } = await approvedHandoffCustody(tx, actor, runId, task.issueId)
-  if (custody === 'pending_restore') return 'preserved' as const
-  if (custody === 'allocated' || !stalled || task.status !== 'running' ||
-    now.getTime() < factoryStageProgressDeadline(task.stage, approval.progressAt)) return
-  if (custody === 'placeholder' && reconcileUntil !== null) return 'deferred' as const
-  return await stopOwnedRun(factoryDispatchDatabase(tx), task.userId, runId, false, { taskId: task.id, workspaceId: task.workspaceId, reason: 'watchdog' })
-    ? 'stopped' as const : 'preserved' as const
 }
 
 /** Bounded sweep called by the existing independent run-recovery cron. The
@@ -156,7 +132,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       } catch { counts.failed++ }
       continue
     }
-    const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction, factoryAuthorizationCheckpoint } = await import('./transaction')
+    const { factoryAuthorizationCheckpoint, factoryDispatchDatabase, withFactoryTransaction } = await import('./transaction')
     let wake = false, recovered = false
     let start: (() => Promise<void>) | undefined
     let reconcileRun: string | undefined
@@ -167,12 +143,9 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       if (reconcileRun) { await runtime.reconcile.run(candidate.userId, reconcileRun); counts.recovered++ }
       if (wake) await host.wake(candidate.userId, candidate.botId)
     }
-    const transact = async () => {
-    const tx = await pool.connect()
-    try {
-      await beginFactoryTransaction(tx)
+    const transact = () => withFactoryTransaction(pool, async tx => {
       const task = await runtime.store.lockTask(tx, candidate.userId, candidate.id)
-      if (!['pending', 'running', 'blocked'].includes(task.status)) { await commitFactoryTransaction(tx); return }
+      if (!['pending', 'running', 'blocked'].includes(task.status)) return
       const { rows: [state] } = await tx.query(`SELECT a."runId",r.status AS "runStatus",a.output->'watchdog' AS watchdog,
         (r."stopRequestedAt" IS NULL AND (
           (r.status='failed' AND r."stopReason"='provider_failure' AND r.report->'modelFallback'->>'state'='pending')
@@ -197,7 +170,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         LEFT JOIN agent_runs previous ON previous.id=COALESCE(r."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
         LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
         LEFT JOIN run_checkpoints cp ON cp."runId"=r.id AND cp."userId"=t."userId" WHERE t.id=$1`, [task.id])
-      if (!state) { await commitFactoryTransaction(tx); return }
+      if (!state) return
       const action = factoryWatchdogDecision({ task, ...state }, now)
       const eventId = factoryEventId('task-watchdog', `${task.attemptId}:${task.sourceEventId}`)
       const { rows: [previous] } = await tx.query('SELECT result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventId])
@@ -209,56 +182,52 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
           JSON.stringify({ kind: 'task_watchdog', requestEpoch: task.sourceEventId, attemptId: task.attemptId }),
           JSON.stringify({ ...previous?.result, action: previous?.result?.action ?? 'wait', observedAt: now.toISOString(), progressAt: state.progressAt,
             nextAt: new Date(now.getTime() + (task.status === 'blocked' ? 60_000 : 5 * 60_000)).toISOString() })])
-        await commitFactoryTransaction(tx); return
+        return
       }
+      const queue = action === 'stalled' && state.runStatus === 'queued' && task.workspaceId
+        ? await lockApprovedHandoff(tx, { userId: task.userId, workspaceId: task.workspaceId }, state.runId) : undefined
+      if (queue?.retryAt) { counts.deferred++; return }
       if (previous?.result?.nextAt && Date.parse(previous.result.nextAt) > now.getTime()
-        && !(completed && action === 'recover_stall' && previous.result.action === 'stalled')) { counts.deferred++; await commitFactoryTransaction(tx); return }
+        && !(completed && (queue?.closed || (action === 'recover_stall' && previous.result.action === 'stalled')))) { counts.deferred++; return }
+      const preservedRunId = queue?.restoring ? state.runId : undefined
       const tries = action === 'stalled' ? 0 : (previous?.result?.tries ?? 0) + 1
       const { rows: [budget] } = await tx.query(`SELECT COALESCE(sum(COALESCE(${jsonbSafeIntSql('result', 'recoveryTries')},0)),0)::int AS count
         FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='task_watchdog' AND request->>'requestEpoch'=$2`, [task.id, task.sourceEventId])
       const recoveryTries = (previous?.result?.recoveryTries ?? 0) + (action === 'recover_stall' ? 1 : 0)
       const handoff = await persistFactoryHandoff(tx, task)
       const exhausted = tries > WATCHDOG_MAX_RECOVERIES || (action === 'recover_stall' && budget.count >= WATCHDOG_MAX_RECOVERIES)
+      const recoverable = action === 'stalled' && !preservedRunId && !state.originalSessionOnly && ['execute','review','verify'].includes(task.stage)
       const blocked = action === 'stalled' || action === 'external_effect' || action === 'stop_timeout' || exhausted
       const reason = action === 'external_effect' ? 'An external action has an uncertain receipt. Reconcile it before any replay.'
+        : preservedRunId ? 'The task machine may still hold the workspace. Finish restoring it before resuming.'
         : action === 'stalled' && state.originalSessionOnly ? 'The original-session question continuation stalled. Restore its original machine before resuming; its answer must not be replayed elsewhere.'
         : action === 'stalled' ? 'No persisted task progress within the stage window. Check the executor and workspace before resuming.'
           : action === 'stop_timeout' ? 'The old executor has not acknowledged its stop. Restore or disconnect it before another worker can safely resume.'
           : 'Automatic recovery attempts are exhausted. Restore the executor or credential and explicitly resume this task.'
       if (blocked) {
-        const disposition = state.runStatus === 'queued'
-          ? await stopUnstartedApprovedE2BHandoff(tx, task, state.runId, now, action === 'stalled') : undefined
-        if (disposition === 'deferred') {
-          // No provider custody and no permission to start on expiry. Retry
-          // terminal mutation on the next ordinary sweep, not a custody hold.
-          await rollbackFactoryTransaction(tx)
-          counts.deferred++
-          return
-        }
-        if (disposition === 'stopped') stoppedBeforeStart = state.runId
-        const preserved = disposition === 'preserved' ? state.runId : null
-        const recoverable = !preserved && action === 'stalled' && !state.originalSessionOnly && ['execute','review','verify'].includes(task.stage)
-        const blockedReason = preserved && action !== 'external_effect'
-          ? 'This task machine may still hold the workspace. Reconcile it before resuming.' : reason
-        const output = { watchdog: { reasonCode: action === 'external_effect' ? 'external_effect_uncertain' : preserved ? 'handoff_custody_unconfirmed'
-          : recoverable ? 'task_stalled' : action === 'stop_timeout' ? 'stop_unacknowledged' : 'recovery_exhausted',
-        requestEpoch: task.sourceEventId, handoffDigest: handoff.digest, stoppedAt: now.toISOString() } }
+        const output = { watchdog: { reasonCode: action === 'external_effect' ? 'external_effect_uncertain' : preservedRunId ? 'handoff_custody_unconfirmed' : recoverable ? 'task_stalled' : action === 'stop_timeout' ? 'stop_unacknowledged' : 'recovery_exhausted', requestEpoch: task.sourceEventId, handoffDigest: handoff.digest, stoppedAt: now.toISOString() } }
         if (task.status === 'blocked') {
           // A blocker observation changes no acceptance state. Its revision
           // still advances so a concurrent operator cannot resume stale facts.
-          await tx.query('UPDATE factory_tasks SET reason=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1', [task.id, blockedReason])
-          await tx.query('UPDATE factory_attempts SET reason=$2,output=output || $3::jsonb WHERE id=$1', [task.attemptId, blockedReason, JSON.stringify(output)])
+          await tx.query('UPDATE factory_tasks SET reason=$2,revision=revision+1,"updatedAt"=now() WHERE id=$1', [task.id, reason])
+          await tx.query('UPDATE factory_attempts SET reason=$2,output=output || $3::jsonb WHERE id=$1', [task.attemptId, reason, JSON.stringify(output)])
         } else await runtime.store.apply(task.userId, factoryBinding(task), factoryEventId('watchdog-block', eventId), {
-          action: 'finish', status: 'blocked', reason: blockedReason, evidence: [], output,
+          action: 'finish', status: 'blocked', reason, evidence: [], output,
         }, tx)
-        const { rows: stoppedRuns } = await fenceWatchdogFactoryRuns(tx, task, preserved)
+        const { rows: stoppedRuns } = await fenceFactoryRuns(tx, task, preservedRunId)
         runControlChanged(tx, { runIds: stoppedRuns.map(run => run.id) })
+        // The worker cannot acknowledge a stop before its first allocation.
+        if (queue && !preservedRunId && task.workspaceId) {
+          const { stopOwnedRun } = await import('../run-control')
+          if (await stopOwnedRun(factoryDispatchDatabase(tx), task.userId, state.runId, false, { taskId: task.id, workspaceId: task.workspaceId }))
+            stoppedBeforeStart = state.runId
+        }
         await tx.query(`UPDATE run_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "userId"=$2
-          AND "runId" IN(SELECT "runId" FROM factory_attempts WHERE "taskId"=$1)
-          AND "runId" IS DISTINCT FROM $3::uuid`, [task.id, task.userId, preserved])
+          AND "runId" IN(SELECT "runId" FROM factory_attempts WHERE "taskId"=$1) AND "runId" IS DISTINCT FROM $3::uuid`,
+        [task.id, task.userId, preservedRunId ?? null])
         if (!recoverable) await tx.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
           VALUES($1,$2,$3,$4,'run_report',$5,$6) ON CONFLICT("dedupeKey") DO NOTHING`, [randomUUID(), task.userId, task.botId, task.issueId,
-          `task-watchdog:${task.id}:${task.sourceEventId}`, JSON.stringify({ source: 'task_watchdog', taskId: task.id, requestEpoch: task.sourceEventId, reason: blockedReason, text: blockedReason,
+          `task-watchdog:${task.id}:${task.sourceEventId}`, JSON.stringify({ source: 'task_watchdog', taskId: task.id, requestEpoch: task.sourceEventId, reason, text: reason,
             handoffEventId: handoff.eventId, handoffDigest: handoff.digest, instruction: 'One actionable blocker; use the existing Decision API to decide whether the owner needs notification. Do not replay uncertain external effects.' })])
         wake = !recoverable
         counts.blocked++
@@ -295,20 +264,14 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         JSON.stringify({ action, tries, recoveryTries, blocked, handoffDigest: handoff.digest, observedAt: now.toISOString(), progressAt: state.progressAt,
           recoveryLatencyMs: now.getTime() - new Date(state.progressAt).getTime(), nextAt: new Date(now.getTime() + Math.min(15, 2 ** tries) * 60_000).toISOString() })])
       await factoryChanged(tx, task)
-      await commitFactoryTransaction(tx)
-      if (recovered) counts.recovered++
-    } catch (error) {
-      start = undefined; wake = false; reconcileRun = undefined; stoppedBeforeStart = undefined
-      await rollbackFactoryTransaction(tx)
-      if (!(error instanceof FactoryError) || !['factoryNotFound', 'factoryStopped', 'factoryStale'].includes(error.code)) counts.failed++
-    } finally { forgetFactoryTransaction(tx); tx.release() }
-    }
+    })
     try {
       const workspace: FactoryWorkspaceBoundary = host.withWorkspace ?? ((userId, taskId, work) =>
         withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: taskId, botId: candidate.botId }, work))
       await workspace(candidate.userId, candidate.id, transact)
+      if (recovered) counts.recovered++
     } catch (error) {
-      start = undefined; wake = false; reconcileRun = undefined
+      start = undefined; wake = false; reconcileRun = undefined; stoppedBeforeStart = undefined
       if (!(error instanceof FactoryError) || !['factoryNotFound', 'factoryStopped', 'factoryStale'].includes(error.code)) counts.failed++
     }
     try { await afterCommit() } catch { counts.failed++ }

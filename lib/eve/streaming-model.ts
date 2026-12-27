@@ -38,8 +38,9 @@ export function streamingModel(model: Model): Model {
             case 'reasoning-start':
             case 'reasoning-delta':
             case 'reasoning-end': {
-              const block: Text = blocks.get(part.id) ?? (part.type.startsWith('reasoning-') ? { type: 'reasoning', text: '' } : { type: 'text', text: '' })
-              if (!blocks.has(part.id)) {
+              let block = blocks.get(part.id)
+              if (!block) {
+                block = part.type.startsWith('reasoning-') ? { type: 'reasoning', text: '' } : { type: 'text', text: '' }
                 blocks.set(part.id, block)
                 content.push(block)
               }
