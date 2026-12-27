@@ -34,7 +34,7 @@ function fixture({ buildTime = false } = {}) {
   const report = { sourceCommit: source, workerSha: worker,
     templates: Object.fromEntries(['desktop', 'claude', 'codex'].map(kind => [kind, { name: `mikka-${source.slice(0, 12)}-123-2-${kind}`,
       baseTemplate: kind, templateId: `released-${kind}`, buildId: `build-${kind}`, preinstalled: true, public: true, buildStatus: 'ready' }])),
-    subscriptionAcceptance: Object.fromEntries([['claude', 'claude_code', 'claude-haiku-5-5'], ['codex', 'codex', 'gpt-6-luna']].map(([kind, harness, model]) => [kind, {
+    subscriptionAcceptance: Object.fromEntries([['claude', 'claude_code', 'remote-alpha'], ['codex', 'codex', 'remote-zeta']].map(([kind, harness, model]) => [kind, {
       status: 'passed', sourceCommit: source, workerSha: worker, templateId: `released-${kind}`, harness, model,
       credentialRoute: 'subscription', replyVerified: true, replyVerifiedAfterTool: true,
     }])) }
@@ -155,7 +155,8 @@ test('a stale attempt, failed publish, wrong subscription/template or changed up
     data => { data.run.run_attempt = 1 }, data => { data.jobs.jobs.find(job => job.name === 'publish / deploy').conclusion = 'failure' },
     data => { data.jobs.jobs[2].conclusion = 'skipped' }, data => { data.artifact.workflow_run.head_sha = app },
     data => { data.report.templates.claude.templateId = 'other-template' },
-    data => { data.report.subscriptionAcceptance.codex.model = 'gpt-6-pro' },
+    data => { delete data.report.subscriptionAcceptance.codex.model },
+    data => { data.report.subscriptionAcceptance.codex.harness = 'claude_code' },
     data => { data.report.subscriptionAcceptance.claude.credentialRoute = 'api_key' }, data => { data.mutateFinalRun = true },
   ]) {
     const f = fixture(); mutate(f.data)
