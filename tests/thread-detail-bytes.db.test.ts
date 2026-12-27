@@ -334,10 +334,10 @@ test('an open thread\'s later reads leave its prompt and report in the database 
     })
     await t.test('a stored task range can follow a multi-byte prefix in the brief', async () => {
       await pool.query('UPDATE agent_runs SET prompt=$2,"promptTaskStart"=4,"promptTaskLength"=2 WHERE id=$1',
-        [run, '😀abc任务\nxyz'])
+        [run, '😀ab界cd文\nxyz'])
       const usage = await as(() => getIssueThreadContext(issue, run))
       assert.equal(usage.promptUsed, 5)
-      assert.equal(usage.segments.find(segment => segment.key === 'rules')?.tokens, 3)
+      assert.equal(usage.segments.find(segment => segment.key === 'rules')?.tokens, 4)
     })
     t.diagnostic(JSON.stringify({ promptChars: prompt.length, reportJsonBytes: JSON.stringify(report).length, firstReadJsonBytes: first.bytes, laterReadJsonBytes: later.bytes }))
   } finally {
