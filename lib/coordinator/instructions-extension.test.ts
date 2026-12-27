@@ -8,13 +8,15 @@ import { overrideDeploymentSwitch } from '../deployment-switches'
 import { SCHEDULE_INSTRUCTIONS } from '../schedules/instructions'
 import {
   cachedContextLines,
-  instructionsWithBot,
-  instructionsWithEnvironment,
   instructionsWithPersonal,
   instructionsWithWorkspace,
   promptWithCachedContext,
-  sanitizeStandingInstructions,
 } from './context'
+import {
+  instructionsWithBot,
+  instructionsWithEnvironment,
+  sanitizeStandingInstructions,
+} from './prompt-parts'
 import { withCoordinatorPresentation } from './native-prompt'
 
 const owner = 'synthetic-ws-f-owner'
