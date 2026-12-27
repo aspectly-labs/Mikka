@@ -433,4 +433,26 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
       await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organizationId])
     }
   })
+  await t.test('direct threads commit one Bot Home and one message per account request', async () => {
+    const { createDirectThread } = await import('./create-thread')
+    const first = await seedBoundBot(pool, team.id, teammate)
+    const second = await seedBoundBot(pool, team.id, teammate)
+    const requestId = randomUUID()
+    const submit = (botId: string, environmentId?: string) =>
+      createDirectThread(asTeammate, { message: 'Investigate latency', requestId, botId, environmentId, model: { id: 'gpt-5' } })
+    const { rows: [other] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [second])
+    await assert.rejects(submit(first, other.environmentId), { code: 'interop_invalid_request' })
+    await assert.rejects(submit(outsiderBot), { code: 'interop_not_found' })
+    const results = await Promise.allSettled([submit(first), submit(second)])
+    const accepted = results.find(row => row.status === 'fulfilled')?.value
+    assert.ok(accepted)
+    assert.equal(results.find(row => row.status === 'rejected')?.reason.code, 'interop_invalid_request')
+    const replay = await submit(accepted.botId)
+    assert.equal(replay.eventId, accepted.eventId)
+    assert.equal(replay.duplicate, true)
+    const { rows } = await pool.query(`SELECT e.id, t.bot_id FROM coordinator_events e
+      JOIN threads t ON t.bot_id=e."botId" AND t.kind='bot_home'
+      WHERE e."userId"=$1 AND e.payload->>'submissionId'=$2`, [teammate, requestId])
+    assert.deepEqual(rows, [{ id: accepted.eventId, bot_id: accepted.botId }])
+  })
 })

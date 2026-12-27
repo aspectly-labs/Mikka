@@ -68,16 +68,24 @@ export async function readWorkspaceSettingsActivity(reader: EnterpriseReader, wo
           AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(c.previous_pulls) previous
             WHERE rtrim(previous->>'url','/')=rtrim(pull->>'url','/') AND previous->>'state'='merged')
         ORDER BY rtrim(pull->>'url','/'),c.at,c."issueId"
+      ), eligible_roots AS NOT MATERIALIZED (
+        -- Credit an owned Work Thread once, even when its first eligible root predates the report.
+        SELECT r.id,r."userId" AS member,r."createdAt" AS at,t.id AS thread
+        FROM agent_runs r LEFT JOIN threads t ON t.id=r.thread_id AND t.kind='work'
+          AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
+          AND (t.issue_id IS NULL OR t.issue_id IN (SELECT id FROM visible_tasks))
+        WHERE r."workspaceId"=$1 AND r."userId"=ANY($2::text[])
+          AND r.kind<>'group_chat' AND ${isThreadRootSql('r')}
+          AND (r."issueId" IS NULL OR r."issueId" IN (SELECT id FROM visible_tasks))
       ), events AS (
         SELECT to_char(day,'YYYY-MM-DD') AS day,member,1 AS tasks,0 AS pulls,0 AS threads FROM completion_events
         UNION ALL
         SELECT to_char(at AT TIME ZONE 'UTC','YYYY-MM-DD'),member,0,1,0 FROM pull_events WHERE at>=$3 AND at<$4
         UNION ALL
-        SELECT to_char(r."createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD'),r."userId",0,0,1
-        FROM agent_runs r
-        WHERE r."workspaceId"=$1 AND r."userId"=ANY($2::text[])
-          AND r.kind<>'group_chat' AND r."createdAt">=$3 AND r."createdAt"<$4 AND ${isThreadRootSql('r')}
-          AND (r."issueId" IS NULL OR r."issueId" IN (SELECT id FROM visible_tasks))
+        SELECT to_char(r.at AT TIME ZONE 'UTC','YYYY-MM-DD'),r.member,0,0,1
+        FROM eligible_roots r WHERE r.at>=$3 AND r.at<$4
+          AND NOT EXISTS (SELECT 1 FROM eligible_roots prior
+            WHERE prior.thread=r.thread AND (prior.at,prior.id)<(r.at,r.id))
       )
       SELECT day,member AS "memberId",sum(tasks)::int AS "completedTasks",sum(pulls)::int AS "mergedPullRequests",sum(threads)::int AS threads
       FROM events WHERE member=ANY($2::text[]) GROUP BY day,member ORDER BY day,member`,
