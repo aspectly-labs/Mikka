@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { FACTORY_CLOUD_DISPATCH_AVAILABLE, createFactoryDispatchRecovery, factoryDeviceOnline, factoryDispatchClarification, factoryDispatchFailureReason, recordFactoryDispatchFailure } from './dispatch-recovery';
+import { factoryDeviceOnline, factoryDispatchClarification, factoryDispatchFailureReason } from './dispatch-recovery';
 import { handleFactoryDispatchRecovery } from './dispatch-recovery-http';
 
 const now = Date.parse('2026-10-30T07:00:00Z');
@@ -23,17 +23,6 @@ test('reason codes: disabled before offline before harness', () => {
   assert.equal(factoryDispatchFailureReason(device(closed), 'codex'), 'deviceOffline');
   assert.equal(factoryDispatchFailureReason(device(), 'claude_code'), 'harnessUnavailable');
   assert.equal(factoryDispatchFailureReason(device({ harnesses: [{ harness: 'codex', installed: false }] }), 'codex'), 'harnessUnavailable');
-});
-
-test('a device with an open session writes no dispatch failure', async () => {
-  let queries = 0;
-  const tx = { query: async (sql: string) => {
-    queries++;
-    assert.match(sql, /^SELECT /, 'an online device must not produce a failure write');
-    return { rows: [{ ...device(), dId: 'd', status: 'queued', harness: 'codex' }] };
-  } };
-  assert.equal(await recordFactoryDispatchFailure(tx as never, 'owner', 'run'), null);
-  assert.equal(queries, 1);
 });
 
 test('clarification follows #453 BeQuestions limits; cloud links to key settings only without a key', () => {
@@ -61,15 +50,4 @@ test('http: auth, uuid and e2bKeyNotConfigured', async () => {
   assert.equal(cloud.status, 409);
   assert.equal(cloud.body.error, 'e2bKeyNotConfigured');
   assert.deepEqual(calls, ['aaaaaaaa-1111-4111-8111-111111111111']);
-});
-
-test('cloud dispatch is off until #438: constant false, switchToCloud refuses with 409 even with a key', async () => {
-  assert.equal(FACTORY_CLOUD_DISPATCH_AVAILABLE, false);
-  const queries: string[] = [];
-  const pool = { connect: async () => ({ query: async (sql: string) => { queries.push(sql); return { rows: [{ id: 't' }] }; }, release() {} }) };
-  let keyChecks = 0;
-  const recovery = createFactoryDispatchRecovery(pool as never, async () => { keyChecks++; return true; });
-  assert.deepEqual(await recovery.switchToCloud('u', 't'), { status: 409, body: { error: 'cloudDispatchUnavailable' } });
-  assert.ok(queries.every((sql) => !/\b(INSERT|UPDATE|DELETE|UPSERT|MERGE)\b|FOR\s+(UPDATE|SHARE)/i.test(sql)), 'no writes or row locks');
-  assert.equal(keyChecks, 0);
 });

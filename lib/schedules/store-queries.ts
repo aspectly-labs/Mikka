@@ -84,17 +84,25 @@ export async function scheduleHistory(
   // produced or read changes audience. Its stored Task snapshot follows
   // the current content ACL, including for the schedule creator/admin.
   const taskVisible = issueVisibilityPredicate(actor.ownerId, row.workspace_id ? [row.workspace_id] : [])
-  const result = privileged ? sql`CASE
+  const result = sql`CASE
     WHEN o.definition#>>'{task,kind}' NOT IN ('dispatch_task','issue_snapshot') THEN o.result
     WHEN EXISTS (SELECT 1 FROM ${issues} WHERE ${issues.id}=CASE
       WHEN pg_input_is_valid(o.result->>'id','uuid') THEN (o.result->>'id')::uuid END
       AND ${taskVisible}) THEN o.result
-    END` : sql`NULL`
-  const seen = await drizzle(tx).execute(sql`SELECT id,schedule_id,operation_id,event_id,version,due_at,status,attempts,
-    ${result} AS result,error,trigger,started_at,finished_at,reported_at,
-    (${sql.raw(cancellableRun)} AND version=${row.version}) AS can_cancel
+    END`
+  // Only the operator page reads the original webhook. Bot history carries ordered receipt times.
+  const trigger = actor.direct ? sql`o.trigger` : sql`CASE WHEN o.trigger ? 'webhook' THEN
+    jsonb_build_object('webhook', jsonb_build_object('requests', ARRAY(
+      SELECT jsonb_build_object('at', receipt.at)
+      FROM jsonb_path_query(o.trigger, '$.webhook.requests[*].at ? (@.type() == "string")')
+        WITH ORDINALITY AS receipt(at, position) ORDER BY position
+    ))) ELSE o.trigger END`
+  const details = privileged ? sql`operation_id,event_id,${result} AS result,error,${trigger} AS trigger,
+    (${sql.raw(cancellableRun)} AND version=${row.version}) AS can_cancel`
+    : sql`NULL AS operation_id,NULL AS event_id,NULL AS result,NULL AS error,NULL AS trigger,false AS can_cancel`
+  const { rows } = await drizzle(tx).execute(sql`SELECT id,schedule_id,version,due_at,status,attempts,started_at,finished_at,reported_at,${details}
     FROM schedule_occurrences o WHERE schedule_id=${row.id} ORDER BY due_at DESC LIMIT 100`)
-  return { occurrences: privileged ? seen.rows : seen.rows.map(o => ({ ...o, operation_id: null, event_id: null, result: null, error: null, trigger: null, can_cancel: false })) }
+  return { occurrences: rows }
 }
 
 export async function scheduleUsage(

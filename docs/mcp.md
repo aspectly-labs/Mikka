@@ -30,6 +30,12 @@ Writes run the app's own server actions inside `actAs` (`lib/acting-user.ts`),
 so an agent gets the same validation and access checks as the UI; a refused
 write returns the action's error code (`issueNotFound`, `issueParentCycle`…).
 
+`stop_run` requests a stop for each unfinished attempt in the thread from the
+selected `runId` onward, even if that attempt has already ended. Later sibling
+branches are included. For a Bot tracking a pull request, the request can also
+stop monitoring across the thread. The returned `stoppedRunIds` identify which
+attempts received the request. Check their status before assuming they have ended.
+
 ## Dispatch transactions
 
 The shared `queueRun` path accepts an optional `requestKey` (1–200 characters).
