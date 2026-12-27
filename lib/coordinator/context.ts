@@ -81,7 +81,7 @@ export function promptMessages(summary: string | null, messages: readonly Stored
 }
 
 /** Internal bookkeeping: attention decisions and execution-identity discovery stay out of the chat. */
-export const HIDDEN_TOOLS = new Set(['record_attention', 'list_agents'])
+const HIDDEN_TOOLS = new Set(['record_attention', 'list_agents'])
 
 /** Longest the memory may grow; past this the Coordinator must forget something first. */
 export const MEMORY_MAX_CHARS = 8000
