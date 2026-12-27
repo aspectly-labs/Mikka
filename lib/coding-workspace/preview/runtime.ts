@@ -7,7 +7,7 @@ import { CodedError, type CodedErrorOptions } from '@mikka/protocol/coded-error'
 import { connectRunningComputer, computerGone, computerState, PolicySandboxUnavailable } from '@/lib/computer/e2b-provider'
 import { isPreviewPort } from './port'
 import { authTrustedOrigins } from '@/lib/auth-config'
-import { cloudflareReview, reviewReply, type CloudflareReview } from '../cloudflare-review'
+import { cloudflareReview, isValidIngressReceipt, reviewReply, type CloudflareReview } from '../cloudflare-review'
 import type { ReviewSessionLease } from '../review-sessions'
 import type { TaskReviewAuthority } from '../review-authority'
 import { runtimeEnv } from '@/lib/env/server'
@@ -16,7 +16,7 @@ const ROOT = '/run/mikka-preview'
 const SCRIPT = '/opt/mikka/preview/preview-gateway.py'
 const INGRESS = '/opt/mikka/runtime/ingress-v1/guard.py'
 const PREVIEW_LIFETIME_MS = 5 * 60_000
-export type PreviewFailureDetail = 'configuration' | 'runtime' | 'protocol' | 'scope_changed' | 'limit'
+type PreviewFailureDetail = 'configuration' | 'runtime' | 'protocol' | 'scope_changed' | 'limit'
 export class PreviewRuntimeError extends CodedError<'review_preview_unavailable'> {
   readonly status: number
   constructor(detail: PreviewFailureDetail, status = 503, options: CodedErrorOptions = {}) {
@@ -29,11 +29,11 @@ type Binding = {
   taskId: string; runId: string; ownerId: string; workspaceId: string; deviceId: string
   repoId: string; sandboxId: string; epoch: number; worktreePath: string; expiresAt: number
 }
-export type PreviewUnavailable = { running: false; state: 'unavailable'; code: 'no_loopback_server'; observedAt: number }
-export type PreparedPreview = {
-  running:true; binding:Binding; port:number; expiresAt:string
-} & ({sandbox:Sandbox;gatewayPort:number;cloudflare?:undefined} | {cloudflare:CloudflareReview;origin:string})
-export type PreviewRevokeTarget = { runId: string; ownerId: string; workspaceId: string; sandboxId: string }
+type PreviewUnavailable = { running: false; state: 'unavailable'; code: 'no_loopback_server'; observedAt: number }
+type PreparedPreview = {
+  running: true; binding: Binding; port: number; expiresAt: string
+} & ({ sandbox: Sandbox; gatewayPort: number; cloudflare?: undefined } | { cloudflare: CloudflareReview; origin: string })
+type PreviewRevokeTarget = { runId: string; ownerId: string; workspaceId: string; sandboxId: string }
 type Json = Record<string, unknown>
 type Connector = (workspaceId: string, sandboxId: string, signal?: AbortSignal) => Promise<Sandbox>
 type StateReader = typeof computerState
@@ -65,25 +65,17 @@ function readReply(stdout: string): Json {
 }
 
 async function verifyIngress(sandbox: Sandbox): Promise<void> {
-  // Old VMs must stay unsupported. This command cannot install or repair a
-  // rule after a task has already started listening on a public dev port.
   const checked = await sandbox.commands.run(`if test -f ${INGRESS}; then python3 ${INGRESS} verify || :; else printf '{"ok":false}'; fi`,
     { user: 'root', timeoutMs: 30_000 })
-  let value: Json
+  let value: unknown
   try {
     if (checked.stdout.length > 4096) throw new PreviewRuntimeError('configuration', 404)
-    value = JSON.parse(checked.stdout) as Json
+    value = JSON.parse(checked.stdout)
   } catch (cause) {
     if (cause instanceof PreviewRuntimeError) throw cause
     throw new PreviewRuntimeError('configuration', 404, { cause })
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value) || value.ok !== true || value.version !== 1
-    || value.preparedBeforeWorker !== true || typeof value.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sourceSha256)
-    || typeof value.bootId !== 'string' || !/^[a-f0-9-]{36}$/.test(value.bootId)
-    || !Number.isSafeInteger(value.installedTicks) || Number(value.installedTicks) < 0
-    || !['[49983]', '[49983,50005]'].includes(JSON.stringify(value.providerPorts))
-    || JSON.stringify(value.rulesVerified) !== '{"ipv4":true,"ipv6":true}')
-    throw new PreviewRuntimeError('configuration', 404)
+  if (!isValidIngressReceipt(value)) throw new PreviewRuntimeError('configuration', 404)
 }
 
 async function install(sandbox: Sandbox): Promise<void> {
