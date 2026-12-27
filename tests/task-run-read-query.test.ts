@@ -62,7 +62,7 @@ before(async () => {
   } })
   stub('../lib/issue-visibility.ts', { issueVisibility: async (user: { id: string }, includeDeleted: boolean, workspaceId: string) => {
     assert.equal(user.id, viewer); assert.equal(workspaceId, WORKSPACE); assert.equal(includeDeleted, false)
-    return { predicate: issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [WORKSPACE] }, includeDeleted) }
+    return { predicate: issueVisibilityPredicate(user.id, [WORKSPACE], includeDeleted) }
   } })
   stub('../lib/db/index.ts', { db: database })
   stub('../lib/db/request-scope.ts', { inDatabaseTransaction: () => false })

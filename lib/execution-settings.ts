@@ -2,7 +2,7 @@ import { reconcileSubscriptionModels, type ModelSettings } from './enabled-model
 import type { SubscriptionCatalogueModel } from './subscription-service-tier'
 import "server-only";
 import { ActionFailureError } from "./action-error";
-import { createHash } from "node:crypto";
+import { stableIdentity } from "@/lib/stable-identity";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { HOSTED_CHOICE, creditsOptionId, parseCreditsOption } from "./bot-model-menu-view";
@@ -180,8 +180,7 @@ export class ExecutionSettings {
         signal?.throwIfAborted();
         if (!z.string().trim().min(1).max(128).safeParse(model.id).success) throw new ActionFailureError("executionModelUnknown");
         // Account-level catalogue: the id leaves out the workspace, and the row keeps the connection's own workspace.
-        const hash = createHash('sha256').update(JSON.stringify([scope.ownerId,connectionId,connection.epoch,model.id])).digest('hex');
-        const id = `${hash.slice(0,8)}-${hash.slice(8,12)}-4${hash.slice(13,16)}-8${hash.slice(17,20)}-${hash.slice(20,32)}`;
+        const { id } = stableIdentity(JSON.stringify([scope.ownerId, connectionId, connection.epoch, model.id]));
         await client.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`, [id,scope.ownerId,connection.workspaceId,id,connectionId,connection.epoch,route,model.id]);
       }
       const codexUltrafast = connection.provider === 'codex'
@@ -318,12 +317,9 @@ export class ExecutionSettings {
       throw new ActionFailureError("executionModelUnknown");
     }
     if (source.workspaceId === scope.workspaceId && (botId === null || source.consumerId === botId)) return bindingId;
-    const hash = createHash("sha256")
-      .update(
-        JSON.stringify([scope.ownerId, scope.workspaceId, botId ?? "coordinator", bindingId]),
-      )
-      .digest("hex");
-    const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`;
+    const { id } = stableIdentity(
+      JSON.stringify([scope.ownerId, scope.workspaceId, botId ?? "coordinator", bindingId]),
+    );
     const result = await query.query(
       `INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
       SELECT $1,b."ownerId",$4::text,$6::text,b."connectionId",b."connectionRevision",b.route,b."modelId" FROM byos_bindings b

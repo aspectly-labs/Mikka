@@ -26,10 +26,8 @@ async function previewForRun(tx: Pick<PoolClient, 'query'>, input: { taskId: str
   if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(row.repository)
     || !repositoryBindingMatches(input.repositoryKey, `https://github.com/${row.repository}`)
     || typeof row.previewUrl !== 'string' || row.previewUrl.length > 4096) return null
-  try {
-    const url = new URL(row.previewUrl)
-    return url.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash ? url.href : null
-  } catch { return null }
+  const url = URL.parse(row.previewUrl)
+  return url?.protocol === 'https:' && !url.username && !url.password && !url.search && !url.hash ? url.href : null
 }
 
 /** Locators confer no new access to files or private thread contents. Their
@@ -63,7 +61,7 @@ export async function readTaskReviewResources(input: TaskReviewHttpInput): Promi
     const threadId = await readExecutionThreadId(tx, { ownerId, workspaceId, runId })
     const body: ReviewResources = { taskId: input.taskId,
       workspace: { runId, repoId, workspaceId },
-      run: { id: runId, threadId: threadId ?? runId, status: scope.status },
+      run: threadId ? { id: runId, threadId, status: scope.status } : null,
       previewUrl: selected ? await previewForRun(tx, { taskId: input.taskId, ownerId, runId, repositoryKey }) : null,
       interactiveTerminalAvailable, live: { workspaceId },
     }

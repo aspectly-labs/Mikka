@@ -20,7 +20,7 @@ type Scope = EveScope
 type ExecutionBinding = { sessionId: string; turnId: string; executionId?: string | null }
 type TurnRequest = { sourceEventId?: string; scheduledRead: ScheduledRead | null; planMode?: boolean }
 
-export const describeProductTools = (tools: ToolSet): Promise<ProductCatalogueEntry[]> => Promise.all(
+const describeProductTools = (tools: ToolSet): Promise<ProductCatalogueEntry[]> => Promise.all(
   Object.entries(tools).map(async ([name, definition]) => ({
     name, description: typeof definition.description === 'string' ? definition.description : name, inputSchema: await asSchema(definition.inputSchema).jsonSchema,
     needsApprovalReview: requiresEveProductApproval(name),

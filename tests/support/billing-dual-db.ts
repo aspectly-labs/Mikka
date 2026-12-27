@@ -40,7 +40,7 @@ export async function createBillingDualDatabase(): Promise<BillingDualDatabase> 
     app.pathname = `/${appName}`
     const workspace = new URL(shared)
     workspace.pathname = `/${workspaceName}`
-    const { E2E_DATABASE_URL: _e2e, ORVILO_DATABASE_URL: _orvilo, ...inherited } = process.env
+    const { E2E_DATABASE_URL: _e2e, ORVILO_DATABASE_URL: _orvilo, MIKKA_DATABASE_URL_UNPOOLED: _direct, ...inherited } = process.env
     // Migrations run as a child so the parent process keeps its shared guard
     // and never points the application pools at different targets.
     await execFileAsync(process.execPath, ['scripts/migrate.mjs'], {

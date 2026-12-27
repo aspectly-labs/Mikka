@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { SCIM_GROUP, SCIM_LIST, SCIM_USER, ScimError, scimFailure, scimQuery, scimResponse } from './scim-protocol'
 import { type DirectoryGroup, type DirectoryUser, type ScimStore } from './scim-store'
 
@@ -17,18 +18,10 @@ async function body(request: Request) {
   const type = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase()
   if (type !== 'application/scim+json' && type !== 'application/json') throw new ScimError(415, '', 'A JSON request body is required')
   if (Number(request.headers.get('content-length') ?? 0) > 262144) throw new ScimError(413, 'tooMany', 'Request body is too large')
-  const reader = request.body?.getReader()
-  if (!reader) throw new ScimError(400, 'invalidSyntax', 'A JSON request body is required')
-  const chunks: Uint8Array[] = []
-  let size = 0
-  for (;;) {
-    const next = await reader.read()
-    if (next.done) break
-    size += next.value.byteLength
-    if (size > 262144) { await reader.cancel(); throw new ScimError(413, 'tooMany', 'Request body is too large') }
-    chunks.push(next.value)
-  }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
+  if (!request.body) throw new ScimError(400, 'invalidSyntax', 'A JSON request body is required')
+  const bytes = await boundedBytes(request.body, 262144)
+  if (!bytes) throw new ScimError(413, 'tooMany', 'Request body is too large')
+  try { return JSON.parse(Buffer.from(bytes).toString('utf8')) as unknown }
   catch (error) { throw new ScimError(400, 'invalidSyntax', 'Invalid JSON', { cause: error }) }
 }
 

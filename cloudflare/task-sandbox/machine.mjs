@@ -12,11 +12,10 @@ import { captureReviewExit, prepareReviewGuest, restoreReviewExit } from './revi
 
 export { DirectoryBackupGateway } from '@cloudflare/sandbox'
 
-function workspaceReady(run) {
-  return !run.grant.portableWorkspace || run.portableStaged === true
-}
+// A portable opening skips restore. Only a committed stage can replace the previous checkpoint.
+const workspaceReady = run => !run.grant.portableWorkspace || run.portableStaged
 
-function requireReadyWorkspace(run) {
+function requireWorkspace(run) {
   if (!workspaceReady(run)) throw Error('Portable task workspace is not staged')
 }
 
@@ -217,7 +216,7 @@ export class TaskMachine extends DurableObject {
   spawn(identity, options) {
     const checked = processOptions(options)
     return this.withMachine(identity, async (container, run) => {
-      requireReadyWorkspace(run)
+      requireWorkspace(run)
       const nonce = crypto.randomUUID()
       // Persist the writer before external I/O. Restarting the object fences
       // this operation even if the provider started it before returning a handle.
@@ -240,6 +239,7 @@ export class TaskMachine extends DurableObject {
       const store = this.ctx.storage
       const key = 'portable-archive:' + run.grant.operationId
       if (operation === 'capture') {
+        requireWorkspace(run)
         const old = await store.get(key)
         if (old && old !== id) await deletePortableWorkspace(container, old)
         await store.put('run', { ...run, portableArchiveFence: true })
@@ -276,29 +276,23 @@ export class TaskMachine extends DurableObject {
     if (this.env.NATIVE_TASK_EGRESS === 'direct') await this.transferNativeHistory('save')
     return this.workspace.checkpoint()
   }
-  withFiles(identity, operation, { writing = false } = {}) {
-    return this.withMachine(identity, (container, run) => {
-      if (writing) requireReadyWorkspace(run)
-      return operation(new TaskFiles(container))
+  readFile(identity, path) {
+    return this.withMachine(identity, container => new TaskFiles(container).read(path))
+  }
+  editFiles(identity, edit) {
+    return this.withMachine(identity, async (container, run) => {
+      requireWorkspace(run)
+      await edit(new TaskFiles(container))
+      const checkpoint = await this.workspace.checkpoint()
+      await this.workspace.prune()
+      return checkpoint
     })
   }
-  readFile(identity, path) { return this.withFiles(identity, files => files.read(path)) }
   removePath(identity, path, options) {
-    return this.withFiles(identity, async files => {
-      await files.remove(path, options)
-      const checkpoint = await this.workspace.checkpoint()
-      await this.workspace.prune()
-      return checkpoint
-    }, { writing: true })
+    return this.editFiles(identity, files => files.remove(path, options))
   }
   writeFile(identity, path, bytes) {
-    return this.withFiles(identity, async files => {
-      await files.write(path, bytes)
-      // Do not acknowledge a durable file edit until R2 returned its digest.
-      const checkpoint = await this.workspace.checkpoint()
-      await this.workspace.prune()
-      return checkpoint
-    }, { writing: true })
+    return this.editFiles(identity, files => files.write(path, bytes))
   }
   park(identity) {
     const grant = machineGrant(identity)
@@ -356,9 +350,6 @@ export class TaskMachine extends DurableObject {
   }
   async stop(run, outcome, saveRequested) {
     if (run.stoppedAt) return this.receipt(run)
-    // A portable lease opens without restoring the last Task archive. Until
-    // its own stage commits, neither replace that archive nor return it as
-    // the abandoned operation's checkpoint.
     const save = saveRequested && workspaceReady(run)
     const store = this.ctx.storage, container = this.ctx.container
     if (!run.settledAt) {

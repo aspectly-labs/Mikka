@@ -2,6 +2,9 @@
 // Postgres (both database targets on one URL) and seed helpers.
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { sql } from 'drizzle-orm'
+import { agentRuns } from '../../lib/db/schema'
 import { registeredTask } from '../helpers/registered-task'
 
 export const dbUrl = process.env.E2E_DATABASE_URL
@@ -58,12 +61,23 @@ export async function seedAgent(pool: Pool, userId: string, harness = 'codex') {
   return id
 }
 
-export async function seedRun(pool: Pool, input: { userId: string; agentId: string; workspaceId?: string; botId?: string | null; issueId?: string | null; status?: string; startedAt?: Date | null; finishedAt?: Date | null }) {
-  const id = randomUUID()
+type RunFixture = Omit<typeof agentRuns.$inferInsert, 'id' | 'status' | 'workspaceId'> & { id?: string; status?: string; workspaceId?: string }
+
+export async function seedRun(pool: Pool, input: RunFixture) {
+  const id = input.id ?? randomUUID()
   const workspaceId = input.workspaceId ?? (!input.botId && !input.issueId ? await seedPersonalWorkspace(pool, input.userId) : null)
-  await pool.query('insert into agent_runs (id,"userId","agentId","workspaceId","botId","issueId",status,"startedAt","finishedAt") values ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-    [id, input.userId, input.agentId, workspaceId, input.botId ?? null, input.issueId ?? null, input.status ?? 'succeeded', input.startedAt ?? null, input.finishedAt ?? null])
+  await drizzle(pool).insert(agentRuns).values({ ...input, id, workspaceId, status: sql`${input.status ?? 'succeeded'}` })
   return id
+}
+
+/** Normal work uses the same persisted identity as dispatch. */
+export async function seedWorkRun(pool: Pool, input: RunFixture & { workspaceId: string }) {
+  const { admitWorkThread } = await import('../../lib/threads/store')
+  const threadId = input.threadId ?? await admitWorkThread(drizzle(pool), {
+    workspaceId: input.workspaceId, ownerId: input.userId, issueId: input.issueId ?? null,
+    botId: input.botId ?? null, environmentId: null,
+  })
+  return seedRun(pool, { ...input, threadId })
 }
 
 /** Fixtures explicitly default to a personal tenant; production never backfills by creator. */

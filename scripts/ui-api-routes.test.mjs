@@ -6,29 +6,24 @@
 // The scan (apps/desktop/scripts/renderer-requests.mjs) walks each build's real
 // module graph and follows request helpers across modules. Without the UI
 // checkout there is nothing to scan: that skips in a public-only checkout and
-// fails wherever CI pairs the two (the desktop release and mikka-hosted-ui's CI
+// fails wherever CI pairs the two (the desktop release and paired CI
 // set MIKKA_REQUIRE_OFFICIAL_UI=1), so the contract cannot pass by skipping.
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
-import { dirname, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { desktopAliases, desktopOverlayAliases } from '@mikka/frontend/scripts/application-plugin'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { HOLE, rendererModules, rendererRequests } from '../apps/desktop/scripts/renderer-requests.mjs'
 import { CLIENT_FLAG_KEYS } from '../lib/feature-flags.ts'
-import { officialUiSkip } from './official-ui-requirement.mjs'
+import { needsOfficialUi as skip, officialCheckout as overlay, repository } from './official-ui-tree.mjs'
 import ts from 'typescript'
-
-const repository = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const overlay = join(repository, '.hosted-ui')
 
 /**
  * `/api/…` paths the UI names that this server does not serve, each with the
  * reason. Everything else the UI names must be a route the server has.
  */
 const UNSERVED = {
+  '/api/auth': 'the Better Auth client base path',
   '/api/agents': 'the Eve client\'s base path; its requests go below it (/api/agents/eve/v1/…)',
-  '/api/auth': 'the Better Auth client\'s base path',
 }
 
 const UUID = '84c182d1-661c-461b-bca2-10410cb646d4'
@@ -97,16 +92,10 @@ const checkable = path => !path.endsWith('/') && path.split('/').every((part, in
 const key = path => path.replaceAll(HOLE, '*')
 const described = path => path.replaceAll(HOLE, '${…}')
 
-const present = existsSync(join(overlay, 'core/renderer/index.tsx'))
-// With MIKKA_REQUIRE_OFFICIAL_UI=1 a missing checkout fails the file at import; a value other than 1 or 0 fails too.
-const skip = officialUiSkip(present, '.hosted-ui')
-
 const graphs = new Map()
 function modules(target) {
-  assert.ok(present, 'MIKKA_REQUIRE_OFFICIAL_UI=1 but .hosted-ui/core/renderer/index.tsx is missing: check out mikka-hosted-ui at .hosted-ui')
   if (!graphs.has(target)) {
-    const overlayAliases = new Map([...desktopOverlayAliases].map(([specifier, name]) => [specifier, { desktopAuthForm: 'core/renderer/auth-form.tsx' }[name]]))
-    const graph = rendererModules(repository, { overlay, aliases: desktopAliases, overlayAliases, target })
+    const graph = rendererModules(repository, { overlay, target })
     graphs.set(target, { graph, sites: rendererRequests(graph) })
   }
   return graphs.get(target)
@@ -116,7 +105,7 @@ function modules(target) {
 function unserved(sites) {
   const missing = []
   for (const site of sites) {
-    if (!checkable(site.path) || UNSERVED[key(site.path)] !== undefined) continue
+    if (!checkable(site.path) || (site.bare && UNSERVED[key(site.path)] !== undefined)) continue
     const served = samples(site.path).map(sample => [sample, serving(sample)]).filter(([sample, route]) => route && dispatches(site.path, sample, route)).map(([, route]) => route)
     const where = `(${[...site.files].join(', ')})`
     if (!served.length) { missing.push(`${site.bare ? 'ANY' : [...site.methods].join('|')} ${described(site.path)}: no route ${where}`); continue }
@@ -173,11 +162,11 @@ test('the scan sees the requests whose drift shipped before, including calls thr
   // Guards the scan itself: a broken walk would make the rules above pass for the wrong reason.
   const named = new Set([...modules('desktop').sites.keys()].map(key))
   const expected = [
-    '/api/integrations/github/tools', '/api/organizations', '/api/artifacts/shared/*', '/api/devices', '/api/integrations/github/repositories/pulls',
-    // Mikka Desktop 2026.10000.1939: read through settingsRead(), crew-rail's readJson(), fetchBillingCatalog() and fetchSettingsData().
-    '/api/settings/issue-states', '/api/settings/activity', '/api/coordinator/overview', '/api/billing/catalog',
-    '/api/workspaces/*/task-labels', '/api/workspaces/*/ops-metrics', '/api/threads/*/children', '/api/integrations/mcp/*/check',
+    '/api/workspace/switcher', '/api/auth/sign-in/email', '/api/auth/sign-up/email', '/api/settings/personal',
+    '/api/factory/tasks/*/approval', '/api/threads/*/machine', '/api/integrations/github/repositories/pulls/detail',
+    '/api/workspaces/*/environments/*/instructions', '/api/desktop/rpc',
   ]
+  assert.ok(modules('web').sites.get('/api/rpc')?.methods.has('POST'))
   assert.deepEqual(expected.filter(path => !named.has(path)), [], 'missing from the scan')
 })
 

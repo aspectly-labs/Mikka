@@ -3,7 +3,7 @@ import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 import { memberCredentialsAllowedSql } from './member-credentials-sql'
 
 /** A catalogue page, not a timer: each SQL read returns at most 128 options. */
-export const EXECUTION_MODEL_PAGE_SIZE = 128
+const EXECUTION_MODEL_PAGE_SIZE = 128
 type Query = Pick<Pool | PoolClient, 'query'>
 type Scope = { ownerId: string; workspaceId: string }
 type Cursor = { preferred: boolean; at: string; id: string }

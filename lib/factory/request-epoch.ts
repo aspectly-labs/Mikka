@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../db/pool-transaction'
 import { withFactoryBackgroundWorkspace } from './background-workspace'
 import { randomUUID } from 'node:crypto'
 import { factoryChanged } from '../live/factory'
@@ -5,8 +6,10 @@ import { runChanged } from '../live/panels'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
 import { ActionFailureError } from '../action-error'
+import { fenceSupersededFactoryRuns } from '../tenant-data/thread-bindings'
 import { FactoryError, factoryFlowVersion } from './contract'
 import { factoryEventId } from './event-id'
+import { factoryDispatchDatabase } from './transaction'
 import type { FactoryTask } from './store'
 
 /** Derive a continuation only from the raw authenticated owner event. A model's
@@ -82,9 +85,17 @@ export async function advanceFactoryRequest(tx: PoolClient, task: FactoryTask, s
   await tx.query(`UPDATE factory_attempts SET output=output || $2::jsonb WHERE "taskId"=$1 AND NOT(output ? 'requestEpoch')`, [task.id, JSON.stringify({ requestEpoch: previousEpoch })])
   // The old worker cannot publish or submit for the new request. A still-running
   // executor is stopped before the existing dispatcher may start the next one.
-  const { rows: fencedRuns } = await tx.query<{ id: string }>(`UPDATE agent_runs SET "stopRequestedAt"=COALESCE("stopRequestedAt",now()),"updatedAt"=now()
-    WHERE id IN (SELECT "runId" FROM factory_attempts WHERE "taskId"=$1)
-      AND "userId"=$2 AND "issueId"=$3 AND status IN ('queued','preparing','running','paused','waiting_input','finishing') RETURNING id`, [task.id, task.userId, task.issueId])
+  const { rows: fencedRuns } = await fenceSupersededFactoryRuns(tx, task)
+  // A native placeholder with no worker will never acknowledge a premarked
+  // stop. Close only the exact old unallocated Factory Runs while the epoch
+  // owner still holds Task -> Run; both continuation entry points share this.
+  const queued = fencedRuns.filter(run => run.status === 'queued' && run.workspaceId === task.workspaceId)
+  if (task.workspaceId && queued.length) {
+    const { stopOwnedRun } = await import('../run-control')
+    const database = factoryDispatchDatabase(tx)
+    for (const { id } of queued)
+      await stopOwnedRun(database, task.userId, id, false, { taskId: task.id, workspaceId: task.workspaceId })
+  }
   const stoppedRunIds = fencedRuns.map(run => run.id)
   runControlChanged(tx, { runIds: stoppedRunIds })
   supersededRunIds?.push(...stoppedRunIds)
@@ -120,18 +131,15 @@ export async function continueActiveFactoryRequest(pool: Pool, userId: string, r
   const { factoryRuntimeForBot } = await import('./runtime')
   const store = factoryRuntimeForBot(identity.botId).store
   const supersededRunIds: string[] = []
-  const changed = await withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: identity.id, botId: identity.botId }, async () => {
-  const tx = await pool.connect()
-  try {
-    await tx.query('BEGIN')
+  const changed = await withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: identity.id, botId: identity.botId }, () => withPoolTransaction(pool, async tx => {
     const task = await store.lockTask(tx, userId, identity.id)
     // The caller uses ordinary owner-message delivery for a planner. A plan
     // clarification must neither acknowledge an unread message nor approve it.
-    if (factoryFlowVersion(task) === 2 && task.stage === 'spec') { await tx.query('COMMIT'); return false }
+    if (factoryFlowVersion(task) === 2 && task.stage === 'spec') return false
     // Coordinator handoff can forward the dispatch's already accepted owner
     // event. It adds no new request and must not stop its current executor.
     if (sourceEventId === task.sourceEventId && !['cancelled', 'revoked'].includes(task.status)) {
-      await tx.query('COMMIT'); return 'replayed' as const
+      return 'replayed' as const
     }
     // A second window may still show the previous turn while its device
     // acknowledges a stop. Only this exact active attempt can be interrupted.
@@ -157,10 +165,8 @@ export async function continueActiveFactoryRequest(pool: Pool, userId: string, r
     }
     if (!sourceEventId || submission?.recordOwnerMessage) await tx.query(`INSERT INTO run_messages(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt")
       VALUES($1,$2,$3,$4,'owner',-1,now()) ON CONFLICT DO NOTHING`, [id, runId, userId, text])
-    await tx.query('COMMIT')
-  } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-  return true
-  })
+    return true
+  }))
   if (changed === 'replayed') return true
   if (!changed) return false
   // A fenced queued run can no longer be claimed, so no executor will acknowledge

@@ -52,10 +52,6 @@ export async function hasFactoryVisualEvidence(tx: PoolClient, task: Pick<Factor
   return rowCount === 1;
 }
 
-export async function requireFactoryVisualEvidence(tx: PoolClient, task: Pick<FactoryTask, 'id' | 'userId' | 'issueId' | 'candidateId'>): Promise<void> {
-  if (!await hasFactoryVisualEvidence(tx, task)) throw new FactoryError(FACTORY_VISUAL_EVIDENCE_REQUIRED);
-}
-
 /** A refusal is returned so the caller can commit the blocked state. Other
  * failures still throw and roll back the whole transaction. */
 export async function factoryHandoffEvidenceError(tx: PoolClient, task: FactoryTask,
@@ -109,7 +105,7 @@ export function digest(value: unknown): string {
     .update(JSON.stringify(canonical(value)))
     .digest("hex");
 }
-export const candidateIdentity = (c: FactoryCandidate) => ({
+const candidateIdentity = (c: FactoryCandidate) => ({
   sha: c.sha,
   repository: c.repository,
   environment: c.environment,

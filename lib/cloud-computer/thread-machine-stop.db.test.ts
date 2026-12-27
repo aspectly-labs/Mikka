@@ -1,11 +1,13 @@
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
+import { templateModelsFixture } from '../../tests/support/template-models'
+import { seedBoundBot, seedWorkRun } from '../../tests/support/workspace-admin-db'
 // #467 follow-up: ensureThreadMachine never starts a machine for a queued run whose stop was
 // requested. Check 1 runs under the first run lock before any provider call; check 2 re-takes
 // the run lock after the sandbox is created and before the worker is started.
 // Real migrations, real run-control stop, fake provider; disposable *_e2e PG on loopback.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
@@ -19,12 +21,22 @@ if (url) {
 } else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
 test("a stop-requested queued run ends instead of provisioning, at both check points", { skip: !url, timeout: 180000 }, async (t) => {
+  const templates = templateModelsFixture();
+  t.after(() => templates.restore());
   const admin = new Pool({ connectionString: url, max: 1 });
   const database = `thr_stop_${randomUUID().replaceAll("-", "")}_e2e`;
   await createTestDatabase(admin, database, 'template0');
   const target = new URL(url!);
   target.pathname = `/${database}`;
-  const saved = { m: process.env.MIKKA_DATABASE_URL, d: process.env.DATABASE_URL };
+  const saved = {
+    m: process.env.MIKKA_DATABASE_URL,
+    d: process.env.DATABASE_URL,
+    secrets: process.env.WORKSPACE_SECRETS_KEY,
+    byos: process.env.MIKKA_BYOS_ENABLED,
+    litellmUrl: process.env.MIKKA_LITELLM_URL,
+    litellmKey: process.env.MIKKA_LITELLM_MASTER_KEY,
+    e2b: process.env.E2B_API_KEY,
+  };
   const pool = new Pool({ connectionString: target.toString(), max: 4 });
   let appPool: { end: () => Promise<void> } | null = null;
   try {
@@ -32,6 +44,11 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
       await pool.query(await readFile(new URL(f, dir), "utf8"));
     process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
+    process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString("hex");
+    process.env.MIKKA_BYOS_ENABLED = "1";
+    process.env.MIKKA_LITELLM_URL = "https://models.example.test/v1";
+    process.env.MIKKA_LITELLM_MASTER_KEY = "synthetic-claim-only";
+    process.env.E2B_API_KEY = "synthetic-thread-stop-e2b-key";
     const db = await import("../db");
     appPool = db.pool;
     const { acknowledgeQueuedThreadStop, ensureThreadMachine, threadMachineProvider } = await import("./thread-machines");
@@ -49,16 +66,54 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'bot','cloud')`, [botDevice, owner]);
     await pool.query(`INSERT INTO agents (id,"userId",harness,name,"deviceId") VALUES ($1,$2,'codex','Fixture',$3)`, [agentId, owner, botDevice]);
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,'/fixture/repo')`, [repoId, botDevice, owner]);
-    await pool.query(`INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,$3,'Fixture Bot')`, [botId, workspaceId, owner]);
+    await seedBoundBot(pool, workspaceId, owner, { id: botId, name: "Fixture Bot" });
     await pool.query(`INSERT INTO cloud_machines ("workspaceId","ownerId","sandboxId","operationId","runtimeReady",state,"deviceId") VALUES ($1,$2,'sandbox-bot',$3,true,'running',$4)`, [workspaceId, owner, randomUUID(), botDevice]);
     const actor = { userId: owner, workspaceId } as Parameters<typeof ensureThreadMachine>[1];
-    const queuedRun = async (withTask = true) => {
-      const runId = randomUUID();
-      const issueId = withTask ? randomUUID() : null;
-      if (issueId) await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority)
+    await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [workspaceId]);
+    const { addApiKey } = await import("../model-api-keys");
+    const { modelCatalog, resetModelCatalogForTests } = await import("../model-catalog-server");
+    resetModelCatalogForTests();
+    t.after(() => resetModelCatalogForTests());
+    await modelCatalog(async () => Response.json({
+      data: [{ id: "fixture/gateway-model", type: "language", tags: ["tool-use"] }],
+    }));
+    const modelList = (async () => Response.json({ data: [{ id: "key-model-a" }] })) as unknown as typeof fetch;
+    await addApiKey(pool, owner, { provider: "anthropic", apiKey: `sk-ant-${randomBytes(16).toString("hex")}` }, { env: process.env, fetch: modelList });
+    const queueStandaloneRun = async () => {
+      const { writeTransaction } = await import("../operations/write-transaction");
+      const { withProjectResourceLease } = await import("../project-resources/store");
+      const { createThread } = await import("../threads/store");
+      const { queueStandaloneCloud } = await import("../threads/queue-cloud");
+      const { drizzle } = await import("drizzle-orm/node-postgres");
+      const { and, eq, isNull } = await import("drizzle-orm");
+      const { agentRuns } = await import("../db/schema");
+      return withProjectResourceLease(owner, workspaceId, () => writeTransaction(pool, async client => {
+        const tx = drizzle(client);
+        const message = "Inspect";
+        const machine = { kind: "cloud" as const };
+        const model = { id: "key-model-a" };
+        const thread = await createThread(tx, { workspaceId, ownerId: owner, environmentId: null });
+        const input = { userId: owner, workspaceId, threadId: thread.id, environmentId: null, machine, message, model };
+        const { runId } = await queueStandaloneCloud(client, input);
+        const key = `standalone:${randomUUID()}`;
+        const params = { userId: owner, workspaceId, message, machine, environmentId: null, model, repositoryKey: undefined };
+        const [savedRun] = await tx.update(agentRuns).set({
+          dispatchKey: key, dispatchFingerprint: createHash("sha256").update(JSON.stringify(params)).digest("hex"),
+        }).where(and(
+          eq(agentRuns.id, runId), eq(agentRuns.userId, owner), eq(agentRuns.workspaceId, workspaceId),
+          eq(agentRuns.threadId, thread.id), isNull(agentRuns.issueId), isNull(agentRuns.botId),
+          eq(agentRuns.status, "queued"), eq(agentRuns.kind, "implement"),
+        )).returning({ id: agentRuns.id });
+        assert.ok(savedRun, "the production standalone queue admits its own queued run");
+        return { runId, threadId: thread.id };
+      }));
+    };
+    const queuedRun = async (binding?: { issueId: string; threadId?: string } | null) => {
+      const issueId = binding === undefined ? randomUUID() : binding?.issueId ?? null;
+      if (binding === undefined) await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority)
         VALUES ($1,$2,$3,'Stop lifecycle fixture','{"type":"doc","content":[]}'::jsonb,'todo','normal')`, [issueId, owner, workspaceId]);
-      await pool.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","botId","deviceId","deviceRepoId",status,prompt)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'queued','Fixture')`, [runId, owner, workspaceId, issueId, agentId, botId, botDevice, repoId]);
+      const runId = await seedWorkRun(pool, { userId: owner, workspaceId, issueId, agentId, botId, deviceId: botDevice,
+        deviceRepoId: repoId, status: "queued", prompt: "Fixture", threadId: binding?.threadId });
       await pool.query(`INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)`, [runId, botId, workspaceId, owner]);
       return runId;
     };
@@ -66,7 +121,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       const calls: string[] = [];
       const provider: typeof threadMachineProvider = {
         connect: async (id) => { calls.push(`connect:${id}`); return { sandboxId: id } as never; },
-        create: async (template, op) => { assert.equal(template, "desktop"); calls.push("create"); await onCreate(); return { sandboxId: `sandbox-${op}` } as never; },
+        create: async (template, op) => { assert.equal(template, templates.templates.desktop.templateId); calls.push("create"); await onCreate(); return { sandboxId: `sandbox-${op}` } as never; },
         kill: async (id) => { calls.push(`kill:${id}`); },
       };
       return { calls, provider };
@@ -77,8 +132,9 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       tokens: (await pool.query('SELECT count(*)::int AS n FROM device_tokens t JOIN thread_machines m ON m."deviceId"=t."boundDeviceId" WHERE m."runId"=$1', [runId])).rows[0].n,
     });
 
-    const retainedUnclaimedRun = async (withTask = true) => {
-      const runId = await queuedRun(withTask);
+    const retainedUnclaimedRun = async (source?: string | null) => {
+      const binding = source ? (await pool.query('SELECT "issueId",thread_id AS "threadId" FROM agent_runs WHERE id=$1', [source])).rows[0] : source;
+      const runId = await queuedRun(binding);
       const deviceId = randomUUID(), machineRepoId = randomUUID();
       await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'unclaimed task','cloud')`, [deviceId, owner]);
       await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,'/fixture/task')`, [machineRepoId, deviceId, owner]);
@@ -110,7 +166,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     });
 
     await t.test("normal Owner Stop still cleans a historical Run without Task execution authority", async (t) => {
-      const runId = await retainedUnclaimedRun(false);
+      const runId = await retainedUnclaimedRun(null);
       const original = (await pool.query('SELECT "workspaceId","issueId","agentDefinition" FROM agent_runs WHERE id=$1', [runId])).rows[0];
       assert.equal(original.workspaceId, workspaceId);
       assert.equal(original.issueId, null);
@@ -187,9 +243,9 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     });
 
     await t.test("a frozen Profile and ordinary retry lineage do not count as an actual native claim", async (t) => {
-      const runId = await retainedUnclaimedRun(), source = await queuedRun();
+      const source = await queuedRun(), runId = await retainedUnclaimedRun(source);
       const { deviceId, repoId: machineRepoId } = (await state(runId)).machine;
-      await pool.query(`UPDATE agent_runs SET status='failed',"deviceId"=$2,"deviceRepoId"=$4,"issueId"=(SELECT "issueId" FROM agent_runs WHERE id=$3),"finishedAt"=now() WHERE id=$1`, [source, deviceId, runId, machineRepoId]);
+      await pool.query(`UPDATE agent_runs SET status='failed',"deviceId"=$2,"deviceRepoId"=$3,"finishedAt"=now() WHERE id=$1`, [source, deviceId, machineRepoId]);
       const { executionIdentitySchema } = await import("../execution-identity");
       const { parseAgentProfile, agentProfileDigest } = await import("../factory/agent-profile-definition");
       const connectionId = randomUUID(), bindingId = randomUUID();
@@ -283,9 +339,9 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     });
 
     for (const field of ["retryOf", "continuesRunId"] as const) await t.test(`${field} retains existing native history on the same machine`, async () => {
-      const runId = await retainedUnclaimedRun(), source = await queuedRun();
+      const source = await queuedRun(), runId = await retainedUnclaimedRun(source);
       const { deviceId, repoId: machineRepoId } = (await state(runId)).machine;
-      await pool.query(`UPDATE agent_runs SET status='failed',"deviceId"=$2,"deviceRepoId"=$4,"issueId"=(SELECT "issueId" FROM agent_runs WHERE id=$3),"sessionId"='fixture-source-session',"finishedAt"=now() WHERE id=$1`, [source, deviceId, runId, machineRepoId]);
+      await pool.query(`UPDATE agent_runs SET status='failed',"deviceId"=$2,"deviceRepoId"=$3,"sessionId"='fixture-source-session',"finishedAt"=now() WHERE id=$1`, [source, deviceId, machineRepoId]);
       await pool.query(`UPDATE agent_runs SET "${field}"=$2,"stopRequestedAt"=now() WHERE id=$1`, [runId, source]);
       const before = await state(runId), { calls, provider } = fake();
       assert.equal(await acknowledgeQueuedThreadStop(pool, actor, runId, provider), false);
@@ -294,12 +350,11 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     });
 
     await t.test("an adopted task machine preserves native history without a retry or continuation link", async () => {
-      const runId = await retainedUnclaimedRun(), source = await queuedRun(), issueId = randomUUID();
-      const machine = (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
-      await pool.query(`INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority) VALUES ($1,$2,$3,'Adopted task fixture','{"type":"doc","content":[]}'::jsonb,'todo','normal')`, [issueId, owner, workspaceId]);
-      await pool.query(`UPDATE agent_runs SET "issueId"=$2 WHERE id=$1`, [runId, issueId]);
-      await pool.query(`UPDATE thread_machines SET "issueId"=$2 WHERE "runId"=$1`, [runId, issueId]);
-      await pool.query(`UPDATE agent_runs SET "issueId"=$2,"deviceId"=$3,"deviceRepoId"=$4,status='succeeded',"sessionId"='fixture-adopted-session',"startedAt"=now(),"finishedAt"=now() WHERE id=$1`, [source, issueId, machine.deviceId, machine.repoId]);
+      const runId = await retainedUnclaimedRun();
+      const machine = (await state(runId)).machine;
+      const issueId = machine.issueId;
+      const source = await queuedRun({ issueId });
+      await pool.query(`UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,status='succeeded',"sessionId"='fixture-adopted-session',"startedAt"=now(),"finishedAt"=now() WHERE id=$1`, [source, machine.deviceId, machine.repoId]);
       // adoptTaskMachine transfers the sandbox/device to the new row and ends
       // the old row without linking the new run through retryOf/continuesRunId.
       await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","repoId","endedAt")
@@ -444,8 +499,7 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
         await kill(sandbox,userId);
         if (killFails) throw new Error('Synthetic kill unacknowledged');
       };
-      if (killFails) await assert.rejects(ensureThreadMachine(pool,actor,runId,provider), /Synthetic kill unacknowledged/);
-      else await assert.rejects(ensureThreadMachine(pool,actor,runId,provider), { status:409, message:'Thread provisioning cancelled' });
+      await assert.rejects(ensureThreadMachine(pool,actor,runId,provider), { status:409, message:'Thread provisioning cancelled' });
       assert.equal(calls.filter(call => call.startsWith('kill:')).length,1);
       const intervals = (await pool.query('SELECT source,reason,"endedAt" FROM thread_machine_sessions WHERE "runId"=$1', [runId])).rows;
       assert.equal(intervals.length,1);
@@ -455,21 +509,55 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       const machine = (await state(runId)).machine;
       assert.equal(machine.state,'ended');
       assert.ok(machine.sandboxId,'the original cleanup owner and retryable custody row are retained');
+      const custody = (await pool.query('SELECT attempts FROM sandbox_kill_retries WHERE "sandboxId"=$1', [machine.sandboxId])).rows[0];
+      assert.equal(Boolean(custody), killFails, 'only an unacknowledged kill remains in durable retry custody');
+      if (killFails) assert.equal(custody.attempts, 1);
+    });
+
+    for (const killFails of [false, true]) await t.test(`a cancelled standalone late create keeps only an unacknowledged sandbox visible (${killFails ? 'failed' : 'acknowledged'})`, async () => {
+      const { runId } = await queueStandaloneRun();
+      const { provider } = fake(async () => {
+        await pool.query(`UPDATE agent_runs SET status='stopped',"stopRequestedAt"=now(),"finishedAt"=now() WHERE id=$1`, [runId]);
+        await pool.query(`UPDATE thread_machines SET state='ended',"endedAt"=now(),"workerLeaseId"=NULL,"workerLeaseUntil"=now(),lifecycle='{"phase":"retire_requested"}'::jsonb WHERE "runId"=$1`, [runId]);
+      });
+      const kill = provider.kill;
+      provider.kill = async (sandbox, userId) => {
+        await kill(sandbox,userId);
+        if (killFails) throw new Error('Synthetic kill unacknowledged');
+      };
+      await assert.rejects(ensureThreadMachine(pool,actor,runId,provider), { status:409, message:'Thread provisioning cancelled' });
+      const machine = (await state(runId)).machine;
+      assert.equal(machine.state,'ended');
+      assert.equal(Boolean(machine.sandboxId), killFails, 'an unacknowledged standalone kill keeps the sandbox visible; an acknowledged one hands custody to retry settlement');
+      const interval = (await pool.query('SELECT "sandboxId",reason,"endedAt" FROM thread_machine_sessions WHERE "runId"=$1', [runId])).rows[0];
+      assert.equal(interval.reason, killFails ? null : 'retired');
+      assert.equal(interval.endedAt === null, killFails);
+      const custody = (await pool.query('SELECT attempts FROM sandbox_kill_retries WHERE "sandboxId"=$1', [interval.sandboxId])).rows[0];
+      assert.equal(Boolean(custody), killFails);
     });
 
     await t.test("a paused thread whose sandbox is gone gets a new sandbox for the same thread", async () => {
       const runId = await queuedRun();
       const oldOperation = randomUUID();
       await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","sandboxId","snapshotId","operationId",state,"issueId") VALUES ($1,$2,$3,$4,'sandbox-gone','snapshot-fixture',$5,'paused',(SELECT "issueId" FROM agent_runs WHERE id=$1))`, [runId, workspaceId, owner, botId, oldOperation]);
+      await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle||'{"creationMissingAt":1}'::jsonb WHERE "runId"=$1`, [runId])
       const { calls, provider } = fake();
       const { SandboxNotFoundError } = await import("e2b");
       provider.connect = async (id) => { calls.push(`connect:${id}`); throw new SandboxNotFoundError("gone"); };
-      await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), (e: Error) => !(e instanceof SandboxNotFoundError), "it goes on past the lost sandbox");
-      assert.deepEqual(calls.slice(0, 2), ["connect:sandbox-gone", "create"], "a lost historical snapshot is replaced by the official template");
-      const machine = (await pool.query('SELECT "sandboxId","operationId","snapshotId" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
+      const previousEdition = process.env.MIKKA_EDITION;
+      process.env.MIKKA_EDITION = 'cloud';
+      try {
+        await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), (e: Error) => !(e instanceof SandboxNotFoundError), "it goes on past the lost sandbox");
+      } finally {
+        if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition;
+      }
+      assert.deepEqual(calls.slice(0, 2), ["connect:sandbox-gone", "create"], "a lost historical snapshot is replaced by the verified additive desktop template");
+      const machine = (await pool.query('SELECT "sandboxId","operationId","snapshotId",lifecycle FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
       assert.notEqual(machine.operationId, oldOperation, "a new operation, so E2B creates a new sandbox");
       assert.equal(machine.sandboxId, `sandbox-${machine.operationId}`);
-      assert.equal(machine.snapshotId, "desktop");
+      assert.equal(machine.snapshotId, templates.templates.desktop.templateId);
+      assert.equal(machine.lifecycle?.creationProof, 'lease_v1', 'the replacement operation starts with the same lease-gated creation proof');
+      assert.equal(machine.lifecycle?.creationMissingAt, undefined, 'missing evidence from the old operation is not inherited');
       assert.equal((await state(runId)).run.status, "queued");
     });
 
@@ -483,8 +571,17 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     });
   } finally {
     await appPool?.end();
-    if (saved.m === undefined) delete process.env.MIKKA_DATABASE_URL; else process.env.MIKKA_DATABASE_URL = saved.m;
-    if (saved.d === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = saved.d;
+    for (const [key, value] of Object.entries({
+      MIKKA_DATABASE_URL: saved.m,
+      DATABASE_URL: saved.d,
+      WORKSPACE_SECRETS_KEY: saved.secrets,
+      MIKKA_BYOS_ENABLED: saved.byos,
+      MIKKA_LITELLM_URL: saved.litellmUrl,
+      MIKKA_LITELLM_MASTER_KEY: saved.litellmKey,
+      E2B_API_KEY: saved.e2b,
+    })) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
     await dropTestDatabase(admin, database, pool);
     await admin.end();
   }

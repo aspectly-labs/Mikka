@@ -16,7 +16,7 @@ const checkRun = z.object({ id, head_sha: sha, name: text.min(1), status: z.enum
   output: z.object({ title: text.nullable(), summary: text.nullable(), text: text.nullable() }).nullable() })
 const commitStatus = z.object({ id, state: z.enum(['error', 'failure', 'pending', 'success']), context: text.min(1),
   description: text.nullable(), updated_at: z.string() })
-export const observedReviewCheck = z.strictObject({ nativeId: id, kind: z.enum(['check_run', 'commit_status']), name: z.string().min(1).max(200),
+const observedReviewCheck = z.strictObject({ nativeId: id, kind: z.enum(['check_run', 'commit_status']), name: z.string().min(1).max(200),
   nameTruncated: z.boolean(), status: z.enum(['failed', 'passed', 'pending', 'neutral']), conclusion: z.string().nullable(),
   logExcerpt: z.string().max(2000), logTruncated: z.boolean(), logUrl: z.string().url().max(4096).optional(), detailDigest: z.string().regex(/^[a-f0-9]{64}$/) })
 export const observedReviewChecks = z.strictObject({ repositoryId: id, headSha: sha, fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
