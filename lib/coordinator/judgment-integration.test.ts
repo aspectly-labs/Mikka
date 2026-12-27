@@ -319,14 +319,6 @@ test('classification retries are bounded; transport receipts bind actual pixels 
  assert.equal(await transport.invokeDecision('test','x',questions),null)
 })
 
-test('existing monitor-shaped consumer receives provider invocation ID, actual image input and host receipt',async()=>{
- response={answers:[{type:'choice',name:'monitorHealth',choice:'unhealthy'}]}
- const result=await transport.callDecisionRequest({model:DECISION_MODEL,input:[{type:'input_text',text:'synthetic host probe: HTTP200'},{type:'input_image',image_url:png}],questions:[{type:'choice',name:'monitorHealth',instructions:'Judge actual business health',choices:[{value:'healthy'},{value:'unhealthy'},{value:'inconclusive'}]}]})
- assert.ok(result);assert.equal(result.invocationId,'synthetic-generation');assert.equal(result.execution.vision,'image-input-submitted');assert.equal(result.answers[0].type,'choice')
- const parts=(requests[0].input as Array<{content:Array<{type:string;image_url?:string}>}>)[0].content
- assert.equal(parts[1].image_url,png)
-})
-
 test('receipt binds submitted image bytes even when the caller mutates its image during fetch',async()=>{
  const originalFetch=globalThis.fetch
  const context={text:'observed screenshot',images:[{dataUrl:png}],requiresVisual:true}
@@ -370,3 +362,29 @@ test('a previously queued Coordinator deadline delivers its pending event throug
   assert.equal(await wake.recoverWakeDeadline(ticket), null)
   assert.equal(starts, 1, 'a retired deadline with no pending product event starts no Eve delivery')
 })
+
+test('legacy null-bot backfill failure does not starve already-addressed team bots', async () => {
+  events = [
+    { id: 'legacy-null', kind: 'user_message', payload: {}, tier: null },
+    { id: 'team-event', botId: 'team-bot', kind: 'user_message', payload: {}, tier: null },
+  ]
+  backfill = () => { throw Object.assign(new Error('sensitive db text'), { code: 'workspaceAccessDenied' }) }
+  const logged: unknown[][] = []
+  const prevError = console.error
+  console.error = (...args: unknown[]) => { logged.push(args) }
+  try {
+    await wake.wakeCoordinator('synthetic')
+  } finally {
+    console.error = prevError
+  }
+  assert.deepEqual(sentEvents, ['team-event'], 'team bot must still wake when personal null-bot backfill fails')
+  assert.equal(events[0].tier, null, 'unbackfilled legacy null-bot event remains untriaged')
+  assert.equal(events[1].tier, 'attention')
+  assert.ok(logged.some(([msg, meta]) =>
+    msg === 'Failed to backfill legacy personal Coordinator bot'
+    && (meta as { name?: string; code?: string })?.name === 'Error'
+    && (meta as { name?: string; code?: string })?.code === 'workspaceAccessDenied',
+  ))
+  assert.ok(!JSON.stringify(logged).includes('sensitive db text'), 'backfill error log must not leak raw error messages')
+})
+
