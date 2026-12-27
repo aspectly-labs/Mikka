@@ -7,7 +7,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
 import { runtimeEnv } from '@/lib/env/server'
 
-export const SECRETS_KEY_VERSION = 1
+const SECRETS_KEY_VERSION = 1
 
 export class SecretsKeyMissingError extends Error {
   constructor() { super('Workspace secrets encryption is not configured'); this.name = 'SecretsKeyMissingError' }

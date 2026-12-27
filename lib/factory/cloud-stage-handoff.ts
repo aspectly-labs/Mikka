@@ -12,6 +12,7 @@ import type { agentRuns } from '../db/schema'
 import { factoryAutomaticRuntime } from './automatic-dispatch'
 import { admittedTaskCompute, allocatedTaskProvider } from '../cloud-computer/task-compute-provider'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
+import { withPoolTransaction } from '../db/pool-transaction'
 
 type Actor = { userId: string; workspaceId: string }
 
@@ -51,15 +52,13 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
       let archiveSource: { epoch: number; sandboxId: string } | undefined
       try {
         if (previousRunId) {
-          const client = await pool.connect()
-          try {
-            await client.query('BEGIN')
+          const retained = await withPoolTransaction(pool, async client => {
             const { rows: [current] } = await client.query<typeof agentRuns.$inferSelect>(`SELECT r.* FROM agent_runs r
               JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
               WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND b."workspaceId"=r."workspaceId"
                 AND r."issueId"=$4 AND r.status='queued' AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL FOR UPDATE OF r`,
             [runId, actor.userId, actor.workspaceId, handoff.run.issueId])
-            if (!current) { await client.query('ROLLBACK'); return false }
+            if (!current) return false
             await assertRunProjectResources(client, current)
             const destination = admittedTaskCompute(current.agentDefinition)?.sku
             if (destination && !current.retryOf && !current.questionContinuation) {
@@ -84,9 +83,9 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
             // Same-runtime retention keeps the original destination lock.
             // Archive capture commits its own source intent before provider I/O.
             if (!archiveSource) await withDatabaseClient(client, () => factoryAutomaticRuntime.park(pool, actor, previousRunId, runId, client))
-            await client.query('COMMIT')
-          } catch (error) { await client.query('ROLLBACK'); throw error }
-          finally { client.release() }
+            return true
+          })
+          if (!retained) return false
         }
       } catch (error) {
         if (isProjectExecutionRefusal(error)) throw error

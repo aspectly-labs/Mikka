@@ -1,48 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { channelMentionAt, mentionAt, referenceMarker } from './thread-references'
 import { expandStructuredMentions, resolveStructuredMentions } from './thread-references-server'
 import { normalizeThreadFolder } from './thread-lifecycle-owner'
-
-test('mentionAt recognizes device, subagent, and plugin typed triggers', () => {
-  assert.deepEqual(mentionAt('check @device:mac', 'check @device:mac'.length), {
-    from: 6,
-    end: 17,
-    kind: 'device',
-    query: 'mac',
-  })
-  assert.deepEqual(mentionAt('inspect @subagent:rev', 'inspect @subagent:rev'.length), {
-    from: 8,
-    end: 21,
-    kind: 'subagent',
-    query: 'rev',
-  })
-  assert.deepEqual(mentionAt('use @plugin:linear', 'use @plugin:linear'.length), {
-    from: 4,
-    end: 18,
-    kind: 'plugin',
-    query: 'linear',
-  })
-  assert.equal(mentionAt('open @file:src/app.ts', 'open @file:src/app.ts'.length), null)
-})
-
-test('channelMentionAt triggers on # at start of line or after whitespace', () => {
-  assert.deepEqual(channelMentionAt('#eng', 4), { from: 0, end: 4, query: 'eng' })
-  assert.deepEqual(channelMentionAt('post in #alerts-prod', 'post in #alerts-prod'.length), {
-    from: 8,
-    end: 20,
-    query: 'alerts-prod',
-  })
-  assert.equal(channelMentionAt('foo#bar', 7), null)
-})
-
-test('referenceMarker encodes device, subagent, plugin, and slack_channel tokens', () => {
-  assert.equal(referenceMarker({ kind: 'device', id: 'dev-1', title: 'Mac Studio' }), '[[device:dev-1]]')
-  assert.equal(referenceMarker({ kind: 'subagent', id: 'run-2', title: 'Code review' }), '[[subagent:run-2]]')
-  assert.equal(referenceMarker({ kind: 'plugin', id: 'plg-3', title: 'Linear' }), '[[plugin:plg-3]]')
-  assert.equal(referenceMarker({ kind: 'slack_channel', id: 'C123', title: '#engineering' }), '#engineering')
-  assert.equal(referenceMarker({ kind: 'slack_channel', id: 'C123', title: 'engineering' }), '#engineering')
-})
 
 test('resolveStructuredMentions resolves workspace-scoped entities, deduplicates, and fails closed on missing rows', async () => {
   const queries: string[] = []

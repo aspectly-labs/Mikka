@@ -576,8 +576,9 @@ export class Daemon {
         : this.verifier(),
       publisher: {
         snapshot: ({ worktree, repo, signal }) => snapshotTree(repo.path, worktree, undefined, signal),
-        publish: async ({ runId, worktree, repo, assignment, report, tree, githubEnvironment, signal }) =>
-          assignment.github?.branch && (assignment.github.token || assignment.mcp || githubEnvironment) ? agentPublishedReceipt({
+        publish: async ({ runId, worktree, repo, assignment, report, tree, githubEnvironment, signal }) => {
+          if (assignment.issueId === null) throw new Error('Task publication requires a task')
+          return assignment.github?.branch && (assignment.github.token || assignment.mcp || githubEnvironment) ? agentPublishedReceipt({
             runId, repoPath: repo.path, worktree, tree,
             github: { ...assignment.github, runToken: assignment.mcp?.token, issueId: assignment.issueId },
             awaitingCi: Boolean(assignment.github.subscribePr && report.awaitingCi),
@@ -605,7 +606,8 @@ export class Daemon {
                 note: decision.note,
               }
             })(),
-          }),
+          })
+        },
       },
     })
     // No session yet: resumed runs must see the socket open within the local grace.
@@ -1454,6 +1456,7 @@ export class Daemon {
     if (!options) return undefined
     return createLocalSubscriptionRunner({
       stateDir: this.paths.adapterState,
+      journal: this.journal,
       claude: options.claude,
       codex: options.codex,
     })
@@ -1829,7 +1832,7 @@ export class Daemon {
   private usesHostedWorkspace(assignment: RunAssignment): boolean {
     // File checks and delivery reports retain their registered isolated
     // workspace while read-only policy omits interactive desktop authority.
-    return Boolean(this.options.hostedSubscriptions &&
+    return Boolean(assignment.issueId !== null && this.options.hostedSubscriptions &&
       (assignment.computer || ((assignment.factoryCheck || assignment.factoryExecuteKind === 'deliverable') && assignment.policy?.readOnly)))
   }
 
@@ -1838,6 +1841,10 @@ export class Daemon {
     if (assignment.remoteUrl) {
       const { key } = normalizeRepository(assignment.remoteUrl, { allowFile: daemonTestMode(process.env) })
       return { ...settings, repoId: assignment.repoId, name: key.split('/').at(-1)!, path: this.repositories.pathFor(assignment.remoteUrl) }
+    }
+    if (assignment.issueId === null) return {
+      repoId: assignment.repoId, name: 'Workspace',
+      path: this.repositories.threadPath(assignment.deviceId, assignment.threadId),
     }
     if (this.usesHostedWorkspace(assignment) && settings) return settings
     throw new DaemonError(DAEMON_RPC_ERRORS.repoNotAllowed, 'Repository URL required; dispatch a new thread.')

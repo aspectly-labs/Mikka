@@ -2,7 +2,7 @@ import { queueTaskRun } from '@/lib/factory/queue-local'
 import { localExecutionHarnesses } from '@/lib/device-agents'
 import { issueVisibility } from '@/lib/issue-visibility'
 import 'server-only'
-import { createHash } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import { and, asc, desc, eq, gt, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
@@ -19,9 +19,9 @@ import { forgetNotes, rememberNote } from '@/lib/coordinator/context'
 import { editMemory } from '@/lib/coordinator/store'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
 import { db } from '@/lib/db'
-import { agentRuns, agents, coordinatorSessions, devices, issueMembers, issues, runChunks, teamIssuePromotions } from '@/lib/db/schema'
+import { agentRuns, agents, coordinatorSessions, devices, issues, runChunks, teamIssuePromotions } from '@/lib/db/schema'
 import { deviceIsOnline } from '@/lib/device-presence'
-import { readIssueMetadata } from '@/lib/issue-metadata'
+import { issueWithMetadata, readIssueMetadata } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { getIssue, saveIssue } from '@/app/actions/issues'
 import { updateIssueMetadata, type IssueMetadataPatch } from '@/app/actions/issue-metadata'
@@ -74,12 +74,6 @@ async function attempt<T>(fn: () => Promise<T>): Promise<T | Failure> {
     if (error instanceof AgentProfileAdmissionError) return { error: 'agentProfileUnavailable' }
     throw error
   }
-}
-
-/** A stable UUID for one tool call's team request. */
-function requestIdFor(userId: string, toolCallId: string) {
-  const hex = createHash('sha256').update(JSON.stringify(['create_issue:team', userId, toolCallId])).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
 /** Plain text as a TipTap document: one paragraph per line. */
@@ -155,7 +149,7 @@ export async function createIssue(userId: string, input: IssueChanges & { title:
       const created = await idempotentIssueMutation(userId, 'create_issue', toolCallId, parsed.data, mutate, taskEvent, chatRequest ? { ...chatRequest, teamId: teamId ?? parsed.data.teamId ?? null } : undefined,
         async id => issueResult(unwrap(await getIssue(id)).issue))
       if (!teamId) return created
-      const requestId = requestIdFor(userId, toolCallId)
+      const requestId = stableIdentity(JSON.stringify(['create_issue:team', userId, toolCallId])).id
       const [prior] = await db.select().from(teamIssuePromotions).where(eq(teamIssuePromotions.requestId, requestId)).limit(1)
       const issue = unwrap(await getIssue(created.id)).issue
       const attached = unwrap(await (await import('@/lib/team-issue-promotion')).promoteExistingIssueForUser(userId, {
@@ -195,15 +189,15 @@ export async function searchIssues(userId: string, input: { query: string; statu
   if (!taskReaderScope(userId).workspaceId) throw new ActionFailureError('workspaceAccessDenied')
   const pattern = `%${input.query.replace(/[\\%_]/g, char => `\\${char}`)}%`
   const rows = await db.selectDistinct({ id: issues.id, title: issues.title, status: issues.status, priority: issues.priority, content: issueAttrsContent, updatedAt: issues.updatedAt })
-    .from(issues).leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
+    .from(issues)
     .where(and(
       (await issueVisibility(userId)).predicate,
       or(sql`${issues.title} ilike ${pattern}`, sql`${issues.content}::text ilike ${pattern}`),
       input.status ? eq(issues.status, input.status) : undefined,
     ))
     .orderBy(desc(issues.updatedAt)).limit(50)
-  return rows.filter(row => !readIssueMetadata(row.content).deletedAt).slice(0, 25).map(({ content, updatedAt, ...row }) => ({
-    ...row, number: readIssueMetadata(content).number ?? null, updatedAt: updatedAt.toISOString(),
+  return rows.map(issueWithMetadata).filter(row => !row.metadata.deletedAt).slice(0, 25).map(({ content: _content, metadata, updatedAt, ...row }) => ({
+    ...row, number: metadata.number ?? null, updatedAt: updatedAt.toISOString(),
   }))
 }
 

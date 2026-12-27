@@ -6,7 +6,7 @@ import { z } from 'zod'
  * microseconds since the epoch, Postgres's own precision, so ties and
  * sub-millisecond neighbours are never skipped or repeated.
  */
-export const ACTIVITY_FILTERS = ['all', 'accounts', 'reminders'] as const
+const ACTIVITY_FILTERS = ['all', 'accounts', 'reminders'] as const
 export type ActivityFilter = (typeof ACTIVITY_FILTERS)[number]
 export const ACTIVITY_PAGE_DEFAULT = 30
 export const ACTIVITY_PAGE_MAX = 100
@@ -33,7 +33,10 @@ export function decodeActivityCursor(cursor: string): ActivityPosition | null {
   try {
     const parsed = positionSchema.safeParse(JSON.parse(Buffer.from(cursor, 'base64url').toString('utf8')))
     return parsed.success ? parsed.data : null
-  } catch { return null }
+  } catch {
+    // boundary-fallback: untrusted base64url cursor may contain invalid JSON; null signals caller to reject cursor
+    return null
+  }
 }
 
 const inputSchema = z.object({

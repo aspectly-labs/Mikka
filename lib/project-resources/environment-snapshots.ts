@@ -33,6 +33,7 @@ function configuredProvider() {
   try {
     return Boolean(environmentSnapshotApiKey())
   } catch {
+    // boundary-fallback: missing E2B snapshot provider credentials disable snapshots instead of crashing reads
     return false
   }
 }
@@ -72,7 +73,10 @@ async function hasRepositoryAccess(
   for (let index = 0; index < keys.length; index += 4) {
     const allowed = await Promise.all(
       keys.slice(index, index + 4).map(async (key) => {
-        const access = await githubRepositoryReadCredential(owner, key).catch(() => null)
+        const access = await githubRepositoryReadCredential(owner, key).catch(() => {
+          // boundary-fallback: revoked or inaccessible GitHub repository credential denies snapshot reuse (fail closed)
+          return null
+        })
         return access !== null && (!ids || access.repository.id === ids[key])
       }),
     )
@@ -274,7 +278,10 @@ export async function readyEnvironmentSnapshot(input: Omit<SnapshotSeed, 'templa
     // task while the same bounded build reservation warms the provider cache.
     if (environment.repositories.some(repo => repo.clone === 'start')) {
       const cacheInput = { workspaceId: input.workspaceId, environmentId: input.environmentId, templateKind: kind }
-      await requestEnvironmentSnapshot(input.userId, cacheInput, 'save').catch(() => undefined)
+      await requestEnvironmentSnapshot(input.userId, cacheInput, 'save').catch(() => {
+        // boundary-fallback: opportunistic background cache warmup must not block task provisioning on cache miss
+        return undefined
+      })
     }
     return null
   }

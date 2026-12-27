@@ -9,7 +9,8 @@
     "managed": "Instance-level sleep configured (sleepAfter); the Cloudflare application object stays deployed and is woken by its Worker/Durable Object.",
     "retire-under-#1954": "Retained per-release residue that no current serving route requires; retirement is executed only by the release owner under #1954.",
     "always-on-tracked": "Known always-on compute with an owning follow-up issue; must not expand beyond the tracked declarations.",
-    "event-infra": "Workers, Durable Objects, Queues, R2 and Neon: managed event or persistence services, exempt from container residency rules."
+    "event-infra": "Workers, Durable Objects, Queues, R2 and Neon: managed event or persistence services, exempt from container residency rules.",
+    "retired": "Historical compute target that has been retired and is no longer a valid staging or production target."
   },
   "declarations": [
     {
@@ -62,9 +63,9 @@
       "alwaysOnEvidence": "cloudflare/eve-runtime/src/index.mjs",
       "evidence": [
         "cloudflare/eve-runtime/src/index.mjs: onActivityExpired(){} and onStop() restarts the container while the stored state is not stopped",
-        "No mikka-eve-* application appeared in the 2026-11-21 inventory; this is the in-flight CF candidate (see PR #3068), production Eve is the Oracle VM"
+        "No mikka-eve-* application appeared in the 2026-11-21 baseline snapshot; Eve production cut over to Cloudflare Containers and the legacy Oracle VM was retired on 2026-11-26"
       ],
-      "notes": "PostgreSQL queue consumer keeps the container alive by code; #3078 adds the event-driven wake path before this may run always-on in production."
+      "notes": "Production Eve runs on Cloudflare Containers (fixed-name rolling rollout). #3078 tracks event-driven wake convergence for EveRuntime."
     },
     {
       "source": "cloudflare/api/ingress/config.mjs",
@@ -113,17 +114,17 @@
     }
   ],
   "oracle": {
-    "mode": "always-on-tracked",
+    "mode": "retired",
+    "retiredAt": "2026-11-26",
     "ownerIssue": 3078,
     "retirementIssue": 1954,
     "containers": [
-      { "name": "mikka-eve-prod", "role": "production Eve (PostgreSQL workflow queue consumer)", "observedIdle": "0.00% CPU, ~288MiB RSS, ~20s queue poll" },
-      { "name": "mikka-eve-staging", "role": "staging Eve", "observedIdle": "0.00% CPU, ~186MiB RSS" }
+      { "name": "mikka-eve-prod", "role": "historical pre-cutover Oracle Eve container (retired 2026-11-26)", "observedIdle": "0.00% CPU, ~288MiB RSS, ~20s queue poll" },
+      { "name": "mikka-eve-staging", "role": "historical pre-cutover Oracle staging Eve container (retired 2026-11-26)", "observedIdle": "0.00% CPU, ~186MiB RSS" }
     ],
-    "tunnel": "cloudflared -> dify/pdf.nebula-spaces.com behind mikka-eve-relay-prod",
     "evidence": [
-      "baseline-2026-11-21.json oracle section",
-      "API deliveries to Eve (MIKKA_EVE_ORIGIN) have no wake path; #3078 owns the durable queue / ensure-Eve step"
+      "baseline-2026-11-21.json oracle section (historical capture prior to Cloudflare Eve cutover)",
+      "Oracle VM (/opt/eve) and mikka-eve-relay-* Workers were retired on 2026-11-26; Eve production is Cloudflare-hosted"
     ]
   },
   "exempt": {

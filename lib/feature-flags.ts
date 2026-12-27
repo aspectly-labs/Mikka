@@ -12,18 +12,7 @@ export const upcomingFeatures = {
   teamSettings: { key: 'mikka-upcoming-team-settings', implemented: false },
 } as const satisfies Record<string, { key: string; implemented: boolean }>
 
-export type UpcomingFeature = keyof typeof upcomingFeatures
-
-export function featureAvailability(feature: UpcomingFeature, remoteValue: boolean | string | undefined) {
-  const capability = upcomingFeatures[feature]
-  return {
-    enabled: capability.implemented && remoteValue === true,
-    key: capability.key,
-    reason: remoteValue === true && !capability.implemented
-      ? 'FeatureCopy.c_7a3f5896'
-      : 'FeatureCopy.c_3760dbb0',
-  }
-}
+type UpcomingFeature = keyof typeof upcomingFeatures
 
 /** Built features held back by a PostHog flag until what they depend on is live. */
 export interface GatedFeatureDefinition {
@@ -43,10 +32,10 @@ export const gatedFeatures = {
   memory: { key: 'mikka-memory' },
 } as const satisfies Record<string, GatedFeatureDefinition>
 
-export type GatedFeature = keyof typeof gatedFeatures
+type GatedFeature = keyof typeof gatedFeatures
 
 /** A staged rollout of a risky change (mikka-hosted-ui/docs/design/decisions/2026-11-27-0330-staged-rollout-release-flags.md). */
-export interface ReleaseFlagDefinition {
+interface ReleaseFlagDefinition {
   /** Who widens the stages and deletes the flag. */
   owner: string
   /** The risky change the flag guards. */
@@ -69,7 +58,7 @@ export interface ReleaseFlagDefinition {
  */
 export const releaseFlags = {} as const satisfies Record<string, ReleaseFlagDefinition>
 
-export type ReleaseFlag = keyof typeof releaseFlags
+type ReleaseFlag = keyof typeof releaseFlags
 
 export const taskProviderFlag = 'mikka-task-provider'
 export type TaskProviderFlagVariant = 'cloudflare' | 'e2b'
@@ -144,12 +133,8 @@ export const killSwitches = {
 } as const
 
 /**
- * Every flag a client reads to decide what the UI shows. The web asks PostHog
- * for them in the browser; the desktop renderer, whose CSP has no PostHog
- * origin, gets them in its bootstrap, evaluated on the server for the same
- * person (lib/desktop-rpc/features.ts) and read through the same
- * `postHogFlag` (lib/analytics/posthog.ts). A flag a client reads must be listed
- * here; nothing else is sent. Security and billing decisions stay on the server.
+ * Only these flags may enter the desktop bootstrap. The server evaluates them
+ * for the signed-in account. Security and billing decisions stay on the server.
  */
 export const CLIENT_FLAG_KEYS: readonly FlagKey[] = [
   ...Object.values(upcomingFeatures).map(feature => feature.key),
@@ -169,8 +154,8 @@ export function releaseFlagEnabled(key: ReleaseFlag, remoteValue: boolean | stri
 }
 
 /**
- * Every PostHog flag key a registry declares. Flag reads (postHogFlag,
- * serverFlagEnabled, productionFlagDefault) take only these, so an undeclared
+ * Every declared PostHog flag key. The server readers
+ * serverFlagEnabled and productionFlagDefault take only these, so an undeclared
  * key fails `pnpm typecheck`; scripts/feature-flags-policy.mjs is the backstop.
  */
 export type FlagKey =

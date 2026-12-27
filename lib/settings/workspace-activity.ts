@@ -6,7 +6,7 @@ import { withTaskWorkspace } from '@/lib/task-workspace'
 import { readGovernanceLease } from '@/lib/governance/lease'
 import { GovernanceError } from '@/lib/governance/errors'
 import { usageRange } from '@/lib/governance/usage'
-import { isRunChainRootSql } from '@/lib/run-chain'
+import { isThreadRootSql } from '@/lib/threads/history-sql'
 import { countWorkspaceMergedPulls } from '@/lib/github/user-access'
 import type { EnterpriseReader } from '@/lib/enterprise/principal'
 import { threadCostsPending, type WorkspaceContributionDay, type WorkspaceSettingsActivity } from './device-activity-contract'
@@ -76,7 +76,7 @@ export async function readWorkspaceSettingsActivity(reader: EnterpriseReader, wo
         SELECT to_char(r."createdAt" AT TIME ZONE 'UTC','YYYY-MM-DD'),r."userId",0,0,1
         FROM agent_runs r
         WHERE r."workspaceId"=$1 AND r."userId"=ANY($2::text[])
-          AND r.kind<>'group_chat' AND r."createdAt">=$3 AND r."createdAt"<$4 AND ${isRunChainRootSql('r')}
+          AND r.kind<>'group_chat' AND r."createdAt">=$3 AND r."createdAt"<$4 AND ${isThreadRootSql('r')}
           AND (r."issueId" IS NULL OR r."issueId" IN (SELECT id FROM visible_tasks))
       )
       SELECT day,member AS "memberId",sum(tasks)::int AS "completedTasks",sum(pulls)::int AS "mergedPullRequests",sum(threads)::int AS threads

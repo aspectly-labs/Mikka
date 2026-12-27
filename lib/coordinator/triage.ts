@@ -42,14 +42,3 @@ export function triageQuestions(_event: TriageEvent): [DecisionQuestion & { type
 export function tierFromDecision(answer: DecisionAnswer | undefined): CoordinatorEventTier | null {
   return answer?.type === 'choice' && ['attention','result','background'].includes(answer.choice) ? answer.choice as CoordinatorEventTier : null
 }
-export function eventsForInbox<T extends { createdAt: Date }>(waking: readonly T[], background: readonly T[], limit: number): T[] {
-  return [...waking.slice(0, limit), ...background.slice(0, Math.max(0, limit - waking.length))]
-    .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
-}
-
-/** A machine-selected task request gets its own turn; do not blend two requests. */
-export function isolateTaskRequest<T extends { kind: string; payload: Record<string, unknown> }>(waking: readonly T[]): T[] {
-  const index = waking.findIndex(event => event.kind === 'user_message' && event.payload.taskDestination !== undefined)
-  if (index < 0) return [...waking]
-  return index === 0 ? waking.slice(0, 1) : waking.slice(0, index)
-}

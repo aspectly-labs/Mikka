@@ -10,7 +10,7 @@ import { DEFAULT_POSTHOG_API_HOST } from '@/lib/env'
 import type { RuntimeConfigEnvironment } from './schema'
 
 export const RUNTIME_CONFIG_DISTINCT_ID = 'mikka-deployment'
-export const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 2_000
+const DEFAULT_RUNTIME_CONFIG_TIMEOUT_MS = 2_000
 
 export interface RuntimeConfigAdapter {
   readonly name: string
@@ -27,11 +27,6 @@ export interface PostHogRuntimeConfigAdapterOptions {
   distinctId?: string
   fetcher?: typeof fetch
   timeoutMs?: number
-}
-
-export interface KeyValueRuntimeConfigAdapterOptions {
-  name?: string
-  read: (keys: readonly string[]) => Promise<Record<string, unknown> | null>
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -76,9 +71,9 @@ export function createPostHogRuntimeConfigAdapter(
       if (!fetcher) return null
 
       const effectiveTimeoutMs = timeoutMs ?? defaultTimeoutMs
-      let response: Response
+      let result: unknown
       try {
-        response = await fetcher(`${apiHost}/flags?v=2`, {
+        const response = await fetcher(`${apiHost}/flags?v=2`, {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
@@ -95,14 +90,7 @@ export function createPostHogRuntimeConfigAdapter(
           redirect: 'manual',
           signal: AbortSignal.timeout(effectiveTimeoutMs),
         })
-      } catch {
-        return null
-      }
-
-      if (!response.ok) return null
-
-      let result: unknown
-      try {
+        if (!response.ok) return null
         result = await response.json()
       } catch {
         return null
@@ -112,24 +100,22 @@ export function createPostHogRuntimeConfigAdapter(
       if (result.errorsWhileComputingFlags !== false) return null
       if (Array.isArray(result.quotaLimited) && result.quotaLimited.includes('feature_flags')) return null
 
-      if (result.flags !== undefined && !isRecord(result.flags)) return null
-      if (result.flagPayloads !== undefined && !isRecord(result.flagPayloads)) return null
-
-      const flagsRecord = isRecord(result.flags) ? result.flags : null
-      const flagPayloadsRecord = isRecord(result.flagPayloads) ? result.flagPayloads : null
-      if (!flagsRecord && !flagPayloadsRecord) return null
+      const { flags: flagsRecord, flagPayloads } = result
+      if (flagsRecord !== undefined && !isRecord(flagsRecord)) return null
+      if (flagPayloads !== undefined && !isRecord(flagPayloads)) return null
+      if (!flagsRecord && !flagPayloads) return null
 
       const payloads: Record<string, unknown> = {}
       for (const flag of flags) {
-        const flagEntry = flagsRecord && isRecord(flagsRecord[flag]) ? flagsRecord[flag] : undefined
+        const entry = flagsRecord?.[flag]
+        const flagEntry = isRecord(entry) ? entry : undefined
         if (flagEntry?.enabled === false) continue
 
-        const metadata = flagEntry && isRecord(flagEntry.metadata) ? flagEntry.metadata : undefined
-        const rawPayload = metadata && Object.hasOwn(metadata, 'payload') && metadata.payload !== undefined
-          ? metadata.payload
-          : flagPayloadsRecord && Object.hasOwn(flagPayloadsRecord, flag) && flagPayloadsRecord[flag] !== undefined
-            ? flagPayloadsRecord[flag]
-            : undefined
+        const metadata = flagEntry?.metadata
+        let rawPayload = isRecord(metadata) && Object.hasOwn(metadata, 'payload') ? metadata.payload : undefined
+        if (rawPayload === undefined && flagPayloads && Object.hasOwn(flagPayloads, flag)) {
+          rawPayload = flagPayloads[flag]
+        }
 
         if (rawPayload === undefined) continue
         const decoded = parseRuntimeConfigJson(rawPayload)
@@ -137,86 +123,6 @@ export function createPostHogRuntimeConfigAdapter(
       }
 
       return payloads
-    },
-  }
-}
-
-/**
- * Pluggable key-value adapter backed by a database table, Cloudflare KV, or
- * custom async reader. JSON string values are parsed safely.
- */
-export function createKeyValueRuntimeConfigAdapter(
-  options: KeyValueRuntimeConfigAdapterOptions,
-): RuntimeConfigAdapter {
-  const name = options.name?.trim() || 'key-value'
-  return {
-    name,
-    async fetchPayloads({ flags }) {
-      if (flags.length === 0) return {}
-      let raw: Record<string, unknown> | null
-      try {
-        raw = await options.read(flags)
-      } catch {
-        return null
-      }
-      if (!raw || !isRecord(raw)) return null
-
-      const payloads: Record<string, unknown> = {}
-      for (const flag of flags) {
-        if (!Object.hasOwn(raw, flag) || raw[flag] === undefined) continue
-        const decoded = parseRuntimeConfigJson(raw[flag])
-        if (decoded.ok) payloads[flag] = decoded.value
-      }
-      return payloads
-    },
-  }
-}
-
-/**
- * Merges multiple adapters in precedence order: earlier adapters win per key,
- * falling through when an earlier adapter fails (`null`), omits a key, or
- * returns `null` for that key. Returns `null` when every adapter fails.
- */
-export function createCompositeRuntimeConfigAdapter(
-  adapters: readonly RuntimeConfigAdapter[],
-): RuntimeConfigAdapter {
-  const name = adapters.length > 0
-    ? `composite(${adapters.map(adapter => adapter.name).join(',')})`
-    : 'composite'
-
-  return {
-    name,
-    async fetchPayloads(input) {
-      if (adapters.length === 0) return null
-      if (input.flags.length === 0) return {}
-
-      const results = await Promise.all(
-        adapters.map(async adapter => {
-          try {
-            return await adapter.fetchPayloads(input)
-          } catch {
-            return null
-          }
-        }),
-      )
-
-      let anySucceeded = false
-      const merged: Record<string, unknown> = {}
-
-      for (const result of results) {
-        if (!result || !isRecord(result)) continue
-        anySucceeded = true
-        for (const flag of input.flags) {
-          if (!Object.hasOwn(result, flag) || result[flag] === undefined) continue
-          if (!Object.hasOwn(merged, flag)) {
-            merged[flag] = result[flag]
-          } else if (merged[flag] === null && result[flag] !== null) {
-            merged[flag] = result[flag]
-          }
-        }
-      }
-
-      return anySucceeded ? merged : null
     },
   }
 }

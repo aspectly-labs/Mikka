@@ -210,6 +210,9 @@ test('real PG: computer changes publish committed owner state without heartbeat 
       const client = await database.connect()
       try { await client.query('BEGIN'); await computerChanged(client, database, botId); await client.query('COMMIT') } finally { client.release() }
       await drain(); assert.equal(received.length, 0)
+      assert.deepEqual(await computerLiveTargets(database, database, { workspaceId: actor.workspaceId }), [{
+        scope: { ownerId: peer.userId, workspaceId: actor.workspaceId }, events: [{ kind: 'computer_state', id: peerBot }],
+      }], 'a workspace-wide notification reaches the remaining member only for their own Bot')
       const otherTarget = await computerLiveTargets(database, database, { ownerId: actor.userId, workspaceId: other.workspaceId })
       assert.equal(otherTarget.length, 1); assert.deepEqual(otherTarget[0].events, [{ kind: 'computer_state', id: otherBot }])
     })

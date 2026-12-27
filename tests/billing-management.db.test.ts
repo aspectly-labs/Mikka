@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
-import { dbUrl, seedAgent, seedIssue, seedProject, seedRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedProject, seedRun, seedWorkRun, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import type { BillingManagementView } from '../lib/billing/management-contract'
 import type { OveragePolicyView } from '../lib/billing/contract'
 
@@ -158,20 +158,23 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
     const threadIds: string[] = []
     t.after(async () => {
       await pool.query('delete from billing_resource_budgets where "workspaceId"=any($1::uuid[]) and "scopeId"=any($2::text[])', [ids, threadIds])
-      await pool.query('delete from agent_runs where id=any($1::uuid[])', [threadIds])
+      await pool.query(`with removed as (delete from agent_runs where id=any($1::uuid[]) returning thread_id)
+        delete from threads where id in (select thread_id from removed)`, [threadIds])
       await pool.query('delete from issues where id=any($1::uuid[])', [[visibleTask, hiddenTask, deletedTask]])
     })
     await pool.query("update resource_access_policies set visibility='private' where kind='task' and id=$1", [hiddenTask])
     await pool.query(`update issues set title='Private task fallback',content='{"type":"doc","attrs":{"mikka":{"deletedAt":"2026-01-01T00:00:00Z"}}}' where id=$1`, [deletedTask])
 
     const thread = async (name: string | null, input: Partial<Parameters<typeof seedRun>[1]> = {}) => {
-      const id = await seedRun(pool, { userId: owner, agentId: ownAgent, workspaceId: first.id, ...input })
+      const id = await seedWorkRun(pool, { userId: owner, agentId: ownAgent, workspaceId: first.id, ...input })
       threadIds.push(id)
       await pool.query(`update agent_runs set title=$2,"titleSource"=$3,prompt='Private prompt fallback' where id=$1`,
         [id, name, name === null ? null : 'manual'])
       return id
     }
-    const owned = await thread('Owned budget thread'), linked = await thread('Linked budget thread', { issueId: visibleTask })
+    const bound = randomUUID()
+    await pool.query('insert into threads(id,workspace_id,owner_id) values($1,$2,$3)', [bound, first.id, owner])
+    const owned = await thread('Owned budget thread', { threadId: bound }), linked = await thread('Linked budget thread', { issueId: visibleTask })
     const fork = await thread('Fork budget thread'), side = await thread('Side budget thread')
     const unsaved = await thread('Unsaved thread'), runBudget = await thread('Run budget only')
     const peer = await thread('Peer thread', { userId: member, agentId: peerAgent })
@@ -181,7 +184,7 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
     const titleless = await thread(null, { issueId: visibleTask })
     const deleted = await thread('Deleted thread'), quarantined = await thread('Quarantined thread')
     const group = await thread('Group chat'), child = await thread('Subagent')
-    const unclassifiedChild = await thread('Child without a relation'), continuation = await thread('Continuation')
+    const unclassifiedChild = await thread('Child without a relation'), continuation = await thread('Continuation', { threadId: bound })
     await pool.query(`update agent_runs set "parentRunId"=$1,"threadRelation"='fork' where id=$2`, [owned, fork])
     await pool.query(`update agent_runs set "parentRunId"=$1,"threadRelation"='side' where id=$2`, [owned, side])
     await pool.query(`update agent_runs set "parentRunId"=$1,"threadRelation"='subagent' where id=$2`, [owned, child])
@@ -208,10 +211,8 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
     })
     assert.equal((await post(budget('thread', owned, 20))).status, 200)
     const { resourceBudgetAdmission, readResourceBudgets } = await import('../lib/billing/resource-budgets')
-    const bound = randomUUID(), calls = [randomUUID(), randomUUID()]
-    await pool.query('insert into threads(id,workspace_id,owner_id) values($1,$2,$3)', [bound, first.id, owner])
+    const calls = [randomUUID(), randomUUID()]
     try {
-      await pool.query('update agent_runs set thread_id=$1 where id=$2', [bound, continuation])
       await pool.query(`insert into hosted_usage (id,"workspaceId",model,state,"usageThreadId","costMicroUsd")
         values ($1,$3,'fixture','settled',$4,100000),($2,$3,'fixture','settled',$5,100000)`,
       [...calls, first.id, owned, bound])
@@ -232,7 +233,6 @@ test('billing management HTTP preserves independent tenants, owners and immutabl
       assert.equal(await resourceBudgetAdmission(pool, first.id, separate, 1), true)
     } finally {
       await pool.query('delete from hosted_usage where id=any($1::text[])', [calls])
-      await pool.query('delete from threads where id=$1', [bound])
     }
     assert.equal((await post(budget('run', runBudget, 20))).status, 200)
     assert.equal((await post({ ...budget('thread', sibling, 20), workspaceId: second.id }, second.id)).status, 200)
