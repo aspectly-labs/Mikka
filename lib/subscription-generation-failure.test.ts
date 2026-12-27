@@ -61,10 +61,24 @@ test('the real AI SDK stream retains the fixed worker refusal without exposing u
   const connection = { id: access.connection!.id, ownerId: use.ownerId, workspaceId: use.workspaceId, provider: 'claude', state: 'connected', epoch: '1', quota: access.connection!.quota }
   const repository = { binding: async () => binding, connection: async () => connection, scope: () => ({}) } as unknown as SubscriptionService['repository']
   const sdkError = new APICallError({ message: 'fixture-private-provider-text', url: 'https://fixture.invalid/private', requestBodyValues: { secret: 'fixture-private-input' }, responseBody: 'fixture-private-body', responseHeaders: { authorization: 'fixture-private-header' }, statusCode: 503, cause: Object.assign(new Error('fixture-private-cause'), { code: 'ECONNRESET' }) })
-  for (const [source, expected] of [[new WorkerRefusal('subscription_rate_limited'), 'subscription_rate_limited'], [new Error('fixture-private-provider-text'), 'subscription_generation_failed'], [sdkError, 'subscription_generation_failed']] as const) {
+  const frame = (code: string) => {
+    const error = { type: 'mikka_subscription_failure', code, message: 'fixture-private-message' }
+    return new TextEncoder().encode('data: ' + JSON.stringify({ error }) + '\n\n')
+  }
+  for (const [source, expected] of [
+    [new WorkerRefusal('subscription_rate_limited'), 'subscription_rate_limited'],
+    [new Error('fixture-private-provider-text'), 'subscription_generation_failed'],
+    [sdkError, 'subscription_generation_failed'],
+    [frame('provider_access_denied'), 'provider_access_denied'],
+    [frame('fixture-private-code'), 'subscription_generation_failed'],
+  ] as const) {
     const logStart = logs.length
-    const worker = { forUse() { return this }, stream: () => new ReadableStream({ start(controller) { controller.error(source) } }) } as unknown as ReturnType<SubscriptionService['worker']>
-    const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => {}, undefined, undefined, fixtureSubscriptionChat(worker))
+    const worker = { stream: () => new ReadableStream<Uint8Array>({ start(controller) {
+      if (source instanceof Uint8Array) { controller.enqueue(source); controller.close() }
+      else controller.error(source)
+    } }) }
+    const service = new SubscriptionService(repository, () => { throw new Error('unexpected probe') }, { ready: () => true, nativeIsolation: 'none' },
+      undefined, async () => {}, async () => {}, undefined, undefined, fixtureSubscriptionChat(worker))
     const model = await service.model(use)
     assert.equal(model.specificationVersion, 'v4')
     const response = await model.doStream({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'fixture' }] }] })
@@ -72,6 +86,7 @@ test('the real AI SDK stream retains the fixed worker refusal without exposing u
     for await (const part of response.stream) if (part.type === 'error') errors.push(part.error)
     assert.equal(errors.length, 1)
     assert.equal((errors[0] as Error).message, expected)
+    if (source instanceof Uint8Array) assert.ok(logs.slice(logStart).some(line => JSON.parse(line).stage === 'stream_part'))
     if (source === sdkError) {
       const diagnostic = logs.slice(logStart).map(line => JSON.parse(line)).find(line => line.stage === 'stream')
       assert.ok(diagnostic, 'the actual SDK error must retain a stream diagnostic')
