@@ -171,14 +171,6 @@ export const pollingAllowlist = {
     "bounded deploy-time release-status checks for an explicit gateway deployment, not an idle app reader",
     1,
   ),
-  "scripts/ops/group-factory-acceptance.mjs": harness(
-    "bounded acceptance checks for explicitly created factory tasks, reports and stop outcome",
-    5,
-  ),
-  "scripts/ops/group-production-acceptance.mjs": harness(
-    "bounded production acceptance waits for its explicitly created group conversation result",
-    1,
-  ),
   "scripts/ops/posthog-export-evidence.mjs": external(
     "bounded wait for an explicit third-party PostHog export job to finish",
     1,

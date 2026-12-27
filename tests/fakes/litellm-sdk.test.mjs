@@ -25,7 +25,7 @@ test('the production LiteLLM client preserves streamed and nonstreamed billing r
   assert.equal(await streamed.text, 'Local model: streamed receipt')
   assert.equal(liteLLMCost(await streamed.providerMetadata), 1234)
   assert.equal((await streamed.usage).inputTokens, 11)
-  const ownKey = createLiteLLMModel('deepseek-flash', { credential: { provider: 'openai', modelId: 'deepseek-flash', apiKey: FAKE_MODEL_KEY, baseUrl: 'https://never-contacted.invalid/v1' } })
+  const ownKey = createLiteLLMModel('fixture-account', { credential: { provider: 'openai', modelId: 'fixture-account', apiKey: FAKE_MODEL_KEY, baseUrl: 'https://never-contacted.invalid/v1' } })
   assert.equal((await generateText({ model: ownKey, prompt: '/echo placeholder BYOK', maxRetries: 0 })).text, 'Local model: placeholder BYOK')
   await assert.rejects(generateText({ model, prompt: 'unregistered request', maxRetries: 0 }), error => error.statusCode === 422)
 })

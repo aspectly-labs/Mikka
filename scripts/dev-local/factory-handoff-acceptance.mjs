@@ -7,7 +7,6 @@ import { createHash, randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve, sep } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { assertFlashTestModel } from '../test-model-policy.mjs'
 import { ownedDaemonGroups, processTable, suspendOwnedDaemon } from './daemon-fault.mjs'
 
 const ended = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
@@ -70,7 +69,7 @@ export function assertAutomaticRecoverySource(original, deviceId) {
   assert.equal(admission.deviceId, deviceId)
   assert.ok(admission.requestEventId == null, 'A host-bound destination cannot be used to prove automatic handoff')
   assert.equal(original.agentDefinition.harness, 'claude_code')
-  assertFlashTestModel(original.agentDefinition.model)
+  assert.ok(original.agentDefinition.model)
 }
 
 /** Both fault scenarios begin with only A available. B is approved/started
@@ -105,7 +104,7 @@ export function assertHandoffEvidence({ original, retry, task, receipt, ownerId,
   assert.equal(retry.deviceId, deviceB)
   assert.notEqual(retry.deviceId, original.deviceId)
   assert.ok(retry.startedAt && retry.sessionId, 'B must actually start a native execution')
-  assertFlashTestModel(retry.agentDefinition?.model)
+  assert.equal(retry.agentDefinition?.model, original.agentDefinition.model)
   const before = original.agentDefinition?.executionIdentity
   const after = retry.agentDefinition?.executionIdentity
   assert.ok(before && after, 'Both executions must carry their frozen identity')
