@@ -322,19 +322,19 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     await failsWith(quota.retryQuotaPausedRun(p.id, retryRunId), 'runNotActive')
   })
 
-  await t.test('conflicting frozen routing pauses automatic fallback and refuses manual key continuation', async () => {
+  await t.test('a paused historical run with conflicting routing cannot switch to the new key', async () => {
     const p = await person('quota-frozen-routing')
     await subscribe(p)
     const runId = await running(p, 'claude_code')
+    await quotaEnd(p, runId, resetsAt)
     await addKey(p.id, 'anthropic', ['subscription-model'])
     const { agentDefinition } = await row(runId)
     agentDefinition.modelDispatch = { mode: 'preference', ...agentDefinition.modelDispatch, routing: { version: 2, model: 'other-model', harness: 'claude_code', tier: 'light', required: 'light', reason: 'difficulty_fit' } }
     agentDefinition.definitionDigest = workerDefinitionDigest(agentDefinition)
     await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [runId, JSON.stringify(agentDefinition)])
-    await quotaEnd(p, runId, resetsAt)
     const paused = await row(runId)
     assert.equal(paused.status, 'paused')
-    assert.equal((await events(runId))[0].payload.why, 'noApiKey')
+    assert.equal((await quota.planQuotaExhausted(pool, paused))?.why, 'noApiKey')
     assert.equal(await quota.quotaKeyReady(pool, paused), false)
     await failsWith(quota.resumeQuotaPausedRunOnApiKey(p.id, runId), 'apiKeyNotFound')
     assert.deepEqual(await row(runId), paused)

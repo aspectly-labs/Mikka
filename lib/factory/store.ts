@@ -394,9 +394,12 @@ async function applyAdoptRetryChange(
   const providerRetry = prior.stopReason === "provider_failure" && prior.status === "failed";
   const quotaRetry = prior.stopReason === "quota_exhausted" && ["failed", "paused"].includes(prior.status);
   if ((providerRetry || quotaRetry) && await candidateRecheckRound(tx, task)) fail('factoryRunMismatch');
-  const expected = quotaRetry && retry.agentDefinition?.apiKey && prior.agentDefinition
-    ? apiKeyWorkerDefinition(prior.agentDefinition, retry.prompt, retry.agentDefinition.apiKey)
-    : prior.agentDefinition;
+  let expected = prior.agentDefinition;
+  if (quotaRetry && retry.agentDefinition?.apiKey && expected) {
+    const routing = expected.modelDispatch?.routing;
+    if (routing && routing.model !== retry.agentDefinition.apiKey.model) fail("factoryRunMismatch");
+    expected = apiKeyWorkerDefinition(expected, retry.prompt, retry.agentDefinition.apiKey);
+  }
   if (
     (!providerRetry && !quotaRetry && (prior.stopReason !== "device_lost" || prior.status !== "failed")) ||
     (task.stage === "monitor" && (!providerRetry || retry.deviceId !== prior.deviceId || retry.deviceRepoId !== prior.deviceRepoId)) ||
