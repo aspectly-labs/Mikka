@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2355,
-    "totalProductionLines": 216569
+    "filesScanned": 2356,
+    "totalProductionLines": 216324
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -18,7 +18,6 @@
     "lib/factory/monitor.ts": 570,
     "lib/factory/questions/store.ts": 1069,
     "lib/factory/store.ts": 1474,
-    "lib/model-api-keys.ts": 843,
     "lib/primitives/define-route.ts": 1073,
     "lib/primitives/error-contract.ts": 1454,
     "lib/run-provider-fallback.ts": 496,
@@ -367,7 +366,6 @@
     "lib/link-preview.ts": 2,
     "lib/live/home-scope-proof.ts": 1,
     "lib/live/notify.ts": 3,
-    "lib/model-api-keys.ts": 1,
     "lib/model-order-candidates.ts": 1,
     "lib/model-order-mutations.ts": 1,
     "lib/model-order.ts": 1,

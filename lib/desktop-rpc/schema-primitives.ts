@@ -28,7 +28,7 @@ import { taskDestinationSchema } from '@/lib/task-destination'
 import { BOT_DEFAULT_AGENTS, botRunsOnSchema } from '@/lib/bot-settings'
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS } from '@/lib/model-routing'
 import { chatModelOptionsSchema } from '@/lib/model-picker-options'
-import { API_KEY_PRESETS, API_KEY_PROTOCOLS, customHeadersSchema } from '@/lib/model-api-key-providers'
+import { addApiKeyInput as apiKey, testApiKeyInput, detectProtocolInput, updateApiKeyInput } from '@/lib/model-api-key-providers'
 import { gatewayFeaturesSchema } from '@/lib/model-gateway/features'
 import { setAppPolicyInput } from '@/lib/app-policy/apps'
 import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/points'
@@ -110,27 +110,6 @@ const orderChange = z.discriminatedUnion('kind', [
   object({ kind: z.literal('effort'), effort: z.enum(MODEL_ROUTING_EFFORTS) }),
   object({ kind: z.literal('serviceTier'), serviceTier: z.enum(MODEL_SERVICE_TIERS) }),
 ])
-const apiKey = z.discriminatedUnion('provider', [
-  object({ provider: z.enum(API_KEY_PRESETS), apiKey: text(512).trim().min(8), name: text(60).trim().optional(), replaceId: uuid.optional() }),
-  object({ provider: z.literal('custom'), name: text(60).trim().min(1), baseUrl: text(500).trim().min(1), protocol: z.enum(API_KEY_PROTOCOLS), apiKey: text(512).trim().min(8), models: z.array(text(128).trim().min(1)).max(200).optional(), customHeaders: customHeadersSchema.optional(), replaceId: uuid.optional() }),
-])
-const testApiKeyInput = z.discriminatedUnion('provider', [
-  object({ provider: z.enum(API_KEY_PRESETS), apiKey: text(512).trim().min(1), name: text(60).trim().optional(), replaceId: uuid.optional() }),
-  object({ provider: z.literal('custom'), name: text(60).trim().optional(), baseUrl: text(500).trim().min(1), protocol: z.enum(API_KEY_PROTOCOLS), apiKey: text(512).trim().min(1), models: z.array(text(128).trim().min(1)).max(200).optional(), customHeaders: customHeadersSchema.optional(), replaceId: uuid.optional() }),
-])
-const detectProtocolInput = object({
-  baseUrl: text(500).trim().min(1),
-  apiKey: text(512).trim().min(1),
-  customHeaders: customHeadersSchema.optional(),
-})
-const updateApiKeyInput = object({
-  name: text(60).trim().nullable().optional(),
-  apiKey: text(512).trim().min(8).optional(),
-  baseUrl: text(500).trim().min(1).optional(),
-  protocol: z.enum(API_KEY_PROTOCOLS).optional(),
-  models: z.array(text(128).trim().min(1)).max(200).optional(),
-  customHeaders: customHeadersSchema.nullable().optional(),
-})
 const preferences = object({
   archiveIdleAfterDays: z.literal(archiveIdleDays).optional(),
   proactive: bool, pushDecide: bool, pushReview: bool, pushFinished: bool, pushBriefing: bool,
