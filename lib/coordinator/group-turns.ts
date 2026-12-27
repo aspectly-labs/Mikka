@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { CodedError } from '@mikka/protocol/coded-error'
 import { groupTurnRef } from '../usage-turn-ref'
-import { serverRunFailure } from '@/lib/run-failure-details'
 import { hostedBillingScope } from '@/lib/abuse/context'
 import type { Pool, PoolClient } from 'pg'
 import { checkedCorrection, GroupJudgmentPendingError } from './group-correction'
@@ -12,15 +11,9 @@ import { initializeGroupDecisionTrace, recordGroupDecisionRoute, recordGroupDeci
 import { recordGroupFeedback } from './group-decision-feedback'
 import { groupCopy, readGroupLocale } from './group-copy'
 import { openGroupTurnSession } from './group-turn-session'
-import { runListChanged } from '@/lib/live/lists'
 import { groupChatChanged } from '@/lib/live/groups'
-import { runChanged } from '@/lib/live/panels'
-import { sql } from 'drizzle-orm'
-import { PgDialect } from 'drizzle-orm/pg-core'
-import { agentRuns } from '@/lib/db/schema'
 import { GROUP_TURN_STOP_CHANNEL, listenOn, notifyChannel, type Listener } from '@/lib/db/listen'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
-import { buildFactoryExecutionEnvelope, type FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
 import {
   closeGroupTurnSession,
   createTurnPublishers,
@@ -33,8 +26,6 @@ import {
 } from './group-turn-rounds'
 
 export { closeGroupTurnSession, GROUP_TURN_STOPPED, runGroupRounds, trackGroupGeneration, type GroupReply, type GroupRuntime } from './group-turn-rounds'
-
-const dialect = new PgDialect()
 
 export type GroupAgent = RoutingMember
 /** How often a generation checks whether the turn was stopped when no stop push is available. */
@@ -133,17 +124,12 @@ export async function untilStopped<T>(
 
 /** 停止: ends the group's running and queued turns. The worker sees it, aborts the reply in flight and posts nothing more. */
 export async function stopGroupTurns(client: Pick<PoolClient, 'query'>, conversationId: string, actorUserId?: string): Promise<number> {
-  const { rows } = await client.query<{ messageId: string; activeRunId: string | null }>(`UPDATE group_turns SET status='failed',error=$2,"agentId"=NULL,"botId"=NULL,trace=trace || jsonb_build_object('status','stopped','finishedAt',now()),"updatedAt"=now()
-    WHERE "conversationId"=$1 AND (status IN ('queued','running') OR error='group_judgment_pending') RETURNING "messageId","activeRunId"`, [conversationId, GROUP_TURN_STOPPED])
+  const { rows } = await client.query<{ messageId: string }>(`UPDATE group_turns SET status='failed',error=$2,"agentId"=NULL,"botId"=NULL,"activeRunId"=NULL,trace=trace || jsonb_build_object('status','stopped','finishedAt',now()),"updatedAt"=now()
+    WHERE "conversationId"=$1 AND (status IN ('queued','running') OR error='group_judgment_pending') RETURNING "messageId"`, [conversationId, GROUP_TURN_STOPPED])
   if (rows.length) await groupChatChanged(client, conversationId)
   if (actorUserId) for (const row of rows) await recordGroupFeedback(client, { conversationId, messageId: row.messageId, userId: actorUserId, source: 'human_cancellation', kind: 'cancelled_turn' })
   // The worker holding the turn LISTENs on its direct session; this reaches it on COMMIT.
   await notifyChannel(client, GROUP_TURN_STOP_CHANNEL, rows.map(row => row.messageId))
-  const runs = rows.flatMap(row => row.activeRunId ? [row.activeRunId] : [])
-  if (runs.length) {
-    const stopped = await client.query<{ id: string }>(`UPDATE agent_runs SET status='stopped',"finishedAt"=now(),"leaseExpiresAt"=NULL,"updatedAt"=now() WHERE id=ANY($1::uuid[]) AND kind='group_chat' AND status='running' RETURNING id`, [runs])
-    for (const row of stopped.rows) { await runListChanged(client, row.id); await runChanged(client, row.id) }
-  }
   return rows.length
 }
 
@@ -170,9 +156,6 @@ async function recoverAndReadQueuedTurn(client: PoolClient, conversationId: stri
   // An unavailable routing decision has not woken a responder. Retry only
   // that judgment with bounded backoff, never an interrupted generation.
   const requeued = await client.query(`UPDATE group_turns SET status='queued',error=NULL,"nextDecisionAt"=NULL WHERE "conversationId"=$1 AND status='failed' AND error='group_judgment_pending' AND "nextDecisionAt"<=now()`, [conversationId])
-  // Recover only this group's linked chat runs; never alter daemon/issue runs.
-  const interruptedRuns = await client.query<{ id: string }>(`UPDATE agent_runs SET status='failed',"finishedAt"=now(),"leaseExpiresAt"=NULL,"updatedAt"=now(),"failureDetails"=$2::jsonb || jsonb_build_object('runId',id) WHERE id IN (SELECT "activeRunId" FROM group_turns WHERE "conversationId"=$1 AND status='running') AND kind='group_chat' AND status='running' RETURNING id`, [conversationId, JSON.stringify(serverRunFailure('interrupted_group_turn', new Date()))])
-  for (const row of interruptedRuns.rows) { await runListChanged(client, row.id); await runChanged(client, row.id) }
   const interrupted = await client.query(`UPDATE group_turns SET "activeRunId"=NULL,status='failed',"agentId"=NULL,"botId"=NULL,error='interrupted_generation_not_replayed',trace=trace || '{"status":"failed"}'::jsonb,"updatedAt"=now() WHERE "conversationId"=$1 AND status='running'`, [conversationId])
   // Who is answering shows on the group's page (its messages read's agentStatus).
   if (requeued.rowCount || interrupted.rowCount) await groupChatChanged(client, conversationId)
@@ -216,37 +199,20 @@ function createTurnStatusWriter(
   client: PoolClient,
   conversationId: string,
   root: QueuedTurnRow,
-  turnEnvelope: FactoryExecutionEnvelope,
   eligible: () => Promise<GroupAgent[]>,
 ) {
   let wakeCount = 0
-  return async (id: string | null, outcome: 'succeeded' | 'failed' = 'succeeded') => {
+  return async (id: string | null) => {
     await client.query('BEGIN')
     try {
       if (id) {
         const actor = (await eligible()).find(a => a.id === id)
         if (!actor) throw Error('group_actor_no_longer_authorized')
         await recordGroupTraceEvent(client, root.messageId, { id: `wake:${++wakeCount}`, type: 'wake', memberId: id })
-        if (actor.memberType === 'bot') {
-          await client.query(`UPDATE group_turns SET "botId"=$2,"agentId"=NULL,"activeRunId"=NULL,"updatedAt"=now() WHERE "messageId"=$1`, [root.messageId, id])
-          await groupChatChanged(client, conversationId)
-          await client.query('COMMIT')
-          return
-        }
-        const runId = randomUUID()
-        // A group-chat turn is the app's own entry; the status row never
-        // exposes opaque ids. #102 reads owner-filtered, live agent_runs.
-        // No device, prompt, transcript or group/member IDs enter that
-        // shared status contract. Provider calls time out after 20s; the
-        // 60s lease bounds stale UI status if the process dies before its
-        // finally/recovery path.
-        const insertRun = dialect.sqlToQuery(sql`INSERT INTO ${agentRuns} (id,"userId","agentId","workspaceId",kind,status,"agentDefinition","startedAt","leaseExpiresAt",origin) VALUES (${runId},${root.createdBy},${id},${root.workspaceId},'group_chat','running',${JSON.stringify({ readOnly: turnEnvelope.readOnly, factoryExecution: turnEnvelope })}::jsonb,now(),now()+interval '60 seconds','web')`)
-        await client.query(insertRun.sql, insertRun.params)
-        await client.query('UPDATE group_turns SET "agentId"=$2,"activeRunId"=$3,"botId"=NULL,"updatedAt"=now() WHERE "messageId"=$1', [root.messageId, id, runId])
-        armDueTimerAfterCommit(client, 'run-recovery')
+        const isBot = actor.memberType === 'bot'
+        await client.query(`UPDATE group_turns SET "botId"=$2,"agentId"=$3,"activeRunId"=NULL,"updatedAt"=now() WHERE "messageId"=$1`, [root.messageId, isBot ? id : null, isBot ? null : id])
       } else {
-        await client.query(`UPDATE agent_runs SET status=$2,"finishedAt"=now(),"leaseExpiresAt"=NULL,"updatedAt"=now() WHERE id=(SELECT "activeRunId" FROM group_turns WHERE "messageId"=$1) AND kind='group_chat' AND "userId"=$3 AND status='running'`, [root.messageId, outcome, root.createdBy])
-        await client.query('UPDATE group_turns SET "agentId"=NULL,"activeRunId"=NULL,"botId"=NULL,"updatedAt"=now() WHERE "messageId"=$1', [root.messageId])
+        await client.query(`UPDATE group_turns SET "agentId"=NULL,"activeRunId"=NULL,"botId"=NULL,"updatedAt"=now() WHERE "messageId"=$1`, [root.messageId])
       }
       await groupChatChanged(client, conversationId)
       await client.query('COMMIT')
@@ -259,7 +225,7 @@ async function recordGroupTurnFailure(client: PoolClient, conversationId: string
   // Stopped: the abort it caused is the stop, not a failure.
   if ((await client.query(`SELECT error FROM group_turns WHERE "messageId"=$1`, [messageId])).rows[0]?.error === GROUP_TURN_STOPPED) return 'stopped'
   const reason = error instanceof GroupJudgmentPendingError ? 'group_judgment_pending' : error instanceof UnknownMentionError ? 'unknown_mention' : groupGenerationFailure(error)
-  await client.query(`UPDATE group_turns SET status='failed',"agentId"=NULL,"botId"=NULL,error=$2,"updatedAt"=now(),
+  await client.query(`UPDATE group_turns SET status='failed',"agentId"=NULL,"botId"=NULL,"activeRunId"=NULL,error=$2,"updatedAt"=now(),
     "decisionAttempts"="decisionAttempts"+CASE WHEN $2='group_judgment_pending' THEN 1 ELSE 0 END,
     "nextDecisionAt"=CASE WHEN $2='group_judgment_pending' AND route IS NULL THEN now()+make_interval(secs=>LEAST(900,60*power(2,LEAST("decisionAttempts",4)))::double precision) ELSE NULL END
     WHERE "messageId"=$1 AND status='running'`, [messageId, reason])
@@ -407,7 +373,6 @@ export async function processGroupTurn(pool: Pool, conversationId: string, runti
     if (unknown.length) throw new UnknownMentionError(unknown)
     await client.query('UPDATE group_turns SET route=$2 WHERE "messageId"=$1', [messageId, JSON.stringify(route)])
     await recordGroupDecisionRoute(client, messageId, route)
-    const turnEnvelope = buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action: route.action ?? 'reply', taskStatus: 'running' })
     await runGroupRounds(route, input, {
       eligible,
       stopped,
@@ -418,7 +383,7 @@ export async function processGroupTurn(pool: Pool, conversationId: string, runti
         return runtime.delegate!({ userId: root.userId, workspaceId: root.workspaceId, conversationId, messageId: messageId!, reporter, text: input.text, delegation }, client)
       } : undefined,
       generate: createTurnGenerator(client, conversationId, root, session, stopped, stopPushed, subscribeStops, generations, modelScope, runtime),
-      status: createTurnStatusWriter(client, conversationId, root, turnEnvelope, eligible),
+      status: createTurnStatusWriter(client, conversationId, root, eligible),
       ...createTurnPublishers(client, conversationId, root, eligible),
     }, deadline)
     const completed = await client.query(`UPDATE group_turns SET status='complete',"updatedAt"=now() WHERE "messageId"=$1 AND status='running'`, [messageId])

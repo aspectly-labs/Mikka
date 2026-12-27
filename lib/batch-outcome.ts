@@ -8,7 +8,7 @@
  */
 
 /** What became of one item of a batch. */
-export type ItemOutcome<T, R extends string> =
+type ItemOutcome<T, R extends string> =
   | ({ item: T; used: true } & { [K in R]?: never })
   | ({ item: T; used: false; reason: R })
 
@@ -36,20 +36,4 @@ export function planInvitations(emails: readonly string[], members: ReadonlySet<
     seen.add(email)
     return { item: email, used: true }
   })
-}
-
-/** The items a batch should act on, in the order they were given. */
-export function usedItems<T, R extends string>(outcomes: readonly ItemOutcome<T, R>[]): T[] {
-  return outcomes.filter(outcome => outcome.used).map(outcome => outcome.item)
-}
-
-/** How many items a batch acted on, and a count per skip reason, for a short summary. */
-export function outcomeCounts<T, R extends string>(outcomes: readonly ItemOutcome<T, R>[]): { used: number; skipped: Record<string, number> } {
-  const skipped: Record<string, number> = {}
-  let used = 0
-  for (const outcome of outcomes) {
-    if (outcome.used) used += 1
-    else skipped[outcome.reason] = (skipped[outcome.reason] ?? 0) + 1
-  }
-  return { used, skipped }
 }

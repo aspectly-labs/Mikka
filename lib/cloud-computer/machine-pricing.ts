@@ -15,13 +15,13 @@ export type MachineProvider = 'cloudflare' | 'e2b'
 export type MachineSku = { provider: 'cloudflare'; size: MachineSize } | { provider: 'e2b'; size: E2BMachineSize }
 export type MachineGeometry = { vcpu: number; ramGib: number }
 /** https://e2b.dev/pricing: $0.000014/vCPU-second + $0.0000045/GiB-second (at-cost list). */
-export const E2B_MICRO_USD_PER_VCPU_SECOND = 14
-export const E2B_MICRO_USD_PER_GIB_SECOND = 4.5
-export const DEFAULT_E2B_MACHINE_SIZE: E2BMachineSize = 'medium'
+const E2B_MICRO_USD_PER_VCPU_SECOND = 14
+const E2B_MICRO_USD_PER_GIB_SECOND = 4.5
+const DEFAULT_E2B_MACHINE_SIZE: E2BMachineSize = 'medium'
 /** Machine time is prepaid in chunks while the machine is awake. */
 export const MACHINE_CHUNK_MS = 5 * 60_000
 const MACHINE_LIST_PRICE_VERSION = '2026-11-26'
-export const MACHINE_LIST_PRICE_START = '2026-11-26T00:00:00.000Z'
+const MACHINE_LIST_PRICE_START = '2026-11-26T00:00:00.000Z'
 type MachinePriceTerm = { version: string; effectiveFrom: string; effectiveUntil: string | null; minimumPrepaidSeconds: number }
 export type MachineListPrice = MachinePriceTerm & (
   | { basis: 'provisioned_hour'; hourlyMicroUsd: number }
@@ -30,21 +30,19 @@ export type MachineListPrice = MachinePriceTerm & (
 const machinePriceTerm: MachinePriceTerm = {
   version: MACHINE_LIST_PRICE_VERSION, effectiveFrom: MACHINE_LIST_PRICE_START, effectiveUntil: null, minimumPrepaidSeconds: MACHINE_CHUNK_MS / 1_000,
 }
-export function machinePriceIsEffective(term: Pick<MachinePriceTerm, 'effectiveFrom' | 'effectiveUntil'>, asOf: number) {
-  return Number.isFinite(asOf) && asOf >= Date.parse(term.effectiveFrom) &&
-    (term.effectiveUntil === null || asOf < Date.parse(term.effectiveUntil))
-}
 
 // https://developers.cloudflare.com/containers/platform/pricing/
 // Memory and disk are provisioned; CPU is metered only while actively used.
 const cloudflareDiskGb: Partial<Record<MachineSize, number>> = { 'standard-1': 8, 'standard-2': 12, 'standard-3': 16, 'standard-4': 20 }
 const cloudflareActiveVcpuHourlyMicroUsd = 72_000
+
 export const machineSkuGeometry = (sku: MachineSku): MachineGeometry => sku.provider === 'cloudflare'
   ? { vcpu: MACHINE_SIZES[sku.size].vcpu, ramGib: MACHINE_SIZES[sku.size].gib }
   : { vcpu: e2bSizes[sku.size].cpuCount, ramGib: e2bSizes[sku.size].memoryMB / 1_024 }
 
 export function machineSkuListPrice(sku: MachineSku, asOf = Date.now()): MachineListPrice | null {
-  if (!machinePriceIsEffective(machinePriceTerm, asOf)) return null
+  if (!Number.isFinite(asOf) || asOf < Date.parse(machinePriceTerm.effectiveFrom)
+    || (machinePriceTerm.effectiveUntil !== null && asOf >= Date.parse(machinePriceTerm.effectiveUntil))) return null
   // https://e2b.dev/pricing: $0.000014/vCPU-second + $0.0000045/GiB-second.
   if (sku.provider === 'e2b') return { ...machinePriceTerm, basis: 'provisioned_hour', hourlyMicroUsd: e2bSizes[sku.size].hourlyMicroUsd }
   const diskGb = cloudflareDiskGb[sku.size]
@@ -78,7 +76,7 @@ export const DEFAULT_MACHINE_SIZE: MachineSize = 'standard-3'
  */
 export const QUOTA_GATED_SIZES: ReadonlySet<MachineSize> = new Set<MachineSize>(['standard-4-16'])
 /** The largest size inside the provider's default account limit. */
-export const LARGEST_DEFAULT_QUOTA_SIZE: MachineSize = 'standard-4'
+const LARGEST_DEFAULT_QUOTA_SIZE: MachineSize = 'standard-4'
 
 type ProvisionedMachineSize = {
   /** The size the run or its Environment asked for, kept for the record. */
@@ -99,6 +97,7 @@ export const provisionableMachineSize = (requested: MachineSize, verifiedQuota: 
   QUOTA_GATED_SIZES.has(requested) && !verifiedQuota
     ? { requested, size: LARGEST_DEFAULT_QUOTA_SIZE, adjusted: 'provider_quota_unverified' }
     : { requested, size: requested, adjusted: null }
+
 export const CLOUDFLARE_LEGACY_PRICE_VERSION = 'cloudflare-legacy-memory-2026-11-15'
 const MICRO_USD_PER_GIB_HOUR = 25_000
 export const MACHINE_RENEW_BEFORE_MS = 60_000
@@ -131,14 +130,6 @@ export const machineChunkMicroUsd = (size: MachineSize) => prepaidMachineMicroUs
 export const machineHourlyUsd = (size: MachineSize) => machineHourlyMicroUsd(size) / 1_000_000
 export const isMachineSize = (value: unknown): value is MachineSize => typeof value === 'string' && Object.hasOwn(MACHINE_SIZES, value)
 
-interface MachineSizeOption {
-  readonly id: MachineSize
-  readonly vcpu: number
-  readonly ramGib: number
-  readonly hourlyUsd: number
-  readonly isDefault: boolean
-}
-
 /**
  * Provisionable cloud machine tiers safe for customer-facing selectors.
  * Strictly excludes `QUOTA_GATED_SIZES` so the UI never offers tiers that
@@ -149,7 +140,7 @@ export const SELECTABLE_MACHINE_SIZES: readonly MachineSize[] = (
 ).filter(size => !QUOTA_GATED_SIZES.has(size))
 
 /** Structured metadata (vCPU, GiB, USD/hr) for optional collapsed Advanced compute pickers. */
-export const selectableMachineSizeOptions = (): readonly MachineSizeOption[] =>
+export const selectableMachineSizeOptions = () =>
   SELECTABLE_MACHINE_SIZES.map(id => ({
     id,
     vcpu: MACHINE_SIZES[id].vcpu,
@@ -159,25 +150,14 @@ export const selectableMachineSizeOptions = (): readonly MachineSizeOption[] =>
   }))
 
 /** Filter selectable machine tiers to those allowed by a workspace's cloud machine plan ceiling. */
-export function filterMachineSizeOptionsByPlan(
-  options: readonly MachineSizeOption[],
+export function filterMachineSizeOptionsByPlan<T extends MachineGeometry>(
+  options: readonly T[],
   planLimit: MachineGeometry | null | undefined,
-): readonly MachineSizeOption[] {
+): readonly T[] {
   if (planLimit === undefined) return options
   if (planLimit === null) return []
   return options.filter(option => option.vcpu <= planLimit.vcpu && option.ramGib <= planLimit.ramGib)
 }
-
-/** Exact per-awake-second list charge in micro-USD for an E2B tier. */
-export const e2bPerSecondMicroUsd = (size: E2BMachineSize): number =>
-  e2bSizes[size].cpuCount * E2B_MICRO_USD_PER_VCPU_SECOND
-  + (e2bSizes[size].memoryMB / 1_024) * E2B_MICRO_USD_PER_GIB_SECOND
-
-/** E2B hourly list rate in micro-USD and USD. */
-export const e2bHourlyMicroUsd = (size: E2BMachineSize): number => e2bSizes[size].hourlyMicroUsd
-const e2bHourlyUsd = (size: E2BMachineSize): number => e2bHourlyMicroUsd(size) / 1_000_000
-/** Rounded integer USD cents per hour (`$0.12`, `$0.23`, `$0.46`, `$0.92`). */
-export const e2bHourlyRateCents = (size: E2BMachineSize): number => Math.round(e2bHourlyUsd(size) * 100)
 
 /** Computes exact E2B awake-second charge from an hourly micro-USD list price. */
 export function e2bAwakeSecondsMicroUsd(hourlyMicroUsd: number, awakeSeconds: number): number {
@@ -185,24 +165,19 @@ export function e2bAwakeSecondsMicroUsd(hourlyMicroUsd: number, awakeSeconds: nu
   return integerHourCost(BigInt(Math.round(hourlyMicroUsd)) * BigInt(Math.floor(awakeSeconds)) * 1_000n)
 }
 
-interface E2BMachineSizeOption {
-  readonly id: E2BMachineSize
-  readonly vcpu: number
-  readonly ramGib: number
-  readonly hourlyUsd: number
-  readonly hourlyRateCents: number
-  readonly perSecondMicroUsd: number
-  readonly isDefault: boolean
-}
-
 /** Structured metadata (vCPU, GiB, USD/hr, USD/s) for E2B sandbox tiers. */
-export const selectableE2BMachineSizeOptions = (): readonly E2BMachineSizeOption[] =>
-  (Object.keys(e2bSizes) as E2BMachineSize[]).map(id => ({
-    id,
-    vcpu: e2bSizes[id].cpuCount,
-    ramGib: e2bSizes[id].memoryMB / 1_024,
-    hourlyUsd: e2bHourlyUsd(id),
-    hourlyRateCents: e2bHourlyRateCents(id),
-    perSecondMicroUsd: e2bPerSecondMicroUsd(id),
-    isDefault: id === DEFAULT_E2B_MACHINE_SIZE,
-  }))
+export const selectableE2BMachineSizeOptions = () =>
+  E2B_MACHINE_SIZES.map(id => {
+    const spec = e2bSizes[id]
+    const ramGib = spec.memoryMB / 1_024
+    const hourlyUsd = spec.hourlyMicroUsd / 1_000_000
+    return {
+      id,
+      vcpu: spec.cpuCount,
+      ramGib,
+      hourlyUsd,
+      hourlyRateCents: Math.round(hourlyUsd * 100),
+      perSecondMicroUsd: spec.cpuCount * E2B_MICRO_USD_PER_VCPU_SECOND + ramGib * E2B_MICRO_USD_PER_GIB_SECOND,
+      isDefault: id === DEFAULT_E2B_MACHINE_SIZE,
+    }
+  })
