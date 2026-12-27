@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1046,
+  "count": 1041,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -640,11 +640,6 @@
     "export::lib/primitives/define-route.ts::checkMobileWriteOrigin",
     "export::lib/primitives/define-route.ts::createRouteGuard",
     "export::lib/primitives/define-route.ts::resolveApiAuthSession",
-    "export::lib/primitives/error-contract.ts::MIKKA_ERROR_ACTION_KINDS",
-    "export::lib/primitives/error-contract.ts::MIKKA_ERROR_CATEGORIES",
-    "export::lib/primitives/error-contract.ts::MIKKA_ERROR_CODES",
-    "export::lib/primitives/error-contract.ts::MIKKA_ERROR_HTTP_STATUSES",
-    "export::lib/primitives/error-contract.ts::normalizeResetAt",
     "export::lib/primitives/jsonb-predicates.ts::JSONB_DOUBLE_PATTERN",
     "export::lib/primitives/jsonb-predicates.ts::JSONB_INT_PATTERN",
     "export::lib/primitives/jsonb-predicates.ts::JSONB_NUMERIC_PATTERN",

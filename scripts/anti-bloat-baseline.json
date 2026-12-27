@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2355,
-    "totalProductionLines": 216838
+    "totalProductionLines": 216261
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -20,7 +20,6 @@
     "lib/factory/store.ts": 1474,
     "lib/model-api-keys.ts": 843,
     "lib/primitives/define-route.ts": 1073,
-    "lib/primitives/error-contract.ts": 1454,
     "lib/run-provider-fallback.ts": 496,
     "lib/subscription-service.ts": 527
   },
@@ -76,8 +75,6 @@
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute": 273,
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute.execute": 248,
     "lib/primitives/define-route.ts::createRouteGuard.defineRoute.execute.run": 238,
-    "lib/primitives/error-contract.ts::classifyKnownCode": 220,
-    "lib/primitives/error-contract.ts::normalizeLegacyRefusalInternal": 137,
     "lib/run-admission-store.ts::acceptLocalRun": 248,
     "lib/run-admission-store.ts::acceptLocalRun.<callback:withDatabaseClient>": 193,
     "lib/run-repository-retry.ts::readmitLostLocalRun": 142,
@@ -262,7 +259,7 @@
     "lib/plugins/catalog.ts": 1,
     "lib/plugins/mcp.ts": 2,
     "lib/plugins/skill-source.ts": 1,
-    "lib/primitives/error-contract.ts": 3,
+    "lib/primitives/error-contract.ts": 2,
     "lib/profile/facts.ts": 1,
     "lib/profile/store.ts": 1,
     "lib/run-message-prompt.ts": 1,
