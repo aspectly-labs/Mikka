@@ -45,7 +45,7 @@ test("POST /api/factory/tasks/route routes once, replays, masks and is owner-onl
     for (const [id, user] of [[sourceEventId, "owner"], [intruderEvent, "intruder"]])
       await pool.query(`INSERT INTO coordinator_events (id,"userId",kind,"dedupeKey",payload) VALUES ($1,$2,'user_message',$3,'{"text":"synthetic"}')`, [id, user, `fixture-${id}`]);
     const token = "ghp_fixtureFixture1234";
-    const body = { issueId, eventId: randomUUID(), sourceEventId, rationale: `Task requested, token=${token}`, missingInformation: [], missingPermissions: [], needsSpec: false };
+    const body = { issueId, eventId: randomUUID(), sourceEventId, rationale: `Task requested, token=${token}`, missingInformation: [], missingPermissions: [], needsSpec: true };
 
     assert.deepEqual(await post(store, "intruder", { ...body, sourceEventId: intruderEvent }), { status: 404, body: { error: "factoryNotFound" } });
     assert.deepEqual(await post(store, "owner", { ...body, extra: 1 }), { status: 422, body: { error: "factoryInvalid" } });
@@ -54,7 +54,7 @@ test("POST /api/factory/tasks/route routes once, replays, masks and is owner-onl
     const created = await post(store, "owner", body);
     assert.equal(created.status, 200);
     const c = created.body as { taskId: string; stage: string; status: string; binding: { taskId: string; issueId: string; revision: number; candidateId: null } };
-    assert.deepEqual([c.stage, c.status, c.binding.taskId, c.binding.issueId, c.binding.revision, c.binding.candidateId], ["execute", "pending", c.taskId, issueId, 1, null]);
+    assert.deepEqual([c.stage, c.status, c.binding.taskId, c.binding.issueId, c.binding.revision, c.binding.candidateId], ["spec", "pending", c.taskId, issueId, 1, null]);
 
     const again = await post(store, "owner", body);
     assert.deepEqual(again, created, "same eventId + body replays the stored snapshot");

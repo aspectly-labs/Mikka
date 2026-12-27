@@ -38,6 +38,11 @@ function maskRouteText(body: unknown): unknown {
   return out;
 }
 
+function requireFactoryWrites() {
+  if (!issueMutationsEnabled() || !deploymentSwitch("factoryRouting") || !deploymentSwitch("factoryLifecycle"))
+    throw new FactoryError("factoryLifecycleUnavailable");
+}
+
 /** The registered endpoint chooses the operation. Route replays return 200.
  * Dispatch replays use the original attempt and masked input from the ledger. */
 export async function handleFactoryPost(
@@ -50,16 +55,11 @@ export async function handleFactoryPost(
   if (!userId) return reply(401, { error: "authRequired" });
   if (!factoryWriteOriginAllowed({ origin: request.headers.get("origin"), url: request.url }))
     return reply(403, { error: "originRejected" });
-  if (!issueMutationsEnabled() || !deploymentSwitch("factoryRouting") || !deploymentSwitch("factoryLifecycle"))
-    return reply(404, { error: "factoryLifecycleUnavailable" });
-
-  let body: unknown;
   try {
-    body = await request.json();
-  } catch {
-    return reply(422, { error: "factoryInvalid" });
-  }
-  try {
+    requireFactoryWrites();
+    const body: unknown = await request.json().catch(() => { throw new FactoryError("factoryInvalid"); });
+    // The deployment can disable writes while the request body is in flight.
+    requireFactoryWrites();
     if ("route" in operation) {
       const { task } = await operation.route(userId, maskRouteText(body));
       return reply(200, { taskId: task.id, stage: task.stage, status: task.status, binding: factoryBinding(task), task });

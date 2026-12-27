@@ -21,8 +21,14 @@ test("Factory write gates reject before reading JSON or touching the store", asy
   await refused(request({}), "owner", 403, "originRejected");
   await refused(request({ origin: "https://other.example" }), "owner", 403, "originRejected");
   for (const name of ["issueTools", "factoryRouting", "factoryLifecycle"] as const) {
+    const body = request();
+    const pending = handleFactoryPost(body, "owner", { route });
+    assert.equal(body.bodyUsed, true);
     overrideDeploymentSwitch(name, false);
     try {
+      const stopped = await pending;
+      assert.equal(stopped.status, 404);
+      assert.deepEqual(await stopped.json(), { error: "factoryLifecycleUnavailable" });
       await refused(request(), "owner", 404, "factoryLifecycleUnavailable");
     } finally {
       overrideDeploymentSwitch(name, undefined);
