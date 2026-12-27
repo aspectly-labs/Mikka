@@ -1,3 +1,5 @@
+import { seedBoundBot } from '../../tests/support/workspace-admin-db';
+import { drizzle } from 'drizzle-orm/node-postgres';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 // QA #449: the real cancel and thread-end paths finalize the Factory task.
 // Real migrations, app pool, run-control, completion transaction and Factory
@@ -8,14 +10,12 @@ import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool, type PoolClient } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
+import { E2E_DB_RULE, isE2eTarget } from "../../tests/helpers/e2e-target.mjs";
 import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
 
 const url = process.env.E2E_DATABASE_URL;
-if (url) {
-  const u = new URL(url);
-  assert.ok(["127.0.0.1", "localhost", "[::1]"].includes(u.hostname), "loopback only");
-  assert.match(u.pathname, /^\/[a-z0-9_]+_e2e$/, "database name must end in _e2e");
-} else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
+if (url) assert.ok(isE2eTarget(url), E2E_DB_RULE);
+else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
 test("cancel and thread end reach a terminal run, then afterRunEnded finalizes the Factory task", { skip: !url, timeout: 180000 }, async (t) => {
   const admin = new Pool({ connectionString: url, max: 1 });
@@ -23,7 +23,6 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
   await createTestDatabase(admin, database, 'template0');
   const target = new URL(url!);
   target.pathname = `/${database}`;
-  const saved = { m: process.env.MIKKA_DATABASE_URL, d: process.env.DATABASE_URL, r: process.env.MIKKA_FACTORY_ROUTING_ENABLED, l: process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED };
   const pool = new Pool({ connectionString: target.toString(), max: 4 });
   let appPool: { end: () => Promise<void> } | null = null;
   try {
@@ -31,8 +30,11 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
     for (const f of orderMigrations((await readdir(dir)).filter((f) => f.endsWith(".sql"))))
       await pool.query(await readFile(new URL(f, dir), "utf8"));
     // The application pool binds at import: point it at this database first.
-    process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
-    process.env.MIKKA_FACTORY_ROUTING_ENABLED = process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = "1";
+    t.mock.property(process, "env", {
+      ...process.env, MIKKA_DATABASE_URL: target.toString(), DATABASE_URL: target.toString(),
+      MIKKA_FACTORY_ROUTING_ENABLED: "1", MIKKA_FACTORY_LIFECYCLE_ENABLED: "1",
+      E2B_API_KEY: "synthetic-only", E2B_TEAM_ID: "fixture",
+    });
     const db = await import("../db");
     appPool = db.pool;
     const { requestRunStop } = await import("../agent-runs");
@@ -47,8 +49,8 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ('owner','Fixture','runend@example.invalid',true,now(),now())`);
     const deviceId = randomUUID(), agentId = randomUUID(), repoId = randomUUID(), workspaceId = await seedFixtureWorkspace(pool, 'owner', 'team');
     // Keep fixture sources out of the Coordinator's legacy null-Bot backfill.
-    const cloudBotId = randomUUID();
-    await pool.query(`INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,'owner',$2,'Startup fixture')`, [cloudBotId, workspaceId]);
+    const cloudBotId = await seedBoundBot(pool, workspaceId, "owner", { name: "Startup fixture" });
+    const { admitWorkThread } = await import("../threads/store");
     await pool.query(`INSERT INTO devices (id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Disposable',now(),'[{"harness":"codex","installed":true}]',now())`, [deviceId]);
     await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Fixture','codex',$2)`, [agentId, deviceId]);
     await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,'owner','/fixture/repo')`, [repoId, deviceId]);
@@ -57,7 +59,9 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
     const store = createFactoryStore(pool, authorize, cloudBotId, { independent: factoryCheckIndependent });
     const dispatch = createFactoryDispatch(pool, store, async (tx, userId, input, botId) => {
       const runId = randomUUID();
-      await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,'queued','Fixture')`, [runId, userId, input.issueId, input.agentId, deviceId, input.deviceRepoId, botId]);
+      const threadId = await admitWorkThread(drizzle(tx), { ownerId: userId, workspaceId, issueId: input.issueId, botId, environmentId: null });
+      await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId","workspaceId",thread_id,status,prompt)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'queued','Fixture')`, [runId, userId, input.issueId, input.agentId, deviceId, input.deviceRepoId, botId, workspaceId, threadId]);
       return { runId };
     }, { configure: { execute: async () => {} }, freeze: async (tx, _task, id) => { await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: "fixture", harness: "codex" })]); } });
     const runningTask = async () => {
@@ -116,7 +120,7 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
       const q = await runningTask();
       await pool.query(`UPDATE agent_runs SET status='queued',"startedAt"=NULL,"createdAt"=now() WHERE id=$1`, [q.runId]);
       const origin = randomUUID();
-      await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId",status,prompt,"createdAt","finishedAt") SELECT $1,'owner',"issueId","agentId","deviceId",'succeeded','Origin',now()-interval '1 hour',now() FROM agent_runs WHERE id=$2`, [origin, q.runId]);
+      await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","workspaceId","botId",thread_id,status,prompt,"createdAt","finishedAt") SELECT $1,'owner',"issueId","agentId","deviceId","workspaceId","botId",thread_id,'succeeded','Origin',now()-interval '1 hour',now() FROM agent_runs WHERE id=$2`, [origin, q.runId]);
       await pool.query(`UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1`, [q.runId, JSON.stringify({ originRunId: origin })]);
       assert.deepEqual(await requestRunStop("owner", origin), { stoppedRunIds: [q.runId] });
       assert.equal(await runStatus(q.runId), "stopped");
@@ -287,8 +291,6 @@ test("cancel and thread end reach a terminal run, then afterRunEnded finalizes t
       }
     });
   } finally {
-    for (const [k, v] of [["MIKKA_DATABASE_URL", saved.m], ["DATABASE_URL", saved.d], ["MIKKA_FACTORY_ROUTING_ENABLED", saved.r], ["MIKKA_FACTORY_LIFECYCLE_ENABLED", saved.l]] as const)
-      if (v === undefined) delete process.env[k]; else process.env[k] = v;
     await appPool?.end();
     // Loaded transitively by the run-stop path; it binds to the same database.
     await (globalThis as { workspacePool?: { end: () => Promise<void> } }).workspacePool?.end();

@@ -3,7 +3,6 @@ import { taskDestinationSchema, type TaskDestination } from './task-destination'
 import { MODEL_ROUTING_EFFORTS } from './model-routing'
 
 /** Slack `@Mikka bot=<alias>`: lowercase so the workspace index is case-insensitive. */
-export const BOT_ALIAS_MAX = 32
 export const botAliasSchema = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{0,31}$/)
 
 /** Where the Bot itself runs: Mikka Cloud (the owner's cloud computer), the Cloudflare coding machine, or one of the owner's devices in a worktree or the linked checkout. */
@@ -49,7 +48,7 @@ type Harness = BotDefaultAgent
 type Place = 'cloud' | { deviceId: string }
 
 /** What a new thread's dispatch already has: from the task (form, schedule, message) or the Bot model's tool call. */
-export interface NewThreadRequest {
+interface NewThreadRequest {
   place?: Place
   model?: { harness: Harness; model?: string }
   profileId?: string

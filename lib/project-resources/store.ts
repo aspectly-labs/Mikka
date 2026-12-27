@@ -1,221 +1,83 @@
 import 'server-only'
 import { createHash, randomUUID } from 'node:crypto'
-import { AsyncLocalStorage } from 'node:async_hooks'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/lib/db'
-import { workspacePool } from '@/lib/workspace-db'
-import { memberProjectOrganization } from '@/lib/resource-access/project-creation-default'
 import { workspaceListChanged } from '@/lib/live/lists'
-import { inDatabaseTransaction } from '@/lib/db/request-scope'
-import { currentTransactionBoundary } from '@/lib/db/transaction-boundary'
-import { workspaceSecrets } from '@/lib/db/secrets-schema'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
-import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
+import { withTaskWorkspace } from '@/lib/task-workspace'
 import type { WorkspaceTransaction } from '@/lib/workspace-access'
 import { ActionFailureError } from '@/lib/action-error'
-import { GovernanceError } from '@/lib/governance/errors'
 import { isMachineSize } from '@/lib/cloud-computer/machine-pricing'
-import { ENVIRONMENT_INSTRUCTIONS_MAX, portableEnvironmentDefinition, environmentConfiguration, environmentInstructionsScope, environmentRepositories, environmentShareInput, projectEnvironmentVariableInput, listProjectSetupVersionsInput, rollbackProjectSetupInput, type projectSetupScope, type EnvironmentInstructionsView, type EnvironmentRepository, type EnvironmentScope, type ProjectSetupHistory, type ProjectSetupRecipe, repositoryBindingInput, saveEnvironmentInput, saveEnvironmentInstructionsInput, workspaceRepositoryPolicyInput, type EnvironmentConfiguration, type ProjectExecutionSnapshot } from './contracts'
+import { ENVIRONMENT_INSTRUCTIONS_MAX, portableEnvironmentDefinition, environmentConfiguration, environmentInstructionsScope, environmentShareInput, listProjectSetupVersionsInput, rollbackProjectSetupInput, type projectSetupScope, type EnvironmentInstructionsView, type EnvironmentScope, type ProjectSetupHistory, type ProjectSetupRecipe, repositoryBindingInput, saveEnvironmentInput, saveEnvironmentInstructionsInput, workspaceRepositoryPolicyInput, type EnvironmentConfiguration, type ProjectExecutionSnapshot } from './contracts'
+import {
+  actorId,
+  admin,
+  assertFrozenProjectExecution,
+  assertProjectExecutionTarget,
+  audit,
+  environmentColumns,
+  environmentManageableBy,
+  environmentRepositoryRows,
+  environmentVisibleTo,
+  memberRole,
+  nextRepositories,
+  persistEnvironment,
+  requireProjectResourceLease,
+  resourceLock,
+  resourceWriteLock,
+  secretsFit,
+  visibleEnvironment,
+  withProjectResourceLease,
+  type EnvironmentRow,
+  type Reader,
+} from './environment-persistence'
 
-type Reader = Parameters<typeof withTaskWorkspace>[0]
-const actorId = (reader: Reader) => typeof reader === 'string' ? reader : reader.id
-export type EnvironmentRow = { id: string; workspaceId: string; name: string; revision: number; configuration: EnvironmentConfiguration; instructions?: string; archivedAt: Date | null; defaultMachineSize: string | null
-  scope: EnvironmentScope; ownerId: string | null; repositories: unknown }
-/** The columns every EnvironmentRow read selects, unqualified. */
-const environmentColumns = sql.raw(`id,"workspaceId",name,configuration,instructions,revision,"archivedAt","defaultMachineSize",scope,"ownerId",repositories`)
-type ResourceLease = { userId: string; workspaceId: string; tx: WorkspaceTransaction; active: boolean; boundary: object | undefined }
-const resourceLease = new AsyncLocalStorage<ResourceLease>()
-const currentResourceLease = () => {
-  const held = resourceLease.getStore()
-  return held?.active && held.boundary === currentTransactionBoundary() ? held : undefined
+export {
+  assertFrozenProjectExecution,
+  assertProjectExecutionTarget,
+  environmentManageableBy,
+  environmentRepositoryRows,
+  environmentVisibleTo,
+  requireProjectResourceLease,
+  resourceLock,
+  resourceWriteLock,
+  withProjectResourceLease,
+  type EnvironmentRow,
 }
 
-/** Acquire before the APP transaction. Nested Factory queues borrow the same
- * lease; the shared locks survive savepoints and last through the owner's COMMIT.
- * An existing APP owner without that lease must not invert the two databases. */
-export async function withProjectResourceLease<T>(reader: Reader, workspaceId: string, work: (tx: WorkspaceTransaction) => Promise<T>, requireExisting = false): Promise<T> {
-  const scope = taskReaderScope(reader)
-  if (scope.workspaceId && scope.workspaceId !== workspaceId) throw new ActionFailureError('workspaceAccessDenied')
-  const held = currentResourceLease()
-  if (held?.active && held.userId === scope.userId && held.workspaceId === workspaceId) return work(held.tx)
-  if (requireExisting || inDatabaseTransaction() || held?.active) throw new ActionFailureError('projectEnvironmentUnavailable')
+/** Workspace configuration stays tenant-scoped. Project bindings also require current Project content access. */
+export async function listProjectResources(reader: Reader, workspaceId: string, projectId?: string) {
   return withTaskWorkspace(reader, workspaceId, async (_workspace, tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended('mikka-team-relations',0))`)
-    await resourceLock(tx, workspaceId, false)
-    const lease: ResourceLease = { userId: scope.userId, workspaceId, tx, active: true, boundary: currentTransactionBoundary() }
-    try { return await resourceLease.run(lease, () => work(tx)) }
-    finally { lease.active = false }
-  })
-}
-
-export function requireProjectResourceLease(userId: string, workspaceId: string) {
-  const held = currentResourceLease()
-  if (!held?.active || held.userId !== userId || held.workspaceId !== workspaceId) throw new ActionFailureError('projectEnvironmentUnavailable')
-}
-
-/** A continuation may retain its frozen configuration only while that exact
- * repository/branch/environment selection is still admitted. Never combine a
- * historical Environment with a newly selected branch or rewrite the snapshot. */
-export function assertFrozenProjectExecution(frozen: ProjectExecutionSnapshot, admitted: ProjectExecutionSnapshot) {
-  if (frozen.workspaceId !== admitted.workspaceId || frozen.projectId !== admitted.projectId || frozen.repositoryKey !== admitted.repositoryKey || frozen.baseBranch !== admitted.baseBranch) throw new ActionFailureError('projectRepositoryDenied')
-  if ((frozen.environment?.id ?? null) !== (admitted.environment?.id ?? null) || (frozen.environment?.revision ?? null) !== (admitted.environment?.revision ?? null)) throw new ActionFailureError('projectEnvironmentUnavailable')
-}
-
-/** Called after the queue locks the actual device repository and Agent. */
-export function assertProjectExecutionTarget(snapshot: ProjectExecutionSnapshot, target: { userId: string; workspaceId: string; repositoryKey: string | null; runtime: 'local' | 'cloud'; harness: string }) {
-  requireProjectResourceLease(target.userId, target.workspaceId)
-  if (snapshot.workspaceId !== target.workspaceId || snapshot.repositoryKey !== target.repositoryKey) throw new ActionFailureError('projectRepositoryDenied')
-  const environment = snapshot.environment
-  if (environment && ((environment.runtime !== 'any' && environment.runtime !== target.runtime) || (environment.harness !== 'any' && environment.harness !== target.harness))) throw new ActionFailureError('projectEnvironmentUnavailable')
-}
-
-export async function resourceLock(tx: WorkspaceTransaction, workspaceId: string, write: boolean) {
-  await tx.execute(write
-    ? sql`select pg_advisory_xact_lock(hashtextextended(${'project-resources:' + workspaceId},0))`
-    : sql`select pg_advisory_xact_lock_shared(hashtextextended(${'project-resources:' + workspaceId},0))`)
-}
-export async function resourceWriteLock(tx: WorkspaceTransaction, workspaceId: string) {
-  // Configuration edits cannot upgrade an admission's shared lease. Every
-  // independent writer takes relation -> resource -> entity locks, matching
-  // admission and Project lifecycle operations across the split databases.
-  if (currentResourceLease()) throw new ActionFailureError('projectResourceConflict')
-  await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtextextended('mikka-team-relations',0))`)
-  await resourceLock(tx, workspaceId, true)
-}
-async function memberRole(tx: WorkspaceTransaction, reader: Reader, workspaceId: string) {
-  const [member] = await tx.select({ role: workspaceMembers.role }).from(workspaceMembers)
-    .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, actorId(reader)), eq(workspaceMembers.status, 'active')))
-  return member?.role ?? null
-}
-async function admin(tx: WorkspaceTransaction, reader: Reader, workspaceId: string) {
-  if (await memberRole(tx, reader, workspaceId) !== 'admin') throw new ActionFailureError('workspaceAccessDenied')
-}
-
-/** A personal environment (「仅我」) exists only for its owner: every read, write and run admission treats it
- * as missing for anyone else, administrators included. A shared one is visible to every member. */
-export function environmentVisibleTo(row: Pick<EnvironmentRow, 'scope' | 'ownerId'>, userId: string) {
-  return row.scope === 'workspace' || row.ownerId === userId
-}
-/** Who edits, archives and restores an environment's setup: its owner, and for a shared one also administrators. */
-export function environmentManageableBy(row: Pick<EnvironmentRow, 'scope' | 'ownerId'>, userId: string, role: 'admin' | 'member' | null) {
-  if (!role) return false
-  return row.ownerId === userId || (row.scope === 'workspace' && role === 'admin')
-}
-const visibleEnvironment = (userId: string) => sql`(scope='workspace' or "ownerId"=${userId})`
-
-/** The environment's repository rows. A row written before the repositories column (or by an older writer)
- * has only configuration.repositoryKeys: those are its start rows. */
-export function environmentRepositoryRows(row: Pick<EnvironmentRow, 'configuration' | 'repositories'>): EnvironmentRepository[] {
-  const keys = Array.isArray(row.configuration?.repositoryKeys) ? row.configuration.repositoryKeys : []
-  const stored = environmentRepositories.safeParse(row.repositories ?? [])
-  const rows = stored.success ? stored.data : []
-  const byKey = new Map(rows.map(item => [item.key, item]))
-  // repositoryKeys stays authoritative for the start rows, so an older writer's list is never contradicted.
-  const start = keys.map(key => ({ ...(byKey.get(key) ?? { key, baseBranch: null, primary: false }), key, clone: 'start' as const }))
-  const demand = rows.filter(item => item.clone === 'demand' && !keys.includes(item.key))
-  let primary = false
-  return [...start, ...demand].map(item => {
-    const keep = item.primary && !primary
-    primary ||= keep
-    return { ...item, primary: keep }
-  })
-}
-async function audit(tx: WorkspaceTransaction, reader: Reader, workspaceId: string, kind: string, resourceId: string | null, detail: object) {
-  await tx.execute(sql`insert into workspace_resource_events(id,"workspaceId","actorId",kind,"resourceId",detail)
-    values(${randomUUID()},${workspaceId},${actorId(reader)},${kind},${resourceId},${JSON.stringify(detail)}::jsonb)`)
-}
-async function secretsFit(workspaceId: string, configuration: EnvironmentConfiguration, repositoryKey?: string | null) {
-  if (!configuration.secretIds.length) return
-  const ids = [...new Set(configuration.secretIds)]
-  const secrets = await db.select({ id: workspaceSecrets.id, scopeType: workspaceSecrets.scopeType, scopeRef: workspaceSecrets.scopeRef })
-    .from(workspaceSecrets).where(and(eq(workspaceSecrets.workspaceId, workspaceId), inArray(workspaceSecrets.id, ids)))
-  const repo = repositoryKey?.startsWith('v2/github.com/') ? repositoryKey.slice('v2/github.com/'.length) : null
-  if (secrets.length !== ids.length || (repositoryKey !== undefined && secrets.some(secret => secret.scopeType === 'repository' && secret.scopeRef !== repo))) {
-    throw new ActionFailureError('projectEnvironmentUnavailable')
-  }
-}
-
-/** Keep the Workspace Project row and its APP content policy locked during the
- * read. Missing and inaccessible Projects have one public result. Deprecated for one release:
- * only the read-only views of the retired Project bindings use it. */
-async function withConfiguredProject<T>(reader: Reader, workspaceId: string, projectId: string,
-  work: (tx: WorkspaceTransaction, project: { revision: number; archivedAt: Date | null }) => Promise<T>) {
-  const { withResourceAccess } = await import('@/lib/resource-access/store')
-  return withTaskWorkspace(reader, workspaceId, async (_workspace, tx) => {
-    // Match the Project lifecycle writer: the APP policy is locked before
-    // the source row. The surrounding Workspace transaction owns both uses.
+    const read = async () => {
+      const policy = await tx.execute<{ mode: string; repositoryKeys: string[]; revision: number }>(sql`select mode,"repositoryKeys",revision from workspace_repository_policies where "workspaceId"=${workspaceId}`)
+      const environments = await tx.execute<EnvironmentRow>(sql`select ${environmentColumns} from workspace_environments
+        where "workspaceId"=${workspaceId} and ${visibleEnvironment(actorId(reader))} order by name,id`)
+      const repositories = projectId ? await tx.execute<z.output<typeof repositoryBindingInput>>(sql`
+        select "repositoryKey","baseBranch","environmentId","isPrimary" from workspace_project_repositories
+        where "projectId"=${projectId} and "workspaceId"=${workspaceId} order by "repositoryKey"`) : { rows: [] }
+      const bindings = projectId ? await tx.execute(sql`select "environmentId","isDefault" from workspace_project_environments
+        where "projectId"=${projectId} and "workspaceId"=${workspaceId} order by "environmentId"`) : { rows: [] }
+      return {
+        policy: policy.rows[0] ?? { mode: 'inherit', repositoryKeys: [], revision: 0 },
+        environments: environments.rows.map(row => ({ ...row, repositories: environmentRepositoryRows(row) })),
+        repositories: repositories.rows,
+        environmentBindings: bindings.rows,
+      }
+    }
+    if (!projectId) return read()
+    // Legacy read-only bindings. Lock the APP policy before the source row, matching lifecycle writers.
+    const { withResourceAccess } = await import('@/lib/resource-access/store')
     try {
       return await withResourceAccess(reader, { kind: 'project', id: projectId, workspaceId }, 'canReadContent', async () => {
-        const project = (await tx.execute<{ revision: number; archivedAt: Date | null }>(sql`select revision,"archivedAt"
-          from workspace_projects where id=${projectId} and "workspaceId"=${workspaceId} for share`)).rows[0]
-        if (!project) throw new ActionFailureError('projectNotFound')
-        return work(tx, project)
+        const project = await tx.execute(sql`select 1 from workspace_projects where id=${projectId} and "workspaceId"=${workspaceId} for share`)
+        if (!project.rows.length) throw new ActionFailureError('projectNotFound')
+        return read()
       })
     } catch (error) {
       if (error instanceof ActionFailureError && error.code === 'issueNotFound') throw new ActionFailureError('projectNotFound', undefined, undefined, { cause: error })
       throw error
     }
-  })
-}
-
-type ProjectRepositoryBinding = z.output<typeof repositoryBindingInput>
-
-async function projectRepositoryBindings(tx: WorkspaceTransaction, workspaceId: string, projectId: string) {
-  const result = await tx.execute<ProjectRepositoryBinding>(sql`select "repositoryKey","baseBranch","environmentId","isPrimary" from workspace_project_repositories
-    where "projectId"=${projectId} and "workspaceId"=${workspaceId} order by "repositoryKey"`)
-  return result.rows
-}
-
-/** Workspace configuration stays tenant-scoped. Project bindings also require current Project content access. */
-export async function listProjectResources(reader: Reader, workspaceId: string, projectId?: string) {
-  const read = async (tx: WorkspaceTransaction) => {
-    const policy = await tx.execute<{ mode: string; repositoryKeys: string[]; revision: number }>(sql`select mode,"repositoryKeys",revision from workspace_repository_policies where "workspaceId"=${workspaceId}`)
-    // Someone else's personal environment is not listed, for administrators either.
-    const environments = await tx.execute<EnvironmentRow>(sql`select ${environmentColumns} from workspace_environments
-      where "workspaceId"=${workspaceId} and ${visibleEnvironment(actorId(reader))} order by name,id`)
-    const repositories = projectId ? await projectRepositoryBindings(tx, workspaceId, projectId) : []
-    const bindings = projectId ? await tx.execute(sql`select "environmentId","isDefault" from workspace_project_environments where "projectId"=${projectId} and "workspaceId"=${workspaceId} order by "environmentId"`) : { rows: [] }
-    return { policy: policy.rows[0] ?? { mode: 'inherit', repositoryKeys: [], revision: 0 },
-      environments: environments.rows.map(row => ({ ...row, repositories: environmentRepositoryRows(row) })),
-      // Deprecated for one release: the retired Project bindings, read-only. Runs no longer use them.
-      repositories, environmentBindings: bindings.rows }
-  }
-  return projectId ? withConfiguredProject(reader, workspaceId, projectId, read)
-    : withTaskWorkspace(reader, workspaceId, (_workspace, tx) => read(tx))
-}
-
-function activeDefaultEnvironment(workspaceId: string, projectId: string, userId: string) {
-  return sql`from workspace_project_environments b
-    join workspace_environments e on e.id=b."environmentId" and e."workspaceId"=b."workspaceId"
-    where b."workspaceId"=${workspaceId} and b."projectId"=${projectId} and b."isDefault"
-      and e."archivedAt" is null and (e.scope='workspace' or e."ownerId"=${userId})`
-}
-
-/** Read one ordinary variable from the Project's current default environment. */
-export async function readProjectEnvironmentVariable(reader: Reader, raw: z.input<typeof projectEnvironmentVariableInput>) {
-  const { workspaceId, projectId, name } = projectEnvironmentVariableInput.parse(raw)
-  return withConfiguredProject(reader, workspaceId, projectId, async tx => {
-    const { rows: [row] } = await tx.execute<{ value: string | null }>(sql`
-      SELECT e.configuration->'variables'->>${name}::text AS value
-      ${activeDefaultEnvironment(workspaceId, projectId, actorId(reader))}`)
-    return row?.value == null ? null : { name, value: row.value }
-  })
-}
-
-const organizationVariableInput = projectEnvironmentVariableInput.omit({ workspaceId: true }).extend({ organizationId: z.uuid() })
-
-export async function readOrganizationProjectEnvironmentVariable(reader: Reader, raw: z.input<typeof organizationVariableInput>) {
-  const { organizationId, projectId, name } = organizationVariableInput.parse(raw)
-  // Discovery selects only a candidate. The Workspace lease pins its attachment
-  // while the current membership, Project ACL and default Environment are read.
-  const { rows: [project] } = await workspacePool.query<{ workspaceId: string }>(`SELECT p."workspaceId"
-    FROM workspace_projects p JOIN mikka_organization_workspaces a ON a."workspaceId"=p."workspaceId"
-    WHERE p.id=$1 AND a."organizationId"=$2 AND p."archivedAt" IS NULL`, [projectId, organizationId])
-  if (!project) throw new GovernanceError('not_found')
-  return withTaskWorkspace(reader, project.workspaceId, async (workspace, tx) => {
-    if (await memberProjectOrganization(tx, workspace, actorId(reader)) !== organizationId) throw new GovernanceError('not_found')
-    return readProjectEnvironmentVariable(reader, { workspaceId: workspace.id, projectId, name })
   })
 }
 
@@ -235,46 +97,6 @@ export async function saveWorkspaceRepositoryPolicy(reader: Reader, raw: z.input
     await audit(tx, reader, input.workspaceId, 'repository_policy.changed', null, { revision, mode: input.mode, repositoryCount: keys.length })
     return { revision }
   })
-}
-
-function setupRecipe(configuration: EnvironmentConfiguration): ProjectSetupRecipe | null {
-  const setup = configuration.setup
-  return setup ? { copyFiles: setup.copyFiles, ...(setup.command !== undefined ? { command: setup.command } : {}),
-    ...(setup.maintenance !== undefined ? { maintenance: setup.maintenance } : {}) } : null
-}
-
-async function recordSetupVersion(tx: WorkspaceTransaction, workspaceId: string, id: string, revision: number, configuration: EnvironmentConfiguration) {
-  const recipe = setupRecipe(configuration)
-  await tx.execute(sql`insert into workspace_environment_setup_versions ("workspaceId","environmentId",revision,recipe)
-    select ${workspaceId}::uuid,${id}::uuid,${revision}::integer,nullif(${JSON.stringify(recipe)}::jsonb,'null'::jsonb)
-    where not exists (select 1 from (select recipe from workspace_environment_setup_versions where "workspaceId"=${workspaceId}
-      and "environmentId"=${id} order by revision desc limit 1) latest
-      where latest.recipe is not distinct from nullif(${JSON.stringify(recipe)}::jsonb,'null'::jsonb))`)
-}
-
-type EnvironmentWrite = { configuration: EnvironmentConfiguration; repositories: EnvironmentRepository[]; revision: number; archivedAt: Date | null
-  defaultMachineSize?: string | null; instructions?: string; scope?: EnvironmentScope; ownerId?: string | null }
-async function persistEnvironment(tx: WorkspaceTransaction, reader: Reader, workspaceId: string, id: string, name: string, write: EnvironmentWrite) {
-  const { configuration, repositories, revision, archivedAt, defaultMachineSize, instructions } = write
-  // Absent optional columns keep their saved values across archive, restore and setup rollback.
-  // Scope and owner are set when the row is made; only share/unshare changes them.
-  const keepSize = defaultMachineSize === undefined
-  const keepInstructions = instructions === undefined
-  await tx.execute(sql`insert into workspace_environments(id,"workspaceId",name,configuration,repositories,instructions,revision,"archivedAt","createdBy","updatedBy","defaultMachineSize",scope,"ownerId")
-    values(${id},${workspaceId},${name},${JSON.stringify(configuration)}::jsonb,${JSON.stringify(repositories)}::jsonb,${instructions ?? ''},${revision},${archivedAt},${actorId(reader)},${actorId(reader)},${defaultMachineSize ?? null},${write.scope ?? 'workspace'},${write.ownerId ?? null})
-    on conflict(id) do update set name=excluded.name,configuration=excluded.configuration,repositories=excluded.repositories,revision=excluded.revision,"archivedAt"=excluded."archivedAt","updatedBy"=excluded."updatedBy","updatedAt"=now(),
-      instructions=CASE WHEN ${keepInstructions} THEN workspace_environments.instructions ELSE excluded.instructions END,
-      "defaultMachineSize"=CASE WHEN ${keepSize} THEN workspace_environments."defaultMachineSize" ELSE excluded."defaultMachineSize" END`)
-  await recordSetupVersion(tx, workspaceId, id, revision, configuration)
-}
-
-/** Present rows replace the saved ones and set repositoryKeys to the start rows; an older editor's
- * repositoryKeys keep each saved row's branch and 主仓库 and keep its on-demand rows. */
-function nextRepositories(configuration: EnvironmentConfiguration, saved: Pick<EnvironmentRow, 'configuration' | 'repositories'> | null, input?: EnvironmentRepository[]) {
-  if (input) return { repositories: input, repositoryKeys: input.filter(row => row.clone === 'start').map(row => row.key) }
-  const repositoryKeys = [...new Set(configuration.repositoryKeys)]
-  const repositories = environmentRepositoryRows({ configuration: { ...configuration, repositoryKeys }, repositories: saved ? environmentRepositoryRows(saved) : [] })
-  return { repositories, repositoryKeys }
 }
 
 export async function saveEnvironment(reader: Reader, raw: z.input<typeof saveEnvironmentInput>) {
@@ -465,47 +287,6 @@ export async function readableEnvironment(reader: Reader, workspaceId: string, e
   })
 }
 
-const currentSetupScope = z.object({ workspaceId: z.uuid(), projectId: z.uuid() }).strict()
-
-type SelectedProjectRepository = Pick<ProjectRepositoryBinding, 'repositoryKey' | 'baseBranch' | 'environmentId'> & { selectedEnvironmentId: string | null }
-
-/** The Run admission and current setup view resolve the same Project repository overrides and default. */
-async function configuredProjectBindings(tx: WorkspaceTransaction, workspaceId: string, projectId: string) {
-  const { rows } = await tx.execute<{ repositoryKey: string | null; baseBranch: string | null; environmentId: string | null; defaultEnvironmentId: string | null }>(sql`
-    select r."repositoryKey", r."baseBranch", r."environmentId", d."environmentId" as "defaultEnvironmentId"
-    from (values (${workspaceId}::uuid, ${projectId}::uuid)) as scope(workspace_id, project_id)
-    left join workspace_project_environments d on d."workspaceId"=scope.workspace_id and d."projectId"=scope.project_id and d."isDefault"
-    left join workspace_project_repositories r on r."workspaceId"=scope.workspace_id and r."projectId"=scope.project_id
-    order by r."repositoryKey"`)
-  const repositories: SelectedProjectRepository[] = []
-  for (const { repositoryKey, baseBranch, environmentId, defaultEnvironmentId } of rows) {
-    if (repositoryKey !== null) repositories.push({ repositoryKey, baseBranch, environmentId, selectedEnvironmentId: environmentId ?? defaultEnvironmentId })
-  }
-  return { repositories, defaultEnvironmentId: rows[0]?.defaultEnvironmentId ?? null }
-}
-
-/** An explicit repository selection survives archival. Such an Environment has no readable current recipe. */
-export async function readCurrentProjectSetup(reader: Reader, input: z.input<typeof currentSetupScope>) {
-  const { workspaceId, projectId } = currentSetupScope.parse(input)
-  return withConfiguredProject(reader, workspaceId, projectId, async (tx, project) => {
-    if (project.archivedAt) throw new ActionFailureError('projectNotFound')
-    const { repositories, defaultEnvironmentId } = await configuredProjectBindings(tx, workspaceId, projectId)
-    const ids = new Set(repositories.flatMap(repo => repo.environmentId ? [repo.environmentId] : []))
-    if (defaultEnvironmentId) ids.add(defaultEnvironmentId)
-    const rows = ids.size ? (await tx.execute<{ id: string; revision: number; setup: unknown }>(sql`
-      select id, revision, configuration->'setup' as setup from workspace_environments
-      where "workspaceId"=${workspaceId} and "archivedAt" is null and ${visibleEnvironment(actorId(reader))}
-        and id in (${sql.join([...ids].map(id => sql`${id}::uuid`), sql`, `)})
-      order by id`)).rows : []
-    const environments = rows.map(row => {
-      const setup = environmentConfiguration.shape.setup.nullable().safeParse(row.setup)
-      if (!setup.success) throw new ActionFailureError('projectEnvironmentUnavailable', undefined, undefined, { cause: setup.error })
-      return { id: row.id, revision: row.revision, setup: setup.data ?? null }
-    })
-    return { defaultEnvironmentId, repositories, environments }
-  })
-}
-
 type SetupScope = z.infer<typeof projectSetupScope>
 /** Setup history belongs to the environment (the retired Project scope is ignored): a reader sees the
  * environments they can see, and a restore needs the same right as editing the environment. */
@@ -565,7 +346,7 @@ export async function rollbackProjectSetup(reader: Reader, raw: z.input<typeof r
 
 /** `environmentId`: an Environment the run's request chose (or an existing Thread's immutable Environment; `null` pins no Environment), used instead of the task's 「环境」. */
 export type ProjectExecutionInput = {
-  userId: string; workspaceId: string; issueId: string; repositoryKey: string | null
+  userId: string; workspaceId: string; issueId: string | null; repositoryKey: string | null
   baseBranch: string | null; runtime: 'local' | 'cloud'; harness: string
   environmentId?: string | null; preserveChosen?: boolean; botId?: string | null
   /** baseBranch comes from the existing execution, not a new repository selection. */

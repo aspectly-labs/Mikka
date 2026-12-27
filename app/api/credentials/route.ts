@@ -1,16 +1,29 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
-import { privateHeaders } from '@mikka/protocol/credential-http'
-import { savedCredentialsRoute } from '@/lib/credentials/route'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { z } from 'zod'
+import { canonicalOrigin, CredentialError, secretText } from '@mikka/protocol/credential-contracts'
+import { checkCredentialRequest, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
+import { credentialActor, credentialStore } from '@/lib/credentials/runtime'
+import { defineRoute, routeError } from '@/lib/primitives/define-route'
+import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
+
+const MAX_BODY_BYTES = 12_288
+const MAX_ORIGIN_LENGTH = 2048
+const deleteCredentialSchema = z.object({
+  origin: z.string().max(MAX_ORIGIN_LENGTH).transform((value, ctx) => {
+    try {
+      return canonicalOrigin(value)
+    } catch {
+      ctx.addIssue({ code: 'custom', message: 'Invalid HTTPS origin' })
+      return z.NEVER
+    }
+  }),
+  username: secretText,
+}).strict()
+
+type DeleteCredentialBody = z.infer<typeof deleteCredentialSchema>
 
 const credentialAuthRequired = () => Response.json(
   { error: 'credential_auth_required' },
   { status: 401, headers: privateHeaders },
-)
-
-export const GET = defineRoute(
-  { auth: 'session', origin: 'any', workspace: 'none', onAuthFailure: credentialAuthRequired },
-  ({ request }) => savedCredentialsRoute(request),
 )
 
 const credentialCsrfRejected = () => Response.json(
@@ -18,17 +31,69 @@ const credentialCsrfRejected = () => Response.json(
   { status: 403, headers: privateHeaders },
 )
 
-const DELETEBody = defineRoute(
+export const GET = defineRoute<'session', 'pat-scoped'>(
   {
+    route: '/api/credentials',
+    auth: 'session',
+    origin: 'any',
+    workspace: 'pat-scoped',
+    onAuthFailure: credentialAuthRequired,
+  },
+  async ({ request, requestId }) => {
+    if (new URL(request.url).searchParams.size > 0) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
+        requestId,
+        param: 'query',
+        headers: privateHeaders,
+      })
+    }
+    try {
+      const actor = await credentialActor(request)
+      return Response.json({ logins: await credentialStore.list(actor) }, { headers: privateHeaders })
+    } catch (error) {
+      return credentialFailure(error)
+    }
+  },
+)
+
+// Naturally idempotent in PostgreSQL (`UPDATE credentials SET revoked_at=now() ... AND revoked_at IS NULL`);
+// always runs full `credentialActor` authorization and never short-circuits re-saved credentials in RAM.
+export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, DeleteCredentialBody, 'optional'>(
+  {
+    route: '/api/credentials',
     auth: 'session',
     origin: 'same-origin-or-desktop',
-    workspace: 'none',
+    workspace: 'pat-scoped',
     freshSession: true,
+    write: true,
+    idempotency: 'optional',
+    maxBodyBytes: MAX_BODY_BYTES,
+    bodySchema: deleteCredentialSchema,
     onOriginFailure: credentialCsrfRejected,
     onAuthFailure: credentialAuthRequired,
   },
-  ({ request }) => savedCredentialsRoute(request),
+  async ({ request, body, requestId }) => {
+    if (new URL(request.url).searchParams.size > 0) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
+        requestId,
+        param: 'query',
+        headers: privateHeaders,
+      })
+    }
+    try {
+      checkCredentialRequest(request)
+      if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
+        throw new CredentialError('credential_json_required', 415)
+      }
+      const headers = new Headers(request.headers)
+      headers.delete('content-length')
+      const actor = await credentialActor({ headers })
+      // IDNA can expand the origin. Bound the canonical payload as well as the wire bytes.
+      if (Buffer.byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) throw new CredentialError('credential_body_too_large', 413)
+      if (body.origin.length > MAX_ORIGIN_LENGTH) throw new CredentialError('credential_submission_invalid', 400)
+      return Response.json(await credentialStore.remove(actor, body.origin, body.username), { headers: privateHeaders })
+    } catch (error) {
+      return credentialFailure(error)
+    }
+  },
 )
-
-// Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const DELETE = freshSessionRoute(DELETEBody)

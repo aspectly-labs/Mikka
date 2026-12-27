@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { gatewayCostMicroUsd, readGatewayUsage } from './usage'
 import { parseGatewayModel } from '../model-catalog'
+import { gatewayCostMicroUsd, readGatewayUsage } from './usage'
 import { upstreamRequest } from './upstream'
 import { parseGatewayFeatures, withoutDisabledFeatures } from './features'
 import { gatewayLiteLlm, SELF_HOSTED_DEFAULT_CATALOG_ID } from './config'
@@ -35,6 +35,17 @@ test('cost is the list price with no markup, cached input at the cache price', (
   assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 1000, cacheWriteTokens: 0 }), 300)
   assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 1000 }), 3750)
   assert.equal(gatewayCostMicroUsd({ pricing: null }, { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }), null)
+})
+
+test('Gateway prices round only when the full receipt settles', () => {
+  const model = (input: string) => parseGatewayModel({
+    id: 'fixture/chat', type: 'language', tags: ['tool-use'], pricing: { input, output: 0, input_cache_read: '1e-12' },
+  })!
+  const usage = { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
+  assert.equal(gatewayCostMicroUsd(model('0.000000123456'), usage), 123456)
+  assert.equal(gatewayCostMicroUsd(model('0'), { ...usage, cacheReadTokens: 1 }), 1)
+  assert.equal(gatewayCostMicroUsd(model('0'), usage), 0)
+  assert.equal(gatewayCostMicroUsd(model('  '), usage), null)
 })
 
 test('credits and BYOK reach only LiteLLM; credentials and routing come from the server', () => {
@@ -198,43 +209,6 @@ test('Mikka 额度: the gateway holds credit, streams the answer through, then s
   // 1000 input at $3/M + 100 output at $15/M = 3000 + 1500 micro-USD.
   assert.deepEqual(calls.settled.map(([id, cost]) => [id, cost]), [[calls.reserved[0], 4500]])
   assert.deepEqual(calls.generationIds, ['call-fixture'])
-})
-
-test('parsed Gateway rates reach the same hold with exact multi-token settlement, including zero', async () => {
-  const tiny = { input: '4e-11', output: 4e-11, input_cache_read: '1e-11' }
-  const zero = { input: '0.00e-3', output: 0, input_cache_read: '0' }
-  const outputOnly = { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
-  const mixed = { input_tokens: 20_000, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 6_000 }
-  // Per-million price numbers are also micro-USD per token. Sum, then ceil once.
-  // Output-only: 0.4 -> 1, 1.6 -> 2. Mixed: 0.8 + 0.4 + 0.3 + 0.6 = 2.1 -> 3.
-  for (const [pricing, input, output, expected] of [
-    [tiny, outputOnly, 10_000, 1],
-    [tiny, outputOnly, 40_000, 2],
-    [tiny, mixed, 15_000, 3],
-    [zero, mixed, 15_000, 0],
-  ] as const) {
-    const model = parseGatewayModel({ id: grant().model, type: 'language', tags: ['tool-use'], pricing })
-    assert.ok(model?.pricing, 'all four cases have advertised prices, including explicit zero')
-    const stream = sse([
-      { type: 'message_start', message: { usage: { ...input, output_tokens: 0 } } },
-      { type: 'message_delta', usage: { output_tokens: output } },
-      { type: 'message_stop' },
-    ])
-    const { calls, dependencies } = harness({
-      catalogue: async () => [model],
-      answer: () => new Response(stream, { headers: { 'content-type': 'text/event-stream', 'x-litellm-call-id': 'rounding-fixture' } }),
-    })
-    const response = await handleModelGateway(post({ messages: [], stream: true }), 'anthropic', 'messages', dependencies)
-    assert.equal(response.status, 200)
-    assert.equal(await response.text(), stream)
-    assert.equal(calls.reserved.length, 1)
-    assert.equal(calls.fetched.length, 1)
-    const read = input.cache_read_input_tokens, write = input.cache_creation_input_tokens
-    assert.deepEqual(calls.settled, [[calls.reserved[0], expected, {
-      inputTokens: input.input_tokens + read + write, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: write,
-    }]], 'the exact reserved hold settles once for the streamed amount')
-    assert.deepEqual(calls.generationIds, ['rounding-fixture'])
-  }
 })
 
 test('a request is refused without a valid token, on the wrong protocol, or when nothing can pay', async () => {

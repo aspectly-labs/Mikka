@@ -102,7 +102,7 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       state: () => ipcRenderer.invoke(IPC.sshState),
       local: () => ipcRenderer.invoke(IPC.sshLocal),
       restartLocal: () => ipcRenderer.invoke(IPC.sshRestartLocal),
-      autoLocal: (action: unknown) => ipcRenderer.invoke(IPC.sshAutoLocal, action),
+      autoLocal: () => ipcRenderer.invoke(IPC.sshAutoLocal),
     },
     device: {
       status: () => ipcRenderer.invoke(IPC.deviceStatus),

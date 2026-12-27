@@ -8,9 +8,9 @@ import type { AvailableCommandsChunkData, SystemEventData } from '@mikka/protoco
  */
 
 /** A failure that belongs to a message: the one place an error shows (`ThreadEntryPart` `error`). */
-export type ConversationError = { text: string; code?: string }
+type ConversationError = { text: string; code?: string }
 
-export type ConversationData = {
+type ConversationData = {
   /** A run or turn failed here. Composer notices are only for what stops a send before it leaves (offline, no model). */
   error: ConversationError
   /** A run's start-up stage (`data-run-stage`, stored by the daemon). */
@@ -49,23 +49,3 @@ export type ConversationMetadata = {
 }
 
 export type ConversationMessage = UIMessage<ConversationMetadata, ConversationData>
-export type ConversationPart = ConversationMessage['parts'][number]
-
-/**
- * One operation per conversation, as LobeHub's operation status: a send is `submitted` until the reply starts,
- * `streaming` while it arrives, `awaiting_input` while it waits for the person, then `completed`, `stopped` or `failed`.
- */
-export type OperationStatus = 'idle' | 'submitted' | 'streaming' | 'awaiting_input' | 'completed' | 'stopped' | 'failed'
-
-/** A run's status (agent_runs.status) as the conversation's operation. */
-export function runOperation(status: string | null | undefined): OperationStatus {
-  switch (status) {
-    case 'queued': case 'preparing': return 'submitted'
-    case 'running': case 'finishing': return 'streaming'
-    case 'waiting_input': case 'paused': return 'awaiting_input'
-    case 'succeeded': return 'completed'
-    case 'stopped': case 'cancelled': return 'stopped'
-    case 'failed': return 'failed'
-    default: return 'idle'
-  }
-}

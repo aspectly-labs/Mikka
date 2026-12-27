@@ -21,6 +21,9 @@ export async function queueFactoryCloudRun(pool: Parameters<typeof queueCloudRun
     queue: (tx, _owner, _request, _bot, context) => queueCloudRun(pool, actor, { ...input,
       // The Factory's own cloud queue is the entry when the caller named none.
       ...resolveRunOrigin({ explicit: input.origin ? { origin: input.origin, originRef: input.originRef } : null, defaultOrigin: 'factory' }),
-      readOnly: context.stage === 'spec' || input.readOnly, sourceEventId: context.sourceEventId, idempotencyKey: `factory:${context.attemptId}` }, tx),
+      readOnly: context.stage === 'spec' || Boolean(input.readOnly) || Boolean(context.readOnly),
+      allowGitHubWrite: context.allowGitHubWrite,
+      factoryExecution: context.factoryExecution,
+      sourceEventId: context.sourceEventId, idempotencyKey: `factory:${context.attemptId}` }, tx, context),
   })
 }

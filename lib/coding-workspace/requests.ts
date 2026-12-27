@@ -1,4 +1,5 @@
 import 'server-only'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool } from 'pg'
@@ -55,9 +56,7 @@ export async function requestWorkspaceRead(database: Pool, membership: Workspace
   try {
     // A per-owner transaction serializes the quota check; unrelated tenants do
     // not contend. Old crash residues carry no valid capability and are removed.
-    const client = await database.connect()
-    try {
-      await client.query('BEGIN')
+    await withPoolTransaction(database, async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`coding-workspace:${actor.userId}`])
       await client.query('DELETE FROM coding_workspace_requests WHERE "ownerId"=$1 AND "expiresAt"<clock_timestamp()', [actor.userId])
       const active = await client.query('SELECT count(*)::int AS n FROM coding_workspace_requests WHERE "ownerId"=$1', [actor.userId])
@@ -65,8 +64,7 @@ export async function requestWorkspaceRead(database: Pool, membership: Workspace
       await client.query(`INSERT INTO coding_workspace_requests (id,"ownerId","workspaceId","runId","repoId","deviceId","tokenId",identity,request,"expiresAt")
         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, [id, actor.userId, actor.workspaceId, runId, repoId, binding.identity.deviceId, binding.tokenId, binding.identity, request, expiresAt])
       await notifyChannel(client, DEVICE_WORK_CHANNEL, [binding.identity.deviceId])
-      await client.query('COMMIT')
-    } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+    })
     await wakeDeviceWorkNow(binding.identity.deviceId)
     for (;;) {
       subscription.reset()

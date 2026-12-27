@@ -20,7 +20,7 @@ type QuestionLike = {
 
 const uuidSchema = z.uuid()
 
-export function questionBindingIssueId(reference: unknown): string | null {
+function questionBindingIssueId(reference: unknown): string | null {
   if (!reference || typeof reference !== 'object') return null
   const binding = (reference as { binding?: unknown }).binding
   if (!binding || typeof binding !== 'object') return null
@@ -51,7 +51,7 @@ export async function attachFactoryQuestionTaskLabels<T extends QuestionLike>(
         [tokenWorkspace]: { value: workspaceId },
         [enterprisePrincipal]: { value: acting.enterprisePrincipal },
       }) as Exclude<IssueReader, string>
-      const visibility = await issueVisibility(reader, false, workspaceId, db, { onlyIssueIds: issueIds, withTeamLinks: false })
+      const visibility = await issueVisibility(reader, false, workspaceId)
       const rows = await db.select({
         id: issues.id,
         userId: issues.userId,

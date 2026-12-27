@@ -155,3 +155,38 @@ test('SSE detach and escaped user text cannot falsely acknowledge process cleanu
   await text.text()
   assert.equal(closed, 0)
 })
+
+test('relayTerminal aborts upstream before awaiting cancel and cancels reader on pull error', async () => {
+  const abort = new AbortController()
+  const order: string[] = []
+  const upstream = new Response(new ReadableStream<Uint8Array>({
+    pull() { return new Promise(() => {}) },
+    cancel() {
+      order.push(abort.signal.aborted ? 'cancel-after-abort' : 'cancel-before-abort')
+      if (!abort.signal.aborted) return new Promise(() => {})
+      return Promise.reject(new Error('upstream cancel rejection'))
+    },
+  }))
+  const relayed = relayTerminal(upstream, async () => {}, abort)
+  const reader = relayed.getReader()
+  await reader.cancel()
+  reader.releaseLock()
+  assert.deepEqual(order, ['cancel-after-abort'])
+  assert.equal(abort.signal.aborted, true)
+
+  let pullCancelled = false, pullReleased = false
+  const failingUpstream = {
+    body: {
+      getReader: () => ({
+        read: () => Promise.reject(new Error('upstream broken')),
+        cancel: () => { pullCancelled = true; return Promise.reject(new Error('cancel also failed')) },
+        releaseLock: () => { pullReleased = true },
+      }),
+    },
+  } as unknown as Response
+  const failingReader = relayTerminal(failingUpstream, async () => {}, new AbortController()).getReader()
+  assert.deepEqual(await failingReader.read(), { done: true, value: undefined })
+  failingReader.releaseLock()
+  assert.equal(pullCancelled, true)
+  assert.equal(pullReleased, true)
+})

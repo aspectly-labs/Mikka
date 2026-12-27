@@ -33,7 +33,7 @@ export interface ApprovedWriteView {
 }
 export interface ApprovedWriteOutcome { id: string; url?: string }
 /** A receipt closed without readback after it was sent: its outcome is unknown and stays so. */
-export const WRITE_UNCONFIRMED = 'writeUnconfirmed'
+const WRITE_UNCONFIRMED = 'writeUnconfirmed'
 const writeOutcome = (receipt: NonNullable<OperationRecord['receipt']>): ApprovedWriteOutcome => ({ id: receipt.providerObjectId, ...(receipt.providerObjectUrl ? { url: receipt.providerObjectUrl } : {}) })
 // #204 acts in a person's own account, not a team workspace. Explicit personal
 // scope avoids inventing a workspace DB relationship or using a browser cookie.
@@ -106,6 +106,14 @@ export function createApprovedWrites(pool: Pool, provider: WriteProvider, action
     if (row.status === 'succeeded') await pool.query(`UPDATE pending_actions SET status='done',result=$2,error=NULL WHERE id=$1 AND status IN ('running','done')`, [row.operationId, { id: row.receipt!.providerObjectId }])
     return { status: row.status === 'succeeded' ? 'done' as const : 'running' as const, error: row.status === 'succeeded' ? null : 'operationUncertain', ...(row.status === 'succeeded' ? { outcome: writeOutcome(row.receipt!) } : {}) }
   }
+  async function reconcile(ledger: ReturnType<typeof createOperationLedger>, p: Proposal) {
+    return project(await ledger.reconcile(identity(p), (record, leaseSignal) => bounded(signal => provider.lookup({ ownerId: p.userId, accountId: p.operationBinding.accountId, version: p.operationBinding.version, payload: p.input, idempotencyKey: record.idempotencyKey, signal: AbortSignal.any([signal, leaseSignal]) }), context.signal)))
+  }
+  async function markFailed(tx: PoolClient, p: Proposal, error: string) {
+    const closed = await tx.query("UPDATE pending_actions SET status='failed',error=$3 WHERE id=$1 AND \"userId\"=$2 AND status='running'", [p.id, p.userId, error])
+    if (closed.rowCount) await approvedWriteChanged(tx, p.id, p.userId)
+    return { status: 'failed' as const, error }
+  }
   async function execute(p: Proposal) {
       const run = p.operationBinding.run
       if (!run) throw new OperationError('operationAuthorizationRequired')
@@ -113,10 +121,7 @@ export function createApprovedWrites(pool: Pool, provider: WriteProvider, action
       if (run.workspaceId && !guard) throw new OperationError('writePolicyUnavailable')
       const ledger = createOperationLedger(pool, withWritePolicy(current), { ...context, guard })
       const row = await ledger.reserve(intent(p))
-      if (row.status !== 'reserved') {
-        if (row.status === 'succeeded') return project(row)
-        return project(await ledger.reconcile(identity(p), (record, leaseSignal) => bounded(signal => provider.lookup({ ownerId: p.userId, accountId: p.operationBinding.accountId, version: p.operationBinding.version, payload: p.input, idempotencyKey: record.idempotencyKey, signal: AbortSignal.any([signal, leaseSignal]) }), context.signal)))
-      }
+      if (row.status !== 'reserved') return row.status === 'succeeded' ? project(row) : reconcile(ledger, p)
       let claimed: OperationRecord
       try { claimed = await ledger.claim(identity(p), run.runId) }
       catch (error) {
@@ -130,14 +135,6 @@ export function createApprovedWrites(pool: Pool, provider: WriteProvider, action
         // The durable invoke gate survives provider/writeback failures. Never resend.
         return { status: 'running' as const, error: 'operationUncertain' }
       }
-  }
-  /** Never sent: the run ended before the ledger's invoke gate committed, and an ended run can never claim or invoke. */
-  async function closeUnsent(p: Proposal) {
-    return transaction(async tx => {
-      const closed = await tx.query("UPDATE pending_actions SET status='failed',error='writeRunEnded' WHERE id=$1 AND \"userId\"=$2 AND status='running'", [p.id, p.userId])
-      if (closed.rowCount) await approvedWriteChanged(tx, p.id, p.userId)
-      return { status: 'failed' as const, error: 'writeRunEnded' }
-    })
   }
   /** Ends a receipt the sweep may no longer read back: its run binding is gone
    * (a Bot taken over removes the old owner's agent head and runs) or its owner
@@ -160,10 +157,7 @@ export function createApprovedWrites(pool: Pool, provider: WriteProvider, action
         return { status: 'done' as const, error: null, outcome: writeOutcome(row.receipt) }
       }
       const sent = Boolean(row) && row!.status !== 'failed' && (Boolean(row!.invokedAt) || row!.status === 'uncertain')
-      const error = sent ? WRITE_UNCONFIRMED : 'writeRunEnded'
-      await tx.query("UPDATE pending_actions SET status='failed',error=$3 WHERE id=$1 AND \"userId\"=$2 AND status='running'", [p.id, p.userId, error])
-      await approvedWriteChanged(tx, p.id, p.userId)
-      return { status: 'failed' as const, error }
+      return markFailed(tx, p, sent ? WRITE_UNCONFIRMED : 'writeRunEnded')
     })
   }
   return {
@@ -176,8 +170,7 @@ export function createApprovedWrites(pool: Pool, provider: WriteProvider, action
         const result = await tx.query<OperationRecord & { invokedAt: Date | null }>('SELECT * FROM operation_ledger WHERE "operationId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR SHARE', [id, actor.userId, scope(actor.userId)])
         await requireOperationSession(tx, actor, actor.userId)
         const p = await owned(tx, actor.userId, id)
-        const execution = result.rows[0]
-        const view = projectApprovedWriteView(p, execution)
+        const view = projectApprovedWriteView(p, result.rows[0])
         await requireOperationSession(tx, actor, actor.userId)
         return view
       }, actor)
@@ -225,7 +218,8 @@ export function createApprovedWrites(pool: Pool, provider: WriteProvider, action
       try { row = await ledger.read(identity(p)) }
       catch (error) { if (error instanceof OperationError && error.message === 'operationUnavailable') row = null; else throw error }
       const invoked = Boolean(row && (row as OperationRecord & { invokedAt?: Date | string | null }).invokedAt)
-      if (!row || row.status === 'reserved' || (row.status === 'executing' && !invoked) || row.status === 'failed') return { ...await closeUnsent(p), actionId: p.id }
+      // Never sent: the run ended before the ledger's invoke gate committed, and an ended run can never claim or invoke.
+      if (!row || row.status === 'reserved' || (row.status === 'executing' && !invoked) || row.status === 'failed') return { ...await transaction(tx => markFailed(tx, p, 'writeRunEnded')), actionId: p.id }
       if (row.status === 'succeeded') return { ...await project(row), actionId: p.id }
       // Only now would the provider be read, with the owner's credential: the
       // owner must still hold the workspace and the connection (fail closed).
@@ -237,7 +231,7 @@ export function createApprovedWrites(pool: Pool, provider: WriteProvider, action
       try {
         // The provider read is bounded by the membership lease: when the lease
         // is lost or expires, the read is aborted and any late answer discarded.
-        return { ...await project(await reader.reconcile(identity(p), (record, leaseSignal) => bounded(signal => provider.lookup({ ownerId: p.userId, accountId: p.operationBinding.accountId, version: p.operationBinding.version, payload: p.input, idempotencyKey: record.idempotencyKey, signal: AbortSignal.any([signal, leaseSignal]) }), context.signal))), actionId: p.id }
+        return { ...await reconcile(reader, p), actionId: p.id }
       } catch (error) {
         // The provider says the account is no longer the owner's active one.
         if (error instanceof OperationError && error.message === 'integrationAccountUnavailable') return { ...await closeWithoutReadback(p), actionId: p.id }

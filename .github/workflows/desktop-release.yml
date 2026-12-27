@@ -70,7 +70,6 @@ permissions:
 
 env:
   MIKKA_PRIVATE_GITHUB_OWNER: ${{ vars.MIKKA_PRIVATE_GITHUB_OWNER }}
-  MIKKA_HOSTED_UI_GITHUB_OWNER: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER }}
   # A cache restore that fails (e.g. the account's cache egress limit) would
   # otherwise hang for actions/cache's 10-minute default before falling back
   # to a normal install, which outlasts the short jobs' own timeouts.
@@ -299,33 +298,18 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_RECEIPT: ${{ needs.preflight.outputs.receipt }}
         run: node "$RUNNER_TEMP/release-verifier/scripts/release/cloudflare-promoted-web.mjs" desktop
-      - name: Validate the selected private UI owner before credential access
-        run: |
-          node --input-type=module - <<'JS'
-          import { privateMikkaRepository } from './scripts/cloudflare-source.mjs'
-          privateMikkaRepository('mikka-hosted-ui')
-          JS
-      - name: Read the private UI checkout credential
-        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-        with:
-          method: oidc
-          identity-id: 2cf9fa19-b9db-4c08-8ca0-b31859f2cbac
-          oidc-audience: mikka-infisical
-          project-id: 89850d6a-f020-4936-863e-df77380dfe40
-          env-slug: prod
-          secret-path: /platform
-          secret-name: HOSTED_UI_READ_KEY
-          include-imports: false
       - name: Check out the production Web UI revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: ${{ format('{0}/mikka-hosted-ui', vars.MIKKA_HOSTED_UI_GITHUB_OWNER || vars.MIKKA_PRIVATE_GITHUB_OWNER || 'alexj11324') }}
+          repository: aspectly-labs/Mikka-frontend
           ref: ${{ needs.preflight.outputs.overlay-sha }}
-          ssh-key: ${{ env.HOSTED_UI_READ_KEY }}
+          fetch-depth: 0
           path: .hosted-ui
           persist-credentials: false
-      - name: Pin the private UI revision
-        run: node scripts/release/hosted-ui.mjs record .hosted-ui
+      - name: Verify the production frontend revision
+        run: |
+          git -C .hosted-ui merge-base --is-ancestor "$MIKKA_UI_OVERLAY_SHA" refs/remotes/origin/main
+          node scripts/release/hosted-ui.mjs record .hosted-ui
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -336,21 +320,10 @@ jobs:
       # The installed renderer uses the shared Vite and application dependency
       # graph, including apps/frontend and root UI/CSS build dependencies.
       - run: pnpm install --frozen-lockfile
-      - name: Check the private UI's paid-source list and patch ledger
-        # The overlay's own check runs before it is built in: scripts/paid-sources.mjs, or on a pinned overlay older than
-        # that, its predecessor scripts/paid-overrides.mjs. An overlay with neither has nothing to run (as before).
-        # Paid blocks themselves are edited to match the top-product reference
-        # (mikka-hosted-ui/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md).
+      - name: Install frontend workspace dependencies without scripts
         run: |
-          if [ -f .hosted-ui/scripts/paid-sources.mjs ]; then
-            node .hosted-ui/scripts/paid-sources.mjs
-          elif [ -f .hosted-ui/scripts/paid-overrides.mjs ]; then
-            node .hosted-ui/scripts/paid-overrides.mjs
-          fi
-      - name: Install private UI runtime dependencies without license scripts
-        run: |
-          if ! pnpm --dir .hosted-ui install --ignore-workspace --prod --ignore-scripts --frozen-lockfile > "$RUNNER_TEMP/private-ui-install.log" 2>&1; then
-            echo "::error::Private UI dependency installation failed; private diagnostics withheld."
+          if ! pnpm --dir .hosted-ui install --frozen-lockfile --ignore-scripts --ignore-pnpmfile > "$RUNNER_TEMP/frontend-install.log" 2>&1; then
+            echo "::error::Frontend dependency installation failed. Diagnostics withheld."
             exit 1
           fi
       # Evidence for this exact public + hosted pairing, before any signing credential: the desktop
@@ -391,7 +364,7 @@ jobs:
       - name: Stamp the release version
         working-directory: apps/desktop
         run: npm pkg set version="$RELEASE_VERSION"
-      # The renderer compiles the private UI checkout; build it here, before any signing or notarization
+      # The renderer compiles the frontend checkout; build it here, before any signing or notarization
       # credential is in the job's environment, so no code from the checkout can run beside them. Packaging
       # below uses this output (package:mac:prebuilt) and never rebuilds. The track-owner switch stays unset, so the
       # checkout's Vite plugin is not even imported (scripts/ci/desktop-release-overlay-guard.test.mjs).

@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict'
-import { writeFile } from 'node:fs/promises'
 import sharp from 'sharp'
-const DYNAMIC = ['[data-slot="bot-avatar"]', '[data-slot="avatar"]', 'time']
-/** Parts only the bundled app has (the server row and Settings › 服务器, #1557).
- * The hosted renderer cannot show them, so both captures leave them out. */
-export const DESKTOP_ONLY = '[data-desktop-only]'
 
-/** Only documented changing avatars and timestamps are masked. Keep their
- * rectangles as evidence and require the geometry to match between builds. */
+/** Keep timestamp rectangles as evidence and require identical geometry. */
 export async function screenshot(page, path, { identities = [] } = {}) {
   await page.bringToFront()
   await page.mouse.move(0, 0)
@@ -17,18 +11,16 @@ export async function screenshot(page, path, { identities = [] } = {}) {
     return !box.width || !box.height || getComputedStyle(element).visibility === 'hidden'
   }), undefined, { timeout: 45_000 })
   await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-  const masks = await page.locator(DYNAMIC.join(',')).evaluateAll(elements => elements.flatMap(element => {
+  const timestamps = page.locator('time:visible')
+  const mask = [timestamps, ...identities.map(value => page.getByText(value, { exact: true }))]
+  const masks = []
+  for (const locator of mask) masks.push(...await locator.evaluateAll((elements, kind) => elements.flatMap(element => {
     const box = element.getBoundingClientRect()
     if (!box.width || !box.height || box.right <= 0 || box.bottom <= 0 || box.left >= innerWidth || box.top >= innerHeight || getComputedStyle(element).visibility === 'hidden') return []
-    return [{ kind: element.tagName === 'TIME' ? 'time' : 'avatar', x: box.x, y: box.y, width: box.width, height: box.height }]
-  }).sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width))
-  const identityMasks = identities.map(value => page.getByText(value, { exact: true }))
-  for (const locator of identityMasks) masks.push(...await locator.evaluateAll(elements => elements.flatMap(element => {
-    const box = element.getBoundingClientRect()
-    if (!box.width || !box.height || box.right <= 0 || box.bottom <= 0 || box.left >= innerWidth || box.top >= innerHeight || getComputedStyle(element).visibility === 'hidden') return []
-    return [{ kind: 'identity', x: box.x, y: box.y, width: box.width, height: box.height }]
-  })))
-  const bytes = await page.screenshot({ path, animations: 'disabled', caret: 'hide', mask: [...DYNAMIC.map(selector => page.locator(`${selector}:visible`)), ...identityMasks], maskColor: '#808080', scale: 'css', style: `${DESKTOP_ONLY} { display: none !important; }` })
+    return [{ kind, x: box.x, y: box.y, width: box.width, height: box.height }]
+  }), locator === timestamps ? 'time' : 'identity'))
+  masks.sort((a, b) => a.y - b.y || a.x - b.x || a.width - b.width)
+  const bytes = await page.screenshot({ path, animations: 'disabled', caret: 'hide', mask, maskColor: '#808080', scale: 'css' })
   return { bytes, masks }
 }
 
@@ -62,8 +54,4 @@ export async function compareImages(before, after, differencePath, { maximumRati
   const geometryMatches = JSON.stringify(before.masks.filter(mask => mask.kind !== 'identity')) === JSON.stringify(after.masks.filter(mask => mask.kind !== 'identity'))
   const comparedPixels = pixels - excludedIdentityPixels
   return { width: a.info.width, height: a.info.height, changedPixels: changed, totalPixels: pixels, comparedPixels, excludedIdentityPixels, changedRatio: changed / comparedPixels, maximumRatio, masks: before.masks, afterMasks: after.masks, maskGeometryMatches: geometryMatches, passed: geometryMatches && changed / comparedPixels <= maximumRatio }
-}
-
-export async function writeImageReport(path, report) {
-  await writeFile(path, `${JSON.stringify(report, null, 2)}\n`)
 }

@@ -29,9 +29,6 @@ export interface CatalogModel {
   speedModes?: readonly ModelSpeedMode[]
 }
 
-/** Which CLI a thread runs a model with: Codex for OpenAI's models, Claude Code for every other one. */
-export type CatalogHarness = 'codex' | 'claude_code'
-
 /** The curated list a picker shows before a search; the rest of the catalogue is reachable by search. */
 export const FEATURED_MODELS = [
   'anthropic/claude-fable-5.2', 'anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5',
@@ -61,11 +58,6 @@ export function vendorOf(id: string): ModelVendor {
   return modelVendor(id)
 }
 
-/** The CLI a thread runs this model with (decision 2026-11-15-1630: the harness follows the model). */
-export function harnessFor(id: string): CatalogHarness {
-  return vendorOf(id) === 'openai' ? 'codex' : 'claude_code'
-}
-
 const ANTHROPIC = /^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?$/
 /**
  * The catalogue id a subscription or API-key model corresponds to, or null
@@ -90,6 +82,17 @@ export function catalogModel(id: string, list: readonly CatalogModel[] = CATALOG
   return list.find(model => model.id === id)
 }
 
+// Shift the decimal exponent before converting to USD per million. Only the receipt rounds.
+function perMillion(value: unknown) {
+  if (typeof value !== 'string' && typeof value !== 'number') return
+  const decimal = /^\+?(\d+(?:\.\d*)?|\.\d+)(?:e([+-]?\d+))?$/i.exec(String(value).trim())
+  if (!decimal || Object.is(value, -0)) return
+  const [, amount, exponent = '0'] = decimal
+  const price = Number(`${amount}e${Number(exponent) + 6}`)
+  if (!Number.isFinite(price) || (price === 0 && /[1-9]/.test(amount))) return
+  return price
+}
+
 /** Gateway `/v1/models` entry → catalogue entry, or null for a model a chat cannot use (not a language model, no tools). */
 export function parseGatewayModel(raw: unknown): CatalogModel | null {
   if (!raw || typeof raw !== 'object') return null
@@ -97,20 +100,6 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   const id = typeof entry.id === 'string' ? entry.id : ''
   const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
   if (!isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
-  const perMillion = (value: unknown) => {
-    // The Gateway can report intentional zero or a decimal/scientific
-    // dollar amount. JS coercion also accepts blank and hexadecimal strings.
-    const decimal = typeof value === 'string' ? /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))(?:e[+-]?\d+)?$/i.exec(value.trim()) : null
-    if (typeof value !== 'number' && !decimal) return undefined
-    const n = Number(value)
-    const perMillion = n * 1e6
-    const rounded = Math.round(perMillion * 1e4) / 1e4
-    if (!Number.isFinite(rounded) || n < 0 || Object.is(n, -0) ||
-      (n === 0 && decimal && /[1-9]/.test(decimal[1]))) return undefined
-    // List prices also feed the receipt-cost fallback. Preserve a valid
-    // positive rate below the normal display precision rather than bill zero.
-    return n > 0 && rounded === 0 ? perMillion : rounded
-  }
   const price = entry.pricing && typeof entry.pricing === 'object' ? entry.pricing as Record<string, unknown> : null
   const input = perMillion(price?.input), output = perMillion(price?.output), cacheRead = perMillion(price?.input_cache_read)
   const reasoning = Array.isArray(entry.reasoning_options)
@@ -128,16 +117,4 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
     ...(speedModes && speedModes.length ? { speedModes } : {}),
   }
 }
-
-export {
-  CATALOG_EFFORT_MODELS,
-  CATALOG_MODEL_TIERS,
-  EVE_FACTORY_PROVIDER_DEFAULT_MODELS,
-  LEGACY_DECISION_MODEL,
-  LEGACY_WRITE_PLANNING_SNAPSHOT,
-  catalogModelTier,
-  catalogSupportedModelEfforts,
-  defaultEveFactoryModelForProvider,
-  type EveFactoryProviderId,
-} from './model-catalog-metadata'
 
