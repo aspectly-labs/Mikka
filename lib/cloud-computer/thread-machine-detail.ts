@@ -1,6 +1,6 @@
 import 'server-only'
 import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
-import { Sandbox, SandboxNotFoundError } from 'e2b'
+import { Sandbox } from 'e2b'
 import type { Pool } from 'pg'
 import { ComputerError } from '@/lib/computer/store'
 import { cloudMachineState, type ThreadMachineState } from '@/lib/thread-machine'
@@ -11,6 +11,7 @@ import { environmentSecretInjection, remoteRepositoryRef } from '@/lib/secrets/r
 import { createSecretMasker } from '@/lib/secrets/mask'
 import { withTaskEnv } from '@mikka/protocol/task-env'
 import { hostedSnapshot } from './sponsored-task'
+import { isE2bSandboxGone } from './machine-types'
 import type { Actor } from './subagents'
 import { runtimeEnv } from '@/lib/env/server'
 
@@ -20,9 +21,6 @@ type MachineRow = {
   filesystemSnapshotId: string | null; snapshotTakenAt: Date | null; snapshotState: string
   createdAt: Date | null; lastActiveAt: Date | null; templateKind: string | null
 }
-
-type SessionRow = { startedAt: Date; endedAt: Date | null }
-
 type FrozenEnvironment = {
   id?: string; name?: string
   setup?: { command?: string; copyFiles?: string[]; approved?: boolean } | null
@@ -34,21 +32,22 @@ type FrozenEnvironment = {
  * Everything it reports is read, never fabricated: provider calls that find a gone or paused
  * sandbox degrade that section, not the whole response. */
 export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: string, signal: AbortSignal) {
-  const machine = (await pool.query<MachineRow>(`SELECT m."runId",m."sandboxId",m."snapshotId",m.state,
+  const [machineRes, sessionsRes, runRes] = await Promise.all([
+    pool.query<MachineRow>(`SELECT m."runId",m."sandboxId",m."snapshotId",m.state,
       m."workerLeaseId",m."workerLeaseUntil",m."filesystemSnapshotId",m."snapshotTakenAt",m."snapshotState",
       m."createdAt",m."lastActiveAt",m."templateKind"
-    FROM thread_machines m WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
+    FROM thread_machines m WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3`, [runId, actor.userId, actor.workspaceId]),
+    pool.query<{ startedAt: Date; endedAt: Date | null }>(`SELECT "startedAt","endedAt" FROM thread_machine_sessions
+      WHERE "runId"=$1 AND "ownerId"=$2 ORDER BY "startedAt" DESC`, [runId, actor.userId]),
+    pool.query<{ agentDefinition: { projectExecution?: { environment?: FrozenEnvironment } } | null }>(
+      `SELECT "agentDefinition" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`, [runId, actor.userId, actor.workspaceId]),
+  ])
+  const machine = machineRes.rows[0]
   if (!machine) throw new ComputerError(404, 'Thread machine unavailable')
-
-  const sessions = (await pool.query<SessionRow>(`SELECT "startedAt","endedAt" FROM thread_machine_sessions
-    WHERE "runId"=$1 AND "ownerId"=$2 ORDER BY "startedAt" DESC`, [runId, actor.userId])).rows
+  const sessions = sessionsRes.rows
   const uptimeSeconds = sessions.reduce((sum, row) => sum + Math.floor(((row.endedAt ?? new Date()).getTime() - new Date(row.startedAt).getTime()) / 1000), 0)
   const runningSession = sessions.find(row => !row.endedAt)
-
-  const run = (await pool.query<{ agentDefinition: { projectExecution?: { environment?: { id?: string; name?: string; setup?: { command?: string; copyFiles?: string[]; approved?: boolean } | null } } } | null }>(
-    `SELECT "agentDefinition" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`, [runId, actor.userId, actor.workspaceId])).rows[0]
-  const environment = run?.agentDefinition?.projectExecution?.environment
-
+  const environment = runRes.rows[0]?.agentDefinition?.projectExecution?.environment
   const state: ThreadMachineState = cloudMachineState(machine.state, { sandboxId: machine.sandboxId, workerLeaseId: machine.workerLeaseId, workerLeaseUntil: machine.workerLeaseUntil })
 
   let sandbox: { state: string; startedAt: string | null; endAt: string | null; cpuCount: number | null; memoryMB: number | null; templateId: string | null } | null = null
@@ -58,7 +57,7 @@ export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: s
   const ignoreMissingE2B = async <T>(work: () => Promise<T>): Promise<T | null> => {
     try { return await work() }
     catch (error) {
-      if (error instanceof SandboxNotFoundError || error instanceof E2BKeyError) return null
+      if (isE2bSandboxGone(error) || error instanceof E2BKeyError) return null
       throw error
     }
   }

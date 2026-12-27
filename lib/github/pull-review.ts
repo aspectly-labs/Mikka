@@ -1,7 +1,8 @@
 import "server-only";
 import { GitHubAccessError } from "./user-access";
+import { githubFetch } from "./http-json";
 import { pullWriteAccess, resolvePullUserToken, type PullWriteAccess } from "./pull-detail";
-import { requestBudgetSignal, type RequestBudget } from "../request-budget";
+import type { RequestBudget } from "../request-budget";
 import {
   pullReviewInput,
   type PullReviewEvent,
@@ -40,44 +41,26 @@ export function pullReviewDependencies(budget: RequestBudget): PullReviewDepende
               : {}),
           }))
         : undefined;
-      let response: Response;
-      try {
-        response = await fetch(
-          `https://api.github.com/repos/${repo}/pulls/${number}/reviews`,
-          {
-            method: "POST",
-            redirect: "error",
-            cache: "no-store",
-            headers: {
-              authorization: `Bearer ${token}`,
-              accept: "application/vnd.github+json",
-              "content-type": "application/json",
-              "x-github-api-version": "2022-11-28",
-              "user-agent": "Mikka",
-            },
-            // commit_id binds the review to the head the reader saw — a later push
-            // must not catch feedback written against an older diff.
-            body: JSON.stringify({
-              event,
-              ...(body ? { body } : {}),
-              ...(headSha ? { commit_id: headSha } : {}),
-              ...(inlineComments ? { comments: inlineComments } : {}),
-            }),
-            signal: requestBudgetSignal(budget),
-          },
-        );
-      } catch {
-        // error-cause: network errors may retain the credential-bearing request.
-        throw new GitHubAccessError("githubUnavailable", 502);
-      }
+      // commit_id binds the review to the head the reader saw — a later push
+      // must not catch feedback written against an older diff.
+      const response = await githubFetch(token, `/repos/${repo}/pulls/${number}/reviews`, {
+        method: "POST",
+        budget,
+        body: {
+          event,
+          ...(body ? { body } : {}),
+          ...(headSha ? { commit_id: headSha } : {}),
+          ...(inlineComments ? { comments: inlineComments } : {}),
+        },
+      });
       if (response.status === 422) {
-        const payload = (await response.json().catch(() => {
-          // boundary-fallback: GitHub 422 review error body may be empty or non-JSON before throwing ReviewRefused
-          return null;
-        })) as {
-          message?: string;
-          errors?: Array<string | { message?: string }>;
-        } | null;
+        let payload: { message?: string; errors?: Array<string | { message?: string }> } | null;
+        try {
+          payload = await response.json();
+        } catch {
+          // error-cause: provider 422 parse errors may quote private response text.
+          throw new ReviewRefused("githubReviewRefused");
+        }
         const text = `${payload?.message ?? ""} ${(payload?.errors ?? [])
           .map((item) => (typeof item === "string" ? item : (item?.message ?? "")))
           .join(" ")}`;

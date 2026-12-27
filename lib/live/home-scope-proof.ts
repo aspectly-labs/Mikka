@@ -36,11 +36,7 @@ export function readHomeScopeProof(token: string, ownerId: string, secret: strin
   if (!secret || token.length > MAX_BYTES || !/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token)) return null
   const [encoded, supplied] = token.split('.')
   if (!timingSafeEqual(Buffer.from(signature(encoded, secret)), Buffer.from(supplied))) return null
-  let decoded: unknown
-  try { decoded = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) } catch {
-    // boundary-fallback: malformed JSON inside token payload rejects as invalid proof
-    return null
-  }
+  const decoded: unknown = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
   const valid = payload(decoded, now)
   return valid?.ownerId === ownerId ? { ownerId, workspaceId: valid.workspaceId, expiresAt: valid.expiresAt } : null
 }

@@ -83,7 +83,7 @@ export async function botGroupListTargets(database: Database, workspaceDatabase:
   return mergeTargets((await Promise.all((await botGroups(database, botId)).map(id => groupListTargets(database, workspaceDatabase, id)))).flat())
 }
 
-export async function botListTargets(database: Database, workspaceDatabase: Database, botId: string) {
+async function botListTargets(database: Database, workspaceDatabase: Database, botId: string) {
   const { rows: [bot] } = await database.query<{ ownerId: string; workspaceId: string }>('SELECT "ownerId","workspaceId" FROM bots WHERE id=$1', [botId])
   if (!bot) return []
   const scopes = await workspaceScopes(workspaceDatabase, bot.workspaceId, [bot.ownerId])

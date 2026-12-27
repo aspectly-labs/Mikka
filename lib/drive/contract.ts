@@ -18,7 +18,6 @@ export const VOLUME_ID_PREFIX = 'vol_'
 /** A version's primary key: `vver_` then a ULID. */
 export const VOLUME_VERSION_ID_PREFIX = 'vver_'
 
-const ULID_BODY = /^[0-9A-HJKMNP-TV-Z]{26}$/
 const VOLUME_ID = new RegExp(`^${VOLUME_ID_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`)
 const VOLUME_VERSION_ID = new RegExp(`^${VOLUME_VERSION_ID_PREFIX}[0-9A-HJKMNP-TV-Z]{26}$`)
 
@@ -27,10 +26,6 @@ export function isVolumeId(value: unknown): value is string {
 }
 export function isVolumeVersionId(value: unknown): value is string {
   return typeof value === 'string' && VOLUME_VERSION_ID.test(value)
-}
-/** Whether `value` is a well-formed ULID body (the 26 characters after a prefix). */
-export function isUlidBody(value: unknown): value is string {
-  return typeof value === 'string' && ULID_BODY.test(value)
 }
 
 /**
@@ -85,7 +80,7 @@ export function isDrivePath(value: unknown): value is string {
  * Why `path` cannot be a Drive entry, or null when it can. Returns a stable
  * code rather than a message: the caller decides the wording.
  */
-export type DrivePathProblem = 'empty' | 'too_long' | 'not_relative' | 'forbidden_character' | 'bad_segment'
+type DrivePathProblem = 'empty' | 'too_long' | 'not_relative' | 'forbidden_character' | 'bad_segment'
 export function drivePathProblem(value: unknown): DrivePathProblem | null {
   if (typeof value !== 'string') return 'empty'
   if (!value) return 'empty'
@@ -128,14 +123,6 @@ export function manifestCanonicalText(entries: readonly DriveManifestEntry[]): s
     .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))
     .map(entry => [entry.path, entry.mode, entry.sizeBytes, entry.sha256].join(MANIFEST_FIELD_SEPARATOR) + '\n')
     .join('')
-}
-
-/**
- * The tree digest: sha256 over `manifestCanonicalText`. `sha256Hex` is passed in
- * so this module stays dependency-free; the store supplies node:crypto's.
- */
-export function manifestDigest(entries: readonly DriveManifestEntry[], sha256Hex: (text: string) => string): string {
-  return sha256Hex(manifestCanonicalText(entries))
 }
 
 /** Why a manifest is unacceptable, as a stable code, or null when it is fine. */

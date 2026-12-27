@@ -6,17 +6,20 @@ import { manageDatabasePool } from './pool-lifecycle'
 export class DeviceAuthorityRevoked extends Error {
   constructor() { super('Device authority revoked') }
 }
-/** Only a typed revocation cause is authentication failure. Bound traversal and
- * avoid invoking arbitrary cause getters; ordinary SQL/connection errors stay 500. */
-export function isDeviceAuthorityRevoked(error: unknown): boolean {
+function hasCause(error: unknown, match: (error: Error) => boolean): boolean {
   const seen = new Set<Error>()
   for (let depth = 0; depth < 8 && error instanceof Error; depth++) {
-    if (error instanceof DeviceAuthorityRevoked) return true
+    if (match(error)) return true
     if (seen.has(error)) return false
     seen.add(error)
     error = Object.getOwnPropertyDescriptor(error, 'cause')?.value
   }
   return false
+}
+/** Only a typed revocation cause is authentication failure. Bound traversal and
+ * avoid invoking arbitrary cause getters; ordinary SQL/connection errors stay 500. */
+export function isDeviceAuthorityRevoked(error: unknown): boolean {
+  return hasCause(error, cause => cause instanceof DeviceAuthorityRevoked)
 }
 export type DeviceAuthority = { tokenId: string; userId: string }
 
@@ -26,15 +29,7 @@ export class DeviceFenceUnavailable extends Error {
 }
 /** Revocation and an unavailable fence are both refusals: a route's own catch-all must let them reach withDeviceRoute. */
 export function isDeviceAuthorityError(error: unknown): boolean {
-  if (isDeviceAuthorityRevoked(error)) return true
-  const seen = new Set<Error>()
-  for (let depth = 0; depth < 8 && error instanceof Error; depth++) {
-    if (error instanceof DeviceFenceUnavailable) return true
-    if (seen.has(error)) return false
-    seen.add(error)
-    error = Object.getOwnPropertyDescriptor(error, 'cause')?.value
-  }
-  return false
+  return hasCause(error, cause => cause instanceof DeviceAuthorityRevoked || cause instanceof DeviceFenceUnavailable)
 }
 
 /**
@@ -49,7 +44,7 @@ export function isDeviceAuthorityError(error: unknown): boolean {
  * idle-in-transaction timeout (10 s) bounds a hung process; a fence lost that
  * way fails the rest of the request closed.
  */
-type UnitFence = { client: PoolClient | null; acquiring: Promise<void> | null; inflight: number; idle: ReturnType<typeof setTimeout> | null; lost: boolean; closed: boolean; source: Pool | null; onError: () => void }
+type UnitFence = { client: PoolClient | null; acquiring: Promise<Error | null> | null; inflight: number; idle: ReturnType<typeof setTimeout> | null; lost: boolean; closed: boolean; source: Pool | null; onError: () => void }
 const authority = new AsyncLocalStorage<{ caller: DeviceAuthority; pools: WeakMap<Pool, Pool>; fence?: UnitFence }>()
 export const FENCE_IDLE_MS = 1_000
 export const FENCE_IDLE_IN_TRANSACTION = '10s'
@@ -59,6 +54,7 @@ export const fenceIdleInTransaction = { seconds: 10 }
 const FENCE_POOL_MAX = 3
 const FENCE_CONNECT_TIMEOUT_MS = 2_000
 const fencePools = new WeakMap<Pool, Pool>()
+const AUTHORITY_SHARE_SQL = 'SELECT id FROM device_tokens WHERE id=$1 AND "userId"=$2 AND "revokedAt" IS NULL AND ("expiresAt" IS NULL OR "expiresAt">clock_timestamp()) FOR SHARE'
 
 export function withDeviceDatabaseAuthority<T>(caller: DeviceAuthority, fn: () => T): T {
   return authority.run({ caller, pools: new WeakMap() }, fn)
@@ -94,32 +90,35 @@ function fencePool(base: Pool): Pool {
 async function acquireFence(fence: UnitFence, caller: DeviceAuthority, base: Pool) {
   if (fence.lost || fence.closed) throw new DeviceFenceUnavailable()
   if (fence.client) return
-  if (!fence.acquiring) fence.acquiring = (async () => {
+  if (!fence.acquiring) fence.acquiring = (async (): Promise<Error | null> => {
     let client: PoolClient
-    try { client = await fencePool(fence.source ?? base).connect() } catch (error) { throw new DeviceFenceUnavailable(error) }
+    try { client = await fencePool(fence.source ?? base).connect() } catch (error) { return new DeviceFenceUnavailable(error) }
     client.on('error', fence.onError)
     const drop = (destroy: boolean) => { client.off('error', fence.onError); client.release(destroy) }
     try {
       await client.query(`BEGIN; SET LOCAL lock_timeout='5s'; SET LOCAL idle_in_transaction_session_timeout='${fenceIdleInTransaction.seconds}s'`)
-      const result = await client.query('SELECT id FROM device_tokens WHERE id=$1 AND "userId"=$2 AND "revokedAt" IS NULL AND ("expiresAt" IS NULL OR "expiresAt">clock_timestamp()) FOR SHARE', [caller.tokenId, caller.userId])
+      const result = await client.query(AUTHORITY_SHARE_SQL, [caller.tokenId, caller.userId])
       if (!result.rowCount) {
-        await client.query('ROLLBACK').catch(() => undefined)
-        drop(false)
-        throw new DeviceAuthorityRevoked()
+        let destroy = false
+        await client.query('ROLLBACK').catch(() => { destroy = true })
+        drop(destroy)
+        return new DeviceAuthorityRevoked()
       }
     } catch (error) {
-      if (!isDeviceAuthorityRevoked(error)) { drop(true); throw new DeviceFenceUnavailable(error) }
-      throw error
+      drop(true)
+      return new DeviceFenceUnavailable(error)
     }
     fence.source ??= base
     fence.client = client
+    return null
   })().finally(() => { fence.acquiring = null })
-  await fence.acquiring
+  const failure = await fence.acquiring
+  if (failure) throw failure
 }
 
 async function releaseFence(fence: UnitFence) {
   if (fence.idle) { clearTimeout(fence.idle); fence.idle = null }
-  if (fence.acquiring) await fence.acquiring.catch(() => undefined)
+  if (fence.acquiring) await fence.acquiring
   const client = fence.client
   fence.client = null
   if (!client) return
@@ -144,7 +143,7 @@ async function fenced<T>(fence: UnitFence, caller: DeviceAuthority, base: Pool, 
 
 async function lockAuthority(client: PoolClient, caller: DeviceAuthority) {
   await client.query("SET LOCAL lock_timeout='5s'")
-  const result = await client.query('SELECT id FROM device_tokens WHERE id=$1 AND "userId"=$2 AND "revokedAt" IS NULL AND ("expiresAt" IS NULL OR "expiresAt">clock_timestamp()) FOR SHARE', [caller.tokenId, caller.userId])
+  const result = await client.query(AUTHORITY_SHARE_SQL, [caller.tokenId, caller.userId])
   if (!result.rowCount) throw new DeviceAuthorityRevoked()
 }
 
@@ -160,6 +159,16 @@ function queryText(args: unknown[]): string {
   if (/^(?:end|abort|prepare\s+transaction)\b/i.test(command)) throw new Error('Unsupported transaction control')
   if (/^(?:commit|rollback)\b/i.test(command) && !/^(?:commit|rollback)(?:\s+(?:work|transaction))?$/i.test(command) && !/^rollback\s+to\s+(?:savepoint\s+)?[a-zA-Z0-9_]+$/i.test(command)) throw new Error('Unsupported transaction completion')
   return command
+}
+
+function boundProxy<T extends object>(target: T, overrides: Partial<Record<PropertyKey, unknown>>): T {
+  return new Proxy(target, {
+    get(inner, property) {
+      if (Object.hasOwn(overrides, property)) return overrides[property]
+      const value = Reflect.get(inner, property, inner)
+      return typeof value === 'function' ? value.bind(inner) : value
+    },
+  })
 }
 
 function fencedClient(client: PoolClient, caller: DeviceAuthority): PoolClient {
@@ -214,14 +223,7 @@ function fencedClient(client: PoolClient, caller: DeviceAuthority): PoolClient {
       throw error
     } finally { transaction = false }
   }
-  return new Proxy(client, {
-    get(target, property) {
-      if (property === 'query') return query
-      if (property === 'release') return release
-      const value = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
-    },
-  })
+  return boundProxy(client, { query, release })
 }
 
 /**
@@ -260,24 +262,16 @@ export function deviceScopedPool(base: Pool): Pool {
         try { client = await base.connect() } catch (error) { settle(fence); throw error }
         let released = false
         const release = (error?: Error | boolean) => { if (released) return; released = true; client.release(error); settle(fence) }
-        return new Proxy(client, { get(target, property) {
-          if (property === 'release') return release
-          const value = Reflect.get(target, property, target)
-          return typeof value === 'function' ? value.bind(target) : value
-        } })
+        return boundProxy(client, { release })
       })
     }
-    const unit = new Proxy(base, {
-      get(target, property) {
-        if (property === 'connect') return unitConnect
-        if (property === 'query') return (...args: unknown[]) => {
-          if (args.some(value => typeof value === 'function')) throw new Error('Device database queries require promises')
-          return fenced(fence, scope.caller, base, async () => {
-            try { return await Reflect.apply(target.query, target, args) } finally { settle(fence) }
-          })
-        }
-        const value = Reflect.get(target, property, target)
-        return typeof value === 'function' ? value.bind(target) : value
+    const unit = boundProxy(base, {
+      connect: unitConnect,
+      query: (...args: unknown[]) => {
+        if (args.some(value => typeof value === 'function')) throw new Error('Device database queries require promises')
+        return fenced(fence, scope.caller, base, async () => {
+          try { return await Reflect.apply(base.query, base, args) } finally { settle(fence) }
+        })
       },
     })
     scope.pools.set(base, unit)
@@ -287,18 +281,14 @@ export function deviceScopedPool(base: Pool): Pool {
     if (args.length) throw new Error('Device database connections require promises')
     return fencedClient(await base.connect(), scope.caller)
   }
-  const guarded = new Proxy(base, {
-    get(target, property) {
-      if (property === 'connect') return connect
-      if (property === 'query') return async (...args: unknown[]) => {
-        const text = queryText(args)
-        if (/^(?:begin|start\s+transaction|commit|rollback|savepoint|release)\b/i.test(text)) throw new Error('Transactions require a checked-out client')
-        const client = await connect()
-        try { return await Reflect.apply(client.query, client, args) }
-        finally { client.release() }
-      }
-      const value = Reflect.get(target, property, target)
-      return typeof value === 'function' ? value.bind(target) : value
+  const guarded = boundProxy(base, {
+    connect,
+    query: async (...args: unknown[]) => {
+      const text = queryText(args)
+      if (/^(?:begin|start\s+transaction|commit|rollback|savepoint|release)\b/i.test(text)) throw new Error('Transactions require a checked-out client')
+      const client = await connect()
+      try { return await Reflect.apply(client.query, client, args) }
+      finally { client.release() }
     },
   })
   scope.pools.set(base, guarded)

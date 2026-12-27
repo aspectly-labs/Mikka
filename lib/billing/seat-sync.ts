@@ -288,34 +288,6 @@ async function runSeatSync(
   return lastResult ?? { synced: false, reason: 'unchanged' }
 }
 
-/**
- * Synchronizes a live `per_seat` resource_v1 Stripe subscription's quantity to
- * match the billing account's canonical active human seat count.
- *
- * Refuses to run inside an open `workspaceDb` transaction so Stripe HTTP I/O
- * never holds workspace row locks:
- * - Seat increases use `always_invoice` so Stripe immediately bills the
- *   prorated seat delta and triggers `subscription_update` prorated credit
- *   grants in `subscription-webhook.ts`.
- * - Seat decreases use `create_prorations` so Stripe credits the next invoice
- *   without clawing back already-granted current-period credits.
- * - `per_workspace` plans and non-active subscriptions are clean no-ops.
- */
-export async function syncPerSeatSubscriptionQuantity(
-  billingAccountWorkspaceId: string,
-  options: SyncSeatsOptions = {},
-): Promise<SeatSyncResult> {
-  if (workspaceTransactionKey() !== null) {
-    throw new Error('billing_seat_sync_inside_transaction')
-  }
-  return serializeAccountSync(billingAccountWorkspaceId, async () => {
-    const locked = await withCrossProcessSeatSyncLock(
-      billingAccountWorkspaceId,
-      () => runSeatSync(billingAccountWorkspaceId, options),
-    )
-    return locked.acquired ? locked.value : { synced: false, reason: 'busy' }
-  })
-}
 
 /**
  * Drains pending per-seat outbox rows for a billing account under a cross-process

@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { admitModelRoute, modelAdmissionRevision, parseModelAdmissionPolicy } from '../model-admission/contract'
-import { AUDIT_ACTIONS, AUDIT_CATEGORIES, AuditEventError, auditCategory, auditRequestContext, looksLikeSecretValue, toAuditRow, type AuditEvent, type AuditMetadata } from './events'
+import { AUDIT_CATEGORIES } from './categories'
+import { AUDIT_ACTIONS, AuditEventError, auditCategory, auditRequestContext, looksLikeSecretValue, toAuditRow, type AuditEvent, type AuditMetadata } from './events'
 
 const ws = '7b0f3c9e-2d4a-4e1b-9c3d-5f6a7b8c9d0e'
 const base: AuditEvent = { workspaceId: ws, actor: { type: 'user', id: 'u1', name: 'Alex' }, action: 'member.removed', target: { type: 'member', id: 'u2', label: 'Mia' } }
