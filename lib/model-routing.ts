@@ -11,7 +11,7 @@ export const MODEL_SERVICE_TIERS = ['standard', 'fast', 'ultrafast'] as const
 const MODEL_SPEED_MODES = ['fast', 'ultrafast'] as const
 /** difficulty_fit keeps its frozen ID: in version 2 it means "fits the judged tier". */
 export const MODEL_ROUTING_REASONS = ['difficulty_fit', 'list_order', 'low_confidence', 'decision_unavailable', 'invalid_answer', 'no_selection', 'escalated'] as const
-export type ModelRoutingTier = typeof MODEL_ROUTING_TIERS[number]
+type ModelRoutingTier = typeof MODEL_ROUTING_TIERS[number]
 type ModelRoutingDifficulty = typeof MODEL_ROUTING_DIFFICULTIES[number]
 export type ModelRoutingEffort = typeof MODEL_ROUTING_EFFORTS[number]
 export type ModelServiceTier = typeof MODEL_SERVICE_TIERS[number]

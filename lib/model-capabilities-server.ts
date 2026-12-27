@@ -6,7 +6,7 @@ import { providerSupportsOpenAIModes } from './model-catalog-metadata'
 import { daybreakTierFor, resolveModelCapabilities, type DaybreakTier, type ModelCapabilities } from './model-capabilities'
 import type { ModelSpeedMode } from './model-routing'
 
-export function jsonBoolMap(value: unknown): Record<string, boolean> | null {
+function jsonBoolMap(value: unknown): Record<string, boolean> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const out: Record<string, boolean> = {}
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
@@ -15,7 +15,7 @@ export function jsonBoolMap(value: unknown): Record<string, boolean> | null {
   return Object.keys(out).length ? out : null
 }
 
-export function subscriptionSpeedModes(
+function subscriptionSpeedModes(
   provider: string,
   model: string,
   cap: Pick<ConnectionCatalogue, 'current' | 'priority' | 'ultrafast' | 'fast'> | undefined,
