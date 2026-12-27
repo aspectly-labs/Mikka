@@ -177,10 +177,7 @@
         "scripts/package-cf-eve-host.mjs",
         "scripts/build-cloudflare-world.mjs",
         "scripts/compile-cloudflare-eve-host.sh",
-        "scripts/build-cloudflare-eve-image.sh",
-        "cloudflare/api/ingress/services.mjs",
-        "cloudflare/litellm/request.mjs",
-        "cloudflare/api/ingress/request.mjs"
+        "scripts/build-cloudflare-eve-image.sh"
       ],
       "entrypoints": [
         "apps/eve/agent/**",
