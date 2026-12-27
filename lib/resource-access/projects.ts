@@ -8,13 +8,12 @@ import { lockResourceAccess, lockResourcesAccess, type ResourceExecutor } from '
 import { observeAudienceChanges } from './confirm-access'
 import { withAccessConfirmation } from './confirm-gate'
 import type { ResourceReference } from './contract'
-import { resolveProjectVisibilityDefault } from './project-creation-default'
-import type { ProjectVisibilityDefault } from '../project-input'
+import { resolveProjectVisibilityDefault, type ResourceVisibilityDefault } from './project-creation-default'
 
 /** Call from the existing Workspace Project creation transaction, after its
  * Workspace/member/source locks. An APP commit followed by a failed WS commit
  * can leave only an unreachable policy; never an unguarded content row. */
-export async function registerProjectAccess(reader: IssueReader, projectId: string, workspaceId: string, expected?: ProjectVisibilityDefault) {
+export async function registerProjectAccess(reader: IssueReader, projectId: string, workspaceId: string, expected?: ResourceVisibilityDefault) {
   return withTaskWorkspace(reader, workspaceId, async (workspace, directory) => {
     const ownerId = taskReaderScope(reader).userId
     const actual = await resolveProjectVisibilityDefault(directory, workspace, ownerId)

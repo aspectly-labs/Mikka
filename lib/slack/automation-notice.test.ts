@@ -29,7 +29,7 @@ test('a finished run is one line in its channel, as the workspace’s Slack app,
   assert.equal(new Headers(sent[0]!.init.headers).get('authorization'), `Bearer ${LOCAL_SLACK_TOKEN}`)
   const body = JSON.parse(String(sent[0]!.init.body))
   assert.equal(body.channel, 'C1')
-  assert.match(body.text, /^自动化「Deploy &lt;check&gt; &amp; ship」运行完成：<https:\/\/app\.example\.test[^|]*\?issue=i1\|ENG-7>$/)
+  assert.match(body.text, /^自动化「Deploy &lt;check&gt; &amp; ship」运行完成：<https:\/\/app\.example\.test[^|]*\?issue=i1&workspace=w1\|ENG-7>$/)
   assert.deepEqual(credentials.at(-1), { app: 'A1', owner: 'u1', workspace: 'w1' })
   await post({ ...notice, locale: 'en', status: 'failed', task: null, error: 'scheduleBotUnavailable' }, env, send)
   assert.match(JSON.parse(String(sent[1]!.init.body)).text, /^Automation "Deploy &lt;check&gt; &amp; ship" did not run: /)
@@ -55,7 +55,7 @@ test('a run is posted as the person it runs as when asked and granted; quiet is 
   assert.deepEqual([bodies[0]!.username, bodies[0]!.icon_url], ['Ada Runner', 'https://images.example.test/ada.png'])
   const blocks = bodies[0]!.blocks as Array<{ type: string; elements?: Array<{ text: string }> }>
   assert.deepEqual(blocks.map(block => block.type), ['section', 'context'])
-  assert.match(blocks[1]!.elements![0]!.text, /^✅ 已完成 · <https:\/\/app\.example\.test[^|]*automation=s1\|Deploy &lt;check&gt; &amp; ship> · Mikka$/)
+  assert.match(blocks[1]!.elements![0]!.text, /^✅ 已完成 · <https:\/\/app\.example\.test[^|]*automation=s1&workspace=w1\|Deploy &lt;check&gt; &amp; ship> · Mikka$/)
   await post({ ...notice, quiet: true }, env, send)
   assert.deepEqual(['blocks' in bodies[1]!, 'username' in bodies[1]!], [false, false], 'quiet, and as the app unless asked')
   scopes.delete('chat:write.customize')

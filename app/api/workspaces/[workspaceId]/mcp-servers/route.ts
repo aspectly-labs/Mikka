@@ -1,29 +1,55 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
+import { z } from 'zod'
 import { pluginActor } from '@/lib/plugins/actor'
 import { createWorkspaceMcpSchema } from '@/lib/plugins/contracts'
-import { pluginBody, pluginResponse, pluginUuidParam } from '@/lib/plugins/http'
+import { pluginResponse } from '@/lib/plugins/http'
 import { workspaceMcpServers } from '@/lib/plugins/runtime'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { defineRoute, routeError } from '@/lib/primitives/define-route'
+import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 
 // Workspace (organization) MCP servers, as Capy's: any active member lists, adds, edits,
 // connects or removes one. Membership is checked live on every request.
-type Context = { params: Promise<{ workspaceId: string }> }
+type Params = { workspaceId: string }
+type CreateWorkspaceMcpBody = z.infer<typeof createWorkspaceMcpSchema>
 
-const unguardedGET = freshSessionRoute((request: Request, ctx: Context) => pluginResponse(async () => {
-  const userId = await pluginActor(request, { humanOnly: true })
-  return workspaceMcpServers.list(userId, await pluginUuidParam(ctx, 'workspaceId'))
-}))
-const unguardedPOST = freshSessionRoute((request: Request, ctx: Context) => pluginResponse(async () => {
-  const userId = await pluginActor(request, { humanOnly: true })
-  const workspaceId = await pluginUuidParam(ctx, 'workspaceId')
-  return { server: await workspaceMcpServers.create(userId, workspaceId, await pluginBody(request, createWorkspaceMcpSchema)) }
-}, 201))
-
-export const GET = defineRoute<'session','none',{ workspaceId: string }>(
-  { route: '/api/workspaces/[workspaceId]/mcp-servers', auth: 'session', origin: 'any', workspace: 'none', freshSession: true },
-  ({ request, params }) => unguardedGET(request, { params: Promise.resolve(params) }),
+export const GET = defineRoute<'human-session-only', 'none', Params>(
+  {
+    route: '/api/workspaces/[workspaceId]/mcp-servers',
+    auth: 'human-session-only',
+    origin: 'any',
+    workspace: 'none',
+    freshSession: true,
+  },
+  async ({ request, params, session, requestId }) => {
+    const workspaceId = z.uuid().safeParse(params.workspaceId)
+    if (!workspaceId.success) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
+    }
+    return pluginResponse(async () => {
+      const userId = await pluginActor(request, { humanOnly: true }, session)
+      return workspaceMcpServers.list(userId, workspaceId.data)
+    })
+  },
 )
-export const POST = defineRoute<'session','none',{ workspaceId: string }>(
-  { route: '/api/workspaces/[workspaceId]/mcp-servers', auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none', freshSession: true },
-  ({ request, params }) => unguardedPOST(request, { params: Promise.resolve(params) }),
+
+export const POST = defineRoute<'human-session-only', 'none', Params, unknown, CreateWorkspaceMcpBody>(
+  {
+    route: '/api/workspaces/[workspaceId]/mcp-servers',
+    auth: 'human-session-only',
+    origin: 'same-origin-or-desktop',
+    workspace: 'none',
+    freshSession: true,
+    write: true,
+    maxBodyBytes: 16_000,
+    bodySchema: createWorkspaceMcpSchema,
+  },
+  async ({ request, params, session, requestId, body }) => {
+    const workspaceId = z.uuid().safeParse(params.workspaceId)
+    if (!workspaceId.success) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
+    }
+    return pluginResponse(async () => {
+      const userId = await pluginActor(request, { humanOnly: true }, session)
+      return { server: await workspaceMcpServers.create(userId, workspaceId.data, body) }
+    }, 201)
+  },
 )

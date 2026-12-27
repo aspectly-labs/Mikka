@@ -42,6 +42,12 @@
       "export": "./subscription-chat-route",
       "source": "packages/protocol",
       "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
+      "export": "./internal-api-routes",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
     }
   ]
 }

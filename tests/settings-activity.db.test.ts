@@ -115,7 +115,7 @@ dbTest('saved logins: account and last Bot only, usage per login, owner-scoped d
 
   // A lease taken before deletion, and any lease afterwards, can no longer fill.
   const { CredentialStore } = await import('../lib/credentials/store')
-  const { fillCredential } = await import('../lib/credentials/broker')
+  const { fillCredential } = await import('@mikka/credential-security/fill')
   const kms = { generate: async () => { throw new Error('unused') }, decrypt: async () => { throw new Error('must not decrypt a deleted login') } }
   const store = new CredentialStore(pool, kms)
   const caller = { userId: A, workspaceId, botId: botA, subagentId: subagentA }
@@ -323,8 +323,8 @@ dbTest('saved logins: added and re-passworded from settings, owner only, never e
   const sealed = (await pool.query('SELECT wrapped_dek,nonce,ciphertext FROM credential_secrets WHERE credential_id=$1', [saved.id])).rows[0]
   assert.ok(sealed.wrapped_dek.startsWith('local:v1:'))
   assert.ok(!JSON.stringify(sealed).includes(password))
-  const { localKms, open } = await import('../lib/credentials/kms')
-  const plaintext = await open(localKms('broker'), { userId: A, credentialId: saved.id, origin: saved.site }, { v: 1, wrappedDek: sealed.wrapped_dek, nonce: sealed.nonce, ciphertext: sealed.ciphertext })
+  const { localKms, open } = await import('@mikka/credential-security/kms')
+  const plaintext = await open(localKms('broker', process.env), { userId: A, credentialId: saved.id, origin: saved.site }, { v: 1, wrappedDek: sealed.wrapped_dek, nonce: sealed.nonce, ciphertext: sealed.ciphertext })
   try { assert.deepEqual(JSON.parse(plaintext.toString('utf8')), { username: 'alex@example.com', password }) } finally { plaintext.fill(0) }
   const listed = await actions.listSavedLogins()
   if (listed.error) throw new Error(listed.error)

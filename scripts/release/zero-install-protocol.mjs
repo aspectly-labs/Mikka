@@ -63,6 +63,7 @@ async function importZeroInstallExport(entry) {
   if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') return import('@mikka/protocol/release-artifact-hygiene')
   if (entry.package === '@mikka/protocol' && entry.export === './route-path') return import('@mikka/protocol/route-path')
   if (entry.package === '@mikka/protocol' && entry.export === './subscription-chat-route') return import('@mikka/protocol/subscription-chat-route')
+  if (entry.package === '@mikka/protocol' && entry.export === './internal-api-routes') return import('@mikka/protocol/internal-api-routes')
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
 }
 
@@ -90,12 +91,18 @@ function validateZeroInstallSurface(entry, imported) {
   }
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') {
     for (const key of ['publishedActions', 'publishedReadActions', 'rendererActionContract', 'readRendererActions']) assert.equal(typeof imported[key], 'function')
-    assert.equal(typeof imported.readRpcActions, 'object')
     const rendererBuild = 'a'.repeat(64)
-    const contract = imported.rendererActionContract({ version: 1, target: 'web', rendererBuild, usedActions: ['issues.pollIssue'], modules: { issues: ['pollIssue'] } })
-    assert.deepEqual(contract.usedActions, ['issues.pollIssue'])
-    assert.deepEqual(contract.modules, { issues: ['pollIssue'] })
-    assert.deepEqual(imported.publishedReadActions({ version: 1, target: 'web', usedActions: Object.values(imported.readRpcActions) }), { ...imported.readRpcActions })
+    const modules = {
+      coordinator: ['syncCoordinatorChat'], issues: ['listWorkspaceTaskPage', 'getIssue'],
+      'task-runs': ['listConversations'], agents: ['getIssueThread', 'getOlderIssueThread'],
+    }
+    const usedActions = Object.entries(modules).flatMap(([name, actions]) => actions.map(action => name + '.' + action))
+    const contract = imported.rendererActionContract({ version: 1, target: 'web', rendererBuild, usedActions, modules })
+    assert.deepEqual(contract.usedActions, usedActions)
+    assert.deepEqual(contract.modules, modules)
+    assert.deepEqual(imported.publishedReadActions(contract), { ...imported.readRpcActions })
+    assert.equal(imported.cacheReadActions.pollIssue, 'issues.pollIssue')
+    assert.throws(() => imported.publishedReadActions({ version: 1, target: 'web', usedActions: Object.values(imported.cacheReadActions) }))
     return
   }
   if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') {
@@ -112,6 +119,12 @@ function validateZeroInstallSurface(entry, imported) {
     assert.equal(imported.subscriptionChatHost, 'subscription-chat.internal')
     assert.equal(imported.subscriptionChatPath, '/mikka/api/internal/subscription/chat')
     assert.equal(imported.subscriptionChatUrl, `https://${imported.subscriptionChatHost}${imported.subscriptionChatPath}`)
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './internal-api-routes') {
+    assert.deepEqual(imported.internalOnlyRoutes, ['/mikka/api/internal/subscription/chat'])
+    assert.equal(imported.internalOnlyPath('/mikka/api/internal/%73ubscription/chat'), true)
+    assert.equal(imported.internalOnlyPath('/mikka/api/version'), false)
     return
   }
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')

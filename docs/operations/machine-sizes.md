@@ -1,9 +1,9 @@
 # Cloud machine sizes and prices
 
-Task machine sizes and list prices are generated from `lib/cloud-computer/machine-pricing.ts`. Edit the source, then run `pnpm docs:generate`.
+Task machine sizes are generated from `@mikka/protocol/task-machine-grant`; list prices are generated from `lib/cloud-computer/machine-pricing.ts`. Edit the owning source, then run `pnpm docs:generate`.
 
 <!-- generated:machine-sizes -->
-Source: `lib/cloud-computer/machine-pricing.ts`. List price is USD 0.025 per GiB-hour.
+Source: `lib/cloud-computer/machine-pricing.ts` and `@mikka/protocol/task-machine-grant`. List price is USD 0.025 per GiB-hour.
 
 Default size: `standard-3`.
 

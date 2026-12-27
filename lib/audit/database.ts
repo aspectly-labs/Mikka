@@ -6,15 +6,23 @@ import { WorkspaceError } from '@/lib/workspace-access'
 
 export const auditDatabases = () => ({ main: pool, workspace: workspacePool })
 
-/** Both transactions belong to the caller once both clients are available. */
-export async function connectAuditDatabases(database: { main: Pool; workspace: Pool }) {
+/** Hold the workspace lock through the caller's app commit and any export receipt. */
+export async function withAuditDatabases<T>(database: { main: Pool; workspace: Pool }, work: (ws: PoolClient, app: PoolClient) => Promise<T>) {
   const ws = await database.workspace.connect()
+  let app: PoolClient | undefined
+  let rollback: PromiseSettledResult<unknown>[] = []
   try {
-    const app = await database.main.connect()
-    return { ws, app }
+    app = await database.main.connect()
+    await ws.query('BEGIN')
+    const result = await work(ws, app)
+    await ws.query('COMMIT')
+    return result
   } catch (error) {
-    ws.release()
+    if (app) rollback = await Promise.allSettled([app.query('ROLLBACK'), ws.query('ROLLBACK')])
     throw error
+  } finally {
+    app?.release(rollback[0]?.status === 'rejected')
+    ws.release(rollback[1]?.status === 'rejected')
   }
 }
 

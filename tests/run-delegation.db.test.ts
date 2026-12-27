@@ -3,6 +3,7 @@
 // the only run the one-live-per-issue gate may admit beside it. The durable
 // delegation marker, the serial-child rule and the no-grandchild rule are all
 // enforced inside acceptLocalRun under the task's dispatch lock.
+import { ownLiveRuntime } from './support/live-runtime'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
@@ -16,6 +17,7 @@ if (connection && !enabled) throw new Error('Run delegation DB tests require a l
 if (process.env.REQUIRE_DB === '1' && !enabled) throw new Error('Run delegation DB tests cannot skip in required CI')
 
 test('acceptLocalRun admits a delegated child only on the parent\'s exact scope and only one at a time', { skip: !enabled, timeout: 90_000 }, async t => {
+  await ownLiveRuntime(t)
   const { pool } = await import('../lib/db')
   const { acceptLocalRun } = await import('../lib/run-admission-store')
   const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')
@@ -59,11 +61,21 @@ test('acceptLocalRun admits a delegated child only on the parent\'s exact scope 
 
   // The sole live run is the declared parent: the child is admitted and its
   // parent linkage is recorded durably on the frozen definition.
-  const first = await acceptLocalRun(child('delegate:one'))
+  const parentThread = randomUUID()
+  await pool.query('insert into threads(id,workspace_id,owner_id,issue_id) values($1,$2,$3,$4)', [parentThread, ids.workspaceId, userId, ids.issueId])
+  await pool.query('update agent_runs set thread_id=$2 where id=$1', [ids.parent, parentThread])
+  const first = await acceptLocalRun(child('delegate:one', { profileSourceRunId: ids.parent }))
   assert.ok(first.runId)
   const [row] = (await pool.query(`select status,"agentDefinition"->'delegation'->>'parentRunId' as parent from agent_runs where id=$1`, [first.runId])).rows
   assert.equal(row.status, 'queued')
   assert.equal(row.parent, ids.parent)
+  const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+  const actor = { ownerId: userId, workspaceId: ids.workspaceId }
+  assert.equal((await readOwnedThread(pool, { ...actor, runId: parentThread }))?.latestRunId, ids.parent)
+  const delegated = await readOwnedThread(pool, { ...actor, runId: first.runId })
+  assert.ok(delegated)
+  assert.notEqual(delegated.threadId, first.runId)
+  assert.notEqual(delegated.threadId, parentThread)
 
   // A second delegation while the child is live hits the ordinary conflict —
   // the live sibling is not the declared parent.
@@ -71,7 +83,7 @@ test('acceptLocalRun admits a delegated child only on the parent\'s exact scope 
   assert.equal(conflict?.code, 'runAlreadyActive')
 
   // A retry of the same call replays to the child it created.
-  const replay = await acceptLocalRun(child('delegate:one'))
+  const replay = await acceptLocalRun(child('delegate:one', { profileSourceRunId: ids.parent }))
   assert.equal(replay.runId, first.runId)
   assert.equal(replay.replayed, true)
 

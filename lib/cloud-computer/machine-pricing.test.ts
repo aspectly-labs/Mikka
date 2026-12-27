@@ -2,7 +2,6 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   DEFAULT_MACHINE_SIZE,
-  LARGEST_DEFAULT_QUOTA_SIZE,
   MACHINE_SIZES,
   QUOTA_GATED_SIZES,
   SELECTABLE_MACHINE_SIZES,
@@ -18,8 +17,7 @@ test('quota-gated sizes sit above the provider default limit and are the only ga
   assert.equal(QUOTA_GATED_SIZES.has('standard-4-16'), true)
   assert.equal(QUOTA_GATED_SIZES.has('standard-4'), false)
   for (const size of QUOTA_GATED_SIZES) assert.ok(MACHINE_SIZES[size].gib > 12, `${size} exceeds the 12 GiB default account limit`)
-  assert.equal(LARGEST_DEFAULT_QUOTA_SIZE, 'standard-4')
-  assert.equal(MACHINE_SIZES[LARGEST_DEFAULT_QUOTA_SIZE].gib, 12)
+  assert.equal(MACHINE_SIZES['standard-4'].gib, 12)
 })
 
 test('an over-limit request maps to the largest default-quota size with its reason until quota is verified', () => {

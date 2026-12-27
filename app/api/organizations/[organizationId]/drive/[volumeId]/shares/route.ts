@@ -1,11 +1,9 @@
 import { driveResponse } from '@/lib/drive/server'
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { governanceResponse } from '@/lib/governance/http'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { defineRoute, type RouteContext } from '@/lib/primitives/define-route'
 
-
-const volumeShares = freshSessionRoute(async (request: Request, context: { params: Promise<{ organizationId: string; volumeId: string }> }) =>
-  governanceResponse(async () => driveResponse(request, 'links', await context.params)))
+const volumeShares = ({ request, params }: RouteContext<'public', 'none', { organizationId: string; volumeId: string }>) =>
+  governanceResponse(() => driveResponse(request, 'links', params))
 
 export const GET = defineRoute<'public', 'none', { organizationId: string; volumeId: string }>(
   {
@@ -15,7 +13,7 @@ export const GET = defineRoute<'public', 'none', { organizationId: string; volum
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => volumeShares(request, { params: Promise.resolve(params) }),
+  volumeShares,
 )
 
 export const POST = defineRoute<'public', 'none', { organizationId: string; volumeId: string }>(
@@ -26,5 +24,5 @@ export const POST = defineRoute<'public', 'none', { organizationId: string; volu
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => volumeShares(request, { params: Promise.resolve(params) }),
+  volumeShares,
 )

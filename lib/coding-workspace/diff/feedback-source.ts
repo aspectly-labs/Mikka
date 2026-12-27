@@ -48,7 +48,7 @@ export async function nativeReviewSourceWitness(deps: DiffDependencies, actor: R
 
 /** Different origins may encode renames differently. Compare both complete
  * path/blob/mode sides, with the same frozen base/head; never fuzzy anchors. */
-export async function assertReviewSourceMatches(database: Pick<Pool, 'query'>, snapshot: DiffSnapshot, current: DiffSnapshot) {
+async function assertReviewSourceMatches(database: Pick<Pool, 'query'>, snapshot: DiffSnapshot, current: DiffSnapshot) {
   if (snapshot.availability === 'unavailable' || current.availability === 'unavailable'
     || snapshot.revision.baseSha !== current.revision.baseSha || snapshot.revision.headSha !== current.revision.headSha)
     throw outdated()

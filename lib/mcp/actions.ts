@@ -2,7 +2,7 @@ import { queueTaskRun } from '@/lib/factory/queue-local'
 import { localExecutionHarnesses } from '@/lib/device-agents'
 import { issueVisibility } from '@/lib/issue-visibility'
 import 'server-only'
-import { createHash } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import { and, asc, desc, eq, gt, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
@@ -19,15 +19,14 @@ import { forgetNotes, rememberNote } from '@/lib/coordinator/context'
 import { editMemory } from '@/lib/coordinator/store'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
 import { db } from '@/lib/db'
-import { agentRuns, agents, coordinatorSessions, devices, issueMembers, issues, runChunks, teamIssuePromotions } from '@/lib/db/schema'
+import { agentRuns, agents, coordinatorSessions, devices, issues, runChunks, teamIssuePromotions } from '@/lib/db/schema'
 import { deviceIsOnline } from '@/lib/device-presence'
-import { readIssueMetadata } from '@/lib/issue-metadata'
+import { issueWithMetadata, readIssueMetadata } from '@/lib/issue-metadata'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
 import { getIssue, saveIssue } from '@/app/actions/issues'
 import { updateIssueMetadata, type IssueMetadataPatch } from '@/app/actions/issue-metadata'
 import { updateIssueRelation } from '@/app/actions/issue-operations'
 import { createIssueInput, updateIssueInput } from '@/lib/coordinator/issue-input'
-import { listProjects as readProjects, moveIssueToProject } from '@/app/actions/projects'
 import { taskReaderScope, withTaskWorkspace } from '@/lib/task-workspace'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { resolveTaskLabelNames } from '@/lib/task-labels/references'
@@ -69,19 +68,12 @@ async function attempt<T>(fn: () => Promise<T>): Promise<T | Failure> {
   try {
     return await fn()
   } catch (error) {
-    // A confirmation request is an answer the caller replays with confirmAccess,
-    // so it carries that flag rather than reading as a plain failure (ALE-26).
+    // Preserve structured confirmation details returned by existing actions.
     if (error instanceof ActionFailureError) return { error: error.code, ...(error.params ? { params: error.params } : {}), ...(error.confirmable ? { confirmable: error.confirmable } : {}) }
     if (error instanceof FactoryError || error instanceof AgentProfileError) return { error: error.code }
     if (error instanceof AgentProfileAdmissionError) return { error: 'agentProfileUnavailable' }
     throw error
   }
-}
-
-/** A stable UUID for one tool call's team request. */
-function requestIdFor(userId: string, toolCallId: string) {
-  const hex = createHash('sha256').update(JSON.stringify(['create_issue:team', userId, toolCallId])).digest('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-4${hex.slice(13, 16)}-8${hex.slice(17, 20)}-${hex.slice(20, 32)}`
 }
 
 /** Plain text as a TipTap document: one paragraph per line. */
@@ -94,9 +86,6 @@ interface IssueChanges {
   title?: string
   status?: string
   priority?: string
-  projectId?: string | null
-  /** Replays a project move the server refused as confirmable (ALE-26). */
-  confirmAccess?: boolean
   labels?: string[]
   assigneeUserId?: string | null
   assigneeAgentId?: string | null
@@ -120,15 +109,14 @@ async function applyChanges(issueId: string, changes: IssueChanges, resolvedLabe
   if (changes.assigneeUserId !== undefined) patch.assignee = changes.assigneeUserId ? { kind: 'member', id: changes.assigneeUserId } : null
   if (changes.assigneeAgentId !== undefined) patch.delegate = changes.assigneeAgentId ? { kind: 'agent', id: changes.assigneeAgentId } : null
   if (Object.keys(patch).length) issue = unwrap(await updateIssueMetadata({ id: issue.id, revision: issue.revision, patch })).issue
-  if (changes.projectId !== undefined) issue = unwrap(await moveIssueToProject({ issueId: issue.id, revision: issue.revision, projectId: changes.projectId, confirmAccess: changes.confirmAccess })).issue
   return issue
 }
 
-function issueResult(issue: { id: string; title: string; status: string; priority: string; revision: number; content: Parameters<typeof readIssueMetadata>[0]; metadata?: ReturnType<typeof readIssueMetadata>; projectId?: string | null; identifier?: string | null }) {
+function issueResult(issue: { id: string; title: string; status: string; priority: string; revision: number; content: Parameters<typeof readIssueMetadata>[0]; metadata?: ReturnType<typeof readIssueMetadata>; identifier?: string | null }) {
   const metadata = issue.metadata ?? readIssueMetadata(issue.content)
   return {
-    id: issue.id, identifier: issue.identifier ?? null, projectId: issue.projectId ?? null, delegate: metadata.delegate, number: metadata.number ?? null, title: issue.title, status: issue.status, priority: issue.priority,
-    project: metadata.project, labels: metadata.labels.map(label => label.name), assignee: metadata.assignee?.name ?? null,
+    id: issue.id, identifier: issue.identifier ?? null, delegate: metadata.delegate, number: metadata.number ?? null, title: issue.title, status: issue.status, priority: issue.priority,
+    labels: metadata.labels.map(label => label.name), assignee: metadata.assignee?.name ?? null,
   }
 }
 
@@ -141,7 +129,7 @@ export async function createIssue(userId: string, input: IssueChanges & { title:
     if (toolCallId === undefined && input.assigneeUserId !== undefined) return { error: 'issueToolsDisabled' }
     if (teamId && toolCallId === undefined) return { error: 'validationGeneric' }
     const mutate = async () => {
-      const { labels, projectId, assigneeUserId, assigneeAgentId } = input
+      const { labels, assigneeUserId, assigneeAgentId } = input
       let labelIds: string[] | undefined
       if (labels !== undefined) {
         const workspaceId = taskReaderScope(userId).workspaceId
@@ -150,7 +138,7 @@ export async function createIssue(userId: string, input: IssueChanges & { title:
       }
       const fields = { title: input.title, content: textToDoc(input.body ?? ''), status: input.status ?? 'todo', priority: input.priority ?? 'normal' }
       const created = unwrap(await saveIssue(fields)).issue
-      return issueResult(await applyChanges(created.id, { projectId, assigneeUserId, assigneeAgentId }, labelIds))
+      return issueResult(await applyChanges(created.id, { assigneeUserId, assigneeAgentId }, labelIds))
     }
     if (toolCallId === undefined) return mutate()
     if (!issueMutationsEnabled()) return { error: 'issueToolsDisabled' }
@@ -161,7 +149,7 @@ export async function createIssue(userId: string, input: IssueChanges & { title:
       const created = await idempotentIssueMutation(userId, 'create_issue', toolCallId, parsed.data, mutate, taskEvent, chatRequest ? { ...chatRequest, teamId: teamId ?? parsed.data.teamId ?? null } : undefined,
         async id => issueResult(unwrap(await getIssue(id)).issue))
       if (!teamId) return created
-      const requestId = requestIdFor(userId, toolCallId)
+      const requestId = stableIdentity(JSON.stringify(['create_issue:team', userId, toolCallId])).id
       const [prior] = await db.select().from(teamIssuePromotions).where(eq(teamIssuePromotions.requestId, requestId)).limit(1)
       const issue = unwrap(await getIssue(created.id)).issue
       const attached = unwrap(await (await import('@/lib/team-issue-promotion')).promoteExistingIssueForUser(userId, {
@@ -201,15 +189,15 @@ export async function searchIssues(userId: string, input: { query: string; statu
   if (!taskReaderScope(userId).workspaceId) throw new ActionFailureError('workspaceAccessDenied')
   const pattern = `%${input.query.replace(/[\\%_]/g, char => `\\${char}`)}%`
   const rows = await db.selectDistinct({ id: issues.id, title: issues.title, status: issues.status, priority: issues.priority, content: issueAttrsContent, updatedAt: issues.updatedAt })
-    .from(issues).leftJoin(issueMembers, and(eq(issueMembers.issueId, issues.id), eq(issueMembers.memberId, userId)))
+    .from(issues)
     .where(and(
       (await issueVisibility(userId)).predicate,
       or(sql`${issues.title} ilike ${pattern}`, sql`${issues.content}::text ilike ${pattern}`),
       input.status ? eq(issues.status, input.status) : undefined,
     ))
     .orderBy(desc(issues.updatedAt)).limit(50)
-  return rows.filter(row => !readIssueMetadata(row.content).deletedAt).slice(0, 25).map(({ content, updatedAt, ...row }) => ({
-    ...row, number: readIssueMetadata(content).number ?? null, updatedAt: updatedAt.toISOString(),
+  return rows.map(issueWithMetadata).filter(row => !row.metadata.deletedAt).slice(0, 25).map(({ content: _content, metadata, updatedAt, ...row }) => ({
+    ...row, number: metadata.number ?? null, updatedAt: updatedAt.toISOString(),
   }))
 }
 
@@ -294,13 +282,6 @@ export async function getRunEvents(userId: string, input: { runId: string; after
     events: page.map(row => ({ seq: row.seq, createdAt: row.createdAt.toISOString(), event: JSON.stringify(row.chunk).slice(0, 4000) })),
     next: rows.length > limit ? page.at(-1)!.seq : null,
   }
-}
-
-export async function listProjects(userId: string) {
-  return actAs(scopedUser(userId), async () => (await readProjects()).map(project => ({
-    id: project.id, workspaceId: project.workspaceId, createdBy: project.createdBy, leadUserId: project.leadUserId, memberIds: project.properties.members, name: project.name, summary: project.summary, status: project.status, priority: project.priority,
-    startDate: project.startDate || null, targetDate: project.targetDate || null, issueIds: project.issueIds,
-  })))
 }
 
 /** Every label on the person's issues, with how many issues carry it. */

@@ -1,3 +1,4 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { noteLogRpcAction } from '../request-log'
 import { decode, encode, DESKTOP_RPC_VERSION, DESKTOP_RPC_PREVIOUS_VERSION, UPDATE_REQUIRED } from './wire'
@@ -7,7 +8,7 @@ import { RpcConflictError } from './conflict'
 export type DesktopAction = { args: z.ZodType; result?: z.ZodType; invoke: (args: never[]) => Promise<unknown> }
 export type DesktopActions = Readonly<Record<string, DesktopAction>>
 
-export class DesktopRpcOutputError extends TypeError {
+class DesktopRpcOutputError extends TypeError {
   constructor() { super('desktop_rpc_output_invalid') }
 }
 
@@ -49,22 +50,13 @@ export function humanSessionHeaders(request: Request): Headers | null {
 async function body(request: Request): Promise<unknown> {
   if (Number(request.headers.get('content-length')) > maxBytes) return null
   if (!request.body) return null
-  const reader = request.body.getReader()
-  const parts: Uint8Array[] = []
-  let size = 0
   try {
-    for (;;) {
-      const part = await reader.read()
-      if (part.done) break
-      size += part.value.byteLength
-      if (size > maxBytes) { await reader.cancel(); return null }
-      parts.push(part.value)
-    }
-    const bytes = new Uint8Array(size)
-    let offset = 0
-    for (const part of parts) { bytes.set(part, offset); offset += part.byteLength }
-    return JSON.parse(new TextDecoder().decode(bytes))
-  } catch { return null }
+    const bytes = await boundedBytes(request.body, maxBytes)
+    return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
+  } catch {
+    // boundary-fallback: malformed JSON or aborted HTTP body maps to 400 desktop_rpc_request_invalid via requestSchema
+    return null
+  }
 }
 
 /** The transport calls only this closed registry; it never imports a caller

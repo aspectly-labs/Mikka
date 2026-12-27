@@ -59,7 +59,11 @@ test('Task responsibility: actual actions, MCP compatibility, tenant denial and 
       const subject = await create({ mikka: { parentId: parent, blockedByIds: [blocker], relatedIds: [related, hidden], duplicateOfId: duplicate } })
       const child = await create({ mikka: { parentId: subject } })
       const blocked = await create({ mikka: { blockedByIds: [subject] } })
-      await create({ mikka: { parentId: subject, labels: 'invalid' } })
+      const dueDate = '2027-01-15'
+      const malformedChild = await create({ mikka: { parentId: subject, blockedByIds: [subject], labels: 'invalid', dueDate } })
+      const recovered = await scoped(() => readToolIssue(owner, malformedChild))
+      assert.equal(recovered?.dueDate, dueDate, 'an invalid historical label does not clear valid fields')
+      assert.equal(recovered?.relations.parent?.id, subject, 'the Task can still read its authorized explicit parent')
       const read = () => measured(() => scoped(() => readToolIssue(owner, subject)))
       await read()
       const before = await read()

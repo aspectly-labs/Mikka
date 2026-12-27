@@ -155,12 +155,6 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: 24
-      - run: npm ci --ignore-scripts --prefix cloudflare/litellm
-      - run: node --test cloudflare/litellm/worker.test.mjs
-      - name: Build the LiteLLM image and check its health and master-key guard offline
-        run: |
-          docker build --platform linux/amd64 -t mikka-litellm deploy/litellm
-          bash deploy/litellm/offline-check.sh mikka-litellm
       - name: Restore pnpm store
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
@@ -168,10 +162,15 @@ jobs:
           key: pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('pnpm-lock.yaml') }}
           restore-keys: |
             pnpm-store-v1-${{ runner.os }}-${{ runner.arch }}-
-      - name: Prove both CLI protocols through the built proxy
+      - run: corepack pnpm install --frozen-lockfile --ignore-scripts
+      - run: npm ci --ignore-scripts --prefix cloudflare/litellm
+      - run: node --test cloudflare/litellm/*.test.mjs
+      - name: Build the LiteLLM image and check its health and master-key guard offline
         run: |
-          corepack pnpm install --frozen-lockfile --ignore-scripts
-          bash deploy/litellm/conversion-check.sh mikka-litellm
+          docker build --platform linux/amd64 -t mikka-litellm deploy/litellm
+          bash deploy/litellm/offline-check.sh mikka-litellm
+      - name: Prove both CLI protocols through the built proxy
+        run: bash deploy/litellm/conversion-check.sh mikka-litellm
 
   cloudflare-task-sandbox:
     needs: paths

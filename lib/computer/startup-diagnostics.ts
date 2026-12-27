@@ -29,7 +29,8 @@ export function cloudStartupDiagnosticCandidate(scope: Scope,
   const raw = env.MIKKA_CLOUD_DIAGNOSTIC_WINDOW
   if (!raw || raw.length > 4096) return false
   let parsed: unknown
-  try { parsed = JSON.parse(raw) } catch { return false }
+  try { parsed = JSON.parse(raw) }
+  catch (error) { if (error instanceof SyntaxError) return false; throw error }
   const selected = diagnosticWindow.safeParse(parsed)
   if (!selected.success) return false
   const window = selected.data, expiresAt = Date.parse(window.expiresAt), definition = scope.run.agentDefinition

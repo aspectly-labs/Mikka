@@ -12,7 +12,7 @@ const variant = z.object({
   kind:cloudTemplateKindSchema, size:z.enum(['small','medium','large','ultra']), templateId:z.string().regex(/^[A-Za-z0-9_-]+$/),
   cpuCount:z.number().int(), memoryMB:z.number().int(),
 }).strict().refine(row => (row.kind !== 'desktop' || row.size === 'medium') && sizes[row.size].cpuCount === row.cpuCount && sizes[row.size].memoryMB === row.memoryMB)
-export const cloudTemplateModelsSchema = z.object({
+const cloudTemplateModelsSchema = z.object({
   version: z.literal(1), workerSha: z.string().regex(/^[a-f0-9]{40}$/),
   sourceCommit: z.string().regex(/^[a-f0-9]{40}$/).optional(),
   templates: z.object({ desktop: template, claude: template, codex: template }).strict(),

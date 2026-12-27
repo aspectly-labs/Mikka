@@ -3,12 +3,24 @@ import { test } from 'node:test'
 import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, symlinkSync, unlinkSync, rmSync, statSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, chmodSync, symlinkSync, rmSync, statSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { writeCloudRegistration } from '@mikka/daemon/cloud-registration'
-import { REGISTRATION_SCRIPT, REGISTRATION_COMPLETE, REGISTRATION_LEGACY, quoteShell, type RegistrationCommand } from './registration-command'
+import { fencedPublication, REGISTRATION_SCRIPT, REGISTRATION_COMPLETE, REGISTRATION_LEGACY, quoteShell, type RegistrationCommand } from './registration-command'
+
+test('a delayed or duplicate publication cannot replace the current worker', { skip: process.platform !== 'linux' }, async t => {
+  const directory = mkdtempSync(join(tmpdir(), 'mikka-publish-'))
+  t.after(() => rmSync(directory, { recursive: true, force: true }))
+  const publish = (epoch: number) => promisify(execFile)('sh', ['-c',
+    fencedPublication(`echo ${epoch} >> published`, epoch, directory)], { cwd: directory })
+  await publish(3)
+  await assert.rejects(publish(2))
+  await assert.rejects(publish(3))
+  await publish(4)
+  assert.equal(readFileSync(join(directory, 'published'), 'utf8'), '3\n4\n')
+})
 
 const credential = 'orv_' + 'x'.repeat(43)
 const deviceId = 'aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa'
@@ -153,11 +165,11 @@ test('switch and rollback follow the current release capability, never an old gl
     mkdirSync(oldSource,{recursive:true})
     replace(join(oldSource,'../worker-ready.sha'),'e'.repeat(40))
     replace(join(f.runtimeRoot,'worker-source-sha'),'e'.repeat(40))
-    unlinkSync(join(f.runtimeRoot,'worker'));symlinkSync(oldSource,join(f.runtimeRoot,'worker'))
+    rmSync(join(f.runtimeRoot,'worker'));symlinkSync(oldSource,join(f.runtimeRoot,'worker'))
     assert.equal((await run({...f.config,workerSha:'e'.repeat(40)})).stdout,REGISTRATION_LEGACY+'\n')
     // A leftover registration receipt and the still-existing new release do not
     // make the selected old release support the new notification protocol.
-    unlinkSync(join(f.runtimeRoot,'worker'));symlinkSync(f.source,join(f.runtimeRoot,'worker'))
+    rmSync(join(f.runtimeRoot,'worker'));symlinkSync(f.source,join(f.runtimeRoot,'worker'))
     replace(join(f.runtimeRoot,'worker-source-sha'),f.config.workerSha)
     assert.ok((await run(f.config)).stdout.includes(REGISTRATION_COMPLETE))
   } finally{f.close()}
