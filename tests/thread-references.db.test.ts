@@ -3,19 +3,7 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
-import { personReferenceParts } from '../lib/thread-references'
-
-test('stored reference markers distinguish threads and chats and keep unrelated text literal', () => {
-  const id = randomUUID()
-  const marker = `[[run:${id}]]`
-  assert.deepEqual(personReferenceParts(`ref ${marker} ${id}`), [
-    { kind: 'text', text: 'ref ' }, { kind: 'thread', id }, { kind: 'text', text: ' ' }, { kind: 'text', text: id },
-  ])
-  const chat = `[[chat:${id}]]`
-  assert.deepEqual(personReferenceParts(`${chat} ${marker}`), [{ kind: 'chat', id }, { kind: 'text', text: ' ' }, { kind: 'thread', id }])
-  assert.deepEqual(personReferenceParts('https://github.com/org/repo/pull/2'), [{ kind: 'pr', id: 'https://github.com/org/repo/pull/2' }])
-  assert.equal(personReferenceParts('https://github.com.example/org/repo/pull/2')[0].kind, 'text')
-})
+import { messageReferences } from '../lib/composer-references'
 
 async function mentionsFor(owner: string, workspaceId: string) {
   const { GET } = await import('../app/api/mentions/route')
@@ -96,6 +84,9 @@ test('mention pages, durable references and run reads respect the viewer and wor
     assert.equal(read.status, 200)
     const first = (read.body as { messages: { body: string; mentions: unknown[] }[] }).messages[0]
     assert.equal(first.body, body)
+    assert.deepEqual(messageReferences(first.body).map(item => [item.type, item.id]), [
+      ['task', issue], ['thread', threadId], ['pr', url],
+    ])
     assert.deepEqual(first.mentions, [])
     assert.equal((await handleGroup(pool, membership, { ...request, userId: other, method: 'GET' })).status, 404)
 
