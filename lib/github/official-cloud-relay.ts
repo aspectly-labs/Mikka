@@ -6,10 +6,8 @@ import { CloudServiceError } from '@/lib/cloud-services/errors'
  * A request can never choose the receiving host, path, or credentials. */
 export function officialGitHubRelayEndpoint(env: Readonly<Record<string, string | undefined>> = runtimeEnv()): string | null {
   if (!isCloudEdition(env) || !env.MIKKA_CLOUD_BACKEND_URL) return null
-  let target: URL
-  try { target = new URL(env.MIKKA_CLOUD_BACKEND_URL) }
-  catch (cause) { throw new CloudServiceError('cloud_invalid_request', 'configuration', cause) }
-  if (target.protocol !== 'https:' || target.username || target.password || target.search || target.hash
+  const target = URL.parse(env.MIKKA_CLOUD_BACKEND_URL)
+  if (!target || target.protocol !== 'https:' || target.username || target.password || target.search || target.hash
     || target.pathname !== '/' || target.origin !== env.MIKKA_CLOUD_BACKEND_URL) throw new CloudServiceError('cloud_invalid_request', 'configuration')
   return `${target.origin}/mikka/cloud/v1/github/webhook`
 }
