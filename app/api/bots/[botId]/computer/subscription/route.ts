@@ -1,3 +1,4 @@
+import { boundedJson } from '@mikka/protocol/bounded-json'
 import { cloudComputerRunsEnabled } from '@/lib/cloud-computer-flag'
 import { z } from 'zod'
 import { pool } from '@/lib/db'
@@ -20,9 +21,16 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
     if (!sameOriginMutationAllowed(request)) return Response.json({ error: 'Invalid origin' }, { status: 403, headers })
     const { botId } = params
     const requestId = request.headers.get('idempotency-key')
-    const raw = await request.text()
-    if (raw.length > 2000 || !z.uuid().safeParse(botId).success || (requestId && !z.uuid().safeParse(requestId).success)) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
-    const parsed = inputSchema.safeParse((() => { try { return JSON.parse(raw) } catch { return null } })())
+    if (!z.uuid().safeParse(botId).success || (requestId && !z.uuid().safeParse(requestId).success)) {
+      return Response.json({ error: 'Invalid request' }, { status: 400, headers })
+    }
+    let raw: unknown
+    try {
+      raw = await boundedJson(request, 2000)
+    } catch {
+      return Response.json({ error: 'Invalid request' }, { status: 400, headers })
+    }
+    const parsed = inputSchema.safeParse(raw)
     if (!parsed.success) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
     try {
       const context = await loadWorkspaceContext(undefined, session.user)
