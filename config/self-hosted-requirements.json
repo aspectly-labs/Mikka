@@ -3180,6 +3180,27 @@
     "test": "lib/search/managed-byok.test.ts",
     "suite": "test:coordinator-native-scope"
   },
+  "lib/bot-model-choice.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Selects an authorized workspace credential or an explicitly offered model. Empty offers leave the Bot unselected.",
+    "test": "lib/bot-model-selection.test.ts",
+    "suite": "test:agent-kit-model"
+  },
+  "lib/model-order-candidates.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Uses reported account capabilities and exact Gateway IDs to describe authorized candidates.",
+    "test": "lib/model-order-context.test.ts",
+    "suite": "test:execution-rules"
+  },
+  "lib/model-order-mutations.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Applies order changes only to the current workspace and admitted candidate identities.",
+    "test": "tests/model-order.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
   "lib/credits-models.ts": {
     "mode": "built-in",
     "environment": [],
