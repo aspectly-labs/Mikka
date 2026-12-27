@@ -1,4 +1,4 @@
-import type { FactoryCheckTaskIdentity } from "../check-independence";
+import type { FactoryCheckTaskIdentity } from "../../lib/factory/check-independence";
 
 // Explicit synthetic row graph shared only by pure and isolated PG/HTTP tests.
 export const uuid = (n: number) =>

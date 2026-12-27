@@ -41,6 +41,7 @@
         "scripts/cli/plan-grant.mjs!",
         "tests/**/*.{ts,mts,js,mjs}",
         "cloudflare/**/*.{ts,mts,js,mjs}!",
+        "workflows/**/workflow.ts!",
         "lib/live/events.ts!",
         "lib/public-env.mjs!",
         "cloudflare/**/*.test.*",
@@ -51,6 +52,9 @@
         "!apps/api/**/*.test.*",
         "apps/api/**/*.test.*",
         "app/**/*.{ts,tsx,js,mjs}!",
+        "workflows/**/*.{ts,mjs}!",
+        "!workflows/**/*.test.*",
+        "workflows/**/*.test.*",
         "lib/**/*.{ts,tsx,js,mjs}!",
         "!app/**/*.test.*",
         "!app/**/*.spec.*",
@@ -75,7 +79,8 @@
         "bin/**/*.{ts,mjs}!",
         "scripts/**/*.{ts,mjs}",
         "test/**/*.{ts,mts,js,mjs}",
-        "acceptance/**/*.{ts,mts,js,mjs}"
+        "src/agents/mikka-mcp.mjs!",
+        "src/agents/mcp-stdio-launcher.mjs!"
       ],
       "project": [
         "src/**/*.{ts,tsx,js,mjs}!",
@@ -93,6 +98,7 @@
         "src/headless.{ts,tsx}!",
         "src/web/runtime.ts!",
         "src/main/index.{ts,mjs}!",
+        "src/preload/index.ts!",
         "runtime/**/*.{ts,mjs}!",
         "agent/**/*.{ts,mjs}!",
         "scripts/**/*.{ts,mjs}",

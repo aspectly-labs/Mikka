@@ -4,7 +4,7 @@ import { wakeTokens } from '@/lib/workflow-wake-tokens'
 
 /** Bounds this Workflow execution, not ownership of the persisted machine.
  * Execution spend and retention have separate persisted deadlines. */
-export const THREAD_MACHINE_LIFETIME_MS = 12 * 60 * 60_000
+const THREAD_MACHINE_LIFETIME_MS = 12 * 60 * 60_000
 
 /**
  * Workflow code (no directive): maintains a cloud run's thread machine until

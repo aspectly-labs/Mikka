@@ -6,7 +6,7 @@ import {bindFixtureWorkspaceDatabase,createFixtureWorkspaceTables} from '../../t
 import {seedFixtureWorkspace} from '../../tests/helpers/task-workspace'
 import {claimCloudRun,claimLocalRun} from '../computer/claim'
 import {createExecutionClaimGuard} from '../../tests/helpers/factory-execution-claim'
-import {projectionTestTarget} from './testing/projection-target'
+import {projectionTestTarget} from '../../tests/support/self-improvement/projection-target'
 
 /** Actual SQL composition in fresh retained fixtures. No historical migrations,
  * provider or cleanup; only own locks/transactions/connections are released. */
