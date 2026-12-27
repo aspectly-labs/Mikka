@@ -15,10 +15,16 @@ import { envExact } from '@/lib/env/server'
 
 const COOKIE = 'mikka-workspace'
 
+function withSettingsActor<T>(
+  workspaceId: string | undefined,
+  work: (actor: Awaited<ReturnType<typeof currentWorkspaceActor>>) => Promise<T>,
+): Promise<ActionResult<T>> {
+  return workspaceAction(async () => work(await currentWorkspaceActor(workspaceId)))
+}
+
 /** 常规 as the viewer sees it: values for everyone, `canEdit` for admins. */
 export async function getWorkspaceGeneral(workspaceId?: string): Promise<ActionResult<WorkspaceGeneral & { canEdit: boolean; canTransfer: boolean; personal: boolean }>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
+  return withSettingsActor(workspaceId, async actor => {
     const details = await readWorkspaceGeneral(actor.userId, actor.workspaceId)
     if (details.personal) details.name = renameGeneratedWorkspace(details.name, await getLocale(), actor.name)?.slice(0, 120) ?? details.name
     return details
@@ -27,10 +33,7 @@ export async function getWorkspaceGeneral(workspaceId?: string): Promise<ActionR
 
 /** S-I: what deleting the workspace removes. Admins only. */
 export async function getWorkspaceDeletionImpact(workspaceId?: string): Promise<ActionResult<WorkspaceDeletionImpact>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    return workspaceDeletionImpact(actor.userId, actor.workspaceId)
-  })
+  return withSettingsActor(workspaceId, actor => workspaceDeletionImpact(actor.userId, actor.workspaceId))
 }
 
 /**
@@ -38,25 +41,17 @@ export async function getWorkspaceDeletionImpact(workspaceId?: string): Promise<
  * `workspaceId` is the workspace the settings page shows; without it the current one.
  */
 async function updateWorkspaceBody(input: UpdateWorkspaceInput, workspaceId?: string): Promise<ActionResult<WorkspaceGeneral>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    const saved = await updateWorkspaceGeneral(actor.userId, actor.workspaceId, input, auditRequestContext(await headers()))
-    return saved
-  })
+  return withSettingsActor(workspaceId, async actor => updateWorkspaceGeneral(actor.userId, actor.workspaceId, input, auditRequestContext(await headers())))
 }
 
 /** 转让工作区: the members who could take over. Owner only (see lib/workspace-admin/general.ts mayTransfer). */
 export async function getWorkspaceTransferTargets(workspaceId?: string): Promise<ActionResult<WorkspaceTransferTarget[]>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    return workspaceTransferTargets(actor.userId, actor.workspaceId)
-  })
+  return withSettingsActor(workspaceId, actor => workspaceTransferTargets(actor.userId, actor.workspaceId))
 }
 
 /** 转让工作区 to another active member; a member is promoted to admin. */
 async function transferWorkspaceBody(toUserId: string, workspaceId?: string): Promise<ActionResult<{ owner: WorkspaceTransferTarget }>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
+  return withSettingsActor(workspaceId, async actor => {
     const { owner } = await transferWorkspaceOwnership(actor.userId, actor.workspaceId, toUserId, auditRequestContext(await headers()))
     return { owner }
   })
@@ -69,8 +64,7 @@ async function transferWorkspaceBody(toUserId: string, workspaceId?: string): Pr
  * request, because the cookie only ever selects among active memberships.
  */
 async function deleteWorkspaceBody(id: string, confirmName: string): Promise<ActionResult<WorkspaceDeletion>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor()
+  return withSettingsActor(undefined, async actor => {
     const result = await deleteWorkspaceData(actor.userId, id, confirmName)
     const store = await cookies()
     if (result.nextWorkspaceId) {
@@ -85,8 +79,7 @@ async function deleteWorkspaceBody(id: string, confirmName: string): Promise<Act
  * `transferTo` (optional) hands their bots in this workspace to another member.
  */
 async function removeWorkspaceMemberBody(memberId: string, options: { transferTo?: string } = {}): Promise<ActionResult<MemberRemoval>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor()
+  return withSettingsActor(undefined, async actor => {
     const { label: _label, ...removed } = await removeMember(actor.userId, actor.workspaceId, memberId, options.transferTo, auditRequestContext(await headers()))
     return removed
   })
@@ -94,19 +87,14 @@ async function removeWorkspaceMemberBody(memberId: string, options: { transferTo
 
 /** Bot 与 Agents › 已暂停: bots of people who left or were suspended, for admins (§8.3). */
 export async function listArchivedBots(workspaceId?: string): Promise<ActionResult<{ bots: { id: string; name: string; color: string; shape: string }[] }>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    const rows = await archivedBots(actor.userId, actor.workspaceId)
-    return { bots: rows.map(({ id, name, color, shape }) => ({ id, name, color, shape })) }
-  })
+  return withSettingsActor(workspaceId, async actor => ({
+    bots: (await archivedBots(actor.userId, actor.workspaceId)).map(({ id, name, color, shape }) => ({ id, name, color, shape })),
+  }))
 }
 
 /** 接管: the bot becomes the admin's own and runs on the admin's resources. */
 async function takeOverArchivedBotBody(botId: string, workspaceId?: string): Promise<ActionResult<AssetTransfer>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    return takeOverBot(actor.userId, actor.workspaceId, botId)
-  })
+  return withSettingsActor(workspaceId, actor => takeOverBot(actor.userId, actor.workspaceId, botId))
 }
 
 // Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.

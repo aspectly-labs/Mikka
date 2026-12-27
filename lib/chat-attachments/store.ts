@@ -9,7 +9,7 @@ import {
 import { db, pool } from '@/lib/db'
 import { agentRuns } from '@/lib/db/schema'
 import { LARGE_CHAT_ATTACHMENT_BYTES } from '@/lib/billing/resource-plan'
-import { readStoragePolicy } from '@/lib/workspace-storage/policy'
+import { readStoragePolicy, storageTransaction } from '@/lib/workspace-storage/quota'
 import { workspaceListChanged } from '@/lib/live/lists'
 import { chatStorageCleanupOwner } from '@/lib/account-deletions-due'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
@@ -115,9 +115,7 @@ export async function uploadChatFilePart(
 ) {
   if (!Number.isSafeInteger(part) || part < 0 || part >= Math.ceil(CHAT_FILE_BUFFERED_MAX_BYTES / CHAT_FILE_CHUNK_BYTES))
     throw new ChatFileError('unreadable')
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  return storageTransaction(pool, async client => {
     const row = (
       await client.query<FileRow & { received: number }>(
         `SELECT ${chatFileColumns.replace('"inlineData",', '')},coalesce(octet_length("inlineData"),0) AS received FROM chat_attachments WHERE id=$1 AND "userId"=$2 FOR UPDATE`,
@@ -147,14 +145,8 @@ export async function uploadChatFilePart(
         [id, Buffer.from(bytes)],
       )
     }
-    await client.query('COMMIT')
     return { received: Math.max(row.received, offset + bytes.length) }
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+  })
 }
 
 export async function lockChatFileForCompletion(
@@ -226,30 +218,21 @@ export async function chatFileDownloadBody(file: FileRow, signal: AbortSignal) {
 }
 
 export async function removeChatFile(userId: string, id: string, tokenWorkspaceId?: string) {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  await storageTransaction(pool, async client => {
     const row = (
       await client.query<FileRow>(
         `SELECT ${chatFileColumns} FROM chat_attachments WHERE id=$1 AND "userId"=$2 AND "usedAt" IS NULL FOR UPDATE`,
         [id, userId],
       )
     ).rows[0]
-    if (row) {
-      const workspace = await authorizeFileScope(userId, fileScope(row), client)
-      if (tokenWorkspaceId && workspace !== tokenWorkspaceId) throw new ChatFileError('notFound')
-      await client.query('UPDATE chat_attachments SET "removedAt"=now() WHERE id=$1 AND "usedAt" IS NULL', [id])
-      await workspaceListChanged(client, workspace, ['workspace_settings'])
-      // A removed draft is cleaned up once its upload grant expires (#1371).
-      armDueTimerAfterCommit(client, 'account-deletions')
-    }
-    await client.query('COMMIT')
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+    if (!row) return
+    const workspace = await authorizeFileScope(userId, fileScope(row), client)
+    if (tokenWorkspaceId && workspace !== tokenWorkspaceId) throw new ChatFileError('notFound')
+    await client.query('UPDATE chat_attachments SET "removedAt"=now() WHERE id=$1 AND "usedAt" IS NULL', [id])
+    await workspaceListChanged(client, workspace, ['workspace_settings'])
+    // A removed draft is cleaned up once its upload grant expires (#1371).
+    armDueTimerAfterCommit(client, 'account-deletions')
+  })
 }
 
 /** Only ready, same-chat, caller-owned files can become part of a new submission. */
@@ -265,9 +248,7 @@ export async function validateChatFileIds(
 ) {
   if (!ids.length) return
   if (ids.length > CHAT_FILE_MAX_COUNT) throw new ChatFileError('tooMany')
-  const client = executor ?? (await pool.connect())
-  try {
-    if (!executor) await client.query('BEGIN')
+  const run = async (client: PoolClient) => {
     const workspaceId = await authorizeFileScope(userId, scope, client)
     if (expectedWorkspaceId && workspaceId !== expectedWorkspaceId) throw new ChatFileError('notFound')
     const files = (
@@ -294,13 +275,8 @@ export async function validateChatFileIds(
       await client.query('SELECT mikka_storage_schedule_attachments($1,$2,$3)', [workspaceId, newlySentLarge.map(file => file.id), largeAttachmentRetentionDays])
       armDueTimerAfterCommit(client, 'account-deletions')
     }
-    if (!executor) await client.query('COMMIT')
-  } catch (error) {
-    if (!executor) await client.query('ROLLBACK')
-    throw error
-  } finally {
-    if (!executor) client.release()
   }
+  await (executor ? run(executor) : storageTransaction(pool, run))
 }
 
 /** Bounded cleanup of cancelled/abandoned uploads, expired PUT grants, expired inline task files and deleted-chat objects. */
@@ -309,9 +285,7 @@ export async function cleanupChatFiles() {
   const taskInlineFiles = await (await import('@/lib/task-attachments/store')).cleanupTaskInlineFiles()
   const availableDraft = chatStorageCleanupOwner('chat_attachments')
   const availableRetirement = chatStorageCleanupOwner('chat_attachment_retirements')
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  await storageTransaction(pool, async client => {
     await client.query(
       `DELETE FROM chat_attachments WHERE id IN (SELECT id FROM chat_attachments WHERE "usedAt" IS NULL AND ("removedAt" IS NOT NULL OR "createdAt"<now()-interval '1 day') AND ("uploadExpiresAt" IS NULL OR "uploadExpiresAt"<now()) AND ${availableDraft} LIMIT 50 FOR UPDATE SKIP LOCKED)`,
     )
@@ -322,13 +296,7 @@ export async function cleanupChatFiles() {
       `UPDATE chat_attachments SET "uploadKey"=NULL,"uploadExpiresAt"=NULL WHERE "uploadExpiresAt"<now() AND ${availableDraft}`,
     )
     await expireWorkspaceAttachments(client)
-    await client.query('COMMIT')
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally {
-    client.release()
-  }
+  })
   const retired = (
     await pool.query<{ storageKey: string }>(
       `SELECT "storageKey" FROM chat_attachment_retirements WHERE "notBefore"<=now() AND ${availableRetirement} ORDER BY "notBefore" LIMIT 50`,

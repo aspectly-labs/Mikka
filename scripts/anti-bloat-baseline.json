@@ -7,7 +7,7 @@
   },
   "summary": {
     "filesScanned": 2359,
-    "totalProductionLines": 218428
+    "totalProductionLines": 218276
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -242,7 +242,6 @@
     "lib/loopback.ts": 1,
     "lib/mailbox-diagnostics.ts": 1,
     "lib/mailbox-pg-cancel.ts": 1,
-    "lib/mcp/reply-signals.ts": 2,
     "lib/mcp/reply-wait.ts": 1,
     "lib/mcp/tool-lifetime.ts": 1,
     "lib/mobile-handoff.ts": 1,
@@ -320,7 +319,6 @@
   "boundaryFallbacks": {
     "app/actions/_internal/agents-workspace.ts": 1,
     "app/actions/account.ts": 1,
-    "app/actions/link-preview.ts": 1,
     "app/v1/devices/[deviceId]/report/route.ts": 1,
     "app/v1/devices/[deviceId]/repos/route.ts": 1,
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 1,
@@ -365,10 +363,7 @@
     "lib/coordinator/tool-detail.ts": 2,
     "lib/coordinator/wake-after-commit.ts": 2,
     "lib/coordinator/wake.ts": 1,
-    "lib/desktop-rpc/bootstrap.ts": 1,
-    "lib/desktop-rpc/handler.ts": 1,
     "lib/desktop-rpc/output-schemas-thread.ts": 1,
-    "lib/desktop-rpc/read-batch.ts": 1,
     "lib/drive/store.ts": 1,
     "lib/drive/volumes.ts": 2,
     "lib/due-timer.ts": 4,
@@ -405,7 +400,6 @@
     "lib/run-leases-recovery.ts": 1,
     "lib/run-leases.ts": 1,
     "lib/run-quota.ts": 1,
-    "lib/schedules/runtime.ts": 1,
     "lib/self-improvement/comparison-collector.ts": 1,
     "lib/self-improvement/evaluations.ts": 1,
     "lib/self-improvement/proposal-judgment.ts": 1,

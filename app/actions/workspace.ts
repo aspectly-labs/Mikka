@@ -55,19 +55,7 @@ const PRESERVED_WORKSPACE_ERROR_CODES = new Set([
 ] as const)
 
 type WorkspaceActionErrorCode =
-  | 'workspaceAccessDenied'
-  | 'workspaceAccountSwitchDenied'
-  | 'workspacePersonal'
-  | 'workspaceLastAdmin'
-  | 'workspaceMemberNotFound'
-  | 'workspaceTransferTargetInvalid'
-  | 'botTransferBusy'
-  | 'botTransferNameConflict'
-  | 'workspaceCannotRemoveSelf'
-  | 'inviteInvalid'
-  | 'inviteExpired'
-  | 'workspaceMembershipSuspended'
-  | 'validationGeneric'
+  | (typeof PRESERVED_WORKSPACE_ERROR_CODES extends Set<infer T> ? T : never)
   | 'validationFailed'
   | 'governanceDenied'
   | 'workspaceOperationFailed'
