@@ -33,8 +33,7 @@ test('desktop links preserve real workspace membership and public share permissi
     applicationPool = applicationDatabase.pool
     const { withDatabaseClient } = applicationDatabase
     mocks.push(mock.module(new URL('../lib/workspace-db.ts', import.meta.url).href, { namedExports: { workspacePool: database, workspaceDb: drizzle(measuredClient, { schema: workspaceSchema }) } }))
-    const { readWorkspaceLink, readWorkspaceSlug } = await import('../lib/workspace-admin/links')
-    const { resolveSlugRedirect } = await import('../lib/workspace-admin/general')
+    const { readWorkspaceLink } = await import('../lib/workspace-admin/links')
     const storage = await import('../lib/artifacts/storage')
     const objectBody = '<main>Shared HTML object fixture</main>'
     const fetchObject = mock.fn(async (_key: string) => objectBody)
@@ -74,22 +73,14 @@ test('desktop links preserve real workspace membership and public share permissi
       assert.equal(await read(peer, foreignWorkspaceId, 1), null)
       assert.equal(await read(owner, foreignWorkspaceId, 1), null)
     })
-    await t.test('current and historical workspace links keep the original member reads and byte budget', async () => {
-      const before = stream.bytesRead
-      assert.equal(await readWorkspaceSlug(owner, oldSlug), null)
-      assert.equal(await resolveSlugRedirect(oldSlug, owner), slug)
-      assert.deepEqual(await readWorkspaceSlug(owner, slug), { id: workspaceId })
-      const browserBytes = stream.bytesRead - before
-      queries.length = 0
-      const nativeStart = stream.bytesRead
-      assert.deepEqual(await readWorkspaceLink(owner, oldSlug), { workspaceId, slug })
-      const nativeBytes = stream.bytesRead - nativeStart
-      assert.equal(queries.length, 3, 'the same reads as following the original browser redirect')
-      assert.ok(nativeBytes <= browserBytes, 'native redirect resolution adds no database bytes')
-      queries.length = 0
-      assert.deepEqual(await readWorkspaceLink(owner, slug), { workspaceId, slug })
-      assert.equal(queries.length, 1)
-      t.diagnostic(JSON.stringify({ browserSlugBytes: browserBytes, nativeSlugBytes: nativeBytes }))
+    await t.test('current and historical links resolve the destination and active membership in one snapshot', async () => {
+      for (const link of [oldSlug, slug]) {
+        queries.length = 0
+        const before = stream.bytesRead
+        assert.deepEqual(await readWorkspaceLink(owner, link), { workspaceId, slug })
+        assert.equal(queries.length, 1)
+        assert.ok(stream.bytesRead - before <= 250, 'stay within the old three-read redirect budget')
+      }
     })
     await t.test('foreign, suspended, deleted and malformed workspace links disclose no destination', async () => {
       assert.equal(await readWorkspaceLink(owner, foreignSlug), null)

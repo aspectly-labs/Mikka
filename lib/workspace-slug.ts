@@ -39,26 +39,6 @@ export function isValidWorkspaceSlug(slug: string): boolean {
 
 /** Extract a workspace slug from a single-segment app pathname (`/<slug>`), or null for reserved/invalid paths. */
 export function extractWorkspaceSlug(pathname: string): string | null {
-  const match = /^\/([a-z0-9][a-z0-9-]{1,62}[a-z0-9])$/.exec(pathname)
-  if (!match) return null
-  return isReservedWorkspaceSlug(match[1]) ? null : match[1]
-}
-
-/**
- * The URL slug suggested for a workspace name. A name with fewer than three
- * Latin letters or digits (a Chinese name, 「QA 第二工作区」) keeps what Latin
- * text it has, or `ws`, plus `suffix`, so the suggestion is always usable.
- * Reserved top-level route names also get `suffix` appended.
- */
-export function workspaceSlug(name: string, suffix: string) {
-  const latin = name.toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64).replace(/-+$/g, '')
-  if (!name.trim()) return ''
-  if (latin.length >= 3 && !isReservedWorkspaceSlug(latin)) return latin
-  const base = (latin || 'ws').slice(0, Math.max(1, 64 - suffix.length - 1)).replace(/-+$/, '') || 'ws'
-  return `${base}-${suffix}`
-}
-
-/** Five base36 characters, drawn once per form so the suggestion does not change while typing. */
-export function workspaceSlugSuffix() {
-  return Math.floor(Math.random() * 36 ** 5).toString(36).padStart(5, '0')
+  const slug = pathname.slice(1)
+  return pathname.startsWith('/') && isValidWorkspaceSlug(slug) ? slug : null
 }
