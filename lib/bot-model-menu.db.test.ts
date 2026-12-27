@@ -55,10 +55,10 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
 
     mock.module(new URL("./db/index.ts", import.meta.url).href, { namedExports: { pool } });
     mock.module(new URL("./workspace-db.ts", import.meta.url).href, { namedExports: { workspaceDb: drizzle(pool), workspacePool: pool } });
-    // The Gateway catalogue has its own tests: here Mikka 额度 offers the shipped snapshot.
-    const { CATALOG_SNAPSHOT } = await import("./model-catalog");
-    const catalogServer = await import("./model-catalog-server");
-    let readCatalogue = async () => [...CATALOG_SNAPSHOT];
+    const { parseGatewayModel } = await import("./model-catalog");
+    const catalogue = ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"].map(id =>
+      parseGatewayModel({ id, type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" } })!);
+    let readCatalogue = async () => catalogue;
     mock.module(new URL("./model-catalog-server.ts", import.meta.url).href, { namedExports: { modelCatalog: () => readCatalogue() } });
     // Points and their fallback have their own tests: here Mikka 额度 has points.
     let hostedPoints = 98;
@@ -118,7 +118,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     assert.equal(menu.current.credentialLabel, "alice-claude@example.test");
     const listed = menu.groups.flatMap((group) => group.options.map((option) => option.id));
     const credits = menu.groups.find((group) => group.kind === "hosted")!.options;
-    assert.deepEqual(credits.map((option) => option.modelId), CATALOG_SNAPSHOT.map((model) => model.id), "Mikka 额度 offers the catalogue");
+    assert.deepEqual(credits.map((option) => option.modelId), catalogue.map((model) => model.id), "Mikka 额度 offers the catalogue");
     assert.deepEqual(new Set(listed.filter((id) => !id.startsWith("credits:"))), new Set([sonnet, opus, gpt, elsewhereModel]));
     for (const id of [stale, bobsModel]) assert.ok(!listed.includes(id));
     // Nothing picked: the chip shows what the resolver gives the next run (Claude first), not a saved choice.
@@ -165,27 +165,11 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         let timer: ReturnType<typeof setTimeout> | undefined;
         try {
           await Promise.race([preferenceRead.promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("preference was serialized behind catalogue")), 2000); })]);
-          return [...CATALOG_SNAPSHOT];
+          return catalogue;
         } finally { clearTimeout(timer); }
       };
       try { assert.deepEqual(await botModelMenu(pendingPool, new ExecutionSettings(pendingPool), alice, botA), menu); }
-      finally { readCatalogue = async () => [...CATALOG_SNAPSHOT]; }
-    });
-    await t.test("an unavailable hosted catalogue still returns the unchanged snapshot menu", async () => {
-      const original = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY };
-      process.env.MIKKA_LITELLM_URL = "https://catalogue.example.test";
-      process.env.MIKKA_LITELLM_MASTER_KEY = "fixture-master-key";
-      let requests = 0;
-      catalogServer.resetModelCatalogForTests();
-      readCatalogue = () => catalogServer.modelCatalog(async () => { requests++; throw new Error("catalogue unavailable"); });
-      try {
-        assert.deepEqual(await botModelMenu(pool, settings, alice, botA), menu);
-        assert.equal(requests, 1);
-      } finally {
-        for (const [name, value] of Object.entries(original)) if (value === undefined) delete process.env[name]; else process.env[name] = value;
-        readCatalogue = async () => [...CATALOG_SNAPSHOT];
-        catalogServer.resetModelCatalogForTests();
-      }
+      finally { readCatalogue = async () => catalogue; }
     });
     const { chooseBotModel, setPreferredRoute, setChatModelSettings } = await import("./bot-model-menu");
     await t.test("two devices validate independent routes without changing the account or the chat", async () => {
@@ -222,14 +206,14 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       };
       const bot = randomUUID();
       await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)', [bot, alice.ownerId, workspace]);
-      readCatalogue = async () => [...CATALOG_SNAPSHOT, extra];
+      readCatalogue = async () => [...catalogue, extra];
       try {
         const listedMenu = await botModelMenu(pool, settings, alice, bot);
         const hosted = listedMenu.groups.find(group => group.kind === "hosted");
         assert.ok(hosted);
-        assert.equal(hosted.options.length, CATALOG_SNAPSHOT.length + 1);
+        assert.equal(hosted.options.length, catalogue.length + 1);
         const extraOption = hosted.options.find(option => option.modelId === extra.id);
-        assert.ok(extraOption, "non-FEATURED_MODELS catalogue model is included in Mikka credits");
+        assert.ok(extraOption, "the newly advertised model is selectable");
         assert.equal(hosted.options.every(option => !("featured" in option)), true,
           "Mikka-credit options omit the removed featured property");
         assert.ok(listedMenu.models?.some(model => model.routes.some(route => route.id === extraOption.id)));
@@ -240,8 +224,16 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
           service: () => ({ repository: new SubscriptionRepository(pool) }) as never,
           workspace: async () => {},
         }), { harness: "ai_sdk", model: extra.id });
+        readCatalogue = async () => [];
+        const unavailable = await botModelMenu(pool, settings, alice, bot);
+        assert.equal(unavailable.current.available, false);
+        assert.ok(!unavailable.groups.some(group => group.kind === "hosted"));
+        await assert.rejects(freezeBotModel({ ownerId: "alice", botId: bot, workspaceId: workspace }, {
+          service: () => ({ repository: new SubscriptionRepository(pool) }) as never,
+          workspace: async () => {},
+        }), { code: "executionModelUnknown" });
       } finally {
-        readCatalogue = async () => [...CATALOG_SNAPSHOT];
+        readCatalogue = async () => catalogue;
       }
     });
     await t.test("known subscription health is visible on saved picks and stale writes only to the owner", async () => {

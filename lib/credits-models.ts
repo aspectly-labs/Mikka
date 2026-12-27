@@ -9,7 +9,10 @@ import type { CatalogModel } from './model-catalog'
  * LiteLLM alias.
  */
 export async function creditsModels(ownerId?: string): Promise<CatalogModel[]> {
-  if (isCloudEdition()) return (await import('./model-catalog-server')).modelCatalog()
+  if (isCloudEdition()) {
+    const { modelCatalog } = await import('./model-catalog-server')
+    return (await modelCatalog()).filter(model => model.pricing)
+  }
   if (!(await (await import('./default-model')).defaultModelTarget(ownerId))) return []
   return [{ id: SELF_HOSTED_DEFAULT_CATALOG_ID, vendor: 'mikka', name: SELF_HOSTED_DEFAULT_CATALOG_ID,
     contextWindow: null, maxTokens: null, pricing: null, tags: [], reasoning: [] }]

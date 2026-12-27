@@ -60,8 +60,8 @@ export function gatewayEntryFor(catalog: ReadonlyMap<string, CatalogModel>, mode
   return directMatch ? entry : undefined
 }
 
-export function orderCandidates(query: Query, scope: OrderScope, cached: ModelCandidateSnapshot = {}) {
-  return orderCandidatesWith(query, scope, gatewayEntryFor, cached)
+export async function orderCandidates(query: Query, scope: OrderScope, cached: ModelCandidateSnapshot = {}) {
+  return (await orderCandidatesWith(query, scope, gatewayEntryFor, cached)).candidates
 }
 
 export function selectedOrderCandidates(query: Query, scope: OrderScope, entry: OrderEntry) {
@@ -273,7 +273,7 @@ export async function poolDevices(query: Query, ownerId: string): Promise<(PoolD
 export function orderView(query: Query, scope: OrderScope, readDevices?: () => Promise<PoolDevice[]>): Promise<OrderView>
 export function orderView(query: Query, scope: OrderScope, readDevices: (() => Promise<PoolDevice[]>) | undefined, projection: 'context'): Promise<OrderContextView>
 export async function orderView(query: Query, scope: OrderScope, readDevices: () => Promise<PoolDevice[]> = () => poolDevices(query, scope.ownerId), projection?: 'context'): Promise<OrderView | OrderContextView> {
-  const candidates = await orderCandidates(query, scope)
+  const { candidates, gatewayCatalog } = await orderCandidatesWith(query, scope, gatewayEntryFor)
   const order = await readOrder(query, scope, candidates)
   const states = await credentialStates(query, scope, order.entries, candidates, Date.now(), { probe: false, display: true })
   const devices = await readDevices()
@@ -315,7 +315,7 @@ export async function orderView(query: Query, scope: OrderScope, readDevices: ()
   if (projection === 'context') return context
   // Settings › Models adapts its level and speed controls to each model, from the same resolver the chat uses.
   const capabilityOf = candidates.length ? await (await import('./model-capabilities-server')).modelCapabilityReader(query,
-    candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : [])) : undefined
+    candidates.flatMap(candidate => candidate.source.kind === 'subscription' ? [candidate.source.connectionId] : []), gatewayCatalog) : undefined
   const settingsCandidates = capabilityOf ? menuCandidates.map(candidate => ({ ...candidate, capabilities: candidate.source.kind === 'subscription'
     ? capabilityOf({ source: 'subscription', connectionId: candidate.source.connectionId, provider: candidate.provider, modelId: candidate.model })
     : capabilityOf({ source: 'byok', provider: candidate.provider, responsesApi: candidate.responsesApi, modelId: candidate.model, ...(candidate.speedModes ? { advertisedSpeedModes: candidate.speedModes } : {}) }) })) : []

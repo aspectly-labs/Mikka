@@ -90,7 +90,7 @@ export async function changeOrderWith(
       await client.query('COMMIT')
       return
     }
-    const candidates = await orderCandidatesWith(client, scope, matchGatewayEntry)
+    const { candidates } = await orderCandidatesWith(client, scope, matchGatewayEntry)
     const current = await readOrderWith(client, scope, matchGatewayEntry, candidates)
     let entries = current.entries
     if (!current.customized) {

@@ -33,6 +33,9 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   process.env.MIKKA_BYOS_ENABLED = '1'
   process.env.MIKKA_LITELLM_URL = 'https://models.example.test/v1'
   process.env.MIKKA_LITELLM_MASTER_KEY = 'synthetic-claim-only'
+  const fetch = globalThis.fetch
+  t.mock.method(globalThis, 'fetch', (url: RequestInfo | URL, init?: RequestInit) =>
+    url === 'https://models.example.test/v1/mikka/catalog' ? Promise.resolve(Response.json({ data: [] })) : fetch(url, init))
   process.env.E2B_API_KEY = 'synthetic-api-key-runs-e2b-key'
   delete process.env.MIKKA_CLOUD_COMPUTER_TASKS
   delete process.env.MIKKA_FACTORY_ROUTING_ENABLED
@@ -826,12 +829,6 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { createThread } = await import('../lib/threads/store')
     const { queueStandaloneCloud } = await import('../lib/threads/queue-cloud')
     const { claimCloudRun } = await import('../lib/computer/claim')
-    const { modelCatalog, resetModelCatalogForTests } = await import('../lib/model-catalog-server')
-    resetModelCatalogForTests()
-    await modelCatalog(async () => Response.json({
-      data: [{ id: 'fixture/gateway-model', type: 'language', tags: ['tool-use'] }],
-    }))
-    t.after(resetModelCatalogForTests)
     const userId = await seedUser(pool, 'standalone-cloud')
     users.push(userId)
     const { id: workspaceId } = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])

@@ -2,7 +2,7 @@ import { modesFromTier } from './model-capabilities'
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS } from './model-routing'
 import 'server-only'
 import { hostedModelEnabled } from './enabled-models'
-import { ActionFailureError } from './action-error'
+import type { CatalogModel } from './model-catalog'
 import type { Pool } from 'pg'
 import type { ExecutionSettings, ExecutionSettingsScope } from './execution-settings'
 import type { ModelCandidateSnapshot } from './model-order'
@@ -23,6 +23,11 @@ export interface BotSubscriptionChoice {
   plan?: string | null
   quota?: unknown
 }
+export async function hostedModels(pool: Pick<Pool, 'query'>, ownerId: string) {
+  if (!await hostedModelEnabled(pool, ownerId)) return []
+  return (await import('./credits-models')).creditsModels(ownerId)
+}
+
 type FallbackReason = 'preference' | 'points' | 'quota'
 interface ChoiceState { chosen: boolean; fallback?: FallbackReason }
 export type BotModelChoice = ChoiceState & (
@@ -69,7 +74,7 @@ export async function resolveBotModelChoice(
   scope: ExecutionSettingsScope,
   botId: string | null,
   preference: { selected?: string; key?: { keyId: string; model: string } },
-  cached: { rows?: BotSubscriptionChoice[]; keys?: UsableApiKey[]; now?: number; fallback?: ModelCandidateSnapshot } = {},
+  cached: { rows?: BotSubscriptionChoice[]; keys?: UsableApiKey[]; now?: number; fallback?: ModelCandidateSnapshot; hosted?: Promise<CatalogModel[]> } = {},
 ): Promise<BotModelChoice> {
   const now = cached.now ?? Date.now()
   const keys = cached.keys ?? await usableApiKeys(pool, scope.ownerId, scope.workspaceId)
@@ -88,27 +93,19 @@ export async function resolveBotModelChoice(
     return binding ? { kind: 'subscription', binding, chosen: false, fallback: reason } : null
   }
 
-  // Only hosted choices consume this policy; both consumers share one read per invocation.
-  let hostedPolicy: Promise<boolean> | undefined
-  const hostedAllowed = () => hostedPolicy ??= hostedModelEnabled(pool, scope.ownerId)
-  const hosted = async (state: ChoiceState, model: string): Promise<BotModelChoice> => {
-    if (!await hostedAllowed()) {
-      const next = await alternative('preference')
-      if (next) return next
-      throw new ActionFailureError('executionModelUnknown')
-    }
-    // Community defaults either spend their explicitly bound cloud workspace
-    // or their own provider. Local hosted balances never redirect that choice.
-    if (!isCloudEdition()) return { kind: 'hosted', model, ...state }
-    const { hostedPointsRefusal } = await import('./points-fallback')
-    if (await hostedPointsRefusal(scope.workspaceId)) {
-      const next = await alternative('points')
-      if (next) return next
-    }
-    return { kind: 'hosted', model, ...state }
-  }
+  const offered = () => cached.hosted ?? hostedModels(pool, scope.ownerId)
   const credits = !preference.key && preference.selected ? parseCreditsOption(preference.selected) : null
-  if (credits && await hostedAllowed()) return hosted({ chosen: true }, credits)
+  if (credits) {
+    if (!(await offered()).some(model => model.id === credits)) return { kind: 'none', chosen: true }
+    if (isCloudEdition()) {
+      const { hostedPointsRefusal } = await import('./points-fallback')
+      if (await hostedPointsRefusal(scope.workspaceId)) {
+        const next = await alternative('points')
+        if (next) return next
+      }
+    }
+    return { kind: 'hosted', model: credits, chosen: true }
+  }
 
   const selected = preference.selected && !preference.key && !credits ? await settings.chatBinding(scope, preference.selected) : undefined
   // A valid saved binding is already route-checked; only fallback needs the full catalogue.
@@ -144,8 +141,8 @@ export async function resolveBotModelChoice(
   // configured: there is nothing to choose, so a chat with no choice uses it.
   // Mikka Cloud keeps no silent default (decision 2026-11-15-1900).
   if (!isCloudEdition()) {
-    const offered = await (await import('./credits-models')).creditsModels(scope.ownerId)
-    if (offered.length === 1 && await hostedAllowed()) return hosted(state, offered[0].id)
+    const models = await offered()
+    if (models.length === 1) return { kind: 'hosted', model: models[0].id, ...state }
   }
   return { kind: 'none', ...state }
 }

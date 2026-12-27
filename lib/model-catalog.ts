@@ -1,13 +1,4 @@
-/**
- * The model catalogue (decision 2026-11-15-1900): every model Mikka 额度 can
- * run, named the way Vercel AI Gateway names it (`vendor/model`). Subscription
- * and API-key models map onto the same ids where they correspond.
- *
- * Pure and client-safe: pickers, the mobile app and the dispatcher read it.
- * The live list is read on the server (lib/model-catalog-server.ts); the
- * featured snapshot below keeps builds and tests offline.
- */
-import snapshot from './model-catalog-snapshot.json'
+/** Client-safe model metadata from the server's Gateway catalogue. */
 import { cleanModelId, modelVendor, type ModelVendor } from './model-display-name'
 import { extractProviderSpeedModes, type ModelSpeedMode } from './model-routing'
 
@@ -21,33 +12,13 @@ export interface CatalogModel {
   contextWindow: number | null
   maxTokens: number | null
   /** USD per million tokens, the provider's list price. */
-  pricing: { input: number; output: number; cacheRead?: number } | null
+  pricing: { input: number; output: number; cacheRead?: number; cacheWrite?: number } | null
   tags: string[]
   /** Reasoning efforts the model takes, empty when it has none. */
   reasoning: string[]
   /** Server-advertised speed modes (`fast`, `ultrafast`) from the Gateway catalogue. */
   speedModes?: readonly ModelSpeedMode[]
 }
-
-/** The curated list a picker shows before a search; the rest of the catalogue is reachable by search. */
-export const FEATURED_MODELS = [
-  'anthropic/claude-fable-5.2', 'anthropic/claude-opus-5.5', 'anthropic/claude-sonnet-5.5', 'anthropic/claude-haiku-5.5',
-  'anthropic/claude-opus-4.8', 'anthropic/claude-sonnet-4.6',
-  'openai/gpt-6.1-sol', 'openai/gpt-6.1-terra', 'openai/gpt-6-luna', 'openai/gpt-6-astra', 'openai/gpt-5.5',
-  'openai/gpt-5.3-codex', 'openai/gpt-oss-120b',
-  'google/gemini-4-argon', 'google/gemini-4-carbon', 'google/gemini-4-hydrogen', 'google/gemini-3.8-flash', 'google/gemini-3.1-pro-preview',
-  'deepseek/deepseek-v4-pro', 'deepseek/deepseek-v4.1-flash', 'deepseek/deepseek-r1',
-  'moonshotai/kimi-k3.1-pro', 'moonshotai/kimi-k3', 'moonshotai/kimi-k2.7-code',
-  'alibaba/qwen3.8-max', 'alibaba/qwen3.8-flash', 'alibaba/qwen3.7-plus',
-  'zai/glm-5.3', 'zai/glm-5.3-flash',
-  'minimax/minimax-m3', 'minimax/minimax-m3.1-flash',
-  'spacexai/grok-4.7', 'spacexai/grok-build-0.1',
-  'mistral/mistral-large-4', 'mistral/mistral-medium-3.5', 'mistral/codestral',
-  'meta/llama-4-maverick', 'meta/muse-spark-1.3',
-] as const
-
-/** The featured models as of the last snapshot (scripts/model-catalog-snapshot.mjs). */
-export const CATALOG_SNAPSHOT: readonly CatalogModel[] = snapshot as CatalogModel[]
 
 const CATALOG_ID = /^[a-z0-9][a-z0-9.-]*\/[a-z0-9][a-z0-9._:-]*$/
 /** A Gateway-shaped id (`vendor/model`), the only kind a Mikka 额度 choice stores. */
@@ -77,8 +48,8 @@ export function catalogIdFor(modelId: string): string | null {
   return vendor && clean ? `${vendor}/${clean}` : null
 }
 
-/** A catalogue entry by id, from the list given, else the snapshot. */
-export function catalogModel(id: string, list: readonly CatalogModel[] = CATALOG_SNAPSHOT): CatalogModel | undefined {
+/** A catalogue entry by id in the supplied Gateway response. */
+export function catalogModel(id: string, list: readonly CatalogModel[]): CatalogModel | undefined {
   return list.find(model => model.id === id)
 }
 
@@ -90,11 +61,12 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
   if (!isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
   const perMillion = (value: unknown) => {
-    const n = typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN
-    return Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6 * 1e4) / 1e4 : undefined
+    if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return
+    const n = Number(value) * 1e6
+    return Number.isFinite(n) && n >= 0 ? n : undefined
   }
   const price = entry.pricing && typeof entry.pricing === 'object' ? entry.pricing as Record<string, unknown> : null
-  const input = perMillion(price?.input), output = perMillion(price?.output), cacheRead = perMillion(price?.input_cache_read)
+  const input = perMillion(price?.input), output = perMillion(price?.output), cacheRead = perMillion(price?.input_cache_read), cacheWrite = perMillion(price?.input_cache_write)
   const reasoning = Array.isArray(entry.reasoning_options)
     ? entry.reasoning_options.flatMap(option => option && typeof option === 'object' && Array.isArray((option as { values?: unknown }).values)
       ? ((option as { values: unknown[] }).values).filter((value): value is string => typeof value === 'string') : [])
@@ -105,7 +77,7 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
     id, vendor: typeof entry.owned_by === 'string' ? entry.owned_by : id.split('/')[0],
     name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : cleanModelId(id),
     contextWindow: count(entry.context_window), maxTokens: count(entry.max_tokens),
-    pricing: input === undefined || output === undefined ? null : { input, output, ...(cacheRead === undefined ? {} : { cacheRead }) },
+    pricing: input === undefined || output === undefined ? null : { input, output, ...(cacheRead === undefined ? {} : { cacheRead }), ...(cacheWrite === undefined ? {} : { cacheWrite }) },
     tags, reasoning,
     ...(speedModes && speedModes.length ? { speedModes } : {}),
   }

@@ -14,6 +14,9 @@ import { SELF_HOSTED_DEFAULT_CATALOG_ID } from './model-gateway/config'
 /** A Mikka 额度 pick (decision 2026-11-15-1900). */
 const CREDITS_MODEL = 'deepseek/deepseek-v4-pro'
 const CREDITS = creditsOptionId(CREDITS_MODEL)
+mock.module(new URL('./model-catalog-server.ts', import.meta.url).href, { namedExports: {
+  modelCatalog: async () => [{ id: CREDITS_MODEL, pricing: { input: 1, output: 2 } }],
+} })
 
 type Fallback = { kind: 'api_key'; keyId: string; model: string } | { kind: 'subscription'; bindingId: string; model: string } | null
 let fallback: Fallback = null
@@ -114,21 +117,9 @@ test('explicit hosted choice reads once before subscriptions and each new choice
   f.state.own = [binding]
   assert.deepEqual(await choose(f, { selected: CREDITS }), { kind: 'hosted', model: CREDITS_MODEL, chosen: true })
   assert.deepEqual(f.calls, ['hosted'])
-  f.state.own = []
-  // The source is off and nothing else can run: no model, so the chat asks for one.
-  assert.deepEqual(await choose(f, { selected: CREDITS }), { kind: 'none', chosen: false, fallback: 'preference' })
-  assert.equal(f.calls.filter(call => call === 'hosted').length, 2, 'false is reused by both consumers; no cross-call cache')
-  assert.equal(f.calls[1], 'hosted', 'the explicit choice still checks policy before reading subscriptions')
-})
-
-test('disabled explicit hosted choice keeps an available subscription fallback', async () => {
-  const f = fixture('alice', [false])
-  f.state.own = [binding]
-  assert.deepEqual(await choose(f, { selected: CREDITS }), {
-    kind: 'subscription', binding, chosen: false, fallback: 'preference',
-  })
-  assert.equal(f.calls[0], 'hosted')
-  assert.equal(f.calls.filter(call => call === 'hosted').length, 1)
+  // A disabled paid choice cannot silently use another account.
+  assert.deepEqual(await choose(f, { selected: CREDITS }), { kind: 'none', chosen: true })
+  assert.deepEqual(f.calls, ['hosted', 'hosted'])
 })
 
 for (const kind of ['subscription', 'api_key'] as const) test(`no choice takes the ${kind} 优先使用的模型 names, without reading hosted policy`, async () => {

@@ -59,18 +59,9 @@ export function jsonBoolMap(value: unknown): Record<string, boolean> | null {
   return Object.keys(out).length ? out : null
 }
 
-export async function liveCatalogIndex(requireConfigured = true): Promise<Map<string, CatalogModel>> {
-  try {
-    if (requireConfigured) {
-      const { gatewayLiteLlm } = await import('./model-gateway/config')
-      if (!gatewayLiteLlm()) return new Map()
-    }
-    const { modelCatalog } = await import('./model-catalog-server')
-    const list = await modelCatalog()
-    return new Map(list.map(model => [model.id, model]))
-  } catch {
-    return new Map()
-  }
+export async function liveCatalogIndex(): Promise<Map<string, CatalogModel>> {
+  const { modelCatalog } = await import('./model-catalog-server')
+  return new Map((await modelCatalog()).map(model => [model.id, model]))
 }
 
 export type GatewayEntryMatcher = (
@@ -81,7 +72,7 @@ export type GatewayEntryMatcher = (
 
 /** Server-verified speed modes for a Mikka Credits (`vendor/model`) catalogue model. */
 export async function creditsModelSpeedModes(model: string): Promise<readonly ModelSpeedMode[]> {
-  const catalog = await liveCatalogIndex(false)
+  const catalog = await liveCatalogIndex()
   const entry = catalog.get(model) ?? (catalogIdFor(model) ? catalog.get(catalogIdFor(model)!) : undefined)
   return resolveSpeedModesFromEvidence({ catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags })
 }
@@ -136,13 +127,15 @@ function apiKeyCandidate(
   }
 }
 
+type AvailableCandidates = (OrderCandidate & { provider: string; credentialOwnerId: string; responsesApi?: boolean; speedModes?: readonly ModelSpeedMode[] })[]
+
 /** What the person can add here: their usable subscriptions' models and their usable keys' models. */
 export async function orderCandidatesWith(
   query: Query,
   scope: OrderScope,
   matchGatewayEntry: GatewayEntryMatcher,
   cached: ModelCandidateSnapshot = {},
-): Promise<(OrderCandidate & { provider: string; credentialOwnerId: string; responsesApi?: boolean; speedModes?: readonly ModelSpeedMode[] })[]> {
+): Promise<{ candidates: AvailableCandidates; gatewayCatalog: ReadonlyMap<string, CatalogModel> }> {
   const { ExecutionSettings } = await import('./execution-settings')
   const { usableApiKeys } = await import('./model-api-keys')
   const settings = new ExecutionSettings(query as Pool)
@@ -193,7 +186,7 @@ export async function orderCandidatesWith(
     gatewayKeyHarnesses(key).map(harness => apiKeyCandidate(key, model, harness as OrderHarness, gatewayCatalog, matchGatewayEntry))))
   // Claude first, then ChatGPT/Codex, then keys (orchestration.md § 2).
   const ordered = [...subscriptions.filter(item => item.provider === 'claude'), ...subscriptions.filter(item => item.provider !== 'claude'), ...keys]
-  return [...new Map(ordered.map(item => [entryKey(item), item])).values()]
+  return { candidates: [...new Map(ordered.map(item => [entryKey(item), item])).values()], gatewayCatalog }
 }
 
 /** A custom fixed Profile already names one source/model/harness. Recheck that
@@ -203,7 +196,7 @@ export async function selectedOrderCandidatesWith(
   scope: OrderScope,
   entry: OrderEntry,
   matchGatewayEntry: GatewayEntryMatcher,
-): ReturnType<typeof orderCandidatesWith> {
+): Promise<AvailableCandidates> {
   // Mikka 额度 is no connected credential; it has no candidates to select.
   if (entry.source.kind === 'credits') return []
   if (!z.uuid().safeParse(entrySourceId(entry.source)).success) return []
@@ -291,7 +284,7 @@ export async function readOrderWith(
 ): Promise<{ location: RunLocation; customized: boolean; preferredHarness: OrderHarness; autoModelRouting: boolean; defaultEffort: ModelRoutingEffort; defaultServiceTier: ModelServiceTier; entries: StoredEntry[] }> {
   const settings = await settingsRow(query, scope)
   if (!settings.customized) {
-    const available = latestDefaultCandidates(candidates ?? await orderCandidatesWith(query, scope, matchGatewayEntry))
+    const available = latestDefaultCandidates(candidates ?? (await orderCandidatesWith(query, scope, matchGatewayEntry)).candidates)
     const defaults = defaultOrderByAgent(available, settings.preferredHarness)
     // Each Agent's default list. The lighter models it once added for the
     // retired difficulty routing are no longer included (decision 2026-11-15-1630).

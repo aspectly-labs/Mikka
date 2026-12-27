@@ -1,14 +1,13 @@
 import "server-only";
-import { hostedModelEnabled } from "./enabled-models";
+import { catalogIdFor } from "./model-catalog";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { ActionFailureError } from "./action-error";
 import type { ExecutionSettings, ExecutionSettingsScope } from "./execution-settings";
 import { apiKeyChatBaseUrl } from "./model-api-key-providers";
 import { subscriptionAvailability } from "./subscription-quota";
-import { botModelPreference, resolveBotModelChoice } from "./bot-model-choice";
+import { botModelPreference, hostedModels, resolveBotModelChoice } from "./bot-model-choice";
 import { isCloudEdition } from "./edition";
-import { defaultModelTarget } from "./default-model";
 import { modelKeyOf, modesFor, modesFromTier, supportedModes, tierForModes, type ModelCapabilities, type ModelModes } from "./model-capabilities";
 import { modelDisplayName } from "./model-display-name";
 import { modelEnabled, type ModelSettings } from "./enabled-models-policy";
@@ -52,8 +51,8 @@ export async function botModelMenu(
   now = Date.now(),
   inspectPreference = false,
 ): Promise<BotModelMenu & { preferenceState?: "absent" | "present" }> {
-  const [{ usableApiKeys }, { hostedPointsHere }, { creditsModels }] = await Promise.all([
-    import("./model-api-keys"), import("./points-fallback"), import("./credits-models"),
+  const [{ usableApiKeys }, { hostedPointsHere }] = await Promise.all([
+    import("./model-api-keys"), import("./points-fallback"),
   ]);
   const local = !isCloudEdition();
   const subscriptionsRead = settings.botModels(scope).then(async allRows => {
@@ -65,28 +64,20 @@ export async function botModelMenu(
     return { allKeys, keys };
   });
   const pointsRead = local ? Promise.resolve({ points: 0 }) : hostedPointsHere(scope.workspaceId);
-  const enabledRead = (async () => {
-    const target = local ? await defaultModelTarget(scope.ownerId) : null;
-    return await hostedModelEnabled(pool, scope.ownerId) && (!local || target !== null);
-  })();
   const preferenceRead = botModelPreference(pool, scope, botId);
-  const catalogueRead = enabledRead.then(enabled => enabled ? creditsModels(scope.ownerId) : []);
-  // #2938 (2): LiteLLM list pricing rides every menu option, whichever route serves it.
-  const pricingRead = import("./model-catalog-server").then(async ({ modelCatalog }) =>
-    new Map((await modelCatalog()).map(model => [model.id, model.pricing] as const))).catch(() => new Map<string, never>());
+  const catalogueRead = hostedModels(pool, scope.ownerId);
   // A workspace key (工作区连接) is labelled with the workspace's name; no member's key is ever listed but one's own.
   const ownerNamesRead = keysRead.then(async ({ keys }) => keys.some((key) => key.workspace)
     ? new Map([[scope.workspaceId, await workspaceName(scope.workspaceId)]])
     : new Map<string, string>());
   const choiceRead = Promise.all([subscriptionsRead, keysRead, preferenceRead]).then(([{ allRows, rows }, { allKeys, keys }, preference]) =>
-    resolveBotModelChoice(pool, settings, scope, botId, preference, { rows, keys, now, fallback: { rows: allRows, keys: allKeys } }));
-  const [{ rows }, { keys }, { points }, enabled, preference, catalogue, ownerNames, choice, pricing] = await Promise.all([
-    subscriptionsRead, keysRead, pointsRead, enabledRead, preferenceRead, catalogueRead, ownerNamesRead, choiceRead, pricingRead,
+    resolveBotModelChoice(pool, settings, scope, botId, preference, { rows, keys, now, hosted: catalogueRead, fallback: { rows: allRows, keys: allKeys } }));
+  const [{ rows }, { keys }, { points }, preference, catalogue, ownerNames, choice] = await Promise.all([
+    subscriptionsRead, keysRead, pointsRead, preferenceRead, catalogueRead, ownerNamesRead, choiceRead,
   ]);
+  const gateway = new Map(catalogue.map(model => [model.id, model]));
   const priceFor = (modelId: string) => {
-    // Catalogue keys are gateway-shaped (`vendor/model`); a bare id matches its vendor entry.
-    const price = pricing.get(modelId)
-      ?? (modelId.includes('/') ? undefined : [...pricing.entries()].find(([id]) => id.endsWith(`/${modelId}`))?.[1]);
+    const price = gateway.get(catalogIdFor(modelId) ?? modelId)?.pricing;
     return price ? { price: { input: price.input, output: price.output } } : {};
   };
   // Claude first, then ChatGPT/Codex, as the resolver orders them (orchestration §2).
@@ -125,7 +116,7 @@ export async function botModelMenu(
   const ownKeys = keys.filter((key) => key.mine);
   // Mikka 额度: every catalogue model, listed whenever the source is on; the balance is checked when a message is sent
   // (decision 2026-11-15-1900). A self-hosted server lists its LiteLLM default alias.
-  const usable = enabled && (local || points > 0);
+  const usable = local || points > 0;
   const hostedSource = local ? "self-hosted" as const : undefined;
   const creditsOption = (model: { id: string; name?: string; pricing?: { input: number; output: number } | null }): BotModelMenuOption => ({
     id: creditsOptionId(model.id), modelId: model.id, provider: "mikka", ...(model.name ? { name: model.name } : {}),
@@ -148,7 +139,7 @@ export async function botModelMenu(
   if (choice.kind === "none") {
     current = { ...NO_MODEL, ...state };
   } else if (choice.kind === "hosted") {
-    const model = catalogue.find((item) => item.id === choice.model) ?? { id: choice.model };
+    const model = gateway.get(choice.model)!;
     current = { ...creditsOption(model), kind: "hosted", ...state, available: usable, availability: usable ? "available" : "exhausted" };
   } else if (choice.kind === "apiKey") {
     current = {
@@ -176,7 +167,7 @@ export async function botModelMenu(
   }
   // Every option says what it can be asked for on its route, from the provider's own catalogue (decision 2026-11-25-1700).
   const capabilityOf = await (await import("./model-capabilities-server")).modelCapabilityReader(pool,
-    [...groups.flatMap(group => group.options), current].flatMap(option => option.route?.source === "subscription" && option.route.connectionId ? [option.route.connectionId] : []));
+    [...groups.flatMap(group => group.options), current].flatMap(option => option.route?.source === "subscription" && option.route.connectionId ? [option.route.connectionId] : []), gateway);
   const keyById = new Map(keys.map(key => [key.id, key]));
   const withCapabilities = <T extends BotModelMenuOption>(option: T): T => {
     if (!option.modelId || !option.route) return option;
@@ -184,7 +175,7 @@ export async function botModelMenu(
     const key = route.source === "byok" && route.connectionId ? keyById.get(route.connectionId) : undefined;
     const modelKey = modelKeyOf(option.modelId, option.provider, key?.name || route.label);
     const display = modelDisplayName(modelKey);
-    const name = display.family ? display.name : (catalogue.find(item => item.id === modelKey)?.name ?? display.name);
+    const name = display.family ? display.name : (gateway.get(modelKey)?.name ?? display.name);
     const kind = route.source === "subscription" ? "plan" : route.source === "byok" ? "key" : "credits";
     return { ...option, modelKey, entryId: pickerRouteKey(option), name, route: { ...route, kind }, capabilities: route.source === "credits"
       ? capabilityOf({ source: "credits", modelId: option.modelId })
