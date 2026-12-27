@@ -29,11 +29,13 @@ export async function postToken(form: URLSearchParams) {
       signal: AbortSignal.timeout(10_000),
     })
   } catch (error) {
-    throw Object.assign(new LinearApiError('Could not reach Linear OAuth', true), { cause: error })
+    throw new LinearApiError('Could not reach Linear OAuth', true, { cause: error })
   }
   if (!response.ok) {
     const reason = response.status === 400 ? await response.json().catch(() => null) : null
-    throw new LinearApiError('Linear OAuth token exchange failed', response.status >= 500 || response.status === 429, response.status, reason?.error === 'invalid_grant')
+    throw new LinearApiError('Linear OAuth token exchange failed', response.status >= 500 || response.status === 429, {
+      status: response.status, credentialRejected: reason?.error === 'invalid_grant',
+    })
   }
   return tokenPayload.parse(await response.json())
 }
@@ -62,7 +64,9 @@ export async function linearAccessToken(userId: string) {
     // the next read can tell, so the refusal is reported as retryable. Settling it
     // here would let an ordinary race fail a live connection for good.
     throw error instanceof LinearApiError && !error.retryable
-      ? new LinearApiError(`${error.message} (a concurrent refresh may have spent this token)`, true, error.status, error.credentialRejected)
+      ? new LinearApiError(`${error.message} (a concurrent refresh may have spent this token)`, true, {
+          status: error.status, credentialRejected: error.credentialRejected, cause: error,
+        })
       : error
   }
   // Compare-and-set on the refresh token that was read: the refresh runs outside

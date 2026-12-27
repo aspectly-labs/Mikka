@@ -3,7 +3,7 @@ import { withRunWorkspace } from './run-completion'
 import { withProjectResourceLease } from './project-resources/store'
 import 'server-only'
 import { serverRunFailure } from './run-failure-details'
-import { and, eq, isNull } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { db, pool, withDatabaseClient } from './db'
 import { agentRuns } from './db/schema'
 import { ActionFailureError } from './action-error'
@@ -127,11 +127,10 @@ export async function readmitLostLocalRun(original: Run, target: AdmittedTakeove
       const retryId = crypto.randomUUID()
       // The active-task admission gate must see A as terminal. Token revocation
       // and B's fresh receipt commit atomically; a failed admission rolls back.
-      const [ended] = await db.update(agentRuns)
+      const ended = await db.update(agentRuns)
         .set({ status: 'failed', stopReason: 'device_lost', error: `The machine went offline; handed to another device as attempt ${run.attempt + 1} of ${MAX_RUN_ATTEMPTS}.`, finishedAt: now, updatedAt: now, failureDetails: serverRunFailure(run.id, now) })
         .where(and(eq(agentRuns.id, run.id), isNull(agentRuns.deletedAt)))
-        .returning({ id: agentRuns.id })
-      if (!ended) return { retried: false }
+      if (!ended.rowCount) return { retried: false }
       await revokeRunTokens(run.id)
       await acceptLocalRun({ id: retryId, userId: run.userId, issueId: run.issueId, botId: run.botId, source: run.source,
         // A device-bound repository retry keeps the original entry; a legacy
@@ -139,11 +138,12 @@ export async function readmitLostLocalRun(original: Run, target: AdmittedTakeove
         ...resolveRunOrigin({ sourceRun: run, defaultOrigin: run.source === 'mcp' ? 'api' : 'automation' }),
         deviceId: target.deviceId, deviceRepoId: target.deviceRepoId, agentId: target.agentId, prompt: recovery.prompt,
         promptTaskStart: recovery.promptTaskStart, promptTaskLength: recovery.promptTaskLength,
-        definition: retryWorkerDefinition(definition, recovery.prompt)!, continuation: true, frozenSourceRunId: run.id,
+        definition: retryWorkerDefinition(definition, recovery.prompt)!, continuation: true, frozenSourceRunId: run.id, retryAttempt: run.attempt + 1,
         ...(admission.requestEventId ? { requestEventId: admission.requestEventId } : {}) }, tx)
-      const { rows: [retry] } = await tx.query<Run>(`UPDATE agent_runs SET "retryOf"=$2,attempt=$3,kind=$4,"baseBranch"=$5,cli_policy_hierarchy=$6 WHERE id=$1 RETURNING *`,
-        [retryId, run.id, run.attempt + 1, run.kind, run.baseBranch, originalPolicy.hierarchy ?? null])
-      if (!await admittedRepositoryRetryMatches(tx, run, retry)) throw new ActionFailureError('runInvalid', { reason: 'repositoryMismatch' })
+      const { rows: [retry] } = await db.execute<Run>(sql`UPDATE ${agentRuns}
+        SET kind=${run.kind},"baseBranch"=${run.baseBranch},cli_policy_hierarchy=${originalPolicy.hierarchy ?? null}
+        WHERE id=${retryId} AND "userId"=${run.userId} AND "workspaceId"=${run.workspaceId} AND "retryOf"=${run.id} RETURNING *`)
+      if (!retry || !await admittedRepositoryRetryMatches(tx, run, retry)) throw new ActionFailureError('runInvalid', { reason: 'repositoryMismatch' })
       if (cloudMachine) {
         // Provider-confirmed pause and old device-token revocation happen
         // before B is visible. A refused pause rolls back B's fresh receipt;

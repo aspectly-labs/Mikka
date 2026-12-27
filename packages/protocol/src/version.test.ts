@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { decodeRelayClientMessage } from "./relay"
-import { clientKindOf, hostedApiUpgrade, hostedApiUpgradeRequired, meetsMinimumVersion } from "./version"
+import { hostedApiUpgrade, hostedApiUpgradeRequired, meetsMinimumVersion } from "./version"
 
 describe("client version gate", () => {
   it("compares semantic versions numerically", () => {
@@ -13,15 +12,6 @@ describe("client version gate", () => {
     expect(meetsMinimumVersion("banana", "0.0.1")).toBe(false)
     expect(meetsMinimumVersion("1.2", "0.0.1")).toBe(false)
     expect(() => meetsMinimumVersion("1.0.0", "x")).toThrow()
-  })
-
-  it("treats anything but a named series as the desktop's", () => {
-    expect(clientKindOf("mobile")).toBe("mobile")
-    expect(clientKindOf("desktop")).toBe("desktop")
-    // Every client older than the phone's sign-in sends nothing.
-    expect(clientKindOf(undefined)).toBe("desktop")
-    expect(clientKindOf(null)).toBe("desktop")
-    expect(clientKindOf("watch")).toBe("desktop")
   })
 })
 
@@ -42,38 +32,13 @@ describe('hosted API compatibility floor', () => {
     }
     expect(hostedApiUpgradeRequired(new Headers({ 'x-mikka-client': 'desktop' }))).toBeNull()
     expect(hostedApiUpgradeRequired(new Headers(), 1)).toBeNull()
+    const unknown = new Headers({ 'x-mikka-client': 'watch' })
+    expect(hostedApiUpgradeRequired(unknown, 1)).toBeNull()
+    unknown.set('x-mikka-api-version', '0')
+    expect(hostedApiUpgradeRequired(unknown, 1)?.cause.code).toBe('api_version_below_floor')
     expect(hostedApiUpgradeRequired(new Headers({ 'x-mikka-client-version': '0.0.456' }), 1)?.cause.code).toBe('api_version_missing')
     expect(hostedApiUpgradeRequired(new Headers({ 'x-mikka-client-kind': 'mobile' }), 1)?.cause.code).toBe('api_version_missing')
     expect(hostedApiUpgrade({ error: 'unrelated' })).toBeNull()
-  })
-})
-
-describe("relay envelopes", () => {
-  it("decodes valid frames and refuses unknown versions or junk", () => {
-    const runId = "0199f000-0000-7000-8000-000000000001"
-    expect(
-      decodeRelayClientMessage(
-        JSON.stringify({ v: 1, type: "subscribe", runId })
-      )
-    ).toEqual({ v: 1, type: "subscribe", runId })
-    expect(
-      decodeRelayClientMessage(
-        JSON.stringify({ v: 2, type: "subscribe", runId })
-      )
-    ).toBeNull()
-    expect(decodeRelayClientMessage("{")).toBeNull()
-  })
-})
-
-describe("Zero update-required detection", () => {
-  it("recognizes the 426 reason zero-client reports", async () => {
-    const { isZeroUpdateRequired } = await import("./version")
-    expect(
-      isZeroUpdateRequired("Fetch from API server returned non-OK status 426")
-    ).toBe(true)
-    expect(
-      isZeroUpdateRequired("Fetch from API server returned non-OK status 4260")
-    ).toBe(false)
-    expect(isZeroUpdateRequired(undefined)).toBe(false)
+    expect(hostedApiUpgrade({ error: 'update_required', minVersion: '1', message: 'Update' })).toBeNull()
   })
 })

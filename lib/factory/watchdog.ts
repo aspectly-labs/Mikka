@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../db/schema'
+import { readFactoryProgress, type FactoryProgress } from '../tenant-data/factory-progress'
 import { factoryChanged } from '../live/factory'
 import { runControlChanged } from '../device-gateway-notify'
 import type { Pool, PoolClient } from 'pg'
@@ -16,7 +17,7 @@ import type { FactoryTask, createFactoryStore } from './store'
 
 export const WATCHDOG_MAX_RECOVERIES = 3
 const TERMINAL = ['succeeded', 'completed', 'failed', 'stopped', 'cancelled']
-export type Progress = { task: FactoryTask; runId: string | null; runStatus: string | null; progressAt: Date; activeRun: boolean; uncertainEffect: boolean; providerPending?: boolean; watchdog?: { reasonCode?: string; requestEpoch?: string; stoppedAt?: string } }
+export type Progress = FactoryProgress & { task: FactoryTask }
 
 /** Lease/heartbeat timestamps are intentionally absent. Tool results,
  * checkpoints, candidates and stage transitions are the persisted progress. */
@@ -134,7 +135,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
     const { factoryAuthorizationCheckpoint, withFactoryTransaction } = await import('./transaction')
     let wake = false, recovered = false
     let start: (() => Promise<void>) | undefined
-    let reconcileRun: string | undefined
+    let reconcileRun: string | null | undefined
     const afterCommit = async () => {
       await start?.()
       if (reconcileRun) { await runtime.reconcile.run(candidate.userId, reconcileRun); counts.recovered++ }
@@ -143,31 +144,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
     const transact = () => withFactoryTransaction(pool, async tx => {
       const task = await runtime.store.lockTask(tx, candidate.userId, candidate.id)
       if (!['pending', 'running', 'blocked'].includes(task.status)) return
-      const { rows: [state] } = await tx.query(`SELECT a."runId",r.status AS "runStatus",a.output->'watchdog' AS watchdog,
-        (r."stopRequestedAt" IS NULL AND (
-          (r.status='failed' AND r."stopReason"='provider_failure' AND r.report->'modelFallback'->>'state'='pending')
-          OR (r.status='queued' AND previous.status='failed' AND previous."stopReason"='provider_failure' AND previous."stopRequestedAt" IS NULL
-            AND previous.report->'modelFallback'->>'state'='switched' AND previous.report->'modelFallback'->>'retryRunId'=r.id::text
-            AND previous.report->'modelFallback'->>'nextDefinitionDigest'=r."agentDefinition"->>'definitionDigest'))) AS "providerPending",
-        r."questionContinuation" IS NOT NULL AS "originalSessionOnly",
-        GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
-          (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'='tool_output')) AS "progressAt",
-        EXISTS(SELECT 1 FROM factory_attempts prior JOIN agent_runs active ON active.id=prior."runId"
-          WHERE prior."taskId"=t.id AND active.status IN ('queued','preparing','running','paused','waiting_input','finishing')) AS "activeRun",
-        (EXISTS(SELECT 1 FROM factory_publications p WHERE p."taskId"=t.id AND p.status IN ('reserved','uncertain'))
-          OR EXISTS(SELECT 1 FROM operation_ledger o WHERE o."ownerId"=t."userId" AND o.status IN ('executing','uncertain')
-            AND EXISTS(SELECT 1 FROM factory_attempts op WHERE op."taskId"=t.id
-              AND (op."runId"=o."runId" OR op."runId"::text=o.binding->>'executionRunId')))
-          OR EXISTS(SELECT 1 FROM run_publications p JOIN factory_attempts op ON op."runId"=p."runId"
-            WHERE op."taskId"=t.id AND p."userId"=t."userId" AND p.status='processing')) AS "uncertainEffect"
-        FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
-        LEFT JOIN agent_runs r ON r.id=a."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
-        LEFT JOIN LATERAL (SELECT source.id FROM factory_events e JOIN agent_runs source ON source.id::text=e.request->>'priorRunId'
-          WHERE e."taskId"=t.id AND e.result->>'runId'=r.id::text AND t.stage IN ('review','verify','monitor')
-            AND source.report->'modelFallback'->>'retryRunId'=r.id::text LIMIT 1) provider_check ON r."retryOf" IS NULL
-        LEFT JOIN agent_runs previous ON previous.id=COALESCE(r."retryOf",provider_check.id) AND previous."userId"=t."userId" AND previous."issueId"=t."issueId"
-        LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
-        LEFT JOIN run_checkpoints cp ON cp."runId"=r.id AND cp."userId"=t."userId" WHERE t.id=$1`, [task.id])
+      const state = await readFactoryProgress(tx, task)
       if (!state) return
       const action = factoryWatchdogDecision({ task, ...state }, now)
       const eventId = factoryEventId('task-watchdog', `${task.attemptId}:${task.sourceEventId}`)

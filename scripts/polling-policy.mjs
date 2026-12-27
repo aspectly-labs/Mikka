@@ -242,12 +242,6 @@ export const pollingAllowlist = {
       "backoff reconnects failed LISTEN transports only; current-state read is requested once after successful registration; no status timer",
     hits: 1,
   },
-  "packages/protocol/src/relay-client.ts": {
-    kind: "keepalive",
-    reason:
-      "relay WebSocket ping and bounded-backoff reconnect; no business state polling",
-    hits: 2,
-  },
   "lib/builtin-gateway/session-reports.ts": retry(
     "exponential backoff retries only a device-session report after an observed delivery failure; no timer while delivery succeeds",
     1,
