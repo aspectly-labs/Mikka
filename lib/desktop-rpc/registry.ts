@@ -27,7 +27,7 @@ import * as listViews from '@/app/actions/list-views'
 import * as memory from '@/app/actions/memory'
 import * as modelApiKeys from '@/app/actions/model-api-keys'
 import * as modelOrder from '@/app/actions/model-order'
-import * as onboarding from '@/lib/onboarding'
+import { completeOnboarding, resetOnboarding } from '@/lib/onboarding'
 import * as passkeys from '@/app/actions/passkeys'
 import * as personalPolicy from '@/app/actions/personal-policy'
 import * as preferences from '@/app/actions/preferences'
@@ -106,7 +106,7 @@ const modules: Record<string, Record<string, Handler>> = {
   memory,
   'model-api-keys': { ...modelApiKeys, refreshApiKeyDaybreak: modelApiKeys.refreshApiKeyDaybreakAction },
   'model-order': modelOrder,
-  onboarding,
+  onboarding: { completeOnboarding, resetOnboarding },
   passkeys,
   'personal-policy': personalPolicy,
   preferences,

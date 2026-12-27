@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 349,
+  "unfrozenCount": 343,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -138,12 +138,6 @@
     "audit-log.listAuditLog",
     "automations.automationBatches",
     "automations.automationHistory",
-    "automations.automationLinearLabels",
-    "automations.automationLinearTeams",
-    "automations.automationRunAsChoices",
-    "automations.automationSlackAuthors",
-    "automations.automationSlackChannels",
-    "automations.automationSlackEmojis",
     "automations.automationUsage",
     "automations.automationWebhookKey",
     "automations.cancelAutomation",

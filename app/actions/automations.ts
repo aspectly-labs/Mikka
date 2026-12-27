@@ -1,7 +1,6 @@
 'use server'
 
 import { z } from 'zod'
-import type { LinearLabelOption } from '@/lib/linear-sync/client'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
 import { actingContext } from '@/lib/activity-actor'
@@ -10,7 +9,6 @@ import { isActionErrorCode } from '@/lib/workspace-admin/action'
 import { WorkspaceError } from '@/lib/workspace-access'
 import { definitionSchema, ScheduleError, scheduleListInput, webhookBatchListInput, webhookBatchInput, type Command, type Definition } from '@/lib/schedules/contract'
 import type { AutomationHistory, AutomationList, AutomationUsage, AutomationView, CancelledAutomationRun, WebhookBatchClosure, WebhookBatchPage } from '@/lib/schedules/automation-view'
-import { readEnv } from '@/lib/env/server'
 
 async function automationActor(workspaceId?: string) {
   try { return await currentWorkspaceActor(workspaceId) } catch (error) {
@@ -142,101 +140,10 @@ export async function setAutomationRunAs(input: { scheduleId: string; version: n
   return parsed.success ? command({ action: 'run_as', ...parsed.data }, workspaceId) : { error: 'validationGeneric' }
 }
 
-/** Runs as' choices: the reader themselves, while an active member (a person can name only themselves). */
-export async function automationRunAsChoices(workspaceId?: string): Promise<ActionResult<{ members: { id: string; name: string }[] }>> {
-  return runAction(async () => {
-    if (actingContext.getStore()) throw new ActionFailureError('authRequired')
-    if (workspaceId !== undefined && !z.uuid().safeParse(workspaceId).success) throw new ActionFailureError('validationGeneric')
-    const actor = await automationActor(workspaceId)
-    const { workspacePool } = await import('@/lib/workspace-db')
-    const { rows } = await workspacePool.query<{ id: string; name: string; role: string }>(`SELECT "userId" id,name,role FROM mikka_workspace_members
-      WHERE "workspaceId"=$1 AND status='active' ORDER BY lower(name),"userId"`, [actor.workspaceId])
-    return { members: rows.filter(row => row.id === actor.userId).map(({ id, name }) => ({ id, name })) }
-  })
-}
-
 /** Webhook 地址: a new secret URL key for the automation, returned once; the previous URL stops working. */
 export async function automationWebhookKey(input: { scheduleId: string; version: number }, workspaceId?: string): Promise<ActionResult<{ schedule: AutomationView; key: string }>> {
   const parsed = versioned.safeParse(input)
   return parsed.success ? command({ action: 'webhook_key', ...parsed.data }, workspaceId) : { error: 'validationGeneric' }
-}
-
-/** Linear triggers' teams: those of the person's own Linear connection; `connected: false` without one. */
-export async function automationLinearTeams(): Promise<ActionResult<{ connected: boolean; canConnect?: boolean; teams: { id: string; key: string; name: string }[] }>> {
-  return runAction(async () => {
-    if (actingContext.getStore()) throw new ActionFailureError('authRequired')
-    const [{ requireUser }, { pool }] = await Promise.all([import('@/lib/issue-access'), import('@/lib/db')])
-    const user = await requireUser()
-    const { linearOAuthConfigured } = await import('@/lib/linear-sync/oauth')
-    const disconnected = () => ({ connected: false, teams: [], canConnect: linearOAuthConfigured() })
-    if (!(await pool.query('SELECT 1 FROM linear_connections WHERE "userId"=$1 AND "revokedAt" IS NULL', [user.id])).rowCount) return disconnected()
-    const [{ linearAccessToken }, { linearTeams }] = await Promise.all([import('@/lib/linear-sync/tokens'), import('@/lib/linear-sync/client')])
-    try {
-      return { connected: true, teams: (await linearTeams(await linearAccessToken(user.id))).map(({ id, key, name }) => ({ id, key, name })) }
-    } catch (error) {
-      const { LinearApiError } = await import('@/lib/linear-sync/graphql')
-      if (error instanceof LinearApiError && error.credentialRejected) return disconnected()
-      throw new ActionFailureError('scheduleLinearUnreachable', undefined, undefined, { cause: error })
-    }
-  })
-}
-
-/** Labels for the creator's Linear triggers, fetched only when they edit the label filter. */
-export async function automationLinearLabels(workspaceId: string): Promise<ActionResult<{ labels: LinearLabelOption[] }>> {
-  return runAction(async () => {
-    if (actingContext.getStore()) throw new ActionFailureError('authRequired')
-    if (!z.uuid().safeParse(workspaceId).success) throw new ActionFailureError('validationGeneric')
-    const actor = await automationActor(workspaceId)
-    const { pool } = await import('@/lib/db')
-    if (!(await pool.query('SELECT 1 FROM linear_connections WHERE "userId"=$1 AND "revokedAt" IS NULL', [actor.userId])).rowCount) return { labels: [] }
-    const [{ linearAccessToken }, { linearLabelOptions }] = await Promise.all([import('@/lib/linear-sync/tokens'), import('@/lib/linear-sync/client')])
-    try {
-      return { labels: await linearLabelOptions(await linearAccessToken(actor.userId)) }
-    } catch (error) { throw new ActionFailureError('scheduleLinearUnreachable', undefined, undefined, { cause: error }) }
-  })
-}
-
-/** Slack triggers' channels: those of the workspace's Slack installation; `installed: false` when the person is not in one. */
-export async function automationSlackChannels(workspaceId?: string): Promise<ActionResult<{ installed: boolean; channels: { id: string; name: string; private: boolean }[] }>> {
-  return runAction(async () => {
-    if (actingContext.getStore()) throw new ActionFailureError('authRequired')
-    const app = readEnv('SLACK_APP_ID')
-    const actor = await automationActor(workspaceId)
-    if (!app) return { installed: false, channels: [] }
-    const { slackInstallationChannels } = await import('@/lib/slack/automation-channels')
-    try {
-      const channels = await slackInstallationChannels(app, actor.userId, actor.workspaceId)
-      return channels ? { installed: true, channels } : { installed: false, channels: [] }
-    } catch (error) { throw new ActionFailureError('scheduleSlackUnreachable', undefined, undefined, { cause: error }) }
-  })
-}
-
-/** Custom reaction suggestions for the Slack installation in the workspace shown in the editor. */
-export async function automationSlackEmojis(workspaceId: string): Promise<ActionResult<{ emojis: string[] }>> {
-  return runAction(async () => {
-    if (actingContext.getStore()) throw new ActionFailureError('authRequired')
-    if (!z.uuid().safeParse(workspaceId).success) throw new ActionFailureError('validationGeneric')
-    const actor = await automationActor(workspaceId)
-    const app = readEnv('SLACK_APP_ID')
-    if (!app) return { emojis: [] }
-    const { slackInstallationEmojis } = await import('@/lib/slack/automation-channels')
-    try { return { emojis: await slackInstallationEmojis(app, actor.userId, actor.workspaceId) } }
-    catch (error) { throw new ActionFailureError('scheduleSlackUnreachable', undefined, undefined, { cause: error }) }
-  })
-}
-
-/** One page of eligible Slack trigger authors for the Slack installation in the workspace shown in the editor. */
-export async function automationSlackAuthors(workspaceId: string, cursor?: string): Promise<ActionResult<{ users: { id: string; name: string }[]; nextCursor: string | null }>> {
-  return runAction(async () => {
-    if (actingContext.getStore()) throw new ActionFailureError('authRequired')
-    if (!z.uuid().safeParse(workspaceId).success || !z.string().min(1).max(512).optional().safeParse(cursor).success) throw new ActionFailureError('validationGeneric')
-    const actor = await automationActor(workspaceId)
-    const app = readEnv('SLACK_APP_ID')
-    if (!app) return { users: [], nextCursor: null }
-    const { slackInstallationAuthors } = await import('@/lib/slack/automation-channels')
-    try { return await slackInstallationAuthors(app, actor.userId, actor.workspaceId, cursor) }
-    catch (error) { throw new ActionFailureError('scheduleSlackUnreachable', undefined, undefined, { cause: error }) }
-  })
 }
 
 /** 置顶: the signed-in person's own pin. */

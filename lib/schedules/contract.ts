@@ -51,7 +51,7 @@ const githubRepositoryKey = z.string().regex(/^v2\/github\.com\/[a-z0-9-]{1,39}\
 /** Linear events an automation can run on (decision 2026-11-15-1930): those the Linear app's webhook already sends. */
 export const LINEAR_TRIGGER_EVENTS = ['issue_created', 'issue_status_changed', 'issue_label_added', 'issue_assigned', 'comment_created'] as const
 export type LinearTriggerEvent = typeof LINEAR_TRIGGER_EVENTS[number]
-export const slackReactionName = z.string().trim().regex(/^[a-z0-9_+'-]{1,100}$/)
+const slackReactionName = z.string().trim().regex(/^[a-z0-9_+'-]{1,100}$/)
 
 /** Slack events an automation can run on (decision 2026-11-15-2010); reaction_added needs the app's reactions subscription. */
 export const SLACK_TRIGGER_EVENTS = ['message', 'mention', 'reaction_added'] as const

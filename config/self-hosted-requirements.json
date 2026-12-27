@@ -2302,8 +2302,8 @@
       "LINEAR_CLIENT_SECRET",
       "LINEAR_TOKEN_ENCRYPTION_KEY"
     ],
-    "behavior": "The existing Linear client reads issue labels in pages through the signed-in person's authorized Linear connection. Selecting an automation label does not require an active two-way sync.",
-    "test": "lib/linear-sync/label-options.test.ts",
+    "behavior": "Linear reads the connected person's identity and pages through available teams and workflow states for trigger authorization.",
+    "test": "lib/linear-sync/client.test.ts",
     "suite": "test:linear-sync"
   },
   "lib/task-comments/markdown.ts": {
