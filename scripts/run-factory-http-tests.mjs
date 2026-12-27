@@ -8,7 +8,7 @@ import { localDatabaseTarget, localTestAccountsMode } from './test-accounts/data
 import { roleTargetUrl } from '../tests/helpers/e2e-target.mjs'
 
 validateTarget(process.env)
-const origin = 'http://localhost:3100'
+const { origin, hostname, port } = new URL('http://localhost:3100')
 // Outside Actions each probe asserts it connects as its own role. In local
 // test-account mode (docs/test-accounts.md) they are created or reused on the
 // loopback *_e2e database with a fresh password per run; Actions keeps e2e.
@@ -39,16 +39,23 @@ async function probeDatabaseUrls(env) {
 }
 const urls = await probeDatabaseUrls(process.env)
 const probes = [
-  ['tests/factory-query-http.test.ts', { FACTORY_QUERY_LOCAL_HTTP: '1', FACTORY_QUERY_HTTP_ORIGIN: origin, FACTORY_QUERY_DATABASE_URL: urls.query }],
-  // This probe runs the dispatch path in its own process through lib/db, so its application URLs are its role too.
-  ['tests/factory-question-http.test.ts', { FACTORY_QUESTION_LOCAL_HTTP: '1', FACTORY_QUESTION_HTTP_ORIGIN: origin, FACTORY_QUESTION_DATABASE_URL: urls.question, MIKKA_DATABASE_URL: urls.question, DATABASE_URL: urls.question }],
-  ['tests/factory-monitor-cycle-http.test.ts', { FACTORY_CYCLE_LOCAL_HTTP: '1', FACTORY_CYCLE_HTTP_ORIGIN: origin, FACTORY_CYCLE_TEST_URL: urls.cycle }],
+  ['tests/factory-query-http.test.ts', urls.query, { FACTORY_QUERY_LOCAL_HTTP: '1', FACTORY_QUERY_HTTP_ORIGIN: origin, FACTORY_QUERY_DATABASE_URL: urls.query }],
+  ['tests/factory-question-http.test.ts', urls.question, { FACTORY_QUESTION_LOCAL_HTTP: '1', FACTORY_QUESTION_HTTP_ORIGIN: origin, FACTORY_QUESTION_DATABASE_URL: urls.question }],
+  ['tests/factory-check-api-http.test.ts', urls.question],
+  ['tests/factory-execution-claim-http.test.ts', urls.question],
+  ['tests/factory-monitor-cycle-http.test.ts', urls.cycle, { FACTORY_CYCLE_LOCAL_HTTP: '1', FACTORY_CYCLE_HTTP_ORIGIN: origin, FACTORY_CYCLE_TEST_URL: urls.cycle }],
 ]
 // These rollout gates belong to this already-validated ephemeral test process.
 // The built question endpoints exercise the same enabled consumers as dispatch.
 // Locally the built server's auth origin is this runner's own origin (bootstrap-local exports :3000 for development).
-const factoryEnv = { ...process.env, MIKKA_FACTORY_ROUTING_ENABLED: '1', MIKKA_FACTORY_LIFECYCLE_ENABLED: '1', ...(localTestAccountsMode(process.env) ? { BETTER_AUTH_URL: origin } : {}) }
-const server = spawn(process.execPath, ['scripts/start-app.mjs', '--port', '3100'], { stdio: 'inherit', env: factoryEnv })
+const factoryEnv = {
+  ...process.env, MIKKA_BYOS_ENABLED: '1', MIKKA_FACTORY_ROUTING_ENABLED: '1', MIKKA_FACTORY_LIFECYCLE_ENABLED: '1',
+  ...(localTestAccountsMode(process.env) ? { BETTER_AUTH_URL: origin } : {}),
+  // Device claims issue real model grants, but the tests never execute a model.
+  WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex'),
+  MIKKA_LITELLM_URL: 'http://127.0.0.1:1', MIKKA_LITELLM_MASTER_KEY: randomBytes(32).toString('hex'),
+}
+const server = spawn(process.execPath, ['scripts/start-app.mjs', '--hostname', hostname, '--port', port], { stdio: 'inherit', env: factoryEnv })
 try {
   let ready = false
   for (let attempt = 0; attempt < 60; attempt++) {
@@ -58,8 +65,13 @@ try {
     await new Promise(resolve => setTimeout(resolve, 1000))
   }
   if (!ready) throw new Error('Built application did not become ready')
-  for (const [file, env] of probes) {
-    const result = spawnSync(process.execPath, ['--import', './tests/support/server-only.mjs', '--import', 'tsx', '--test', file], { encoding: 'utf8', env: { ...factoryEnv, ...env }, maxBuffer: 16 << 20 })
+  for (const [file, database, settings] of probes) {
+    // Every in-process reader and writer must run as the probe's own restricted role.
+    const env = {
+      ...factoryEnv, ...settings, BETTER_AUTH_URL: origin, E2E_DATABASE_URL: database,
+      MIKKA_DATABASE_URL: database, DATABASE_URL: database, ORVILO_DATABASE_URL: database,
+    }
+    const result = spawnSync(process.execPath, ['--experimental-test-module-mocks', '--import', './tests/support/server-only.mjs', '--import', 'tsx', '--test', file], { encoding: 'utf8', env, maxBuffer: 16 << 20 })
     process.stdout.write(result.stdout ?? '')
     process.stderr.write(result.stderr ?? '')
     const error = checkSummary(file, result.status, parseSummary(`${result.stdout}\n${result.stderr}`))
