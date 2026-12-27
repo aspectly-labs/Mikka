@@ -816,6 +816,14 @@ test(
           const other = await prepare(),
             otherApproval = await service.approve(actor, await request(other));
           await rejects(
+            () => service.revoke(actor, {
+              binding: otherApproval.binding,
+              eventId: randomUUID(),
+              approvalId: a.approvalId,
+            }),
+            "factoryApprovalInvalid",
+          );
+          await rejects(
             () =>
               local.publish(actor, {
                 ...publication(otherApproval),

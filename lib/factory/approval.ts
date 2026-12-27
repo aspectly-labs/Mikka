@@ -42,21 +42,29 @@ import { acceptedDeliverableFor, mergedFor } from "./merge";
 
 const principalId = (actor: FactoryActor) =>
   actor.sessionId ? `session:${actor.sessionId}` : `owner:${actor.userId}`;
-const requestDigest = (request: any) => digest({
-  ...request,
-  expiresAt: undefined,
-  binding: revisionBindingSchema.parse(request.binding),
-});
-
+type ApprovalRequest = z.infer<typeof approvalRequest>;
+type PublicationRequest = z.infer<typeof publicationRequest>;
 type ControlRequest = z.infer<typeof approvalControl> | (z.infer<typeof rejectRequest> & { operation: "reject" });
+
+function checkReplay(
+  prior: { request: { binding: unknown }; principalId: string },
+  actor: FactoryActor,
+  req: ControlRequest | ApprovalRequest,
+) {
+  const binding = revisionBindingSchema.parse(prior.request.binding);
+  if (
+    prior.principalId !== principalId(actor) ||
+    digest({ ...prior.request, binding, expiresAt: undefined }) !== digest({ ...req, expiresAt: undefined })
+  )
+    fail("factoryReplayMismatch");
+}
 
 async function priorControl(tx: PoolClient, taskId: string, actor: FactoryActor, req: ControlRequest) {
   const { rows: [prior] } = await tx.query(
     'SELECT request,result,"principalId" FROM factory_approval_controls WHERE "taskId"=$1 AND "eventId"=$2',
     [taskId, req.eventId],
   );
-  if (prior && (requestDigest(prior.request) !== requestDigest(req) || prior.principalId !== principalId(actor)))
-    fail("factoryReplayMismatch");
+  if (prior) checkReplay(prior, actor, req);
   return prior;
 }
 
@@ -68,11 +76,17 @@ async function recordControl<T>(tx: PoolClient, taskId: string, actor: FactoryAc
   return result;
 }
 
-type PublicationRequest = z.infer<typeof publicationRequest>;
-
 function fail(code: string): never {
   throw new FactoryError(code);
 }
+
+function parseRequest<T>(schema: z.ZodType<T>, input: unknown) {
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) fail("factoryInvalid");
+  return parsed.data;
+}
+
+const reconciliationRequest = publicationRequest.extend({ publicationId: z.uuid() }).strict();
 const output = z
   .object({ approvalId: z.uuid(), publicationId: z.uuid().optional() })
   .strict();
@@ -99,12 +113,6 @@ export async function reservePublication(
   );
   if (inserted.rowCount !== 1) fail("factoryPublicationAlreadyClaimed");
   return id;
-}
-
-/** Fresh browser/native transport session, not a human-approval decision. */
-async function browserSession(tx: PoolClient, actor: FactoryActor) {
-  if (!actor?.userId) fail("factoryActorRequired");
-  if (actor.sessionId) await humanApproval(tx, actor); // Approval itself requires a live human session.
 }
 
 /** The human-only route supplies a verified browser/native session. Recheck
@@ -186,20 +194,16 @@ async function approvedEvidence(tx: PoolClient, task: FactoryTask, a: { candidat
   return current;
 }
 
-function gatesFor() {
+export function createFactoryApprovalGates() {
   const approvalGate: FactoryGate = async (tx, task, _attempt, change) => {
+    if (task.stage !== "approval") return false;
     const deliverableId = (change.output as { deliverableAcceptanceId?: unknown } | null)?.deliverableAcceptanceId;
-    if (deliverableId !== undefined) return task.stage === 'approval' && acceptedDeliverableFor(tx, task, deliverableId);
+    if (deliverableId !== undefined) return acceptedDeliverableFor(tx, task, deliverableId);
     // #528: a code candidate is accepted by the person's merge of its PR.
     const mergeId = (change.output as { mergeId?: unknown } | null)?.mergeId;
-    if (mergeId !== undefined) return task.stage === "approval" && mergedFor(tx, task, mergeId);
+    if (mergeId !== undefined) return mergedFor(tx, task, mergeId);
     const parsed = output.safeParse(change.output);
-    if (
-      task.stage !== "approval" ||
-      !parsed.success ||
-      parsed.data.publicationId
-    )
-      return false;
+    if (!parsed.success || parsed.data.publicationId) return false;
     const a = await boundApproval(tx, task, parsed.data.approvalId, false);
     const current = await approvedEvidence(tx, task, a);
     // A fresh approval needs the human session. Its publication is reserved
@@ -208,15 +212,11 @@ function gatesFor() {
     return digest(change.evidence) === digest(current.evidence);
   };
   const publishGate: FactoryGate = async (tx, task, _attempt, change) => {
+    if (task.stage !== "publish") return false;
     const mergeId = (change.output as { mergeId?: unknown } | null)?.mergeId;
-    if (mergeId !== undefined) return task.stage === "publish" && mergedFor(tx, task, mergeId);
+    if (mergeId !== undefined) return mergedFor(tx, task, mergeId);
     const parsed = output.safeParse(change.output);
-    if (
-      task.stage !== "publish" ||
-      !parsed.success ||
-      !parsed.data.publicationId
-    )
-      return false;
+    if (!parsed.success || !parsed.data.publicationId) return false;
     // complete() authorized the approval and verified this receipt against it earlier in the
     // same locked transaction; the gate only confirms the named publication is that row.
     const {
@@ -243,9 +243,8 @@ function gatesFor() {
 
   return { approval: approvalGate, publish: publishGate };
 }
-export const createFactoryApprovalGates = gatesFor;
 /** Publication gates require the linked session that approved the candidate. */
-export const { approval: approvalGate, publish: publishGate } = gatesFor();
+export const { approval: approvalGate, publish: publishGate } = createFactoryApprovalGates();
 
 export interface PublicationAdapter {
   // Registered by trusted backend code. Never accept a callback/command from a tool.
@@ -323,7 +322,9 @@ export function createFactoryApprovals(
       fail("factoryNotFound");
     if (!allowStopped && ["cancelled", "revoked"].includes(task.status))
       fail("factoryStopped");
-    await browserSession(tx, actor);
+    // Transport session freshness is independent of the approval decision.
+    if (!actor.userId) fail("factoryActorRequired");
+    if (actor.sessionId) await humanApproval(tx, actor);
     return task;
   }
   function fence(task: FactoryTask, binding: Pick<FactoryBinding, 'taskId' | 'revision'>) {
@@ -520,27 +521,21 @@ export function createFactoryApprovals(
       });
     },
     async approve(actor: FactoryActor, input: unknown) {
-      const parsed = approvalRequest.safeParse(input);
-      if (!parsed.success) fail("factoryInvalid");
-      const req = parsed.data;
+      const req = parseRequest(approvalRequest, input);
       const result = await withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, req.binding.taskId);
-        const {
-          rows: [prior],
-        } = await tx.query(
-          'SELECT * FROM factory_approvals WHERE "taskId"=$1 AND "eventId"=$2',
-          [task.id, req.eventId],
+        const { rows: [prior] } = await tx.query(
+          `SELECT a.id,a.request,a."principalId",a."publishRevision",p.status,p.result,p."candidateId"
+             FROM factory_approvals a LEFT JOIN factory_publications p
+               ON p."approvalId"=a.id AND p."taskId"=a."taskId"
+            WHERE a."taskId"=$1 AND a."eventId"=$2 AND a."userId"=$3`,
+          [task.id, req.eventId, actor.userId],
         );
         if (prior) {
-          if (
-            requestDigest(prior.request) !== requestDigest(req) ||
-            prior.principalId !== principalId(actor)
-          )
-            fail("factoryReplayMismatch");
-          const { rows: [publication] } = await tx.query('SELECT id,status,result FROM factory_publications WHERE "approvalId"=$1 ORDER BY "createdAt" DESC LIMIT 1', [prior.id]);
-          if (publication?.status === 'succeeded') {
-            await verifySucceededPublication(tx, task, { candidateId: prior.candidateId, result: publication.result }, prior.id, prior.publishRevision);
-          } else await boundApproval(tx, task, prior.id, true);
+          checkReplay(prior, actor, req);
+          if (prior.status === "succeeded")
+            await verifySucceededPublication(tx, task, prior, prior.id, prior.publishRevision);
+          else await boundApproval(tx, task, prior.id, true);
           return { approvalId: prior.id, binding: factoryBinding(task) };
         }
         fence(task, req.binding);
@@ -632,9 +627,7 @@ export function createFactoryApprovals(
     /** The browser approves and starts the exact durable reservation in one
      * operation. The legacy publish call below can only consume/read it. */
     async approveAndPublish(actor: FactoryActor, input: unknown): Promise<unknown> {
-      const parsed = approvalRequest.safeParse(input);
-      if (!parsed.success) fail('factoryInvalid');
-      const request = parsed.data;
+      const request = parseRequest(approvalRequest, input);
       if (!findAdapter(request.action, request.target, request.targetEnvironment))
         fail('factoryPublicationUnavailable');
       const approved = await service.approve(actor, input);
@@ -644,13 +637,10 @@ export function createFactoryApprovals(
     /** Human "request changes" on the candidate awaiting approval. Revokes any
      * open grant for that candidate and sends the task back to execute. */
     async reject(actor: FactoryActor, input: unknown) {
-      const parsed = rejectRequest.safeParse(input);
-      if (!parsed.success) fail("factoryInvalid");
+      const data = parseRequest(rejectRequest, input);
       // Mask before anything is digested or persisted: the stored request, the
       // ledger and the task/attempt reason only ever see the masked note.
-      const data = parsed.data.note
-        ? { ...parsed.data, note: maskFactoryNote(parsed.data.note) }
-        : parsed.data;
+      if (data.note) data.note = maskFactoryNote(data.note);
       const req = { operation: "reject" as const, ...data };
       return withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, req.binding.taskId);
@@ -731,9 +721,7 @@ export function createFactoryApprovals(
       });
     },
     async revoke(actor: FactoryActor, input: unknown) {
-      const parsed = approvalControl.safeParse(input);
-      if (!parsed.success) fail("factoryInvalid");
-      const req = parsed.data;
+      const req = parseRequest(approvalControl, input);
       return withPoolTransaction(pool, async (tx) => {
         const task = await owned(tx, actor, req.binding.taskId);
         fence(task, req.binding);
@@ -743,8 +731,11 @@ export function createFactoryApprovals(
         }
         // Approval already starts publication. Cancellation belongs to the
         // task's STOP control, not a second approval-grant lifecycle.
-        if ((await tx.query('SELECT 1 FROM factory_publications WHERE "approvalId"=$1 AND status<>\'failed\' LIMIT 1', [req.approvalId])).rowCount)
-          fail('factoryPublicationAlreadyClaimed');
+        const active = await tx.query(
+          `SELECT 1 FROM factory_publications WHERE "approvalId"=$1 AND "taskId"=$2 AND status<>'failed'`,
+          [req.approvalId, task.id],
+        );
+        if (active.rowCount) fail("factoryPublicationAlreadyClaimed");
         const { rowCount } = await tx.query(
           'UPDATE factory_approvals SET "revokedAt"=coalesce("revokedAt",clock_timestamp()) WHERE id=$1 AND "taskId"=$2 AND "userId"=$3',
           [req.approvalId, task.id, actor.userId],
@@ -756,9 +747,7 @@ export function createFactoryApprovals(
       });
     },
     async publish(actor: FactoryActor, input: unknown) {
-      const parsed = publicationRequest.safeParse(input);
-      if (!parsed.success) fail("factoryInvalid");
-      const requested = parsed.data;
+      const requested = parseRequest(publicationRequest, input);
       const adapter = findAdapter(requested.action, requested.target, requested.targetEnvironment);
       if (!adapter) fail("factoryPublicationUnavailable");
       const reservation = await withPoolTransaction(pool, async (tx) => {
@@ -836,12 +825,7 @@ export function createFactoryApprovals(
       }
     },
     async reconcile(actor: FactoryActor, input: unknown) {
-      const parsed = publicationRequest
-        .extend({ publicationId: z.uuid() })
-        .strict()
-        .safeParse(input);
-      if (!parsed.success) fail("factoryInvalid");
-      const { publicationId, ...requested } = parsed.data;
+      const { publicationId, ...requested } = parseRequest(reconciliationRequest, input);
       try {
         return await withPoolTransaction(pool, async (tx) => {
           const task = await owned(tx, actor, requested.binding.taskId);
