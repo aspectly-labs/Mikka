@@ -462,6 +462,24 @@ test('host settlement receipts preserve product publication across native RPC re
       assert.equal(rows[0].message.role,'user');assert.equal(rows[0].message.content,'Fast failed request')
       assert.equal(rows[0].message.mikkaFailure,'turn_failed');assert.equal(rows[1].message.role,'assistant')
     })
+    await t.test('retry forwards caller credentials and supplies only a missing Origin', async t => {
+      const {retryEveTurn} = await import('./retry')
+      t.mock.property(process, 'env', {...process.env, BETTER_AUTH_URL:'https://app.test/mikka'})
+      const opened = new Error('reached session transport')
+      const seen: Readonly<Record<string, string>>[] = []
+      const services: import('./retry').EveRetryServices = {async open(_, headers) {
+        seen.push(headers)
+        throw opened
+      }}
+      const retry = (headers: Headers) => retryEveTurn(ownerId, botId, headers, services)
+      await assert.rejects(retry(new Headers()), /authRequired/)
+      const crossSite = {authorization:'Bearer current', origin:'https://untrusted.test', 'sec-fetch-site':'cross-site'}
+      const empty = {cookie:'current=session', origin:''}
+      await assert.rejects(retry(new Headers({cookie:'current=session', 'content-length':'42'})), opened)
+      await assert.rejects(retry(new Headers(crossSite)), opened)
+      await assert.rejects(retry(new Headers(empty)), opened)
+      assert.deepEqual(seen, [{cookie:'current=session', origin:'https://app.test'}, crossSite, empty])
+    })
     await t.test('user retry forwards current credentials, full original task payload and canonical request identity',async()=>{
       const {retryEveTurn,eveRetrySubmission}=await import('./retry')
       const {loadEveRetrySource,eveTaskRequestSource,latestEveRetryPosition}=await import('./retry-source')
