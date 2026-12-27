@@ -1,5 +1,6 @@
 import 'server-only'
 import { pool } from '../db'
+import { withExecutionDeadlineTransaction } from '../db/execution-deadline'
 import { armDueTimerSoon } from '../due-timer'
 import { enqueueIdentityAudit } from './audit-outbox'
 import { inheritSamlSession, lockHandoffRoot } from './saml-session-lineage'
@@ -8,13 +9,10 @@ import { inheritSamlSession, lockHandoffRoot } from './saml-session-lineage'
  * a role, workspace membership or session-bound break-glass permission.
  * Both session identities and every assurance field come from the Auth DB. */
 export async function inheritEnterpriseSession(sourceSessionId: string, targetSessionId: string, userId: string): Promise<boolean> {
-  const tx = await pool.connect()
-  let admitted = false, audited = false
-  try {
-    await tx.query('begin')
-    await tx.query("set local lock_timeout='5s'; set local statement_timeout='10s'")
+  let audited = false
+  const admitted = await withExecutionDeadlineTransaction(pool, 'governanceWrite', async tx => {
     const root = await lockHandoffRoot(tx, sourceSessionId, userId)
-    if (!root) { await tx.query('rollback'); return false }
+    if (!root) return false
     const result = await tx.query<{ id: string; organizationId: string | null; providerId: string | null; identityId: string | null; saml: boolean }>(`with source as materialized (
       select s.* from session s where s.id=$1 and s."userId"=$3 and s."expiresAt">now() for share
     ), proof as (
@@ -45,9 +43,8 @@ export async function inheritEnterpriseSession(sourceSessionId: string, targetSe
         metadata: { providerId: row.providerId, reason: 'web_handoff' } })
       audited = true
     }
-    await tx.query('commit')
-    admitted = result.rowCount === 1
-  } catch (error) { await tx.query('rollback'); throw error } finally { tx.release() }
+    return result.rowCount === 1
+  })
   if (audited) armDueTimerSoon('audit-retention')
   // A source revoked between the native lookup and creation publishes no new
   // bearer. Ordinary or no-longer-assured sources keep only ordinary authority.

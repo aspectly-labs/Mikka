@@ -31,26 +31,26 @@ async function sendLiveChannel(channel: string, events: LiveInvalidation[], conf
   const url = gatewayURL(config, `/v1/live/${channel}/push`)
   const revised = events.some(event => event.rev !== undefined)
   let body = revised && now() < plainUntil ? withoutRevisions(events) : events
+  let retry = false
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (retry) await new Promise(resolve => setTimeout(resolve, 250 * attempt))
+    retry = true
+    let response: Response
     try {
-      const response = await send(url, {
+      response = await send(url, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3_000),
         headers: { authorization: `Bearer ${config.secret}`, 'content-type': 'application/json' },
         body: JSON.stringify(body),
       })
-      // boundary-fallback: cancelling unused gateway HTTP response body can reject if stream closed
-      await response.body?.cancel().catch(() => {})
-      if (response.ok) return
-      if (response.status === 400 && body.some(event => event.rev !== undefined)) {
-        // The same keys without revisions: every client then simply reads.
-        plainUntil = now() + PLAIN_AFTER_REFUSAL_MS
-        body = withoutRevisions(events); attempt--; continue
-      }
-      if (response.status < 500 && response.status !== 429) break
-    } catch {
-      // boundary-fallback: transient gateway network or timeout error retries boundedly then logs warning
+    } catch { continue }
+    await response.body?.cancel()
+    if (response.ok) return
+    if (response.status === 400 && body.some(event => event.rev !== undefined)) {
+      // The same keys without revisions: every client then simply reads.
+      plainUntil = now() + PLAIN_AFTER_REFUSAL_MS
+      body = withoutRevisions(events); retry = false; attempt--; continue
     }
-    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)))
+    if (response.status < 500 && response.status !== 429) break
   }
   console.warn('[live] gateway invalidation unavailable')
 }
@@ -72,8 +72,7 @@ export async function revokeLiveChannel(channel: string, env = runtimeEnv(), sen
     headers: { authorization: `Bearer ${config.secret}`, 'content-type': 'application/json' }, body: JSON.stringify(LIVE_REVOKE),
   })
   if (response.status !== 200) {
-    // boundary-fallback: cancelling non-200 gateway response body can reject if stream closed
-    await response.body?.cancel().catch(() => {})
+    await response.body?.cancel()
     return false
   }
   const reply: unknown = await response.json()
