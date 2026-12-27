@@ -1718,8 +1718,7 @@
   "lib/factory/watchdog.ts": {
     "fingerprints": {
       "7dca77102b9b6f72cb348fb7": 1,
-      "87891dd7efc9d5df5107ac5c": 1,
-      "c1588f0cf875b3d632ddfb89": 1
+      "87891dd7efc9d5df5107ac5c": 1
     }
   },
   "lib/github/ci-suite-wake.ts": {
@@ -2580,39 +2579,9 @@
       "f84f259d1feb4a0d8e9f5cf0": 3
     }
   },
-  "packages/protocol/src/api.ts": {
-    "fingerprints": {
-      "96166b1c996e0db6ff0759c2": 1
-    }
-  },
-  "packages/protocol/src/export.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1
-    }
-  },
   "packages/protocol/src/skill-artifact.ts": {
     "fingerprints": {
       "f84f259d1feb4a0d8e9f5cf0": 2
-    }
-  },
-  "packages/protocol/src/skill-presets/planner.ts": {
-    "fingerprints": {
-      "1d629e853936190135b9f645": 2
-    }
-  },
-  "packages/protocol/src/skill-presets/researcher.ts": {
-    "fingerprints": {
-      "ac62193624501c6e61f52953": 2
-    }
-  },
-  "packages/protocol/src/skill-presets/reviewer.ts": {
-    "fingerprints": {
-      "8ac46e195950275594243bdf": 2
-    }
-  },
-  "packages/protocol/src/skill-presets/security-reviewer.ts": {
-    "fingerprints": {
-      "d38b348281e28e5eedd7cfff": 2
     }
   },
   "tests/coordinator-task-binding.db.ts": {
