@@ -219,9 +219,10 @@ async function loadThreadAuxiliaries(args: {
   thread: IssueThread
   liveStatus: string
   replyAvailable: boolean
+  threadRelation: IssueThread['threadRelation']
   history: ThreadHistoryInput | null
 }) {
-  const { row, user, issue, chain, runIds, thread, liveStatus, replyAvailable, history } = args
+  const { row, user, issue, chain, runIds, thread, liveStatus, replyAvailable, threadRelation, history } = args
   const [{ threadLiveReferences, documentLiveWorkspace }, { workspacePool }] = await Promise.all([import('@/lib/live/panels'), import('@/lib/workspace-db')])
   const chainRunIds = chain.attempts.map(attempt => attempt.runId)
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
@@ -246,9 +247,9 @@ async function loadThreadAuxiliaries(args: {
     }) : undefined,
     row.userId === user.id && history
       ? import('@/lib/thread-commands').then(({ readLatestThreadCommandPayload }) => readLatestThreadCommandPayload(pool, user.id, chainRunIds)) : undefined,
-    row.userId === user.id && row.issueId && row.workspaceId
+    row.userId === user.id && row.issueId && row.workspaceId && threadRelation !== 'side'
       ? import('@/lib/factory/thread-task-read').then(({ readThreadFactoryTaskId }) =>
-        readThreadFactoryTaskId(pool, { viewerId: user.id, ownerId: row.userId, issueId: row.issueId, workspaceId: row.workspaceId, issue }))
+        readThreadFactoryTaskId(pool, { viewerId: user.id, ownerId: row.userId, issueId: row.issueId, workspaceId: row.workspaceId, issue, threadRelation, chainRunIds }))
       : null,
   ])
   return { runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands, factoryTaskId }
@@ -297,7 +298,7 @@ export async function readIssueThreadImpl(
   const { task: prompt, hasInstructions } = threadPromptView(stored.prompt, stored.promptTaskStart, stored.promptTaskLength)
   if (!thread) throw new ActionFailureError('runNotFound')
   const controls = await resolveThreadFailureAndControls({ row, user, chain, thread })
-  const aux = await loadThreadAuxiliaries({ row, user, issue, chain, runIds, thread, liveStatus: controls.liveStatus, replyAvailable: controls.replyAvailable, history })
+  const aux = await loadThreadAuxiliaries({ row, user, issue, chain, runIds, thread, liveStatus: controls.liveStatus, replyAvailable: controls.replyAvailable, threadRelation: controls.threadRelation, history })
   return {
     readReceipts,
     delivery: controls.planWorking && aux.delivery ? { ...aux.delivery, modes: [] } : aux.delivery,
