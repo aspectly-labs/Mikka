@@ -77,9 +77,7 @@ test('a thread read with a cursor returns only later chunks, and reads everythin
     assert.equal(other.chunks.length, 3)
 
     // At 109 attempts the literal UUID list no longer fits either wire cursor.
-    const { rows } = await pool.query<{ id: string }>(`INSERT INTO agent_runs(id,"userId","agentId","workspaceId",status)
-      SELECT gen_random_uuid(),$1,$2,$3,'succeeded' FROM generate_series(1,107) RETURNING id`, [user, agent, workspaceId])
-    const runs = [first, second, ...rows.map(row => row.id)]
+    const runs = [first, second, ...Array.from({ length: 107 }, () => randomUUID())]
     const { cursor } = await readThreadChunks(runs, null)
     assert.equal((await readThreadChunks(runs, threadChunkCursor.parse(cursor))).append, true)
     const { historyPage: page } = await readLatestThreadHistory(runs, undefined)
