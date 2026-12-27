@@ -13,7 +13,6 @@ import { e2bApiOptions, findUniqueE2bSandbox, isE2bSandboxGone, type E2bCreatedS
 const options = (apiKey: string) => e2bApiOptions(apiKey, { requestTimeoutMs: 15_000 })
 
 export type ThreadProviderInfo = E2bProviderInfo
-type ThreadCreatedSandbox = E2bCreatedSandbox
 type ThreadSnapshotInfo = { snapshotId: string; names: string[] }
 
 /** A kill switch, not a feature flag branch: snapshots become reachable only
@@ -31,16 +30,14 @@ export function threadSnapshotName(runId: string): string {
 const snapshotIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,255}$/
 /** Filesystem-only snapshots can be disabled per team or unsupported by an
  * older node; a full snapshot still works in both documented cases. */
-const filesystemSnapshotUnavailable = (error: unknown) => {
-  const message = error instanceof Error ? error.message : ''
-  return /snapshot_filesystem_only_(disabled|unsupported_node)/.test(message)
-}
+const filesystemSnapshotUnavailable = (error: unknown) =>
+  error instanceof Error && /snapshot_filesystem_only_(disabled|unsupported_node)/.test(error.message)
 
 /** Maintenance must never connect: E2B connect resumes a paused VM. These
  * control-plane operations observe, snapshot or extend an already running
  * machine. Snapshots exist only on the owner's own key. */
 export const threadLifecycleProvider = {
-  async findCreated(runId: string, workspaceId: string, operationId: string, ownerId: string): Promise<ThreadCreatedSandbox | null> {
+  async findCreated(runId: string, workspaceId: string, operationId: string, ownerId: string): Promise<E2bCreatedSandbox | null> {
     if (await releaseInterruptedE2BCreation(ownerId, operationId)) return null
     if (await e2bCreateOperationUnstarted(ownerId, workspaceId, operationId)) return null
     const account = await e2bResourceAccount(ownerId, 'operation', operationId)
