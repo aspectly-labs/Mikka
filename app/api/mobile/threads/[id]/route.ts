@@ -75,7 +75,7 @@ export const GET = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }
       run.agentId && live === 'paused' ? threadQuotaView(user.id, [liveRunId], liveRunId) : { paused: null },
       // Where each run's thread and run keys arrive (the web's thread panel listens to the same).
       threadLiveReferences(pool, workspacePool, runIds, user.id),
-      chain ? (await import('@/lib/thread-delivery-queue')).threadDeliveryView(pool, user.id, chain.rootRunId, liveRunId) : undefined,
+      chain ? import('@/lib/thread-delivery-queue').then(({ threadDeliveryView }) => threadDeliveryView(pool, user.id, chain.rootRunId, liveRunId)) : undefined,
       run.agentId ? readHumanControlTarget(db, user.id, liveRunId, chain?.rootRunId ?? run.id, run.issueId) : undefined,
     ])
     const canReply = Boolean(chain && control && !isReadOnlyForHuman(control))
