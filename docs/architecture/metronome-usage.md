@@ -15,6 +15,8 @@ This migration depends on the live LiteLLM catalog. Stripe Checkout, subscriptio
 | `mikka-compute` | E2B `active_seconds` or Cloudflare `provisioned_ms` and `active_vcpu_ms` | provider, size | Hours |
 | `mikka-native-search` | `receipt_micro_usd` from the inclusive provider receipt | Same as tokens with `native_search` service tier | Provider USD |
 
+The standard rate card cannot cover variable providers or token prices that change with context length. Reject these routes before dispatch. Native search uses the total supplied by its provider, independent of token price bands.
+
 A normal model event separates uncached input, cache reads, cache writes and output. A native search receipt includes its model charge and produces a single bundled event. E2B reports completed awake time and Cloudflare reports measured time. Machine prepayment limits and refunds remain in the existing lease system. New Cloudflare leases require a frozen SKU and a working compute meter. End or migrate older unmetered leases before cutover. BYOK and external subscriptions stay outside the credit meter.
 
 ## Delivery and rollout

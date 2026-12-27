@@ -14,6 +14,7 @@ export interface CatalogModel {
   /** USD per million tokens, the provider's list price. */
   pricing: { input: number; output: number; cacheRead?: number; cacheWrite?: number } | null
   variableProvider?: boolean
+  variableContext?: boolean
   tags: string[]
   /** Reasoning efforts the model takes, empty when it has none. */
   reasoning: string[]
@@ -60,7 +61,7 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   const entry = raw as Record<string, unknown>
   const id = typeof entry.id === 'string' ? entry.id : ''
   const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
-  if (!isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
+  if (typeof entry.owned_by !== 'string' || !entry.owned_by || !isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
   const perMillion = (value: unknown) => {
     if (typeof value !== 'number' && !(typeof value === 'string' && value.trim())) return
     const n = Number(value) * 1e6
@@ -73,13 +74,18 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
       ? ((option as { values: unknown[] }).values).filter((value): value is string => typeof value === 'string') : [])
     : []
   const count = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : null
+  const variableContext = ['input', 'output', 'input_cache_read', 'input_cache_write'].some(field => {
+    const tiers = price?.[`${field}_tiers`]
+    return Array.isArray(tiers) && tiers.some(tier => tier.cost !== price?.[field])
+  })
   const speedModes = extractProviderSpeedModes(entry)
   return {
-    id, vendor: typeof entry.owned_by === 'string' ? entry.owned_by : id.split('/')[0],
+    id, vendor: entry.owned_by,
     name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim() : cleanModelId(id),
     contextWindow: count(entry.context_window), maxTokens: count(entry.max_tokens),
     pricing: input === undefined || output === undefined ? null : { input, output, ...(cacheRead === undefined ? {} : { cacheRead }), ...(cacheWrite === undefined ? {} : { cacheWrite }) },
     tags, reasoning,
+    ...(variableContext ? { variableContext } : {}),
     ...(price?.varies_by_provider === true ? { variableProvider: true } : {}),
     ...(speedModes && speedModes.length ? { speedModes } : {}),
   }

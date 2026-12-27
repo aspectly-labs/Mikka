@@ -98,6 +98,8 @@ async function meterFor(label: string, tier: string): Promise<{ dimensions: Dime
   const service = tier === 'fast' && model.vendor === 'openai' ? 'priority' : tier
   const dimensions = { model: id, provider: model.vendor, context_tier: 'standard', service_tier: service, region: 'global' }
   if (tier === 'native_search') return { dimensions, quantities: ['receipt_micro_usd'] }
+  // The contract only covers standard context. Prompt length is unknown before dispatch.
+  if (model.variableContext) throw new PaidResourceError('usage_cost_unavailable')
   const quantities = ['input_tokens', 'output_tokens']
   if (model.pricing.cacheRead !== undefined) quantities.push('cached_input_tokens')
   if (model.pricing.cacheWrite !== undefined) quantities.push('cache_write_tokens')

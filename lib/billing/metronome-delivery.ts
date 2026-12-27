@@ -96,7 +96,7 @@ export async function deliverMeteredUsage(pool: Pool, supplied?: Metronome) {
   // A rejected payload belongs to one payer. Keep it for inspection without
   // replaying a permanent error or blocking another customer's delivery.
   const batches = Map.groupBy(ready, item => item.event.customer_id)
-  await Promise.all(Array.from(batches.values(), async batch => {
+  const deliveries = await Promise.allSettled(Array.from(batches.values(), async batch => {
     const ids = batch.map(item => item.id)
     try {
       await client.v1.usage.ingest({ usage: batch.map(item => item.event) })
@@ -110,4 +110,6 @@ export async function deliverMeteredUsage(pool: Pool, supplied?: Metronome) {
     await pool.query(`UPDATE hosted_usage SET "metronomeDueAt"=NULL,"metronomeIngestedAt"=now()
       WHERE id=ANY($1::text[]) AND "metronomeIngestedAt" IS NULL`, [ids])
   }))
+  const failed = deliveries.find(result => result.status === 'rejected')
+  if (failed) throw failed.reason
 }

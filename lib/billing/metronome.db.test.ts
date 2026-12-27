@@ -22,14 +22,15 @@ test('contract rates gate dispatch, then one usage receipt survives an ambiguous
     VALUES ($1,$2,100,'purchased','fixture',$3)`, [randomUUID(), payer, randomUUID()])
   process.env.MIKKA_LITELLM_URL = 'https://meter.example.invalid'
   process.env.MIKKA_LITELLM_MASTER_KEY = 'fixture'
+  const price = { input: 1, output: 2, input_cache_read: 1, input_cache_write: 1, input_tiers: [{ min: 0, cost: 1 }] }
   const fields = ['input_tokens', 'cached_input_tokens', 'cache_write_tokens']
   const credit_type = { name: 'USD (cents)' }
   const sent: ReturnType<typeof usageEvent>[][] = []
   let quotes = 0, rejected = false
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     assert.equal(url, 'https://meter.example.invalid/v1/mikka/catalog')
-    return Response.json({ data: [{ id: model, type: 'language', tags: ['tool-use'],
-      pricing: { input: 1, output: 2, input_cache_read: 1, input_cache_write: 1 } }] })
+    return Response.json({ data: [{ id: model, owned_by: 'fixture', type: 'language', tags: ['tool-use'],
+      pricing: price }] })
   })
   const client = new Metronome({
     bearerToken: 'fixture', maxRetries: 0, logLevel: 'off',
@@ -60,6 +61,9 @@ test('contract rates gate dispatch, then one usage receipt survives an ambiguous
   await assert.rejects(store.reserve(randomUUID(), model, randomUUID()), { code: 'points_exhausted' })
   await assert.rejects(store.reserve(payer, model, id), { code: 'usage_cost_unavailable' })
   fields.push('output_tokens')
+  price.input_tiers.push({ min: 200001, cost: 2 })
+  await assert.rejects(store.reserve(payer, model, id), { code: 'usage_cost_unavailable' })
+  price.input_tiers.pop()
   for (const call of [id, delayed]) {
     await store.reserve(payer, model, call)
     assert.equal(await store.settle(call, 999, 10, call === id ? 2 : 9, undefined, { read: 3, write: 2 }), 'queued')
