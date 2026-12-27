@@ -13,7 +13,7 @@ import type { AuditEvent } from './events'
 import { recordAudit, type RecordedAudit } from './write'
 import { auditFailureSummary } from './failure'
 
-export { recordAudit, type RecordedAudit } from './write'
+export { recordAudit } from './write'
 export { auditFailureSummary } from './failure'
 
 export * from './events'
