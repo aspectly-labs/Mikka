@@ -43,11 +43,11 @@ mock.module('@/workflows/coordinator/steps', { namedExports: Object.fromEntries(
 mock.module('@/workflows/coordinator/agent-kit-steps', { namedExports: {} })
 mock.module('@/lib/composio-actions', { namedExports: { createComposioAITools: () => ({}), createGoogleAITools: () => ({}) } })
 
-let createRegistry: typeof import('../workflows/coordinator/tools').createCoordinatorRegistry
+let createRegistry: typeof import('../workflows/coordinator/tools').coordinatorTools
 let base: string
 before(async () => {
   if (skip) return
-  createRegistry = (await import('../workflows/coordinator/tools')).createCoordinatorRegistry
+  createRegistry = (await import('../workflows/coordinator/tools')).coordinatorTools
   const { COORDINATOR_INSTRUCTIONS } = await import('../lib/coordinator/instructions')
   const { withCoordinatorPresentation } = await import('../lib/coordinator/native-prompt')
   const { githubContext } = await import('../lib/coordinator/github-context')
@@ -70,7 +70,7 @@ async function facts(overrides: Partial<import('../lib/coordinator/execution-con
 
 async function trial(text: string, context: string, options: { computerEnabled?: boolean } = {}) {
   log.length = 0
-  const tools: ToolSet = createRegistry(OWNER, BOT, undefined, { coordinator: true, ...options })
+  const tools: ToolSet = createRegistry(OWNER, BOT, undefined, { ...options })
   const result = await generateText({ model: evalModel(), system: `${base}\n${context}`, prompt: `This chat is linked to issue ${ISSUE}.\n\n${text}`, tools, stopWhen: stepCountIs(8) })
   // What the person sees before the first tool runs: the text of the first model call, when it also called a tool.
   const first = result.steps[0]

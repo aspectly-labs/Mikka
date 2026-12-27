@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { appExternalUrl, desktopAuthFinishUrl, desktopAuthState, externalUrl, isTrustedFrame, navigationDecision, originOf } from './security'
+import { appExternalUrl, desktopAuthFinishUrl, desktopAuthState, externalUrl, isTrustedFrame, navigationDecision } from './security'
 
 const APP = 'https://app.aspectlylabs.com/mikka'
 
@@ -14,10 +14,13 @@ test('only the exact app origin is trusted', () => {
   assert.equal(isTrustedFrame('not a url', APP), false)
 })
 
-test('credentials and non-URLs have no origin', () => {
-  assert.equal(originOf('https://user:pass@app.example/'), null)
-  assert.equal(originOf('javascript:alert(1)'), null)
-  assert.equal(originOf('not a url'), null)
+test('credentials and non-URLs never grant renderer access', () => {
+  for (const input of ['https://user:pass@app.aspectlylabs.com/mikka', 'javascript:alert(1)', 'not a url']) {
+    assert.equal(isTrustedFrame(input, APP), false)
+    assert.equal(isTrustedFrame(APP, input), false)
+    assert.equal(navigationDecision(input, APP), 'deny')
+    assert.equal(appExternalUrl(APP, input), null)
+  }
 })
 
 test('navigation keeps only the app, opens every other HTTPS URL externally', () => {
@@ -74,6 +77,8 @@ test('loopback auth callbacks reject invalid tokens and paths', () => {
   assert.equal(desktopAuthFinishUrl(token, state, '//evil.example', APP), null)
   assert.equal(desktopAuthFinishUrl(token, state, 'https://evil.example', APP), null)
   assert.equal(desktopAuthFinishUrl(token, state, '/ok#fragment', APP), null)
+  assert.equal(desktopAuthFinishUrl(token, state, '/ok', 'invalid'), null)
+  assert.equal(desktopAuthFinishUrl(token, state, '/\t/evil.example', APP), null)
 })
 
 test('the loopback nonce is bounded', () => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
-import { dbUrl, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedUser, seedWorkspace, updateMemberAs } from '../../tests/support/workspace-admin-db'
 
 type StripeRequestRecord = { method: string; path: string; body: URLSearchParams | null }
 
@@ -66,7 +66,6 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
   const { activeSeatCountForBillingAccount, syncPerSeatSubscriptionForOrganization, syncPerSeatSubscriptionForWorkspace, drainSeatSyncOutboxForAccount } = await import('./seat-sync')
   const { createOrganization, attachOrganizationWorkspace, addOrganizationMember, removeOrganizationMember } = await import('@/lib/governance/organizations')
   const { setOrganizationBillingAccount } = await import('./organization-account')
-  const { removeMember } = await import('@/lib/workspace-admin/members')
 
   const makeMockStripe = (options: {
     subscriptions?: Map<string, { id: string; customer: string; status: string; workspaceId: string; priceId: string; itemId: string; quantity: number }>
@@ -451,8 +450,7 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     assert.equal(itemReq?.body?.get('proration_behavior'), 'create_prorations')
   })
 
-  // 5) Workspace removeMember commits cleanly even when Stripe is returning 503.
-  await t.test('Stripe outage during per_seat sync never breaks workspace member removal', async () => {
+  await t.test('a Stripe outage leaves seat sync pending after a committed suspension', async () => {
     const ownerId = await seedUser(fixture, 'ws-seat-outage-owner')
     const memberId = await seedUser(fixture, 'ws-seat-outage-member')
     const ws = await seedWorkspace(fixture, ownerId, [
@@ -472,9 +470,8 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
       { env: TEST_ENV, fetchImpl: stripe.fetchImpl },
     )
 
-    // Remove member succeeds (with runtimeEnv unconfigured in default test env, and wrapper tolerates 503 explicitly).
-    const removed = await removeMember(ownerId, ws.id, memberId)
-    assert.equal(removed.removed, true)
+    const result = await updateMemberAs(ownerId, { workspaceId: ws.id, userId: memberId, role: 'member', status: 'suspended' })
+    assert.equal(result.ok, true)
     await assert.doesNotReject(() => syncPerSeatSubscriptionForWorkspace(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl }))
     assert.equal((await activeSeatCountForBillingAccount(ws.id)).seats, 1)
 

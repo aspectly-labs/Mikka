@@ -6,11 +6,11 @@ export function verificationNavigationResponse(request: Request, response: Respo
   if ([302, 303, 307, 308].includes(response.status)) {
     const location = response.headers.get('location')
     if (location) {
-      try {
-        const target = new URL(location, configuredOrigin)
+      const target = URL.parse(location, configuredOrigin)
+      if (target) {
         failed = target.origin === configuredOrigin && target.pathname === '/mikka/sign-in' &&
           ['INVALID_TOKEN', 'TOKEN_EXPIRED', 'USER_NOT_FOUND', 'INVALID_USER'].includes(target.searchParams.get('error') ?? '')
-      } catch { /* Preserve an unrelated response. */ }
+      }
     }
   }
   // Rate limiting and server failures retain their real status and retry semantics.

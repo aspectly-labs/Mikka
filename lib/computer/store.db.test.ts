@@ -11,7 +11,6 @@ import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { builtinGateway } from '../builtin-gateway/runtime'
 import { ComputerStore } from './store'
 import { createComputerHandler } from './handler'
-import { bindComputerRun } from './run-binding'
 import { claimCloudRun, claimLocalRun } from './claim'
 import { provisionCloudDevice, renewCloudDeviceToken } from './cloud-device'
 import { claimWorkerLease, renewWorkerLease, releaseWorkerLease } from './worker-lease'
@@ -121,6 +120,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     }
     // A key is a person's or a workspace's (the schema part of 20261127173719_model_api_keys_personal_or_workspace).
     await pool.query('ALTER TABLE model_api_keys ALTER COLUMN "ownerId" DROP NOT NULL, ADD COLUMN IF NOT EXISTS "workspaceId" uuid, ADD COLUMN IF NOT EXISTS "addedBy" text')
+    await pool.query('ALTER TABLE model_api_keys ADD COLUMN "modelSettings" jsonb, ADD COLUMN "customHeaders" jsonb, ADD COLUMN daybreak jsonb')
     await pool.query(`CREATE TABLE user_preferences ("userId" text, "archiveIdleAfterDays" integer);
       CREATE TABLE thread_title_settings ("userId" text, "workspaceId" uuid, instructions text, triggers text);
       CREATE TABLE artifacts (id uuid PRIMARY KEY, "userId" text, "workspaceId" uuid, "runId" uuid, "issueId" uuid);
@@ -321,9 +321,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
       await pool.query('UPDATE agent_runs SET "deviceId"=$2,"agentDefinition"=$3 WHERE id=$1', [runId, deviceId, JSON.stringify(definition)])
       return deviceId
     }
-    const cloudRun = randomUUID(), consumer = randomUUID(), cloudSubscription = randomUUID(), wrongSubscription = randomUUID()
-    await pool.query('INSERT INTO agent_runs (id,"userId","agentId",status,"deviceId","workspaceId") VALUES ($1,$2,$3,$4,$5,$6)', [cloudRun, actor.userId, consumer, 'queued', worker.deviceId, actor.workspaceId])
-    await bindComputerRun(pool, actor, cloudRun, bot.id)
+    const consumer = randomUUID(), cloudSubscription = randomUUID(), wrongSubscription = randomUUID()
     await pool.query('INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId") VALUES ($1,$2,$3,$4),($5,$6,$3,$4)', [cloudSubscription, actor.userId, actor.workspaceId, consumer, wrongSubscription, bob.userId])
     const connectionId = randomUUID()
     await pool.query('INSERT INTO byos_connections (id,"ownerId","workspaceId",state,epoch,provider) VALUES ($1,$2,$3,$4,$5,$6)', [connectionId, actor.userId, actor.workspaceId, 'connected', 1, 'codex'])
@@ -336,7 +334,6 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     await assert.rejects(authorizedAccessName(pool, { ...credentialScope, ownerId: bob.userId }, credentialUse, 1))
     await assert.rejects(authorizedAccessName(pool, credentialScope, { ...credentialUse, consumerId: randomUUID() }, 1))
     await assert.rejects(authorizedAccessName(pool, credentialScope, credentialUse, 2))
-    await assert.rejects(authorizedAccessName(pool, credentialScope, { ...credentialUse, runId: cloudRun }, 1), 'queued or unbound runs cannot read a projection')
     const snapshotRun = randomUUID()
     await pool.query('INSERT INTO agent_runs (id,"userId","agentId",status,"leaseExpiresAt","workspaceId") VALUES ($1,$2,$3,\'running\',now()+interval \'1 minute\',$4)', [snapshotRun, actor.userId, consumer, actor.workspaceId])
     await pool.query('INSERT INTO byos_native_runs ("runId","bindingId") VALUES ($1,$2)', [snapshotRun, cloudSubscription])
@@ -369,6 +366,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [allowedRepository.runId])).rows[0].status, 'queued', 'an allow workspace queues a repository task')
     await assert.rejects(queueCloudRun(pool, otherWorkspace, cloudInput), { status: 409 })
     await assert.rejects(queueCloudRun(pool, bob, cloudInput), { status: 409 })
+    await assert.rejects(queueCloudRun(pool, actor, { ...cloudInput, botId: bobBot.id }), { status: 409 })
     await assert.rejects(queueCloudRun(pool, actor, { ...cloudInput, deviceRepoId: randomUUID() }), { status: 409 })
     await pool.query('UPDATE byos_bindings SET route=$2 WHERE id=$1', [cloudSubscription, 'codex_cpa'])
     await assert.rejects(queueCloudRun(pool, actor, cloudInput), { status: 409 })
@@ -385,6 +383,8 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     await assert.rejects(queueCloudRun(pool, actor, { ...cloudInput, model: 'other-model' }), { status: 409 })
     assert.equal(await runCount(), beforeMissing, 'a run without its model writes nothing')
     const queued = await queueCloudRun(pool, actor, cloudInput)
+    const { runId: cloudRun } = await queueCloudRun(pool, actor, { ...cloudInput, issueId: await queueTask() })
+    await assert.rejects(authorizedAccessName(pool, credentialScope, { ...credentialUse, runId: cloudRun }, 1), 'queued or unbound runs cannot read a projection')
     const queuedBinding = (await pool.query('SELECT b."botId",r.status,r.prompt,r."workspaceId" FROM computer_run_bindings b JOIN agent_runs r ON r.id=b."runId" WHERE r.id=$1', [queued.runId])).rows[0]
     assert.equal(queuedBinding.botId, bot.id)
     assert.equal(queuedBinding.status, 'queued')
@@ -441,26 +441,18 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     const cloudClaims = await Promise.all([claimCloudRun(pool, actor, cloudRun, cloudThread, deadline, cloudSubscription), claimCloudRun(pool, actor, cloudRun, cloudThread, deadline, cloudSubscription)])
     assert.equal(cloudClaims.filter(Boolean).length, 1)
     assert.deepEqual(cloudClaims.find(Boolean), { botId: bot.id, ownerId: actor.userId, display: ':1', policyVersion: 0, permission: 'allow' })
-    const runId = randomUUID()
-    await pool.query('INSERT INTO agent_runs (id,"userId",status,"workspaceId") VALUES ($1,$2,$3,$4)', [runId, actor.userId, 'queued', actor.workspaceId])
-    await assert.rejects(bindComputerRun(pool, bob, runId, bobBot.id), { status: 404 })
-    await assert.rejects(bindComputerRun(pool, otherWorkspace, runId, bot.id), { status: 404 })
-    await assert.rejects(bindComputerRun(pool, actor, runId, bobBot.id), { status: 404 })
-    await bindComputerRun(pool, actor, runId, bot.id)
+    const runId = first.runId, secondRunId = managedRun.runId
+    await assert.rejects(queueCloudRun(pool, actor, { ...idempotent, withoutBot: true }), {
+      status: 409, message: 'Task request changed',
+    })
+    const bindings = await pool.query('SELECT "botId","workspaceId","ownerId" FROM computer_run_bindings WHERE "runId" IN ($1,$2)', [runId, secondRunId])
+    const binding = { botId: bot.id, workspaceId: actor.workspaceId, ownerId: actor.userId }
+    assert.deepEqual(bindings.rows, [binding, binding], 'each run binds to the authorized Bot exactly once')
     const deviceId = randomUUID()
     await pool.query('INSERT INTO devices (id,"ownerId","sessionOpenedAt") VALUES ($1,$2,now())', [deviceId, actor.userId])
-    await pool.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1', [runId, deviceId])
-    assert.equal(await claimLocalRun(pool, runId, deviceId, new Date(Date.now() + 30000)), 'cloud-required')
+    assert.equal(await claimLocalRun(pool, runId, deviceId, deadline), 'unavailable')
+    assert.equal(await claimLocalRun(pool, runId, worker.deviceId, deadline), 'cloud-required')
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [runId])).rows[0].status, 'queued')
-    await bindComputerRun(pool, actor, runId, bot.id)
-    const secondRunId = randomUUID()
-    await pool.query('INSERT INTO agent_runs (id,"userId",status,"workspaceId") VALUES ($1,$2,$3,$4)', [secondRunId, actor.userId, 'queued', actor.workspaceId])
-    await bindComputerRun(pool, actor, secondRunId, bot.id)
-    const bindings = await pool.query('SELECT "botId" FROM computer_run_bindings WHERE "runId" IN ($1,$2)', [runId, secondRunId])
-    assert.equal(bindings.rowCount, 2)
-    assert.ok(bindings.rows.every(row => row.botId === bot.id), 'multiple runs share the same Bot desktop')
-    const another = await store.createBot(actor, 'Another bot')
-    await assert.rejects(bindComputerRun(pool, actor, runId, another.id), { status: 409 })
     const localRun = randomUUID()
     await pool.query('INSERT INTO agent_runs (id,"userId",status,"deviceId","workspaceId") VALUES ($1,$2,$3,$4,$5)', [localRun, actor.userId, 'queued', deviceId, actor.workspaceId])
     const lease = new Date(Date.now() + 30000)
@@ -528,7 +520,6 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     await pool.query('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [runId])
     const startedId = randomUUID()
     await pool.query('INSERT INTO agent_runs (id,"userId",status,"workspaceId") VALUES ($1,$2,$3,$4)', [startedId, actor.userId, 'running', actor.workspaceId])
-    await assert.rejects(bindComputerRun(pool, actor, startedId, bot.id), { status: 409 })
     await assert.rejects(pool.query('INSERT INTO computer_run_bindings ("runId","botId","workspaceId","ownerId") VALUES ($1,$2,$3,$4)', [startedId, bobBot.id, actor.workspaceId, actor.userId]), { code: '23503' })
     await store.operate(bob,bobBot.id,'wake')
     const bobMachine=(await pool.query('SELECT * FROM cloud_machines WHERE "workspaceId"=$1 AND "ownerId"=$2',[bob.workspaceId,bob.userId])).rows[0]
@@ -589,9 +580,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     assert.deepEqual(displays, [1, 2, 3], 'uncertain start keeps its binding rather than leaking its desktop to a later bot')
     await store.setPolicy(actor.workspaceId, 'deny')
     await store.setPolicy(actor.workspaceId, 'allow')
-    const allowedRun = randomUUID()
-    await pool.query('INSERT INTO agent_runs (id,"userId","agentId",status,"deviceId","workspaceId") VALUES ($1,$2,$3,$4,$5,$6)', [allowedRun, actor.userId, consumer, 'queued', worker.deviceId, actor.workspaceId])
-    await bindComputerRun(pool, actor, allowedRun, bot.id)
+    const { runId: allowedRun } = await queueCloudRun(pool, actor, { ...cloudInput, issueId: await queueTask() })
     assert.deepEqual(await claimCloudRun(pool, actor, allowedRun, await onThreadMachine(allowedRun), new Date(Date.now() + 30000), cloudSubscription), { botId: bot.id, ownerId: actor.userId, display: ':1', policyVersion: 4, permission: 'allow' })
     const directLocal = randomUUID()
     await pool.query(`INSERT INTO agent_runs (id,"userId","botId","deviceId",status,"machineAuthority","leaseExpiresAt","workspaceId")

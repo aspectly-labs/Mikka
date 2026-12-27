@@ -1,6 +1,6 @@
 import { readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { baseSecurityHeaders } from './runtime/http-policy.mjs'
+import { baseSecurityHeaders } from '@mikka/protocol/http-policy'
 
 export async function publicAssetConfiguration(root) {
   const directory = join(root, 'apps/frontend/dist/web')

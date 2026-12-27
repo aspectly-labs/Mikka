@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { Agent } from 'node:http'
 import { join } from 'node:path'
-import { isMachinePath, pageResponse } from '../runtime/http-policy.mjs'
+import { isMachinePath } from '@mikka/protocol/http-policy'
+import { pageResponse } from '../runtime/http-policy.mjs'
 
 export function apiProxyOptions(target, agent) {
   const url = new URL(target)

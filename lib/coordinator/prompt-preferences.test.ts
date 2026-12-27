@@ -16,7 +16,7 @@ const owner = 'synthetic-prompt-owner', peer = 'synthetic-prompt-peer'
 const bot = '10000000-0000-4000-8000-000000000001'
 const snapshot = makeSnapshot('10000000-0000-4000-8000-000000000002', 1, DEFAULT_AGENT_DEFINITION, 'Synthetic frozen host policy', { harness: 'ai_sdk', model: 'synthetic' })
 const dialect = new PgDialect()
-type ReadKind = 'session' | 'messages' | 'preferences' | 'attention'
+type ReadKind = 'session' | 'messages' | 'preferences'
 type Preference = { memoryEnabled: boolean; personalInstructions: string }
 type Message = { position: number; message: Record<string, unknown> }
 const reads: { kind: ReadKind; owner: string; params: unknown[]; selection?: string[] }[] = []
@@ -79,7 +79,6 @@ const database = {
       // This fixture has no attention row, matching the original true default.
       if (joined) return [{ preferences: row ? { ...row } : null, proactive: null }]
       if (!row) return []
-      if (selection && 'text' in selection) return [{ text: row.personalInstructions }]
       return [{ ...row }]
     })()
     const q = {
@@ -97,7 +96,6 @@ const database = {
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 stub('../db/index.ts', { db: database, pool: null, withDatabaseClient: forbidden, withDatabaseTransaction: forbidden })
 stub('../attention/store.ts', {
-  attentionEnabled: async (who: string) => { reads.push({ kind: 'attention', owner: who, params: [who] }); return true },
   setAttentionEnabled: forbidden, recordDecision: forbidden, settleTurn: forbidden,
 })
 stub('../agent-runs.ts', { addRunMessage: forbidden, queueRun: forbidden, queueFactoryRun: forbidden, readRun: forbidden, requestRunStop: forbidden, visibleRuns: forbidden })
@@ -105,8 +103,6 @@ stub('../issue-visibility.ts', { issueVisibility: forbidden })
 stub('../issue-access.ts', { issueForUser: forbidden, requireUser: forbidden })
 stub('../task-identifier-server.ts', { taskIdentifiers: forbidden, taskPrefixInput: forbidden, issueView: forbidden, syncWorkspaceTaskPrefix: forbidden, taskIdentifierNamespaceInUse: forbidden })
 stub('../artifacts/store.ts', { artifactSummaries: forbidden })
-stub('./bot-instructions.ts', { botInstructions: forbidden })
-stub('./workspace-instructions.ts', { readWorkspaceInstructionsForBot: async () => '' })
 stub('./execution-context.ts', { executionContextParts: async () => ({ models: 'Synthetic allowed models', live: 'Synthetic current availability' }) })
 stub('./github-context.ts', { githubPromptContext: async () => 'Synthetic authorized repositories' })
 stub('../profile/memory.ts', { memoryForBotPrompt: async (who: string, botId: string, enabled?: boolean, nativeTurn?: unknown) => { profileReads.push({ owner: who, bot: botId, enabled, nativeTurn }); return profileText } })
@@ -121,9 +117,8 @@ stub('../github/user-access.ts', { readAuthorizedIssue: forbidden, githubReposit
 stub('../pending-action-store.ts', { writeAccountAction: forbidden })
 stub('../telegram/client.ts', { postTelegramText: forbidden })
 stub('../../workflows/coordinator/tool-scope.ts', { assertNativeToolScope: forbidden })
-stub('./environment-instructions.ts', {
-  instructionsWithEnvironment: (_instructions: string) => _instructions,
-  readScopedPromptInstructionsForBot: async () => ({ environmentId: null, environmentInstructions: '', botInstructions: '' }),
+stub('./workspace-instructions.ts', {
+  readScopedPromptInstructionsForBot: async () => ({ workspaceInstructions: '', environmentId: null, environmentInstructions: '', botInstructions: '' }),
 })
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteResponse: Response, after: () => {} } })
 
@@ -154,7 +149,6 @@ beforeEach(() => {
 
 test('actual hosted preparation reads prompt preferences once without attention or a second instruction query', async () => {
   const prompt = await composer.composeEveInstructions(owner, bot, snapshot)
-  assert.equal(reads.filter(row => row.kind === 'preferences' || row.kind === 'attention').length, 1)
   assert.deepEqual(reads.filter(row => row.kind === 'preferences').map(row => row.selection), [['memoryEnabled', 'personalInstructions']])
   assert.equal(prompt, promptWithCachedContext(instructionsWithPersonal(withCoordinatorPresentation(executionInstructions(snapshot)), preferences[owner].personalInstructions), cachedContextLines('Synthetic authorized repositories', 'Synthetic allowed models'), sessions[owner].memory, '\n' + SCHEDULE_INSTRUCTIONS + '\nSynthetic current availability').instructions)
   assert.equal(reads.length, 2, 'memory and one shared preference query; no history read')
@@ -185,7 +179,7 @@ test('next hosted prompt uses fresh changed and cleared values without changing 
   assert.doesNotMatch(second, /Synthetic personal instruction|Synthetic saved memory/)
   assert.equal(sessions[owner].memory, 'Synthetic saved memory')
   assert.equal(reads.filter(row => row.kind === 'preferences').length, 2)
-  assert.equal(reads.filter(row => row.kind === 'attention').length, 0)
+  assert.ok(reads.every(read => read.kind === 'session' || read.kind === 'preferences'))
 })
 
 test('prompt reader keeps missing-row defaults, owner scope and the legacy/native output contract', async () => {
@@ -202,16 +196,14 @@ test('prompt reader keeps missing-row defaults, owner scope and the legacy/nativ
   assert.equal('personalInstructions' in legacy, false)
 })
 
-test('already-read personal formatter preserves bytes and the legacy reader still reads each invocation', async () => {
+test('personal instructions use the supplied preference snapshot without a second read', async () => {
   const plugins = { servers: [], skills: [] }
   const text = preferences[owner].personalInstructions
-  const legacy = await personal.withPersonalInstructions(owner, 'Synthetic rules', plugins)
-  const before = reads.length
-  assert.equal(await personal.withPersonalInstructionText(owner, 'Synthetic rules', text, plugins), legacy)
-  assert.equal(reads.length, before)
   preferences[owner].personalInstructions = ''
-  assert.equal(await personal.withPersonalInstructions(owner, 'Synthetic rules', plugins), 'Synthetic rules')
-  assert.equal(reads.filter(row => row.kind === 'preferences').length, 2)
+  const prompt = await personal.withPersonalInstructionText(owner, 'Synthetic rules', text, plugins)
+  assert.equal(prompt, instructionsWithPersonal('Synthetic rules', text))
+  assert.equal(await personal.withPersonalInstructionText(owner, 'Synthetic rules', '', plugins), 'Synthetic rules')
+  assert.equal(reads.length, 0)
 })
 
 test('product preference and memory reads overlap without reading history', async () => {

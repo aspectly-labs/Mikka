@@ -14,42 +14,38 @@ export interface RunApps {
   servers?: readonly TaskMcpServer[]
 }
 
-/** The host-issued task MCP authority is independent of connected apps. */
-export interface RunMcp { url: string; token: string; decisionCatalogue?: NonNullable<RunAssignment['mcp']>['decisionCatalogue']; traceparent?: string }
-export function runMcp(mcp: RunAssignment['mcp'], traceContext?: RunTraceContext): RunMcp | undefined {
-  if (!mcp) return undefined
-  let url: URL
-  try { url = new URL(mcp.url) } catch { return undefined }
-  if (!/\/api\/mcp\/?$/.test(url.pathname) || !trustedServerEndpoint(url) || !/^mkw_[A-Za-z0-9_-]{43}$/.test(mcp.token)) return undefined
-  const traceparent = runTraceHeaders(traceContext).traceparent
-  return { url: url.toString(), token: mcp.token, ...(mcp.decisionCatalogue ? { decisionCatalogue: mcp.decisionCatalogue } : {}),
-    ...(traceparent ? { traceparent } : {}) }
+export type RunMcp = Pick<NonNullable<RunAssignment['mcp']>, 'url' | 'token' | 'decisionCatalogue'> & { traceparent?: string }
+
+export interface RunMcpOptions {
+  /** Trusted server-issued app entries. Their Mikka host joins the run's reachable hosts. */
+  apps?: RunApps
+  /** Host-issued task authority exists independently of optional app connections. */
+  mcp?: RunMcp
 }
 
 const TOOLKIT = /^[a-z][a-z0-9_]{0,63}$/
+const MCP_PATH = /\/api\/mcp\/?$/
 
-/** The entries this run registers, derived only from the claimed assignment. */
-export function runApps(mcp: RunAssignment['mcp']): RunApps | undefined {
-  if (!mcp?.apps?.length && !mcp?.servers?.length) return undefined
-  let base: URL
-  try { base = new URL(mcp.url) } catch { return undefined }
-  if (!/\/api\/mcp\/?$/.test(base.pathname) || !trustedServerEndpoint(base) ||
-    !/^mkw_[A-Za-z0-9_-]{43}$/.test(mcp.token)) return undefined
-  const names = [...new Set(mcp.apps ?? [])].filter(name => TOOLKIT.test(name) && !name.startsWith('mikka'))
-  const servers = mcp.servers?.map(server => taskMcpServerSchema.parse(server))
+/** Check the claimed endpoint and token format once before deriving native entries. */
+export function runMcpOptions(claim: RunAssignment['mcp'], traceContext?: RunTraceContext): RunMcpOptions {
+  if (!claim) return {}
+  const base = URL.parse(claim.url)
+  const { token, decisionCatalogue } = claim
+  if (!base || !MCP_PATH.test(base.pathname) || !trustedServerEndpoint(base) || !/^mkw_[A-Za-z0-9_-]{43}$/.test(token)) return {}
+
+  const traceparent = runTraceHeaders(traceContext).traceparent
+  const mcp = { url: base.href, token, ...(decisionCatalogue ? { decisionCatalogue } : {}), ...(traceparent ? { traceparent } : {}) }
+  const names = [...new Set(claim.apps ?? [])].filter(name => TOOLKIT.test(name) && !name.startsWith('mikka'))
+  const servers = claim.servers?.map(server => taskMcpServerSchema.parse(server))
   if (servers && new Set(servers.map(server => server.name)).size !== servers.length) throw new Error('Invalid duplicate MCP server names')
-  if (!names.length && !servers?.length) return undefined
-  return {
-    token: mcp.token,
-    apps: names.map(name => ({ name, url: new URL(base.pathname.replace(/\/api\/mcp\/?$/, `/api/runs/mcp/${name}`), base).toString() })),
-    ...(servers?.length ? { servers } : {}),
-  }
+  if (!names.length && !servers?.length) return { mcp }
+  const apps = names.map(name => ({ name, url: new URL(base.pathname.replace(MCP_PATH, `/api/runs/mcp/${name}`), base).href }))
+  return { mcp, apps: { token, apps, ...(servers?.length ? { servers } : {}) } }
 }
 
 /** The Mikka server host the app entries reach. */
 export const runAppsHost = (apps?: RunApps) => apps?.apps[0] ? new URL(apps.apps[0].url).host : undefined
 
-export const hasRunAppServers = (apps?: RunApps) => Boolean(apps?.apps.length || apps?.servers?.length)
 export const registeredRunAppServer = (apps: RunApps | undefined, name: string) => Boolean(apps?.apps.some(app=>app.name === name) || apps?.servers?.some(server=>server.name === name))
 
 /** Codex speaks Streamable HTTP. Use the pinned upstream bridge for historical SSE connections. */

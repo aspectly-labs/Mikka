@@ -16,7 +16,7 @@ import { appendInstructionSection } from './prompt-parts'
 
 export { eventPrompt } from './event-prompt'
 export { QUOTE_KEYS, QUOTE_PREVIEW_CHARS, QUOTE_SPACE } from './tool-quote'
-export { cachedContextLines, instructionsWithMemory, promptWithCachedContext } from './prompt-parts'
+export { cachedContextLines, promptWithCachedContext } from './prompt-parts'
 
 // What the Coordinator's model sees. Everything here depends only on the
 // stored conversation, never on time or on how long the person was away, so
@@ -84,7 +84,7 @@ export function promptMessages(summary: string | null, messages: readonly Stored
 export const HIDDEN_TOOLS = new Set(['record_attention', 'list_agents'])
 
 /** Longest the memory may grow; past this the Coordinator must forget something first. */
-export const MEMORY_MAX_CHARS = 8000
+const MEMORY_MAX_CHARS = 8000
 
 /** Adds one note as a Markdown list line, or null when it would not fit. */
 export function rememberNote(memory: string, note: string): string | null {

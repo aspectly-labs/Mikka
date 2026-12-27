@@ -10,7 +10,7 @@ import { buildChildEnv } from '../src/env'
 import { createLogger } from '../src/log'
 import { daemonTracer } from '../src/tracing'
 import type { AiSink } from '../src/tracing-ai'
-import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
+import { cleanupTempDirs, subscriptionClaim, makeRepo, tempDir, waitFor } from './helpers'
 
 afterEach(async () => { await daemonTracer.shutdown(); cleanupTempDirs() })
 
@@ -24,10 +24,8 @@ it.each(['known', 'missing_fresh', 'missing_reused'] as const)(
     const home = tempDir('codex-completion-home-'), stateDir = tempDir('codex-completion-state-')
     const runId = `completion_${scenario}`, binary = resolve(import.meta.dirname, 'fakes/fake-codex-generation-completion.mjs')
     chmodSync(binary, 0o755)
-    const adapter = new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary,
-      subscriptionAuth: { accountId: 'fixture-account', token: async () => ({ accessToken: 'fixture-access', chatgptAccountId: 'fixture-account' }) },
-    })
-    const session = await adapter.start({ runId, cwd: await makeRepo(), prompt: scenario, model: 'gpt-6-luna',
+    const adapter = new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary })
+    const session = await adapter.start({ runId, ...subscriptionClaim('openai'), cwd: await makeRepo(), prompt: scenario, model: 'gpt-6-luna',
       toolApproval: new ToolApprovalGate(runId, { isLive: () => true }),
       traceContext: { traceparent: '00-0123456789abcdef0123456789abcdef-0123456789abcdef-01', runId },
       env: buildChildEnv({ host: { PATH: process.env.PATH, HOME: home } }), log: createLogger({ level: 'silent' }),
