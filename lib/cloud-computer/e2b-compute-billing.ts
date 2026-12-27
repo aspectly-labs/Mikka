@@ -9,7 +9,7 @@ import { e2bResourceAccount } from '@/lib/secrets/e2b-resource'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { e2bPricingForHardware, e2bTemplatePricing, type E2BComputeSpec } from './e2b-template-pricing'
-import { fundMachineChunk } from './machine-billing'
+import { fundE2BChunk } from './machine-billing'
 import { MACHINE_CHUNK_MS, type E2BMachineSize } from './machine-pricing'
 import { isE2bDefinitiveRefusal } from './machine-types'
 import { CLEAR_RENEWAL_SQL, e2bBillingUnavailable as unavailable, voidUnallocatedE2BCompute, VOID_HOSTED_USAGE_SET } from './e2b-compute-settlement'
@@ -111,7 +111,7 @@ async function paidTimeout(lease: Lease, target: Target, requestedMs: number, re
     armDueTimerSoon('run-recovery')
     await beforeRenew?.()
     const index = claim.chunkIndex + 1
-    const funded = await fundMachineChunk({ provider: 'e2b', ownerId: lease.ownerId, workspaceId: target.workspaceId, runId: claim.pendingRunId,
+    const funded = await fundE2BChunk({ provider: 'e2b', ownerId: lease.ownerId, workspaceId: target.workspaceId, runId: claim.pendingRunId,
       operationId: lease.operationId, index, size: lease.size, hourlyMicroUsd: lease.hourlyMicroUsd })
 
     // Settlement precedes activation. A lost response reuses this exact chunk;

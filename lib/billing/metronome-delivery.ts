@@ -1,6 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import type Metronome from '@metronome/sdk'
+import { APIError, type Metronome } from '@metronome/sdk'
 import { settleLockedUsage } from '@/lib/abuse/store-settlement'
 import { withExecutionDeadlineTransaction } from '@/lib/db/execution-deadline'
 import { metronome, usageEvent, type Dimensions, type MeteredUsage } from './metronome'
@@ -93,8 +93,21 @@ export async function deliverMeteredUsage(pool: Pool, supplied?: Metronome) {
     console.error('[billing] Metronome receipt pending', { error: result.reason instanceof Error ? result.reason.name : 'unknown' })
     return []
   })
-  if (!ready.length) return
-  await client.v1.usage.ingest({ usage: ready.map(item => item.event) })
-  await pool.query(`UPDATE hosted_usage SET "metronomeDueAt"=NULL,"metronomeIngestedAt"=now()
-    WHERE id=ANY($1::text[]) AND "metronomeIngestedAt" IS NULL`, [ready.map(item => item.id)])
+  // A rejected payload belongs to one payer. Keep it for inspection without
+  // replaying a permanent error or blocking another customer's delivery.
+  const batches = Map.groupBy(ready, item => item.event.customer_id)
+  await Promise.all(Array.from(batches.values(), async batch => {
+    const ids = batch.map(item => item.id)
+    try {
+      await client.v1.usage.ingest({ usage: batch.map(item => item.event) })
+    } catch (error) {
+      if (!(error instanceof APIError) || !error.status || error.status >= 500 || error.status === 429) throw error
+      await pool.query(`UPDATE hosted_usage SET "metronomeDueAt"=NULL,"metronomeRejectedStatus"=$2
+        WHERE id=ANY($1::text[]) AND "metronomeIngestedAt" IS NULL`, [ids, error.status])
+      console.error('[billing] Metronome ingest rejected', { status: error.status, count: ids.length })
+      return
+    }
+    await pool.query(`UPDATE hosted_usage SET "metronomeDueAt"=NULL,"metronomeIngestedAt"=now()
+      WHERE id=ANY($1::text[]) AND "metronomeIngestedAt" IS NULL`, [ids])
+  }))
 }

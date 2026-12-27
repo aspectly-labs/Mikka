@@ -6,14 +6,16 @@ import { test } from 'node:test'
 import { Pool } from 'pg'
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { hostedSnapshot } from '../../cloud-computer/sponsored-task'
-import { machineChunkMicroUsd, machineListUsageMicroUsd, machineSkuGeometry, machineSkuListPrice, MACHINE_CHUNK_MS } from '../../cloud-computer/machine-pricing'
+import { useTestMachineContract } from '../../../tests/support/machine-meter'
+import { machineListUsageMicroUsd, machineSkuGeometry, machineSkuListPrice, MACHINE_CHUNK_MS } from '../../cloud-computer/machine-pricing'
 import { dbUrl, seedAgent, seedBoundBot, seedUser, seedWorkspace } from '../../../tests/support/workspace-admin-db'
 
 type MeterSample =
   | { index: number; provisionedMs: number; activeVcpuMs: number; observedAt: number }
   | { notStarted: true }
 
-test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and preserve legacy fallback', { skip: !dbUrl }, async t => {
+test('Eve Factory Cloudflare machines require measured compute and deliver actual use', { skip: !dbUrl }, async t => {
+  useTestMachineContract(t)
   const fixture = new Pool({ connectionString: dbUrl })
   t.after(() => fixture.end())
 
@@ -277,12 +279,12 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
 
   await releaseEveFactoryMachine(pool, actor, meteredRun.runId, turn1.operationId)
   const expectedTurn1Cost = machineListUsageMicroUsd(price, 120_000, 30_000)
-  const { rows: [settledTurn1] } = await fixture.query<{ state: string; cost: number; measured: number }>(
-    `SELECT state,"costMicroUsd"::int AS cost,("machineCompute"->>'measuredCost')::int AS measured
+  const { rows: [settledTurn1] } = await fixture.query<{ state: string; cost: number; measured: number; queued: boolean }>(
+    `SELECT state,"metronomeDueAt" IS NOT NULL AS queued,"costMicroUsd"::int AS cost,("machineCompute"->>'measuredCost')::int AS measured
      FROM hosted_usage WHERE id=$1`,
     [turn1UsageId],
   )
-  assert.deepEqual(settledTurn1, { state: 'settled', cost: expectedTurn1Cost, measured: expectedTurn1Cost })
+  assert.deepEqual(settledTurn1, { state: 'settled', cost: expectedTurn1Cost, measured: expectedTurn1Cost, queued: true })
   assert.deepEqual(meterRequests.at(-1), { operationId: turn1.operationId, index: 0, rollover: false })
 
   // 2) Second role turn on the same run allocates a new operationId starting at meter index 0.
@@ -325,20 +327,8 @@ test('Eve Factory Cloudflare machines use cgroup-measured holds/settlement and p
   failOpen = false
   failCleanup = false
 
-  // 4) Legacy run without taskCompute still falls back to legacy prepaid chunk billing.
-  const legacyRun = await seedFactoryRun({ metered: false })
-  const legacyOpen = await openEveFactoryMachine(pool, actor, legacyRun.runId)
-  assert.equal(openedGrants.at(-1)?.metered, undefined)
-  const { rows: [legacyUsage] } = await fixture.query<{
-    state: string; cost: number; source: string | null
-  }>(
-    `SELECT state,"costMicroUsd"::int AS cost,"machineCompute"->>'source' AS source
-     FROM hosted_usage WHERE id=$1`,
-    [`machine:${legacyRun.runId}:${legacyOpen.operationId}:0`],
-  )
-  assert.deepEqual(legacyUsage, {
-    state: 'settled',
-    cost: machineChunkMicroUsd('standard-3'),
-    source: null,
-  })
+  const before = openedGrants.length
+  const legacy = await seedFactoryRun({ metered: false })
+  await assert.rejects(openEveFactoryMachine(pool, actor, legacy.runId), { code: 'eveFactoryComputeUnavailable' })
+  assert.equal(openedGrants.length, before)
 })

@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Sandbox } from 'e2b'
-import { parseMachineLedgerLabel } from './machine-pricing'
+import { useTestMachineContract } from '../../tests/support/machine-meter'
 import { Pool, type PoolClient } from 'pg'
 import { startExternalServices } from '../../tests/fakes/external-services.mjs'
 import { LOCAL_E2B_KEY } from '../../tests/fakes/e2b.mjs'
@@ -38,14 +38,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
       else process.env[key] = value
     }
   })
-  t.mock.module(new URL('../billing/metronome.ts', import.meta.url).href, { namedExports: {
-    authorizeUsage: async (db: Pool, payer: string, label: string) => {
-      const { rows: [target] } = await db.query(`INSERT INTO workspace_billing ("workspaceId","metronomeCustomerId","metronomeContractId")
-        VALUES ($1,gen_random_uuid(),gen_random_uuid()) ON CONFLICT ("workspaceId") DO UPDATE SET "workspaceId"=$1
-        RETURNING "metronomeCustomerId" AS customer,"metronomeContractId" AS contract`, [payer])
-      return { ...target, dimensions: parseMachineLedgerLabel(label) }
-    },
-  } })
+  useTestMachineContract(t)
   const { pool } = await import('@/lib/db')
   pool.options.max = 1
   pool.options.connectionTimeoutMillis = 5_000

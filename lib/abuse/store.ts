@@ -36,19 +36,15 @@ export type HostedQuotaLease = {
 export class HostedUsageStore {
   readonly metered: boolean
   private readonly quota?: (workspaceId: string) => Promise<HostedQuotaLease>
-  private readonly workspaceDatabase: Pick<Pool, 'query'>
   private readonly authorizeUsage?: typeof authorizeUsage
 
   constructor(readonly pool: Pool, options: {
     metered?: boolean
     quota?: (workspaceId: string) => Promise<HostedQuotaLease>
-    /** Workspace identity lives in WS DB; APP-only deployments must supply it. */
-    workspaceDatabase?: Pick<Pool, 'query'>
     authorizeUsage?: typeof authorizeUsage
   } = {}) {
     this.metered = options.metered ?? true
     this.quota = options.quota
-    this.workspaceDatabase = options.workspaceDatabase ?? pool
     this.authorizeUsage = options.authorizeUsage
   }
 
@@ -190,7 +186,8 @@ export class HostedUsageStore {
           const spent = await queryDailyUnpaidMicroUsd(tx)
           if (spent >= limit.dailyMicroUsd) throw new PaidResourceError('platform_paused')
         }
-        // Pin the same payer checked before provider I/O, even for a shared workspace.
+        // An empty workspace can use an explicitly shared balance. Only the actual payer needs a contract.
+        if (this.authorizeUsage && !target) throw new PaidResourceError('usage_cost_unavailable')
         const reserved = await tx.query(
           `INSERT INTO hosted_usage (id,"workspaceId",model,state,"holdMicroUsd","usageWorkspaceId","billingOrganizationId","executionOwnerId","actorId","usageProjectId","usageThreadId","usageRunId","attributionComplete","billingSource","usageTurnRef","metronomeCustomerId","metronomeDimensions","metronomeContractId")
             SELECT $1,$2,$3,'pending',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17
@@ -239,7 +236,7 @@ export class HostedUsageStore {
     generationId?: string,
     cache?: { read: number | null; write: number | null } | null,
     messageId?: string | null,
-  ): Promise<'queued' | void> {
+  ): Promise<'queued' | 'unknown' | void> {
     if (!this.metered) return
     return this.transaction(tx => settleLockedUsage(tx, id, cost, inputTokens, outputTokens, generationId, cache, messageId))
   }

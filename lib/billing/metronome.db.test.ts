@@ -25,7 +25,7 @@ test('contract rates gate dispatch, then one usage receipt survives an ambiguous
   const fields = ['input_tokens', 'cached_input_tokens', 'cache_write_tokens']
   const credit_type = { name: 'USD (cents)' }
   const sent: ReturnType<typeof usageEvent>[][] = []
-  let quotes = 0
+  let quotes = 0, rejected = false
   t.mock.method(globalThis, 'fetch', async (url: string) => {
     assert.equal(url, 'https://meter.example.invalid/v1/mikka/catalog')
     return Response.json({ data: [{ id: model, type: 'language', tags: ['tool-use'],
@@ -43,13 +43,13 @@ test('contract rates gate dispatch, then one usage receipt survives an ambiguous
           })) })
         case `/v1/customers/${customer}/previewEvents`:
           quotes++
-          if (body.events[0].properties.output_tokens === 9) return Response.json({ data: [] })
+          if (!rejected && body.events[0].properties.output_tokens === 9) return Response.json({ data: [] })
           return Response.json({ data: [{ contract_id: contract, credit_type, total: 0.0003,
             line_items: fields.map(mikka_quantity => ({ type: 'usage', product_custom_fields: { mikka_quantity } })),
           }] })
         case '/v1/ingest':
           sent.push(body)
-          return new Response(null, { status: sent.length === 1 ? 503 : 200 })
+          return new Response(null, { status: rejected ? 400 : sent.length === 1 ? 503 : 200 })
         default: assert.fail('Unexpected billing endpoint')
       }
     },
@@ -57,6 +57,7 @@ test('contract rates gate dispatch, then one usage receipt survives an ambiguous
   const store = new HostedUsageStore(pool, {
     authorizeUsage: (db, workspace, label, tier) => authorizeUsage(db, workspace, label, tier, client),
   })
+  await assert.rejects(store.reserve(randomUUID(), model, randomUUID()), { code: 'points_exhausted' })
   await assert.rejects(store.reserve(payer, model, id), { code: 'usage_cost_unavailable' })
   fields.push('output_tokens')
   for (const call of [id, delayed]) {
@@ -79,4 +80,15 @@ test('contract rates gate dispatch, then one usage receipt survives an ambiguous
   assert.equal(await balance(), before - 3)
   const { rows } = await pool.query('SELECT id FROM hosted_usage WHERE "metronomeDueAt" IS NOT NULL')
   assert.deepEqual(rows, [{ id: delayed }])
+  rejected = true
+  await pool.query('UPDATE hosted_usage SET "metronomeDueAt"=now() WHERE id=$1', [delayed])
+  await deliverMeteredUsage(pool, client)
+  const rejectedRow = await pool.query(`SELECT "metronomeDueAt", "metronomeRejectedStatus", "metronomeIngestedAt"
+    FROM hosted_usage WHERE id=$1`, [delayed])
+  assert.deepEqual(rejectedRow.rows, [{ metronomeDueAt: null, metronomeRejectedStatus: 400, metronomeIngestedAt: null }])
+  const partial = randomUUID()
+  await store.reserve(payer, model, partial)
+  assert.equal(await store.settle(partial, 999, 10, 0, 'missing-output', null), 'unknown')
+  await deliverMeteredUsage(pool, client)
+  assert.equal(sent.length, 3)
 })

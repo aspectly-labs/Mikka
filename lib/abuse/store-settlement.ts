@@ -156,7 +156,7 @@ export async function settleLockedUsage(
        "cacheReadTokens"=COALESCE($5,"cacheReadTokens"),"cacheWriteTokens"=COALESCE($6,"cacheWriteTokens") WHERE id=$1`,
       [id, generationId ?? null, inputTokens, outputTokens, ...cacheColumns],
     )
-    return
+    return 'unknown' as const
   }
   if (!Number.isSafeInteger(cost) || cost < 0)
     throw new Error('invalid_usage_cost')

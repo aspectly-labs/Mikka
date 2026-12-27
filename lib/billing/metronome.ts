@@ -21,13 +21,13 @@ export async function contractedPayer(client: Metronome, workspaceId: string, at
   const alias = workspaceIngestAlias(workspaceId)
   const customers = await client.v1.customers.list({ ingest_alias: alias })
   const [customer] = customers.data
-  if (customers.data.length !== 1 || customers.hasNextPage() || !customer?.ingest_aliases.includes(alias)) throw new Error('metronome_payer_missing')
+  if (customers.data.length !== 1 || customers.hasNextPage() || !customer) throw new Error('metronome_payer_missing')
   const contracts = await client.v2.contracts.list({ customer_id: customer.id, covering_date: at })
   const [contract] = contracts.data
   if (!contract?.rate_card_id || contracts.data.length !== 1 || contracts.hasNextPage() ||
       contract.billing_provider_configuration_schedule?.length || contract.customer_billing_provider_configuration ||
       contract.commits.length || contract.credits?.length || contract.recurring_credits?.length ||
-      contract.recurring_commits?.length || contract.discounts?.length || contract.overrides.length ||
+      contract.recurring_commits?.length || contract.discounts?.length ||
       contract.scheduled_charges.length || contract.subscriptions?.length || contract.usage_filter.length)
     throw new Error('metronome_contract_missing')
   const { data: card } = await client.v1.contracts.rateCards.retrieve({ id: contract.rate_card_id })
@@ -90,10 +90,13 @@ async function meterFor(label: string, tier: string): Promise<{ dimensions: Dime
     dimensions: machine,
     quantities: machine.provider === 'e2b' ? ['active_seconds'] : ['provisioned_ms', 'active_vcpu_ms'],
   }
+  // Pro is a reasoning mode. It has no verified service-tier rate on this card.
+  if (tier === 'pro') throw new PaidResourceError('usage_cost_unavailable')
   const id = isCatalogId(label) ? label : await resolveAlias(label)
   const model = (await modelCatalog()).find(entry => entry.id === id)
   if (!model?.pricing || model.variableProvider) throw new PaidResourceError('usage_cost_unavailable')
-  const dimensions = { model: id, provider: model.vendor, context_tier: 'standard', service_tier: tier, region: 'global' }
+  const service = tier === 'fast' && model.vendor === 'openai' ? 'priority' : tier
+  const dimensions = { model: id, provider: model.vendor, context_tier: 'standard', service_tier: service, region: 'global' }
   if (tier === 'native_search') return { dimensions, quantities: ['receipt_micro_usd'] }
   const quantities = ['input_tokens', 'output_tokens']
   if (model.pricing.cacheRead !== undefined) quantities.push('cached_input_tokens')
@@ -103,11 +106,11 @@ async function meterFor(label: string, tier: string): Promise<{ dimensions: Dime
 
 export async function authorizeUsage(
   pool: Pick<Pool, 'query'>, payer: string, label: string, tier = 'standard', supplied?: Metronome,
-): Promise<MeterTarget> {
+): Promise<MeterTarget | null> {
   const { rows: [binding] } = await pool.query<{ customer: string; contract: string }>(
     `SELECT "metronomeCustomerId" AS customer, "metronomeContractId" AS contract
        FROM workspace_billing WHERE "workspaceId"=$1 AND "metronomeContractId" IS NOT NULL`, [payer])
-  if (!binding) throw new PaidResourceError('usage_cost_unavailable')
+  if (!binding) return null
   try {
     const { dimensions, quantities } = await meterFor(label, tier)
     const client = supplied ?? metronome()
@@ -120,7 +123,7 @@ export async function authorizeUsage(
       const field = item.product_custom_fields.mikka_quantity
       const rate = item.override_rate ?? item.list_rate
       if (!item.entitled || !field || covered.has(field) || rate.rate_type !== 'FLAT' ||
-          rate.credit_type?.name !== 'USD (cents)' || !(Number(rate.price) > 0))
+          rate.credit_type?.name !== 'USD (cents)' || rate.price === undefined || rate.price <= 0)
         throw new PaidResourceError('usage_cost_unavailable')
       covered.add(field)
     }

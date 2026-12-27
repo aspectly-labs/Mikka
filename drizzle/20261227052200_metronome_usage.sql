@@ -9,6 +9,7 @@ ALTER TABLE hosted_usage
   ADD COLUMN "metronomeContractId" uuid,
   ADD COLUMN "metronomeDimensions" jsonb,
   ADD COLUMN "metronomeDueAt" timestamptz,
-  ADD COLUMN "metronomeIngestedAt" timestamptz;
+  ADD COLUMN "metronomeIngestedAt" timestamptz,
+  ADD COLUMN "metronomeRejectedStatus" smallint;
 CREATE INDEX hosted_usage_metronome_due_idx ON hosted_usage ("metronomeDueAt",id)
   WHERE "metronomeDueAt" IS NOT NULL;

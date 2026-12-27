@@ -160,7 +160,8 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
         report({ metadata: decisionJudgmentMetadata(answers), invalid: !answers })
         // These fields come from the response envelope, not an answer or input.
         const generation = receipt.generation
-        if (signal?.aborted || !receipt.modelPresent || !generation || !/^[a-zA-Z0-9_-]{1,200}$/.test(generation) || (cost === null && state !== 'queued')) {
+        if (signal?.aborted || !receipt.modelPresent || !generation || !/^[a-zA-Z0-9_-]{1,200}$/.test(generation) ||
+            state === 'unknown' || (cost === null && state !== 'queued')) {
           report({ invalid: true })
           observeDecisionFailure(purpose, signal?.aborted ? 'cancelled' : 'invalid_response')
           return null

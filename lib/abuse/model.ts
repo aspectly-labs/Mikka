@@ -46,12 +46,12 @@ function gatewayErrorGenerationId(error: unknown) {
 type StreamResult = Awaited<ReturnType<Model['doStream']>>
 type ProviderReceipt = Pick<Awaited<ReturnType<Model['doGenerate']>>, 'usage' | 'providerMetadata'>
 
-function settleReceipt(store: HostedModelBilling['usage'], id: string, result: ProviderReceipt, generationId?: string) {
+async function settleReceipt(store: HostedModelBilling['usage'], id: string, result: ProviderReceipt, generationId?: string) {
   const cost = liteLLMCost(result.providerMetadata)
   recordAiUsage(result.usage)
   recordAiRoute({ totalCostUsd: cost === null ? null : cost / 1_000_000 })
   const tokens = modelTokenUsage(result.usage)
-  const settlement = store.settle(
+  const state = await store.settle(
     id,
     cost,
     result.usage.inputTokens.total ?? 0,
@@ -60,7 +60,8 @@ function settleReceipt(store: HostedModelBilling['usage'], id: string, result: P
     result.usage.inputTokens.total === undefined || result.usage.outputTokens.total === undefined
       ? null : { read: tokens.cacheReadTokens, write: tokens.cacheWriteTokens },
   )
-  return { cost, settlement }
+  if (store.metered !== false && (state === 'unknown' || (cost === null && state !== 'queued')))
+    throw new PaidResourceError('usage_cost_unavailable')
 }
 
 async function wrapHostedStream(hostedUsage: HostedModelBilling['usage'], id: string, result: StreamResult): Promise<StreamResult> {
@@ -102,12 +103,9 @@ async function wrapHostedStream(hostedUsage: HostedModelBilling['usage'], id: st
             }
           }
           if (chunk.type === 'finish') {
-            const { cost, settlement } = settleReceipt(hostedUsage, id, chunk, generationId)
-            const resultState = await settlement
             finished = true
+            await settleReceipt(hostedUsage, id, chunk, generationId)
             if (hostedUsage.metered !== false) await checkAbuseAlerts()
-            if (hostedUsage.metered !== false && cost === null && resultState !== 'queued')
-              throw new PaidResourceError('usage_cost_unavailable')
           }
           if (!consumerCancelled) controller.enqueue(chunk)
         } catch (error) {
@@ -190,11 +188,8 @@ export async function hostedModel(
     const id = billing?.byokWebSearchId ?? randomUUID()
     return execute(id, args, async (selected, prepared) => {
       const result = await selected.doGenerate(prepared)
-      const { cost, settlement } = settleReceipt(hostedUsage, id, result)
-      const resultState = await settlement
+      await settleReceipt(hostedUsage, id, result)
       if (hostedUsage.metered !== false) await checkAbuseAlerts()
-      if (hostedUsage.metered !== false && cost === null && resultState !== 'queued')
-        throw new PaidResourceError('usage_cost_unavailable')
       return result
     })
   }

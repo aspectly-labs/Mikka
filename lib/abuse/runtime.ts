@@ -8,7 +8,6 @@ import { authorizeUsage } from '@/lib/billing/metronome'
 export const hostedUsage = new HostedUsageStore(pool, {
   metered: isCloudEdition(),
   quota: acquireHostedQuota,
-  workspaceDatabase: workspacePool,
   authorizeUsage,
 })
 /**
