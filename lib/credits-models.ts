@@ -8,10 +8,10 @@ import type { CatalogModel } from './model-catalog'
  * the configured LiteLLM catalogue. A self-hosted server offers its default
  * LiteLLM alias.
  */
-export async function creditsModels(ownerId?: string): Promise<CatalogModel[]> {
+export async function creditsModels(ownerId?: string, catalogue?: readonly CatalogModel[]): Promise<CatalogModel[]> {
   if (isCloudEdition()) {
-    const { modelCatalog } = await import('./model-catalog-server')
-    return (await modelCatalog()).filter(model => model.pricing)
+    const models = catalogue ?? await (await import('./model-catalog-server')).modelCatalog()
+    return models.filter(model => model.pricing)
   }
   if (!(await (await import('./default-model')).defaultModelTarget(ownerId))) return []
   return [{ id: SELF_HOSTED_DEFAULT_CATALOG_ID, vendor: 'mikka', name: SELF_HOSTED_DEFAULT_CATALOG_ID,
