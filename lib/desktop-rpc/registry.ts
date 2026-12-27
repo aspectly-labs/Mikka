@@ -201,7 +201,6 @@ const functions = {
   'coordinator.coordinatorCitationSources': m.coordinator.coordinatorCitationSources,
   'coordinator.coordinatorReasoning': m.coordinator.coordinatorReasoning,
   'coordinator.coordinatorToolCall': m.coordinator.coordinatorToolCall,
-  'coordinator.pollBotChatSummaries': m.coordinator.pollBotChatSummaries,
   'coordinator.welcomeCoordinator': m.coordinator.welcomeCoordinator,
   'coordinator.stopCoordinatorTurn': m.coordinator.stopCoordinatorTurn,
   'coordinator.retryCoordinatorTurn': m.coordinator.retryCoordinatorTurn,

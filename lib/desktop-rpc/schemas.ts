@@ -199,7 +199,6 @@ export const desktopActionSchemas = {
   'coordinator.coordinatorCitationSources': s.tuple(z.array(s.uuid).min(1).max(50)),
   'coordinator.coordinatorReasoning': s.tuple(s.bot, z.array(s.positive).min(1).max(50)),
   'coordinator.coordinatorToolCall': s.tuple(s.bot, s.positive, s.text(200).min(1)),
-  'coordinator.pollBotChatSummaries': s.none,
   'coordinator.welcomeCoordinator': s.tuple(s.bot.optional()),
   'coordinator.stopCoordinatorTurn': s.tuple(s.bot.optional()),
   'coordinator.retryCoordinatorTurn': s.tuple(s.bot.optional()),

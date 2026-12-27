@@ -14,10 +14,9 @@ import { COORDINATOR_WELCOME_MARK } from '@/lib/agent-welcome'
 import { and, asc, desc, eq, gt, inArray, isNull, sql } from 'drizzle-orm'
 import type { ModelMessage } from 'ai'
 import { db, pool } from '@/lib/db'
-import { botReadState } from '@/lib/conversation-reads-store'
-import { agentRuns, bots, coordinatorEvents, coordinatorMessages, coordinatorSessions, issues, runChunks } from '@/lib/db/schema'
+import { agentRuns, coordinatorEvents, coordinatorMessages, coordinatorSessions, issues, runChunks } from '@/lib/db/schema'
 import { chatItems, eventPrompt, type ChatItem, type StoredMessage } from '@/lib/coordinator/context'
-import { citedIds, namedCitations, type CitationName, type CitationSource } from '@/lib/coordinator/citations'
+import { citedIds, type CitationSource } from '@/lib/coordinator/citations'
 import { readIssueMetadata } from '@/lib/issue-metadata'
 import { issueAttrsContent, issueLatestRun } from '@/lib/issue-summary-columns'
 import { threadGroup, type ThreadOutcome } from '@/lib/thread-groups'
@@ -26,20 +25,19 @@ import { artifactSummaries, type ArtifactSummary } from '@/lib/artifacts/store'
 import { runSummaryText } from '@/lib/issue-run-conversation'
 import { threadName } from '@/lib/issue-threads'
 import { SUBAGENT_FACTS_SQL, subagentFacts } from '@/lib/subagent-run-read'
-import { coordinatorChatState, coordinatorTurnStoppable } from './chat-state'
-import { compactChatMessage, summaryChatMessage } from './chat-projection'
+import { coordinatorChatState } from './chat-state'
+import { compactChatMessage } from './chat-projection'
 import { projectMessageDisplays } from './display-projection'
 import { coordinatorLeaseActive } from './lease'
 import { readPreferences } from '@/lib/preferences'
 import { scheduleChatResultSchema } from '@/lib/schedules/chat-result'
 import { tokenWorkspace } from '@/lib/tokens/principal'
-import { activeTaskWorkspaces } from '@/lib/task-workspace'
 import { ActionFailureError } from '@/lib/action-error'
 import type { TaskReviewSummary } from '../coding-workspace/task-review/projection'
 import { taskReviewSourceHint } from '../coding-workspace/task-review/summary-selection'
 import { nativePendingForChat } from '../eve/pending'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
-import { chatPrefix, chatReadObservation, chatVersion } from './chat-version-store'
+import { chatPrefix, chatVersion } from './chat-version-store'
 
 export {
   claimTriageAttempt,
@@ -210,41 +208,13 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
     const group = threadGroup({ id: row.id, status: row.status, issueId: task?.id ?? null, createdAt: row.createdAt.toISOString(), outcome: (row.outcome ?? null) as ThreadOutcome | null }, task ? { status: task.status, metadata: { pullRequests } } : undefined)
     sources[id] = { kind: 'run', id, agentName: row.agentName, harness: row.harness, status: row.status, outcome: row.outcome ?? null, stopReason: row.stopReason ?? null, group, issue,
       pullRequests,
-      // The full source and compact bot preview use the same authorized name, including a teammate's public harness.
+      // A teammate's bare projection supplies only the public harness name.
       title: titles.get(row.id) ?? null,
       name: titles.get(row.id) || threadName(prompts.get(row.id) ?? '', issue && row.agentId ? '' : row.agentName), summary: runSummaryText(row), steps: steps.get(row.id) ?? 0,
       createdAt: row.createdAt.toISOString(), finishedAt: row.finishedAt?.toISOString() ?? null,
       ...(facts.has(row.id) ? { subagent: facts.get(row.id)! } : {}) }
   }
   return sources
-}
-
-/**
- * What `namedCitations` writes for each cited task and thread: a task's title
- * and a thread's name, under the same visibility as `citationSources` and
- * nothing more (no identifiers, reports, steps or pull requests). The bot
- * list's preview line reads this on every poll.
- */
-async function citationNames(reader: IssueReader, texts: readonly string[]): Promise<Record<string, CitationName>> {
-  const { issueIds, runIds } = citedIds(texts)
-  const names: Record<string, CitationName> = {}
-  if (!issueIds.length && !runIds.length) return names
-  const visibility = await issueVisibility(reader)
-  const targets = await citationTargets(reader, runIds, visibility.workspaceIds)
-  const [tasks, runs] = await Promise.all([
-    issueIds.length ? db.select({ id: issues.id, title: issues.title }).from(issues)
-      .where(and(inArray(issues.id, issueIds), visibility.predicate)) : [],
-    // Loaded here: unit tests stub agent-runs with the names the store's other callers use.
-    runIds.length ? import('@/lib/agent-runs').then(runs => runs.visibleRunNames(reader, [...new Set(targets.values())])) : [],
-  ])
-  for (const task of tasks) names[task.id] = { kind: 'issue', title: task.title }
-  // A teammate's thread is named by its harness, as its bare projection (workspaceRunView) is.
-  const byId = new Map(runs.map(run => [run.id, run]))
-  for (const [id, target] of targets) {
-    const run = byId.get(target)
-    if (run) names[id] = { kind: 'run', name: run.own ? run.title || threadName(run.promptHead ?? '', run.hasIssue ? '' : run.agentName) : threadName('', run.harness) }
-  }
-  return names
 }
 
 /** The latest of the conversation for the chat, oldest first. */
@@ -341,76 +311,4 @@ export async function chatUpdate(userId: string, botId: string, continuation?: C
     }
   }
   return chatView(userId, CHAT_FIRST_PAGE, botId)
-}
-
-interface BotChatSummary {
-  unreadCount?: number
-  /** The latest reply or message, with cited threads and tasks written as their names; null before the first. */
-  line: string | null
-  at: string | null
-  /** The latest message's id: what 标为已读 acknowledges (POST /api/conversations/bot:<id>/read); absent before the first. */
-  messageId?: string
-  /** The person's own 置顶 / 通知 / 隐藏 for this chat (lib/chat-preferences.ts), when they changed one. */
-  pinned?: boolean
-  muted?: boolean
-  hidden?: boolean
-  pinOrder?: number | null
-  /** What the chat's 停止 can stop (`coordinatorTurnStoppable`): a turn, or input accepted and waiting for one. */
-  working: boolean
-}
-
-/** Each of the person's own bots' latest line and state, for the bot list (the Coordinator's comes with its chat). */
-export async function botChats(reader: IssueReader): Promise<Record<string, BotChatSummary>> {
-  return (await botChatSnapshot(reader)).items
-}
-
-/** The same summaries plus actual lease expiries that can change working
- * without another persistent write. This never renews a turn or wake lease. */
-export async function botChatSnapshot(reader: IssueReader) {
-  const userId = typeof reader === 'string' ? reader : reader.id
-  const workspaces = await activeTaskWorkspaces(reader)
-  const readableBots = workspaces.length ? await db.select({ id: bots.id }).from(bots).where(and(eq(bots.ownerId, userId), inArray(bots.workspaceId, workspaces.map(workspace => workspace.id)))) : []
-  if (!readableBots.length) return { items: {} as Record<string, BotChatSummary>, expiries: [] as Date[], observedAt: Date.now() }
-  const botIds = readableBots.map(bot => bot.id)
-  const latest = await db.selectDistinctOn([coordinatorMessages.botId], { id: coordinatorMessages.id, botId: coordinatorMessages.botId, nativePending: nativePendingForChat(userId, sql.raw('"coordinator_messages"."botId"')), message: summaryChatMessage, createdAt: coordinatorMessages.createdAt })
-    .from(coordinatorMessages).where(and(eq(coordinatorMessages.userId, userId), inArray(coordinatorMessages.botId, botIds), sql`${coordinatorMessages.message}->>'role' <> 'tool'`))
-    .orderBy(coordinatorMessages.botId, desc(coordinatorMessages.position))
-  const sessions = await db.select({ botId: coordinatorSessions.botId, leaseHolder: coordinatorSessions.leaseHolder, leaseUntil: coordinatorSessions.leaseUntil, lastError: coordinatorSessions.lastError }).from(coordinatorSessions).where(and(eq(coordinatorSessions.userId, userId), inArray(coordinatorSessions.botId, botIds)))
-  const waiting = await db.select({ botId: coordinatorEvents.botId, kind: coordinatorEvents.kind, tier: coordinatorEvents.tier, wakeAttempts: coordinatorEvents.wakeAttempts, wakeLeaseUntil: coordinatorEvents.wakeLeaseUntil, wakeLastError: coordinatorEvents.wakeLastError })
-    .from(coordinatorEvents).where(and(eq(coordinatorEvents.userId, userId), inArray(coordinatorEvents.botId, botIds), isNull(coordinatorEvents.deliveredAt)))
-  const now = new Date()
-  // The spinner is what the chat's 停止 can stop, input waiting for its turn included (`coordinatorTurnStoppable`).
-  const result: Record<string, BotChatSummary> = {}
-  const waitingByBot = Map.groupBy(waiting, event => event.botId)
-  for (const session of sessions) {
-    if (!session.botId) continue
-    result[session.botId] = { line: null, at: null, working: coordinatorTurnStoppable(session, waitingByBot.get(session.botId) ?? [], now) }
-    waitingByBot.delete(session.botId)
-  }
-  for (const [botId, events] of waitingByBot) {
-    if (botId) result[botId] = { line: null, at: null, working: coordinatorTurnStoppable(undefined, events, now) }
-  }
-  for (const row of latest) if (row.botId && row.nativePending) result[row.botId] = { line: null, at: null, working: true }
-  const projected = await projectMessageDisplays(db, userId, latest)
-  const lines = projected.flatMap(row => {
-    if (!row.botId) return []
-    const [item] = chatItems([{ position: 0, message: row.message as unknown as ModelMessage, createdAt: row.createdAt }])
-    // A failed welcome is no message from the Bot: no preview line and no time to count as unread.
-    if (item?.welcome) return []
-    // An event's stored text is the model's (English, ids): the preview leaves it out (C1).
-    return [{ botId: row.botId, messageId: row.id, text: item?.from === 'event' ? null : item?.text || null, from: item?.from, at: row.createdAt.toISOString() }]
-  })
-  // A reply cites threads and tasks by id; the preview names them as the chat's chips do (R-15).
-  const sources = await citationNames(reader, lines.flatMap(line => line.from === 'coordinator' && line.text ? [line.text] : []))
-  for (const line of lines) {
-    const text = line.text && line.from === 'coordinator' ? namedCitations(line.text, sources) : line.text
-    result[line.botId] = { ...(result[line.botId] ?? { working: false }), line: text || null, at: line.at, messageId: line.messageId }
-  }
-  // The unread counts and, in the same read, the person's own 置顶 / 通知 / 隐藏 (lib/chat-preferences.ts writes them and pushes this list).
-  const { counts, preferences } = await botReadState(pool, userId, botIds)
-  for (const [botId, count] of counts) {
-    if (count) result[botId] = { ...(result[botId] ?? { line: null, at: null, working: false }), unreadCount: count }
-  }
-  for (const [botId, preference] of preferences) result[botId] = { ...(result[botId] ?? { line: null, at: null, working: false }), ...preference }
-  return { items: result, ...chatReadObservation(sessions, waiting, now) }
 }

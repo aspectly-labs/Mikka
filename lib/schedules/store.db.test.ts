@@ -303,8 +303,6 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     const coordinator=await import('@/tests/support/legacy-coordinator-store')
     const chat=await request.run(()=>coordinator.chatView(owner,200,botId))
     assert.equal(chat.items.find(item=>item.id===occurrence.operation_id)?.text,'Legacy useful reminder')
-    const previews=await request.run(()=>coordinator.botChats(owner))
-    assert.equal(previews[botId].line,'Legacy useful reminder')
     assert.deepEqual((await pool.query('SELECT message FROM coordinator_messages WHERE id=$1',[occurrence.operation_id])).rows[0].message,old,'read projection preserves the original receipt')
     const plainId=randomUUID()
     await pool.query(`INSERT INTO coordinator_messages(id,"userId","botId",position,message) SELECT $1,$2,$3,coalesce(max(position),0)+1,$4 FROM coordinator_messages WHERE "userId"=$2 AND "botId"=$3`,[plainId,owner,botId,old])
@@ -458,8 +456,6 @@ test('actual PostgreSQL schedules: lifecycle, concurrent due work, authority and
     const dueView=await request.run(()=>coordinator.chatView(owner,200,botId))
     assert.ok(dueView.items.some(item=>item.from==='event'&&item.line?.kind==='scheduleDue'))
     assert.ok(!dueView.items.some(item=>item.text.includes('[Scheduled read-only task]')||item.text.includes('Use only the available')),'display never serializes the execution body')
-    const duePreview=(await request.run(()=>coordinator.botChats(owner)))[botId]
-    assert.equal(duePreview.line,null,'the bot list uses the same audience projection')
     for (const page of [await request.run(()=>coordinator.chatView(owner,200,botId,{through:dueView.cursor})),await request.run(()=>coordinator.chatUpdate(owner,botId,dueView.continuation))]) {
       assert.ok(!page.items.some(item=>item.text.includes('Use only the available')),'history and delta retain the same audience boundary')
     }

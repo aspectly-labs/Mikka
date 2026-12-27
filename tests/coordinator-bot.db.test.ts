@@ -1129,7 +1129,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     } finally { await pool.query('DELETE FROM workspace_app_policies WHERE "workspaceId"=$1', [workspaceId]) }
   })
 
-  await t.test('the bot list (left column and mobile home) has that workspace\'s own Coordinator once, as the Coordinator', async () => {
+  await t.test('the bot list has that workspace\'s own Coordinator once, as the Coordinator', async () => {
     const p = await person('bot-list')
     // A bot the person named "Coordinator" themselves stays an ordinary bot.
     const theirs = await seedBot(pool, p.workspaceId, p.id, 'Coordinator')
@@ -1142,11 +1142,11 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const there = await bots.listOwnerBots(p.id, team.id)
     assert.deepEqual(there.map(bot => bot.id), [teamBot])
     assert.deepEqual((await bots.listOwnerBots(p.id, team.id)).map(bot => bot.id), [teamBot], 'stable across reads')
-    // Its chat summary is under the same id, so the list draws one entry from it.
+    // Reading the listed Bot opens its own transcript in this workspace.
     await pool.query(`INSERT INTO coordinator_messages (id,"userId","botId",position,message) VALUES ($1,$2,$3,1,'{"role":"assistant","content":"Morning"}')`, [randomUUID(), p.id, botId])
-    const summaries = await store.botChats(p.id)
-    assert.deepEqual(Object.keys(summaries), [botId])
-    assert.equal(summaries[botId].line, 'Morning')
+    const chat = await store.chatUpdate(p.id, here[0].id)
+    assert.deepEqual(chat.items.map(item => item.text), ['Morning'])
+    assert.deepEqual((await store.chatUpdate(p.id, there[0].id)).items, [])
   })
 
   await t.test('one Coordinator per workspace; work with no workspace goes to the personal one, never the oldest', async () => {

@@ -149,7 +149,7 @@ test('host settlement receipts preserve product publication across native RPC re
     })
     await t.test('native admission stays pending until its own root projection, including queued and quiet turns',async()=>{
       const {markEventAccepted}=await import('./submission')
-      const {chatView,chatVersion,botChatSnapshot}=await import('../coordinator/store')
+      const {chatView,chatVersion}=await import('../coordinator/store')
       const {chatFailure}=await import('../chat-failure')
       const {eveStreamId}=await import('./projection')
       const sessionId=await nativeSession(),sources=[randomUUID(),randomUUID(),randomUUID()]
@@ -166,7 +166,6 @@ test('host settlement receipts preserve product publication across native RPC re
       assert.equal(chat.working,true,'a durably admitted message is not a failed legacy wake')
       assert.equal(chatFailure(chat),null)
       assert.equal((await chatVersion(ownerId,200,botId)).working,true)
-      assert.equal((await botChatSnapshot(ownerId)).items[botId].working,true)
       await publish(1);await bind(0)
       await finishEveTurn(scope,{sessionId,turnId:'queued_0',outcome:'completed',messages:[{role:'assistant',content:'First native reply',mikkaStreamId:eveStreamId(sessionId,'queued_0')}]})
       assert.equal((await chatView(ownerId,200,botId)).working,true,'a later queued input remains native work after the earlier reply')
