@@ -687,8 +687,10 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
 
   await t.test('changing the preferred Agent only locks and writes the scoped setting', async t => {
     const scope = await person('order-preferred-query')
-    const { Client } = await import('pg')
-    const traced = t.mock.method(Client.prototype, 'query')
+    // Observe the actual checkout, including a client wrapped for commit effects.
+    const trace = (client: import('pg').PoolClient) => t.mock.method(client, 'query')
+    let traced!: ReturnType<typeof trace>
+    pool.once('acquire', client => { traced = trace(client) })
     await order.changeOrder(pool, scope, { kind: 'preferred', harness: 'codex' })
     const statements = traced.mock.calls.map(call => call.arguments[0])
     traced.mock.restore()
