@@ -181,7 +181,7 @@ test('an untouched list keeps each Agent\'s default order over connected models,
     await subscribe(p, 'claude', ['fx-sonnet', 'fx-opus'])
     await subscribe(p, 'codex', ['fx-codex-top', 'fx-codex-mini'])
     const prefix = defaultOrderByAgent(await order.orderCandidates(pool, p)).map(item => `${item.harness}:${item.model}`)
-    assert.deepEqual(prefix, ['claude_code:fx-opus', 'codex:fx-codex-top'])
+    assert.deepEqual(prefix, ['claude_code:fx-sonnet', 'codex:fx-codex-top'])
     // Decision 2026-11-15-1630: no lighter models are added for automatic routing.
     const expected = prefix
     const stored = await order.readOrder(pool, p)
@@ -190,10 +190,10 @@ test('an untouched list keeps each Agent\'s default order over connected models,
     const lines = (await promptList(p)).split('\n').slice(1)
     assert.deepEqual(lines.map(line => line.replace(/^\d+\. \S+(?: \S+)? \((\w+)\) (\S+) .*$/, '$1:$2')),
       displayModelOrder(stored.entries, stored.preferredHarness).map(entry => `${entry.harness}:${entry.model}`))
-    // The credential’s first model runs even when the local report only lists Sonnet.
-    const mac = await computer(p.ownerId, 'Mac', [{ harness: 'claude_code', installed: true, subscriptionBroker: true, models: ['fx-sonnet'] }, { harness: 'codex', installed: true, subscriptionBroker: true, models: ['fx-codex-top'] }])
+    // The credential’s first model runs even when the local report only lists Opus.
+    const mac = await computer(p.ownerId, 'Mac', [{ harness: 'claude_code', installed: true, subscriptionBroker: true, models: ['fx-opus'] }, { harness: 'codex', installed: true, subscriptionBroker: true, models: ['fx-codex-top'] }])
     const target = await resolveModelDispatch(pool, p)
-    assert.deepEqual(target.kind === 'device' && [target.deviceId, target.model], [mac, 'fx-opus'])
+    assert.deepEqual(target.kind === 'device' && [target.deviceId, target.model], [mac, 'fx-sonnet'])
   })
 
   await t.test('nothing connected: the list is empty and dispatch refuses with noModels', async () => {
