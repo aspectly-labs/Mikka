@@ -2,15 +2,29 @@ import assert from 'node:assert/strict'
 import type { Pool } from 'pg'
 import { observePoolCommits } from '../../lib/db/commit-effects'
 
-/** A single-process PG suite owns and validates its target before calling this.
- * Point the real canonical Workspace executor at that same isolated database /
- * schema. No query, connection method or authorization result is replaced. */
-export async function bindFixtureWorkspaceDatabase(source: Pool) {
+function fixtureTarget(source: Pool) {
   const connectionString = source.options.connectionString
   assert.ok(connectionString, 'the fixture must explicitly own its database target')
   const target = new URL(connectionString)
   assert.ok(['postgres:', 'postgresql:'].includes(target.protocol)
-    && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname), 'fixture workspace target must be loopback')
+    && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname), 'fixture database target must be loopback')
+  return target
+}
+
+export async function withFixtureAppDatabase<T>(source: Pool, work: () => Promise<T>) {
+  const target = fixtureTarget(source)
+  if (source.options.options) target.searchParams.set('options', source.options.options)
+  const { createRequestDatabaseScope } = await import('../../lib/db/request-scope')
+  const scope = createRequestDatabaseScope(target.href)
+  try { return await scope.run(work) }
+  finally { await scope.close() }
+}
+
+/** A single-process PG suite owns and validates its target before calling this.
+ * Point the real canonical Workspace executor at that same isolated database /
+ * schema. No query, connection method or authorization result is replaced. */
+export async function bindFixtureWorkspaceDatabase(source: Pool) {
+  const connectionString = fixtureTarget(source).href
   observePoolCommits(source)
   const { workspacePool } = await import('../../lib/workspace-db')
   assert.equal(workspacePool.totalCount, 0, 'configure the Workspace pool before its first connection')
@@ -58,9 +72,7 @@ export async function createFixtureWorkspaceTables(pool: Pick<Pool, 'query'>) {
 /** The same, for the app database executor (`@/lib/db`): a fixture that keeps
  * every table in one isolated schema reads app tables (e.g. `bots`) there too. */
 export async function bindFixtureAppDatabase(source: Pool) {
-  const connectionString = source.options.connectionString
-  assert.ok(connectionString, 'the fixture must explicitly own its database target')
-  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(new URL(connectionString).hostname), 'fixture app target must be loopback')
+  const connectionString = fixtureTarget(source).href
   const { currentDatabasePool } = await import('../../lib/db/request-scope')
   const appPool = currentDatabasePool()
   assert.equal(appPool.totalCount, 0, 'configure the app pool before its first connection')
