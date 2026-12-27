@@ -439,10 +439,10 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
   }
   async function cacheNamespace(token: string, workspaceId: string) {
     const { getApiSession } = await import('../api-auth')
-    const { authorizedCacheWorkspace } = await import('../swr/cache-scope')
+    const { authorizedBootstrapScopes } = await import('../swr/cache-scope')
     const active = await getApiSession({ headers: new Headers({ authorization: `Bearer ${token}` }), query: { disableCookieCache: true } })
     assert.ok(active)
-    return authorizedCacheWorkspace({ id: active.user.id, [enterprisePrincipal]: { kind: 'session', sessionId: active.session.id } }, workspaceId)
+    return (await authorizedBootstrapScopes({ id: active.user.id, [enterprisePrincipal]: { kind: 'session', sessionId: active.session.id } }, workspaceId)).cacheWorkspace
   }
   async function phoneFixture(context: TestContext, workspaceId: string) {
     type Push = { to: string; title: string; body: string; data: { userId: string; botId: string; workspaceId?: string; issueId?: string; runId?: string } }

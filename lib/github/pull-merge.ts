@@ -77,14 +77,13 @@ export async function mergePullRequest(
     } catch (error) {
       // The answer can be lost after GitHub merged (a timeout, a reset): read the PR once more
       // before calling it a failure. Only this head merged counts as this merge.
-      const after = await deps.github
-        .pullRequest(token, repo, input.number)
-        .catch(() => {
-          // boundary-fallback: post-timeout merge confirmation read may also fail; fall through to rethrow the original merge error
-          return null;
-        });
-      if (after?.merged && after.headSha.toLowerCase() === input.expectedHeadSha)
-        return { kind: "merged", mergeCommitSha: after.mergeCommitSha };
+      try {
+        const after = await deps.github.pullRequest(token, repo, input.number);
+        if (after.merged && after.headSha.toLowerCase() === input.expectedHeadSha)
+          return { kind: "merged", mergeCommitSha: after.mergeCommitSha };
+      } catch {
+        throw error;
+      }
       throw error;
     }
     return merged.merged
