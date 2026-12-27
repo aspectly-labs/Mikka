@@ -12,6 +12,7 @@ import { acquireProfileMembership, profileView, readProfileRow, readProfileRows,
 import { agentProfileSkillAvailability, agentProfileSkillCatalog, agentProfileSkillSource } from './agent-profile-skills'
 import { resolveProfileMark, type ProfileMarkValue } from './agent-profile-mark'
 import type { PublicAgentProfile } from './agent-profile-decision'
+import { writeTransaction } from '@/lib/operations/write-transaction'
 
 export * from './agent-profile-definition'
 export { AgentProfileStore } from './agent-profile-store'
@@ -252,10 +253,7 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
       instructions: agentProfileInstructions(definition, skills), targetEntry: target.entry, contentOnly: true,
     }
   } else if (target.kind !== 'none') agentProfile = builtinAgentProfileSelection(scope, target.entry)
-  const client = deps.transaction ?? await pool.connect()
-  let member: ProfileMembership | undefined
-  try {
-    if (!deps.transaction) await client.query('BEGIN')
+  const admit = async (client: PoolClient) => {
     if (agentProfile) await assertProfileTarget(client, scope, agentProfile)
     if (target.kind === 'device' && target.entry.source.kind === 'subscription') target = { ...target, subscriptionBindingId: await bindAgentToConnection(client, scope, target.agentId, target.entry.harness, target.entry.source.connectionId, target.entry.model) }
     // Finish shared-source authorization before taking the Profile lock.
@@ -263,19 +261,8 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
     // fresh membership checks both pass.
     if (agentProfile) await assertProfileSelection(client, scope, agentProfile)
     if (deps.transaction) (await import('./transaction')).registerFactoryProfile(client, scope, agentProfile)
-    else {
-      member = await membership(scope)
-      await member.check(client)
-      await client.query('COMMIT')
-    }
     return { target, ...(agentProfile ? { agentProfile } : {}), selectionMode }
-  } catch (error) {
-    if (!deps.transaction) {
-      await client.query('ROLLBACK').catch(() => {
-        // boundary-fallback: preserve original transaction error if PostgreSQL ROLLBACK fails on a broken connection
-      })
-    }
-    throw error
   }
-  finally { if (!deps.transaction) { await member?.close(); client.release() } }
+  if (deps.transaction) return admit(deps.transaction)
+  return writeTransaction(pool, admit, { guard: () => membership(scope) })
 }

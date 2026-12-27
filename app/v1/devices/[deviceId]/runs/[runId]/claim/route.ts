@@ -29,7 +29,7 @@ import { readCliRunPolicy } from '@/lib/agent-tool-approval/policy-store'
 import { assertLiteLLMModelTransport, assertUnmanagedModelTransport, assertSubscriptionModelTransport } from '@/lib/model-admission/runtime'
 import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { liteLLMBaseUrl } from '@/lib/model-gateway/litellm-client'
-import { db, pool } from '@/lib/db'
+import { db, pool, withDatabaseClient } from '@/lib/db'
 import { readThreadRootRunId } from '@/lib/threads/read'
 import { captureDatabaseQuery } from '@/lib/db/commit-effects'
 import { McpValidationError, PluginError, type McpAuthority } from '@/lib/plugins/contracts'
@@ -118,10 +118,12 @@ type ClaimFenceArgs = {
 
 const PRIVATE_NO_STORE = { 'cache-control': 'private, no-store' }
 
-async function daemonUpgradeError(error: string, includeMinVersion = true) {
+async function daemonUpgradeError(error: string, opts: { fail?: { caller: ClaimCaller; deviceId: string; runId: string }; protocolVersion?: boolean; minVersion?: boolean } = {}) {
+  if (opts.fail) await failRunForDaemonUpgrade(opts.fail.runId, opts.fail.deviceId, opts.fail.caller.userId)
   return RouteResponse.json({
-    error, code: 'daemonUpgradeRequired', protocolVersion: DAEMON_PROTOCOL_VERSION,
-    ...(includeMinVersion ? { minVersion: MIN_DAEMON_VERSION } : {}), daemonVersions: await daemonVersions(),
+    error, code: 'daemonUpgradeRequired',
+    ...(opts.protocolVersion === false ? {} : { protocolVersion: DAEMON_PROTOCOL_VERSION }),
+    ...(opts.minVersion === false ? {} : { minVersion: MIN_DAEMON_VERSION }), daemonVersions: await daemonVersions(),
   }, { status: 409 })
 }
 
@@ -146,10 +148,14 @@ async function rejectProfile(caller: ClaimCaller, deviceId: string, runId: strin
   return RouteResponse.json({ error: summary, code: 'agentProfileUnavailable' }, { status: 409 })
 }
 
-async function rejectPublication(caller: ClaimCaller, runId: string, error: PublicationError) {
+async function completeRejectedClaim(caller: ClaimCaller, runId: string, stopReason: 'error' | 'blocked', summary: string, opts: { scopeDevice?: boolean; wake?: boolean } = {}) {
   const { persistRunCompletion } = await import('@/lib/run-publications')
-  await persistRunCompletion(caller.userId, runId, { stopReason: 'error', report: { summary: error.message, filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null } })
-  afterJob('after:coordinator-wake', async () => { const { wakeCoordinator } = await import('@/lib/coordinator/wake'); await wakeCoordinator(caller.userId) })
+  await persistRunCompletion(caller.userId, runId, { stopReason, report: { summary, filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null } }, opts.scopeDevice ? caller.scopeDeviceId : undefined)
+  if (opts.wake) afterJob('after:coordinator-wake', async () => { const { wakeCoordinator } = await import('@/lib/coordinator/wake'); await wakeCoordinator(caller.userId) })
+}
+
+async function rejectPublication(caller: ClaimCaller, runId: string, error: PublicationError) {
+  await completeRejectedClaim(caller, runId, 'error', error.message, { wake: true })
   return RouteResponse.json({ error: error.message, code: error.code }, { status: 409 })
 }
 
@@ -168,10 +174,8 @@ async function authenticateClaimDevice(request: Request, deviceId: string, runId
   if (caller.scopeDeviceId && caller.scopeDeviceId !== deviceId) return { ok: false as const, response: RouteResponse.json({ error: 'Unknown device.' }, { status: 404 }) }
   const device = await ownedDeviceWithReport(deviceId, caller.userId)
   if (!device) return { ok: false as const, response: RouteResponse.json({ error: 'Unknown device.' }, { status: 404 }) }
-  if ((device.kind === 'local' && (device.protocolVersion ?? 0) < DAEMON_PROTOCOL_VERSION) || daemonTooOld(device)) {
-    await failRunForDaemonUpgrade(runId, deviceId, caller.userId)
-    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before starting this thread.') }
-  }
+  if ((device.kind === 'local' && (device.protocolVersion ?? 0) < DAEMON_PROTOCOL_VERSION) || daemonTooOld(device))
+    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before starting this thread.', { fail: { caller, deviceId, runId } }) }
   if (!device.enabled) return { ok: false as const, response: RouteResponse.json({ error: 'Scheduling is off for this device.' }, { status: 409 }) }
   // A run is leased for as long as the session that claims it (decision 2026-11-17-2215); beforeClaim checks again under row lock.
   if (!isDeviceOnline(device)) return { ok: false as const, response: RouteResponse.json({ error: 'Open the device session before claiming.', code: 'deviceSessionRequired' }, { status: 409 }) }
@@ -189,21 +193,16 @@ async function admitQueuedRun(request: Request, caller: ClaimCaller, device: Cla
     || goal.data.priorUsage && (!run.continuesRunId || (goal.data.tokenBudget !== null && goal.data.priorUsage.tokensUsed >= goal.data.tokenBudget)))) {
     return { ok: false as const, response: RouteResponse.json({ error: 'Goal admission does not match this run.', code: 'runInvalid' }, { status: 409 }) }
   }
-  if (goal && (request.headers.get(CODEX_GOAL_HEADER) !== '1' || (goal.success && goal.data.priorUsage && request.headers.get(CODEX_GOAL_RESUME_HEADER) !== '1'))) {
+  if (goal && (request.headers.get(CODEX_GOAL_HEADER) !== '1' || (goal.success && goal.data.priorUsage && request.headers.get(CODEX_GOAL_RESUME_HEADER) !== '1')))
     return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before running a Goal.') }
-  }
-  const frozenControl = definition?.followUpControl
+  const frozenControl = definition?.followUpControl, fail = { caller, deviceId, runId }
   const claudeGoal = isClaudeGoalControl(definition?.harness, frozenControl)
-  if (claudeGoal && (device.kind !== 'local' || !acceptsClaudeGoal(device) || request.headers.get(CLAUDE_GOAL_HEADER) !== '1')) {
-    await failRunForDaemonUpgrade(runId, deviceId, caller.userId)
-    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before running a Goal.') }
-  }
+  if (claudeGoal && (device.kind !== 'local' || !acceptsClaudeGoal(device) || request.headers.get(CLAUDE_GOAL_HEADER) !== '1'))
+    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before running a Goal.', { fail }) }
   const taskMcpVersion = request.headers.get(TASK_MCP_HEADER), previewToolFilters = taskMcpVersion === '2'
   const mcpToolFilters = previewToolFilters || request.headers.get(TASK_MCP_TOOL_FILTER_HEADER) === '1'
-  if (run.agentDefinition?.customMcp?.servers.length && taskMcpVersion !== TASK_MCP_VERSION && !previewToolFilters) {
-    await failRunForDaemonUpgrade(runId, deviceId, caller.userId)
-    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before using native MCP servers.') }
-  }
+  if (run.agentDefinition?.customMcp?.servers.length && taskMcpVersion !== TASK_MCP_VERSION && !previewToolFilters)
+    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before using native MCP servers.', { fail }) }
   const [agent] = await db.select().from(agents).where(eq(agents.id, run.agentId)).limit(1)
   const [repo] = run.deviceRepoId ? await db.select().from(deviceRepos).where(eq(deviceRepos.id, run.deviceRepoId)).limit(1) : []
   if ((agent && agent.userId !== caller.userId) || (repo && (repo.userId !== caller.userId || repo.deviceId !== deviceId)))
@@ -218,10 +217,8 @@ async function admitQueuedRun(request: Request, caller: ClaimCaller, device: Cla
     await afterRunEnded(caller.userId, runId)
     return { ok: false as const, response: RouteResponse.json({ error: 'Run is missing its agent, repository or issue.' }, { status: 409 }) }
   }
-  if (standalone && request.headers.get(STANDALONE_THREAD_HEADER) !== '1') {
-    await failRunForDaemonUpgrade(runId, deviceId, caller.userId)
-    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before starting this thread.') }
-  }
+  if (standalone && request.headers.get(STANDALONE_THREAD_HEADER) !== '1')
+    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before starting this thread.', { fail }) }
   const isolated = standalone && !repo.remoteUrl && !repo.localPath && repo.repoPath === `thread:${run.threadId}`
   if ((standalone && !repo.remoteUrl && !isolated) ||
     (device.kind === 'local' && !isolated && !repositoryBindingMatches(repo.repoPath, repo.remoteUrl, { allowFile: daemonTestMode(runtimeEnv()) })))
@@ -258,7 +255,7 @@ async function admitTaskAndRetryRecovery(request: Request, caller: ClaimCaller, 
   const claimIssue = issueId ? await issueForUser(caller.userId, issueId) : null
   if (issueId && !claimIssue) return { ok: false as const, response: await rejectPublication(caller, runId, new PublicationError('issue_unavailable')) }
   const threadScopeRunId = run.threadId && await readThreadRootRunId(pool, caller.userId, runId)
-  if (!threadScopeRunId || !run.workspaceId || (claimIssue && (claimIssue.ownershipState !== 'bound' || claimIssue.workspaceId !== run.workspaceId))
+  if (!threadScopeRunId || (claimIssue && (claimIssue.ownershipState !== 'bound' || claimIssue.workspaceId !== run.workspaceId))
     || caller.scopeWorkspaceId && caller.scopeWorkspaceId !== run.workspaceId
     || run.agentDefinition?.executionIdentity !== undefined && run.agentDefinition.executionIdentity?.workspaceId !== run.workspaceId)
     return { ok: false as const, response: RouteResponse.json({ error: 'Run ownership unavailable.' }, { status: 409 }) }
@@ -270,9 +267,7 @@ async function admitTaskAndRetryRecovery(request: Request, caller: ClaimCaller, 
   const { recoveryError, sameWorkspace } = retry
   const requireWorktreeContinuation = Boolean(recoveryError && sameWorkspace && request.headers.get(RECOVERY_WORKTREE_HEADER) === '1')
   if (recoveryError && !requireWorktreeContinuation) {
-    const { persistRunCompletion } = await import('@/lib/run-publications')
-    await persistRunCompletion(caller.userId, runId, { stopReason: 'blocked', report: { summary: recoveryError, filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null } }, caller.scopeDeviceId)
-    afterJob('after:coordinator-wake', async () => { const { wakeCoordinator } = await import('@/lib/coordinator/wake'); await wakeCoordinator(caller.userId) })
+    await completeRejectedClaim(caller, runId, 'blocked', recoveryError, { scopeDevice: true, wake: true })
     return { ok: false as const, response: RouteResponse.json({ error: recoveryError, code: 'checkpointRecoveryUnavailable' }, { status: 409 }) }
   }
   return { ok: true as const, ...retry, requireWorktreeContinuation, threadScopeRunId }
@@ -289,10 +284,12 @@ async function resolveSubscriptionAndPolicy(request: Request, caller: ClaimCalle
   const pinned = run.agentDefinition?.subscription
   let subscription: ClaimSubscription
   try {
+    // The run owner's own subscription only (decision 2026-11-17: a subscription serves its owner only).
     subscription = deploymentSwitch('byos')
       ? run.agentDefinition && !pinned ? null : device.kind === 'cloud'
         ? await nativeRunBinding(pool, caller.userId, agent.id, harness, caller.scopeWorkspaceId, pinned?.bindingId)
-        : pinned ? await nativeRunBinding(pool, caller.userId, agent.id, harness, undefined, pinned.bindingId) : await localRunBinding(caller.userId, agent.id, harness)
+        : pinned ? await nativeRunBinding(pool, caller.userId, agent.id, harness, undefined, pinned.bindingId)
+          : await subscriptionRuntime().repository.nativeBinding(caller.userId, agent.id, harness)
       : null
   } catch { return { ok: false as const, response: RouteResponse.json({ error: 'Subscription unavailable.' }, { status: 409 }) } }
   if (pinned && (!subscription || subscription.id !== pinned.bindingId || subscription.modelId !== pinned.modelId || subscription.route !== pinned.route || subscription.consumerId !== agent.id))
@@ -302,14 +299,12 @@ async function resolveSubscriptionAndPolicy(request: Request, caller: ClaimCalle
       const info = device.harnesses.find(info => info.harness === harness)
       const detail = subscriptionPreflightSchema.safeParse(info?.subscriptionPreflight).data ?? (!info?.installed ? 'cli_missing' : 'adapter_start_failed')
       await failQueuedSubscriptionRuntime(run.id, deviceId, caller.userId, { harness, bindingId: subscription.id })
-      return { ok: false as const, response: RouteResponse.json({ error: messages.RunErrors.subscription_local_runtime_unavailable[detail ?? 'default'], code: 'subscription_local_runtime_unavailable', ...(detail ? { detail } : {}) }, { status: 409 }) }
+      return { ok: false as const, response: RouteResponse.json({ error: messages.RunErrors.subscription_local_runtime_unavailable[detail], code: 'subscription_local_runtime_unavailable', detail }, { status: 409 }) }
     }
     return { ok: false as const, response: RouteResponse.json({ error: 'Subscription requires a broker-enabled hosted runner.' }, { status: 409 }) }
   }
-  if (subscription && (!receivesRunCredentials || request.headers.get(SUBSCRIPTION_GATEWAY_HEADER) !== '1')) {
-    await failRunForDaemonUpgrade(run.id, deviceId, caller.userId)
-    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before starting this thread.', false) }
-  }
+  if (subscription && (!receivesRunCredentials || request.headers.get(SUBSCRIPTION_GATEWAY_HEADER) !== '1'))
+    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before starting this thread.', { fail: { caller, deviceId, runId: run.id }, minVersion: false }) }
   if (device.kind === 'local' && ((!repo.remoteUrl && !isolated) || !localExecutionHarnesses(device.harnesses).includes(harness)))
     return { ok: false as const, response: RouteResponse.json({ error: 'Repository or execution harness unavailable.' }, { status: 409 }) }
   if ((harness === 'codex' || harness === 'claude_code') && !device.harnesses.some(info => info.harness === harness && info.installed && info.toolApproval === true))
@@ -320,7 +315,7 @@ async function resolveSubscriptionAndPolicy(request: Request, caller: ClaimCalle
     && device.kind === 'local' && requestUrl.origin === resolveAppOrigin(runtimeEnv())
   if ((frozenKey || frozenCredits) && (subscription || pinned)) return { ok: false as const, response: RouteResponse.json({ error: 'Run credential unavailable.' }, { status: 409 }) }
   if ((frozenKey || frozenCredits) && (request.headers.get(MODEL_CREDENTIAL_HEADER) !== '1' || loopbackGateway && request.headers.get(MODEL_GATEWAY_LOOPBACK_HEADER) !== '1'))
-    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before starting this thread.', false) }
+    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before starting this thread.', { minVersion: false }) }
   const policyResult = await loadPolicyAndDistribution(request, caller, deviceId, run, subscription)
   if (!policyResult.ok) return policyResult
   return { ok: true as const, supportsSkillArtifacts, supportsTeamSkills, receivesRunCredentials, subscription, loopbackGateway, cliPolicy: policyResult.cliPolicy, distribution: policyResult.distribution }
@@ -343,7 +338,7 @@ async function loadPolicyAndDistribution(request: Request, caller: ClaimCaller, 
     }
   } catch (error) { return { ok: false as const, response: RouteResponse.json({ error: error instanceof ModelAdmissionError ? error.code : 'Agent policy unavailable.' }, { status: 409 }) } }
   const snapshotCapability = request.headers.get(POLICY_SNAPSHOT_HEADER)
-  if ((snapshotCapability !== null && snapshotCapability !== POLICY_SNAPSHOT_VERSION) || (cliPolicy.policySnapshotRequired && snapshotCapability !== POLICY_SNAPSHOT_VERSION))
+  if (snapshotCapability !== POLICY_SNAPSHOT_VERSION && (snapshotCapability !== null || cliPolicy.policySnapshotRequired))
     return { ok: false as const, response: RouteResponse.json({ error: 'Signed policy consumer required.', code: 'policyConsumerUpgradeRequired' }, { status: 409 }) }
   let distribution: ReturnType<typeof policyDistributionContext> | undefined
   if (snapshotCapability === POLICY_SNAPSHOT_VERSION) {
@@ -361,10 +356,8 @@ async function resolveTaskSecretsAndMcp(request: Request, caller: ClaimCaller, d
       ? await environmentSecretInjection(taskWorkspaceId, taskRepository, projectEnvironment, env, run.userId, threadScopeRunId)
       : await taskSecretInjection(taskWorkspaceId, taskRepository, env, undefined, run.userId, threadScopeRunId)
   } catch { return { ok: false as const, response: RouteResponse.json({ code: 'task_secret_unavailable', detail: 'configuration' }, { status: 409 }) } }
-  if ((taskInjection.protectedSecrets.length || taskInjection.unavailable.length) && request.headers.get(TASK_SECRETS_HEADER) !== TASK_SECRETS_VERSION) {
-    await failRunForDaemonUpgrade(run.id, deviceId, caller.userId)
-    return { ok: false as const, response: RouteResponse.json({ error: 'Upgrade the Mikka daemon before using protected task Secrets.', code: 'daemonUpgradeRequired', daemonVersions: await daemonVersions() }, { status: 409 }) }
-  }
+  if ((taskInjection.protectedSecrets.length || taskInjection.unavailable.length) && request.headers.get(TASK_SECRETS_HEADER) !== TASK_SECRETS_VERSION)
+    return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before using protected task Secrets.', { fail: { caller, deviceId, runId: run.id }, protocolVersion: false, minVersion: false }) }
   let servers: TaskMcpServer[] = [], mcpAuthority: McpAuthority | undefined
   if (run.agentDefinition?.customMcp && ['claude_code', 'codex', 'cursor'].includes(harness)) {
     try {
@@ -379,10 +372,8 @@ async function resolveTaskSecretsAndMcp(request: Request, caller: ClaimCaller, d
       return { ok: false as const, response: RouteResponse.json({ error: 'MCP configuration unavailable.', code: 'mcpUnavailable' }, { status: 409 }) }
     }
     const compatible = taskMcpForDaemon(servers, mcpToolFilters)
-    if (compatible.length !== servers.length) {
-      await failRunForDaemonUpgrade(run.id, deviceId, caller.userId)
-      return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before using MCP tool filters.') }
-    }
+    if (compatible.length !== servers.length)
+      return { ok: false as const, response: await daemonUpgradeError('Upgrade the Mikka daemon before using MCP tool filters.', { fail: { caller, deviceId, runId: run.id } }) }
     servers = compatible
   }
   return { ok: true as const, taskInjection, servers, mcpAuthority }
@@ -393,9 +384,7 @@ async function openRunModelCredential(requestUrl: string, caller: ClaimCaller, r
   if (!frozenKey && !frozenCredits) return { ok: true }
   const [{ validateRunApiKey }, { WorkspaceError }] = await Promise.all([import('@/lib/model-api-keys'), import('@/lib/workspace-error')])
   const refuse = async (health?: import('@/lib/model-route-rejection').ModelRouteHealth) => {
-    const { persistRunCompletion } = await import('@/lib/run-publications')
-    await persistRunCompletion(caller.userId, run.id, { stopReason: 'blocked', report: { summary: 'API key unavailable.', filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null } }, caller.scopeDeviceId)
-    afterJob('after:coordinator-wake', async () => { const { wakeCoordinator } = await import('@/lib/coordinator/wake'); await wakeCoordinator(caller.userId) })
+    await completeRejectedClaim(caller, run.id, 'blocked', 'API key unavailable.', { scopeDevice: true, wake: true })
     return { ok: false as const, response: RouteResponse.json({ error: 'API key unavailable.', code: 'apiKeyUnavailable', ...(health ? { health } : {}) }, { status: 409 }) }
   }
   if (harness !== 'claude_code' && harness !== 'codex') return refuse()
@@ -458,7 +447,7 @@ async function acquireRunLease(ctx: ClaimProjectContext, policy: ClaimPolicy, pr
       const source = await tx.query(`SELECT 1 FROM thread_machines WHERE "runId"=$1 AND "deviceId"=$2 AND "ownerId"=$3 AND "workspaceId"=$4 AND "environmentSnapshotId" IS NOT NULL`, [runId, deviceId, caller.userId, run.workspaceId])
       fromEnvironmentSnapshot = Boolean(source.rowCount)
     }
-    if (factoryClaim.preserveQuestionWorktree === true) factoryToken = await (await import('@/lib/db')).withDatabaseClient(tx, () => issueRunToken(run))
+    if (factoryClaim.preserveQuestionWorktree === true) factoryToken = await withDatabaseClient(tx, () => issueRunToken(run))
   }
   let publication: ClaimPublication | null = null
   if (issueId && githubWriteAllowed && !run.agentDefinition?.readOnly && (device.kind !== 'cloud' || run.agentDefinition?.repositoryAdmission)) {
@@ -468,21 +457,19 @@ async function acquireRunLease(ctx: ClaimProjectContext, policy: ClaimPolicy, pr
   const keyResult = await openRunModelCredential(request.url, caller, run, harness, policy.loopbackGateway)
   if (!keyResult.ok) return keyResult
   let computer: Awaited<ReturnType<typeof claimCloudRun>> = null
-  if (device.kind === 'cloud') {
-    const useComputer = !standalone && cloudDesktop && run.agentDefinition?.readOnly !== true
-    let claimed: Awaited<ReturnType<typeof claimCloudRun>>
-    try { claimed = await claimCloudRun(pool, { userId: caller.userId, workspaceId: caller.scopeWorkspaceId! }, runId, deviceId, new Date(leaseExpiresAt), policy.subscription?.id ?? null, beforeClaim, afterClaim, useComputer, keyResult.creditsTokenHash) }
-    catch (error) { if (error instanceof AgentProfileAdmissionError) return { ok: false as const, response: await rejectProfile(caller, deviceId, runId, error) }; throw error }
-    if (!claimed) return { ok: false as const, response: RouteResponse.json({ error: 'Cloud computer run unavailable.' }, { status: 409 }) }
-    computer = useComputer ? claimed : null
-  } else {
-    if (policy.subscription) await refreshProfileQuota(pool, { ownerId: caller.userId, workspaceId: policy.subscription.workspaceId, agentId: agent.id,
-      model: run.agentDefinition?.model, subscriptionBindingId: policy.subscription.id, selection: run.agentDefinition?.agentProfile })
-    let claim: Awaited<ReturnType<typeof claimLocalRun>>
-    try { claim = await claimLocalRun(pool, runId, deviceId, new Date(leaseExpiresAt), policy.subscription?.id, beforeClaim, afterClaim) }
-    catch (error) { if (error instanceof AgentProfileAdmissionError) return { ok: false as const, response: await rejectProfile(caller, deviceId, runId, error) }; throw error }
-    if (claim !== 'claimed') return { ok: false as const, response: RouteResponse.json({ error: claim === 'cloud-required' ? 'Cloud computer worker required.' : 'Run is no longer queued for this device.' }, { status: 409 }) }
-  }
+  try {
+    if (device.kind === 'cloud') {
+      const useComputer = !standalone && cloudDesktop && run.agentDefinition?.readOnly !== true
+      const claimed = await claimCloudRun(pool, { userId: caller.userId, workspaceId: caller.scopeWorkspaceId! }, runId, deviceId, new Date(leaseExpiresAt), policy.subscription?.id ?? null, beforeClaim, afterClaim, useComputer, keyResult.creditsTokenHash)
+      if (!claimed) return { ok: false as const, response: RouteResponse.json({ error: 'Cloud computer run unavailable.' }, { status: 409 }) }
+      computer = useComputer ? claimed : null
+    } else {
+      if (policy.subscription) await refreshProfileQuota(pool, { ownerId: caller.userId, workspaceId: policy.subscription.workspaceId, agentId: agent.id,
+        model: run.agentDefinition?.model, subscriptionBindingId: policy.subscription.id, selection: run.agentDefinition?.agentProfile })
+      const claim = await claimLocalRun(pool, runId, deviceId, new Date(leaseExpiresAt), policy.subscription?.id, beforeClaim, afterClaim)
+      if (claim !== 'claimed') return { ok: false as const, response: RouteResponse.json({ error: claim === 'cloud-required' ? 'Cloud computer worker required.' : 'Run is no longer queued for this device.' }, { status: 409 }) }
+    }
+  } catch (error) { if (error instanceof AgentProfileAdmissionError) return { ok: false as const, response: await rejectProfile(caller, deviceId, runId, error) }; throw error }
   let localComputer: Awaited<ReturnType<typeof localComputerAuthority>> = null
   if (!standalone && device.kind !== 'cloud' && device.computerUseEnabled !== false && device.computerUse?.installed) {
     const current = await localComputerAuthority(pool, caller.userId, deviceId, runId)
@@ -533,12 +520,9 @@ async function awaitPreparedCredentials(preparedCredentials: ReturnType<typeof s
     console.warn(JSON.stringify({ msg: 'run_claim_credentials_failed', runId, failures: failures.map(result => causeFields(result.reason)) }))
     return { ok: false as const, response: await failPreparingClaim(caller, deviceId, runId, leaseExpiresAt, failure, 'Run credentials unavailable.') }
   }
-  return {
-    ok: true as const,
-    subscriptionContext: native.status === 'fulfilled' ? native.value?.context : undefined,
-    modelCredential: native.status === 'fulfilled' && native.value ? native.value.credential : initialModelCredential,
-    githubCredential: github.status === 'fulfilled' ? github.value : undefined,
-  }
+  const nativeValue = (native as PromiseFulfilledResult<{ context: NativeBrokerContext; credential: RunModelCredential } | undefined>).value
+  const githubValue = (github as PromiseFulfilledResult<{ token: string; expiresAt: string | null } | undefined>).value
+  return { ok: true as const, subscriptionContext: nativeValue?.context, modelCredential: nativeValue?.credential ?? initialModelCredential, githubCredential: githubValue }
 }
 
 async function provisionRunMcp(requestUrl: string, caller: ClaimCaller, run: ClaimRunRow, harness: string, servers: TaskMcpServer[], factoryToken: Awaited<ReturnType<typeof issueRunToken>> | undefined) {
@@ -576,8 +560,7 @@ async function composeAssignmentPolicy(caller: ClaimCaller, device: ClaimDevice,
   try {
     return { ok: true as const, assignmentPolicy: constrainedAssignmentPolicy(intersectRunPolicy(policy, run.agentDefinition?.policyCeiling), benchmarkAssignment?.policy ?? factoryClaim.policy) }
   } catch {
-    const { persistRunCompletion } = await import('@/lib/run-publications')
-    await persistRunCompletion(caller.userId, run.id, { stopReason: 'error', report: { summary: 'Frozen execution policy no longer fits the current owner policy.', filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null } }, caller.scopeDeviceId)
+    await completeRejectedClaim(caller, run.id, 'error', 'Frozen execution policy no longer fits the current owner policy.', { scopeDevice: true })
     return { ok: false as const, response: RouteResponse.json({ error: 'Frozen execution policy is no longer permitted.' }, { status: 409 }) }
   }
 }
@@ -593,6 +576,7 @@ function buildClaimPayload(current: ClaimCurrent, args: ClaimPayloadArgs) {
       ...(settings?.setup ? { setup: runnableSetup(settings.setup) } : {}), ...(settings?.networkAllow ? { networkAllow: settings.networkAllow } : {}) }).data : undefined
   const subscribesToPr = Boolean(!goal && mcp && current.botId && eveEventSubscriptionsEnabled() && request.headers.get(NATIVE_PR_SUBSCRIPTIONS_HEADER) === '1' && ['claude_code', 'codex'].includes(harness))
   const effort = !run.agentDefinition?.modelDispatch?.pro ? (run.agentDefinition?.modelDispatch?.effort ?? run.agentDefinition?.agentProfile?.effort ?? run.agentDefinition?.modelDispatch?.routing?.effort) : undefined
+  const fixture = runTestFixture(harness)
   return RouteResponse.json({
     ...(publication?.pushBranch ? { pushBranch: publication.pushBranch } : {}), acceptsModelObservations: true,
     ...(initialRepository ? { repo: initialRepository } : {}),
@@ -606,7 +590,7 @@ function buildClaimPayload(current: ClaimCurrent, args: ClaimPayloadArgs) {
     ...(repo.remoteUrl ? { remoteUrl: repo.remoteUrl, expectedRepoRemote: repo.remoteUrl } : {}),
     ...(run.baseBranch ? { baseBranch: run.baseBranch } : {}), harness, prompt: current.prompt,
     kind: current.kind, leaseExpiresAt, policyRevision: cliPolicy.revision,
-    ...(runTestFixture(harness) ? { fixture: runTestFixture(harness) } : {}),
+    ...(fixture ? { fixture } : {}),
     ...(verifyCommand ? { verifyCommand } : {}), ...(cliPolicy.gitIdentity ? { gitIdentity: cliPolicy.gitIdentity } : {}), ...(mcp ? { mcp } : {}),
     ...((mcp || githubCredential) && githubConnected && githubRepository
       ? { github: { endpoint: (mcp?.url ?? new URL(withBasePath('/api/mcp'), request.url).toString()).replace(/\/api\/mcp\/?$/, '/api/runs/github-token'), repository: repo.repoPath.slice('v2/github.com/'.length), ...githubCredential,
@@ -669,11 +653,11 @@ async function verifyClaimFence(current: ClaimCurrent, tx: ClaimFenceTx, refuse:
     }
   }
   if (taskInjection.snapshot !== undefined) {
-    if (workspaceId && !current.agentDefinition?.executionIdentity && !await executionMembersActive(workspaceId, [current.userId])) return refuse('revoked')
+    if (!current.agentDefinition?.executionIdentity && !await executionMembersActive(workspaceId, [current.userId])) return refuse('revoked')
     const [currentRepo] = await tx.select({ remoteUrl: deviceRepos.remoteUrl }).from(deviceRepos).where(eq(deviceRepos.id, repo.id)).limit(1)
     if (!currentRepo || remoteRepositoryRef(currentRepo.remoteUrl) !== taskRepository) return refuse('requeue')
     try {
-      const snapshot = currentEnvironment && workspaceId
+      const snapshot = currentEnvironment
         ? await environmentSecretSnapshot(workspaceId, taskRepository, currentEnvironment, current.userId, tx, threadScopeRunId)
         : await taskSecretSnapshot(workspaceId, taskRepository, current.userId, tx, undefined, undefined, threadScopeRunId)
       if (snapshot !== taskInjection.snapshot) return refuse('requeue')
@@ -798,18 +782,17 @@ async function claimAuthorizedProject(ctx: ClaimProjectContext) {
  * precondition failure closes its queued run with durable upgrade guidance.
  */
 async function handlePOST(request: Request, { params }: { params: Promise<{ deviceId: string; runId: string }> }) {
-  const { runId } = await params
+  const { deviceId, runId } = await params
   const attributes = cloudStartupRunAttributes(runId)
   return cloudStartupSpan('cloud.worker.claim', attributes, async () => {
     const timings = cloudStartupPhases(attributes, 'cloud.worker.claim')
-    try { return await claimRun(request, { params }, timings) }
+    try { return await claimRun(request, deviceId, runId, timings) }
     finally { timings.end() }
   })
 }
 
-async function claimRun(request: Request, { params }: { params: Promise<{ deviceId: string; runId: string }> }, timings: ReturnType<typeof cloudStartupPhases>) {
+async function claimRun(request: Request, deviceId: string, runId: string, timings: ReturnType<typeof cloudStartupPhases>) {
   timings.next('authorize')
-  const { deviceId, runId } = await params
   const authResult = await authenticateClaimDevice(request, deviceId, runId)
   if (!authResult.ok) return authResult.response
   const { caller, device } = authResult
@@ -836,11 +819,6 @@ async function claimRun(request: Request, { params }: { params: Promise<{ device
 }
 
 export const POST = withDeviceRoute(handlePOST)
-
-/** The run owner's own subscription only (decision 2026-11-17: a subscription serves its owner only). */
-async function localRunBinding(userId: string, agentId: string, harness: string) {
-  return subscriptionRuntime().repository.nativeBinding(userId, agentId, harness)
-}
 
 /** Why the owner's own subscription gave no credential, as one closed detail. */
 function nativeCredentialDetail(error: unknown): 'credential_missing' | 'credential_expired' | 'quota_exhausted' | 'native_credentials' {
