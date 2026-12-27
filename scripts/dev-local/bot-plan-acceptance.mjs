@@ -5,7 +5,7 @@ import { observeEveSession, submitEveMessage } from '../acceptance/eve-session.m
 import { signInternalEveAuthorization } from '../../lib/eve/host-authorization.mjs'
 import { decode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
 
-export async function verifyBotPlan({ account, json, query, until, signal, progress, runId, origin, assertModel }) {
+export async function verifyBotPlan({ account, query, until, signal, progress, runId, origin, assertModel }) {
   const item = 'item12-bot-plan'
   const named = await accountRpc(account, 'bots.createBot', [{ name: `Plan Bot ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' }], signal)
   assert.ok((await fetch('http://127.0.0.1:3191/refresh', { method: 'POST', signal })).ok)

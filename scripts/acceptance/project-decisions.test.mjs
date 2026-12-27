@@ -294,9 +294,12 @@ test('errors project provider 402 without raw error details', () => {
   assert.deepEqual(publicFailure(new Error('private-password')), { status: 'failed', code: 'acceptance_failed' })
 })
 
-const names = ['saveProject', 'listProjects', 'saveIssue', 'moveIssueToProject', 'getIssueThread', 'changeModelOrder']
 const refs = { saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
-  moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder' }
+  moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
+  getBotModelMenu: 'execution-settings.getBotModelMenu', chooseBotModel: 'execution-settings.chooseBotModel',
+  syncCoordinatorChat: 'coordinator.syncCoordinatorChat', stopCoordinatorTurn: 'coordinator.stopCoordinatorTurn',
+  listConversations: 'task-runs.listConversations', replyToThread: 'agents.replyToThread', stopThread: 'agents.stopThread' }
+const names = Object.keys(refs)
 const PIN = '370cc898-local-prebuilt-1'
 const document = (pin = PIN) => '<script type="module" crossorigin src="/mikka/assets/index-aBc123.js?dpl=' + pin + '"></script>'
 // The public action list of a Vite web release (apps/frontend/scripts/build.mjs, packages/protocol/src/renderer-actions.mjs).
@@ -469,7 +472,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
   async function fetchImpl(input, init) {
     const url = new URL(input), path = url.pathname.replace(/^\/mikka/, ''), method = init.method ?? 'GET'
     const body = init.body ? JSON.parse(init.body) : undefined
-    calls.push({ path, method })
+    calls.push({ path, method, action: body?.action })
     assert.equal(url.origin, ORIGIN)
     assert.equal(init.redirect, 'error')
     assert.equal(init.headers.authorization, undefined)
@@ -485,7 +488,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
       assert.equal(init.headers['x-mikka-rpc'], '1')
       assert.equal(body.version, 1)
       const name = names.find(name => refs[name] === body.action), args = decode(body.args)
-      assert.ok(active || ['listProjects', 'getIssueThread'].includes(name), 'preflight must not mutate')
+      assert.ok(active || name === 'getBotModelMenu', 'preflight must not mutate')
       const value = args[0]
       if (name === 'listProjects') return rpc(projects)
       if (name === 'saveProject') {
@@ -505,7 +508,47 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
         Object.assign(issue, { projectId: project.id, revision: issue.revision + 1 })
         return rpc({ issue })
       }
-      if (name === 'getIssueThread') return rpc({ thread: { rootRunId: args[1], modelFallback: [] }, chunks: [] })
+      if (name === 'getBotModelMenu' || name === 'chooseBotModel') {
+        const bot = bots.find(bot => bot.id === value)
+        if (name === 'chooseBotModel') bot.chosen = true
+        else assert.equal(args[1], WS)
+        return rpc(menu(bot))
+      }
+      if (name === 'stopCoordinatorTurn') return rpc({ stopped: true })
+      if (name === 'syncCoordinatorChat') {
+        const bot = bots.find(bot => bot.id === value)
+        const failed = providerFailureAtChat && bot?.sent && bot.item.kind === 'api_key'
+        return rpc({ chat: { botId: value, working: false, error: failed ? 'private-provider-error-sentinel' : null,
+          failure: failed ? { kind: 'failed' } : null, items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [] } })
+      }
+      if (name === 'listConversations') {
+        const bot = bots.find(bot => bot.id === value.botId)
+        assert.equal(value.archived, 'any')
+        const visible = bot.sent && !(providerFailureAtChat && bot.item.kind === 'api_key')
+        return rpc({ items: visible ? [{ kind: 'run', botId: bot.id, id: bot.runId }] : [], cursor: null })
+      }
+      if (name === 'getIssueThread') {
+        const bot = botForRun(args[1])
+        sequence.push('working:' + bot.item.id)
+        const working = !(noWorking && bot.item.id === 'official_claude') && !bot.steered && !bot.stopped
+        return rpc({ thread: { rootRunId: args[1], latestRunId: args[1], status: working ? 'running' : 'succeeded', modelFallback: [] }, chunks: [] })
+      }
+      if (name === 'replyToThread') {
+        const bot = botForRun(value.threadId)
+        assert.ok(sequence.includes('working:' + bot.item.id), 'steering requires a prior working observation')
+        assert.equal(value.expectedOwnerId, OWNER)
+        assert.equal(value.expectedWorkspaceId, WS)
+        bot.token = /Direction token ([a-f0-9-]{36})/.exec(value.text)?.[1]
+        assert.ok(bot.token)
+        assert.equal(value.requestId, bot.token)
+        bot.steered = true; sequence.push('steered:' + bot.item.id)
+        return rpc({ sent: true, continued: false, runId: bot.runId })
+      }
+      if (name === 'stopThread') {
+        assert.equal(value.threadId, value.expectedLatestRunId)
+        botForRun(value.threadId).stopped = true
+        return rpc({ stoppedRunIds: [value.threadId] })
+      }
       if (name === 'changeModelOrder') {
         if (value.kind === 'remove') entries = entries.filter(entry => entry.id !== value.id)
         if (value.kind === 'add') entries.push(...value.entries.map(entry => ({ ...entry, id: id(orderCounter++), credentialOwnerId: OWNER })))
@@ -519,7 +562,6 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
       { id: CLAUDE, provider: 'claude', state: 'connected', paused: false },
       { id: CODEX, provider: 'codex', state: 'connected', paused: false },
     ] })
-    if (path === '/api/mobile/threads') return Response.json({ threads: [] })
     if (path === '/api/settings/workspace-bots') return Response.json({ bots: [{ status: 'idle', runningThreads: 0 }] })
     if (path === '/api/bots' && method === 'GET') return Response.json([{ id: BOT, name: 'Smoke Bot', ownerId: OWNER, workspaceId: WS }, ...bots])
     if (path === '/api/bots' && method === 'POST') {
@@ -528,20 +570,6 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
         taskId: ids(), runId: ids(), reviewId: ids(), verifyId: ids(), candidateId: ids(), artifactId: ids(),
         chooseId: ids(), redirectId: ids(), sourceRef: ids(), botDecisionId: ids() }
       bots.push(bot); return Response.json(bot)
-    }
-    if (path === '/api/mobile/model') {
-      const bot = bots.find(bot => bot.id === (body?.bot ?? url.searchParams.get('bot')))
-      if (method === 'PUT') bot.chosen = true
-      return Response.json(menu(bot))
-    }
-    if (path === '/api/mobile/chat/stop') return Response.json({ stopped: true })
-    if (path === '/api/mobile/chat' && method === 'GET') {
-      const bot = bots.find(bot => bot.id === url.searchParams.get('bot'))
-      const failed = providerFailureAtChat && bot?.sent && bot.item.kind === 'api_key'
-      // stopChatTurn leaves a failed turn's lastError in the normal ChatView.
-      return Response.json({ botId: bot?.id, enabled: true, working: false, error: failed ? 'private-provider-error-sentinel' : null,
-        failure: failed ? { kind: 'failed' } : null, items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [],
-        sources: {}, artifacts: {}, reactions: {} })
     }
     if (path === '/api/agents/eve/v1/session' && method === 'POST') {
       const bot = bots.find(bot => bot.id === url.searchParams.get('botId'))
@@ -568,26 +596,6 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
       const runId = path.split('/')[3], bot = botForRun(runId)
       return Response.json(evidence(bot, runId))
     }
-    if (path.startsWith('/api/mobile/bots/')) {
-      const bot = bots.find(bot => bot.id === path.split('/').at(-1))
-      return Response.json({ threads: bot.sent && !(providerFailureAtChat && bot.item.kind === 'api_key') ? [{ id: bot.runId }] : [] })
-    }
-    if (/^\/api\/mobile\/threads\/[^/]+\/stop$/.test(path)) {
-      botForRun(path.split('/')[4]).stopped = true
-      return Response.json({ stopped: true })
-    }
-    if (/^\/api\/mobile\/threads\/[^/]+$/.test(path)) {
-      const bot = botForRun(path.split('/')[4])
-      if (method === 'GET') {
-        sequence.push('working:' + bot.item.id)
-        return Response.json({ working: !(noWorking && bot.item.id === 'official_claude') && !bot.steered && !bot.stopped })
-      }
-      assert.ok(sequence.includes('working:' + bot.item.id), 'steering requires a prior working observation')
-      bot.token = /Direction token ([a-f0-9-]{36})/.exec(body.text)?.[1]
-      assert.ok(bot.token)
-      bot.steered = true; sequence.push('steered:' + bot.item.id)
-      return Response.json({ queued: true }, { status: 202 })
-    }
     if (path.startsWith('/api/artifacts/')) {
       const bot = bots.find(bot => bot.artifactId === path.split('/')[3])
       return new Response('project-decisions:' + bot.name + '\nroute=revised\n' + bot.token + '\n')
@@ -606,7 +614,7 @@ test('DeepSeek balance blocker is independent; preflight checks both subscriptio
   assert.equal(report.status, 'partial')
   assert.equal(report.sessionClosed, true)
   assert.equal(f.projects.length, 0)
-  assert.ok(f.calls.every(call => call.method === 'GET' || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
+  assert.ok(f.calls.every(call => call.method === 'GET' || (call.path === '/api/rpc' && call.action === refs.getBotModelMenu) || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
   for (const secret of ['private-password-sentinel', 'private-cookie-sentinel', env().SMOKE_OWNER_EMAIL])
     assert.ok(!JSON.stringify(report).includes(secret))
 })
@@ -705,25 +713,26 @@ test('the release guard fixes build and apiBuild at the first check', () => {
 })
 
 test('chat reader accepts only its normal route and shape while preserving live control state', async () => {
-  const view = { items: [{ text: 'private-chat-body' }], working: false, error: 'private-chat-error', failure: { kind: 'failed' },
+  const view = { botId: BOT, items: [{ text: 'private-chat-body' }], working: false, error: 'private-chat-error', failure: { kind: 'failed' },
     streamRunId: 'wrun_live_workflow' }
-  const request = async path => {
-    assert.equal(path, '/api/mobile/chat?bot=' + BOT)
-    return Response.json(view)
+  const action = async (name, args) => {
+    assert.equal(name, 'syncCoordinatorChat')
+    assert.deepEqual(args, [BOT])
+    return { chat: view }
   }
-  assert.deepEqual(await readChatState(request, BOT), { working: false, streamRunId: 'wrun_live_workflow', failed: true })
-  assert.deepEqual(await readChatState(async () => Response.json({ ...view, working: true, failure: null }), BOT),
+  assert.deepEqual(await readChatState(action, BOT), { working: false, streamRunId: 'wrun_live_workflow', failed: true })
+  assert.deepEqual(await readChatState(async () => ({ chat: { ...view, working: true, failure: null } }), BOT),
     { working: true, streamRunId: 'wrun_live_workflow', failed: false })
   await assert.rejects(readChatState(async () => { throw Error('must not request another path') }, '../other'), /bot_scope/)
   for (const status of [401, 403, 500])
-    await assert.rejects(readChatState(async () => Response.json(view, { status }), BOT),
-      error => error.message === 'http_refused' && publicFailure(error).httpStatus === status)
-  for (const value of [{ error: 'private-envelope' }, { ...view, items: null }, { ...view, working: 'false' },
+    await assert.rejects(readChatState(async () => { throw new AcceptanceError('action_refused', 'blocked', { httpStatus: status }) }, BOT),
+      error => error.message === 'action_refused' && publicFailure(error).httpStatus === status)
+  for (const value of [{ error: 'private-envelope' }, { ...view, botId: id(120) }, { ...view, items: null }, { ...view, working: 'false' },
     { ...view, error: {} }, { ...view, streamRunId: 123 }, { ...view, failure: { kind: 'unexpected' } }])
-    await assert.rejects(readChatState(async () => Response.json(value), BOT), /response_invalid/)
+    await assert.rejects(readChatState(async () => ({ chat: value }), BOT), /response_invalid/)
   for (const failure of [{ kind: 'hosted', code: 'points_exhausted' }, { kind: 'subscription', notice: 'quota' },
     { kind: 'wake', code: 'wake_exhausted' }, { kind: 'failed' }])
-    assert.equal((await readChatState(async () => Response.json({ ...view, failure }), BOT)).failed, true)
+    assert.equal((await readChatState(async () => ({ chat: { ...view, failure } }), BOT)).failed, true)
 })
 
 
