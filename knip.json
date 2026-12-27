@@ -24,6 +24,12 @@
   "workspaces": {
     ".": {
       "entry": [
+        "apps/api/nitro.config.ts!",
+        "apps/api/runtime/{entry,dev-entry,docker-entry,tracing-start}.ts!",
+        "apps/api/plugins/*.ts!",
+        "apps/api/routes/*.ts!",
+        "lib/server-only.ts!",
+        "lib/server-runtime/react.ts!",
         "app/**/route.{ts,tsx,js,mjs}!",
         "app/**/page.{ts,tsx}!",
         "app/**/layout.{ts,tsx}!",
@@ -38,6 +44,9 @@
         "*.config.{ts,mts,js,mjs,cjs}"
       ],
       "project": [
+        "apps/api/{plugins,routes,runtime,src}/**/*.{ts,mjs}!",
+        "!apps/api/**/*.test.*",
+        "apps/api/**/*.test.*",
         "app/**/*.{ts,tsx,js,mjs}!",
         "lib/**/*.{ts,tsx,js,mjs}!",
         "!app/**/*.test.*",

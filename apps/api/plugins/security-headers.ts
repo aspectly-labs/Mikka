@@ -1,5 +1,5 @@
 import { definePlugin } from 'nitro'
-import { applySecurityHeaders } from '../runtime/http-policy.mjs'
+import { applySecurityHeaders } from '@mikka/protocol/http-policy'
 
 export default definePlugin(application => {
   const fetch = application.fetch
