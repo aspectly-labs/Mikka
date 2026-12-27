@@ -27,92 +27,40 @@ import { DAEMON_VERSION } from "../paths"
 import { daemonTracer } from "../tracing"
 import type { AgentSession, SessionOptions } from "./types"
 
-export type AcpPermissionRequest = Parameters<acp.Client["requestPermission"]>[0]
-export type AcpPermissionResponse = Awaited<ReturnType<acp.Client["requestPermission"]>>
+/** ACP represents both STDIO environment variables and HTTP headers as name/value pairs. */
+const entries = (values: Record<string, string>) =>
+  Object.entries(values).map(([name, value]) => ({ name, value }))
 
-/** Native ACP MCP server configuration containing only this task's authorized connections. */
-export function acpAppServers(apps?: RunApps): acp.McpServer[] {
-  return [
-    ...(apps?.apps ?? []).map((app) => ({
-      type: "http" as const,
-      name: app.name,
-      url: app.url,
-      headers: [{ name: "Authorization", value: `Bearer ${apps!.token}` }],
-    })),
-    ...(apps?.servers ?? []).map((server) =>
-      server.transport === "stdio"
-        ? {
-            name: server.name,
-            ...nativeMcpProcess(server),
-            env: Object.entries(server.env).map(([name, value]) => ({ name, value })),
-          }
-        : {
-            type: server.transport,
-            name: server.name,
-            url: server.url,
-            headers: Object.entries(server.headers).map(([name, value]) => ({ name, value })),
-          }
-    ),
-  ]
-}
-
-/** Builds the complete ACP MCP server list (Mikka MCP, optional Computer MCP, and authorized apps). */
+/** This task's Mikka MCP, optional Computer MCP and authorized apps. */
 export function acpMcpServers(
   ctx: Pick<RunContext, "mcpServer">,
   apps?: RunApps,
   computerMcp?: McpServerSpec
 ): acp.McpServer[] {
-  const mcp = ctx.mcpServer()
-  return [
-    {
-      name: MCP_SERVER_NAME,
-      command: mcp.command,
-      args: mcp.args,
-      env: Object.entries(mcp.env).map(([name, value]) => ({ name, value })),
-    },
-    ...(computerMcp
-      ? [
-          {
-            name: COMPUTER_MCP_SERVER_NAME,
-            command: computerMcp.command,
-            args: computerMcp.args,
-            env: Object.entries(computerMcp.env).map(([name, value]) => ({ name, value })),
-          },
-        ]
-      : []),
-    ...acpAppServers(apps),
-  ]
-}
-
-/**
- * Answers an ACP agent's permission request for a tool call (ADR 0028).
- * Nothing is asked per tool (decision 2026-11-01-2335 / 2026-11-27-1615):
- * every call goes ahead with `allow_always`, `allow_once`, or the first option.
- */
-export async function acpPermissionResponse(
-  params: AcpPermissionRequest
-): Promise<AcpPermissionResponse> {
-  const pick = (kinds: readonly string[]): AcpPermissionResponse => {
-    for (const kind of kinds) {
-      const option = params.options.find((o) => o.kind === kind)
-      if (option) {
-        return { outcome: { outcome: "selected", optionId: option.optionId } }
-      }
-    }
-    return { outcome: { outcome: "cancelled" } }
+  const stdio = (name: string, { command, args, env }: McpServerSpec) =>
+    ({ name, command, args, env: entries(env) })
+  const servers: acp.McpServer[] = [stdio(MCP_SERVER_NAME, ctx.mcpServer())]
+  if (computerMcp) servers.push(stdio(COMPUTER_MCP_SERVER_NAME, computerMcp))
+  if (!apps) return servers
+  for (const { name, url } of apps.apps) {
+    servers.push({
+      type: "http", name, url,
+      headers: [{ name: "Authorization", value: `Bearer ${apps.token}` }],
+    })
   }
-  const allowed = pick(["allow_always", "allow_once"])
-  const first = params.options[0]
-  return allowed.outcome.outcome === "selected" || !first
-    ? allowed
-    : { outcome: { outcome: "selected", optionId: first.optionId } }
+  for (const server of apps.servers ?? []) {
+    servers.push(server.transport === "stdio"
+      ? stdio(server.name, nativeMcpProcess(server))
+      : { type: server.transport, name: server.name, url: server.url, headers: entries(server.headers) })
+  }
+  return servers
 }
 
 /**
  * Turns ACP session updates into Mikka UI message chunks. Consecutive message
  * (or thought) chunks share one text/reasoning part until interrupted.
  */
-export class AcpChunker {
+class AcpChunker {
   private open: { kind: "text" | "reasoning"; id: string } | null = null
   private count = 0
   private plans = 0
@@ -240,8 +188,15 @@ function createAcpConnection(
 ): acp.ClientSideConnection {
   return new acp.ClientSideConnection(
     () => ({
-      async requestPermission(params) {
-        return acpPermissionResponse(params)
+      // ADR 0028: prefer persistent approval, then this call, then the first
+      // option offered by the CLI. An empty list cannot select anything.
+      async requestPermission({ options }) {
+        const selected = options.find(option => option.kind === "allow_always")
+          ?? options.find(option => option.kind === "allow_once")
+          ?? options[0]
+        return { outcome: selected
+          ? { outcome: "selected", optionId: selected.optionId }
+          : { outcome: "cancelled" } }
       },
       async sessionUpdate(params) {
         if (options.isReplaying()) return
@@ -264,7 +219,7 @@ function createAcpConnection(
   )
 }
 
-export interface OpenAcpSessionOptions {
+interface OpenAcpSessionOptions {
   /** Machine identifier used for chunk IDs, trace attributes, and usage source (e.g. `"cursor"`, `"opencode"`). */
   agentId: string
   /** Human-readable display name used in error messages (e.g. `"Cursor"`, `"OpenCode"`). */
