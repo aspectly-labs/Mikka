@@ -787,7 +787,6 @@ test('a message to an ended thread runs it again in the same thread; only its ow
 
   await t.test('an authenticated thread answer uses its Factory task Bot scope and resumes exactly once', async t => {
     const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
-    const { questionReference } = await import('../lib/factory/questions/store')
     const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')
     const { questionWakeRuntime, claimQuestionWake, finishQuestionWake } = await import('../lib/factory/questions/wake')
     const wake = mock.method(questionWakeRuntime, 'enqueue', async (..._args: Parameters<typeof questionWakeRuntime.enqueue>) => 'fixture-workflow')
@@ -863,7 +862,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$2,"finishedAt"=now(),report=$3 WHERE id=$1`,
         [initial.runId, nativeSessionId, JSON.stringify({ summary: 'Synthetic CLI handoff', question: { questionId, kind: 'decision', question: 'Continue the original task?', options: [] } })])
       const recorded = await questions.record(b.id, initial.runId)
-      await questions.escalate(b.id, { reference: questionReference(recorded), eventId: randomUUID(), reason: 'Only the owner can decide.' })
+      await questions.escalate(b.id, { reference: recorded.reference, eventId: randomUUID(), reason: 'Only the owner can decide.' })
       const snapshot = async () => (await pool.query(`SELECT to_jsonb(q) AS question,to_jsonb(t) AS task,
         (SELECT count(*)::int FROM agent_runs WHERE "userId"=$1) AS runs,
         (SELECT count(*)::int FROM run_messages WHERE "userId"=$1) AS messages

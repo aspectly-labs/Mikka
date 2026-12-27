@@ -48,7 +48,6 @@ test('real Factory admission preserves host scope, policy and transaction owners
   const { factoryStore, dispatchFactoryRun, factoryQuestions } = await import('../lib/factory/server')
   const { factoryBinding } = await import('../lib/factory/dispatch')
   const { beginFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../lib/factory/transaction')
-  const { questionReference } = await import('../lib/factory/questions/store')
   const { recordPushGrant } = await import('./support/github-app-stub')
   const { promoteExistingIssueForUser } = await import('../lib/team-issue-promotion')
   const { previewPersonalScope, changeIssueScopeLocally } = await import('../lib/issue-scope-store')
@@ -519,7 +518,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
         await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$2,"startedAt"=now(),"finishedAt"=now(),report=$3 WHERE id=$1`,
           [origin.runId, originSessionId, JSON.stringify({ summary: 'Synthetic stopped execution', openQuestions: ['Which task?'], question: { questionId, kind: 'context', question: 'Which task?', options: [] } })])
         const question = await factoryQuestions.record(f.userId, origin.runId)
-        const input = { reference: questionReference(question), answerId: randomUUID(), facts: [{ kind: 'issue' as const, quote: 'Synthetic admission task' }] }
+        const input = { reference: question.reference, answerId: randomUUID(), facts: [{ kind: 'issue' as const, quote: 'Synthetic admission task' }] }
         const locker = await pool.connect()
         let pending: Promise<Awaited<ReturnType<typeof factoryQuestions.answer>>> | undefined
         let settled: Promise<{ accepted: boolean; error?: unknown }> | undefined

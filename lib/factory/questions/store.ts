@@ -120,7 +120,7 @@ function parse<T>(schema: z.ZodType<T>, input: unknown): T {
   const p = schema.safeParse(input);
   return p.success ? p.data : fail("factoryInvalid");
 }
-export const questionReference = (q: FactoryQuestion): QuestionReference => ({
+const questionReference = (q: FactoryQuestion): QuestionReference => ({
   questionId: q.id,
   questionRevision: q.revision,
   binding: q.waitingBinding,

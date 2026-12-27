@@ -50,7 +50,6 @@ test('Factory task denials preserve public errors before policy and execution si
   await pool.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5)', [repoId, deviceId, owner, remoteKey(remoteUrl), remoteUrl])
   await pool.query('INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,$2,\'Factory policy fixture\',\'codex\',$3)', [agentId, owner, deviceId])
   const { factoryStore, factoryQuestions, questionSkillAssignments } = await import('../lib/factory/server')
-  const { questionReference } = await import('../lib/factory/questions/store')
   const questionRoute = await import('../app/api/factory/questions/[questionId]/route')
   const claimRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   async function fixture(question = false, workspace = false) {
@@ -73,7 +72,7 @@ test('Factory task denials preserve public errors before policy and execution si
   }
   const answer = async (f: Awaited<ReturnType<typeof fixture>>, origin = 'http://127.0.0.1') => {
     const id = f.q!.id
-    const request = new Request(`http://127.0.0.1/api/factory/questions/${id}`, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-mikka-workspace-id': f.workspaceId }, body: JSON.stringify({ reference: questionReference(f.q!), answerId: randomUUID(), text: 'Continue' }) })
+    const request = new Request(`http://127.0.0.1/api/factory/questions/${id}`, { method: 'POST', headers: { origin, 'content-type': 'application/json', 'x-mikka-workspace-id': f.workspaceId }, body: JSON.stringify({ reference: f.q!.reference, answerId: randomUUID(), text: 'Continue' }) })
     // The real HTTP adapter supplies both request context and the selected
     // workspace; the canonical guard still checks this membership in PG.
     return runRequestScope(createRequestScope(request), () => questionRoute.POST(request, { params: Promise.resolve({ questionId: id }) }))

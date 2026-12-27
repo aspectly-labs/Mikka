@@ -2,15 +2,14 @@ import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import test from "node:test";
 import {
-  QUESTION_KINDS,
   contextQuestionAnswerSchema,
   humanQuestionAnswerSchema,
   legacyQuestionId,
   orchestratorMayAnswer,
   questionFingerprint,
   questionHandoffSchema,
-  questionReferenceSchema,
 } from "./contract";
+import { RUN_QUESTION_KINDS } from "@mikka/protocol/run";
 import * as pure from "./schema";
 import { factoryDispatchSchema } from "../dispatch-schema";
 import { factoryDispatchSchema as serverDispatchSchema } from "../dispatch";
@@ -33,38 +32,24 @@ const reference = () => ({
 });
 test("question identity requires original run/session plus complete current Factory fence", () => {
   const value = reference();
-  assert.ok(questionReferenceSchema.safeParse(value).success);
-  for (const key of [
-    "questionId",
-    "questionRevision",
-    "originRunId",
-    "originSessionId",
-    "binding",
-  ]) {
+  const valid = (ref: unknown) => humanQuestionAnswerSchema.safeParse({
+    reference: ref, answerId: randomUUID(), text: "Continue",
+  }).success;
+  assert.ok(valid(value));
+  for (const key of Object.keys(value)) {
     const copy: Record<string, unknown> = { ...value };
     delete copy[key];
-    assert.equal(questionReferenceSchema.safeParse(copy).success, false);
+    assert.equal(valid(copy), false);
   }
-  assert.equal(
-    questionReferenceSchema.safeParse({ ...value, userId: "forged-owner" })
-      .success,
-    false,
-  );
-  assert.equal(
-    questionReferenceSchema.safeParse({ ...value, originSessionId: "" })
-      .success,
-    false,
-  );
+  assert.equal(valid({ ...value, userId: "forged-owner" }), false);
+  assert.equal(valid({ ...value, originSessionId: "" }), false);
 });
 test("hand-in retains a supplied questionId; legacy ID is stable for one run", () => {
   const runId = randomUUID(),
     questionId = randomUUID();
   assert.equal(legacyQuestionId(runId), legacyQuestionId(runId));
   assert.notEqual(legacyQuestionId(runId), legacyQuestionId(randomUUID()));
-  assert.ok(
-    questionReferenceSchema.shape.questionId.safeParse(legacyQuestionId(runId))
-      .success,
-  );
+  assert.ok(questionHandoffSchema.safeParse({ questionId: legacyQuestionId(runId), question: "Continue?" }).success);
   const parsed = questionHandoffSchema.parse({
     questionId,
     question: "Which product behavior?",
@@ -109,7 +94,7 @@ test("Orchestrator answer schema requires fact provenance and cannot assert a hu
     }).success,
     false,
   );
-  for (const kind of QUESTION_KINDS)
+  for (const kind of RUN_QUESTION_KINDS)
     assert.equal(orchestratorMayAnswer(kind), kind === "context");
 });
 test("human answer cannot inject source, scope or approval grants", () => {

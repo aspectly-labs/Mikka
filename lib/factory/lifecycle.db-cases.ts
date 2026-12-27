@@ -11,7 +11,7 @@ import type { Pool } from 'pg';
 import { FactoryError, type FactoryRoute } from './contract';
 import { createFactoryStore, type FactoryAuthorize } from './store';
 import { createFactoryDispatch, factoryBinding, type FactoryQueue } from './dispatch';
-import { createFactoryQuestions, questionReference } from './questions/store';
+import { createFactoryQuestions } from './questions/store';
 import { createFactoryClaim } from './claim';
 import { claimLocalRun } from '../computer/claim';
 import { factoryCheckIndependent } from './check-independence';
@@ -76,7 +76,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     state=await store.read('owner',state.task.id);
     assert.equal(state.task.status,'waiting');
     assert.equal(q.waitingBinding.revision,q.originRevision+1);
-    const answer={reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'request' as const,sourceEventId:input.sourceEventId,quote:'Actual synthetic personal request'}]};
+    const answer={reference:q.reference,answerId:randomUUID(),facts:[{kind:'request' as const,sourceEventId:input.sourceEventId,quote:'Actual synthetic personal request'}]};
     await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{...answer,facts:[{...answer.facts[0],quote:'invented'}]}),'factoryQuestionFactMismatch');
     const result=await questions.answer({source:'orchestrator',userId:'owner'},answer);
     assert.equal(result.task.revision,q.waitingBinding.revision+2);
@@ -102,10 +102,10 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='legacy-question-session',report=$2 WHERE id=$1`,[d.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'permission',question:'Which release should this go into?',options:[]}})]);
     const q=await questions.record('owner',d.runId);
     assert.equal(q.kind,'decision');
-    await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'issue',quote:'Fixture'}]}),'factoryQuestionHumanRequired');
+    await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{reference:q.reference,answerId:randomUUID(),facts:[{kind:'issue',quote:'Fixture'}]}),'factoryQuestionHumanRequired');
     const current=await store.read('owner',r.task.id);
     await store.apply('owner',factoryBinding(current.task),randomUUID(),{action:'cancel',reason:'Cancelled'});
-    await denies(()=>questions.answer({source:'human',userId:'owner',sessionId:'not-a-session'},{reference:questionReference(q),answerId:randomUUID(),text:'yes'}),'factoryStopped');
+    await denies(()=>questions.answer({source:'human',userId:'owner',sessionId:'not-a-session'},{reference:q.reference,answerId:randomUUID(),text:'yes'}),'factoryStopped');
     assert.equal((await questions.read('owner',q.id)).status,'cancelled');
   });
   await t.test('real loopback HTTP: authenticated human only, origin, strict body, duplicate and cancelled answer fences',async()=>{
@@ -130,7 +130,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     });
     server.listen(0,LOOPBACK_IPV4);await once(server,'listening');
     origin=new URL(loopbackUrl((server.address() as import('node:net').AddressInfo).port)).origin;
-    const answer={reference:questionReference(q),answerId:randomUUID(),text:'Continue within the already authorized scope'};
+    const answer={reference:q.reference,answerId:randomUUID(),text:'Continue within the already authorized scope'};
     const send=(body:unknown,headers:Record<string,string>={})=>fetch(origin+'/'+q.id,{method:'POST',headers:{'content-type':'application/json',cookie:'fixture=owner',origin,...headers},body:JSON.stringify(body)});
     try {
       assert.equal((await fetch(origin+'/'+q.id)).status,401);
@@ -165,7 +165,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     // Failure path first: continuation unavailable rolls back the whole answer.
     const bad=await ask('be8-bad-session');
     await pool.query('UPDATE agent_runs SET "agentDefinition"=NULL WHERE id=$1',[bad.d.runId]);
-    const badAnswer={reference:questionReference(bad.q),answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
+    const badAnswer={reference:bad.q.reference,answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
     await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},badAnswer),'factoryQuestionContinuationUnavailable');
     assert.deepEqual(await messages(badAnswer.answerId),[],'no run_messages row on a refused continuation');
     assert.equal(await runs(bad.r.task.issueId),1,'no continuation run left behind');
@@ -174,7 +174,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.ok(['open','waiting_user'].includes(badQ.status));
     // Success path: ten concurrent identical answers deliver exactly once.
     const {r,d,q}=await ask('be8-session');
-    const answer={reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
+    const answer={reference:q.reference,answerId:randomUUID(),facts:[{kind:'issue' as const,quote:'Fixture'}]};
     const results=await Promise.all(Array.from({length:10},()=>questions.answer({source:'orchestrator',userId:'owner'},answer)));
     assert.equal(new Set(results.map(x=>x.continuationRunId)).size,1);
     const continuationRunId=results[0].continuationRunId;
@@ -205,7 +205,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     const beforeConflict = await questionState();
     const beforeTask = await store.read('owner', conflicting.r.task.id);
     const submitConflict = (answerId: string) => questions.answer({ source: 'orchestrator', userId: 'owner' }, {
-      ...answer, answerId, reference: questionReference(conflicting.q),
+      ...answer, answerId, reference: conflicting.q.reference,
     });
     await denies(() => submitConflict(answer.answerId), 'factoryQuestionIdentityConflict');
     const existing = await messages(ordinaryId);
@@ -237,7 +237,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.equal(progressing.task.status,'running');
     assert.equal((await store.read('owner',r.task.id)).task.status,'waiting');
     await pool.query(`UPDATE factory_questions SET "expiresAt"=now()-interval '1 second' WHERE id=$1`,[q.id]);
-    await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'issue',quote:'Fixture'}]}),'factoryQuestionExpired');
+    await denies(()=>questions.answer({source:'orchestrator',userId:'owner'},{reference:q.reference,answerId:randomUUID(),facts:[{kind:'issue',quote:'Fixture'}]}),'factoryQuestionExpired');
     assert.equal((await questions.read('owner',q.id)).status,'expired');
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[r.task.issueId])).rows[0].n,1);
   });
@@ -280,7 +280,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
       const first=await phaseDispatch('owner',{binding:factoryBinding(pending.task),agentId,deviceRepoId:repoId});
       await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"='monitor-question-session',report=$2 WHERE id=$1`,[first.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'context',question:'Need original context?',options:[]}})]);
       const q=await phaseQuestions.record('owner',first.runId);
-      const resumed=await phaseQuestions.answer({source:'orchestrator',userId:'owner'},{reference:questionReference(q),answerId:randomUUID(),facts:[{kind:'request',sourceEventId:route.sourceEventId,quote:'Actual synthetic personal request'}]});
+      const resumed=await phaseQuestions.answer({source:'orchestrator',userId:'owner'},{reference:q.reference,answerId:randomUUID(),facts:[{kind:'request',sourceEventId:route.sourceEventId,quote:'Actual synthetic personal request'}]});
       await pool.query(`UPDATE agent_runs SET status=$2,"stopReason"='submitted',"sessionId"='monitor-question-session',report='{"fixture":true}' WHERE id=$1`,[resumed.continuationRunId,verdict==='passed'?'succeeded':'failed']);
       await phaseQuestions.settle('owner',resumed.continuationRunId);
       const current=await phaseStore.read('owner',r.task.id);

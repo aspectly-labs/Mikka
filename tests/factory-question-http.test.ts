@@ -10,7 +10,6 @@ import { factoryBinding } from "../lib/factory/dispatch";
 import { recordPushGrant } from './support/github-app-stub';
 import {
   createFactoryQuestions,
-  questionReference,
 } from "../lib/factory/questions/store";
 test(
   "real local question HTTP: owner, origin, replay, cancellation and isolation",
@@ -227,7 +226,7 @@ test(
       );
       assert.equal((await owner(path)).body.status, "open");
       const answer = {
-        reference: questionReference(f.q),
+        reference: f.q.reference,
         answerId: randomUUID(),
         text: "Keep the existing HTTP API",
       };
@@ -276,7 +275,7 @@ test(
         const waiting = await fixture("decision");
         const url = `/api/factory/questions/${waiting.questionId}`;
         const input = {
-          reference: questionReference(waiting.q),
+          reference: waiting.q.reference,
           answerId: randomUUID(),
           text: "Proceed",
         };
@@ -314,7 +313,7 @@ test(
       );
       const wrong = {
         reference: {
-          ...questionReference(independent.q),
+          ...independent.q.reference,
           originSessionId: "different-session",
         },
         answerId: randomUUID(),

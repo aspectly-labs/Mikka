@@ -52,7 +52,7 @@ import {
   type FactoryQueue,
 } from "./dispatch";
 import { createFactoryClaim } from "./claim";
-import { createFactoryQuestions as rawQuestions, questionReference } from "./questions/store";
+import { createFactoryQuestions as rawQuestions } from "./questions/store";
 import { bindFactoryQuestionsWorkspace } from './background-workspace';
 import { queueCloudQuestionContinuation } from "./questions/queue-continuation";
 import { cloudTaskTarget, ownedCloudTaskTarget } from "../computer/cloud-task-target";
@@ -1948,7 +1948,7 @@ test(
           await db.query('INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES($1,\'owner\',$2,now()+interval \'1 hour\',now(),now())', [browserSessionId, randomUUID()]);
           const beforeRun = (await db.query('SELECT to_jsonb(r) AS run FROM agent_runs r WHERE id=$1', [origin.runId])).rows;
           const beforeCandidate = (await db.query('SELECT to_jsonb(c) AS candidate FROM factory_candidates c WHERE id=$1', [pending.task.candidateId])).rows;
-          const answer = { reference: questionReference(q), answerId: randomUUID(), text: 'A' };
+          const answer = { reference: q.reference, answerId: randomUUID(), text: 'A' };
           // A retained VM relies on its actual worker capabilities, unlike a
           // fresh task whose official template supplies the harness.
           await db.query('UPDATE devices SET harnesses=\'[]\' WHERE id=$1', [childDevice]);
@@ -2144,7 +2144,7 @@ test(
               "startedAt"=now()-interval '1 second',"finishedAt"=now(),report=$3 WHERE id=$1`,
               [running.runId, sessionId, JSON.stringify(report)]);
             const recorded = await questions.record('owner', running.runId);
-            const q = await questions.escalate('owner', { reference: questionReference(recorded), eventId: randomUUID(), reason: 'The Owner decides.' });
+            const q = await questions.escalate('owner', { reference: recorded.reference, eventId: randomUUID(), reason: 'The Owner decides.' });
             assert.equal((q.request as any).handoff.purpose, 'verification_command', 'record retains the authentic handoff, including its mistake');
             const oldAttempt = (await db.query('SELECT * FROM factory_attempts WHERE id=$1', [running.task.attemptId])).rows[0];
             assert.deepEqual([oldAttempt.output.check.reportOnly, oldAttempt.output.check.inferCommand, oldAttempt.output.check.command],
@@ -2152,7 +2152,7 @@ test(
             const browserSessionId = randomUUID();
             await db.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt")
               VALUES ($1,'owner',$2,now()+interval '1 hour',now(),now())`, [browserSessionId, randomUUID()]);
-            const answer = { reference: questionReference(q), answerId: randomUUID(),
+            const answer = { reference: q.reference, answerId: randomUUID(),
               text: phase === 'verify' && kind === 'report' ? 'Continue inspecting the same candidate.\nThis is an explanation, not a command.' : 'Continue inspecting the same candidate. This is an explanation, not a command.' };
             const post = (userId = 'owner') => handleFactoryQuestion(questions, {
               actor: { userId, sessionId: browserSessionId }, authorization: null, method: 'POST',
@@ -2320,7 +2320,7 @@ test(
                   method: "POST",
                   headers: { origin, "content-type": "application/json" },
                   body: JSON.stringify({
-                    reference: questionReference(q),
+                    reference: q.reference,
                     answerId: randomUUID(),
                     text: missingCommand ? command : "A",
                   }),
