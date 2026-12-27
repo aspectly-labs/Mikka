@@ -1,9 +1,3 @@
-import { z } from "zod"
-
-export const AUTH_PROVIDERS = ["github", "google"] as const
-export const authProvider = z.enum(AUTH_PROVIDERS)
-export type AuthProvider = z.infer<typeof authProvider>
-
 /**
  * Deep-link scheme of the phone app (`mobile-next/apps/mobile/app.config.ts`'s `scheme` in mikka-hosted-ui). The
  * phone has one scheme and no dev flavor: a development build deep-links back
@@ -66,19 +60,3 @@ export const AUTH_BASE_PATH = "/api/auth"
 
 /** OAuth client id the daemon sends to the device-authorization plugin. */
 export const DAEMON_CLIENT_ID = "mikka-daemon"
-
-export const sessionUser = z.object({
-  id: z.uuid(),
-  email: z.string(),
-  name: z.string(),
-  image: z.string().nullable(),
-})
-export type SessionUser = z.infer<typeof sessionUser>
-
-/** A short-lived JWT for zero-cache and the relay. */
-export const accessToken = z.object({
-  token: z.string().min(1),
-  /** Expiry, ms since epoch (from the JWT's `exp`). */
-  expiresAt: z.number().int(),
-})
-export type AccessToken = z.infer<typeof accessToken>
