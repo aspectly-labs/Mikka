@@ -49,7 +49,7 @@ mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: {
 } })
 mock.module(new URL('./search/rate-limit.ts', import.meta.url).href, { namedExports: { admitWebRequest: async () => true } })
 mock.module(new URL('./subscription-runtime.ts', import.meta.url).href, { namedExports: { subscriptionRuntime() { throw new Error('Use the bound service fixture') } } })
-mock.module(new URL('./run-chain.ts', import.meta.url).href, { namedExports: { readRunChain() { throw new Error('Bot calls have no native run') } } })
+mock.module(new URL('./threads/read.ts', import.meta.url).href, { namedExports: { readRunChain() { throw new Error('Bot calls have no native run') } } })
 
 for (const protocol of ['anthropic', 'openai'] as const) test(`CPA Bot keeps ${protocol} search and subscription usage`, async () => {
   const { SubscriptionService } = await import('./subscription-service')

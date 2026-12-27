@@ -4,8 +4,8 @@ import { z } from 'zod'
 import { readEnv } from '@/lib/env/server'
 
 /** #2941 item 2: a typed reference the composer attaches to a message. `id` is
- * the type's natural key — task: issue uuid, pr: the pull url, thread: run
- * uuid, bot: bot uuid, file: coding_workspace_mentions id — and `offset` is
+ * the type's natural key — task: issue uuid, pr: the pull url, thread: thread
+ * or legacy run uuid, bot: bot uuid, file: coding_workspace_mentions id — and `offset` is
  * the composer's caret anchor for UI round-trips only. */
 export const threadReference = z.object({
   type: z.enum(['file', 'task', 'pr', 'thread', 'bot']),
@@ -27,6 +27,10 @@ const broken = (ref: ThreadReference): ResolvedReference => ({ ...ref, state: 'b
  * composer can show the marker and the send still decides what to do. */
 export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
   ownerId: string, workspaceId: string | null, refs: readonly ThreadReference[]): Promise<ResolvedReference[]> {
+  const ids = refs.flatMap(ref => ref.type === 'thread' && z.guid().safeParse(ref.id).success ? [ref.id] : [])
+  const threads = workspaceId && ids.length ? import('./conversation-directory').then(
+    ({ directoryThreadReferences }) => directoryThreadReferences(database, ownerId, workspaceId, ids),
+  ) : null
   return Promise.all(refs.map(async ref => {
     try {
       switch (ref.type) {
@@ -43,10 +47,7 @@ export async function resolveThreadReferences(database: Pick<Pool, 'query'>,
           return row ? { ...ref, state: 'ok', title: row.title, detail: row.state } : broken(ref)
         }
         case 'thread': {
-          const { rows: [row] } = await database.query<{ status: string; title: string | null }>(
-            `SELECT r.status,COALESCE(i."issuedIdentifier"||' '||i.title,i.title) AS title FROM agent_runs r
-              LEFT JOIN issues i ON i.id=r."issueId" WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId" IS NOT DISTINCT FROM $3`,
-            [ref.id, ownerId, workspaceId])
+          const row = (await threads)?.get(ref.id.toLowerCase())
           return row ? { ...ref, state: 'ok', title: row.title, detail: row.status } : broken(ref)
         }
         case 'bot': {

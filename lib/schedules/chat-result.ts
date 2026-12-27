@@ -7,7 +7,6 @@ export const scheduleChatResultSchema = z.object({
   status: z.enum(['succeeded', 'failed', 'skipped', 'cancelled']),
   task: z.object({ id: z.uuid(), title: z.string(), status: z.string() }).optional(),
 })
-export type ScheduleChatResult = z.infer<typeof scheduleChatResultSchema>
 
 /** Only the result belongs in the reply. Execution identifiers stay in schedule history. */
 export function scheduleChatMessage(title: string, status: string, result: unknown) {

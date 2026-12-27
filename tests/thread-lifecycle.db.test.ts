@@ -2,19 +2,16 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { pool } from '../lib/db'
-import {
-  bindSlackThread, createThreadShare, revokeThreadShares, deleteThread, listThreadChildren, moveThread,
-  patchThread, restoreThread, sharedThread, spawnThread, ThreadSpawnConflictError,
-} from '../lib/thread-lifecycle.js'
 import { remoteKey } from '@mikka/protocol/repository'
-import { seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db.js'
+import { ownLiveRuntime } from './support/live-runtime'
+import { seedAgent, seedBoundBot, seedIssue, seedWorkRun, seedUser, seedWorkspace } from './support/workspace-admin-db.js'
 import { tokenWorkspace } from '../lib/tokens/principal.js'
 
 const owner = { id: '', [tokenWorkspace]: '' }
 const outsider = { id: '', [tokenWorkspace]: '' }
 const kept: string[] = []
 
-async function fixture() {
+async function fixture(botName?: string) {
   owner.id = await seedUser(pool, 'life-owner')
   outsider.id = await seedUser(pool, 'life-other')
   const workspace = await seedWorkspace(pool, owner.id, [{ userId: owner.id, role: 'admin' }])
@@ -23,19 +20,28 @@ async function fixture() {
   outsider[tokenWorkspace] = workspace.id
   const agentId = await seedAgent(pool, owner.id)
   const issueId = await seedIssue(pool, owner.id, workspace.id)
-  const rootId = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
+  const botId = botName ? await seedBoundBot(pool, workspace.id, owner.id, { name: botName }) : null
+  const rootId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, botId })
+  const { rows: [{ thread_id: threadId }] } = await pool.query<{ thread_id: string }>('SELECT thread_id FROM agent_runs WHERE id=$1', [rootId])
   kept.push(rootId)
-  return { workspace, agentId, issueId, rootId }
+  return { workspace, agentId, issueId, rootId, threadId, botId }
 }
 
 test.after(async () => {
   if (kept.length) await pool.query(`UPDATE agent_runs SET "deletedAt"=now() WHERE id = ANY($1::uuid[])`, [kept])
 })
 
+// Register the live scheduler before thread writers import afterJob.
+await ownLiveRuntime(test)
+const {
+  bindSlackThread, createThreadShare, revokeThreadShares, deleteThread, listThreadChildren, moveThread,
+  patchThread, restoreThread, sharedThread, spawnThread, ThreadSpawnConflictError,
+} = await import('../lib/thread-lifecycle.js')
+
 test('fork full replays transcript and anchors to the chain root; side thread anchors to its message', async () => {
   const { rootId } = await fixture()
   const attempt = randomUUID()
-  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf") SELECT $1,"userId","agentId","workspaceId","issueId",'succeeded',$2 FROM agent_runs WHERE id=$2`, [attempt, rootId])
+  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf",thread_id) SELECT $1,"userId","agentId","workspaceId","issueId",'succeeded',$2,thread_id FROM agent_runs WHERE id=$2`, [attempt, rootId])
   kept.push(attempt)
   await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'first'),($4,$5,$3,'second')`, [randomUUID(), rootId, owner.id, randomUUID(), rootId])
 
@@ -78,6 +84,9 @@ test('spawnThread honors idempotencyKey replays without duplicating history and 
   const replay = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
   assert.ok(replay)
   assert.equal(replay.id, first.id)
+  assert.ok(first.thread_id)
+  assert.notEqual(first.thread_id, first.id)
+  assert.equal(replay.thread_id, first.thread_id)
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [first.id])).rows[0].n, 1)
   await assert.rejects(
     () => spawnThread(owner, rootId, { relation: 'fork', mode: 'summary', idempotencyKey: key }),
@@ -126,7 +135,7 @@ test('share links read only the transcript and revoking ends access', async () =
 })
 
 test('patch moves task binding and tags on the root; foreign, cross-workspace and subagent targets are refused', async () => {
-  const { rootId, workspace, agentId } = await fixture()
+  const { rootId, workspace, agentId, threadId } = await fixture()
   const otherIssue = await seedIssue(pool, outsider.id)
   const run = await patchThread(owner, rootId, { taskId: otherIssue, tags: ['review'] })
   assert.equal(run, 'forbidden')
@@ -135,19 +144,22 @@ test('patch moves task binding and tags on the root; foreign, cross-workspace an
   const crossWorkspaceIssue = await seedIssue(pool, owner.id, otherWorkspace.id)
   assert.equal(await patchThread(owner, rootId, { taskId: crossWorkspaceIssue }), 'forbidden')
   const next = await seedIssue(pool, owner.id, workspace.id)
-  const patched = await patchThread(owner, rootId, { taskId: next, tags: ['a', 'b'] })
+  const linkedTask = async () => (await pool.query('SELECT issue_id FROM threads WHERE id=$1', [threadId])).rows[0]?.issue_id
+  const patched = await patchThread(owner, threadId, { taskId: next, tags: ['a', 'b'] })
   assert.ok(patched && patched !== 'forbidden')
   assert.equal(patched.issueId, next)
+  assert.equal(await linkedTask(), next)
   assert.deepEqual(patched.tags, ['a', 'b'])
   assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=$1`, [rootId])).rows[0], { parentKind: 'task', parentId: next })
   // Unlinking sets issueId to null and clears the root thread's task ACL parent.
   const unlinked = await patchThread(owner, rootId, { taskId: null })
   assert.ok(unlinked && unlinked !== 'forbidden')
   assert.equal(unlinked.issueId, null)
+  assert.equal(await linkedTask(), null)
   assert.deepEqual((await pool.query(`SELECT "parentKind","parentId" FROM resource_access_policies WHERE kind='thread' AND id=$1`, [rootId])).rows[0], { parentKind: null, parentId: null })
-  // Re-link back to next alongside a retry descendant; the recursive UPDATE moves both.
+  // Re-link back to next alongside a retry descendant; the task update moves both.
   const retryId = randomUUID()
-  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf") SELECT $1,"userId","agentId","workspaceId","issueId",'succeeded',$2 FROM agent_runs WHERE id=$2`, [retryId, rootId])
+  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf",thread_id) SELECT $1,"userId","agentId","workspaceId","issueId",'succeeded',$2,thread_id FROM agent_runs WHERE id=$2`, [retryId, rootId])
   kept.push(retryId)
   const relinked = await patchThread(owner, rootId, { taskId: next })
   assert.ok(relinked && relinked !== 'forbidden')
@@ -192,7 +204,7 @@ test('patch moves task binding and tags on the root; foreign, cross-workspace an
   assert.equal(relinkAfterFactory.issueId, next)
   await pool.query(`DELETE FROM factory_tasks WHERE id=$1`, [factoryTaskId])
   // Subagent runs cannot be retargeted independently.
-  const subagentId = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId: next, status: 'succeeded' })
+  const subagentId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId: next, status: 'succeeded' })
   kept.push(subagentId)
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$2,"threadRelation"='subagent' WHERE id=$1`, [subagentId, rootId])
   assert.equal(await patchThread(owner, subagentId, { taskId: null }), null)
@@ -214,10 +226,8 @@ test('soft-delete hides the thread from operations and restores inside the windo
 })
 
 test('move retargets a queued run device↔device and a settled thread to cloud, only for the owner', async () => {
-  const { rootId, workspace, agentId, issueId } = await fixture()
-  const botId = randomUUID()
-  await pool.query(`INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,$3,'movebot')`, [botId, workspace.id, owner.id])
-  await pool.query(`UPDATE agent_runs SET "botId"=$2 WHERE id=$1`, [rootId, botId])
+  const { rootId, workspace, agentId, issueId, botId } = await fixture('movebot')
+  assert.ok(botId)
   const sourceDevice = randomUUID(), deviceId = randomUUID(), cloudDevice = randomUUID()
   await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$3,'src'),($2,$3,'box')`, [sourceDevice, deviceId, owner.id])
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind) VALUES ($1,$2,'cloud','cloud')`, [cloudDevice, owner.id])
@@ -235,8 +245,8 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
   // A queued attempt of the same chain moves with it; its claim re-validates
   // repo and device on the destination.
   const queuedId = randomUUID()
-  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId","botId",status,"retryOf","deviceId","deviceRepoId")
-    SELECT $1,"userId","agentId","workspaceId","issueId","botId",'queued',$2,$3,$4 FROM agent_runs WHERE id=$2`, [queuedId, rootId, sourceDevice, sourceRepo])
+  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId","botId",status,"retryOf","deviceId","deviceRepoId",thread_id)
+    SELECT $1,"userId","agentId","workspaceId","issueId","botId",'queued',$2,$3,$4,thread_id FROM agent_runs WHERE id=$2`, [queuedId, rootId, sourceDevice, sourceRepo])
   kept.push(queuedId)
   // A queued run's claim re-validates the frozen identity — freeze one on the
   // source device so the move proves the rebind actually retargets it.
@@ -302,7 +312,7 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
   assert.equal(await moveThread(owner, rootId, { deviceId }), true)
 
   // A thread without a repository cannot run anywhere else — the move refuses.
-  const bareRoot = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId })
+  const bareRoot = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId })
   kept.push(bareRoot)
   assert.equal(await moveThread(owner, bareRoot, { deviceId }), null)
   assert.equal(await moveThread(outsider, rootId, { deviceId: 'cloud' }), null)
@@ -320,7 +330,7 @@ test('slack binding attaches a Slack thread to this thread only for its owner', 
 })
 
 test('continuing a completed side thread preserves its side chain and leaves the primary Factory task unchanged', async () => {
-  const { rootId, workspace, agentId, issueId } = await fixture()
+  const { rootId, workspace, agentId, issueId, threadId } = await fixture()
   const deviceId = randomUUID(), repoId = randomUUID()
   const remote = 'https://github.com/acme/side-cont.git'
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,harnesses) VALUES ($1,$2,'local-side','local',true,'[{"harness":"codex","installed":true}]'::jsonb)`, [deviceId, owner.id])
@@ -350,6 +360,7 @@ test('continuing a completed side thread preserves its side chain and leaves the
 
   const side = await spawnThread(owner, rootId, { relation: 'side', question: 'What does helper X do?' })
   assert.ok(side)
+  assert.ok(side.thread_id && side.thread_id !== threadId)
   kept.push(side.id)
   await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [side.id])
 
@@ -359,10 +370,11 @@ test('continuing a completed side thread preserves its side chain and leaves the
   assert.notEqual(followUp.runId, side.id)
   kept.push(followUp.runId)
 
-  const { rows: [continuedRun] } = await pool.query<{ continuesRunId: string | null; threadRelation: string | null; status: string }>(
-    `SELECT "continuesRunId","threadRelation",status FROM agent_runs WHERE id=$1`,
+  const { rows: [continuedRun] } = await pool.query<{ thread_id: string | null; continuesRunId: string | null; threadRelation: string | null; status: string }>(
+    `SELECT thread_id,"continuesRunId","threadRelation",status FROM agent_runs WHERE id=$1`,
     [followUp.runId],
   )
+  assert.equal(continuedRun.thread_id, side.thread_id)
   assert.equal(continuedRun.continuesRunId, side.id)
   assert.equal(continuedRun.threadRelation, 'side')
   assert.equal(continuedRun.status, 'queued')
@@ -415,7 +427,7 @@ test('queued /compact preserves replay across jsonb key order, blocks Send Now w
     rootId, deviceId, repoId, JSON.stringify({ harness: 'claude_code', model: 'claude-sonnet-4-6' }),
   ])
 
-  const { readRunChain } = await import('../lib/run-chain.js')
+  const { readRunChain } = await import('../lib/threads/read.js')
   const { queueThreadReply, readQueuedReplyReceipt, threadDeliveryView, deliverQueuedThreadReply, editQueuedThreadReply } = await import('../lib/thread-delivery-queue.js')
   const chain = await readRunChain(pool, owner.id, rootId)
   assert.ok(chain)
@@ -458,6 +470,8 @@ test('queued /compact preserves replay across jsonb key order, blocks Send Now w
   const viewAfter = await threadDeliveryView(pool, owner.id, chain.rootRunId, chain.latestRunId)
   assert.equal(viewAfter.queued[0]!.text, 'Summarize open questions')
   assert.equal(viewAfter.queued[0]!.canSendNow, true)
+  assert.deepEqual(await readQueuedReplyReceipt(pool, owner.id, chain, '/compact Keep API decisions', reqId, rootId, reordered), receipt)
+  await assert.rejects(readQueuedReplyReceipt(pool, owner.id, chain, 'Summarize open questions', reqId, rootId), { code: 'submissionConflict' })
 
   // Editing a reply queued with Send as text (`client_composed`) preserves literal delivery even if text starts with `/compact`.
   const literalReqId = randomUUID()
@@ -479,10 +493,10 @@ test('enrichSideNoteEvents resolves pending, answered (lastReply & chunk fallbac
   const { enrichSideNoteEvents } = await import('@/lib/thread-commands')
   type SystemEvent = import('@mikka/protocol/slash-commands').SystemEventData
   const { workspace, agentId, issueId, rootId: parentId } = await fixture()
-  const pendingSideId = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'running' })
-  const answeredSideId = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
-  const chunkSideId = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
-  const failedSideId = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'failed' })
+  const pendingSideId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'running' })
+  const answeredSideId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
+  const chunkSideId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
+  const failedSideId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'failed' })
   kept.push(pendingSideId, answeredSideId, chunkSideId, failedSideId)
   await pool.query(`UPDATE agent_runs SET "parentRunId"=$1, "threadRelation"='side' WHERE id=ANY($2::uuid[])`, [parentId, [pendingSideId, answeredSideId, chunkSideId, failedSideId]])
   await pool.query(`UPDATE agent_runs SET "lastReply"='Redis listens on 6379.' WHERE id=$1`, [answeredSideId])
@@ -514,8 +528,8 @@ test('enrichSideNoteEvents resolves pending, answered (lastReply & chunk fallbac
 
 test('forkNote resolves web-submitted user messages by submissionId and cuts off multi-attempt chains accurately', async () => {
   const { forkNote } = await import('@/lib/thread-fork-context')
-  const { readRunChain } = await import('@/lib/run-chain')
-  const { workspace, agentId, issueId, rootId: run1 } = await fixture()
+  const { readRunChain } = await import('@/lib/threads/read')
+  const { workspace, agentId, issueId, rootId: run1, threadId } = await fixture()
   const msg1Id = randomUUID()
   const req1Id = randomUUID()
   await pool.query(
@@ -532,7 +546,7 @@ test('forkNote resolves web-submitted user messages by submissionId and cuts off
     `INSERT INTO run_chunks (id, "runId", seq, chunk) VALUES ($1, $2, 1, $3::jsonb), ($4, $2, 2, $5::jsonb)`,
     [randomUUID(), run1, JSON.stringify({ type: 'text-start', id: 'r1-a1' }), randomUUID(), JSON.stringify({ type: 'text-delta', id: 'r1-a1', delta: 'Attempt 1 reply' })],
   )
-  const run2 = await seedRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
+  const run2 = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, threadId })
   kept.push(run2)
   await pool.query(`UPDATE agent_runs SET "continuesRunId"=$1 WHERE id=$2`, [run1, run2])
   await pool.query(
@@ -546,14 +560,16 @@ test('forkNote resolves web-submitted user messages by submissionId and cuts off
   // Branch from web-submitted user message (identified by submissionId UUID, even when caller anchors on run2).
   const fromUserNote = await forkNote(pool, owner.id, chain, { runId: run2, itemId: req1Id }, 'full', 'Take another route')
   assert.ok(fromUserNote, 'forkNote must resolve user message by submissionId across multi-attempt chain')
-  assert.match(fromUserNote, /User follow-up in attempt 1/)
-  assert.doesNotMatch(fromUserNote, /Attempt 2 secret later reply/)
+  assert.equal(fromUserNote.sourceRunId, run1)
+  assert.match(fromUserNote.note, /User follow-up in attempt 1/)
+  assert.doesNotMatch(fromUserNote.note, /Attempt 2 secret later reply/)
 
   // Branch from attempt 1 agent message (scoped with run1 UUID even when caller passes run2).
   const fromAgentNote = await forkNote(pool, owner.id, chain, { runId: run2, itemId: `text:${run1}:r1-a1` }, 'full', 'Try alternative fix')
   assert.ok(fromAgentNote, 'forkNote must resolve run-scoped earlier attempt agent message')
-  assert.match(fromAgentNote, /Attempt 1 reply/)
-  assert.doesNotMatch(fromAgentNote, /Attempt 2 secret later reply/)
+  assert.equal(fromAgentNote.sourceRunId, run1)
+  assert.match(fromAgentNote.note, /Attempt 1 reply/)
+  assert.doesNotMatch(fromAgentNote.note, /Attempt 2 secret later reply/)
 })
 
 test('deviceWork correlates run_messages to owner coordinator_events without dropping control or bleeding across tenants', async () => {
@@ -625,9 +641,7 @@ test('deviceWork correlates run_messages to owner coordinator_events without dro
   const side = await spawnThread(owner, rootId, { relation: 'side', question: 'Which port?' })
   assert.ok(side)
   kept.push(side.id)
-  const { listIssueRunChains } = await import('@/lib/run-chain')
+  const { listIssueRunChains } = await import('@/lib/threads/read')
   const chains = await listIssueRunChains(pool, issueId, [owner.id], 20)
   assert.deepEqual(chains.map(c => c.rootRunId), [rootId], 'listIssueRunChains must exclude side threads from task conversation roots')
 })
-
-

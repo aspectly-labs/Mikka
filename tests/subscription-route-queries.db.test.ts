@@ -9,10 +9,10 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import pg from 'pg'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
-import { REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER } from '@mikka/protocol/device'
+import { PROJECT_ENVIRONMENT_HEADER, REPO_ORIGIN_HEADER, RUN_CREDENTIALS_HEADER } from '@mikka/protocol/device'
 import { SUBSCRIPTION_GATEWAY_HEADER } from '@mikka/protocol/subscription'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { fakeThreadMachines } from './support/thread-machine-fake'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
 
@@ -84,7 +84,7 @@ test('a cloud run\'s subscription context read stays within its statement budget
   // The person's own subscription, a workspace Bot and its task: the shape of the traced runs.
   workspaceId = (await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])).id
   await pool.query('INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,\'pro\',\'cloud\')', [workspaceId])
-  const botId = await seedBot(pool, workspaceId, userId), issueId = await seedIssue(pool, userId, workspaceId)
+  const botId = await seedBoundBot(pool, workspaceId, userId), issueId = await seedIssue(pool, userId, workspaceId)
   const connectionId = randomUUID(), model = 'fixture-opus'
   const quota = { vendor: 'claude_code', source: 'official', status: 'ok', plan: null, observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .2, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] }
   await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject",quota,"modelCatalog") VALUES ($1,$2,$3,'claude','connected',1,$4,$5,'synthetic-subject',$6,$7)`,
@@ -114,7 +114,7 @@ test('a cloud run\'s subscription context read stays within its statement budget
     if (method === 'nativeContext') return { accountId: 'fixture-account', expiresAt }
     throw new Error(`unexpected worker operation: ${method}`)
   })
-  const claim = await claimRoute.POST(new Request(`https://mikka.test/v1/devices/${worker.deviceId}/runs/${queued.runId}/claim`, { method: 'POST', headers: { ...headers, [REPO_ORIGIN_HEADER]: '1', [RUN_CREDENTIALS_HEADER]: '1', [SUBSCRIPTION_GATEWAY_HEADER]: '1' } }), params)
+  const claim = await claimRoute.POST(new Request(`https://mikka.test/v1/devices/${worker.deviceId}/runs/${queued.runId}/claim`, { method: 'POST', headers: { ...headers, [REPO_ORIGIN_HEADER]: '1', [PROJECT_ENVIRONMENT_HEADER]: '1', [RUN_CREDENTIALS_HEADER]: '1', [SUBSCRIPTION_GATEWAY_HEADER]: '1' } }), params)
   assert.equal(claim.status, 200, JSON.stringify(await claim.clone().json()))
 
   const context = () => subscriptionRoute.POST(new Request(`http://127.0.0.1/v1/devices/${worker.deviceId}/runs/${queued.runId}/subscription`,

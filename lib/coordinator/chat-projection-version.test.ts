@@ -4,8 +4,6 @@ import { mock, test } from 'node:test'
 import { drizzle } from 'drizzle-orm/pg-proxy'
 import { sql } from 'drizzle-orm'
 import { actingContext } from '@/lib/activity-actor'
-import { mergeChat } from './chat-poll'
-import type { ChatView } from './store'
 import { GitHubAccessError } from '../github/user-access-error'
 
 const owner = 'projection-version-owner'
@@ -36,7 +34,8 @@ const database = drizzle(async (query, params) => {
     return { rows: [[workspaceId]] }
   }
   if (query.includes('"chat_prefix"')) {
-    return { rows: [query.includes("jsonb_agg(jsonb_build_object('position'") ? [prefixHash, []] : [prefixHash]] }
+    assert.doesNotMatch(query, /jsonb_agg/, 'the continuation proof never projects stored tool payloads')
+    return { rows: [[prefixHash]] }
   }
   if (query.includes('"chat_messages"')) {
     const after = query.match(/"coordinator_messages"\."position" > \$(\d+)/)
@@ -71,24 +70,15 @@ const workspaceDatabase = drizzle(async (query, params) => {
 })
 mock.module('@/lib/workspace-db', { namedExports: { workspaceDb: workspaceDatabase, workspacePool: { query: unused, connect: unused } } })
 for (const [path, exports] of [
-  ['./run-completion-observation', { runCompletionObservations: unused }],
   ['@/lib/agent-runs', { visibleRuns: unused }],
   ['@/lib/run-bot-name', { threadNamePrompt: sql`''` }],
-  ['@/lib/credentials/chat-guard', { assertCredentialSafeChat: unused }],
   ['@/lib/issues-for-user', { issuesForUser: unused }],
   ['@/lib/issue-visibility', { issueVisibility: unused }],
   ['@/lib/github/user-access', { GitHubAccessError, githubRepositoryReadCredential: unused }],
-  ['@/lib/live/coordinator-session', { coordinatorSessionChanged: unused }],
-  ['@/lib/workflow-wake', { wakeTokens: unused, wakeWorkflowAfterCommit: unused }],
-  ['./wake-after-commit', { wakeCoordinatorSoon: unused }],
-  ['@/lib/db/listen', { COORDINATOR_LEASE_CHANNEL: 'test-coordinator-lease' }],
-  ['./telegram-pending', { markTelegramPending: unused, pendingTelegramTargets: unused }],
-  ['./triage', { eventsForInbox: unused, isolateTaskRequest: unused }],
   ['@/lib/task-identifier-server', { taskIdentifiers: unused, syncWorkspaceTaskPrefix: unused, taskIdentifierNamespaceInUse: unused }],
   ['@/lib/artifacts/store', { artifactSummaries: async () => ({}) }],
   ['@/lib/preferences', { readPreferences: unused, readCoordinatorPromptPreferences: unused }],
   ['./triage-batch', { TRIAGE_RETRY_COOLDOWN_MS: 60_000, triageDecisionReceipt: unused }],
-  ['@/lib/schedules/store', { scheduledInbox: unused }],
   ['../live/chats', { botChatChanged: unused }],
 ] as const) mock.module(path, { namedExports: exports })
 
@@ -105,35 +95,23 @@ test('unchanged rows invalidate the pre-projection chat version while current re
   assert.equal((await store.chatVersionState(owner, 200, botId)).version, current.version)
 })
 
-for (const restoreToolMetadata of [false, true]) {
-  test(`a legacy ${restoreToolMetadata ? 'metadata' : 'ordinary'} prefix rebuilds the cached stopped reply`, async () => {
-    const full = await store.chatView(owner, 200, botId)
-    const stale: ChatView = { ...full, items: full.items.map(item => {
-      if (item.position !== 2) return item
-      const { streamId: _streamId, ...oldItem } = item
-      return oldItem
-    }), continuation: { after: 3, cursor: 4, prefix: prefixHash } }
-    const repaired = await store.chatUpdate(owner, botId, { ...stale.continuation!,
-      ...(restoreToolMetadata ? { restoreToolMetadata: true as const } : {}) })
-    assert.equal('after' in repaired, false, 'a v0 proof must not retain the old projected prefix')
-    const merged = mergeChat(stale, repaired)
-    assert.ok(merged)
-    assert.equal(merged.items.find(item => item.position === 2)?.streamId, 'stopped:0')
-    assert.equal(merged.items.find(item => item.position === 2)?.stopped, true)
-  })
+test('a legacy prefix rebuilds the cached stopped reply', async () => {
+  const repaired = await store.chatUpdate(owner, botId, { after: 3, cursor: 4, prefix: prefixHash })
+  assert.equal('after' in repaired, false, 'a v0 proof must not retain the old projected prefix')
+  const stopped = repaired.items.find(item => item.position === 2)
+  assert.equal(stopped?.streamId, 'stopped:0')
+  assert.equal(stopped?.stopped, true)
+})
 
-  test(`a current ${restoreToolMetadata ? 'metadata' : 'ordinary'} prefix still reads only the tail`, async () => {
-    const full = await store.chatView(owner, 200, botId)
-    const before = reads.length
-    const update = await store.chatUpdate(owner, botId, { ...full.continuation!,
-      ...(restoreToolMetadata ? { restoreToolMetadata: true as const } : {}) })
-    assert.equal('after' in update, true, 'the two prefix readers must agree on the current projection')
-    assert.equal('after' in update && update.after, full.continuation!.after)
-    assert.deepEqual(update.items.map(item => item.position), [4])
-    assert.ok(reads.slice(before).some(query => /"coordinator_messages"\."position" > \$\d+/.test(query)))
-    if (restoreToolMetadata) assert.equal('toolMetadata' in update && update.toolMetadata?.prefix, full.continuation!.prefix)
-  })
-}
+test('a current prefix still reads only the tail', async () => {
+  const full = await store.chatView(owner, 200, botId)
+  const before = reads.length
+  const update = await store.chatUpdate(owner, botId, full.continuation)
+  assert.ok('after' in update)
+  assert.equal(update.after, full.continuation!.after)
+  assert.deepEqual(update.items.map(item => item.position), [4])
+  assert.ok(reads.slice(before).some(query => /"coordinator_messages"\."position" > \$\d+/.test(query)))
+})
 
 test('revoking membership rejects fresh chat body and version reads before projection', async () => {
   await store.chatView(owner, 200, botId)

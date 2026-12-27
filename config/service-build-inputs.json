@@ -38,13 +38,14 @@
     "application": [
       "lib/**",
       "packages/protocol/**",
+      "packages/credential-security/**",
+      "packages/subagent-events/**",
       "messages/**",
       "types/**",
       "workflows/**",
       "app/actions/**",
       "apps/api/src/**",
       "apps/api/runtime/http-policy.mjs",
-      "i18n/locale-cookie.mjs",
       "packages/daemon/src/**",
       "agents/**",
       "scripts/preview-database-url.mjs",
@@ -53,7 +54,6 @@
       "scripts/ops/monitor.mjs",
       "scripts/ops/egress-monitor.mjs",
       "tests/fixtures/group-decision-cases.json",
-      "cloudflare/bounded-json.mjs",
       "tests/mvp/transport.mjs",
       "scripts/dev-local/transport.mjs",
       "scripts/dev-local/services.mjs",
@@ -72,8 +72,6 @@
     "frontend": [
       "app/**",
       "apps/frontend/**",
-      "apps/desktop/src/renderer/**",
-      "packages/renderer-build/**",
       "apps/desktop/scripts/renderer-*.mjs",
       "public/**",
       "i18n/**",
@@ -133,12 +131,7 @@
         "scripts/build-cloudflare-world.mjs",
         "packages/eve-cloudflare-world/**",
         "cloudflare/litellm/request.mjs",
-        "cloudflare/litellm/subscription-chat.mjs",
-        "cloudflare/web/route-path.mjs",
-        "cloudflare/bounded-json.mjs",
-        "cloudflare/task-sandbox/process-socket.mjs",
         "cloudflare/credential-identity/transport.mjs",
-        "cloudflare/task-sandbox/grant.mjs",
         "tests/mvp/isolated-env.mjs",
         "scripts/dev-local/guard.mjs",
         "scripts/test-model-policy.mjs",
@@ -187,7 +180,6 @@
         "scripts/build-cloudflare-eve-image.sh",
         "cloudflare/api/ingress/services.mjs",
         "cloudflare/litellm/request.mjs",
-        "cloudflare/litellm/subscription-chat.mjs",
         "cloudflare/api/ingress/request.mjs"
       ],
       "entrypoints": [
@@ -269,7 +261,9 @@
         "deploy/litellm/**",
         "cloudflare/litellm/**",
         "packages/protocol/src/model-gateway-generation-id.mjs",
-        "packages/protocol/src/model-gateway-protocol-fields.mjs"
+        "packages/protocol/src/model-gateway-protocol-fields.mjs",
+        "packages/protocol/src/model-gateway-routes.mjs",
+        "packages/protocol/src/subscription-chat-route.mjs"
       ],
       "entrypoints": [
         "cloudflare/litellm/worker.mjs"

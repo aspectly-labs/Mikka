@@ -32,14 +32,10 @@ export function subscribeToCoordinatorReplies(
             ready,
           ),
         ]);
-        const failure = results.find(
-          (result): result is PromiseRejectedResult =>
-            result.status === "rejected",
-        );
-        if (failure) {
+        if (results.some((result) => result.status === "rejected")) {
           for (const result of results)
             if (result.status === "fulfilled") result.value?.close();
-          throw failure.reason;
+          return [];
         }
         return results.map(
           (result) =>

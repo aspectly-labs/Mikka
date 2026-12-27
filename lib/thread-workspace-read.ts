@@ -1,6 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { readRunChain } from './run-chain'
+import { readOwnedThread } from './thread-lifecycle-owner'
 import { readThreadMachinePlacement } from './thread-machine-view'
 import type { MachineSize } from './cloud-computer/machine-pricing'
 import type { ThreadMachine } from './thread-machine'
@@ -53,10 +53,7 @@ export async function readThreadWorkspace(
   pool: Pick<Pool, 'query'>,
   input: { ownerId: string; workspaceId: string; runId: string },
 ): Promise<ThreadWorkspace | null> {
-  const { rows: [owned] } = await pool.query<{ id: string }>(
-    'SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3', [input.runId, input.ownerId, input.workspaceId])
-  if (!owned) return null
-  const chain = await readRunChain(pool, input.ownerId, input.runId)
+  const chain = await readOwnedThread(pool, input)
   if (!chain) return null
   const runIds = chain.attempts.map(attempt => attempt.runId)
 
@@ -107,7 +104,7 @@ export async function readThreadWorkspace(
   } : null
 
   return {
-    threadId: chain.rootRunId,
+    threadId: chain.threadId,
     workspaceId: input.workspaceId,
     liveRunId: chain.latestRunId,
     checkout,
@@ -130,10 +127,7 @@ export async function readThreadMachineMetrics(
   input: { ownerId: string; workspaceId: string; runId: string },
   read: (ownerId: string, sandboxId: string, start: Date, end: Date) => Promise<readonly unknown[]>,
 ): Promise<ThreadMachineMetrics | null> {
-  const { rows: [owned] } = await pool.query<{ id: string }>(
-    'SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3', [input.runId, input.ownerId, input.workspaceId])
-  if (!owned) return null
-  const chain = await readRunChain(pool, input.ownerId, input.runId)
+  const chain = await readOwnedThread(pool, input)
   if (!chain) return null
   const placement = await readThreadMachinePlacement(pool, input.ownerId, chain.attempts.map(attempt => attempt.runId))
   const cloud = placement?.machine.kind === 'cloud' ? placement.machine.cloud : null

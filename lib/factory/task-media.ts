@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { CaptureContentType, CaptureSource } from '@mikka/protocol/capture'
 import { actingContext } from '../activity-actor'
 import { withBasePath } from '../base-path'
+import { writeTransaction } from '../operations/write-transaction'
 import { tokenWorkspace } from '../tokens/principal'
 import { FactoryError } from './contract'
 import { maskFactoryNote } from './note-mask'
@@ -54,9 +55,7 @@ export async function readFactoryTaskMedia(tx: Pick<PoolClient, 'query'>, task: 
 export async function authorizeFactoryTaskCapture(pool: Pool, store: Pick<ReturnType<typeof createFactoryStore>, 'readTask'>,
   userId: string, taskId: string, captureId: string): Promise<{ ownerId: string }> {
   if (!z.uuid().safeParse(taskId).success || !z.uuid().safeParse(captureId).success) throw new FactoryError('factoryNotFound')
-  const tx = await pool.connect()
-  try {
-    await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+  return writeTransaction(pool, async tx => {
     const task = await store.readTask(tx,userId,taskId)
     const { rows:[capture] } = await tx.query<{runId:string}>(`SELECT c."runId" FROM run_captures c
       JOIN agent_runs r ON r.id=c."runId" AND r."userId"=c."userId"
@@ -69,8 +68,6 @@ export async function authorizeFactoryTaskCapture(pool: Pool, store: Pick<Return
       const [{withDatabaseClient},{runOutsideToken}]=await Promise.all([import('../db'),import('../tokens/scope')])
       if(await withDatabaseClient(tx,()=>runOutsideToken(reader,capture.runId)))throw new FactoryError('factoryNotFound')
     }
-    await tx.query('COMMIT')
     return { ownerId: task.userId }
-  } catch (error) { await tx.query('ROLLBACK'); throw error }
-  finally { tx.release() }
+  }, { begin: 'BEGIN ISOLATION LEVEL REPEATABLE READ' })
 }

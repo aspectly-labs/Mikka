@@ -5,15 +5,14 @@ run by the production release. `MIGRATE=1 pnpm migrate` applies tracked SQL to
 the application (`MIKKA_DATABASE_URL`) and workspace (`DATABASE_URL`) databases.
 Try migrations against the isolated `mikka_e2e` database in cloud Linux.
 
-`pnpm build` runs the subscription-worker build, Agent UI generation, Vite
-frontend and Nitro API build, type checks, then `scripts/migrate.mjs`.
-`pnpm build:app` only builds the application and omits migrations. The
-[Web release](operations/web-deploy.md) runs the full build on GitHub Actions
-with production configuration before uploading prebuilt output to Vercel.
+`pnpm build` builds the subscription worker and installation, then runs type
+checks. Builds never run migrations. The [release pipeline](operations/deploy-pipeline.md)
+and [self-hosted startup](self-hosting.md) invoke the migration runner separately.
+
 The migration runner applies in Vercel production, with explicit `MIGRATE=1`,
 or outside Vercel when every target is loopback. `MIGRATE=0` skips before
 database access. Remote opt-in outside Vercel also requires `--allow-remote`.
-Unrequested Vercel Preview and remote CI builds skip. Production requires
+Vercel Preview and remote CI migrations require explicit opt-in. Production requires
 `VERCEL_GIT_COMMIT_REF=main`.
 
 A failed migration stops publication while the previous deployment serves.

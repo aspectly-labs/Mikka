@@ -2,12 +2,24 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import pg from 'pg'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import type { CreateOnlyCommand } from '../lib/task-create-command'
 import type { WorkspaceTaskLabel } from '@mikka/protocol/task-labels'
 
 test('workspace task label HTTP management and real task writers preserve tenant, role and reference boundaries', { skip: !dbUrl }, async t => {
+  // The database pool wraps the query method at first connection.
+  let registryReads: number | undefined
+  const query = pg.Client.prototype.query
+  t.mock.method(pg.Client.prototype, 'query', function (this: pg.Client, ...args: unknown[]) {
+    if (registryReads !== undefined) {
+      const input = args[0] as string | { text?: string }
+      const text = typeof input === 'string' ? input : input.text ?? ''
+      if (/\b(?:from|join)\s+"?workspace_issue_labels\b/i.test(text) && /\bfor share\b/i.test(text)) registryReads++
+    }
+    return Reflect.apply(query, this, args)
+  })
   const [{ pool }, { workspacePool }, collection, item, merge, actions, tasks] = await Promise.all([
     import('../lib/db'), import('../lib/workspace-db'), import('../app/api/workspaces/[workspaceId]/task-labels/route'),
     import('../app/api/workspaces/[workspaceId]/task-labels/[labelId]/route'),
@@ -148,11 +160,60 @@ test('workspace task label HTTP management and real task writers preserve tenant
     assert.deepEqual(await refs(privateTask), [review.id, bug.id])
   })
 
+  await t.test('duplicating a subtree resolves registered labels in bulk and leaves obsolete snapshots on the source', async () => {
+    const { createLinkedIssue } = await import('../app/actions/issue-operations')
+    const parent = await createTask(owner, [review.id])
+    const sourceChildren = [
+      { title: 'Named legacy child', names: ['Obsolete', 'BUG', 'Foreign'], expected: [bug.id] },
+      { title: 'Unregistered legacy child', names: ['Obsolete child label'], expected: [] },
+      { title: 'Another legacy child', names: ['Review', 'BUG'], expected: [review.id, bug.id] },
+    ]
+    for (const { title, names } of sourceChildren) {
+      const child = await createTask(owner, [], { title })
+      const childRow = await taskRow(child)
+      const childMikka = { number: childRow.content.attrs.mikka.number, parentId: parent }
+      const labels = names.map(name => ({ name, color: 'gray' }))
+      await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [child, { ...childRow.content, attrs: { mikka: childMikka, orvilo: { labels } } }])
+    }
+    const parentRow = await taskRow(parent)
+    registryReads = 0
+    const copy = await as(owner, () => createLinkedIssue({ id: parent, revision: parentRow.revision, kind: 'duplicate', includeSubissues: true }))
+    const lookups = registryReads
+    registryReads = undefined
+    assert.ok('issue' in copy && copy.issue, JSON.stringify(copy))
+    assert.equal(lookups, 2, 'one registry lookup for IDs and one for names, not extra lookups per child')
+    assert.deepEqual(await refs(copy.issue.id), [review.id])
+    const copiedChildren = await pool.query(`SELECT id,title,content#>'{attrs,mikka}' AS metadata FROM issues WHERE content#>>'{attrs,mikka,parentId}'=$1`, [copy.issue.id])
+    assert.equal(copiedChildren.rowCount, sourceChildren.length)
+    for (const { title, expected } of sourceChildren) {
+      const copyOfChild = copiedChildren.rows.find(row => row.title === title)
+      assert.ok(copyOfChild)
+      assert.deepEqual(copyOfChild.metadata.labelIds, expected)
+      assert.deepEqual(await refs(copyOfChild.id), expected)
+      assert.deepEqual(copyOfChild.metadata.labels, expected.map(id => id === bug.id
+        ? { name: 'Bug', color: 'red' }
+        : { name: 'Review', color: 'blue' }))
+    }
+  })
+
   await t.test('rename, merge and deletion atomically update task references, display snapshots and new history without rewriting old versions', async () => {
+    const { createLinkedIssue } = await import('../app/actions/issue-operations')
+    const source = await createTask(owner, [])
+    const legacy = { labels: [{ name: 'BUG', color: 'gray' }, { name: 'Obsolete', color: 'gray' }] }
+    const { content, revision } = await taskRow(source)
+    const mikka = { number: content.attrs.mikka.number }
+    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [source, { ...content, attrs: { mikka, orvilo: legacy } }])
+    const copy = await as(owner, () => createLinkedIssue({ id: source, revision, kind: 'duplicate' }))
+    assert.ok('issue' in copy && copy.issue, JSON.stringify(copy))
+    const copyId = copy.issue.id
+    assert.deepEqual(await refs(copyId), [bug.id])
+    assert.deepEqual((await taskRow(copyId)).content.attrs.mikka.labels, [{ name: 'Bug', color: 'red' }])
     const before = await taskRow(privateTask)
     const history = (await pool.query('SELECT revision,content FROM issue_versions WHERE "issueId"=$1 ORDER BY revision', [privateTask])).rows
     const renamed = await as(owner, () => item.PATCH(request('PATCH', { name: 'Defect', color: 'yellow' }), context(bug.id)))
     assert.equal(renamed.status, 200)
+    assert.deepEqual((await taskRow(copyId)).content.attrs.mikka.labels, [{ name: 'Defect', color: 'yellow' }])
+    assert.deepEqual((await taskRow(source)).content.attrs.orvilo, legacy)
     assert.deepEqual(await refs(privateTask), [review.id, bug.id])
     let row = await taskRow(privateTask)
     assert.equal(row.revision, before.revision + 1)
@@ -160,12 +221,14 @@ test('workspace task label HTTP management and real task writers preserve tenant
     assert.deepEqual((await pool.query('SELECT revision,content FROM issue_versions WHERE "issueId"=$1 AND revision<=$2 ORDER BY revision', [privateTask, before.revision])).rows, history)
     const merged = await as(owner, () => merge.POST(request('POST', { targetId: review.id }), context(bug.id)))
     assert.equal(merged.status, 200)
+    assert.deepEqual(await refs(copyId), [review.id])
     assert.deepEqual(await refs(privateTask), [review.id])
     assert.deepEqual(await refs(memberTask), [review.id])
     assert.equal((await pool.query('SELECT 1 FROM workspace_issue_labels WHERE id=$1', [bug.id])).rowCount, 0)
     assert.equal((await as(owner, () => item.DELETE(request('DELETE'), context(review.id)))).status, 200)
     assert.deepEqual(await refs(privateTask), [])
     assert.deepEqual(await refs(memberTask), [])
+    assert.deepEqual((await taskRow(copyId)).content.attrs.mikka.labels, [])
     row = await taskRow(privateTask)
     assert.deepEqual(row.content.attrs.mikka.labels, [])
     assert.deepEqual(row.content.attrs.mikka.labelIds, [])

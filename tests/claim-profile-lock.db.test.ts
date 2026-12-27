@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool, type PoolClient, type QueryResult } from 'pg'
-import { dbUrl, seedUser, seedWorkspace, seedBot, seedIssue } from './support/workspace-admin-db'
+import { dbUrl, seedUser, seedWorkspace, seedBoundBot, seedIssue } from './support/workspace-admin-db'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { templateModelsFixture } from './support/template-models'
 import { orderMigrations } from '../scripts/migration-order.mjs'
@@ -116,7 +116,7 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
     const { id: workspaceId } = await seedWorkspace(pool, ownerId, [{ userId: ownerId, role: 'admin' }])
     await pool.query('INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,\'pro\',\'cloud\')', [workspaceId])
     const payerWorkspace = workspaceId
-    const botId = await seedBot(pool, workspaceId, ownerId), issueId = await seedIssue(pool, ownerId, workspaceId)
+    const botId = await seedBoundBot(pool, workspaceId, ownerId), issueId = await seedIssue(pool, ownerId, workspaceId)
     const deviceId = randomUUID(), repoId = randomUUID(), agentId = randomUUID(), connection = randomUUID()
     const model = harness === 'claude_code' ? 'claude-haiku-5-5' : 'gpt-6-luna'
     const actor = { userId: ownerId, workspaceId }, scope = { ownerId, workspaceId, botId }

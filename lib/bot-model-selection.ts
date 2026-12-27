@@ -21,10 +21,11 @@ export async function freezeBotModel(
   dependencies: HostedModelDependencies,
 ): Promise<HostedRuntimeSnapshot> {
   const workspaceId = scope.workspaceId ?? (await executionWorkspace(scope.ownerId, scope.botId));
-  const { snapshot, fellBack } = await freezeBotModelChoice({ ...scope, workspaceId }, dependencies);
+  const botId = scope.botId ?? await (await import("./coordinator/coordinator-bot")).chatBotId(scope.ownerId, null, workspaceId, { backfill: false });
+  const { snapshot, fellBack } = await freezeBotModelChoice({ ...scope, botId, workspaceId }, dependencies);
   // The Bot's reasoning effort and serving speed tier are frozen with the turn's model.
   const [botEffort, orderRow, chatTier] = await Promise.all([
-    botModelEffort(pool, { ownerId: scope.ownerId, workspaceId }, scope.botId),
+    botModelEffort(pool, { ownerId: scope.ownerId, workspaceId }, botId),
     pool
       ? pool.query<{ effort: string | null; tier: string | null }>(
           `SELECT to_jsonb(model_order_settings)->>'defaultEffort' AS effort,
@@ -36,7 +37,7 @@ export async function freezeBotModel(
     pool
       ? pool.query<{ tier: string | null; pro: boolean; daybreak: boolean }>(
           'SELECT "serviceTier" AS tier, pro, (to_jsonb(bot_model_choices)->\'daybreak\' = \'true\'::jsonb) AS daybreak FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3',
-          [scope.ownerId, workspaceId, scope.botId ?? "coordinator"]).then(result => result.rows[0] ?? null, () => null)
+          [scope.ownerId, workspaceId, botId]).then(result => result.rows[0] ?? null, () => null)
       : Promise.resolve(null),
   ]);
   const workspaceEffort = MODEL_ROUTING_EFFORTS.find(item => item === orderRow?.effort);
@@ -98,7 +99,7 @@ async function frozenCapabilities(snapshot: HostedRuntimeSnapshot) {
 }
 
 async function freezeBotModelChoice(
-  scope: HostedModelScope,
+  scope: HostedModelScope & { botId: string },
   dependencies: HostedModelDependencies,
 ): Promise<{ snapshot: HostedRuntimeSnapshot; fellBack: boolean }> {
   const workspaceId =
@@ -136,7 +137,7 @@ async function freezeBotModelChoice(
         harness: "ai_sdk",
         model: choice.model,
         modelSelection: hostedApiKeySnapshotSchema.parse({
-          ...(scope.botId === null ? { coordinator: true } : { consumerId: scope.botId }),
+          consumerId: scope.botId,
           type: "api_key", keyId: choice.key.id, ownerId: scope.ownerId, workspaceId, modelId: choice.model,
           ...(choice.fallback === "points" ? { afterPoints: true } : {}),
           ...(choice.quota ? { afterQuota: {

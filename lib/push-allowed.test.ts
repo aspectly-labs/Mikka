@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { DEFAULT_PREFERENCES } from './preferences'
-import { desktopCandidateReason, filterDesktopCandidates, type DesktopCandidate } from './platform/desktop-notifications'
+import { filterDesktopCandidates, type DesktopCandidate } from './platform/desktop-notifications'
 import { DEFAULT_DND_SCHEDULE, DND_DAYS, NOTIFICATION_SOUNDS, inDndWindow, pushAllowed, type DndSchedule } from './push-allowed'
 import { SETTINGS_REGISTRY, parseSettingsPatch, resolveSettingValue, settingsSchema } from './settings/registry'
 
@@ -145,9 +145,6 @@ test('channel x category overrides decouple mobile and desktop while falling bac
     { id: '2', kind: 'failed', title: 'Build failed', agent: 'Codex' },
     { id: '3', kind: 'finished', title: 'Done', agent: 'Codex' },
   ]
-  assert.equal(desktopCandidateReason('awaiting'), 'decide')
-  assert.equal(desktopCandidateReason('failed'), 'decide')
-  assert.equal(desktopCandidateReason('finished'), 'finished')
 
   assert.deepEqual(
     filterDesktopCandidates(candidates, { overrides: { decide: false }, finishedAllowed: true }).map(c => c.id),

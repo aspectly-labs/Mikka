@@ -1,20 +1,5 @@
 import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol-fields'
-import { gatewayGenerationIdFromSearch } from '@mikka/protocol/model-gateway-generation-id'
-
-const postPaths = new Set([
-  '/v1/chat/completions', '/v1/decisions', '/v1/audio/transcriptions',
-  '/v1/messages', '/v1/messages/count_tokens', '/v1/responses',
-  '/v1/mikka/subscription/chat',
-  '/v1/mikka/subscription/claude/messages', '/v1/mikka/subscription/claude/count_tokens',
-  '/v1/mikka/subscription/codex/responses',
-  '/v1/mikka/managed-search/haiku/stream/language-model',
-  '/v1/mikka/managed-search/haiku/generate/language-model',
-])
-
-export function isLiteLlmRoute(method, path, search = '') {
-  if (method === 'GET' && path === '/v1/mikka/gateway-generation') return !!gatewayGenerationIdFromSearch(search)
-  return !search && (method === 'POST' && postPaths.has(path) || method === 'GET' && path === '/v1/mikka/catalog')
-}
+import { isLiteLlmRoute } from '@mikka/protocol/model-gateway-routes'
 
 export function converterRequest(request) {
   const url = new URL(request.url)

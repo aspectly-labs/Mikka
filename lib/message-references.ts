@@ -54,7 +54,7 @@ export async function resolveMessageReferencesBatch(
     )
     for (const chunk of resolvedChunks) Object.assign(sources, chunk)
   }
-  const { runTitle } = await import('@/lib/coordinator/citations')
+  const { threadTitle } = await import('@/lib/short-title')
   const chatTitles = new Map(members?.rows.map(row => [row.id, row.title]) ?? [])
   return parsed.map(references => references.map((reference): ResolvedReference => {
     if (reference.type === 'pr') return reference
@@ -63,7 +63,7 @@ export async function resolveMessageReferencesBatch(
       : { ...reference, unavailable: true }
     const source = sources[reference.id]
     if (reference.type === 'task' && source?.kind === 'issue') return { ...reference, title: source.title, identifier: source.identifier, status: source.status }
-    if (reference.type === 'thread' && source?.kind === 'run') return { ...reference, title: runTitle(source), status: source.status }
+    if (reference.type === 'thread' && source?.kind === 'run') return { ...reference, title: threadTitle(source), status: source.status }
     return { ...reference, unavailable: true }
   }))
 }

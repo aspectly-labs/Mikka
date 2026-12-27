@@ -8,7 +8,7 @@ const render = () => '<html lang="zh-CN"><body>shared app</body></html>'
 /** The locale the SDK's cookie parser resolved for each cookie header, recorded
  * before the migration. The last well-formed value of the locale cookie wins.
  * The cookie was then named `NEXT_LOCALE`; it is `mikka-locale` now, and the
- * legacy name is still read the same way (i18n/locale-cookie.mjs). */
+ * legacy name is still read the same way (packages/protocol/src/locale-cookie.mjs). */
 const FROZEN_LOCALES = new Map([
   ['C=en; C=zh-CN', 'zh-CN'],
   ['C=zh-CN; C=en', 'en'],
@@ -57,7 +57,7 @@ test('page locale uses the same last valid cookie as the installed SDK without r
   }
 })
 
-// Phase 1 of the rename (i18n/locale-cookie.mjs): every write stores both
+// Phase 1 of the rename (packages/protocol/src/locale-cookie.mjs): every write stores both
 // names with one value and one set of attributes, and nothing expires the old
 // cookie, so a rollback to a release that reads only the old name keeps it.
 const BOTH_EN = ['mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax']

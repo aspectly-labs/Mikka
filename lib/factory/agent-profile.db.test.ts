@@ -3,14 +3,16 @@ import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { Pool } from 'pg'
-import { dbUrl, seedUser, seedWorkspace, seedIssue, seedBot, seedPersonalWorkspace, seedAgent } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedUser, seedWorkspace, seedIssue, seedBoundBot, seedPersonalWorkspace, seedAgent } from '../../tests/support/workspace-admin-db'
 import type { OrderEntry, OrderHarness, StoredEntry } from '@/lib/model-order-plan'
 import { normalizeRepository } from '@mikka/protocol/repository'
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 process.env.MIKKA_BYOS_ENABLED = '1'
 
 test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-source dispatch and Decision admission', { skip: !dbUrl, timeout: 120_000 }, async t => {
+  await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: dbUrl, max: 8 })
   const [{ pool: appPool }, { workspacePool }, profiles, { resolveModelDispatch }] = await Promise.all([
     import('@/lib/db'), import('@/lib/workspace-db'), import('./agent-profile'), import('@/lib/model-dispatch'),
@@ -464,7 +466,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     const [{ db }, { recordPersonalSubmission }, { requestedAgentProfile }] = await Promise.all([
       import('../db'), import('../coordinator-submission'), import('./profile-request'),
     ])
-    const botId = await seedBot(pool, scope.workspaceId, scope.ownerId), owner = { ...scope, botId }
+    const botId = await seedBoundBot(pool, scope.workspaceId, scope.ownerId), owner = { ...scope, botId }
     const receipt = await recordPersonalSubmission(db, scope.ownerId, 'Use the preferred models for this task.', { botId, submissionId: randomUUID(), profileId: 'default' })
     assert.equal((await pool.query('SELECT payload FROM coordinator_events WHERE id=$1', [receipt.eventId])).rows[0].payload.profileId, 'default')
     const profileId = await requestedAgentProfile(pool, owner, receipt.eventId, review.id)
@@ -500,7 +502,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
       import('../db'), import('../coordinator-submission'), import('./store'), import('./dispatch'), import('../agent-runs'), import('../model-order'),
     ])
     const createFactoryDispatch = resourceBoundDispatchConstructor(rawDispatch)
-    const botId = await seedBot(pool, scope.workspaceId, scope.ownerId), repoId = randomUUID()
+    const botId = await seedBoundBot(pool, scope.workspaceId, scope.ownerId), repoId = randomUUID()
     const repository = normalizeRepository(`https://github.com/synthetic/default-task-${randomUUID()}.git`)
     await pool.query(`INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl","baseBranch") VALUES ($1,$2,$3,$4,$5,'main')`, [repoId, scope.ownerId, deviceId, repository.key, repository.remoteUrl])
     const [{ factoryCheckGates }, { factoryCheckIndependent }] = await Promise.all([import('./checks'), import('./check-independence')])
@@ -968,7 +970,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     ])
     const createFactoryDispatch = resourceBoundDispatchConstructor(rawDispatch)
     const who = await person(`watchdog-profile-${mode}`)
-    const botId = mode === 'botless' ? null : await seedBot(pool, who.workspaceId, who.ownerId)
+    const botId = mode === 'botless' ? null : await seedBoundBot(pool, who.workspaceId, who.ownerId)
     if (mode === 'botless') {
       const personal = await seedPersonalWorkspace(pool, who.ownerId); workspaces.push(personal)
       await pool.query('UPDATE mikka_workspaces SET "createdAt"=\'2000-01-01\' WHERE id=$1', [personal])

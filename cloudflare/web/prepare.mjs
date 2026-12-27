@@ -3,7 +3,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { rendererActionContract } from '@mikka/protocol/renderer-actions'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
-import { assertNoSourceMaps } from '../../scripts/release/hosted-ui.mjs'
+import { assertNoSourceMaps } from '@mikka/protocol/release-artifact-hygiene'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const serviceName = /^[a-z][a-z0-9-]{0,62}$/
@@ -23,11 +23,9 @@ export async function prepareRelease({ id, assets, api, cloud, sourceSha, overla
   const directory = resolve(assets)
   await assertNoSourceMaps(directory)
   const inventory = JSON.parse(await readFile(resolve(directory, 'renderer-manifest.json'), 'utf8'))
-  const hasOfficialWorkspaceEntry = Array.isArray(inventory.inputs) && (
-    inventory.inputs.includes('.hosted-ui/routes/workspace-entry.tsx')
-    || inventory.inputs.includes('.hosted-ui/slots/workspace-entry.tsx')
-  )
-  if (inventory.target !== 'web' || !hasOfficialWorkspaceEntry
+  if (inventory.target !== 'web' || inventory.headless || !Array.isArray(inventory.inputs)
+      || !inventory.inputs.includes('.hosted-ui/apps/web/src/main.tsx')
+      || !inventory.inputs.includes('.hosted-ui/packages/client/src/transport.ts')
       || !Array.isArray(inventory.serverModules) || inventory.serverModules.length) {
     throw new Error('WEB_RELEASE_OFFICIAL_UI_REQUIRED')
   }

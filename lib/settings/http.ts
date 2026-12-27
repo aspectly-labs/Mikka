@@ -1,7 +1,12 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
 
 export async function settingsBody(request: Request): Promise<unknown> {
-  try { return await request.json() } catch { return null }
+  try {
+    return await request.json()
+  } catch {
+    // boundary-fallback: malformed JSON request body maps to null so Zod input validation returns HTTP 400
+    return null
+  }
 }
 
 export async function settingsResponse(read: () => Promise<unknown>) {

@@ -63,12 +63,13 @@ export function botSettingsColumns(settings: BotSettings): Partial<{ alias: stri
   return Object.fromEntries(Object.entries(settings).filter(([, value]) => value !== undefined))
 }
 
-/** A unique violation on the alias index, as opposed to the per-owner name index. */
-export function aliasConflict(error: unknown): boolean {
+/** Alias uniqueness belongs to the workspace, name uniqueness to the Bot owner. */
+export function botConflict(error: unknown) {
   const failure = error as { code?: string; constraint?: string; cause?: { code?: string; constraint?: string } }
   const code = failure.code ?? failure.cause?.code
   const constraint = failure.constraint ?? failure.cause?.constraint
-  return code === '23505' && constraint === 'bots_workspace_alias_key'
+  if (code === '23505' && constraint === 'bots_workspace_alias_key') return new ActionFailureError('botAliasTaken', undefined, undefined, { cause: error })
+  if (failure.code === '23505' || failure.cause?.code === '23505') return new ActionFailureError('botDuplicateName', undefined, undefined, { cause: error })
 }
 
 /** The Bot's own dispatch defaults, read by the dispatcher (workflows/coordinator/steps.ts). Null for a Bot that does not exist. */
@@ -76,35 +77,22 @@ export async function botDispatchDefaults(query: Query, botId: string): Promise<
   const { rows: [row] } = await query.query<BotDispatchDefaults & { workspaceId: string; environmentId: string | null; legacyRepository: string | null }>(
     `SELECT "workspaceId","environmentId",repository AS "legacyRepository","crewTarget","defaultAgent","defaultProfileId" FROM bots WHERE id=$1`, [botId])
   if (!row) return null
-  const [{ botRepository }, coordinatorCheck] = await Promise.all([
-    import('@/lib/bot-environment'),
-    query.query('SELECT 1 FROM coordinator_bots WHERE "botId"=$1 LIMIT 1', [botId]),
-  ])
+  const { botRepository } = await import('@/lib/bot-environment')
   return { crewTarget: row.crewTarget ?? null, defaultAgent: row.defaultAgent ?? null, defaultProfileId: row.defaultProfileId ?? null,
-    repository: await botRepository({ workspaceId: row.workspaceId, environmentId: row.environmentId, repository: row.legacyRepository, coordinator: Boolean(coordinatorCheck.rowCount) }) }
+    repository: await botRepository({ workspaceId: row.workspaceId, environmentId: row.environmentId, repository: row.legacyRepository }) }
 }
 
 /** The Bot Profile's settings, for its owner. */
-export interface OwnedBotSettings {
-  alias: string | null
-  environmentId: string | null
-  crewTarget: TaskDestination | null
-  defaultAgent: 'claude_code' | 'codex' | null
-  defaultProfileId: string | null
-  runsOn: BotRunsOn | null
-  instructions?: string
-  effort: import('@/lib/model-routing').ModelRoutingEffort | null
-}
+export type OwnedBotSettings = ReturnType<typeof projectOwnedBotSettings>
 
-/** Null for a Bot that is not the owner's here. Coordinator always projects `environmentId: null`. */
+/** Null for a Bot that is not the owner's here. */
 export async function readOwnedBotSettings(query: Query, owner: BotOwnerScope, botId: string): Promise<OwnedBotSettings | null> {
   if (!z.uuid().safeParse(botId).success) return null
   const { rows: [row] } = await query.query<OwnedBotSettings>(`SELECT b.alias,b."environmentId",b."crewTarget",b."defaultAgent",b."defaultProfileId",b."runsOn",b.instructions,c.effort
     FROM bots b LEFT JOIN bot_model_choices c ON c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId" AND c."botKey"=b.id::text
     WHERE b.id=$1 AND b."ownerId"=$2 AND b."workspaceId"=$3`, [botId, owner.ownerId, owner.workspaceId])
   if (!row) return null
-  const { isCoordinatorBot } = await import('@/lib/coordinator/coordinator-bot')
-  return projectOwnedBotSettings({ ...row, coordinator: await isCoordinatorBot(query, owner.ownerId, botId) })
+  return projectOwnedBotSettings(row)
 }
 
 /**

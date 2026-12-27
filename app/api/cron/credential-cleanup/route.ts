@@ -1,6 +1,6 @@
 import { cronJob } from '@/lib/background'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { privateHeaders } from '@/lib/credentials/http'
+import { privateHeaders } from '@mikka/protocol/credential-http'
 const handleGET = defineRoute(
   { auth: 'cron-secret', origin: 'any', workspace: 'none' },
   async () => {

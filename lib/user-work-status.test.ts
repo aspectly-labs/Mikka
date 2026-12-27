@@ -57,6 +57,14 @@ test('active factory needsYou handoffs map cleanly to needs_you and blocked', ()
   assert.equal(deriveUserWorkStatus({
     factory: { stage: 'completed', needsYou: null, completion: null } as unknown as Parameters<typeof deriveUserWorkStatus>[0]['factory'],
   }), 'done')
+  assert.equal(deriveUserWorkStatus({
+    factory: { stage: 'completed', completion: 'merged' },
+    run: run('queued'),
+  }), 'done')
+  assert.equal(deriveUserWorkStatus({
+    factory: { stage: 'completed', completion: 'answered' },
+    run: run('queued'),
+  }), 'done')
 })
 
 test('run states project into working, waiting, needs_you, blocked, and done', () => {

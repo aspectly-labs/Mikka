@@ -7,7 +7,7 @@ export const COMPUTER_TOOL_IDS = [
   'list_bot_subscriptions', 'bind_bot_subscription', 'dispatch_bot_computer', 'start_web_subagent',
 ] as const
 export const PERSONAL_WRITE_TOOL_IDS = ['append_notion_paragraph', 'send_slack_message', 'cancel_calendar_event'] as const
-export const MAILBOX_TOOL_IDS = ['mailbox_recipients', 'mailbox_send', 'mailbox_inbox', 'mailbox_ack', 'mailbox_sent'] as const
+const MAILBOX_TOOL_IDS = ['mailbox_recipients', 'mailbox_send', 'mailbox_inbox', 'mailbox_ack', 'mailbox_sent'] as const
 
 /** Capability identifiers only. These do not authorize Factory operations or Skill adoption. */
 export const FACTORY_TOOL_IDS = [
@@ -90,7 +90,6 @@ export const PLATFORM_TOOL_ADDED: Readonly<Partial<Record<AgentToolId, string>>>
   PLATFORM_TOOL_ADDITIONS.flatMap(([at, ids]) => ids.map(id => [id, at])),
 )
 export const AGENT_HOOK_IDS = ['audit', 'failure_cases'] as const
-export type AgentHookId = typeof AGENT_HOOK_IDS[number]
 
 /** Pure and Workflow-safe. Unknown or unavailable capabilities fail closed. */
 export function selectRegisteredTools<T>(registry: Record<string, T>, requested: readonly string[]): Record<string, T> {

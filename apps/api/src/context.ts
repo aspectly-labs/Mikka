@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { AfterQueue } from './after'
 import { CookieJar } from './cookies'
-import { storedLocale } from '../../../i18n/locale-cookie.mjs'
+import { storedLocale } from '@mikka/protocol/locale-cookie'
 
 export type Locale = 'zh-CN' | 'en'
 type Memo = { children: Map<unknown, Memo>; result?: { value: unknown; error: boolean } }

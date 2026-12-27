@@ -1,6 +1,6 @@
 'use server'
 
-import { and, eq, inArray, isNull } from 'drizzle-orm'
+import { and, eq, isNull } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import { db } from '@/lib/db'
@@ -9,8 +9,7 @@ import { issueMembersChanged } from '@/lib/live/issue-detail'
 import { agents, bots, issues, issueMembers, users } from '@/lib/db/schema'
 import { factoryAgentProfiles } from '@/lib/db/agent-profile-schema'
 import { builtinAgentProfileDefinition, BUILTIN_AGENT_PROFILE_ID } from '@/lib/factory/agent-profile-definition'
-import { workspaceMembers } from '@/lib/db/workspace-schema'
-import { workspaceDb } from '@/lib/workspace-db'
+import { withTaskAssigneeChoices, workspaceAssigneeChoices } from '@/lib/task-assignee-choices'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { projectViewsForTasks } from '@/lib/project-access'
 import { issuePropertyChoices } from '@/lib/issue-property-choices'
@@ -21,7 +20,7 @@ import { assigneeSchema, delegateSchema, blockFlagSchema, labelSchema, pullReque
 import { issueAssignedEvent } from '@/lib/coordinator-events'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { activityActor } from '@/lib/activity-actor'
-import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction, withIssueWorkspace } from '@/lib/issue-scope-authorization'
+import { requireLockedIssueScope, withIssueWorkspace } from '@/lib/issue-scope-authorization'
 import { invalidTaskLabelReference, resolveTaskLabelIds, resolveTaskLabelNames } from '@/lib/task-labels/references'
 
 const patchSchema = z.object({
@@ -40,26 +39,17 @@ const patchSchema = z.object({
 export type IssueMetadataPatch = z.infer<typeof patchSchema>
 
 export async function getIssuePropertyOptions(id: string) {
-  const { issue, user } = await requireIssueAccess(id)
-  return withIssueReadTransaction(async tx => {
-  const [locked] = await tx.select().from(issues).where(eq(issues.id, id)).for('share')
-  requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
-  await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
-  const activeMembers = await workspaceDb.select({ id: workspaceMembers.userId }).from(workspaceMembers)
-    .where(and(eq(workspaceMembers.workspaceId, issue.workspaceId!), eq(workspaceMembers.status, 'active')))
-  const members = activeMembers.length ? await tx.select({ id: users.id, name: users.name, image: users.image }).from(users)
-    .where(inArray(users.id, activeMembers.map(member => member.id))) : []
-  const choices = await issuePropertyChoices(user, locked.workspaceId!, tx)
-  const projectRecords = await listWorkspaceProjects(locked.workspaceId!)
-  return {
-    members,
-    projects: [...new Set(projectRecords.map(item => item.name))].sort(),
-    projectRecords: projectRecords.map(item => ({ id: item.id, name: item.name })),
-
-    labels: choices.labels,
-    labelRecords: choices.labelRecords,
-    isOwner: user.id === issue.userId,
-  }
+  return withTaskAssigneeChoices(id, async ({ tx, user, workspaceId, members, isOwner }) => {
+    const choices = await issuePropertyChoices(user, workspaceId, tx)
+    const projectRecords = await listWorkspaceProjects(workspaceId)
+    return {
+      members,
+      projects: [...new Set(projectRecords.map(item => item.name))].sort(),
+      projectRecords: projectRecords.map(item => ({ id: item.id, name: item.name })),
+      labels: choices.labels,
+      labelRecords: choices.labelRecords,
+      isOwner,
+    }
   })
 }
 
@@ -68,10 +58,7 @@ export async function getIssuePropertyOptions(id: string) {
 export async function getNewTaskOptions(workspaceId: string) {
   const user = await requireUser()
   return withTaskWorkspace(user, workspaceId, async (workspace, membership) => {
-    const active = await membership.select({ id: workspaceMembers.userId }).from(workspaceMembers)
-      .where(and(eq(workspaceMembers.workspaceId, workspace.id), eq(workspaceMembers.status, 'active')))
-    const members = active.length ? await db.select({ id: users.id, name: users.name, image: users.image }).from(users)
-      .where(inArray(users.id, active.map(member => member.id))) : []
+    const members = await workspaceAssigneeChoices(workspace.id, db, membership)
     const { labels, labelRecords } = await issuePropertyChoices(user, workspace.id, db)
     return { viewerId: user.id, members: members.sort((a, b) => (a.id === user.id ? -1 : b.id === user.id ? 1 : a.name.localeCompare(b.name))), labels, labelRecords }
   })

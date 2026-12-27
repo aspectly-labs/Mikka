@@ -4,7 +4,7 @@
  * this line in the person's language, with the thread or task as a chip (R-15). Parsed from the stored text
  * so events written before this existed read the same way.
  */
-export type EventLineKind =
+type EventLineKind =
   | 'runFinished' | 'runRetried' | 'runSwitched' | 'runPaused' | 'runWaitingDevice' | 'runDeviceBack'
   | 'issueStatus' | 'issueSnapshot' | 'issueAssigned' | 'issueCommented' | 'issueMentioned' | 'runReport' | 'runQuestion' | 'runBlocked' | 'artifact' | 'action' | 'scheduleRan' | 'scheduleDue' | 'other'
 

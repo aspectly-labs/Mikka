@@ -129,6 +129,7 @@ export interface RunContextOptions {
   harness: Exclude<Harness, "mock">
   /** What the run is for; `plan` runs are told to write a spec (ADR ORV-205). */
   kind?: RunKind
+  standaloneThread?: boolean
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
   verifyCommand?: string
   worktree: string
@@ -558,7 +559,7 @@ export class RunContext {
       skillPromptPlan(this.options.skills ?? []),
     )
     return [
-      runInstructions(this.worktree, this.options.policy, this.options.github, this.options.kind, lifecycle),
+      runInstructions(this.worktree, this.options.policy, this.options.github, this.options.kind, lifecycle, this.options.standaloneThread),
       this.options.kind === "plan" ? planInstructions() : "",
       skills,
       PERSONAL_MESSAGE_INSTRUCTIONS,
@@ -729,11 +730,11 @@ export function planInstructions(): string {
 }
 
 function delivers(github: RunGitHub | undefined, policy: RunPolicy | undefined, kind: string | undefined): github is RunGitHub & { branch: string } {
-  return Boolean(github?.branch) && kind !== 'plan' && !runPolicy(policy).readOnly
+  return Boolean(github?.issueId && github.branch) && kind !== 'plan' && !runPolicy(policy).readOnly
 }
 
 /** Appended to the harness's system prompt (or the first message). */
-export function runInstructions(worktree: string, policy?: RunPolicy, github?: RunGitHub, kind?: string, lifecycle?: 'goal'): string {
+export function runInstructions(worktree: string, policy?: RunPolicy, github?: RunGitHub, kind?: string, lifecycle?: 'goal', standaloneThread = false): string {
   const goal = lifecycle === 'goal'
   return [
     "You are running as an Mikka agent, unattended, in a git worktree:",
@@ -743,7 +744,9 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
     ...(github ? [
       "- Git and gh have the person's own GitHub credential, as if they ran `gh auth login`: clone, fetch, commit, push, open pull requests and comment on any repository they authorized, as the task needs. Never print, copy or store the credential.",
     ] : []),
-    ...(delivers(github, policy, kind) ? [
+    ...(standaloneThread ? [
+      "- Work in the current thread's directory. Keep changes here for follow-up messages. Only publish changes if the person requests it.",
+    ] : delivers(github, policy, kind) ? [
       `- You own delivery to https://github.com/${github.repository}. Keep the current local branch. Commit your tested work and push HEAD to ${github.branch} using the HTTPS repository URL. Never force-push.`,
       `- Open or update the task pull request with gh, using head ${github.branch}. Its body must end with <!-- mikka-issue:${github.issueId} --> so Mikka can attach the result.`,
       ...(github.subscribePr ? [
@@ -766,7 +769,9 @@ export function runInstructions(worktree: string, policy?: RunPolicy, github?: R
       "- Run every command in the foreground. Nothing keeps running after your turn: when your turn ends, the run ends.",
       "- When the task is done and checked, call the `submit` tool of the `mikka` MCP server with a short summary. That is the only way to finish successfully.",
     ]),
-    "- First use the issue and existing facts. For missing task context call `request_help`: the Orchestrator checks known facts before involving the person. Never ask anyone for permission or approval: within the rules above you have full access, so act. Call `ask_human` only for a genuinely unresolved product decision or missing information. Call `report_blocked` for a real external blocker (a service down, a quota, a sign-in only the person can supply). These preserve a durable question and stop this run; an answer continues its original worktree/session. Never invent authorization or start another task while waiting.",
+    standaloneThread
+      ? "- Use the thread and existing facts. Include any missing information you need from the person in your reply."
+      : "- First use the issue and existing facts. For missing task context call `request_help`: the Orchestrator checks known facts before involving the person. Never ask anyone for permission or approval: within the rules above you have full access, so act. Call `ask_human` only for a genuinely unresolved product decision or missing information. Call `report_blocked` for a real external blocker (a service down, a quota, a sign-in only the person can supply). These preserve a durable question and stop this run; an answer continues its original worktree/session. Never invent authorization or start another task while waiting.",
     ...(goal ? [] : ["- Ending your turn without calling one of these tools counts as unfinished work."]),
   ].join("\n")
 }

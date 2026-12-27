@@ -28,6 +28,7 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
     await admin.query(`CREATE SCHEMA "${schema}"`)
     target.searchParams.set('options',`-c search_path=${schema}`)
     const pool=new Pool({connectionString:target.toString(),max:5})
+    t.after(async () => (await import('../builtin-gateway/runtime')).builtinGateway()?.stop())
     t.after(async()=>{await pool.end();await admin.end()})
     const dir=new URL('../../drizzle/',import.meta.url)
     for(const name of orderMigrations((await readdir(dir)).filter(n=>n.endsWith('.sql'))))

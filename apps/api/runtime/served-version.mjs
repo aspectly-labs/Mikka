@@ -1,4 +1,4 @@
-import { versionPath } from '../../../cloudflare/web/route-path.mjs'
+import { versionPath } from '@mikka/protocol/route-path'
 
 /** Publish the identity of the actual staged Web in the isolated Node build.
  * Keep legacy fields and the original response's HTTP behavior. */
