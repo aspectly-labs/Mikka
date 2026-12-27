@@ -11,18 +11,16 @@ const change = z.object({ pinned: z.boolean().optional(), hidden: z.boolean().op
  * `PATCH /api/mobile/groups/<id>` with `{ pinned?, hidden?, markedUnread? }`: the person's own state for a group chat
  * they are in, on the home list. 409 `pinLimit` when the pins are full.
  */
-export const PATCH = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }>(
+export const PATCH = defineRoute<'mobile-or-session', 'pat-scoped', { id: string }, unknown, z.infer<typeof change>>(
   {
     route: '/api/mobile/groups/[id]',
     auth: 'mobile-or-session',
     origin: 'native-mobile-allowed',
-    workspace: 'pat-scoped', write: true,
+    workspace: 'pat-scoped', write: true, bodySchema: change,
   },
-  async ({ request, user, params: { id } }) => {
-    const body = change.safeParse(await request.json().catch(() => null))
-    if (!body.success) return json({ error: 'invalidChange' }, 400)
+  async ({ body, user, params: { id } }) => {
     if (!z.uuid().safeParse(id).success || await groupOutsideToken(user, id)) return json({ error: 'Not found' }, 404)
-    const result = await setGroupPreference(user.id, id, body.data)
+    const result = await setGroupPreference(user.id, id, body)
     if (result === 'notFound') return json({ error: 'Not found' }, 404)
     if (result === 'pinLimit') return json({ error: 'pinLimit' }, 409)
     return json({ ok: true })

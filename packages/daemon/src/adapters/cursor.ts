@@ -16,13 +16,7 @@ import {
   type ComputerSpecProvider,
 } from "../agents/run-context"
 import type { AgentSandbox } from "../agents/sandbox"
-import {
-  AcpChunker,
-  acpAppServers,
-  acpMcpServers,
-  acpPermissionResponse,
-  openAcpSession,
-} from "./acp"
+import { acpMcpServers, openAcpSession } from "./acp"
 import {
   sessionRunContext,
   type AgentAdapter,
@@ -31,12 +25,7 @@ import {
   type StartOptions,
 } from "./types"
 
-export { AcpChunker, acpPermissionResponse }
-
-/** Native ACP configuration contains only this task's authorized connections. */
-export const cursorAppServers = acpAppServers
-
-export interface CursorAdapterOptions {
+interface CursorAdapterOptions {
   sandbox: AgentSandbox
   /** The daemon's adapter state dir (per-run dirs and homes live under it). */
   stateDir: string

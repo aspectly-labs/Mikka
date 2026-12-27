@@ -27,7 +27,12 @@ stub('../../../../lib/plugins/catalog.ts', {
 })
 let POST: typeof import('./route').POST
 before(async () => { POST = (await import('./route')).POST })
-const connect = (body: unknown, origin = 'https://example.test') => new Request('https://example.test/api/integrations/composio', { method: 'POST', headers: { origin, 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+const connect = (body: unknown, origin: string | null = 'https://example.test', extra: Record<string, string> = {}) =>
+  new Request('https://example.test/api/integrations/composio', {
+    method: 'POST',
+    headers: { cookie: 'session=synthetic', ...(origin === null ? {} : { origin }), 'Content-Type': 'application/json', ...extra },
+    body: JSON.stringify(body),
+  })
 
 test('any store toolkit starts a per-person Composio connect link', async () => {
   authorized.length = 0; catalogCalls.length = 0
@@ -50,5 +55,7 @@ test('a toolkit outside the store, a malformed slug or a cross-origin request ne
   assert.equal((await POST(connect({ toolkit: 'Not A Slug' }) as never)).status, 400)
   assert.equal((await POST(connect({ toolkit: 'hubspot', userId: 'someone-else' }) as never)).status, 400)
   assert.equal((await POST(connect({ toolkit: 'hubspot' }, 'https://evil.test') as never)).status, 403)
+  assert.equal((await POST(connect({}, null) as never)).status, 403)
+  assert.equal((await POST(connect({}, 'https://example.test', { authorization: `Bearer mkp_${'a'.repeat(43)}` }) as never)).status, 403)
   assert.deepEqual(authorized, [])
 })

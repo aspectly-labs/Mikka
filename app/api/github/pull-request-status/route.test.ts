@@ -69,6 +69,7 @@ test('requires a session and same origin before reading issues or GitHub', async
   assert.equal((await call()).status, 401)
   userId = 'viewer'
   for (const origin of ['https://other.example', null]) assert.equal((await call(undefined, origin)).status, 403)
+  assert.equal((await call({}, null)).status, 403)
   assert.equal(issueLookup.mock.callCount(), 0)
   assert.equal(githubHttp.requests.length, 0)
 })

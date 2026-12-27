@@ -7,7 +7,7 @@ import { admitProfileSelection } from './factory/profile-admission'
 import { runListChanged } from './live/lists'
 import { requestedRunSettings, storedRunSettings } from './task-run-settings'
 import { runChanged } from './live/panels'
-import { freezeExecutionIdentity, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
+import { freezeExecutionIdentity, revalidateExecutionIdentity, rethrowIdentityFailure } from './execution-identity'
 import type { PoolClient } from 'pg'
 import { and, asc, desc, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
@@ -145,7 +145,7 @@ export async function acceptLocalRun(input: {
     const authority = { userId: input.userId, botId: input.botId, deviceId: input.deviceId, agentDefinition: input.definition }
     const executionIdentity = await (input.definition.executionIdentity
       ? revalidateExecutionIdentity(client, authority)
-      : freezeExecutionIdentity(client, authority, undefined, task.workspaceId)).catch(error => { if (error instanceof ExecutionIdentityError) throw new ActionFailureError('executionAccountUnavailable'); throw error })
+      : freezeExecutionIdentity(client, authority, undefined, task.workspaceId)).catch(rethrowIdentityFailure)
     if (!executionIdentity || executionIdentity.workspaceId !== task.workspaceId) throw new ActionFailureError('executionAccountUnavailable')
     const questionSource = input.definition.agentProfile && input.sourceRunId
       ? await (await import('./factory/questions/execution-continuation')).questionExecutionQueueSource(client,

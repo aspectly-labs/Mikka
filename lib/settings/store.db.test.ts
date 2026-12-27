@@ -9,7 +9,7 @@ import { SETTINGS_REGISTRY } from './registry'
 import { readRuntimeSettings } from './runtime'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { captureFixtureLiveEffects } from '../../tests/support/live-runtime'
-import { wireKeys } from '../live/wire-keys.test-support'
+import { wireKeys } from '../../tests/support/wire-keys'
 import { liveChannelId } from '../live/scope'
 
 const target = process.env.E2E_DATABASE_URL

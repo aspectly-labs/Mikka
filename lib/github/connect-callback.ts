@@ -16,11 +16,7 @@ export const GITHUB_SETTINGS_RETURN_COOKIE = 'mikka-github-settings-return'
 /** The existing sign-in allowlist validates the path and its optional workspace. */
 export function githubSettingsReturnPath(value: string | null): string | null {
   if (!value || value.length > 512) return null
-  let path: string
-  try { path = safeAuthReturn(value) } catch {
-    // boundary-fallback: untrusted returnTo query or cookie strings can make new URL() throw TypeError; fail closed to null
-    return null
-  }
+  const path = safeAuthReturn(value)
   const prefix = '/settings?'
   if (!path.startsWith(prefix)) return null
   const query = new URLSearchParams(path.slice(prefix.length))
