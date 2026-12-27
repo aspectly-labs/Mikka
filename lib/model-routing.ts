@@ -1,8 +1,7 @@
 /** Automatic model routing was removed (decision 2026-11-15-1630): a task
  * takes the model someone names or the dispatching chat's own. What remains
- * is read by runs frozen before then, and the model effort catalogue. */
+ * describes frozen runs and the levels supported by the run protocol. */
 import type { OrderHarness } from './model-order-plan'
-import { catalogSupportedModelEfforts } from './model-catalog-metadata'
 
 export const MODEL_ROUTING_TIERS = ['light', 'standard', 'strongest'] as const
 /** Version-1 snapshots only: frozen runs from before the tier judgement. */
@@ -33,14 +32,6 @@ interface ModelRoutingSnapshotV1 extends FrozenRoutingFields { version: 1; diffi
  * or uncertain Decision records 'unknown', never an invented tier. */
 export interface ModelRoutingSnapshot extends FrozenRoutingFields { version: 2; required: ModelRoutingTier | 'unknown' }
 export type FrozenModelRoutingSnapshot = ModelRoutingSnapshotV1 | ModelRoutingSnapshot
-
-// The native catalogues are retained in packages/daemon/test/fixtures:
-// claude-code-2.1.309-initialize.json and codex-0.163.0-model-list.json.
-// Only their supported levels accepted by the current run protocol are offered;
-// Codex's ultra is deliberately absent until that protocol can carry it.
-export function supportedModelEfforts(model: string, harness: OrderHarness): readonly ModelRoutingEffort[] {
-  return catalogSupportedModelEfforts(model, harness)
-}
 
 const NO_SPEEDS = Object.freeze<ModelSpeedMode[]>([])
 
