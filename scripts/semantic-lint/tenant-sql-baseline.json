@@ -496,11 +496,6 @@
       "d698b78b4f5320f6ac316195": 1
     }
   },
-  "lib/captures/bootstrap-evidence.ts": {
-    "fingerprints": {
-      "3daed0dfd0acee74be849c99": 1
-    }
-  },
   "lib/captures/poster-store.ts": {
     "fingerprints": {
       "9d1f3265ee3a61a7fbbd5cfb": 1,
@@ -667,13 +662,11 @@
     "fingerprints": {
       "097f95e667541281a396468a": 1,
       "1e71b85f016e7fc7e1280091": 1,
-      "20d4fb730b451a766dabf393": 1,
       "2b596307fe2f7d59a654635a": 1,
       "2b8fe1c396f45a771aa76b50": 1,
       "338a37dd8714c2176e908bee": 1,
       "38ad943fae3437ea2ced88b3": 1,
       "40319c4a63aac7e45d36ee2e": 1,
-      "429bd5b195d22758da681edc": 1,
       "45b61ff6a9066ea7fa835312": 1,
       "4d2cd3d03e5b39101be22ffd": 1,
       "4e0cda083b0d68287ada4680": 1,
@@ -903,7 +896,6 @@
   },
   "lib/computer/queue-run.ts": {
     "fingerprints": {
-      "a7e991ff2beaaad24a00cfc0": 1,
       "dc95da7950caf0318817ae3b": 1
     }
   },
@@ -951,11 +943,6 @@
   "lib/coordinator/chat-poll.ts": {
     "fingerprints": {
       "0f50505ce224077f07404b3e": 5
-    }
-  },
-  "lib/coordinator/context.ts": {
-    "fingerprints": {
-      "506b969230d37fe72f8f364d": 1
     }
   },
   "lib/coordinator/coordinator-bot.ts": {
@@ -1477,11 +1464,8 @@
     "fingerprints": {
       "0bee2f4b6b32eddd7d430aa4": 1,
       "0c489b1190cc26d36c03a5de": 1,
-      "0cd6233a3add0193e332d29d": 1,
-      "0f3092861ebcb28469a5f510": 1,
       "12c2a65113432d8d28987544": 1,
       "19b920e33164104781b89ed3": 1,
-      "1d2532d5b464e805981d5abe": 1,
       "271ea6572fa3aaa2a7dae412": 1,
       "2c56a82814decf8915d2371b": 1,
       "476636e9ee329bed84568d8e": 1,
@@ -1490,16 +1474,13 @@
       "573930838a51994e254c517e": 1,
       "7d8caa49cb1954bf048ac5ef": 2,
       "9e005b157f4952d6a29c8575": 1,
-      "a5c912d7076cee1203c5ef81": 1,
       "b1583160ee07d64fc14b6fbf": 1,
-      "c18e8d5b0dc6779ae99cbaf5": 1,
       "d4b53cb15f9e60c86feeebbb": 4,
       "d55720a8ee7ed818071b502b": 1,
       "dc16f9b6c534d2eb25848a4b": 1,
       "e8f7c4ec807d3c713014a662": 1,
       "ebc9eef57a6008a5b01fbba0": 1,
-      "fb6031ff697d74c9bebcc068": 2,
-      "fdacc355d17cbe03087e0a2e": 1
+      "fb6031ff697d74c9bebcc068": 2
     }
   },
   "lib/factory/merge.ts": {
@@ -1594,15 +1575,12 @@
     "fingerprints": {
       "0527cffdc290460f4de57434": 1,
       "2053d6d16959a356515fe0ac": 1,
-      "2ddbcf5ad7437f8824c28d17": 1,
       "33b0b87c68e4f7b395203063": 1,
       "50fbfe40765687e7ae5f4a95": 1,
       "71adbd403b9a5dd3d9b2ed5f": 1,
-      "91269ec7e5ebd91ac6ffd620": 2,
       "982eceb3f52b23cb7402683e": 1,
       "e13f540f2c6994c5cf7eb300": 1,
-      "ed55bc74beac259264fba6a3": 1,
-      "f007138f3184b4977ff5078f": 3
+      "ed55bc74beac259264fba6a3": 1
     }
   },
   "lib/factory/questions/wake.ts": {
@@ -1740,8 +1718,7 @@
   "lib/factory/watchdog.ts": {
     "fingerprints": {
       "7dca77102b9b6f72cb348fb7": 1,
-      "87891dd7efc9d5df5107ac5c": 1,
-      "c1588f0cf875b3d632ddfb89": 1
+      "87891dd7efc9d5df5107ac5c": 1
     }
   },
   "lib/github/ci-suite-wake.ts": {
@@ -2087,12 +2064,8 @@
   "lib/run-provider-fallback.ts": {
     "fingerprints": {
       "15da3fcc3a7cbf260b30c961": 1,
-      "22f8a90b27af79f521d7e482": 1,
-      "4408f1e39b2f7c0a5c1adaf1": 1,
       "6a960017f88a009cb7a2f2ea": 1,
-      "6fc1af890c3e4a3946572d7e": 1,
       "7385584a746d386021692207": 1,
-      "91269ec7e5ebd91ac6ffd620": 1,
       "c9c7714f8e16b2c60345e393": 1
     }
   },
@@ -2116,11 +2089,9 @@
   },
   "lib/run-repository-retry.ts": {
     "fingerprints": {
-      "4f24566536ba0a073cdefdcf": 1,
       "85cc85d1ade9d7d62a170923": 1,
       "91269ec7e5ebd91ac6ffd620": 1,
-      "a752434e0f6fb485685304cb": 1,
-      "f13cb257008b550a66be8eac": 1
+      "a752434e0f6fb485685304cb": 1
     }
   },
   "lib/schedules/github-events.ts": {
@@ -2367,7 +2338,6 @@
   },
   "lib/thread-commands.ts": {
     "fingerprints": {
-      "1aebea68941919bb1060efae": 1,
       "85a0ef5c2215eeb454b8d63b": 1,
       "ad2c914d6388f4030042ff38": 1,
       "f4b2e7eba2f5cc734fe32400": 1
@@ -2433,7 +2403,6 @@
       "6d3d2ac8f474f062181fac01": 1,
       "73ab8f72e5d8e56a7258ba9e": 1,
       "a63ff156d1fde8c4dc07af51": 1,
-      "d42331763600cf129d9f64b5": 1,
       "f134f2dfe382763d1f065ca4": 1,
       "f4ec0fd4c0b10de82fabab9a": 1,
       "fb6031ff697d74c9bebcc068": 1
@@ -2475,11 +2444,6 @@
       "85cc85d1ade9d7d62a170923": 1,
       "b76fb4df75102dad7f630917": 1,
       "d3e22c5dfc1fdce130bf26a4": 1
-    }
-  },
-  "lib/thread-steps.ts": {
-    "fingerprints": {
-      "6ac9d85beb047ddab5841d25": 1
     }
   },
   "lib/thread-submission.ts": {
@@ -2580,11 +2544,6 @@
       "ea4fee7231a56c682a9d6104": 1
     }
   },
-  "packages/daemon/src/adapters/codex.ts": {
-    "fingerprints": {
-      "e3b0c44298fc1c149afbf4c8": 1
-    }
-  },
   "packages/daemon/src/agents/mikka-mcp-backend.mjs": {
     "fingerprints": {
       "02e3fe5aad80ca85ace4db35": 1,
@@ -2598,8 +2557,7 @@
   },
   "packages/daemon/src/agents/run-context.ts": {
     "fingerprints": {
-      "b83fe1fc7fea9bdd266b9cf9": 1,
-      "e3b0c44298fc1c149afbf4c8": 1
+      "b83fe1fc7fea9bdd266b9cf9": 1
     }
   },
   "packages/daemon/src/rpc/server.ts": {
@@ -2622,39 +2580,9 @@
       "f84f259d1feb4a0d8e9f5cf0": 3
     }
   },
-  "packages/protocol/src/api.ts": {
-    "fingerprints": {
-      "96166b1c996e0db6ff0759c2": 1
-    }
-  },
-  "packages/protocol/src/export.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1
-    }
-  },
   "packages/protocol/src/skill-artifact.ts": {
     "fingerprints": {
       "f84f259d1feb4a0d8e9f5cf0": 2
-    }
-  },
-  "packages/protocol/src/skill-presets/planner.ts": {
-    "fingerprints": {
-      "1d629e853936190135b9f645": 2
-    }
-  },
-  "packages/protocol/src/skill-presets/researcher.ts": {
-    "fingerprints": {
-      "ac62193624501c6e61f52953": 2
-    }
-  },
-  "packages/protocol/src/skill-presets/reviewer.ts": {
-    "fingerprints": {
-      "8ac46e195950275594243bdf": 2
-    }
-  },
-  "packages/protocol/src/skill-presets/security-reviewer.ts": {
-    "fingerprints": {
-      "d38b348281e28e5eedd7cfff": 2
     }
   },
   "tests/coordinator-task-binding.db.ts": {
@@ -2755,33 +2683,10 @@
       "e70960bc420832d417b350f3": 1
     }
   },
-  "tests/e2e/factory-check-api.spec.ts": {
-    "fingerprints": {
-      "4f67c5cd7b46dd271bb1370e": 1,
-      "73ab8f72e5d8e56a7258ba9e": 1,
-      "7d69813b70dd4e2a0e28a3ab": 1,
-      "9674ac9e7b40cb38fd51b910": 1,
-      "c47dd22bbcfbecb0e1662ef8": 1,
-      "c86f9962f703af034c09ae6a": 1,
-      "dbf5ee6f14bd064abb198b73": 1
-    }
-  },
   "tests/e2e/factory-evidence-viewer.spec.ts": {
     "fingerprints": {
       "26323d0f41831853a58a0203": 1,
       "abdea8fbe313039180b19a13": 1
-    }
-  },
-  "tests/e2e/factory-execution-claim.spec.ts": {
-    "fingerprints": {
-      "219c0cf386823014b5c3aa3b": 1,
-      "271ea6572fa3aaa2a7dae412": 1,
-      "79712c52a19de3eff3df5592": 1,
-      "7d69813b70dd4e2a0e28a3ab": 1,
-      "9674ac9e7b40cb38fd51b910": 1,
-      "9e005b157f4952d6a29c8575": 1,
-      "ec87aa5cb1e659ef4f7ca225": 1,
-      "ff5fefb5198f9da410ef3121": 1
     }
   },
   "tests/e2e/fixtures.ts": {

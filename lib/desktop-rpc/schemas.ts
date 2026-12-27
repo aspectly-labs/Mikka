@@ -62,7 +62,7 @@ export const desktopActionSchemas = {
   'agents.pollTaskDetail': s.tuple(s.uuid, s.version.optional(), s.object({ version: s.version.optional(), positions: s.listPositions(51).optional(), paged: s.bool.optional() }).optional()),
   'agents.pollIssueThreads': s.tuple(s.uuid, s.bool.optional(), s.object({ version: s.version.optional(), positions: s.listPositions(51).optional() }).optional()),
   'agents.findThreadIssue': s.oneId,
-  'agents.getIssueThread': s.tuple(s.uuid.nullable(), s.uuid, z.union([s.object({ chain: s.text(4000), runId: s.uuid.nullable(), seq: s.count, runs: s.count, count: s.count }), s.threadHistoryInput]).nullish()),
+  'agents.getIssueThread': s.tuple(s.uuid.nullable(), s.uuid, z.union([s.object({ chain: s.text(s.THREAD_CHAIN_LIMIT), runId: s.uuid.nullable(), seq: s.count, runs: s.count, count: s.count }), s.threadHistoryInput]).nullish()),
   'agents.getIssueThreadContext': threadTarget,
   'agents.getOlderIssueThread': s.tuple(s.uuid.nullable(), s.uuid, s.threadHistoryPosition),
   'agents.getThreadChanges': threadTarget,

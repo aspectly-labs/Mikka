@@ -1,23 +1,19 @@
 import 'server-only'
-import { and, eq, inArray, isNotNull, isNull, ne, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { runPolicyStopSQL, notifyStoppedPolicyRuns, type StoppedPolicyRun } from '@/lib/run-policy-stop'
 import { agentRuns, bots } from '@/lib/db/schema'
-import { teamMembers, teams } from '@/lib/db/team-schema'
-import { workspaceInvitations, workspaceMembers } from '@/lib/db/workspace-schema'
+import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { requireWorkspace, WorkspaceError, type WorkspaceTransaction } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
 import { releasePaymentDesignation } from '@/lib/payment-designation'
 import { stopRunsUsingSubscriptions } from '@/lib/personal-policy'
 import { stopRunsUsingApiKeys } from '@/lib/model-api-key-runs'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
-import { enqueueWorkspaceAudit, type AuditRequestContext } from '@/lib/audit/delivery'
+import { enqueueWorkspaceAudit } from '@/lib/audit/delivery'
 import type { MainTransaction } from './general'
-import { botListChanged, ownerListChanged, workspaceListChanged, workspaceListScopesBeforeChange, workspaceListScopeChanged } from '../live/lists'
-import { markReviewSessionsRevoked, drainRevokedReviewSessions } from '../coding-workspace/review-sessions'
-
-const memberId = z.string().min(1).max(200)
+import { botListChanged, ownerListChanged, workspaceListChanged } from '../live/lists'
 
 export interface AssetTransfer {
   /** Bots handed to the new owner. */
@@ -25,12 +21,13 @@ export interface AssetTransfer {
 }
 
 /** The new owner must be another active member of the same workspace. */
-async function requireTransferTarget(tx: WorkspaceTransaction, workspaceId: string, fromUserId: string, toUserId: string) {
-  memberId.parse(toUserId)
+export async function transferOnSuspend(tx: WorkspaceTransaction, workspaceId: string, fromUserId: string, toUserId: string) {
+  z.string().min(1).max(200).parse(toUserId)
   if (toUserId === fromUserId) throw new WorkspaceError('workspaceTransferTargetInvalid')
   const [target] = await tx.select({ userId: workspaceMembers.userId }).from(workspaceMembers)
     .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, toUserId), eq(workspaceMembers.status, 'active'))).limit(1)
   if (!target) throw new WorkspaceError('workspaceTransferTargetInvalid')
+  await db.transaction(main => transferBots(main, workspaceId, fromUserId, toUserId, undefined, tx))
 }
 
 /**
@@ -89,8 +86,7 @@ export async function transferBots(tx: MainTransaction, workspaceId: string, fro
  * background credential renewals check the current share and membership.
  */
 export async function releaseDepartingMember(workspaceId: string, userId: string) {
-  // Repeat after COMMIT for callers that only schedule cleanup. Removal and
-  // suspension also fence while the Workspace/member locks are still held.
+  // Suspension fences under the membership lock. Repeat after commit for outbox retries.
   await (await import('../coding-workspace/review-sessions')).revokeReviewSessions(pool, { workspaceId, ownerId: userId }, 'membership_changed')
   // A card they designated keeps paying through its grace period; admins see when it stops (计费).
   await releasePaymentDesignation(workspaceId, userId)
@@ -164,60 +160,4 @@ export async function archivedBots(actorId: string, workspaceId: string) {
       .from(bots).where(and(eq(bots.workspaceId, workspaceId), isNotNull(bots.archivedAt))).orderBy(bots.name)
     return rows.filter(row => !row.ownerId || !active.has(row.ownerId))
   })
-}
-
-/** An active admin other than `userId` remains. */
-async function assertAnotherAdmin(tx: WorkspaceTransaction, workspaceId: string, userId: string) {
-  const others = await tx.select({ id: workspaceMembers.userId }).from(workspaceMembers)
-    .where(and(eq(workspaceMembers.workspaceId, workspaceId), ne(workspaceMembers.userId, userId), eq(workspaceMembers.role, 'admin'), eq(workspaceMembers.status, 'active'))).limit(1)
-  if (!others.length) throw new WorkspaceError('workspaceLastAdmin')
-}
-
-export interface MemberRemoval { removed: true; transferred: AssetTransfer }
-/** removeMember's result plus who was removed, for the audit row. */
-export interface RemovedMember extends MemberRemoval { label: string }
-
-/**
- * 移除成员. Not yourself (use leave) and never the last active admin. The
- * membership row goes, so every later request of that person fails the
- * membership check for this workspace at once. Team memberships in this
- * workspace and pending invitations to the same email go with it.
- */
-export async function removeMember(actorId: string, workspaceId: string, targetId: string, transferTo?: string, audit?: AuditRequestContext): Promise<RemovedMember> {
-  const { enqueueMemberLifecycle, drainMemberLifecycleOutbox } = await import('@/lib/governance/member-outbox')
-  memberId.parse(targetId)
-  if (targetId === actorId) throw new WorkspaceError('workspaceCannotRemoveSelf')
-  let reviewIds: string[] = []
-  let removed: RemovedMember
-  try { removed = await workspaceDb.transaction(async tx => {
-    const { membership } = await requireWorkspace(tx, workspaceId, actorId, true)
-    const [target] = await tx.select().from(workspaceMembers)
-      .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, targetId))).for('update').limit(1)
-    if (!target) throw new WorkspaceError('workspaceMemberNotFound')
-    if (target.role === 'admin' && target.status === 'active') await assertAnotherAdmin(tx, workspaceId, targetId)
-    const before = await workspaceListScopesBeforeChange(tx, workspaceId)
-    if (transferTo !== undefined) await requireTransferTarget(tx, workspaceId, targetId, transferTo)
-    reviewIds = await markReviewSessionsRevoked(pool, { workspaceId, ownerId: targetId }, 'membership_changed')
-    await enqueueWorkspaceAudit(tx, { workspaceId, actor: { type: 'user', id: actorId, name: membership.name }, action: 'member.removed', target: { type: 'member', id: targetId, label: target.name || target.email }, ...audit })
-    const transferred = transferTo === undefined ? { bots: 0 } : await db.transaction(main => transferBots(main, workspaceId, targetId, transferTo, undefined, tx))
-    const teamIds = (await tx.select({ id: teams.id }).from(teams).where(eq(teams.workspaceId, workspaceId))).map(row => row.id)
-    if (teamIds.length) await tx.delete(teamMembers).where(and(inArray(teamMembers.teamId, teamIds), eq(teamMembers.userId, targetId)))
-    await tx.update(workspaceInvitations).set({ status: 'revoked' })
-      .where(and(eq(workspaceInvitations.workspaceId, workspaceId), eq(workspaceInvitations.email, target.email.toLowerCase()), eq(workspaceInvitations.status, 'pending')))
-    await tx.delete(workspaceMembers).where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, targetId)))
-    await enqueueMemberLifecycle(tx, workspaceId, targetId, 'suspend')
-    await workspaceListScopeChanged(tx, workspaceId, before)
-    return { removed: true as const, transferred, label: target.name || target.email }
-  }) } finally { await drainRevokedReviewSessions(pool, reviewIds) }
-  // After the membership is gone: the membership check already fences them, this removes what stays behind.
-  await drainMemberLifecycleOutbox(workspaceId, targetId)
-  const { syncPerSeatSubscriptionForWorkspace } = await import('@/lib/billing/seat-sync')
-  await syncPerSeatSubscriptionForWorkspace(workspaceId)
-  return removed
-}
-
-/** Used by updateWorkspaceMember when an admin suspends someone and names who takes over their bots. */
-export async function transferOnSuspend(tx: WorkspaceTransaction, workspaceId: string, targetId: string, transferTo: string): Promise<AssetTransfer> {
-  await requireTransferTarget(tx, workspaceId, targetId, transferTo)
-  return db.transaction(main => transferBots(main, workspaceId, targetId, transferTo, undefined, tx))
 }

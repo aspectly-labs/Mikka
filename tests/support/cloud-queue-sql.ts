@@ -6,6 +6,11 @@ export function queueSql(query: QueueQuery) {
   return typeof query === 'string' ? query : query.text
 }
 
+export const cloudKeyRead = `SELECT id,"ownerId","workspaceId",provider,name,"baseUrl",protocol,last4,models,
+  "modelsError","responsesApi",features,"modelSettings","customHeaders",daybreak FROM model_api_keys
+    WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)
+    ORDER BY ("ownerId" IS NULL),"createdAt",id`
+
 /** A new cloud task has no source run. These fixtures exercise the real
  * Drizzle row mapper, which requests positional rows from node-postgres. */
 export function cloudCheckout(query: QueueQuery, args: unknown[], expected: {

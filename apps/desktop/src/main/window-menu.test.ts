@@ -3,30 +3,28 @@ import assert from 'node:assert/strict'
 
 import type { MenuItemConstructorOptions } from 'electron'
 import type { DesktopMenuCommand } from '@mikka/protocol/bridge'
-import { applicationMenu, menuAccelerators, menuCopy, newWindowMenuItem, unresponsiveChoice, unresponsiveCopy, type ApplicationMenuOptions } from './window-menu.ts'
+import { applicationMenu, unresponsiveChoice, unresponsiveCopy, type ApplicationMenuOptions } from './window-menu.ts'
 
 test('New Window uses the standard shortcut and invokes only the supplied opener', () => {
-  let opened = 0
-  const item = newWindowMenuItem(() => { opened++ })
-
+  const { template, calls } = build('darwin')
+  const item = find(template, 'mikka-new-window')
   assert.equal(item.label, 'New Window')
   assert.equal(item.accelerator, 'CommandOrControl+Shift+N')
-  assert.equal(opened, 0)
-  item.click()
-  assert.equal(opened, 1)
+  assert.deepEqual(calls, [])
+  click(item)
+  assert.deepEqual(calls, ['newWindow'])
 })
 
-test('menuCopy localizes native menubar entries for zh and en locales', () => {
-  const zh = menuCopy('zh-CN')
-  assert.equal(zh.file, '文件')
-  assert.equal(zh.history, '历史')
-  assert.equal(zh.newThread, '新建线程')
-  assert.equal(zh.closeOtherTabs, '关闭其他标签页')
-  assert.equal(zh.tab(3), '标签页 3')
-  const en = menuCopy('en-US')
-  assert.equal(en.settings, 'Settings…')
-  assert.equal(en.reopenClosedTab, 'Reopen closed tab')
-  assert.equal(newWindowMenuItem(() => {}, 'zh-Hans').label, '新建窗口')
+test('native menu labels follow the selected locale', () => {
+  const { template: zh } = build('win32', { locale: 'zh-CN' })
+  assert.deepEqual(zh.map(item => item.label), ['文件', '编辑', '视图', '历史', '窗口', '帮助'])
+  assert.equal(find(zh, 'mikka-new-thread').label, '新建线程')
+  assert.equal(find(zh, 'mikka-close-other-tabs').label, '关闭其他标签页')
+  assert.equal(find(zh, 'mikka-select-tab-3').label, '标签页 3')
+  assert.equal(find(build('darwin', { locale: 'zh-Hans' }).template, 'mikka-new-window').label, '新建窗口')
+  const { template: en } = build('darwin')
+  assert.equal(find(en, 'mikka-settings').label, 'Settings…')
+  assert.equal(find(en, 'mikka-reopen-tab').label, 'Reopen closed tab')
 })
 
 function build(platform: NodeJS.Platform, overrides: Partial<ApplicationMenuOptions> = {}) {
@@ -47,14 +45,14 @@ function build(platform: NodeJS.Platform, overrides: Partial<ApplicationMenuOpti
   return { template, sent, calls }
 }
 
+function items(template: readonly MenuItemConstructorOptions[]): MenuItemConstructorOptions[] {
+  return template.flatMap(item => Array.isArray(item.submenu) ? [item, ...items(item.submenu)] : [item])
+}
+
 function find(template: readonly MenuItemConstructorOptions[], id: string): MenuItemConstructorOptions {
-  for (const item of template) {
-    if (item.id === id) return item
-    if (Array.isArray(item.submenu)) {
-      try { return find(item.submenu, id) } catch { /* keep looking */ }
-    }
-  }
-  throw new Error(`no menu item ${id}`)
+  const item = items(template).find(entry => entry.id === id)
+  assert.ok(item, `no menu item ${id}`)
+  return item
 }
 
 const click = (item: MenuItemConstructorOptions) => (item.click as unknown as () => void)()
@@ -121,7 +119,7 @@ test('⌘1–⌘9 select tabs; aliases stay hidden but keep working', () => {
 
 test('no two menu items claim the same shortcut', () => {
   for (const platform of ['darwin', 'win32', 'linux'] as const) {
-    const accelerators = menuAccelerators(build(platform).template)
+    const accelerators = items(build(platform).template).flatMap(item => item.accelerator ?? [])
     assert.deepEqual(accelerators.filter((value, index) => accelerators.indexOf(value) !== index), [], platform)
   }
 })

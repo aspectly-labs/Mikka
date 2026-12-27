@@ -506,7 +506,6 @@
     "export::lib/governance/policy.ts::workspaceCapabilitiesSchema",
     "export::lib/group-conversations-route.ts::drainGroupTurns",
     "export::lib/inbox/contract.ts::itemType",
-    "export::lib/interop/create-thread.ts::createThreadInputSchema",
     "export::lib/interop/errors.ts::INTEROP_ERROR_STATUS",
     "export::lib/interop/errors.ts::INTEROP_ERRORS",
     "export::lib/interop/principal.ts::botPrincipal",

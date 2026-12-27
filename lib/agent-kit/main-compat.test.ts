@@ -3,7 +3,7 @@ import {randomUUID} from 'node:crypto'
 import {afterEach, before, beforeEach, mock, test} from 'node:test'
 import type { SQL } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { cloudCheckout, cloudRunInsert, cloudWorkThread, queueSql, type QueueQuery } from '../../tests/support/cloud-queue-sql'
+import { cloudCheckout, cloudKeyRead, cloudRunInsert, cloudWorkThread, queueSql, type QueueQuery } from '../../tests/support/cloud-queue-sql'
 import type { PoolClient } from 'pg'
 import {defaultRunPolicy} from '@mikka/protocol/agent-policy'
 import {REPO_ORIGIN_HEADER, CUSTOM_TASK_BRANCH_HEADER, RUN_CREDENTIALS_HEADER} from '@mikka/protocol/device'
@@ -308,18 +308,16 @@ function cloudQueueFixture(instructions='Review',priorRun?:Record<string,unknown
     assert.deepEqual(args,[agentId,repoId,botId,owner,workspace])
     return fixtureRows([{deviceId,instructions,harness:'codex',...queueRepository}])
    }
-   if(sql===compactSql(`SELECT r."userId",r."issueId",r."agentId",r."deviceId",r."deviceRepoId",r.prompt,r."agentDefinition",r."dispatchFingerprint",r."botId" AS "runBotId",b."botId",b."workspaceId"
-        FROM agent_runs r LEFT JOIN computer_run_bindings b ON b."runId"=r.id WHERE r.id=$1`)){
-    assert.ok(priorRun);assert.equal(args.length,1);assert.match(String(args[0]),/^[0-9a-f-]{36}$/)
-    return fixtureRows([priorRun])
+   if(sql===compactSql(`select "agent_runs"."retryOf", "agent_runs"."attempt", "agent_runs"."userId", "agent_runs"."issueId", "agent_runs"."agentId", "agent_runs"."deviceId", "agent_runs"."deviceRepoId", "agent_runs"."prompt", "agent_runs"."agentDefinition", "agent_runs"."dispatchFingerprint", "agent_runs"."botId", b."botId", b."workspaceId" from "agent_runs" left join computer_run_bindings b on b."runId"="agent_runs"."id" AND b."ownerId"=$1 where "agent_runs"."id" = $2`)){
+    assert.ok(priorRun);assert.ok(typeof raw!=='string'&&raw.rowMode==='array');assert.equal(args.length,2);assert.equal(args[0],owner);assert.match(String(args[1]),/^[0-9a-f-]{36}$/)
+    return fixtureRows([[priorRun.retryOf??null,priorRun.attempt??1,priorRun.userId,priorRun.issueId,priorRun.agentId,priorRun.deviceId,priorRun.deviceRepoId,priorRun.prompt,priorRun.agentDefinition,priorRun.dispatchFingerprint??null,priorRun.runBotId,priorRun.botId,priorRun.workspaceId]])
    }
    if(sql==='SELECT subscriptions FROM workspace_personal_policies WHERE "workspaceId"=$1'){
     assert.deepEqual(args,[workspace]);return fixtureRows([])
    }
-   // The person's own keys and the workspace's own keys, in one read (decision 2026-11-27-1740).
-   const keyColumns='id,"ownerId","workspaceId"::text AS "workspaceId",provider,name,"baseUrl",protocol,last4,models,"modelsError","responsesApi",features'
-   if(sql===`SELECT ${keyColumns},to_jsonb(model_api_keys)->'modelSettings' AS "modelSettings",to_jsonb(model_api_keys)->'daybreak' AS daybreak,to_jsonb(model_api_keys)->'customHeaders' AS "customHeaders" FROM model_api_keys WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid) ORDER BY ("ownerId" IS NULL),"createdAt",id`){
-    assert.equal(args[0],owner);return fixtureRows([])
+   if (sql === compactSql(cloudKeyRead)) {
+    assert.deepEqual(args, [owner, workspace])
+    return fixtureRows([])
    }
    const identity=identityFixtureQuery(sql,args);if(identity)return identity
    const work=thread.query(raw,args)
