@@ -344,9 +344,10 @@ export async function patchThread(user: ApiUser, runId: string, input: { taskId?
   if (!root) return null
   let previousIssueId: string | null = null
   if (input.taskId !== undefined) {
-    const { rows: [row] } = await pool.query(
-      `SELECT "issueId","workspaceId","threadRelation",kind FROM agent_runs
-       WHERE id=$1 AND "userId"=$2 AND "deletedAt" IS NULL`, [root, user.id])
+    const [row] = await drizzle(pool).select({
+      issueId: agentRuns.issueId, workspaceId: agentRuns.workspaceId, threadRelation: agentRuns.threadRelation, kind: agentRuns.kind,
+    }).from(agentRuns).where(sql`${agentRuns.id}=${root} AND ${agentRuns.userId}=${user.id}
+      AND ${agentRuns.workspaceId} IS NOT DISTINCT FROM ${source.workspaceId} AND ${agentRuns.deletedAt} IS NULL`)
     if (!row || row.threadRelation === 'subagent' || !isThreadRun({ kind: row.kind })) return null
     previousIssueId = row.issueId
     const moved = await retargetThreadTaskChain({ root, taskId: input.taskId, userId: user.id, workspaceId: row.workspaceId, previousIssueId })
