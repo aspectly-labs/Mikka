@@ -7,7 +7,7 @@ export const OPEN_TASK_PR_STATES = ['open', 'draft'] as const
 
 export type TaskState = 'waiting' | 'blocked' | 'failed' | 'running' | 'queued' | 'todo' | 'done' | 'canceled' | 'duplicate'
 export type TaskReason = 'needs_input' | 'approval' | 'pr_review' | 'blocked' | 'quota' | 'offline' | 'blocked_by' | 'flagged' | null
-export type TaskGroup = 'pending' | 'running' | 'todo' | 'done'
+type TaskGroup = 'pending' | 'running' | 'todo' | 'done'
 export type TaskStateView = { state: TaskState; reason: TaskReason; blockedBy: string | null; group: TaskGroup }
 export type TaskStateRun = BlockRun & {
   pauseReason?: 'human_control' | 'quota_exhausted' | null

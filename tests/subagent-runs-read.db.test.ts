@@ -9,7 +9,6 @@ test('sub-agent child runs', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const { linkSubagentRun, readSubagentRuns, recordDispatchBrief, SubagentLinkError } = await import('../lib/subagent-run-read')
-  const { subagentCardOf } = await import('../lib/subagent-card')
   const { runLiveTargets } = await import('../lib/live/panels')
   t.after(() => pool.end())
 
@@ -45,9 +44,9 @@ test('sub-agent child runs', { skip: !dbUrl }, async t => {
     await linkSubagentRun(pool, owner, { parentRunId: parent, childRunId: coder, brief: 'another line' })
     const children = await readSubagentRuns(pool, { ownerId: owner, workspaceId: workspace.id, runId: parent })
     assert.ok(children)
-    assert.deepEqual(children.map(child => subagentCardOf(child)), [
-      { id: researcher, name: 'Researcher', profile: { icon: 'lens', color: 'teal' }, model: 'Opus 5.5', status: 'working', brief: '找出购物车为空时 结账崩溃的位置' },
-      { id: coder, name: 'Codex', profile: subagentCardOf({ id: coder, harness: 'codex', status: 'queued' }).profile, model: 'GPT-6 Luna', status: 'queued', brief: '加空购物车的保护并补单测' },
+    assert.deepEqual(children.map(child => ({ id: child.id, status: child.status, subagent: child.subagent })), [
+      { id: researcher, status: 'running', subagent: { profile: { name: 'Researcher', icon: 'lens', color: 'teal' }, model: 'claude-opus-5-5', brief: '找出购物车为空时 结账崩溃的位置' } },
+      { id: coder, status: 'queued', subagent: { profile: null, model: 'gpt-6-luna', brief: '加空购物车的保护并补单测' } },
     ])
     assert.deepEqual(children.map(child => [child.latestRunId, child.harness]), [[researcher, 'claude_code'], [coder, 'codex']])
   })
@@ -66,7 +65,7 @@ test('sub-agent child runs', { skip: !dbUrl }, async t => {
     const [settled] = (await readSubagentRuns(pool, { ownerId: owner, workspaceId: workspace.id, runId: parent }))!
     assert.equal(settled.finishedAt, settledAt.toISOString(), 'finishedAt reflects the latest run in the child chain')
     await pool.query(`UPDATE agent_runs SET status='waiting_input',"finishedAt"=NULL WHERE id=$1`, [next])
-    assert.equal(subagentCardOf(first).status, 'needs-you')
+    assert.equal(first.status, 'waiting_input')
     assert.equal(first.subagent.brief, '找出购物车为空时 结账崩溃的位置', 'the brief belongs to the dispatch, not the continuation')
     const targets = await runLiveTargets(pool, pool, next, 'run')
     assert.ok(targets[0]?.events.some(event => event.kind === 'run' && event.id === parent), 'a continuation\'s change wakes the parent thread')

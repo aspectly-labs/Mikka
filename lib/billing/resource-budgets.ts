@@ -5,7 +5,7 @@ import type { Pool, PoolClient } from 'pg'
 import type { hostedBillingScope } from '@/lib/abuse/context'
 import { MICRO_USD_PER_POINT } from './points'
 
-export type { BudgetScope, BudgetPeriod, ResourceBudgetView } from './contract'
+export type { ResourceBudgetView } from './contract'
 import type { BudgetScope, ResourceBudgetView } from './contract'
 import type { BillingManagementView } from './management-contract'
 export type BillingAttribution = NonNullable<ReturnType<typeof hostedBillingScope.getStore>>

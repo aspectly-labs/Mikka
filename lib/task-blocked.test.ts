@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { clearedBlock, FLAGGED_BLOCK, taskBlock, type BlockIssue } from './task-blocked'
+import { taskBlock, type BlockIssue } from './task-blocked'
+
+const FLAGGED_BLOCK = { blocked: true, runId: null } as const
+const clearedBlock = (run: { runId: string } | undefined) => ({ blocked: false, runId: run?.runId ?? null })
 
 const todo = (metadata: Partial<BlockIssue['metadata']> = {}): BlockIssue => ({ status: 'todo', metadata: { pullRequests: [], ...metadata } })
 const none = () => false
