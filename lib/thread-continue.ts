@@ -148,7 +148,6 @@ async function recoverThreadQuestionAnswer(userId: string, previousRunId: string
   const { factoryRuntimeForBot } = await import('@/lib/factory/runtime')
   const { factoryEventId } = await import('@/lib/factory/event-id')
   const { questionFingerprint, humanQuestionAnswerSchema } = await import('@/lib/factory/questions/contract')
-  const { questionReference } = await import('@/lib/factory/questions/store')
   const questions = factoryRuntimeForBot(scope.botId).questions
   const question = await questions.read(userId, identity.id)
   const answerId = factoryEventId('task-thread-question-answer', questionFingerprint({ questionId: question.id, userId, text }))
@@ -198,7 +197,7 @@ async function recoverThreadQuestionAnswer(userId: string, previousRunId: string
     return { runId: previousRunId, continued: false }
   }
   if (receiptOnly) return null
-  await questions.answer({ source: 'human', userId, sessionId }, { reference: questionReference(question), answerId, text })
+  await questions.answer({ source: 'human', userId, sessionId }, { reference: question.reference, answerId, text })
   return { runId: previousRunId, continued: false }
 }
 

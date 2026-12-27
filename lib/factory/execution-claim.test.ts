@@ -55,9 +55,8 @@ for (const purpose of ['repository', 'report', 'deliverable'] as const) test(`Fa
     assert.fail('a claimed repository already has its metadata under the existing row lock')
   } } as unknown as PoolClient
   const store = { lockTask: async () => task } as unknown as Parameters<typeof createFactoryClaim>[0]
-  const questions = { claimContinuation: async () => assert.fail('ordinary execution is not a question continuation') }
-  const claim = createFactoryClaim(store, questions)
-  assert.deepEqual(await claim(tx, 'owner', 'device', 'run', new Date().toISOString()), { preserveQuestionWorktree: true, factoryExecuteKind: purpose })
+  const claim = createFactoryClaim(store)
+  assert.deepEqual(await claim(tx, 'owner', 'device', 'run'), { preserveQuestionWorktree: true, factoryExecuteKind: purpose })
   assert.equal(calls.filter(sql => sql.includes('device_repos')).length, 1)
 })
 
@@ -76,9 +75,8 @@ test('non-execute Factory claims retain the original authorization projection', 
       return { rows: [{ id: 'agent' }], rowCount: 1 }
     } } as unknown as PoolClient
     const store = { lockTask: async () => task } as unknown as Parameters<typeof createFactoryClaim>[0]
-    const questions = { claimContinuation: async () => assert.fail('this claim is not a question continuation') }
-    const claim = createFactoryClaim(store, questions, async () => { checks++; return {} })
-    assert.deepEqual(await claim(tx, 'owner', 'device', 'run', new Date().toISOString()), { preserveQuestionWorktree: true })
+    const claim = createFactoryClaim(store, async () => { checks++; return {} })
+    assert.deepEqual(await claim(tx, 'owner', 'device', 'run'), { preserveQuestionWorktree: true })
     assert.equal(authorizedReads, 1)
     assert.equal(checks, stage === 'spec' ? 0 : 1)
   }

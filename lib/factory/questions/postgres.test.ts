@@ -16,17 +16,20 @@ import { queueLocalQuestionContinuation } from "./queue-local-continuation";
 import { orderMigrations } from "../../../scripts/migration-order.mjs";
 import { FactoryError } from "../contract";
 import { factoryEventId } from "../event-id";
+import { handleFactory } from "../http";
 import { questionFingerprint } from "./contract";
 import { ActionFailureError } from "../../action-error";
 import { createFactoryStore } from "../store";
 import { observePoolCommits } from "../../db/commit-effects";
 import { createFactoryDispatch } from "../dispatch";
+import { withPoolTransaction } from "../../db/pool-transaction";
 import { createFactoryClaim } from "../claim";
 import { advanceFactoryRequest } from "../request-epoch";
 import { queueFactoryRun } from "../../agent-runs";
 import { overrideDeploymentSwitch } from "../../deployment-switches";
 import { authorizeFactoryDevice, resourceBoundFactoryDispatch, seedFactoryDevice } from "../../../tests/helpers/factory-resource-boundary";
-import { createFactoryQuestions, questionReference } from "./store";
+import { createFactoryQuestions } from "./store";
+import type { QuestionHost } from "./resume";
 import { threadQuestionStates } from "../../issue-thread-questions";
 import { readRunChain } from "../../threads/read";
 import { createFactoryReconciler } from "../reconcile";
@@ -120,10 +123,8 @@ test(
         assignments,
         questions: bindFactoryQuestionsWorkspace(p, createFactoryQuestions(
           p,
-          authorize,
           store,
           dispatch,
-          undefined,
           withSkills
             ? {
                 lockOrigin: assignments.lockQuestion,
@@ -136,6 +137,16 @@ test(
     const { store, dispatch, questions, assignments } = make(pool);
     const taskWorkspace = factoryTaskWorkspaceBoundary(pool, null);
     const reconcile = createFactoryReconciler(pool, store, questions, {}, null, undefined, taskWorkspace);
+    const guard = createFactoryClaim(store, undefined, taskWorkspace);
+    const claimRun = (user: string, device: string, id: string, lease: string) =>
+      withFactoryBackgroundWorkspace(pool, user, { kind: 'run', id }, () => withPoolTransaction(pool, async tx => {
+        const claim = await guard(tx, user, device, id);
+        assert.equal(claim.requireSessionResume, true);
+        const started = await tx.query(`UPDATE agent_runs SET status='preparing',"startedAt"=now(),"leaseExpiresAt"=$2
+          WHERE id=$1 AND status='queued' AND "stopRequestedAt" IS NULL`, [id, lease]);
+        assert.equal(started.rowCount, 1);
+        return claim;
+      }));
     const closeWorkspaceDatabase = await bindFixtureWorkspaceDatabase(pool);
     await withFixtureAppDatabase(pool, async () => {
       const dir = new URL("../../../drizzle/", import.meta.url);
@@ -242,7 +253,7 @@ test(
         };
       };
       const facts = (f: Awaited<ReturnType<typeof fixture>>) => ({
-        reference: questionReference(f.q),
+        reference: f.q.reference,
         answerId: randomUUID(),
         facts: [{ kind: "issue", quote: "Keep the existing public API" }],
       });
@@ -277,7 +288,7 @@ test(
           `UPDATE byos_connections SET epoch=epoch+1,
             "modelCatalog"=jsonb_set("modelCatalog",'{revision}',to_jsonb((epoch+1)::text)) WHERE id=$1`, [id],
         );
-        const cloudFixture = async (state = 'running', afterContinuation?: (owner:string,result:{continuationRunId:string})=>Promise<void>, withSkills = false, beforeRecovery?: Parameters<typeof createFactoryQuestions>[7], target: CloudQuestionTarget = { repoPath: '/isolated', remoteUrl: 'fixture/repo' }) => {
+        const cloudFixture = async (state = 'running', afterContinuation?: (owner:string,result:{continuationRunId:string})=>Promise<void>, withSkills = false, beforeRecovery?: QuestionHost['beforeRecovery'], target: CloudQuestionTarget = { repoPath: '/isolated', remoteUrl: 'fixture/repo' }) => {
           const workspaceId=await seedFixtureWorkspace(pool,userId,'team');
           await authorizeFactoryDevice(pool, userId, workspaceId, deviceId);
           const f = await fixture('context',true,async () => undefined,workspaceId);
@@ -298,15 +309,15 @@ test(
             if(result)return result;
             fallbackCalls++;throw new Error('Cloud question used local fallback');
           });
-          const service=bindFactoryQuestionsWorkspace(pool,createFactoryQuestions(pool,authorize,store,cloudDispatch,undefined,withSkills ? {lockOrigin:async (...args:Parameters<typeof assignments.lockQuestion>)=>{
+          const service=bindFactoryQuestionsWorkspace(pool,createFactoryQuestions(pool, store, cloudDispatch, {afterContinuation, beforeRecovery, ...(withSkills ? {lockOrigin:async (...args:Parameters<typeof assignments.lockQuestion>)=>{
             try { await assignments.lockQuestion(...args); }
             catch(error) { if(error instanceof ImprovementError) throw new FactoryError('factoryQuestionContinuationUnavailable'); throw error; }
-          },continueQuestion:assignments.continueQuestion} : undefined,afterContinuation,beforeRecovery),null);
+          },continueQuestion:assignments.continueQuestion} : {})}),null);
           return {...f,workspaceId,botId,childDevice,childRepo,connectionId,credentialId,definition,sandboxId,service,fallbackCalls:()=>fallbackCalls};
         };
-        const failedContinuation = async (beforeRecovery?: Parameters<typeof createFactoryQuestions>[7], afterContinuation?: (owner:string,result:{continuationRunId:string})=>Promise<void>, target?: CloudQuestionTarget) => {
+        const failedContinuation = async (beforeRecovery?: QuestionHost['beforeRecovery'], afterContinuation?: (owner:string,result:{continuationRunId:string})=>Promise<void>, target?: CloudQuestionTarget) => {
           const f=await cloudFixture('running',afterContinuation,true,beforeRecovery,target);
-          const answer={reference:questionReference(f.q),answerId:randomUUID(),text:'Continue once on original SID'};
+          const answer={reference:f.q.reference,answerId:randomUUID(),text:'Continue once on original SID'};
           const first=await f.service.answer(human,answer);
           await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',"sessionId"=$2,"finishedAt"=now() WHERE id=$1`,[first.continuationRunId,f.q.originSessionId]);
           await f.service.settle(userId,first.continuationRunId);
@@ -348,7 +359,7 @@ test(
             }
             let recovery: {requestId:string} & NonNullable<Awaited<ReturnType<typeof f.service.read>>['recoverReference']> | undefined;
             if(recovering){
-              const first=await f.service.answer(human,{reference:questionReference(f.q),answerId:randomUUID(),text:'Continue the original resource fixture'});
+              const first=await f.service.answer(human,{reference:f.q.reference,answerId:randomUUID(),text:'Continue the original resource fixture'});
               await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',"sessionId"=$2,"finishedAt"=now() WHERE id=$1`,[first.continuationRunId,f.q.originSessionId]);
               await f.service.settle(userId,first.continuationRunId);
               const q=await f.service.read(userId,f.q.id);
@@ -365,7 +376,7 @@ test(
             const expected=mutation==='repository'||mutation==='branch'||mutation==='legacy-branch'?'projectRepositoryDenied'
               :mutation==='project-archive'?'projectArchived':'projectEnvironmentUnavailable';
             await assert.rejects(()=>recovering ? f.service.recover(human,recovery!) : f.service.answer(human,{
-              reference:questionReference(f.q),answerId:randomUUID(),text:'Attempt revoked continuation'}),
+              reference:f.q.reference,answerId:randomUUID(),text:'Attempt revoked continuation'}),
             (error:unknown)=>!!error&&typeof error==='object'&&'code' in error&&error.code===expected);
             assert.deepEqual(await resourceState(f),before);
             assert.equal(preparations,0);assert.equal(f.fallbackCalls(),0);
@@ -383,7 +394,7 @@ test(
             historyRunId = failed.first.continuationRunId;
           } else {
             f = await cloudFixture('running', undefined, true, undefined, target);
-            runId = (await f.service.answer(human, { reference: questionReference(f.q), answerId: randomUUID(), text: 'Continue the original delivery in its original session' })).continuationRunId;
+            runId = (await f.service.answer(human, { reference: f.q.reference, answerId: randomUUID(), text: 'Continue the original delivery in its original session' })).continuationRunId;
             historyRunId = f.runId;
           }
           const historyIds = [...new Set([f.runId, historyRunId])];
@@ -393,9 +404,7 @@ test(
             const tx = await pool.connect();
             try {
               await tx.query('BEGIN');
-              // Exercise the outer claim composition used by device claims. Calling
-              // claimContinuation directly misses the execution-purpose regression.
-              const claimed = await createFactoryClaim(store, f.service)(tx, userId, f.childDevice, runId, new Date(Date.now() + 60000).toISOString());
+              const claimed = await guard(tx, userId, f.childDevice, runId);
               assert.equal(claimed.factoryExecuteKind, expectedKind);
               assert.equal(claimed.preserveQuestionWorktree, true);
               assert.equal(claimed.continuesRunId, historyRunId);
@@ -456,11 +465,12 @@ test(
           assert.equal((await recoverySnapshot(f)).runs,3);
           assert.deepEqual((await recoverySnapshot(f)).question.answer,before.question.answer);
         });
-        for(const drift of ['subscription','question','custody','epoch']) await t.test('recovery revalidates '+drift+' after runtime maintenance before any dispatch',async()=>{
+        for(const drift of ['subscription','question','custody','epoch','expiry']) await t.test('recovery revalidates '+drift+' after runtime maintenance before any dispatch',async()=>{
           let f: Awaited<ReturnType<typeof failedContinuation>>,afterMaintenance: unknown,calls=0;
           f=await failedContinuation(async()=>{
             calls++;
             if(drift==='subscription')await rotateSubscription(f.connectionId);
+            if(drift==='expiry')await pool.query('UPDATE factory_questions SET "expiresAt"=now() WHERE id=$1',[f.q.id]);
             if(drift==='question')await pool.query('UPDATE factory_questions SET revision=revision+1 WHERE id=$1',[f.q.id]);
             if(drift==='custody')await pool.query('UPDATE thread_machines SET "sandboxId"=$2 WHERE "runId"=$1',[f.first.continuationRunId,'different-vm']);
             if(drift==='epoch') {
@@ -511,7 +521,7 @@ test(
           assert.ok(attempts.rows.every(row => row.thread_id && row.thread_id === attempts.rows[0].thread_id));
           assert.deepEqual((await pool.query('SELECT answer,"answerFingerprint",result,"originRunId","originSessionId" FROM factory_questions WHERE id=$1',[f.q.id])).rows[0],before);
           assert.equal((await f.service.answer(human,f.answer)).continuationRunId,f.first.continuationRunId);
-          const claimed=await f.service.claimContinuation(userId,f.childDevice,recovered.continuationRunId,new Date(Date.now()+60000).toISOString());
+          const claimed=await claimRun(userId,f.childDevice,recovered.continuationRunId,new Date(Date.now()+60000).toISOString());
           assert.equal(claimed.continuesRunId,f.first.continuationRunId);assert.equal(claimed.resumeSessionId,f.q.originSessionId);assert.equal(claimed.requireSessionResume,true);
           assert.equal((await pool.query('SELECT "sandboxId" FROM thread_machines WHERE "runId"=$1',[recovered.continuationRunId])).rows[0].sandboxId,f.sandboxId);
           await rejects(()=>f.service.recover(human,{...f.recovery,expectedFailedRunId:randomUUID()}),'factoryReplayMismatch');
@@ -521,22 +531,22 @@ test(
           const result=await f.service.recover(human,f.recovery);
           const {rows:[event]}=await pool.query(`SELECT "eventId",request,result FROM factory_events WHERE "taskId"=$1 AND request->>'kind'='question_recover'`,[result.task.id]);
           await pool.query('DELETE FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',[result.task.id,event.eventId]);
-          await rejects(()=>f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
+          await rejects(()=>claimRun(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
           await pool.query('UPDATE agent_runs SET "continuesRunId"=NULL WHERE id=$1',[result.continuationRunId]);
-          await rejects(()=>f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
+          await rejects(()=>claimRun(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
           await pool.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES($1,$2,$3,$4)',[result.task.id,event.eventId,event.request,event.result]);
           await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1',[result.continuationRunId,f.runId]);
-          await rejects(()=>f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
+          await rejects(()=>claimRun(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
           await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1',[result.continuationRunId,f.first.continuationRunId]);
           await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1',[result.continuationRunId]);
-          await rejects(()=>f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
+          await rejects(()=>claimRun(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString()),'factoryQuestionContinuationUnavailable');
           await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1',[result.continuationRunId]);
-          await f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString());
+          await claimRun(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString());
           await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',"sessionId"=$2,"finishedAt"=now() WHERE id=$1`,[result.continuationRunId,f.q.originSessionId]);
           await f.service.settle(userId,result.continuationRunId);
           const latest=await f.service.read(userId,f.q.id);
           const next=await f.service.recover(human,{requestId:randomUUID(),...latest.recoverReference!});
-          const claimed=await f.service.claimContinuation(userId,f.childDevice,next.continuationRunId,new Date(Date.now()+60000).toISOString());
+          const claimed=await claimRun(userId,f.childDevice,next.continuationRunId,new Date(Date.now()+60000).toISOString());
           assert.equal(claimed.continuesRunId,result.continuationRunId);assert.equal(claimed.resumeSessionId,f.q.originSessionId);
           assert.equal((await f.service.answer(human,f.answer)).continuationRunId,f.first.continuationRunId);
         });
@@ -574,9 +584,9 @@ test(
         });
         await t.test('real Skill guards accept the original cloud identity through answer, transfer and required-SID claim',async()=>{
           const f=await cloudFixture('running',undefined,true);
-          const answer={reference:questionReference(f.q),answerId:randomUUID(),text:'Continue on the same task machine with the original subscription'};
+          const answer={reference:f.q.reference,answerId:randomUUID(),text:'Continue on the same task machine with the original subscription'};
           const result=await f.service.answer(human,answer);
-          const claimed=await f.service.claimContinuation(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString());
+          const claimed=await claimRun(userId,f.childDevice,result.continuationRunId,new Date(Date.now()+60000).toISOString());
           assert.equal(claimed.resumeSessionId,f.q.originSessionId);
           assert.equal(claimed.requireSessionResume,true);
           const replay=await f.service.answer(human,answer);
@@ -590,21 +600,21 @@ test(
           await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,'Teammate','question-teammate@example.invalid',true,now(),now())`,[lender]);
           await pool.query('UPDATE byos_connections SET "ownerId"=$2,"workspaceId"=$3 WHERE id=$1',[f.connectionId,lender,custodyWorkspace]);
           await pool.query('UPDATE byos_bindings SET "ownerId"=$2 WHERE id=$1',[f.credentialId,lender]);
-          const answer={reference:questionReference(f.q),answerId:randomUUID(),text:'Continue the same native session using a teammate subscription'};
+          const answer={reference:f.q.reference,answerId:randomUUID(),text:'Continue the same native session using a teammate subscription'};
           await assert.rejects(f.service.answer(human,answer),{code:'factoryQuestionContinuationUnavailable'});
           assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[f.issueId])).rows[0].n,1);
           assert.equal((await pool.query('SELECT "answerId" FROM factory_questions WHERE id=$1',[f.q.id])).rows[0].answerId,null);
           assert.equal(f.fallbackCalls(),0);
         });
         await t.test('the team switch off withholds the owner\'s own subscription from the continuation (decision 2026-11-27-1740)',async()=>{
-          const f=await cloudFixture('running'),answer={reference:questionReference(f.q),answerId:randomUUID(),text:'Continue with members\' own credentials turned off'};
+          const f=await cloudFixture('running'),answer={reference:f.q.reference,answerId:randomUUID(),text:'Continue with members\' own credentials turned off'};
           await pool.query('INSERT INTO workspace_personal_policies("workspaceId",subscriptions) VALUES($1,false)',[f.workspaceId]);
           await assert.rejects(f.service.answer(human,answer),{code:'factoryQuestionContinuationUnavailable'});
           assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[f.issueId])).rows[0].n,1);
           await pool.query('DELETE FROM workspace_personal_policies WHERE "workspaceId"=$1',[f.workspaceId]);
         });
         for(const machineState of ['running','paused']) await t.test(machineState+' same VM transfer and replay',async()=>{
-          const f=await cloudFixture(machineState),answer={reference:questionReference(f.q),answerId:randomUUID(),text:'Continue the correct current artifact; preserve all constraints'};
+          const f=await cloudFixture(machineState),answer={reference:f.q.reference,answerId:randomUUID(),text:'Continue the correct current artifact; preserve all constraints'};
           // 团队权限 › 订阅与 API Key on: the owner's own subscription continues (decision 2026-11-27-1740).
           await pool.query('INSERT INTO workspace_personal_policies("workspaceId",subscriptions) VALUES($1,true) ON CONFLICT ("workspaceId") DO UPDATE SET subscriptions=true',[f.workspaceId]);
           await pool.query(`UPDATE run_publications SET "remoteUrl"='fixture/repo',"remoteKey"='/isolated',
@@ -633,7 +643,7 @@ test(
           const {rows:[publication]}=await pool.query('SELECT "remoteUrl","remoteKey",branch,"baseBranch","pushApproved" FROM run_publications WHERE "runId"=$1',[child.id]);assert.deepEqual(publication,{remoteUrl:'fixture/repo',remoteKey:'/isolated',branch:'frozen-branch',baseBranch:'main',pushApproved:false});
           assert.equal(old.state,'ended');assert.equal(old.sandboxId,null);assert.equal(old.deviceId,f.childDevice);assert.equal(current.state,machineState);assert.equal(current.sandboxId,f.sandboxId);assert.equal(current.deviceId,f.childDevice);assert.equal(current.repoId,f.childRepo);assert.equal(f.fallbackCalls(),0);
           assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[f.issueId])).rows[0].n,2);
-          if(machineState==='running') {const claimed=await f.service.claimContinuation(userId,f.childDevice,child.id,new Date(Date.now()+60000).toISOString());assert.equal(claimed.resumeSessionId,f.q.originSessionId);assert.equal(claimed.requireSessionResume,true);assert.equal(claimed.followUp,child.questionContinuation.followUp);}
+          if(machineState==='running') {const claimed=await claimRun(userId,f.childDevice,child.id,new Date(Date.now()+60000).toISOString());assert.equal(claimed.resumeSessionId,f.q.originSessionId);assert.equal(claimed.requireSessionResume,true);assert.equal(claimed.followUp,child.questionContinuation.followUp);}
         });
         await t.test('postcommit handoff sees durable answer; enqueue failure replay targets the same paused run',async()=>{
           let wakes=0;let committedRun:string|undefined;
@@ -643,7 +653,7 @@ test(
             if(++wakes===1)throw new Error('Synthetic handoff enqueue unavailable');
             await pool.query(`UPDATE thread_machines SET state='running' WHERE "runId"=$1`,[result.continuationRunId]);
           });
-          const answer={reference:questionReference(f.q),answerId:randomUUID(),text:'Continue on the original machine'};
+          const answer={reference:f.q.reference,answerId:randomUUID(),text:'Continue on the original machine'};
           const first=await f.service.answer(human,answer);assert.equal(first.continuationRunId,committedRun);assert.equal(wakes,1);
           const second=await f.service.answer(human,answer);assert.equal(second.continuationRunId,first.continuationRunId);assert.equal(wakes,2);
           assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[f.issueId])).rows[0].n,2);
@@ -661,7 +671,7 @@ test(
           if(drift==='account')await rotateSubscription(f.connectionId);
           if(drift==='maintenance')await pool.query(`UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=now()+interval '10 minutes' WHERE "runId"=$1`,[f.runId,randomUUID()]);
           if(drift==='owner'){ await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES('other-cloud-owner','Other','other-cloud@example.invalid',true,now(),now()) ON CONFLICT DO NOTHING`);await pool.query(`UPDATE thread_machines SET "ownerId"='other-cloud-owner' WHERE "runId"=$1`,[f.runId]); }
-          await rejects(()=>f.service.answer(human,{reference:questionReference(f.q),answerId:randomUUID(),text:'Keep original constraints'}),'factoryQuestionContinuationUnavailable');
+          await rejects(()=>f.service.answer(human,{reference:f.q.reference,answerId:randomUUID(),text:'Keep original constraints'}),'factoryQuestionContinuationUnavailable');
           assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1',[f.issueId])).rows[0].n,1);
           assert.equal((await pool.query('SELECT status,"answerId" FROM factory_questions WHERE id=$1',[f.q.id])).rows[0].status,'open');
           assert.equal((await pool.query('SELECT "sandboxId" FROM thread_machines WHERE "runId"=$1',[f.runId])).rows[0].sandboxId,f.sandboxId);
@@ -861,7 +871,7 @@ test(
         });
 
         await rejects(
-          () => questions.claimContinuation(userId, deviceId, first.continuationRunId, new Date(Date.now() + 60000).toISOString()),
+          () => claimRun(userId, deviceId, first.continuationRunId, new Date(Date.now() + 60000).toISOString()),
           "factoryQuestionContinuationUnavailable",
         );
         await pool.query(
@@ -935,7 +945,7 @@ test(
             0,
           );
           const lease = new Date(Date.now() + 60000).toISOString();
-          const claim = await questions.claimContinuation(
+          const claim = await claimRun(
             userId,
             deviceId,
             row.id,
@@ -1345,7 +1355,7 @@ test(
           );
           const q = await questions.record(userId, legacy.continuationRunId);
           const answer = await questions.answer(orchestrator, {
-            reference: questionReference(q),
+            reference: q.reference,
             answerId: randomUUID(),
             facts: [{ kind: "issue", quote: "Keep the existing public API" }],
           });
@@ -1376,7 +1386,7 @@ test(
             0,
           );
           const lease = new Date(Date.now() + 60000).toISOString();
-          const claim = await questions.claimContinuation(
+          const claim = await claimRun(
             userId,
             deviceId,
             answer.continuationRunId,
@@ -1408,7 +1418,7 @@ test(
               "factoryQuestionHumanRequired",
             );
             const request = {
-              reference: questionReference(f.q),
+              reference: f.q.reference,
               answerId: randomUUID(),
               text: "Continue within existing permissions",
             };
@@ -1444,7 +1454,7 @@ test(
               questions.answer(orchestrator, {
                 ...facts(f),
                 reference: {
-                  ...questionReference(f.q),
+                  ...f.q.reference,
                   originSessionId: "wrong-session",
                 },
               }),
@@ -1459,7 +1469,7 @@ test(
           const f = await fixture("decision");
           const sourceEventId = randomUUID();
           const request = {
-            reference: questionReference(f.q),
+            reference: f.q.reference,
             answerId: randomUUID(),
             sourceEventId,
             text: "Continue within existing permissions",
@@ -1547,13 +1557,13 @@ test(
             );
             await rejects(
               () =>
-                questions.claimContinuation(
+                claimRun(
                   userId,
                   deviceId,
                   accepted.continuationRunId,
                   new Date().toISOString(),
                 ),
-              "factoryStopped",
+              "factoryClaimStale",
             );
             assert.equal(
               (await questions.read(userId, f.questionId)).status,
@@ -1661,8 +1671,8 @@ test(
       );
       await t.test('an answered native Plan resolves and leaves the task waiting for the owner', async () => {
         const f = await fixture('decision');
-        const answer = await questions.answer(human, { reference: questionReference(f.q), answerId: randomUUID(), text: 'Plan the release workflow' });
-        const claim = await questions.claimContinuation(userId, deviceId, answer.continuationRunId, new Date(Date.now() + 60_000).toISOString());
+        const answer = await questions.answer(human, { reference: f.q.reference, answerId: randomUUID(), text: 'Plan the release workflow' });
+        const claim = await claimRun(userId, deviceId, answer.continuationRunId, new Date(Date.now() + 60_000).toISOString());
         assert.equal(claim.resumeSessionId, `session:${f.runId}`);
         assert.equal(claim.requireSessionResume, true);
         await pool.query(`UPDATE agent_runs SET status='succeeded', "stopReason"='plan_finished', "sessionId"=$2,
@@ -1678,7 +1688,7 @@ test(
           const f = await fixture();
           const request = facts(f);
           const answer = await questions.answer(orchestrator, request);
-          await questions.claimContinuation(
+          await claimRun(
             userId,
             deviceId,
             answer.continuationRunId,
@@ -1722,8 +1732,39 @@ test(
           );
         },
       );
+      await t.test("claim rechecks access after waiting for the run lock", async () => {
+        const f = await fixture();
+        const answer = await questions.answer(orchestrator, facts(f));
+        const id = answer.continuationRunId;
+        const firstRead = Promise.withResolvers<void>();
+        let authorized = true;
+        const claim = createFactoryClaim(createFactoryStore(pool, async (user, issue, tx) => {
+          const allowed = authorized && await authorize(user, issue, tx);
+          firstRead.resolve();
+          return allowed;
+        }, null, factoryTestLifecycle));
+        const blocked = await withPoolTransaction(pool, async blocker => {
+          await blocker.query("SELECT id FROM agent_runs WHERE id=$1 FOR UPDATE", [id]);
+          const pending = withPoolTransaction(pool, tx => claim(tx, userId, deviceId, id));
+          await Promise.race([firstRead.promise, pending]);
+          authorized = false;
+          return { pending };
+        });
+        await rejects(() => blocked.pending, "factoryNotFound");
+        const { rows: [run] } = await pool.query('SELECT status,"leaseExpiresAt" FROM agent_runs WHERE id=$1', [id]);
+        assert.deepEqual(run, { status: "queued", leaseExpiresAt: null });
+      });
+      await t.test("a continuation with an expired question cannot acquire a lease", async () => {
+        const f = await fixture();
+        const answer = await questions.answer(orchestrator, facts(f));
+        await pool.query('UPDATE factory_questions SET "expiresAt"=now() WHERE id=$1', [f.questionId]);
+        await rejects(() => claimRun(userId, deviceId, answer.continuationRunId, new Date(Date.now() + 60_000).toISOString()),
+          "factoryQuestionStale");
+        const { rows: [run] } = await pool.query('SELECT status,"leaseExpiresAt" FROM agent_runs WHERE id=$1', [answer.continuationRunId]);
+        assert.deepEqual(run, { status: "queued", leaseExpiresAt: null });
+      });
       await t.test(
-        "missing continuation blocks durably and retains its answer",
+        "a missing continuation retains its answer and blocks ordinary owner retry",
         async () => {
           const f = await fixture();
           const request = facts(f);
@@ -1742,23 +1783,33 @@ test(
             rejects(() => questions.settle(userId, answer.continuationRunId), "factoryNotFound"));
           assert.equal((await questions.read(userId, f.questionId)).status, "resuming");
           await reconcile(userId);
-          assert.equal(
-            (await questions.read(userId, f.questionId)).status,
-            "blocked",
-          );
-          assert.equal(
-            (await questions.read(userId, f.questionId)).answerId,
-            request.answerId,
-          );
-          assert.equal(
-            (await store.read(userId, f.task.id)).task.status,
-            "blocked",
-          );
           const settled = await questions.read(userId, f.questionId);
           const blocked = await store.read(userId, f.task.id);
+          assert.equal(settled.status, "blocked");
+          assert.equal(settled.answerId, request.answerId);
+          assert.equal(blocked.task.status, "blocked");
+          const { id: taskId, revision } = blocked.task;
+          const current = blocked.attempts.find(attempt => attempt.id === blocked.task.attemptId);
+          assert.equal(current?.runId, answer.continuationRunId);
+          const runs = async () => (await pool.query(
+            'SELECT id, status, "leaseExpiresAt" FROM agent_runs WHERE "issueId"=$1 ORDER BY id', [f.issueId],
+          )).rows;
+          const before = await runs();
+          assert.deepEqual(before.map(run => run.id), [f.runId]);
+          const retry = await handleFactory(store, {
+            userId, method: "POST", taskId, origin: "https://fixture.invalid",
+            url: `https://fixture.invalid/api/factory/tasks/${taskId}`,
+            body: { action: "retry", binding: { taskId, revision }, eventId: randomUUID(), reason: "Owner retry" },
+          });
+          assert.equal(retry.status, 409);
+          assert.deepEqual(retry.body, { error: "factoryQuestionContinuationUnavailable" });
+          assert.deepEqual(await store.read(userId, taskId), blocked);
+          assert.deepEqual(await questions.read(userId, f.questionId), settled);
+          assert.deepEqual(await runs(), before);
           await reconcile(userId);
           assert.deepEqual(await questions.settle(userId, answer.continuationRunId), settled);
           assert.deepEqual(await store.read(userId, f.task.id), blocked);
+          assert.deepEqual(await runs(), before);
           assert.equal((await pool.query('SELECT count(*)::int n FROM agent_runs WHERE "questionContinuation"->>\'questionId\'=$1', [f.questionId])).rows[0].n, 0);
         },
       );
@@ -1818,7 +1869,7 @@ test(
             ),
             false,
           );
-          await questions.claimContinuation(
+          await claimRun(
             userId,
             deviceId,
             answer.continuationRunId,
