@@ -46,7 +46,5 @@ export const IPC = {
   deviceStatus: "mikka:device:status",
   devicePickRepo: "mikka:device:pick-repo",
   deviceAgentLogins: "mikka:device:agent-logins",
-  /** main -> renderer push of AuthState. */
-  authChanged: "mikka:auth:changed",
 } as const
 export { BUNDLED_IPC } from './bundled'
