@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { analyzeProtocolBrowserSafety, verifyBrowserBundle } from './check-protocol-browser-safety.mjs'
+import { analyzeProtocolBrowserSafety, PACKAGE_PATH, verifyBrowserBundle } from './check-protocol-browser-safety.mjs'
 
 function createFixture(t, overrides = {}) {
   const root = mkdtempSync(join(tmpdir(), 'protocol-browser-safety-'))
@@ -63,7 +64,19 @@ test('live @mikka/protocol manifest passes with zero violations and stable SHA-2
   assert.ok(first.provenance)
   assert.match(first.provenance.schemaDigest, /^[0-9a-f]{64}$/)
   assert.equal(first.provenance.schemaDigest, second.provenance.schemaDigest)
-  assert.ok(first.provenance.browserSafeExportCount >= 60)
+  const { browserSafeExportCount, excludedExportCount } = first.provenance
+  assert.equal(browserSafeExportCount + excludedExportCount, Object.keys(first.pkg.exports).length)
+  const safe = new Set(first.manifest.browserSafeExports)
+  for (const entry of ['./auth', './live', './live-revocation', './run', './subscription']) {
+    assert.ok(safe.has(entry), `${entry} must remain browser-safe`)
+  }
+  const root = join(import.meta.dirname, '..')
+  const protocol = createRequire(join(root, PACKAGE_PATH))
+  const scanned = new Set(first.closureFiles.map(file => join(root, file)))
+  for (const entry of safe) {
+    const specifier = `@mikka/protocol/${entry.slice(2)}`
+    assert.ok(scanned.has(protocol.resolve(specifier)), `${specifier} was not scanned`)
+  }
   assert.deepEqual(first.provenance.detectedExternalDependencies, ['zod'])
 })
 

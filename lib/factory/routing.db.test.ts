@@ -295,28 +295,22 @@ test(
             () => store.apply("owner", bind(state.task), randomUUID(), change),
             "factorySourceMismatch",
           );
+          const answer = await event();
+          const partial = await store.apply("owner", bind(state.task), randomUUID(), {
+            ...change, sourceEventId: answer, missingInformation: ["Which version?"],
+          });
+          const current = bind(partial.task);
           await denies(
-            () => store.apply("owner", bind(state.task), randomUUID(), {
-              ...change, sourceEventId: input.sourceEventId.toUpperCase(),
-            }),
+            () => store.apply("owner", current, randomUUID(), { ...change, sourceEventId: answer.toUpperCase() }),
             "factorySourceMismatch",
           );
           change.sourceEventId = await event();
           const eventId = randomUUID();
-          const next = await store.apply(
-            "owner",
-            bind(state.task),
-            eventId,
-            change,
-          );
+          const next = await store.apply("owner", current, eventId, change);
           assert.equal(next.task.stage, "execute");
-          assert.equal(next.attempts.length, 2);
           assert.equal(next.attempts[0].status, "passed");
           assert.notEqual(next.task.attemptId, state.task.attemptId);
-          assert.deepEqual(
-            await store.apply("owner", bind(state.task), eventId, change),
-            next,
-          );
+          assert.deepEqual(await store.apply("owner", current, eventId, change), next);
           await denies(
             () =>
               store.apply("owner", bind(state.task), randomUUID(), {

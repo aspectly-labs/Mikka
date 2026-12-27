@@ -141,7 +141,7 @@ export async function exerciseFactoryRecoveryEntry(
         { harness: "ai_sdk", model: "synthetic-planning-fixture" },
       ),
     };
-    const tools = registry.coordinatorTools("owner", fixture.botId, scope, { coordinator: true, 
+    const tools = registry.coordinatorTools("owner", fixture.botId, scope, {
       execution,
     });
     assert.deepEqual(Object.keys(tools), ["recover_factory_check"]);

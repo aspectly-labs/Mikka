@@ -1,11 +1,15 @@
 'use server'
 
-import { z } from 'zod'
 import { withFreshSession } from '@/lib/fresh-session'
 import { pool } from '@/lib/db'
 import { requireUser } from '@/lib/issue-access'
-import { API_KEY_PRESET_ENDPOINTS, API_KEY_PRESETS, API_KEY_PROTOCOLS, customHeadersSchema, customModelsUrl, type ApiKeyView } from '@/lib/model-api-key-providers'
-import { addApiKey, apiKeyOwnerOf, checkBaseUrl, detectApiKeyProtocol, listApiKeys, refreshApiKeyDaybreak, refreshApiKeyModels, removeApiKey, setApiKeyAfterQuota, setApiKeyFeatures, setApiKeyWebSearch, updateApiKey as updateStoredApiKey, usableApiKeys, verifyApiKey, type ApiKeyDaybreakRefreshResult, type ApiKeyOwner, type ApiKeysPage, type DetectApiKeyProtocolResult, type UsableApiKey } from '@/lib/model-api-keys'
+import type { ApiKeyView } from '@/lib/model-api-key-providers'
+import { detectApiKeyProtocol, testApiKeyConnection } from '@/lib/model-api-key-catalogue'
+import {
+  addApiKey, apiKeyOwnerOf, listApiKeys, refreshApiKeyDaybreak, refreshApiKeyModels, removeApiKey,
+  setApiKeyAfterQuota, setApiKeyFeatures, setApiKeyWebSearch, updateApiKey as updateStoredApiKey,
+  type ApiKeyDaybreakRefreshResult, type ApiKeyOwner, type ApiKeysPage,
+} from '@/lib/model-api-keys'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { settingsWorkspaceAction, type SettingsActionResult } from '@/lib/workspace-admin/settings-action'
@@ -34,22 +38,11 @@ function workspaceOwner(current: Actor): ApiKeyOwner {
 async function ownerForKey(current: Actor, id: string): Promise<ApiKeyOwner> {
   const key = await apiKeyOwnerOf(pool, id)
   if (key?.workspaceId && key.workspaceId === current.workspace.id) return workspaceOwner(current)
-  return { userId: current.userId }
+  return current.userId
 }
 
-/** The workspace's own keys for a member who cannot manage them, labelled with the workspace's name. */
-async function readWorkspaceKeys(current: Actor): Promise<(UsableApiKey & { ownerName: string })[]> {
-  if (current.workspace.kind !== 'team' || current.admin) return []
-  return (await usableApiKeys(pool, current.userId, current.workspace.id)).filter(key => key.workspace)
-    .map(key => ({ ...key, ownerName: current.workspace.name }))
-}
-
-async function readApiKeysPage(current: Actor): Promise<ApiKeysPage> {
-  const [page, sharedKeys] = await Promise.all([
-    listApiKeys(pool, current.userId, current.workspace, { admin: current.admin }),
-    readWorkspaceKeys(current),
-  ])
-  return { ...page, sharedKeys }
+function readApiKeysPage({ userId, workspace, admin }: Actor) {
+  return listApiKeys(pool, userId, workspace, admin)
 }
 
 export async function getApiKeys(workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
@@ -129,54 +122,18 @@ async function updateApiKeyFeaturesBody(id: string, features: import('@/lib/mode
   return mutateApiKeysPage(workspaceId, async current => setApiKeyFeatures(pool, await ownerForKey(current, id), id, features))
 }
 
-const testApiKeyInput = z.discriminatedUnion('provider', [
-  z.strictObject({
-    provider: z.enum(API_KEY_PRESETS),
-    name: z.string().trim().max(60).optional(),
-    apiKey: z.string().trim().min(1).max(512),
-    replaceId: z.uuid().optional(),
-  }),
-  z.strictObject({
-    provider: z.literal('custom'),
-    name: z.string().trim().max(60).optional(),
-    baseUrl: z.string().trim().min(1).max(500),
-    protocol: z.enum(API_KEY_PROTOCOLS),
-    apiKey: z.string().trim().min(1).max(512),
-    models: z.array(z.string().trim().min(1).max(128)).max(200).optional(),
-    customHeaders: customHeadersSchema.optional(),
-    replaceId: z.uuid().optional(),
-  }),
-])
-
-/** Verifies an API key against its provider's read-only /models endpoint without persisting it. Never logs or returns the key. */
-async function testApiKeyBody(input: unknown, workspaceId?: string): Promise<SettingsActionResult<{ ok: true; models: string[] }>> {
+/** These read-only probes never persist the credential. */
+async function testApiKeyBody(input: unknown, workspaceId?: string) {
   return settingsWorkspaceAction(async () => {
     await actor(workspaceId)
-    const parsed = testApiKeyInput.parse(input)
-    const target = parsed.provider === 'custom'
-      ? { modelsUrl: customModelsUrl(await checkBaseUrl(parsed.baseUrl), parsed.protocol), auth: parsed.protocol, customHeaders: parsed.customHeaders }
-      : {
-          modelsUrl: API_KEY_PRESET_ENDPOINTS[parsed.provider].modelsUrl,
-          auth: API_KEY_PRESET_ENDPOINTS[parsed.provider].modelsAuth,
-        }
-    const result = await verifyApiKey(target, parsed.apiKey)
-    if (!result.ok) throw new WorkspaceError(result.code === 'invalid' ? 'apiKeyInvalid' : 'apiKeyUnverifiable')
-    return { ok: true, models: result.models }
+    return testApiKeyConnection(input)
   })
 }
 
-const detectProtocolInput = z.strictObject({
-  baseUrl: z.string().trim().min(1).max(500),
-  apiKey: z.string().trim().min(1).max(512),
-  customHeaders: customHeadersSchema.optional(),
-})
-
-/** Probes a custom provider's read-only model endpoints to detect protocol and models without persisting the key. */
-async function detectProtocolBody(input: unknown, workspaceId?: string): Promise<SettingsActionResult<DetectApiKeyProtocolResult>> {
+async function detectProtocolBody(input: unknown, workspaceId?: string) {
   return settingsWorkspaceAction(async () => {
     await actor(workspaceId)
-    const parsed = detectProtocolInput.parse(input)
-    return detectApiKeyProtocol(parsed.baseUrl, parsed.apiKey, { customHeaders: parsed.customHeaders })
+    return detectApiKeyProtocol(input)
   })
 }
 

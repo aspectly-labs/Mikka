@@ -61,6 +61,23 @@ new acp.AgentSideConnection(
       async prompt(params) {
         const session = sessions.get(params.sessionId)
         const text = params.prompt.map((p) => p.text ?? "").join("\n")
+        const contract = text.split("\n").find(line => line.startsWith("ACP_CONTRACT "))
+        if (contract) {
+          const { updates = [], permissions = [] } = JSON.parse(contract.slice("ACP_CONTRACT ".length))
+          const { sessionId } = params
+          for (const update of updates) await conn.sessionUpdate({ sessionId, update })
+          const results = []
+          for (const { command, kinds } of permissions) {
+            const { outcome } = await conn.requestPermission({
+              sessionId,
+              toolCall: { toolCallId: randomUUID(), title: command, rawInput: { command } },
+              options: kinds.map(kind => ({ optionId: kind, kind, name: kind })),
+            })
+            results.push(outcome)
+          }
+          if (results.length) await say(sessionId, JSON.stringify(results))
+          return { stopReason: "end_turn" }
+        }
         if (text.includes('COMPUTER_CONFIG_TEST')) {
           const server = session.mcp.find(s => s.name === 'mikka_computer')
           await say(params.sessionId, JSON.stringify({ computer: server ? { command: server.command, args: server.args, env: Object.fromEntries(server.env.map(e => [e.name, e.value])) } : null }))
