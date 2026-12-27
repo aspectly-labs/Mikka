@@ -28,7 +28,6 @@ export const ALLOWLIST = Object.freeze([
   'lib/governance/policy.ts',
   'lib/governance/capabilities.ts',
   'lib/governance/provisioning.ts',
-  'lib/enterprise/provisioning.ts',
   'lib/billing/**',
   'packages/protocol/src/subscription.ts',
   'apps/desktop/src/main/bundled-auth.ts',

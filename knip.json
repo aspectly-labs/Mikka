@@ -35,7 +35,9 @@
         "app/**/layout.{ts,tsx}!",
         "app/actions/**/*.{ts,mts}!",
         "app/actions/**/*.test.*",
-        "scripts/**/*.{ts,mts,js,mjs,cjs}",
+        "scripts/*.{ts,mts,js,mjs,cjs}",
+        "scripts/!(cli)/**/*.{ts,mts,js,mjs,cjs}",
+        "scripts/cli/plan-grant.mjs!",
         "tests/**/*.{ts,mts,js,mjs}",
         "cloudflare/**/*.{ts,mts,js,mjs}!",
         "lib/live/events.ts!",
@@ -55,7 +57,9 @@
         "!lib/**/*.spec.*",
         "app/**/*.test.*",
         "lib/**/*.test.*",
-        "scripts/**/*.{ts,mts,js,mjs}",
+        "scripts/*.{ts,mts,js,mjs}",
+        "scripts/!(cli)/**/*.{ts,mts,js,mjs}",
+        "scripts/cli/**/*.{ts,mts,js,mjs}!",
         "tests/**/*.{ts,mts,js,mjs}"
       ],
       "ignoreDependencies": [
