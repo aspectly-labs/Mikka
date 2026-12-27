@@ -42,7 +42,8 @@ test('an open thread\'s later reads leave its prompt and report in the database 
   const instructions = '\n\nINTERNAL_HOST_GUIDANCE 🔍 must stay out of the user message.'
   const report = { runtime: { observedModel: 'observed-fixture' }, summary: '  Fixed the rounding.  ', files: 'diff '.repeat(8_000), notes: 'note '.repeat(4_000) }
   const as = <T>(work: () => Promise<T>) => withActivitySession(owner, work) as Promise<T>
-  const chunk = (seq: number) => pool.query('insert into run_chunks(id,"runId",seq,chunk) values($1,$2,$3,$4)', [randomUUID(), run, seq, JSON.stringify({ type: 'text-delta', id: 't1', delta: `part ${seq} ` })])
+  const chunk = (seq: number, data: Record<string, unknown> = { type: 'text-delta', id: 't1', delta: `part ${seq} ` }) =>
+    pool.query('insert into run_chunks(id,"runId",seq,chunk) values($1,$2,$3,$4)', [randomUUID(), run, seq, JSON.stringify(data)])
   try {
     await pool.query('insert into "user"(id,name,email,"emailVerified","createdAt","updatedAt") values($1,$1,$2,true,now(),now())', [owner, `${owner}@example.invalid`])
     await pool.query('insert into agents(id,"userId",name,harness) values($1,$2,$3,$4)', [agent, owner, 'Fixture agent', 'codex'])
@@ -314,6 +315,29 @@ test('an open thread\'s later reads leave its prompt and report in the database 
         await pool.query('DELETE FROM agent_runs WHERE id=$1', [otherRun])
         await pool.query('DELETE FROM issues WHERE id=$1', [otherIssue])
       }
+    })
+    await t.test('the context estimate counts stored words by code point and ignores status frames', async () => {
+      const read = () => as(() => getIssueThreadContext(issue, run))
+      const before = await read()
+      // Four ASCII characters and two non-ASCII code points contribute three tokens.
+      await chunk(1207, { type: 'text-delta', delta: 'a你b😀cd' })
+      await chunk(1208, { type: 'reasoning-delta', delta: '想' })
+      await chunk(1209, { type: 'tool-output-available', output: '文件' })
+      await chunk(1210, { type: 'tool-output-error', errorText: '读取失败' })
+      assert.equal((await read()).used, before.used + 10)
+      await chunk(1211, { type: 'data-usage', data: { inputTokens: 10 }, delta: '不要计入', output: '忽略', errorText: '忽略' })
+      await chunk(1212, { type: 'start', delta: 'start' })
+      await chunk(1213, { type: 'finish' })
+      await chunk(1214, { type: 'data-run-state', data: { state: 'running' } })
+      await chunk(1215, { type: 'text-delta' })
+      assert.equal((await read()).used, before.used + 10)
+    })
+    await t.test('a stored task range can follow a multi-byte prefix in the brief', async () => {
+      await pool.query('UPDATE agent_runs SET prompt=$2,"promptTaskStart"=4,"promptTaskLength"=2 WHERE id=$1',
+        [run, '😀abc任务\nxyz'])
+      const usage = await as(() => getIssueThreadContext(issue, run))
+      assert.equal(usage.promptUsed, 5)
+      assert.equal(usage.segments.find(segment => segment.key === 'rules')?.tokens, 3)
     })
     t.diagnostic(JSON.stringify({ promptChars: prompt.length, reportJsonBytes: JSON.stringify(report).length, firstReadJsonBytes: first.bytes, laterReadJsonBytes: later.bytes }))
   } finally {
