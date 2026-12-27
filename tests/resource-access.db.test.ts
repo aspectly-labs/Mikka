@@ -88,7 +88,7 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
     const { workspacePool } = await import('../lib/workspace-db'); moduleWs = workspacePool
     const { issueForUser } = await import('../lib/issue-access')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
-    const { requireResourceAccess, readResourceCapabilities, readResourceManagementMetadata, changeResourceAccess, withResourceAccess, botChatResourceId } = await import('../lib/resource-access/store')
+    const { requireResourceAccess, readResourceCapabilities, readResourceManagementMetadata, withResourceAccess, botChatResourceId } = await import('../lib/resource-access/store')
     const reference = (kind: 'task' | 'thread' | 'project' | 'artifact' | 'bot' | 'chat', id: string, workspaceId = alpha) => ({ kind, id, workspaceId })
     const allowed = async (subject: string, kind: string, id: string, action = 'canReadContent', tenant = alpha, subjectKind = 'account') =>
       (await app.query('select mikka_resource_acl_allowed($1,$2,$3,$4,$5,$6) as allowed', [subjectKind, subject, tenant, kind, id, action])).rows[0].allowed
@@ -258,22 +258,23 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
       assert.equal(await allowed(owner, 'task', deep), false)
     })
 
-    await t.test('sharing needs explicit expansion, rejects foreign members and personal-resource capabilities, and is audited', async () => {
-      let current = await policy('task', task)
-      const privateResult = await changeResourceAccess(owner, reference('task', task), { expectedRevision: current.revision, visibility: 'private', grants: [] })
-      assert.equal(await issueForUser(member, task), null)
-      await assert.rejects(changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'shared', grants: [] }), { code: 'validationGeneric' })
-      await assert.rejects(changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'private', grants: [{ subjectId: stranger, capabilities: ['canReadContent'] }], confirmExpansion: true }), { code: 'workspaceAccessDenied' })
-      await assert.rejects(changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'private', grants: [{ subjectId: member, capabilities: ['canReadContent','canUseCredential'] }], confirmExpansion: true }), { code: 'validationGeneric' })
-      const shared = await changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'shared', grants: [], confirmExpansion: true })
-      assert.ok(shared.revision > privateResult.revision)
-      await assert.rejects(changeResourceAccess(owner, reference('task', task), { expectedRevision: privateResult.revision, visibility: 'private', grants: [] }), { code: 'issueOutdated' })
-      current = await policy('task', task)
-      assert.equal(current.revision, shared.revision)
-      const events = (await app.query('select "actorId",detail from resource_access_events where "resourceKind"=\'task\' and "resourceId"=$1', [task])).rows
-      assert.ok(events.some(event => event.actorId === owner))
-      assert.equal(JSON.stringify(events).includes('existing private payload'), false)
-      await assert.rejects(app.query('delete from resource_access_events where "resourceId"=$1', [task]), { code: '23514' })
+    await t.test('Bot visibility changes are owner-only and audited without the private name', async () => {
+      const { setBotVisibility } = await import('../lib/bot-access')
+      const actor = { userId: owner, workspaceId: alpha }
+      const before = await policy('bot', bot)
+      await assert.rejects(setBotVisibility({ userId: member, workspaceId: alpha }, bot, 'shared'), { code: 'botNotFound' })
+      assert.equal((await policy('bot', bot)).revision, before.revision)
+      await setBotVisibility(actor, bot, 'shared')
+      await requireResourceAccess(member, reference('bot', bot))
+      await assert.rejects(requireResourceAccess(stranger, reference('bot', bot)), { code: 'issueNotFound' })
+      await setBotVisibility(actor, bot, 'private')
+      await assert.rejects(requireResourceAccess(member, reference('bot', bot)), { code: 'issueNotFound' })
+      const events = (await app.query(`SELECT "actorId",revision,detail FROM resource_access_events
+        WHERE "resourceKind"='bot' AND "resourceId"=$1 AND source='owner_access_change' ORDER BY revision`, [bot])).rows
+      assert.deepEqual(events.map(row => [row.actorId, row.detail.visibility]), [[owner, 'shared'], [owner, 'private']])
+      assert.ok(events[1].revision > events[0].revision)
+      assert.equal(JSON.stringify(events).includes('Private bot'), false)
+      await assert.rejects(app.query('delete from resource_access_events where "resourceId"=$1', [bot]), { code: '23514' })
     })
 
     await t.test('content write holds its ACL and membership until commit; later requests observe revocation', async () => {
@@ -291,6 +292,9 @@ test('resource ACL: real split PostgreSQL migrations, fresh grants and concurren
         await assert.rejects(suspend.query('update mikka_workspace_members set status=\'suspended\' where "workspaceId"=$1 and "userId"=$2', [alpha, member]), { code: '55P03' })
       } finally { release(); await writing; revoke.release(); suspend.release() }
       await app.query('update resource_access_policies set visibility=\'private\' where kind=\'task\' and id=$1', [task])
+      assert.equal(await issueForUser(member, task), null)
+      const events = await app.query(`SELECT detail FROM resource_access_events WHERE "resourceKind"='task' AND "resourceId"=$1`, [task])
+      assert.equal(JSON.stringify(events.rows).includes('existing private payload'), false)
       await assert.rejects(withResourceAccess(member, reference('task', task), 'canSteer', async () => assert.fail('revoked content write')), { code: 'issueNotFound' })
     })
 

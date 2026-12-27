@@ -7,7 +7,7 @@ import { ClaudeAdapter } from "./adapters/claude"
 import { CodexAdapter } from "./adapters/codex"
 import { CursorAdapter } from "./adapters/cursor"
 import type { AgentAdapter, AgentSession, StartOptions } from "./adapters/types"
-import type { AgentSandbox } from "./agents/sandbox"
+import { spawnCli } from "./agents/child"
 import type { ComputerSpecProvider } from "./agents/run-context"
 import { ensureHarness, type HarnessStore } from "./harness-install"
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
@@ -30,7 +30,6 @@ const startFailed = (error: unknown) => isUnavailable(error) ? error
 
 interface LocalDevice {
   stateDir: string
-  sandbox: AgentSandbox
   store: HarnessStore
   binaries?: Partial<Record<Harness, string>>
   computerProvider?: ComputerSpecProvider
@@ -39,15 +38,16 @@ interface LocalDevice {
 
 /** Each device constructs its own adapters once. Credentials and session state stay per run. */
 export function createLocalAdapters(host: LocalDevice) {
-  const { stateDir, sandbox, binaries, computerProvider } = host
+  if ("sandbox" in host) throw new TypeError("Custom agent launchers are unsupported")
+  const { stateDir, binaries, computerProvider } = host
   const adapters = new Map<Harness, AgentAdapter>([
     ["claude_code", new ClaudeAdapter({
       stateDir, binary: binaries?.claude_code, ensureBinary: () => ensureHarness(host.store, "claude_code"), computerProvider,
     })],
     ["codex", new CodexAdapter({
-      sandbox, stateDir, binary: binaries?.codex, ensureBinary: () => ensureHarness(host.store, "codex"), computerProvider,
+      spawnCli, stateDir, binary: binaries?.codex, ensureBinary: () => ensureHarness(host.store, "codex"), computerProvider,
     })],
-    ["cursor", new CursorAdapter({ sandbox, stateDir, binary: binaries?.cursor, computerProvider })],
+    ["cursor", new CursorAdapter({ stateDir, binary: binaries?.cursor, computerProvider })],
   ])
 
   async function startSubscription(assignment: RunAssignment, options: StartOptions): Promise<AgentSession> {

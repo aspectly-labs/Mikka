@@ -11,6 +11,7 @@
  * program never emits an HTTP body, cookie, prompt, tool output or raw error.
  * Outputs are closed projections plus the fixture's actual downloaded media.
  */
+import { ownedThreadId } from './rpc-actions.mjs'
 import { submitEveMessage } from './eve-session.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
@@ -943,8 +944,14 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
         result.negative.ownerAcceptRefused = { status: refused.status, code: 'factoryTransition', unchangedRevision: binding.revision }
       }
       await client.rpc('coordinator.stopCoordinatorTurn', [botId]); result.coordinatorStopped = true
-      const followed = await lease.write(() => client.request(`/api/mobile/threads/${result.negative.runId}`, post({ text: fixtureData.followup })))
-      check(followed.status === 202 && (await followed.json()).queued === true, 'dispatch'); result.followupSent = true
+      const threadId = ownedThreadId(negativeDetail, record.issueId, result.negative.runId)
+      check(threadId, 'dispatch')
+      const followed = await lease.write(() => client.rpc('agents.replyToThread', [{
+        threadId, expectedOwnerId: ownerId, expectedWorkspaceId: scope.workspaceId,
+        text: fixtureData.followup, requestId: randomUUID(),
+      }]))
+      check(followed.sent === true && !followed.blocked, 'dispatch')
+      result.followupSent = true
       positiveState = await waitFor(async observed => {
         const current = observed.filter(value => value.task.sourceEventId !== result.negative.sourceEventId)
         check(current.length <= 1, 'positive_candidate')

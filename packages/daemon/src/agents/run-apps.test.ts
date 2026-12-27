@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { runMcpOptions, runAppsHost, nativeMcpProcess, registeredRunAppServer, codexMcpServer } from './run-apps'
+import { runMcpOptions, nativeMcpProcess, registeredRunAppServer, codexMcpServer } from './run-apps'
 import { claudeAppServers, claudeAppDeniedTools } from '../adapters/claude'
 import { codexAppArgs } from '../adapters/codex'
 import { acpMcpServers } from '../adapters/acp'
@@ -21,7 +21,6 @@ it('derives one Mikka entry per app from the claimed run token, never a Composio
     { name: 'gmail', url: 'https://mikka.example/mikka/api/runs/mcp/gmail' },
     { name: 'notion', url: 'https://mikka.example/mikka/api/runs/mcp/notion' },
   ] })
-  expect(runAppsHost(apps)).toBe('mikka.example')
 })
 
 it('registers nothing for an untrusted endpoint, token or app name', () => {

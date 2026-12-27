@@ -269,7 +269,7 @@ if (isMain) {
 
   if (strictRatchet) {
     for (const id of stale) problems.push(`${COPY_BASELINE_PATH}: stale C-11 baseline entry is fixed (${id}); remove via --write-baseline`)
-  } else if (stale.length > 0) {
+  } else {
     for (const id of stale) console.log(`C-11 baseline entry is fixed; delete it from ${COPY_BASELINE_PATH}: ${id}`)
   }
 

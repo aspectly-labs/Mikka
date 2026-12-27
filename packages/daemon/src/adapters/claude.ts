@@ -26,7 +26,6 @@ import { DAEMON_VERSION } from "../paths"
 import { claudeQuotaSignal, mergeQuota, type QuotaSignal } from "../runs/quota-exhausted"
 import { spawn } from "node:child_process"
 import { randomUUID } from "node:crypto"
-import { realpathSync } from "node:fs"
 import { join } from "node:path"
 import { daemonTracer, runIdHash } from "../tracing"
 import { ClaudeGenerationMetrics } from './generation-metrics'
@@ -70,7 +69,7 @@ import { requireRunToolApproval } from "../agents/tool-approval"
 import { nativeMcpProcess, type RunApps } from "../agents/run-apps"
 import { taskMcpSecretValues } from '@mikka/protocol'
 import { carryHistory, ownDir, wipeRunCredentials } from "../agents/harness-home"
-import { claudeCredentialEnv, credentialDomain, credentialSource } from "../agents/run-credential"
+import { claudeCredentialEnv, credentialSource } from "../agents/run-credential"
 import { mailboxInputs } from '@mikka/protocol/mailbox'
 import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import { mailboxToolResult, type RunMailbox } from '../run-mailbox'
@@ -153,11 +152,6 @@ function claudeMailboxServer(mailbox: RunMailbox) {
   return server
 }
 const SUBSCRIPTION_EXECUTION_ERROR = "Claude subscription execution failed"
-
-/** Claude Code's folder name for a project dir under `~/.claude/projects`. */
-function claudeProjectDirName(cwd: string): string {
-  return cwd.replace(/[^a-zA-Z0-9]/g, "-")
-}
 
 /** Claude Code SDK messages as UI message chunks. */
 export function claudeChunks(message: SDKMessage, turnModel?: string): RunChunk[] {
@@ -599,11 +593,9 @@ export class ClaudeAdapter implements AgentAdapter {
       throw new Error('Clear the active Claude Code Goal before starting Plan mode')
     }
     const credentialEnv = claudeCredentialEnv(options.modelCredential)
-    const providerDomain = credentialDomain(options.modelCredential)
     const computerMcp = plan ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
     const binary = this.options.binary ?? (this.options.spawnHosted ? undefined : await this.options.ensureBinary?.())
-    const contextOptions = (preparing = false): RunContextOptions => ({
-      harnessDomains: providerDomain ? [providerDomain] : undefined,
+    const contextOptions = (): RunContextOptions => ({
       github: options.github,
       githubEnvironment: options.githubEnvironment,
       mcp: options.mcp,
@@ -620,17 +612,8 @@ export class ClaudeAdapter implements AgentAdapter {
       verifyCommand: options.verifyCommand,
       runDir,
       privateDir: paths.privateDir,
-      // Its session store, so `resume` works; keyed by the cwd it sees.
-      extraWrite: preparing ? [] : [
-        join(configDir, "projects", claudeProjectDirName(options.cwd)),
-        join(
-          configDir,
-          "projects",
-          claudeProjectDirName(realpathSync(options.cwd)),
-        ),
-      ],
     })
-    const files = preparation ? prepareRunContextFiles(contextOptions(true)) : undefined
+    const files = preparation ? prepareRunContextFiles(contextOptions()) : undefined
     let ctx!: RunContext
     if (!preparation) ctx = new RunContext(contextOptions())
 
@@ -724,7 +707,7 @@ export class ClaudeAdapter implements AgentAdapter {
       // Drain the custom pipe without retaining credentials or echoed user input.
       child.stderr?.resume()
     }
-    let preparedMikka = preparation ? prepareMikkaMcpBridge(runMcpProfile(contextOptions(true))) : undefined
+    let preparedMikka = preparation ? prepareMikkaMcpBridge(runMcpProfile(contextOptions())) : undefined
     const sdkOptions = (context: Pick<RunContext, "worktree" | "tmpDir" | "tempEnv" | "mcpServer">, append: string): Options => ({
         includePartialMessages: daemonTracer.enabled,
         cwd: context.worktree,

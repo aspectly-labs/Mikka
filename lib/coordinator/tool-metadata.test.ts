@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import type { ModelMessage } from 'ai'
 import { chatItems, type ChatTool } from './context'
-import { enrichMobileChatTool } from './mobile-tool-projection'
 
 type Metadata = { target?: string; displayName?: string; errorCode?: string; errorDetail?: string }
 const at = new Date('2026-11-05T12:00:00Z')
@@ -22,7 +21,6 @@ test('a projected failure keeps its code even when the visible output has been c
   assert.equal(tool.target, 'ALEX-45')
   assert.equal(tool.displayName, 'Get factory task')
   assert.equal(tool.output!.includes('factoryNotFound'), false, 'the failure does not depend on the cut preview')
-  assert.equal(enrichMobileChatTool(tool).status, 'failed')
 })
 
 test('only a failed projection carries valid error identifiers', () => {

@@ -50,15 +50,15 @@ export async function verifyWorkspaceGovernance({ accounts, pool, progress, sign
     return result.issue
   }
   const views = async (account, visible, hidden) => {
-    const list = await request(account, '/api/mobile/tasks')
+    const list = await rpc(account, 'issues.pollIssues')
     const search = await request(account, `/api/issues/search?q=${encodeURIComponent(marker)}`)
     for (const issue of visible) {
-      assert.ok(list.tasks.some(task => task.id === issue.id), 'selected tenant task missing from list')
+      assert.ok(list.items.some(task => task.id === issue.id), 'selected tenant task missing from list')
       assert.ok(search.items.some(task => task.id === issue.id), 'selected tenant task missing from search')
       assert.equal((await rpc(account, 'issues.getIssue', issue.id)).issue?.id, issue.id, 'selected tenant task missing from detail')
     }
     for (const issue of hidden) {
-      assert.ok(!list.tasks.some(task => task.id === issue.id), 'another tenant leaked into list')
+      assert.ok(!list.items.some(task => task.id === issue.id), 'another tenant leaked into list')
       assert.ok(!search.items.some(task => task.id === issue.id), 'another tenant leaked into search')
       assert.equal((await rpc(account, 'issues.getIssue', issue.id)).error, 'issueNotFound', 'another tenant leaked into detail')
     }

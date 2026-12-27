@@ -50,9 +50,9 @@ export function cloudWorkThread(expected: { botId: string; workspaceId: string; 
     query(query: QueueQuery, args: unknown[]) {
       if (typeof query === 'string') return
       const { botId, workspaceId, ownerId, issueId, environmentId } = expected
-      if (/^select "id", "workspaceId", "environmentId" from "bots" where "bots"\."id" = \$1 limit \$2$/.test(query.text)) {
+      if (/^select "workspaceId", "environmentId" from "bots" where "bots"\."id" = \$1 limit \$2$/.test(query.text)) {
         assert.equal(query.rowMode, 'array'); assert.deepEqual(args, [botId, 1])
-        return { rows: [[botId, workspaceId, environmentId]], rowCount: 1 }
+        return { rows: [[workspaceId, environmentId]], rowCount: 1 }
       }
       if (/^select "id", "workspaceId" from "issues" where \("issues"\."id" = \$1 and "issues"\."workspaceId" = \$2\) limit \$3$/.test(query.text)) {
         assert.equal(query.rowMode, 'array'); assert.deepEqual(args, [issueId, workspaceId, 1])

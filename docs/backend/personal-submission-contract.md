@@ -8,7 +8,7 @@ Send `POST /api/agents/eve/v1/session?botId=BOT_ID` under the application base p
 
 Eve returns HTTP 202 with the admitted delivery and session IDs. That response acknowledges the send. Read the session stream for the reply or the turn’s failure.
 
-The old `POST /api/coordinator/messages` and `POST /api/mobile/chat` routes return HTTP 410. The `coordinator.sendCoordinatorMessage` RPC action is no longer registered. The existing chat read APIs continue to serve history.
+The old `POST /api/coordinator/messages` route returns HTTP 410. The dedicated mobile chat route and `coordinator.sendCoordinatorMessage` RPC action have been removed. Read history through `GET /api/coordinator/messages` or `coordinator.syncCoordinatorChat`.
 
 ## Retry a send
 

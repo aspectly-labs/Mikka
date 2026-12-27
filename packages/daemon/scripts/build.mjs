@@ -26,7 +26,6 @@ const entryPoints = {
   client: 'src/rpc/client.ts', env: 'src/env.ts', paths: 'src/paths.ts',
   'http-link': 'src/server-link-http.ts', login: 'src/login.ts', log: 'src/log.ts',
   'device-status': 'src/device-status.ts',
-  sandbox: 'src/agents/sandbox.ts',
   checkpoint: 'src/agents/checkpoint.ts',
   worktrees: 'src/worktrees.ts',
   'run-context': 'src/agents/run-context.ts',

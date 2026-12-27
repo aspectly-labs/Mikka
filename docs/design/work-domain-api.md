@@ -274,125 +274,10 @@ read for up to 200 requested Task UUIDs:
 }
 ```
 
-The existing cookie-authenticated mobile-compatible endpoint remains available:
-
-```ts
-api('/api/mobile/task-presentations', {
-  method: 'POST',
-  body: { workspaceId, issueIds },
-})
-```
-
-This read-only endpoint returns the same DTO, accepts at most 16 KiB of JSON,
-and keeps the original authenticated principal when invoking the batch action.
-It requires neither a desktop Bearer token nor browser RPC headers. Native
-requests with no Origin follow the existing mobile origin policy. Responses
-are `private, no-store`; errors are `401 authRequired`, `400 invalidRequest`,
-`403 workspaceAccessDenied`, `403 originNotAllowed`, or `413 bodyTooLarge`.
-The existing mobile list/detail fields remain compatible; the UI owner consumes
-this projection in the current list/live lifecycle without rewriting stored
-Task status or adding another timer.
-
-The legacy `GET /api/mobile/tasks` and `GET /api/mobile/tasks/:id` reuse the
-shared state mapper with their existing Run/schedule facts. They do not read
-the current Factory context, so their compatibility state is not guaranteed
-to equal the canonical presentation for a Factory-managed Task. For current
-Factory handoffs, use the canonical batch once per existing list or live update
-in Web and Electron. Validate the mounted readers for #1714 separately from
-the backend contract. Preserve the published API contract for [existing iOS
-installations](mobile.md) during the native development pause.
-
-### Mobile-compatible task edits
-
-These endpoints edit a Task through the Web's own actions, run as the signed-in
-person (`actAs`), so the Task ACL (`canSteer`), membership, revision fence,
-history, live keys and Linear effects are the Web's. Each route answers the
-detail shape of `GET /api/mobile/tasks/:id`, which now also carries
-`task.revision`, `task.stateId` and `task.assignee` (`{ id, name, image }` or
-null).
-
-- `GET /api/mobile/tasks/:id?options=1` adds `options`: `canEdit`, the
-  Workspace's `states` (as the status picker reads them), `priorities` and the
-  active `members` who may be assigned.
-- `PATCH /api/mobile/tasks/:id` with `{ revision }` and exactly one change:
-  `status` (with an optional `stateId` of that category, `moveIssue`),
-  `priority` (`changeIssuePriority`) or `assigneeId`, null to unassign
-  (`updateIssueMetadata`). Each action commits on its own, so a body with two
-  changes is `400 validationGeneric` and nothing is saved. `409 issueStale`
-  when `revision` is not the Task's; `400 memberNotJoined` for an assignee who
-  is not an active member.
-- `POST /api/mobile/tasks/:id/comments` with `{ body, clientId? }` adds a
-  Task-level discussion (an unanchored comment thread, up to 2000 characters)
-  through `exchangeDocument`, which binds the author to the account. The thread
-  is a Yjs update from its own client, independent of any document state, so it
-  integrates even when another writer initializes the document first; a never
-  opened document is seeded with the editor's canonical seed. It answers `201`
-  with the detail plus `comment`, its `timeline` row, only once the saved
-  document holds it (otherwise `409 issueStale`, safe to retry); a repeated
-  `clientId` lands once.
-
-A Task the person cannot read, or can read but not steer, answers
-`404 issueNotFound` to every write, as the Web's actions do. Writes follow the
-mobile origin policy (`403 originNotAllowed`); a malformed body is
-`400 validationGeneric`.
-
-### Mobile-compatible conversation, proactive, profile and billing APIs
-
-These shared REST endpoints under `app/api/mobile/*` retain the existing
-Bearer/Expo session auth, `writeAllowed` mobile origin policy, and workspace/PAT
-token fences. Web and Electron may use this namespace alongside the published
-mobile callers. The routes include:
-
-- **Message search:** `GET /api/mobile/search/messages?q=&workspaceId=&scope=all|bot|group|thread&botId=&conversationId=&limit=&cursor=`
-  searches visible Bot chat messages (`coordinator_messages`, excluding hidden,
-  superseded, retried, event and tool payloads), group/named conversation
-  messages (`conversation_messages`), and owned thread messages (`run_messages`)
-  within one verified active workspace, with SHA-256 context-bound keyset
-  pagination (`nextCursor`) and credential-masked plain snippets.
-- **Reactions & attachments:**
-  - `GET /api/mobile/reactions?ids=<uuid,...>` reads reactions across both
-    visible group messages and caller-owned Bot chat messages (up to 100 IDs);
-    `POST /api/mobile/reactions` returns `{ ok: true, messageId, reactions }`
-    with the updated counts.
-  - `GET /api/mobile/attachments?ids=<uuid,...>` (up to 50 ready IDs) or
-    `?scope=bot|group|thread&id=<uuid>&limit=<1..50>` batch-reads authorized
-    attachment metadata and signed download URLs (`downloadPath`,
-    `downloadUrl`) via `lib/chat-attachments/store.ts`. Uploads and removals
-    continue using `POST /api/chat/attachments` and
-    `DELETE /api/chat/attachments/:id`.
-- **Older chat history pagination:**
-  - Bot chats already page via `GET /api/mobile/chat?bot=&through=<position>`
-    (`historyBefore`), and group chats already page via
-    `GET /api/conversations/:id/messages?limit=&before=<position>` (`nextBefore`).
-  - `GET /api/mobile/threads/:id` now accepts optional `?limit=<1..100>&before=<historyBefore>`
-    to page older folded thread items backwards, returning `historyBefore`,
-    `hasMore`, and `totalItems` (`400 invalidWindow` on malformed parameters;
-    omitting both keeps legacy full-thread responses intact).
-- **Coordinator proactive cards:**
-  - `GET /api/mobile/proactive-cards` (optional `tz`, `locale`, `readonly=1`)
-    returns today's `briefing` summary, `pendingActions` (always empty: nothing
-    waits for approval, ADR 2026-11-27-1615; the field stays one release for
-    existing clients), and `suggestions` (`inProgress` + `items`).
-  - `POST /api/mobile/suggestions/:id` with `{ action: 'send' | 'start' }`
-    hands off a suggestion to the Coordinator (`lib/suggestions/handoff.ts`) or
-    starts it on the Bot's cloud computer (`startSuggestion`) under mobile
-    origin rules; `DELETE /api/mobile/suggestions/:id` dismisses it.
-- **Profile editing:**
-  - `GET /api/mobile/profile` reads `{ user: { id, name, email, image } }`.
-  - `PATCH /api/mobile/profile` (`{ name }`) and `POST /api/mobile/profile/avatar`
-    (multipart `avatar` or raw `image/png|image/jpeg|image/webp` up to 200 KB)
-    require a fresh human session (`freshSession: true`; PATs receive
-    `403 sessionRequired`) and delegate to Better Auth `updateUser` plus
-    `checkAvatarFile` / `saveAvatar`.
-- **Billing:**
-  - `GET /api/mobile/billing` (optional `scopeKind`, `scopeId`,
-    `budgetWorkspace`, `usageMember`) resolves the caller's workspace or
-    organization billing scope (`{ available: false, billingScope: null, view: null }`
-    for non-admin members) and delegates to `billingManagementView`.
-  - `POST /api/mobile/billing` (`{ scope?, action, ... }`) requires a fresh
-    session and `writeAllowed` and delegates directly to
-    `mutateBillingManagement` (`checkout`, `portal`, `topup`, `budget`,
-    `recharge`, `account`).
+Web and Electron send this batch through authenticated `POST /api/rpc` using
+the same workspace selection as the Task list. Use `issues.moveIssue` for a
+status change and `issue-metadata.updateIssueMetadata` for metadata. Both
+accept the Task ID and current revision. Reload before retrying a conflict.
 
 The server validates the Workspace against the authenticated principal and
 current membership, including an empty batch. Duplicate IDs are read once.
@@ -412,10 +297,9 @@ connections remain independent.
 
 The UI owner should attach this one batch read to the existing list and live
 update lifecycle. Reuse current Task, Run and Factory invalidation; do not add
-per-row detail requests, timers or another status writer. Keep the current
-list/mobile response fields compatible while moving their state consumers to
-this contract. A batch response is useful only with its returned Workspace;
-clear it when the active Workspace changes or access is revoked.
+per-row detail requests, timers or another status writer. A batch response
+belongs to its returned Workspace. Clear it when the active Workspace changes
+or access is revoked.
 
 `Blocked` remains derived from dependencies, explicit flags, run outcome or
 Factory state. A Run succeeding does not set the Task to done. Coding work
@@ -423,10 +307,30 @@ keeps the existing approved PR-merge completion rule; explicit non-PR
 acceptance uses the existing Factory `accepted` receipt. This projection
 does not introduce another status writer or broaden approval authority.
 
+## Files and shared browser endpoints
+
+Use `DELETE /api/artifacts/{artifactId}` on the API origin to remove an owned
+file (R-51). Select the owning Workspace and send a current session with the
+same-origin or desktop write headers. Tokens are restricted to their Workspace.
+Success returns 204. A missing, foreign, previously deleted or malformed ID
+returns 404. The transaction deletes versions and share links and records
+pending storage cleanup. Reconciliation retries failed object removals without
+requiring the caller to repeat the request.
+
+Following the [native client archive](decisions/2026-12-26-0242-archive-native-mobile.md),
+Web and Electron use the existing RPC and resource APIs for work operations.
+The following paths still have consumers or protect prior consent.
+
+| Path | Purpose |
+| --- | --- |
+| `GET /api/mobile/chat/image` | Web and desktop clients read an authorized message image by message ID and index. |
+| `GET` and `POST /api/mobile/open` | Desktop opens allowed account and integration pages. The browser confirms the issuing account on the same origin before session cookies are set. Both steps check membership for an explicitly selected Workspace. |
+| `GET` and `DELETE /api/mobile/push-tokens`, `DELETE /api/mobile/push-tokens/{id}` | A fresh human session can list and revoke existing bindings. Registration and rebinding are retired. |
+
 ## Client acceptance ownership
 
-The #1659 owner implements Web/Desktop/iOS surfaces using these contracts:
-current Workspace, optional Team, real lead/member identities, separate
+The #1659 owner implements Web and Desktop surfaces using these contracts.
+The UI shows the current Workspace, optional Team, real lead/member identities, separate
 assignee/delegate, resource selection and explanatory unavailable states.
 Required screenshots cover current local production build, Chinese/English,
 light/dark, narrow layout, loading/empty/error and keyboard operation.

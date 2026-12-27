@@ -4,7 +4,7 @@ import { join, resolve } from "node:path"
 import { afterEach, expect, it, vi } from "vitest"
 
 import { CodexAdapter } from "../src/adapters/codex"
-import { NoSandbox } from "../src/agents/sandbox"
+import { spawnCli } from "../src/agents/child"
 import { buildChildEnv } from "../src/env"
 import { createLogger } from "../src/log"
 import { cleanupTempDirs, subscriptionClaim, makeRepo, tempDir } from "./helpers"
@@ -26,7 +26,7 @@ async function fixture() {
   )
   chmodSync(binary, 0o755)
   const stateDir = tempDir("mikka-external-state-")
-  const adapter = new CodexAdapter({ sandbox: new NoSandbox(), stateDir, binary })
+  const adapter = new CodexAdapter({ spawnCli, stateDir, binary })
   const options = {
     ...subscriptionClaim('openai'),
     runId: "external-run",

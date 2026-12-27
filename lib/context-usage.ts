@@ -79,17 +79,6 @@ function estimateTokensFromCounts({ ascii, other }: CharCounts): number {
   return Math.ceil(Math.max(0, ascii) / ASCII_CHARS_PER_TOKEN) + Math.max(0, other)
 }
 
-/** Counts of one text, in the same terms the SQL side counts rows. */
-function countChars(text: string): CharCounts {
-  let ascii = 0
-  let other = 0
-  for (const char of text) {
-    if (char.charCodeAt(0) < 128) ascii++
-    else other++
-  }
-  return { ascii, other }
-}
-
 /** The brief's estimated cap, in the same unit as `promptBudget`. */
 export const PROMPT_BUDGET_TOKENS = Math.ceil(PROMPT_MAX_CHARS / ASCII_CHARS_PER_TOKEN)
 
@@ -102,9 +91,8 @@ export const threadModelProjection = `left(latest."agentDefinition"->>'model',20
  * stays small: the whole point of `chunkCursor` is that a later read does not
  * carry the brief again (tests/thread-detail-bytes.db.test.ts enforces it).
  *
- * It must stay the counting twin of `countChars`: `[^[:ascii:]]` removes
- * exactly the characters `countChars` calls `other`, so what `length` reports
- * for the stripped text is the ASCII count and the difference is the rest.
+ * PostgreSQL length counts code points. Stripping non-ASCII characters
+ * leaves the ASCII count, and the difference gives the remaining count.
  *
  * `$1` is the run-id array, `$2` the root run. One round trip returns both the
  * brief's counts and the conversation's; neither row carries any text.
@@ -193,46 +181,5 @@ export function contextUsageFromCounts(sources: ContextCharSources): ContextUsag
     ...(sources.composerModel ? { composerModel: sources.composerModel } : {}),
     compactAtTokens: null,
     windowTokens: null,
-  }
-}
-
-/** `contextUsageFromCounts` for sources still in text form. */
-export function contextUsage(sources: {
-  prompt: string
-  /** The issue task, already located inside `prompt` by its stored range (lib/thread-prompt.ts); '' when unknown. */
-  task: string
-  messages: readonly string[]
-  chunks: readonly { chunk: Record<string, unknown> }[]
-  model?: string | null
-  composerModel?: ContextUsage['composerModel']
-}): ContextUsage {
-  // `task` is attributed to the conversation and never added twice: it is
-  // counted once, as part of `prompt` and again as what the person asked.
-  return contextUsageFromCounts({
-    prompt: countChars(sources.prompt),
-    task: countChars(sources.task),
-    messages: sumCounts(sources.messages.map(countChars)),
-    conversation: sumCounts(sources.chunks.map(({ chunk }) => countChars(chunkText(chunk) ?? ''))),
-    model: sources.model,
-    composerModel: sources.composerModel,
-  })
-}
-
-function sumCounts(values: readonly CharCounts[]): CharCounts {
-  return values.reduce((total, value) => ({ ascii: total.ascii + value.ascii, other: total.other + value.other }), { ascii: 0, other: 0 })
-}
-
-/** The text one stored chunk adds to the conversation, or '' for a frame carrying none. */
-function chunkText(chunk: Record<string, unknown>): string {
-  switch (chunk.type) {
-    case 'text-delta':
-    case 'reasoning-delta':
-      return typeof chunk.delta === 'string' ? chunk.delta : ''
-    case 'tool-output-available':
-      return typeof chunk.output === 'string' ? chunk.output : ''
-    case 'tool-output-error':
-      return typeof chunk.errorText === 'string' ? chunk.errorText : ''
-    default:
-      return ''
   }
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { latestConversationRun, canReadThread, projectIssueThreads, threadName, threadQuestionRunId, threadQuestionView, withRunChain } from './issue-threads'
+import { canReadThread, projectIssueThreads, threadName, threadQuestionRunId, withRunChain } from './issue-threads'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 import type { RunChain } from './threads/read'
 
@@ -79,12 +79,12 @@ test('a thread is named by the first line it was asked, shortened, else by its a
 test('the conversation and activity read the pause reason from the displayed attempt', () => {
   const root = { ...make('root', 'viewer'), status: 'paused', pauseReason: 'quota_exhausted' as const }
   const [thread] = projectIssueThreads([root], 'issue', 'viewer', new Set(['viewer']))
-  assert.equal(threadQuestionView(thread).pauseReason, 'quota_exhausted')
+  assert.equal(thread.pauseReason, 'quota_exhausted')
   const tail = { ...thread.attempts[0], runId: 'child', attempt: 2, pauseReason: 'human_control' as const, stopRequestedAt: null }
   const resumed = withRunChain(thread, { threadId: 'work', rootRunId: 'root', latestRunId: 'child', attempts: [
     { ...thread.attempts[0], stopRequestedAt: null }, tail,
   ] })
-  assert.equal(threadQuestionView(resumed).pauseReason, 'human_control')
+  assert.equal(resumed.continuation?.pauseReason, 'human_control')
   assert.equal(resumed.attempts[0].pauseReason, 'quota_exhausted')
 })
 
@@ -101,21 +101,12 @@ test('a resumed question is one thread: its run chain folds the continuation int
   assert.deepEqual(threads[0].continuation, { id: 'next', status: 'queued', outcome: null, stopping: false })
   // Queued continuation: its question is read on the run it resumes, and it reads 运行中, nothing to send or stop yet.
   assert.equal(threadQuestionRunId(threads[0]), 'origin')
-  const queued = threadQuestionView({ ...threads[0], question: 'resuming' })
-  assert.deepEqual([queued.question, queued.status, queued.runId, queued.stopping], ['resuming', 'running', 'next', false])
   // Started: the continuation (latestRunId) is the live run that send and stop address.
   const [started] = projectIssueThreads([origin], 'issue', 'viewer', members).map(thread => withRunChain(thread, chain('running')))
   assert.equal(threadQuestionRunId(started), null)
-  const live = threadQuestionView({ ...started, question: null })
-  assert.deepEqual([live.question, live.status, live.runId], [null, 'running', started.latestRunId])
   // The continuation ended on a new question: the thread waits again, keyed on the continuation.
   const [asked] = projectIssueThreads([origin], 'issue', 'viewer', members).map(thread => withRunChain(thread, chain('stopped')))
   assert.equal(threadQuestionRunId(asked), 'next')
-  const again = threadQuestionView({ ...asked, question: 'waiting' })
-  assert.deepEqual([again.question, again.waiting, again.status, again.runId], ['waiting', true, 'stopped', 'next'])
-  // A queued rerun with no answered question is just the queued live run, still stoppable from the thread.
-  const rerun = threadQuestionView({ ...threads[0], question: null })
-  assert.deepEqual([rerun.question, rerun.status, rerun.runId], [null, 'queued', 'next'])
 })
 
 test('a one-run thread is its own chain: the question is read on it once it ended, never while live', () => {
@@ -124,44 +115,6 @@ test('a one-run thread is its own chain: the question is read on it once it ende
   assert.equal(threadQuestionRunId(running), null)
   const [ended] = projectIssueThreads([{ ...make('solo', 'viewer'), status: 'stopped' }], 'issue', 'viewer', new Set(['viewer']))
   assert.equal(threadQuestionRunId(ended), 'solo')
-  assert.deepEqual(threadQuestionView({ ...ended, question: 'waiting' }), { question: 'waiting', waiting: true, status: 'stopped', outcome: null, runId: 'solo', stopping: false })
-})
-
-test('a committed question whose original machine could not wake shows failure on that same queued child', () => {
-  const questionWake = { generation: '41500000-0000-4000-8000-000000000010', error: 'Original task machine unavailable' }
-  const thread = { id: 'origin', status: 'stopped', question: 'resuming' as const,
-    continuation: { id: 'child', status: 'queued', outcome: null, stopping: false }, questionWake }
-  const before = structuredClone(thread)
-  assert.deepEqual(threadQuestionView(thread), {
-    question: 'resuming', waiting: false, status: 'failed', outcome: null, runId: 'child', stopping: false,
-  })
-  assert.deepEqual(thread, before, 'the presentation does not mark the queued run failed or replay its answer')
-  assert.equal(threadQuestionView({ ...thread, questionWake: null }).status, 'running', 'a new wake generation returns to the existing resuming state')
-})
-
-test('a stale wake failure cannot replace a claimed continuation or an ordinary queued run', () => {
-  const questionWake = { generation: '41500000-0000-4000-8000-000000000010', error: 'Original task machine unavailable' }
-  const thread = { id: 'origin', status: 'stopped', question: 'resuming' as const,
-    continuation: { id: 'child', status: 'running', outcome: null, stopping: false }, questionWake }
-  assert.deepEqual(threadQuestionView(thread), {
-    question: null, waiting: false, status: 'running', outcome: null, runId: 'child', stopping: false,
-  })
-  assert.equal(threadQuestionView({ ...thread, question: null, continuation: { ...thread.continuation, status: 'queued' } }).status, 'queued')
-})
-
-test('opening the queued child directly keeps its blocked question wake recoverable', () => {
-  const questionWake = { generation: '41500000-0000-4000-8000-000000000010', error: 'Original task machine unavailable' }
-  const [child] = projectIssueThreads([{ ...make('child', 'viewer'), status: 'queued' }], 'issue', 'viewer', new Set(['viewer']))
-  const thread = withRunChain(child, { threadId: 'work', rootRunId: 'origin', latestRunId: 'child', attempts: [
-    { runId: 'origin', attempt: 1, status: 'stopped', stopRequestedAt: null, createdAt: new Date(0), finishedAt: new Date(1) },
-    { runId: 'child', attempt: 2, status: 'queued', stopRequestedAt: null, createdAt: new Date(2), finishedAt: null },
-  ] })
-  assert.equal(thread.continuation, null)
-  assert.equal(threadQuestionRunId(thread), 'origin')
-  assert.deepEqual(threadQuestionView({ ...thread, question: 'resuming', questionWake }), {
-    question: 'resuming', waiting: false, status: 'failed', outcome: null, runId: 'child', stopping: false,
-  })
-  assert.equal(threadQuestionView({ ...thread, question: 'resuming', questionWake: null }).status, 'queued', 'an unfailed direct child retains its existing view')
 })
 
 test('a continuation without its origin in view never shows raw markdown as its name', () => {
@@ -200,23 +153,6 @@ test('thread lists expose only compact diagnostics, including the latest continu
   assert.doesNotMatch(JSON.stringify(resumed), /private provider response|APIError/)
   const succeeding = withRunChain(own, { ...chain, attempts: [chain.attempts[0], { ...chain.attempts[1], status: 'succeeded', failureDetails: null }] })
   assert.equal(succeeding.failureDetails, null, 'a successful continuation does not retain the root failure')
-})
-
-test('the newest authorized continuation owns replies, never a Factory check or child run', () => {
-  const [redacted] = projectIssueThreads([make('other')], 'issue', 'viewer', new Set(['teammate', 'viewer']))
-  assert.equal(redacted.detail, null)
-  const earlier = { runId: 'second', createdAt: '2026-01-02' }
-  const resumed = { runId: 'resumed', createdAt: '2026-01-03', kind: 'implement' }
-  const excluded = [
-    { runId: 'review', createdAt: '2026-01-04', kind: 'acceptance' },
-    { runId: 'side', createdAt: '2026-01-05', threadRelation: 'side' },
-    { runId: 'child', createdAt: '2026-01-06', threadRelation: 'subagent' },
-  ]
-  assert.equal(latestConversationRun(excluded), null)
-  for (const runs of [[earlier, ...excluded, resumed], [resumed, ...excluded, earlier]]) {
-    assert.equal(latestConversationRun(runs), 'resumed')
-  }
-  assert.equal(latestConversationRun([resumed, { ...resumed, runId: 'z', kind: 'plan' }]), 'z')
 })
 
 test('only an authorized thread owner sees the runtime-observed model in the task work list', () => {

@@ -33,7 +33,7 @@ test('the chat\'s first read is one page and the bot list reads a summary, not t
   const first = await measured(() => store.chatUpdate(owner, botId))
   const summary = await measured(() => store.botChatSnapshot(owner))
   assert.equal(before.value.items.length, 200)
-  assert.equal(first.value.items.length, store.CHAT_FIRST_PAGE)
+  assert.equal(first.value.items.length, 50)
   assert.ok(first.value.historyBefore, 'older messages load a page at a time')
   assert.ok(summary.value.items[botId]?.line?.startsWith('Turn 200'))
   assert.ok(first.bytes < before.bytes / 3, JSON.stringify({ before: before.bytes, first: first.bytes }))
