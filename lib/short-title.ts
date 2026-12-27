@@ -124,7 +124,7 @@ export function threadTitle(run: { title?: string | null; name?: string | null; 
 }
 
 /** Keep the existing compact display contract for stored titles and citation fallbacks. */
-export function compactTaskTitle(task: { title: string }): string {
+function compactTaskTitle(task: { title: string }): string {
   const title = task.title.replace(/\s+/g, ' ').trim()
   const cleaned = title.replace(/^["'“”‘’「」『』]+|["'“”‘’「」『』]+$/g, '').trim()
     .replace(LEADING_KEY, '').replace(/[。.]$/, '').replace(TRAILING_DATE, '').replace(/[。.]$/, '').trim()
