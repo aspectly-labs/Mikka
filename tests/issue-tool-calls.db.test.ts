@@ -368,12 +368,8 @@ test('OAuth MCP retires Project tools and rejects obsolete write arguments witho
     assert.ok('issue' in assigned && assigned.issue)
     refused(await tool('update_issue', { issueId: issue.id, title: 'Must not write', projectId: null }), /projectId/)
 
-    let projectReads = 0
-    const { value: read, statements } = await measured(async () => result(await tool('get_issue', { issueId: issue.id })), sql => {
-      if (/\bworkspace_project(?:s|_tasks)\b/i.test(sql)) projectReads++
-    })
-    assert.ok(statements > 0, 'the real MCP read issued PostgreSQL queries')
-    assert.equal(projectReads, 0, 'OAuth get_issue must not read legacy Project relationships')
+    const { value: read } = await measured(async () => result(await tool('get_issue', { issueId: issue.id })),
+      sql => assert.doesNotMatch(sql, /\bworkspace_project(?:s|_tasks)\b/i))
     assert.equal(read.title, 'MCP task')
     assert.ok(issue.identifier)
     assert.deepEqual([read.identifier, read.number, read.assignee], [

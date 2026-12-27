@@ -28,7 +28,7 @@ export type ConnectedAccountView<Toolkit extends string = string> = {
   isDefault: boolean
 }
 
-type ComposioAccountLike = {
+export type ComposioListedAccount = {
   id: string
   status: string
   isDisabled: boolean
@@ -58,13 +58,13 @@ export const isSecondaryConnectedApp = (value: unknown): value is string => isTo
  * one of Mikka's own integrations, or it is not a real account yet. Only these fields leave the server; credentials in
  * `state` and `data` never do.
  */
-export function toConnectedAccountView(account: ComposioAccountLike): ConnectedAccountView<string> | null {
-  if (!isToolkitSlug(account.toolkit.slug) || OWN_INTEGRATIONS.has(account.toolkit.slug) || HIDDEN_STATUSES.has(account.status)) return null
+export function toConnectedAccountView(account: ComposioListedAccount): ConnectedAccountView<string> | null {
+  if (!isComposioToolkitSlug(account.toolkit.slug) || HIDDEN_STATUSES.has(account.status)) return null
   const alias = account.alias?.trim() || null
   return { id: account.id, toolkit: account.toolkit.slug, status: account.status, enabled: !account.isDisabled, alias, createdAt: account.createdAt, email: null, isDefault: false }
 }
 
-type DefaultCandidate = { id: string; status: string; isDisabled: boolean; createdAt: string }
+type DefaultCandidate = Pick<ComposioListedAccount, 'id' | 'status' | 'isDisabled'>
 
 /**
  * The account bots use for one toolkit: the one the person chose with 设为默认
@@ -90,6 +90,13 @@ export type ComposioAccountRecord = {
   needsReconnect?: boolean
 }
 
+// Older records have only an account ID. Keep the first matching choice even
+// when it is no longer usable, so another connection never takes its place.
+export function effectiveDefault(toolkit: string, own: DefaultCandidate[], records: ComposioAccountRecord[]) {
+  const chosen = records.find(record => record.isDefault && (record.toolkit === toolkit || own.some(item => item.id === record.accountId)))
+  return pickDefaultAccountId(own, chosen?.accountId)
+}
+
 /**
  * Adds what Mikka stores (email, chosen default) to the accounts Composio
  * listed. An account the provider refused shows as Composio's own EXPIRED,
@@ -98,10 +105,9 @@ export type ComposioAccountRecord = {
 export function withAccountRecords(accounts: ConnectedAccountView<string>[], records: ComposioAccountRecord[]): ConnectedAccountView<string>[] {
   const byId = new Map(records.map(record => [record.accountId, record]))
   const defaults = new Map<string, string | null>()
-  for (const app of new Set(accounts.map(account => account.toolkit))) {
-    const own = accounts.filter(account => account.toolkit === app)
-    const chosen = records.find(record => record.isDefault && (record.toolkit === app || own.some(account => account.id === record.accountId)))?.accountId
-    defaults.set(app, pickDefaultAccountId(own.map(account => ({ ...account, isDisabled: !account.enabled })), chosen))
+  for (const [toolkit, group] of Map.groupBy(accounts, account => account.toolkit)) {
+    const candidates = group.map(({ id, status, enabled }) => ({ id, status, isDisabled: !enabled }))
+    defaults.set(toolkit, effectiveDefault(toolkit, candidates, records))
   }
   return accounts.map(account => ({
     ...account,
@@ -185,13 +191,10 @@ export const slackUserId = (value: unknown) => typeof value === 'string' && /^[U
  */
 export function safeReturnPath(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 512 || !value.startsWith('/') || value.startsWith('//') || value.includes('\\') || [...value].some(char => char.charCodeAt(0) < 0x20)) return null
-  let url: URL
-  try { url = new URL(value, 'https://mikka.invalid') } catch { return null }
-  if (url.origin !== 'https://mikka.invalid' || /^\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?api(?:\/|$)/.test(url.pathname)) return null
+  const url = URL.parse(value, 'https://mikka.invalid')
+  if (url?.origin !== 'https://mikka.invalid' || /^\/(?:[a-z]{2}(?:-[A-Z]{2})?\/)?api(?:\/|$)/.test(url.pathname)) return null
   return `${url.pathname}${url.search}`
 }
-
-
 
 /** Connect and reconnect both go to Composio's hosted connect page, over HTTPS. */
 export function composioConnectRedirect(value: unknown): URL | null {
@@ -204,8 +207,7 @@ export function composioConnectRedirect(value: unknown): URL | null {
   }
 }
 
-
-export const accountAliasSchema = z.string().trim().min(1).max(60)
+const accountAliasSchema = z.string().trim().min(1).max(60)
 
 export const accountUpdateSchema = z.union([
   z.object({ accountId: z.string().trim().min(1).max(255), enabled: z.boolean() }).strict(),

@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
 import { assertE2eTarget } from '../tests/helpers/e2e-target.mjs'
+import { ownLiveRuntime } from '../tests/support/live-runtime'
 
 const target = process.env.E2E_DATABASE_URL
 if (target) {
@@ -20,6 +21,7 @@ mock.module(new URL('./auth.ts', import.meta.url).href, { namedExports: { auth: 
 } } } })
 
 test('group read routes advance actual group history without opening private DMs', { skip: !target }, async t => {
+  await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: target })
   if (!(await pool.query(`SELECT 1 FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='conversations' AND column_name='leadBotId'`)).rowCount) {
     const client = await pool.connect()

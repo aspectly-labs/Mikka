@@ -182,59 +182,6 @@ export function composioNotification(event: { userId: string; toolkitSlug: strin
 
 }
 
-// --- Linear (organisation webhook) -------------------------------------------
-
-/** The person's Linear identity, from linear_connections. */
-export interface LinearRecipient { userId: string; linearUserId: string }
-
-/** An issue was assigned to the person by someone else. */
-export function linearIssueNotification(recipient: LinearRecipient, payload: Json): ExternalNotification | null {
-  const data = record(payload.data)
-  const updatedFrom = record(payload.updatedFrom)
-  const actor = record(payload.actor)
-  const assigned = payload.action === 'create' || Object.hasOwn(updatedFrom, 'assigneeId')
-  if (payload.type !== 'Issue' || !assigned || data.assigneeId !== recipient.linearUserId) return null
-  const id = str(data.id)
-  if (!id) return null
-  return base(recipient.userId, 'linear', {
-    externalId: `issue:${id}:assigned:${str(payload.webhookTimestamp, data.updatedAt)}`,
-    matterKey: `linear:${id}`,
-    action: 'handle',
-    title: str(data.title) || str(data.identifier),
-    url: str(payload.url, data.url) || null,
-    actor: str(actor.name) || null,
-    occurredAt: date(data.updatedAt, payload.createdAt),
-    required: true,
-    fromSelf: str(actor.id) === recipient.linearUserId,
-    automated: str(actor.type) !== '' && str(actor.type) !== 'user',
-    excerpt: `${str(data.identifier)} ${str(data.title)}\n${str(data.description)}`,
-  })
-}
-
-/** Someone commented on an issue the person owns in Mikka. */
-export function linearCommentNotification(recipient: LinearRecipient, payload: Json): ExternalNotification | null {
-  const data = record(payload.data)
-  if (payload.type !== 'Comment' || payload.action !== 'create') return null
-  const id = str(data.id)
-  if (!id) return null
-  const issue = record(data.issue)
-  const body = readableText(str(data.body)) || str(issue.title)
-  const actor = record(payload.actor)
-  return base(recipient.userId, 'linear', {
-    externalId: `comment:${id}`,
-    matterKey: `linear:${str(data.issueId, issue.id) || id}`,
-    action: 'reply',
-    title: body,
-    url: str(payload.url, data.url) || null,
-    actor: str(actor.name, record(data.user).name) || null,
-    occurredAt: date(data.createdAt, payload.createdAt),
-    direct: true,
-    fromSelf: str(data.userId, actor.id) === recipient.linearUserId,
-    automated: Boolean(data.botActor) || (str(actor.type) !== '' && str(actor.type) !== 'user'),
-    excerpt: `issue: ${str(issue.title)}\ncomment: ${body}`,
-  })
-}
-
 // --- GitHub (repository or app webhook) --------------------------------------
 
 /** One person's GitHub identity: the numeric id from their GitHub sign-in. */

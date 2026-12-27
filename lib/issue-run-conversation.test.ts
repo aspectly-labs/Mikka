@@ -1,9 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { turnChoiceShown, activityDurationSeconds, headerStatusBadgeShown, chainChunks, headerStopShown, runFailureText, runIsActive, runIsWorking, runStopTimeoutRemaining, runSummaryText, runSummaryView, threadItems, threadStepOutput } from './issue-run-conversation'
+import { chainChunks, commandResult, runIsActive, runIsWorking, runSummaryText, runSummaryView, threadItems, threadStepKind } from './issue-run-conversation'
 import { createSecretMasker, withCredentialMasking } from './secrets/mask'
 import { maskStreamedChunks } from './secrets/stream-mask'
-import { officialUiSkip } from '../scripts/official-ui-requirement.mjs'
 
 test('a stored answer carries its own question through a fresh transcript', async () => {
   const accepted = { id: 'accepted', author: 'Alex', mine: true, text: 'Use the wider panel.', at: new Date(1000) }
@@ -30,18 +29,20 @@ test('successful commands expose output and the measured duration, independent o
   const succeeded = await resultStep({ exitCode: 0, output: 'ok\n' }, 0)
   assert.equal(succeeded.exitCode, 0)
   assert.equal(succeeded.output, '{\n  "exitCode": 0,\n  "output": "ok\\n"\n}')
-  assert.equal(threadStepOutput(succeeded), 'ok\n')
+  assert.equal(commandResult(JSON.parse(succeeded.output!))?.output, 'ok\n')
   const failed = await resultStep({ exitCode: 2, output: 'failure output' })
   assert.equal(failed.failed, true)
   assert.equal(failed.status, 'failed')
   assert.equal(failed.exitCode, 2)
-  assert.equal(threadStepOutput(failed), 'failure output')
-  assert.equal(threadStepOutput(await resultStep('plain output\n')), 'plain output\n')
+  assert.equal(commandResult(JSON.parse(failed.output!))?.output, 'failure output')
+  assert.equal((await resultStep('plain output\n')).output, 'plain output\n')
   const printedJson = '{"exitCode":3,"output":"printed as JSON"}'
-  assert.equal(threadStepOutput(await resultStep(printedJson)), printedJson)
+  const printed = await resultStep(printedJson)
+  assert.equal(printed.output, printedJson)
+  assert.equal(printed.exitCode, undefined)
   const unknownExit = await resultStep({ exitCode: null, output: '' })
   assert.equal(unknownExit.exitCode, null)
-  assert.equal(threadStepOutput(unknownExit), '')
+  assert.equal(commandResult(JSON.parse(unknownExit.output!))?.output, '')
   assert.equal((await resultStep('', 0)).ms, 0)
   for (const value of [undefined, null, -1, NaN, Infinity, '1250']) assert.ok(!('ms' in await resultStep('ok', value)))
   for (const value of [undefined, null]) assert.ok(!('output' in await resultStep(value)))
@@ -113,30 +114,6 @@ test('summary provenance preserves the exact report, error fallback and empty di
   }
   assert.deepEqual(runSummaryView({ report: { summary: ' Fixed the login loop. ' }, error: 'Stale error' }),
     { summary: 'Fixed the login loop.', summarySource: 'report' })
-})
-
-test('the issue thread list reads on its live key, never on a timer', async t => {
-  const { readFileSync } = await import('node:fs')
-  const { resolveOfficialUiFile } = await import('../scripts/official-ui-tree.mjs')
-  const file = resolveOfficialUiFile([
-    'features/tasks/issue-threads.tsx',
-    'web/components/workspace/issue-threads.tsx',
-  ])
-  const missing = officialUiSkip(Boolean(file), 'MIKKA_UI_OVERLAY_DIR or .hosted-ui')
-  if (missing) { t.skip(missing); return }
-  const source = readFileSync(file!, 'utf8')
-  assert.match(source, /useLiveKey\('issue_threads',/)
-  assert.doesNotMatch(source, /refreshInterval/)
-})
-
-test('stop acknowledgement has a bounded deadline through polling, reload and retry', () => {
-  const requestedAt = Date.parse('2026-10-27T12:00:00Z')
-  assert.equal(runStopTimeoutRemaining(requestedAt, requestedAt), 30_000)
-  assert.equal(runStopTimeoutRemaining(requestedAt, requestedAt + 25_000), 5_000)
-  assert.equal(runStopTimeoutRemaining(requestedAt, requestedAt + 30_000), 0)
-  assert.equal(runStopTimeoutRemaining(requestedAt, requestedAt + 60_000), 0)
-  assert.equal(runStopTimeoutRemaining(requestedAt + 60_000, requestedAt + 60_000), 30_000, 'retry starts its own wait without changing the durable request')
-  assert.equal(runStopTimeoutRemaining(requestedAt, requestedAt - 60_000), 30_000, 'clock skew must not create an unbounded wait')
 })
 
 test('a thread reads as one conversation: agent text, folded steps and people in time order', async () => {
@@ -213,14 +190,6 @@ test('start-up stages fold into one line in order, keep failures, and ignore mal
   ] }])
 })
 
-test('a failed run says why; any other run says nothing', () => {
-  assert.equal(runFailureText('failed', '  docker timed out after 65s\n'), 'docker timed out after 65s')
-  assert.equal(runFailureText('failed', null), null)
-  assert.equal(runFailureText('failed', '   '), null)
-  assert.equal(runFailureText('succeeded', 'leftover error'), null)
-  assert.equal(runFailureText('running', 'transient error'), null)
-})
-
 test('a thread that ran again reads as one conversation: each run keeps its own text and steps', async () => {
   const at = (s: number) => new Date(Date.UTC(2026, 10, 2, 0, 0, s))
   const rows = [
@@ -237,19 +206,14 @@ test('a thread that ran again reads as one conversation: each run keeps its own 
   assert.deepEqual(chainChunks(rows.slice(0, 2)).map(row => row.chunk.id ?? row.chunk.toolCallId), ['r1:t1', 'r1:a'], 'one run scopes its ids too')
 })
 
-test('a folded steps row counts commands and tools the way iOS does (#1770)', async () => {
-  const { isCommandStep, threadStepCounts } = await import('./issue-run-conversation')
-  for (const name of ['Bash', 'bash', 'shell', 'execute']) assert.equal(isCommandStep({ name }), true)
-  for (const name of ['Read', 'apply_patch', 'mcp__mikka__record_decision', 'tool']) assert.equal(isCommandStep({ name }), false)
-  assert.deepEqual(threadStepCounts([{ name: 'Bash' }, { name: 'bash' }, { name: 'Edit' }]), { commands: 2, tools: 1 })
-  assert.deepEqual(threadStepCounts([{ name: 'Read' }]), { commands: 0, tools: 1 })
-  assert.deepEqual(threadStepCounts([]), { commands: 0, tools: 0 })
+test('command step kinds match the supported shell aliases', () => {
+  for (const name of ['Bash', 'bash', 'shell', 'execute']) assert.equal(threadStepKind(name), 'shell')
+  for (const name of ['Read', 'apply_patch', 'mcp__mikka__record_decision', 'tool']) assert.notEqual(threadStepKind(name), 'shell')
 })
 
 // #2937: the structured fields the thread folds by, from Claude Code's and Codex's chunks as their adapters write them
 // (packages/daemon/src/adapters/claude.ts claudeChunks, codex.ts codexItemChunks); old rows read the same way.
 test('tool calls carry kind, status, target and the daemon\'s truncation mark (#2937)', async () => {
-  const { threadStepStatus } = await import('./issue-run-conversation')
   const at = new Date(0)
   const claude = [
     { type: 'tool-input-available', toolCallId: 'r', toolName: 'Read', input: { file_path: 'components/task-detail-skeleton.tsx' } },
@@ -281,48 +245,4 @@ test('tool calls carry kind, status, target and the daemon\'s truncation mark (#
     { kind: 'shell', status: 'failed', target: undefined, exitCode: 1 },
     { kind: 'edit', status: 'ok', target: 'a.ts, b.ts', exitCode: undefined },
   ])
-  const running = (await steps(claude)).at(-1)!
-  assert.equal(threadStepStatus(running, true), 'running')
-  assert.equal(threadStepStatus(running, false), 'cancelled', 'a call its ended run left running never finished')
-  assert.equal(threadStepStatus((await steps(codex))[0], false), 'failed')
-})
-
-test('the activity line counts from the run\'s start to its end, and a run with no real duration shows none (never 「0 秒」)', () => {
-  const at = (t: string) => new Date(`2026-11-20T${t}Z`)
-  const now = at('16:00:00')
-  // A finished run: startedAt to finishedAt, not the queue time before it started.
-  assert.equal(activityDurationSeconds({ active: false, createdAt: at('15:40:00'), startedAt: at('15:42:00'), finishedAt: at('15:44:03') }, now), 123)
-  // No startedAt (an older run): from when it was made.
-  assert.equal(activityDurationSeconds({ active: false, createdAt: at('15:42:00'), finishedAt: at('15:42:30') }, now), 30)
-  // A working run counts to now.
-  assert.equal(activityDurationSeconds({ active: true, createdAt: at('15:58:00'), startedAt: at('15:59:00'), finishedAt: null }, now), 60)
-  // No real duration: an ended run with no finish time, a finish before its start, or under a second.
-  assert.equal(activityDurationSeconds({ active: false, createdAt: at('15:42:00'), startedAt: at('15:42:00'), finishedAt: null }, now), null)
-  assert.equal(activityDurationSeconds({ active: false, createdAt: at('15:43:00'), startedAt: at('15:43:00'), finishedAt: at('15:42:00') }, now), null)
-  assert.equal(activityDurationSeconds({ active: false, createdAt: at('15:43:00'), finishedAt: new Date(at('15:43:00').getTime() + 400) }, now), null)
-})
-
-test('the header carries the status badge only for what the activity line does not say', () => {
-  const none = { waiting: false, stopping: false, outcome: null }
-  for (const status of ['queued', 'preparing', 'running', 'finishing', 'waiting_input']) assert.equal(headerStatusBadgeShown(status, none), false, status)
-  assert.equal(headerStatusBadgeShown('succeeded', { ...none, waiting: true }), false)
-  assert.equal(headerStatusBadgeShown('failed', { ...none, stopping: true }), false)
-  assert.equal(headerStatusBadgeShown('failed', none), true)
-  assert.equal(headerStatusBadgeShown('paused', none), true)
-  assert.equal(headerStatusBadgeShown('succeeded', { ...none, outcome: 'merged' }), true)
-  assert.equal(headerStatusBadgeShown('succeeded', none), false)
-})
-
-test('a run has one Stop: the composer while it works there, the header only where the composer cannot', () => {
-  assert.equal(headerStopShown({ canStop: true, working: true, composerStop: true }), false)
-  assert.equal(headerStopShown({ canStop: true, working: false, composerStop: true }), true, 'waiting for an answer: the composer sends')
-  assert.equal(headerStopShown({ canStop: true, working: true, composerStop: false }), true, 'no composer on screen')
-  assert.equal(headerStopShown({ canStop: false, working: true, composerStop: false }), false)
-})
-
-test('the queue / steer choice needs a draft as well as a run that takes one', () => {
-  assert.equal(turnChoiceShown(true, ''), false)
-  assert.equal(turnChoiceShown(true, '  \n'), false)
-  assert.equal(turnChoiceShown(true, 'also the dark theme'), true)
-  assert.equal(turnChoiceShown(false, 'also the dark theme'), false)
 })

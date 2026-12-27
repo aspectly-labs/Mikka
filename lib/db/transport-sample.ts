@@ -6,9 +6,10 @@ type Scope = 'default' | 'request' | 'device_fence' | 'workspace'
 type Stream = { bytesRead?: number; once: (event: string, callback: () => void) => unknown; removeListener: (event: string, callback: () => void) => unknown }
 type Entry = { stream: Stream | undefined; last: number | null; scope: Scope; close: () => void }
 type Options = { on: () => boolean; now: () => number; sink: (line: string) => void; schedule: (callback: () => void) => () => void }
-const enabled = () => { try { return deploymentSwitch('dbEgressSample') } catch { return false } }
-const count = (stream: Stream | undefined): number | null => {
-  try { const value = stream?.bytesRead; return Number.isSafeInteger(value) && value! >= 0 ? value! : null } catch { return null }
+const enabled = () => deploymentSwitch('dbEgressSample')
+function count(stream: Stream | undefined): number | null {
+  const value = stream?.bytesRead
+  return Number.isSafeInteger(value) && value! >= 0 ? value! : null
 }
 
 /** Connection-level counters, never per-query deltas: queued/busy queries cannot double count.
@@ -93,7 +94,5 @@ export class PgReceiveCollector {
   }
 }
 
-const key = Symbol.for('mikka.pgReceiveCollector')
-const collectors = globalThis as Record<symbol, unknown>
-const collector = (collectors[key] ??= new PgReceiveCollector()) as PgReceiveCollector
+const collector = ((globalThis as Record<symbol, unknown>)[Symbol.for('mikka.pgReceiveCollector')] ??= new PgReceiveCollector()) as PgReceiveCollector
 export const samplePoolTransport = (pool: Pool, scope: Scope) => collector.watch(pool, scope)

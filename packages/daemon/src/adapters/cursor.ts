@@ -23,11 +23,12 @@ import {
   acpPermissionResponse,
   openAcpSession,
 } from "./acp"
-import type {
-  AgentAdapter,
-  AgentSession,
-  SessionOptions,
-  StartOptions,
+import {
+  sessionRunContext,
+  type AgentAdapter,
+  type AgentSession,
+  type SessionOptions,
+  type StartOptions,
 } from "./types"
 
 export { AcpChunker, acpPermissionResponse }
@@ -131,16 +132,7 @@ export class CursorAdapter implements AgentAdapter {
       mcp: options.mcp,
       childPath: options.env.PATH,
       harness: "cursor",
-      kind: options.kind,
-      worktree: options.cwd,
-      gitWritePaths: options.gitWritePaths,
-      networkAllow: options.networkAllow,
-      policy: options.policy,
-      policyHash: options.policyHash,
-      skills: options.skills,
-      skillReceipt: options.skillReceipt,
-      profileSkills: options.profileSkills,
-      repositorySkills: options.repositorySkills,
+      ...sessionRunContext(options),
       runDir,
       privateDir: paths.privateDir,
     })

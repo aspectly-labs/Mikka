@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { agentsByOffer, defaultOrderByAgent, deviceModel, dispatchOrder, effectiveAgentHarness, entriesForAgent, latestDefaultCandidates, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
+import { agentsByOffer, defaultOrderByAgent, deviceModel, displayModelOrder, effectiveAgentHarness, entriesForAgent, latestDefaultCandidates, onPreferredAgent, pickDevice, placeStage, planDispatch, whyNoDevice, type CredentialState, type OrderEntry, type PoolDevice, type StoredEntry } from './model-order-plan'
 
 // Model names here are fixtures standing for what a CLI or provider reported.
 const sub = (id: string, harness: OrderEntry['harness'], model: string, connectionId = `conn-${harness}`): StoredEntry => ({ id, harness, model, source: { kind: 'subscription', connectionId } })
@@ -291,10 +291,44 @@ test('entriesForAgent keeps only the chosen Agent without cross-Agent fallback; 
   assert.equal(effectiveAgentHarness(codexOnly, 'claude_code'), 'codex', 'Codex-only workspace resolves to codex when default preferredHarness has no entries')
   assert.equal(effectiveAgentHarness(codexOnly, 'claude_code', 'claude_code'), 'claude_code', 'explicit harness never falls back to another Agent')
   assert.equal(effectiveAgentHarness(rows, 'claude_code'), 'claude_code', 'preferred Agent wins when it has entries')
-  assert.deepEqual(dispatchOrder(rows, 'claude_code').map(row => row.id), ['claude-x', 'claude-y', 'codex-a', 'codex-b'])
-  assert.deepEqual(dispatchOrder(rows, 'codex').map(row => row.id), ['codex-a', 'codex-b', 'claude-x', 'claude-y'])
-  assert.deepEqual(dispatchOrder([], 'codex'), [])
+  assert.deepEqual(displayModelOrder(rows, 'claude_code').map(row => row.id), ['claude-x', 'claude-y', 'codex-a', 'codex-b'])
+  assert.deepEqual(displayModelOrder(rows, 'codex').map(row => row.id), ['codex-a', 'codex-b', 'claude-x', 'claude-y'])
+  assert.deepEqual(displayModelOrder([], 'codex'), [])
   assert.deepEqual(rows.map(row => row.id), ['codex-a', 'claude-x', 'codex-b', 'claude-y'])
+})
+
+test('displayModelOrder never leaks cross-Agent fallback into planDispatch in either direction (local or cloud)', () => {
+  const mixed = displayModelOrder([first, second], 'claude_code')
+  assert.deepEqual(mixed.map(item => item.harness), ['claude_code', 'codex'])
+
+  // Claude Code exhausted -> NEVER falls back to healthy Codex entry (local or cloud).
+  for (const location of ['local', 'cloud'] as const) {
+    const claudeOut = planDispatch({
+      entries: mixed,
+      harness: 'claude_code',
+      location,
+      devices: [device('mac')],
+      credential: entry => entry.harness === 'claude_code' ? { usable: false, reason: 'quota' } : usable(),
+      cloudReady: true,
+      cloudModel: () => 'ready',
+    })
+    assert.deepEqual([claudeOut.kind, claudeOut.kind === 'none' && claudeOut.reason], ['none', 'unavailable'])
+  }
+
+  // Codex exhausted -> NEVER falls back to healthy Claude Code entry (local or cloud).
+  const codexFirst = displayModelOrder([first, second], 'codex')
+  for (const location of ['local', 'cloud'] as const) {
+    const codexOut = planDispatch({
+      entries: codexFirst,
+      harness: 'codex',
+      location,
+      devices: [device('mac')],
+      credential: entry => entry.harness === 'codex' ? { usable: false, reason: 'paused' } : usable(),
+      cloudReady: true,
+      cloudModel: () => 'ready',
+    })
+    assert.deepEqual([codexOut.kind, codexOut.kind === 'none' && codexOut.reason], ['none', 'unavailable'])
+  }
 })
 
 test('a place in the 运行位置 chain says why it cannot take a run: 参与调度 off before offline before a missing Agent', () => {

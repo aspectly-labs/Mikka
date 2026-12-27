@@ -17,7 +17,7 @@ import { logReplyCompletion } from './reply-completion'
 import { coordinatorMessages, coordinatorSessions, issues } from '@/lib/db/schema'
 import { issueForUser } from '@/lib/issue-access'
 import { inspectStoredIssueMetadata, readIssueMetadata } from '@/lib/issue-metadata'
-import { taskAssignees, taskIdentifiers } from '@/lib/task-identifier-server'
+import { issueSummary, taskIdentifiers } from '@/lib/task-identifier-server'
 import { tiptapToText } from '@/lib/tiptap-text'
 import { coordinatorLeaseActive } from '@/lib/coordinator/lease'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
@@ -136,7 +136,7 @@ export async function readCoordinatorMessages(userId: string, input: { after?: n
 
 export async function listIssues(userId: string, input: { status?: string }) {
   if (!taskReaderScope(userId).workspaceId) throw new ActionFailureError('workspaceAccessDenied')
-  const visibility = await issueVisibility(userId, false, undefined, db, { withTeamLinks: false })
+  const visibility = await issueVisibility(userId)
   const rows = await db.select({ id: issues.id, ownerId: issues.userId, scope: issues.scope, issuedIdentifier: issues.issuedIdentifier,
     title: issues.title, status: issues.status, priority: issues.priority, content: issueAttrsContent, updatedAt: issues.updatedAt })
     .from(issues)
@@ -154,16 +154,11 @@ export async function getIssue(userId: string, issueId: string) {
   const issue = await issueForUser(userId, issueId)
   if (!issue) return null
   const recentRuns = await runs.visibleRunStates(userId, { issueId: issue.id, limit: 5 })
-  // This contract never returns the desktop's Project, Environment or Linear fields.
-  const metadata = readIssueMetadata(issue.content)
-  const assignee = (await taskAssignees([{ id: issue.id, workspaceId: issue.workspaceId, assignee: metadata.assignee }])).get(issue.id)
-  const identifier = issue.issuedIdentifier ?? (await taskIdentifiers([
-    { id: issue.id, ownerId: issue.userId, scope: issue.scope, number: metadata.number },
-  ])).get(issue.id) ?? null
+  const { metadata, identifier } = await issueSummary(issue)
   const direct = [metadata.parentId, metadata.duplicateOfId, ...metadata.blockedByIds, ...metadata.relatedIds]
     .filter((id): id is string => id !== null)
   const attrs = sql`coalesce(nullif(${issues.content}->'attrs'->'mikka', 'null'::jsonb), ${issues.content}->'attrs'->'orvilo')`
-  const visibility = await issueVisibility(userId, false, issue.workspaceId!, db, { withTeamLinks: false })
+  const visibility = await issueVisibility(userId, false, issue.workspaceId!)
   const candidates = await db.select({ id: issues.id, title: issues.title, status: issues.status, content: issueAttrsContent }).from(issues)
     .where(and(eq(issues.userId, issue.userId), visibility.predicate, or(
       inArray(issues.id, direct),
@@ -184,7 +179,7 @@ export async function getIssue(userId: string, issueId: string) {
   return {
     id: issue.id, identifier, number: metadata.number ?? null, title: issue.title,
     status: issue.status, priority: issue.priority, body: tiptapToText(issue.content).slice(0, 8000),
-    delegate: metadata.delegate, labels: metadata.labels.map(label => label.name), assignee: assignee ? { kind: assignee.kind, id: assignee.id, name: assignee.name } : null,
+    delegate: metadata.delegate, labels: metadata.labels.map(label => label.name), assignee: metadata.assignee ? { kind: metadata.assignee.kind, id: metadata.assignee.id, name: metadata.assignee.name } : null,
     dueDate: metadata.dueDate, pullRequests: metadata.pullRequests,
     relations: {
       parent: pick([metadata.parentId])[0] ?? null,

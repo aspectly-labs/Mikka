@@ -17,6 +17,43 @@ import {
 import { TASK_SECRET_MAX_CAPABILITIES, TASK_SECRET_MAX_TOKEN_BYTES } from './task-secrets'
 import { TASK_MCP_VERSION, taskMcpForDaemon, type TaskMcpServer } from './task-mcp'
 import { scrubMcpCheckTools } from './mcp-check'
+import { runSummarySchema } from './daemon'
+
+it('requires an explicit thread for task-free work and preserves task claims and credential validation', () => {
+  const threadId = crypto.randomUUID()
+  const work = { runId: 'run', issueId: null, threadId, deviceId: 'device', repoId: 'repo', harness: 'mock', prompt: 'Hello' }
+  expect(runAssignmentSchema.parse(work)).toEqual(work)
+  const next = { ...work, continuesRunId: 'first', resumeSessionId: 'session', remoteUrl: 'owner/repo', baseBranch: 'main' }
+  expect(runAssignmentSchema.parse(next)).toEqual(next)
+  for (const invalid of [
+    { issueId: undefined }, { threadId: undefined }, { threadId: '../escape' }, { pushBranch: 'main' },
+    { kind: 'plan' }, { baseBranch: 'main' }, { expectedRepoRemote: 'owner/repo' }, { continuesRunId: 'run' },
+    { resumeSessionId: 'session' }, { subscriptionLease: {} }, { policy: { permissions: {} } },
+    { github: { endpoint: 'https://example.invalid', repository: 'owner/repo', branch: 'task' } },
+  ]) expect(runAssignmentSchema.safeParse({ ...work, ...invalid }).success).toBe(false)
+  const task = { ...work, harness: 'codex', issueId: 'task', threadId: undefined, pushBranch: 'main' }
+  expect(runAssignmentSchema.parse(task)).toMatchObject({ issueId: 'task', pushBranch: 'main' })
+  const summary = { ...work, state: 'queued', chunks: 0, sessionId: null, worktree: null, error: null }
+  expect(runSummarySchema.parse(summary)).toMatchObject({ issueId: null, threadId })
+  expect(runSummarySchema.safeParse({ ...summary, threadId: undefined }).success).toBe(false)
+})
+
+it.each([
+  ['codex', 'openai', 'openai/v1'],
+  ['claude_code', 'anthropic', 'anthropic'],
+])('requires the frozen model and corresponding gateway on standalone %s assignments', (harness, protocol, path) => {
+  const modelCredential = { kind: 'provider', protocol, baseUrl: `https://mikka.test/api/model-gateway/${path}`, key: 'mkg_' + 'g'.repeat(43) }
+  const work = { runId: 'run', issueId: null, threadId: crypto.randomUUID(), deviceId: 'device', repoId: 'repo',
+    harness, prompt: 'Hello', model: 'fixture-model', modelCredential }
+  expect(runAssignmentSchema.parse(work)).toEqual(work)
+  for (const invalid of [
+    { model: undefined }, { model: 'auto' }, { modelCredential: undefined },
+    { harness: harness === 'codex' ? 'claude_code' : 'codex' }, { harness: 'cursor' },
+    { modelCredential: { kind: 'api_key', key: 'fixture-key' } },
+    { modelCredential: { ...modelCredential, baseUrl: 'https://mikka.test/other' } },
+    { modelCredential: { ...modelCredential, key: 'fixture-key' } },
+  ]) expect(runAssignmentSchema.safeParse({ ...work, ...invalid }).success).toBe(false)
+})
 
 it('keeps v1 negotiation and withholds restricted MCP credentials from daemons without tool filtering', () => {
   const open: TaskMcpServer = { name: 'mcp_open', transport: 'http', url: 'https://example.invalid/mcp', headers: {} }
@@ -138,6 +175,9 @@ describe("device link schemas", () => {
     const subscriptionContext = { route: "claude_code_cli", modelId: "m", revision: 1, accountId: "fixture", expiresAt: "2030-01-01T00:00:00.000Z" }
     const modelCredential = { kind: "provider", protocol: "anthropic", baseUrl: "https://mikka.test/api/model-gateway/anthropic", key: "mkg_" + "g".repeat(43) }
     const base = { runId: "r1", issueId: "i1", deviceId: "d1", repoId: "repo", harness: "claude_code", prompt: "p", subscriptionBinding, subscriptionContext }
+    const thread = { ...base, issueId: null, threadId: crypto.randomUUID(), model: subscriptionContext.modelId, modelCredential }
+    expect(runAssignmentSchema.parse(thread)).toEqual(thread)
+    expect(runAssignmentSchema.safeParse({ ...thread, model: 'changed' }).success).toBe(false)
     expect(runAssignmentSchema.parse({ ...base, modelCredential }).modelCredential).toEqual(modelCredential)
     expect(runAssignmentSchema.safeParse(base).success).toBe(false)
     expect(runAssignmentSchema.safeParse({ ...base, modelCredential, subscriptionContext: undefined }).success).toBe(false)

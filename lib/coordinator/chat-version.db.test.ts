@@ -2,11 +2,9 @@ import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { mergeChat } from './chat-poll'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { measured, readMetrics } from '../../tests/helpers/read-metrics'
-import { persistentReadData } from '../swr/cache-policy'
-import type { ChatView } from '@/tests/support/legacy-coordinator-store'
 import type { PoolClient } from 'pg'
 
 // Database regressions execute only in CI against ephemeral Postgres 17.
@@ -19,12 +17,13 @@ try {
 } catch { /* no eligible disposable CI database */ }
 if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=1 requires the matching Actions loopback mikka_e2e database')
 const dbTest = databaseUrl ? test : test.skip
+if (databaseUrl) await ownLiveRuntime(test)
 
 // Keep cold loading of the application graph outside these cases' 30-second
 // database deadline. A timed-out parent runs cleanup while its nested cases
 // are still starting; their later FK/pool errors obscure the original timeout.
 const snapshotRuntime = databaseUrl ? await Promise.all([
-  import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('../coordinator-events'), import('../chat-failure'), import('drizzle-orm'),
+  import('../db'), import('../db/schema'), import('./store'), import('../coordinator-events'), import('../chat-failure'), import('drizzle-orm'), import('@mikka/protocol/run-failure'),
 ]) : null
 
 /** Commit the real inbox claim after PostgreSQL has answered the first state
@@ -50,7 +49,7 @@ async function claimBetweenChatReads<T>(reader: PoolClient, claim: () => Promise
 }
 
 dbTest('full and compact chat reads use one snapshot across a concurrent inbox claim', { timeout: 30_000 }, async t => {
-  const [{ createRequestDatabaseScope, db, pool, withDatabaseClient }, schema, store, { userMessageEvent }, { chatFailure }, { eq, sql }] = snapshotRuntime!
+  const [{ createRequestDatabaseScope, db, pool, withDatabaseClient }, schema, store, { userMessageEvent }, { chatFailure }, { eq, sql }, { captureRunFailure }] = snapshotRuntime!
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-chat-snapshot-${randomUUID()}`
   t.after(async () => {
@@ -65,15 +64,16 @@ dbTest('full and compact chat reads use one snapshot across a concurrent inbox c
     const reader = await pool.connect(), writer = await pool.connect()
     try {
       for (const kind of ['full', 'compact'] as const) await t.test(kind, async () => {
-        const botId = randomUUID(), holder = `wrun_snapshot_${kind}`
+        const botId = randomUUID(), holder = `wrun_snapshot_${kind}`, eventId = randomUUID()
         await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: `Snapshot bot ${kind}` })
-        // Insert only a durable pending event. The test owns the actual claim;
-        // no unrelated background Workflow competes with this interleaving.
-        await db.insert(schema.coordinatorEvents).values({ id: randomUUID(), ...userMessageEvent(owner, 'Snapshot request', { botId }) })
+        await db.insert(schema.coordinatorEvents).values({ id: eventId, ...userMessageEvent(owner, 'Snapshot request', { botId }) })
         const observed = await claimBetweenChatReads(reader,
           () => withDatabaseClient(writer, async () => {
-            const taken = await store.takeInbox(owner, holder, botId)
-            assert.deepEqual([taken.held, taken.added], [true, 1])
+            await db.transaction(async tx => {
+              await tx.insert(schema.coordinatorSessions).values({ userId: owner, botId, leaseHolder: holder, leaseUntil: new Date(Date.now() + 600_000) }).onConflictDoNothing()
+              await tx.insert(schema.coordinatorMessages).values({ id: randomUUID(), userId: owner, botId, position: 1, message: { role: 'user', content: 'Snapshot request' } })
+              await tx.update(schema.coordinatorEvents).set({ deliveredAt: new Date() }).where(eq(schema.coordinatorEvents.id, eventId))
+            })
           }),
           () => withDatabaseClient(reader, async () => kind === 'full' ? await store.chatView(owner, 200, botId) : await store.chatVersion(owner, 200, botId)))
         assert.equal(observed.working, true, 'a pending request cannot appear failed while its claimed turn is running')
@@ -88,7 +88,8 @@ dbTest('full and compact chat reads use one snapshot across a concurrent inbox c
         assert.equal(current.streamRunId, holder)
         assert.equal(current.working, true)
         assert.equal(chatFailure(current), null)
-        await store.failTurn(owner, holder, 'model_tool_unavailable', botId)
+        const failure = captureRunFailure(new Error('model_tool_unavailable'), { runId: holder })
+        await db.update(schema.coordinatorSessions).set({ leaseHolder: null, leaseUntil: null, lastError: 'model_tool_unavailable', lastErrorAt: new Date(), lastFailure: failure }).where(eq(schema.coordinatorSessions.botId, botId))
         const failedFull = await store.chatView(owner, 200, botId), failedCompact = await store.chatVersion(owner, 200, botId)
         assert.deepEqual([failedFull.working, failedFull.error, failedCompact.working, failedCompact.error],
           [false, 'model_tool_unavailable', false, 'model_tool_unavailable'], 'a released lease must not nullify its session error in either snapshot reader')
@@ -124,9 +125,12 @@ dbTest('a continuation keeps the tail snapshot state after an earlier version re
     try {
       const update = await claimBetweenChatReads(reader,
         () => withDatabaseClient(writer, async () => {
-          await db.insert(schema.coordinatorEvents).values({ id: randomUUID(), ...userMessageEvent(owner, 'Next request', { botId }) })
-          const taken = await store.takeInbox(owner, holder, botId)
-          assert.deepEqual([taken.held, taken.added], [true, 1])
+          const nextId = randomUUID()
+          await db.transaction(async tx => {
+            await tx.insert(schema.coordinatorEvents).values({ id: nextId, ...userMessageEvent(owner, 'Next request', { botId }), deliveredAt: new Date() })
+            await tx.insert(schema.coordinatorSessions).values({ userId: owner, botId, leaseHolder: holder, leaseUntil: new Date(Date.now() + 600_000) }).onConflictDoNothing()
+            await tx.insert(schema.coordinatorMessages).values({ id: randomUUID(), userId: owner, botId, position: 3, message: { role: 'user', content: 'Next request' } })
+          })
         }),
         () => withDatabaseClient(reader, () => store.chatUpdate(owner, botId, previous.continuation)))
       assert.ok('after' in update, 'the bounded continuation still uses a tail')
@@ -141,7 +145,7 @@ dbTest('a continuation keeps the tail snapshot state after an earlier version re
 
 dbTest('the chat version changes exactly when the conversation or its inbox does, and costs a few bytes', async t => {
   const [{ createRequestDatabaseScope, db, pool }, schema, store, { recordCoordinatorEvent }, { userMessageEvent }, { and, eq, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('../coordinator-event-store'), import('../coordinator-events'), import('drizzle-orm'),
+    import('../db'), import('../db/schema'), import('./store'), import('../coordinator-event-store'), import('../coordinator-events'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-chat-version-${randomUUID()}`, botId = randomUUID(), otherBot = randomUUID()
@@ -160,24 +164,24 @@ dbTest('the chat version changes exactly when the conversation or its inbox does
     const empty = await store.chatVersion(owner, 200, botId)
     assert.deepEqual({ ...empty, version: undefined }, { version: undefined, cursor: 0, working: false, error: null })
 
-    await t.test('full and compact reads derive the same live deadline from their existing session and inbox', async () => {
+    await t.test('the compact read owns the live deadline and agrees with the full chat state', async () => {
       const leaseUntil = new Date(Date.now() + 300_000), wakeLeaseUntil = new Date(Date.now() + 120_000)
       const eventId = randomUUID()
       await db.insert(schema.coordinatorSessions).values({ userId: owner, botId, leaseHolder: 'fixture-live-lease', leaseUntil })
       await db.insert(schema.coordinatorEvents).values({ id: eventId, userId: owner, botId, kind: 'user_message', dedupeKey: `chat-live:${eventId}`, payload: { text: 'Live deadline fixture' }, wakeAttempts: 1, wakeLeaseUntil })
       try {
         const before = Date.now()
-        const full = await store.chatViewState(owner, 200, botId)
+        const full = await store.chatView(owner, 200, botId)
         const version = await store.chatVersionState(owner, 200, botId)
         const expected = [leaseUntil.toISOString(), wakeLeaseUntil.toISOString()].sort()
-        assert.deepEqual(full.expiries.map(date => date.toISOString()).sort(), expected)
         assert.deepEqual(version.expiries.map(date => date.toISOString()).sort(), expected)
-        assert.ok(full.observedAt >= before && full.observedAt <= Date.now())
-        assert.equal(full.chat.working, true)
-        assert.equal('expiries' in await store.chatView(owner, 200, botId), false, 'ordinary/history callers retain the existing ChatView shape')
+        assert.ok(version.observedAt >= before && version.observedAt <= Date.now())
+        assert.equal(full.working, true)
+        assert.equal(version.working, full.working)
+        assert.equal('expiries' in full, false, 'ordinary/history callers retain the existing ChatView shape')
         await db.update(schema.coordinatorSessions).set({ leaseUntil: new Date(0) }).where(and(eq(schema.coordinatorSessions.userId, owner), eq(schema.coordinatorSessions.botId, botId)))
         await db.update(schema.coordinatorEvents).set({ tier: 'background' }).where(eq(schema.coordinatorEvents.id, eventId))
-        assert.deepEqual((await store.chatViewState(owner, 200, botId)).expiries, [], 'expired leases and background inbox work do not schedule a read')
+        assert.deepEqual((await store.chatVersionState(owner, 200, botId)).expiries, [], 'expired leases and background inbox work do not schedule a read')
       } finally {
         await db.delete(schema.coordinatorEvents).where(eq(schema.coordinatorEvents.id, eventId))
         await db.delete(schema.coordinatorSessions).where(and(eq(schema.coordinatorSessions.userId, owner), eq(schema.coordinatorSessions.botId, botId)))
@@ -219,7 +223,8 @@ dbTest('the chat version changes exactly when the conversation or its inbox does
     const warm = await measured(async () => ({ unchanged: true, ...await store.chatVersion(owner, 200, botId) }))
     const restored = await measured(() => store.chatUpdate(owner, botId, previous.continuation))
     assert.ok('after' in restored.value)
-    assert.deepEqual(mergeChat(previous, restored.value)?.items, previous.items)
+    const restoredTail = restored.value
+    assert.deepEqual(restoredTail.items, previous.items.filter(item => item.pending || item.position > restoredTail.after))
     await db.insert(schema.coordinatorMessages).values([
       { id: randomUUID(), userId: owner, botId, position: 41, message: { role: 'user', content: 'Next question' } },
       { id: randomUUID(), userId: owner, botId, position: 42, message: { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'delta-tool', toolName: 'read_file', input: { path: 'fixture' } }] } },
@@ -230,7 +235,9 @@ dbTest('the chat version changes exactly when the conversation or its inbox does
     const delta = deltaRead.value
     assert.ok('after' in delta, 'an append reads only the overlapping tail')
     const complete = await store.chatView(owner, 200, botId)
-    assert.deepEqual(mergeChat(previous, delta)?.items, complete.items, 'pending input and tool-result grouping match a full read')
+    assert.equal(delta.baseCursor, previous.cursor)
+    const prefix = previous.items.filter(item => !item.pending && item.position <= delta.after)
+    assert.deepEqual([...prefix, ...delta.items], complete.items, 'pending input and tool-result grouping match a full read')
     const deltaBytes = Buffer.byteLength(JSON.stringify(delta))
     t.diagnostic(JSON.stringify({ event: 'chat_delta_bytes', full: Buffer.byteLength(JSON.stringify(complete)), delta: deltaBytes }))
     assert.ok(deltaBytes * 10 < Buffer.byteLength(JSON.stringify(complete)))
@@ -243,9 +250,7 @@ dbTest('the chat version changes exactly when the conversation or its inbox does
     await db.delete(schema.coordinatorMessages).where(and(eq(schema.coordinatorMessages.userId, owner), eq(schema.coordinatorMessages.botId, botId), eq(schema.coordinatorMessages.position, 1)))
     const deletion = await measured(() => store.chatUpdate(owner, botId, beforeDelete.continuation))
     assert.ok(!('after' in deletion.value), 'deleting a cached prefix row invalidates its proof')
-    const deleted = mergeChat(beforeDelete, deletion.value)
-    assert.ok(deleted)
-    assert.ok(!deleted.items.some(item => item.position === 1))
+    assert.ok(!deletion.value.items.some(item => item.position === 1))
     t.diagnostic(JSON.stringify({ event: 'read_cache_measurement', surface: 'bot-chat-store', scope: 'data-read-path_not_page_http', fixtureMessages: 40,
       legacyReload: readMetrics(legacyReload), cold: readMetrics(cold), warmKnown: readMetrics(warm), reloadRestored: readMetrics(restored), appendedTurnDelta: readMetrics(deltaRead), deletion: readMetrics(deletion) }))
 
@@ -262,9 +267,9 @@ dbTest('the chat version changes exactly when the conversation or its inbox does
   })
 })
 
-dbTest('a disk-restored tool chat repairs its proven prefix without returning cached bodies from PostgreSQL', async t => {
+dbTest('a chat tail never reads back the private tool data or bodies of its proven prefix', async t => {
   const [{ createRequestDatabaseScope, db, pool }, schema, store, { and, eq, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('@/tests/support/legacy-coordinator-store'), import('drizzle-orm'),
+    import('../db'), import('../db/schema'), import('./store'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-chat-metadata-${randomUUID()}`, botId = randomUUID(), otherBot = randomUUID()
@@ -298,30 +303,19 @@ dbTest('a disk-restored tool chat repairs its proven prefix without returning ca
     const legacyReload = await measured(() => store.chatView(owner, 200, botId))
     const previous = cold.value
     assert.ok(previous.continuation)
-    const restored = persistentReadData(['coordinator-chat', botId], previous) as ChatView
-    assert.equal(restored.restoreToolMetadata, true)
-    assert.deepEqual(restored.continuation, previous.continuation)
-    for (const privateValue of ['first/private/path', 'another/reply/path', 'access_denied']) assert.equal(JSON.stringify(restored).includes(privateValue), false)
+    const proof = previous.continuation
     const warmKnown = await measured(async () => ({ unchanged: true, ...await store.chatVersion(owner, 200, botId) }))
-    const normalTail = await measured(() => store.chatUpdate(owner, botId, previous.continuation))
-    const proof = { ...previous.continuation, restoreToolMetadata: true as const }
-    const reloadRestored = await measured(() => store.chatUpdate(owner, botId, proof))
-    assert.ok('after' in reloadRestored.value)
-    assert.ok(reloadRestored.value.toolMetadata)
-    assert.equal(reloadRestored.value.toolMetadata.rows.length, 6)
-    assert.equal(reloadRestored.statements, normalTail.statements, 'prefix metadata shares the existing hash statement')
-    const metadataJson = JSON.stringify(reloadRestored.value.toolMetadata)
-    for (const forbidden of ['BODY_MUST_NOT_REPLAY', 'INPUT_MUST_STAY_IN_DB', 'OUTPUT_MUST_STAY_IN_DB', 'inputPreview', 'outputPreview', 'quotePreview', 'list_agents']) assert.equal(metadataJson.includes(forbidden), false)
-    assert.ok(reloadRestored.resultBytes * 5 < cold.resultBytes, 'database egress includes only the tail and bounded display metadata')
-    assert.ok(reloadRestored.responseBytes * 5 < cold.responseBytes, 'the response does not retransmit cached prefix bodies')
-    const merged = mergeChat(restored, reloadRestored.value)
-    assert.ok(merged)
-    const visible = (view: ChatView) => view.items.map(item => ({ position: item.position, text: item.text, tools: item.activity?.tools.map(({ call, name, state, at, target, displayName, errorCode, errorDetail }) => ({ call, name, state, at, target, displayName, errorCode, errorDetail })) }))
-    assert.deepEqual(visible(merged), visible(previous), 'cross-row replies and repeated ids in separate replies restore exact UI metadata')
-    assert.equal('toolMetadata' in merged, false)
-    assert.equal('restoreToolMetadata' in merged, false)
-    assert.equal('toolMetadata' in (persistentReadData(['coordinator-chat', botId], reloadRestored.value) as object), false, 'even an unconsumed response cannot persist its overlay')
-    assert.ok(!('after' in await store.chatUpdate(owner, otherBot, proof)), 'proofs cannot restore another bot')
+    const normalTail = await measured(() => store.chatUpdate(owner, botId, proof))
+    assert.ok('after' in normalTail.value)
+    assert.equal(normalTail.value.after, proof.after)
+    const serialized = JSON.stringify(normalTail.value)
+    for (const forbidden of ['first/private/path', 'another/reply/path', 'access_denied', 'INPUT_MUST_STAY_IN_DB',
+      'OUTPUT_MUST_STAY_IN_DB', 'inputPreview', 'outputPreview', 'quotePreview', 'hidden-call', 'toolMetadata']) {
+      assert.equal(serialized.includes(forbidden), false, forbidden)
+    }
+    assert.ok(normalTail.resultBytes * 5 < cold.resultBytes, 'database egress includes only the tail')
+    assert.ok(normalTail.responseBytes * 5 < cold.responseBytes, 'the response does not retransmit the prefix')
+    assert.ok(!('after' in await store.chatUpdate(owner, otherBot, proof)), 'proofs cannot authorize another bot')
 
     await db.insert(schema.coordinatorMessages).values([
       { id: randomUUID(), userId: owner, botId, position: 41, message: { role: 'user', content: 'Next question' } },
@@ -329,31 +323,28 @@ dbTest('a disk-restored tool chat repairs its proven prefix without returning ca
       { id: randomUUID(), userId: owner, botId, position: 43, message: { role: 'tool', content: [receipt('new-call')] } },
       { id: randomUUID(), userId: owner, botId, position: 44, message: { role: 'assistant', content: 'New answer' } },
     ])
-    const appended = await measured(() => store.chatUpdate(owner, botId, merged.continuation))
+    const appended = await measured(() => store.chatUpdate(owner, botId, normalTail.value.continuation))
     assert.ok('after' in appended.value)
-    assert.equal(appended.value.toolMetadata, undefined, 'subsequent in-memory reads do not repeat the prefix metadata')
-    const appendedMerge = mergeChat(merged, appended.value)
-    assert.ok(appendedMerge)
-    assert.deepEqual(visible(appendedMerge), visible(await store.chatView(owner, 200, botId)))
+    const delta = appended.value
+    const complete = await store.chatView(owner, 200, botId)
+    const prefix = previous.items.filter(item => !item.pending && item.position <= delta.after)
+    assert.deepEqual([...prefix, ...delta.items], complete.items, 'repeated tool IDs across replies preserve their own targets')
 
     await db.update(schema.coordinatorMessages).set({ message: { role: 'assistant', content: [call('same-call', 'edited/path')] } }).where(and(mine, eq(schema.coordinatorMessages.position, 2)))
     const edited = await measured(() => store.chatUpdate(owner, botId, proof))
     assert.ok(!('after' in edited.value))
-    assert.equal(edited.value.toolMetadata, undefined, 'editing a proven prefix returns a complete snapshot, never an overlay')
     assert.ok(edited.value.continuation)
     await db.delete(schema.coordinatorMessages).where(and(mine, eq(schema.coordinatorMessages.position, 8)))
-    const deleted = await measured(() => store.chatUpdate(owner, botId, { ...edited.value.continuation!, restoreToolMetadata: true }))
+    const deleted = await measured(() => store.chatUpdate(owner, botId, edited.value.continuation))
     assert.ok(!('after' in deleted.value))
     assert.ok(!deleted.value.items.some(item => item.position === 8))
-    assert.equal(deleted.value.toolMetadata, undefined)
     t.diagnostic(JSON.stringify({ event: 'read_cache_measurement', surface: 'bot-chat-tool-metadata', scope: 'data-read-path_not_page_http', fixtureMessages: messages.length,
-      legacyReload: readMetrics(legacyReload), cold: readMetrics(cold), warmKnown: readMetrics(warmKnown), normalTail: readMetrics(normalTail), reloadRestored: readMetrics(reloadRestored), appendedTurnDelta: readMetrics(appended), prefixEdit: readMetrics(edited), deletion: readMetrics(deleted) }))
+      legacyReload: readMetrics(legacyReload), cold: readMetrics(cold), warmKnown: readMetrics(warmKnown), normalTail: readMetrics(normalTail), appendedTurnDelta: readMetrics(appended), prefixEdit: readMetrics(edited), deletion: readMetrics(deleted) }))
     assert.ok(deleted.value.continuation)
-    const lastProof = { ...deleted.value.continuation, restoreToolMetadata: true as const }
+    const lastProof = deleted.value.continuation
     assert.ok(!('after' in await store.chatUpdate(owner, botId, { ...lastProof, cursor: 999 })), 'a cursor ahead of the stored chat still resets')
     await db.insert(schema.coordinatorMessages).values(Array.from({ length: 210 }, (_, index) => ({ id: randomUUID(), userId: owner, botId, position: 45 + index, message: { role: 'user', content: `Reconnect ${index}` } })))
     const resumed = await store.chatUpdate(owner, botId, lastProof)
     assert.ok(!('after' in resumed), 'a valid prefix cannot skip more than a window of appended messages')
-    assert.equal(resumed.toolMetadata, undefined)
   })
 })

@@ -9,10 +9,6 @@ import { readBillingResourceTargets } from './resource-budgets'
 /** Project names are content. Billing authority alone never grants their read. */
 export async function readBudgetProjectLabels(reader: ApiSession['user'], scope: BillingScope, workspaceId: string) {
   return withBudgetLabelScope(reader, scope, workspaceId, async tx => {
-    const { rows: [metadata] } = await pool.query<{ available: boolean }>(
-      "select to_regclass('resource_access_policies') is not null available",
-    )
-    if (!metadata?.available) return []
     const [targets, saved] = await Promise.all([
       readBillingResourceTargets(pool, workspaceId),
       pool.query<{ id: string }>(`select distinct "scopeId" as id from billing_resource_budgets
