@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { isDeviceOnline } from '@mikka/protocol/device';
 import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit';
+import { dispatchForTask, queuedDispatch, lockResumableDispatches } from '../tenant-data/factory-dispatch';
 import { withPoolTransaction } from '../db/pool-transaction';
 
 /** Why a Factory run cannot start on its assigned device. Frontend (#453) keys copy on these codes. */
@@ -65,16 +66,6 @@ export interface FactoryDispatchStatus {
 /** The person's BYO E2B key presence. Never reads the platform key or the key value. */
 export type CloudKeyConfigured = (tx: PoolClient, userId: string) => Promise<boolean>;
 
-const dispatchDeviceSql = `COALESCE(r."agentDefinition"->>'harness', ag.harness) AS harness,
-    d.id, d.name, d.enabled, d."lastSeenAt", d."sessionOpenedAt", d."sessionClosedAt", d.harnesses`;
-const taskRunSql = `SELECT t.id AS "taskId", t."botId", t."issueId", a."runId", r.status AS "runStatus", r."deviceId", ${dispatchDeviceSql}
-  FROM factory_tasks t
-  JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
-  LEFT JOIN agent_runs r ON r.id=a."runId" AND r."userId"=t."userId"
-  LEFT JOIN agents ag ON ag.id=r."agentId" AND ag."userId"=r."userId"
-  LEFT JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
-  WHERE t.id=$1 AND t."userId"=$2`;
-
 async function insertEvent(tx: PoolClient, row: { userId: string; botId: string | null; kind: string; dedupeKey: string; issueId: string | null; runId: string; payload: Record<string, unknown> }) {
   const { rowCount } = await tx.query(`INSERT INTO coordinator_events (id,"userId","botId",kind,"dedupeKey","issueId","runId",payload)
     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT ("dedupeKey") DO NOTHING`,
@@ -88,13 +79,8 @@ async function insertEvent(tx: PoolClient, row: { userId: string; botId: string 
  * take it right now, records one `run_dispatch_failed:<runId>:<reasonCode>`. Returns the reason or null.
  */
 export async function recordFactoryDispatchFailure(tx: PoolClient, userId: string, runId: string, attemptId: string | null = null): Promise<FactoryDispatchFailureReason | null> {
-  const { rows: [row] } = await tx.query(`SELECT r.status, r."issueId", r."botId", ${dispatchDeviceSql},
-      (SELECT a."taskId" FROM factory_attempts a WHERE a.id=$3) AS "taskId"
-    FROM agent_runs r
-    LEFT JOIN agents ag ON ag.id=r."agentId" AND ag."userId"=r."userId"
-    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
-    WHERE r.id=$1 AND r."userId"=$2`, [runId, userId, attemptId]);
-  if (!row || row.status !== 'queued') return null;
+  const { rows: [row] } = await queuedDispatch(tx, userId, runId, attemptId);
+  if (!row) return null;
   const reason = factoryDispatchFailureReason(row, row.harness);
   if (reason) await insertEvent(tx, { userId, botId: row.botId, kind: 'run_dispatch_failed', dedupeKey: `run_dispatch_failed:${runId}:${reason}`, issueId: row.issueId, runId,
     payload: { taskId: row.taskId ?? null, deviceId: row.id, reasonCode: reason } });
@@ -104,7 +90,7 @@ export async function recordFactoryDispatchFailure(tx: PoolClient, userId: strin
 export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured?: CloudKeyConfigured) {
   /** Strictly read-only (BE-16): failure.reasonCode is computed from the device state right now; nothing is written. */
   async function status(userId: string, taskId: string): Promise<FactoryDispatchStatus | null> {
-    const { rows: [row] } = await pool.query(taskRunSql, [taskId, userId]);
+    const { rows: [row] } = await dispatchForTask(pool, userId, taskId);
     if (!row) return null;
     const device: FactoryDispatchDevice | null = row.id ? row : null;
     const reason = device && row.runStatus === 'queued' ? factoryDispatchFailureReason(device, row.harness) : null;
@@ -135,15 +121,7 @@ export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured?: C
    */
   async function deviceOnline(userId: string, deviceId: string, wasUnavailable = false): Promise<string[]> {
     return withPoolTransaction(pool, async tx => {
-      const { rows } = await tx.query(`SELECT r.id AS "runId", r."issueId", r."botId", t.id AS "taskId", ${dispatchDeviceSql}
-        FROM agent_runs r
-        LEFT JOIN agents ag ON ag.id=r."agentId" AND ag."userId"=r."userId"
-        JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
-        JOIN factory_attempts a ON a."runId"=r.id
-        JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id AND t."userId"=r."userId"
-        WHERE r."userId"=$1 AND r."deviceId"=$2 AND r.status='queued' AND t.status NOT IN ('cancelled','revoked')
-          AND ($3::boolean OR EXISTS (SELECT 1 FROM coordinator_events e WHERE e."runId"=r.id AND e."userId"=r."userId" AND e.kind='run_dispatch_failed'))
-        ORDER BY r."createdAt", r.id FOR UPDATE OF r SKIP LOCKED`, [userId, deviceId, wasUnavailable]);
+      const { rows } = await lockResumableDispatches(tx, userId, deviceId, wasUnavailable);
       const resumed: string[] = [];
       for (const run of rows) {
         if (factoryDispatchFailureReason(run, run.harness)) continue;
