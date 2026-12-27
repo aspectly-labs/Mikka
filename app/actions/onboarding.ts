@@ -8,7 +8,6 @@ import {
   saveOnboardingProgress, setupChecklistDismissed,
 } from '@/lib/onboarding'
 import { startingProgress, type OnboardingProgress } from '@/lib/onboarding-steps'
-import { SETUP_ITEMS, type SetupChecklist } from '@/lib/setup-checklist'
 
 async function sessionUser() {
   const session = await auth.api.getSession({ headers: await headers() })
@@ -47,16 +46,15 @@ export async function saveOnboardingStep(progress: OnboardingProgress): Promise<
   return saveOnboardingProgress((await sessionUser()).id, progress)
 }
 
-/**
- * The setup checklist on 新建任务: each item's state is read from what exists
- * (a task, a subscription or key, a computer, an app, a teammate), never stored.
- */
+const setupItems = ['task', 'model', 'device', 'app', 'invite'] as const
+type SetupChecklist = { dismissed: boolean; team: boolean; done: Partial<Record<typeof setupItems[number], true>> }
+
+/** Derive completion from live workspace and account data. Only dismissal is stored. */
 export async function setupChecklist(workspaceId: string): Promise<SetupChecklist> {
   const user = await sessionUser()
   const [{ loadWorkspaceContext }, { workspacePool }, { pool }] = await Promise.all([import('@/lib/workspace-access'), import('@/lib/workspace-db'), import('@/lib/db')])
-  const context = await loadWorkspaceContext(workspaceId)
-  const id = context.workspace.id
-  const team = context.workspace.kind === 'team'
+  const { workspace: { id, kind } } = await loadWorkspaceContext(workspaceId)
+  const team = kind === 'team'
   if (await setupChecklistDismissed(user.id, id)) return { dismissed: true, team, done: {} }
   const { rows: [own] } = await pool.query<{ task: boolean; model: boolean; device: boolean; app: boolean }>(`SELECT
       EXISTS (SELECT 1 FROM issues WHERE "userId"=$1 AND "workspaceId"=$2) AS task,
@@ -69,10 +67,10 @@ export async function setupChecklist(workspaceId: string): Promise<SetupChecklis
     const { rows: [row] } = await workspacePool.query<{ invite: boolean }>(`SELECT
         (SELECT count(*) FROM mikka_workspace_members WHERE "workspaceId"=$1 AND status='active') > 1
         OR EXISTS (SELECT 1 FROM mikka_workspace_invitations WHERE "workspaceId"=$1 AND status <> 'revoked') AS invite`, [id])
-    invite = Boolean(row?.invite)
+    invite = row.invite
   }
-  const done = { task: own.task, model: own.model, device: own.device, app: own.app, invite }
-  return { dismissed: false, team, done: Object.fromEntries(SETUP_ITEMS.filter(item => done[item]).map(item => [item, true])) }
+  const done = { ...own, invite }
+  return { dismissed: false, team, done: Object.fromEntries(setupItems.filter(item => done[item]).map(item => [item, true])) }
 }
 
 export async function dismissSetupChecklist(workspaceId: string) {

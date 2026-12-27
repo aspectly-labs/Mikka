@@ -48,7 +48,10 @@ export function createRunGitHubTokenExchange(deps: {
       stage = 'reauthorize'
       const current = await deps.authorize(request)
       if (!current || current.runId !== scope.runId || current.userId !== scope.userId || current.remoteKey !== scope.remoteKey) return denied()
-      await deps.afterIssue?.(current, issued).catch(() => undefined)
+      await deps.afterIssue?.(current, issued).catch(() => {
+        // boundary-fallback: post-issuance bookkeeping is best-effort and must never withhold an already-authorized credential
+        return undefined
+      })
       const cap = now() + MAX_ANSWER_MS
       const expiresAt = deps.naturalExpiry ? issued.expiresAt?.toISOString() ?? null
         : new Date(issued.expiresAt ? Math.min(issued.expiresAt.getTime(), cap) : cap).toISOString()

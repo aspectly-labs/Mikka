@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { pool } from '../lib/db'
 import { drainThreadPullMergeIntents, listThreadPulls, setThreadPullMergeIntent } from '../lib/thread-pulls'
-import { seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { seedAgent, seedIssue, seedWorkRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 const PULL = 'https://github.com/example/one/pull/42'
 
@@ -11,7 +11,7 @@ async function runWithPull() {
   const ws = await seedWorkspace(pool, userId, [{ userId, role: 'admin' }])
   const agent = await seedAgent(pool, userId)
   const issue = await seedIssue(pool, userId, ws.id)
-  const run = await seedRun(pool, { userId, agentId: agent, workspaceId: ws.id, issueId: issue })
+  const run = await seedWorkRun(pool, { userId, agentId: agent, workspaceId: ws.id, issueId: issue })
   await pool.query(
     `INSERT INTO run_publications ("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
      VALUES ($1,$2,$3,$4,$5,'published',$6::jsonb)`,

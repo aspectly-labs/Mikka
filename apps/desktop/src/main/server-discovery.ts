@@ -2,7 +2,7 @@ import { HOSTED_API_HEADERS, meetsMinimumVersion } from '@mikka/protocol/version
 import { remoteBase } from './bundled-policy'
 
 /** The wire version this app sends as `x-mikka-desktop-protocol` (bundled-auth.ts). */
-export const DESKTOP_PROTOCOL = 1
+const DESKTOP_PROTOCOL = 1
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const MAX_BODY = 64 * 1024
 

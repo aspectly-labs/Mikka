@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedUser, seedWorkspace, seedBot } from './support/workspace-admin-db'
+import { dbUrl, seedUser, seedWorkspace, seedBot, seedAgent, seedWorkRun } from './support/workspace-admin-db'
 
 test('session mailbox schema and store', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -32,13 +32,15 @@ test('session mailbox schema and store', { skip: !dbUrl }, async t => {
     assert.match(def('session_mailboxes_latestRunId_fkey'), /REFERENCES agent_runs\(id\) ON DELETE SET NULL/)
   })
 
-  await t.test('a run sends to its coordinator mailbox and a retry is a duplicate', async () => {
+  await t.test('a continuation deduplicates outgoing mail and receives peer mail only while bound to its thread', async () => {
     const owner = await seedUser(pool, 'mailbox-owner')
-    const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
-    const device = randomUUID(), agent = randomUUID(), runId = randomUUID()
+    const peer = await seedUser(pool, 'mailbox-peer')
+    const ws = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: peer, role: 'member' }])
+    const device = randomUUID(), agent = await seedAgent(pool, owner), runId = randomUUID()
     await pool.query(`insert into devices (id,name,"ownerId",kind,enabled) values ($1,'cloud',$2,'cloud',true)`, [device, owner])
-    await pool.query(`insert into agents (id,"userId",harness,name) values ($1,$2,'codex','a')`, [agent, owner])
-    await pool.query(`insert into agent_runs (id,"agentId","userId","deviceId","workspaceId",status,"leaseExpiresAt") values ($1,$2,$3,$4,$5,'running',now()+interval '10 minutes')`, [runId, agent, owner, device, ws.id])
+    const root = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: ws.id })
+    await pool.query(`insert into agent_runs (id,"agentId","userId","deviceId","workspaceId",status,"leaseExpiresAt",thread_id,"continuesRunId")
+      select $1,"agentId","userId",$2,"workspaceId",'running',now()+interval '10 minutes',thread_id,id from agent_runs where id=$3`, [runId, device, root])
     const mailbox = new SessionMailbox(pool, ws.id)
     const sender = await mailbox.run(owner, runId)
     const coordinator = await mailbox.conversation(owner, 'coordinator')
@@ -57,6 +59,18 @@ test('session mailbox schema and store', { skip: !dbUrl }, async t => {
     assert.equal(box.latestRunId, runId)
     const view = await mailbox.ownerView(owner, coordinator.mailboxId)
     assert.equal(view.messages.length, 1)
+
+    const bot = await seedBot(pool, ws.id, peer)
+    const teammate = await mailbox.conversation(peer, 'bot', bot)
+    await pool.query(`insert into resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+      values ('thread',$1,'bot',$2,'{canSteer}')`, [root, bot])
+    const listed = async () => (await mailbox.recipients(teammate)).recipients.some(row => row.id === sender.mailboxId)
+    const deliver = () => mailbox.send(teammate, { to: sender.mailboxId, key: randomUUID(), text: 'Follow up' })
+    assert.ok(await listed())
+    assert.ok((await deliver()).queued)
+    await pool.query('update agent_runs set thread_id=null where id=$1', [runId])
+    assert.equal(await listed(), false, 'an unbound attempt cannot inherit access from a continuation pointer')
+    await assert.rejects(deliver(), /Recipient unavailable/)
   })
   await t.test('Bot envelope and notification commit together; retries and ACK do not create another wake', async () => {
     const owner = await seedUser(pool, 'mailbox-notification')

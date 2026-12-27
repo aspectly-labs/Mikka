@@ -19,26 +19,24 @@ import { authorizedThread } from './threads'
  * Drive for Agents and Bots (decision 2026-11-19-2200 §4): one shared folder
  * per scope. `workspace` is the existing `team-workspace` scope.
  */
-export const INTEROP_DRIVE_SCOPES = ['bot', 'thread', 'environment', 'workspace'] as const
+const INTEROP_DRIVE_SCOPES = ['bot', 'thread', 'environment', 'workspace'] as const
 export type InteropDriveScope = typeof INTEROP_DRIVE_SCOPES[number]
 
 /** Read and write bounds for a tool or API call; larger files stay a human Drive surface. */
-export const INTEROP_DRIVE_READ_LIMIT = 1024 * 1024
-export const INTEROP_DRIVE_WRITE_LIMIT = 4 * 1024 * 1024
+const INTEROP_DRIVE_READ_LIMIT = 1024 * 1024
+const INTEROP_DRIVE_WRITE_LIMIT = 4 * 1024 * 1024
 /** The volume a scope's first write creates when it has none. */
-export const DEFAULT_SCOPE_VOLUME = 'Shared'
+const DEFAULT_SCOPE_VOLUME = 'Shared'
 
 const uuid = z.uuid()
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
-export type DriveTarget = {
+type DriveTarget = {
   /** What a caller named, echoed back. */
   scope: InteropDriveScope
   /** The stored scope and its id; a thread is always its root run. */
   driveScope: DriveScope
   scopeId: string
-  /** Public reference only. Volume ownership and daemon mirror paths keep their original keys. */
-  threadId?: string
   workspaceId: string
   /** The storage namespace that owns the volumes and their bytes. */
   storageOwner: string
@@ -61,7 +59,7 @@ async function memberWorkspace(principal: InteropPrincipal) {
  * Every refusal is `interop_not_found`, so ids of other people and tenants
  * cannot be probed.
  */
-export async function resolveDriveTarget(principal: InteropPrincipal, input: { scope: string; scopeId?: string }, access: 'read' | 'write'): Promise<DriveTarget> {
+async function resolveDriveTarget(principal: InteropPrincipal, input: { scope: string; scopeId?: string }, access: 'read' | 'write'): Promise<DriveTarget> {
   const scope = z.enum(INTEROP_DRIVE_SCOPES).safeParse(input.scope)
   if (!scope.success) throw new InteropError('interop_invalid_request', { cause: scope.error })
   const action = access === 'read' ? 'canReadContent' : 'canSteer'
@@ -93,8 +91,7 @@ export async function resolveDriveTarget(principal: InteropPrincipal, input: { s
     }
     case 'thread': {
       const { chain } = await authorizedThread(principal, input.scopeId ?? '', action)
-      return { scope: 'thread', driveScope: 'thread', scopeId: chain.rootRunId, threadId: chain.threadId,
-        workspaceId, storageOwner: agentDriveOwner(workspaceId, 'thread', chain.rootRunId) }
+      return { scope: 'thread', driveScope: 'thread', scopeId: chain.rootRunId, workspaceId, storageOwner: agentDriveOwner(workspaceId, 'thread', chain.rootRunId) }
     }
   }
 }
@@ -135,7 +132,7 @@ export async function listInteropDrive(principal: InteropPrincipal, input: { sco
         .map(entry => ({ path: entry.path, sizeBytes: entry.sizeBytes, sha256: entry.sha256 })) }
   }
   return {
-    scope: target.scope, scopeId: target.threadId ?? target.scopeId, volume,
+    scope: target.scope, scopeId: target.scopeId, volume,
     volumes: volumes.map(row => ({ id: row.id, name: row.name, headDigest: row.headDigest, entryCount: row.entryCount, totalBytes: row.totalBytes, updatedAt: row.updatedAt.toISOString() })),
   }
 }
@@ -167,11 +164,11 @@ export async function readInteropDriveFile(principal: InteropPrincipal, input: {
   if (!blob) denied()
   const bytes = blob.inlineContent ?? await readAll(await readDriveBlobObject(target.storageOwner, entry.sha256, signal ?? new AbortController().signal), INTEROP_DRIVE_READ_LIMIT)
   const encoding = input.encoding ?? 'utf8'
-  return { scope: target.scope, scopeId: target.threadId ?? target.scopeId, volumeId: volume.id, path: entry.path, sha256: entry.sha256, sizeBytes: entry.sizeBytes,
+  return { scope: target.scope, scopeId: target.scopeId, volumeId: volume.id, path: entry.path, sha256: entry.sha256, sizeBytes: entry.sizeBytes,
     headDigest: version.digest, encoding, content: Buffer.from(bytes).toString(encoding) }
 }
 
-export const interopDriveWriteInput = z.object({
+const interopDriveWriteInput = z.object({
   scope: z.enum(INTEROP_DRIVE_SCOPES),
   scopeId: z.string().max(64).optional(),
   volumeId: z.string().refine(isVolumeId).optional(),
@@ -228,7 +225,7 @@ export async function writeInteropDriveFile(principal: InteropPrincipal, raw: un
     const result = await applyDriveWrite(pool, { ownerId: target.storageOwner, volumeId: volume.id, driveScope: target.driveScope },
       { ownerId: target.storageOwner, authorName, threadId: target.driveScope === 'thread' ? target.scopeId : null },
       { expectedDigest: input.expectedDigest, mutationId: input.mutationId, changes })
-    return { scope: target.scope, scopeId: target.threadId ?? target.scopeId, volumeId: volume.id, headVersionId: result.headVersionId, headDigest: result.headDigest, replayed: result.replayed }
+    return { scope: target.scope, scopeId: target.scopeId, volumeId: volume.id, headVersionId: result.headVersionId, headDigest: result.headDigest, replayed: result.replayed }
   } catch (error) {
     if (error instanceof WorkspaceStorageError)
       throw new InteropError('interop_drive_unavailable', { detail: error.code === 'storageFull' ? 'storage_full' : 'daily_quota_exceeded', cause: error })

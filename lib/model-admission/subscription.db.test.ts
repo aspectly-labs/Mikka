@@ -6,6 +6,7 @@ import test from 'node:test'
 import { streamText } from 'ai'
 import { Pool } from 'pg'
 import { observePoolCommits } from '../db/commit-effects'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { dbUrl, seedBot, seedTeam, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { SubscriptionRepository } from '../subscription-repository'
 import { SubscriptionService } from '../subscription-service'
@@ -16,6 +17,7 @@ import { modelAdmissionRevision, subscriptionModelRoute } from './contract'
 // Real policy/membership/ledger PG, actual SDK parser and loopback HTTP. The
 // private worker boundary is a fixture; this does not claim live SaaS or Go execution.
 test('managed subscription routes authorize the existing service and native HTTP boundaries', { skip: !dbUrl }, async t => {
+  await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: dbUrl, max: 6 })
   observePoolCommits(pool)
   const { ModelAdmissionStore } = await import('./store')

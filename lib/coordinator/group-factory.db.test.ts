@@ -124,10 +124,25 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     const artifactId=randomUUID()
     await client.query('INSERT INTO artifacts(id,"runId","issueId","userId") VALUES($1,$2,$3,\'requester\')',[artifactId,refs[0].runId,refs[0].issueId])
     await client.query('INSERT INTO artifact_versions("artifactId",version) VALUES($1,1)',[artifactId])
+    // Factory finished while the worker was interrupted before saving the silent acknowledgement.
+    const replay = async () => {
+      await client.query('UPDATE group_task_receipts SET result=NULL WHERE "messageId"=$1',[follow.messageId])
+      assert.deepEqual(await delegateGroupTask(client,silent,adapters),silentReceipt)
+      assert.equal(epochUpdates,1);assert.equal(dispatches,2)
+    }
+    await replay()
+    allowed=false
+    assert.equal(await reconcileGroupTaskReports(conversationId,{pool,authorize:adapters.authorize}),0)
+    allowed=true
+    assert.deepEqual(await groupsWithPendingTaskReports(client),[conversationId])
     assert.equal(await reconcileGroupTaskReports(conversationId,{pool,authorize:adapters.authorize}),1)
     assert.equal(await reconcileGroupTaskReports(conversationId,{pool,authorize:adapters.authorize}),0)
-    const reports=(await client.query(`SELECT "authorId",body FROM conversation_messages WHERE "authorType"='bot'`)).rows
+    await replay()
+    assert.deepEqual(await groupsWithPendingTaskReports(client),[])
+    const reports=(await client.query(`SELECT "conversationId","replyToId","authorId",body FROM conversation_messages WHERE "authorType"='bot'`)).rows
     assert.equal(reports.length,1);assert.equal(reports[0].authorId,reporter);assert.match(reports[0].body,/观察结果/);assert.ok(reports[0].body.includes(`artifact=${artifactId}`))
+    assert.equal(reports[0].conversationId,conversationId)
+    assert.equal(reports[0].replyToId,follow.messageId)
     const terminalTrace=await trace(follow.messageId)
     const terminal=groupTraceObservation('silent-delegation',terminalTrace,null)
     assert.equal(terminal.published,1);assert.equal(terminal.delegationCompleted,true);assert.ok(terminal.endToEndLatencyMs!==null)

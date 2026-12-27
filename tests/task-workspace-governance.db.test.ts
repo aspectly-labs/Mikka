@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test, { mock } from 'node:test'
 import { Pool } from 'pg'
+import { seedWorkRun } from './support/workspace-admin-db'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { orderMigrations } from '../scripts/migration-order.mjs'
@@ -106,9 +107,8 @@ test('workspace ownership: real split-database migration, ACL, immutable provena
 
     await t.test('the conversation directory uses authoritative split-workspace membership and the original PAT binding', async () => {
       const { conversationDirectory } = await import('../lib/conversation-directory')
-      const ownRun = randomUUID()
-      await app.query(`INSERT INTO agent_runs(id,"userId","workspaceId","agentId",title,"titleSource",status)
-        VALUES ($1,$2,$3,$4,'Directory governance fixture','manual','succeeded')`, [ownRun, member, alpha, agent])
+      const ownRun = await seedWorkRun(app, { userId: member, workspaceId: alpha, agentId: agent })
+      await app.query(`UPDATE agent_runs SET title='Directory governance fixture',"titleSource"='manual' WHERE id=$1`, [ownRun])
       const input = { search: 'Directory governance fixture' }
       const ids = async (reader: Parameters<typeof conversationDirectory>[1], workspaceId: string) =>
         (await conversationDirectory(app, reader, workspaceId, input)).items.map(row => row.id)

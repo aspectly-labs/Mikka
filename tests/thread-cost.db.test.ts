@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedAgent, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 
 test('thread cost ledger read', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -16,13 +16,16 @@ test('thread cost ledger read', { skip: !dbUrl }, async t => {
   const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: teammate, role: 'member' }])
   const other = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const agent = await seedAgent(pool, owner)
-  const root = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
-  const next = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
-  const last = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
+  const threadId = randomUUID()
+  await pool.query('INSERT INTO threads(id,workspace_id,owner_id) VALUES ($1,$2,$3)', [threadId, workspace.id, owner])
+  const work = { userId: owner, agentId: agent, workspaceId: workspace.id, threadId }
+  const root = await seedRun(pool, work)
+  const next = await seedRun(pool, work)
+  const last = await seedRun(pool, work)
   await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=now()+interval \'1 second\' WHERE id=$1', [next, root])
   await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=now()+interval \'2 seconds\' WHERE id=$1', [last, next])
   const teammateAgent = await seedAgent(pool, teammate)
-  const foreign = await seedRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: workspace.id })
+  const foreign = await seedWorkRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: workspace.id })
 
   let chunk = 0
   // Machine prepayments carry machineChunkId's id format; model receipts do not.
@@ -32,8 +35,8 @@ test('thread cost ledger read', { skip: !dbUrl }, async t => {
   const receipt = (run: string, model: string, state: string, cost: number | null, source: string | null, tokens = [0, 0],
     platform: number | null = credit(state, cost, source) ? 0 : null) =>
     pool.query(`INSERT INTO hosted_usage (id,"workspaceId",model,state,"costMicroUsd","billingSource","usageRunId","usageThreadId","inputTokens","outputTokens","platformMicroUsd")
-      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)`, [model.startsWith('machine/') && source === null ? `machine:${run}:${randomUUID()}:${chunk++}` : randomUUID(),
-      workspace.id, model, state, cost, source, run, root, tokens[0], tokens[1], platform])
+      VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT thread_id FROM agent_runs WHERE id=$7),$8,$9,$10)`, [model.startsWith('machine/') && source === null ? `machine:${run}:${randomUUID()}:${chunk++}` : randomUUID(),
+      workspace.id, model, state, cost, source, run, tokens[0], tokens[1], platform])
   await receipt(root, 'claude-sonnet', 'settled', 1_200, 'credits', [1000, 200]) // purchased credit: charged
   await receipt(root, 'claude-haiku', 'settled', 4_000, 'credits', [10, 10], 4_000) // a free-message turn: the platform paid it all
   await receipt(next, 'claude-haiku', 'settled', 3_000, 'credits', [20, 20], 1_000) // legacy free credit paid part, purchased the rest
@@ -63,7 +66,7 @@ test('thread cost ledger read', { skip: !dbUrl }, async t => {
   await t.test('the owner reads both columns over every run of the chain', async () => {
     const cost = await readThreadCost(pool, { ownerId: owner, workspaceId: workspace.id, runId: next, groupBy: 'thread' })
     assert.ok(cost)
-    assert.equal(cost.threadId, root)
+    assert.equal(cost.threadId, threadId)
     assert.deepEqual(cost.totals.credits, { microUsd: 1_200 + 800 + 2_000 + 50 + 8_334 + 12_500, unpricedReceipts: 3 })
     assert.deepEqual(cost.totals.included, { microUsd: 600, unpricedReceipts: 1,
       bySource: { api_key: { microUsd: 600, unpricedReceipts: 0 }, subscription: { microUsd: 0, unpricedReceipts: 1 } } })
@@ -74,7 +77,7 @@ test('thread cost ledger read', { skip: !dbUrl }, async t => {
   })
 
   await t.test('a free-message turn is covered, purchased credit is charged, unrecorded funding is unknown', async () => {
-    const solo = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
+    const solo = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
     await receipt(solo, 'claude-haiku', 'settled', 4_000, 'credits', [10, 10], 4_000)
     await receipt(solo, 'claude-haiku', 'settled', 1_500, 'credits', [10, 10], 0)
     await receipt(solo, 'claude-haiku', 'settled', 700, 'credits', [10, 10], null)
@@ -134,6 +137,7 @@ test('thread cost ledger read', { skip: !dbUrl }, async t => {
     const issue = await seedIssue(pool, owner, workspace.id)
     // Chain edges require parent.issueId IS NOT DISTINCT FROM child.issueId —
     // the issue links the whole chain, not just the run the summary opens on.
+    await pool.query('UPDATE threads SET issue_id=$2 WHERE id=$1', [threadId, issue])
     await pool.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[root, next, last], issue])
     const as = <T>(user: string, work: () => Promise<T>) => withActivitySession(user, work, workspace.id) as Promise<T>
     const summary = await as(owner, () => getThreadSummary(issue, root))

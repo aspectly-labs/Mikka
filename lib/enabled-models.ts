@@ -8,7 +8,7 @@ import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 
 /** `manageWorkspaceKeys`: an admin of a team workspace, who also lists and changes the workspace's own keys (decision 2026-11-27-1740). */
 type Scope = { ownerId: string; workspaceId: string; manageWorkspaceKeys?: boolean }
-export type ModelSourceKind = 'subscription' | 'api_key' | 'hosted'
+type ModelSourceKind = 'subscription' | 'api_key' | 'hosted'
 export interface EnabledModelsSource {
   id: string; kind: ModelSourceKind
   /** `known`: Mikka's LiteLLM catalogue has the model (lib/model-known.ts); a listed model it lacks is added by its own id. */

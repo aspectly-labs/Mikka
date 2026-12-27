@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
-import { publishedActions, publishedReadActions, readRendererActions, readRpcActions, rendererActionContract, rendererActionName } from './renderer-actions.mjs'
+import { cacheReadActions, publishedActions, publishedReadActions, readRendererActions, readRpcActions, rendererActionContract, rendererActionName } from './renderer-actions.mjs'
 
 const rendererBuild = 'a'.repeat(64)
 
@@ -35,7 +35,15 @@ test('builds the release action contract from compiler inventory', () => {
   assert.deepEqual([...publishedActions(inventory)], ['issues.pollIssue', 'task-runs.syncThreadList'])
 })
 
-test('owns the six measured read actions as renderer wire contract', () => {
+test('historical cache inventories remain readable without certifying a current renderer', () => {
+  const usedActions = ['coordinator.syncCoordinatorChat', 'issues.syncIssueList', 'task-runs.syncThreadList',
+    'issues.pollIssue', 'issues.pollIssueActivityPage', 'issues.loadEarlierIssueActivity']
+  const manifest = { version: 1, target: 'web', usedActions }
+  assert.deepEqual(publishedActions(manifest), new Set(Object.values(cacheReadActions)))
+  assert.throws(() => publishedReadActions(manifest), /Every required renderer read/)
+})
+
+test('requires all six current renderer reads', () => {
   const manifest = {
     version: 1,
     target: 'web',
@@ -46,7 +54,7 @@ test('owns the six measured read actions as renderer wire contract', () => {
     version: 1,
     target: 'web',
     usedActions: Object.values(readRpcActions).slice(1),
-  }), /Every measured read/)
+  }), /Every required renderer read/)
   assert.throws(() => publishedReadActions({
     version: 1,
     target: 'web',
