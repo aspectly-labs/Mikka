@@ -4,7 +4,7 @@ import { pool } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { tokenWorkspace } from '@/lib/tokens/principal'
-import type { EnterprisePrincipal } from '@/lib/enterprise/principal'
+import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import type { ResourceAction, ResourceKind } from '@/lib/resource-access/contract'
 import { InteropError } from './errors'
 
@@ -47,9 +47,14 @@ export function principalSubject(principal: InteropPrincipal): { kind: 'bot' | '
 }
 
 /** A reader for the existing task-workspace admission, pinned to the principal's tenant. */
-export function principalReader(principal: InteropPrincipal): { id: string; [tokenWorkspace]: string } | null {
+export function principalReader(principal: InteropPrincipal): { id: string; [tokenWorkspace]: string; [enterprisePrincipal]?: EnterprisePrincipal } | null {
   const owner = principalOwner(principal)
-  return owner ? { id: owner, [tokenWorkspace]: principal.workspaceId } : null
+  if (!owner) return null
+  return {
+    id: owner,
+    [tokenWorkspace]: principal.workspaceId,
+    ...(principal.kind === 'account' && principal.enterprise ? { [enterprisePrincipal]: principal.enterprise } : {}),
+  }
 }
 
 /**

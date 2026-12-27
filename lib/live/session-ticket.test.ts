@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { deviceGatewayTicket } from '../device-gateway-ticket'
+import { deviceGatewayTicket } from '@mikka/protocol/device-gateway'
 import { readSessionLiveTicket, sessionLiveTicket } from './session-ticket'
 
 const channel = 'a'.repeat(64)

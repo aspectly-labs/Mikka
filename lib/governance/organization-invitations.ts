@@ -9,6 +9,7 @@ import { pool } from '@/lib/db'
 import { workspaceDb } from '@/lib/workspace-db'
 import type { WorkspaceTransaction } from '@/lib/workspace-access'
 import { enqueueOrganizationAudit } from './audit'
+import { enqueueOrganizationSeatSync } from './member-outbox'
 import { GovernanceError } from './errors'
 import { assertOrganizationAccountWritable } from './organization-ownership'
 import { assertActiveHumanAdmission } from './entitlements'
@@ -99,7 +100,7 @@ export async function listReceivedOrganizationInvitations(user: { id: string; em
 }
 
 export type OrganizationInvitationOutcome =
-  | { email: string; created: true; id: string; path: string }
+  | { email: string; created: true; id: string; path: string; expiresAt: string }
   | { email: string; created: false; reason: 'duplicate' | 'alreadyMember' | 'pending' }
 
 function invitationInput(input: unknown) {
@@ -198,7 +199,7 @@ export async function issueOrganizationInvitations(organizationId: string, actor
         organizationId, actorId, action: 'organization.member_invited', targetId: id,
         metadata: { role, status: 'pending', count: scopes.length },
       })
-      outcomes.push({ email, created: true, id, path: '/organization-invite/' + token })
+      outcomes.push({ email, created: true, id, path: '/organization-invite/' + token, expiresAt: expiresAt.toISOString() })
     }
     return { outcomes }
   })
@@ -307,6 +308,7 @@ export async function acceptOrganizationInvitation(input: unknown, user: { id: s
       targetId: invitation.id, metadata: { role: invitation.role, status: 'accepted', count: scopes.length },
     })
     const scopedWorkspaceIds = [...new Set(scopes.map(scope => scope.workspaceId))]
+    await enqueueOrganizationSeatSync(tx, candidate.organizationId, user.id, scopedWorkspaceIds)
     return { organizationId: candidate.organizationId, joined: true, role: invitation.role, scopedWorkspaceIds,
       ...(scopes.length ? { teamIds: scopes.map(scope => scope.teamId) } : {}) }
   }).then(async ({ scopedWorkspaceIds, ...accepted }) => {

@@ -27,6 +27,9 @@ mock.module('@/lib/model-api-keys', { namedExports: {
   setApiKeyAfterQuota: async () => {},
   setApiKeyWebSearch: async (_pool: unknown, owner: string, on: boolean) => { calls.push({ name: 'webSearch', owner, options: on }) },
   apiKeyOwnerOf: async (_pool: unknown, id: string) => id === workspaceKeyId ? { ownerId: null, workspaceId: team.id } : id === ownKeyId ? { ownerId: 'alice', workspaceId: null } : null,
+  checkBaseUrl: (url: string) => url,
+  detectApiKeyProtocol: async () => ({ protocol: 'openai', models: [] }),
+  verifyApiKey: async () => ({ ok: true, models: [] }),
   listApiKeys: async (_pool: unknown, _owner: string, workspace: unknown, options: { admin?: boolean }) => { calls.push({ name: 'list', owner: workspace, options }); return { keys: [], canShare: options.admin === true, apiKeyAfterQuota: true } },
   usableApiKeys: async () => [{ id: workspaceKeyId, ownerId: team.id, mine: false, workspace: true }, { id: ownKeyId, ownerId: 'alice', mine: true, workspace: false }],
 } })

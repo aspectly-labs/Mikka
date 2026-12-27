@@ -41,6 +41,9 @@ async function bridge(call:ApprovalCall) {
       await (await import('../../workflows/coordinator/agent-kit-steps')).afterAgentTool(c.ownerId,c.botId,c.executionId,c.callId,c.name,failed?'error':toolOutcome(output))
     }
   },
+  async recover(c,record,signal) {
+    return (await import('./approval-recovery')).recoverEveApprovedWrite(c,record,signal)
+  },
   async run(c,review,signal){
     const output=await run(c,review,signal)
     const {maskDeep,credentialMasker}=await import('../secrets/mask')

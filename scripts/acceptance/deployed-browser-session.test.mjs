@@ -12,7 +12,7 @@ const teamProof = Object.freeze({
   teamWorkspaceHash: 'd'.repeat(64),
   teamAdminMembershipVerified: true,
   teamSelectionBasis: 'unique-active-admin-identity-match',
-  teamOwnerAttribution: 'AGENTS.md-and-owner-comment-1504-6691409495',
+  teamOwnerAttribution: 'configured-fixture-admin-digest',
 })
 const proof = Object.freeze({
   targetMode: 'deployed-target', applicationSha: 'a'.repeat(40), driverRevision: 'b'.repeat(40),
@@ -246,7 +246,9 @@ const teamId = '10000000-0000-4000-8000-000000000001'
 const personalId = '10000000-0000-4000-8000-000000000002'
 const otherTeamId = '10000000-0000-4000-8000-000000000003'
 // Public canonical identity from Owner comment #1504/6691409495; not a smoke credential.
-const policyAdminEmail = 'alex@acme.aspectlylabs.com'
+// The fixture-team (staging) path; the temporary-team path is covered in team-workspace.test.mjs.
+const policyAdminEmail = 'fixture-admin@example.invalid'
+process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update(policyAdminEmail).digest('hex')
 function teamContext(options = {}) {
   const calls = [], drained = [], disposed = []
   const state = { selected: false }
@@ -311,7 +313,7 @@ test('browser adapter reads every candidate admin scope then uses one normal con
       teamWorkspaceHash: createHash('sha256').update('team-workspace\0' + teamId).digest('hex'),
       teamAdminMembershipVerified: true,
       teamSelectionBasis: 'unique-active-admin-identity-match',
-      teamOwnerAttribution: 'AGENTS.md-and-owner-comment-1504-6691409495',
+      teamOwnerAttribution: 'configured-fixture-admin-digest',
     })
     assert.deepEqual(f.calls.map(call => [call.method, new URL(call.url).pathname]), [
       ['GET', '/mikka/api/workspace'], ['GET', '/mikka/api/workspace'],

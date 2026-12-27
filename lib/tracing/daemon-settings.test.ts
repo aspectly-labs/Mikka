@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { ROOT_CONTEXT, TraceFlags, defaultTextMapGetter } from '@opentelemetry/api'
 import { W3CTraceContextPropagator } from '@opentelemetry/core'
 import { InMemorySpanExporter, SamplingDecision, TraceIdRatioBasedSampler } from '@opentelemetry/sdk-trace-base'
-import { deviceRegistered } from '../../packages/protocol/src/device'
+import { deviceRegistered } from '@mikka/protocol/device'
 import { daemonTraceSettings } from './config'
 import { createTracerProvider } from './node'
 

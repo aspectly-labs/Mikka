@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
-import { verifyPromotedWeb, verifyDesktopPromotedWeb, readServingPromotion, readProductionVersion, promotionTrigger } from './cloudflare-promoted-web.mjs'
+import { verifyPromotedWeb, verifyDesktopPromotedWeb, readOwnerPipelinePromotion, readServingPromotion, readProductionVersion, promotionTrigger } from './cloudflare-promoted-web.mjs'
 
 const digest = value => createHash('sha256').update(value).digest('hex')
 const product = 'abc1234'.padEnd(40, '5'), overlay = 'c'.repeat(40), releasePin = 'abc1234-902-1'
@@ -72,7 +72,7 @@ function fixture(change = {}) {
     assert.equal(u.origin, 'https://app.aspectlylabs.com')
     if (u.pathname === '/mikka/api/version') return Response.json({ build: product, overlaySha: overlay, ...change.version }, {
       headers: { 'cf-ray': 'edge', 'x-mikka-gateway-version-sha256': record.gatewayVersionSha256, ...change.headers } })
-    assert.equal(u.pathname, '/mikka/en/sign-in')
+    assert.equal(u.pathname, '/mikka/sign-in')
     return new Response(change.shell ?? '<script type="module" src="/mikka/assets/entry-123.js?dpl=' + releasePin + '"></script>')
   }
   const options = { env, event: change.event, fetchImpl, now: () => verified + (change.elapsed ?? 3600000) }
@@ -462,7 +462,7 @@ function pipelineFixture(change = {}) {
         headers: { 'cf-ray': 'edge', 'x-mikka-gateway-version-sha256': 'e'.repeat(64), ...change.headers },
       })
     }
-    assert.equal(u.pathname, '/mikka/en/sign-in')
+    assert.equal(u.pathname, '/mikka/sign-in')
     return new Response(change.shell ?? '<script type="module" src="/mikka/assets/entry-123.js?dpl=' + releasePin + '"></script>')
   }
   return {
@@ -470,6 +470,7 @@ function pipelineFixture(change = {}) {
     trigger: consumer => promotionTrigger(consumer, { env: { ...env, CLOUDFLARE_RECEIPT: '' }, event, fetchImpl }),
     desktopVerify: () => verifyDesktopPromotedWeb({ env, event, fetchImpl, wait: change.wait }),
     runtimeVerify: () => verifyPromotedWeb({ env, event, fetchImpl }),
+    ownerPromotion: () => readOwnerPipelinePromotion('pipeline:101:1', { token: env.GITHUB_TOKEN, fetchImpl }),
     observe: () => readServingPromotion('pipeline:101:1', { token: env.GITHUB_TOKEN, fetchImpl }),
   }
 }
@@ -648,6 +649,12 @@ test('a paused production keeps Desktop manual: an owner pipeline-promote dispat
   const promoted = { deployRun: { event: 'workflow_dispatch', actor: owner, triggering_actor: owner }, jobs: manualJobs('skipped') }
   const byHand = { env: { GITHUB_EVENT_NAME: 'workflow_dispatch' }, consumerRun: { event: 'workflow_dispatch', actor: owner, triggering_actor: owner } }
 
+  const receipt = await pipelineFixture(promoted).ownerPromotion()
+  assert.equal(receipt.gatewayVersionSha256, 'e'.repeat(64))
+  assert.equal(receipt.releasePin, releasePin)
+  await assert.rejects(pipelineFixture().ownerPromotion(), /pipelineRun/)
+  await assert.rejects(pipelineFixture({ ...promoted, artifact: { expired: true } }).ownerPromotion(), /pipelineArtifact/)
+  await assert.rejects(pipelineFixture({ ...promoted, deployRun: { ...promoted.deployRun, triggering_actor: { id: 7, login: 'outsider' } } }).ownerPromotion(), /pipelineRun/)
   // The finished manual promotion does not trigger a Desktop release.
   const trigger = await pipelineFixture(promoted).trigger('.github/workflows/desktop-release.yml')
   assert.equal(trigger.ready, false)
@@ -742,4 +749,24 @@ test('a hand-dispatched Desktop accepts any listed promoter on evidence, and nob
     [by(devin, devin, { GITHUB_WORKFLOW_SHA: 'c'.repeat(40) }), 'runIdentity'],
     [by(devin, devin, { GITHUB_REF: 'refs/heads/feature' }), 'dispatch'],
   ]) await assert.rejects(pipelineFixture(change).desktopVerify(), new RegExp(code), JSON.stringify(change.env ?? change.consumerRun))
+})
+
+test('a promoter\'s one-button release chains Desktop by itself; the release bot and unlisted actors never do', async () => {
+  const devin = { id: 158243242, login: 'devin-ai-integration[bot]' }
+  const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
+  const released = pipelineFixture({ deployRun: { actor: devin, triggering_actor: devin }, consumerRun: { actor: devin, triggering_actor: devin } })
+  assert.equal((await released.trigger(released.desktop)).ready, true)
+  assert.deepEqual(await released.desktopVerify(), { product: released.head, releasePin, overlay })
+  for (const actor of [releaseBot, { id: 41898282, login: 'github-actions[bot]' }, { id: 158243242, login: 'renamed' }]) {
+    const f = pipelineFixture({ deployRun: { actor, triggering_actor: actor }, consumerRun: { actor, triggering_actor: actor } })
+    await assert.rejects(f.trigger(f.desktop), /pipelineRun/, actor.login)
+    await assert.rejects(f.desktopVerify(), /pipelineRun/, actor.login)
+  }
+  // A promoter the private policy no longer lists is refused, even though the committed copy still lists them.
+  const delisted = pipelineFixture({ deployRun: { actor: devin, triggering_actor: devin }, consumerRun: { actor: devin, triggering_actor: devin },
+    env: { MIKKA_RELEASE_POLICY: JSON.stringify({ promoters: [{ id: 183887963, login: 'alexj11324' }] }) } })
+  await assert.rejects(delisted.desktopVerify(), /pipelineRun/)
+  // A re-run by someone else is not the promoter's release.
+  const rerun = pipelineFixture({ deployRun: { actor: devin, triggering_actor: { id: 7, login: 'outsider' } } })
+  await assert.rejects(rerun.desktopVerify(), /pipelineRun/)
 })

@@ -12,6 +12,7 @@ import type { IssueReader } from '../../issue-visibility'
 import { enterprisePrincipal } from '../../enterprise/principal'
 import { tokenWorkspace } from '../../tokens/principal'
 import { UNFINISHED_RUN_STATUSES } from '../../agent-run-statuses'
+import { currentTaskThreadRunSql } from '../../task-thread-run'
 import { secretMaskerFor } from '../../secrets/runtime'
 import { maskDeep, type Masker } from '../../secrets/mask'
 import type { ReviewActor, ReviewScope } from '../diff/authority'
@@ -56,7 +57,7 @@ export async function taskReviewSummaries(reader: IssueReader, taskIds: readonly
     coalesce(m.state='ended' AND m."sandboxId" IS NULL,false) AS reclaimed,coalesce(c.candidates,'[]'::jsonb) AS candidates
     FROM issues i JOIN LATERAL (
       SELECT r.* FROM agent_runs r JOIN agents a ON a.id=r."agentId" WHERE r."issueId"=i.id AND r."userId"=i."userId"
-        AND r.kind<>'group_chat' AND NOT EXISTS(SELECT 1 FROM factory_attempts a WHERE a."runId"=r.id AND a.stage IN ('review','verify','monitor'))
+        AND ${currentTaskThreadRunSql}
       ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1
     ) r ON true LEFT JOIN LATERAL (
       SELECT (array_agg("repoId"))[1] AS "repoId",(array_agg("workspaceId"))[1] AS "workspaceId",

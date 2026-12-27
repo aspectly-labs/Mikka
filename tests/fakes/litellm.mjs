@@ -144,7 +144,7 @@ export function createLiteLlmRoutes({ basePath = '/litellm', apiKey = FAKE_LITEL
     if (request.method !== 'POST' || !protocol) return error('fixture_unmatched_route', 404)
     try {
       const body = await readJson(request)
-      const alias = typeof body.model === 'string' ? body.model.replace(/^openai\/(?:chat_completions\/)?/, '').replace(/^mikka-credits\//, '') : null
+      const alias = typeof body.model === 'string' ? body.model.replace(/^mikka-credits\//, '').replace(/^(?:anthropic|gemini|openai)\/(?:chat_completions\/)?/, '') : null
       if (!FAKE_MODELS.includes(alias)) return error('fixture_unknown_model', 422)
       if (body.api_key !== undefined && body.api_key !== FAKE_MODEL_KEY) return error('fixture_non_synthetic_provider_key', 401)
       const id = `fake-litellm-${randomUUID()}`

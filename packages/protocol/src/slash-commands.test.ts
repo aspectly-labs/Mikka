@@ -101,13 +101,125 @@ describe('slash-commands protocol contract', () => {
     expect(codex.map(c => c.name)).toEqual([...CODEX_CURATED_COMMANDS.map(c => c.name), 'deploy-check'])
     expect(codex.find(c => c.name === 'deploy-check')).toMatchObject({ _meta: { source: 'skill' } })
 
+    expect(EVE_AVAILABLE_COMMANDS.map(c => c.name)).toEqual(['compact'])
     const eve = normalizeEveCommands([{ name: 'daily-brief', description: 'Summarize inbox' }])
-    expect(eve.map(c => c.name)).toEqual([...EVE_AVAILABLE_COMMANDS.map(c => c.name), 'daily-brief'])
-    expect(eve.find(c => c.name === 'memory')).toMatchObject({ _meta: { source: 'eve' } })
+    expect(eve.map(c => c.name)).toEqual(['compact', 'daily-brief'])
+    expect(eve.find(c => c.name === 'compact')).toMatchObject({ _meta: { source: 'eve' } })
+    for (const removed of ['clear', 'schedules', 'memory', 'subagents', 'web-search', 'dispatch']) {
+      expect(eve.find(c => c.name === removed)).toBeUndefined()
+    }
+  })
+
+  it('gates model control commands by active model+route capabilities and fails closed when absent', () => {
+    // Claude model capabilities: reasoning only; no fast / ultrafast / pro
+    const claudeHost = mikkaHostCommands({
+      threadSurface: 'coding',
+      modelCapabilities: { efforts: ['low', 'medium', 'high'], speedModes: [], pro: false },
+    })
+    const claudeNames = claudeHost.map(c => c.name)
+    expect(claudeNames).toContain('model')
+    expect(claudeNames).toContain('reasoning')
+    expect(claudeNames).not.toContain('fast')
+    expect(claudeNames).not.toContain('ultrafast')
+    expect(claudeNames).not.toContain('pro')
+    expect(claudeHost.find(c => c.name === 'model')?._meta.aliases).toEqual(['models'])
+    expect(claudeHost.find(c => c.name === 'reasoning')?._meta.aliases).toEqual(['effort'])
+
+    // Codex 6.2 Sol subscription: reasoning + fast + ultrafast; no pro
+    const codexSubHost = mikkaHostCommands({
+      threadSurface: 'coding',
+      modelCapabilities: {
+        efforts: ['low', 'medium', 'high', 'xhigh'],
+        speedModes: ['fast', 'ultrafast'],
+        pro: false,
+      },
+    })
+    const codexSubNames = codexSubHost.map(c => c.name)
+    expect(codexSubNames).toContain('model')
+    expect(codexSubNames).toContain('reasoning')
+    expect(codexSubNames).toContain('fast')
+    expect(codexSubNames).toContain('ultrafast')
+    expect(codexSubNames).not.toContain('pro')
+
+    // OpenAI API key / Mikka Credits on Pro-capable model: reasoning + fast + ultrafast + pro
+    const proHost = mikkaHostCommands({
+      threadSurface: 'bot',
+      modelCapabilities: {
+        efforts: ['medium', 'high'],
+        speedModes: ['fast', 'ultrafast'],
+        pro: true,
+      },
+    })
+    const proNames = proHost.map(c => c.name)
+    expect(proNames).toContain('model')
+    expect(proNames).toContain('reasoning')
+    expect(proNames).toContain('fast')
+    expect(proNames).toContain('ultrafast')
+    expect(proNames).toContain('pro')
+
+    // Omitted, null, or empty capabilities: fail closed (never advertise gated model controls)
+    for (const host of [
+      mikkaHostCommands(),
+      mikkaHostCommands({ modelCapabilities: null }),
+      mikkaHostCommands({ modelCapabilities: { efforts: [], speedModes: [], pro: false } }),
+    ]) {
+      const names = host.map(c => c.name)
+      expect(names).toContain('model')
+      expect(names).not.toContain('reasoning')
+      expect(names).not.toContain('fast')
+      expect(names).not.toContain('ultrafast')
+      expect(names).not.toContain('pro')
+      for (const cmd of host) {
+        expect(availableCommandSchema.safeParse(cmd).success).toBe(true)
+      }
+    }
+  })
+
+  it('omits noisy host/Eve commands, aliases /clear to /new, and gates /stop on canStop === true', () => {
+    const codingIdle = mikkaHostCommands({ threadSurface: 'coding', hasTask: true })
+    const codingNames = codingIdle.map(c => c.name)
+    expect(codingNames).toEqual(['new', 'fork', 'fork-summary', 'side', 'model', 'machine', 'tags', 'folder'])
+    expect(codingIdle.find(c => c.name === 'new')?._meta.aliases).toEqual(['clear'])
+    expect(codingNames).not.toContain('stop')
+    expect(codingNames).not.toContain('help')
+    expect(codingNames).not.toContain('changes')
+    expect(codingNames).not.toContain('task')
+
+    const codingActive = mikkaHostCommands({ threadSurface: 'coding', canStop: true })
+    expect(codingActive.map(c => c.name)).toContain('stop')
+    expect(mikkaHostCommands({ threadSurface: 'coding', canStop: false }).map(c => c.name)).not.toContain('stop')
+
+    const botHost = mikkaHostCommands({ threadSurface: 'bot', canStop: false })
+    const botMerged = mergeAvailableCommands(botHost, [
+      ...normalizeEveCommands([{ name: 'daily-brief', description: 'Summarize inbox' }]),
+      // Even if a runtime emits a legacy `/clear`, `/new`'s `clear` alias prevents duplicates.
+      { name: 'clear', description: 'Legacy clear', _meta: { source: 'eve' as const } },
+    ])
+    const botNames = botMerged.map(c => c.name)
+    expect(botNames).toEqual(['new', 'model', 'compact', 'daily-brief'])
+    for (const removed of ['help', 'clear', 'web-search', 'dispatch', 'memory', 'schedules', 'subagents', 'changes', 'task']) {
+      expect(botNames).not.toContain(removed)
+    }
+    expect(rankAvailableCommands(botMerged, 'clear')[0]?.name).toBe('new')
+    expect(rankAvailableCommands(botMerged, 'models')[0]?.name).toBe('model')
+  })
+
+  it('advertises the Bot Plan command to clients that support its queued send', () => {
+    const plans = (options: Parameters<typeof mikkaHostCommands>[0]) =>
+      mikkaHostCommands(options).filter(command => command.name === 'plan')
+    expect(plans({ threadSurface: 'bot' })).toEqual([])
+    expect(plans({ threadSurface: 'coding', botPlan: true })).toEqual([])
+    expect(plans({ threadSurface: 'bot', botPlan: true })).toEqual([
+      { name: 'plan', description: 'Plan the work', input: { hint: '<task>' }, _meta: { source: 'mikka' } },
+    ])
   })
 
   it('merges host and runtime commands with host winning duplicates, ranks matches, and groups into 4 sections', () => {
-    const host = mikkaHostCommands({ threadSurface: 'coding', hasTask: true })
+    const host = mikkaHostCommands({
+      threadSurface: 'coding',
+      hasTask: true,
+      modelCapabilities: { efforts: ['low', 'medium', 'high'] },
+    })
     const runtime = [
       { name: 'model', description: 'CLI model', _meta: { source: 'claude-code' as const } },
       { name: 'effort', description: 'CLI effort', _meta: { source: 'claude-code' as const } },
@@ -166,6 +278,16 @@ describe('slash-commands protocol contract', () => {
         reason: 'dangerous_passthrough',
       }).success,
     ).toBe(true)
+    const blockedEvent = {
+      kind: 'command_blocked' as const,
+      command: 'login',
+      originalText: '/login',
+      reason: 'dangerous_passthrough' as const,
+    }
+    expect(systemEventDataSchema.safeParse({ ...blockedEvent, validCommands: Array.from({ length: 500 }, (_, index) => `c${index}`) }).success).toBe(true)
+    expect(systemEventDataSchema.safeParse({ ...blockedEvent, validCommands: Array.from({ length: 501 }, (_, index) => `c${index}`) }).success).toBe(false)
+    expect(systemEventDataSchema.safeParse({ ...blockedEvent, validCommands: [''] }).success).toBe(false)
+    expect(systemEventDataSchema.safeParse({ ...blockedEvent, originalText: '', validCommands: ['compact'] }).success).toBe(false)
 
     expect(
       runCommandSchema.safeParse({

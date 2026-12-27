@@ -1,14 +1,19 @@
+import { publishLiveTargets } from './publish'
 import type { PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns, threads } from '../db/schema'
 import { runtimeEnv } from '@/lib/env/server'
 import { afterDatabaseCommit, databaseCommitScope } from '../db/commit-effects'
-import { LIVE_ID, type LiveInvalidation } from './events'
+import type { LiveInvalidation } from '@mikka/protocol/live'
+import { jsonbSafeUuid } from '../primitives/jsonb-predicates'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import { batchStreamInvalidation } from './stream-batch'
 import { wakeTokens, wakeWorkflowAfterCommit } from '../workflow-wake'
 import { armDueTimerAfterCommit } from '../due-timer'
 
 type Database = Pick<PoolClient, 'query'>
-type Source = { id: string; userId: string; issueId: string | null; botId: string | null; scope: string | null; workspaceId: string | null }
+type Source = { id: string; userId: string; workspaceId: string }
 export type ThreadLiveReference = { id: string; workspaceId: string | null }
 
 /** Resolve persisted entity scopes in the workspace DB. Its active membership
@@ -17,7 +22,7 @@ async function sourceScopes(workspaceDatabase: Database, sources: Source[]): Pro
   if (!sources.length) return new Map()
   const { rows } = await workspaceDatabase.query<{ id: string; ownerId: string; workspaceId: string }>(
     `SELECT s.id,s."userId" AS "ownerId",w.id AS "workspaceId"
-     FROM jsonb_to_recordset($1::jsonb) AS s(id uuid,"userId" text,"issueId" uuid,"botId" uuid,scope text,"workspaceId" uuid)
+     FROM jsonb_to_recordset($1::jsonb) AS s(id uuid,"userId" text,"workspaceId" uuid)
      JOIN mikka_workspaces w ON w.id=s."workspaceId"
      JOIN mikka_workspace_members m ON m."workspaceId"=w.id AND m."userId"=s."userId" AND m.status='active'
      WHERE w.kind='team' OR w."userId"=s."userId"`,
@@ -50,23 +55,23 @@ export async function threadLiveReferences(database: Database, workspaceDatabase
 
 /** Resolve issue ownership in the application DB and its active audience in the workspace DB. */
 export async function issueAudienceTargets(database: Database, workspaceDatabase: Database, issueIds: readonly string[],
-  kind: 'issue_document' | 'issue_relations' | 'pull_request_status', viewerId: string | null = null) {
-  if (!issueIds.length) return []
-  const { rows: issues } = await database.query<{ id: string; workspaceId: string }>(
+  kind: 'issue_document' | 'issue_relations' | 'pull_request_status', viewerId: string | null = null,
+  previous?: { workspaceId: string; readers: Set<string>; events: LiveInvalidation[] }) {
+  const { rows } = issueIds.length ? await database.query<{ id: string; workspaceId: string }>(
     `SELECT id,"workspaceId" FROM issues WHERE id=ANY($1::uuid[]) AND "ownershipState"='bound' AND "workspaceId" IS NOT NULL
-       AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL`, [issueIds],
-  )
-  const byId = new Map(issues.map(issue => [issue.id, issue.workspaceId]))
-  const workspaceEvents = new Map<string, LiveInvalidation[]>()
-  for (const id of issueIds) {
-    const workspaceId = byId.get(id.toLowerCase())
-    if (!workspaceId) continue
-    const events = workspaceEvents.get(workspaceId)
-    if (events) events.push({ kind, id })
-    else workspaceEvents.set(workspaceId, [{ kind, id }])
-  }
-  const scopes = await documentScopes(workspaceDatabase, [...workspaceEvents.keys()], viewerId)
-  return scopes.map(scope => ({ scope, events: [...workspaceEvents.get(scope.workspaceId)!] }))
+       AND coalesce(content->'attrs'->'mikka',content->'attrs'->'orvilo')->>'deletedAt' IS NULL`, [issueIds]) : { rows: [] }
+  const byId = new Map(rows.map(row => [row.id, row.workspaceId]))
+  const byWorkspace = Map.groupBy(issueIds.filter(id => byId.has(id.toLowerCase())), id => byId.get(id.toLowerCase())!)
+  // A deleted task has no visible row. Its previous readers still need the same membership check.
+  if (previous?.readers.size && !byWorkspace.has(previous.workspaceId)) byWorkspace.set(previous.workspaceId, [])
+  const scopes = await documentScopes(workspaceDatabase, [...byWorkspace.keys()], viewerId)
+  return scopes.flatMap(scope => {
+    const events: LiveInvalidation[] = byWorkspace.get(scope.workspaceId)!.map(id => ({ kind, id }))
+    if (scope.workspaceId === previous?.workspaceId && previous.readers.has(scope.ownerId)) {
+      events.push(...previous.events.filter(event => !events.some(current => current.kind === event.kind && current.id === event.id)))
+    }
+    return events.length ? [{ scope, events }] : []
+  })
 }
 
 export function documentLiveTargets(database: Database, workspaceDatabase: Database, issueId: string, viewerId: string | null = null) {
@@ -91,35 +96,26 @@ export async function documentLiveWorkspace(database: Database, workspaceDatabas
 }
 
 export async function runLiveTargets(database: Database, workspaceDatabase: Database, runId: string, kind: 'run' | 'thread') {
-  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; issueId: string | null; retryOf: string | null; continuesRunId: string | null; origin: string | null; parentRunId: string | null }>(
-    `SELECT "userId","workspaceId","issueId","retryOf","continuesRunId","questionContinuation"->>'originRunId' AS origin,"parentRunId" FROM agent_runs WHERE id=$1`, [runId],
+  // Only the unique dispatcher of a child thread may cross tasks.
+  const source = new PgDialect().sqlToQuery(sql`SELECT r."userId",r."workspaceId",t.id AS "threadId",
+      ARRAY(SELECT p.id FROM ${agentRuns} p
+        WHERE ${kind === 'run'} AND coalesce(r."retryOf",r."continuesRunId",q.origin,r."parentRunId") IS NOT NULL
+          AND p."userId"=r."userId" AND p."workspaceId"=r."workspaceId" AND p.id<>r.id AND (
+            (p.id IN (r."retryOf",r."continuesRunId",q.origin) AND p."issueId" IS NOT DISTINCT FROM r."issueId")
+            OR (p.thread_id<>t.id AND p.id=(
+              SELECT any_value(c."parentRunId") FROM ${agentRuns} c
+              WHERE c.thread_id=t.id AND c."userId"=r."userId" AND c."workspaceId"=r."workspaceId"
+                AND c."issueId" IS NOT DISTINCT FROM r."issueId" AND c."parentRunId" IS NOT NULL
+              HAVING count(DISTINCT c."parentRunId")=1)))) AS parents
+    FROM ${agentRuns} r LEFT JOIN ${threads} t
+      ON t.id=r.thread_id AND t.workspace_id=r."workspaceId" AND t.owner_id=r."userId"
+    CROSS JOIN LATERAL (SELECT ${jsonbSafeUuid(sql`r."questionContinuation"`, 'originRunId')} AS origin) q
+    WHERE r.id=${runId}`)
+  const { rows: [run] } = await database.query<{ userId: string; workspaceId: string | null; threadId: string | null; parents: string[] }>(
+    source.sql, source.params,
   )
   if (!run) return []
-  const ids = [runId]
-  if (kind === 'run') {
-    const parents = [run.retryOf, run.continuesRunId, run.parentRunId, run.origin].filter((id): id is string => typeof id === 'string' && LIVE_ID.test(id))
-    if (parents.length) {
-      // A sub-agent may run on another task in the same workspace; its parent
-      // link follows ownership, not issueId. The other parents stay task-bound.
-      const { rows } = await database.query<{ id: string }>(
-        'SELECT id FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND ("issueId" IS NOT DISTINCT FROM $3::uuid OR id=$4::uuid)',
-        [parents, run.userId, run.issueId, run.parentRunId ?? '00000000-0000-0000-0000-000000000000'])
-      ids.push(...rows.map(row => row.id))
-    }
-    // A sub-agent's change also wakes the thread that dispatched it (#2939): its card there shows the new state. The
-    // parent may belong to another task; the edge itself is fenced to one owner and Workspace.
-    // A continuation of the sub-agent's thread finds the parent through the run it goes on from.
-    if (run.workspaceId && (run.parentRunId || run.retryOf || run.continuesRunId)) {
-      const { rows } = await database.query<{ id: string }>(`WITH RECURSIVE up AS (
-          SELECT id,"parentRunId","retryOf","continuesRunId",0 AS depth FROM agent_runs WHERE id=$1
-          UNION ALL SELECT r.id,r."parentRunId",r."retryOf",r."continuesRunId",up.depth+1 FROM up JOIN agent_runs r
-            ON r.id=coalesce(up."continuesRunId",up."retryOf") AND r."userId"=$2 AND r."workspaceId"=$3
-            WHERE up."parentRunId" IS NULL AND up.depth<64)
-        SELECT p.id FROM up JOIN agent_runs p ON p.id=up."parentRunId" AND p."userId"=$2 AND p."workspaceId"=$3 LIMIT 1`, [runId, run.userId, run.workspaceId])
-      ids.push(...rows.map(row => row.id))
-    }
-  }
-  const references = await threadLiveReferences(database, workspaceDatabase, [...new Set(ids)], run.userId)
+  const references = await threadLiveReferences(database, workspaceDatabase, [runId, ...run.parents], run.userId)
   const targets = new Map<string, { scope: LiveScope; events: LiveInvalidation[] }>()
   for (const reference of references) {
     if (!reference.workspaceId) continue
@@ -129,6 +125,10 @@ export async function runLiveTargets(database: Database, workspaceDatabase: Data
       targets.set(reference.workspaceId, target)
     }
     target.events.push({ kind, id: reference.id })
+    // Existing panels subscribe to execution keys. A Thread opened on a
+    // different attempt also needs the change on its durable key.
+    if (kind === 'thread' && run.threadId && run.threadId !== reference.id && run.workspaceId === reference.workspaceId)
+      target.events.push({ kind, id: run.threadId })
   }
   return [...targets.values()]
 }
@@ -216,21 +216,15 @@ export async function documentScopesBeforeChange(issue: { id: string; userId: st
 /** Old subscriptions must reauthorize and move to the new canonical channel.
  * Membership is rechecked after COMMIT, including for previously allowed keys. */
 export async function documentScopeChanged(executor: object, issueId: string, previous: LiveScope[]) {
-  if (!liveGatewayConfig(runtimeEnv())) return
-  const { scheduleLive, sendLiveInvalidations } = await import('./notify')
-  afterDatabaseCommit(executor, `issue-scope:${issueId}`, () => scheduleLive(async () => {
-    const { pool, withoutDatabaseClient } = await import('../db/request-scope')
-    const { workspacePool } = await import('../workspace-db')
-    await withoutDatabaseClient(async () => {
-      const current = await documentLiveTargets(pool, workspacePool, issueId)
-      const { rows } = previous.length ? await workspacePool.query<LiveScope>(
-        `SELECT s."ownerId",s."workspaceId" FROM jsonb_to_recordset($1::jsonb) AS s("ownerId" text,"workspaceId" uuid)
-          JOIN mikka_workspaces w ON w.id=s."workspaceId"
-          JOIN mikka_workspace_members m ON m."workspaceId"=s."workspaceId" AND m."userId"=s."ownerId" AND m.status='active'`, [JSON.stringify(previous)]) : { rows: [] }
-      const scopes = new Map([...rows, ...current.map(target => target.scope)].map(scope => [JSON.stringify(scope), scope]))
-      await Promise.all([...scopes.values()].map(scope => sendLiveInvalidations(scope, [
-        { kind: 'issue_document', id: issueId }, { kind: 'factory_issue', id: issueId },
-      ])))
-    })
-  }))
+  return publishLiveTargets(executor, `issue-scope:${issueId}`, async (pool, workspacePool) => {
+    const current = await documentLiveTargets(pool, workspacePool, issueId)
+    const { rows } = previous.length ? await workspacePool.query<LiveScope>(
+      `SELECT s."ownerId",s."workspaceId" FROM jsonb_to_recordset($1::jsonb) AS s("ownerId" text,"workspaceId" uuid)
+        JOIN mikka_workspaces w ON w.id=s."workspaceId"
+        JOIN mikka_workspace_members m ON m."workspaceId"=s."workspaceId" AND m."userId"=s."ownerId" AND m.status='active'`, [JSON.stringify(previous)]) : { rows: [] }
+    const scopes = new Map([...rows, ...current.map(target => target.scope)].map(scope => [JSON.stringify(scope), scope]))
+    return [...scopes.values()].map(scope => ({ scope, events: [
+      { kind: 'issue_document', id: issueId }, { kind: 'factory_issue', id: issueId },
+    ] }))
+  })
 }

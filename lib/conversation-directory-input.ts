@@ -24,17 +24,7 @@ export const directoryInput = z.strictObject({
 export type DirectoryInput = z.input<typeof directoryInput>
 export type DirectoryState = Exclude<z.output<typeof directoryInput>['state'], 'all'>
 
-export function directoryConversationKey(row: { kind?: 'run' | 'chat'; id: string }) {
-  return (row.kind ?? 'run') + ':' + row.id
-}
-
 export type DirectoryTaskLink = { id: string; identifier: string | null; title: string }
-
-/** Older servers and Run conversations expose a single issued Task number. */
-export function directoryTaskNumbers(row: { linkedTasks?: DirectoryTaskLink[]; issueId: string | null; identifier: string | null }) {
-  const tasks = row.linkedTasks ?? [{ id: row.issueId, identifier: row.identifier }]
-  return tasks.flatMap(({ id, identifier }) => identifier ? [{ key: id ?? identifier, identifier }] : [])
-}
 
 /** A delivered pull request as the directory lists it: the task's record plus who opened it, when, and from which branch. */
 export const directoryPullSchema = pullRequestSchema.extend({
@@ -48,6 +38,9 @@ export type DirectoryPull = z.infer<typeof directoryPullSchema>
 export interface ConversationDirectoryPage {
   items: {
     pulls: DirectoryPull[]; taskTitle: string | null; kind: 'run' | 'chat'; id: string; issueId: string | null; identifier: string | null; title: string
+    /** Persisted identity when available. id remains the legacy cursor and organization key. */
+    threadId?: string
+    botId?: string | null
     linkedTasks?: DirectoryTaskLink[]
     state: DirectoryState; at: string; pinned: boolean; unread?: boolean
     folder?: string | null; tags?: string[]

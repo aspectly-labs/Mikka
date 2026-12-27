@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { seedCoordinator } from './support/coordinator-bot'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
@@ -18,6 +18,14 @@ if (enabled) {
   assert.equal(process.env.DATABASE_URL, connection, 'workspace and issue stores must share only this disposable target')
   overrideDeploymentSwitch('issueTools', true)
 }
+
+test.after(async () => {
+  if (!enabled) return
+  const { pool } = await import('../lib/db')
+  await pool.end()
+  const workspacePool = (globalThis as { workspacePool?: { end(): Promise<void> } }).workspacePool
+  if (workspacePool) await workspacePool.end()
+})
 
 // Preserve the original failure, but let every concurrent operation finish
 // before fixture deletion takes locks on the same owner/issues.
@@ -290,8 +298,81 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
       await pool.query('delete from devices where "ownerId"=$1', [id])
       await pool.query('delete from "user" where id=$1', [id])
     }
-    await pool.end()
-    const workspacePool = (globalThis as { workspacePool?: { end(): Promise<void> } }).workspacePool
-    if (workspacePool) await workspacePool.end()
+  }
+})
+
+test('OAuth MCP retires Project tools and rejects obsolete write arguments without mutating existing links', { skip: !enabled }, async () => {
+  const { pool } = await import('../lib/db')
+  const { POST } = await import('../app/api/mcp/route')
+  const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+  const { seedUser, seedPersonalWorkspace, seedProject, seedProjectTasks } = await import('./support/workspace-admin-db')
+  const { MCP_SCOPE } = await import('../lib/mcp/resource')
+  const owner = await seedUser(pool, 'MCP Project retirement')
+  const clientId = randomUUID(), raw = randomUUID(), token = 'mka_' + raw
+  const workspaceId = await seedPersonalWorkspace(pool, owner)
+  const projectId = await seedProject(pool, owner, [])
+  let rpcId = 0
+  async function rpc(method: string, params: object) {
+    const request = new Request('http://127.0.0.1/api/mcp', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }),
+    })
+    const scope = createRequestScope(request)
+    const response = await runRequestScope(scope, () => POST(request))
+    await scope.after.finish()
+    assert.equal(response.status, 200)
+    const text = await response.text()
+    const payload = response.headers.get('content-type')?.includes('text/event-stream')
+      ? text.split('\n').filter(line => line.startsWith('data: ')).at(-1)?.slice(6)
+      : text
+    assert.ok(payload)
+    return JSON.parse(payload)
+  }
+  const tool = (name: string, args: object = {}) => rpc('tools/call', { name, arguments: { workspaceId, ...args } })
+  const result = (packet: Awaited<ReturnType<typeof rpc>>) => {
+    assert.equal(packet.error, undefined, JSON.stringify(packet))
+    assert.notEqual(packet.result?.isError, true, JSON.stringify(packet))
+    return JSON.parse(packet.result.content[0].text)
+  }
+  function refused(packet: Awaited<ReturnType<typeof rpc>>, diagnostic: RegExp) {
+    assert.ok(packet.error || packet.result?.isError === true, JSON.stringify(packet))
+    assert.match(JSON.stringify(packet.error ?? packet.result.content), diagnostic)
+  }
+
+  try {
+    await pool.query(`insert into "oauthClient"(id,"clientId","userId","redirectUris") values($1,$1,$2,'[]')`, [clientId, owner])
+    await pool.query(`insert into "oauthAccessToken"(id,token,"clientId","userId","expiresAt","createdAt",scopes)
+      values($1,$2,$3,$4,now()+interval '5 min',now(),$5)`, [randomUUID(), createHash('sha256').update(raw).digest('base64url'), clientId, owner, JSON.stringify([MCP_SCOPE])])
+
+    const catalogue = await rpc('tools/list', {})
+    const names = catalogue.result.tools.map((entry: { name: string }) => entry.name)
+    assert.ok(names.includes('create_issue') && names.includes('update_issue') && names.includes('get_issue'))
+    assert.ok(!names.includes('list_projects'))
+    refused(await tool('list_projects'), /list_projects/)
+    refused(await tool('create_issue', { title: 'Invalid Project create', projectId }), /projectId/)
+    assert.equal((await pool.query('select 1 from issues where "userId"=$1', [owner])).rowCount, 0)
+
+    const issue = result(await tool('create_issue', { title: 'MCP task' }))
+    assert.ok(issue.id)
+    assert.ok(!Object.hasOwn(issue, 'projectId') && !Object.hasOwn(issue, 'project'))
+    await seedProjectTasks(pool, projectId, [issue.id])
+    refused(await tool('update_issue', { issueId: issue.id, title: 'Must not write', projectId: null }), /projectId/)
+    assert.equal(result(await tool('get_issue', { issueId: issue.id })).title, 'MCP task')
+
+    const updated = result(await tool('update_issue', { issueId: issue.id, title: 'MCP task updated' }))
+    const fetched = result(await tool('get_issue', { issueId: issue.id }))
+    assert.equal(updated.title, 'MCP task updated')
+    assert.equal(fetched.title, updated.title)
+    for (const view of [updated, fetched]) assert.ok(!Object.hasOwn(view, 'projectId') && !Object.hasOwn(view, 'project'))
+    assert.deepEqual((await pool.query('select "projectId" from workspace_project_tasks where "issueId"=$1', [issue.id])).rows, [{ projectId }])
+  } finally {
+    await pool.query('delete from issue_versions where "userId"=$1', [owner])
+    await pool.query('delete from issues where "userId"=$1', [owner])
+    await pool.query('delete from resource_access_policies where "workspaceId"=$1 and "ownerId"=$2', [workspaceId, owner])
+    await pool.query('delete from workspace_projects where id=$1', [projectId])
+    await pool.query('delete from mikka_workspace_members where "workspaceId"=$1 and "userId"=$2', [workspaceId, owner])
+    await pool.query('delete from mikka_workspaces where id=$1', [workspaceId])
+    await pool.query('delete from "user" where id=$1', [owner])
   }
 })

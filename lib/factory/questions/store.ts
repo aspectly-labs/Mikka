@@ -12,7 +12,7 @@ import { personalRunMessageText } from "../../personal-run-message";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { deviceIsOnline } from "../../device-presence";
-import { FactoryError, type FactoryBinding } from "../contract";
+import { factoryBinding, FactoryError, type FactoryBinding } from "../contract";
 import { factoryEventId } from "../event-id";
 import { admitCloudQuestionContinuation } from "./queue-continuation";
 import { questionPlanContinuation, unclaimedPlanQuestionContinuation } from "./execution-continuation";
@@ -44,6 +44,18 @@ import {
 // Both pending collections apply the persisted eligibility before their newest-50 cap.
 const pendingQuestionFilter = `q.status = ANY($4::text[])
   AND NOT (q.status IN ('open','waiting_user') AND q."expiresAt" IS NOT NULL AND q."expiresAt"<=clock_timestamp())`;
+
+// The old null Bot namespace can appear in the owner's registered default chat.
+// An origin with another recorded Bot or a different workspace never joins it.
+const pendingQuestionBotScope = (botParameter: "$4" | "$5") => `EXISTS (
+  SELECT 1 FROM bots b WHERE b.id=${botParameter}::uuid AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId"
+    AND (t."botId"=b.id OR (t."botId" IS NULL
+      AND EXISTS (SELECT 1 FROM coordinator_bots c WHERE c."botId"=b.id AND c."ownerId"=b."ownerId" AND c."workspaceId"=b."workspaceId")
+      AND EXISTS (SELECT 1 FROM agent_runs r WHERE r.id=q."originRunId" AND r."userId"=t."userId"
+        AND r."issueId"=t."issueId" AND r."workspaceId"=t."workspaceId" AND r."botId" IS NULL AND r.kind IS DISTINCT FROM 'group_chat'
+        AND r."agentDefinition"#>>'{executionIdentity,botId}' IS NULL
+        AND NOT EXISTS (SELECT 1 FROM computer_run_bindings cb WHERE cb."runId"=r.id
+          AND (cb."botId" IS DISTINCT FROM b.id OR cb."ownerId" IS DISTINCT FROM b."ownerId" OR cb."workspaceId" IS DISTINCT FROM b."workspaceId"))))))`;
 
 export interface FactoryQuestion {
   id: string;
@@ -99,13 +111,6 @@ type Dispatch = (
   questionOriginRunId?: string,
   questionHistoryRunId?: string,
 ) => Promise<{ runId: string; task: FactoryTask }>;
-const binding = (t: FactoryTask): FactoryBinding => ({
-  taskId: t.id,
-  issueId: t.issueId,
-  attemptId: t.attemptId,
-  revision: t.revision,
-  candidateId: t.candidateId,
-});
 const stopped = (task: FactoryTask) =>
   ["cancelled", "revoked"].includes(task.status);
 function fail(code: string): never {
@@ -135,19 +140,20 @@ function undeliveredQuestionAnswerPrompt(q: FactoryQuestion): string {
     answerText: personalRunMessageText(answer.answerId, text, source === "orchestrator" ? "peer" : "user") });
 }
 
+export const factoryStageAssignment = (tx: PoolClient, task: FactoryTask, runId: string): Promise<Record<string, unknown>> =>
+  (task.stage === "monitor" ? factoryMonitorDispatchAssignment : factoryCheckAssignment)(tx, task.userId, runId);
+
 /** Existing Factory/run/event transactions; a question is domain state, not a new queue. */
 export function createFactoryQuestions(
   pool: Pool,
   authorize: FactoryAuthorize,
   store: ReturnType<typeof createFactoryStore>,
   dispatch: Dispatch,
-  validateCheckOrSkills?: ((tx: PoolClient, task: FactoryTask, runId: string) => Promise<Record<string, unknown>>) | QuestionSkillGuards,
-  skillGuards?: QuestionSkillGuards,
+  validateCheck = factoryStageAssignment,
+  skills?: QuestionSkillGuards,
   afterContinuation?: (userId: string, result: QuestionContinuation) => Promise<void>,
   beforeRecovery?: (userId: string, scope: { runId: string; workspaceId: string }) => Promise<void>,
 ) {
-  const skills = typeof validateCheckOrSkills === "object" ? validateCheckOrSkills : skillGuards;
-  const validateCheck = typeof validateCheckOrSkills === "function" ? validateCheckOrSkills : (tx:PoolClient,task:FactoryTask,id:string) => task.stage === "monitor" ? factoryMonitorDispatchAssignment(tx,task.userId,id) : factoryCheckAssignment(tx,task.userId,id);
   async function transaction<T>(
     fn: (tx: PoolClient) => Promise<T>,
     existing?: PoolClient,
@@ -192,13 +198,17 @@ export function createFactoryQuestions(
     return ownedForTask(tx, userId, questionId, identity.taskId, lock);
   }
 
-  async function ownedForTask(tx: PoolClient, userId: string, questionId: string, taskId: string, lock: boolean, readScope: "bot" | "user" = "bot") {
+  async function ownedForTask(tx: PoolClient, userId: string, questionId: string, taskId: string, lock: boolean, readScope: "bot" | "user" = "bot", botScope?: { botId: string; workspaceId: string }) {
     const task = await ownedTask(tx, userId, taskId, lock, readScope);
     const { rows: [q] } = await tx.query<FactoryQuestion>(
-      lock
-        ? 'SELECT * FROM factory_questions WHERE id=$1 AND "userId"=$2 FOR UPDATE'
-        : 'SELECT * FROM factory_questions WHERE id=$1 AND "userId"=$2',
-      [questionId, userId],
+      botScope
+        ? `SELECT q.* FROM factory_questions q JOIN factory_tasks t ON t.id=q."taskId" AND t."userId"=q."userId" AND t."issueId"=q."issueId"
+            WHERE q.id=$1 AND q."userId"=$2 AND t."workspaceId"=$3 AND t."botId" IS NOT DISTINCT FROM $5::uuid
+              AND ${pendingQuestionBotScope("$4")}`
+        : lock
+          ? 'SELECT * FROM factory_questions WHERE id=$1 AND "userId"=$2 FOR UPDATE'
+          : 'SELECT * FROM factory_questions WHERE id=$1 AND "userId"=$2',
+      botScope ? [questionId, userId, botScope.workspaceId, botScope.botId, task.botId] : [questionId, userId],
     );
     if (!q || q.taskId !== task.id || q.issueId !== task.issueId) fail("factoryNotFound");
     return { task, q };
@@ -228,7 +238,7 @@ export function createFactoryQuestions(
       questionFingerprint(reference.binding) !==
         questionFingerprint(q.waitingBinding) ||
       reference.questionRevision !== q.revision ||
-      questionFingerprint(binding(task)) !==
+      questionFingerprint(factoryBinding(task)) !==
         questionFingerprint(q.waitingBinding) ||
       task.status !== "waiting"
     )
@@ -288,14 +298,17 @@ export function createFactoryQuestions(
     }
     return { ...view(q), recoverReference:
       q.status === 'blocked' && task.status === 'blocked' && q.answerId && q.continuationRunId && task.candidateId === q.candidateId
-        ? { expectedFailedRunId: q.continuationRunId, reference: { ...questionReference(q), binding: binding(task) } }
+        ? { expectedFailedRunId: q.continuationRunId, reference: { ...questionReference(q), binding: factoryBinding(task) } }
         : null };
   }
   return {
-    /** The tenant and optional run are filtered in SQL before the newest-50 cap. */
-    async pending(userId: string, runId?: string, readScope: "bot" | "user" = "bot") {
+    /** The tenant and optional run or Bot are filtered in SQL before the newest-50 cap. */
+    async pending(userId: string, runId?: string, readScope: "bot" | "user" = "bot", botId?: string) {
       const actor = actingContext.getStore();
       const workspaceId = actor?.userId === userId ? actor.tokenWorkspaceId : undefined;
+      if (botId && !workspaceId) fail("factoryNotFound");
+      const botScope = botId && workspaceId ? { botId, workspaceId } : undefined;
+      const botFilter = botScope ? `AND ${pendingQuestionBotScope("$5")}` : "";
       const { rows } = await pool.query<{ id: string; taskId: string }>(
         `SELECT q.id, q."taskId" FROM factory_questions q
           JOIN factory_tasks t ON t.id=q."taskId" AND t."userId"=q."userId" AND t."issueId"=q."issueId"
@@ -304,15 +317,16 @@ export function createFactoryQuestions(
             AND t.status NOT IN ('cancelled','revoked') AND q."candidateId" IS NOT DISTINCT FROM t."candidateId"
             AND ($2::uuid IS NULL OR q."originRunId"=$2::uuid OR q."continuationRunId"=$2::uuid)
             AND ($3::uuid IS NULL OR t."workspaceId"=$3::uuid)
+            ${botFilter}
           ORDER BY q."createdAt" DESC, q.id DESC LIMIT 50`,
-        [userId, runId ?? null, workspaceId ?? null, PENDING_QUESTION_STATUSES],
+        [userId, runId ?? null, workspaceId ?? null, PENDING_QUESTION_STATUSES, ...(botId ? [botId] : [])],
       );
       const result = [];
       for (const row of rows) {
         try {
           result.push(
             await transaction(async (tx) => {
-              const { task, q } = await ownedForTask(tx, userId, row.id, row.taskId, false, readScope);
+              const { task, q } = await ownedForTask(tx, userId, row.id, row.taskId, false, readScope, botScope);
               return currentView(tx, task, q, false);
             }),
           );
@@ -455,7 +469,7 @@ export function createFactoryQuestions(
         wakeCoordinatorAfterCommit(tx, userId);
         const state = await store.apply(
           userId,
-          binding(task),
+          factoryBinding(task),
           factoryEventId("question-wait", handoff.questionId),
           {
             action: "finish",
@@ -481,7 +495,7 @@ export function createFactoryQuestions(
             runId,
             run.sessionId,
             task.revision,
-            JSON.stringify(binding(state.task)),
+            JSON.stringify(factoryBinding(state.task)),
             handoff.kind,
             handoff.question,
             handoff.context ?? "",
@@ -699,11 +713,11 @@ export function createFactoryQuestions(
         const followUp = questionAnswerPrompt({ questionId: q.id, question: q.question,
           answerId: input.answerId, answerSource: actor.source, answerText: attributedAnswer });
         const next = task.stage === 'execute'
-          ? await store.retryQuestion(actor.userId, binding(task), factoryEventId("question-next-attempt", q.id),
+          ? await store.retryQuestion(actor.userId, factoryBinding(task), factoryEventId("question-next-attempt", q.id),
             `Answer received for question ${q.id}; continue original session`, q.id, tx)
           : await store.apply(
             actor.userId,
-            binding(task),
+            factoryBinding(task),
             factoryEventId("question-next-attempt", q.id),
             { action: "retry", reason: `Answer received for question ${q.id}; continue original session` },
             tx,
@@ -711,7 +725,7 @@ export function createFactoryQuestions(
         const run = await dispatch(
           actor.userId,
           {
-            binding: binding(next.task),
+            binding: factoryBinding(next.task),
             agentId: origin.agentId,
             deviceRepoId: origin.deviceRepoId,
             note: followUp,
@@ -769,11 +783,13 @@ export function createFactoryQuestions(
             continuationRunId: run.runId, task: run.task }),
         ]);
         await skills?.continueQuestion(actor.userId, run.runId, tx);
-        // A task-thread answer is retained in the addressed run, not stranded in its old inbox.
-        await tx.query(
+        // Exact replays returned above. A new answer must also commit its
+        // history row; an ID collision rolls back through the existing identity fence.
+        const history = await tx.query(
           `INSERT INTO run_messages (id,"runId","userId",text,"deliveredAt") VALUES ($1,$2,$3,$4,now()) ON CONFLICT (id) DO NOTHING`,
           [input.answerId, q.originRunId, actor.userId, attributedAnswer],
         );
+        if (history.rowCount !== 1) fail("factoryQuestionIdentityConflict");
         return result;
       });
       // The answer and its exact continuation are durable before waking a
@@ -802,7 +818,7 @@ export function createFactoryQuestions(
         if(q.expiresAt && q.expiresAt.getTime()<=Date.now()) fail('factoryQuestionExpired');
         if(q.status!=='blocked' || task.status!=='blocked' || !q.answerId || !q.answerFingerprint || !q.result ||
           q.continuationRunId!==input.expectedFailedRunId || task.candidateId!==q.candidateId ||
-          questionFingerprint(input.reference)!==questionFingerprint({...questionReference(q),binding:binding(task)})) fail('factoryQuestionStale');
+          questionFingerprint(input.reference)!==questionFingerprint({...questionReference(q),binding:factoryBinding(task)})) fail('factoryQuestionStale');
         await skills?.lockOrigin(actor.userId,q.issueId,q.originRunId,tx);
         const {rows:runs}=await tx.query('SELECT * FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "issueId"=$3 ORDER BY id FOR UPDATE',[[q.originRunId,input.expectedFailedRunId],actor.userId,q.issueId]);
         const origin=runs.find(r=>r.id===q.originRunId),failed=runs.find(r=>r.id===input.expectedFailedRunId);
@@ -841,14 +857,14 @@ export function createFactoryQuestions(
         // On any admission/custody failure this entire transition rolls back.
         await tx.query("UPDATE factory_questions SET status='answered' WHERE id=$1",[q.id]);
         const next = task.stage === 'execute'
-          ? await store.retryQuestion(actor.userId, binding(task), factoryEventId('question-recover-attempt', input.requestId),
+          ? await store.retryQuestion(actor.userId, factoryBinding(task), factoryEventId('question-recover-attempt', input.requestId),
             'The owner requested recovery of the failed original-session continuation.', q.id, tx)
-          : await store.apply(actor.userId, binding(task), factoryEventId('question-recover-attempt', input.requestId),
+          : await store.apply(actor.userId, factoryBinding(task), factoryEventId('question-recover-attempt', input.requestId),
             { action: 'retry', reason: 'The owner requested recovery of the failed original-session continuation.' }, tx);
         const followUp=checked.undeliveredAnswer
           ? `${checked.undeliveredAnswer}\n\nRecover the original task after its continuation failed before starting. The accepted answer above has not yet reached the original session. Preserve all existing constraints, inspect the actual current repository state, and do not repeat completed external writes or publication.`
           : 'Recover the failed continuation of the original task. Preserve all existing constraints. Freshly inspect the retained artifact and actual current repository state before continuing; record these current observations for independent review and verification. Keep completed side effects, and do not repeat the original answer or completed external writes or publication. The answer is already in the original session history. This message only requests explicit recovery of that task and grants no new permission.';
-        const queued=await dispatch(actor.userId,{binding:binding(next.task),agentId:failed.agentId,deviceRepoId:failed.deviceRepoId,note:followUp},tx,q.originRunId,failed.id);
+        const queued=await dispatch(actor.userId,{binding:factoryBinding(next.task),agentId:failed.agentId,deviceRepoId:failed.deviceRepoId,note:followUp},tx,q.originRunId,failed.id);
         const {rows:[run]}=await tx.query('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE',[queued.runId,actor.userId]);
         if(!run || run.status!=='queued' || run.stopRequestedAt || ['deviceId','deviceRepoId','agentId','baseBranch'].some(k=>run[k]!==failed[k]) ||
           run.agentDefinition?.definitionDigest!==failed.agentDefinition.definitionDigest) fail('factoryQuestionContinuationUnavailable');
@@ -906,6 +922,7 @@ export function createFactoryQuestions(
           !run ||
           run.status !== "queued" ||
           run.stopRequestedAt ||
+          run.deletedAt ||
           run.boundRunId !== runId ||
           run.deviceId !== deviceId ||
           run.originDeviceId !== deviceId ||
@@ -956,10 +973,7 @@ export function createFactoryQuestions(
             historyRunId=edge.historyRunId;
           } else historyRunId=source.id;
         }
-        const check =
-          run.kind === "acceptance"
-            ? validateCheck ? await validateCheck(tx, task, runId) : fail("factoryDispatchAdapterRequired")
-            : {};
+        const check = run.kind === "acceptance" ? await validateCheck(tx, task, runId) : {};
         if (!existing) {
           await tx.query('UPDATE agent_runs SET status=\'preparing\',"startedAt"=now(),"leaseExpiresAt"=$2,"updatedAt"=now() WHERE id=$1',[runId,leaseExpiresAt]);
           advanceTaskAfterRunStart(tx,runId);
@@ -999,11 +1013,14 @@ export function createFactoryQuestions(
           run?.stopRequestedAt ||
           run?.status === "cancelled" ||
           run?.stopReason === "cancelled";
+        const completedPlan = run?.status === 'succeeded' && run.stopReason === 'plan_finished' &&
+          run.agentDefinition?.followUpControl?.kind === 'plan' &&
+          ['codex', 'claude_code'].includes(run.agentDefinition.harness);
         const resumed =
           run?.sessionId === q.originSessionId &&
-          ["submitted", "asked_human", "blocked", "turn_ended"].includes(
+          (completedPlan || ["submitted", "asked_human", "blocked", "turn_ended"].includes(
             run.stopReason,
-          );
+          ));
         const status = cancelled
           ? "cancelled"
           : resumed
@@ -1033,7 +1050,7 @@ export function createFactoryQuestions(
           if (attempt)
             await store.apply(
               userId,
-              binding(task),
+              factoryBinding(task),
               factoryEventId("question-resume-failed", `${q.id}:${runId}`),
               {
                 action: "finish",

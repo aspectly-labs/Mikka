@@ -8,7 +8,7 @@ export function mailboxTriggerDepth(events: { kind: string; dedupeKey?: string; 
   return Math.max(...events.map(event => event.dedupeKey?.startsWith('mailbox:')
     ? boundedMailboxDepth(event.payload?.mailboxWakeDepth) : MAILBOX_NOTIFICATION_LIMIT))
 }
-export function boundedMailboxDepth(value: unknown): number {
+function boundedMailboxDepth(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= -1 && value <= MAILBOX_NOTIFICATION_LIMIT ? value : MAILBOX_NOTIFICATION_LIMIT
 }
 export function outgoingMailboxDepth(trigger: number | undefined): number {

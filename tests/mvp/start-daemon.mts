@@ -1,5 +1,5 @@
 import { resolve } from 'node:path'
-import { runCli } from '../../packages/daemon/src/cli'
+import { runCli } from '@mikka/daemon/cli'
 import { assertMvpEnvironment, MVP_ORIGIN } from './isolated-env.mjs'
 
 assertMvpEnvironment()

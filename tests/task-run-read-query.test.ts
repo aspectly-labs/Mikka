@@ -62,7 +62,7 @@ before(async () => {
   } })
   stub('../lib/issue-visibility.ts', { issueVisibility: async (user: { id: string }, includeDeleted: boolean, workspaceId: string) => {
     assert.equal(user.id, viewer); assert.equal(workspaceId, WORKSPACE); assert.equal(includeDeleted, false)
-    return { predicate: issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [WORKSPACE] }, includeDeleted) }
+    return { predicate: issueVisibilityPredicate(user.id, [WORKSPACE], includeDeleted) }
   } })
   stub('../lib/db/index.ts', { db: database })
   stub('../lib/db/request-scope.ts', { inDatabaseTransaction: () => false })
@@ -92,6 +92,7 @@ beforeEach(() => {
 
 test('task runs fetch owner bot looks with the bounded latest issue rows in one SQL statement', async () => {
   const result = await actions.pollTaskRuns()
+  assert.equal(result.workspaceId, WORKSPACE, 'the result names the workspace authorized by this read')
   assert.deepEqual(result.items.map(item => item.bot), [look, null], 'an unmatched bot is null, not a null-valued object')
   assert.deepEqual(result.items.map(item => item.failureDetails), [null, null])
   assert.deepEqual(result.items.map(item => item.issueId), [ISSUE, ISSUE.replace(/1$/, '4')])
@@ -130,7 +131,9 @@ test('task runs fetch owner bot looks with the bounded latest issue rows in one 
 
 test('empty task rows do not add a read or leak another owner into the bot join', async () => {
   viewer = PEER; taskRows = false
-  assert.deepEqual((await actions.pollTaskRuns()).items, [])
+  const result = await actions.pollTaskRuns()
+  assert.deepEqual(result.items, [])
+  assert.equal(result.workspaceId, WORKSPACE)
   assert.equal(queries.length, 1)
   assert.ok(queries.every(query => !query.params.includes(OWNER)))
   assert.deepEqual(liveReads, [{ owner: PEER, expiries: [] }])

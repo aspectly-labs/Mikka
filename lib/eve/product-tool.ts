@@ -20,7 +20,7 @@ export function createProductTool(scope:EveScope,{ runtime, ...binding }:Binding
   async function actionBinding(signal?: AbortSignal): Promise<Binding> {
     signal?.throwIfAborted()
     if (binding.executionId) return binding
-    const { beginProductAction } = await import('./product-definitions')
+    const { beginProductAction } = await import('./product-execution')
     const executionId = await beginProductAction(scope, binding, runtime)
     signal?.throwIfAborted()
     return { ...binding, ...(executionId ? { executionId } : {}) }

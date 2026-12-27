@@ -29,5 +29,9 @@ export function eveApprovalStore(pool:Pick<Pool,'query'>,ownerId:string,botId:st
     async finish(key,output) {
       await pool.query(`UPDATE eve_tool_approvals SET status='done',output=$4 WHERE call_key=$1 AND owner_id=$2 AND bot_id=$3 AND status='executing'`,[key,ownerId,botId,JSON.stringify(output??null)])
     },
+    async converge(key,output,expectedStatus) {
+      const result=await pool.query(`UPDATE eve_tool_approvals SET status='done',output=$4 WHERE call_key=$1 AND owner_id=$2 AND bot_id=$3 AND status=$5`,[key,ownerId,botId,JSON.stringify(output??null),expectedStatus])
+      return result.rowCount===1
+    },
   }
 }

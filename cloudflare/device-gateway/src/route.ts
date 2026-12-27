@@ -1,5 +1,5 @@
-import { bearerMatches, deviceGatewayTicketValid } from '../../../lib/device-gateway-ticket'
-import type { LiveInvalidation } from '../../../lib/live/events'
+import { bearerMatches, deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
+import type { LiveInvalidation } from '@mikka/protocol/live'
 import { handleLiveRequest } from './live-route'
 import type { DevicePresenceWatch } from './session'
 

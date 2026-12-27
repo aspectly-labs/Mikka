@@ -31,6 +31,20 @@ describe('chat attachments delivered to an Agent', () => {
       await rm(directory, { recursive: true, force: true })
     }
   })
+  it('keeps an expired attachment summary without creating an original file', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'mikka-chat-expired-'))
+    try {
+      const { id, name, mediaType, size, text } = file
+      const prompt = await materializeChatFiles(chatFileReference(file), directory, async () =>
+        ({ id, name, mediaType, size, text, expired: true }))
+      expect(prompt).toContain('"expired":true')
+      expect(await readFile(join(directory, `${id}.extracted.txt`), 'utf8')).toEqual(text)
+      await expect(readFile(join(directory, `${id}.md`))).rejects.toHaveProperty('code', 'ENOENT')
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  })
+
   it('refuses changed identities, corrupted bytes and existing symlinks', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'mikka-chat-files-'))
     try {

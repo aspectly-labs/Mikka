@@ -93,7 +93,7 @@ test('English returns to the localized billing section and Preview keeps its iso
   await pointsPurchaseUrl('actor', workspaceId, 10, 'en', fake, { ...env, BETTER_AUTH_URL: undefined, VERCEL_ENV: 'preview', VERCEL_URL: 'preview.example' })
   const back = new URL(requests[0].body.get('success_url')!)
   assert.equal(back.origin, 'https://preview.example')
-  assert.equal(back.pathname, `${BASE_PATH}/en/settings`)
+  assert.equal(back.pathname, `${BASE_PATH}/settings`)
 })
 
 test('non-admins and client-supplied values outside the fixed list cannot create customers or sessions', async () => {
@@ -145,7 +145,7 @@ test('from a chat: a dialog session with a publishable key, else a hosted page; 
   // The Coordinator's chat is the bare address.
   await pointsPurchase('actor', workspaceId, 10, 'en', { chat: { botId: null } }, fake, env)
   back = new URL(requests.at(-1)!.body.get('success_url')!)
-  assert.deepEqual([back.pathname, back.searchParams.has('bot')], [`${BASE_PATH}/en/`, false])
+  assert.deepEqual([back.pathname, back.searchParams.has('bot')], [`${BASE_PATH}/`, false])
   // With the key: an embedded session for the dialog; Stripe returns to the chat only when a payment method must leave the page.
   assert.deepEqual(await pointsPurchase('actor', workspaceId, 25, 'zh-CN', { chat: { botId: bot } }, fake, { ...env, MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY: 'pk_test_fixture' }), { clientSecret: 'cs_fixture_secret' })
   // An empty new name counts as unset and falls back to the legacy key (lib/public-env.mjs).

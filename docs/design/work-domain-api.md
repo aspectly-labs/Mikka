@@ -18,7 +18,9 @@ pinned to one Workspace cannot select another through an input ID or cookie.
 | --- | --- |
 | Read Project, its Task links and resource configuration | Current active same-Workspace member; personal Workspace owner only |
 | Create/update Project and its people/Task/Team links | Same active Workspace authority, plus optimistic revision |
-| Change Workspace repository policy, Environment or Project resource bindings | Active Workspace admin |
+| Change Workspace repository policy | Active Workspace admin |
+| Save Environment configuration | Active members can create personal Environments; Workspace admins can create shared ones. Updates require the owner, or a Workspace admin for shared Environments, and a matching revision. |
+| Set or clear a Task Environment | Task steering (`canSteer`) and a matching Task revision. A selection must be an unarchived shared Environment or the caller's own unarchived personal Environment in the same Workspace. |
 | Team lifecycle | Current Team management authority in its Shared Workspace |
 | Execute a Run | Current actor/device/GitHub/credential authority, Workspace policy and Project constraints together |
 
@@ -29,7 +31,7 @@ secret values. Cross-tenant IDs do not reveal another tenant's contents.
 ## Project v2
 
 The `projects` action group keeps `listProjects`, `saveProject`,
-`updateProjectProperties`, `moveIssueToProject`, `setProjectIssues` and
+`updateProjectProperties`, `moveIssueToProject` and
 `listProjectEvents`. `listProjects()` retains its zero-argument fetcher
 contract and resolves only through the server's trusted current context,
 never the creator. Existing SWR callers may continue to pass it directly as
@@ -52,10 +54,12 @@ does not attach a Team or determine ownership.
 | `saveProject` | `workspaceId`, normal Project fields, `leadUserId: string|null`, `memberIds: string[]` | New Project UUID; revision starts at 1 |
 | `updateProjectProperties` | `id`, `workspaceId`, `revision`, `changes` | Stale revision refuses the write |
 | `moveIssueToProject` | `issueId`, Task `revision`, `projectId: UUID|null`, `workspaceId` | Moves one canonical relation; Task and affected Project revisions advance |
-| `setProjectIssues` | Project `id`, `revision`, `issueIds: UUID[]`, `workspaceId` | Replaces same-tenant canonical links; a Task already in another Project requires explicit move |
 | `team-relations.setProjectTeams` | Project ID, revision, same-Workspace Team IDs, optional primary Team | 0..N Teams; primary must be one of the selected Teams |
 
-Stored Project membership has no 100-Task JSON-array cap. Project Map retains
+The bulk `setProjectIssues` writer is retired with no bulk replacement. The
+remaining legacy `moveIssueToProject` action moves one Task at a time; new
+clients must not depend on Project membership. Stored membership has no
+100-Task JSON-array cap. Project Map retains
 its explicit node/rendering budget and returns the established too-large
 result instead of truncating the relation or silently hiding data.
 
@@ -122,13 +126,9 @@ credential references when the current Task delegation changes.
 | `project-resources.listProjectResources` | Workspace ID and optional Project ID; returns policy, environments, repository bindings and environment bindings |
 | `project-resources.saveWorkspaceRepositoryPolicy` | `{workspaceId, revision, mode:'inherit'|'restricted', repositoryKeys}` → new revision |
 | `project-resources.saveEnvironment` | `{workspaceId, id?, revision?, name, configuration, archived?}` → saved Environment identity and revision |
-| `project-resources.saveProjectResources` | `{workspaceId, projectId, revision, repositories, environmentIds, defaultEnvironmentId}` → new Project revision |
+| `environments.setTaskEnvironment` | `{workspaceId, issueId, revision, environmentId: UUID or null}` → Task revision and selected Environment |
 
-Repository keys use the existing `v2/host/owner/repo` identity. A repository
-binding contains `repositoryKey`, optional `baseBranch`, optional
-`environmentId`, and `isPrimary`. At most one primary repository/default
-environment is allowed. A selected per-repository environment must also be
-bound to that Project. Composite database keys reject cross-Workspace links.
+Repository keys use the existing `v2/host/owner/repo` identity. Repository choices are saved on an Environment; a Task chooses its Environment directly. There is no Project repository or default-environment binding writer.
 
 Project overview → Dependency repositories lists and replaces read-only references by stable GitHub repository ID. The original caller's current GitHub App repository intersection and Workspace repository policy determine which names they can see. Changing a list requires project steering, an active workspace administrator, a current project revision and access to the complete prior selection. These references use the installation database and do not add execution targets or GitHub grants.
 
@@ -274,7 +274,7 @@ read for up to 200 requested Task UUIDs:
 }
 ```
 
-iOS uses its existing Cookie-authenticated mobile transport:
+The existing cookie-authenticated mobile-compatible endpoint remains available:
 
 ```ts
 api('/api/mobile/task-presentations', {
@@ -296,14 +296,15 @@ Task status or adding another timer.
 The legacy `GET /api/mobile/tasks` and `GET /api/mobile/tasks/:id` reuse the
 shared state mapper with their existing Run/schedule facts. They do not read
 the current Factory context, so their compatibility state is not guaranteed
-to equal the canonical presentation for a Factory-managed Task. The #1714
-Web/Desktop/iOS integration must consume this bounded batch once per existing
-list/live update to display current Factory handoffs consistently. Supplying
-the backend contract does not complete that UI integration.
+to equal the canonical presentation for a Factory-managed Task. For current
+Factory handoffs, use the canonical batch once per existing list or live update
+in Web and Electron. Validate the mounted readers for #1714 separately from
+the backend contract. Preserve the published API contract for [existing iOS
+installations](mobile.md) during the native development pause.
 
-### Native task edits
+### Mobile-compatible task edits
 
-The phone edits a Task through the Web's own actions, run as the signed-in
+These endpoints edit a Task through the Web's own actions, run as the signed-in
 person (`actAs`), so the Task ACL (`canSteer`), membership, revision fence,
 history, live keys and Linear effects are the Web's. Each route answers the
 detail shape of `GET /api/mobile/tasks/:id`, which now also carries
@@ -335,11 +336,12 @@ A Task the person cannot read, or can read but not steer, answers
 mobile origin policy (`403 originNotAllowed`); a malformed body is
 `400 validationGeneric`.
 
-### Native mobile conversation, proactive, profile and billing APIs
+### Mobile-compatible conversation, proactive, profile and billing APIs
 
-Native clients (`apps/mobile` / `mobile-next`) consume these REST endpoints
-under `app/api/mobile/*` using the existing Bearer/Expo session auth,
-`writeAllowed` mobile origin policy, and workspace/PAT token fences:
+These shared REST endpoints under `app/api/mobile/*` retain the existing
+Bearer/Expo session auth, `writeAllowed` mobile origin policy, and workspace/PAT
+token fences. Web and Electron may use this namespace alongside the published
+mobile callers. The routes include:
 
 - **Message search:** `GET /api/mobile/search/messages?q=&workspaceId=&scope=all|bot|group|thread&botId=&conversationId=&limit=&cursor=`
   searches visible Bot chat messages (`coordinator_messages`, excluding hidden,
@@ -379,7 +381,7 @@ under `app/api/mobile/*` using the existing Bearer/Expo session auth,
   - `GET /api/mobile/profile` reads `{ user: { id, name, email, image } }`.
   - `PATCH /api/mobile/profile` (`{ name }`) and `POST /api/mobile/profile/avatar`
     (multipart `avatar` or raw `image/png|image/jpeg|image/webp` up to 200 KB)
-    require a fresh human session (`freshSessionRoute`; PATs receive
+    require a fresh human session (`freshSession: true`; PATs receive
     `403 sessionRequired`) and delegate to Better Auth `updateUser` plus
     `checkAvatarFile` / `saveAvatar`.
 - **Billing:**

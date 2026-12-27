@@ -3,7 +3,7 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import { UNFINISHED_RUN_STATUSES } from '../../lib/agent-run-statuses.ts'
-import { sanitizeTraceContext, telemetryId } from '../../packages/protocol/src/trace-context.ts'
+import { sanitizeTraceContext, telemetryId } from '@mikka/protocol/trace-context'
 import { collectTaskSecretEvidence } from './task-secrets-evidence.mjs'
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i

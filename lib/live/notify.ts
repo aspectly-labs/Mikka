@@ -1,9 +1,9 @@
 import { afterJob } from '@/lib/background'
 import { runtimeEnv } from '@/lib/env/server'
-import { liveInvalidations, withoutRevisions, type LiveInvalidation } from './events'
+import { liveInvalidations, withoutRevisions, type LiveInvalidation } from '@mikka/protocol/live'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import { gatewayConfig, gatewayURL } from '../builtin-gateway/config'
-import { LIVE_REVOKE } from './revocation'
+import { LIVE_REVOKE } from '@mikka/protocol/live-revocation'
 
 /** The Worker deploys after the app (.github/workflows/device-gateway.yml). An
  * older Worker refuses a revision field, so this instance sends plain keys for a while. */
@@ -31,23 +31,26 @@ async function sendLiveChannel(channel: string, events: LiveInvalidation[], conf
   const url = gatewayURL(config, `/v1/live/${channel}/push`)
   const revised = events.some(event => event.rev !== undefined)
   let body = revised && now() < plainUntil ? withoutRevisions(events) : events
+  let retry = false
   for (let attempt = 0; attempt < 3; attempt++) {
+    if (retry) await new Promise(resolve => setTimeout(resolve, 250 * attempt))
+    retry = true
+    let response: Response
     try {
-      const response = await send(url, {
+      response = await send(url, {
         method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3_000),
         headers: { authorization: `Bearer ${config.secret}`, 'content-type': 'application/json' },
         body: JSON.stringify(body),
       })
-      await response.body?.cancel().catch(() => {})
-      if (response.ok) return
-      if (response.status === 400 && body.some(event => event.rev !== undefined)) {
-        // The same keys without revisions: every client then simply reads.
-        plainUntil = now() + PLAIN_AFTER_REFUSAL_MS
-        body = withoutRevisions(events); attempt--; continue
-      }
-      if (response.status < 500 && response.status !== 429) break
-    } catch { /* a retry carries the same invalidation keys only */ }
-    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 250 * (attempt + 1)))
+    } catch { continue }
+    await response.body?.cancel()
+    if (response.ok) return
+    if (response.status === 400 && body.some(event => event.rev !== undefined)) {
+      // The same keys without revisions: every client then simply reads.
+      plainUntil = now() + PLAIN_AFTER_REFUSAL_MS
+      body = withoutRevisions(events); retry = false; attempt--; continue
+    }
+    if (response.status < 500 && response.status !== 429) break
   }
   console.warn('[live] gateway invalidation unavailable')
 }
@@ -68,7 +71,10 @@ export async function revokeLiveChannel(channel: string, env = runtimeEnv(), sen
     method: 'POST', redirect: 'error', signal: AbortSignal.timeout(3_000),
     headers: { authorization: `Bearer ${config.secret}`, 'content-type': 'application/json' }, body: JSON.stringify(LIVE_REVOKE),
   })
-  if (response.status !== 200) { await response.body?.cancel().catch(() => {}); return false }
+  if (response.status !== 200) {
+    await response.body?.cancel()
+    return false
+  }
   const reply: unknown = await response.json()
   return !!reply && typeof reply === 'object' && Object.keys(reply).length === 1 && (reply as { revoked?: unknown }).revoked === true
 }

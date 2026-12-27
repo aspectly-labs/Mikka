@@ -32,7 +32,11 @@ test('a create-only command has one durable Task receipt and no dispatch or infe
     assert.equal(result.dispatch, null)
     for (const returned of concurrent) assert.deepEqual(returned, result)
     assert.deepEqual(await send(input), result)
-    assert.equal((await send({ ...input, title: 'Different request' })).error, 'submissionConflict')
+    const conflict = await send({ ...input, title: 'Different request' })
+    assert.equal(conflict.error, 'submissionConflict')
+    const outputSchema = (await import('../lib/desktop-rpc/output-schemas')).desktopActionOutputSchemas['issues.createTaskOnly']
+    assert.equal(outputSchema?.safeParse(result).success, true)
+    assert.equal(outputSchema?.safeParse(conflict).success, true)
     assert.equal((await send({ ...input, workspaceId: other.workspaceId })).error, 'workspaceAccessDenied')
     const invalid = { ...input, requestId: randomUUID(), content: { type: 'unknown' } }
     assert.equal((await send(invalid)).error, 'issueCreateFailed')
@@ -106,9 +110,9 @@ test('an explicit automatic-destination dispatch is bound before execution and c
     const { requestedTaskSelection } = await import('../lib/factory/profile-request')
     const selection = await requestedTaskSelection(pool, { ownerId: user, workspaceId, botId }, eventId, undefined)
     assert.equal(selection.commandIssueId, receipt.taskId)
-    const { seedAgent, seedRun } = await import('./support/workspace-admin-db')
+    const { seedAgent, seedWorkRun } = await import('./support/workspace-admin-db')
     const agentId = await seedAgent(pool, user)
-    const runId = await seedRun(pool, { userId: user, agentId, workspaceId, botId, issueId: receipt.taskId, status: 'done' })
+    const runId = await seedWorkRun(pool, { userId: user, agentId, workspaceId, botId, issueId: receipt.taskId, status: 'done' })
     const { rows: [boundFactory] } = await pool.query('select id from factory_tasks where "userId"=$1 and "issueId"=$2', [user, receipt.taskId])
     await pool.query('insert into factory_events ("taskId","eventId",request,result) values ($1,$2,$3,$4)', [boundFactory.id, randomUUID(),
       JSON.stringify({ key: 'fixture-physical-queue', digest: 'fixture', sourceEventId: eventId }), JSON.stringify({ runId })])
@@ -116,8 +120,10 @@ test('an explicit automatic-destination dispatch is bound before execution and c
     const again = () => dispatchToTask(user, receipt.taskId, { creation: { eventId, botId, workspaceId }, note: 'Regenerated tool note',
       start: async () => { throw new Error('must not run again') } })
     const replays = await Promise.all([again(), again()])
-    for (const replay of replays) assert.deepEqual(replay, { thread: 'existing', runId, threadId: runId })
-    assert.equal((await pool.query('select 1 from agent_runs where "issueId"=$1', [receipt.taskId])).rowCount, 1)
+    const runs = await pool.query('select thread_id from agent_runs where "issueId"=$1', [receipt.taskId])
+    assert.equal(runs.rowCount, 1)
+    assert.ok(runs.rows[0].thread_id)
+    for (const replay of replays) assert.deepEqual(replay, { thread: 'existing', runId, threadId: runs.rows[0].thread_id })
     await pool.query('delete from agent_runs where "userId"=$1', [user])
     await pool.query('delete from factory_tasks where "userId"=$1', [user])
     // Deletion retains the command tombstone even if the owning user event cascades.

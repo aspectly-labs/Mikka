@@ -18,7 +18,7 @@ import {
 } from "node:fs"
 import { join } from "node:path"
 
-import { RUN_CREDENTIAL_PATHS } from "../credential-globs"
+import { RUN_CREDENTIAL_PATHS } from "@mikka/protocol/credential-globs"
 import type { Logger } from "../log"
 
 export interface CodexHome {
@@ -27,7 +27,7 @@ export interface CodexHome {
 }
 
 /** Settings every Mikka Codex run starts from; nothing from the user's config. */
-export const CODEX_CONFIG = [
+const CODEX_CONFIG = [
   "# Written by Mikka for agent runs. Edits are overwritten.",
   // #3076: runs must never pause for tool approval, matching the
   // thread/start `approvalPolicy: "never"` the adapter always sends.
@@ -47,7 +47,7 @@ export function prepareCodexHome(dir: string, log: Logger): CodexHome {
   return { home: dir }
 }
 
-/** Removes every credential path (credential-globs.ts) from one run dir; keeps its history. */
+/** Removes every credential path (@mikka/protocol/credential-globs) from one run dir; keeps its history. */
 export function wipeRunCredentials(runDir: string) {
   for (const path of RUN_CREDENTIAL_PATHS) rmSync(join(runDir, path), { force: true, recursive: true })
 }

@@ -11,10 +11,10 @@ import { runAssignmentSchema } from '@mikka/protocol'
 import { remoteKey } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
 import { WorkspaceGitError } from '@mikka/protocol/coding-workspace-git'
-import { handleWorkspaceGitRequest } from '../../../packages/daemon/src/coding-workspace/git'
-import { readWorkspaceDiffReceipt } from '../../../packages/daemon/src/coding-workspace/diff'
-import { takeCheckpoint } from '../../../packages/daemon/src/agents/checkpoint'
-import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
+import { handleWorkspaceGitRequest } from '@mikka/daemon/coding-workspace-git'
+import { readWorkspaceDiffReceipt } from '@mikka/daemon/coding-workspace-diff'
+import { takeCheckpoint } from '@mikka/daemon/checkpoint'
+import type { JournalEntry } from '@mikka/daemon/journal'
 import { orderMigrations } from '../../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../../tests/support/drop-test-database'
@@ -183,6 +183,8 @@ test('Git status, history, safe revert, Undo and checkpoint restore on PostgreSQ
       assert.equal(applied.undoAvailable, true)
       const retried = await exchange(f, signal => applyRevert(dependencies, actor(), f.runId, f.repoId, { operationId }, signal))
       assert.equal(retried.previewVersion, applied.previewVersion)
+      await assert.rejects(restoreCheckpoint(dependencies, actor(), f.runId, f.repoId, { operationId }),
+        code('workspace_git_operation_conflict'))
       const undone = await exchange(f, signal => undoLastOperation(dependencies, actor(), f.runId, f.repoId,
         { operationId: randomUUID(), undoOf: operationId }, signal))
       assert.equal(undone.undoOf, operationId)
@@ -274,6 +276,9 @@ test('Git status, history, safe revert, Undo and checkpoint restore on PostgreSQ
       assert.ok(preview.files.some(file => file.path === 'src/example.ts' && file.action === 'modified'))
       const restored = await exchange(f, signal => restoreCheckpoint(dependencies, actor(), f.runId, f.repoId, { operationId }, signal))
       assert.equal(restored.undoAvailable, true)
+      assert.deepEqual(await restoreCheckpoint(dependencies, actor(), f.runId, f.repoId, { operationId }), restored)
+      await assert.rejects(applyRevert(dependencies, actor(), f.runId, f.repoId, { operationId }),
+        code('workspace_git_operation_conflict'))
       assert.equal(await readFile(join(f.worktree, 'src/example.ts'), 'utf8'), 'export const answer = 43\n')
       await exchange(f, signal => undoLastOperation(dependencies, actor(), f.runId, f.repoId,
         { operationId: randomUUID(), undoOf: operationId }, signal))

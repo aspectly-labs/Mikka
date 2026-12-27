@@ -5,7 +5,7 @@ import { pool } from './db'
 import { openApiKeyForChat, usableApiKeys } from './model-api-keys'
 import { cyberAccessProgram as wireCyberProgram, daybreakTierFor, type CyberAccessProgram } from './model-capabilities'
 import type { HostedApiKeySnapshot } from './subscription-model-snapshot'
-import { withModelServiceTier } from './model-effort'
+import { withModelOptions } from './model-effort'
 import type { ModelSpeedMode } from './model-routing'
 import { observedModel } from './tracing/ai'
 import { API_KEY_PRESET_ENDPOINTS, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './model-gateway/provider-config'
@@ -24,23 +24,28 @@ export async function apiKeyNativeSearchBackend(frozen: HostedApiKeySnapshot): P
 }
 
 async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, pro = false, cyberAccessProgram?: CyberAccessProgram): Promise<V4Model> {
-  const { apiKey, baseUrl, provider, modelSpeedModes, daybreak } = await openApiKeyForChat(pool, frozen.ownerId, frozen.workspaceId, frozen.keyId)
+  const { apiKey, baseUrl, provider, protocol, modelSpeedModes, daybreak, customHeaders } = await openApiKeyForChat(pool, frozen.ownerId, frozen.workspaceId, frozen.keyId)
   if (pro && provider !== 'openai') throw new Error('model_pro_unavailable')
   if (cyberAccessProgram) {
     const grantedTier = provider === 'openai' ? daybreakTierFor(daybreak, frozen.modelId) : undefined
     if (!grantedTier || wireCyberProgram(grantedTier) !== cyberAccessProgram) throw new Error('model_daybreak_unavailable')
   }
+  const credentialProvider = provider === 'anthropic'
+    ? 'anthropic'
+    : provider === 'custom' && protocol === 'gemini'
+      ? 'gemini'
+      : 'openai'
   const model = createLiteLLMModel(frozen.modelId, {
     user: frozen.workspaceId,
     ...(pro ? { pro } : {}),
     ...(cyberAccessProgram ? { cyberAccessProgram } : {}),
     credential: {
-      apiKey, baseUrl, provider: provider === 'anthropic' ? 'anthropic' : 'openai', modelId: frozen.modelId,
-      ...(provider === 'openai' ? { nativeResponses: true } : {}),
+      apiKey, baseUrl, provider: credentialProvider, modelId: frozen.modelId,
+      ...(provider === 'openai' || (provider === 'custom' && protocol === 'openai_responses') ? { nativeResponses: true } : {}),
       ...(provider === 'anthropic' ? { nativeMessages: true } : {}),
+      ...(customHeaders ? { customHeaders } : {}),
     },
   })
-  if (typeof model === 'string' || model.specificationVersion !== 'v4') throw new Error('subscription_model_unavailable')
   if (!serviceTier) return model
   // Verify server-advertised speed support against the exact authorized key and model before encoding the tier.
   const advertised = modelSpeedModes && Object.hasOwn(modelSpeedModes, frozen.modelId) ? modelSpeedModes[frozen.modelId] : undefined
@@ -55,7 +60,7 @@ async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, 
       }
     }
   }
-  return supported.includes(serviceTier) ? withModelServiceTier(model, serviceTier) : model
+  return supported.includes(serviceTier) ? withModelOptions(model, { serviceTier }) : model
 }
 
 /**

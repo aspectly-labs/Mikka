@@ -1,6 +1,6 @@
 import { Container } from '@cloudflare/containers'
 import { hostConfiguration, hostResidency, nativeRequest, onDemandHost, singletonContainerName } from '../runtime/config.mjs'
-import { INTERNAL_PRODUCT_HOSTNAME } from '../../../lib/env/hosts-constants.mjs'
+import { INTERNAL_PRODUCT_HOSTNAME } from '@mikka/protocol/host-constants'
 
 const stateKey = 'mikka:eve-host:lifecycle:v1'
 const unavailable = () => Response.json({ ok: false, error: 'coordinatorUnavailable' }, {
@@ -99,6 +99,20 @@ export class EveRuntime extends Container {
     // recovery belongs to the durable queue plus the product outbox.
     if (this.#onDemand) return
     if (!(await this.ctx.storage.get(stateKey))?.stopped) await this.startAndWaitForPorts()
+  }
+
+  /** Cron keepalive for a resident release. The Postgres World's worker runs
+   * inside this container, so after a deploy, an eviction or a failed restart
+   * nothing would process due work until some request arrived. Never wakes an
+   * on-demand host or a release its owner stopped. */
+  async ensureResident(expectedReleaseId) {
+    if (expectedReleaseId !== this.configuration.releaseId) throw new Error('CF_EVE_RELEASE_MISMATCH')
+    if (this.#onDemand) return 'on-demand'
+    const current = await this.ctx.storage.get(stateKey)
+    if (current?.stopped || (current?.releaseId && current.releaseId !== this.configuration.releaseId)) return 'stopped'
+    if (this.container?.running === true) return 'running'
+    await this.startAndWaitForPorts()
+    return 'started'
   }
 
   /** Account/operator RPC only; the public fetch handler never exposes it. */

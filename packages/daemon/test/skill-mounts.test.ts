@@ -12,7 +12,7 @@ import { RunContext, runPaths } from '../src/agents/run-context'
 import { createLogger } from '../src/log'
 import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
-import { BASELINE_ARTIFACT, BASELINE_SKILL } from '../../../lib/self-improvement/builtin-skill'
+import { BASELINE_ARTIFACT, BASELINE_SKILL } from './fixture-skill'
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
 
 afterEach(cleanupTempDirs)

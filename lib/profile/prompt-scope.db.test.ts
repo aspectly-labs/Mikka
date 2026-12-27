@@ -116,6 +116,25 @@ dbTest('the actual Eve prompt keeps one approved memory projection within worksp
       const there = await composer.composeEveInstructions(owner, botB, snapshot)
       assert.doesNotMatch(there, /REPOSITORY_ALPHA_FACT|REPOSITORY_BETA_RESTRICTED_FACT/)
     })
+    await t.test('previewApprovedPromptFacts enforces workspace/repository scope fail-closed and records zero usage receipts', async () => {
+      const usesBefore = await db.select().from(schema.userFactUses).where(eq(schema.userFactUses.userId, owner))
+      const withOwnedBot = await memory.previewApprovedPromptFacts(owner, a, botA)
+      assert.match(withOwnedBot, /GLOBAL_ALLOWED_FACT/)
+      assert.match(withOwnedBot, /WORKSPACE_A_ALLOWED_FACT/)
+      assert.match(withOwnedBot, /REPOSITORY_ALPHA_FACT/)
+      assert.doesNotMatch(withOwnedBot, /WORKSPACE_B_RESTRICTED_FACT|PROJECT_RESTRICTED_FACT|REPOSITORY_BETA_RESTRICTED_FACT|PENDING_RESTRICTED_FACT|DELETED_RESTRICTED_FACT|OTHER_PERSON_RESTRICTED_FACT/)
+
+      const workspaceOnly = await memory.previewApprovedPromptFacts(owner, a, null)
+      assert.match(workspaceOnly, /GLOBAL_ALLOWED_FACT/)
+      assert.match(workspaceOnly, /WORKSPACE_A_ALLOWED_FACT/)
+      assert.doesNotMatch(workspaceOnly, /REPOSITORY_ALPHA_FACT|REPOSITORY_BETA_RESTRICTED_FACT|WORKSPACE_B_RESTRICTED_FACT|PROJECT_RESTRICTED_FACT/)
+
+      const crossWorkspaceBot = await memory.previewApprovedPromptFacts(owner, a, botB)
+      assert.doesNotMatch(crossWorkspaceBot, /REPOSITORY_ALPHA_FACT|WORKSPACE_B_RESTRICTED_FACT|PROJECT_RESTRICTED_FACT/)
+
+      const usesAfter = await db.select().from(schema.userFactUses).where(eq(schema.userFactUses.userId, owner))
+      assert.deepEqual(usesAfter, usesBefore, 'preview never writes user_fact_uses receipts')
+    })
     await t.test('one admitted fact is injected once even when saved notes exist', async () => {
       const prompt = await composer.composeEveInstructions(owner, botA, snapshot)
       assert.equal(prompt.split('GLOBAL_ALLOWED_FACT').length - 1, 1)

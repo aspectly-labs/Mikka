@@ -1,4 +1,25 @@
 import { join, resolve } from 'node:path'
+import { createHash } from 'node:crypto'
+import { readFile } from 'node:fs/promises'
+import { runtimeEnv } from '../../lib/env/runtime.mjs'
+
+const sha = /^[a-f0-9]{40}$/
+
+/** Only the Nightly restore step supplies this Web source. Keep the exact
+ * checked-out API revision separate from the checked and staged renderer. */
+export async function compiledNightlyWeb(root, revision, html, env = runtimeEnv()) {
+  const build = env.MIKKA_NIGHTLY_WEB_BUILD
+  if (build === undefined) return undefined
+  const { assertMvpEnvironment } = await import('../../tests/mvp/isolated-env.mjs')
+  assertMvpEnvironment(env)
+  const overlaySha = env.MIKKA_UI_OVERLAY_SHA
+  const receipt = JSON.parse(await readFile(join(root, '.cache/nightly/ui-origin.json'), 'utf8'))
+  const indexDigest = 'sha256:' + createHash('sha256').update(html).digest('hex')
+  if (!sha.test(build) || !sha.test(overlaySha ?? '') || env.MIKKA_TEST_DEPLOYMENT_SHA !== revision
+    || receipt.source !== revision || receipt.webSource !== build || receipt.overlay !== overlaySha
+    || receipt.indexDigest !== indexDigest) throw new Error('API_NIGHTLY_WEB_RECEIPT_MISMATCH')
+  return { build, overlaySha }
+}
 
 /** Main product World only; native Eve artifacts have an independent compiler. */
 export const productWorkflowDirectories = ['workflows', 'lib']

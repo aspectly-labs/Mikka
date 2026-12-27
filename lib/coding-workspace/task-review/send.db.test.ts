@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test, { mock, type TestContext } from 'node:test'
 import { promisify } from 'node:util'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool, type PoolClient } from 'pg'
 import { observePoolCommits } from '../../db/commit-effects'
 import { z } from 'zod'
@@ -15,9 +16,9 @@ import { remoteKey } from '@mikka/protocol/repository'
 import { CodingWorkspaceError, workspaceReadReceipt, type RunWorktreeIdentity, type WorkspaceReadCommand } from '@mikka/protocol/coding-workspace'
 import { checkpointReviewEvidence, reviewBatchReceipt, taskReviewNativeRef, WorkspaceReviewError, type DiffFilePatch, type DiffSnapshot,
   type ReviewBatchReceipt, type TaskNativeReviewSubmission, type TaskReviewNativeRef, type TaskReviewRef, type TaskReviewSubmission } from '@mikka/protocol/coding-workspace-review'
-import { takeCheckpoint } from '../../../packages/daemon/src/agents/checkpoint'
-import { readWorkspaceDiffReceipt } from '../../../packages/daemon/src/coding-workspace/diff'
-import type { JournalEntry } from '../../../packages/daemon/src/runs/journal'
+import { takeCheckpoint } from '@mikka/daemon/checkpoint'
+import { readWorkspaceDiffReceipt } from '@mikka/daemon/coding-workspace-diff'
+import type { JournalEntry } from '@mikka/daemon/journal'
 import { orderMigrations } from '../../../scripts/migration-order.mjs'
 import { disposableDatabase, E2E_DB_RULE } from '../../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../../tests/support/drop-test-database'
@@ -134,6 +135,8 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     const { POST: sendHttp } = await import('../../../app/api/tasks/[taskId]/review/send/route')
     const { GET: readHttp } = await import('../../../app/api/tasks/[taskId]/review/route')
     const { sendToAgent, ReviewRequestError } = await import('../../code-review/client')
+    const { createThread } = await import('../../threads/store')
+    const db = drizzle(pool)
     appPool = (await import('../../db')).pool; workspacePool = (await import('../../workspace-db')).workspacePool
     const git = async (cwd: string, ...args: string[]) => (await execute('git', ['-C', cwd,
       '-c', 'user.name=Task send fixture', '-c', 'user.email=task-send@example.invalid',
@@ -205,11 +208,12 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       const admission = admitRepositoryTask({ userId: owner.id, issueId: taskId, deviceId, agentId, remoteKey: repositoryKey,
         remoteUrl: remote, targetBranch: branch, workspaceId, now: new Date() })
       assert.ok(admission)
+      const { id: threadId } = await createThread(db, { workspaceId, ownerId: owner.id, issueId: taskId })
       await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId","deviceTokenId",
-        status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind)
-        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'Implement the original task.','implement')`,
+        status,"worktreePath","leaseExpiresAt","agentDefinition",prompt,kind,thread_id,"workspaceId")
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'running',$9,now()+interval '10 minutes',$10,'Implement the original task.','implement',$11,$12)`,
       [runId, owner.id, taskId, botId, agentId, deviceId, repoId, tokenId, worktree,
-        { executionIdentity: { workspaceId }, repositoryAdmission: admission }])
+        { executionIdentity: { workspaceId }, repositoryAdmission: admission }, threadId, workspaceId])
       const identity = (await resolveRunWorktree(pool, pool, who, runId, repoId)).identity
       const entry: JournalEntry = { assignment: runAssignmentSchema.parse({ runId, issueId: taskId, repoId, deviceId,
         remoteUrl: remote, baseBranch: 'main', harness: 'codex', prompt: 'Implement the original task.', kind: 'implement' }),
@@ -588,6 +592,51 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       assert.deepEqual(await f.rows(), before); assert.equal(f.providerRequests().length, calls, 'retained GET readers do no provider I/O')
     })
 
+    await t.test('native HTTP send holds production writes before any preparation and keeps preview and retained readers available', async t => {
+      const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission()
+      await clientHttp(t, f)
+      const names = ['MIKKA_DEPLOYMENT_STAGE', 'MIKKA_DEPLOYMENT_ENVIRONMENT', 'NODE_ENV'] as const
+      const previous = names.map(name => [name, process.env[name]] as const)
+      t.after(() => {
+        for (const [name, value] of previous) {
+          if (value === undefined) delete process.env[name]
+          else process.env[name] = value
+        }
+      })
+      delete process.env.MIKKA_DEPLOYMENT_ENVIRONMENT
+      Object.assign(process.env, { MIKKA_DEPLOYMENT_STAGE: 'production', NODE_ENV: 'production' })
+      const post = () => fetch(`/api/tasks/${f.taskId}/review/send`, { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(input) })
+      const before = await f.rows(), providerCalls = f.providerRequests().length
+      for (const stage of ['explicit production', 'unlabelled production build']) {
+        if (stage === 'unlabelled production build') delete process.env.MIKKA_DEPLOYMENT_STAGE
+        const refused = await post()
+        assert.equal(refused.status, 409, stage)
+        assert.deepEqual(await refused.json(), { error: 'workspace_review_unavailable' })
+        assert.deepEqual(await f.rows(), before)
+        assert.equal(f.providerRequests().length, providerCalls)
+        assert.equal(f.source.reads, 0)
+      }
+
+      process.env.MIKKA_DEPLOYMENT_STAGE = 'preview'
+      const sent = await post()
+      assert.equal(sent.status, 200, await sent.clone().text())
+      const { submissionId } = z.object({ submissionId: z.uuid() }).parse(await sent.json())
+      assert.equal(f.posts().length, 1)
+      const retained = await f.rows()
+      assert.equal(retained.batches.length, 2)
+      assert.ok(retained.batches.every(row => row.input.version === 2))
+
+      process.env.MIKKA_DEPLOYMENT_STAGE = 'production'
+      const query = new URLSearchParams({ nativeRef: JSON.stringify(input.nativeRef), sourceVersion: input.sourceVersion,
+        history: 'send', submissionId })
+      const history = await fetch(`/api/tasks/${f.taskId}/review?` + query)
+      assert.equal(history.status, 200, await history.clone().text())
+      assert.equal((await history.json()).submissionId, submissionId)
+      assert.deepEqual(await f.rows(), retained)
+      assert.equal(f.posts().length, 1)
+    })
+
     await t.test('native client exact replay and reordered semantic aliases retain one canonical parent and two children', async t => {
       const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission({ comments: [
         { path: 'alpha.txt', line: 1, side: 'new', body: 'Alpha finding.' }, { path: 'beta.txt', line: 1, side: 'old', body: 'Beta old-side finding.' },
@@ -819,9 +868,12 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
             const { rows: [run] } = await pool.query<{ status: string; stopped: boolean }>(
               'SELECT status,"stopRequestedAt" IS NOT NULL AS stopped FROM agent_runs WHERE id=$1', [f.runId])
             assert.deepEqual(run, { status: 'running', stopped: change === 'source-secret-stop' })
-          } else await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId",status,prompt,kind,"agentDefinition")
-            SELECT $2,"userId","issueId","botId","agentId","deviceId","deviceRepoId",'succeeded','New explicit Task thread','implement',"agentDefinition"
-            FROM agent_runs WHERE id=$1`, [f.runId, randomUUID()])
+          } else {
+            const thread = await createThread(db, { workspaceId: f.workspaceId, ownerId: f.owner.id, issueId: f.taskId })
+            await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","deviceId","deviceRepoId",status,prompt,kind,"agentDefinition",thread_id,"workspaceId")
+              SELECT $2,"userId","issueId","botId","agentId","deviceId","deviceRepoId",'succeeded','New explicit Task thread','implement',"agentDefinition",$3,"workspaceId"
+              FROM agent_runs WHERE id=$1`, [f.runId, randomUUID(), thread.id])
+          }
           changed = true
         }
         const result = await f.send(input), saved = await f.rows()

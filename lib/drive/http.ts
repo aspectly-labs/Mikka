@@ -1,4 +1,5 @@
 import 'server-only'
+import { WorkspaceStorageError } from '../workspace-storage/error'
 import { DriveError } from './store'
 import { DriveVolumeError } from './volumes'
 
@@ -30,6 +31,7 @@ export function driveErrorBody(error: DriveError): DriveErrorBody {
 }
 
 export function driveErrorResponse(error: unknown, headers?: HeadersInit): Response {
+  if (error instanceof WorkspaceStorageError) return Response.json({ error: error.code, ...error.detail }, { status: error.status, headers })
   if (error instanceof DriveError) return Response.json(driveErrorBody(error), { status: error.status, headers })
   if (error instanceof DriveVolumeError) return Response.json({ error: error.code }, { status: error.status, headers })
   throw error

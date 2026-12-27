@@ -12,7 +12,7 @@ import { test, expect, GITHUB_FAVICON } from './accounts'
 import type { AccountScope } from '../../scripts/test-accounts/session.mjs'
 import { recordAuthenticationSecrets } from '../../scripts/test-accounts/session.mjs'
 import { assertMvpEnvironment, MVP_SERVICES, REPOSITORY, REPOSITORY_KEY } from './isolated-env.mjs'
-import { RepositoryCache } from '../../packages/daemon/src/repositories'
+import { RepositoryCache } from '@mikka/daemon/repositories'
 import { finishMvpResources, indexMvpResource } from './retention.mjs'
 import { seedMvpSubscription, seedMvpExecutionRule } from './subscription.mjs'
 import { HostedUsageStore } from '../../lib/abuse/store'
@@ -126,7 +126,9 @@ async function setup(page: Page, testInfo: TestInfo, accounts: AccountScope) {
     await seedMvpExecutionRule(pool,user.id,subscription.workspaceId,device!.id)
     await service('/scenario/device', { deviceId: device!.id })
     checkpoint('daemon-registered', 'Real daemon logged in, registered and exposed its mock harness')
-    const dialog = await openCreateIssue(page)
+    const searchTrigger = page.getByRole('button', { name: '搜索', exact: true })
+      .and(page.locator('[data-slot="sidebar-search-trigger"]'))
+    const dialog = await openCreateIssue(page, searchTrigger)
     const machine = dialog.getByRole('combobox', { name: '运行的机器', exact: true })
     await expect(machine).toContainText('Mikka Cloud')
     await machine.click()

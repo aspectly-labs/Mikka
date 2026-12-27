@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { isLiveRevisionKind, liveRevision, LIVE_ID, type LiveInvalidation, type LiveKind } from './events'
+import { isLiveRevisionKind, LIVE_ID, type LiveInvalidation, type LiveKind } from '@mikka/protocol/live'
 
 type Database = Pick<PoolClient, 'query'>
 export type LiveRef = { kind: LiveKind; id: string }
@@ -49,21 +49,5 @@ export function withLiveRevisions(events: readonly LiveInvalidation[], revisions
   return events.map(event => {
     const rev = revisions[liveRevisionKey(event.kind, event.id.toLowerCase())]
     return rev ? { kind: event.kind, id: event.id, rev } : { kind: event.kind, id: event.id }
-  })
-}
-
-/** The client side: the held revision of one entity in a read's `live.revisions`. */
-export function heldRevision(read: { live?: { revisions?: LiveRevisions } } | undefined | null, kind: LiveKind, id: string | null | undefined): number | undefined {
-  if (!id) return undefined
-  const value = read?.live?.revisions?.[liveRevisionKey(kind, id.toLowerCase())]
-  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 ? value : undefined
-}
-
-/** A shared snapshot may satisfy a push only when it proves every required revision. */
-export function coversLiveRevisions(read: unknown, required?: Readonly<LiveRevisions>): boolean {
-  const revisions = (read as { live?: { revisions?: Readonly<Record<string, unknown>> } } | null)?.live?.revisions
-  return Object.entries(required ?? {}).every(([key, revision]) => {
-    const held = revisions?.[key]
-    return liveRevision(held) && held >= revision
   })
 }

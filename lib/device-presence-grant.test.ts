@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { test } from 'node:test'
-import { devicePresenceGrant, readDevicePresenceGrant } from './device-presence-grant'
+import { devicePresenceGrant, readDevicePresenceGrant } from '@mikka/protocol/device-presence'
 import { liveChannelId } from './live/scope'
-import { deviceGatewayTicket, deviceGatewayTicketValid } from './device-gateway-ticket'
-import { presenceCommand, presenceReply, PRESENCE_GRANT_MS, PRESENCE_MAX_DEVICES, type PresenceDevice } from './live/presence'
+import { deviceGatewayTicket, deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
+import { presenceCommand, presenceReply, PRESENCE_GRANT_MS, PRESENCE_MAX_DEVICES, type PresenceDevice } from '@mikka/protocol/live-presence'
 
 const secret = 'presence-test-secret', now = 1_800_000_000_000
 const scope = { ownerId: 'owner', workspaceId: '10000000-0000-4000-8000-000000000001' }

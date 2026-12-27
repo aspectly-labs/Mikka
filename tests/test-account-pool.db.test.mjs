@@ -206,6 +206,8 @@ test('distinct workers concurrently hold disjoint account slots', async () => {
 test('holder, run and generation fencing reject renewal, release and reset from stale actors', async () => {
   const lease = await accounts.acquire(request('fencing'))
   const before = await metadataSnapshot()
+  assert.deepEqual((await accounts.assertLease(lease)).accounts, lease.accounts)
+  assert.equal(await accounts.assertLease(lease, { includeSnapshot: false }), undefined)
   for (const wrong of [
     { ...lease, workerId: 'different-worker' },
     { ...lease, runId: 'different-run' },
@@ -213,6 +215,7 @@ test('holder, run and generation fencing reject renewal, release and reset from 
     { ...lease, generation: lease.generation + 1 },
     { ...lease, id: randomUUID() },
   ]) {
+    await assert.rejects(accounts.assertLease(wrong, { includeSnapshot: false }), { code: 'STALE_LEASE' })
     await assert.rejects(accounts.renew(wrong))
     await assert.rejects(accounts.release(wrong, { outcome: 'clean' }))
     await assert.rejects(accounts.revokeSessions(wrong))
@@ -258,6 +261,7 @@ test('SIGKILL and TTL expiry quarantine an account pair until safety can be prov
   await accounts.inspect()
   await accounts.cleanupPlan({ runId })
   assert.deepEqual(await metadataSnapshot(), before, 'Read-only commands cannot silently reclaim expired leases')
+  await assert.rejects(accounts.assertLease(lease, { includeSnapshot: false }), { code: 'LEASE_LOST' })
   await assert.rejects(accounts.renew(lease))
   await assert.rejects(accounts.release(lease, { outcome: 'clean' }))
   await assert.rejects(accounts.revokeSessions(lease))

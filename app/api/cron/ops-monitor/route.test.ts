@@ -4,10 +4,10 @@ import { after, before, mock, test } from 'node:test'
 const previous = process.env.CRON_SECRET
 const previousEdition = process.env.MIKKA_EDITION
 const secret = 'isolated-ops-cron-fixture'
-let operationalFailed = false, providerFailed = false, providerFinished = false
+let operationalFailed = false, operationalPersisted = true, providerFailed = false, providerFinished = false
 const operations = mock.fn(async () => {
   if (operationalFailed) throw Error('private-operational-error')
-  return { databaseAvailable: true, notificationStatus: 'not_configured', persisted: true }
+  return { databaseAvailable: true, notificationStatus: 'not_configured', persisted: operationalPersisted }
 })
 const provider = mock.fn(async () => {
   await new Promise<void>(resolve => setTimeout(resolve, 5)); providerFinished = true
@@ -67,6 +67,16 @@ test('provider failure does not prevent operational persistence', async () => {
   const before = operations.mock.callCount(), response = await GET(request(true))
   assert.equal(response.status, 503); assert.equal(operations.mock.callCount(), before + 1)
   assert.equal((await response.json()).persisted, true)
+})
+
+
+test('a fulfilled but unpersisted operational outcome fails closed', async () => {
+  operationalPersisted = false
+  try {
+    const response = await GET(request(true))
+    assert.equal(response.status, 503)
+    assert.equal((await response.json()).persisted, false)
+  } finally { operationalPersisted = true }
 })
 
 test('operational failure still waits for the independent provider collection', async () => {

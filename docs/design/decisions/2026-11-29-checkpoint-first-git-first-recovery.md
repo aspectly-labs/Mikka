@@ -1,7 +1,7 @@
 # Checkpoint-first and Git-first recovery for every engineering environment
 
 - Date: 2026-11-29
-- **Status:** Accepted
+- **Status:** Superseded in part by [2026-11-30-2045-empty-commit-may-rerun-ci](2026-11-30-2045-empty-commit-may-rerun-ci.md)
 - Source: User decision during #3484: timely remote code commits are a general daily development rule, not a sandbox-only rule.
 - Extends: [Replace-first](2026-11-29-replace-first-engineering-sandboxes.md), [Parallel-first](2026-11-28-2055-parallel-engineering-sandboxes.md).
 - Rule: [Engineering Handbook — Local-first development discipline](../../engineering/HANDBOOK.md#local-first-development-discipline), [Development workflow](../../dev-workflow.md), [Contributor guide](../../../CONTRIBUTING.md).

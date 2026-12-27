@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../../db/pool-transaction'
 import { withFactoryBackgroundWorkspace } from '../background-workspace'
 import 'server-only'
 import { randomUUID } from 'node:crypto'
@@ -47,7 +48,7 @@ async function scope(tx: PoolClient, task: FactoryTask, runId: string, unclaimed
     WHERE t.id=$1 AND t."userId"=$2 AND t."sourceEventId"=$3 AND t."attemptId"=$4 AND r.id=$5
       AND t.status='running' AND a.status='running' AND t.stage='execute' AND t."candidateId" IS NULL AND q."candidateId" IS NULL
       AND q.status='resuming' AND q."answerId" IS NOT NULL AND (q."expiresAt" IS NULL OR q."expiresAt">clock_timestamp())
-      AND r."stopRequestedAt" IS NULL AND r."questionContinuation"->>'requireSessionResume'='true'
+      AND r."stopRequestedAt" IS NULL AND r."deletedAt" IS NULL AND r."questionContinuation"->>'requireSessionResume'='true'
       AND r."questionContinuation"->>'questionId'=q.id::text AND r."questionContinuation"->>'originSessionId'=q."originSessionId"
       AND m."sandboxId"=r."questionContinuation"->>'requiredSandboxId' AND m.state IN ('paused','running','starting','error')
       AND i.status NOT IN ('done','canceled','duplicate') AND i.content->'attrs'->'mikka'->>'deletedAt' IS NULL
@@ -70,11 +71,8 @@ async function receipt(tx: Pick<Pool, 'query'> | PoolClient, task: FactoryTask, 
   return (await tx.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, eventIdFor(task, runId)])).rows[0] as { request: Record<string, unknown>; result: Receipt } | undefined
 }
 async function transaction<T>(pool: Pool, userId: string, target: { taskId: string; botId: string | null }, work: (tx: PoolClient) => Promise<T>) {
-  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: target.taskId, botId: target.botId }, async () => {
-    const tx = await pool.connect()
-    try { await tx.query('BEGIN'); const value = await work(tx); await tx.query('COMMIT'); return value }
-    catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
-  })
+  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: target.taskId, botId: target.botId }, () =>
+    withPoolTransaction(pool, work))
 }
 
 /** At most three unattended generations. A lost enqueue acknowledgement may
@@ -139,8 +137,8 @@ export async function wakeQueuedQuestionContinuation(pool: Pool, userId: string,
     await pool.query(`UPDATE factory_events SET result=result || jsonb_build_object('submittedWorkflowId',$4::text)
       WHERE "taskId"=$1 AND "eventId"=$2 AND result->>'generation'=$3`, [launch.taskId, launch.wake.eventId, launch.wake.generation, submittedWorkflowId])
   } catch {
-    // Unknown enqueue outcome: keep the generation until its deadline. A late
-    // callback may still win; the next generation fences it before provider I/O.
+    // boundary-fallback: external workflow enqueue RPC or receipt update may fail with unknown delivery outcome; keep generation until deadline
+    // A late callback may still win; the next generation fences it before provider I/O.
   }
   return { handled: true, launched: true, recognized: true }
 }

@@ -25,11 +25,25 @@ let retried = 0
 mock.module(new URL('../../../../lib/cloud-computer/workspace-teardown.ts', import.meta.url).href, { namedExports: {
   retrySandboxKills: async () => { retried++; return { killed: 1, pending: 1 } },
 } })
+let orphanReports = 0
+mock.module(new URL('../../../../lib/cloud-computer/orphan-sandboxes.ts', import.meta.url).href, { namedExports: {
+  reportOrphanSandboxes: async () => { orphanReports++; return null },
+} })
 let backstops = 0
+const recoverReplies = mock.fn(async () => 1)
+mock.module(new URL('../../../../lib/thread-delivery-queue.ts', import.meta.url).href, { namedExports: {
+  recoverStandaloneReplies: recoverReplies,
+  recoverGitHubThreadEvents: async () => 0,
+} })
 mock.module(new URL('../../../../lib/device-session.ts', import.meta.url).href, { namedExports: {
   closeLostDeviceSessions: async () => { backstops++; return { checked: 2, closed: 1 } },
 } })
 mock.module(new URL('../../../../lib/db/index.ts', import.meta.url).href, { namedExports: { pool: {}, db: {} } })
+// A developer's object storage configuration can enable archive pruning.
+// Exercise the sweep without opening a database or touching external storage.
+mock.module(new URL('../../../../lib/cloud-computer/task-workspace-archive-store.ts', import.meta.url).href, { namedExports: {
+  pruneTaskWorkspaceArchives: async () => false,
+} })
 let swept: number[] = []
 let taskSweeps = 0
 mock.module(new URL('../../../../lib/factory/watchdog.ts', import.meta.url).href, { namedExports: {
@@ -55,11 +69,13 @@ test('independent recovery requires the existing cron bearer before scanning own
   delete process.env.CRON_SECRET
   assert.equal((await call()).status, 503)
   assert.equal(calls, 0)
+  assert.equal(recoverReplies.mock.callCount(), 0)
   assert.equal(taskSweeps, 0)
   assert.equal(expireReviews.mock.callCount(), 0)
 })
 
 test('recovery returns bounded counts and no private database error or cached result', async () => {
+  const reportsBefore = orphanReports
   const response = await call()
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('cache-control'), 'no-store')
@@ -67,6 +83,8 @@ test('recovery returns bounded counts and no private database error or cached re
   assert.deepEqual(await response.json(), { owners: 3, failed: 1, sessions: { checked: 2, closed: 1 }, machines: 2, outcomes: 4, reviewSessions: { closed: 2, pending: 1 }, taskMachines: { reconciled: 5, pending: 0 }, sandboxKills: { killed: 1, pending: 1 }, tasks: { scanned: 3, recovered: 1, blocked: 1, deferred: 1, failed: 0 } })
   assert.equal(taskSweeps, 1)
   assert.equal(backstops, 1, 'the session backstop runs once per cron sweep, at its cadence')
+  assert.equal(recoverReplies.mock.callCount(), 1)
+  assert.equal(orphanReports - reportsBefore, 1, 'leftover sandboxes are reported once per cron sweep')
   assert.equal(reconciled, 1)
   assert.equal(expireReviews.mock.callCount(), 1)
   assert.equal(judged, 1)
@@ -81,7 +99,14 @@ test('recovery returns bounded counts and no private database error or cached re
   fail = true
   const failed = await call()
   assert.equal(failed.status, 502)
-  assert.doesNotMatch(await failed.text(), /private-database-error/)
+  const failureBody = await failed.json()
+  assert.equal(failureBody.error, 'runRecoveryDegraded')
+  assert.deepEqual(failureBody.failedSweeps, ['leases'])
+  assert.doesNotMatch(JSON.stringify(failureBody), /private-database-error/)
+  assert.equal(taskSweeps, 2, 'an isolated lease failure does not starve the independent task watchdog')
+  assert.equal(recoverReplies.mock.callCount(), 2)
+  assert.equal(reconciled, 2, 'machine reconciliation still runs')
+  assert.equal(judged, 2, 'outcome judgment still runs')
 })
 
 test('lost runs are reclaimed by this sweep only, not by the task-run poll, a device report or a session report', async () => {

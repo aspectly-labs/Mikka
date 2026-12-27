@@ -1,3 +1,4 @@
+import { seedBoundBot } from './support/workspace-admin-db'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
@@ -64,15 +65,12 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       await pool.query('INSERT INTO mikka_workspaces(id,"userId",name,kind) VALUES($1,$2,\'Cloud handoff fixture\',\'team\')', [workspaceId, userId])
       await pool.query('INSERT INTO mikka_workspace_entitlements("workspaceId",plan,source) VALUES($1,\'pro\',\'cloud\')', [workspaceId])
       await pool.query('INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES($1,$2,$2,$3,\'admin\',\'active\')', [workspaceId, userId, `${userId}@example.invalid`])
-      await pool.query('INSERT INTO bots(id,"ownerId","workspaceId",name) VALUES($1,$2,$3,\'Cloud handoff Bot\')', [botId, userId, workspaceId])
       for (const [device, agent, kind] of [[parentDevice, agentId, 'cloud'], [deviceB, agentB, 'local']]) {
         await pool.query('INSERT INTO devices(id,"ownerId",name,kind,enabled,harnesses,"protocolVersion","lastSeenAt","sessionOpenedAt") VALUES($1,$2,$3,$4,true,$5,3,now(),now())', [device, userId, kind, kind, JSON.stringify(harnesses)])
         await pool.query('INSERT INTO agents(id,"userId","deviceId",harness,name) VALUES($1,$2,$3,\'codex\',$4)', [agent, userId, device, kind])
       }
       await pool.query('INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl","baseBranch") VALUES($1,$2,$3,$4,$5,\'main\')', [repoId, userId, parentDevice, remoteKey, remoteUrl])
       await pool.query('INSERT INTO cloud_machines("workspaceId","ownerId","operationId","sandboxId","deviceId",state,"runtimeReady") VALUES($1,$2,$3,$4,$5,\'running\',true)', [workspaceId, userId, randomUUID(), `synthetic-parent-${id}`, parentDevice])
-      await pool.query('INSERT INTO bot_desktops("botId","workspaceId","ownerId",display) VALUES($1,$2,$3,1)', [botId, workspaceId, userId])
-      await pool.query('INSERT INTO bot_cloud_runtimes ("botId","ownerId","workspaceId",harness,"agentId","repoId") VALUES ($1,$2,$3,\'codex\',$4,$5)', [botId, userId, workspaceId, agentId, repoId])
       const e2b = sealSecret('synthetic-provider-fixture', userE2bKeyAad(userId))
       await pool.query('INSERT INTO user_e2b_keys("userId",ciphertext,iv,"keyVersion",last4) VALUES($1,$2,$3,$4,\'test\')', [userId, e2b.ciphertext, e2b.iv, e2b.keyVersion])
       const key = sealSecret('synthetic-model-fixture', ['model_api_key', keyId, userId].join('\0'))
@@ -80,6 +78,9 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       await pool.query('INSERT INTO issues(id,"userId","workspaceId","ownershipState",title,content,status,priority,scope) VALUES($1,$2,$3,\'bound\',\'Cloud handoff task\',\'{"type":"doc","attrs":{"mikka":{"number":1}},"content":[]}\',\'todo\',\'normal\',\'workspace\')', [issueId, userId, workspaceId])
       const resources = projectResources ? await seedRunProjectResources(pool, { ownerId: userId, workspaceId, issueId,
         repositoryKey: remoteKey, runtime: 'cloud', harness: 'codex' }) : undefined
+      await seedBoundBot(pool, workspaceId, userId, { id: botId, name: 'Cloud handoff Bot', environmentId: resources?.environment?.id })
+      await pool.query('INSERT INTO bot_desktops("botId","workspaceId","ownerId",display) VALUES($1,$2,$3,1)', [botId, workspaceId, userId])
+      await pool.query('INSERT INTO bot_cloud_runtimes ("botId","ownerId","workspaceId",harness,"agentId","repoId") VALUES ($1,$2,$3,\'codex\',$4,$5)', [botId, userId, workspaceId, agentId, repoId])
       const sourceEventId = randomUUID()
       await pool.query('INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt") VALUES($1::uuid,$2,$3,$4,\'user_message\',$1::text,$5,now())', [sourceEventId, userId, botId, issueId,
         JSON.stringify({ text: 'Keep the current goal and receipts.', ...(destination ? { taskDestination: { kind: destination } } : {}) })])
@@ -240,6 +241,51 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "retryOf"=$1', [f.runId])).rows[0].n, 0)
       assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [f.runId])).rows[0].status, 'running')
       assert.equal((await pool.query('SELECT state FROM thread_machines WHERE "runId"=$1', [f.runId])).rows[0].state, 'running')
+    })
+
+    await t.test('the Cloud coordinator links a historical reply version to its queued run', async () => {
+      const f = await fixture()
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [f.runId])
+      const sourceEventId = randomUUID()
+      const id = randomUUID()
+      const text = 'Revisit the historical request.'
+      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt")
+        VALUES($1::uuid,$2,$3,$4,'user_message',$1::text,$5,now())`, [sourceEventId, f.userId, f.botId, f.issueId,
+        JSON.stringify({ text, source: 'thread_continuation', previousRunId: f.runId })])
+      await pool.query(`INSERT INTO thread_reply_versions (id,"userId","workspaceId","rootRunId","anchorRunId","anchorKey","admissionRunId",operation,"originalText",text,"executionNote","sourceEventId")
+        VALUES ($1,$2,$3,$4,$4,'historical-answer',$4,'rerun','Historical answer.',$5,$5,$6)`, [id, f.userId, f.workspaceId, f.runId, text, sourceEventId])
+      const actor = { userId: f.userId, workspaceId: f.workspaceId }
+      const input = { botId: f.botId, issueId: f.issueId, agentId: f.agentId, deviceRepoId: f.repoId, sourceEventId, threadRunId: f.runId,
+        title: 'Cloud handoff task', body: text, model: 'gpt-5', apiKey: { keyId: f.keyId, model: 'gpt-5' }, idempotencyKey: `coordinator:thread:${f.runId}:${sourceEventId}` }
+      const { runId } = await queueFactoryCloudRun(pool, actor, input)
+      assert.notEqual(runId, f.runId)
+      const { rows: [version] } = await pool.query(`SELECT v."resultRunId", r."continuesRunId", r.status FROM thread_reply_versions v
+        LEFT JOIN agent_runs r ON r.id=v."resultRunId" WHERE v.id=$1`, [id])
+      assert.deepEqual(version, { resultRunId: runId, continuesRunId: f.runId, status: 'queued' })
+      assert.deepEqual(await queueFactoryCloudRun(pool, actor, input), { runId })
+    })
+
+    await t.test('a Cloud side thread reads back the run for its edited version', async () => {
+      const f = await fixture()
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [f.runId])
+      const { spawnThread } = await import('../lib/thread-lifecycle')
+      const { tokenWorkspace } = await import('../lib/tokens/principal')
+      const side = await spawnThread({ id: f.userId, [tokenWorkspace]: f.workspaceId }, f.runId, { relation: 'side', question: 'Check this caller' })
+      assert.ok(side)
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`, [side.id])
+      const anchorKey = randomUUID()
+      await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,origin,"deliveredAt") VALUES ($1,$2,$3,'Check this caller','owner',now())`,
+        [anchorKey, side.id, f.userId])
+
+      const { createReplyVersion, readReplyVersions } = await import('../lib/thread-reply-versions')
+      const edit = { operation: 'edit' as const, anchorRunId: side.id, anchorKey, requestId: randomUUID(), text: 'Check the other caller' }
+      const version = await createReplyVersion(pool, f.userId, side.id, edit)
+      assert.equal((await readReplyVersions(pool, f.userId, side.id))[0]?.resultRunId, version.runId)
+      assert.deepEqual(await createReplyVersion(pool, f.userId, side.id, edit), version)
+      const { rows: [run] } = await pool.query(`SELECT "continuesRunId","threadRelation" FROM agent_runs WHERE id=$1`, [version.runId])
+      assert.deepEqual(run, { continuesRunId: side.id, threadRelation: 'side' })
+      const { rows: [task] } = await pool.query('SELECT "attemptId" FROM factory_tasks WHERE id=$1', [f.task.id])
+      assert.equal(task.attemptId, f.task.attemptId)
     })
 
     for (const explicitCloud of [false, true]) await t.test(`a real owner continuation ${explicitCloud ? 'revokes' : 'preserves'} automatic recovery on its new request epoch`, async () => {

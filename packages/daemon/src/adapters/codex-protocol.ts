@@ -4,8 +4,47 @@
 // when bumping the CLI. Transport: newline-delimited JSON-RPC 2.0 on stdio
 // (no Content-Length headers).
 
-export type SandboxMode = "read-only" | "workspace-write" | "danger-full-access"
-export type AskForApproval = "untrusted" | "on-request" | "never"
+import { randomUUID } from 'node:crypto'
+import { z } from 'zod'
+import { runQuestion } from '@mikka/protocol/run'
+
+const planQuestionRequest = z.object({
+  threadId: z.string(),
+  turnId: z.string(),
+  questions: z.array(z.object({
+    question: z.string().trim().min(1).max(4_000),
+    isSecret: z.literal(false).optional(),
+    options: z.array(z.object({
+      label: z.string().trim().min(1).max(4_000),
+      description: z.string().trim().max(4_000),
+    })).max(20).nullish(),
+  })).min(1).max(3),
+})
+
+export function codexPlanQuestion(params: unknown, threadId: string, turnId: string) {
+  const parsed = planQuestionRequest.safeParse(params)
+  if (!parsed.success || parsed.data.threadId !== threadId || parsed.data.turnId !== turnId) return null
+
+  const questions = parsed.data.questions
+  const [first] = questions
+  const single = questions.length === 1
+  const choices = (question: typeof first) => question.options?.map(option =>
+    option.description ? `${option.label} — ${option.description}` : option.label,
+  ).join('\n') ?? ''
+  const prompt = single ? first.question : questions.map(question =>
+    [question.question, choices(question)].filter(Boolean).join('\n'),
+  ).join('\n\n')
+  const result = runQuestion.safeParse({
+    questionId: randomUUID(),
+    kind: 'decision',
+    question: prompt,
+    ...(single ? { context: choices(first), options: [...new Set(first.options?.map(option => option.label))] } : {}),
+  })
+  return result.success ? result.data : null
+}
+
+type SandboxMode = "read-only" | "workspace-write" | "danger-full-access"
+type AskForApproval = "untrusted" | "on-request" | "never"
 
 /** Experimental official app-server host-managed auth. Private runner RPC only. */
 export interface ChatGPTAuthTokens {
@@ -20,7 +59,7 @@ export type UserInput = {
   text_elements: unknown[]
 }
 
-export interface ThreadStartParams {
+interface ThreadStartParams {
   /** Experimental host tools (app-server `dynamicTools`). */
   dynamicTools?: { type: 'function'; name: string; description: string; inputSchema: Record<string, unknown> }[]
   cwd?: string | null
@@ -41,6 +80,7 @@ export interface ThreadResumeParams extends Omit<ThreadStartParams, 'dynamicTool
 export interface ThreadResponse {
   thread: { id: string; path?: string | null }
   model?: string
+  collaborationMode?: { mode: 'plan' | 'default' }
 }
 
 export interface TurnStartParams {
@@ -48,57 +88,30 @@ export interface TurnStartParams {
   serviceTier?: 'fast' | 'ultrafast'
   threadId: string
   input: UserInput[]
+  sandboxPolicy?: { type: 'readOnly'; networkAccess: boolean }
+  collaborationMode?: {
+    mode: 'plan' | 'default'
+    settings: { model: string; reasoning_effort: TurnStartParams['effort'] | null; developer_instructions: string | null }
+  }
 }
 
-export interface TurnSteerParams {
-  threadId: string
-  input: UserInput[]
-  expectedTurnId: string
-}
+type TurnStatus = "completed" | "interrupted" | "failed" | "inProgress"
 
-export interface TurnInterruptParams {
-  threadId: string
-  turnId: string
-}
-
-export type TurnStatus = "completed" | "interrupted" | "failed" | "inProgress"
-
-export interface Turn {
+interface Turn {
   id: string
   status: TurnStatus
   error: TurnError | null
 }
 
 /** `codexErrorInfo` tells a usage limit or HTTP failure apart (e.g. "usageLimitExceeded"). */
-export interface TurnError { message: string; codexErrorInfo?: unknown }
+interface TurnError { message: string; codexErrorInfo?: unknown }
 
-export type PatchChangeKind =
+type PatchChangeKind =
   | { type: "add" }
   | { type: "delete" }
   | { type: "update"; move_path: string | null }
 
-export interface ThreadCompactStartParams {
-  threadId: string
-}
-
-export type ReviewTarget =
-  | { type: "uncommittedChanges" }
-  | { type: "baseBranch"; branch: string }
-  | { type: "commit"; sha: string; title?: string | null }
-  | { type: "custom"; instructions: string }
-
-export interface ReviewStartParams {
-  threadId: string
-  target: ReviewTarget
-  delivery?: "inline" | "detached"
-}
-
-export interface SkillsListParams {
-  cwds?: string[]
-  forceReload?: boolean
-}
-
-export interface SkillsListEntry {
+interface SkillsListEntry {
   name: string
   description?: string
   shortDescription?: string | null
@@ -112,6 +125,7 @@ export interface SkillsListResponse {
 
 export type ThreadItem =
   | { type: "agentMessage"; id: string; text: string }
+  | { type: "plan"; id: string; text: string }
   | { type: "reasoning"; id: string; summary: string[] }
   | { type: "contextCompaction"; id: string }
   | { type: "enteredReviewMode"; id: string; review?: string }

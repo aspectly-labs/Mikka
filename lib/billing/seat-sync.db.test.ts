@@ -63,7 +63,7 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
   t.after(() => Promise.allSettled([pool.end(), workspacePool.end()]))
 
   const { applyStripeEvent, planCheckoutUrl } = await import('./service')
-  const { activeSeatCountForBillingAccount, syncPerSeatSubscriptionForOrganization, syncPerSeatSubscriptionForWorkspace, syncPerSeatSubscriptionQuantity } = await import('./seat-sync')
+  const { activeSeatCountForBillingAccount, syncPerSeatSubscriptionForOrganization, syncPerSeatSubscriptionForWorkspace, drainSeatSyncOutboxForAccount } = await import('./seat-sync')
   const { createOrganization, attachOrganizationWorkspace, addOrganizationMember, removeOrganizationMember } = await import('@/lib/governance/organizations')
   const { setOrganizationBillingAccount } = await import('./organization-account')
   const { removeMember } = await import('@/lib/workspace-admin/members')
@@ -277,7 +277,7 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     assert.deepEqual(entRow, { billingPlan: 'enterprise', seats: 2, stripePriceId: PRICE_ENT })
 
     // per_workspace Pro plan is untouched by seat sync even with 2 active members.
-    const proSync = await syncPerSeatSubscriptionQuantity(proWs.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
+    const proSync = await drainSeatSyncOutboxForAccount(proWs.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
     assert.deepEqual(proSync, { synced: false, reason: 'not_per_seat' })
     assert.equal(stripe.requests.filter(r => r.method === 'POST' && r.path.startsWith('subscription_items/')).length, 0)
   })
@@ -386,7 +386,7 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
 
     // Unchanged repeat sync is a zero-POST no-op.
     const postCountBefore = stripe.requests.filter(r => r.method === 'POST' && r.path === `subscription_items/${orgItemId}`).length
-    const noop = await syncPerSeatSubscriptionQuantity(billingWs.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
+    const noop = await drainSeatSyncOutboxForAccount(billingWs.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })
     assert.deepEqual(noop, { synced: false, reason: 'unchanged', seats: 5 })
     assert.equal(stripe.requests.filter(r => r.method === 'POST' && r.path === `subscription_items/${orgItemId}`).length, postCountBefore)
 
@@ -437,9 +437,9 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
       { env: TEST_ENV, fetchImpl: stripe.fetchImpl },
     )
 
-    // Calling syncPerSeatSubscriptionQuantity inside a workspaceDb transaction fails closed immediately.
+    // Calling drainSeatSyncOutboxForAccount inside a workspaceDb transaction fails closed immediately.
     await assert.rejects(
-      () => workspaceDb.transaction(() => syncPerSeatSubscriptionQuantity(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })),
+      () => workspaceDb.transaction(() => drainSeatSyncOutboxForAccount(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl })),
       /billing_seat_sync_inside_transaction/,
     )
 
@@ -477,5 +477,32 @@ test('multi-plan Stripe checkout/webhooks, org per_seat quantity, and event-driv
     assert.equal(removed.removed, true)
     await assert.doesNotReject(() => syncPerSeatSubscriptionForWorkspace(ws.id, { env: TEST_ENV, fetchImpl: stripe.fetchImpl }))
     assert.equal((await activeSeatCountForBillingAccount(ws.id)).seats, 1)
+
+    // Outbox lifecycle delivery is complete while seat sync remains pending after the 503 outage.
+    const { rows: [pendingBefore] } = await fixture.query<{ delivered: string; pendingSeat: string }>(
+      `select count(*) filter (where "deliveredAt" is not null) as delivered,
+              count(*) filter (where "seatSyncedAt" is null) as "pendingSeat"
+       from mikka_governance_member_outbox where "workspaceId"=$1`,
+      [ws.id],
+    )
+    assert.equal(Number(pendingBefore.delivered), 1)
+    assert.equal(Number(pendingBefore.pendingSeat), 1)
+
+    // Once Stripe recovers, enterprise maintenance converges both provider and local workspace_billing.seats to 1.
+    const { maintainEnterpriseGovernance } = await import('@/lib/enterprise/maintenance')
+    const recoveredStripe = makeMockStripe({ subscriptions: stripe.subscriptions, failItemUpdate: false })
+    await maintainEnterpriseGovernance({ env: TEST_ENV, fetchImpl: recoveredStripe.fetchImpl })
+
+    assert.equal(stripe.subscriptions.get(outageSubId)?.quantity, 1)
+    const { rows: [billingAfter] } = await fixture.query<{ seats: number }>(
+      'select seats from workspace_billing where "workspaceId"=$1',
+      [ws.id],
+    )
+    assert.equal(billingAfter?.seats, 1)
+    const { rows: [pendingAfter] } = await fixture.query<{ pendingSeat: string }>(
+      'select count(*) filter (where "seatSyncedAt" is null) as "pendingSeat" from mikka_governance_member_outbox where "workspaceId"=$1',
+      [ws.id],
+    )
+    assert.equal(Number(pendingAfter.pendingSeat), 0)
   })
 })

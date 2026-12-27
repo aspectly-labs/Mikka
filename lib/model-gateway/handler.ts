@@ -11,12 +11,13 @@ import { withoutDisabledFeatures } from './features'
 import { isCloudEdition } from '@/lib/edition'
 import { runtimeEnv } from '@/lib/env/server'
 import { gatewayLiteLlm, SELF_HOSTED_DEFAULT_CATALOG_ID } from './config'
-import { readRunChain } from '@/lib/run-chain'
+import { readExecutionThreadId } from '@/lib/thread-lifecycle-owner'
+import { executionBillingScope } from '@/lib/billing/execution-scope'
 import { claimSubscriptionUsage, finishSubscriptionUsage, recordExternalModelUsage, type ModelReceipt } from './ledger'
-import { modelGatewayProtocolBody } from './protocol-fields.mjs'
+import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol-fields'
 import { liteLLMResponseCost } from './litellm-client'
 import { observeUsageStream, usageTap } from './usage-tap'
-import { WorkerRefusal } from '../../packages/daemon/src/subscription-worker-client'
+import { WorkerRefusal } from '../subscription-worker-client'
 
 /** The same input-size boundary the hosted model applies to one call. */
 const MAX_BODY_BYTES = 16 * 1024 * 1024
@@ -122,13 +123,13 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
   if (type) headers.set('content-type', type)
   let nativeReceipt: Awaited<ReturnType<NonNullable<GatewayDependencies['beginSubscriptionReceipt']>>> | undefined
   if (response.ok && grant.source.kind === 'subscription' && operation !== 'count_tokens') {
-    if (!dependencies.beginSubscriptionReceipt || !grant.workspaceId) {
-      await response.body?.cancel().catch(() => undefined)
-      return errorResponse(protocol, 502, 'model_gateway_subscription_receipt_unavailable')
+    try {
+      if (!dependencies.beginSubscriptionReceipt || !grant.workspaceId) return errorResponse(protocol, 502, 'model_gateway_subscription_receipt_unavailable')
+      trace.getActiveSpan()?.setAttribute('mikka.model.call_id', holdId)
+      nativeReceipt = await dependencies.beginSubscriptionReceipt(grant, holdId)
+    } finally {
+      if (!nativeReceipt) await response.body?.cancel().catch(() => undefined)
     }
-    trace.getActiveSpan()?.setAttribute('mikka.model.call_id', holdId)
-    try { nativeReceipt = await dependencies.beginSubscriptionReceipt(grant, holdId) }
-    catch (error) { await response.body?.cancel().catch(() => undefined); throw error }
   }
   const observable = Boolean(nativeReceipt) || (operation !== 'count_tokens' && !!dependencies.recordExternal && !!grant.workspaceId)
   if ((!metered && !observable) || !response.body) {
@@ -170,8 +171,9 @@ export function modelGatewayDependencies(): GatewayDependencies {
       const [{ hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
         import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context')])
       const workspaceId = grant.workspaceId
-      const threadId = (await readRunChain(pool, grant.ownerId, grant.runId))?.rootRunId
-      await hostedBillingScope.run({ workspaceId, ownerId: grant.ownerId, runId: grant.runId, actorId: grant.ownerId, threadId, billingSource: 'credits' },
+      const scope = await executionBillingScope(pool, { ...grant, workspaceId })
+      if (!scope) throw new PaidResourceError('billing_authorization_revoked')
+      await hostedBillingScope.run(scope,
         () => withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, grant.model, id, runtimeEnv())))
     },
     async settle(id, cost, usage, generationId, messageId) {
@@ -181,13 +183,14 @@ export function modelGatewayDependencies(): GatewayDependencies {
     },
     async recordExternal(grant, id, receipt) {
       if (!grant.workspaceId || grant.source.kind !== 'api_key') return
-      const threadId = (await readRunChain(pool, grant.ownerId, grant.runId))?.rootRunId ?? null
+      const threadId = await readExecutionThreadId(pool, { ...grant, workspaceId: grant.workspaceId })
       await recordExternalModelUsage(db, { ...receipt, id, threadId, workspaceId: grant.workspaceId, ownerId: grant.ownerId,
         runId: grant.runId, model: grant.model, source: 'api_key' })
     },
     async beginSubscriptionReceipt(grant, callId) {
       if (!grant.workspaceId) throw new Error('model_gateway_billing_scope_missing')
-      const threadId = (await readRunChain(pool, grant.ownerId, grant.runId))?.rootRunId ?? null
+      const threadId = await readExecutionThreadId(pool, { ...grant, workspaceId: grant.workspaceId })
+      if (!threadId) throw new Error('model_gateway_billing_scope_missing')
       const id = `subscription-native:${callId}`
       const claimed = await claimSubscriptionUsage(db, { id, workspaceId: grant.workspaceId, ownerId: grant.ownerId,
         runId: grant.runId, model: grant.model, threadId })
@@ -243,7 +246,7 @@ export async function forwardNativeSubscription(grant: GatewayGrant, protocol: G
 }
 
 /** The run's frozen source, opened for this one request. */
-export async function resolveGatewayUpstream(grant: GatewayGrant, protocol: GatewayProtocol, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<{ upstream: GatewayUpstream; features?: import('./features').GatewayFeatures; daybreakAllowed?: boolean }> {
+async function resolveGatewayUpstream(grant: GatewayGrant, protocol: GatewayProtocol, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<{ upstream: GatewayUpstream; features?: import('./features').GatewayFeatures; daybreakAllowed?: boolean }> {
   const litellm = gatewayLiteLlm(env)
   if (!litellm) throw new GatewayRefusal(503, 'model_gateway_unconfigured')
   if (grant.source.kind === 'credits') {
@@ -266,5 +269,16 @@ export async function resolveGatewayUpstream(grant: GatewayGrant, protocol: Gate
     const tier = daybreakTierFor(opened.key.daybreak, grant.model)
     daybreakAllowed = tier !== undefined && cyberAccessProgram(tier) === grant.cyberAccessProgram
   }
-  return { upstream: { ...litellm, credential: { key: opened.apiKey, ...route } }, features: opened.features, daybreakAllowed }
+  return {
+    upstream: {
+      ...litellm,
+      credential: {
+        key: opened.apiKey,
+        ...route,
+        ...(opened.customHeaders ? { customHeaders: opened.customHeaders } : {}),
+      },
+    },
+    features: opened.features,
+    daybreakAllowed,
+  }
 }

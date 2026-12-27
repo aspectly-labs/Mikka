@@ -4,7 +4,7 @@ import { WORKSPACE_NAME } from './workspace-defaults'
 export const DEFAULT_PROJECT_PROPERTIES = { color: 'green' as const, members: [] as string[], labels: [] as string[], dependencyIds: [] as string[], milestones: [] as { id: string; name: string; targetDate: string; completed: boolean }[] }
 const date = z.union([z.literal(''), z.iso.date()])
 const userId = z.string().trim().min(1).max(255)
-export const projectProperties = z.object({
+const projectProperties = z.object({
   color: z.enum(['green', 'purple', 'yellow', 'gray']),
   health: z.enum(['none', 'onTrack', 'atRisk', 'offTrack']).optional(),
   members: z.array(userId),
@@ -15,7 +15,7 @@ export const projectProperties = z.object({
   for (const key of ['members', 'labels', 'dependencyIds'] as const) if (new Set(value[key]).size !== value[key].length) context.addIssue({ code: 'custom', message: 'validationProjectDuplicate', path: [key] })
   if (new Set(value.milestones.map(item => item.id)).size !== value.milestones.length) context.addIssue({ code: 'custom', message: 'validationProjectMilestoneDuplicate', path: ['milestones'] })
 })
-export const projectFields = z.object({
+const projectFields = z.object({
   name: z.string().trim().min(1, 'validationProjectNameRequired').max(200),
   summary: z.string().trim().max(500), description: z.string().max(50000),
   status: z.enum(['backlog', 'planned', 'started', 'paused', 'completed', 'canceled']),
@@ -26,11 +26,16 @@ export const projectFields = z.object({
   team: z.string().trim().max(100).default(WORKSPACE_NAME), startDate: date, targetDate: date,
   properties: projectProperties.default(DEFAULT_PROJECT_PROPERTIES),
 })
-export const projectVisibilityDefault = z.strictObject({
+const projectVisibilityDefault = z.strictObject({
   organizationId: z.uuid().nullable(), visibility: z.enum(['private', 'shared']),
 })
-export type ProjectVisibilityDefault = z.infer<typeof projectVisibilityDefault>
 
+/**
+ * Read schema for the hosted renderer’s personal project picker, owned by Release and Hosted UI (#4500).
+ * Remove the export and this tag once no supported renderer pin, including rollback, imports the schema
+ * and the affected pinned Web builds and hosted UI audits pass without it.
+ * @public
+ */
 export const personalProjectSelection = z.object({
   organizationId: z.uuid().nullable(),
   projectId: z.uuid().nullable(),

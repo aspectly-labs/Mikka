@@ -54,13 +54,25 @@ async function lockDeviceCapacity(tx: PoolClient, deviceId: string) {
   await tx.query("SELECT pg_advisory_xact_lock(hashtextextended('device-capacity:' || $1::uuid::text,0))", [deviceId])
 }
 
+async function commitRunClaim(client: PoolClient, runId: string, leaseExpiresAt: Date, afterClaim?: (tx: PoolClient) => Promise<void>) {
+  await client.query('UPDATE agent_runs SET status=$2,"startedAt"=now(),"leaseExpiresAt"=$3,"updatedAt"=now() WHERE id=$1', [runId, 'preparing', leaseExpiresAt])
+  advanceTaskAfterRunStart(client, runId)
+  // The lease lasts as long as the device session; run recovery reclaims it once it ends (#1212).
+  armDueTimerAfterCommit(client, 'run-recovery')
+  await runListChanged(client, runId)
+  await runChanged(client, runId)
+  taskActivityChanged(client, runId)
+  if (afterClaim) await afterClaim(client)
+  await client.query('COMMIT')
+}
+
 /** The existing local daemon cannot operate a Bot's cloud desktop. Keep its
  * claim serialized with Bot binding and fail closed until a cloud worker with
  * the computer tool can claim the run. */
 export async function claimLocalRun(pool: Pool, runId: string, deviceId: string, leaseExpiresAt: Date, subscriptionBindingId?: string, beforeClaim?: (tx: PoolClient) => Promise<boolean | void>, afterClaim?: (tx: PoolClient) => Promise<void>): Promise<'claimed' | 'unavailable' | 'cloud-required'> {
   const { rows: [stored] } = await pool.query<{ userId: string; workspaceId: string | null }>(
     `SELECT r."userId",r."workspaceId" FROM agent_runs r JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId"
-      WHERE r.id=$1 AND r."deviceId"=$2`, [runId, deviceId])
+      WHERE r.id=$1 AND r."deviceId"=$2 AND r."deletedAt" IS NULL`, [runId, deviceId])
   if (!stored?.workspaceId) return 'unavailable'
   return await withRunWorkspace<'claimed' | 'unavailable' | 'cloud-required'>(stored.userId, stored.workspaceId, async () => {
   const client = await connectForCommitEffects(pool)
@@ -70,21 +82,13 @@ export async function claimLocalRun(pool: Pool, runId: string, deviceId: string,
     await client.query('SELECT id FROM devices WHERE id=$1 FOR SHARE', [deviceId])
     await executionIdentityForRun(client, runId)
     if (beforeClaim && (await beforeClaim(client)) === false) { await client.query('ROLLBACK'); return 'unavailable' }
-    const run = (await client.query('SELECT id FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND status=$3 AND "stopRequestedAt" IS NULL AND "workspaceId"=$4 AND "userId"=$5 FOR UPDATE', [runId, deviceId, 'queued', stored.workspaceId, stored.userId])).rows[0]
+    const run = (await client.query('SELECT id FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND status=$3 AND "stopRequestedAt" IS NULL AND "deletedAt" IS NULL AND "workspaceId"=$4 AND "userId"=$5 FOR UPDATE', [runId, deviceId, 'queued', stored.workspaceId, stored.userId])).rows[0]
     if (!run) { await client.query('COMMIT'); return 'unavailable' }
     // The device's saved concurrency limit is enforced here, where the claim commits.
     if (await freeDeviceSlots(client, deviceId) < 1) { await client.query('COMMIT'); return 'unavailable' }
     await assertRunProfileClaim(client, runId)
     if(await prepareLocalClaimBinding(client,runId,subscriptionBindingId)==='cloud-required'){await client.query('COMMIT');return 'cloud-required'}
-    await client.query('UPDATE agent_runs SET status=$2,"startedAt"=now(),"leaseExpiresAt"=$3,"updatedAt"=now() WHERE id=$1', [runId, 'preparing', leaseExpiresAt])
-    advanceTaskAfterRunStart(client, runId)
-    // The lease lasts as long as the device session; run recovery reclaims it once it ends (#1212).
-    armDueTimerAfterCommit(client, 'run-recovery')
-    await runListChanged(client, runId)
-    await runChanged(client, runId)
-    taskActivityChanged(client, runId)
-    if (afterClaim) await afterClaim(client)
-    await client.query('COMMIT')
+    await commitRunClaim(client, runId, leaseExpiresAt, afterClaim)
     return 'claimed'
   } catch (error) {
     await client.query('ROLLBACK')
@@ -100,7 +104,7 @@ export async function claimLocalRun(pool: Pool, runId: string, deviceId: string,
  * hosted credits gateway credential prepared for this claim. */
 export async function claimCloudRun(pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, deviceId: string, leaseExpiresAt: Date, subscriptionBindingId: string | null, beforeClaim?: (tx: PoolClient) => Promise<boolean | void>, afterClaim?: (tx: PoolClient) => Promise<void>, desktop = true, creditsTokenHash?: string): Promise<{ botId: string; ownerId: string; display: string; policyVersion: number; permission: ComputerPermission } | null> {
   const { rows: [stored] } = await pool.query<{ workspaceId: string | null }>(
-    'SELECT "workspaceId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3',
+    'SELECT "workspaceId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3 AND "deletedAt" IS NULL',
     [runId, actor.userId, deviceId])
   if (!stored?.workspaceId || stored.workspaceId !== actor.workspaceId) return null
   return withRunWorkspace(actor.userId, stored.workspaceId, async () => {
@@ -119,7 +123,7 @@ export async function claimCloudRun(pool: Pool, actor: { userId: string; workspa
     await lockDeviceCapacity(client, deviceId)
     await executionIdentityForRun(client, runId)
     if (beforeClaim && (await beforeClaim(client)) === false) { await client.query('ROLLBACK'); return null }
-    const run = (await client.query<typeof import('@/lib/db/schema').agentRuns.$inferSelect>('SELECT * FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3 AND status=$4 AND "stopRequestedAt" IS NULL AND "workspaceId"=$5 FOR UPDATE', [runId, deviceId, actor.userId, 'queued', stored.workspaceId])).rows[0]
+    const run = (await client.query<typeof import('@/lib/db/schema').agentRuns.$inferSelect>('SELECT * FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3 AND status=$4 AND "stopRequestedAt" IS NULL AND "deletedAt" IS NULL AND "workspaceId"=$5 FOR UPDATE', [runId, deviceId, actor.userId, 'queued', stored.workspaceId])).rows[0]
     if (!run) { await client.query('COMMIT'); return null }
     if (await freeDeviceSlots(client, deviceId) < 1) { await client.query('COMMIT'); return null }
     await assertLockedRunProfileClaim(client, run)
@@ -146,22 +150,14 @@ export async function claimCloudRun(pool: Pool, actor: { userId: string; workspa
         : (await client.query('SELECT 1 FROM model_api_key_runs WHERE "runId"=$1', [runId])).rowCount
       if (!credential) { await client.query('COMMIT'); return null }
     }
-    await client.query('UPDATE agent_runs SET status=$2,"startedAt"=now(),"leaseExpiresAt"=$3,"updatedAt"=now() WHERE id=$1', [runId, 'preparing', leaseExpiresAt])
-    advanceTaskAfterRunStart(client, runId)
-    // The lease lasts as long as the device session; run recovery reclaims it once it ends (#1212).
-    armDueTimerAfterCommit(client, 'run-recovery')
-    await runListChanged(client, runId)
-    await runChanged(client, runId)
-    taskActivityChanged(client, runId)
-    if (afterClaim) await afterClaim(client)
-    await client.query('COMMIT')
+    await commitRunClaim(client, runId, leaseExpiresAt, afterClaim)
     return { botId: binding.botId, ownerId: actor.userId, display: `:${binding.display}`, policyVersion: policy?.version ?? 0, permission }
   } catch (error) { await client.query('ROLLBACK'); if (error instanceof ExecutionIdentityError) return null; throw error } finally { client.release() }
   })
 }
 
 /** Existing local binding checks shared with Factory's already-fenced CAS. */
-export async function prepareLocalClaimBinding(client:PoolClient,runId:string,subscriptionBindingId?:string):Promise<'ready'|'cloud-required'>{
+async function prepareLocalClaimBinding(client:PoolClient,runId:string,subscriptionBindingId?:string):Promise<'ready'|'cloud-required'>{
   const bound=(await client.query('SELECT 1 FROM computer_run_bindings WHERE "runId"=$1',[runId])).rowCount
   if(bound)return 'cloud-required'
   if(subscriptionBindingId)await client.query('INSERT INTO byos_native_runs ("runId","bindingId") VALUES ($1,$2)',[runId,subscriptionBindingId])

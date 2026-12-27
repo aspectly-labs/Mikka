@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
-import { LIVE_REVISION_PARAM, liveInvalidations, liveReady, withoutRevisions, type LiveInvalidation } from '../../../lib/live/events'
-import { readDevicePresenceGrant } from '../../../lib/device-presence-grant'
-import { LIVE_PRESENCE_PARAM, PRESENCE_MAX_CHANNEL_WATCHES, PRESENCE_MAX_DEVICE_WATCHES, PRESENCE_MAX_WATCHES_PER_SOCKET, presenceCommand, type PresenceReply } from '../../../lib/live/presence'
+import { LIVE_REVISION_PARAM, liveInvalidations, liveReady, withoutRevisions, type LiveInvalidation } from '@mikka/protocol/live'
+import { readDevicePresenceGrant } from '@mikka/protocol/device-presence'
+import { LIVE_PRESENCE_PARAM, PRESENCE_MAX_CHANNEL_WATCHES, PRESENCE_MAX_DEVICE_WATCHES, PRESENCE_MAX_WATCHES_PER_SOCKET, presenceCommand, type PresenceReply } from '@mikka/protocol/live-presence'
 import type { GatewayEnv } from './route'
 import { DEVICE_SESSION_CLOSE_GRACE_MS, DEVICE_SOCKET_REPLACED_CODE, DEVICE_STATUS_ONLINE_MS, SESSION_REPORT_QUEUE_MAX, newSocketId,
   sendSessionReport, sessionReportBackoff, type DeviceSessionReport, type PendingSessionReport } from './session-report'

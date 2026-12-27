@@ -1,7 +1,7 @@
 import 'server-only'
 import { and, desc, eq, gte, inArray, isNull, lt, ne, or, sql } from 'drizzle-orm'
 import { randomUUID } from 'node:crypto'
-import { CodedError } from '@mikka/protocol/coded-error'
+import { causeFields, CodedError } from '@mikka/protocol/coded-error'
 import { scoreNotification } from '@/lib/attention/score'
 import { judgmentContext, recordNotice } from '@/lib/attention/store'
 import { briefingEvent } from '@/lib/coordinator-events'
@@ -209,7 +209,7 @@ export async function todaysBriefing(userId: string, timeZoneName: string | null
  * updates detectedTimeZone, which 自动 switches back to.
  */
 export async function recordTimeZone(userId: string, timeZoneName: string | null, { replace = true } = {}) {
-  if (!timeZoneName || safeTimeZone(timeZoneName) !== timeZoneName) return
+  if (!timeZoneName || safeTimeZone(timeZoneName) !== timeZoneName) return false
   const now = new Date()
   const insert = db.insert(userTimeZones).values({ userId, timeZone: timeZoneName, source: 'auto', detectedTimeZone: timeZoneName, updatedAt: now })
   const manual = eq(userTimeZones.source, 'manual')
@@ -221,6 +221,7 @@ export async function recordTimeZone(userId: string, timeZoneName: string | null
     })
     // An IP guess still fills a manual row's missing detected zone, so 自动 has something to go back to.
     : insert.onConflictDoUpdate({ target: userTimeZones.userId, set: { detectedTimeZone: timeZoneName }, setWhere: and(manual, isNull(userTimeZones.detectedTimeZone)) }))
+  return true
 }
 
 /** How many briefings the cron writes at once. */
@@ -259,7 +260,7 @@ export async function writeDueBriefings({ now = new Date(), limit = 500, deadlin
         else result.empty++
       } catch (error) {
         result.failed++
-        console.error('Daily briefing failed', error instanceof Error ? error.message : error)
+        console.error('Daily briefing failed', { causes: causeFields(error) })
       }
     }))
   }
@@ -278,7 +279,7 @@ export async function writeFirstBriefing(userId: string, timeZoneName: string | 
 }
 
 /** The suggestions a briefing names, in its order, skipping any since dismissed. */
-export async function briefingHighlights(userId: string, ids: readonly string[]) {
+async function briefingHighlights(userId: string, ids: readonly string[]) {
   if (!ids.length) return []
   const rows = await db.select().from(suggestions).where(and(eq(suggestions.userId, userId), inArray(suggestions.id, [...ids]), isNull(suggestions.dismissedAt), sql`not exists (select 1 from inbox_snoozes z where z."userId"=${userId} and z."itemType"='suggestion' and z."itemId"=${suggestions.id})`))
   return ids.flatMap(id => rows.filter(row => row.id === id))

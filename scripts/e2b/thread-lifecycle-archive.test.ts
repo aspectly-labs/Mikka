@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { gzipSync } from 'node:zlib'
-import { takeCheckpoint } from '../../packages/daemon/src/agents/checkpoint'
+import { takeCheckpoint } from '@mikka/daemon/checkpoint'
 import { ARCHIVE_BASELINE, ARCHIVE_GIT_ENV, ARCHIVE_GIT_OPTIONS, recoverAcceptanceArchive } from './thread-lifecycle-archive'
 
 test('the retirement fixture recovers actual checkpoint bytes independently and refuses missing or wrong data', async () => {

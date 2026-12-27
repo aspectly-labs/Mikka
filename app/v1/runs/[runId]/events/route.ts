@@ -30,7 +30,9 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   if (!caller) return RouteResponse.json({ error: 'Unauthorized' }, { status: 401 })
   const { runId } = await params
   if (!await ownedRun(runId, caller.userId)) return RouteResponse.json({ error: 'Unknown run.' }, { status: 404 })
-  const parsed = runEventBatchSchema.safeParse(await request.json().catch(() => null))
+  let raw: unknown
+  try { raw = await request.json() } catch { return RouteResponse.json({ error: 'Invalid event batch.' }, { status: 400 }) }
+  const parsed = runEventBatchSchema.safeParse(raw)
   if (!parsed.success) return RouteResponse.json({ error: 'Invalid event batch.' }, { status: 400 })
   if (parsed.data.chunks.some(chunk => chunk.type === 'data-computer')) {
     const binding = caller.scopeDeviceId && caller.scopeWorkspaceId
@@ -42,7 +44,8 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   // 4e2 ②: chunks from a cloud worker (workspace-scoped token) are masked before they are stored.
   // Identity when the deployment has no workspace encryption key or the workspace has no secret of 8+ characters.
   const mask = await secretMaskerFor({ workspaceId: caller.scopeWorkspaceId, ownerId: caller.userId })
-  await persistRunEventBatch(runId, parsed.data.fromSeq, parsed.data.chunks, mask)
+  if (!await persistRunEventBatch(runId, parsed.data.fromSeq, parsed.data.chunks, mask, caller))
+    return RouteResponse.json({ error: 'Invalid Goal event.' }, { status: 400 })
   const [tail] = await db
     .select({ seq: sql<number | null>`max(${runChunks.seq})` })
     .from(runChunks)

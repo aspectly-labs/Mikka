@@ -96,6 +96,12 @@ test('run tokens recheck current task, workspace and execution authority', { ski
     await pool.query('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [run.runId])
     assert.equal(Boolean(await run.verify()), false)
   })
+  await t.test('a soft-deleted unfinished run refuses its live token', async () => {
+    const run = await fixture()
+    assert.ok(await run.verify())
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [run.runId])
+    assert.equal(Boolean(await run.verify()), false)
+  })
   await t.test('a device run loses token authority when its lease expires before recovery', async () => {
     const run = await fixture()
     await pool.query('UPDATE agent_runs SET "leaseExpiresAt"=now()-interval \'1 second\' WHERE id=$1', [run.runId])

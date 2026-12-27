@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { cacheReadActions, readRpcActions } from '@mikka/protocol/renderer-actions'
 import { READ_ACTIONS } from './read-cache.mjs'
-import { readRpcActions, rpcReadRequest } from './read-action-transport.mjs'
+import { rpcReadRequest } from './read-action-transport.mjs'
 import { decode, encode } from '../../lib/desktop-rpc/wire.ts'
 import { SCENARIOS, attestProductionReadCache, mergeReadChat, mergeReadList, productionGuard, productionOutcome,
   productionRequestAllowed, publicFailure, runProductionReadCache } from './read-cache-production.mjs'
@@ -13,7 +14,7 @@ const OWNER = 'synthetic-smoke-owner', WORKSPACE = id(1), BOT = id(2), TASK = id
 const EMAIL = 'fixture+mikka-smoke-owner@example.invalid', PASSWORD = 'SYNTHETIC-PASSWORD-NOT-EVIDENCE'
 const COOKIE = 'SYNTHETIC-COOKIE-NOT-EVIDENCE', PRIVATE = 'PRIVATE-CONTENT-NOT-EVIDENCE'
 const V1 = '1'.repeat(32), V2 = '2'.repeat(32), PREFIX = '3'.repeat(32)
-const refs = readRpcActions
+const refs = cacheReadActions
 const env = () => ({ GITHUB_REPOSITORY: REPOSITORY, GITHUB_SHA: APP, GITHUB_REF: 'refs/heads/main',
   GITHUB_EVENT_NAME: 'workflow_dispatch', GH_TOKEN: 'SYNTHETIC-GH-TOKEN', SMOKE_OWNER_EMAIL: EMAIL, SMOKE_OWNER_PASSWORD: PASSWORD })
 const event = () => ({ repository: { full_name: REPOSITORY }, inputs: { application_sha: APP } })
@@ -92,7 +93,7 @@ function fixture(options = {}) {
     if (url.pathname === '/mikka/api/settings/issue-prefix') return json({ suggested: PRIVATE, teamKeys: [PRIVATE] })
     if (url.pathname === '/mikka/api/rpc' && method === 'POST') {
       const body = JSON.parse(init.body), name = READ_ACTIONS.find(value => refs[value] === body.action)
-      assert.ok(name, 'only a published read action can be invoked')
+      assert.ok(name, 'only a server cache read action can be invoked')
       assert.equal(headers.get('x-mikka-rpc'), '1')
       const args = decode(body.args), read = (counts.get(name) ?? 0) + 1
       counts.set(name, read); actions.push({ name, args, read })
@@ -128,12 +129,6 @@ function fixture(options = {}) {
           ...(options.toolMetadata && index === 0 ? { activity: { tools: [{ call: 'tool-call', name: 'github_call', state: failedTool ? 'error' : 'done', at: 1, [options.toolMetadata]: PRIVATE }] } } : {}),
         })).filter(item => item.position > after && !(options.toolMetadata && item.position === 2)),
         continuation: { after: cursor - 1, cursor, prefix: PREFIX },
-        ...(previous?.restoreToolMetadata ? { toolMetadata: { baseCursor: previous.cursor, prefix: previous.prefix, rows: options.incompleteMetadata ? [] : [
-          { position: 1, parts: [{ ordinal: 1, type: 'tool-call', toolCallId: 'tool-call', toolName: 'github_call',
-            ...(options.toolMetadata === 'target' ? { target: PRIVATE } : {}), ...(options.toolMetadata === 'displayName' ? { operationName: PRIVATE } : {}) }] },
-          { position: 2, parts: [{ ordinal: 1, type: 'tool-result', toolCallId: 'tool-call', status: failedTool ? 'error' : 'done',
-            ...(failedTool ? { [options.toolMetadata]: PRIVATE } : {}) }] },
-        ] } } : {}),
         ...(previous ? { after, baseCursor: previous.cursor, metadataRefresh: true } : {}) } })
     }
     if (url.pathname === '/mikka' || url.pathname === '/mikka/settings') return new Response('<script type="module" src="/mikka/assets/index-realbuild.js'
@@ -295,11 +290,17 @@ test('stable production cursors cover four HTTP scenarios with only a normal own
   for (const name of ['syncIssueList', 'syncThreadList']) {
     const reads = f.actions.filter(action => action.name === name)
     assert.deepEqual(reads[0].args, [])
-    for (const read of reads.slice(1, 4)) { assert.equal(read.args[0], V1); assert.equal(read.args[1].length, 2) }
+    for (const read of [reads[1], reads[3]]) {
+      assert.equal(read.args[0], V1)
+      assert.equal(read.args[1].length, 2)
+    }
+    assert.deepEqual(reads[2].args, [])
   }
   const chats = f.actions.filter(action => action.name === 'syncCoordinatorChat')
   assert.equal(chats[1].args[1], V1)
-  for (const read of chats.slice(2, 4)) { assert.equal(read.args[1], undefined); assert.equal(read.args[2].cursor, 2) }
+  assert.deepEqual(chats[2].args, [BOT])
+  assert.equal(chats[3].args[1], undefined)
+  assert.equal(chats[3].args[2].cursor, 2)
   assert.equal(f.calls.filter(call => call.path === '/mikka/api/auth/sign-out').length, 1)
   assert.equal(f.calls.filter(call => call.method === 'POST').length, 26)
   const evidence = JSON.stringify(report)
@@ -307,7 +308,7 @@ test('stable production cursors cover four HTTP scenarios with only a normal own
   assert.deepEqual(publicFailure(new Error(PASSWORD + COOKIE)), { status: 'fail', code: 'acceptance_failed' })
 })
 
-test('after discovery the business reads are pinned to the release that published them', async () => {
+test('after discovery the business reads are pinned to the verified web release', async () => {
   const pin = '370cc898-local-prebuilt-1', f = fixture({ pin }), report = await f.run()
   assert.equal(report.status, 'pass')
   const listed = f.calls.findIndex(call => call.path.startsWith('/mikka/renderer-manifest.json'))
@@ -451,16 +452,16 @@ test('one-item repairs drop only client-held data and reuse genuine row and chat
   assert.equal(report.fixturesCreated, 0)
 })
 
-test('live deltas update restored proofs, remove absent rows and do not require every warm response to be unchanged', async () => {
+test('live deltas update in-memory proofs, remove absent rows and do not require every warm response to be unchanged', async () => {
   const f = fixture({ changed: true }), report = await f.run()
   assert.equal(report.status, 'pass')
   assert.ok(report.reads.some(read => read.scenario === 'warm' && read.responseMode === 'delta'))
   for (const name of ['syncIssueList', 'syncThreadList']) {
-    const replay = f.actions.find(action => action.name === name && action.read === 3)
+    const replay = f.actions.find(action => action.name === name && action.read === 4)
     assert.equal(replay.args[0], V2)
     assert.deepEqual(replay.args[1].map(item => item.version), [V2, V2])
   }
-  const replay = f.actions.find(action => action.name === 'syncCoordinatorChat' && action.read === 3)
+  const replay = f.actions.find(action => action.name === 'syncCoordinatorChat' && action.read === 4)
   assert.equal(replay.args[1], undefined)
   assert.equal(replay.args[2].cursor, 3)
   const previous = { version: V1, items: [row(TASK), row(id(4))], positions: [position(TASK), position(id(4))] }
@@ -470,52 +471,24 @@ test('live deltas update restored proofs, remove absent rows and do not require 
   assert.throws(() => mergeReadChat({ cursor: 2, version: V1, items: [] }, { cursor: 3, version: V2, after: 1, baseCursor: 1, items: [] }), /chat_merge_invalid/)
 })
 
-test('plain chat persistence retains its continuation and measures an incremental restored read', async () => {
-  const f = fixture(), report = await f.run()
-  assert.equal(report.status, 'pass')
-  assert.equal(report.browserCacheVerified, false)
-  const replay = f.actions.find(action => action.name === 'syncCoordinatorChat' && action.read === 3)
-  assert.equal(replay.args[1], undefined)
-  assert.deepEqual(replay.args[2], { after: 1, cursor: 2, prefix: PREFIX, sourceIds: [], artifactIds: [] })
-  const measure = report.reads.find(read => read.action === 'syncCoordinatorChat' && read.scenario === 'reload-restored')
-  assert.equal(measure.responseMode, 'delta')
-  assert.equal(measure.receivedItems, 1)
-})
-
-test('projected tool metadata is measured as a prefix overlay without retransmitting cached message bodies', async () => {
+test('reload takes a fresh chat snapshot and subsequent focus uses only the new continuation', async () => {
   for (const toolMetadata of ['target', 'displayName', 'errorCode', 'errorDetail']) {
     const f = fixture({ toolMetadata }), report = await f.run()
     assert.equal(report.status, 'pass', toolMetadata)
-    assert.equal(report.browserCacheVerified, false)
     const chats = f.actions.filter(action => action.name === 'syncCoordinatorChat')
-    assert.equal(chats[1].args[1], V1, 'the preceding warm read still has its complete in-memory snapshot')
-    assert.equal(chats[2].args[1], undefined, 'the restored view is reauthorized before known-version reads')
-    assert.deepEqual(chats[2].args[2], { after: 3, cursor: 4, prefix: PREFIX, restoreToolMetadata: true, sourceIds: [], artifactIds: [] })
-    assert.equal(chats[3].args[1], undefined)
-    assert.equal(chats[3].args[2].cursor, 4, 'the repair response supplies the next incremental continuation')
-    assert.equal(chats[3].args[2].restoreToolMetadata, undefined, 'the successful repair consumes its hint')
+    assert.equal(chats[1].args[1], V1)
+    assert.deepEqual(chats[2].args, [BOT])
+    assert.deepEqual(chats[3].args[2], { after: 3, cursor: 4, prefix: PREFIX, sourceIds: [], artifactIds: [] })
     const reads = report.reads.filter(read => read.action === 'syncCoordinatorChat')
-    assert.equal(reads[2].responseMode, 'delta')
-    assert.equal(reads[2].receivedItems, 1, 'only the overlapping tail includes message bodies')
-    assert.equal(reads[2].toolMetadataRows, 2, 'both prefix metadata rows are included in measured HTTP bytes')
+    assert.equal(reads[2].scenario, 'reload')
+    assert.equal(reads[2].responseMode, 'snapshot')
     assert.equal(reads[3].responseMode, 'delta')
     assert.equal(reads[3].receivedItems, 1)
     assert.equal(JSON.stringify(report).includes(PRIVATE), false)
   }
 })
 
-test('an incomplete metadata repair counts its one full reset and resumes normal cursor reads', async () => {
-  const f = fixture({ toolMetadata: 'target', incompleteMetadata: true }), report = await f.run()
-  assert.equal(report.status, 'pass')
-  assert.equal(report.browserCacheVerified, false)
-  const reloads = report.reads.filter(read => read.action === 'syncCoordinatorChat' && read.scenario === 'reload-restored')
-  assert.deepEqual(reloads.map(read => read.responseMode), ['delta', 'snapshot'])
-  const chats = f.actions.filter(action => action.name === 'syncCoordinatorChat')
-  assert.deepEqual(chats[3].args, [BOT])
-  assert.equal(chats[4].args[2].restoreToolMetadata, undefined)
-})
-
-test('rejected task, thread and activity records reload without their former version or row proofs', async () => {
+test('a fresh client has no previous task, thread or activity proofs', async () => {
   const f = fixture({ rejectedNonChat: true }), report = await f.run()
   assert.equal(report.status, 'pass')
   assert.equal(report.browserCacheVerified, false)
@@ -523,10 +496,10 @@ test('rejected task, thread and activity records reload without their former ver
     const reads = f.actions.filter(action => action.name === name)
     const offset = name === 'pollIssue' || name === 'pollIssueActivityPage' ? 1 : 0
     assert.equal(reads[1].args[offset], V1, 'warm memory remains usable before restart')
-    assert.ok(reads[2].args[offset] == null, `${name} cannot send a rejected version`)
-    assert.ok(reads[2].args[offset + 1] == null, `${name} cannot send rejected row proofs`)
+    assert.ok(reads[2].args[offset] == null, `${name} cannot send a stale version`)
+    assert.ok(reads[2].args[offset + 1] == null, `${name} cannot send previous row proofs`)
     assert.equal(reads[3].args[offset], V1, `${name} uses the freshly authorized response on the next read`)
-    assert.equal(report.reads.find(read => read.action === name && read.scenario === 'reload-restored').responseMode, 'snapshot')
+    assert.equal(report.reads.find(read => read.action === name && read.scenario === 'reload').responseMode, 'snapshot')
   }
   assert.equal(JSON.stringify(report).includes(PRIVATE), false)
 })
@@ -599,7 +572,7 @@ test('1415 explicitly enables the original real read suite without pretending th
   const run = fixture()
   const report = await run.run({ env: automaticEnv(), event: automaticEvent(), attestation: proof, issueNumber: 1415 })
   assert.equal(report.status, 'pass'); assert.equal(report.issue, 1415); assert.equal(report.sessionClosed, true)
-  assert.ok(run.actions.length > 20, 'the actual original five business read actions execute')
+  assert.ok(run.actions.length > 20, 'the original six cache read actions execute')
   assert.deepEqual([...new Set(run.actions.map(action => action.name))].sort(), [...READ_ACTIONS].sort())
   assert.equal(report.businessMutationRequests, 0)
 })

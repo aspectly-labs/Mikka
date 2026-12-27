@@ -16,7 +16,7 @@ test('管理员添加、批量添加、改说明和删除密钥，值不回显�
   const value = `e2e-${Date.now()}-value`
   await page.getByRole('button', { name: '添加', exact: true }).first().click()
   let sheet = page.getByRole('dialog', { name: '添加密钥' })
-  await expect(sheet.getByRole('switch', { name: '在输出里遮住' })).toBeChecked()
+  await expect(sheet.getByRole('switch', { name: '在输出中隐藏' })).toBeChecked()
   await sheet.getByLabel('名称', { exact: true }).fill('VERCEL_TOKEN')
   await sheet.getByLabel('值', { exact: true }).fill(value)
   await sheet.getByLabel('说明', { exact: true }).fill('部署预览')
@@ -35,12 +35,12 @@ test('管理员添加、批量添加、改说明和删除密钥，值不回显�
   await sheet.getByLabel('仓库', { exact: true }).fill('alexj11324/mikka')
   await sheet.getByLabel('名称', { exact: true }).fill('NODE_ENV')
   await sheet.getByLabel('值', { exact: true }).fill('production')
-  await sheet.getByRole('switch', { name: '在输出里遮住' }).click()
+  await sheet.getByRole('switch', { name: '在输出中隐藏' }).click()
   await sheet.getByRole('button', { name: '保存', exact: true }).click()
   await expect(sheet).toHaveCount(0)
   const nodeEnv = table.getByRole('row').filter({ hasText: 'NODE_ENV' })
   await expect(nodeEnv).toContainText('alexj11324/mikka')
-  await expect(nodeEnv).toContainText('不遮住')
+  await expect(nodeEnv).toContainText('不隐藏')
   expect(await page.content()).not.toContain(value)
 
   // Bulk add: names previewed, the reserved line reported, values never shown.
@@ -63,7 +63,7 @@ test('管理员添加、批量添加、改说明和删除密钥，值不回显�
   await page.getByRole('menuitem', { name: '编辑', exact: true }).click()
   sheet = page.getByRole('dialog', { name: 'VERCEL_TOKEN' })
   await expect(sheet.getByLabel('新的值', { exact: true })).toHaveValue('')
-  await expect(sheet.getByRole('switch', { name: '在输出里遮住' })).toBeDisabled()
+  await expect(sheet.getByRole('switch', { name: '在输出中隐藏' })).toBeDisabled()
   await sheet.getByLabel('说明', { exact: true }).fill('生产部署')
   await sheet.getByRole('button', { name: '保存', exact: true }).click()
   await expect(sheet).toHaveCount(0)

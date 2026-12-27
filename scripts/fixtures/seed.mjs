@@ -8,6 +8,35 @@ const avatar = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.
 const states = ['backlog', 'todo', 'doing', 'review', 'done', 'canceled', 'duplicate']
 const titles = ['整理需求', '补充回归测试', '实现验收工作流', '评审 HTTP fake', '完成本地守卫', '取消旧流程', '合并重复需求']
 
+/** The 'group' scene's group chat: three Bots that already answered. No run is left unfinished (#1517). */
+export const GROUP_BOTS = [['frontend', '前端助手'], ['backend', '后端助手'], ['qa', '测试助手']]
+const groupMessages = [
+  ['user', null, '@前端助手 @后端助手 @测试助手 这周五发 2.3，各自确认一下手上的事。'],
+  ['bot', 'frontend', '设置页的改版已经合并，截图贴在任务「完成本地守卫」里。'],
+  ['bot', 'backend', '迁移脚本在 staging 跑过一遍，没有报错。'],
+  ['bot', 'qa', '回归用例补完了，还剩移动端两条在跑，跑完我在群里说。'],
+  ['user', null, '好，周四下午再对一次。'],
+]
+
+async function seedGroupChat(tx, { id, userId, workspaceId }) {
+  const conversationId = id('group'), at = index => new Date(Date.parse(FIXTURE_TIME) + index * 60_000).toISOString()
+  for (const [key, name] of GROUP_BOTS) {
+    await tx.query(`INSERT INTO bots (id,"ownerId","workspaceId",name,color,shape,model,"createdAt","updatedAt")
+      VALUES ($1,$2,$3,$4,'bleu','cercle','mikka',$5,$5) ON CONFLICT DO NOTHING`, [id(`group-bot-${key}`), userId, workspaceId, name, FIXTURE_TIME])
+    await tx.query(`INSERT INTO resource_access_policies (kind,id,"workspaceId","ownerId",visibility,provenance) VALUES ('bot',$1,$2,$3,'private','created') ON CONFLICT DO NOTHING`,
+      [id(`group-bot-${key}`), workspaceId, userId])
+  }
+  await tx.query(`INSERT INTO conversations (id,"workspaceId",kind,title,"createdBy","lastPosition","createdAt") VALUES ($1,$2,'group','发版群',$3,$4,$5) ON CONFLICT DO NOTHING`,
+    [conversationId, workspaceId, userId, groupMessages.length, FIXTURE_TIME])
+  await tx.query(`INSERT INTO conversation_members ("conversationId","memberType","memberId",role,"joinedAt") VALUES ($1,'user',$2,'owner',$3) ON CONFLICT DO NOTHING`, [conversationId, userId, FIXTURE_TIME])
+  for (const [key] of GROUP_BOTS) await tx.query(`INSERT INTO conversation_members ("conversationId","memberType","memberId",role,"joinedAt") VALUES ($1,'bot',$2,'member',$3) ON CONFLICT DO NOTHING`,
+    [conversationId, id(`group-bot-${key}`), FIXTURE_TIME])
+  for (const [index, [type, key, body]] of groupMessages.entries()) {
+    await tx.query(`INSERT INTO conversation_messages (id,"conversationId",position,"authorType","authorId",body,"createdAt") VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT DO NOTHING`,
+      [id(`group-message-${index}`), conversationId, index + 1, type, type === 'user' ? userId : id(`group-bot-${key}`), body, at(index + 1)])
+  }
+}
+
 /** Only this script owns these fixed identities. No production auth bypass is installed. */
 export async function seedFixture(database, scene, env = process.env) {
   const target = fixtureDatabase(env), fixture = fixtureScenario(scene)
@@ -53,6 +82,9 @@ export async function seedFixture(database, scene, env = process.env) {
     }
     await tx.query(`INSERT INTO coordinator_bots ("ownerId","workspaceId","botId","createdAt") VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`, [userId, workspaceId, id('coordinator'), FIXTURE_TIME])
     if (scene !== 'empty') {
+      // A task label must name a workspace label (drizzle/20261120190715_workspace_task_labels.sql).
+      await tx.query(`INSERT INTO workspace_issue_labels (id,workspace_id,name,color,created_at,updated_at) VALUES ($1,$2,'验收工作流','blue',$3,$3) ON CONFLICT DO NOTHING`,
+        [id('label-acceptance'), workspaceId, FIXTURE_TIME])
       for (const [index, state] of [...states, 'custom'].entries()) {
         const issueId = id(`task-${state}`), status = state === 'custom' ? 'review' : state
         const pullRequests = state === 'review' ? [{ url: 'https://github.com/mikka-e2e/core-loop/pull/41', number: 41, title: 'HTTP fake acceptance', state: 'open' }] : []
@@ -83,6 +115,7 @@ export async function seedFixture(database, scene, env = process.env) {
         [id(`automation-${index}`), userId, workspaceId, botId, JSON.stringify(definition), index ? 'paused' : 'active', FIXTURE_TIME])
       }
     }
+    if (scene === 'group') await seedGroupChat(tx, fixture)
     await tx.query('COMMIT')
   } catch (error) { error.fixtureStage = stage; await query('ROLLBACK'); throw error }
   finally { tx.query = originalQuery; tx.release() }

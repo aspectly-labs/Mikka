@@ -12,6 +12,7 @@ import { SshInstaller } from './ssh-install'
 import type { Updates } from './updates'
 import { isTrustedFrame, trustedIpcSender } from './security'
 import { localSetupController } from './local-setup'
+import { localSetupAction, localSetupNeedsOwnership } from '../../../../lib/local-device-setup'
 
 export interface BridgeOptions {
   appUrl: string
@@ -27,7 +28,14 @@ export interface BridgeOptions {
   claudeCallback(authorizationUrl: unknown): Promise<string | null>
   localDevice(): Promise<LocalDevice>
   pickRepo?(): Promise<import('@mikka/protocol/bridge').PickRepoResult>
+  repoEditors?(): Promise<import('@mikka/protocol/bridge').RepoEditor[]>
+  openRepoEditor?(path: unknown, editorId: unknown): Promise<import('@mikka/protocol/bridge').RepoActionResult>
+  revealRepo?(path: unknown): Promise<import('@mikka/protocol/bridge').RepoActionResult>
+  openRepoTerminal?(path: unknown): Promise<import('@mikka/protocol/bridge').RepoActionResult>
   agentLogins?(): Promise<import('@mikka/protocol/bridge').AgentLogins>
+  agentHistory?(): Promise<import('@mikka/protocol/bridge').AgentHistoryEntry[]>
+  importAgentHistory?(sourceId: unknown): Promise<import('@mikka/protocol/bridge').AgentHistoryImportResult>
+  previewHtml(html: unknown): string
   localAccount(): Promise<LocalDeviceAccount>
   localOwner(): Promise<Pick<LocalDeviceAccount, 'ownerId'>>
   quota(): Promise<QuotaSnapshotReport>
@@ -70,9 +78,11 @@ export function registerBridge(options: BridgeOptions, sshInstaller?: SshInstall
   handle(IPC.sshState, () => installer.state())
   handle(IPC.sshLocal, () => local.install())
   // The authenticated account is read in main; a workspace is not an identity.
-  handle(IPC.sshAutoLocal, action => {
-    if (action !== 'install' && action !== 'repair') throw new Error('Invalid setup')
-    return local.automatic(action)
+  handle(IPC.sshAutoLocal, async () => {
+    const device = await options.localDevice()
+    const ids = localSetupNeedsOwnership(device) ? (await options.localAccount()).deviceIds : []
+    const action = localSetupAction(device, ids)
+    return action === 'none' ? null : local.automatic(action)
   })
   handle(IPC.sshRestartLocal, () => local.restart())
   handle(IPC.sshBegin, target => {
@@ -96,7 +106,14 @@ export function registerBridge(options: BridgeOptions, sshInstaller?: SshInstall
   handle(IPC.appRequireUpdate, () => options.requireUpdate())
   handle(IPC.deviceStatus, () => options.localDevice())
   handle(IPC.devicePickRepo, () => options.pickRepo?.() ?? { status: 'cancelled' })
+  handle(IPC.deviceRepoEditors, () => options.repoEditors?.() ?? [])
+  handle(IPC.deviceOpenRepoEditor, (path, editorId) => options.openRepoEditor?.(path, editorId) ?? { status: 'unavailable' })
+  handle(IPC.deviceRevealRepo, path => options.revealRepo?.(path) ?? { status: 'unavailable' })
+  handle(IPC.deviceOpenRepoTerminal, path => options.openRepoTerminal?.(path) ?? { status: 'unavailable' })
   handle(IPC.deviceAgentLogins, () => options.agentLogins?.() ?? { claudeCode: { login: 'unknown', plan: null }, codex: { login: 'unknown', plan: null } })
+  handle(IPC.deviceAgentHistory, () => options.agentHistory?.() ?? [])
+  handle(IPC.deviceImportAgentHistory, sourceId => options.importAgentHistory?.(sourceId) ?? { status: 'not_found' })
+  handle(IPC.previewHtml, html => options.previewHtml(html))
   handle(IPC.quotaGet, () => options.quota())
   handle(IPC.notificationsShow, notification => options.notifications.show(notification))
   handle(IPC.notificationsSetBadge, count => options.notifications.setBadge(count))

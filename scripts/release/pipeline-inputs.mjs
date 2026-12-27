@@ -6,12 +6,19 @@ import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { validateHistoricalReleaseManifest, validateReleaseManifest } from './service-builds.mjs'
 import { actionsMikkaRepository, officialMikkaRepository, operationsRepositoryId, publicRepositoryId } from '../cloudflare-source.mjs'
-import { checkedReleasePolicy, policyFromContents, POLICY_PATH, requireCommittedPromoters, requirePromoters } from './release-policy.mjs'
+import { checkedReleasePolicy, committedPromoters, isPromoter, policyFromContents, POLICY_PATH, requireCommittedPromoters, requirePromoters } from './release-policy.mjs'
 import { runReleaseChecks } from './release-checks.mjs'
+import { isRebuildDispatcher, isReleaseBot, productionReleaseRun, rebuildDispatchers, RELEASE_BOT, trustedRebuildRun } from './rebuild-provenance.mjs'
 
-const trustedActors = { owner: { id: '183887963', login: 'alexj11324' }, mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' } }
+const trustedActors = { owner: { id: '183887963', login: 'alexj11324' },
+  mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' }, mergify: { id: '37929162', login: 'mergify[bot]' } }
 const trustedActor = (actor, automatic) => String(actor?.id) === trustedActors.owner.id
-  || (automatic && String(actor?.id) === trustedActors.mergeQueue.id && actor?.login === trustedActors.mergeQueue.login)
+  || (automatic && [trustedActors.mergeQueue, trustedActors.mergify].some(value => String(actor?.id) === value.id && actor?.login === value.login))
+// Mergify admits its own merge-triggered attempt, not a re-run of another publisher's run.
+const trustedTrigger = (run, automatic) => trustedActor(run.triggering_actor, automatic)
+  && (String(run.actor?.id) === trustedActors.mergify.id
+    ? [trustedActors.mergify, trustedActors.owner].some(value => String(run.triggering_actor?.id) === value.id && run.triggering_actor?.login === value.login)
+    : String(run.triggering_actor?.id) !== trustedActors.mergify.id)
 
 export const repository = 'alexj11324/Mikka'
 const producer = '.github/workflows/cloudflare-api-image.yml'
@@ -46,11 +53,24 @@ export function checkedRun(run, path, { event, successful = true, automaticDeplo
   const automatic = (path === producer && run.event === 'push') || (automaticDeployment && path === deployment && run.event === 'workflow_run')
   // Dispatch runs are gated by repository write access, not a fixed actor list.
   const dispatch = run.event === 'workflow_dispatch'
-  if (!dispatch) {
+  // Staging started by the completion of a trusted rebuild (decision 2026-12-01-1200) carries its dispatcher.
+  const rebuildTriggered = automaticDeployment && path === deployment && run.event === 'workflow_run'
+    && isRebuildDispatcher(run.actor) && String(run.triggering_actor?.id) === String(run.actor?.id) && run.triggering_actor?.login === run.actor?.login
+  if (!dispatch && !rebuildTriggered) {
     assert.ok(trustedActor(run.actor, automatic), 'pipeline_run_actor_untrusted')
-    assert.ok(trustedActor(run.triggering_actor, automatic), 'pipeline_run_trigger_untrusted')
+    assert.ok(trustedTrigger(run, automatic), 'pipeline_run_trigger_untrusted')
   }
   checkedRunMetadata(run, { event, successful })
+  return run
+}
+
+/** A CI build of a main commit: its `push` run, or a trusted rebuild (a promoter's or the release bot's
+ * first-attempt dispatch of the producer on main with no overlay input, decision 2026-12-01-1200). */
+export function checkedBuild(run) {
+  if (run?.event !== 'workflow_dispatch') return checkedRun(run, producer, { event: 'push' })
+  checkedRunScope(run, producer)
+  assert.ok(trustedRebuildRun(run), 'pipeline_run_actor_untrusted')
+  checkedRunMetadata(run, { event: 'workflow_dispatch' })
   return run
 }
 
@@ -60,7 +80,7 @@ export function checkedRun(run, path, { event, successful = true, automaticDeplo
 export function selectAutomaticCandidate(event, actualRun, mainSha) {
   assert.ok(officialMikkaRepository(event?.repository?.full_name, String(event?.repository?.id)), 'pipeline_event_repository_scope')
   assert.equal(event.action, 'completed', 'pipeline_event_action_required')
-  checkedRun(actualRun, producer, { event: 'push' })
+  checkedBuild(actualRun)
   for (const field of ['id', 'run_attempt', 'head_sha', 'event', 'head_branch', 'status', 'conclusion'])
     assert.equal(event.workflow_run?.[field], actualRun[field], 'pipeline_event_run_mismatch')
   assert.match(mainSha ?? '', sha, 'pipeline_main_sha_required')
@@ -109,17 +129,28 @@ export async function github(path, { token, method = 'GET', body, bytes = false 
     ? process.env.MIKKA_PUBLIC_ACTIONS_TOKEN ?? process.env.GH_TOKEN ?? process.env.GITHUB_TOKEN
     : process.env.GH_TOKEN
   assert.ok(token, 'pipeline_github_identity_required')
-  let response
-  try {
-    response = await fetch(apiRoot + repositoryId + '/' + path.slice(prefix.length), { method, headers: {
-      authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
-      'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
-    }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(60_000) })
-  } catch { throw new Error('pipeline_github_request_failed') }
-  if (!response.ok) throw Object.assign(new Error('pipeline_github_request_rejected'), {
-    status: response.status, path: path.split(/[?#]/, 1)[0],
-  })
-  return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
+  const requestPath = path.split(/[?#]/, 1)[0]
+  const retryEvidence = method === 'GET' && repositoryId === publicRepositoryId
+    && /^actions\/(?:runs\/\d+\/attempts\/\d+\/jobs|jobs\/\d+\/logs)$/.test(requestPath.slice(prefix.length))
+  const signal = AbortSignal.timeout(60_000)
+  for (let attempt = 0; ; attempt++) {
+    let response
+    try {
+      response = await fetch(apiRoot + repositoryId + '/' + path.slice(prefix.length), { method, headers: {
+        authorization: `Bearer ${token}`, accept: 'application/vnd.github+json',
+        'x-github-api-version': '2022-11-28', ...(body ? { 'content-type': 'application/json' } : {}),
+      }, ...(body ? { body: JSON.stringify(body) } : {}), signal })
+    } catch (error) {
+      if (retryEvidence && attempt === 0 && !signal.aborted) continue
+      throw Object.assign(new Error('pipeline_github_request_failed', { cause: error }), { path: requestPath })
+    }
+    if (response.ok) return bytes ? Buffer.from(await response.arrayBuffer()) : response.json()
+    if (retryEvidence && attempt === 0 && !signal.aborted && [500, 502, 503, 504].includes(response.status)) {
+      await response.body?.cancel().catch(() => {})
+      continue
+    }
+    throw Object.assign(new Error('pipeline_github_request_rejected'), { status: response.status, path: requestPath })
+  }
 }
 
 async function pages(api, path, key) {
@@ -168,7 +199,7 @@ async function members(api, run, prefix) {
 async function releasePacket(api, runId, runAttempt) {
   assert.match(String(runId ?? ''), number, 'pipeline_release_run_required')
   const path = runAttempt ? `actions/runs/${runId}/attempts/${runAttempt}` : `actions/runs/${runId}`
-  const run = checkedRun(await api(`${repository}/${path}`), producer, { event: 'push' })
+  const run = checkedBuild(await api(`${repository}/${path}`))
   assert.equal(String(run.id), String(runId), 'pipeline_release_run_mismatch')
   if (runAttempt) assert.equal(String(run.run_attempt), String(runAttempt), 'pipeline_release_attempt_mismatch')
   const packet = await members(api, run, 'release-manifest')
@@ -204,6 +235,17 @@ export async function priorDeployment(api, currentRun, selectedRun, target = 'st
     const isCurrent = String(latest.id) === String(currentRun)
     if (!isCurrent && latest.status !== 'completed') continue
     assert.ok(Number.isSafeInteger(latest.run_attempt) && latest.run_attempt > 0, 'pipeline_deployment_attempt_required')
+    if (!selectedRun && !isCurrent && found && latest.run_attempt === 1) {
+      const updated = githubRunTime(latest.updated_at)
+      const started = githubRunTime(latest.run_started_at)
+      // A completed first attempt last updated before the verified Deploy step began
+      // cannot contain a newer or overlapping writer. Reruns still need per-attempt evidence.
+      if (updated >= started && updated < foundInterval.start) {
+        checkedRunScope(latest, deployment)
+        checkedRunMetadata(latest, { successful: false })
+        continue
+      }
+    }
     // Re-running only failed jobs does not erase an earlier writer. Search
     // every earlier completed attempt, including this run's previous attempt.
     // A fresh selection failure must never hide a partial deployment.
@@ -211,9 +253,9 @@ export async function priorDeployment(api, currentRun, selectedRun, target = 'st
       const run = attempt === latest.run_attempt ? latest
         : await api(`${repository}/actions/runs/${latest.id}/attempts/${attempt}`)
       const untrustedSkippedWorkflowRun = !selectedRun && run.event === 'workflow_run' && run.conclusion === 'skipped'
-        && (!trustedActor(run.actor, true) || !trustedActor(run.triggering_actor, true))
+        && (!trustedActor(run.actor, true) || !trustedTrigger(run, true))
       if (untrustedSkippedWorkflowRun) {
-        // GitHub fires workflow_run for main pushes by non-deployment bots (such as mergify[bot]),
+        // GitHub fires workflow_run for main pushes by non-deployment bots,
         // and the workflow job `if:` gate skips every job without executing a step. Verify the run
         // envelope and confirm every job in this attempt was skipped with zero steps before moving
         // on; any executed, missing or non-skipped job falls through to checkedRun and fails closed.
@@ -331,11 +373,41 @@ const attemptStart = run => {
   return at
 }
 
+const githubRunTime = value => {
+  const at = typeof value === 'string' ? Date.parse(value) : NaN
+  if (!Number.isFinite(at)) return NaN
+  const iso = new Date(at).toISOString()
+  return value === iso || value === iso.replace(/\.000Z$/, 'Z') ? at : NaN
+}
+
 const deploymentInterval = step => {
   const start = typeof step.started_at === 'string' ? Date.parse(step.started_at) : NaN
   const end = typeof step.completed_at === 'string' ? Date.parse(step.completed_at) : NaN
   assert.ok(Number.isFinite(start) && Number.isFinite(end) && end >= start, 'pipeline_deployment_interval_required')
   return { start, end }
+}
+
+const releaseManifestName = run => `release-manifest-${run.id}-${run.run_attempt}`
+const hasReleaseManifest = async (api, run) => (await pages(api, `actions/runs/${run.id}/artifacts`, 'artifacts'))
+  .some(artifact => artifact.name === releaseManifestName(run) && !artifact.expired)
+
+/** The latest successful CI build of exactly `commit` that produced a release manifest: its `push` run or a
+ * later rebuild with the current overlay pin. A dispatch that built no manifest (the owner's legacy API image
+ * publication) is not a build; provenance is checked by `release()`. */
+async function latestMainBuild(api, commit) {
+  const runs = await pages(api, `actions/workflows/cloudflare-api-image.yml/runs?branch=main&status=success&head_sha=${commit}`, 'workflow_runs')
+  for (const candidate of runs) {
+    if (candidate.head_sha !== commit || !['push', 'workflow_dispatch'].includes(candidate.event)) continue
+    if (await hasReleaseManifest(api, candidate)) return candidate
+  }
+}
+
+async function mainRelease(api, commit) {
+  const run = await latestMainBuild(api, commit)
+  assert.ok(run, 'pipeline_main_release_missing')
+  const selected = await release(api, run.id, run.run_attempt)
+  assert.equal(selected.manifest.sourceCommit, commit, 'pipeline_release_source_mismatch')
+  return selected
 }
 
 async function qualificationOrigin(api) {
@@ -355,24 +427,42 @@ async function qualificationOrigin(api) {
 export async function selectPipeline({ env = process.env, api = github } = {}) {
   assert.ok(actionsMikkaRepository(env), 'pipeline_repository_scope')
   assert.equal(env.GITHUB_REF, 'refs/heads/main', 'pipeline_main_ref_required')
-  if (env.GITHUB_EVENT_NAME === 'workflow_run') assert.ok(trustedActor({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }, true), 'pipeline_actor_untrusted')
+  if (env.GITHUB_EVENT_NAME === 'workflow_run') assert.ok(trustedActor({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }, true)
+    || (isRebuildDispatcher({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR })
+      && rebuildDispatchers().some(entry => entry.login === env.GITHUB_TRIGGERING_ACTOR)), 'pipeline_actor_untrusted')
   const report = resolve(env.RUNNER_TEMP, 'deploy-pipeline')
   await mkdir(report, { recursive: true, mode: 0o700 })
   let selected, previous, rollback
   if (env.GITHUB_EVENT_NAME === 'workflow_run') {
     const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'))
+    // The owner's legacy API image publication is a dispatch of the same workflow that builds no release.
+    if (event.workflow_run?.event === 'workflow_dispatch' && !(await hasReleaseManifest(api, event.workflow_run)))
+      return { status: 'not-a-release', source: event.workflow_run.head_sha }
     selected = await release(api, event.workflow_run?.id, event.workflow_run?.run_attempt)
     const main = await api(`${repository}/git/ref/heads/main`)
     if (selectAutomaticCandidate(event, selected.run, main.object?.sha) === 'superseded') return { status: 'superseded', source: selected.manifest.sourceCommit }
   } else {
     assert.equal(env.GITHUB_EVENT_NAME, 'workflow_dispatch', 'pipeline_dispatch_event_required')
     assert.ok(['pipeline-stage', 'pipeline-rollback'].includes(env.MIKKA_DEPLOYMENT_PHASE), 'pipeline_deployment_phase_invalid')
+    // The job `if` admits only committed promoters; check the same list here before any read.
+    const committed = committedPromoters()
+    assert.ok(isPromoter({ promoters: committed }, { id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR })
+      && committed.some(entry => entry.login === env.GITHUB_TRIGGERING_ACTOR), 'pipeline_actor_untrusted')
     if (env.MIKKA_DEPLOYMENT_PHASE === 'pipeline-rollback') {
       assert.match(env.INPUT_PIPELINE_RUN ?? '', number, 'pipeline_rollback_run_required')
       rollback = await priorDeployment(api, env.GITHUB_RUN_ID, env.INPUT_PIPELINE_RUN)
       selected = await historicalRelease(api, rollback.summary.origin.runId, rollback.summary.origin.runAttempt)
       if (rollback.summary.previousOrigin) previous = await historicalRelease(api, rollback.summary.previousOrigin.runId, rollback.summary.previousOrigin.runAttempt)
-    } else selected = await release(api, env.INPUT_RELEASE_RUN)
+    } else if (env.INPUT_RELEASE_RUN) selected = await release(api, env.INPUT_RELEASE_RUN)
+    else {
+      // A dispatched pipeline-stage without release_run stages exactly what the automatic run would:
+      // the CI build of the main commit this run was dispatched at, while that commit is still main.
+      assert.match(env.GITHUB_SHA ?? '', sha, 'pipeline_main_sha_required')
+      const main = await api(`${repository}/git/ref/heads/main`)
+      assert.match(main.object?.sha ?? '', sha, 'pipeline_main_sha_required')
+      if (main.object.sha !== env.GITHUB_SHA) return { status: 'superseded', source: env.GITHUB_SHA }
+      selected = await mainRelease(api, env.GITHUB_SHA)
+    }
   }
   if (!rollback) {
     const prior = await priorDeployment(api, env.GITHUB_RUN_ID)
@@ -403,15 +493,20 @@ export async function selectPipeline({ env = process.env, api = github } = {}) {
   }
   for (const value of Object.values(variables)) assert.ok(!/[\r\n]/.test(value), 'pipeline_env_value_invalid')
   await appendFile(env.GITHUB_ENV, Object.entries(variables).map(([key, value]) => `${key}=${value}\n`).join(''))
+  // One-button release (decision 2026-12-01-1500): the staging job's production switch also opens for a promoter's
+  // `Release main to production` rebuild. The production job re-checks it against the private promoters.
+  const intent = env.GITHUB_EVENT_NAME === 'workflow_run' && productionReleaseRun(selected.run) ? 'production' : 'staging'
   const output = { status: 'selected', source: selected.manifest.sourceCommit, operations: cloud.object.sha, report,
-    releaseRun: selected.origin.runId, releaseAttempt: selected.origin.runAttempt, releaseArtifact: selected.origin.artifactId }
+    releaseRun: selected.origin.runId, releaseAttempt: selected.origin.runAttempt, releaseArtifact: selected.origin.artifactId,
+    'release-intent': intent }
   return output
 }
 
-const forbiddenDispatchers = new Set([trustedActors.mergeQueue.id, '41898282'])
+const forbiddenDispatchers = new Set([trustedActors.mergeQueue.id, trustedActors.mergify.id, '41898282'])
 
 /** A manual promotion: a listed promoter (the owner or an agent, policy `promoters`) dispatches
- * `pipeline-promote` naming a completed merge-triggered staging run and the exact commit it staged.
+ * `pipeline-promote` naming a completed staging run (merge-triggered, or a promoter's dispatched
+ * `pipeline-stage` of main HEAD) and the exact commit it staged.
  * Evidence, not identity, decides: this run must be the reviewed main workflow, both its actor and
  * whoever started this attempt must be promoters on current private main, and the staged run, the
  * manifest, the no-downgrade rule and every required production check must hold. All of this runs
@@ -439,7 +534,14 @@ async function daemonFloorReached(api, sourceCommit, npmLatest) {
   const file = await api(`${repository}/contents/${daemonFloorPath}?ref=${sourceCommit}`)
   const text = file?.encoding === 'base64' ? Buffer.from(String(file.content ?? ''), 'base64').toString('utf8') : ''
   // Only a real declaration at the start of a line counts; a commented-out or quoted copy does not.
-  const floor = /^export const MIN_DAEMON_VERSION = '([0-9.]+)'$/m.exec(text)?.[1]
+  let floor = /^export const MIN_DAEMON_VERSION = '([0-9.]+)'$/m.exec(text)?.[1]
+  if (!floor && /^export const MIN_DAEMON_VERSION = minDaemonVersion$/m.test(text)
+      && /import\s*\{[^}]*\bMIN_DAEMON_VERSION\s+as\s+minDaemonVersion\b[^}]*\}\s*from\s*['"]\.\/version-constants\.mjs['"]/.test(text)) {
+    const constantsPath = 'packages/protocol/src/version-constants.mjs'
+    const constantsFile = await api(`${repository}/contents/${constantsPath}?ref=${sourceCommit}`)
+    const constantsText = constantsFile?.encoding === 'base64' ? Buffer.from(String(constantsFile.content ?? ''), 'base64').toString('utf8') : ''
+    floor = /^export const MIN_DAEMON_VERSION = '([0-9.]+)'$/m.exec(constantsText)?.[1]
+  }
   assert.match(floor ?? '', plainVersion, 'pipeline_daemon_floor_unreadable')
   const latest = await npmLatest()
   // An unreadable registry (npmLatestDaemon returns undefined) refuses exactly like a version behind the floor.
@@ -453,42 +555,31 @@ async function readProductionPolicy(api, operations) {
 }
 
 async function manualStage(api, env) {
-  assert.equal(env.MIKKA_DEPLOYMENT_PHASE, 'pipeline-promote', 'pipeline_deployment_phase_invalid')
-  // Merge and Actions automation never promote, whatever the list says.
-  assert.ok(!forbiddenDispatchers.has(String(env.GITHUB_ACTOR_ID)), 'pipeline_actor_untrusted')
   assert.match(env.INPUT_PIPELINE_RUN ?? '', number, 'pipeline_promotion_stage_run_required')
   assert.match(env.INPUT_PROMOTE_SOURCE ?? '', sha, 'pipeline_promotion_source_required')
   assert.notEqual(env.INPUT_PIPELINE_RUN, env.GITHUB_RUN_ID, 'pipeline_promotion_stage_run_required')
-  // The running workflow is main's own file at the dispatched main commit, not a branch edit.
-  assert.equal(env.GITHUB_WORKFLOW_REF, `${env.GITHUB_REPOSITORY}/${deployment}@refs/heads/main`, 'pipeline_workflow_ref_required')
-  assert.equal(env.GITHUB_WORKFLOW_SHA, env.GITHUB_SHA, 'pipeline_workflow_ref_required')
-  const current = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
-  assert.ok(current?.path === deployment && current.event === 'workflow_dispatch' && current.head_branch === 'main'
-    && current.head_sha === env.GITHUB_SHA && String(current.id) === env.GITHUB_RUN_ID
-    && String(current.run_attempt) === env.GITHUB_RUN_ATTEMPT && String(current.actor?.id) === String(env.GITHUB_ACTOR_ID)
-    && current.actor?.login === env.GITHUB_ACTOR && current.triggering_actor?.login === env.GITHUB_TRIGGERING_ACTOR,
-  'pipeline_run_identity_mismatch')
-  const cloud = await api('alexj11324/mikka-cloud/git/ref/heads/main')
-  assert.match(cloud.object?.sha ?? '', sha, 'pipeline_operations_sha_required')
-  if (env.INPUT_CLOUD_SOURCE) assert.equal(env.INPUT_CLOUD_SOURCE, cloud.object.sha, 'pipeline_operations_source_must_be_current_main')
-  let policy
-  try {
-    policy = await readProductionPolicy(api, cloud.object.sha)
-    requirePromoters(policy, { actor: current.actor, triggeringActor: current.triggering_actor })
-    requireCommittedPromoters(policy)
-  } catch (cause) {
-    const code = /^releasePolicy:(actorNotPromoter|triggeringActorNotPromoter|noPromoters)$/.test(cause?.message) ? 'pipeline_actor_not_promoter'
-      : cause?.message === 'releasePolicy:promotersDiverged' ? 'pipeline_promoters_diverged' : 'pipeline_policy_unreadable'
-    throw new Error(code, { cause })
-  }
-  const run = checkedRun(await api(`${repository}/actions/runs/${env.INPUT_PIPELINE_RUN}`), deployment,
-    { event: 'workflow_run', automaticDeployment: true })
+  const { operations, policy } = await promoterDispatch(api, env, 'pipeline-promote')
+  const stageRecord = await api(`${repository}/actions/runs/${env.INPUT_PIPELINE_RUN}`)
+  assert.ok(['workflow_run', 'workflow_dispatch'].includes(stageRecord?.event), 'pipeline_run_event_mismatch')
+  const run = checkedRun(stageRecord, deployment, { automaticDeployment: true })
+  // Provenance is the main commit and its CI build, not the trigger: a merge-triggered run, or a
+  // pipeline-stage a promoter dispatched on main (its `pipeline` job runs only for pipeline-stage or
+  // pipeline-rollback; a rollback is refused below and stage-all never runs that job).
+  const dispatched = run.event === 'workflow_dispatch'
+  if (dispatched) assert.ok(isPromoter(policy, run.actor) && isPromoter(policy, run.triggering_actor), 'pipeline_run_actor_untrusted')
   assert.equal(String(run.id), env.INPUT_PIPELINE_RUN, 'pipeline_promotion_stage_run_mismatch')
   const jobs = await pages(api, `actions/runs/${run.id}/attempts/${run.run_attempt}/jobs`, 'jobs')
   const staged = jobs.filter(job => job.name === 'pipeline')
   const succeeded = name => staged[0]?.steps?.some(step => step.name === name && step.status === 'completed' && step.conclusion === 'success')
   assert.ok(staged.length === 1 && staged[0].status === 'completed' && staged[0].conclusion === 'success'
     && succeeded('Deploy and verify staged service manifest') && succeeded('Upload pipeline receipts'), 'pipeline_stage_incomplete')
+  if (dispatched) {
+    // Positive proof of the phase: GitHub prints the job env in every step header of the job log,
+    // and pipeline-stage and pipeline-rollback run the same job. Every header must say pipeline-stage.
+    const log = (await api(`${repository}/actions/jobs/${staged[0].id}/logs`, { bytes: true })).toString('utf8')
+    const phases = [...log.matchAll(/^\S+\s+MIKKA_DEPLOYMENT_PHASE: (\S*)\s*$/gm)].map(match => match[1])
+    assert.ok(phases.length > 0 && phases.every(phase => phase === 'pipeline-stage'), 'pipeline_stage_phase_unproven')
+  }
   const stage = await members(api, run, 'deploy-pipeline')
   const summary = stage.files['pipeline-summary.json']
   assert.equal(summary?.version, 1, 'pipeline_summary_version_required')
@@ -496,17 +587,29 @@ async function manualStage(api, env) {
   assert.equal(summary.status, 'passed', 'pipeline_stage_incomplete')
   assert.equal(summary.rollback, undefined, 'pipeline_stage_rollback_rejected')
   assert.equal(summary.verification?.status, 'pass', 'pipeline_summary_verification_required')
+  // A staging failure rehearsal is never a candidate, whatever its verification says.
+  assert.equal(summary.verification.failureDrill, undefined, 'pipeline_stage_failure_drill_rejected')
   assert.equal(summary.deployment?.runId, String(run.id), 'pipeline_deployment_summary_run_mismatch')
   assert.equal(summary.deployment.runAttempt, String(run.run_attempt), 'pipeline_deployment_summary_attempt_mismatch')
-  assert.equal(summary.origin?.event, 'push', 'pipeline_promotion_release_mismatch')
+  assert.ok(['push', 'workflow_dispatch'].includes(summary.origin?.event), 'pipeline_promotion_release_mismatch')
   const selected = await release(api, summary.origin.runId, summary.origin.runAttempt)
   assert.equal(selected.origin.artifactId, String(summary.origin.artifactId), 'pipeline_promotion_release_mismatch')
   assert.equal(selected.manifest.sourceCommit, env.INPUT_PROMOTE_SOURCE, 'pipeline_promotion_source_mismatch')
+  // A dispatched stage must have staged the CI build of the main commit it was dispatched at
+  // (the selector stages nothing once main moves on);
+  if (dispatched) {
+    assert.equal(selected.manifest.sourceCommit, run.head_sha, 'pipeline_promotion_stage_not_main_head')
+    // and exactly the build the selector takes for that commit (its latest successful trusted CI build),
+    // so a release_run replay of any other build of the same commit is not promotable either.
+    const build = await latestMainBuild(api, run.head_sha)
+    assert.ok(build && String(build.id) === String(summary.origin.runId) && String(build.run_attempt) === String(summary.origin.runAttempt),
+      'pipeline_promotion_stage_not_main_head')
+  }
   // The candidate must still be what staging serves: a later staging run or rollback replaces it.
   const latestStaging = await priorDeployment(api, env.GITHUB_RUN_ID, undefined, 'staging')
   assert.ok(latestStaging && String(latestStaging.run.id) === String(run.id) && String(latestStaging.run.run_attempt) === String(run.run_attempt)
     && latestStaging.summary?.rollback === undefined && latestStaging.summary?.status === 'passed', 'pipeline_stage_not_current')
-  return { selected, stage, stageRun: run, operations: cloud.object.sha, policy }
+  return { selected, stage, stageRun: run, operations, policy }
 }
 
 /** Production consumes a completed staging artifact with its own serving baseline. It never
@@ -526,16 +629,23 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
   assert.equal(env.GITHUB_REF, 'refs/heads/main', 'pipeline_main_ref_required')
   const manual = env.GITHUB_EVENT_NAME === 'workflow_dispatch'
   if (!manual) assert.equal(env.GITHUB_EVENT_NAME, 'workflow_run', 'pipeline_workflow_run_event_required')
-  // A merge through the merge queue promotes like the owner's own push (Alex 2026-11-24).
-  if (!manual) assert.ok(trustedActor({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }, true), 'pipeline_actor_untrusted')
+  if (!manual) {
+    const actor = { id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }
+    assert.ok((trustedActor(actor, true) && actor.id !== trustedActors.mergify.id)
+      || (isRebuildDispatcher(actor) && !isReleaseBot(actor) && env.GITHUB_TRIGGERING_ACTOR !== RELEASE_BOT.login
+        && rebuildDispatchers().some(entry => entry.login === env.GITHUB_TRIGGERING_ACTOR)), 'pipeline_actor_untrusted')
+  }
   for (const key of ['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', ...(manual ? [] : ['INPUT_STAGE_ARTIFACT'])])
     assert.match(env[key] ?? '', number, 'pipeline_promotion_input_required')
+  if (manual && env.MIKKA_DEPLOYMENT_PHASE === 'pipeline-recover-production') return selectRecovery(api, env)
   if (!manual) assert.match(env.INPUT_OPERATIONS_SOURCE ?? '', sha, 'pipeline_operations_source_required')
   let selected, stage, stageRun, operations, policy
   if (manual) ({ selected, stage, stageRun, operations, policy } = await manualStage(api, env))
   else {
     const event = JSON.parse(await readFile(env.GITHUB_EVENT_PATH, 'utf8'))
     selected = await release(api, event.workflow_run?.id, event.workflow_run?.run_attempt)
+    assert.notEqual(String(selected.run.actor?.id), trustedActors.mergify.id, 'pipeline_actor_untrusted')
+    assert.ok(!isReleaseBot(selected.run.actor) && !isReleaseBot(selected.run.triggering_actor), 'pipeline_actor_untrusted')
     stageRun = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
     assert.ok(String(stageRun.id) === env.GITHUB_RUN_ID && String(stageRun.run_attempt) === env.GITHUB_RUN_ATTEMPT, 'pipeline_stage_run_mismatch')
     stage = await members(api, stageRun, 'deploy-pipeline')
@@ -543,7 +653,9 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
     operations = env.INPUT_OPERATIONS_SOURCE
     // The same file the staging job's switch read, at the operations commit this run deploys.
     try { policy = await readProductionPolicy(api, operations) } catch (cause) { throw new Error('pipeline_policy_unreadable', { cause }) }
-    assert.equal(policy.autoProduction, true, 'pipeline_auto_production_disabled')
+    // A promoter's one-button release (decision 2026-12-01-1500) stands in for the switch, checked against the
+    // private promoters at this operations commit; every gate below still applies.
+    assert.ok(policy.autoProduction === true || productionReleaseRun(selected.run, policy.promoters), 'pipeline_auto_production_disabled')
   }
   assert.deepEqual(stage.files['release-manifest.json'], selected.manifest, 'pipeline_stage_manifest_mismatch')
   assert.equal(stage.files['pipeline-summary.json']?.status, 'passed', 'pipeline_stage_incomplete')
@@ -596,6 +708,100 @@ export async function selectPromotion({ env = process.env, api = github, npmLate
   return { status: 'selected', source: selected.manifest.sourceCommit, operations, report }
 }
 
+/** The gate every promoter dispatch of the production job passes before reading evidence: never merge or
+ * Actions automation, main's own workflow file at the dispatched commit, this exact run attempt, and both
+ * its actor and whoever started this attempt listed as promoters on current private main. */
+async function promoterDispatch(api, env, phase) {
+  assert.equal(env.MIKKA_DEPLOYMENT_PHASE, phase, 'pipeline_deployment_phase_invalid')
+  // Merge and Actions automation never promote or recover, whatever the list says.
+  assert.ok(!forbiddenDispatchers.has(String(env.GITHUB_ACTOR_ID)), 'pipeline_actor_untrusted')
+  // The running workflow is main's own file at the dispatched main commit, not a branch edit.
+  assert.equal(env.GITHUB_WORKFLOW_REF, `${env.GITHUB_REPOSITORY}/${deployment}@refs/heads/main`, 'pipeline_workflow_ref_required')
+  assert.equal(env.GITHUB_WORKFLOW_SHA, env.GITHUB_SHA, 'pipeline_workflow_ref_required')
+  const current = await api(`${repository}/actions/runs/${env.GITHUB_RUN_ID}/attempts/${env.GITHUB_RUN_ATTEMPT}`)
+  assert.ok(current?.path === deployment && current.event === 'workflow_dispatch' && current.head_branch === 'main'
+    && current.head_sha === env.GITHUB_SHA && String(current.id) === env.GITHUB_RUN_ID
+    && String(current.run_attempt) === env.GITHUB_RUN_ATTEMPT && String(current.actor?.id) === String(env.GITHUB_ACTOR_ID)
+    && current.actor?.login === env.GITHUB_ACTOR && current.triggering_actor?.login === env.GITHUB_TRIGGERING_ACTOR,
+  'pipeline_run_identity_mismatch')
+  const cloud = await api('alexj11324/mikka-cloud/git/ref/heads/main')
+  assert.match(cloud.object?.sha ?? '', sha, 'pipeline_operations_sha_required')
+  if (env.INPUT_CLOUD_SOURCE) assert.equal(env.INPUT_CLOUD_SOURCE, cloud.object.sha, 'pipeline_operations_source_must_be_current_main')
+  let policy
+  try {
+    policy = await readProductionPolicy(api, cloud.object.sha)
+    requirePromoters(policy, { actor: current.actor, triggeringActor: current.triggering_actor })
+    requireCommittedPromoters(policy)
+  } catch (cause) {
+    const code = /^releasePolicy:(actorNotPromoter|triggeringActorNotPromoter|noPromoters)$/.test(cause?.message) ? 'pipeline_actor_not_promoter'
+      : cause?.message === 'releasePolicy:promotersDiverged' ? 'pipeline_promoters_diverged' : 'pipeline_policy_unreadable'
+    throw new Error(code, { cause })
+  }
+  return { operations: cloud.object.sha, policy }
+}
+
+/** Production recovery (`pipeline-recover-production`, a promoter dispatch naming `pipeline_run`): a production
+ * promotion that failed, restored every service it had planned, and whose restored-baseline check then failed
+ * leaves `rollback.status: failed`, which baselineOrigin refuses until recovered. So does a promotion that failed
+ * at `migrations`: it may have committed migrations but deployed no service, so it has no rollback to pass — including
+ * a migration-only release whose `changedServices` is empty. The named run must still be
+ * the latest production writer and its summary must show exactly that. The private publisher writes nothing:
+ * it requires production to serve the baseline manifest, re-runs the same baseline verification, and only then
+ * uploads a new `deploy-production` summary with `rollback.status: passed` (baselineOrigin's recovered case).
+ * A failed recovery keeps the restored list and stays the latest writer, so it can itself be named again. */
+async function selectRecovery(api, env) {
+  const { operations } = await promoterDispatch(api, env, 'pipeline-recover-production')
+  assert.match(env.INPUT_PIPELINE_RUN ?? '', number, 'pipeline_recovery_run_required')
+  assert.notEqual(env.INPUT_PIPELINE_RUN, env.GITHUB_RUN_ID, 'pipeline_recovery_run_required')
+  assert.equal(env.INPUT_PROMOTE_SOURCE ?? '', '', 'pipeline_recovery_promotes_nothing')
+  const failed = await priorDeployment(api, env.GITHUB_RUN_ID, env.INPUT_PIPELINE_RUN, 'production')
+  const latest = await priorDeployment(api, env.GITHUB_RUN_ID, undefined, 'production')
+  assert.ok(latest && String(latest.run.id) === String(failed.run.id) && String(latest.run.run_attempt) === String(failed.run.run_attempt),
+    'pipeline_recovery_not_current')
+  const summary = failed.summary
+  // The publisher runs migrations before its first service write, so a promotion that failed there deployed
+  // nothing, restored nothing and carries no rollback; a failed recovery of it keeps an empty restored list.
+  // A migration-only release plans no service writes (`changedServices: []`); it is still a writer once
+  // migrations began, and recovery must accept that empty planned list with an empty restored list.
+  const migrationsOnly = summary.failedStep === 'migrations'
+  assert.ok(summary.status === 'failed' && summary.productionPromoted === false
+    && (summary.rollback?.status === 'failed' || (migrationsOnly && summary.rollback === undefined)),
+  'pipeline_recovery_not_required')
+  assert.ok(summary.previousOrigin && summary.bootstrap === false, 'pipeline_recovery_baseline_required')
+  const planned = summary.changedServices
+  const restored = summary.rollback === undefined ? [] : summary.rollback.services
+  assert.ok(Array.isArray(planned) && Array.isArray(restored) && new Set(restored).size === restored.length, 'pipeline_recovery_restore_incomplete')
+  if (migrationsOnly) assert.equal(restored.length, 0, 'pipeline_recovery_restore_incomplete')
+  else assert.ok(planned.length > 0 && JSON.stringify([...restored].sort()) === JSON.stringify([...planned].sort()),
+    'pipeline_recovery_restore_incomplete')
+  const selected = await historicalRelease(api, summary.origin?.runId, summary.origin?.runAttempt)
+  const previous = await historicalRelease(api, summary.previousOrigin.runId, summary.previousOrigin.runAttempt)
+  assert.ok(selected.origin.artifactId === String(summary.origin.artifactId) && selected.manifest.sourceCommit === summary.sourceCommit,
+    'pipeline_recovery_release_mismatch')
+  assert.ok(previous.origin.artifactId === String(summary.previousOrigin.artifactId)
+    && previous.manifest.sourceCommit === summary.previousSourceCommit, 'pipeline_recovery_release_mismatch')
+  const qualification = await qualificationOrigin(api)
+  const report = resolve(env.RUNNER_TEMP, 'deploy-production')
+  await mkdir(report, { recursive: true, mode: 0o700 })
+  const variables = { MIKKA_RELEASE_MANIFEST: resolve(report, 'release-manifest.json'),
+    MIKKA_RELEASE_RUN_ID: selected.origin.runId, MIKKA_RELEASE_RUN_ATTEMPT: selected.origin.runAttempt,
+    MIKKA_RELEASE_ARTIFACT_ID: selected.origin.artifactId,
+    MIKKA_CF_OPERATIONS_SHA: operations, MIKKA_CLOUD_SOURCE_SHA: operations,
+    MIKKA_OPERATIONS_CI_RUN_ID: qualification.runId, MIKKA_OPERATIONS_CI_RUN_ATTEMPT: qualification.runAttempt,
+    MIKKA_OPERATIONS_CI_ARTIFACT_ID: qualification.artifactId, MIKKA_PIPELINE_TARGET: 'production',
+    MIKKA_PRODUCTION_MANIFEST: resolve(report, 'previous-manifest.json'),
+    MIKKA_ROLLBACK_RECEIPT: resolve(env.RUNNER_TEMP, 'deploy-production-recovery.json'),
+    MIKKA_PIPELINE_RECEIPT: resolve(env.RUNNER_TEMP, 'deploy-production-private.json'),
+    MIKKA_PIPELINE_SUMMARY: resolve(report, 'pipeline-summary.json') }
+  for (const [key, value] of Object.entries(previous.origin)) variables['MIKKA_PRODUCTION_RELEASE_' + { runId: 'RUN_ID', runAttempt: 'RUN_ATTEMPT', artifactId: 'ARTIFACT_ID' }[key]] = value
+  await writeFile(variables.MIKKA_RELEASE_MANIFEST, JSON.stringify(selected.manifest, null, 2) + '\n', { mode: 0o600 })
+  await writeFile(variables.MIKKA_PRODUCTION_MANIFEST, JSON.stringify(previous.manifest, null, 2) + '\n', { mode: 0o600 })
+  await writeFile(variables.MIKKA_ROLLBACK_RECEIPT, JSON.stringify(summary) + '\n', { mode: 0o600 })
+  for (const value of Object.values(variables)) assert.ok(!/[\r\n]/.test(value), 'pipeline_env_value_invalid')
+  await appendFile(env.GITHUB_ENV, Object.entries(variables).map(([key, value]) => `${key}=${value}\n`).join(''))
+  return { status: 'selected', source: selected.manifest.sourceCommit, operations, report }
+}
+
 // Node 24 appends the assertion diff to a custom message; report only the code.
 export function selectionError(error) {
   const code = error instanceof Error ? error.message.split('\n', 1)[0] : ''
@@ -623,16 +829,17 @@ export function refusalDetail(error) {
 /** Keep selection codes stable; add only bounded request metadata to CLI failures, including wrapped causes. */
 export function selectionDiagnostic(error) {
   const reason = selectionError(error)
-  const detail = refusalDetail(error)
+  const detail = reason === 'pipeline_github_request_failed' ? '' : refusalDetail(error)
   const message = reason + (detail ? ` (${detail})` : '')
   const seen = new Set()
   for (let cause = error; cause instanceof Error && !seen.has(cause); cause = cause.cause) {
     seen.add(cause)
-    if (selectionError(cause) !== 'pipeline_github_request_rejected') continue
+    const requestCode = selectionError(cause)
+    if (requestCode !== 'pipeline_github_request_rejected' && requestCode !== 'pipeline_github_request_failed') continue
     const status = Number.isInteger(cause.status) && cause.status >= 400 && cause.status <= 599 ? ` status=${cause.status}` : ''
     const path = typeof cause.path === 'string' ? cause.path.split(/[?#]/, 1)[0] : ''
     const scopedPath = path.length <= 512 && /^alexj11324\/(?:Mikka|mikka-cloud)\/[A-Za-z0-9._/-]+$/.test(path) ? ` path=${path}` : ''
-    const request = 'pipeline_github_request_rejected' + status + scopedPath
+    const request = requestCode + status + scopedPath
     return cause === error ? request : `${message} (${request})`
   }
   return message

@@ -10,7 +10,7 @@ import { Pool } from 'pg'
 import { loadEnvironment, assertDeploymentIdentity } from '../test-accounts/environment.mjs'
 import { acquireTestAccounts, recordAuthenticationSecrets, auditEvidence } from '../test-accounts/session.mjs'
 import { TestAccountPool } from '../test-accounts/pool.mjs'
-import { connectDaemonInDataDir } from '../../packages/daemon/src/rpc/client.ts'
+import { connectDaemonInDataDir } from '@mikka/daemon/client'
 
 // Run with --import tsx against a separately started, matching Next build.
 // No model, CLI fixture, provider, server replacement or guard override is used.

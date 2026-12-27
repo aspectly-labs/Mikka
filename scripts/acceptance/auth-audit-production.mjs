@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdir, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { createSessionClient, smokeAcceptanceAccount } from './cloud-startup.mjs'
-import { selectTeamWorkspace } from './team-workspace.mjs'
+import { releaseTemporaryTeam, selectTeamWorkspace } from './team-workspace.mjs'
 
 const ORIGIN = 'https://app.aspectlylabs.com'
 const uuid = value => typeof value === 'string' && /^[a-f0-9-]{36}$/.test(value)
@@ -33,6 +33,8 @@ export async function runAuthAudit({ env = process.env, fetchImpl = fetch } = {}
     checks: {}, cleanup: {}, limitations: ['human MCP checks use an invalid body and cannot mutate grants',
       'browser cookie and native bearer HTTP contracts; no OS UI or OAuth-provider round trip'] }
   const client = createSessionClient(ORIGIN, fetchImpl)
+  const teamJson = (path, body) => client.json(path.slice('/mikka'.length), body ? { ...post(body),
+    headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1' } } : undefined)
   let token, teamId, originalWorkspaceId, signedIn = false, nativeToken
   const raw = (path, init = {}) => fetchImpl(ORIGIN + '/mikka' + path, { ...init, redirect: 'error',
     signal: AbortSignal.timeout(30000), headers: { origin: ORIGIN, 'cache-control': 'no-store', ...init.headers } })
@@ -71,9 +73,7 @@ export async function runAuthAudit({ env = process.env, fetchImpl = fetch } = {}
     report.checks.nativeMcpHuman = await humanBoundary(native)
     originalWorkspaceId = (await client.json('/api/workspace')).workspace?.id
     const selected = await selectTeamWorkspace({ ownerId: identity.user.id,
-      onSelected: selection => { teamId = selection.workspaceId },
-      json: (path, body) => client.json(path.slice('/mikka'.length), body ? { ...post(body),
-        headers: { 'content-type': 'application/json', 'x-mikka-rpc': '1' } } : undefined) })
+      onSelected: selection => { teamId = selection.workspaceId }, json: teamJson })
     report.team = selected
     const settings = await client.json('/api/workspace')
     const other = settings.choices.find(row => row.id !== teamId && row.kind === 'personal')
@@ -91,7 +91,17 @@ export async function runAuthAudit({ env = process.env, fetchImpl = fetch } = {}
       }
       throw new Error('issue_missing')
     }
-    const own = await factoryIssue(teamId, 'workspace')
+    // A run's own temporary team (and a fresh personal workspace) starts empty: the run
+    // makes the one issue it reads, through the normal API. The team's goes with the team.
+    const ensureIssue = async (workspaceId, scope) => {
+      try { return await factoryIssue(workspaceId, scope) } catch (error) {
+        if (error?.message !== 'issue_missing') throw error
+        await client.rpc('issues.saveIssue', [{ workspaceId, title: '测试 audit fixture', status: 'todo', priority: 'low',
+          content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Auth audit fixture. No action needed.' }] }] } }])
+        return factoryIssue(workspaceId, scope)
+      }
+    }
+    const own = await ensureIssue(teamId, 'workspace')
     const switchWorkspace = async workspaceId => {
       await client.rpc('workspace.switchWorkspace', [workspaceId])
       const active = await client.json('/api/workspace')
@@ -100,7 +110,7 @@ export async function runAuthAudit({ env = process.env, fetchImpl = fetch } = {}
     // Read the personal baseline with the human's normal workspace context.
     // The PAT remains bound to the verified team for every subsequent GET.
     await switchWorkspace(other.id)
-    const foreign = await factoryIssue(other.id, 'personal')
+    const foreign = await ensureIssue(other.id, 'personal')
     await switchWorkspace(teamId)
     report.checks.humanWorkspaceBaselines = { teamReadConfirmed: true, personalReadConfirmed: true,
       teamRestoredBeforePat: true }
@@ -142,6 +152,11 @@ export async function runAuthAudit({ env = process.env, fetchImpl = fetch } = {}
       if (uuid(originalWorkspaceId)) {
         try { await client.rpc('workspace.switchWorkspace', [originalWorkspaceId]); report.cleanup.workspaceRestored = true }
         catch { report.cleanup.error = 'session_cleanup_failed'; report.status = 'failed' }
+      }
+      // The run's own temporary team goes too; a fixture team (staging) is left alone.
+      if (teamId) {
+        try { report.cleanup.temporaryTeamDeleted = await releaseTemporaryTeam(teamJson, teamId) }
+        catch { report.cleanup.error = 'team_cleanup_failed'; report.status = 'failed' }
       }
       try { const response = await client.request('/api/auth/sign-out', post({})); check(response.ok, 'session_cleanup_failed'); report.cleanup.ownSessionClosed = true }
       catch { report.cleanup.error = 'session_cleanup_failed'; report.status = 'failed' }

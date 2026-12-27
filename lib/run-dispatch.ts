@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne, notInArray, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { agentProfileReferenceSchema } from './factory/agent-profile-reference'
 import { ActionFailureError } from './action-error'
@@ -37,12 +37,12 @@ export function dispatchFingerprint(input: DispatchInput & DispatchCredential): 
 }
 
 /**
- * Called only after queueRun checks current issue, agent and repository access.
+ * Synthetic transaction fixtures only. Real queueRun admission lives in run-admission-store.
  * Locks and the request record live in the same transaction as the new run.
  * Lock order is always request key, then issue; unkeyed calls take only issue.
  */
 export async function insertRunOnce(database: Pick<typeof db, 'transaction'>, userId: string, input: DispatchInput,
-  brief: { deviceId: string; baseBranch: string; prompt: string; botId?:string|null; agentDefinition?:typeof agentRuns.$inferInsert.agentDefinition
+  brief: { deviceId: string; baseBranch: string; prompt: string; botId?: string | null
     /** Evidence-only entry provenance; this legacy path is host/tests only. */ origin?: RunOrigin; originRef?: RunOriginRef | null }): Promise<DispatchResult> {
   const result = await database.transaction(async tx => {
     const hash = input.requestKey ? dispatchFingerprint(input) : null
@@ -58,7 +58,7 @@ export async function insertRunOnce(database: Pick<typeof db, 'transaction'>, us
     // A prompt is advice; this transaction is the actual duplicate-run gate.
     await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${JSON.stringify(['dispatch-issue', userId, input.issueId])}, 0))`)
     const [active] = await tx.select({ id: agentRuns.id }).from(agentRuns)
-      .where(and(eq(agentRuns.userId, userId), eq(agentRuns.issueId, input.issueId), inArray(agentRuns.status, LIVE_STATUSES))).limit(1)
+      .where(and(eq(agentRuns.userId, userId), eq(agentRuns.issueId, input.issueId), inArray(agentRuns.status, LIVE_STATUSES), or(isNull(agentRuns.deletedAt), ne(agentRuns.status, 'queued')), or(isNull(agentRuns.threadRelation), notInArray(agentRuns.threadRelation, ['fork', 'side'])))).limit(1)
     if (active) throw new ActionFailureError('runAlreadyActive', { runId: active.id })
     const runId = crypto.randomUUID()
     // The conversation is named once this commits (decision 2026-11-13-1405); a run that continues one takes its title.
@@ -66,7 +66,7 @@ export async function insertRunOnce(database: Pick<typeof db, 'transaction'>, us
     await tx.insert(agentRuns).values({
       id: runId, userId, issueId: input.issueId, agentId: input.agentId, deviceId: brief.deviceId,
       deviceRepoId: input.deviceRepoId, status: 'queued', kind: 'implement', baseBranch: brief.baseBranch,
-      botId:brief.botId??null, agentDefinition:brief.agentDefinition??null, prompt: brief.prompt, dispatchKey: input.requestKey ?? null, dispatchFingerprint: hash,
+      botId: brief.botId ?? null, prompt: brief.prompt, dispatchKey: input.requestKey ?? null, dispatchFingerprint: hash,
       origin: brief.origin ?? 'factory', originRef: brief.originRef ?? null,
     })
     await runListChanged(tx, runId)

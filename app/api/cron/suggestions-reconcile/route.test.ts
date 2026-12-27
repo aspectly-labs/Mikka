@@ -2,17 +2,23 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { after, afterEach, before, beforeEach, mock, test } from 'node:test'
-import { context, propagation, trace, type Attributes } from '@opentelemetry/api'
+import { SpanStatusCode, context, propagation, trace, type Attributes } from '@opentelemetry/api'
+import { SeverityNumber } from '@opentelemetry/api-logs'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
+import { InMemoryLogRecordExporter } from '@opentelemetry/sdk-logs'
 import { createApiHandler } from '@/apps/api/src/application'
 import { beginRequestTrace } from '@/apps/api/runtime/request-trace'
 import { createTracerProvider, SafeExporter } from '@/lib/tracing/node'
+import { createLogProvider } from '@/lib/tracing/logs'
 import { decodeOtlp } from '@/tests/mvp/trace-collector.mjs'
 import type { ReconcileResult } from '@/lib/suggestions/reconcile'
 
 const originalSecret = process.env.CRON_SECRET
 const secret = 'source-only-cron-test-secret'
-const result = (): ReconcileResult => ({ people: 2, read: { gmail: 3 }, failed: {}, reconnect: {}, deferred: 1, linear: { deliveries: 4, notifications: 2 }, github: { configured: true, scanned: 30, failed: 27, redelivered: 25, errors: 0 } })
+const completedGitHub = { configured: true, scanned: 30, failed: 27, redelivered: 25, errors: 0 }
+const partialGitHub = { ...completedGitHub, redelivered: 24, errors: 1 }
+const unconfiguredGitHub = { configured: false, scanned: 0, failed: 0, redelivered: 0, errors: 0 }
+const result = (): ReconcileResult => ({ people: 2, read: { gmail: 3 }, failed: {}, reconnect: {}, deferred: 1, linear: { deliveries: 4, notifications: 2 }, github: { ...completedGitHub } })
 const reconcile = mock.fn(async (_options: { deadline: number }) => result())
 mock.module(new URL('../../../../lib/suggestions/reconcile.ts', import.meta.url).href, { namedExports: { reconcileSuggestions: reconcile } })
 const sweepResult = () => ({ enabled: true, scopes: 2, observed: 3, failed: 0, deferred: 0 })
@@ -26,6 +32,8 @@ let app: ReturnType<typeof createApiHandler>
 let provider: ReturnType<typeof createTracerProvider> | undefined
 const exported: ReturnType<typeof decodeOtlp> = []
 const wire: Buffer[] = []
+const logMemory = new InMemoryLogRecordExporter()
+const logs = createLogProvider({ endpoint: 'https://unused.test/i/v1/traces', token: 'unused', environment: 'dev', exporter: logMemory })
 const disposed: Promise<void>[] = []
 let malformed = 0
 const collector = createServer(async (request, response) => {
@@ -56,7 +64,7 @@ before(async () => {
   const port = (collector.address() as AddressInfo).port
   provider = createTracerProvider({
     exporter: new SafeExporter(new OTLPTraceExporter({ url: `http://127.0.0.1:${port}/i/v1/traces`, timeoutMillis: 1_000 })),
-    sampleRate: 1, environment: 'dev', serverless: false,
+    sampleRate: 1, environment: 'dev', serverless: false, logger: logs.getLogger('test'),
   })
   provider.register()
   ;({ GET } = await import('./route'))
@@ -78,10 +86,11 @@ beforeEach(() => {
   sweep.mock.mockImplementation(async () => sweepResult())
   sweep.mock.resetCalls()
   exported.length = 0; wire.length = 0; disposed.length = 0; malformed = 0
+  logMemory.reset()
 })
-afterEach(async () => { await provider?.forceFlush() })
+afterEach(async () => { await Promise.all([provider?.forceFlush(), logs.forceFlush()]) })
 after(async () => {
-  try { await provider?.shutdown() } finally {
+  try { await Promise.all([provider?.shutdown(), logs.shutdown()]) } finally {
     collector.closeAllConnections()
     if (collector.listening) await new Promise<void>(resolve => collector.close(() => resolve()))
     trace.disable(); context.disable(); propagation.disable()
@@ -131,7 +140,7 @@ test('an authorized call preserves all nested counts and gives reconciliation a 
 test('an unconfigured GitHub backfill reports 503 with the complete result', async () => {
   process.env.CRON_SECRET = secret
   const summary = result()
-  summary.github!.configured = false
+  summary.github = unconfiguredGitHub
   reconcile.mock.mockImplementation(async () => summary)
   const response = await GET(request())
   assert.equal(response.status, 503)
@@ -142,7 +151,7 @@ test('GitHub errors and caught source failures report 502 with the complete resu
   process.env.CRON_SECRET = secret
   for (const source of ['github-response', 'github-thrown', 'linear', 'composio', 'gmail']) {
     const summary = result()
-    if (source === 'github-response') summary.github!.errors = 1
+    if (source === 'github-response') summary.github = partialGitHub
     else if (source === 'github-thrown') { summary.github = null; summary.failed.github = 1 }
     else summary.failed[source] = 1
     reconcile.mock.mockImplementation(async () => summary)
@@ -266,28 +275,44 @@ test('a failed relay does not suppress backfill or Factory work and exports no r
 })
 
 const prefix = 'mikka.cron.suggestions_reconcile.'
+const outcomeAttributes = (attributes: Record<string, unknown>) =>
+  Object.fromEntries(Object.entries(attributes).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value]))
 type DiagnosticCase = {
   name: string
   suggestions?: ReconcileResult
+  deferred?: boolean
   suggestionsThrows?: boolean
   factory?: ReturnType<typeof sweepResult>
   factoryThrows?: boolean
   relay?: ReturnType<typeof relayResult>
   relayThrows?: boolean
+  relayExpected?: Record<string, string | number | boolean>
   status: number
   expected: Record<string, string | number | boolean>
+}
+const successfulRelayDiagnostics = {
+  relay_settlement: 'fulfilled', relay_enabled: true, relay_claimed: 0,
+  relay_delivered: 0, relay_failed: 0, relay_deferred: 0, relay_expired: 0, relay_purged: 0,
 }
 const successfulDiagnostics = {
   result: 'ok', suggestions_settlement: 'fulfilled', suggestions_failed: false,
   github_configured: true, github_errors: 0, factory_settlement: 'fulfilled',
   factory_enabled: true, factory_failed: 0, other_source_failed: false,
 }
+const deferredScan = { ...result(), github: { configured: true, scanned: 5_000, complete: false } } as const
+const progressDiagnostics = {
+  result: 'deferred', suggestions_settlement: 'fulfilled', suggestions_failed: false,
+  github_configured: true, factory_settlement: 'fulfilled', factory_enabled: true, factory_failed: 0, other_source_failed: false,
+}
 const diagnostics: DiagnosticCase[] = [
   { name: 'successful work', status: 200, expected: successfulDiagnostics },
+  { name: 'GitHub scan in progress', suggestions: deferredScan, deferred: true, status: 202, expected: progressDiagnostics },
+  { name: 'GitHub progress cannot mask a Factory failure', suggestions: deferredScan, deferred: true,
+    factory: { ...sweepResult(), failed: 1 }, status: 502, expected: { ...progressDiagnostics, result: 'failed', factory_failed: 1 } },
   { name: 'no due work', suggestions: { ...result(), people: 0, read: {}, deferred: 0, github: { configured: true, scanned: 0, failed: 0, redelivered: 0, errors: 0 } }, factory: { enabled: true, scopes: 0, observed: 0, failed: 0, deferred: 0 }, status: 200, expected: successfulDiagnostics },
-  { name: 'unconfigured GitHub', suggestions: { ...result(), github: { ...result().github!, configured: false } }, status: 503, expected: { ...successfulDiagnostics, result: 'unconfigured', github_configured: false } },
+  { name: 'unconfigured GitHub', suggestions: { ...result(), github: unconfiguredGitHub }, status: 503, expected: { ...successfulDiagnostics, result: 'unconfigured', github_configured: false } },
   { name: 'missing GitHub result', suggestions: { ...result(), github: null }, status: 503, expected: { result: 'unconfigured', suggestions_settlement: 'fulfilled', suggestions_failed: false, other_source_failed: false, factory_settlement: 'fulfilled', factory_enabled: true, factory_failed: 0 } },
-  { name: 'GitHub partial delivery', suggestions: { ...result(), github: { ...result().github!, errors: 1 } }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', github_errors: 1 } },
+  { name: 'GitHub partial delivery', suggestions: { ...result(), github: partialGitHub }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', github_errors: 1 } },
   ...(['github', 'composio', 'gmail', 'notion'] as const).map(source => ({
     name: `${source} failure bucket`, suggestions: { ...result(), failed: { [source]: 2 } }, status: 502,
     expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, [`failed_${source}`]: 2 },
@@ -295,12 +320,17 @@ const diagnostics: DiagnosticCase[] = [
   { name: 'an unrecognized source without its name', suggestions: { ...result(), failed: { PRIVATE_SOURCE_NAME: 1 } }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, other_source_failed: true } },
   { name: 'reconnect and deferred work', suggestions: { ...result(), reconnect: { notion: 1 }, deferred: 4, overran: 1 }, status: 200, expected: successfulDiagnostics },
   { name: 'Factory partial failure', factory: { ...sweepResult(), failed: 1 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', factory_failed: 1 } },
-  { name: 'relay partial failure without fabricated telemetry counts', relay: { ...relayResult(), failed: 2 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
-  { name: 'relay rejection without fallback telemetry counts', relayThrows: true, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
+  { name: 'relay partial failure is distinct from another branch failure', relay: { ...relayResult(), failed: 2 }, relayExpected: { ...successfulRelayDiagnostics, relay_failed: 2 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
+  { name: 'relay rejection without fallback telemetry counts', relayThrows: true, relayExpected: { relay_settlement: 'rejected' }, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
+  { name: 'successful relay recovery remains visible when Gmail fails', suggestions: { ...result(), failed: { gmail: 1 } }, relay: { ...relayResult(), claimed: 1, delivered: 1 }, relayExpected: { ...successfulRelayDiagnostics, relay_claimed: 1, relay_delivered: 1 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, failed_gmail: 1 } },
+  { name: 'relay delivery, retry and retention counts remain independent', relay: { ...relayResult(), claimed: 4, delivered: 2, failed: 1, deferred: 1, expired: 2, purged: 3 }, relayExpected: { relay_settlement: 'fulfilled', relay_enabled: true, relay_claimed: 4, relay_delivered: 2, relay_failed: 1, relay_deferred: 1, relay_expired: 2, relay_purged: 3 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed' } },
+  { name: 'disabled relay does not look like an unobserved branch', relay: { ...relayResult(), enabled: false }, relayExpected: { ...successfulRelayDiagnostics, relay_enabled: false }, status: 200, expected: successfulDiagnostics },
+  { name: 'invalid relay counters are omitted without altering its response', relay: { ...relayResult(), claimed: -1, delivered: 0.5, deferred: Number.MAX_SAFE_INTEGER + 1, expired: 1, purged: 2 }, relayExpected: { relay_settlement: 'fulfilled', relay_enabled: true, relay_failed: 0, relay_expired: 1, relay_purged: 2 }, status: 200, expected: successfulDiagnostics },
   { name: 'disabled Factory', factory: { enabled: false, scopes: 0, observed: 0, failed: 0, deferred: 0 }, status: 200, expected: { ...successfulDiagnostics, factory_enabled: false } },
   { name: 'suggestions rejection without invented counts', suggestionsThrows: true, status: 502, expected: { result: 'failed', suggestions_settlement: 'rejected', factory_settlement: 'fulfilled', factory_enabled: true, factory_failed: 0 } },
   { name: 'Factory rejection without fallback counts', factoryThrows: true, status: 502, expected: { result: 'failed', suggestions_settlement: 'fulfilled', suggestions_failed: false, github_configured: true, github_errors: 0, other_source_failed: false, factory_settlement: 'rejected' } },
   { name: 'both rejected', suggestionsThrows: true, factoryThrows: true, status: 502, expected: { result: 'failed', suggestions_settlement: 'rejected', factory_settlement: 'rejected' } },
+  { name: 'all three branches rejected without invented work counts', suggestionsThrows: true, factoryThrows: true, relayThrows: true, relayExpected: { relay_settlement: 'rejected' }, status: 502, expected: { result: 'failed', suggestions_settlement: 'rejected', factory_settlement: 'rejected' } },
   { name: 'independent partial failures', suggestions: { ...result(), failed: { gmail: 1, notion: 2 } }, factory: { ...sweepResult(), failed: 3 }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, failed_gmail: 1, failed_notion: 2, factory_failed: 3 } },
 ]
 
@@ -330,7 +360,7 @@ for (const item of diagnostics) test(`cron outcome OTLP: ${item.name}`, async ()
       ...(item.suggestionsThrows ? {} : summary),
       factoryMonitor: item.factoryThrows ? { enabled: true, scopes: 0, observed: 0, failed: 1, deferred: 0 } : factory,
       officialGitHubRelay: item.relayThrows ? { enabled: true, claimed: 0, delivered: 0, failed: 1, deferred: 0, expired: 0, purged: 0 } : officialGitHubRelay,
-      outcome: { suggestions: item.suggestionsThrows ? 'failed' : 'ok', factoryMonitor: item.factoryThrows ? 'failed' : 'ok', officialGitHubRelay: item.relayThrows ? 'failed' : 'ok' },
+      outcome: { suggestions: item.suggestionsThrows ? 'failed' : item.deferred ? 'deferred' : 'ok', factoryMonitor: item.factoryThrows ? 'failed' : 'ok', officialGitHubRelay: item.relayThrows ? 'failed' : 'ok' },
     })
     await Promise.all(disposed)
     await provider!.forceFlush()
@@ -342,9 +372,22 @@ for (const item of diagnostics) test(`cron outcome OTLP: ${item.name}`, async ()
     const [job] = jobs, [parent] = parents
     assert.equal(job.parentSpanId, parent.spanId)
     assert.equal(job.traceId, parent.traceId)
-    assert.equal(job.status, 0, 'business diagnostics do not change generic job span status')
+    const expected = { ...item.expected, ...(item.relayExpected ?? successfulRelayDiagnostics) }
+    assert.deepEqual(outcomeAttributes(job.attributes), expected)
+    await logs.forceFlush()
+    const jobLogs = logMemory.getFinishedLogRecords().filter(record => record.spanContext?.spanId === job.spanId)
+    assert.equal(jobLogs.length, item.status === 502 ? 1 : 0, 'only a 502 emits a stage log for the cron span')
+    if (item.status === 502) {
+      const [record] = jobLogs
+      assert.equal(record.spanContext?.traceId, job.traceId)
+      assert.equal(record.body, 'mikka.stage.failed')
+      assert.equal(record.severityNumber, SeverityNumber.ERROR)
+      assert.equal(record.attributes['mikka.stage'], job.name)
+      assert.deepEqual(outcomeAttributes(record.attributes), expected)
+      assert.doesNotMatch(JSON.stringify([record.body, record.attributes]), /PRIVATE_|alice@example|user-private-account|source-only-cron-test-secret/)
+    }
+    assert.equal(job.status, item.status === 502 ? SpanStatusCode.ERROR : SpanStatusCode.UNSET)
     assert.equal(parent.status, item.status >= 500 ? 2 : 0)
-    assert.deepEqual(Object.fromEntries(Object.entries(job.attributes).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])), item.expected)
     assert.equal(Object.keys(parent.attributes).some(key => key.startsWith(prefix)), false, 'do not duplicate the job result on its parent')
     const payload = Buffer.concat(wire).toString('utf8')
     assert.doesNotMatch(payload, /PRIVATE_|alice@example|user-private-account|source-only-cron-test-secret/)
@@ -388,7 +431,7 @@ test('cron outcome: unavailable tracing leaves the same business response', asyn
 
 test('cron outcome: a throwing observer preserves the response, budgets and work counts', async () => {
   process.env.CRON_SECRET = secret
-  const summary = { ...result(), github: { ...result().github!, errors: 1 } }
+  const summary = { ...result(), github: partialGitHub }
   let diagnosticWrites = 0, targetSpanId = ''
   let restore = () => {}
   reconcile.mock.mockImplementation(async () => {

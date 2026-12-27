@@ -1,8 +1,9 @@
-import { bearerMatches, deviceGatewayTicketValid } from '../device-gateway-ticket'
-import { LIVE_CHANNEL, LIVE_ID, LIVE_REVISION_PARAM, liveInvalidations } from '../live/events'
-import { LIVE_PRESENCE_PARAM } from '../live/presence'
+import { boundedJson } from '@mikka/protocol/bounded-json'
+import { bearerMatches, deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
+import { LIVE_CHANNEL, LIVE_ID, LIVE_REVISION_PARAM, liveInvalidations } from '@mikka/protocol/live'
+import { LIVE_PRESENCE_PARAM } from '@mikka/protocol/live-presence'
 import { readSessionLiveTicket } from '../live/session-ticket'
-import { liveRevocation } from '../live/revocation'
+import { liveRevocation } from '@mikka/protocol/live-revocation'
 import { builtinGatewayConfig } from './config'
 import type { GatewayHub, GatewaySocket } from './hub'
 import { runtimeEnv } from '@/lib/env/server'
@@ -56,26 +57,13 @@ export async function gatewayRequest(request: Request, hub: GatewayHub, env: Env
   if (found.operation !== 'push' || request.method !== 'POST') return new Response(null, { status: 405 })
   if (found.kind === 'device') await hub.work(found.key)
   else {
-    if (Number(request.headers.get('content-length') ?? '0') > 2048) return new Response(null, { status: 400 })
-    const reader = request.body?.getReader()
-    if (!reader) return new Response(null, { status: 400 })
-    const chunks: Uint8Array[] = []
-    let size = 0
     let events
     let revoke = false
     try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        size += value.byteLength
-        if (size > 2048) { await reader.cancel(); return new Response(null, { status: 400 }) }
-        chunks.push(value)
-      }
-      const payload: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'))
+      const payload = await boundedJson(request, 2048)
       revoke = liveRevocation(payload)
       if (!revoke) events = liveInvalidations(payload, true)
     } catch { return new Response(null, { status: 400 }) }
-    finally { reader.releaseLock() }
     if (revoke) {
       await hub.revokeLive(found.key)
       return Response.json({ revoked: true })

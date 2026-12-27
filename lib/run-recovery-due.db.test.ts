@@ -15,7 +15,7 @@ const valid = isE2eTarget(target) && target === process.env.MIKKA_DATABASE_URL &
 if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Run recovery tests require matching isolated loopback _e2e URLs')
 
 const TABLES = ['agent_runs', 'devices', 'cloud_machines', 'e2b_compute_leases', 'hosted_usage', 'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns',
-  'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events', 'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges']
+  'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events', 'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'thread_queued_messages', 'computer_run_bindings']
 
 test('run-recovery due times match what each sweep selects', { skip: !valid }, async t => {
   const schema = `run_recovery_due_${randomUUID().replaceAll('-', '')}`
@@ -41,6 +41,36 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     assert.equal(await due(), null)
   })
 
+  await t.test('GitHub thread events become due after their Run ends and only while enabled', async () => {
+    const previous = process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS
+    try {
+      const workspaceId = randomUUID()
+      const id = await run({ status: 'running', outcome: 'success', workspaceId })
+      const overdue = new Date(await dbNow() - 61_000)
+      await pool.query(`INSERT INTO thread_queued_messages
+        (id,"requestId","requestedRunId","userId","workspaceId","rootRunId","runId",text,"systemEvent","createdAt")
+        VALUES ($1,$1,$2,'owner',$4,$2,$2,'GitHub system event','{"kind":"github_event"}',$3)`, [randomUUID(), id, overdue, workspaceId])
+      process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS = '1'
+      assert.equal(await due(), null)
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=$2 WHERE id=$1`, [id, overdue])
+      assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['threadEvents']))
+      await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=true WHERE id=$1', [id])
+      assert.equal(await due(), null)
+      await pool.query("UPDATE thread_queued_messages SET status='delivering' WHERE \"rootRunId\"=$1", [id])
+      assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['threadEvents']))
+      await pool.query(`UPDATE thread_queued_messages SET "nextSystemAttemptAt"='infinity' WHERE "rootRunId"=$1`, [id])
+      assert.equal(await due(), null)
+      await pool.query('UPDATE agent_runs SET "codexPlanEnabled"=false WHERE id=$1', [id])
+      assert.deepEqual((await runRecoveryDueSweeps(pool, { factoryLifecycle: false })).due, new Set(['threadEvents']))
+      process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS = '0'
+      assert.equal(await due(), null)
+    } finally {
+      if (previous === undefined) delete process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS
+      else process.env.MIKKA_EVE_EVENT_SUBSCRIPTIONS = previous
+      await clear()
+    }
+  })
+
   await t.test('a review lease wakes at expiry and a revoked lease at its close retry with Factory disabled', async () => {
     const id = randomUUID()
     const expires = new Date(await dbNow() + 60_000)
@@ -63,6 +93,12 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     assert.equal(await due(), lease.getTime() - 30_000 + 1, 'the earliest lease wins')
     await run({ status: 'succeeded', outcome: 'resolved', leaseExpiresAt: null, finishedAt: new Date() })
     assert.equal(await due(), lease.getTime() - 30_000 + 1, 'a judged, finished run adds nothing')
+    await clear()
+  })
+
+  await t.test('a soft-deleted leased run does not arm the lease sweep', async () => {
+    await run({ status: 'running', leaseExpiresAt: new Date(Date.now() + 90_000), deletedAt: new Date() })
+    assert.equal(await due(), null)
     await clear()
   })
 
@@ -93,10 +129,21 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     await clear()
   })
 
+  await t.test('a soft-deleted queued retry does not arm the lease sweep when its device is offline', async () => {
+    const device = randomUUID()
+    await pool.query(`INSERT INTO devices (id,"ownerId",name,"sessionOpenedAt","sessionClosedAt") VALUES ($1,'owner','Device',now()-interval '1 minute',now())`, [device])
+    await run({ status: 'queued', retryOf: randomUUID(), deviceId: device, deletedAt: new Date() })
+    assert.equal(await due(), null)
+    await clear()
+  })
+
   await t.test('a failed sandbox kill is retried a minute after its last attempt', async () => {
     const attempted = new Date(Date.now() - 15_000)
     await pool.query(`INSERT INTO sandbox_kill_retries ("sandboxId","ownerId","lastAttemptAt") VALUES ('sbx','owner',$1)`, [attempted])
     assert.equal(await due(), attempted.getTime() + 60_000)
+    const later = new Date(Date.now() + 8 * 60_000)
+    await pool.query(`UPDATE sandbox_kill_retries SET "nextAttemptAt"=$1`, [later])
+    assert.equal(await due(), later.getTime(), 'a kill that keeps failing waits longer')
     await clear()
   })
 

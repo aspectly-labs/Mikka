@@ -423,7 +423,7 @@ export class BundledAuth {
       }, false)
       if (!response.ok || generation !== this.generation) throw new Error('Sign-in registration failed / 登录登记失败')
       const base = remoteBase(this.target)
-      const route = `${base.pathname.replace(/\/$/, '')}${value.locale === 'en' ? '/en' : ''}/${value.mode === 'sign-up' ? 'sign-up' : 'sign-in'}`
+      const route = `${base.pathname.replace(/\/$/, '')}/${value.mode === 'sign-up' ? 'sign-up' : 'sign-in'}`
       const url = new URL(route, base.origin)
       url.search = new URLSearchParams({ desktop: '1', desktop_state: state, desktop_next: next, desktop_callback: listener.callback }).toString()
       if (value.provider) url.searchParams.set('continue', value.provider)
@@ -444,8 +444,9 @@ export class BundledAuth {
     const response = await this.request('/api/auth/sign-in/email', {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ email, password }), signal: AbortSignal.timeout(30_000),
     }, false)
-    const body = await response.json() as { token?: unknown; code?: unknown }
+    const body = await response.json() as { token?: unknown; code?: unknown; twoFactorRedirect?: unknown }
     if (!response.ok) return { code: typeof body.code === 'string' && /^[A-Z0-9_]{1,100}$/.test(body.code) ? body.code : 'INVALID_EMAIL_OR_PASSWORD', status: response.status }
+    if (generation === this.generation && body.twoFactorRedirect === true) return { code: 'TWO_FACTOR_REQUIRED', status: 403 }
     if (typeof body.token !== 'string' || generation !== this.generation) return { code: 'INVALID_EMAIL_OR_PASSWORD', status: 401 }
     const initialCache = responseSessionCache(response.headers)
     const base = remoteBase(this.target)
@@ -486,7 +487,7 @@ export class BundledAuth {
     if (!this.current) throw new Error('Sign in first / 请先登录')
     // Linking requires the browser's explicit authenticated account confirmation.
     const base = remoteBase(this.serverOf(this.current))
-    const url = new URL(`${base.pathname.replace(/\/$/, '')}/?settings=account`, base.origin)
+    const url = new URL(`${base.pathname.replace(/\/$/, '')}/settings?section=account`, base.origin)
     if (!await openBundledWebPage(url.href, { serverUrl: base.href, auth: this, openExternal: this.options.openExternal })) throw new Error('Invalid account link target')
   }
 

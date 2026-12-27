@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { SubscriptionService } from './subscription-service'
-import { subscriptionFixture } from '../tests/fixtures/subscription'
+import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
 
 for (const route of ['claude_cpa', 'codex_cpa'] as const) {
   test(`${route}: model construction leaves CPA custody isolated without weakening later access`, async () => {

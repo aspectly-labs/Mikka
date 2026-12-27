@@ -1,9 +1,12 @@
 import 'server-only'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { asSchema } from 'ai'
 import { z } from 'zod'
 import type { EveScope } from './scope'
-import { asProductPrincipal, productContext, productTools } from './product-definitions'
+import { asProductPrincipal, productContext, productTools, readProductCatalogue } from './product-definitions'
+import { productCatalogueOperation } from './catalogue-operation'
 import { hostedApiKeySnapshotSchema, selectionScope } from '../hosted-model-selection'
+import { eveAttachmentOperation, eveAttachmentResult } from './attachment-operation'
 
 const id = z.string().min(1).max(256)
 const common = { sessionId: id, turnId: id, executionId: z.uuid().nullable().optional() }
@@ -15,9 +18,11 @@ const approvalResponder = z.object({
   attributes: z.object({ botId: z.uuid(), workspaceId: z.uuid(), surface: z.enum(['web', 'slack']) }).strict(),
 }).strict()
 const requestSchema = z.discriminatedUnion('operation', [
+  productCatalogueOperation,
   z.object({ ...toolCall, operation: z.literal('approval') }).strict(),
   z.object({ ...toolCall, operation: z.literal('execute'), approvalResponder: approvalResponder.optional(), webSearchModel: hostedApiKeySnapshotSchema.nullable().optional() }).strict(),
   z.object({ ...common, operation: z.literal('finish'), outcome: z.enum(['completed', 'failed', 'cancelled']), messages: z.array(z.unknown()).optional() }).strict(),
+  eveAttachmentOperation,
 ])
 type Input = z.infer<typeof requestSchema>
 type Scope = EveScope
@@ -30,21 +35,11 @@ export interface EveProductGatewayServices {
 }
 
 async function boundedBody(request: Request) {
-  const reader = request.body?.getReader()
-  if (!reader) return null
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      size += chunk.value.length
-      if (size > 512 * 1024) throw new Error('validationGeneric')
-      chunks.push(chunk.value)
-    }
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
-    catch (error) { throw new Error('validationGeneric', { cause: error }) }
-  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
+  if (!request.body) return null
+  const bytes = await boundedBytes(request.body, 512 * 1024)
+  if (!bytes) throw new Error('validationGeneric')
+  try { return JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) as unknown }
+  catch (error) { throw new Error('validationGeneric', { cause: error }) }
 }
 
 /** Product tools must run in the Mikka host's Workflow world, not eve's independent world. */
@@ -54,6 +49,8 @@ export async function handleEveProductRequest(request: Request, services: EvePro
     if (!scope) return Response.json({ error: 'authRequired' }, { status: 401 })
     const parsed = requestSchema.safeParse(await boundedBody(request))
     if (!parsed.success) return Response.json({ error: 'validationGeneric' }, { status: 400 })
+    if (parsed.data.operation === 'validateChatAttachments' && scope.surface === 'factory')
+      return Response.json({ error: 'notFound' }, { status: 404 })
     if (parsed.data.operation === 'execute' && parsed.data.webSearchModel !== undefined) {
       const frozen = parsed.data.webSearchModel && selectionScope(parsed.data.webSearchModel)
       // Eve passes its concrete Bot ID to freezeBotModel, including the Coordinator chat.
@@ -61,6 +58,8 @@ export async function handleEveProductRequest(request: Request, services: EvePro
           || (frozen && (frozen.ownerId !== scope.ownerId || frozen.botId !== scope.botId || frozen.workspaceId !== scope.workspaceId)))
         return Response.json({ error: 'notFound' }, { status: 404 })
     }
+    if (parsed.data.operation === 'catalogue' && scope.surface === 'factory')
+      return Response.json({ error: 'notFound' }, { status: 404 })
     await services.assertSession(scope, parsed.data.sessionId)
     const result = await services.run(scope, parsed.data, request.signal, request)
     return Response.json(result, { headers: { 'Cache-Control': 'private, no-store' } })
@@ -82,13 +81,31 @@ const defaultServices: EveProductGatewayServices = {
     await assertSessionScope(scope, sessionId)
   },
   async run(scope, input, signal, request) {
+    if (input.operation === 'catalogue') {
+      signal.throwIfAborted()
+      return readProductCatalogue(scope, input)
+    }
     return asProductPrincipal(scope, async () => {
+      if (input.operation === 'validateChatAttachments') {
+        signal.throwIfAborted()
+        const { validateChatFileIds } = await import('../chat-attachments/store')
+        try {
+          await validateChatFileIds(scope.ownerId, { kind: 'bot', id: scope.botId }, input.fileIds, { workspaceId: scope.workspaceId })
+          return { status: 'validated' }
+        } catch (error) {
+          const { ChatFileError } = await import('../chat-attachments/extract')
+          const rejected = eveAttachmentResult.safeParse({ status: 'rejected', code: error instanceof ChatFileError ? error.code : undefined })
+          if (rejected.success) return rejected.data
+          throw error
+        }
+      }
       if (input.operation === 'finish') {
         const { finishEveTurn } = await import('./settlement')
         return finishEveTurn(scope, input)
       }
-      const { execution, sourceEventId, scheduledRead, taskEventId, entryOrigin } = await productContext(scope, input)
-      const tools = await productTools(scope, execution, sourceEventId, scheduledRead, taskEventId,entryOrigin,
+      const context = await productContext(scope, input)
+      const { execution, sourceEventId } = context
+      const tools = await productTools(scope, context,
         input.operation === 'execute' ? input.webSearchModel : undefined)
       const tool = Object.hasOwn(tools, input.name) ? tools[input.name] : undefined
       if (!tool?.execute) throw new Error('notFound')
@@ -99,6 +116,8 @@ const defaultServices: EveProductGatewayServices = {
       signal.throwIfAborted()
       const { withEveProductAuthority } = await import('../enterprise/execution-authority')
       const output = await withEveProductAuthority(request, { ...input, executionId: execution?.id }, async () => {
+        const { assertEveGoalCanExecute } = await import('./goal-store')
+        await assertEveGoalCanExecute(scope, input)
         const call = { ...scope, sessionId: input.sessionId, turnId: input.turnId, executionId: execution?.id, sourceEventId, name: input.name, input: checked.value, callId: input.callId }
         const { reviewEveProductApproval, executeEveApprovedWrite } = await import('./product-approval')
         if (input.operation === 'approval') return reviewEveProductApproval(call, signal)

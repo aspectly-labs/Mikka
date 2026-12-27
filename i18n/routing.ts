@@ -1,4 +1,4 @@
-import { LOCALE_COOKIE_MAX_AGE } from './locale-cookie.mjs'
+import { LOCALE_COOKIE_MAX_AGE } from '@mikka/protocol/locale-cookie'
 
 export type AppLocale = 'zh-CN' | 'en'
 
@@ -12,12 +12,12 @@ export type AppLocale = 'zh-CN' | 'en'
 export const routing: {
   locales: readonly AppLocale[]
   defaultLocale: AppLocale
-  localePrefix: 'as-needed'
+  localePrefix: 'never'
   localeCookie: { maxAge: number }
 } = {
   locales: ['zh-CN', 'en'],
   defaultLocale: 'zh-CN',
-  localePrefix: 'as-needed',
-  // The cookie's name and attributes are in ./locale-cookie.mjs.
+  localePrefix: 'never',
+  // The cookie's name and attributes are in @mikka/protocol/locale-cookie.
   localeCookie: { maxAge: LOCALE_COOKIE_MAX_AGE },
 }

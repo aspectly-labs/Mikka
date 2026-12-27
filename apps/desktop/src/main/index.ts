@@ -13,7 +13,7 @@ import { AppSettings } from './app-settings'
 import { registerBridge } from './bridge'
 import { localDeviceStatus, localQuota, watchLocalRunActivity } from './daemon'
 import { connectForUpdate, updateLocalDaemon } from './daemon-update'
-import { readLocalDeviceAccount, readLocalDeviceOwner } from './local-setup'
+import { deviceEnrollment } from './local-setup'
 import { AppLoadState, offlineReason, offlineRetryDelay } from './offline'
 import { startLoopbackAuth, type LoopbackAuthServer } from './loopback'
 import { startReturnListener, type ReturnListener } from './return-listener'
@@ -23,10 +23,11 @@ import { appExternalUrl, desktopAuthState, externalUrl, isTrustedFrame, navigati
 import { Updates, updateCopy, updateFailure } from './updates'
 import { UpdateGate, gateCopy, gateView, type GateState } from './launch-update'
 import { HOSTED_API_HEADERS, meetsMinimumVersion } from '@mikka/protocol/version'
-import { desktopTrayState } from '@mikka/protocol/bridge'
+import { agentHistoryImportResult, desktopTrayState } from '@mikka/protocol/bridge'
 import { windowAppearance } from './window-appearance'
 import { windowKindArgument } from '../window-kind'
 import { RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
+import { PREVIEW_SCHEME } from '@mikka/protocol/preview'
 import { bundledProtocol } from './bundled-protocol'
 import { BundledAuth } from './bundled-auth'
 import { notifyBundledSessionChange } from './bundled-session-change'
@@ -38,7 +39,10 @@ import { ServerDirectory } from './server-directory'
 import { BundledServers } from './bundled-servers'
 import { AppLinks, appLinkFromArgv, appLinkScheme } from './app-link'
 import { pickRepo } from './repo-picker'
+import { openRepoEditor, openRepoTerminal, repoEditors, revealRepo } from './repo-tools'
 import { agentLogins } from './agent-logins'
+import { agentHistory, readAgentHistory } from './agent-history'
+import { previewProtocol, PreviewStore } from './preview'
 import { openBundledWebPage } from './bundled-web'
 import { applicationMenu, unresponsiveChoice, unresponsiveCopy } from './window-menu'
 import type { DesktopMenuCommand, DesktopNotificationAccess, DesktopTrayState } from '@mikka/protocol/bridge'
@@ -59,7 +63,39 @@ const PAGE_ORIGIN = BUNDLED ? RENDERER_ORIGIN : APP_ORIGIN
 
 // Custom schemes need this explicit opt-in to retain V8's normal compiled-code
 // cache across launches, as the hosted http(s) renderer already does.
-protocol.registerSchemesAsPrivileged([{ scheme: 'mikka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } }])
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'mikka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } },
+  { scheme: 'mikka-preview', privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: false, codeCache: false } },
+])
+
+
+/** Reads and uploads a chosen local transcript in main. The renderer receives only the import result. */
+async function importAgentHistory(sourceId: unknown) {
+  const read = await readAgentHistory(sourceId)
+  if (read.status !== 'ok') return { status: read.status }
+  if (!bundledAuth) return { status: 'unavailable' as const }
+  const zh = app.getLocale().toLowerCase().startsWith('zh')
+  const provider = read.transcript.provider === 'claude_code' ? 'Claude Code' : 'Codex'
+  const choice = await messageBox({
+    type: 'question',
+    message: zh ? '导入这段智能体历史？' : 'Import this agent history?',
+    detail: zh ? `${provider} 记录会复制到当前 Mikka 工作区；原文件不会被修改。` : `The ${provider} transcript will be copied into the current Mikka workspace; the original files are not changed.`,
+    buttons: zh ? ['取消', '导入'] : ['Cancel', 'Import'],
+    defaultId: 1,
+    cancelId: 0,
+    noLink: true,
+  })
+  if (choice.response !== 1) return { status: 'cancelled' as const }
+  await bundledAuth.whenRestored()
+  const response = await bundledAuth.request('/api/agent-history/import', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(read.transcript),
+  }).catch(() => null)
+  if (!response?.ok) return { status: 'failed' as const }
+  const parsed = agentHistoryImportResult.safeParse(await response.json().catch(() => null))
+  return parsed.success && parsed.data.status === 'ok' ? parsed.data : { status: 'failed' as const }
+}
 
 app.setName(FLAVOR === 'dev' ? 'Mikka Dev' : 'Mikka')
 // Dev and production never share keychain ciphertext or Chromium state.
@@ -82,6 +118,7 @@ let bundledAuth: BundledAuth | null = null
 let telemetry: DesktopTelemetry | null = null
 let bundledLive: BundledLive | null = null
 let bundledViewer: BundledViewer | null = null
+const previewStore = new PreviewStore()
 /** The server the open page was loaded for; its preload reads `app.serverUrl` once. */
 let shownServer: string | null = null
 let gateWindow: BrowserWindow | null = null
@@ -274,9 +311,21 @@ function openOutside(url: string): void {
   if (target) void shell.openExternal(target)
 }
 
+// Track before loadURL so switching identity also retires in-flight previews.
+const artifactWindows = new Set<BrowserWindow>()
+
+function closeBundledScope(): void {
+  pendingClick = null
+  resetTray()
+  bundledLive?.closeAll()
+  bundledViewer?.closeAll()
+  for (const preview of artifactWindows) preview.destroy()
+}
+
 function openChild(url: string): void {
   if (gate) { bringToFront(); return }
   const trusted = isTrustedFrame(url, PAGE_URL)
+  const artifact = BUNDLED && trusted && url.startsWith(`${RENDERER_URL}/preview/artifacts/`)
   const child = new BrowserWindow({
     width: 1100,
     height: 800,
@@ -291,10 +340,14 @@ function openChild(url: string): void {
       devTools: !app.isPackaged,
       ...(trusted ? {
         preload: join(__dirname, 'preload.cjs'),
-        additionalArguments: [`--mikka-app-origin=${PAGE_ORIGIN}`, windowKindArgument('child')],
+        additionalArguments: [`--mikka-app-origin=${PAGE_ORIGIN}`, windowKindArgument(artifact ? 'artifact' : 'child')],
       } : {}),
     },
   })
+  if (artifact) {
+    artifactWindows.add(child)
+    child.once('closed', () => artifactWindows.delete(child))
+  }
   child.webContents.setWindowOpenHandler(details => {
     openWindow(details.url)
     return { action: 'deny' }
@@ -388,7 +441,13 @@ function sendMenuCommand(command: DesktopMenuCommand): void {
 let appSettings: AppSettings | undefined
 let runActivity: ReturnType<typeof watchLocalRunActivity> | undefined
 let tray: Tray | null = null
-let trayState: DesktopTrayState = { signedIn: false, waiting: 0, threads: null, hasMore: false }
+const signedOutTray: DesktopTrayState = { signedIn: false, waiting: 0, threads: null, hasMore: false }
+let trayState = signedOutTray
+
+function resetTray(): void {
+  trayState = signedOutTray
+  renderTray()
+}
 
 /** Shows the main window (opening one if it was closed) on an in-app page, as a notification click does. */
 function openFromTray(href: string): void {
@@ -411,8 +470,11 @@ function commandWhenOpen(command: DesktopMenuCommand): void {
 function renderTray(): void {
   if (!tray || tray.isDestroyed()) return
   const locale = app.getLocale()
-  tray.setContextMenu(Menu.buildFromTemplate(trayMenu(trayState, locale, {
-    openHref: guardAppAction(() => gate !== null, bringToFront, openFromTray),
+  const state = trayState
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenu(state, locale, {
+    openHref: guardAppAction(() => gate !== null, bringToFront, href => {
+      if (state === trayState) openFromTray(href)
+    }),
     newThread: guardAppAction(() => gate !== null, bringToFront, () => {
       if (!mainWindow || mainWindow.isDestroyed()) { commandWhenOpen({ type: 'thread.new' }); return }
       bringToFront()
@@ -479,7 +541,8 @@ function createMainWindow(): void {
   markStartup('main.window.created')
   mainWindow.setMenuBarVisibility(false)
   mainWindow.once('ready-to-show', () => { if (!gate) mainWindow?.show() })
-  mainWindow.on('closed', () => { mainWindow = null })
+  mainWindow.on('closed', () => { mainWindow = null; resetTray() })
+  mainWindow.webContents.on('render-process-gone', resetTray)
   watchResponsiveness(mainWindow)
   mainWindow.webContents.setWindowOpenHandler(details => {
     openWindow(details.url)
@@ -488,7 +551,10 @@ function createMainWindow(): void {
   mainWindow.webContents.on('will-navigate', (event, url) => handleNavigation(event, url))
   mainWindow.webContents.on('will-redirect', (event, url) => handleNavigation(event, url))
   mainWindow.webContents.on('did-start-navigation', details => {
-    if (details.isMainFrame && !details.isSameDocument) appLoad.started(details.url)
+    if (details.isMainFrame && !details.isSameDocument) {
+      resetTray()
+      appLoad.started(details.url)
+    }
   })
   mainWindow.webContents.on('did-finish-load', () => {
     if (appLoad.finished(mainWindow?.webContents.getURL() ?? '')) {
@@ -681,12 +747,11 @@ async function start(): Promise<void> {
       targetChanged: url => directory.follow(url),
       describe: url => { const known = directory.info(url); return { url: known.url, cloud: directory.isCloud(url), name: known.name } },
       changed: change => {
-        bundledLive?.closeAll()
-        bundledViewer?.closeAll()
+        closeBundledScope()
         if (reloadForServer()) return
         notifyBundledSessionChange(webContents.getAllWebContents(), mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null, PAGE_URL, change)
       },
-      scopeChanged: () => { bundledLive?.closeAll(); bundledViewer?.closeAll() },
+      scopeChanged: closeBundledScope,
       returned: async next => {
         if (!mainWindow || mainWindow.isDestroyed()) return
         bringToFront()
@@ -735,6 +800,7 @@ async function start(): Promise<void> {
     }), telemetry)
     session.fromPartition(PARTITION).protocol.handle('mikka', bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
   }
+  session.fromPartition(PARTITION).protocol.handle(PREVIEW_SCHEME, previewProtocol(previewStore))
   appSettings = new AppSettings(join(app.getPath('userData'), 'app-settings.json'), {
     loginSupported: process.platform === 'darwin' || process.platform === 'win32',
     getLogin: () => app.getLoginItemSettings().openAtLogin,
@@ -749,16 +815,9 @@ async function start(): Promise<void> {
     serverUrl: currentServer,
     rendererUrl: PAGE_URL,
     flavor: FLAVOR,
-    mintEnrollment: async () => {
-      const url = `${APP_URL.replace(/\/$/, '')}/api/devices/enrollment`
-      const init: RequestInit = {
-        method: 'POST', headers: { origin: APP_ORIGIN }, redirect: 'error',
-      }
-      const response = bundledAuth ? await bundledAuth.request('/api/devices/enrollment', init) : await session.fromPartition(PARTITION).fetch(url, init)
-      if (!response.ok) throw new Error('Sign in to register a device')
-      const body = await response.json() as { token: string }
-      return body.token
-    },
+    ...deviceEnrollment((path, init) => bundledAuth
+      ? bundledAuth.request(path, init)
+      : session.fromPartition(PARTITION).fetch(APP_URL.replace(/\/$/, '') + path, init), APP_ORIGIN),
     openExternal: async url => {
       await bundledAuth?.whenRestored()
       const server = currentServer()
@@ -772,9 +831,14 @@ async function start(): Promise<void> {
     claudeCallback: url => catchClaudeCallback(url, page => shell.openExternal(page)),
     localDevice: localDeviceStatus,
     pickRepo,
+    repoEditors,
+    openRepoEditor,
+    revealRepo,
+    openRepoTerminal,
     agentLogins,
-    localAccount: () => readLocalDeviceAccount((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
-    localOwner: () => readLocalDeviceOwner((url, init) => bundledAuth ? bundledAuth.request('/api/devices/enrollment?view=owner', init) : session.fromPartition(PARTITION).fetch(url, init), APP_URL),
+    agentHistory,
+    importAgentHistory,
+    previewHtml: html => previewStore.add(html),
     quota: localQuota,
     notifications,
     openNotificationSettings,
@@ -824,7 +888,7 @@ if (!app.requestSingleInstanceLock()) {
   app.on('before-quit', () => { tray?.destroy(); tray = null })
   app.on('before-quit', closeReturnListener)
   app.on('before-quit', () => runActivity?.close())
-  app.on('before-quit', () => { bundledAuth?.dispose(); bundledLive?.closeAll(); bundledViewer?.closeAll(); void telemetry?.flush() })
+  app.on('before-quit', () => { bundledAuth?.dispose(); closeBundledScope(); void telemetry?.flush() })
   app.on('window-all-closed', () => {
     if (process.platform !== 'darwin') app.quit()
   })

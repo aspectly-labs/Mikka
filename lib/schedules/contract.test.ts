@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { commandSchema, definitionSchema, webhookBatchListInput } from './contract'
+import { commandSchema, definitionSchema, MAX_AUTOMATION_EVENT_TRIGGERS, webhookBatchListInput, type EventTrigger } from './contract'
 import { parseRunSettings } from '../task-run-settings-schema'
 
 const base = {
@@ -26,6 +26,20 @@ test('maxConcurrent is optional and bounded from one to five', () => {
 
 test('unknown definition keys are rejected', () => {
   assert.throws(() => definitionSchema.parse({ ...base, visibility: 'workspace' }))
+})
+
+test('the automation event limit applies across GitHub, Linear and Slack together', () => {
+  const task = { kind: 'dispatch_task', botId: null, prompt: 'Review the event' } as const
+  const github = { source: 'github', event: 'pull_request_opened', repositories: ['v2/github.com/example/repo'] } as const
+  const events: EventTrigger[] = [
+    ...Array.from({ length: MAX_AUTOMATION_EVENT_TRIGGERS - 2 }, () => ({ ...github, repositories: [...github.repositories] })),
+    { source: 'linear', event: 'issue_created', teams: ['team-1'] },
+    { source: 'slack', event: 'message', channels: ['C0123'] },
+  ]
+  assert.equal(definitionSchema.parse({ ...base, task, events }).events?.length, MAX_AUTOMATION_EVENT_TRIGGERS)
+  const overLimit = definitionSchema.safeParse({ ...base, task, events: [...events, events[0]] })
+  assert.equal(overLimit.success, false)
+  assert.deepEqual(overLimit.error.issues.map(({ code, path }) => ({ code, path })), [{ code: 'too_big', path: ['events'] }])
 })
 
 test('dispatch_task names a Bot or the Coordinator and keeps the task form’s own limits', () => {

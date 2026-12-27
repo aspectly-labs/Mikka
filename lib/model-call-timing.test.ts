@@ -6,8 +6,8 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { TestContext } from 'node:test'
-import { SubscriptionWorkerClient } from '../packages/daemon/src/subscription-worker-client'
-import { SubscriptionCallTiming, withSubscriptionTiming } from '../packages/daemon/src/subscription-worker-timing'
+import { SubscriptionWorkerClient } from './subscription-worker-client'
+import { SubscriptionCallTiming, withSubscriptionTiming } from './subscription-worker-timing'
 
 type Part = { type: string; [key: string]: unknown }
 

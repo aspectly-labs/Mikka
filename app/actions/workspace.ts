@@ -12,6 +12,7 @@ import { workspaceDb } from '@/lib/workspace-db'
 import { workspaceMembers, workspaceInvitations, workspaces } from '@/lib/db/workspace-schema'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { slugIsReserved } from '@/lib/workspace-admin/general'
+import { isReservedWorkspaceSlug, WORKSPACE_SLUG_PATTERN } from '@/lib/workspace-slug'
 import { transferOnSuspend } from '@/lib/workspace-admin/members'
 import { auditRequestContext } from '@/lib/audit/record'
 import { enqueueWorkspaceAudit } from '@/lib/audit/delivery'
@@ -29,7 +30,7 @@ import { envExact } from '@/lib/env/server'
 
 const roleSchema = z.enum(['admin', 'member'])
 const tokenSchema = z.string().regex(/^[a-f0-9]{64}$/)
-const workspaceSlug = z.string().trim().min(3).max(64).regex(/^[a-z0-9]([a-z0-9-]{1,62}[a-z0-9])$/)
+const workspaceSlug = z.string().trim().min(3).max(64).regex(WORKSPACE_SLUG_PATTERN)
 const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
 /** One address of an invitation batch: the link it got, or why it was skipped (ALE-28). */
@@ -37,21 +38,61 @@ type InvitationOutcome =
   | { email: string; created: true; path: string }
   | { email: string; created: false; reason: 'alreadyMember' | 'duplicate' }
 
+const PRESERVED_WORKSPACE_ERROR_CODES = new Set([
+  'workspaceAccessDenied',
+  'workspaceAccountSwitchDenied',
+  'workspacePersonal',
+  'workspaceLastAdmin',
+  'workspaceMemberNotFound',
+  'workspaceTransferTargetInvalid',
+  'botTransferBusy',
+  'botTransferNameConflict',
+  'workspaceCannotRemoveSelf',
+  'inviteInvalid',
+  'inviteExpired',
+  'workspaceMembershipSuspended',
+  'validationGeneric',
+] as const)
+
+type WorkspaceActionErrorCode =
+  | 'workspaceAccessDenied'
+  | 'workspaceAccountSwitchDenied'
+  | 'workspacePersonal'
+  | 'workspaceLastAdmin'
+  | 'workspaceMemberNotFound'
+  | 'workspaceTransferTargetInvalid'
+  | 'botTransferBusy'
+  | 'botTransferNameConflict'
+  | 'workspaceCannotRemoveSelf'
+  | 'inviteInvalid'
+  | 'inviteExpired'
+  | 'workspaceMembershipSuspended'
+  | 'validationGeneric'
+  | 'validationFailed'
+  | 'governanceDenied'
+  | 'workspaceOperationFailed'
+
 async function result<T>(operation: () => Promise<T>) {
+  const failure = (code: WorkspaceActionErrorCode, error: string) =>
+    ({ ok: false as const, error, code })
   try {
     return { ok: true as const, data: await operation() }
   } catch (error) {
     if (error instanceof GovernanceError) {
       const t = await getTranslations('RunErrors.governance_denied')
-      return { ok: false as const, error: t(error.detail ?? 'default') }
+      return failure('governanceDenied', t(error.detail ?? 'default'))
     }
     const t = await getTranslations('Errors')
     if (error instanceof WorkspaceError) {
-      return { ok: false as const, error: t.has(error.code as never) ? t(error.code as never) : error.message }
+      const message = t.has(error.code as never) ? t(error.code as never) : error.message
+      const code: WorkspaceActionErrorCode = PRESERVED_WORKSPACE_ERROR_CODES.has(error.code as never)
+        ? (error.code as WorkspaceActionErrorCode)
+        : 'workspaceOperationFailed'
+      return failure(code, message)
     }
-    if (error instanceof z.ZodError) return { ok: false as const, error: t('validationGeneric') }
+    if (error instanceof z.ZodError) return failure('validationFailed', t('validationGeneric'))
     console.error('Workspace operation failed', error instanceof Error ? error.name : 'UnknownError')
-    return { ok: false as const, error: t('generic') }
+    return failure('workspaceOperationFailed', t('generic'))
   }
 }
 
@@ -64,12 +105,11 @@ async function rememberWorkspace(workspaceId: string) {
   const cookieStore = await cookies()
   const options = { httpOnly: true, sameSite: envExact('NODE_ENV', 'development') ? 'none' as const : 'lax' as const, secure: true, path: '/', maxAge: 31536000 }
   cookieStore.set('mikka-workspace', workspaceId, options)
-  cookieStore.set('mikka-workspace', workspaceId, options)
 }
 
 function createSlug(name: string) {
   const slug = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 64).replace(/-+$/g, '')
-  return slug.length >= 3 ? slug : `team-${crypto.randomUUID().slice(0, 8)}`
+  return slug.length >= 3 && !isReservedWorkspaceSlug(slug) ? slug : `team-${crypto.randomUUID().slice(0, 8)}`
 }
 
 export async function createWorkspace(input: string | { name: string; slug: string }) {
@@ -95,7 +135,6 @@ export async function createWorkspace(input: string | { name: string; slug: stri
 }
 
 async function switchWorkspaceBody(input: string | { workspaceId?: string; accountId?: string }) {
-  const i18nText = await getTranslations()
   return result(async () => {
     const user = await requireUser()
     const parsed = typeof input === 'string'
@@ -106,7 +145,7 @@ async function switchWorkspaceBody(input: string | { workspaceId?: string; accou
     if (pinned && (accountId !== user.id || parsed.workspaceId && parsed.workspaceId !== pinned)) throw new WorkspaceError('workspaceAccessDenied')
     const deviceSessions: DeviceSessionSummary[] = accountId === user.id ? [] : await auth.api.listDeviceSessions({ headers: await headers() })
     const deviceSession = deviceSessions.find(item => item.user.id === accountId)
-    if (accountId !== user.id && !deviceSession) throw new WorkspaceError(i18nText('FeatureCopy.c_c2e795ad'))
+    if (accountId !== user.id && !deviceSession) throw new WorkspaceError('workspaceAccountSwitchDenied')
     if (parsed.workspaceId) await workspaceDb.transaction(async tx => {
       const { workspace } = await requireWorkspace(tx, parsed.workspaceId!, accountId)
       if (workspace.kind === 'personal' && workspace.userId !== accountId) throw new WorkspaceError('workspaceAccessDenied')
@@ -115,7 +154,6 @@ async function switchWorkspaceBody(input: string | { workspaceId?: string; accou
     if (parsed.workspaceId) await rememberWorkspace(parsed.workspaceId)
     else {
       const cookieStore = await cookies()
-      cookieStore.delete('mikka-workspace')
       cookieStore.delete('mikka-workspace')
     }
     return { workspaceId: parsed.workspaceId }

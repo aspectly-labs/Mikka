@@ -63,7 +63,7 @@ async function currentRunToken(bearerToken: string) {
     .where(and(
       eq(runTokens.tokenHash, hashToken(bearerToken)), isNull(runTokens.revokedAt), gt(runTokens.expiresAt, new Date()),
       eq(agentRuns.userId, runTokens.userId), inArray(agentRuns.status, [...LIVE_STATUSES]),
-      isNull(agentRuns.stopRequestedAt),
+      isNull(agentRuns.deletedAt), isNull(agentRuns.stopRequestedAt),
       or(isNull(agentRuns.deviceId), notInArray(agentRuns.status, [...LEASED_RUN_STATUSES]), gt(agentRuns.leaseExpiresAt, new Date())),
     ))
     .limit(1)

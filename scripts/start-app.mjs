@@ -29,6 +29,14 @@ export async function readCompiledBuild(root, { expectedRevision, env = process.
     || (built.testDeploymentSha && built.testDeploymentSha !== built.revision)) fail('APP_COMPILED_MANIFEST_INVALID')
   const expected = expectedRevision ?? env.MIKKA_TEST_DEPLOYMENT_SHA
   if (expected !== undefined && (!sha.test(expected) || built.revision !== expected || built.testDeploymentSha !== expected)) fail('APP_COMPILED_REVISION_MISMATCH')
+  if (built.servedWeb !== undefined || env.MIKKA_NIGHTLY_WEB_BUILD !== undefined) {
+    const { assertMvpEnvironment } = await import('../tests/mvp/isolated-env.mjs')
+    assertMvpEnvironment(env)
+    if (!sha.test(built.servedWeb?.build ?? '') || !sha.test(built.servedWeb?.overlaySha ?? '')
+      || built.servedWeb.build !== env.MIKKA_NIGHTLY_WEB_BUILD || built.servedWeb.overlaySha !== env.MIKKA_UI_OVERLAY_SHA
+      || built.servedWeb.overlaySha !== built.overlaySha || built.appBuild !== built.revision
+      || env.MIKKA_TEST_DEPLOYMENT_SHA !== built.revision) fail('APP_COMPILED_NIGHTLY_WEB_MISMATCH')
+  }
   if (Number(process.versions.node.split('.')[0]) < 22) fail('APP_NODE_22_REQUIRED')
   return built
 }
@@ -71,6 +79,14 @@ export async function startApp({ root = process.cwd(), args = process.argv.slice
   root = await realpath(root)
   const options = serverOptions(args, env)
   const built = await readCompiledBuild(root, { env })
+  let versionHeaders
+  if (built.servedWeb) {
+    const { MVP_ORIGIN } = await import('../tests/mvp/isolated-env.mjs')
+    const origin = new URL(MVP_ORIGIN)
+    if (options.hostname !== origin.hostname || options.port !== Number(origin.port)) fail('APP_NIGHTLY_AUTHORITY_MISMATCH')
+    const { HOSTED_API_HEADERS } = await import('@mikka/protocol/version')
+    versionHeaders = HOSTED_API_HEADERS
+  }
   if (env.MIKKA_FIXTURE) {
     const { assertFixtureRuntime } = await import('./fixtures/guard.mjs')
     const origin = `http://${options.hostname}:${options.port}`
@@ -92,10 +108,13 @@ export async function startApp({ root = process.cwd(), args = process.argv.slice
   const deadline = performance.now() + 60_000
   while (performance.now() < deadline) {
     try {
-      const response = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(1_500) })
+      const response = await fetch(url, {
+        redirect: 'manual', signal: AbortSignal.timeout(1_500),
+        headers: versionHeaders,
+      })
       if (response.ok) {
         const version = await response.json()
-        if (version.build !== built.appBuild) fail('APP_RUNTIME_BUILD_MISMATCH')
+        if (!matchesCompiledVersion(version, built)) fail('APP_RUNTIME_BUILD_MISMATCH')
         console.log(`Ready in ${Math.round(performance.now() - started)}ms`)
         return built
       }
@@ -106,6 +125,12 @@ export async function startApp({ root = process.cwd(), args = process.argv.slice
     await delay(100)
   }
   fail('APP_START_TIMEOUT')
+}
+
+export function matchesCompiledVersion(version, built) {
+  if (!built.servedWeb) return version?.build === built.appBuild
+  return version?.build === built.servedWeb.build && version.overlaySha === built.servedWeb.overlaySha
+    && version.apiBuild === built.revision && version.apiOverlaySha === built.overlaySha
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

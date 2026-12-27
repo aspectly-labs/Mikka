@@ -1,15 +1,24 @@
-import { readRendererActions } from '../../lib/renderer-actions.mjs'
+import { cacheReadActions, publishedReadActions, readRendererActions } from '@mikka/protocol/renderer-actions'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { pathToFileURL } from 'node:url'
 import { Pool } from 'pg'
-import { isValidDeploymentId } from '../../lib/deployment-id.mjs'
+import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 import { assertDatabaseIdentity, EnvironmentError, loadEnvironment } from '../test-accounts/environment.mjs'
 import { TestAccountError } from '../test-accounts/pool.mjs'
 import { withTestAccounts } from '../test-accounts/session.mjs'
-import { publishedReadActions, readRpcActions, rpcReadAllowed, rpcReadRequest, rpcReadResult } from './read-action-transport.mjs'
+import { rpcReadAllowed, rpcReadRequest, rpcReadResult } from './read-action-transport.mjs'
 import { releaseHeaders, releaseVersionGuard } from './rpc-actions.mjs'
 
-export const READ_ACTIONS = Object.freeze(['syncCoordinatorChat', 'syncIssueList', 'syncThreadList', 'pollIssue', 'pollIssueActivityPage', 'loadEarlierIssueActivity'])
+export const READ_ACTIONS = Object.freeze(Object.keys(cacheReadActions))
+
+function publishedAcceptanceReadActions(manifest, { allowHeadless = false } = {}) {
+  // A local headless build has no renderer reads. It still runs every server cache case.
+  if (allowHeadless && manifest?.version === 1 && manifest.target === 'web' && manifest.headless === true
+    && Array.isArray(manifest.usedActions) && manifest.usedActions.length === 0) {
+    return {}
+  }
+  return publishedReadActions(manifest)
+}
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
 export class ReadCacheAcceptanceError extends Error {
   constructor(code, options) { super(code, options); this.name = 'ReadCacheAcceptanceError'; this.code = code }
@@ -83,8 +92,8 @@ function viteAssetPath(value, environment) {
   } catch { return null }
 }
 
-/** The business driver can only GET published read surfaces/assets, or POST a
- * named read action published by this same attested application's web build. */
+/** The business driver can only GET published read surfaces/assets, or POST
+ * one of the six server cache reads after renderer discovery. */
 export function requestAllowed(path, init, environment, refs = {}) {
   try {
     if (typeof path !== 'string' || path.includes('\\')) return false
@@ -108,7 +117,7 @@ export function requestAllowed(path, init, environment, refs = {}) {
  * names that release ('' when the document is unpinned). */
 export async function discoverReadActions(request, environment, issueId, { allowHeadless = false } = {}) {
   const vitePins = new Set()
-  const diagnostics = { pagesRead: 0, found: [] }
+  const diagnostics = { pagesRead: 0 }
   // Match normal account initialization and API reads. Switching to another
   // locale can rename a generated personal workspace during a page read.
   for (const page of [environment.basePath, ...(issueId ? [`${environment.basePath}?issue=${issueId}`] : []), `${environment.basePath}/settings?section=preferences`]) {
@@ -129,12 +138,12 @@ export async function discoverReadActions(request, environment, issueId, { allow
   const source = await response.text()
   check(Buffer.byteLength(source) <= 8_000_000, 'public_asset_too_large')
   let published
-  try { published = publishedReadActions(JSON.parse(source), { allowHeadless }) }
+  try { published = publishedAcceptanceReadActions(JSON.parse(source), { allowHeadless }) }
   catch (error) { throw new ReadCacheAcceptanceError('read_action_reference_missing', { cause: error }) }
-  return { refs: published, deploymentId: pin, diagnostics: { ...diagnostics, transport: 'rpc', manifestsRead: 1, found: [...READ_ACTIONS] } }
+  return { refs: published, deploymentId: pin, diagnostics: { ...diagnostics, transport: 'rpc', manifestsRead: 1, found: Object.keys(published) } }
 }
 
-/** release.deploymentId, once discovery sets it, pins every later API read to the release that published the reads. */
+/** release.deploymentId, once discovery sets it, pins every later API read to the release whose renderer was verified. */
 export function createReadClient(account, environment, actor, reads, refs = {}, release = {}) {
   const request = async (path, init = {}) => {
     check(requestAllowed(path, init, environment, refs), 'business_request_forbidden')
@@ -155,7 +164,7 @@ export function createReadClient(account, environment, actor, reads, refs = {}, 
   return {
     request,
     action(name, args, surface, scenario) {
-      check(READ_ACTIONS.includes(name) && refs[name] === readRpcActions[name], 'read_action_forbidden')
+      check(READ_ACTIONS.includes(name) && refs[name] === cacheReadActions[name], 'read_action_forbidden')
       const { path, init } = rpcReadRequest(name, args, environment, refs)
       return read(surface, scenario, name, path, init, text => {
         try { return rpcReadResult(JSON.parse(text)) }
@@ -168,7 +177,6 @@ export function createReadClient(account, environment, actor, reads, refs = {}, 
 
 const success = result => { check(result && !result.error, 'read_action_refused'); return result }
 const snapshot = result => success(result).snapshot
-const clone = value => JSON.parse(JSON.stringify(value))
 const continuation = chat => ({ ...chat.continuation, sourceIds: Object.keys(chat.sources ?? {}), artifactIds: Object.keys(chat.artifacts ?? {}) })
 
 /** Actual HTTP cases; fixture edits are separate isolated-database operations,
@@ -191,15 +199,14 @@ export async function exerciseReadCases({ owner, peer, fixture, environment }) {
   const prefix = await owner.json(prefixPath, 'settings', 'cold')
   check(typeof prefix.suggested === 'string' && Array.isArray(prefix.teamKeys), 'settings_read_invalid')
 
-  for (const scenario of ['warm', 'reload-restored']) {
-    const restored = scenario === 'reload-restored'
-    const c = clone(chat), i = clone(issues), t = clone(threads), h = clone(history), d = clone(detail)
-    const nextChat = success(await action('syncCoordinatorChat', [fixture.botId, restored ? undefined : c.version, continuation(c)], 'bot-chat', scenario)).chat
-    check(restored ? Number.isInteger(nextChat.after) : nextChat.unchanged === true, 'chat_cursor_not_used')
-    check(snapshot(await action('syncIssueList', [i.version, i.positions], 'task-list', scenario)).unchanged === true, 'issue_cursor_not_used')
-    check(snapshot(await action('syncThreadList', [t.version, t.positions], 'thread-list', scenario)).unchanged === true, 'thread_cursor_not_used')
-    check(success(await action('pollIssue', [fixture.issueIds[0], d.version], 'task-detail', scenario)).unchanged === true, 'detail_cursor_not_used')
-    check(snapshot(await action('pollIssueActivityPage', [fixture.issueIds[0], h.version], 'task-activity', scenario)).unchanged === true, 'activity_cursor_not_used')
+  for (const scenario of ['warm', 'scoped-focus-catchup']) {
+    const refresh = scenario === 'scoped-focus-catchup'
+    const nextChat = success(await action('syncCoordinatorChat', [fixture.botId, refresh ? undefined : chat.version, continuation(chat)], 'bot-chat', scenario)).chat
+    check(refresh ? Number.isInteger(nextChat.after) : nextChat.unchanged === true, 'chat_cursor_not_used')
+    check(snapshot(await action('syncIssueList', [issues.version, issues.positions], 'task-list', scenario)).unchanged === true, 'issue_cursor_not_used')
+    check(snapshot(await action('syncThreadList', [threads.version, threads.positions], 'thread-list', scenario)).unchanged === true, 'thread_cursor_not_used')
+    check(success(await action('pollIssue', [fixture.issueIds[0], detail.version], 'task-detail', scenario)).unchanged === true, 'detail_cursor_not_used')
+    check(snapshot(await action('pollIssueActivityPage', [fixture.issueIds[0], history.version], 'task-activity', scenario)).unchanged === true, 'activity_cursor_not_used')
     const nextPrefix = await owner.json(prefixPath, 'settings', scenario)
     check(JSON.stringify(nextPrefix) === JSON.stringify(prefix), 'settings_read_changed')
   }
@@ -319,7 +326,7 @@ export async function runReadCacheAcceptance() {
             await fixture.setup()
             evidence.stage = 'action-discovery'
             discovery = await discoverReadActions(owner.request, environment, fixture.issueIds[0], { allowHeadless: true })
-            Object.assign(refs, discovery.refs)
+            Object.assign(refs, cacheReadActions)
             release.deploymentId = discovery.deploymentId
             evidence.stage = 'read-cases'
             await exerciseReadCases({ owner, peer, fixture, environment })

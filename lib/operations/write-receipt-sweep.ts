@@ -5,7 +5,7 @@ import { WRITE_ACTIONS, type WriteActionName } from './write-schema'
 import { OperationError } from './write-error'
 
 /** How long one sweep keeps starting readbacks; each is itself bounded (30s). */
-export const WRITE_RECEIPT_SWEEP_BUDGET_MS = 60_000
+const WRITE_RECEIPT_SWEEP_BUDGET_MS = 60_000
 
 type Readback = (ownerId: string, id: string, action: WriteActionName) => Promise<{ status: string }>
 

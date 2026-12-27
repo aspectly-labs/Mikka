@@ -13,13 +13,19 @@ import { recordGroupFeedback } from './group-decision-feedback'
 import { workspaceLink } from '@/lib/workspace-navigation'
 import { withBasePath } from '@/lib/base-path'
 import { ActionFailureError } from '@/lib/action-error'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
+import { agentRuns } from '@/lib/db/schema'
 import { groupCopy, readGroupLocale, type GroupLocale } from './group-copy'
 import { runArtifactSubmissions } from '@/lib/artifacts/run-submissions'
 import type { RunModel } from '@/lib/computer/run-model'
+import { buildFactoryExecutionEnvelope, type FactoryExecutionEnvelope } from '@/lib/factory/execution-envelope'
+
+const dialect = new PgDialect()
 
 type Scope = Parameters<NonNullable<GroupRuntime['delegate']>>[0]
 type Query = Pick<PoolClient,'query'>
-type TaskState = { taskId:string|null; issueId:string; status:string; stage:string; revision:number; runId:string|null; requestEpoch:string|null; acceptedDeliverable?:boolean; mergedCandidate?:boolean; artifacts?:{id:string}[] }
+type TaskState = { taskId:string|null; issueId:string; status:string; stage:string; revision:number; runId:string|null; requestEpoch:string|null; acceptedDeliverable?:boolean; mergedCandidate?:boolean; answeredOutcome?:boolean; artifacts?:{id:string}[] }
 
 // A no-repository deliverable is terminal at approval/passed. Only the actual
 // acceptance ledger for the current candidate and epoch proves completion;
@@ -40,7 +46,10 @@ const mergedCandidateSql=`(t.stage='publish' AND t.status='passed' AND EXISTS (
     AND merged.status='merged' AND candidate.kind='repository'
     AND published.output->>'mergeId'=merged.id::text
     AND published.output->>'requestEpoch'=t."sourceEventId"::text))`
-const taskSucceeded=(task:TaskState)=>task.status==='passed' && (task.stage==='monitor' || task.acceptedDeliverable===true || task.mergedCandidate===true)
+// Unified Warp Factory answer-outcome completion: terminates directly after `execute/passed`
+// without requiring review/approval/PR/merge stages. Uses `to_jsonb(t)` so minimal schema fixtures remain safe.
+const answeredOutcomeSql=`(t.stage='execute' AND t.status='passed' AND to_jsonb(t)->'route'->>'outcome'='answer')`
+const taskSucceeded=(task:TaskState)=>task.status==='passed' && (task.stage==='monitor' || task.acceptedDeliverable===true || task.mergedCandidate===true || task.answeredOutcome===true)
 
 /** Only tasks previously bound by this authenticated participant enter the model's allowlist. */
 export async function groupTaskReferences(client: Query, scope: { userId: string; conversationId: string; workspaceId: string }): Promise<GroupTaskReference[]> {
@@ -50,7 +59,7 @@ export async function groupTaskReferences(client: Query, scope: { userId: string
 
 export function groupTaskReport(task:TaskState, prefix?:string, locale:GroupLocale='zh-CN'):GroupReply {
   const copy=groupCopy(locale)
-  const href=(place:Parameters<typeof workspaceLink>[0])=>withBasePath(`${locale==='en'?'/en':''}${workspaceLink(place)}`)
+  const href=(place:Parameters<typeof workspaceLink>[0])=>withBasePath(workspaceLink(place))
   const link=href({issue:task.issueId})
   const thread=task.runId ? href({issue:task.issueId,thread:task.runId}) : null
   const stage:Record<string,string>=copy.stage
@@ -76,7 +85,7 @@ export type GroupFactoryAdapters = {
   executionBot(scope:Scope):Promise<{botId:string;reporterOwnerId:string;repository:string|null}>
   create(userId:string,eventId:string,title:string):Promise<string>
   dispatch(userId:string,input:{issueId:string;repo?:string;note:string;requestKey:string;sourceEventId:string;agent?:'claude_code'|'codex'},botId:string):Promise<{runId?:string;thread?:string;status?:string;error?:string}>
-  latest(userId:string,issueId:string):Promise<{id:string}|null>
+  latest(userId:string,issueId:string):Promise<{id:string;remoteUrl?:string|null}|null>
   continuation(userId:string,runId:string,text:string,eventId:string):Promise<unknown>
   stop(userId:string,task:TaskState,botId:string,eventId:string):Promise<void>
 }
@@ -103,6 +112,7 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     return existing.result
   }
   await client.query(`INSERT INTO group_task_receipts ("messageId","conversationId","userId","reporterId",operation,"issueId") VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT DO NOTHING`,[scope.messageId,scope.conversationId,scope.userId,scope.reporter.id,operation,scope.delegation.issueId])
+  const eventId=factoryEventId('group-delegate',scope.messageId)
   let originMessageId:string|undefined
   // Provider/Factory work happens before this short transaction. The durable
   // receipt and its counted event commit together, including a silent success.
@@ -126,9 +136,10 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     if (!scope.reporter.executionAvailable) return finish({text:copy.notStarted.replace('{remedy}',groupExecutionRemedy(scope.reporter.executionReason ?? 'execution_unavailable',locale)),mentions:[]})
     const execution=await runtime.executionBot(scope);botId=execution.botId;repository=execution.repository
     const intakeId=factoryEventId('group-intake',scope.messageId)
-    await sourceEvent(client,{id:intakeId,userId:scope.userId,botId,issueId:null,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId})
+    const factoryExecution=buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action: 'delegate', hasRepository: Boolean(repository) })
+    await sourceEvent(client,{id:intakeId,userId:scope.userId,botId,issueId:null,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId,factoryExecution})
     issueId=await runtime.create(scope.userId,intakeId,scope.text.trim().slice(0,200))
-    await client.query(`INSERT INTO group_task_bindings ("conversationId","issueId","userId","reporterId","reporterOwnerId","reporterType","executionBotId","sourceMessageId","sourceEventId") VALUES($1,$2,$3,$4,$8,'bot',$5,$6,$7) ON CONFLICT DO NOTHING`,[scope.conversationId,issueId,scope.userId,scope.reporter.id,botId,scope.messageId,factoryEventId('group-delegate',scope.messageId),execution.reporterOwnerId])
+    await client.query(`INSERT INTO group_task_bindings ("conversationId","issueId","userId","reporterId","reporterOwnerId","reporterType","executionBotId","sourceMessageId","sourceEventId") VALUES($1,$2,$3,$4,$8,'bot',$5,$6,$7) ON CONFLICT DO NOTHING`,[scope.conversationId,issueId,scope.userId,scope.reporter.id,botId,scope.messageId,eventId,execution.reporterOwnerId])
     await client.query(`UPDATE group_task_receipts SET "issueId"=$2 WHERE "messageId"=$1`,[scope.messageId,issueId])
   } else {
     const {rows:[binding]}=await client.query(`SELECT * FROM group_task_bindings WHERE "conversationId"=$1 AND "issueId"=$2 AND "userId"=$3 AND "reporterId"=$4`,[scope.conversationId,issueId,scope.userId,scope.reporter.id])
@@ -137,7 +148,6 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     originMessageId=binding.sourceMessageId
   }
   if (!issueId) throw Error('group_task_missing')
-  const eventId=factoryEventId('group-delegate',scope.messageId)
   let task=await readTask(client,scope.userId,issueId,botId)
   const reported=async()=>{await client.query(`UPDATE group_task_bindings SET "lastReportedRevision"=GREATEST("lastReportedRevision",$3) WHERE "conversationId"=$1 AND "issueId"=$2`,[scope.conversationId,issueId,task.revision])}
   if (operation==='status') {await reported();return finish(groupTaskReport(task,undefined,locale))}
@@ -151,11 +161,15 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     const confirmed=Boolean(task.taskId && ['cancelled','revoked'].includes(task.status))
     return finish({...groupTaskReport(task,confirmed?copy.stopRequested:copy.nothingToStop,locale),taskReceipt:{taskId:task.taskId,issueId,runId:task.runId,requestEpoch:task.requestEpoch,outcome:confirmed?'stopped':'blocked',reportTiming:'now'}})
   }
-  const previous=operation==='continue' ? await runtime.latest(scope.userId,issueId) : null
-  await sourceEvent(client,{id:eventId,userId:scope.userId,botId,issueId,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId,...(previous?{previousRunId:previous.id}:{})})
   // A committed Factory dispatch is stronger evidence than an interrupted group worker.
   // Replay reads it instead of injecting another message into the same thread.
   if (!(task.requestEpoch===eventId && task.runId)) {
+    const previous=operation==='continue' ? await runtime.latest(scope.userId,issueId) : null
+    const continueRepository = operation === 'continue'
+      ? (previous?.remoteUrl ?? (await runtime.executionBot(scope)).repository ?? null)
+      : repository
+    const delegationEnvelope=buildFactoryExecutionEnvelope({ entrypoint: 'group_chat', action: 'delegate', hasRepository: Boolean(continueRepository) })
+    await sourceEvent(client,{id:eventId,userId:scope.userId,botId,issueId,text:scope.text,conversationId:scope.conversationId,messageId:scope.messageId,factoryExecution:delegationEnvelope,...(previous?{previousRunId:previous.id}:{})})
     await runtime.authorize(scope)
     const agent=groupMessageAgent(scope.text)
     const result=await runtime.dispatch(scope.userId,{issueId,...(repository?{repo:repository}:{}),note:scope.text,requestKey:`group:${scope.messageId}`,sourceEventId:eventId,...(agent?{agent}:{})},botId)
@@ -169,7 +183,9 @@ export async function delegateGroupTask(client:PoolClient, scope:Scope, adapters
     if (!task.taskId) throw Error('group_task_dispatch_unconfirmed')
     task={...task,runId:task.runId ?? result.runId}
   }
-  await client.query(`UPDATE group_task_bindings SET "sourceEventId"=$3,"sourceMessageId"=$4,"lastReportedRevision"=$5 WHERE "conversationId"=$1 AND "issueId"=$2`,[scope.conversationId,issueId,eventId,scope.messageId,task.revision])
+  // A delegation acknowledges intake, not a result. Preserve reports already sent on replay.
+  if (operation==='continue') await client.query(`UPDATE group_task_bindings SET "sourceEventId"=$3,"sourceMessageId"=$4,"lastReportedRevision"=0
+    WHERE "conversationId"=$1 AND "issueId"=$2 AND "sourceEventId"<>$3`,[scope.conversationId,issueId,eventId,scope.messageId])
   const reportTiming=scope.delegation.reportTiming ?? 'now'
   const report=groupTaskReport(task,operation==='continue' ? copy.continued : copy.created,locale)
   return finish({...report,...(reportTiming==='on_completion'?{text:''}:{}),taskReceipt:{taskId:task.taskId,issueId,runId:task.runId,requestEpoch:task.requestEpoch,outcome:'succeeded',reportTiming}})
@@ -185,17 +201,18 @@ async function traceDelegation(client:Query,scope:Scope,reply:GroupReply) {
     ...(receipt?.taskId?{taskId:receipt.taskId}:{}),...(receipt?.runId?{runId:receipt.runId}:{}),outcome:succeeded?'succeeded':'blocked'})
 }
 
-async function sourceEvent(client:Query,input:{id:string;userId:string;botId:string|null;issueId:string|null;text:string;conversationId:string;messageId:string;previousRunId?:string}) {
-  await client.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload,tier,"deliveredAt") VALUES($1,$2,$3,$4,'user_message',$5,$6,'background',now()) ON CONFLICT DO NOTHING`,[input.id,input.userId,input.botId,input.issueId,`group-task:${input.id}`,JSON.stringify({text:input.text,source:input.previousRunId?'thread_continuation':'group_delegation',conversationId:input.conversationId,messageId:input.messageId,postedToChat:true,...(input.previousRunId?{previousRunId:input.previousRunId}:{})})])
+async function sourceEvent(client:Query,input:{id:string;userId:string;botId:string|null;issueId:string|null;text:string;conversationId:string;messageId:string;previousRunId?:string;factoryExecution?:FactoryExecutionEnvelope}) {
+  await client.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload,tier,"deliveredAt") VALUES($1,$2,$3,$4,'user_message',$5,$6,'background',now()) ON CONFLICT DO NOTHING`,[input.id,input.userId,input.botId,input.issueId,`group-task:${input.id}`,JSON.stringify({text:input.text,source:input.previousRunId?'thread_continuation':'group_delegation',conversationId:input.conversationId,messageId:input.messageId,postedToChat:true,...(input.factoryExecution?{factoryExecution:input.factoryExecution}:{}),...(input.previousRunId?{previousRunId:input.previousRunId}:{})})])
 }
 
 async function readTask(client:Query,userId:string,issueId:string,botId:string):Promise<TaskState> {
-  const {rows:[row]}=await client.query<TaskState & {artifactRunIds:string[]}>(`SELECT t.id AS "taskId",t."issueId",t.status,t.stage,t.revision,
+  const stmt = dialect.sqlToQuery(sql`SELECT t.id AS "taskId",t."issueId",t.status,t.stage,t.revision,
     COALESCE(a."runId",(SELECT produced."runId" FROM factory_candidates produced WHERE produced.id=t."candidateId" AND produced."taskId"=t.id)) AS "runId",
-    t."sourceEventId" AS "requestEpoch",${acceptedDeliverableSql} AS "acceptedDeliverable",${mergedCandidateSql} AS "mergedCandidate",
-    ARRAY(SELECT DISTINCT fa."runId" FROM factory_attempts fa JOIN agent_runs r ON r.id=fa."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
+    t."sourceEventId" AS "requestEpoch",${sql.raw(acceptedDeliverableSql)} AS "acceptedDeliverable",${sql.raw(mergedCandidateSql)} AS "mergedCandidate",${sql.raw(answeredOutcomeSql)} AS "answeredOutcome",
+    ARRAY(SELECT DISTINCT fa."runId" FROM factory_attempts fa JOIN ${agentRuns} r ON r.id=fa."runId" AND r."userId"=t."userId" AND r."issueId"=t."issueId"
       WHERE fa."taskId"=t.id AND fa.output->>'requestEpoch'=t."sourceEventId"::text) AS "artifactRunIds"
-    FROM factory_tasks t LEFT JOIN factory_attempts a ON a.id=t."attemptId" WHERE t."userId"=$1 AND t."issueId"=$2 AND t."botId"=$3 ORDER BY t."createdAt" DESC LIMIT 1`,[userId,issueId,botId])
+    FROM factory_tasks t LEFT JOIN factory_attempts a ON a.id=t."attemptId" WHERE t."userId"=${userId} AND t."issueId"=${issueId} AND t."botId"=${botId} ORDER BY t."createdAt" DESC LIMIT 1`)
+  const {rows:[row]}=await client.query<TaskState & {artifactRunIds:string[]}>(stmt.sql, stmt.params)
   if (!row) return {taskId:null,issueId,status:'pending',stage:'execute',revision:0,runId:null,requestEpoch:null}
   const {artifactRunIds,...task}=row
   const artifacts=await runArtifactSubmissions(client,userId,artifactRunIds)
@@ -293,7 +310,7 @@ export function groupMessageAgent(text:string):'claude_code'|'codex'|undefined {
 /** Bound tasks with a reportable revision their group has not been told (b: group_task_bindings, t: factory_tasks). */
 export const pendingTaskReportsSql=`FROM group_task_bindings b
     JOIN factory_tasks t ON t."issueId"=b."issueId" AND t."userId"=b."userId" AND t."botId"=b."executionBotId" AND t."sourceEventId"=b."sourceEventId"
-    WHERE t.revision>b."lastReportedRevision" AND (t.status IN ('failed','blocked','waiting','cancelled','revoked') OR (t.stage='approval' AND t.status='pending') OR (t.status='passed' AND t.stage='monitor') OR ${acceptedDeliverableSql} OR ${mergedCandidateSql})`
+    WHERE t.revision>b."lastReportedRevision" AND (t.status IN ('failed','blocked','waiting','cancelled','revoked') OR (t.stage='approval' AND t.status='pending') OR (t.status='passed' AND t.stage='monitor') OR ${acceptedDeliverableSql} OR ${mergedCandidateSql} OR ${answeredOutcomeSql})`
 
 /** The existing minute worker and group reads publish confirmed lifecycle
  * milestones directly. No extra model is allowed to suppress a real result. */

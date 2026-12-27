@@ -97,6 +97,8 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
   t.after(async () => {
     // user_facts has no foreign key to "user": remove them explicitly so later suites see none.
     await scope.run(() => pool.query('delete from user_facts where "userId" = any($1::text[])', [[alice, bob]]))
+    await scope.run(() => pool.query('delete from mikka_workspace_members where "userId" = any($1::text[])', [[alice, bob]]))
+    await scope.run(() => pool.query('delete from mikka_workspaces where "userId" = any($1::text[])', [[alice, bob]]))
     await scope.run(() => pool.query('delete from "user" where id = any($1::text[])', [[alice, bob]]))
     await scope.run(() => pool.query('delete from artifacts where "userId" = any($1::text[])', [[alice, bob]]))
     await scope.close()
@@ -123,8 +125,12 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
     assert.equal(await sessions.sessionTokenFor(alice, `${bob}-laptop`), null)
 
     // 已共享的链接: live links on the person's own artifacts, one row per artifact.
+    // Tenant-bound rows are the only exportable ones: alice's artifacts live in her personal workspace.
+    const alicePersonal = randomUUID()
+    await pool.query(`insert into mikka_workspaces (id, "userId", name, slug, kind) values ($1, $2, 'Personal', $3, 'personal')`, [alicePersonal, alice, `personal-${alicePersonal}`])
+    await pool.query(`insert into mikka_workspace_members ("workspaceId", "userId", name, email, role, status) values ($1, $2, $2, $3, 'admin', 'active')`, [alicePersonal, alice, `${alice}@example.com`])
     const shared = randomUUID(), stopped = randomUUID(), bobs = randomUUID()
-    await pool.query(`insert into artifacts (id, "userId", kind, title) values ($1, $4, 'markdown', 'Plan'), ($2, $4, 'markdown', 'Old'), ($3, $5, 'markdown', 'Bob')`, [shared, stopped, bobs, alice, bob])
+    await pool.query(`insert into artifacts (id, "userId", "workspaceId", kind, title) values ($1, $4, $6, 'markdown', 'Plan'), ($2, $4, $6, 'markdown', 'Old'), ($3, $5, null, 'markdown', 'Bob')`, [shared, stopped, bobs, alice, bob, alicePersonal])
     const share = (artifact: string, by: string, revoked: boolean, at: string) => pool.query(
       `insert into artifact_shares (id, "artifactId", "tokenHash", "createdBy", "revokedAt", "createdAt") values ($1, $2, $3, $4, ${revoked ? 'now()' : 'null'}, $5)`,
       [randomUUID(), artifact, randomUUID(), by, at])
@@ -136,7 +142,7 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
     assert.deepEqual(await sharedLinks.listSharedArtifacts(alice), [{ artifactId: shared, title: 'Plan', kind: 'markdown', links: 2, sharedAt: '2026-10-05T00:00:00.000Z' }])
 
     // 导出我的数据: once an hour; the link opens only for its owner until it expires.
-    const now = new Date('2026-10-29T12:00:00Z')
+    const now = new Date()
     const first = await exportStore.reserveExport(alice, now)
     assert.ok(first.ok)
     assert.match(first.token, /^mkx_[A-Za-z0-9_-]{43}$/)
@@ -144,10 +150,12 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
     assert.ok((await exportStore.reserveExport(bob, now)).ok, 'one person\'s limit is not another\'s')
     const { rows: stored } = await pool.query<{ tokenHash: string }>('select "tokenHash" from account_data_exports where "userId" = $1', [alice])
     assert.notEqual(stored[0].tokenHash, first.token, 'only the hash is stored')
-    assert.equal(await exportStore.claimExport(bob, first.token, now), false)
-    assert.equal(await exportStore.claimExport(alice, `${first.token}x`, now), false)
-    assert.equal(await exportStore.claimExport(alice, first.token, new Date(now.getTime() + 25 * 3_600_000)), false)
-    assert.equal(await exportStore.claimExport(alice, first.token, now), true)
+    assert.equal((await exportStore.claimExport(bob, first.token)).status, 'invalid')
+    assert.equal((await exportStore.claimExport(alice, `${first.token}x`)).status, 'invalid')
+    await pool.query('UPDATE account_data_exports SET "expiresAt"=clock_timestamp() WHERE id=$1', [first.id])
+    assert.equal((await exportStore.claimExport(alice, first.token)).status, 'invalid')
+    await pool.query('UPDATE account_data_exports SET "expiresAt"=$2 WHERE id=$1', [first.id, first.expiresAt])
+    assert.equal((await exportStore.claimExport(alice, first.token)).status, 'claimed')
     // A failed email gives the reservation back.
     await exportStore.releaseExport(alice, first.id)
     assert.ok((await exportStore.reserveExport(alice, new Date(now.getTime() + 60_000))).ok)
@@ -157,7 +165,10 @@ dbTest('devices, shared links, export links and avatars belong to one person', a
     await pool.query(`insert into linear_connections ("userId", "linearUserId", "organizationId", "organizationName", "accessToken", "refreshToken", "expiresAt") values ($1, 'l1', 'o1', 'Acme', 'SECRET-linear', 'SECRET-linear-refresh', now())`, [alice])
     await pool.query(`insert into credentials (id, user_id, origin, username) values ($1, $2, 'https://example.com', 'alice')`, [randomUUID(), alice])
     await pool.query(`insert into user_facts (id, "userId", kind, subject, "subjectKey", confidence, "firstSeenAt", "lastSeenAt") values ($1, $2, 'interest', '川菜', '川菜', 0.5, now(), now())`, [randomUUID(), alice])
-    const data = await exportStore.buildAccountExport(alice, now)
+    const data = JSON.parse(await new Response(exportStore.streamAccountExport((await import('../tenant-scope')).createTenantScope({ id: alice }, 'account-export'), now, { assertCurrent: async () => {}, signal: new AbortController().signal })).text()) as {
+      profile?: { email: string }; signInMethods: Array<{ provider: string }>; memory: unknown[]; savedLogins: unknown[]
+      connections: { linear: Array<{ organizationName: string }> }; artifacts: unknown[]
+    }
     const text = JSON.stringify(data)
     assert.equal(data.profile?.email, `${alice}@example.com`)
     assert.deepEqual(data.signInMethods.map(row => row.provider), ['credential'])
@@ -190,13 +201,15 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
   const personalIssue = randomUUID(), teamIssue = randomUUID(), bobIssue = randomUUID()
   const personalFile = `task-files/${personalIssue}/${randomUUID()}`, teamFile = `task-files/${teamIssue}/${randomUUID()}`
   const group = randomUUID(), dm = randomUUID(), connection = randomUUID(), artifact = randomUUID()
+  const retainedThread = randomUUID(), unusedThread = randomUUID()
   const soloBot = randomUUID(), soloRun = randomUUID(), coordinator = randomUUID(), coordinatorRun = randomUUID(), liveRun = randomUUID()
   t.after(async () => {
     await scope.run(async () => {
+      await pool.query('delete from threads where id in ($1,$2)', [retainedThread, unusedThread])
       // The kept bot and its threads have no owner left to cascade from.
       await pool.query('delete from artifacts where id = $1', [artifact])
-      await pool.query('delete from agent_runs where "botId" = $1', [bot])
-      await pool.query('delete from bots where id = $1', [bot])
+      await pool.query('delete from agent_runs where "botId" = any($1::uuid[])', [[bot, coordinator]])
+      await pool.query('delete from bots where id = any($1::uuid[])', [[bot, coordinator]])
       await pool.query('delete from agents where id = $1', [agent])
       for (const table of ['mikka_team_issues', 'mikka_teams']) await pool.query(`delete from ${table} where "workspaceId" = any($1::uuid[])`, [[solo, shared, carolsTeam]])
       await pool.query('delete from mikka_workspace_members where "workspaceId" = any($1::uuid[])', [[solo, shared, carolsTeam]])
@@ -244,7 +257,10 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     for (const iid of [personalIssue, teamIssue]) await pool.query(`insert into issue_documents ("issueId", "userId", state) values ($1, $2, 'doc')`, [iid, alice])
     await pool.query(`insert into issue_members ("issueId", "userId", "memberId") values ($1, $2, $3)`, [bobIssue, bob, alice])
     await pool.query(`insert into mikka_team_issues ("issueId", "teamId", "workspaceId", "userId") values ($1, $2, $3, $4)`, [teamIssue, team, shared, alice])
-    await pool.query(`insert into agent_runs (id, "userId", "agentId", "botId", "issueId", status) values ($1, $2, $3, $4, $5, 'done')`, [run, alice, agent, bot, teamIssue])
+    await pool.query(`insert into threads (id, workspace_id, owner_id, issue_id, title)
+      values ($1,$3,$4,$5,'Personal label'), ($2,$3,$4,$5,'Unused')`, [retainedThread, unusedThread, shared, alice, teamIssue])
+    await pool.query(`insert into agent_runs (id, "userId", "agentId", "botId", "issueId", status, thread_id, "workspaceId")
+      values ($1, $2, $3, $4, $5, 'done', $6, $7)`, [run, alice, agent, bot, teamIssue, retainedThread, shared])
     await pool.query(`insert into agent_runs (id, "userId", "agentId", "botId", status) values ($1, $2, $3, $4, 'running'), ($5, $2, $3, $6, 'succeeded'), ($7, $2, $3, $8, 'succeeded')`,
       [liveRun, alice, agent, bot, soloRun, soloBot, coordinatorRun, coordinator])
     await pool.query(`insert into run_messages (id, "runId", "userId", text) values ($1, $2, $3, 'hi')`, [randomUUID(), run, alice])
@@ -340,9 +356,12 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     assert.equal((await pool.query('select 1 from agents where id = $1', [agent])).rowCount, 1)
     assert.equal((await pool.query('select 1 from run_tokens where "runId" = $1', [liveRun])).rowCount, 0, 'credentials of a kept thread still go')
     assert.equal((await pool.query('select 1 from bot_desktops where "botId" = $1 union all select 1 from bot_subagents where "botId" = $1', [bot])).rowCount, 0, 'rows bound to the old owner go')
-    // Her bot in her own workspace and her Coordinator go with their threads.
-    assert.equal((await pool.query('select 1 from bots where id = any($1::uuid[])', [[soloBot, coordinator]])).rowCount, 0)
-    assert.equal((await pool.query('select 1 from agent_runs where id = any($1::uuid[])', [[soloRun, coordinatorRun]])).rowCount, 0)
+    // Personal workspace data goes. The first shared-workspace Bot follows the peer's retention and ACL.
+    assert.equal((await pool.query('select 1 from bots where id=$1', [soloBot])).rowCount, 0)
+    assert.equal((await pool.query('select 1 from agent_runs where id=$1', [soloRun])).rowCount, 0)
+    assert.equal((await pool.query('select 1 from bots where id=$1 and "ownerId" is null and "archivedAt" is not null', [coordinator])).rowCount, 1)
+    assert.equal((await pool.query('select 1 from agent_runs where id=$1 and "botId"=$2', [coordinatorRun, coordinator])).rowCount, 1)
+    assert.equal((await pool.query(`select mikka_resource_acl_allowed('account',$1,$2,'thread',$3,'canReadContent') as allowed`, [bob, shared, coordinatorRun])).rows[0].allowed, false)
     assert.equal((await pool.query('select 1 from run_messages where "runId" = $1', [soloRun])).rowCount, 0)
 
     // The bot list shows it with no owner, and 用量 groups it under 「待接管」.
@@ -368,11 +387,17 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     await assert.rejects(takeOverBot(dave, shared, bot), (error: unknown) => error instanceof WorkspaceError)
     await pool.query('delete from mikka_workspace_members where "workspaceId" = $1 and "userId" = $2', [shared, dave])
     // Bob, an admin there, takes it over as from any member who left: it runs again, as his, with its threads.
-    assert.deepEqual((await archivedBots(bob, shared)).map(row => [row.id, row.ownerId]), [[bot, null]])
+    assert.deepEqual((await archivedBots(bob, shared)).map(row => [row.id, row.ownerId]).sort(), [[bot, null], [coordinator, null]].sort())
     assert.deepEqual(await takeOverBot(bob, shared, bot), { bots: 1 })
     assert.deepEqual((await pool.query('select "ownerId", "archivedAt" from bots where id = $1', [bot])).rows, [{ ownerId: bob, archivedAt: null }])
     assert.equal((await pool.query('select 1 from agent_runs where "botId" = $1', [bot])).rowCount, 2)
     await updateOwnedBot({ ownerId: bob, workspaceId: shared }, { botId: bot, name: 'Helper 2' })
+
+    const history = await pool.query(`select r.thread_id, t.owner_id, t.title,
+      mikka_resource_acl_allowed('account',$2,t.workspace_id,'thread',r.id,'canReadContent') as allowed
+      from agent_runs r join threads t on t.id=r.thread_id where r.id=$1`, [run, bob])
+    assert.deepEqual(history.rows, [{ thread_id: retainedThread, owner_id: null, title: null, allowed: false }])
+    assert.equal((await pool.query('select 1 from threads where id=$1', [unusedThread])).rowCount, 0)
 
     // Her solo workspace went; the shared one, its team issue and group chat stay for Bob.
     assert.equal((await pool.query('select 1 from mikka_workspaces where id = $1', [solo])).rowCount, 0)
@@ -400,7 +425,7 @@ dbTest('deleting an account removes what the person owns, keeps what their team 
     assert.equal((await pool.query('select 1 from workspace_deletions where id = $1', [shared])).rowCount, 0)
     assert.equal((await pool.query('select 1 from bots where id = $1', [formerBot])).rowCount, 0)
     // The shared workspace keeps its own rows, and her team bot stays there without an owner (「待接管」).
-    assert.deepEqual(await keyedBy(shared), ['agent_runs', 'artifacts', 'bots', 'conversations', 'hosted_allowances', 'issues', 'mikka_task_identifier_aliases', 'resource_access_policies', 'task_identifier_aliases', 'workspace_e2b_keys', 'workspace_issue_states', 'workspace_secrets', 'workspace_settings', 'workspace_task_identifier_counters'])
+    assert.deepEqual(await keyedBy(shared), ['agent_runs', 'artifacts', 'bots', 'conversations', 'hosted_allowances', 'issues', 'mikka_task_identifier_aliases', 'resource_access_policies', 'resource_access_workspace_epochs', 'task_identifier_aliases', 'threads', 'workspace_e2b_keys', 'workspace_issue_states', 'workspace_secrets', 'workspace_settings', 'workspace_task_identifier_counters'])
     // Bob's own things are untouched.
     assert.equal((await pool.query('select 1 from issues where id = $1', [bobIssue])).rowCount, 1)
     assert.equal((await pool.query('select 1 from "user" where id = $1', [bob])).rowCount, 1)
@@ -772,8 +797,9 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
     for (const id of operationIds) await assert.rejects(writes.view(actor, id), /operationSessionUnavailable/)
     assert.equal(providerCalls, 0)
     assert.deepEqual(await rows('operation_ledger', 'operationId', operationIds), retainedOperations, 'failed claim and replay attempts leave every retained ledger row unchanged')
-    assert.deepEqual((await pool.query('SELECT "botId","wakeLeaseUntil" FROM coordinator_events WHERE id=$1', [completedFactory.eventId])).rows, [{ botId: null, wakeLeaseUntil: null }])
-    assert.equal((await pool.query('SELECT count(*)::int n FROM bots WHERE id=ANY($1::uuid[])', [[personalBot, coordinator]])).rows[0].n, 0)
+    assert.deepEqual((await pool.query('SELECT "botId","wakeLeaseUntil" FROM coordinator_events WHERE id=$1', [completedFactory.eventId])).rows, [{ botId: coordinator, wakeLeaseUntil: null }])
+    assert.equal((await pool.query('SELECT 1 FROM bots WHERE id=$1', [personalBot])).rowCount, 0)
+    assert.equal((await pool.query('SELECT 1 FROM bots WHERE id=$1 AND "ownerId" IS NULL AND "archivedAt" IS NOT NULL', [coordinator])).rowCount, 1)
     assert.deepEqual(removedObjects.sort(), [...fixtures.filter(run => !run.keep).flatMap(run => run.keys), direct[1].key].sort())
     const journal = (await pool.query('SELECT id,stage,plan FROM account_deletion_jobs WHERE "subjectUserId"=$1', [subject])).rows[0]
     assert.equal(journal.stage, 'completed')
@@ -802,4 +828,27 @@ dbTest('account deletion preserves task run and Factory history through DELETE u
     assert.ok(!foreignKeys.includes('run_publications_userId_fkey'))
     assert.ok(foreignKeys.includes('run_publications_runId_fkey')); assert.ok(foreignKeys.includes('run_publications_issueId_fkey'))
   })
+})
+
+dbTest('a production smoke account cannot be deleted by accident, only retired on purpose', async () => {
+  const { pool } = await load()
+  const insert = async (email: string) => {
+    const id = `smoke-guard-${randomUUID()}`
+    await pool.query('insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values ($1,$2,$3,true,now(),now())', [id, 'Smoke guard', email])
+    return id
+  }
+  const smoke = await insert(`guard-${randomUUID().slice(0, 8)}+mikka-smoke-owner@example.invalid`)
+  await assert.rejects(pool.query('delete from "user" where id=$1', [smoke]), /smoke_account_protected/)
+  assert.equal((await pool.query('select count(*)::int n from "user" where id=$1', [smoke])).rows[0].n, 1)
+  // An ordinary account deletes as before.
+  const ordinary = await insert(`guard-${randomUUID().slice(0, 8)}@example.invalid`)
+  assert.equal((await pool.query('delete from "user" where id=$1', [ordinary])).rowCount, 1)
+  // Retirement is a deliberate, transaction-scoped opt-in.
+  const client = await pool.connect()
+  try {
+    await client.query('begin')
+    await client.query("set local mikka.smoke_account_retirement = 'allow'")
+    assert.equal((await client.query('delete from "user" where id=$1', [smoke])).rowCount, 1)
+    await client.query('commit')
+  } finally { client.release() }
 })

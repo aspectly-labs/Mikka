@@ -2,7 +2,7 @@ import { channel } from 'node:diagnostics_channel'
 import { ActionFailureError } from '../action-error'
 import { WorkspaceError } from '../workspace-error'
 import { withRpcActionLog } from '../request-log'
-import type { DesktopActions } from './handler'
+import { invokeDesktopAction, type DesktopActions } from './handler'
 import { isBatchReadAction, MAX_READ_BATCH, type ReadBatchCall, type ReadBatchItem } from './read-batch-contract'
 import { withReadBatchContext } from './read-batch-context'
 
@@ -26,13 +26,13 @@ export function createReadBatch(registry: () => DesktopActions) {
       let authFailure: ActionFailureError | undefined
       const items = await Promise.all(prepared.map(({ name, action, args }) => withRpcActionLog<ReadBatchItem>(name, async () => {
         try {
-          const result = await action.invoke(args)
+          const result = await invokeDesktopAction(action, args)
           // Cached-list actions preserve expected failures as ActionResult.
           // A revoked identity must still reach Main as the ordinary HTTP 401.
           if (result && typeof result === 'object' && 'error' in result && result.error === 'authRequired') throw new ActionFailureError('authRequired')
           return { ok: true, result }
         } catch (error) {
-          try { actionErrors.publish(error) } catch { /* diagnostics cannot change the reader's result */ }
+          try { actionErrors.publish(error) } catch { /* boundary-fallback: diagnostics_channel subscriber errors must not alter the RPC reader result */ }
           if (error instanceof ActionFailureError) {
             if (error.code === 'authRequired') authFailure ??= error
             return { ok: false, status: error.code === 'authRequired' ? 401 : 400, error: { code: error.code } }

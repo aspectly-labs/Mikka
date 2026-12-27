@@ -10,6 +10,64 @@ import { z } from "zod"
 import { profileSkillRunReportSchema } from "./skill"
 import { providerFailureSchema } from "./provider-failure"
 import { runFailureSchema } from "./run-failure"
+import { isClaudeGoalControl } from "./slash-commands"
+
+export type ThreadGoalDefinition = {
+  harness?: string
+  followUpControl?: { kind: string; name?: string }
+  codexGoal?: unknown
+}
+
+export function hasNativeThreadGoal(definition: ThreadGoalDefinition | null | undefined) {
+  return Boolean(definition?.codexGoal || isClaudeGoalControl(definition?.harness, definition?.followUpControl))
+}
+
+export const goalObjectiveSchema = z.string().trim().min(1).max(10_000)
+
+export const codexGoalSchema = z.strictObject({
+  id: z.uuid(),
+  objective: goalObjectiveSchema,
+  tokenBudget: z.number().int().min(1).nullable(),
+})
+export type CodexGoal = z.infer<typeof codexGoalSchema>
+export const codexGoalRequestSchema = codexGoalSchema.pick({ tokenBudget: true })
+export const codexGoalIntentSchema = codexGoalSchema.extend({ resume: z.literal(true).optional() })
+export type CodexGoalIntent = z.infer<typeof codexGoalIntentSchema>
+
+export const botGoalControlSchema = z.strictObject({
+  kind: z.enum(['pause', 'resume', 'clear']),
+  goalId: z.uuid(),
+  operationId: z.uuid(),
+  generation: z.number().int().positive(),
+})
+export const botGoalReadSchema = z.strictObject({
+  goal: z.strictObject({
+    id: z.uuid(),
+    objective: goalObjectiveSchema,
+    generation: z.number().int().positive(),
+    status: z.enum(['starting', 'active', 'pausing', 'paused', 'blocked', 'complete']),
+  }).nullable(),
+  sessionId: z.string().min(1).nullable(),
+  retryControl: botGoalControlSchema.extend({ kind: z.enum(['pause', 'resume']) }).optional(),
+})
+export type BotGoalRead = z.infer<typeof botGoalReadSchema>
+
+const codexGoalUsage = z.strictObject({
+  tokensUsed: z.number().int().nonnegative(),
+  timeUsedSeconds: z.number().int().nonnegative(),
+})
+export const codexGoalExecutionSchema = codexGoalSchema.extend({ priorUsage: codexGoalUsage.optional() })
+export type CodexGoalExecution = z.infer<typeof codexGoalExecutionSchema>
+
+/** A retry cannot inherit the authority to activate a Goal from another run. */
+export const codexGoalBindingSchema = codexGoalExecutionSchema.extend({ runId: z.string().min(1).max(64) })
+export type CodexGoalBinding = z.infer<typeof codexGoalBindingSchema>
+export const codexGoalProgressSchema = codexGoalUsage.extend({
+  goalId: z.uuid(),
+  sessionId: z.string().min(1).max(500),
+  status: z.enum(['active', 'paused', 'blocked', 'usageLimited', 'budgetLimited', 'complete']),
+})
+export type CodexGoalProgress = z.infer<typeof codexGoalProgressSchema>
 
 /** What an agent's question is about. There is no `permission` kind: agents
  * never ask a human for permission (ADR 2026-11-27-1615). */
@@ -40,6 +98,9 @@ import { planHandoff } from "./plan"
 /** Why a run stopped. Must match `agent_run.stop_reason` in packages/db. */
 export const RUN_STOP_REASONS = [
   "submitted",
+  "goal_finished",
+  "goal_stopped",
+  "plan_finished",
   "turn_ended",
   "asked_human",
   "blocked",
@@ -171,7 +232,7 @@ export const criterionVerificationStatus = (criterion: RunCriterion): CriterionS
   criterion.status ?? (criterion.passed ? "passed" : "failed")
 
 /** Host-observed session exit and the final authenticated workspace upload. */
-export const runSafePoint = z.object({
+const exitedSafePoint = z.object({
   observedAt: z.iso.datetime({ offset: true }),
   session: z.literal('exited'),
   checkpoint: z.enum(['ready', 'unavailable']),
@@ -179,6 +240,16 @@ export const runSafePoint = z.object({
 }).strict().refine(value => value.checkpoint === 'ready'
   ? value.checkpointTakenAt !== undefined && Date.parse(value.observedAt) >= Date.parse(value.checkpointTakenAt)
   : value.checkpointTakenAt === undefined, { message: 'A ready final checkpoint requires its acknowledged snapshot time' })
+
+/** #4072, ADR 2026-12-06-1325. A drained preparation can release the
+ * original machine. It proves neither a process exit nor a portable upload. */
+export const runSafePoint = z.discriminatedUnion('session', [exitedSafePoint, z.strictObject({
+  observedAt: z.iso.datetime({ offset: true }),
+  session: z.literal('not_started'),
+  workspace: z.enum(['absent', 'ready']),
+  checkpoint: z.literal('unavailable'),
+  checkpointTakenAt: z.never().optional(),
+})])
 
 /**
  * The handoff report sent with every run completion. The agent fills what
@@ -190,6 +261,8 @@ export const runSafePoint = z.object({
 export const runVisualEvidence = z.array(z.object({ captureId: z.uuid(), publicSafe: z.literal(true) }).strict()).max(40)
 
 export const runReport = z.object({
+  /** Receipt of the live PR subscription for work handed in while awaiting CI. */
+  awaitingCi: z.uuid().optional(),
   repositorySelection: runRepositorySelection.optional(),
   /** Worktree base journaled before the adapter started; never agent-supplied. */
   sourceCommit: z.string().regex(/^[a-f0-9]{40}$/).optional(),
@@ -301,12 +374,16 @@ export const runCompletePath = (runId: string) =>
   `/v1/runs/${encodeURIComponent(runId)}/complete`
 export const RUN_COMPLETE_ROUTE = "/v1/runs/:runId/complete"
 
+function validPrelaunchStop(body: { stopReason: string; report?: { safePoint?: z.infer<typeof runSafePoint> } }) {
+  return body.report?.safePoint?.session !== 'not_started' || body.stopReason === 'cancelled'
+}
+
 /** What the daemon sends: always with a report. */
 export const runCompletion = z.object({
   stopReason: runStopReason,
   report: runReport,
   failureDetails: runFailureSchema.optional(),
-})
+}).refine(validPrelaunchStop, { path: ['report', 'safePoint'], message: 'Only cancellation can report an unstarted session' })
 export type RunCompletion = z.infer<typeof runCompletion>
 
 /**
@@ -315,6 +392,7 @@ export type RunCompletion = z.infer<typeof runCompletion>
  */
 export const runCompleteRequest = z
   .object({ stopReason: runStopReason, report: runReport.optional(), failureDetails: runFailureSchema.optional() })
+  .refine(validPrelaunchStop, { path: ['report', 'safePoint'], message: 'Only cancellation can report an unstarted session' })
   .refine((body) => body.stopReason !== "submitted" || body.report, {
     message: "A submitted run needs a report.",
     path: ["report"],

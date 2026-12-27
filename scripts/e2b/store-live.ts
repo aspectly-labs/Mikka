@@ -10,7 +10,7 @@ import { Pool } from 'pg'
 import { Sandbox } from 'e2b'
 import { ComputerStore } from '../../lib/computer/store'
 import { bindComputerRun } from '../../lib/computer/run-binding'
-import { ComputerBroker } from '../../packages/daemon/src/computer/broker.mjs'
+import { ComputerBroker } from '@mikka/daemon/computer-broker'
 
 async function main() {
   const url = new URL(process.env.COMPUTER_TEST_DATABASE_URL ?? '')

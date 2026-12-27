@@ -5,10 +5,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { escapeLiteral, type Pool, type PoolClient, type QueryResult } from 'pg'
 import { FactoryError } from './contract'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
-import { factoryBinding, createFactoryDispatch, type FactoryQueue } from './dispatch'
+import { factoryBinding, createFactoryDispatch, defaultFactoryDispatchAdapters, type FactoryQueue } from './dispatch'
 import { factoryEventId } from './event-id'
 import { factoryLifecycleEnabled, factoryRuntimeForBot } from './runtime'
 import { notifyQueuedLocalRun } from '../device-gateway-notify'
+import { linkReplyVersionResult } from '../thread-reply-versions'
 import { advanceFactoryRequest, factoryContinuationSource } from './request-epoch'
 import { assertFactoryTransaction } from './transaction'
 import type { FactoryTask } from './store'
@@ -48,16 +49,18 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
   issueId: string; botId: string | null; agentId: string; deviceRepoId: string; note?: string
   key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
   selection?: unknown
+  /** An explicit Fork starts its own Factory task without replacing a sibling. */
+  fork?: { workspaceId: string; parentRunId: string }
   queue: FactoryQueue
 }, existing?: FactoryTaskTransaction) {
   if (!factoryLifecycleEnabled()) throw new FactoryError('factoryLifecycleUnavailable')
-  if (input.needsSpec && input.previousRunId) throw new FactoryError('factoryTransition')
+  if ((input.needsSpec && input.previousRunId) || (input.fork && (input.previousRunId || input.sourceEventId))) throw new FactoryError('factoryTransition')
   return withFactoryBackgroundWorkspace(pool, userId, { kind: 'issue', id: input.issueId, botId: input.botId }, async () => {
   const runtime = factoryRuntimeForBot(input.botId)
   const tx = existing?.client ?? await pool.connect()
   const key = input.key ?? randomUUID()
   const receiptId = factoryEventId('host-dispatch', `${userId}:${key}`)
-  const digest = createHash('sha256').update(JSON.stringify([input.agentId, input.deviceRepoId, input.note ?? null, input.previousRunId ?? null, input.sourceEventId ?? null, input.selection ?? null, ...(input.needsSpec ? [{ needsSpec: true }] : [])])).digest('hex')
+  const digest = createHash('sha256').update(JSON.stringify([input.agentId, input.deviceRepoId, input.note ?? null, input.previousRunId ?? null, input.sourceEventId ?? null, input.selection ?? null, ...(input.needsSpec ? [{ needsSpec: true }] : []), ...(input.fork ? [input.fork] : [])])).digest('hex')
   try {
     if (existing) assertFactoryTransaction(tx)
     else await tx.query('BEGIN')
@@ -72,8 +75,18 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
       if (!existing) await tx.query('COMMIT')
       return receipt.result as { runId: string }
     }
-    const { rows } = await tx.query<import('./store').FactoryTask>(`SELECT * FROM factory_tasks WHERE "userId"=$1 AND "issueId"=$2 AND "botId" IS NOT DISTINCT FROM $3::uuid ORDER BY "createdAt" DESC,id DESC LIMIT 1 FOR UPDATE`, [userId, input.issueId, input.botId])
-    let task: import('./store').FactoryTask | undefined = rows[0]
+    if (input.fork) {
+      const actor = { userId, workspaceId: input.fork.workspaceId }
+      const { lockTaskMachine, assertTaskMachineAvailable } = await import('../cloud-computer/thread-machines')
+      await lockTaskMachine(tx, actor, input.issueId)
+      await assertTaskMachineAvailable(tx, actor, input.issueId)
+    }
+    // A continuation with a Factory-bound Run must target that attempt's task,
+    // not whichever sibling happened to enter the Factory most recently.
+    let task: FactoryTask | undefined = input.fork ? undefined : (await tx.query<FactoryTask>(`SELECT * FROM factory_tasks t
+      WHERE t."userId"=$1 AND t."issueId"=$2 AND t."botId" IS NOT DISTINCT FROM $3::uuid
+      ORDER BY EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$4::uuid) DESC,t."createdAt" DESC,t.id DESC
+      LIMIT 1 FOR UPDATE OF t`, [userId, input.issueId, input.botId, input.previousRunId ?? null])).rows[0]
     const firstOwnerRequest = input.ownerRequested && !input.previousRunId &&
       (!task || task.sourceEventId === input.sourceEventId && task.status === 'pending' && ['spec','execute'].includes(task.stage))
     const initializeDelegate = firstOwnerRequest
@@ -134,15 +147,12 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
     } else if (!pendingSpec) task = undefined
     if (!task) task = (await runtime.store.route(userId, { issueId: input.issueId, eventId: factoryEventId('host-route', key), sourceEventId, needsSpec: Boolean(input.needsSpec), rationale: 'Authenticated task dispatch; placement and model selected by the host.' }, tx)).task
     await existing?.prepareAttempt?.(tx, task)
-    const dispatch = createFactoryDispatch(pool, runtime.store, input.queue)
+    const dispatch = createFactoryDispatch(pool, runtime.store, input.queue, { ...defaultFactoryDispatchAdapters, previousRunId: input.previousRunId })
     const result = await dispatch(userId, { binding: factoryBinding(task), agentId: input.agentId, deviceRepoId: input.deviceRepoId, ...(input.note ? { note: input.note } : {}) }, tx)
     if (initializeDelegate) await initializeDelegate(result.runId)
-    if (input.previousRunId && sourceEventId && input.key === `thread:${input.previousRunId}:${sourceEventId}`)
-      await tx.query(`UPDATE thread_reply_versions v SET "resultRunId"=r.id FROM agent_runs r
-        WHERE v."sourceEventId"=$1 AND v."admissionRunId"=$2 AND v."userId"=$3 AND r.id=$4 AND r."userId"=v."userId"
-          AND r."workspaceId"=v."workspaceId" AND r."issueId"=$5 AND v."resultRunId" IS NULL`,
-      [sourceEventId,input.previousRunId,userId,result.runId,input.issueId])
-    if (input.previousRunId) await tx.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1 AND "userId"=$3', [result.runId, input.previousRunId, userId])
+    const threadRequestKey = `thread:${input.previousRunId}:${sourceEventId}`
+    if (input.previousRunId && (input.key === threadRequestKey || input.key === `coordinator:${threadRequestKey}`))
+      await linkReplyVersionResult(tx, { sourceEventId, admissionRunId: input.previousRunId, userId, resultRunId: result.runId, issueId: input.issueId })
     await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)', [task.id, receiptId, JSON.stringify({ key, digest, sourceEventId }), JSON.stringify({ runId: result.runId })])
     if (!existing) {
       await tx.query('COMMIT')

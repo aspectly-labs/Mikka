@@ -1,5 +1,6 @@
 import 'server-only'
 import { generateText } from 'ai'
+import { safeErrorAttributes } from '@mikka/protocol/tracing'
 import { defaultModelAvailable } from '@/lib/default-model'
 import { COORDINATOR_MODEL } from '@/lib/coordinator/model'
 import type { ExternalNotification } from '@/lib/suggestions/notification'
@@ -46,7 +47,7 @@ export async function extractFacts(notification: ExternalNotification, suggestio
     const facts = parseFacts(text).map(fact => factInput(fact, notification, suggestionId))
     return facts.length ? await recordFacts(notification.userId, facts) : 0
   } catch (error) {
-    console.error('Fact extraction failed', error instanceof Error ? error.message : error)
+    console.error('Fact extraction failed', safeErrorAttributes(error))
     return 0
   }
 }

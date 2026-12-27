@@ -6,6 +6,7 @@
 // Model ids are fixtures standing for what an account or CLI reported.
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
+import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
@@ -120,6 +121,51 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(projected, ordinary)
     assert.equal(projected.devices, 1)
     assert.equal((await order.orderView(pool, scope, async () => [])).devices, 0, 'the supplied display snapshot is the one consumed')
+  })
+
+  await t.test('the empty Settings order never waits on gateway metadata and a usable model still receives its capabilities', async t => {
+    const scope = await person('order-catalogue-http')
+    const provider = await import('../lib/model-catalog-server')
+    const env = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
+    let requests = 0, serveCatalogue = false
+    const upstream = createServer((request, response) => {
+      requests++
+      assert.equal(request.method, 'GET')
+      assert.equal(request.url, '/v1/mikka/catalog')
+      assert.equal(request.headers.authorization, 'Bearer order-catalogue-fixture')
+      if (serveCatalogue) {
+        response.writeHead(200, { 'content-type': 'application/json' })
+        response.end(JSON.stringify({ data: [{ id: 'anthropic/claude-haiku-5.5', owned_by: 'anthropic', type: 'language', tags: ['tool-use'], context_window: 85_000 }] }))
+      }
+    })
+    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
+    const address = upstream.address()
+    assert.ok(address && typeof address !== 'string')
+    process.env.MIKKA_LITELLM_URL = `http://127.0.0.1:${address.port}`
+    process.env.MIKKA_LITELLM_MASTER_KEY = 'order-catalogue-fixture'
+    provider.resetModelCatalogForTests()
+    try {
+      const started = performance.now()
+      const empty = await order.orderView(pool, scope, async () => [])
+      t.diagnostic(`empty model order elapsed ${Math.round(performance.now() - started)}ms, catalogue HTTP requests ${requests}`)
+      assert.deepEqual([empty.credentials, empty.entries, empty.candidates], [0, [], []])
+      assert.equal(requests, 0, 'the authenticated credential projection has no model to enrich')
+
+      serveCatalogue = true
+      await subscribe(scope, 'claude', ['claude-haiku-5-5'])
+      const connected = await order.orderView(pool, scope, async () => [])
+      assert.equal(connected.credentials, 1)
+      assert.equal(connected.candidates[0]?.capabilities?.contextWindow, 85_000)
+      assert.equal(requests, 1, 'the usable candidate shares the existing catalogue read')
+    } finally {
+      for (const [name, value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      provider.resetModelCatalogForTests()
+      upstream.closeAllConnections()
+      await new Promise<void>(resolve => upstream.close(() => resolve()))
+    }
   })
 
   for (const allowed of [false, true]) await t.test(`prompt order facts omit Settings-only counts and capabilities when member sharing is ${allowed}`, async t => {
@@ -449,8 +495,11 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     // Named computer that lacks Codex: refused with what it lacks; Claude Code is never put in its place.
     const lacking = await resolveModelDispatch(pool, ctx, { harness: 'codex', model: 'acct-codex-n' }, undefined, claudeOnly.id)
     assert.deepEqual([lacking.kind, lacking.kind === 'none' && lacking.reason, lacking.kind === 'none' && lacking.card.description], ['none', 'namedDevice', '这台电脑没装 Codex'])
-    // No model of the thread's own: the list in order, the first this computer runs (Codex here; opus first elsewhere).
-    const listed = await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id)
+    // No model of the thread's own: single-Agent dispatch never silently falls back from preferred Claude Code to Codex (#4074);
+    // explicit Codex dispatch runs Codex on codexOnly, while opus runs on both.
+    const noFallback = await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id)
+    assert.deepEqual([noFallback.kind, noFallback.kind === 'none' && noFallback.reason], ['none', 'namedDevice'])
+    const listed = await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id, { harness: 'codex' })
     assert.deepEqual(listed.kind === 'device' && [listed.deviceId, listed.entry.harness, listed.model], [codexOnly.id, 'codex', 'acct-codex-n'])
     const first = await resolveModelDispatch(pool, ctx, null, undefined, both.id)
     assert.deepEqual(first.kind === 'device' && [first.deviceId, first.entry.harness], [both.id, 'claude_code'])
@@ -471,7 +520,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual([notOffered.kind, notOffered.kind === 'none' && notOffered.card.description], ['none', '没有订阅或 Key 能用 Codex 跑 deepseek-flash'])
     // 运行位置 云端 does not move a run the person pinned to a computer.
     await order.changeOrder(pool, scope, { kind: 'location', location: 'cloud' })
-    assert.equal((await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id)).kind, 'device')
+    assert.equal((await resolveModelDispatch(pool, ctx, null, undefined, codexOnly.id, { harness: 'codex' })).kind, 'device')
   })
 
   await t.test('subscription dispatch depends on runtime readiness, not exact device model reports', async () => {
@@ -705,10 +754,13 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(view.entries.map(entry => entry.id), [claudeDs.id, opus.id, codexB.id, codexA.id])
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'reorder', ids: [claudeDs.id, codexB.id] }), { code: 'executionRuleOrderInvalid' }, 'one Agent at a time, all of its rows')
     await assert.rejects(order.changeOrder(pool, scope, { kind: 'reorder', ids: [claudeDs.id] }), { code: 'executionRuleOrderInvalid' })
-    // Dispatch tries the 优先使用的 Agent's list first; a computer that runs only Codex falls back to the Codex list in its order.
+    // Single-Agent dispatch (decision 2026-11-17-1800, #4074): preferred Claude Code never silently falls back to Codex;
+    // explicit Codex dispatch follows the Codex list in its reordered order.
     await device(scope.ownerId, [{ harness: 'codex', installed: true }], true, { name: 'codex-only' })
     await order.changeOrder(pool, scope, { kind: 'reorder', ids: [codexA.id, codexB.id] })
-    const run = await resolveModelDispatch(pool, { ...scope, botId: null })
+    const blocked = await resolveModelDispatch(pool, { ...scope, botId: null })
+    assert.deepEqual([blocked.kind, blocked.kind === 'none' && blocked.reason], ['none', 'cloudTemporarilyUnavailable'])
+    const run = await resolveModelDispatch(pool, { ...scope, botId: null }, undefined, undefined, undefined, { harness: 'codex' })
     assert.deepEqual(run.kind === 'device' && [run.entry.model, run.entry.harness, run.entry.source], ['ds-a', 'codex', key])
   })
 

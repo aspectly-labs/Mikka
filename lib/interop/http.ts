@@ -1,16 +1,34 @@
 import 'server-only'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { pool } from '@/lib/db'
 import { getApiSession } from '@/lib/api-auth'
 import type { ApiScope } from '@/lib/tokens/format'
+import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
+import { actingContext } from '@/lib/activity-actor'
+import {
+  API_FLOOR_HEADER,
+  API_VERSION_HEADER,
+  IDEMPOTENCY_KEY_HEADER,
+  REQUEST_ID_HEADER,
+} from '@/lib/primitives/define-route'
 import { InteropError } from './errors'
 import { interopFailure } from './tools'
 import type { InteropPrincipal } from './principal'
 import type { InteropDriveScope } from './drive'
 
-const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
+const headers = {
+  'Cache-Control': 'private, no-store',
+  'X-Content-Type-Options': 'nosniff',
+  'Access-Control-Expose-Headers': [
+    REQUEST_ID_HEADER,
+    API_VERSION_HEADER,
+    API_FLOOR_HEADER,
+    IDEMPOTENCY_KEY_HEADER,
+  ].join(', '),
+}
 const BODY_LIMIT = 6 * 1024 * 1024
 
-export const json = (body: unknown, status = 200) => Response.json(body, { status, headers })
+const json = (body: unknown, status = 200) => Response.json(body, { status, headers })
 
 function failure(error: unknown): Response {
   const body = interopFailure(error)
@@ -24,7 +42,7 @@ function failure(error: unknown): Response {
  * service identity, authorized only by that service's grants. A cookie never
  * authenticates `/api/v1`.
  */
-export async function interopApiPrincipal(request: Request, scope: ApiScope): Promise<InteropPrincipal | Response> {
+async function interopApiPrincipal(request: Request, scope: ApiScope): Promise<InteropPrincipal | Response> {
   const authorization = request.headers.get('authorization')
   if (/^Bearer\s+mksvc_/i.test(authorization ?? '')) {
     const { authenticateServiceCredential } = await import('@/lib/governance/service-credentials')
@@ -35,7 +53,12 @@ export async function interopApiPrincipal(request: Request, scope: ApiScope): Pr
   const session = await getApiSession({ headers: request.headers, audience: 'v1' })
   if (!session?.tokenWorkspaceId) return json({ error: 'authRequired' }, 401)
   if (!session.tokenScopes?.includes(scope)) return json({ error: 'interop_scope_required' }, 403)
-  return { kind: 'account', userId: session.user.id, workspaceId: session.tokenWorkspaceId }
+  return {
+    kind: 'account',
+    userId: session.user.id,
+    workspaceId: session.tokenWorkspaceId,
+    ...(session.user[enterprisePrincipal] ? { enterprise: session.user[enterprisePrincipal] } : {}),
+  }
 }
 
 /** One `/api/v1` interop handler: authenticate, run, and map refusals to their codes. */
@@ -43,7 +66,12 @@ export async function interopApi(request: Request, scope: ApiScope, work: (princ
   try {
     const principal = await interopApiPrincipal(request, scope)
     if (principal instanceof Response) return principal
-    return json(await work(principal), status)
+    if (principal.kind !== 'account') return json(await work(principal), status)
+    return json(await actingContext.run({
+      userId: principal.userId,
+      tokenWorkspaceId: principal.workspaceId,
+      ...(principal.enterprise ? { enterprisePrincipal: principal.enterprise } : {}),
+    }, () => work(principal)), status)
   } catch (error) {
     if (error instanceof InteropError) return failure(error)
     throw error
@@ -51,22 +79,28 @@ export async function interopApi(request: Request, scope: ApiScope, work: (princ
 }
 
 /** A handler only a person's PAT may call, as that person (never a service key). */
-export async function accountApi(request: Request, scope: ApiScope, work: (manager: { userId: string; workspaceId: string }) => Promise<unknown>, status = 200): Promise<Response> {
+export async function accountApi(request: Request, scope: ApiScope, work: (manager: { userId: string; workspaceId: string; enterprise?: EnterprisePrincipal }) => Promise<unknown>, status = 200): Promise<Response> {
   return interopApi(request, scope, async principal => {
     if (principal.kind !== 'account') throw new InteropError('interop_scope_required')
-    return work({ userId: principal.userId, workspaceId: principal.workspaceId })
+    return work({
+      userId: principal.userId,
+      workspaceId: principal.workspaceId,
+      ...(principal.enterprise ? { enterprise: principal.enterprise } : {}),
+    })
   }, status)
 }
 
-/** A JSON body, bounded; anything else is `interop_invalid_request`. */
+/** A JSON body, bounded in bytes; anything else is `interop_invalid_request`. */
 export async function interopBody(request: Request): Promise<Record<string, unknown>> {
-  const length = Number(request.headers.get('content-length') ?? '0')
-  if (length > BODY_LIMIT) throw new InteropError('interop_invalid_request')
-  let text: string
-  try { text = await request.text() } catch (error) { throw new InteropError('interop_invalid_request', { cause: error }) }
-  if (text.length > BODY_LIMIT) throw new InteropError('interop_invalid_request')
+  if (!request.body) throw new InteropError('interop_invalid_request')
+  if (Number(request.headers.get('content-length')) > BODY_LIMIT) {
+    void request.body.cancel().catch(() => undefined)
+    throw new InteropError('interop_invalid_request')
+  }
+  const bytes = await boundedBytes(request.body, BODY_LIMIT).catch(() => null)
+  if (!bytes) throw new InteropError('interop_invalid_request')
   let value: unknown
-  try { value = JSON.parse(text) } catch (error) { throw new InteropError('interop_invalid_request', { cause: error }) }
+  try { value = JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) } catch (error) { throw new InteropError('interop_invalid_request', { cause: error }) }
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new InteropError('interop_invalid_request')
   return value as Record<string, unknown>
 }

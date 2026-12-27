@@ -1,14 +1,9 @@
-import { createHash } from 'node:crypto'
-import { deviceGatewayTicket, DEVICE_GATEWAY_TICKET_SECONDS } from '../device-gateway-ticket'
+import { deviceGatewayTicket, DEVICE_GATEWAY_TICKET_SECONDS } from '@mikka/protocol/device-gateway'
+import { liveChannelId, type LiveScope } from '@mikka/protocol/live-channel'
 import { gatewayConfig, gatewayURL } from '../builtin-gateway/config'
 import { sessionLiveTicket } from './session-ticket'
 
-export type LiveScope = { ownerId: string; workspaceId: string }
-
-/** Both dimensions are signed; a person's other workspaces are different channels. */
-export function liveChannelId(scope: LiveScope) {
-  return createHash('sha256').update(JSON.stringify([scope.ownerId, scope.workspaceId])).digest('hex')
-}
+export { liveChannelId, type LiveScope }
 
 export function liveGatewayConfig(env: Record<string, string | undefined>) {
   const config = gatewayConfig(env)

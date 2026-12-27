@@ -161,6 +161,40 @@ test('Plugins → GitHub connections are per Mikka user and leave the login iden
     assert.equal(await linkedGitHubAccountId(legacy), githubId)
   })
 
+  await t.test('a confirmed disconnect leaves a concurrently replaced account intact', { timeout: 10_000 }, async () => {
+    const replacementId = String(Number(githubId) + 1)
+    const relink = await pool.connect()
+    let deleting: Promise<boolean> | undefined
+    try {
+      await relink.query('BEGIN')
+      const { rows: [{ pid }] } = await relink.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+      await relink.query('UPDATE github_connections SET "githubAccountId"=$1 WHERE "userId"=$2', [replacementId, first])
+      deleting = connection.disconnectGitHub(first, githubId)
+      for (let attempt = 0; ; attempt++) {
+        const { rows: [{ blocked }] } = await pool.query<{ blocked: boolean }>(
+          'SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))) AS blocked', [pid],
+        )
+        if (blocked) break
+        assert.ok(attempt < 200, 'the disconnect must arrive while the replacement row is still locked')
+        await new Promise(resolve => setTimeout(resolve, 20))
+      }
+      await relink.query('COMMIT')
+      const disconnected = await deleting
+      assert.equal(await linkedGitHubAccountId(first), replacementId)
+      assert.equal(disconnected, false)
+      assert.equal(await linkedGitHubAccountId(second), githubId)
+
+      const results = await Promise.all([connection.disconnectGitHub(first, replacementId), connection.disconnectGitHub(first, replacementId)])
+      assert.deepEqual(results.sort(), [false, true], 'only one identical confirmed request can remove the row')
+      assert.equal(await linkedGitHubAccountId(first), null)
+      await connection.saveGitHubConnection(first, identity, { access_token: 'token-first' })
+    } finally {
+      await relink.query('ROLLBACK')
+      await deleting?.catch(() => {})
+      relink.release()
+    }
+  })
+
   await t.test('disconnecting removes only that user\'s connection', async () => {
     await connection.disconnectGitHub(first)
     assert.equal(await linkedGitHubAccountId(first), null)

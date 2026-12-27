@@ -3,14 +3,16 @@ import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { Pool } from 'pg'
-import { dbUrl, seedUser, seedWorkspace, seedIssue, seedBot, seedPersonalWorkspace, seedAgent } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedUser, seedWorkspace, seedIssue, seedBoundBot, seedPersonalWorkspace, seedAgent } from '../../tests/support/workspace-admin-db'
 import type { OrderEntry, OrderHarness, StoredEntry } from '@/lib/model-order-plan'
 import { normalizeRepository } from '@mikka/protocol/repository'
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
 process.env.MIKKA_BYOS_ENABLED = '1'
 
 test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-source dispatch and Decision admission', { skip: !dbUrl, timeout: 120_000 }, async t => {
+  await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: dbUrl, max: 8 })
   const [{ pool: appPool }, { workspacePool }, profiles, { resolveModelDispatch }] = await Promise.all([
     import('@/lib/db'), import('@/lib/workspace-db'), import('./agent-profile'), import('@/lib/model-dispatch'),
@@ -464,7 +466,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     const [{ db }, { recordPersonalSubmission }, { requestedAgentProfile }] = await Promise.all([
       import('../db'), import('../coordinator-submission'), import('./profile-request'),
     ])
-    const botId = await seedBot(pool, scope.workspaceId, scope.ownerId), owner = { ...scope, botId }
+    const botId = await seedBoundBot(pool, scope.workspaceId, scope.ownerId), owner = { ...scope, botId }
     const receipt = await recordPersonalSubmission(db, scope.ownerId, 'Use the preferred models for this task.', { botId, submissionId: randomUUID(), profileId: 'default' })
     assert.equal((await pool.query('SELECT payload FROM coordinator_events WHERE id=$1', [receipt.eventId])).rows[0].payload.profileId, 'default')
     const profileId = await requestedAgentProfile(pool, owner, receipt.eventId, review.id)
@@ -500,7 +502,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
       import('../db'), import('../coordinator-submission'), import('./store'), import('./dispatch'), import('../agent-runs'), import('../model-order'),
     ])
     const createFactoryDispatch = resourceBoundDispatchConstructor(rawDispatch)
-    const botId = await seedBot(pool, scope.workspaceId, scope.ownerId), repoId = randomUUID()
+    const botId = await seedBoundBot(pool, scope.workspaceId, scope.ownerId), repoId = randomUUID()
     const repository = normalizeRepository(`https://github.com/synthetic/default-task-${randomUUID()}.git`)
     await pool.query(`INSERT INTO device_repos(id,"userId","deviceId","repoPath","remoteUrl","baseBranch") VALUES ($1,$2,$3,$4,$5,'main')`, [repoId, scope.ownerId, deviceId, repository.key, repository.remoteUrl])
     const [{ factoryCheckGates }, { factoryCheckIndependent }] = await Promise.all([import('./checks'), import('./check-independence')])
@@ -945,9 +947,10 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     await assert.rejects(profiles.assertProfileSelection(pool, scope, { ...frozen, effort: 'max' }), { code: 'agentProfileSelectionInvalid' })
     await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [source.connectionId])
     await assert.rejects(profiles.assertProfileSelection(pool, scope, frozen), { code: 'agentProfileModelUnavailable' })
-    // A new dispatch of the same Profile takes the task's next runnable source.
-    const next = await profiles.resolveAgentProfileDispatch(pool, scope, { issueId, profileId: ui.id, location: 'local' })
-    if (next.target.kind === 'none') assert.fail('another source can run')
+    // Single-Agent dispatch never silently falls back to another Agent (#4074); an explicit Codex dispatch still runs the same Profile.
+    await assert.rejects(profiles.resolveAgentProfileDispatch(pool, scope, { issueId, profileId: ui.id, location: 'local' }), { code: 'agentProfileModelUnavailable' })
+    const next = await profiles.resolveAgentProfileDispatch(pool, scope, { issueId, profileId: ui.id, location: 'local', asked: { harness: 'codex' } })
+    if (next.target.kind === 'none') assert.fail('another Agent explicitly selected can run')
     assert.notDeepEqual(next.target.entry.source, source)
     await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [source.connectionId])
     await pool.query('UPDATE devices SET enabled=false WHERE id=$1', [deviceId])
@@ -967,7 +970,7 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     ])
     const createFactoryDispatch = resourceBoundDispatchConstructor(rawDispatch)
     const who = await person(`watchdog-profile-${mode}`)
-    const botId = mode === 'botless' ? null : await seedBot(pool, who.workspaceId, who.ownerId)
+    const botId = mode === 'botless' ? null : await seedBoundBot(pool, who.workspaceId, who.ownerId)
     if (mode === 'botless') {
       const personal = await seedPersonalWorkspace(pool, who.ownerId); workspaces.push(personal)
       await pool.query('UPDATE mikka_workspaces SET "createdAt"=\'2000-01-01\' WHERE id=$1', [personal])
@@ -1124,10 +1127,9 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     const inherited = await profiles.resolveAgentProfileDispatch(pool, who, { issueId: issue, profileId: inherit.id, location: 'local' })
     assert.equal(inherited.agentProfile!.targetEntry.harness, 'codex')
     assert.equal(inherited.agentProfile!.targetEntry.model, 'gpt-6-luna')
-    // Its Agent's list empty of runnable models (Codex quota used): the other Agent's list is the fallback.
+    // Its Agent's list empty of runnable models (Codex quota used): never silently falls back to another Agent (decision 2026-11-17-1800, #4074).
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [ownCodex, JSON.stringify(quota('codex', 1))])
-    const fallback = await profiles.resolveAgentProfileDispatch(pool, who, { issueId: issue, profileId: inherit.id, location: 'local' })
-    assert.equal(fallback.agentProfile!.targetEntry.harness, 'claude_code')
+    await assert.rejects(profiles.resolveAgentProfileDispatch(pool, who, { issueId: issue, profileId: inherit.id, location: 'local' }), { code: 'agentProfileModelUnavailable' })
     // A task that names Codex never takes Claude Code's list, even with Codex out of quota.
     await assert.rejects(profiles.resolveAgentProfileDispatch(pool, who, { issueId: issue, profileId: inherit.id, location: 'local', asked: { harness: 'codex' } }), { code: 'agentProfileModelUnavailable' })
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [ownCodex, JSON.stringify(quota('codex'))])

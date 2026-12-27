@@ -189,8 +189,11 @@ test('rejects an incomplete delivery scan without posting redeliveries', async (
   assert.equal(pages, 2)
 })
 
-test('official Cloud preserves partial failures and unconfigured results from the private broker', async t => {
+test('official Cloud distinguishes saved progress from completed scans, failed attempts and missing configuration', async t => {
   for (const [status, summary] of [
+    [202, { configured: true, scanned: 1, complete: false }],
+    [202, { configured: true, scanned: 10_000, complete: false }],
+    [200, { configured: true, scanned: 10_000, failed: 27, redelivered: 25, errors: 0 }],
     [502, { configured: true, scanned: 17, failed: 3, redelivered: 2, errors: 1 }],
     [503, { configured: false, scanned: 0, failed: 0, redelivered: 0, errors: 0 }],
   ] as const) {
@@ -203,11 +206,19 @@ test('official Cloud preserves partial failures and unconfigured results from th
 
 test('official Cloud rejects malformed, contradictory, oversized and unsuccessful broker responses', async t => {
   const summary = { configured: true, scanned: 17, failed: 3, redelivered: 2, errors: 1 }
+  const progress = { configured: true, scanned: 10, complete: false }
   for (const [status, body] of [
+    [200, JSON.stringify(progress)], [502, JSON.stringify(progress)], [503, JSON.stringify(progress)],
+    [202, JSON.stringify(summary)], [202, JSON.stringify({ ...progress, complete: true })],
+    [202, JSON.stringify({ ...progress, configured: false })], [202, JSON.stringify({ ...progress, failed: 0 })],
+    ...[0, -1, 1.5, '1', 10_001].map(scanned => [202, JSON.stringify({ ...progress, scanned })] as const),
     [502, '{}'], [503, JSON.stringify({ error: 'temporarily_unavailable', code: 'cloud_unavailable' })],
     [200, JSON.stringify(summary)], [503, JSON.stringify(summary)],
     [502, JSON.stringify({ ...summary, errors: 0 })], [502, JSON.stringify({ ...summary, errors: -1 })],
-    [502, JSON.stringify({ ...summary, scanned: 10_001 })], [502, JSON.stringify({ ...summary, failed: 2 })],
+    [502, JSON.stringify({ ...summary, scanned: 10_001 })],
+    [502, JSON.stringify({ ...summary, scanned: 2 })], [502, JSON.stringify({ ...summary, failed: 2 })],
+    [200, JSON.stringify({ configured: true, scanned: 100, failed: 26, redelivered: 26, errors: 0 })],
+    [503, JSON.stringify({ configured: false, scanned: 1, failed: 0, redelivered: 0, errors: 0 })],
     [502, JSON.stringify({ ...summary, extra: 'synthetic-private-detail' })],
     [502, '[' + ' '.repeat(1024) + ']'], [404, 'unavailable'],
   ] as const) {

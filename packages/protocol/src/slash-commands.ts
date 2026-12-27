@@ -29,6 +29,18 @@ export const availableCommandSchema = z.object({
 })
 export type AvailableCommand = z.infer<typeof availableCommandSchema>
 
+export function isNativeThreadPlanHarness(harness: unknown): harness is 'codex' | 'claude_code' {
+  return harness === 'codex' || harness === 'claude_code'
+}
+
+export function isThreadPlanCommand(command: AvailableCommand): boolean {
+  return command.name === 'plan' && (command._meta.source === 'codex' || command._meta.source === 'mikka')
+}
+
+export function isNativeClaudeGoalCommand(command: AvailableCommand | undefined): boolean {
+  return command?._meta.source === 'claude-code' && command.name.toLowerCase() === 'goal'
+}
+
 export const availableCommandsChunkDataSchema = z.object({
   harness: z.enum(['claude_code', 'codex', 'eve', 'mock']),
   commands: z.array(availableCommandSchema).max(500),
@@ -36,7 +48,19 @@ export const availableCommandsChunkDataSchema = z.object({
 })
 export type AvailableCommandsChunkData = z.infer<typeof availableCommandsChunkDataSchema>
 
+export const githubThreadEventSchema = z.object({
+  kind: z.literal('github_event'),
+  id: z.string().min(1).max(256),
+  pullNumber: z.number().int().positive(),
+  pullUrl: z.url(),
+  headSha: z.string().regex(/^[a-f0-9]{40}$/),
+  event: z.enum(['ci_completed', 'ci_failed', 'review', 'conflict', 'merged', 'closed']),
+  occurredAt: z.iso.datetime(),
+})
+export type GitHubThreadEvent = z.infer<typeof githubThreadEventSchema>
+
 export const systemEventDataSchema = z.discriminatedUnion('kind', [
+  githubThreadEventSchema,
   z.object({
     kind: z.literal('local_command_output'),
     text: z.string().max(50_000),
@@ -60,8 +84,8 @@ export const systemEventDataSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('command_blocked'),
     command: z.string().min(1).max(160),
-    originalText: z.string().max(10_000),
-    validCommands: z.array(z.string().max(160)).max(100),
+    originalText: z.string().min(1).max(10_000),
+    validCommands: z.array(z.string().min(1).max(160)).max(500),
     reason: z.enum(['dangerous_passthrough', 'terminal_only', 'host_owned']),
   }),
   z.object({
@@ -162,6 +186,11 @@ export function parseLeadingSlashCommand(text: string): { name: string; args: st
     name: match[1]!,
     args: (match[2] ?? '').trim(),
   }
+}
+
+export function isClaudeGoalControl(harness: string | null | undefined, control: { kind: string; name?: string; args?: string } | undefined): control is { kind: 'slash'; name: string; args?: string } {
+  return harness === 'claude_code' && control?.kind === 'slash' &&
+    typeof control.name === 'string' && normalizeCommandName(control.name).toLowerCase() === 'goal'
 }
 
 export type BlockedCommandCheck =
@@ -332,10 +361,19 @@ export const CODEX_CURATED_COMMANDS: readonly AvailableCommand[] = [
 
 export function normalizeCodexCommands(
   skills?: readonly { name: string; description?: string }[],
+  supportsPlan = false,
 ): AvailableCommand[] {
   const byKey = new Map<string, AvailableCommand>()
   for (const cmd of CODEX_CURATED_COMMANDS) {
     byKey.set(cmd.name.toLowerCase(), { ...cmd, _meta: { ...cmd._meta } })
+  }
+  if (supportsPlan) {
+    byKey.set('plan', {
+      name: 'plan',
+      description: 'Plan the work',
+      input: { hint: '<task>' },
+      _meta: { source: 'codex' },
+    })
   }
   for (const skill of skills ?? []) {
     const cleaned = normalizeCommandName(skill.name)
@@ -357,39 +395,6 @@ export const EVE_AVAILABLE_COMMANDS: readonly AvailableCommand[] = [
   {
     name: 'compact',
     description: 'Compact conversation context',
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'clear',
-    description: 'Clear conversation history',
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'schedules',
-    description: 'Inspect or manage schedules',
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'memory',
-    description: 'Inspect or update memory',
-    input: { hint: '[instructions]' },
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'subagents',
-    description: 'List or inspect subagents',
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'web-search',
-    description: 'Search the web',
-    input: { hint: '<query>' },
-    _meta: { source: 'eve' },
-  },
-  {
-    name: 'dispatch',
-    description: 'Dispatch a task to a worker',
-    input: { hint: '<task>' },
     _meta: { source: 'eve' },
   },
 ]
@@ -417,19 +422,40 @@ export function normalizeEveCommands(
 
 // --- Mikka host commands -----------------------------------------------------
 
+export interface HostCommandModelCapabilities {
+  efforts?: readonly string[]
+  speedModes?: readonly ('fast' | 'ultrafast')[]
+  pro?: boolean
+}
+
 export interface HostCommandOptions {
-  /** Include coding-thread controls like `/changes`, `/task`, `/machine`, `/fork`, `/side`. */
+  /** Include coding-thread controls like `/machine`, `/tags`, `/folder`, `/fork`, `/fork-summary`, `/side`. */
   threadSurface?: 'coding' | 'bot'
-  /** Whether `/stop` is currently relevant. */
+  /** Whether `/stop` is currently relevant. Emitted only when explicitly `true`. */
   canStop?: boolean
-  /** Whether a linked task exists for `/task`. */
+  /** The Bot composer can submit a dedicated, queued Plan request. */
+  botPlan?: boolean
+  /** The installed Eve service can start a Goal in this Bot's chat. */
+  botGoal?: boolean
+  /** @deprecated Retained for caller compatibility; `/task` is no longer advertised in the `/` menu. */
   hasTask?: boolean
+  /**
+   * Active model+route capabilities. Model control commands (`/reasoning`, `/fast`,
+   * `/ultrafast`, `/pro`) fail closed when omitted or `null`, and are emitted only
+   * when explicitly supported by the active model and route.
+   */
+  modelCapabilities?: HostCommandModelCapabilities | null
 }
 
 export function mikkaHostCommands(options: HostCommandOptions = {}): AvailableCommand[] {
   const surface = options.threadSurface ?? 'coding'
+  const caps = options.modelCapabilities ?? null
   const base: AvailableCommand[] = [
-    { name: 'new', description: 'Start a new thread', _meta: { source: 'mikka' } },
+    {
+      name: 'new',
+      description: 'Start a new thread',
+      _meta: { source: 'mikka', aliases: ['clear'] },
+    },
   ]
   if (surface === 'coding') {
     base.push(
@@ -443,32 +469,43 @@ export function mikkaHostCommands(options: HostCommandOptions = {}): AvailableCo
       },
     )
   }
-  if (options.canStop !== false) {
+  if (options.canStop === true) {
     base.push({ name: 'stop', description: 'Stop the active run', _meta: { source: 'mikka' } })
   }
-  base.push(
-    { name: 'model', description: 'Switch model', _meta: { source: 'mikka' } },
-    {
+  base.push({
+    name: 'model',
+    description: 'Switch model',
+    _meta: { source: 'mikka', aliases: ['models'] },
+  })
+  if (surface === 'bot' && options.botPlan === true) {
+    base.push({ name: 'plan', description: 'Plan the work', input: { hint: '<task>' }, _meta: { source: 'mikka' } })
+  }
+  if (surface === 'bot' && options.botGoal === true) {
+    base.push({ name: 'goal', description: 'Goal', input: { hint: '<objective>' }, _meta: { source: 'mikka' } })
+  }
+  if ((caps?.efforts?.length ?? 0) > 0) {
+    base.push({
       name: 'reasoning',
       description: 'Adjust reasoning effort',
       _meta: { source: 'mikka', aliases: ['effort'] },
-    },
-    { name: 'fast', description: 'Toggle Fast mode', _meta: { source: 'mikka' } },
-    { name: 'ultrafast', description: 'Toggle Ultrafast mode', _meta: { source: 'mikka' } },
-    { name: 'pro', description: 'Toggle Pro mode', _meta: { source: 'mikka' } },
-  )
+    })
+  }
+  if (caps?.speedModes?.includes('fast') === true) {
+    base.push({ name: 'fast', description: 'Toggle Fast mode', _meta: { source: 'mikka' } })
+  }
+  if (caps?.speedModes?.includes('ultrafast') === true) {
+    base.push({ name: 'ultrafast', description: 'Toggle Ultrafast mode', _meta: { source: 'mikka' } })
+  }
+  if (caps?.pro === true) {
+    base.push({ name: 'pro', description: 'Toggle Pro mode', _meta: { source: 'mikka' } })
+  }
   if (surface === 'coding') {
     base.push(
       { name: 'machine', description: 'Select machine size for next run', _meta: { source: 'mikka' } },
       { name: 'tags', description: 'Manage thread tags', _meta: { source: 'mikka' } },
       { name: 'folder', description: 'Move thread to a folder', _meta: { source: 'mikka' } },
-      { name: 'changes', description: 'Open changed files', _meta: { source: 'mikka' } },
     )
-    if (options.hasTask) {
-      base.push({ name: 'task', description: 'Open linked task', _meta: { source: 'mikka' } })
-    }
   }
-  base.push({ name: 'help', description: 'Show available commands', _meta: { source: 'mikka' } })
   return base
 }
 

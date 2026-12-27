@@ -14,13 +14,65 @@ const required = process.env.REQUIRE_DB === '1'
 const enabled = disposableDatabase()
 if (required && !enabled) throw new Error('Issue list DB test requires a loopback *_e2e database')
 
+test('the task list projects the current viewer’s editing and deletion capabilities', { skip: !enabled }, async () => {
+  const { pool } = await import('../lib/db')
+  const { actAs } = await import('../lib/acting-user')
+  const { moveIssue, pollIssue, pollIssues } = await import('../app/actions/issues')
+  const { setIssueDeleted } = await import('../app/actions/issue-operations')
+  const { seedIssue, seedUser } = await import('./support/workspace-admin-db')
+  const owner = await seedUser(pool, 'board-owner')
+  const editor = await seedUser(pool, 'board-editor')
+  const reader = await seedUser(pool, 'board-reader')
+  const workspace = await seedFixtureWorkspace(pool, owner, 'team')
+  await pool.query(`insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status)
+    select $1,id,name,email,'member','active' from "user" where id = any($2::text[])`, [workspace, [editor, reader]])
+  const id = await seedIssue(pool, owner, workspace, { registered: true })
+  await pool.query("update resource_access_policies set visibility='private' where kind='task' and id=$1", [id])
+  await pool.query(`insert into resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+    values ('task',$1,'account',$2,array['canReadContent','canSteer']),
+           ('task',$1,'account',$3,array['canReadContent'])`, [id, editor, reader])
+  const as = <T>(user: string, work: () => Promise<T>) => withActivitySession(user, () => actAs(user, work), workspace) as Promise<T>
+  const read = (user: string) => as(user, () => pollIssues())
+  const row = (snapshot: Awaited<ReturnType<typeof pollIssues>>) => {
+    const task = snapshot.items?.find(item => item.id === id)
+    assert.ok(task, 'the authorized viewer can see the task row')
+    return task
+  }
+
+  const readerView = row(await read(reader))
+  const editorSnapshot = await read(editor)
+  const editorView = row(editorSnapshot)
+  const ownerView = row(await read(owner))
+  const detail = await as(reader, () => pollIssue(id))
+  assert.ok('issue' in detail && detail.issue)
+  assert.equal(detail.issue.canSteer, false)
+  const moved = await as(reader, () => moveIssue({ id, status: 'done', revision: readerView.revision }))
+  const deleted = await as(reader, () => setIssueDeleted({ id, revision: readerView.revision }))
+  assert.ok(moved.error)
+  assert.equal(deleted.error, 'issueOwnerOnly')
+  assert.equal(row(await read(owner)).revision, ownerView.revision)
+  assert.equal(readerView.canSteer, false)
+  assert.equal(readerView.canDelete, false)
+  assert.equal(editorView.canSteer, true)
+  assert.equal(editorView.canDelete, false)
+  assert.equal(ownerView.canSteer, true)
+  assert.equal(ownerView.canDelete, true)
+
+  await pool.query(`update resource_access_grants set capabilities=array['canReadContent']
+    where "resourceKind"='task' and "resourceId"=$1 and "subjectId"=$2`, [id, editor])
+  const delta = await as(editor, () => pollIssues(editorSnapshot.version, editorSnapshot.positions))
+  assert.equal(delta.delta, true)
+  assert.deepEqual(delta.items?.map(item => item.id), [id])
+  assert.equal(row(delta).canSteer, false)
+  assert.equal(row(delta).revision, editorView.revision)
+})
+
 test('the task list and a task\'s relations read metadata and checklist counts, not every body', { skip: !enabled }, async t => {
   const { pool } = await import('../lib/db')
   const { actAs } = await import('../lib/acting-user')
   const { saveIssue, listIssues, pollIssues } = await import('../app/actions/issues')
   const { listIssueConnections, updateIssueRelation } = await import('../app/actions/issue-operations')
   const { updateIssueMetadata } = await import('../app/actions/issue-metadata')
-  const { issueChecklist } = await import('../lib/issue-checklist')
   const owner = `issue-list-${randomUUID()}`
   const peer = `issue-list-peer-${randomUUID()}`
   const workspaceId = randomUUID(), personalWorkspace = randomUUID(), teamId = randomUUID(), requestId = randomUUID()
@@ -48,8 +100,7 @@ test('the task list and a task\'s relations read metadata and checklist counts, 
     await read(() => listIssues())
     const list = await measured(() => read(() => listIssues()))
     assert.equal(list.value.length, 30)
-    const expected = issueChecklist(content(0))
-    assert.deepEqual(expected, { total: 3, checked: 2, percentage: 67 })
+    const expected = { total: 3, checked: 2, percentage: 67 }
     for (const row of list.value) assert.deepEqual(row.checklist, expected)
     assert.equal(list.value.find(row => row.id === ids[0])?.metadata.estimate, 5)
     assert.equal('content' in list.value[0], false)
@@ -283,21 +334,23 @@ test('workspace task polls keep permission reads bounded and recheck the next re
     assert.ok(!('unchanged' in corrected), 'a concurrent relation edit is not acknowledged unseen')
     assert.equal(corrected.items?.find(row => row.id === firstWorkspace[2])?.teamId, teams[1])
 
-    // Identifier metadata keeps the same ACL and ordered page boundary even
-    // when a workspace has more than one 128-link page.
+    // Grouping reads preserve all authorized links and the persisted aliases.
     const { issueTeamScope } = await import('../lib/issue-team-access')
+    const { accessibleTeamScopes } = await import('../lib/team-access')
     const extraIds = Array.from({ length: 70 }, () => randomUUID())
     ids.push(...extraIds)
     await pool.query('insert into issues(id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") select id,$2,$3,$4,$5,$6,$7,$8,\'bound\' from unnest($1::uuid[]) id',
       [extraIds, owner, 'Paging fixture', content, 'todo', 'normal', 'workspace', workspaces[0]])
     await pool.query('insert into mikka_team_issues("issueId","teamId","workspaceId","userId") select id,$2,$3,$4 from unnest($1::uuid[]) id',
       [extraIds, teams[0], workspaces[0], owner])
-    const plainLinks = await issueTeamScope(peer)
-    const numberedLinks = await issueTeamScope(peer, [], { withTaskNumbers: true })
-    assert.equal(numberedLinks.length, 150)
-    assert.deepEqual(numberedLinks.map(({ key: _key, number: _number, ...link }) => link), plainLinks,
-      'number metadata preserves every authorized link and its ordering across pages')
-    assert.ok(numberedLinks.every(link => /^EG[012]$/.test(link.key ?? '') && Number.isSafeInteger(link.number) && link.number! > 0))
+    const scopes = (await accessibleTeamScopes(peer)).filter(scope => teams.slice(0, 4).includes(scope.id))
+    assert.deepEqual(scopes.map(scope => scope.id).sort(), teams.slice(0, 3).sort())
+    const aliases = (await pool.query('select l."issueId", l."teamId", t.identifier, l.number from mikka_team_issues l join mikka_teams t on t.id=l."teamId" where l."teamId"=any($1::uuid[]) order by l."issueId"', [teams.slice(0, 3)])).rows
+    assert.equal(aliases.length, 150)
+    assert.ok(aliases.every(link => /^EG[012]$/.test(link.identifier) && Number.isSafeInteger(Number(link.number)) && Number(link.number) > 0))
+    for (const scope of scopes) {
+      assert.deepEqual(await issueTeamScope(scope), aliases.filter(link => link.teamId === scope.id).map(link => link.issueId))
+    }
     await pool.query('delete from mikka_team_issues where "issueId"=any($1::uuid[])', [extraIds])
     await pool.query('delete from issues where id=any($1::uuid[])', [extraIds])
 

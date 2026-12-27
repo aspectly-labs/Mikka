@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One bounded normal-owner production API proof. It runs no daemon service,
 // agents, model calls, cloud machines or SQL. Credentials never enter reports.
-import { readRendererActions } from '../../lib/renderer-actions.mjs'
+import { publishedActions, readRendererActions } from '@mikka/protocol/renderer-actions'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -9,10 +9,9 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { encode, decode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
 import { responseCookieJar } from '../acceptance/read-cache-production.mjs'
-import { publishedActions } from '../acceptance/read-action-transport.mjs'
 import { assertCurrentMain, waitForWebDeployment } from '../release/web-deploy.mjs'
 import { DeployedTargetError, deployedTargetGuard, assertDeployedTarget, publicTargetFailure } from '../acceptance/deployed-target.mjs'
-import { TeamWorkspaceError, selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceSwitchRequest, publicTeamWorkspaceFailure } from '../acceptance/team-workspace.mjs'
+import { TeamWorkspaceError, selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceRpc, publicTeamWorkspaceFailure } from '../acceptance/team-workspace.mjs'
 import { CORE_MODE, CoreProductionError, coreProductionGuard, assertCoreProductionTarget, coreTargetFailure } from '../acceptance/self-hosted-production-target.mjs'
 import { CORE_RPC_ACTIONS, CoreProbeError, readCoreCapabilities, coreLiveSocket, coreDeviceSocket } from '../acceptance/self-hosted-production-probes.mjs'
 import { recoverCoreCleanup } from './production-mobile-daemon-recovery.mjs'
@@ -111,8 +110,8 @@ export function newEnrollmentCredential(before, after) {
 
 async function repositoryClient() {
   const [{ HttpServerLink, SessionRejectedError }, { DAEMON_VERSION }, { DAEMON_PROTOCOL_VERSION }] =
-    await Promise.all([import('../../packages/daemon/src/server-link-http.ts'),
-      import('../../packages/daemon/src/paths.ts'), import('../../packages/protocol/src/daemon.ts')])
+    await Promise.all([import('@mikka/daemon/http-link'),
+      import('@mikka/daemon/paths'), import('@mikka/protocol/daemon')])
   check(/^\d+\.\d+\.\d+$/.test(DAEMON_VERSION) && Number.isSafeInteger(DAEMON_PROTOCOL_VERSION),
     'client_contract_unavailable')
   return { version: DAEMON_VERSION, protocolVersion: DAEMON_PROTOCOL_VERSION,
@@ -385,7 +384,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     Object.assign(report, await selectTeamWorkspace({ ownerId, json: async (path, body) => {
       check(body === undefined
         ? isTeamWorkspaceReadPath(path) || path === BASE + '/api/auth/get-session'
-        : path === BASE + '/api/rpc' && isTeamWorkspaceSwitchRequest(body), 'request_rejected')
+        : path === BASE + '/api/rpc' && isTeamWorkspaceRpc(body), 'request_rejected')
       const response = await owner(path.slice(BASE.length), body === undefined ? 'GET' : 'POST', body)
       check(response.status === 200, 'response_invalid')
       if (path === BASE + '/api/workspace') { teamWorkspaceId = response.body?.workspace?.id; teamRole = response.body?.role }

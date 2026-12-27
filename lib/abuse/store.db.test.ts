@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
+import { setTimeout as delay } from 'node:timers/promises'
 import { Pool } from 'pg'
 import { hostedBillingScope } from './context'
 import { HostedUsageStore } from './store'
@@ -38,6 +39,7 @@ test('hosted controls on isolated PostgreSQL', { skip: !url }, async (t) => {
     CREATE TABLE mikka_workspaces(id uuid primary key,"userId" text, "requireTwoFactor" boolean, "twoFactorRequiredAt" timestamptz);
     CREATE TABLE bots (id uuid primary key,"workspaceId" uuid);
     CREATE TABLE coordinator_events (id uuid primary key,"botId" uuid,kind text,payload jsonb)`)
+  await pool.query(readFileSync(new URL('../../tests/fixtures/ledger-thread-schema.sql', import.meta.url), 'utf8'))
   const old = randomUUID()
   await pool.query('INSERT INTO mikka_workspaces VALUES ($1)', [old])
   await pool.query(
@@ -93,6 +95,38 @@ test('hosted controls on isolated PostgreSQL', { skip: !url }, async (t) => {
   await pool.query(byokWebSearchMigration)
   await pool.query(byokWebSearchMigration)
   await pool.query(`ALTER TABLE hosted_usage ADD COLUMN IF NOT EXISTS "purchasedAllocations" jsonb NOT NULL DEFAULT '{}'::jsonb CHECK (jsonb_typeof("purchasedAllocations") = 'object')`)
+  await t.test('bounds admission lock wait, rolls back the hold, and releases the quota and connection', async () => {
+    const writer = new Pool({ connectionString: url, max: 1, options: `-c search_path=${schema}` })
+    const holder = await pool.connect()
+    const workspaceId = randomUUID()
+    const usageId = randomUUID()
+    const watchdog = new AbortController()
+    let closes = 0
+    const usage = new HostedUsageStore(writer, { quota: async () => ({
+      limit: 4,
+      async close() { closes++ },
+    }) })
+    try {
+      await writer.query('SET lock_timeout=0; SET statement_timeout=0')
+      await pool.query("INSERT INTO workspace_credit_grants VALUES ($1,$2,100,'purchased')", [randomUUID(), workspaceId])
+      await holder.query('BEGIN')
+      await holder.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`hosted:${workspaceId}`])
+      const rejected = assert.rejects(usage.reserve(workspaceId, 'fixture/model', usageId), { code: '55P03' })
+      await Promise.race([rejected, delay(8_000, undefined, { signal: watchdog.signal }).then(() => {
+        assert.fail('Billing admission was still waiting for its advisory lock after 8 seconds')
+      })])
+      assert.equal(closes, 1)
+      assert.equal((await pool.query('SELECT id FROM hosted_usage WHERE id=$1', [usageId])).rowCount, 0)
+      assert.deepEqual((await writer.query("SELECT current_setting('lock_timeout') AS lock, current_setting('statement_timeout') AS statement")).rows,
+        [{ lock: '0', statement: '0' }])
+    } finally {
+      watchdog.abort()
+      try { await holder.query('ROLLBACK') } finally {
+        holder.release()
+        await writer.end()
+      }
+    }
+  })
   await t.test('prepaid machine reservations settle exactly once and require the full paid balance', async () => {
     const workspaceId = randomUUID()
     const usageId = `machine:e2b:${randomUUID()}:0`
@@ -773,5 +807,78 @@ test('hosted controls on isolated PostgreSQL', { skip: !url }, async (t) => {
       { state: 'failed', c: 0, p: 0, alloc: {} },
     )
     assert.equal((await store.balance(workspaceId)).purchased, 30_000)
+  })
+  await t.test('paid reserve, settle, and measured machine settlement do not block on hosted-free-budget or other workspaces; free-only reserve still serializes on hosted-free-budget', async () => {
+    const paidA = randomUUID()
+    const paidC = randomUUID()
+    const freeOnlyB = randomUUID()
+    await pool.query('INSERT INTO mikka_workspaces VALUES ($1),($2),($3)', [paidA, paidC, freeOnlyB])
+    await pool.query(
+      "INSERT INTO workspace_credit_grants VALUES ($1,$2,100,'purchased'),($3,$4,100,'purchased')",
+      [randomUUID(), paidA, randomUUID(), paidC],
+    )
+    await store.verify(freeOnlyB, 'cus_free_only', `card_${freeOnlyB}`)
+    await pool.query('INSERT INTO hosted_allowances ("workspaceId",remaining) VALUES ($1,500000)', [freeOnlyB])
+
+    const freeBudgetHolder = await pool.connect()
+    const paidAHolder = await pool.connect()
+    const freeOnlyWriter = new Pool({ connectionString: url, max: 1, options: `-c search_path=${schema}` })
+    const freeOnlyStore = new HostedUsageStore(freeOnlyWriter)
+    const watchdog = new AbortController()
+    try {
+      await freeBudgetHolder.query('BEGIN')
+      await freeBudgetHolder.query("SELECT pg_advisory_xact_lock(hashtextextended('hosted-free-budget',0))")
+
+      // Paid workspace reserve & settle proceed without waiting on hosted-free-budget.
+      const callA = randomUUID()
+      await store.reserve(paidA, 'fixture/model', callA)
+      await store.settle(callA, 10_000, 10, 5)
+      assert.equal((await store.balance(paidA)).purchased, 990_000)
+
+      // Prepaid E2B and measured Cloudflare machine settlement also bypass hosted-free-budget.
+      const prepaidCall = `machine:e2b:${randomUUID()}:0`
+      await store.reserve(paidA, 'machine/e2b-medium', prepaidCall, {}, 20_000, true)
+      assert.equal((await store.balance(paidA)).purchased, 970_000)
+
+      const measuredCall = `machine:${randomUUID()}:${randomUUID()}:0`
+      await store.reserve(paidA, 'machine/cloudflare-standard-3', measuredCall, {}, 30_000, { machineMeter: { source: 'cloudflare_cgroup_list' } })
+      await store.settleMeasuredMachine(measuredCall, 15_000, { activeVcpuMs: 12 })
+      assert.equal((await store.balance(paidA)).purchased, 955_000)
+
+      // Free-only workspace still serializes on hosted-free-budget and hits admission lock_timeout.
+      const rejected = assert.rejects(freeOnlyStore.reserve(freeOnlyB, 'fixture/model', randomUUID()), { code: '55P03' })
+      await Promise.race([rejected, delay(8_000, undefined, { signal: watchdog.signal }).then(() => {
+        assert.fail('Free-only admission did not time out on held hosted-free-budget lock')
+      })])
+
+      // Holding paidA's workspace lock does not block an unrelated paid workspace paidC.
+      await paidAHolder.query('BEGIN')
+      await paidAHolder.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`hosted:${paidA}`])
+      const callC = randomUUID()
+      await store.reserve(paidC, 'fixture/model', callC)
+      await store.settle(callC, 25_000, 5, 5)
+      assert.equal((await store.balance(paidC)).purchased, 975_000)
+      await paidAHolder.query('ROLLBACK')
+
+      // Once hosted-free-budget is released, free-only admission succeeds.
+      await freeBudgetHolder.query('ROLLBACK')
+      const callB = randomUUID()
+      await freeOnlyStore.reserve(freeOnlyB, 'fixture/model', callB)
+      await freeOnlyStore.settle(callB, 5_000)
+      assert.equal((await store.balance(freeOnlyB)).free, 495_000)
+    } finally {
+      watchdog.abort()
+      try {
+        await paidAHolder.query('ROLLBACK')
+      } finally {
+        paidAHolder.release()
+        try {
+          await freeBudgetHolder.query('ROLLBACK')
+        } finally {
+          freeBudgetHolder.release()
+          await freeOnlyWriter.end()
+        }
+      }
+    }
   })
 })

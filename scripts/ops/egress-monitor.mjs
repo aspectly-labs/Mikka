@@ -10,17 +10,26 @@ export const WINDOW_MS = 15 * 60_000
 export const MONTHLY_BUDGET_BYTES = 500_000_000_000
 // A day's share of the month's allowance.
 export const DAILY_BUDGET_BYTES = Math.round(MONTHLY_BUDGET_BYTES / 30)
+const MAX_PROVIDER_LAG_MS = 3 * 3_600_000
 const iso = n => new Date(n).toISOString()
 const fail = code => { throw Error(code) }
 const safeError = e => /^[a-z_]+$/.test(e?.message) ? e.message : 'collection_failed'
 
 /** Provider totals and sampled JSON sizes are different measurements; never add them together. */
-export function neonUsage(raw, now = Date.now()) {
+export function neonUsage(raw, now = Date.now(), { allowBillingRollover = false } = {}) {
   const project = raw?.projects?.find(p => p.project_id === NEON_PROJECT)
   // The request filters to one project. Neon's cursor marks the last returned
   // item even on the final page; its presence does not mean more data exists.
   if (!project || raw.projects.length !== 1) fail('neon_usage_incomplete')
-  const periods = project.periods.filter(p => Date.parse(p.period_start) <= now && (!p.period_end || Date.parse(p.period_end) > now))
+  const dayStart = new Date(now).setUTCHours(0, 0, 0, 0)
+  let periods = project.periods.filter(p => Date.parse(p.period_start) <= now && (!p.period_end || Date.parse(p.period_end) > now))
+  const billingPeriodPending = allowBillingRollover && now - dayStart <= MAX_PROVIDER_LAG_MS &&
+    (periods.length === 0 || (periods.length === 1 && Date.parse(periods[0].period_start) === dayStart && periods[0].consumption?.length === 0))
+  if (billingPeriodPending) {
+    // During provider lag at midnight the last reported hour may still belong
+    // to the closed period. Its usage establishes liveness only.
+    periods = project.periods.filter(p => Date.parse(p.period_end) === dayStart && Date.parse(p.period_start) < dayStart)
+  }
   if (periods.length !== 1) fail('neon_period_unavailable')
   const period = periods[0], buckets = new Map()
   for (const bucket of period.consumption) {
@@ -32,13 +41,15 @@ export function neonUsage(raw, now = Date.now()) {
   if (!buckets.size) fail('neon_usage_not_reported')
   const all = [...buckets.values()], latest = Math.max(...all.map(b => b.end))
   const latestHour = all.find(b => b.end === latest)
-  const dayStart = new Date(now).setUTCHours(0, 0, 0, 0)
+  if (billingPeriodPending && latest > dayStart) fail('neon_usage_invalid')
   return { periodStart: period.period_start, plan: period.period_plan,
-    periodBytes: all.reduce((n, b) => n + b.value, 0),
-    todayBytes: all.filter(b => b.start >= dayStart).reduce((n, b) => n + b.value, 0),
+    ...(billingPeriodPending ? { billingPeriodPending: true } : {
+      periodBytes: all.reduce((n, b) => n + b.value, 0),
+      todayBytes: all.filter(b => b.start >= dayStart).reduce((n, b) => n + b.value, 0),
+    }),
     latestBucketBytes: latestHour.value, reportedThrough: iso(latest),
     latestBucketStart: iso(latestHour.start), latestBucketEnd: iso(latestHour.end),
-    stale: now - latest > 3 * 3_600_000,
+    stale: now - latest > MAX_PROVIDER_LAG_MS,
     dailyBudgetBytes: DAILY_BUDGET_BYTES, monthlyBudgetBytes: MONTHLY_BUDGET_BYTES }
 }
 
@@ -97,25 +108,25 @@ export async function run({ neonToken, now = Date.now(), fetchImpl = fetch, prov
   }
   try {
     if (!neonToken) fail('neon_token_unavailable')
-    const usage = async (from, granularity) => {
-      const q = new URLSearchParams({org_id: NEON_ORG, project_ids: NEON_PROJECT, from: iso(from), to: iso(now), granularity, metrics: 'public_network_transfer_bytes'})
+    const usage = async (from, to, granularity) => {
+      const q = new URLSearchParams({org_id: NEON_ORG, project_ids: NEON_PROJECT, from: iso(from), to: iso(to), granularity, metrics: 'public_network_transfer_bytes'})
       const response = await fetchImpl(`https://console.neon.tech/api/v2/consumption_history/v2/projects?${q}`, {
         headers: {authorization: `Bearer ${neonToken}`}, redirect: 'error', signal: AbortSignal.timeout(15_000) })
       if (!response.ok) fail('neon_usage_unavailable')
       return response.json()
     }
-    const monthStart = new Date(now); monthStart.setUTCDate(1); monthStart.setUTCHours(0,0,0,0)
-    const [dailyRaw, hourlyRaw] = await Promise.all([usage(monthStart.getTime(), 'daily'), usage(now-24*3_600_000, 'hourly')])
-    const recent = neonUsage(hourlyRaw, now), dayStart = new Date(now).setUTCHours(0,0,0,0)
-    // Neon rounds daily `to` down to midnight: today is supplied by hourly
-    // buckets. An upgrade today legitimately has no completed daily buckets.
-    let completedDays = 0
-    if (Date.parse(recent.periodStart) < dayStart) {
-      const month = neonUsage(dailyRaw, now)
-      if (month.periodStart !== recent.periodStart) fail('neon_billing_period_changed')
-      completedDays = month.periodBytes
+    const recent = neonUsage(await usage(now - 24 * 3_600_000, now, 'hourly'), now, { allowBillingRollover: true })
+    const dayStart = new Date(now).setUTCHours(0, 0, 0, 0)
+    const periodDayStart = new Date(recent.periodStart).setUTCHours(0, 0, 0, 0)
+    let periodBytes = recent.todayBytes
+    // Neon's first daily bucket can start at midnight on a partial billing day.
+    // The hourly feed supplies today's bytes, so the daily range ends at midnight.
+    if (!recent.billingPeriodPending && periodDayStart < dayStart) {
+      const daily = neonUsage(await usage(periodDayStart, dayStart, 'daily'), now)
+      if (daily.periodStart !== recent.periodStart) fail('neon_billing_period_changed')
+      periodBytes = daily.periodBytes + recent.todayBytes
     }
-    report.neon = {...recent, periodBytes: completedDays + recent.todayBytes, latestHourBytes: recent.latestBucketBytes}
+    report.neon = { ...recent, periodBytes, latestHourBytes: recent.latestBucketBytes }
     if (report.neon.stale) report.reasons.push('neon_usage_stale')
   } catch(e) { report.reasons.push(safeError(e)) }
   report.status = report.reasons.length ? 'insufficient' : 'ok'
@@ -133,12 +144,16 @@ export async function publish(report, token, fetchImpl = fetch) {
     provider_healthy: report.neon && !report.neon.stale ? 1 : 0,
     ...(report.collectionScope === 'provider' ? {} : { samples: report.runtime?.samples ?? 0,
       sampled_bytes: report.runtime?.sampledBytes ?? 0, request_count: report.runtime?.requests.reduce((n,r)=>n+r.count,0) ?? 0 }),
-    ...(report.neon ? { period_bytes: report.neon.periodBytes, today_bytes: report.neon.todayBytes,
+    ...(report.neon ? {
       latest_hour_bytes: report.neon.latestHourBytes,
       // Capture time can lag the provider's hour; preserve the actual bucket.
       latest_hour_start: report.neon.latestBucketStart, latest_hour_end: report.neon.latestBucketEnd,
-      daily_budget_ratio: report.neon.todayBytes / DAILY_BUDGET_BYTES,
-      monthly_budget_ratio: report.neon.periodBytes / MONTHLY_BUDGET_BYTES } : {}) }
+      ...(report.neon.billingPeriodPending ? { billing_period_pending: 1 } : {
+        period_bytes: report.neon.periodBytes, today_bytes: report.neon.todayBytes,
+        daily_budget_ratio: report.neon.todayBytes / DAILY_BUDGET_BYTES,
+        monthly_budget_ratio: report.neon.periodBytes / MONTHLY_BUDGET_BYTES,
+      }),
+    } : {}) }
   const batch = [{event:'mikka_ops_snapshot',timestamp:report.observedAt,properties}]
   batch.push(...runtimeEvents(report))
   await sendBatch(batch, token, fetchImpl)

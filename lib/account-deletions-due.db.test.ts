@@ -12,13 +12,19 @@ const target = process.env.E2E_DATABASE_URL
 const valid = isE2eTarget(target) && target === process.env.MIKKA_DATABASE_URL && target === process.env.DATABASE_URL
 if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Account deletion due tests require matching isolated loopback _e2e URLs')
 
-const TABLES = ['account_deletion_guards', 'account_deletion_jobs', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments']
+const TABLES = ['account_deletion_guards', 'account_deletion_jobs', 'chat_attachments', 'chat_attachment_retirements', 'task_attachments', 'workspace_storage_uploads']
 
 test('account-deletion due times match what the sweeps select', { skip: !valid }, async t => {
   const schema = `account_deletions_due_${randomUUID().replaceAll('-', '')}`
   const admin = new Pool({ connectionString: target, max: 1 })
   await admin.query(`CREATE SCHEMA ${schema}`)
   for (const table of TABLES) await admin.query(`CREATE TABLE ${schema}.${table} (LIKE public.${table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  for (const signature of ['mikka_storage_attachment_backfill(integer)', 'mikka_storage_next_due()']) {
+    const { rows: [functionRow] } = await admin.query<{ definition: string }>(
+      'SELECT pg_get_functiondef($1::regprocedure) AS definition', [signature],
+    )
+    await admin.query(functionRow.definition.replace('FUNCTION public.', `FUNCTION ${schema}.`))
+  }
   const pool = new Pool({ connectionString: target, options: `-c search_path=${schema}`, max: 2 })
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
   const due = () => nextAccountDeletionsDue(pool)
@@ -33,6 +39,15 @@ test('account-deletion due times match what the sweeps select', { skip: !valid }
   await t.test('idle: nothing is due, so no timer runs', async () => {
     assert.equal(await due(), null)
   })
+
+  await t.test('the upload receipt deadline also arms the account timer', async () => {
+    const createdAt = new Date(Date.now() - 5_000)
+    await pool.query(`INSERT INTO workspace_storage_uploads (id,"workspaceId","sizeBytes","createdAt")
+      VALUES(1,$1,16,$2)`, [randomUUID(), createdAt])
+    assert.equal(await due(), createdAt.getTime() + 86_400_000)
+    await clear()
+  })
+
 
   await t.test('a requested deletion is due at once; a failed step or a sole admin an hour after the last try', async () => {
     const at = new Date(Date.now() - 5_000)

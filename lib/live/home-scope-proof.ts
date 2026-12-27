@@ -1,6 +1,6 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import { DEVICE_GATEWAY_TICKET_SECONDS } from '../device-gateway-ticket'
-import { LIVE_ID } from './events'
+import { DEVICE_GATEWAY_TICKET_SECONDS } from '@mikka/protocol/device-gateway'
+import { LIVE_ID } from '@mikka/protocol/live'
 import type { LiveScope } from './scope'
 
 /** A short-lived routing assertion from the live ticket's existing membership
@@ -36,8 +36,7 @@ export function readHomeScopeProof(token: string, ownerId: string, secret: strin
   if (!secret || token.length > MAX_BYTES || !/^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/.test(token)) return null
   const [encoded, supplied] = token.split('.')
   if (!timingSafeEqual(Buffer.from(signature(encoded, secret)), Buffer.from(supplied))) return null
-  try {
-    const valid = payload(JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')), now)
-    return valid?.ownerId === ownerId ? { ownerId, workspaceId: valid.workspaceId, expiresAt: valid.expiresAt } : null
-  } catch { return null }
+  const decoded: unknown = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'))
+  const valid = payload(decoded, now)
+  return valid?.ownerId === ownerId ? { ownerId, workspaceId: valid.workspaceId, expiresAt: valid.expiresAt } : null
 }

@@ -2,6 +2,7 @@ import { verifyGitHubSignature } from '@/lib/suggestions/github-webhook'
 import { dispatchVerifiedGitHubWebhook, readGitHubWebhookBody } from '@/lib/github/webhook-dispatch'
 import { relayOfficialGitHubWebhook } from '@/lib/github/official-cloud-relay'
 import { CloudServiceError } from '@/lib/cloud-services/errors'
+import { forwardGitHubSubscriptionWebhook } from '@/lib/github/eve-webhook'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 const noStore = { 'Cache-Control': 'no-store' }
@@ -27,7 +28,16 @@ export const POST = defineRoute<'webhook-signature', 'none', Record<string, stri
   },
   async ({ request, webhook: rawBody }) => {
     if (rawBody === undefined) return new Response('Invalid webhook.', { status: 401, headers: noStore })
-    const response = await dispatchVerifiedGitHubWebhook(request.headers.get('x-github-event'), rawBody, { defer: true, deliveryId: request.headers.get('x-github-delivery') })
+    const eve = forwardGitHubSubscriptionWebhook(request, rawBody)
+    if (eve) {
+      const delivered = await eve
+      await delivered.body?.cancel()
+      if (delivered.status === 400) return new Response('Invalid GitHub webhook.', { status: 400, headers: noStore })
+      if (!delivered.ok) return new Response('GitHub event delivery temporarily unavailable.', { status: 503, headers: noStore })
+    }
+    const response = await dispatchVerifiedGitHubWebhook(request.headers.get('x-github-event'), rawBody, {
+      defer: true, deliveryId: request.headers.get('x-github-delivery'), eveSubscribed: eve !== null,
+    })
     if (response.status >= 400) return response
     try {
       await relayOfficialGitHubWebhook({ event: request.headers.get('x-github-event'), deliveryId: request.headers.get('x-github-delivery'), signature: request.headers.get('x-hub-signature-256'), body: rawBody })

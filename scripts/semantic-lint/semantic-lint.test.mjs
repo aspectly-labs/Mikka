@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import ts from 'typescript'
 import { fileURLToPath } from 'node:url'
 
 import {
@@ -16,6 +17,7 @@ import {
   parseArgs,
   runSemanticLint,
 } from './index.mjs'
+import noDirectTenantSqlRule from './rules/no-direct-tenant-sql.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const CLI_PATH = path.join(HERE, 'index.mjs')
@@ -44,7 +46,7 @@ function withTempWorkspace(files, fn) {
   }
 }
 
-test('all four semantic rules export clean { name, description, allowlist, check } contracts', () => {
+test('all semantic rules export clean { name, description, allowlist, check } contracts', () => {
   assert.deepEqual(
     RULES.map(rule => rule.name),
     [
@@ -52,6 +54,7 @@ test('all four semantic rules export clean { name, description, allowlist, check
       'no-mode-flags',
       'no-provider-or-plan-special-casing',
       'no-constant-stub-tests',
+      'no-direct-tenant-sql',
     ],
   )
   for (const rule of RULES) {
@@ -382,6 +385,65 @@ test('standalone counter-examples prove 100% prefilter recall and describe-scope
   }
 })
 
+
+test('no-direct-tenant-sql negative probes catch comment insertion, indirect names, spec builders, new files, and count-preserving replacement', () => {
+  withTempWorkspace(
+    {
+      'lib/comment-probe.ts': "export const q = 'select * from /* hidden */ agent_runs'\n",
+      'lib/indirect-probe.ts': [
+        "const table = 'agent' + '_runs'",
+        "export const q = 'select * from ' + table",
+      ].join('\n'),
+      'lib/spec-probe.ts': [
+        "const table = 'agent_runs'",
+        "const spec = { select: 'id', from: table, where: 'true', order: ['id'] }",
+        "export const q = `SELECT ${'${spec.select}'} FROM ${'${spec.from}'}`",
+      ].join('\n'),
+      'lib/new-file-probe.ts': "export const q = 'UPDATE chat_attachments SET state = $1'\n",
+    },
+    dir => {
+      for (const file of ['lib/comment-probe.ts', 'lib/indirect-probe.ts', 'lib/spec-probe.ts', 'lib/new-file-probe.ts']) {
+        const report = runSemanticLint({ root: path.join(dir, file), rules: ['no-direct-tenant-sql'], mode: 'error' })
+        assert.ok(report.totalFindings >= 1, `${file} must fail closed`)
+        assert.equal(report.findings[0].rule, 'no-direct-tenant-sql')
+      }
+      fs.writeFileSync(path.join(dir, 'lib/rpc-contract-probe.ts'), "import * as issues from '@/app/actions/issues'\nexport * as bots from '@/app/actions/bots'\nexport const schemas = { 'issues.getDispatchedTaskReceipt': true, 'artifacts.getArtifactText': true, 'bots.pollBots': true }\n")
+      const contract = runSemanticLint({ root: path.join(dir, 'lib/rpc-contract-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
+      assert.equal(contract.totalFindings, 0, 'module paths and RPC wire names cannot be SQL expressions')
+
+      fs.writeFileSync(path.join(dir, 'lib/builder-argument-probe.ts'), "declare function owner(table: string): string\nexport const clause = owner('agent_runs')\n")
+      const builderArgument = runSemanticLint({ root: path.join(dir, 'lib/builder-argument-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
+      assert.ok(builderArgument.totalFindings >= 1, 'a bare tenant table passed to a SQL builder must fail closed')
+
+      fs.writeFileSync(path.join(dir, 'lib/aliased-table-probe.ts'), "export const spec = { select: 'i.id', from: 'issues i', where: 'true', order: ['i.id'] }\n")
+      const aliasedTable = runSemanticLint({ root: path.join(dir, 'lib/aliased-table-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
+      assert.ok(aliasedTable.totalFindings >= 1, 'an aliased tenant table fragment must remain fingerprinted')
+
+      const spec = runSemanticLint({ root: path.join(dir, 'lib/spec-probe.ts'), rules: ['no-direct-tenant-sql'], mode: 'error' })
+      assert.ok(spec.findings.some(f => f.message.includes('Dynamic select/from/where/order')))
+
+      // A same-count replacement is not a count-preserving no-op: the baseline is a
+      // multiset of normalized SQL fingerprints, so one unrecognized statement in a
+      // baselined file must still fail even when the total occurrence count is one.
+      const baseline = JSON.parse(fs.readFileSync(path.join(HERE, 'tenant-sql-baseline.json'), 'utf8'))
+      const [baselinedFile, entry] = Object.entries(baseline).find(([, value]) => Object.keys(value?.fingerprints ?? {}).length > 0)
+      const replacementSource = "export const q = 'select id from artifacts where id = $1'\n"
+      const sf = ts.createSourceFile(baselinedFile, replacementSource, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)
+      const replacementMessages = []
+      noDirectTenantSqlRule.check({
+        filePath: baselinedFile,
+        relPath: baselinedFile,
+        source: replacementSource,
+        ts,
+        getSourceFile: () => sf,
+        report: (node, message) => replacementMessages.push(message),
+      })
+      assert.ok(Object.keys(entry.fingerprints).length > 0)
+      assert.ok(replacementMessages.some(message => message.includes('same-count SQL replacement is not permitted')))
+    },
+  )
+})
+
 test('per-rule allowlists, excluded directories, TSX files, and mixed unit/stub tests behave accurately', () => {
   withTempWorkspace(
     {
@@ -663,5 +725,6 @@ test('real Mikka repository passes semantic-lint with zero findings', () => {
     'no-mode-flags': 0,
     'no-provider-or-plan-special-casing': 0,
     'no-constant-stub-tests': 0,
+    'no-direct-tenant-sql': 0,
   })
 })

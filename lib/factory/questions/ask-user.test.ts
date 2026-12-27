@@ -32,6 +32,42 @@ test("only pending statuses are listed and runId is passed to the SQL filter", a
   assert.equal((await handleFactoryQuestionList(service, { actor: { userId: "u" }, authorization: null, method: "POST", url: "https://x.test/" })).status, 405);
 });
 
+test("Bot selection reaches the authorized pending reader and is confirmed only on scoped success", async () => {
+  const botId = "00000000-0000-4000-8000-00000000000a";
+  const seen: unknown[][] = [];
+  const service = { pending: async (...args: [string, string?, ("bot" | "user")?, string?]) => {
+    seen.push(args);
+    return [];
+  }, list: async () => [] };
+  const get = (query: string) => handleFactoryQuestionList(service, { actor: { userId: "u" }, authorization: null, method: "GET", url: `https://x.test/api/factory/questions${query}` });
+  assert.deepEqual(await get(`?botId=${botId.toUpperCase()}`), { status: 200, body: { questions: [], botId } });
+  assert.deepEqual(seen, [["u", undefined, "user", botId]]);
+  for (const query of ["?botId=", "?botId=default", `?botId=${botId}&taskId=${botId}`, `?botId=${botId}&runId=${botId}`]) {
+    assert.deepEqual(await get(query), { status: 422, body: { error: "factoryInvalid" } });
+  }
+  assert.equal(seen.length, 1, "a rejected selector cannot fall back to a workspace-wide read");
+  assert.deepEqual(await get(""), { status: 200, body: { questions: [] } });
+});
+
+test("Bot pending selection reaches SQL before the cap and requires an admitted workspace", async () => {
+  const { actingContext } = await import("../../activity-actor");
+  const { createFactoryQuestions } = await import("./store");
+  const workspaceId = "00000000-0000-4000-8000-00000000000a";
+  const botId = "00000000-0000-4000-8000-00000000000b";
+  const calls: { sql: string; values: unknown[] }[] = [];
+  const pool = { query: async (sql: string, values: unknown[]) => { calls.push({ sql, values }); return { rows: [] }; } };
+  const questions = createFactoryQuestions(pool as never, async () => false, {} as never, async () => { throw new Error("read-only fixture"); });
+  await assert.rejects(questions.pending("owner", undefined, "user", botId), { code: "factoryNotFound" });
+  await assert.rejects(actingContext.run({ userId: "other", tokenWorkspaceId: workspaceId }, () => questions.pending("owner", undefined, "user", botId)), { code: "factoryNotFound" });
+  assert.equal(calls.length, 0);
+  await actingContext.run({ userId: "owner", tokenWorkspaceId: workspaceId }, () => questions.pending("owner", undefined, "user", botId));
+  assert.equal(calls.length, 1);
+  const [{ sql, values }] = calls;
+  assert.match(sql, /b\.id=\$5::uuid[\s\S]*ORDER BY[\s\S]*LIMIT 50/);
+  assert.match(sql, /b\."ownerId"=t\."userId" AND b\."workspaceId"=t\."workspaceId"/);
+  assert.deepEqual(values, ["owner", null, workspaceId, ["open", "waiting_user", "resuming", "blocked"], botId]);
+});
+
 test("POST answer accepts an optional option value but submits only the readable text", async () => {
   const { handleFactoryQuestion } = await import("./http");
   const seen: unknown[] = [];

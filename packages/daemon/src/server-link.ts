@@ -34,6 +34,7 @@ import {
   type RunCheckpoint,
   type RunCheckpointReceipt,
   type DaemonVersions,
+  runEventBatchSchema,
   type DeviceManagementCommand,
   type DeviceRegistered,
 } from "@mikka/protocol"
@@ -44,9 +45,9 @@ import type { ToolApprovalGate } from "./agents/tool-approval"
 import type { RunMailbox } from './run-mailbox'
 import type { RunDrive } from './run-drive'
 import type { WorkspaceReadCommand, WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
-import type { ChatFileDownload } from '@mikka/protocol/chat-attachments'
+import type { DownloadedChatFile } from './agents/chat-files'
 import type { NativeBrokerContext } from '@mikka/protocol/subscription'
-import { DeviceGatewayRequiredError, DeviceSessionRequiredError, RunNotPinnedHereError, ServerUnreachableError } from "./errors"
+import { DaemonError, DeviceGatewayRequiredError, DeviceSessionRequiredError, RunNotPinnedHereError, ServerUnreachableError } from "./errors"
 import type { DeviceGatewaySocket } from "./device-gateway"
 
 export type {
@@ -72,7 +73,7 @@ export interface ChunkBatch {
  * the daemon keeps running and retries (offline tolerance, R13).
  */
 export interface ServerLink {
-  downloadChatFile?(assignment: RunAssignment, id: string, signal: AbortSignal): Promise<ChatFileDownload>
+  downloadChatFile?(assignment: RunAssignment, id: string, signal: AbortSignal): Promise<DownloadedChatFile>
   /** Authenticated policy validation before repository/setup effects, including resume. */
   verifyRunPolicy?(assignment: RunAssignment, signal: AbortSignal): Promise<unknown>
   prepareRunToolApproval?(assignment: RunAssignment, signal: AbortSignal, check: () => void, worktree?: string): Promise<ToolApprovalGate>
@@ -330,8 +331,13 @@ export class MemoryServer {
         return report.verify.status === "failed"
           ? retry("fix_verify", MAX_FIX_ROUNDS)
           : { owner: "human", reason: "unverified" }
+      case "goal_finished":
+      case "goal_stopped":
+        return { owner: "human", reason: stopReason }
       case "turn_ended":
         return retry("continue", MAX_CONTINUES)
+      case "plan_finished":
+        return { owner: "human", reason: "plan_finished" }
       case "asked_human":
         return { owner: "human", reason: "answer_question" }
       case "blocked":
@@ -360,7 +366,7 @@ export class MemoryServer {
         if (run.state === "queued") return false
         if (!isTerminalRunState(run.state))
           return (run.leaseExpiresAt ?? 0) < now
-        return !run.completion || !this.issueOwner.has(run.assignment.issueId)
+        return !run.completion || (run.assignment.issueId !== null && !this.issueOwner.has(run.assignment.issueId))
       })
       .map(([runId]) => runId)
   }
@@ -372,15 +378,15 @@ export class MemoryServer {
   queueRun(deviceId: string, run: QueueRunInput): string {
     const runId = run.runId ?? randomUUID()
     // Memory fixtures may identify an isolated source repo by path. The real
-    // HTTP server always supplies remoteUrl and never sends checkout paths.
-    const fixturePath = this.repos.get(deviceId)?.find(repo => repo.repoId === run.repoId)?.path
+    // HTTP server never supplies checkout paths for empty thread workspaces.
+    const fixturePath = run.issueId !== null && this.repos.get(deviceId)?.find(repo => repo.repoId === run.repoId)?.path
     this.runs.set(runId, {
       assignment: { ...run, runId, remoteUrl: run.remoteUrl ?? (fixturePath ? pathToFileURL(fixturePath).href : undefined) },
       deviceId,
       state: "queued",
       patches: [],
     })
-    this.issueStatus.set(run.issueId, "in_progress")
+    if (run.issueId !== null) this.issueStatus.set(run.issueId, "in_progress")
     this.pushWork(deviceId)
     return runId
   }
@@ -509,6 +515,7 @@ export class MemoryServer {
       },
       appendRunChunks: async (runId, batch) => {
         this.check()
+        if (!runEventBatchSchema.safeParse(batch).success) throw new DaemonError(400, "Invalid event batch")
         const stream = this.streams.get(runId) ?? []
         // Idempotent producer: skip chunks already applied.
         // A fresh in-memory server (dev daemon restarted) has no prefix; accept the tail.
@@ -538,6 +545,7 @@ export class MemoryServer {
         if (!run || run.completion) return // idempotent
         run.completion = completion
         const { issueId } = run.assignment
+        if (issueId === null) return
         const owner = this.nextOwner(issueId, completion)
         this.issueOwner.set(issueId, owner)
         // This stand-in only records the review wait. People and agents can

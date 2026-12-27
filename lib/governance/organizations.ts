@@ -13,7 +13,7 @@ import { parseWorkspaceIcon } from '@/lib/workspace-admin/icon'
 import { assertOrganizationAccountWritable, assertOtherActiveOrganizationOwner } from './organization-ownership'
 import { pool } from '@/lib/db'
 import { workspaceMembers, workspaces } from '@/lib/db/workspace-schema'
-import { enqueueMemberLifecycle, drainMemberLifecycleOutbox } from './member-outbox'
+import { enqueueMemberLifecycle, drainMemberLifecycleOutbox, enqueueOrganizationSeatSync } from './member-outbox'
 import { fenceWorkspaceLive, markWorkspaceLiveBinding, retireWorkspaceLiveBinding } from '../enterprise/live-authority'
 
 const { icon: organizationIcon, ...organizationIdentity } = getTableColumns(organizations)
@@ -39,8 +39,8 @@ const organizationDirectoryFields = {
   updatedAt: organizations.updatedAt,
 }
 
-export async function listOrganizations(userId: string, organizationId?: string) {
-  return workspaceDb.select({ ...organizationDirectoryFields, role: organizationMembers.role }).from(organizations)
+export async function listOrganizations(userId: string, organizationId?: string, db: Pick<typeof workspaceDb, 'select'> = workspaceDb) {
+  return db.select({ ...organizationDirectoryFields, role: organizationMembers.role }).from(organizations)
     .innerJoin(organizationMembers, eq(organizationMembers.organizationId, organizations.id))
     .where(and(eq(organizationMembers.userId, userId), eq(organizationMembers.status, 'active'), isNull(organizations.archivedAt),
       organizationId === undefined ? undefined : eq(organizations.id, organizationId))).orderBy(asc(organizations.createdAt))
@@ -55,8 +55,8 @@ export async function isWorkspaceBoundToOrganization(workspaceId: string): Promi
 }
 
 /** Only a current owner may see the retained name after archiving. */
-export async function listArchivedOrganizations(userId: string) {
-  return workspaceDb.select({ id: organizations.id, name: organizations.name }).from(organizations)
+export async function listArchivedOrganizations(userId: string, db: Pick<typeof workspaceDb, 'select'> = workspaceDb) {
+  return db.select({ id: organizations.id, name: organizations.name }).from(organizations)
     .innerJoin(organizationMembers, eq(organizationMembers.organizationId, organizations.id))
     .where(and(eq(organizationMembers.userId, userId), eq(organizationMembers.status, 'active'),
       eq(organizationMembers.role, 'owner'), isNotNull(organizations.archivedAt)))
@@ -102,7 +102,7 @@ export async function organizationSummary(organizationId: string, userId: string
     const { organization, membership } = await requireOrganizationAdmin(tx, organizationId, userId, false, true)
     const members = await organizationMemberRows(tx, organizationId, true)
     const workspaces = await getOrganizationWorkspaceIds(tx, organizationId)
-    const activeHumans = (await activeHumanSeats(tx, workspaces[0] ?? organizationId, organizationId)).length
+    const { current: activeHumans } = await activeHumanSeats(tx, null, organizationId)
     const audit = await tx.select().from(organizationAuditEvents).where(eq(organizationAuditEvents.organizationId, organizationId)).orderBy(desc(organizationAuditEvents.createdAt)).limit(100)
     return { organization, role: membership.role, members, workspaceIds: workspaces, activeHumans, audit }
   })
@@ -120,10 +120,10 @@ export async function attachOrganizationWorkspace(organizationId: string, worksp
     }
     await tx.insert(organizationWorkspaces).values({ workspaceId, organizationId })
     invalidateTaskWorkspaceOrganization(workspaceId)
-    const scope = await lockWorkspaceEntitlements(tx, workspaceId)
-    const seats = await activeHumanSeats(tx, workspaceId, organizationId)
-    if (scope.entitlements.activeHumanLimit !== null && seats.length > scope.entitlements.activeHumanLimit) throw new GovernanceError('seat_limit')
+    const { entitlements: { activeHumanLimit } } = await lockWorkspaceEntitlements(tx, workspaceId)
+    if (activeHumanLimit !== null && (await activeHumanSeats(tx, workspaceId, organizationId)).current > activeHumanLimit) throw new GovernanceError('seat_limit')
     await enqueueOrganizationAudit(tx, { organizationId, actorId: userId, action: 'organization.workspace_attached', targetId: workspaceId })
+    await enqueueOrganizationSeatSync(tx, organizationId, userId, [workspaceId])
     await markWorkspaceLiveBinding(workspaceId, organizationId, tx)
   })
   await fenceWorkspaceLive(workspaceId)
@@ -142,6 +142,7 @@ export async function detachOrganizationWorkspace(organizationId: string, worksp
     invalidateTaskWorkspaceOrganization(workspaceId)
     // Detaching or downgrading never destroys members. Further admissions enforce the resulting cap.
     await enqueueOrganizationAudit(tx, { organizationId, actorId: userId, action: 'organization.workspace_detached', targetId: workspaceId })
+    await enqueueOrganizationSeatSync(tx, organizationId, userId, [workspaceId])
   })
   await retireWorkspaceLiveBinding(workspaceId, organizationId)
   const { syncPerSeatSubscriptionForOrganization } = await import('@/lib/billing/seat-sync')
@@ -245,6 +246,7 @@ async function admitOrganizationMember(organizationId: string, actorId: string, 
       return { member: existing, image: user.image, added: false }
     }
     await enqueueOrganizationAudit(tx, { organizationId, actorId, action: 'organization.member_changed', targetId: userId, metadata: { role, status: 'active' } })
+    await enqueueOrganizationSeatSync(tx, organizationId, userId)
     return { member, image: user.image, added: true }
   })
   if (result.added) {

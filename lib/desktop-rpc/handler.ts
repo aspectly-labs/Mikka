@@ -1,10 +1,24 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { noteLogRpcAction } from '../request-log'
 import { decode, encode, DESKTOP_RPC_VERSION, DESKTOP_RPC_PREVIOUS_VERSION, UPDATE_REQUIRED } from './wire'
 import { desktopSameOriginRequest } from '../desktop-auth'
+import { RpcConflictError } from './conflict'
 
-export type DesktopAction = { args: z.ZodType; invoke: (args: never[]) => Promise<unknown> }
+export type DesktopAction = { args: z.ZodType; result?: z.ZodType; invoke: (args: never[]) => Promise<unknown> }
 export type DesktopActions = Readonly<Record<string, DesktopAction>>
+
+class DesktopRpcOutputError extends TypeError {
+  constructor() { super('desktop_rpc_output_invalid') }
+}
+
+/** Validate the producer's in-process result before the wire codec sees it.
+ * The schema proves the contract; it does not transform or redact the value. */
+export async function invokeDesktopAction(action: DesktopAction, args: never[]): Promise<unknown> {
+  const result = await action.invoke(args)
+  if (action.result && !action.result.safeParse(result).success) throw new DesktopRpcOutputError()
+  return result
+}
 const requestSchema = z.object({ version: z.number().int(), action: z.string().min(1).max(120), args: z.unknown() }).strict()
 const noStore = { 'Cache-Control': 'no-store', 'Content-Type': 'application/json', Vary: 'Authorization' }
 const maxBytes = 4 * 1024 * 1024
@@ -36,22 +50,13 @@ export function humanSessionHeaders(request: Request): Headers | null {
 async function body(request: Request): Promise<unknown> {
   if (Number(request.headers.get('content-length')) > maxBytes) return null
   if (!request.body) return null
-  const reader = request.body.getReader()
-  const parts: Uint8Array[] = []
-  let size = 0
   try {
-    for (;;) {
-      const part = await reader.read()
-      if (part.done) break
-      size += part.value.byteLength
-      if (size > maxBytes) { await reader.cancel(); return null }
-      parts.push(part.value)
-    }
-    const bytes = new Uint8Array(size)
-    let offset = 0
-    for (const part of parts) { bytes.set(part, offset); offset += part.byteLength }
-    return JSON.parse(new TextDecoder().decode(bytes))
-  } catch { return null }
+    const bytes = await boundedBytes(request.body, maxBytes)
+    return bytes ? JSON.parse(new TextDecoder().decode(bytes)) : null
+  } catch {
+    // boundary-fallback: malformed JSON or aborted HTTP body maps to 400 desktop_rpc_request_invalid via requestSchema
+    return null
+  }
 }
 
 /** The transport calls only this closed registry; it never imports a caller
@@ -87,9 +92,10 @@ export async function dispatchRpc<Session>(options: RpcDispatchOptions<Session>,
     if (!validated.success || !Array.isArray(validated.data)) return failure(400, 'desktop_rpc_request_invalid', input.version)
     return options.scope(session, async () => {
       try {
-        const result = await action.invoke(validated.data as never[])
+        const result = await invokeDesktopAction(action, validated.data as never[])
         return Response.json({ version: input.version, ok: true, result: encode(result) }, { headers: { ...noStore, Vary: vary } })
       } catch (error) {
+        if (error instanceof RpcConflictError) return failure(409, error.code, input.version)
         const response = options.error?.(error) ?? { status: 500, code: 'desktop_rpc_failed' }
         return failure(response.status, response.code, input.version)
       }

@@ -15,10 +15,10 @@ registerHooks({ resolve(specifier, context, next) {
   return next(specifier, context)
 } })
 const { DeviceSession } = await import('../src/session.ts')
-const { devicePresenceGrant } = await import('../../../lib/device-presence-grant.ts')
-const { deviceGatewayTicket } = await import('../../../lib/device-gateway-ticket.ts')
-const { liveChannelId } = await import('../../../lib/live/scope.ts')
-const { PRESENCE_MAX_DEVICE_WATCHES } = await import('../../../lib/live/presence.ts')
+const { devicePresenceGrant } = await import('@mikka/protocol/device-presence')
+const { deviceGatewayTicket } = await import('@mikka/protocol/device-gateway')
+const { liveChannelId } = await import('@mikka/protocol/live-channel')
+const { PRESENCE_MAX_DEVICE_WATCHES } = await import('@mikka/protocol/live-presence')
 
 const secret = 'isolated-presence-test-secret'
 const home = '10000000-0000-4000-8000-000000000001'

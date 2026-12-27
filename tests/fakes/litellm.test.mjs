@@ -53,6 +53,11 @@ test('all LiteLLM protocols stream text, tool arguments and complete usage recei
 test('unmatched aliases, request features and routes fail instead of fabricating a response', async t => {
   const server = await startFakeLiteLlm()
   t.after(() => server.close())
+  for (const model of ['anthropic/mikka-test', 'gemini/mikka-test', 'openai/chat_completions/mikka-test', 'mikka-credits/mikka-test']) {
+    const routed = await fetch(`${server.url}/v1/chat/completions`, { method: 'POST', headers, body: JSON.stringify({ ...payload('chat', 'stream'), model }) })
+    assert.equal(routed.status, 200, `${model} must resolve to its scripted alias`)
+    await routed.body?.cancel()
+  }
   for (const [patch, status, code] of [
     [{ model: 'unregistered-model' }, 422, 'fixture_unknown_model'],
     [{ messages: [{ role: 'user', content: 'Unregistered scenario' }] }, 422, 'fixture_unmatched_request'],

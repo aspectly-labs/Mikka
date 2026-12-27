@@ -5,7 +5,7 @@ import { chmod, lstat, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from '
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { checkedServiceCache, selectServicePublications, stageContext, trustedBuildSource, writeServiceReceipt } from './service-build-ci.mjs'
+import { cachedService, checkedServiceCache, selectServicePublications, stageContext, trustedBuildSource, writeServiceReceipt } from './service-build-ci.mjs'
 import { registryImage, serviceDigest, serviceNames } from './service-builds.mjs'
 import { OVERLAY_APPLICATION, uiOverlay } from '../../lib/ui-overlay.mjs'
 
@@ -136,7 +136,7 @@ async function selectionFixture(t) {
 
 test('automatic builds select an independent compatible UI pin while preserving the serving staging request', async t => {
   const { directory, staging, stagingBytes, select } = await selectionFixture(t)
-  // The older pin predates the client application in core/renderer/ (lib/ui-overlay.mjs OVERLAY_APPLICATION).
+  // The older pin predates the client application in apps/web/ (lib/ui-overlay.mjs OVERLAY_APPLICATION).
   const requiredAdditions = new Set([OVERLAY_APPLICATION.entry])
   for (const pin of [revision, merge]) {
     for (const path of Object.values(OVERLAY_APPLICATION)) {
@@ -177,6 +177,27 @@ test('an unavailable or invalid independent build input fails closed without fal
   }
 })
 
+
+function workflowJobSection(workflow, name) {
+  const start = workflow.indexOf(`  ${name}:
+`)
+  assert.notEqual(start, -1, `${name} job missing`)
+  const rest = workflow.slice(start + name.length + 4)
+  const next = rest.search(/^  [a-z][a-z0-9-]*:$/m)
+  return next === -1 ? rest : rest.slice(0, next)
+}
+
+test('every zero-install service-build runner links protocol before loading the release CLI', async () => {
+  const workflow = await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8')
+  for (const name of ['service-plan', 'service-build', 'litellm-qualification', 'release-manifest']) {
+    const section = workflowJobSection(workflow, name)
+    const link = section.indexOf('uses: ./.github/actions/zero-install-protocol')
+    const consumer = section.indexOf('scripts/release/service-build-ci.mjs')
+    assert.notEqual(consumer, -1, `${name} must use the release CLI`)
+    assert.ok(link !== -1 && link < consumer, `${name} must link zero-install protocol runfiles first`)
+  }
+})
+
 function event(kind) {
   const ref = kind === 'push' ? 'refs/heads/main' : 'refs/pull/23/merge'
   const sha = kind === 'push' ? revision : merge
@@ -197,16 +218,22 @@ test('automatic publication uses the real main push allowed by the existing prot
   assert.equal(trustedBuildSource(env, payload), revision)
 })
 
-test('merge queue publication requires the numeric bot identity and a real main push', () => {
+for (const [id, login] of [['118344674', 'github-merge-queue[bot]'], ['37929162', 'mergify[bot]']])
+test(`${login} publication requires the paired bot identity and a real main push`, () => {
   const { env, payload } = event('push')
-  Object.assign(env, { GITHUB_ACTOR_ID: '118344674', GITHUB_ACTOR: 'github-merge-queue[bot]', GITHUB_TRIGGERING_ACTOR: 'github-merge-queue[bot]' })
+  Object.assign(env, { GITHUB_ACTOR_ID: id, GITHUB_ACTOR: login, GITHUB_TRIGGERING_ACTOR: login })
   assert.equal(trustedBuildSource(env, payload), revision)
   for (const patch of [
     { GITHUB_TRIGGERING_ACTOR: 'alexj11324', GITHUB_EVENT_NAME: 'workflow_dispatch' },
     { GITHUB_ACTOR_ID: '7' }, { GITHUB_ACTOR: 'outsider' }, { GITHUB_ACTOR_ID: undefined },
-    { GITHUB_EVENT_NAME: 'workflow_dispatch' }, { GITHUB_REF: 'refs/heads/feature' },
-    { GITHUB_TRIGGERING_ACTOR: 'outsider' }, { GITHUB_REPOSITORY_ID: '7' },
+    { GITHUB_EVENT_NAME: 'workflow_dispatch' }, { GITHUB_EVENT_NAME: 'pull_request_target' }, { GITHUB_EVENT_NAME: 'merge_group' },
+    { GITHUB_REF: 'refs/heads/feature' }, { GITHUB_WORKFLOW_SHA: merge },
+    { GITHUB_TRIGGERING_ACTOR: 'outsider' }, { GITHUB_REPOSITORY_ID: '7' }, { GITHUB_REPOSITORY_OWNER_ID: '7' },
+    { GITHUB_ACTOR_ID: id === '37929162' ? '118344674' : '37929162' },
+    { GITHUB_TRIGGERING_ACTOR: login === 'mergify[bot]' ? 'github-merge-queue[bot]' : 'mergify[bot]' },
   ]) assert.throws(() => trustedBuildSource({ ...env, ...patch }, payload))
+  for (const change of [{ ref: 'refs/heads/feature' }, { after: merge }])
+    assert.throws(() => trustedBuildSource(env, { ...payload, ...change }))
   assert.equal(trustedBuildSource({ ...env, GITHUB_TRIGGERING_ACTOR: 'alexj11324' }, payload), revision)
 })
 
@@ -223,7 +250,6 @@ test('PRs including the owner\'s, foreign actors, mismatched runs and simulated 
     value => { value.env.GITHUB_TRIGGERING_ACTOR = 'outsider' },
     value => { value.env.GITHUB_WORKFLOW_SHA = merge },
     value => { value.env.GITHUB_WORKFLOW_REF = 'alexj11324/Mikka/.github/workflows/other.yml@refs/heads/main' },
-    value => { value.env.GITHUB_EVENT_NAME = 'workflow_dispatch' },
     value => { value.env.GITHUB_EVENT_NAME = 'pull_request_target' },
   ]) {
     const value = event('push'); mutate(value)
@@ -231,6 +257,34 @@ test('PRs including the owner\'s, foreign actors, mismatched runs and simulated 
   }
   const value = event('push'); value.payload.after = merge
   assert.throws(() => trustedBuildSource(value.env, value.payload))
+})
+
+test('a rebuild dispatch of main by a promoter or the release bot builds; every other dispatch shape is refused', () => {
+  const dispatch = (patch = {}, payload = { ref: 'refs/heads/main', inputs: { overlay_sha: '' } }) => {
+    const value = event('push')
+    Object.assign(value.env, { GITHUB_EVENT_NAME: 'workflow_dispatch' }, patch)
+    return [value.env, payload]
+  }
+  for (const [id, login] of [['183887963', 'alexj11324'], ['158243242', 'devin-ai-integration[bot]'], ['359292689', 'mikka-aspectly-labs[bot]']])
+    assert.equal(trustedBuildSource(...dispatch({ GITHUB_ACTOR_ID: id, GITHUB_ACTOR: login, GITHUB_TRIGGERING_ACTOR: login })), revision, login)
+  assert.equal(trustedBuildSource(...dispatch({}, { ref: 'refs/heads/main' })), revision)
+  for (const [patch, payload] of [
+    // A re-run would delete the earlier attempt's artifacts; a rebuild is never re-run.
+    [{ GITHUB_RUN_ATTEMPT: '2' }],
+    // Merge automation, other bots, renamed accounts and outsiders do not dispatch rebuilds.
+    [{ GITHUB_ACTOR_ID: '37929162', GITHUB_ACTOR: 'mergify[bot]', GITHUB_TRIGGERING_ACTOR: 'mergify[bot]' }],
+    [{ GITHUB_ACTOR_ID: '118344674', GITHUB_ACTOR: 'github-merge-queue[bot]', GITHUB_TRIGGERING_ACTOR: 'github-merge-queue[bot]' }],
+    [{ GITHUB_ACTOR_ID: '41898282', GITHUB_ACTOR: 'github-actions[bot]', GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]' }],
+    [{ GITHUB_ACTOR_ID: '183887963', GITHUB_ACTOR: 'renamed', GITHUB_TRIGGERING_ACTOR: 'renamed' }],
+    [{ GITHUB_ACTOR_ID: '7', GITHUB_ACTOR: 'outsider', GITHUB_TRIGGERING_ACTOR: 'outsider' }],
+    [{ GITHUB_TRIGGERING_ACTOR: 'outsider' }],
+    // Other refs, workflows and an explicit overlay (the legacy owner publication) are not rebuilds.
+    [{ GITHUB_REF: 'refs/heads/feature' }],
+    [{ GITHUB_WORKFLOW_REF: 'alexj11324/Mikka/.github/workflows/cloudflare-api-image.yml@refs/heads/feature' }],
+    [{ GITHUB_WORKFLOW_SHA: merge }],
+    [{}, { ref: 'refs/heads/feature', inputs: { overlay_sha: '' } }],
+    [{}, { ref: 'refs/heads/main', inputs: { overlay_sha: 'e'.repeat(40) } }],
+  ]) assert.throws(() => trustedBuildSource(...dispatch(patch, payload)), undefined, JSON.stringify([patch, payload]))
 })
 
 test('the Docker context contains exactly the selected files and preserves executable permissions', async t => {
@@ -254,8 +308,9 @@ test('registry reuse verifies raw manifest bytes and only treats HTTP 404 as a c
   const bytes = JSON.stringify({ schemaVersion: 2, mediaType: 'application/vnd.oci.image.manifest.v1+json' })
   const digest = 'sha256:' + createHash('sha256').update(bytes).digest('hex')
   let response = new Response(bytes, { headers: { 'docker-content-digest': digest } })
+  let reference = 'd'.repeat(64)
   t.mock.method(globalThis, 'fetch', async (url, options) => {
-    assert.equal(url, 'https://registry.cloudflare.com/v2/' + input.account + '/mikka-litellm/manifests/' + 'd'.repeat(64))
+    assert.equal(url, 'https://registry.cloudflare.com/v2/' + input.account + '/mikka-litellm/manifests/' + reference)
     assert.equal(options.redirect, 'error')
     assert.equal(options.headers.authorization, 'Basic ' + Buffer.from(input.username + ':' + input.password).toString('base64'))
     return response
@@ -268,6 +323,72 @@ test('registry reuse verifies raw manifest bytes and only treats HTTP 404 as a c
   await assert.rejects(registryImage(input), error => error.message === 'REGISTRY_LOOKUP_FAILED' && error.cause?.message === 'HTTP_403')
   response = new Response(bytes, { headers: { 'docker-content-digest': 'sha256:' + 'e'.repeat(64) } })
   await assert.rejects(registryImage(input), /Registry manifest digest differs/)
+  reference = 'sha256:' + 'e'.repeat(64)
+  response = new Response(bytes, { headers: { 'docker-content-digest': digest } })
+  await assert.rejects(registryImage({ ...input, imageDigest: reference }), /Registry response differs from the requested image digest/)
+})
+
+test('the Eve build planner reuses the original verified digest even when its mutable tag has advanced', async t => {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-cache-immutable-eve-'))
+  const prior = { GH_TOKEN: process.env.GH_TOKEN, RUNNER_TEMP: process.env.RUNNER_TEMP }
+  t.after(async () => {
+    for (const [key, value] of Object.entries(prior)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    await rm(directory, { recursive: true, force: true })
+  })
+  process.env.GH_TOKEN = 'fixture-actions-token'
+  process.env.RUNNER_TEMP = directory
+  const sourceCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: new URL('../..', import.meta.url), encoding: 'utf8' }).trim()
+  const sha256 = data => 'sha256:' + createHash('sha256').update(data).digest('hex')
+  const bytes = '{"schemaVersion":2}'
+  const context = { kind: 'container', contextDigest: 'sha256:' + 'd'.repeat(64) }
+  const registry = { account: 'c'.repeat(32), repository: 'mikka-eve', contextDigest: context.contextDigest,
+    username: 'fixture-registry-user', password: 'fixture-registry-password' }
+  const imageDigest = sha256(bytes)
+  const receipt = { ...context, sourceCommit, overlayCommit: null, reused: false,
+    image: 'registry.cloudflare.com/' + registry.account + '/' + registry.repository + '@' + imageDigest,
+    imageDigest, localImageId: imageDigest, artifacts: { worker: { path: 'workers/eve-runtime.mjs', digest: imageDigest } },
+    build: { runId: '101', runAttempt: '1', artifactId: '201', workflow: 'cloudflare-api-image.yml' } }
+  receipt.digest = serviceDigest(receipt)
+  await writeFile(join(directory, 'service-receipt.json'), JSON.stringify(receipt))
+  execFileSync('zip', ['-q', 'receipt.zip', 'service-receipt.json'], { cwd: directory })
+  const archive = await readFile(join(directory, 'receipt.zip'))
+  const repo = { id: 1427517699, full_name: 'alexj11324/Mikka', private: false, fork: false }
+  const origin = { id: 101, run_attempt: 1, head_sha: sourceCommit, repository: repo, head_repository: repo,
+    event: 'push', head_branch: 'main', path: '.github/workflows/cloudflare-api-image.yml', status: 'completed',
+    conclusion: 'success', actor: { id: 183887963, login: 'alexj11324' }, triggering_actor: { id: 183887963, login: 'alexj11324' } }
+  const workflowRun = { id: origin.id, head_sha: sourceCommit, repository_id: repo.id, head_repository_id: repo.id }
+  const original = { id: 201, name: 'service-eve-101-1', expired: false, workflow_run: workflowRun }
+  const cache = { id: 202, name: 'service-cache-eve-' + context.contextDigest.slice(7), expired: false,
+    workflow_run: workflowRun, digest: sha256(archive), size_in_bytes: archive.length }
+  const job = { name: 'service-build (eve)', run_id: origin.id, run_attempt: 1, status: 'completed', conclusion: 'success',
+    head_sha: sourceCommit, steps: ['Build and verify service', 'Publish immutable service image', 'Upload service artifact',
+      'Upload service cache receipt'].map(name => ({ name, conclusion: 'success' })) }
+  const downloads = 'https://fixture.actions.githubusercontent.com/cache.zip'
+  const api = 'https://api.github.com/repositories/1427517699'
+  const requested = []
+  t.mock.method(globalThis, 'fetch', async input => {
+    const url = String(input)
+    if (url.startsWith('https://registry.cloudflare.com/')) {
+      requested.push(url.split('/').at(-1))
+      const manifest = url.endsWith(imageDigest) ? bytes : '{"unqualified":true}'
+      return new Response(manifest, { headers: { 'docker-content-digest': sha256(manifest) } })
+    }
+    if (url.startsWith(api + '/actions/artifacts?')) return Response.json({ total_count: 1, artifacts: [cache] })
+    if (url === api + '/actions/runs/101' || url === api + '/actions/runs/101/attempts/1') return Response.json(origin)
+    if (url === api + '/actions/artifacts/202/zip') return Response.redirect(downloads)
+    if (url === downloads) return new Response(archive)
+    if (url.startsWith(api + '/actions/runs/101/attempts/1/jobs?')) return Response.json({ jobs: [job] })
+    if (url === api + '/actions/artifacts/201') return Response.json(original)
+    assert.fail('Unexpected cache request')
+  })
+  assert.deepEqual(await cachedService('eve', context, registry), { ...receipt, reused: true })
+  assert.deepEqual(requested, [imageDigest])
+  original.expired = true
+  assert.equal(await cachedService('eve', context, registry), null)
+  assert.deepEqual(requested, [imageDigest])
 })
 
 test('a successful service survives a sibling failure, but missing provenance or a skipped gate cannot become a cache hit', () => {
@@ -287,13 +408,31 @@ test('a successful service survives a sibling failure, but missing provenance or
   const artifact = { id: 201, name: 'service-litellm-101-1', expired: false, workflow_run: {
     id: 101, head_sha: revision, repository_id: 1427517699, head_repository_id: 1427517699 } }
   assert.equal(checkedServiceCache('litellm', receipt, run, [job], artifact), receipt)
-  const bot = { id: 118344674, login: 'github-merge-queue[bot]' }
-  assert.equal(checkedServiceCache('litellm', receipt, { ...run, actor: bot, triggering_actor: bot }, [job], artifact), receipt)
-  assert.equal(checkedServiceCache('litellm', receipt, { ...run, actor: bot, triggering_actor: { id: 183887963, login: 'alexj11324' } }, [job], artifact), receipt)
-  for (const actor of [{ ...bot, id: 7 }, { ...bot, login: 'outsider' }, { login: bot.login }]) {
-    for (const field of ['actor', 'triggering_actor'])
-      assert.throws(() => checkedServiceCache('litellm', receipt, { ...run, [field]: actor }, [job], artifact))
+  const bots = [{ id: 118344674, login: 'github-merge-queue[bot]' }, { id: 37929162, login: 'mergify[bot]' }]
+  for (const bot of bots) {
+    const original = { ...run, actor: bot, triggering_actor: bot }
+    assert.equal(checkedServiceCache('litellm', receipt, original, [job], artifact), receipt)
+    assert.equal(checkedServiceCache('litellm', receipt, { ...original, triggering_actor: { id: 183887963, login: 'alexj11324' } }, [job], artifact), receipt)
+    for (const actor of [{ ...bot, id: 7 }, { ...bot, login: 'outsider' }, { login: bot.login }]) {
+      for (const field of ['actor', 'triggering_actor'])
+        assert.throws(() => checkedServiceCache('litellm', receipt, { ...original, [field]: actor }, [job], artifact))
+    }
+    assert.throws(() => checkedServiceCache('litellm', receipt, original, [], artifact))
+    assert.throws(() => checkedServiceCache('litellm', receipt, original, [{ ...job, conclusion: 'skipped' }], artifact))
   }
+  for (const [actor, triggering_actor] of [[bots[0], bots[1]], [bots[1], bots[0]], [run.actor, bots[1]],
+    [bots[1], { id: 183887963, login: 'outsider' }], [bots[1], { id: 183887963 }]]) {
+    assert.throws(() => checkedServiceCache('litellm', receipt, { ...run, actor, triggering_actor }, [job], artifact))
+  }
+  // A trusted rebuild of main (first attempt, promoter or release bot) supplies service artifacts too.
+  const releaseBot = { id: 359292689, login: 'mikka-aspectly-labs[bot]' }
+  const rebuild = { ...run, event: 'workflow_dispatch', actor: releaseBot, triggering_actor: releaseBot }
+  assert.equal(checkedServiceCache('litellm', receipt, rebuild, [job], artifact), receipt)
+  assert.equal(checkedServiceCache('litellm', receipt, { ...rebuild, actor: { id: 183887963, login: 'alexj11324' },
+    triggering_actor: { id: 183887963, login: 'alexj11324' } }, [job], artifact), receipt)
+  for (const patch of [{ run_attempt: 2 }, { actor: bots[1], triggering_actor: bots[1] }, { triggering_actor: { id: 7, login: 'outsider' } },
+    { actor: { id: 359292689, login: 'renamed' } }, { head_branch: 'feature' }, { path: '.github/workflows/other.yml' }, { event: 'workflow_run' }])
+    assert.throws(() => checkedServiceCache('litellm', receipt, { ...rebuild, ...patch }, [job], artifact), undefined, JSON.stringify(patch))
   for (const change of [
     value => { value.job.conclusion = 'failure' },
     value => { value.job.steps[0].conclusion = 'skipped' },

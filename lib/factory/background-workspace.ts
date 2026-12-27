@@ -151,11 +151,12 @@ export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questio
     recover: async (...args: Parameters<Questions['recover']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.recover(...args)),
     claimContinuation: (...args: Parameters<Questions['claimContinuation']>) => run(args[0], args[2], () => questions.claimContinuation(...args),
       typeof args[4] === 'function' ? undefined : args[4]),
-    async pending(userId, runId, readScope = 'bot') {
-      if (runId) return run(userId, runId, () => questions.pending(userId, runId, readScope))
+    async pending(userId, runId, readScope = 'bot', scopedBotId) {
       const acting = actingContext.getStore()
+      if (scopedBotId && (acting?.userId !== userId || !acting.tokenWorkspaceId)) throw new FactoryError('factoryNotFound')
+      if (runId) return run(userId, runId, () => questions.pending(userId, runId, readScope, scopedBotId))
       if (acting?.userId === userId && acting.tokenWorkspaceId)
-        return inWorkspace(userId, acting.tokenWorkspaceId, () => questions.pending(userId, undefined, readScope))
+        return inWorkspace(userId, acting.tokenWorkspaceId, () => questions.pending(userId, undefined, readScope, scopedBotId))
       if (botId && readScope === 'bot') return withFactoryBackgroundWorkspace(pool, userId,
         { kind: 'bot', id: botId }, () => questions.pending(userId, undefined, readScope))
       // Legacy botless background work can span tenants. Each original pending

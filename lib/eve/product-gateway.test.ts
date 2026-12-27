@@ -108,6 +108,69 @@ test('native settlement is scoped and cannot supply its own event or schedule au
   assert.equal(seen.length, 1)
 })
 
+test('catalogue discovery only sends bounded frozen inputs for an authenticated chat turn', async () => {
+  const catalogue = {
+    operation: 'catalogue', version: 1, sessionId: body.sessionId, turnId: body.turnId,
+    policy: { effectiveTools: ['list_issues'], mailboxTools: [] },
+    runtime: { harness: 'ai_sdk', model: 'fixture-model', managed: true },
+  }
+  const seen: unknown[] = []
+  const services: EveProductGatewayServices = {
+    authorize: async () => scope,
+    assertSession: async (actual, sessionId) => {
+      assert.deepEqual(actual, scope)
+      assert.equal(sessionId, catalogue.sessionId)
+    },
+    run: async (_scope, input) => {
+      seen.push(input)
+      return { version: 1, entries: [] }
+    },
+  }
+  const accepted = await handleEveProductRequest(request(catalogue), services)
+  assert.deepEqual(await accepted.json(), { version: 1, entries: [] })
+  assert.equal(accepted.headers.get('cache-control'), 'private, no-store')
+  for (const extra of [{ version: 2 }, { sourceEventId: 'forged' }, { scheduledRead: null }, { executionId: body.executionId }]) {
+    assert.equal((await handleEveProductRequest(request({ ...catalogue, ...extra }), services)).status, 400)
+  }
+  assert.equal((await handleEveProductRequest(request(catalogue), {
+    ...services, authorize: async () => ({ ...scope, surface: 'factory' }),
+  })).status, 404)
+  assert.deepEqual(seen, [catalogue])
+})
+
+test('the versioned attachment operation checks a registered chat before accepting only file IDs', async () => {
+  const operation = { operation: 'validateChatAttachments', version: 1, sessionId: body.sessionId,
+    fileIds: ['a902d597-81d1-40c2-9dee-bad80365874b'] }
+  let calls = 0
+  const services: EveProductGatewayServices = {
+    authorize: async () => scope,
+    assertSession: async (actual, id) => { assert.deepEqual(actual, scope); assert.equal(id, operation.sessionId) },
+    run: async (actual, input) => {
+      assert.deepEqual(actual, scope)
+      assert.deepEqual(input, operation)
+      calls++
+      return { status: 'validated' }
+    },
+  }
+  const response = await handleEveProductRequest(request(operation), services)
+  assert.equal(response.status, 200)
+  assert.deepEqual(await response.json(), { status: 'validated' })
+  for (const invalid of [
+    { ...operation, version: 2 }, { ...operation, workspaceId: scope.workspaceId },
+    { ...operation, fileIds: [] }, { ...operation, fileIds: ['not-a-file-id'] },
+    { ...operation, fileIds: [...operation.fileIds, operation.fileIds[0].toUpperCase()] },
+  ]) assert.equal((await handleEveProductRequest(request(invalid), services)).status, 400)
+  const factory = await handleEveProductRequest(request(operation), { ...services,
+    authorize: async () => ({ ...scope, surface: 'factory' }),
+  })
+  assert.equal(factory.status, 404)
+  const unbound = await handleEveProductRequest(request(operation), { ...services,
+    assertSession: async () => { throw new Error('notFound') },
+  })
+  assert.equal(unbound.status, 404)
+  assert.equal(calls, 1)
+})
+
 test('malformed and oversized arguments fail before execution; raw provider failures never leave', async () => {
   const services: EveProductGatewayServices = { authorize: async () => scope, assertSession: async () => {}, run: async () => { throw new Error('provider body: private fixture token') } }
   const failed = await handleEveProductRequest(request(body), services)

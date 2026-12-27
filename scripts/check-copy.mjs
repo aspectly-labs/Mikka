@@ -12,13 +12,18 @@
  *   next to a retry or matching action button, so they must not repeat the
  *   action as 「请重试」 / "try again". Add a key here when you put its text
  *   beside such a button; remove it when the button goes away.
- * - C-02 colloquial words in zh-CN (「没能」「打不开了」, sentence-final 吧/呢/哦/啊).
+ * - C-02 colloquial words in zh-CN (「没能」「打不开了」「没…出来」「没法」,
+ *   sentence-final 吧/呢/哦/啊).
  * - C-03 apologies and interjections (「抱歉」「请稍等」, "sorry", "oops").
+ * - C-08 specific actions/errors: no bare 「确定」 or vague "something went wrong".
  * - R-44 greeting headlines: a title or heading names the place or period,
  *   never 「欢迎回来」 / 「早上好，…」 / "Welcome back".
- * - R-40 exclamation marks: interface text states, it does not exclaim.
- * - R-43 the worker that runs a thread is an Agent: no "harness" or 「执行器」 in
- *   copy. Keys and ICU placeholders such as `{harness}` are identifiers and stay.
+ * - R-40 exclamation marks and internal API leaks (「还没有接口」 / "No API for this yet").
+ * - R-43 glossary compliance: no "harness" / 「执行器」, no translated Artifact
+ *   (「产物」「工件」「成果」 outside `*.keywords`), and no mixed English
+ *   "review" / "crew" in zh-CN.
+ * - Typography & consistency: typographic `…` (not `...`), zh-CN quotes 「」,
+ *   full-width punctuation beside CJK, CJK-digit spacing, and 「（选填）」.
  *
  * - C-11 label shape, as a ratchet: a label, button, tab or title ends without a
  *   full stop and has no parenthetical note, except the optional-field mark
@@ -38,14 +43,32 @@ const imperativeQing = /(?<![邀申])请(?!求)/
 const labelKey = /(Button|Label|Placeholder|Title|Heading|Tab|Tooltip|Cta)\d*$|^(label|placeholder|title|heading|button|cta)\d*$/
 const zhRetry = /请.{0,12}(重试|再试)/
 const enRetry = /\b(try again|retry)\b/i
-const zhColloquial = /没能|没发出去|打不开了|[吧呢哦啊](?=[。！？!?，]|$)/
+const zhColloquial = /没能|没发出去|打不开了|没[\u4e00-\u9fff]{1,6}出来|没法|[吧呢哦啊](?=[。！？!?，]|$)/
 const zhApology = /抱歉|对不起|不好意思|哎呀|哎哟|请稍等|请稍候/
 const enApology = /\b(sorry|oops|whoops|uh-oh|apologi[sz]e)\b/i
 const greetingKey = /(Title|Heading)\d*$|^(title|heading|welcome)\d*$/
 const greeting = /^(欢迎回来|欢迎|早上好|下午好|晚上好|你好)|^(welcome( back)?|good (morning|afternoon|evening)|hi|hey|hello)\b/i
 const exclamation = /[!！]/
 const workerTerm = /harness|执行器/i
+const zhArtifactLeak = /产物|工件|成果/
+const zhHalfEn = /(?<![A-Za-z])(?:review|crew)(?![A-Za-z])/i
+const zhApiLeak = /还没有接口/
+const enApiLeak = /\bno api for this yet\b/i
+const zhBareConfirm = /^确定$/
+const enVagueError = /\bsomething went wrong\b/i
+const asciiEllipsis = /\.\.\./
+const zhQuotes = /"[^"]*"|[“”]/
+const zhHalfWidthPunct = /[\u4e00-\u9fff]\s*[,:;]|[,:;]\s*[\u4e00-\u9fff]/
+const zhCjkDigitSpace = /[\u4e00-\u9fff]\d|\d[\u4e00-\u9fff]/
+const zhOptionalSuffix = /（可选[））：,，]/
 const withoutPlaceholders = value => value.replace(/\{\s*\w+/g, '{')
+/** Strips ICU `{…}` placeholders while preserving text inside plural/select branches. */
+const stripIcuPlaceholders = value => value
+  .replace(/\{\s*\w+\s*,\s*(?:plural|select|selectordinal)\s*,/g, ' ')
+  .replace(/\b(?:zero|one|two|few|many|other|=\d+)\s*\{/g, ' ')
+  .replace(/\{\s*[A-Za-z0-9_]+(?:\s*,\s*(?:number|date|time)\b[^}]*)?\s*\}/g, '')
+  .replace(/\}/g, '')
+const stripProseNoise = value => stripIcuPlaceholders(value).replace(/https?:\/\/\S+/g, '').replace(/<[^>]+>/g, '')
 
 // C-11: labels, buttons, tabs and titles. Tooltips and placeholders are left out: they may be sentences.
 const shortLabelKey = /(Button|Label|Title|Heading|Tab|Cta)\d*$|^(label|title|heading|button|cta)\d*$/
@@ -69,6 +92,40 @@ export function labelShapeProblems(key, value) {
   const problems = []
   if (/[。．]$/.test(text) || (text.endsWith('.') && !text.endsWith('...'))) problems.push({ rule: 'C-11-period', message: 'C-11 标签/按钮/标题不带句号' })
   if (/[（(]/.test(text.replace(optionalMark, ''))) problems.push({ rule: 'C-11-paren', message: 'C-11 标签/按钮/标题不加括号注释（只允许「（选填）」）' })
+  return problems
+}
+
+/** Copy-policy problems for one locale catalog (`Map<string, string>`), excluding ratcheted C-11 checks. */
+export function findCopyProblems(strings, lang) {
+  const problems = []
+  for (const [key, value] of strings) {
+    const leaf = key.split('.').at(-1)
+    const prose = stripProseNoise(value)
+    if (greetingKey.test(leaf) && greeting.test(value)) problems.push({ key, rule: 'R-44 标题不写问候，写这里是什么', value })
+    if (exclamation.test(value)) problems.push({ key, rule: 'R-40 界面文字不用感叹号', value })
+    if (workerTerm.test(withoutPlaceholders(value))) problems.push({ key, rule: 'R-43 the worker is an Agent, not harness/执行器', value })
+    if (key.startsWith('Coordinator.activity.') && /^(?:使用工具|Use a tool)$/.test(value)) problems.push({ key, rule: 'R-83 a tool call says what it did to what, never a bare 「使用工具」', value })
+    if (asciiEllipsis.test(prose)) problems.push({ key, rule: '排版：省略号使用「…」，不用 ASCII「...」', value })
+    if (lang === 'zh') {
+      if (labelKey.test(leaf) && imperativeQing.test(value)) problems.push({ key, rule: 'C-04 标签/按钮/占位符/标题里不写「请」', value })
+      if (retryButtonKeys.has(key) && zhRetry.test(value)) problems.push({ key, rule: 'C-04 旁边已有重试按钮，文字不写「请重试」', value })
+      if (zhColloquial.test(value)) problems.push({ key, rule: 'C-02 口语化', value })
+      if (zhApology.test(value)) problems.push({ key, rule: 'C-03 道歉/客套', value })
+      if (!key.endsWith('.keywords') && zhArtifactLeak.test(value)) problems.push({ key, rule: 'R-43 「Artifact」不翻译，不用产物/工件/成果', value })
+      if (!key.endsWith('.keywords') && zhHalfEn.test(prose)) problems.push({ key, rule: 'R-43 中文界面不混用英文 review/crew', value })
+      if (zhApiLeak.test(value)) problems.push({ key, rule: 'R-40 不向用户暴露内部接口实现（不用「还没有接口」）', value })
+      if (zhBareConfirm.test(value)) problems.push({ key, rule: 'C-08 按钮写具体动作，不用空泛的「确定」', value })
+      if (zhQuotes.test(prose)) problems.push({ key, rule: '排版：中文引号统一使用「」', value })
+      if (zhHalfWidthPunct.test(prose.replace(/\[[:a-zA-Z0-9_\u4e00-\u9fff]+\]/g, ''))) problems.push({ key, rule: '排版：中文旁不使用半角逗号/冒号/分号', value })
+      if (zhCjkDigitSpace.test(prose)) problems.push({ key, rule: '排版：中文与数字之间保留空格', value })
+      if (zhOptionalSuffix.test(value)) problems.push({ key, rule: '一致性：选填标识统一使用「（选填）」', value })
+    } else {
+      if (retryButtonKeys.has(key) && enRetry.test(value)) problems.push({ key, rule: 'C-04 retry button already rendered; drop "try again"', value })
+      if (enApology.test(value)) problems.push({ key, rule: 'C-03 apology or interjection', value })
+      if (enApiLeak.test(value)) problems.push({ key, rule: 'R-40 avoid internal API leak ("No API for this yet")', value })
+      if (enVagueError.test(value)) problems.push({ key, rule: 'C-08 avoid vague "something went wrong"', value })
+    }
+  }
   return problems
 }
 
@@ -125,22 +182,9 @@ if (isMain) {
   for (const [file, lang] of [['messages/zh-CN.json', 'zh'], ['messages/en.json', 'en']]) {
     const strings = flatten(JSON.parse(readFileSync(file, 'utf8')))
     for (const key of retryButtonKeys) if (!strings.has(key)) report(file, key, 'retryButtonKeys 中的 key 不存在', '')
+    for (const hit of findCopyProblems(strings, lang)) report(file, hit.key, hit.rule, hit.value)
     for (const [key, value] of strings) {
-      const leaf = key.split('.').at(-1)
-      if (greetingKey.test(leaf) && greeting.test(value)) report(file, key, 'R-44 标题不写问候，写这里是什么', value)
-      if (exclamation.test(value)) report(file, key, 'R-40 界面文字不用感叹号', value)
-      if (workerTerm.test(withoutPlaceholders(value))) report(file, key, 'R-43 the worker is an Agent, not harness/执行器', value)
-      if (key.startsWith('Coordinator.activity.') && /^(?:使用工具|Use a tool)$/.test(value)) report(file, key, 'R-83 a tool call says what it did to what, never a bare 「使用工具」', value)
       for (const hit of labelShapeProblems(key, value)) labelHits.push({ id: `${file} ${key} ${hit.rule}`, file, key, message: hit.message, value })
-      if (lang === 'zh') {
-        if (labelKey.test(leaf) && imperativeQing.test(value)) report(file, key, 'C-04 标签/按钮/占位符/标题里不写「请」', value)
-        if (retryButtonKeys.has(key) && zhRetry.test(value)) report(file, key, 'C-04 旁边已有重试按钮，文字不写「请重试」', value)
-        if (zhColloquial.test(value)) report(file, key, 'C-02 口语化', value)
-        if (zhApology.test(value)) report(file, key, 'C-03 道歉/客套', value)
-      } else {
-        if (retryButtonKeys.has(key) && enRetry.test(value)) report(file, key, 'C-04 retry button already rendered; drop "try again"', value)
-        if (enApology.test(value)) report(file, key, 'C-03 apology or interjection', value)
-      }
     }
   }
 

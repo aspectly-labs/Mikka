@@ -1,7 +1,7 @@
 # Hosted-UI CI runs targeted Electron e2e per PR and a nightly full suite, with no pixel comparison
 
 - Date: 2026-11-27
-- **Status:** Accepted
+- **Status:** Superseded in part by [2026-12-04-0744-chromium-hosted-web-ci.md](2026-12-04-0744-chromium-hosted-web-ci.md)
 - Source: Alex, 2026-11-27 (lane B of the CI overhaul): follow Orca and run end-to-end tests in Electron, path-routed on PRs and in full nightly; a browser matrix on every PR is too slow. No screenshot or pixel comparison in CI, nightly or PR, as LobeHub and Orca do; screenshots only as failure artifacts.
 - Rule: `mikka-hosted-ui/AGENTS.md` Tier 3 and "Visual verification (hard UI PR merge gate)"; runbook `mikka-cloud/docs/operations/hosted-ui-ci.md`
 - Paths: code and script paths are in the private `mikka-hosted-ui` unless prefixed `mikka-cloud/` or public `aspectly-labs/Mikka`. The same record is kept in `mikka-hosted-ui/docs/design/decisions/`.

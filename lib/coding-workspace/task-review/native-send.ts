@@ -1,6 +1,8 @@
 import 'server-only'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { WorkspaceReviewError, type TaskNativeReviewSubmission } from '@mikka/protocol/coding-workspace-review'
+import { deploymentStage } from '../../deployment-stage.mjs'
+import { isProductionEnv } from '../../env/public'
 import { factoryEventId } from '../../factory/event-id'
 import { withReviewTransaction } from '../diff/authority'
 import { assertBatchMaskPolicy, insertNativeReviewBatch, lockReviewBoard, maskedReviewText, readReviewBatch,
@@ -21,6 +23,10 @@ import { renderTaskSendReceipt } from './send'
  * Provider and Agent effects remain owned by their existing delivery kernels. */
 export async function sendNativeTaskReview(input: TaskReviewHttpInput, submission: TaskNativeReviewSubmission): Promise<TaskReviewHttpResult> {
   const { deps, actor, taskId, request } = input
+  // A reader-only release must preserve the current production rollback floor.
+  const stage = deploymentStage()
+  if (stage === 'production' || (stage === undefined && isProductionEnv()))
+    throw new WorkspaceReviewError('workspace_review_unavailable')
   const context = await selectedTaskNativeReview(deps, actor, taskId, submission.nativeRef, request.signal)
   if (actor.credential.kind !== 'session' || actor.userId !== context.ownerId || context.scope.identity.ownerId !== actor.userId)
     throw new TaskReviewDenied('not_owner_send')

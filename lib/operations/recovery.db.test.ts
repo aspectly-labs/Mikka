@@ -389,6 +389,20 @@ for (const accounts of [['fixture-slack-account', 'fixture-slack-second'], ['fix
     if (accounts.length === 2) {
       assert.equal(result.status, 'done', 'a second connection does not make the original one unavailable')
       assert.ok(calls.length > 0 && calls.every(call => call.startsWith('fixture-slack-account ')), 'only the receipt\'s own connection is read')
+      const projection = (await f.pool.query('SELECT result FROM pending_actions WHERE id=$1', [sent.receipt.id])).rows[0].result
+      assert.deepEqual(projection, { id: '1700000000.000001' }, 'the pending receipt retains the old ID-only projection')
+      const priorCalls = calls.length
+      assert.deepEqual(await sent.service.readback(sent.ownerId, sent.receipt.id), result, 'terminal readback returns the persisted permalink')
+      assert.equal(calls.length, priorCalls, 'terminal readback does not call the provider')
+      assert.equal(sent.lookups(), 1)
+
+      const legacy = await sent.copy()
+      await f.pool.query("UPDATE pending_actions SET status='done',result=$2 WHERE id=$1", [legacy, projection])
+      assert.deepEqual(await sent.service.readback(sent.ownerId, legacy), { status: 'done', actionId: legacy, error: null, outcome: projection })
+
+      await f.pool.query('UPDATE pending_actions SET result=$2 WHERE id=$1', [sent.receipt.id, { id: 'another-effect' }])
+      await assert.rejects(sent.service.readback(sent.ownerId, sent.receipt.id), /operationBindingConflict/)
+      assert.equal(calls.length, priorCalls)
     } else {
       assert.deepEqual([result.status, (result as { error?: string }).error], ['failed', 'writeUnconfirmed'])
       assert.deepEqual(calls, [], 'no Slack call through any other connection')

@@ -3,7 +3,8 @@ import { WorkerEntrypoint } from 'cloudflare:workers'
 import { Container, getContainer } from '@cloudflare/containers'
 export { ContainerProxy } from '@cloudflare/containers'
 import { converterCompatibilityRequest, converterRequest } from './request.mjs'
-import { subscriptionChatHost, subscriptionChatRequest, subscriptionChatUrl } from './subscription-chat.mjs'
+import { subscriptionChatRequest } from './subscription-chat.mjs'
+import { subscriptionChatHost, subscriptionChatUrl } from '@mikka/protocol/subscription-chat-route'
 
 export class LiteLlm extends Container {
   defaultPort = 4000

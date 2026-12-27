@@ -18,6 +18,14 @@ on:
         description: Accepted UI Overlay commit SHA
         type: string
         required: true
+      workflow_world:
+        description: Workflow World the Eve image is compiled against (the Postgres World is for the staging engine trial only)
+        type: choice
+        required: true
+        default: '@mikka/eve-cloudflare-world'
+        options:
+          - '@mikka/eve-cloudflare-world'
+          - '@workflow/world-postgres'
       maintenance_owner_release:
         description: Existing Eve owner routing release to maintain with this accepted API build
         type: string
@@ -47,7 +55,7 @@ jobs:
     timeout-minutes: 60
     env:
       NITRO_PRESET: node-server
-      WORKFLOW_TARGET_WORLD: '@mikka/eve-cloudflare-world'
+      WORKFLOW_TARGET_WORLD: ${{ inputs.workflow_world || '@mikka/eve-cloudflare-world' }}
       NODE_OPTIONS: --max-old-space-size=6144
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -241,6 +249,9 @@ jobs:
           labels=()
           if [[ -n "${MIKKA_RUNTIME_RELEASE:-}" ]]; then
             labels+=(--label "com.mikka.runtime-release=$MIKKA_RUNTIME_RELEASE")
+          fi
+          if [[ "${WORKFLOW_TARGET_WORLD:-}" == '@workflow/world-postgres' ]]; then
+            labels+=(--label "com.mikka.workflow-world=$WORKFLOW_TARGET_WORLD")
           fi
           docker build -f cloudflare/eve-runtime/Dockerfile --label "org.opencontainers.image.revision=$MIKKA_BUILD_REVISION" --label "com.mikka.overlay=$MIKKA_UI_OVERLAY_SHA" --label "com.mikka.release=$MIKKA_DEPLOYMENT_ID" "${labels[@]}" -t "mikka-eve:$image_tag" .
           image_id=$(docker image inspect --format '{{.Id}}' "mikka-eve:$image_tag")

@@ -38,10 +38,6 @@ const { workspaceDb, workspacePool } = workspaceDatabase
 // Private to this exact scalar projection, membership predicate and ordering.
 const workspaceChoicesFamily = {}
 
-function workspaceLocale(value: string): WorkspaceLocale {
-  return value === 'en' ? 'en' : 'zh-CN'
-}
-
 import { WorkspaceError } from '@/lib/workspace-error'
 export { WorkspaceError }
 
@@ -64,7 +60,7 @@ export async function loadWorkspaceContext(requestedId?: string, authenticatedUs
   if (requestedId) z.uuid().parse(requestedId)
   const selection = workspaceSelection(currentRequestScope()?.headers)
   if (selection.present && !selection.workspaceId) throw new WorkspaceError('workspaceAccessDenied')
-  const [user, locale] = await Promise.all([authenticatedUser ?? requireUser(), getLocale().then(workspaceLocale)])
+  const [user, locale] = await Promise.all([authenticatedUser ?? requireUser(), getLocale()])
   const patWorkspace = (user as typeof user & { [tokenWorkspace]?: string })[tokenWorkspace]
   if (patWorkspace && (requestedId && requestedId !== patWorkspace || selection.workspaceId && selection.workspaceId !== patWorkspace)) throw new WorkspaceError('workspaceAccessDenied')
   // An explicit business target keeps its existing access check. A supplied
@@ -110,19 +106,10 @@ async function readWorkspaceContext(userId: string, email: string, name: string,
   const savedId = cookieStore.get('mikka-workspace')?.value
   // A cookie-less client starts in its own workspace, even if it joined a team first.
   const workspaceId = requestedId || (choices.find(item => item.id === savedId)?.id ?? personal?.id ?? choices[0]?.id)
-  let selected = choices.find(item => item.id === workspaceId)
-  if (selected) {
-    const nextName = renameGeneratedWorkspace(selected.name, locale, user.name)
-    if (nextName) {
-      const [owned] = await workspaceDb.select({ userId: workspaces.userId }).from(workspaces).where(eq(workspaces.id, selected.id)).limit(1)
-      if (owned?.userId === user.id) {
-        const name = nextName.slice(0, 120)
-        await workspaceDb.update(workspaces).set({ name }).where(and(eq(workspaces.id, selected.id), eq(workspaces.userId, user.id)))
-        choices = choices.map(item => item.id === selected?.id ? { ...item, name } : item)
-        selected = choices.find(item => item.id === workspaceId)
-      }
-    }
-  }
+  // The choices query admits only the viewer's own personal workspace.
+  // Localize its generated name for this request without renaming it for other clients.
+  if (personal) personal.name = renameGeneratedWorkspace(personal.name, locale, user.name)?.slice(0, 120) ?? personal.name
+  const selected = choices.find(item => item.id === workspaceId)
   if (!selected) throw new WorkspaceError('workspaceAccessDenied')
   return {
     organizationId: selected.organizationId, factorAt: selected.factorAt,
@@ -134,12 +121,13 @@ async function readWorkspaceContext(userId: string, email: string, name: string,
   }
 }
 
-async function loadWorkspaceCapabilities(workspaceId: string, kind: 'personal' | 'team'): Promise<WorkspaceCapabilities> {
+export async function loadWorkspaceEntitlements(workspaceId: string, fallbackKind: 'personal' | 'team' = 'personal') {
   const mode = deploymentMode()
   const capabilityOverrides = getRuntimeConfig('planEntitlementOverrides')
   try {
     const [grants] = await workspaceDb
       .select({
+        kind: workspaces.kind,
         local: workspaceEntitlements,
         organization: organizationEntitlements,
       })
@@ -152,10 +140,10 @@ async function loadWorkspaceCapabilities(workspaceId: string, kind: 'personal' |
       .limit(1)
     return resolveEntitlements({
       mode,
-      kind,
+      kind: grants?.kind ?? fallbackKind,
       grants: [grants?.local, grants?.organization],
       capabilityOverrides,
-    }).capabilities
+    })
   } catch (error) {
     const err = error && typeof error === 'object' ? (error as { code?: unknown; cause?: unknown }) : null
     const cause = err?.cause && typeof err.cause === 'object' ? (err.cause as { code?: unknown }) : null
@@ -165,7 +153,7 @@ async function loadWorkspaceCapabilities(workspaceId: string, kind: 'personal' |
     // Fail closed to base plan capabilities only when entitlement tables are
     // absent (PostgreSQL undefined_table SQLSTATE 42P01).
     if (pgCode === '42P01') {
-      return resolveEntitlements({ mode, kind, capabilityOverrides }).capabilities
+      return resolveEntitlements({ mode, kind: fallbackKind, capabilityOverrides })
     }
     throw error
   }
@@ -182,7 +170,7 @@ export async function loadWorkspaceSettings(requestedId?: string, authenticatedU
       ? workspaceDb.select({ id: workspaceInvitations.id, email: workspaceInvitations.email, role: workspaceInvitations.role, status: workspaceInvitations.status, createdAt: workspaceInvitations.createdAt, expiresAt: workspaceInvitations.expiresAt })
         .from(workspaceInvitations).where(and(eq(workspaceInvitations.workspaceId, workspaceId), eq(workspaceInvitations.status, 'pending'))).orderBy(asc(workspaceInvitations.createdAt))
       : [],
-    loadWorkspaceCapabilities(workspaceId, context.workspace.kind),
+    loadWorkspaceEntitlements(workspaceId, context.workspace.kind).then(entitlements => entitlements.capabilities),
   ])
   // Auth profiles are only queried for members already authorized by the selected workspace.
   const profiles = members.length ? await db.select({ id: users.id, image: users.image }).from(users)

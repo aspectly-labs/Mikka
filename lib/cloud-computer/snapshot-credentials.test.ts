@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { credentialProbeCommand, credentialScrubCommand, runCredentialGlobs, SNAPSHOT_CREDENTIAL_GLOBS } from '../../packages/daemon/src/credential-globs'
+import { credentialProbeCommand, credentialScrubCommand, runCredentialGlobs, SNAPSHOT_CREDENTIAL_GLOBS } from '@mikka/protocol/credential-globs'
 
 test('the probe finds and the scrub removes exactly the credential paths, in a real shell', () => {
   const root = mkdtempSync(join(tmpdir(), 'snapshot-credentials-'))

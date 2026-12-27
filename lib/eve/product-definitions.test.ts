@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict'
 import { beforeEach, mock, test } from 'node:test'
+import { randomBytes } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { z } from 'zod'
-import type { EveScope } from './scope'
+import { scopeAuth, type EveScope } from './scope'
 import type { DynamicModelContext } from 'eve'
 import type { HostedRuntimeSnapshot } from '../hosted-model-selection'
+import { productCatalogueOperation } from './catalogue-operation'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
 
 const scope: EveScope = {
@@ -27,10 +29,6 @@ let leaseDenied = false, preparationEnabled = true, agentKitEnabled = true, sett
 let sourceReads = 0, leaseChecks = 0
 let latestRuntime: HostedRuntimeSnapshot = runtime
 
-mock.module(new URL('./scope.ts', import.meta.url).href, { namedExports: { scopeFromAuth: () => scope } })
-mock.module(new URL('./product-rpc.ts', import.meta.url).href, { namedExports: {
-  productRpc: async () => { throw new Error('Definition HTTP callbacks are forbidden') },
-} })
 mock.module(new URL('../acting-user.ts', import.meta.url).href, { namedExports: {
   async actAs(principal: unknown, work: () => Promise<unknown>) { principals.push(principal); return work() },
 } })
@@ -115,13 +113,13 @@ mock.module(new URL('./product-tool.ts', import.meta.url).href, { namedExports: 
   },
 } })
 
-const { beginProductAction, productCatalogue, productContext, productTools } = await import('./product-definitions')
+const { beginProductAction, productCatalogue, productContext, productTools, readProductCatalogue } = await import('./product-definitions')
 const { turnModel, turnPolicy, turnRequest } = await import('./runtime')
 const { ContextContainer, contextStorage } = await import(new URL('./context/container.js', import.meta.resolve('eve')).href)
-const { default: nativeProductTools } = await import('../../apps/eve/agent/tools/product')
-const context = { session: { id: binding.sessionId, auth: { current: { attributes: scope } } }, turn: { id: binding.turnId } } as unknown as DynamicModelContext
+const { default: nativeProductTools } = await import('@mikka/eve/agent/tools/product')
+const context = { session: { id: binding.sessionId, auth: { current: scopeAuth(scope) } }, turn: { id: binding.turnId } } as unknown as DynamicModelContext
 
-beforeEach(() => {
+beforeEach(t => {
   reservations.length = reads.length = principals.length = toolOptions.length = allocationQueries.length = 0
   executionClosed = leaseDenied = false
   writesEnabled = settled = false
@@ -129,7 +127,26 @@ beforeEach(() => {
   latestRuntime = runtime
   source = undefined
   definitions = fetches = sourceReads = leaseChecks = 0
-  mock.method(globalThis, 'fetch', async () => { fetches++; throw new Error('Definition HTTP callbacks are forbidden') })
+  const testMock = 'mock' in t ? t.mock : mock
+  testMock.property(process, 'env', {
+    ...process.env,
+    MIKKA_EDITION: 'community',
+    MIKKA_API_INGRESS: '',
+    MIKKA_EVE_HOST: 'local',
+    MIKKA_APP_ORIGIN: 'https://mikka-installation.example.invalid',
+    BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+  })
+  testMock.method(globalThis, 'fetch', async (url: URL, options: RequestInit) => {
+    fetches++
+    const request = new Request(url, options)
+    assert.equal(request.url, 'https://mikka-installation.example.invalid/mikka/api/internal/eve/tools')
+    assert.match(request.headers.get('authorization') ?? '', /^Bearer mev_/)
+    const operation = productCatalogueOperation.parse(await request.json())
+    assert.equal(operation.runtime.model, turnModel.get()?.model)
+    assert.equal(operation.runtime.managed, turnModel.get()?.modelSelection === undefined)
+    assert.equal(operation.turnId, binding.turnId)
+    return Response.json(await readProductCatalogue(scope, operation))
+  })
 })
 
 test('native discovery reads business capabilities without allocating or reading action executions', async () => {
@@ -143,10 +160,10 @@ test('native discovery reads business capabilities without allocating or reading
     assert.deepEqual(Object.keys(await evaluate(context)), ['list_issues'])
     assert.equal(reservations.length, 0)
     assert.equal(reads.length, 0)
-    assert.equal(sourceReads, 0)
+    assert.equal(sourceReads, 2)
     assert.equal(leaseChecks, 0)
     assert.equal(definitions, 2)
-    assert.equal(fetches, 0)
+    assert.equal(fetches, 2)
   })
 })
 
@@ -160,6 +177,46 @@ test('native catalogue preserves schemas and supplies the scheduled occurrence d
   assert.deepEqual((toolOptions[0] as { readToolIds: string[] }).readToolIds, ['list_issues'])
   assert.deepEqual(principals, [{ id: scope.ownerId, [tokenWorkspace]: scope.workspaceId }])
   assert.equal(sourceReads + leaseChecks + reservations.length + reads.length, 0)
+})
+
+test('the versioned catalogue resolves turn source and fails if its scheduled authority is lost', async () => {
+  const input = {
+    operation: 'catalogue' as const, version: 1 as const, sessionId: binding.sessionId, turnId: binding.turnId,
+    policy: { effectiveTools: policy?.effectiveTools ?? [], mailboxTools: [] },
+    runtime: { harness: 'ai_sdk', model: 'fixture-model', managed: true },
+  }
+  source = { source_event_id: 'fixture-source', id: 'fixture-source', payload: {} }
+  leaseDenied = true
+  await assert.rejects(readProductCatalogue(scope, input), /scheduleReadAuthorityLost/)
+  assert.equal(definitions, 0)
+  leaseDenied = false
+  const result = await readProductCatalogue(scope, input)
+  assert.equal(result.version, 1)
+  assert.deepEqual(result.entries.map(entry => entry.name), ['list_issues', 'inspect_computer'])
+  assert.equal(sourceReads, 2)
+  assert.equal(leaseChecks, 2)
+  assert.equal(reservations.length, 0)
+})
+
+test('planning restricts both discovery and tool execution from the stored turn source', async () => {
+  const input = {
+    operation: 'catalogue' as const, version: 1 as const, sessionId: binding.sessionId, turnId: binding.turnId,
+    policy: { effectiveTools: policy.effectiveTools, mailboxTools: [] },
+    runtime: { harness: 'ai_sdk', model: 'fixture-model', managed: true },
+  }
+  source = { source_event_id: 'fixture-source', id: 'fixture-source', payload: { planMode: true } }
+  const catalogue = await readProductCatalogue(scope, input)
+  assert.deepEqual(catalogue.entries.map(entry => entry.name), ['list_issues'])
+  const planning = await productContext(scope, binding)
+  assert.deepEqual(Object.keys(await productTools(scope, planning)), ['list_issues'])
+  for (const options of toolOptions as { readOnly: boolean; writeEnabled: boolean; mailboxEnabled: boolean }[]) {
+    assert.equal(options.readOnly, true)
+    assert.equal(options.writeEnabled, false)
+    assert.equal(options.mailboxEnabled, false)
+  }
+
+  source = { ...source, payload: { text: '/plan part of an older message' } }
+  assert.deepEqual(Object.keys(await productTools(scope, await productContext(scope, binding))), ['list_issues', 'inspect_computer'])
 })
 
 test('the first action allocates its existing business execution and binds the current running key', async () => {
@@ -186,17 +243,17 @@ test('a mid-turn model change leaves the Eve action allocation and metered Web S
   })
   const saved = { ...execution, snapshot: { ...execution.snapshot, runtime: latestRuntime } }
   const route = byokRuntime.modelSelection?.type === 'api_key' ? byokRuntime.modelSelection : undefined
-  const { entryOrigin } = await productContext(scope, binding)
-  await productTools(scope, saved as never, undefined, null, undefined, entryOrigin, route)
+  const current = await productContext(scope, binding)
+  await productTools(scope, { ...current, execution: saved as never }, route)
   assert.deepEqual((toolOptions.at(-1) as { webSearchRuntime: HostedRuntimeSnapshot }).webSearchRuntime, byokRuntime)
   const scheduled = { occurrenceId: 'scheduled', leaseToken: 'lease', allowedActions: ['web_search'], prompt: 'Read only' }
   const savedByok = { ...saved, snapshot: { runtime: byokRuntime } } as never
-  await productTools(scope, savedByok, undefined, null, undefined, entryOrigin, null)
+  await productTools(scope, { ...current, execution: savedByok }, null)
   assert.deepEqual((toolOptions.at(-1) as { webSearchRuntime: HostedRuntimeSnapshot }).webSearchRuntime, { harness: 'ai_sdk', model: null })
   for (const legacyExecution of [null, saved as never, savedByok]) {
-    await productTools(scope, legacyExecution, undefined, null, undefined, entryOrigin)
+    await productTools(scope, { ...current, execution: legacyExecution })
     assert.equal((toolOptions.at(-1) as { webSearchRuntime: null }).webSearchRuntime, null)
-    await productTools(scope, legacyExecution, undefined, scheduled, undefined, entryOrigin)
+    await productTools(scope, { ...current, execution: legacyExecution, scheduledRead: scheduled })
     assert.deepEqual((toolOptions.at(-1) as { webSearchRuntime: HostedRuntimeSnapshot }).webSearchRuntime, { harness: 'ai_sdk', model: null })
   }
 })

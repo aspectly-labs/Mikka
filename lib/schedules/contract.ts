@@ -5,13 +5,14 @@ import { taskAgentSchema } from '@/lib/task-create-command'
 import { slackUserId } from '@/lib/slack/user-id'
 import { taskTitleInputSchema } from '@/lib/task-title-input'
 import { agentProfileReferenceSchema } from '@/lib/factory/agent-profile-reference'
+import { FACTORY_OUTCOMES } from '@/lib/factory/contract'
 import { MACHINE_SIZES, type MachineSize } from '@/lib/cloud-computer/machine-pricing'
 import { MODEL_ROUTING_EFFORTS } from '@/lib/model-routing'
 
 export class ScheduleError extends Error {
   constructor(public code: string, public status = 409, options?: ErrorOptions) { super(code, options); this.name = 'ScheduleError' }
 }
-export const timingSchema = z.discriminatedUnion('kind', [
+const timingSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('once'), at: z.iso.datetime({ offset: true }) }).strict(),
   z.object({ kind: z.literal('interval'), start: z.iso.datetime({ offset: true }), minutes: z.number().int().min(1).max(525600) }).strict(),
   z.object({ kind: z.literal('daily'), time: z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/), fold: z.enum(['earlier', 'later']), gap: z.literal('skip') }).strict(),
@@ -19,7 +20,7 @@ export const timingSchema = z.discriminatedUnion('kind', [
   // No schedule: the automation runs only when someone runs it (run_now).
   z.object({ kind: z.literal('manual') }).strict(),
 ])
-export const READ_ACTIONS = SCHEDULE_READ_TOOL_IDS
+const READ_ACTIONS = SCHEDULE_READ_TOOL_IDS
 export const taskSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('reminder'), text: z.string().trim().min(1).max(4000) }).strict(),
   z.object({ kind: z.literal('issue_snapshot'), issueId: z.uuid() }).strict(),
@@ -28,6 +29,7 @@ export const taskSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('dispatch_task'), botId: z.uuid().nullable(), prompt: z.string().trim().min(1).max(8000),
     title: taskTitleInputSchema.optional(), destination: taskDestinationSchema.optional(), profileId: agentProfileReferenceSchema.optional(),
+    outcome: z.enum(FACTORY_OUTCOMES).optional(),
     // The Agent each run's task runs on (decision 2026-11-17-1800). A schedule without one is refused at dispatch (agentRequired).
     agent: taskAgentSchema.optional(),
   }).strict(),
@@ -45,7 +47,7 @@ export function supportsPullAuthors(event: GitHubTriggerEvent) {
 }
 export const githubLogin = z.string().trim().min(1).max(39).regex(/^[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?$/)
 /** A repository as the workspace names it, `v2/github.com/<owner>/<name>` in lower case. */
-export const githubRepositoryKey = z.string().regex(/^v2\/github\.com\/[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/)
+const githubRepositoryKey = z.string().regex(/^v2\/github\.com\/[a-z0-9-]{1,39}\/[a-z0-9._-]{1,100}$/)
 /** Linear events an automation can run on (decision 2026-11-15-1930): those the Linear app's webhook already sends. */
 export const LINEAR_TRIGGER_EVENTS = ['issue_created', 'issue_status_changed', 'issue_label_added', 'issue_assigned', 'comment_created'] as const
 export type LinearTriggerEvent = typeof LINEAR_TRIGGER_EVENTS[number]
@@ -54,7 +56,7 @@ export const slackReactionName = z.string().trim().regex(/^[a-z0-9_+'-]{1,100}$/
 /** Slack events an automation can run on (decision 2026-11-15-2010); reaction_added needs the app's reactions subscription. */
 export const SLACK_TRIGGER_EVENTS = ['message', 'mention', 'reaction_added'] as const
 export type SlackTriggerEvent = typeof SLACK_TRIGGER_EVENTS[number]
-export const eventTriggerSchema = z.discriminatedUnion('source', [
+const eventTriggerSchema = z.discriminatedUnion('source', [
   z.object({
     source: z.literal('github'), event: z.enum(GITHUB_TRIGGER_EVENTS),
     repositories: z.array(githubRepositoryKey).min(1).max(20),
@@ -83,8 +85,6 @@ export const eventTriggerSchema = z.discriminatedUnion('source', [
 ]).refine(value => value.source !== 'github' || !value.pullAuthors?.length || supportsPullAuthors(value.event))
 export type EventTrigger = z.infer<typeof eventTriggerSchema>
 export type GitHubEventTrigger = Extract<EventTrigger, { source: 'github' }>
-export type LinearEventTrigger = Extract<EventTrigger, { source: 'linear' }>
-export type SlackEventTrigger = Extract<EventTrigger, { source: 'slack' }>
 /** Reasoning effort a run asks its model for; the model's own default when absent. */
 export const AUTOMATION_EFFORTS = MODEL_ROUTING_EFFORTS
 export type AutomationEffort = typeof AUTOMATION_EFFORTS[number]
@@ -92,6 +92,7 @@ const machineSizeSchema = z.enum(Object.keys(MACHINE_SIZES) as [MachineSize, ...
 /** Organize: applied to the thread each run starts, for the automation's creator. Threads have no folders or tags yet. */
 const runsOrganizeSchema = z.object({ pin: z.literal(true).optional() }).strict()
 const DISPATCH_ONLY = ['environmentId', 'singleThreadId', 'model', 'machineSize', 'runs'] as const
+export const MAX_AUTOMATION_EVENT_TRIGGERS = 20
 export const definitionSchema = z.object({
   title: z.string().trim().min(1).max(200), timezone: z.string().min(1).max(100), timing: timingSchema, task: taskSchema,
   /** What the automation is for, shown under its name. */
@@ -113,7 +114,7 @@ export const definitionSchema = z.object({
    * follow-up; 'existing_thread' sends every run to `singleThreadId`. */
   eachRun: z.enum(['new_task', 'same_task', 'existing_thread']).optional(),
   /** 满足任一条件就运行: event triggers beside the timing. Only an automation that hands a Bot a task has them. */
-  events: z.array(eventTriggerSchema).min(1).max(20).optional(),
+  events: z.array(eventTriggerSchema).min(1).max(MAX_AUTOMATION_EVENT_TRIGGERS).optional(),
   /** Webhook: the automation's own URL starts a run; requests within `batchMinutes` of the first go to one run. */
   webhook: z.object({ batchMinutes: z.number().int().min(0).max(60) }).strict().optional(),
   /** 运行后发到 Slack: each finished run is posted to this channel of the workspace's Slack, in the locale saved here. */

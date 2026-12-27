@@ -18,7 +18,7 @@ import { Pool } from 'pg'
 import { NotFoundError, Sandbox, SandboxNotFoundError } from 'e2b'
 import { CLIENT_VERSION_HEADER } from '@mikka/protocol'
 import { runCheckpointReceiptSchema, type RunCheckpoint } from '@mikka/protocol/device'
-import { DAEMON_VERSION } from '../../packages/daemon/src/paths'
+import { DAEMON_VERSION } from '@mikka/daemon/paths'
 import { APPLICATION_DATABASE_URLS, assertE2eTarget, disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { assertDevLocal } from '../dev-local/guard.mjs'
 import { cloudAcceptanceRelease } from './cloud-acceptance-release.mjs'
@@ -140,7 +140,7 @@ export async function runThreadLifecycleAcceptance({ checkOnly = false } = {}) {
       owned(id); counters.info++
       try {
         const observed = await Sandbox.getInfo(id, connection)
-        return { state: observed.state === 'paused' ? 'paused' : 'running', endAt: observed.state === 'paused' ? null : observed.endAt.getTime() }
+        return observed.state === 'paused' ? { state: 'paused', endAt: null } : { state: 'running', endAt: observed.endAt.getTime() }
       } catch (error) { if (missing(error)) return { state: 'missing', endAt: null }; throw error }
     }
     const provider = { info, keepAlive: async (id: string, _owner: string, timeoutMs: number) => {

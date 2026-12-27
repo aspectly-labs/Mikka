@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test, { before, after, mock } from 'node:test'
 import { liveChannelId, liveTicket } from './scope'
-import { deviceGatewayTicketValid } from '../device-gateway-ticket'
+import { deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
 import { readSessionLiveTicket } from './session-ticket'
 
 const workspace = '19df8afd-0f8c-4c6b-bc9c-20df0b046a72'

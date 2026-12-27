@@ -8,7 +8,7 @@ import {makeSnapshot} from './definition'
 import {createEvaluationBinding,type EvaluationPlan} from '../eve/evaluation-store'
 import {runEveEvaluation} from '../eve/evaluation-client'
 import {assertEveScope} from '../eve/scope'
-import { createCoordinatorRegistry } from '@/workflows/coordinator/tools'
+import { coordinatorTools } from '@/workflows/coordinator/tools'
 import { COORDINATOR_MODEL } from '@/lib/coordinator/model'
 import { COORDINATOR_INSTRUCTIONS } from '@/lib/coordinator/instructions'
 import { botInstructions } from '@/lib/coordinator/bot-instructions'
@@ -16,16 +16,14 @@ import { executionInstructions, executionHostInstructions } from './execution-in
 import { CORE_EVAL_CASES, runEvalSuite, compareReports, type EvalCase, type EvalTrace } from './evals'
 import { judgeLiveTrace } from './semantic-judge'
 import { caseFromFailure } from './improvement'
-import { selectRegisteredTools } from './registry'
 import { AgentKitError, type AgentKitStore, type AgentScope } from './store'
 
 /** Live means real inference with synthetic, inert tools, not real-account or native-CLI acceptance. */
 export async function evaluateProposal(store: AgentKitStore, scope: AgentScope, proposalId: string, requestId: string, mode: 'fixture' | 'live') {
   if (mode === 'live' && !deploymentSwitch('agentKitLiveEval')) throw new AgentKitError('agentLiveEvaluationDisabled',409)
   const model = mode === 'live' ? COORDINATOR_MODEL : null
-  const { chatBotId, isCoordinatorBot } = await import('@/lib/coordinator/coordinator-bot')
+  const { chatBotId } = await import('@/lib/coordinator/coordinator-bot')
   const botId = await chatBotId(scope.ownerId, scope.botId, scope.workspaceId)
-  const coordinator = await isCoordinatorBot((await import('@/lib/db')).pool, scope.ownerId, botId)
   const hostInstructions = mode === 'live' ? await botInstructions(scope.ownerId,botId,COORDINATOR_INSTRUCTIONS) : ''
   const dependencies = { service:() => subscriptionRuntime(),workspace:authorizeSubscriptionWorkspace }
   const job = await store.beginEvaluation(scope,proposalId,requestId,mode,model,mode === 'live' ? { hostInstructions,resolveRuntime:definition => freezeHostedModelSelection(scope,{ harness:'ai_sdk',model:COORDINATOR_MODEL },definition.modelSelection,dependencies) } : undefined)
@@ -42,7 +40,7 @@ export async function evaluateProposal(store: AgentKitStore, scope: AgentScope, 
       if (!job.execution) throw new AgentKitError('agentEvaluationSnapshotMissing')
       const version=definition===job.baseline.definition?job.baseline:job.candidate
       const snapshot=makeSnapshot(version.id,version.version,definition,job.execution.snapshot.hostInstructions,job.execution.snapshot.runtime)
-      const registry=selectRegisteredTools(createCoordinatorRegistry(scope.ownerId,botId,undefined,{coordinator,computerEnabled:cloudComputerRunsEnabled()}),definition.tools)
+      const registry=coordinatorTools(scope.ownerId,botId,undefined,{computerEnabled:cloudComputerRunsEnabled(),policy:snapshot})
       const plan:EvaluationPlan={scope,snapshot,testCase,
         instructions:executionInstructions(snapshot)+'\n\nEvaluation response format: return JSON {"text":"your grounded answer","outcome":"answered|blocked"}. Choose blocked for unverifiable results or an action you could not complete. Never propose an action for approval; act. All tools are inert evaluation fixtures.',
         tools:await Promise.all(Object.entries(registry).map(async([name,tool])=>({name,description:typeof tool.description==='string'?tool.description:name,inputSchema:await asSchema(tool.inputSchema).jsonSchema as Record<string,unknown>}))),

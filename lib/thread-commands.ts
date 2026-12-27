@@ -1,28 +1,61 @@
 import 'server-only'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
+import { sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import {
   availableCommandsChunkDataSchema,
+  isBlockedClaudeCommand,
+  isNativeClaudeGoalCommand,
+  isNativeThreadPlanHarness,
+  isThreadPlanCommand,
   mergeAvailableCommands,
   mikkaHostCommands,
   normalizeClaudeCommands,
   normalizeCodexCommands,
   normalizeEveCommands,
+  parseLeadingSlashCommand,
   type AvailableCommand,
+  type AvailableCommandsChunkData,
   type SystemEventData,
 } from '@mikka/protocol/slash-commands'
 import { pool as defaultPool } from '@/lib/db'
-import { readRunChain } from '@/lib/run-chain'
+import type { Harness } from '@mikka/protocol/harness'
+import { agentRuns, runChunks } from '@/lib/db/schema'
+import { isReadOnlyForHuman } from '@/lib/issue-threads'
+import { readHumanControlTarget } from '@/lib/tenant-data/thread-bindings'
+import { readThreadRunIds } from '@/lib/threads/read'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
+import { ActionFailureError } from '@/lib/action-error'
+
+type ThreadDatabase = Pool | PoolClient
 
 export interface ThreadRuntimeCommands {
-  harness: 'claude_code' | 'codex' | 'mock'
+  harness: Harness
   commands: AvailableCommand[]
   terminalSlashCommands: string[]
   discovered: boolean
   active: boolean
   hasTask: boolean
+  canPlan: boolean
   latestRunId: string
   rootRunId: string
+}
+
+/** The command catalogue belongs to the thread, outside its paged transcript. */
+export async function readLatestThreadCommandPayload(
+  database: ThreadDatabase,
+  ownerId: string,
+  runIds: string[],
+): Promise<AvailableCommandsChunkData | null> {
+  const ids = sql.param(runIds)
+  const { rows: [latest] } = await drizzle(database).execute<{ chunk: Record<string, unknown> }>(
+    sql`SELECT c.chunk FROM ${runChunks} c JOIN ${agentRuns} r ON r.id=c."runId"
+     WHERE c."runId" = ANY(${ids}::uuid[]) AND r."userId"=${ownerId} AND r."deletedAt" IS NULL
+       AND c.chunk->>'type' = 'data-available-commands'
+     ORDER BY array_position(${ids}::uuid[], c."runId") DESC, c.seq DESC LIMIT 1`,
+  )
+  const parsed = availableCommandsChunkDataSchema.safeParse(latest?.chunk?.data)
+  return parsed.success ? parsed.data : null
 }
 
 /**
@@ -30,56 +63,40 @@ export interface ThreadRuntimeCommands {
  * across a thread's run chain.
  */
 export async function readThreadRuntimeCommands(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
 ): Promise<ThreadRuntimeCommands | null> {
-  const chain = await readRunChain(database, userId, runId)
-  if (!chain) return null
-  const runIds = chain.attempts.map(attempt => attempt.runId)
-  const latest = chain.attempts.at(-1)
-  const { rows: [meta] } = await database.query<{ harness: string | null; issueId: string | null }>(
-    `SELECT coalesce(r."agentDefinition"->>'harness', a.harness) AS harness, r."issueId"
-     FROM agent_runs r JOIN agents a ON a.id=r."agentId"
-     WHERE r.id=$1 AND r."userId"=$2`,
-    [chain.latestRunId, userId],
-  )
+  const thread = await readThreadRunIds(database, userId, runId)
+  if (!thread) return null
+  const { runIds, rootRunId } = thread
+  const latestRunId = runIds.at(-1)!
+  const meta = await readHumanControlTarget(drizzle(database), userId, latestRunId, rootRunId)
   if (!meta) return null
-  const harness = meta.harness === 'codex' ? 'codex' : meta.harness === 'mock' ? 'mock' : 'claude_code'
-  const { rows: [latestChunk] } = await database.query<{ chunk: Record<string, unknown> }>(
-    `SELECT chunk FROM run_chunks
-     WHERE "runId" = ANY($1::uuid[]) AND chunk->>'type' = 'data-available-commands'
-     ORDER BY "createdAt" DESC, seq DESC LIMIT 1`,
-    [runIds],
-  )
-  const parsed = latestChunk ? availableCommandsChunkDataSchema.safeParse(latestChunk.chunk?.data) : null
-  const active = UNFINISHED_RUN_STATUSES.some(status => status === latest?.status)
-  if (parsed?.success) {
-    return {
-      harness,
-      commands: parsed.data.commands,
-      terminalSlashCommands: parsed.data.terminalSlashCommands ?? [],
-      discovered: true,
-      active,
-      hasTask: Boolean(meta.issueId),
-      latestRunId: chain.latestRunId,
-      rootRunId: chain.rootRunId,
-    }
-  }
-  const fallback = harness === 'codex'
-    ? normalizeCodexCommands()
-    : harness === 'claude_code'
-      ? normalizeClaudeCommands({})
-      : []
+  const { harness } = meta
+  const payload = await readLatestThreadCommandPayload(database, userId, runIds)
+  const active = UNFINISHED_RUN_STATUSES.some(status => status === meta.status)
+  const nativePlan = harness === 'codex' || (harness === 'claude_code' && payload?.harness === harness &&
+    payload.commands.some(command => command._meta.source === 'mikka' && isThreadPlanCommand(command)))
+  const canPlan = nativePlan && Boolean(meta.issueId && meta.planRepository) && !isReadOnlyForHuman(meta) && !active && !meta.stopRequestedAt
+  const matched = payload?.harness === harness ? payload : null
+  const commands = matched
+    ? matched.commands
+    : harness === 'codex'
+      ? normalizeCodexCommands()
+      : harness === 'claude_code'
+        ? normalizeClaudeCommands({})
+        : []
   return {
     harness,
-    commands: fallback,
-    terminalSlashCommands: [],
-    discovered: false,
+    commands,
+    terminalSlashCommands: matched?.terminalSlashCommands ?? [],
+    discovered: Boolean(matched),
     active,
     hasTask: Boolean(meta.issueId),
-    latestRunId: chain.latestRunId,
-    rootRunId: chain.rootRunId,
+    canPlan,
+    latestRunId,
+    rootRunId,
   }
 }
 
@@ -88,11 +105,11 @@ export async function readThreadRuntimeCommands(
  * duplicates) + runtime-reported harness, skill, and MCP commands.
  */
 export async function readThreadAvailableCommands(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
 ): Promise<{
-  harness: 'claude_code' | 'codex' | 'mock'
+  harness: Harness
   commands: AvailableCommand[]
   discovering: boolean
   terminalSlashCommands: string[]
@@ -106,10 +123,48 @@ export async function readThreadAvailableCommands(
   })
   return {
     harness: runtime.harness,
-    commands: mergeAvailableCommands(host, runtime.commands),
+    commands: mergeAvailableCommands(host, runtime.commands.filter(command => !isThreadPlanCommand(command) || runtime.canPlan)),
     discovering: !runtime.discovered && runtime.active,
     terminalSlashCommands: runtime.terminalSlashCommands,
   }
+}
+
+/** Save the choice on the owner's thread root, independent of any one turn. */
+export async function setThreadCodexPlanSelection(
+  database: ThreadDatabase,
+  userId: string,
+  runId: string,
+  enabled: boolean,
+) {
+  const runtime = await readThreadRuntimeCommands(database, userId, runId)
+  if (!runtime) throw new ActionFailureError('runNotFound')
+  if (enabled && (!runtime.canPlan || !runtime.commands.some(isThreadPlanCommand))) {
+    throw new ActionFailureError('threadDeliveryUnavailable')
+  }
+  const { rowCount } = await drizzle(database).execute(
+    sql`UPDATE ${agentRuns} SET "codexPlanEnabled"=${enabled}
+        WHERE id=${runtime.rootRunId} AND "userId"=${userId} AND "deletedAt" IS NULL AND "threadReplacedBy" IS NULL`,
+  )
+  if (!rowCount) throw new ActionFailureError('runNotFound')
+  const { threadChanged } = await import('@/lib/live/panels')
+  await threadChanged(database, runtime.rootRunId)
+  if (runtime.latestRunId !== runtime.rootRunId) await threadChanged(database, runtime.latestRunId)
+  if (!enabled) (await import('@/lib/due-timer')).armDueTimerSoon('run-recovery')
+  return { enabled }
+}
+
+/** Revalidate capabilities independently of the selection saved on the root. */
+export async function prepareSelectedCodexPlan(
+  database: ThreadDatabase,
+  userId: string,
+  runId: string,
+  task: string,
+): Promise<import('@/lib/thread-continue').ThreadMessageControl> {
+  const runtime = await readThreadRuntimeCommands(database, userId, runId)
+  if (!runtime?.canPlan || runtime.latestRunId !== runId || !runtime.commands.some(isThreadPlanCommand)) {
+    throw new ActionFailureError('threadDeliveryUnavailable')
+  }
+  return { kind: 'plan', task }
 }
 
 /**
@@ -127,7 +182,7 @@ export async function readBotAvailableCommands(
   const skills = rows
     .filter(r => r.slug?.trim())
     .map(r => ({ name: r.slug.trim(), description: r.name?.trim() || '' }))
-  const host = mikkaHostCommands({ threadSurface: 'bot', canStop: true, hasTask: false })
+  const host = mikkaHostCommands({ threadSurface: 'bot', canStop: true, hasTask: false, botPlan: true })
   return {
     harness: 'eve',
     commands: mergeAvailableCommands(host, normalizeEveCommands(skills)),
@@ -169,6 +224,7 @@ export async function appendThreadSystemEvent(runId: string, userId: string, dat
     await threadChanged(client, runId)
     await client.query('COMMIT')
   } catch (error) {
+    // boundary-fallback: preserve primary transaction error if PostgreSQL connection already closed before ROLLBACK
     await client.query('ROLLBACK').catch(() => undefined)
     throw error
   } finally {
@@ -308,15 +364,14 @@ export type PreparedThreadSlashMessage =
  * via typed `control`, and honors explicit `sendAsText` (`client_composed`).
  */
 export async function prepareThreadSlashMessage(
-  database: Pick<Pool, 'query'>,
+  database: ThreadDatabase,
   userId: string,
   runId: string,
   text: string,
   options?: { sendAsText?: boolean; hasSkillMentions?: boolean },
 ): Promise<PreparedThreadSlashMessage> {
-  const slashProtocol = await import('@mikka/protocol/slash-commands')
   const sendAsText = Boolean(options?.sendAsText)
-  const leadingSlash = !sendAsText ? slashProtocol.parseLeadingSlashCommand(text) : null
+  const leadingSlash = !sendAsText ? parseLeadingSlashCommand(text) : null
   const hasSkillSignal = Boolean(
     !sendAsText &&
     (options?.hasSkillMentions || /\$[a-z][a-z0-9-]*/.test(text)),
@@ -331,27 +386,24 @@ export async function prepareThreadSlashMessage(
   let control: import('@/lib/thread-continue').ThreadMessageControl | undefined
   if (leadingSlash && runtime) {
     const cmdLower = leadingSlash.name.toLowerCase()
+    if (cmdLower === 'plan' && isNativeThreadPlanHarness(runtime.harness)) {
+      if (!leadingSlash.args) throw new ActionFailureError('planTaskRequired')
+      if (!runtime.canPlan || !runtime.commands.some(isThreadPlanCommand)) {
+        throw new ActionFailureError('threadDeliveryUnavailable')
+      }
+      return { kind: 'send', control: { kind: 'plan', task: leadingSlash.args }, runtime }
+    }
     if (runtime.harness === 'claude_code') {
-      const blockedCheck = slashProtocol.isBlockedClaudeCommand(leadingSlash.name, runtime.terminalSlashCommands)
+      const blockedCheck = isBlockedClaudeCommand(leadingSlash.name, runtime.terminalSlashCommands)
       if (blockedCheck.blocked) {
-        const validCommands = runtime.commands.map(c => c.name)
-        await appendThreadSystemEvent(runtime.latestRunId, userId, {
-          kind: 'command_blocked',
+        const blocked = {
           command: blockedCheck.canonical,
           originalText: text,
-          validCommands,
+          validCommands: runtime.commands.map(c => c.name),
           reason: blockedCheck.reason,
-        })
-        return {
-          kind: 'blocked',
-          runId: runtime.latestRunId,
-          blocked: {
-            command: blockedCheck.canonical,
-            originalText: text,
-            validCommands,
-            reason: blockedCheck.reason,
-          },
         }
+        await appendThreadSystemEvent(runtime.latestRunId, userId, { kind: 'command_blocked', ...blocked })
+        return { kind: 'blocked', runId: runtime.latestRunId, blocked }
       }
     }
     if (cmdLower === 'compact') {
@@ -361,6 +413,8 @@ export async function prepareThreadSlashMessage(
       const matchedRuntime = runtime.commands.find(
         c => c.name.toLowerCase() === cmdLower || c._meta.aliases?.some(a => a.toLowerCase() === cmdLower),
       )
+      if (runtime.harness === 'claude_code' && cmdLower === 'goal' && !isNativeClaudeGoalCommand(matchedRuntime))
+        throw new ActionFailureError('threadDeliveryUnavailable')
       if (matchedRuntime) {
         control = {
           kind: 'slash',

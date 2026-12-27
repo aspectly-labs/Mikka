@@ -4,15 +4,22 @@ import { execFileSync } from 'node:child_process'
 import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildEnvironment, command, releaseId, verifyOverlayMain } from '../cloudflare-native-oci.mjs'
-import { childEnvironment, withOverlayKey } from '../cloudflare-ci.mjs'
+import { buildEnvironment, command, releaseId } from '../cloudflare-native-oci.mjs'
+import { checkoutFrontend, childEnvironment, frontendInstall } from '../cloudflare-ci.mjs'
 import { assertInputCoverage, buildContexts, registryImage, releaseManifest, serviceDigest, serviceNames, validateServiceManifest } from './service-builds.mjs'
-import { actionsMikkaRepository, officialMikkaRepository, privateMikkaRepository, publicRepositoryId } from '../cloudflare-source.mjs'
+import { actionsMikkaRepository, officialMikkaRepository, publicRepositoryId } from '../cloudflare-source.mjs'
 import { uiOverlay } from '../../lib/ui-overlay.mjs'
+import { isRebuildDispatcher, rebuildDispatchers, trustedRebuildRun } from './rebuild-provenance.mjs'
 
-const trustedActors = { owner: { id: '183887963', login: 'alexj11324' }, mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' } }
+const trustedActors = { owner: { id: '183887963', login: 'alexj11324' },
+  mergeQueue: { id: '118344674', login: 'github-merge-queue[bot]' }, mergify: { id: '37929162', login: 'mergify[bot]' } }
 const trustedPushActor = actor => String(actor?.id) === trustedActors.owner.id
-  || (String(actor?.id) === trustedActors.mergeQueue.id && actor?.login === trustedActors.mergeQueue.login)
+  || [trustedActors.mergeQueue, trustedActors.mergify].some(value => String(actor?.id) === value.id && actor?.login === value.login)
+// Preserve older queue receipts; new Mergify runs may only be re-run by the same bot or the owner.
+const trustedPushTrigger = run => trustedPushActor(run.triggering_actor)
+  && (String(run.actor?.id) === trustedActors.mergify.id
+    ? [trustedActors.mergify, trustedActors.owner].some(value => String(run.triggering_actor?.id) === value.id && run.triggering_actor?.login === value.login)
+    : String(run.triggering_actor?.id) !== trustedActors.mergify.id)
 
 const root = fileURLToPath(new URL('../..', import.meta.url))
 const hash = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')
@@ -30,16 +37,24 @@ export function trustedBuildSource(env, event) {
   assert.equal(env.GITHUB_ACTIONS, 'true')
   const repository = actionsMikkaRepository(env)
   assert.ok(repository, 'Official Mikka workflow repository required')
-  const actor = Object.values(trustedActors).find(actor => actor.id === env.GITHUB_ACTOR_ID && actor.login === env.GITHUB_ACTOR)
-  assert.ok(actor, 'Trusted main push actor required')
-  assert.ok([actor.login, trustedActors.owner.login].includes(env.GITHUB_TRIGGERING_ACTOR))
   // The existing protected publication environment only permits main. PR
   // qualification stays credential-free; do not simulate another event/ref.
-  assert.equal(env.GITHUB_EVENT_NAME, 'push')
+  const source = env.GITHUB_SHA
+  if (env.GITHUB_EVENT_NAME === 'workflow_dispatch') {
+    // A rebuild of main HEAD with the current overlay pin: a promoter or the release bot, first attempt only.
+    assert.ok(isRebuildDispatcher({ id: env.GITHUB_ACTOR_ID, login: env.GITHUB_ACTOR }), 'Trusted rebuild dispatcher required')
+    assert.ok(rebuildDispatchers().some(entry => entry.login === env.GITHUB_TRIGGERING_ACTOR), 'Trusted rebuild dispatcher required')
+    assert.equal(env.GITHUB_RUN_ATTEMPT, '1', 'A rebuild is never re-run')
+    assert.equal(event.inputs?.overlay_sha ?? '', '', 'A rebuild takes the reviewed overlay pin, never an input')
+  } else {
+    const actor = Object.values(trustedActors).find(actor => actor.id === env.GITHUB_ACTOR_ID && actor.login === env.GITHUB_ACTOR)
+    assert.ok(actor, 'Trusted main push actor required')
+    assert.ok([actor.login, trustedActors.owner.login].includes(env.GITHUB_TRIGGERING_ACTOR))
+    assert.equal(env.GITHUB_EVENT_NAME, 'push')
+    assert.equal(event.after, source)
+  }
   assert.equal(env.GITHUB_REF, 'refs/heads/main')
   assert.equal(event.ref, 'refs/heads/main')
-  const source = env.GITHUB_SHA
-  assert.equal(event.after, source)
   assert.match(source ?? '', /^[a-f0-9]{40}$/)
   assert.equal(env.GITHUB_WORKFLOW_REF, repository + '/.github/workflows/' + workflow + '@' + env.GITHUB_REF)
   assert.match(env.GITHUB_WORKFLOW_SHA ?? '', /^[a-f0-9]{40}$/)
@@ -95,12 +110,15 @@ export function checkedServiceCache(name, receipt, run, jobs, artifact) {
     assert.equal(run[field].fork, false)
   }
   assert.equal(run.path, '.github/workflows/' + workflow)
-  assert.equal(run.event, 'push')
   assert.equal(run.head_branch, 'main')
   assert.equal(run.status, 'completed')
   assert.ok(['success', 'failure'].includes(run.conclusion), 'Cancelled or incomplete workflows cannot supply release artifacts')
-  assert.ok(trustedPushActor(run.actor))
-  assert.ok(trustedPushActor(run.triggering_actor))
+  if (run.event === 'workflow_dispatch') assert.ok(trustedRebuildRun(run), 'Only a trusted rebuild of main supplies dispatched artifacts')
+  else {
+    assert.equal(run.event, 'push')
+    assert.ok(trustedPushActor(run.actor))
+    assert.ok(trustedPushTrigger(run))
+  }
   assert.equal(run.head_sha, receipt.sourceCommit)
   assert.equal(String(run.id), receipt.build.runId)
   assert.equal(String(run.run_attempt), receipt.build.runAttempt)
@@ -178,17 +196,18 @@ async function readCacheArtifact(artifact) {
   } finally { await rm(directory, { recursive: true, force: true }) }
 }
 
-async function cachedService(name, context, image) {
+export async function cachedService(name, context, registry) {
   const artifactName = 'service-cache-' + name + '-' + context.contextDigest.slice(7)
-  const { artifacts } = await github('actions/artifacts?per_page=100&name=' + artifactName)
+  const artifacts = await githubItems('actions/artifacts?name=' + artifactName, 'artifacts')
   for (const artifact of artifacts) {
     if (artifact.name !== artifactName || artifact.expired || artifact.workflow_run?.repository_id !== 1427517699
       || artifact.workflow_run?.head_repository_id !== 1427517699) continue
     const origin = await github('actions/runs/' + artifact.workflow_run.id)
-    if (!trustedPushActor(origin.actor) || !trustedPushActor(origin.triggering_actor)
-      || origin.path !== '.github/workflows/' + workflow || origin.event !== 'push' || origin.head_branch !== 'main') continue
+    const trustedOrigin = origin.event === 'workflow_dispatch' ? trustedRebuildRun(origin)
+      : origin.event === 'push' && trustedPushActor(origin.actor) && trustedPushTrigger(origin)
+    if (!trustedOrigin || origin.path !== '.github/workflows/' + workflow || origin.head_branch !== 'main') continue
     const receipt = await readCacheArtifact(artifact)
-    if (receipt.contextDigest !== context.contextDigest || (context.kind === 'container' && receipt.imageDigest !== image?.imageDigest)) continue
+    if (receipt.contextDigest !== context.contextDigest) continue
     // A matching image built on an unmerged branch is not a main release source.
     try { git(['merge-base', '--is-ancestor', receipt.sourceCommit, 'HEAD']) }
     catch { continue }
@@ -200,25 +219,32 @@ async function cachedService(name, context, image) {
     const original = await github('actions/artifacts/' + receipt.build.artifactId, true)
     if (!original || original.expired) continue
     checkedServiceCache(name, receipt, run, jobs, original)
+    if (context.kind === 'container') {
+      // A later or failed build can advance the context tag without changing these verified bytes.
+      const image = await registryImage({ ...registry, imageDigest: receipt.imageDigest })
+      if (!image) continue
+      assert.equal(image.image, receipt.image, 'Registry image differs from the verified build receipt')
+    }
     return { ...receipt, reused: true }
   }
   return null
 }
 
 async function plan(directory) {
-  await source(); await assertInputCoverage()
+  const revision = await source(); await assertInputCoverage()
+  // A rebuild starts only while its commit is still main HEAD; a later commit's own build supersedes it.
+  if (process.env.GITHUB_EVENT_NAME === 'workflow_dispatch')
+    assert.equal((await github('git/ref/heads/main'))?.object?.sha, revision, 'A rebuild builds main HEAD only')
   const context = await buildContexts({ overlayCommit: process.env.OVERLAY_SHA,
     publicSettings: JSON.parse(process.env.API_PUBLIC_BUILD_SETTINGS || '{}') })
   assert.match(context.overlayCommit ?? '', /^[a-f0-9]{40}$/)
   const matrix = [], cached = {}
   for (const name of serviceNames) {
     const next = context.services[name]
-    let image = null
-    if (next.kind === 'container') {
-      image = await registryImage({ account: process.env.CLOUDFLARE_ACCOUNT_ID, repository: next.repository,
-        contextDigest: next.contextDigest, username: process.env.CF_RUNTIME_REGISTRY_USERNAME, password: process.env.CF_RUNTIME_REGISTRY_PASSWORD })
-    }
-    const prior = next.kind === 'worker' || image ? await cachedService(name, next, image) : null
+    const registry = { account: process.env.CLOUDFLARE_ACCOUNT_ID, repository: next.repository,
+      contextDigest: next.contextDigest, username: process.env.CF_RUNTIME_REGISTRY_USERNAME, password: process.env.CF_RUNTIME_REGISTRY_PASSWORD }
+    const prior = await cachedService(name, next, registry)
+    const image = !prior && next.kind === 'container' ? await registryImage(registry) : null
     if (prior) cached[name] = prior
     else matrix.push({ service: name })
     console.log(JSON.stringify({ service: name, contextDigest: next.contextDigest,
@@ -232,26 +258,48 @@ async function plan(directory) {
   await output('litellm_reused', String(Boolean(cached.litellm)))
 }
 
-async function install(service, context) {
-  if (['api', 'web'].includes(service)) {
-    assert.match(context.overlayCommit ?? '', /^[a-f0-9]{40}$/)
-    await withOverlayKey(process.env, async env => {
-      const overlay = join(root, '.hosted-ui')
-      command('git', ['init', '--quiet', overlay], { env, stage: 'OVERLAY_INIT' })
-      command('git', ['fetch', '--quiet', '--no-tags', 'git@github.com:' + privateMikkaRepository('mikka-hosted-ui') + '.git', context.overlayCommit], { cwd: overlay, env, stage: 'OVERLAY_FETCH' })
-      command('git', ['checkout', '--quiet', '--detach', 'FETCH_HEAD'], { cwd: overlay, env, stage: 'OVERLAY_CHECKOUT' })
-      verifyOverlayMain(overlay, context.overlayCommit, env)
-      verifyServiceOverlay(root, context.overlayCommit)
-    })
-  }
+async function install(service, context, directory = root) {
   const env = childEnvironment(process.env, context.sourceCommit, context.overlayCommit)
-  command('corepack', ['pnpm', 'install', '--frozen-lockfile', ...(['task', 'world', 'litellm'].includes(service) ? ['--ignore-scripts'] : [])], { env, stage: 'SERVICE_INSTALL' })
-  if (['api', 'web'].includes(service)) command('corepack', ['pnpm', '--dir', '.hosted-ui', 'install', '--ignore-workspace', '--prod', '--ignore-scripts', '--frozen-lockfile'], { env, stage: 'OVERLAY_INSTALL' })
-  const local = { api: 'cloudflare/api/ingress', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
+  const pair = service === 'frontend-pair'
+  const frontend = pair || ['api', 'web'].includes(service)
+  if (frontend) {
+    env.MIKKA_UI_OVERLAY_DIR = join(directory, '.hosted-ui')
+    await checkoutFrontend(env)
+    verifyServiceOverlay(directory, context.overlayCommit)
+  }
+  const flags = pair ? ['--ignore-scripts', '--ignore-pnpmfile', '--package-import-method=copy']
+    : ['task', 'world', 'litellm'].includes(service) ? ['--ignore-scripts'] : []
+  command('corepack', ['pnpm', 'install', '--frozen-lockfile', ...flags], { cwd: directory, env, stage: 'SERVICE_INSTALL' })
+  if (frontend) command('corepack', pair ? [...frontendInstall, '--package-import-method=copy'] : frontendInstall,
+    { cwd: directory, env, stage: 'OVERLAY_INSTALL' })
+  const local = { api: 'cloudflare/api/ingress', web: 'cloudflare/web', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
   if (local) command('npm', ['ci', '--ignore-scripts', '--prefix', local], { env, stage: 'WORKER_INSTALL' })
 }
 
-/** Docker sees only declared task inputs, including its image qualification test. */
+async function verifyPair(path) {
+  const revision = await source()
+  const context = await readJson(path)
+  assert.equal(context.version, 1)
+  assert.equal(context.sourceCommit, revision)
+  assert.equal(context.overlayCommit, process.env.OVERLAY_SHA)
+  const dockerImage = process.env.PROBE_DOCKER_IMAGE
+  assert.match(dockerImage ?? '', /^node:[\w.-]+@sha256:[0-9a-f]{64}$/)
+  const { verifyPairingInWorkspace } = await import('../ci/integration-promotion-probe.mjs')
+  // Never expose the release job's checkout, plan or later manifest writer to the probe.
+  const directory = await mkdtemp(join(process.env.RUNNER_TEMP, 'frontend-pair-'))
+  try {
+    git(['checkout-index', '--all', '--prefix=' + directory + '/'])
+    await install('frontend-pair', context, directory)
+    const result = verifyPairingInWorkspace({
+      integrationDir: directory, sourceCommit: revision, overlaySha: context.overlayCommit, mode: 'release', dockerImage,
+    })
+    assert.equal(result.compatible, true, 'Selected frontend pair failed verification')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
+}
+
+/** Copy the declared source inputs into an isolated build directory. */
 export async function stageContext(directory, files, sourceDirectory = root) {
   await mkdir(directory, { recursive: true })
   for (const file of files) {
@@ -262,8 +310,8 @@ export async function stageContext(directory, files, sourceDirectory = root) {
   return directory
 }
 
-export async function bundle(directory, configPath, filename, env) {
-  const configuration = resolve(root, configPath)
+export async function bundle(directory, configPath, filename, env, workingDirectory = root) {
+  const configuration = resolve(workingDirectory, configPath)
   const config = await readJson(configuration)
   const target = join(directory, 'bundle-' + basename(filename, '.mjs'))
   const spec = { name: 'mikka-service-build', main: resolve(dirname(configuration), config.main),
@@ -271,7 +319,7 @@ export async function bundle(directory, configPath, filename, env) {
     workers_dev: false, preview_urls: false }
   const configFile = join(directory, basename(filename) + '.json')
   await writeFile(configFile, JSON.stringify(spec))
-  command('corepack', ['pnpm', 'exec', 'wrangler', 'deploy', '--dry-run', '--config', configFile, '--outdir', target], { env, stage: 'SERVICE_WORKER_BUNDLE' })
+  command('corepack', ['pnpm', 'exec', 'wrangler', 'deploy', '--dry-run', '--config', configFile, '--outdir', target], { cwd: workingDirectory, env, stage: 'SERVICE_WORKER_BUNDLE' })
   const emitted = join(target, basename(spec.main).replace(/\.[^.]+$/, '.js'))
   await mkdir(dirname(join(directory, filename)), { recursive: true })
   await cp(emitted, join(directory, filename))
@@ -307,7 +355,7 @@ async function build(service, planFile, directory) {
     publicSettings: JSON.parse(process.env.API_PUBLIC_BUILD_SETTINGS || '{}') })).services[service]
   assert.equal(current.contextDigest, input.contextDigest, 'Build inputs or public settings changed after planning')
   assert.deepEqual(current.files, input.files)
-  await install(service, context)
+  if (service !== 'eve') await install(service, context)
   await mkdir(directory, { recursive: true })
   const release = releaseId(revision, process.env.GITHUB_RUN_ID, process.env.GITHUB_RUN_ATTEMPT)
   const env = ['api', 'web'].includes(service) ? buildEnvironment(process.env, revision, context.overlayCommit, release)
@@ -324,6 +372,8 @@ async function build(service, planFile, directory) {
     run('node', ['scripts/release/hosted-ui.mjs', 'audit', 'apps/frontend/dist/web'], 'WEB_AUDIT')
   }
   if (service === 'api') {
+    const ingressTests = (await readdir(join(root, 'cloudflare/api/ingress'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/api/ingress/' + file)
+    run('node', ['--test', 'cloudflare/api/start.test.mjs', ...ingressTests], 'API_INGRESS_TESTS')
     run('node', ['apps/api/scripts/build.mjs'], 'API')
     run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--build-context', 'release=' + join(root, '.output'),
       '--build-arg', 'MIKKA_BUILD_REVISION=' + revision, '--build-arg', 'MIKKA_UI_OVERLAY_SHA=' + context.overlayCommit,
@@ -338,6 +388,8 @@ async function build(service, planFile, directory) {
     await cp(join(root, 'apps/api/generated/routes.json'), join(directory, 'routes.json'))
     await artifact('routes', 'routes.json')
   } else if (service === 'web') {
+    const webTests = (await readdir(join(root, 'cloudflare/web'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/web/' + file)
+    run('node', ['--test', ...webTests], 'WEB_TESTS')
     const { prepareRelease, gatewayConfig } = await import('../../cloudflare/web/prepare.mjs')
     const prepared = await prepareRelease({ id: release, assets: join(root, 'apps/frontend/dist/web'), api: 'mikka-build-api', cloud: 'mikka-build-cloud', sourceSha: revision, overlaySha: context.overlayCommit }, directory)
     const configFile = join(directory, 'web-config.json')
@@ -353,11 +405,18 @@ async function build(service, planFile, directory) {
     await artifact('gateway', 'workers/app-gateway.mjs')
     await rm(configFile); await rm(packaged, { recursive: true }); await rm(prepared.assets.directory, { recursive: true })
   } else if (service === 'eve') {
-    run('node', ['scripts/build-subscription-worker.mjs'], 'SUBSCRIPTION_WORKER')
-    run('bash', ['scripts/build-cloudflare-eve-image.sh', '--independent'], 'EVE_OFFLINE_COMPILE')
-    run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--label', 'org.opencontainers.image.revision=' + revision,
-      '--label', 'com.mikka.context=' + input.contextDigest, '-t', tag, '-f', 'cloudflare/eve-runtime/Dockerfile', '.'], 'EVE_IMAGE')
-    await bundle(directory, 'cloudflare/eve-runtime/wrangler.jsonc', 'workers/eve-runtime.mjs', env)
+    const sourceDirectory = await mkdtemp(join(process.env.RUNNER_TEMP, 'mikka-eve-source-'))
+    try {
+      // The compiler can only read files covered by its service input digest.
+      await stageContext(sourceDirectory, input.files)
+      await install(service, context, sourceDirectory)
+      const runEve = (bin, args, stage) => command(bin, args, { cwd: sourceDirectory, env, stage })
+      runEve('node', ['scripts/build-subscription-worker.mjs'], 'SUBSCRIPTION_WORKER')
+      runEve('bash', ['scripts/build-cloudflare-eve-image.sh', '--independent'], 'EVE_OFFLINE_COMPILE')
+      runEve('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--label', 'org.opencontainers.image.revision=' + revision,
+        '--label', 'com.mikka.context=' + input.contextDigest, '-t', tag, '-f', 'cloudflare/eve-runtime/Dockerfile', '.'], 'EVE_IMAGE')
+      await bundle(directory, 'cloudflare/eve-runtime/wrangler.jsonc', 'workers/eve-runtime.mjs', env, sourceDirectory)
+    } finally { await rm(sourceDirectory, { recursive: true, force: true }) }
     await artifact('worker', 'workers/eve-runtime.mjs')
   } else if (service === 'task') {
     const tests = (await readdir(join(root, 'cloudflare/task-sandbox'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/task-sandbox/' + file)
@@ -371,7 +430,8 @@ async function build(service, planFile, directory) {
     await bundle(directory, 'cloudflare/task-sandbox/wrangler.jsonc', 'workers/task-sandbox.mjs', env)
     await artifact('worker', 'workers/task-sandbox.mjs')
   } else if (service === 'litellm') {
-    run('node', ['--test', 'cloudflare/litellm/worker.test.mjs'], 'LITELLM_WORKER_TESTS')
+    const litellmTests = (await readdir(join(root, 'cloudflare/litellm'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/litellm/' + file)
+    run('node', ['--test', ...litellmTests], 'LITELLM_TESTS')
     run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--label', 'org.opencontainers.image.revision=' + revision,
       '--label', 'com.mikka.context=' + input.contextDigest, '-t', tag, 'deploy/litellm'], 'LITELLM_IMAGE')
     run('bash', ['deploy/litellm/offline-check.sh', tag], 'LITELLM_OFFLINE')
@@ -494,8 +554,9 @@ async function qualifyCachedLiteLlm(planDirectory, pull) {
     } finally { await rm(directory, { recursive: true, force: true }) }
     return
   }
-  command('node', ['--test', 'cloudflare/litellm/worker.test.mjs'], { env, stage: 'LITELLM_WORKER_TESTS' })
   command('corepack', ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], { env, stage: 'QUALIFICATION_INSTALL' })
+  const litellmTests = (await readdir(join(root, 'cloudflare/litellm'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/litellm/' + file)
+  command('node', ['--test', ...litellmTests], { env, stage: 'LITELLM_TESTS' })
   command('bash', ['deploy/litellm/offline-check.sh', receipt.image], { env, stage: 'LITELLM_OFFLINE' })
   command('bash', ['deploy/litellm/conversion-check.sh', receipt.image], { env, stage: 'LITELLM_PROTOCOLS' })
 }
@@ -504,6 +565,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     const [action, ...args] = process.argv.slice(2)
     if (action === 'plan') await plan(...args)
+    else if (action === 'verify-pair') await verifyPair(...args)
     else if (action === 'build') await build(...args)
     else if (action === 'publish') await publish(...args)
     else if (action === 'finish') await finish(...args)

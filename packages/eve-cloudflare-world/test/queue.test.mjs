@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'esbuild'
 import { afterAll, beforeAll, expect, test } from 'vitest'
-import { withSessionControlDelivery } from '../../../lib/eve/session-control-delivery.mjs'
+import { withSessionControlDelivery } from '@mikka/protocol/node-session-control-delivery'
 import { createNodeQueue } from '../src/node-queue.mjs'
 import { consumeWorldQueue } from '../src/queue-transport.mjs'
 import { WORKFLOW_FLOW_ROUTE } from '@workflow/world/queue.js'
@@ -200,7 +200,7 @@ test('a scoped native cancel or end reaches its pinned executor while its regula
   try {
     await client.queue(topic, { id: running })
     await started
-    for (const action of ['cancel', 'end']) {
+    for (const action of ['cancel', 'end', 'compact', 'clear']) {
       const id = randomUUID()
       const delivered = once(events, id)
       await withSessionControlDelivery({method:'POST', path:'/eve/v1/session/:sessionId/' + action}, sessionId, () =>
@@ -208,7 +208,7 @@ test('a scoped native cancel or end reaches its pinned executor while its regula
       const [item] = await delivered
       expect(item.revision).toBe(revisions[0])
     }
-    expect(controls).toEqual([false, true, true])
+    expect(controls).toEqual([false, true, true, true, true])
   } finally {
     release.resolve()
     suspended.delete(running)

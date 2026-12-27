@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { once } from 'node:events'
+import { createServer } from 'node:http'
 import { readFile } from 'node:fs/promises'
 import test, { type TestContext } from 'node:test'
 import { Pool } from 'pg'
@@ -49,7 +51,7 @@ test('durable fallback survives concurrent ticks, respects due/retry times and n
   await pool.query(`UPDATE ops_monitor_observations SET state=jsonb_set(state,'{__providerEgressCollector,active}','true')`)
   const originalFetch = globalThis.fetch
   let deliveries = 0
-  globalThis.fetch = async () => { deliveries++; return new Response(null, { status: 204 }) }
+  globalThis.fetch = async (_input, init) => { if (init?.method === 'POST') deliveries++; return new Response(null, { status: 204 }) }
   let operational: Awaited<ReturnType<typeof collectOperationalSignals>>
   try { operational = await collectOperationalSignals(pool, { sink: 'http://127.0.0.1:1/alerts' }) }
   finally { globalThis.fetch = originalFetch }
@@ -64,6 +66,46 @@ test('durable fallback survives concurrent ticks, respects due/retry times and n
   at += 60_000
   assert.equal((await collectProviderEgress(pool, options)).status, 'collected')
   assert.ok(!JSON.stringify((await pool.query('SELECT state FROM ops_monitor_observations')).rows).includes('private-marker'))
+})
+
+
+test('operational observation persistence preserves a live provider egress claim', { skip: !dbUrl }, async t => {
+  const admin = new Pool({ connectionString: dbUrl }), schema = `egress_race_${randomUUID().replaceAll('-', '')}`
+  await admin.query(`CREATE SCHEMA "${schema}"`)
+  const pool = new Pool({ connectionString: dbUrl, options: `-c search_path=${schema},public`, max: 6 })
+  t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA "${schema}" CASCADE`); await admin.end() })
+  await pool.query(await readFile(new URL('../../drizzle/20261031050736_ops_monitor_observations.sql', import.meta.url), 'utf8'))
+  for (const table of ['coordinator_events', 'agent_runs', 'operation_ledger', 'byos_secret_artifacts', 'byos_connections', 'schedule_occurrences'])
+    await pool.query(`CREATE TABLE "${schema}"."${table}" (LIKE public."${table}" INCLUDING DEFAULTS INCLUDING CONSTRAINTS)`)
+  const at = Date.UTC(2026, 10, 4, 15, 0)
+  await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload,"createdAt") VALUES(gen_random_uuid(),'ops-fixture','user_message',gen_random_uuid()::text,'{}',$1::timestamptz-interval '10 minutes')`, [new Date(at)])
+  await pool.query(`INSERT INTO ops_monitor_observations(id,"observedAt",signals,alerts,transitions,state,"notificationStatus") VALUES(gen_random_uuid(),$1,'{}','[]','[]','{}','not_configured')`, [new Date(at - 60_000)])
+
+  let releaseSink!: () => void, sinkEntered!: () => void, releaseProvider!: () => void, providerEntered!: () => void
+  const sinkRequest = new Promise<void>(resolve => { sinkEntered = resolve }), sinkPending = new Promise<void>(resolve => { releaseSink = resolve })
+  const providerRequest = new Promise<void>(resolve => { providerEntered = resolve }), providerPending = new Promise<void>(resolve => { releaseProvider = resolve })
+  const server = createServer(async (request, response) => {
+    if (request.method === 'GET') { response.writeHead(200, { 'content-type': 'application/json' }); response.end('{"version":1,"activeAlerts":[]}\n'); return }
+    sinkEntered(); await sinkPending
+    response.writeHead(204); response.end()
+  })
+  server.listen(0, '127.0.0.1'); await once(server, 'listening')
+  t.after(() => new Promise<void>(resolve => server.close(() => resolve())))
+  const address = server.address(); assert.ok(address && typeof address !== 'string')
+  const operationalPromise = collectOperationalSignals(pool, { sink: `http://127.0.0.1:${address.port}/alerts`, now: new Date(at) })
+  await sinkRequest
+  const providerPromise = collectProviderEgress(pool, { now: () => at, collect: async () => { providerEntered(); await providerPending } })
+  await providerRequest
+  releaseSink()
+  const operational = await operationalPromise
+  releaseProvider()
+  const provider = await providerPromise
+
+  assert.equal(operational.persisted, true)
+  assert.deepEqual(provider, { status: 'collected' })
+  const state = (await pool.query('SELECT state FROM ops_monitor_observations ORDER BY "observedAt" DESC,id DESC LIMIT 1')).rows[0].state
+  assert.equal(typeof state.__providerEgressCollector?.claim, 'string')
+  assert.equal(state.__providerEgressCollector?.lastSucceededAt, at)
 })
 
 async function observationPool(t: TestContext) {

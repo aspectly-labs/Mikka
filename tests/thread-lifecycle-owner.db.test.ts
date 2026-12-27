@@ -1,16 +1,26 @@
 // Real isolated PostgreSQL (#2936): a thread's owner deletes and restores it, tags it, seeds an automation from it and
 // reads where a fork's context ends; nobody else does, and a deleted thread leaves the thread directory.
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 
 test('thread lifecycle: delete, restore, tags, automation seed, fork context', { skip: !dbUrl }, async t => {
+  const origin = 'http://127.0.0.1:3199'
+  const fixtureEnv = { MIKKA_EDITION: 'cloud', BETTER_AUTH_URL: origin, BETTER_AUTH_SECRET: randomBytes(32).toString('hex') }
+  const previousEnv = Object.keys(fixtureEnv).map(key => [key, process.env[key]] as const)
+  Object.assign(process.env, fixtureEnv)
+  t.after(() => {
+    for (const [key, value] of previousEnv) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  })
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
   const lifecycle = await import('../lib/thread-lifecycle-owner')
   const { forkNote } = await import('../lib/thread-fork-context')
-  const { readRunChain } = await import('../lib/run-chain')
+  const { readRunChain } = await import('../lib/threads/read')
   t.after(() => pool.end())
 
   const owner = await seedUser(pool, 'life-owner')
@@ -20,17 +30,24 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
   const elsewhere = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const agent = await seedAgent(pool, owner)
   const issueId = await seedIssue(pool, owner, workspace.id)
+  const { createThread } = await import('../lib/threads/store')
+  const { drizzle } = await import('drizzle-orm/node-postgres')
+  const work = async (issueId: string) => {
+    const { id: threadId } = await createThread(drizzle(pool), { ownerId: owner, workspaceId: workspace.id, issueId })
+    return { userId: owner, agentId: agent, workspaceId: workspace.id, issueId, threadId }
+  }
   const thread = async (status = 'succeeded') => {
-    const root = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId, status: 'succeeded' })
-    const next = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId, status })
+    const input = await work(issueId)
+    const root = await seedRun(pool, input)
+    const next = await seedRun(pool, { ...input, status })
     await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=now()+interval \'1 second\' WHERE id=$1', [next, root])
-    return { root, next }
+    return { root, next, threadId: input.threadId }
   }
   const actor = (runId: string, ownerId = owner, workspaceId = workspace.id) => ({ ownerId, workspaceId, runId })
   const deletedAt = async (ids: string[]) => (await pool.query('SELECT id::text,"deletedAt" FROM agent_runs WHERE id=ANY($1::uuid[])', [ids])).rows
 
   await t.test('the owner deletes every run of the thread; a teammate, an outsider, another workspace and a foreign run cannot', async () => {
-    const { root, next } = await thread()
+    const { root, next, threadId } = await thread()
     assert.equal(await lifecycle.deleteThread(pool, actor(next, teammate)), null)
     assert.equal(await lifecycle.deleteThread(pool, actor(next, outsider)), null)
     assert.equal(await lifecycle.deleteThread(pool, actor(next, owner, elsewhere.id)), null)
@@ -38,7 +55,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
     const deleted = await lifecycle.deleteThread(pool, actor(next))
     assert.ok(deleted && deleted !== 'working')
-    assert.equal(deleted.threadId, root)
+    assert.equal(deleted.threadId, threadId)
     assert.equal(deleted.restorableUntil!.getTime() - deleted.deletedAt!.getTime(), lifecycle.THREAD_RESTORE_DAYS * 86_400_000)
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
     // Deleting again keeps the first date.
@@ -54,16 +71,159 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
   })
 
   await t.test('only the owner restores, and only within 30 days', async () => {
-    const { root, next } = await thread()
+    const { root, next, threadId } = await thread()
     await lifecycle.deleteThread(pool, actor(root))
     assert.equal(await lifecycle.restoreThread(pool, actor(root, teammate)), null)
     assert.equal(await lifecycle.restoreThread(pool, actor(root, owner, elsewhere.id)), null)
-    assert.deepEqual(await lifecycle.restoreThread(pool, actor(next)), { threadId: root, deletedAt: null, restorableUntil: null })
+    assert.deepEqual(await lifecycle.restoreThread(pool, actor(next)), { threadId, deletedAt: null, restorableUntil: null })
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
     await lifecycle.deleteThread(pool, actor(root))
     await pool.query(`UPDATE agent_runs SET "deletedAt"=now()-interval '31 days' WHERE id=ANY($1::uuid[])`, [[root, next]])
     assert.equal(await lifecycle.restoreThread(pool, actor(root)), null)
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
+  })
+
+  await t.test('HTTP lifecycle includes cloud question continuations and preserves legacy responses', async t => {
+    const { DELETE } = await import('../app/api/threads/[runId]/route')
+    const { POST } = await import('../app/api/threads/[runId]/restore/route')
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { auth } = await import('../lib/auth')
+    const authContext = await auth.$context
+    const ownerSession = await authContext.internalAdapter.createSession(owner)
+    const teammateSession = await authContext.internalAdapter.createSession(teammate)
+    assert.ok(ownerSession?.token && teammateSession?.token)
+    const ownerToken = ownerSession.token
+    const call = async (method: 'POST' | 'DELETE', runId: string, token = ownerToken, workspaceId: string = workspace.id) => {
+      const request = new Request(`${origin}/mikka/api/threads/${runId}${method === 'POST' ? '/restore' : ''}`, {
+        method, headers: { origin, authorization: `Bearer ${token}`, 'x-mikka-workspace-id': workspaceId },
+      })
+      const scope = createRequestScope(request)
+      const handler = method === 'POST' ? POST : DELETE
+      try { return await runRequestScope(scope, () => handler(request, { params: Promise.resolve({ runId }) })) }
+      finally { await scope.after.finish() }
+    }
+    const restore = (runId: string, token?: string, workspaceId?: string) => call('POST', runId, token, workspaceId)
+    const { root, next, threadId } = await thread()
+    await pool.query('UPDATE agent_runs SET "continuesRunId"=NULL,"questionContinuation"=$2 WHERE id=$1', [next, {
+      questionId: randomUUID(), originRunId: root, originSessionId: randomUUID(), followUp: 'Continue after the answer', requireSessionResume: true,
+    }])
+    const deleted = await lifecycle.deleteThread(pool, actor(root))
+    assert.ok(deleted && deleted !== 'working')
+    assert.equal(deleted.threadId, threadId)
+    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
+    assert.equal((await restore(root, teammateSession.token)).status, 404)
+    assert.equal((await restore(root, ownerToken, elsewhere.id)).status, 404)
+    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
+    const restored = await restore(root)
+    assert.equal(restored.status, 200)
+    assert.deepEqual(await restored.json(), { restored: true })
+    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null), 'The resumed attempt must come back with the thread')
+    const repeated = await restore(root)
+    assert.equal(repeated.status, 200)
+    assert.deepEqual(await repeated.json(), { restored: false })
+    await lifecycle.deleteThread(pool, actor(root))
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now()-interval \'31 days\' WHERE id=ANY($1::uuid[])', [[root, next]])
+    const expired = await restore(root)
+    assert.equal(expired.status, 200)
+    assert.deepEqual(await expired.json(), { restored: false })
+    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
+    await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [next])
+    const partiallyExpired = await restore(root)
+    assert.equal(partiallyExpired.status, 200)
+    assert.deepEqual(await partiallyExpired.json(), { restored: true })
+    const remainingTombstones = new Map((await deletedAt([root, next])).map(row => [row.id, row.deletedAt]))
+    assert.ok(remainingTombstones.get(root))
+    assert.equal(remainingTombstones.get(next), null)
+
+    const unbound = randomUUID()
+    await pool.query('INSERT INTO agent_runs (id,"userId","agentId",status,"deletedAt") VALUES ($1,$2,$3,\'succeeded\',now())', [unbound, owner, agent])
+    assert.equal((await restore(unbound)).status, 404)
+    assert.ok((await deletedAt([unbound]))[0].deletedAt)
+
+    const waitFor = async (check: () => Promise<boolean>, message: string) => {
+      for (let i = 0; i < 100; i++) {
+        if (await check()) return
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      throw new Error(message)
+    }
+    const waitForAdvisoryWaiter = (lockedIssueId: string) => waitFor(async () =>
+      Boolean((await pool.query(`WITH k AS (SELECT hashtextextended($1,0) AS v), parts AS (
+          SELECT (v>>32)::int AS hi,(v-((v>>32)<<32)) AS low FROM k
+        ) SELECT 1 FROM parts WHERE EXISTS (
+          SELECT 1 FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted
+            AND classid=parts.hi AND objid=CASE WHEN low>=2147483648 THEN (low-4294967296)::int ELSE low::int END
+        )`, [JSON.stringify(['task-thread', owner, lockedIssueId])])).rowCount),
+      'DELETE did not wait for the thread dispatch fence')
+    const holdThreadLocks = async (lockedIssueId: string) => {
+      const client = await pool.connect()
+      await client.query('BEGIN')
+      for (const kind of ['task-thread', 'dispatch-issue'])
+        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, owner, lockedIssueId])])
+      let held = true
+      return async () => {
+        if (!held) return
+        held = false
+        await client.query('ROLLBACK')
+        client.release()
+      }
+    }
+
+    await t.test('DELETE tombstones the question attempt and clears its dispatch receipt', async () => {
+      const { latestTaskRun } = await import('../lib/thread-dispatch')
+      const task = await seedIssue(pool, owner, workspace.id)
+      const input = await work(task)
+      const parent = await seedRun(pool, input)
+      const questionAttempt = await seedRun(pool, { ...input, status: 'running' })
+      await pool.query('UPDATE agent_runs SET "questionContinuation"=$2,"dispatchKey"=$3,"dispatchFingerprint"=$4 WHERE id=$1',
+        [questionAttempt, { originRunId: parent, questionId: randomUUID(), originSessionId: randomUUID(), followUp: 'Continue after the answer', requireSessionResume: true }, randomUUID(), 'a'.repeat(64)])
+      assert.equal((await call('DELETE', parent, teammateSession.token)).status, 404)
+      assert.equal((await call('DELETE', parent, ownerToken, elsewhere.id)).status, 404)
+      assert.ok((await deletedAt([parent, questionAttempt])).every(row => row.deletedAt === null))
+      const later = await seedRun(pool, input)
+      await pool.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1', [later, questionAttempt])
+      const removed = await call('DELETE', parent)
+      assert.equal(removed.status, 200)
+      assert.deepEqual(await removed.json(), { deleted: true, recoveryDays: 30 })
+      assert.ok((await deletedAt([parent, questionAttempt])).every(row => row.deletedAt !== null), 'DELETE must tombstone the question attempt')
+      assert.ok((await deletedAt([later]))[0].deletedAt, 'A committed continuation must also be tombstoned')
+      const { rows: [attempt] } = await pool.query('SELECT status,"dispatchKey","dispatchFingerprint" FROM agent_runs WHERE id=$1', [questionAttempt])
+      assert.deepEqual(attempt, { status: 'running', dispatchKey: null, dispatchFingerprint: null })
+      assert.equal(await latestTaskRun(pool, owner, task), null)
+      assert.equal((await call('DELETE', parent)).status, 404)
+    })
+
+    await t.test('DELETE waits for the dispatch fence before selecting the chain', async () => {
+      const task = await seedIssue(pool, owner, workspace.id)
+      const input = await work(task)
+      const parent = await seedRun(pool, input)
+      const release = await holdThreadLocks(task)
+      const inFlight = await seedRun(pool, { ...input, threadId: null })
+      try {
+        const removing = call('DELETE', parent)
+        await waitForAdvisoryWaiter(task)
+        await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,thread_id=$3 WHERE id=$1', [inFlight, parent, input.threadId])
+        await release()
+        const removed = await removing
+        assert.equal(removed.status, 200)
+        assert.ok((await deletedAt([parent, inFlight])).every(row => row.deletedAt !== null),
+          'the chain snapshot must start after the in-flight continuation commits')
+      } finally { await release() }
+    })
+
+    await t.test('DELETE does not follow a concurrently retargeted thread', async () => {
+      const { root, next } = await thread()
+      const movedTo = await seedIssue(pool, owner, workspace.id)
+      const release = await holdThreadLocks(issueId)
+      try {
+        const removing = call('DELETE', root)
+        await waitForAdvisoryWaiter(issueId)
+        await pool.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[root, next], movedTo])
+        await release()
+        assert.equal((await removing).status, 404)
+        assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
+      } finally { await release() }
+    })
   })
 
   await t.test('a deleted thread leaves the thread directory and comes back when restored', async () => {
@@ -83,12 +243,12 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     assert.equal(lifecycle.normalizeThreadTags(Array.from({ length: lifecycle.THREAD_TAG_MAX + 1 }, (_, i) => `t${i}`)), null)
     assert.equal(lifecycle.normalizeThreadTags('bug'), null)
     assert.equal(lifecycle.normalizeThreadTags([1]), null)
-    const { root, next } = await thread()
+    const { root, next, threadId } = await thread()
     assert.equal(await lifecycle.threadTags(pool, actor(next, teammate), ['x']), null)
     assert.equal(await lifecycle.threadTags(pool, actor(next, owner, elsewhere.id), ['x']), null)
     assert.equal(await lifecycle.threadTags(pool, actor(randomUUID()), ['x']), null)
-    assert.deepEqual(await lifecycle.threadTags(pool, actor(next)), { threadId: root, tags: [] })
-    assert.deepEqual(await lifecycle.threadTags(pool, actor(next), ['bug', 'ui']), { threadId: root, tags: ['bug', 'ui'] })
+    assert.deepEqual(await lifecycle.threadTags(pool, actor(next)), { threadId, tags: [] })
+    assert.deepEqual(await lifecycle.threadTags(pool, actor(next), ['bug', 'ui']), { threadId, tags: ['bug', 'ui'] })
     const { rows } = await pool.query('SELECT id::text,tags FROM agent_runs WHERE id=ANY($1::uuid[])', [[root, next]])
     assert.deepEqual(Object.fromEntries(rows.map(row => [row.id, row.tags])), { [root]: ['bug', 'ui'], [next]: null })
     assert.equal(await lifecycle.threadTags(pool, actor(root, teammate)), null)
@@ -100,7 +260,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     assert.deepEqual(await lifecycle.threadAutomationSeed(pool, actor(next)), { singleThreadId: root, title: 'Nightly triage', prompt: 'Sort the new bug reports.' })
     assert.equal(await lifecycle.threadAutomationSeed(pool, actor(next, teammate)), null)
     assert.equal(await lifecycle.threadAutomationSeed(pool, actor(next, owner, elsewhere.id)), null)
-    const loose = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
+    const loose = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
     assert.equal(await lifecycle.threadAutomationSeed(pool, actor(loose)), 'noTask')
   })
 
@@ -117,16 +277,18 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const chain = (await readRunChain(pool, owner, next))!
     const full = await forkNote(pool, owner, chain, { runId: next, itemId: 'text:b' }, 'full', 'Try a CSS-only skeleton instead.')
     assert.ok(full)
-    assert.match(full, /Fix the loading skeleton\./)
-    assert.match(full, /Agent: The snapshot is stale\./)
-    assert.match(full, /Tools: Bash pnpm test -u/)
-    assert.match(full, /Agent: Opened the PR\./)
-    assert.doesNotMatch(full, /Checks are green/)
-    assert.match(full, /What to do now:\nTry a CSS-only skeleton instead\.$/)
+    assert.equal(full.sourceRunId, next)
+    assert.match(full.note, /Fix the loading skeleton\./)
+    assert.match(full.note, /Agent: The snapshot is stale\./)
+    assert.match(full.note, /Tools: Bash pnpm test -u/)
+    assert.match(full.note, /Agent: Opened the PR\./)
+    assert.doesNotMatch(full.note, /Checks are green/)
+    assert.match(full.note, /What to do now:\nTry a CSS-only skeleton instead\.$/)
     const summary = await forkNote(pool, owner, chain, { runId: root }, 'summary', 'Go on.')
     assert.ok(summary)
-    assert.match(summary, /Run 1: succeeded\nSummary: Updated the snapshot\./)
-    assert.doesNotMatch(summary, /Run 2/)
+    assert.equal(summary.sourceRunId, root)
+    assert.match(summary.note, /Run 1: succeeded\nSummary: Updated the snapshot\./)
+    assert.doesNotMatch(summary.note, /Run 2/)
     assert.equal(await forkNote(pool, owner, chain, { runId: next, itemId: 'text:missing' }, 'full', 'x'), null)
     assert.equal(await forkNote(pool, owner, chain, { runId: randomUUID() }, 'full', 'x'), null)
     // A teammate's read of the same ids finds nothing.
@@ -143,7 +305,7 @@ test('bulk deletion is atomic, audited, scoped by owner and workspace, and safe 
   const ws = await seedWorkspace(pool, user, [{ userId: user, role: 'admin' }, { userId: other, role: 'member' }])
   const elsewhere = await seedWorkspace(pool, user, [{ userId: user, role: 'admin' }])
   const agent = await seedAgent(pool, user), otherAgent = await seedAgent(pool, other)
-  const run = async (owner: string, workspaceId: string, status: string) => seedRun(pool, {
+  const run = async (owner: string, workspaceId: string, status: string) => seedWorkRun(pool, {
     userId: owner, agentId: owner === user ? agent : otherAgent, workspaceId, issueId: await seedIssue(pool, owner, workspaceId), status,
   })
   const completed = await run(user, ws.id, 'succeeded'), running = await run(user, ws.id, 'running')

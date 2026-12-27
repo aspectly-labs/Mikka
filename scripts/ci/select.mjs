@@ -9,6 +9,7 @@ import { isDocsOnly } from '../ci-docs-only.mjs'
 import { frozenUnitInventory } from './frozen-inventory.mjs'
 import { isMergifyBatch } from './merge-candidate-event.mjs'
 import { lockfileTouchesDesktop, manifestTouchesDesktop } from './desktop-inputs.mjs'
+import { DESKTOP_WIRE_CONTRACT_PATHS } from './architecture-approval-gate.mjs'
 
 export const GLOBAL = /^(?:\.github\/(?!workflows\/README\.md$)|scripts\/|tests\/(?:helpers|support)\/|patches\/|packages\/(?:config|protocol|subscription-worker)\/|services\/|cloudflare\/|(?:package\.json|pnpm-lock\.yaml|pnpm-workspace\.yaml|nx\.json|[^/]*config[^/]*|[^/]*lock[^/]*|Dockerfile|docker-compose[^/]*|\.dockerignore|\.npmrc)$|lib\/(?:db(?:\/|\.)|auth|api-auth|fresh-session|credentials\/|secrets\/|permissions|.*authorization|.*tenant|.*scope))/
 // Keep the expression readable without a trailing whitespace token.
@@ -150,7 +151,7 @@ export async function select(plan, changes, { force = false, event, desktopInput
   if (files.some(f => !plan.graph.nodes[`source:${f}`])) reasons.push('file absent from graph')
   if (plan.unresolved.some(u => files.includes(u.file))) reasons.push('changed source has unresolved/generated imports')
   let full = reasons.length > 0
-  const docs = !full && isDocsOnly(files)
+  const docs = !full && isDocsOnly(files) && !files.some(file => DESKTOP_WIRE_CONTRACT_PATHS.has(file))
   let affected = []
   try {
     affected = Object.keys((await filterAffected(plan.graph, files.map(file => ({ file, getChanges: () => [] })), {}, {})).nodes)
@@ -171,7 +172,7 @@ export async function select(plan, changes, { force = false, event, desktopInput
   if (!docs && areas.includes('database/migrations')) {
     suites = plan.db.scripts; reasons.push('migration: all DB suites')
   }
-  const shardCount = Math.min(4, Math.ceil(suites.length / 8))
+  const shardCount = Math.min(8, Math.ceil(suites.length / 8))
   const flags = {
     source: !docs, daemon: !docs && (full || selected.has('@mikka/daemon') || areas.includes('daemon')),
     // Merge groups, main pushes and full runs keep the broad rule; a pull request takes the routed one.
@@ -230,6 +231,8 @@ export async function main(env = process.env) {
     }
   } catch { force = true }
   const result = await select(plan, changes, { force, event: isMergifyBatch(event, env) ? 'merge_group' : env.GITHUB_EVENT_NAME, desktopInputs: desktopInputs(root, range, changes), root })
+  // Record the actual immutable selector identity, not just the requested base.
+  if (/^[a-f0-9]{40}$/.test(env.CI_POLICY_SHA ?? '')) result.policy_sha = env.CI_POLICY_SHA
   if (frozen) {
     result.unit_inventory = frozen.proof
     result.reasons.push('frozen dependency: complete unit inventory from reviewed main ancestor')

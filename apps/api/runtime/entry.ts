@@ -1,6 +1,7 @@
 import { defineHandler } from 'nitro'
 import api from '../src/index'
-import { spaHtml } from '../generated/spa'
+import { servedWeb, spaHtml } from '../generated/spa'
+import { servedVersion } from './served-version.mjs'
 import { isMachinePath, pageRedirect, applySecurityHeaders } from './http-policy.mjs'
 import { serverPageResponse } from './server-page'
 
@@ -10,7 +11,10 @@ export default defineHandler(async event => {
   if (redirect) return applySecurityHeaders(request, redirect)
   // Pass the original SDK request through: its node req/res, abort signal and
   // waitUntil own stream disposal and after work. Never reconstruct a Request.
-  if (isMachinePath(new URL(request.url).pathname)) return api.fetch(request)
+  if (isMachinePath(new URL(request.url).pathname)) {
+    const response = api.fetch(request)
+    return servedWeb ? servedVersion(request, response, servedWeb) : response
+  }
   return serverPageResponse(request, spaHtml, async input => {
     const { serverInfoResponse } = await import('../../../lib/server-info')
     return serverInfoResponse(input)

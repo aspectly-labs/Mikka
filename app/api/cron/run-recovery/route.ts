@@ -17,6 +17,7 @@ const handleGET = defineRoute(
     try {
       const counts = await withRecoveryCronAuthority(request, () => recoverRuns(work => afterJob('cron:run-recovery/group-turns', () => withRecoveryCronAuthority(request, work))))
       if (await runRecoveryNextDue().catch(() => 0) !== null) await armDueTimer('run-recovery')
+      if ('failedSweeps' in counts) return Response.json({ error: 'runRecoveryDegraded', failedSweeps: counts.failedSweeps }, { status: 502, headers })
       return Response.json(counts, { headers })
     }
     catch { return Response.json({ error: 'runRecoverySweepFailed' }, { status: 502, headers }) }

@@ -98,7 +98,7 @@ export function prepareGitHubEnvironment(runDir: string, github: RunGitHub, path
  * existing native/helper flow; temporary legacy helper files are removed.
  */
 export async function withRunGitCredentials<T>(
-  assignment: { github?: { endpoint: string; repository: string; branch?: string; token?: string; expiresAt?: string | null }; mcp?: { token: string }; issueId: string },
+  assignment: { github?: { endpoint: string; repository: string; branch?: string; token?: string; expiresAt?: string | null }; mcp?: { token: string }; issueId: string | null },
   privateDir: string,
   work: (env: Record<string, string>, github: { defaultBranch(): Promise<string | undefined> }) => Promise<T>,
   preparedEnvironment?: Record<string, string>,
@@ -140,12 +140,12 @@ export async function withRunGitCredentials<T>(
 
 /** Verify the exact already-pushed commit. Never create a commit or push after CI. */
 export async function agentPublishedReceipt(input: {
-  runId: string; repoPath: string; worktree: string; tree: string; github: RunGitHub; privateDir: string; hosted?: boolean; env?: NodeJS.ProcessEnv; githubEnvironment?: Record<string, string>; signal?: AbortSignal
+  runId: string; repoPath: string; worktree: string; tree: string; github: RunGitHub; privateDir: string; hosted?: boolean; env?: NodeJS.ProcessEnv; githubEnvironment?: Record<string, string>; signal?: AbortSignal; awaitingCi?: boolean
 }): Promise<RunPublish> {
   input.signal?.throwIfAborted()
   // The cloud CLI committed in this exact working directory. Local runs keep
   // their repository binding; neither path imports a second shadow history.
-  if (!input.github.branch) throw new Error('No task branch to read back')
+  if (!input.github.issueId || !input.github.branch) throw new Error('No task branch to read back')
   const branch = input.github.branch
   mkdirSync(input.privateDir, { recursive: true, mode: 0o700 })
   const receiptDir = mkdtempSync(join(input.privateDir, 'github-receipt-'))
@@ -176,15 +176,17 @@ export async function agentPublishedReceipt(input: {
       // removing its private credential helper, including when one fails.
       const [pr, checks] = await Promise.allSettled([
         gh(['pr', 'view', branch, '--repo', input.github.repository, '--json', 'headRefOid,body']).then(result => JSON.parse(result.stdout)),
-        gh(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `repository=${repository}`, '-f', `commit=${commit}`]).then(result => JSON.parse(result.stdout)),
+        input.awaitingCi ? Promise.resolve(null) : gh(['api', 'graphql', '-f', `query=${query}`, '-f', `owner=${owner}`, '-f', `repository=${repository}`, '-f', `commit=${commit}`]).then(result => JSON.parse(result.stdout)),
       ])
       if (pr.status === 'rejected' || checks.status === 'rejected') throw new Error('GitHub receipt lookup failed')
       if (pr.value.headRefOid !== commit || typeof pr.value.body !== 'string' || !pr.value.body.trimEnd().endsWith(`<!-- mikka-issue:${input.github.issueId} -->`)) throw new Error('Unbound pull request')
-      const checked = checks.value.data?.repository?.object
-      if (checked?.oid !== commit || checked.statusCheckRollup?.state !== 'SUCCESS') throw new Error('Incomplete CI')
+      if (!input.awaitingCi) {
+        const checked = checks.value.data?.repository?.object
+        if (checked?.oid !== commit || checked.statusCheckRollup?.state !== 'SUCCESS') throw new Error('Incomplete CI')
+      }
     } catch (error) {
       input.signal?.throwIfAborted()
-      throw Object.assign(new Error('The task pull request and successful CI must match the submitted commit'), { cause: error })
+      throw Object.assign(new Error(input.awaitingCi ? 'The task pull request must match the submitted commit' : 'The task pull request and successful CI must match the submitted commit'), { cause: error })
     }
     input.signal?.throwIfAborted()
     return { branch, commit, pushed: true, remote: 'origin' }

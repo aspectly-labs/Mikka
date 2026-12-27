@@ -129,11 +129,15 @@ test('personal environments: creation, visibility, sharing, management and run a
     assert.deepEqual(await row(made), { scope: 'workspace', ownerId: null, revision: 1 })
     const botId = randomUUID(), issueId = await seedIssue(fixture, member, lonely.id)
     await fixture.query('insert into bots (id,"workspaceId","ownerId",name,"environmentId") values($1,$2,$3,$4,$5)', [botId, lonely.id, member, 'Fixture Bot', made])
-    const run = () => store.withProjectExecution({ userId: member, botId, workspaceId: lonely.id, issueId,
+    const run = (bot: string | null = botId, environmentId?: string | null) => store.withProjectExecution({ userId: member, botId: bot, environmentId, workspaceId: lonely.id, issueId,
       repositoryKey: null, baseBranch: null, runtime: 'local', harness: 'codex' }, async snapshot => snapshot)
     assert.equal((await run()).environment?.id, made)
     await assignTaskEnvironment(fixture, member, lonely.id, [issueId], solo.id)
-    assert.equal((await run()).environment?.id, solo.id, 'an explicit personal selection takes precedence for its owner')
+    assert.equal((await run()).environment?.id, made, 'the task recommendation cannot redirect a bound Bot')
+    assert.equal((await run(null)).environment?.id, solo.id, 'a standalone thread can use its owner’s task recommendation')
+    assert.equal((await run(botId, null)).environment, null, 'a thread pinned to no environment stays unbound')
+    await assignTaskEnvironment(fixture, member, lonely.id, [issueId], made)
+    assert.equal((await run(null, solo.id)).environment?.id, solo.id, 'a frozen personal selection survives a task change')
   })
 })
 

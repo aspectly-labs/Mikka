@@ -13,7 +13,7 @@ const budgetInput = z.object({ scope: z.enum(['workspace', 'member', 'project', 
   period: z.enum(['month', 'day', 'lifetime']), limitPoints: z.number().int().min(0).max(100_000_000).nullable(),
   warningPercent: z.number().int().min(1).max(100).default(80) }).strict()
 
-export async function workspaceBudgetView(actorId: string, workspaceId: string) {
+async function workspaceBudgetView(actorId: string, workspaceId: string) {
   await workspaceDb.transaction(tx => requireWorkspace(tx, workspaceId, actorId, true))
   return { budgets: await readResourceBudgets(pool, [workspaceId]) }
 }
@@ -30,7 +30,7 @@ export async function setWorkspaceBudget(actorId: string, workspaceId: string, i
       if (!member) throw new WorkspaceError('workspaceAccessDenied')
     }
     await db.transaction(async tx => {
-      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended('hosted-free-budget',0))`)
+      await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${`hosted:${workspaceId}`},0))`)
       if (value.scope === 'project' || value.scope === 'thread' || value.scope === 'run') {
         const id = z.uuid().parse(value.scopeId), kind = value.scope === 'project' ? 'project' : 'thread'
         const metadata = await tx.execute<{ available: boolean }>(sql`select to_regclass('resource_access_policies') is not null available`)

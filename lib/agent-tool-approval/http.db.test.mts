@@ -1,3 +1,4 @@
+import { seedWorkRun } from '../../tests/support/workspace-admin-db'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { after, before, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -69,7 +70,8 @@ before(async () => {
   // The workspace row is the only policy source (per-Bot and per-worker layers
   // are retired), so the choice is written there, not on a head.
   await pool.query(`INSERT INTO workspace_computer_policies ("workspaceId",permission,cli_run_policy) VALUES ($1,'allow','{"permissions":{"install_dependency":"allow","network":"ask"}}'::jsonb)`, [workspaceId])
-  await pool.query(`INSERT INTO agent_runs (id,"userId","deviceId","issueId","deviceRepoId",status,"agentId",kind,prompt) VALUES ($1,$2,$3,$4,$5,'queued',$6,'implement','APPROVAL_TEST')`, [runId,owner,deviceId,issueId,repoId,agentId])
+  await seedWorkRun(pool, { id: runId, userId: owner, deviceId, issueId, deviceRepoId: repoId, status: 'queued',
+    agentId, workspaceId, kind: 'implement', prompt: 'APPROVAL_TEST' })
   const device = await import('../../app/v1/runs/[runId]/tool-approval/route')
   const policy = await import('../../app/v1/runs/[runId]/policy-snapshot/route')
   const claim = await import('../../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
@@ -110,7 +112,7 @@ after(async () => {
 // network roundtrip below tests a different, trusted host boundary and must
 // not be presented as equivalent implementation of those original assertions.
 test('real HTTP claim carries policy, and its run gate creates no approvals (decision 2026-11-01-2335)', async () => {
-  const { HttpServerLink } = await import('../../packages/daemon/src/server-link-http')
+  const { HttpServerLink } = await import('@mikka/daemon/http-link')
   const link = new HttpServerLink(origin)
   Object.assign(link, { credential: 'synthetic' })
   const settings = async (cookie: string, payload: object) => fetch(`${origin}/api/agent-cli-policy`, { method:'POST', headers:{cookie,origin,'content-type':'application/json'}, body:JSON.stringify(payload) })
@@ -152,7 +154,7 @@ test('real HTTP claim carries policy, and its run gate creates no approvals (dec
 
 test('a policy stop persists a stop command; operations check locally and legacy HTTP checks retain safe diagnostics', async () => {
   assert.ok(claimed, 'the claim test above runs first')
-  const { HttpServerLink } = await import('../../packages/daemon/src/server-link-http')
+  const { HttpServerLink } = await import('@mikka/daemon/http-link')
   const sends: string[] = []
   const link = new HttpServerLink(origin, (async (input, init) => {
     sends.push(new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url).pathname)

@@ -79,7 +79,7 @@ function makePatSession(): TestSession {
 
 before(async () => {
   mock.module('@/lib/fresh-session', {
-    namedExports: { freshSessionRoute: (handler: unknown) => handler, withFreshSession: (fn: () => unknown) => fn() },
+    namedExports: { withFreshSession: (fn: () => unknown) => fn() },
   })
   mock.module('@/lib/request-log', {
     namedExports: { withRequestLog: (_: string, handler: unknown) => handler, noteLogUser: () => {}, noteLogRpcAction: () => {} },
@@ -129,6 +129,7 @@ before(async () => {
   mock.module('@/lib/workspace-access', {
     namedExports: {
       WorkspaceError,
+      loadWorkspaceEntitlements: async () => { throw new Error('unexpected workspace entitlement read') },
       loadWorkspaceContext: async () => {
         if (workspaceError) throw workspaceError
         return { workspace: { id: WS_1, name: 'Personal', kind: 'personal' }, role: 'admin', choices: [] }

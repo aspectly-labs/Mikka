@@ -107,7 +107,7 @@ test('a task status advances forward only, once, as a versioned system change, a
     await pool.query(`INSERT INTO agent_runs (id,"userId","agentId",status,prompt,"startedAt") VALUES ($1,'owner',$2,'running','No task',now())`, [loose, agentId])
     assert.equal(await advanceTaskForStartedRun(pool, loose), null, 'a run with no task moves nothing')
 
-    // Its PR merged → 已完成, through the signed GitHub webhook's writer; never while another PR is open.
+    // A merge updates the pull request without deciding whether the task is complete.
     const url = 'https://github.com/o/r/pull/7', other = 'https://github.com/o/r/pull/8'
     const event = (number: number, merged: boolean) => ({ repository: { full_name: 'o/r' },
       pull_request: { number, html_url: `https://github.com/o/r/pull/${number}`, title: 'Fix', state: merged ? 'closed' : 'open', draft: false, merged_at: merged ? '2026-11-02T00:00:00Z' : null } })
@@ -121,8 +121,8 @@ test('a task status advances forward only, once, as a versioned system change, a
     await refreshPublishedPullRequest('pull_request', event(7, false), pool)
     assert.equal((await read(delivered)).status, 'review', 'an open PR does not finish the task')
     await refreshPublishedPullRequest('pull_request', event(7, true), pool)
-    assert.equal((await read(delivered)).status, 'done')
-    assert.deepEqual((await versions(delivered)).at(-1), { actor_type: 'system', actor_id: 'pull-request-merged', status: 'done', revision: (await read(delivered)).revision })
+    assert.equal((await read(delivered)).status, 'review')
+    assert.deepEqual((await versions(delivered)).at(-1), { actor_type: 'system', actor_id: 'publication-webhook', status: 'review', revision: (await read(delivered)).revision })
     const settled = await read(delivered)
     await refreshPublishedPullRequest('pull_request', event(7, true), pool)
     assert.deepEqual(await read(delivered), settled, 'a redelivered merge writes nothing')

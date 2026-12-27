@@ -1,5 +1,6 @@
 import 'server-only'
 import { generateText } from 'ai'
+import { safeErrorAttributes } from '@mikka/protocol/tracing'
 import { defaultModelAvailable } from '@/lib/default-model'
 import { and, eq, sql } from 'drizzle-orm'
 import { TITLE_MODEL } from '@/lib/coordinator/model'
@@ -49,6 +50,6 @@ export async function writeActionTitles(userId: string, items: readonly ActionTi
       }
     }
   } catch (error) {
-    console.error('Action titles failed', error instanceof Error ? error.message : error)
+    console.error('Action titles failed', safeErrorAttributes(error))
   }
 }

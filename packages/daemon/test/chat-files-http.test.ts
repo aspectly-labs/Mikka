@@ -1,16 +1,25 @@
 import { createHash } from 'node:crypto'
 import { expect, it } from 'vitest'
 import { HttpServerLink } from '../src/server-link-http'
+import { materializeChatFiles } from '../src/agents/chat-files'
+import { createReadStream } from 'node:fs'
+import { mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { CHAT_FILE_MAX_BYTES, chatFileReference } from '@mikka/protocol/chat-attachments'
 import type { RunAssignment } from '../src/server-link'
 
 it('large file downloads use the private storage capability without forwarding the device credential', async () => {
-  const bytes = Buffer.alloc(5 * 1024 * 1024, 42)
+  const chunk = Buffer.alloc(1024 * 1024, 42)
+  const expected = createHash('sha256')
+  for (let offset = 0; offset < CHAT_FILE_MAX_BYTES; offset += chunk.length) expected.update(chunk)
   const file = {
     id: '10000000-0000-4000-8000-000000000001',
-    name: 'large.png',
-    mediaType: 'image/png',
-    size: bytes.length,
-    sha256: createHash('sha256').update(bytes).digest('hex'),
+    name: 'large.zip',
+    mediaType: 'application/zip',
+    size: CHAT_FILE_MAX_BYTES,
+    sha256: null,
+    storageEtag: '"aabbcc"',
     text: null,
     downloadUrl: 'https://account.r2.cloudflarestorage.com/bucket/private?signature=fixture',
   }
@@ -24,9 +33,18 @@ it('large file downloads use the private storage capability without forwarding t
       expect(headers.get('cookie')).toBeNull()
       expect(headers.get('x-vercel-protection-bypass')).toBeNull()
       expect(init?.redirect).toBe('error')
-      return new Response(bytes)
+      let offset = 0
+      const stream = new ReadableStream({
+        pull(controller) {
+          if (offset === file.size) return controller.close()
+          controller.enqueue(chunk)
+          offset += chunk.length
+        },
+      })
+      return new Response(stream, { headers: { etag: file.storageEtag } })
     }
     expect(headers.get('authorization')).toBe('Bearer private-device-session')
+    expect(new URL(String(url)).searchParams.get('transfer')).toBe('stream')
     return Response.json(file)
   }) as typeof fetch
   const link = new HttpServerLink('https://mikka.invalid/mikka', fetcher)
@@ -40,13 +58,23 @@ it('large file downloads use the private storage capability without forwarding t
       harnesses: [],
     })
     .catch(() => {})
-  const received = await link.downloadChatFile(
-    { runId: 'run', deviceId: 'device' } as RunAssignment,
-    file.id,
-    new AbortController().signal,
-  )
-  expect(Buffer.from(received.data, 'base64')).toEqual(bytes)
-  expect(storageReads).toBe(1)
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
+  try {
+    await materializeChatFiles(chatFileReference(file), directory, id => link.downloadChatFile(
+      { runId: 'run', deviceId: 'device' } as RunAssignment,
+      id,
+      new AbortController().signal,
+    ))
+    const path = join(directory, `${file.id}.zip`)
+    expect((await stat(path)).size).toBe(file.size)
+    const actual = createHash('sha256')
+    for await (const bytes of createReadStream(path)) actual.update(bytes)
+    expect(actual.digest('hex')).toBe(expected.digest('hex'))
+    expect(storageReads).toBe(1)
+    expect(await readdir(directory)).toEqual([`${file.id}.zip`])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })
 
 it('a download capability cannot select a different origin or exceed its authorized file size', async () => {
@@ -82,8 +110,14 @@ it('a download capability cannot select a different origin or exceed its authori
   )
   expect(external).toBe(false)
   file.downloadUrl = 'https://account.r2.cloudflarestorage.com/private'
-  await expect(link.downloadChatFile(assignment, file.id, new AbortController().signal)).rejects.toThrow(
-    'content mismatch',
-  )
-  expect(cancelled).toBe(true)
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-http-attachment-'))
+  try {
+    await expect(materializeChatFiles(chatFileReference(file), directory, id =>
+      link.downloadChatFile(assignment, id, new AbortController().signal),
+    )).rejects.toThrow('content mismatch')
+    expect(cancelled).toBe(true)
+    expect(await readdir(directory)).toEqual([])
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 })

@@ -66,6 +66,8 @@ export function workerModelDispatchFromTarget(
 }
 
 export interface WorkerDefinitionSnapshot {
+  /** Unified Warp Factory execution envelope enforcing outcome, stage skipping, and GitHub write sealing. */
+  factoryExecution?: import('../factory/execution-envelope').FactoryExecutionEnvelope
   /** Correlates a complete host-frozen review request. It grants no authority;
    * claim resolves the immutable accepted batch for this exact queued Run. */
   workspaceReview?: { batchId: string; fingerprint: string; sourceRunId: string }
@@ -80,6 +82,9 @@ export interface WorkerDefinitionSnapshot {
   projectExecution?: ProjectExecutionSnapshot
   /** Optional control directive for a continuation run's followUp (compact, allowed slash command, or literal client_composed, #3333). */
   followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']
+  /** Host-admitted Goal generation for this exact run. */
+  codexGoal?: import('@mikka/protocol/run').CodexGoalBinding
+  codexGoalClearedAt?: string
   /** Optional preferred cloud machine size chosen for this thread's next run via /machine (#3333). */
   preferredMachineSize?: import('../cloud-computer/machine-pricing').MachineSize
   /** Copied only from the host's authorized parent execution; legacy workers gain nothing. */

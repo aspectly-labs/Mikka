@@ -19,7 +19,7 @@ or download a file they sent.
 
 | Surface | Current entry and transport | Implemented path |
 | --- | --- | --- |
-| Bot chat, web and desktop | `components/coordinator/coordinator-chat.tsx`; shared `ChatComposer`; `useCoordinatorSubmit` | Attachments in immutable submission identity, send, retry, history and reload; connect existing server image support |
+| Bot chat, web and desktop | Shared Bot chat and `ChatComposer`; Bot message submission | Attachments in immutable submission identity, send, retry, history and reload; connect existing server image support |
 | Group chat, web and desktop | `components/workspace/group-chat-view.tsx`; shared `ChatComposer`; group message transport | Store and authorize attachments with the group's message; all answering bots receive content |
 | Agent thread, web and desktop | `components/workspace/issue-thread-panel.tsx`; shared `ChatComposer`; `sendIssueThreadReply` | Carry file references through live input and ended-thread continuation; materialize files for the actual harness, including image input |
 | Mobile bot chat | `apps/mobile/lib/attachments.ts`; image outbox and text-file picker | Match supported formats, preserve native camera/library/file pickers and failed-message retry |
@@ -136,9 +136,11 @@ The current text-only bug repair is covered by
 
 ## Implementation limits
 
-Each message accepts up to 10 files, 25 MiB per file and 200,000 extracted
-characters across its files. Processing rejects over-budget documents instead
-of silently truncating them. Images are retained unchanged for download and
+Each message accepts up to 10 files and 200,000 extracted characters across
+its files. Web uploads to R2 accept up to 100 MiB per file, with a 20 MiB limit
+for supported raster images. The same-origin fallback accepts up to 25 MiB.
+Processing rejects over-budget documents instead of silently truncating them.
+Images are retained unchanged for download and
 Agent access; Bot model input is a static image resized to at most 2048px.
 Animated GIF model input uses its first frame. Audio uses the existing usable
 OpenAI API-key permissions and a transcription model in its reported catalogue; no Mikka-funded key is
@@ -150,22 +152,24 @@ text under UUID-based local filenames before starting or interjecting.
 
 ## Production transport
 
-Browser and native uploads use authenticated same-origin parts of at most
-3 MiB. The server stages parts in the private attachment row, checks ordered
-offsets and exact repeated bytes, then validates the full file and writes its
-immutable original to the existing private R2 store. Each part is below
-Vercel's request-body limit; uploads do not depend on R2 browser CORS or public
-object access. Failed/abandoned partial rows follow the draft cleanup lifecycle.
+Web browsers can upload directly to the private R2 bucket with a single
+five-minute presigned PUT. Configure bucket CORS for the application Origin,
+`PUT` and `Content-Type`. The API validates the staged object's length and
+version before publishing it. Unprocessed originals use one conditional R2
+copy. The bucket expires objects under `chat-uploads/` after one day to
+collect writes that finish after the grant expires.
 
-URL prefix ownership is enforced by
+Bundled Desktop, older native clients and private S3 deployments use
+authenticated same-origin parts. Each part is at most 3 MiB and the original is
+at most 25 MiB. The server validates ordered offsets and repeated bytes before
+publishing the attachment.
+
+URL prefix ownership follows
 [the base-path decision](decisions/2026-11-03-1430-base-path-single-owner.md).
-
-Original R2 downloads use an authenticated app route followed by a private
-60-second storage URL, so 25 MiB originals do not traverse the function's
-response-body limit. The device API returns that capability with the verified
-file metadata; the daemon reads it without forwarding its device credential,
-bounds the bytes and verifies their hash before exposing a local path. Native
-sharing likewise sends its session only to Mikka. No bucket CORS or public
-access change is required.
+The authenticated app route streams non-inline downloads with attachment
+disposition, nosniff and a sandbox CSP. Device downloads use short-lived R2
+capabilities without forwarding the device credential. The daemon verifies
+the transferred size and the recorded SHA-256 or object version before
+publishing a local file.
 
 Platform limit: [Vercel Functions payload limits](https://vercel.com/docs/functions/limitations#request-body-size).

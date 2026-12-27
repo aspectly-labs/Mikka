@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import { CodedError } from '@mikka/protocol/coded-error'
-import { DEVICE_GATEWAY_TICKET_SECONDS } from '../device-gateway-ticket'
-import { LIVE_CHANNEL } from './events'
+import { DEVICE_GATEWAY_TICKET_SECONDS } from '@mikka/protocol/device-gateway'
+import { LIVE_CHANNEL } from '@mikka/protocol/live'
 
 const PREFIX = 'mikka-live-v2-'
 export const liveSessionIdValid = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && Buffer.byteLength(value) <= 256

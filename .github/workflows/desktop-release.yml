@@ -11,7 +11,8 @@ name: Desktop release
 
 on:
   # Only an automatic pipeline-production promotion that serves current main builds the
-  # installer by itself (an owner gateway-observe or pipeline-promote dispatch never does);
+  # installer by itself (an owner gateway-observe or pipeline-promote dispatch never does),
+  # including a promoter's one-button release (decision 2026-12-01-1500);
   # a push only notes what is waiting
   # (docs/operations/web-deploy.md). While production promotion is manual (private
   # deploy-pipeline.json autoProduction: false), nothing promotes automatically, so the owner
@@ -38,6 +39,7 @@ on:
       - 'tsconfig.json'
       - 'packages/daemon/**'
       - 'packages/protocol/**'
+      - 'packages/renderer-build/**'
       - 'lib/daemon-commands.ts'
       - 'lib/local-device-setup.ts'
       - 'package.json'
@@ -68,7 +70,6 @@ permissions:
 
 env:
   MIKKA_PRIVATE_GITHUB_OWNER: ${{ vars.MIKKA_PRIVATE_GITHUB_OWNER }}
-  MIKKA_HOSTED_UI_GITHUB_OWNER: ${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER }}
   # A cache restore that fails (e.g. the account's cache egress limit) would
   # otherwise hang for actions/cache's 10-minute default before falling back
   # to a normal install, which outlasts the short jobs' own timeouts.
@@ -117,6 +118,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       # The installer is built from the commit a production promotion serves, once
       # it is on main, so it never ships ahead of the Web it talks to.
       - name: Leave the installer to the Cloudflare promotion
@@ -238,6 +240,7 @@ jobs:
       issues: read
       id-token: write
     outputs:
+      candidate-id: ${{ steps.candidate.outputs.artifact-id }}
       manifest-sha256: ${{ steps.seal.outputs.manifest-sha256 }}
     env:
       RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
@@ -256,14 +259,33 @@ jobs:
             scripts/cloudflare-source.mjs
             lib/deployment-id.mjs
             lib/env/runtime.mjs
+            packages/protocol/package.json
+            packages/protocol/src/public-env-names.mjs
+            packages/protocol/src/deployment-id.mjs
+            packages/protocol/src/renderer-actions.mjs
+            packages/protocol/src/release-artifact-hygiene.mjs
+            packages/protocol/src/route-path.mjs
+            packages/protocol/src/engineering-sandbox.mjs
+            packages/protocol/src/subscription-chat-route.mjs
+            packages/protocol/src/internal-api-routes.mjs
           persist-credentials: false
       - name: Copy the trusted release verifier outside the build workspace
         run: |
-          mkdir -p "$RUNNER_TEMP/release-verifier/scripts" "$RUNNER_TEMP/release-verifier/lib/env"
+          mkdir -p "$RUNNER_TEMP/release-verifier/scripts" "$RUNNER_TEMP/release-verifier/lib/env" "$RUNNER_TEMP/release-verifier/packages/protocol/src"
           cp -R .release-verifier-checkout/scripts/release "$RUNNER_TEMP/release-verifier/scripts/release"
           cp .release-verifier-checkout/scripts/cloudflare-source.mjs "$RUNNER_TEMP/release-verifier/scripts/cloudflare-source.mjs"
           cp .release-verifier-checkout/lib/deployment-id.mjs "$RUNNER_TEMP/release-verifier/lib/deployment-id.mjs"
           cp .release-verifier-checkout/lib/env/runtime.mjs "$RUNNER_TEMP/release-verifier/lib/env/runtime.mjs"
+          cp .release-verifier-checkout/packages/protocol/package.json "$RUNNER_TEMP/release-verifier/packages/protocol/package.json"
+          cp .release-verifier-checkout/packages/protocol/src/public-env-names.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/public-env-names.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/deployment-id.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/deployment-id.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/renderer-actions.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/renderer-actions.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/release-artifact-hygiene.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/release-artifact-hygiene.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/route-path.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/route-path.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/engineering-sandbox.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/engineering-sandbox.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/subscription-chat-route.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/subscription-chat-route.mjs"
+          cp .release-verifier-checkout/packages/protocol/src/internal-api-routes.mjs "$RUNNER_TEMP/release-verifier/packages/protocol/src/internal-api-routes.mjs"
+          node "$RUNNER_TEMP/release-verifier/scripts/release/zero-install-protocol.mjs"
           rm -rf .release-verifier-checkout
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -276,33 +298,18 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_RECEIPT: ${{ needs.preflight.outputs.receipt }}
         run: node "$RUNNER_TEMP/release-verifier/scripts/release/cloudflare-promoted-web.mjs" desktop
-      - name: Validate the selected private UI owner before credential access
-        run: |
-          node --input-type=module - <<'JS'
-          import { privateMikkaRepository } from './scripts/cloudflare-source.mjs'
-          privateMikkaRepository('mikka-hosted-ui')
-          JS
-      - name: Read the private UI checkout credential
-        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
-        with:
-          method: oidc
-          identity-id: 2cf9fa19-b9db-4c08-8ca0-b31859f2cbac
-          oidc-audience: mikka-infisical
-          project-id: 89850d6a-f020-4936-863e-df77380dfe40
-          env-slug: prod
-          secret-path: /platform
-          secret-name: HOSTED_UI_READ_KEY
-          include-imports: false
       - name: Check out the production Web UI revision
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          repository: ${{ format('{0}/mikka-hosted-ui', vars.MIKKA_HOSTED_UI_GITHUB_OWNER || vars.MIKKA_PRIVATE_GITHUB_OWNER || 'alexj11324') }}
+          repository: aspectly-labs/Mikka-frontend
           ref: ${{ needs.preflight.outputs.overlay-sha }}
-          ssh-key: ${{ env.HOSTED_UI_READ_KEY }}
+          fetch-depth: 0
           path: .hosted-ui
           persist-credentials: false
-      - name: Pin the private UI revision
-        run: node scripts/release/hosted-ui.mjs record .hosted-ui
+      - name: Verify the production frontend revision
+        run: |
+          git -C .hosted-ui merge-base --is-ancestor "$MIKKA_UI_OVERLAY_SHA" refs/remotes/origin/main
+          node scripts/release/hosted-ui.mjs record .hosted-ui
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
           version: ${{ env.PNPM_VERSION }}
@@ -313,21 +320,10 @@ jobs:
       # The installed renderer uses the shared Vite and application dependency
       # graph, including apps/frontend and root UI/CSS build dependencies.
       - run: pnpm install --frozen-lockfile
-      - name: Check the private UI's paid-source list and patch ledger
-        # The overlay's own check runs before it is built in: scripts/paid-sources.mjs, or on a pinned overlay older than
-        # that, its predecessor scripts/paid-overrides.mjs. An overlay with neither has nothing to run (as before).
-        # Paid blocks themselves are edited to match the top-product reference
-        # (mikka-hosted-ui/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md).
+      - name: Install frontend workspace dependencies without scripts
         run: |
-          if [ -f .hosted-ui/scripts/paid-sources.mjs ]; then
-            node .hosted-ui/scripts/paid-sources.mjs
-          elif [ -f .hosted-ui/scripts/paid-overrides.mjs ]; then
-            node .hosted-ui/scripts/paid-overrides.mjs
-          fi
-      - name: Install private UI runtime dependencies without license scripts
-        run: |
-          if ! pnpm --dir .hosted-ui install --ignore-workspace --prod --ignore-scripts --frozen-lockfile > "$RUNNER_TEMP/private-ui-install.log" 2>&1; then
-            echo "::error::Private UI dependency installation failed; private diagnostics withheld."
+          if ! pnpm --dir .hosted-ui install --frozen-lockfile --ignore-scripts --ignore-pnpmfile > "$RUNNER_TEMP/frontend-install.log" 2>&1; then
+            echo "::error::Frontend dependency installation failed. Diagnostics withheld."
             exit 1
           fi
       # Evidence for this exact public + hosted pairing, before any signing credential: the desktop
@@ -368,7 +364,7 @@ jobs:
       - name: Stamp the release version
         working-directory: apps/desktop
         run: npm pkg set version="$RELEASE_VERSION"
-      # The renderer compiles the private UI checkout; build it here, before any signing or notarization
+      # The renderer compiles the frontend checkout; build it here, before any signing or notarization
       # credential is in the job's environment, so no code from the checkout can run beside them. Packaging
       # below uses this output (package:mac:prebuilt) and never rebuilds. The track-owner switch stays unset, so the
       # checkout's Vite plugin is not even imported (scripts/ci/desktop-release-overlay-guard.test.mjs).
@@ -535,14 +531,26 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           CLOUDFLARE_RECEIPT: ${{ needs.preflight.outputs.receipt }}
         run: node "$RUNNER_TEMP/release-verifier/scripts/release/cloudflare-promoted-web.mjs" desktop
-      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+      - name: Retain the verified notarized installers for publication
+        if: inputs.skip_notarization != true
+        id: candidate
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: desktop-candidate-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mikka-desktop-release-candidate/*
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
+
+      - name: Publish the internal draft
+        if: inputs.skip_notarization == true
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           tag_name: desktop-${{ env.RELEASE_VERSION }}
           target_commitish: ${{ needs.preflight.outputs.product }}
           name: Mikka Desktop ${{ env.RELEASE_VERSION }}
-          draft: ${{ inputs.skip_notarization == true }}
-          # electron-updater follows releases/latest; 'legacy' compares tags as text, so .9 outranked .31.
-          make_latest: ${{ inputs.skip_notarization && 'false' || 'true' }}
+          draft: true
+          make_latest: false
           prerelease: false
           generate_release_notes: true
           files: |
@@ -551,3 +559,119 @@ jobs:
       - name: Remove temporary notarization key
         if: always()
         run: rm -f "$RUNNER_TEMP/AuthKey.p8"
+
+  publish:
+    needs: [preflight, macos]
+    if: github.ref == 'refs/heads/main' && inputs.skip_notarization != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    concurrency:
+      group: desktop-release-publication
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+      issues: read
+      id-token: write
+    env:
+      RELEASE_VERSION: ${{ needs.preflight.outputs.version }}
+      MIKKA_DESKTOP_SOURCE: ${{ needs.preflight.outputs.product }}
+      MIKKA_UI_OVERLAY_SHA: ${{ needs.preflight.outputs.overlay-sha }}
+      MIKKA_RELEASE_POLICY: ${{ needs.preflight.outputs.policy }}
+      CLOUDFLARE_RECEIPT: ${{ needs.preflight.outputs.receipt }}
+      RELEASE_MANIFEST_SHA256: ${{ needs.macos.outputs.manifest-sha256 }}
+    steps:
+      - name: Check out the trusted verifier from the workflow revision
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check out the lockfile from the served product
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ needs.preflight.outputs.product }}
+          path: .release-product
+          sparse-checkout-cone-mode: false
+          sparse-checkout: pnpm-lock.yaml
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
+      - name: Validate the release identity
+        env:
+          CANDIDATE_ID: ${{ needs.macos.outputs.candidate-id }}
+        run: |
+          test "$RELEASE_VERSION" = "2026.10000.${GITHUB_RUN_NUMBER}"
+          [[ "$MIKKA_DESKTOP_SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$RELEASE_MANIFEST_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$CANDIDATE_ID" =~ ^[0-9]+$ ]]
+      - name: Download the exact notarized candidate
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.macos.outputs.candidate-id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/mikka-desktop-release-candidate
+      - name: Verify the downloaded installers against the sealed manifest
+        run: |
+          cp .release-product/pnpm-lock.yaml pnpm-lock.yaml
+          node scripts/release/evidence.mjs verify "$RUNNER_TEMP/mikka-desktop-release-candidate"
+      - name: Recheck the exact production Web and required checks
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/release/ci-gate.mjs
+          node scripts/release/cloudflare-promoted-web.mjs desktop
+      - name: Check the tag target and publication order
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="desktop-$RELEASE_VERSION"
+          refs=$(git ls-remote origin "refs/tags/$tag" "refs/tags/$tag^{}")
+          if [[ -n "$refs" ]]; then
+            target=$(awk 'END {print $1}' <<< "$refs")
+            test "$target" = "$MIKKA_DESKTOP_SOURCE"
+          fi
+          latest=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          if [[ "$latest" =~ ^desktop-2026\.10000\.([0-9]+)$ ]] && (( BASH_REMATCH[1] > GITHUB_RUN_NUMBER )); then
+            echo "::error::A newer desktop version has already been published ($latest)"
+            exit 1
+          fi
+      # GitHub requires Workflows: write when the pinned release commit has a
+      # different workflow tree from the default branch. GITHUB_TOKEN cannot request it.
+      - name: Read the dedicated Desktop release App key through OIDC
+        if: vars.DESKTOP_RELEASE_APP_ID != ''
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d # v1.0.18
+        with:
+          method: oidc
+          identity-id: 2cf9fa19-b9db-4c08-8ca0-b31859f2cbac
+          oidc-audience: mikka-infisical
+          project-id: 89850d6a-f020-4936-863e-df77380dfe40
+          env-slug: prod
+          secret-path: /platform
+          secret-name: DESKTOP_RELEASE_APP_PRIVATE_KEY
+          recursive: false
+          include-imports: false
+      - name: Mint the repository-scoped Desktop release token
+        if: vars.DESKTOP_RELEASE_APP_ID != ''
+        id: release-token
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349
+        with:
+          app-id: ${{ vars.DESKTOP_RELEASE_APP_ID }}
+          private-key: ${{ env.DESKTOP_RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-workflows: write
+      - name: Remove the App key from the publication environment
+        if: vars.DESKTOP_RELEASE_APP_ID != ''
+        run: echo 'DESKTOP_RELEASE_APP_PRIVATE_KEY=' >> "$GITHUB_ENV"
+      - name: Publish the verified macOS installers
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
+        with:
+          token: ${{ steps.release-token.outputs.token || github.token }}
+          tag_name: desktop-${{ needs.preflight.outputs.version }}
+          target_commitish: ${{ needs.preflight.outputs.product }}
+          name: Mikka Desktop ${{ needs.preflight.outputs.version }}
+          make_latest: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: ${{ runner.temp }}/mikka-desktop-release-candidate/*

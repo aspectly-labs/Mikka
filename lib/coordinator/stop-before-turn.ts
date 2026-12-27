@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm'
 import { db } from '../db'
 import { botChatLockSql, projectEventMessage } from '../eve/submission'
 import { nativePendingForChat } from '../eve/pending'
+import { stopEveGoalsForBot } from '../eve/goal-store'
 
 /**
  * 停止 on input a chat accepted that no turn runs yet (decision 2026-11-22-1600, as ChatGPT and Claude: Stop is there
@@ -25,6 +26,7 @@ export async function stopBeforeTurn(userId: string, botId: string) {
       WHERE "userId"=${userId} AND "botId"=${botId}::uuid AND kind='user_message' AND "deliveredAt" IS NULL AND "wakeLeaseUntil" > now()
       RETURNING id`)).rows.length
     const scope = { ownerId: userId, botId }
+    const goalTurn = await stopEveGoalsForBot(tx, scope)
     for (const event of ended.sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)))) await projectEventMessage(tx, scope, event, false)
     if (ended.length) {
       // The stopped reply under them, as a stopped turn shows it (「已停止」): an empty reply marked stopped.
@@ -35,6 +37,6 @@ export async function stopBeforeTurn(userId: string, botId: string) {
     const turn = (await tx.execute(sql`SELECT
         exists(SELECT 1 FROM coordinator_sessions WHERE "userId"=${userId} AND "botId"=${botId}::uuid AND "leaseHolder" IS NOT NULL AND "leaseUntil" > now()) AS leased,
         ${nativePendingForChat(userId, botId)} AS accepted`)).rows[0] as { leased: boolean; accepted: boolean }
-    return { ended: ended.length, onTheirWay, turnRunning: Boolean(turn?.leased || turn?.accepted) }
+    return { ended: ended.length, onTheirWay, turnRunning: Boolean(goalTurn || turn?.leased || turn?.accepted) }
   })
 }

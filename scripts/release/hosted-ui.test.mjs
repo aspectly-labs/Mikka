@@ -1,12 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { cp, mkdir, mkdtemp, writeFile, readFile, rm, stat, symlink } from 'node:fs/promises'
+import { cp, mkdir, mkdtemp, writeFile, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
-import { recordOverlay, productionOverlay, assertNoSourceMaps, desktopOverlayEvidence } from './hosted-ui.mjs'
+import { recordOverlay, productionOverlay, desktopOverlayEvidence } from './hosted-ui.mjs'
 const require = createRequire(import.meta.url)
 const yaml = require('js-yaml')
 const SHA = 'a'.repeat(40), OTHER = 'b'.repeat(40)
@@ -41,29 +41,21 @@ test('requires a real Web source and matching overlay, with no credentials on th
   await assert.rejects(productionOverlay({ ...options, expectedOverlay: OTHER }), /productionOverlayMismatch/)
   for (const overlaySha of [null, '', 'main', '../source']) await assert.rejects(productionOverlay({ fetchImpl: async () => Response.json({ build: OTHER, overlaySha }) }), /overlayShaRequired/)
 })
-test('distribution rejects source maps, inline maps, raw UI source and escaping links without exposing paths or content', async t => {
+test('desktop overlay evidence records the exact pinned frontend revision', async t => {
   const path = await directory(t)
-  for (const [name, content] of [ ['avatar.js.map', '{}'], ['avatar.js', '//# sourceMappingURL=data:application/json;base64,e30='], ['avatar.css', '/*# sourceMappingURL=avatar.css.map */'], ['avatar.json', '{"sourcesContent":["private"]}'], ['avatar.tsx', 'private source'] ]) {
-    await writeFile(join(path, name), content)
-    await assert.rejects(assertNoSourceMaps(path), error => /^hostedUi:(sourceInOutput|sourceMapInOutput)$/.test(error.message))
-    await rm(join(path, name))
-  }
-  await symlink('/etc/hostname', join(path, 'escape'))
-  await assert.rejects(assertNoSourceMaps(path), /outputOutsideRoot/)
-  await rm(join(path, 'escape'))
-  await writeFile(join(path, 'avatar.js'), 'export const avatar="compiled";')
-  assert.deepEqual(await assertNoSourceMaps(path), { sourceMaps: 0, files: 1 })
   await desktopOverlayEvidence(path, SHA)
   assert.deepEqual(JSON.parse(await readFile(join(path, 'mikka-ui-overlay.json'))), { overlaySha: SHA })
 })
 test('official jobs keep private code out of public artifacts and pin desktop to Web', async () => {
   const workflow = async name => yaml.load(await readFile(new URL(`../../.github/workflows/${name}.yml`, import.meta.url), 'utf8'))
   const desktop = await workflow('desktop-release')
-  for (const job of Object.values(desktop.jobs)) {
-    for (const step of job.steps ?? []) assert.ok(!step.uses?.startsWith('actions/upload-artifact'))
-  }
-  const install = desktop.jobs.macos.steps.find(step => step.name === 'Install private UI runtime dependencies without license scripts')
-  assert.match(install?.run ?? '', /--ignore-workspace --prod --ignore-scripts --frozen-lockfile/)
+  const uploaders = Object.values(desktop.jobs).flatMap(job =>
+    job.steps.filter(step => step.uses?.startsWith('actions/upload-artifact')))
+  assert.equal(uploaders.length, 1)
+  assert.equal(uploaders[0].if, 'inputs.skip_notarization != true')
+  assert.equal(uploaders[0].with.path, '${{ runner.temp }}/mikka-desktop-release-candidate/*')
+  const install = desktop.jobs.macos.steps.find(step => step.name === 'Install frontend workspace dependencies without scripts')
+  assert.match(install?.run ?? '', /--frozen-lockfile --ignore-scripts --ignore-pnpmfile/)
   for (const job of [desktop.jobs.preflight, desktop.jobs.macos]) {
     assert.ok(!job.steps.some(step => /web-deploy\.mjs|hosted-ui\.mjs production/.test(step.run ?? '')))
     assert.equal(job.permissions.issues, 'read')
@@ -113,12 +105,35 @@ test('official jobs keep private code out of public artifacts and pin desktop to
   assert.ok(signing.indexOf(productCheckout) < signing.indexOf(approvedMacos[0]))
   assert.ok(signing.findIndex(step => step.run?.includes('evidence.mjs verify')) < signing.indexOf(approvedMacos[1]))
   assert.ok(signing.indexOf(approvedMacos[0]) < signing.findIndex(step => step.uses?.startsWith('Infisical/')))
-  assert.equal(signing.indexOf(approvedMacos[1]) + 1, signing.findIndex(step => step.uses?.startsWith('softprops/')))
+  assert.equal(signing.indexOf(approvedMacos[1]) + 1, signing.indexOf(uploaders[0]))
+  const draft = signing.find(step => step.uses?.startsWith('softprops/'))
+  assert.equal(draft.if, 'inputs.skip_notarization == true')
+  assert.equal(draft.with.draft, true)
+  const publish = desktop.jobs.publish
+  assert.deepEqual(publish.needs, ['preflight', 'macos'])
+  assert.equal(publish.if, "github.ref == 'refs/heads/main' && inputs.skip_notarization != true")
+  const download = publish.steps.find(step => step.uses?.startsWith('actions/download-artifact'))
+  assert.equal(download.with['artifact-ids'], '${{ needs.macos.outputs.candidate-id }}')
+  const verify = publish.steps.findIndex(step => step.run?.includes('evidence.mjs verify'))
+  const recheck = publish.steps.findIndex(step => step.run?.includes(preflightProof))
+  const token = publish.steps.findIndex(step => step.uses?.startsWith('actions/create-github-app-token'))
+  const release = publish.steps.findIndex(step => step.uses?.startsWith('softprops/'))
+  assert.ok(publish.steps.indexOf(download) < verify && verify < recheck && recheck < token && token < release)
+  assert.equal(publish.env.RELEASE_MANIFEST_SHA256, '${{ needs.macos.outputs.manifest-sha256 }}')
+  assert.equal(publish.steps[token].with['permission-workflows'], 'write')
+  assert.equal(publish.steps[release].with.tag_name, 'desktop-${{ needs.preflight.outputs.version }}')
+  assert.equal(publish.steps[release].with.target_commitish, '${{ needs.preflight.outputs.product }}')
   assert.ok(signing.some(step => step.run?.includes('evidence.mjs verify')))
   const checkout = desktop.jobs.macos.steps.find(step => step.with?.path === '.hosted-ui')
   assert.equal(checkout.with.ref, '${{ needs.preflight.outputs.overlay-sha }}')
   assert.equal(checkout.with['persist-credentials'], false)
-  assert.equal(checkout.with['ssh-key'], '${{ env.HOSTED_UI_READ_KEY }}')
+  assert.equal(checkout.with.repository, 'aspectly-labs/Mikka-frontend')
+  assert.equal(checkout.with['ssh-key'], undefined)
+  assert.equal(checkout.with['fetch-depth'], 0)
+  const verifyFrontend = signing.findIndex(step => step.run?.includes('hosted-ui.mjs record .hosted-ui'))
+  assert.ok(signing.indexOf(checkout) < verifyFrontend && verifyFrontend < signing.indexOf(install))
+  assert.match(signing[verifyFrontend].run, /merge-base --is-ancestor "\$MIKKA_UI_OVERLAY_SHA" refs\/remotes\/origin\/main/)
+  assert.doesNotMatch(JSON.stringify(signing), /HOSTED_UI_READ_KEY|\.hosted-ui\/scripts\//)
   assert.equal(checkout.with.token, undefined)
   assert.ok(desktop.jobs.macos.steps.some(step => step.run?.includes('audit "$RUNNER_TEMP/official-packaged-app"')))
   // Verify the sparse-checked-out verifier tree imports cleanly outside the repo workspace.
@@ -141,7 +156,7 @@ test('official jobs keep private code out of public artifacts and pin desktop to
 })
 
 test('native release admission requires a coherent official identity before credentials or paid work', async () => {
-  for (const [file, job] of [['desktop-release', 'preflight'], ['mobile-next-ios', 'ios'], ['mobile-next-update', 'update'], ['e2b-official-runtime', 'check'], ['e2b-runtime-release', 'recheck'], ['e2b-runtime-release', 'cleanup'], ['e2b-template', 'build'], ['publish-daemon', 'publish']]) {
+  for (const [file, job] of [['desktop-release', 'preflight'], ['e2b-official-runtime', 'check'], ['e2b-runtime-release', 'recheck'], ['e2b-runtime-release', 'cleanup'], ['e2b-template', 'build'], ['publish-daemon', 'publish']]) {
     const workflow = yaml.load(await readFile(new URL(`../../.github/workflows/${file}.yml`, import.meta.url), 'utf8'))
     const allowed = new Function('github', 'needs', 'always', 'inputs', 'contains', 'fromJSON', `return ${workflow.jobs[job].if ?? "true"}`)
     for (const repository of ['alexj11324/Mikka', 'aspectly-labs/Mikka', 'foreign/Mikka']) {
@@ -153,29 +168,6 @@ test('native release admission requires a coherent official identity before cred
           const expected = repository_id === '1427517699' && ((repository === 'alexj11324/Mikka' && repository_owner_id === '183887963') || (repository === 'aspectly-labs/Mikka' && repository_owner_id === '359279274'))
           assert.equal(allowed(github, { recheck: { result: 'success', outputs: {} } }, () => true, { phase: 'promote' },
             (list, item) => list.includes(item), JSON.parse), expected, `${file}:${job}:${JSON.stringify(github)}`)
-        }
-      }
-    }
-  }
-})
-test('native private UI selection rejects unknown owners before reading credentials', async () => {
-  for (const [file, job] of [['desktop-release', 'macos'], ['mobile-next-ios', 'ios'], ['mobile-next-update', 'update']]) {
-    const workflow = yaml.load(await readFile(new URL(`../../.github/workflows/${file}.yml`, import.meta.url), 'utf8'))
-    const steps = workflow.jobs[job].steps
-    const check = steps.find(step => step.name === 'Validate the selected private UI owner before credential access')
-    assert.ok(check, `${file}: private owner validation is required`)
-    assert.ok(steps.indexOf(check) < steps.findIndex(step => step.uses?.startsWith('Infisical/')), file)
-    const checkout = steps.find(step => step.with?.path === '.hosted-ui')
-    const select = new Function('vars', 'format', `return ${checkout.with.repository.slice(3, -3)}`)
-    assert.equal(workflow.env.MIKKA_HOSTED_UI_GITHUB_OWNER, '${{ vars.MIKKA_HOSTED_UI_GITHUB_OWNER }}')
-    for (const owner of ['', 'alexj11324', 'aspectly-labs', 'foreign']) {
-      for (const uiOwner of ['', 'alexj11324', 'aspectly-labs', 'foreign']) {
-        const env = { MIKKA_PRIVATE_GITHUB_OWNER: owner, MIKKA_HOSTED_UI_GITHUB_OWNER: uiOwner }
-        const run = () => execFileSync('bash', ['-e', '-c', check.run], { cwd: new URL('../../', import.meta.url), env: { ...process.env, ...env }, stdio: 'pipe' })
-        if ((uiOwner || owner) === 'foreign') assert.throws(run, /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
-        else {
-          run()
-          assert.equal(select(env, (_, value) => `${value}/mikka-hosted-ui`), `${uiOwner || owner || 'alexj11324'}/mikka-hosted-ui`)
         }
       }
     }
@@ -238,6 +230,11 @@ test('source App routing validates owner and secret path before reads and reject
         run()
         assert.equal(await readFile(output, 'utf8'), `owner=${owner}\nsecret-path=${owner === 'alexj11324' ? '/github' : path}\napp-id=${expected}\n`)
         for (const token of tokens) {
+          if (token.id === 'overlay-token') {
+            assert.equal(token.with.owner, 'aspectly-labs')
+            assert.equal(token.with.repositories, 'Mikka-frontend')
+            continue
+          }
           const ownerExpression = token.with.owner.slice(3, -3).replace('steps.website-owner', "steps['website-owner']")
           const actual = new Function('vars', 'steps', `return ${ownerExpression}`)({ MIKKA_PRIVATE_GITHUB_OWNER: marketing ? 'alexj11324' : owner }, { 'website-owner': { outputs: { owner } } })
           assert.equal(actual, owner)

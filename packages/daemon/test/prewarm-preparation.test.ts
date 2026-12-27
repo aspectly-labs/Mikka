@@ -154,6 +154,23 @@ it('overlaps the actual native initialize with clone, then joins checkout and pa
   await f.supervisor.stop(); await f.supervisor.idle()
 })
 
+it('starts a fresh hosted Claude Plan without a prewarmed execution process', async () => {
+  const f = await fixture()
+  f.assignment.followUpControl = { kind: 'plan', task: 'Plan the fixture change' }
+  f.supervisor.start(f.assignment)
+  await f.cloneEntered.promise
+  expect(f.prepare).not.toHaveBeenCalled()
+  f.cloneRelease.resolve()
+  await f.user.promise
+  expect(f.prepare).not.toHaveBeenCalled()
+  expect(f.ordinary).toHaveBeenCalledOnce()
+  expect(f.ordinary.mock.calls[0]?.[1].planTask).toBe('Plan the fixture change')
+  expect(f.events.filter(event => event.event === 'spawn')).toEqual([
+    expect.objectContaining({ awaitingClaim: false, mcpNames: [] }),
+  ])
+  await f.supervisor.stop(); await f.supervisor.idle()
+})
+
 it('keeps checkout tools available throughout gateway prewarm and binds them to the final Git worktree', async () => {
   const f = await fixture({ checkoutTools: true })
   f.supervisor.start(f.assignment)
@@ -186,12 +203,53 @@ it('aborts the mailbox dependency before draining a preparation that has not rea
 
 it.each(['cancel', 'revoke', 'shutdown'] as const)('a %s during clone drains the real native spare without releasing task input', async mode => {
   const f = await fixture(); f.supervisor.start(f.assignment); await f.parked.promise
+  expect(f.children.some(child => child.exitCode === null && child.signalCode === null)).toBe(true)
   const stopping = mode === 'cancel' ? f.supervisor.cancel(f.assignment.runId)
     : mode === 'shutdown' ? f.supervisor.stop() : Promise.resolve(loseDeviceSession(f.supervisor))
   f.cloneRelease.resolve(); await stopping; await f.supervisor.idle()
   expect(f.events.filter(event => event.event === 'user')).toHaveLength(0)
   expect(f.children.every(child => child.exitCode !== null || child.signalCode !== null)).toBe(true)
   expect(f.ordinary).not.toHaveBeenCalled()
+  expect(f.records.find(item => item.kind === 'complete')?.completion.report.safePoint).toBeUndefined()
+})
+
+it('keeps negotiated standalone subscription preparation free of native children until checkout joins', async () => {
+  const f = await fixture()
+  f.supervisor.start({ ...f.assignment, issueId: null, threadId: randomUUID(), acceptsPrelaunchCancellation: true })
+  await f.cloneEntered.promise
+  await f.mailboxEntered.promise
+  await f.supervisor.cancel(f.assignment.runId)
+  expect(f.prepare).not.toHaveBeenCalled()
+  expect(f.ordinary).not.toHaveBeenCalled()
+  expect(f.children).toHaveLength(0)
+  expect(f.records.find(item => item.kind === 'complete')?.completion).toMatchObject({
+    stopReason: 'cancelled', report: { safePoint: { session: 'not_started', workspace: 'absent' } },
+  })
+})
+
+it.each(['credential', 'subscription'] as const)('never certifies an interrupted %s start that rejects before returning a session', async path => {
+  const f = await fixture()
+  const entered = deferred(), rejectStart = deferred()
+  const start = vi.fn(async () => {
+    entered.resolve()
+    await rejectStart.promise
+    throw Error('Native start failed after handoff')
+  })
+  f.deps.startCredential = start
+  f.deps.startSubscription = start
+  f.supervisor.start({ ...f.assignment, issueId: null, threadId: randomUUID(), acceptsPrelaunchCancellation: true,
+    ...(path === 'credential' ? { subscriptionBinding: undefined, subscriptionContext: undefined } : {}) })
+  f.cloneRelease.resolve()
+  await entered.promise
+  const stopping = f.supervisor.cancel(f.assignment.runId)
+  rejectStart.resolve()
+  await stopping
+  expect(start).toHaveBeenCalledOnce()
+  expect(f.prepare).not.toHaveBeenCalled()
+  expect(f.children).toHaveLength(0)
+  const completion = f.records.find(item => item.kind === 'complete')?.completion
+  expect(completion?.stopReason).toBe('cancelled')
+  expect(completion?.report.safePoint).toBeUndefined()
 })
 
 it('does not speculate a native process before fresh policy authorization', async () => {

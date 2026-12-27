@@ -9,9 +9,10 @@
 // line that does not parse; a torn tail is truncated before the next append,
 // and an outbox that did not parse cleanly is never compacted.
 //
-// An item the server refuses (4xx) is never retried: a chunk batch is
-// dropped with a logged error, a refused completion is handed to
-// `onUndeliverable` so the daemon can show it, and delivery moves on. Once the
+// An item the server refuses (4xx) is never retried: a refused completion is
+// handed to `onUndeliverable` so the daemon can show it. Refused chunks are
+// isolated down to the single bad record where possible, recorded in a local
+// quarantine file with their sequence gap, and delivery moves on. Once the
 // completion is delivered (or refused) the run's outbox is removed.
 import {
   appendFileSync,
@@ -24,9 +25,10 @@ import {
 import { join } from "node:path"
 
 import type { RunCompletion } from "@mikka/protocol"
+import { RUN_EVENT_BATCH_MAX_CHUNKS } from "@mikka/protocol/device"
 
 import type { RunChunk } from "./chunks"
-import { DaemonUpgradeRequiredError, isNonRetryable, ServerUnreachableError } from "./errors"
+import { DaemonError, DaemonUpgradeRequiredError, isNonRetryable, ServerUnreachableError } from "./errors"
 import { readJson, writeJsonAtomic } from "./fs-util"
 import { assertSafeId, isSafeId } from "./ids"
 
@@ -229,15 +231,18 @@ export class Outbox {
           if (item.kind === "chunk") {
             end = ack.lines
             while (end < items.length && items[end].kind === "chunk") end++
-            const batch = items.slice(ack.lines, end) as Extract<
-              OutboxItem,
-              { kind: "chunk" }
-            >[]
-            const { offset } = await this.link.appendRunChunks(runId, {
-              fromSeq: batch[0].seq,
-              chunks: batch.map((i) => i.chunk),
-            })
-            ack.offset = offset
+            const groupEnd = end
+            while (ack.lines < groupEnd) {
+              const shardEnd = Math.min(ack.lines + RUN_EVENT_BATCH_MAX_CHUNKS, groupEnd)
+              const batch = items.slice(ack.lines, shardEnd) as Extract<
+                OutboxItem,
+                { kind: "chunk" }
+              >[]
+              await this.deliverChunkBatch(runId, batch, (count) => {
+                ack.lines += count
+                writeJsonAtomic(this.ackFile(runId), ack)
+              }, ack)
+            }
           } else if (item.kind === "run") {
             await this.link.updateRun(runId, item.patch)
           } else {
@@ -273,6 +278,74 @@ export class Outbox {
     // The completion is the run's last item: once it is through, the run's
     // outbox is done, even if it was delivered after a network cut.
     if (!parsed.torn && items.at(-1)?.kind === "complete") this.remove(runId)
+  }
+
+
+  private quarantineFile(runId: string) {
+    return join(this.dir, `${assertSafeId("run id", runId)}.quarantine`)
+  }
+
+  /** Durable local evidence for a record the server permanently refused.
+   * The payload itself stays out of this long-lived file; the sequence number,
+   * type, size and closed error are the explicit stream gap. */
+  private quarantine(runId: string, batch: Extract<OutboxItem, { kind: "chunk" }>[], error: unknown) {
+    const file = this.quarantineFile(runId)
+    const seen = new Set<number>()
+    try {
+      for (const line of readFileSync(file, "utf8").split("\n")) {
+        if (!line.trim()) continue
+        try {
+          const row = JSON.parse(line) as { seq?: unknown }
+          if (typeof row.seq === "number") seen.add(row.seq)
+        } catch {
+          // A corrupted quarantine line must not erase evidence written after it.
+        }
+      }
+    } catch {
+      // No quarantine yet.
+    }
+    const status = error instanceof DaemonError ? error.code : null
+    const message = error instanceof Error ? error.message.slice(0, 500) : String(error).slice(0, 500)
+    const rows = batch.filter((item) => !seen.has(item.seq)).map((item) => ({
+      at: new Date().toISOString(),
+      seq: item.seq,
+      chunkType: typeof item.chunk.type === "string" ? item.chunk.type : null,
+      bytes: Buffer.byteLength(JSON.stringify(item.chunk)),
+      error: { status, message },
+    }))
+    if (rows.length) appendFileSync(file, `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`, { mode: 0o600 })
+  }
+
+  private async deliverChunkBatch(
+    runId: string,
+    batch: Extract<OutboxItem, { kind: "chunk" }>[],
+    advance: (count: number) => void,
+    ack: Ack,
+  ): Promise<void> {
+    try {
+      const { offset } = await this.link.appendRunChunks(runId, {
+        fromSeq: batch[0].seq,
+        chunks: batch.map((item) => item.chunk),
+      })
+      ack.offset = offset
+      advance(batch.length)
+    } catch (error) {
+      if (!isNonRetryable(error)) throw error
+      if (error instanceof DaemonError && error.code === 400 && batch.length > 1) {
+        // A transport-valid shard can still contain one poison record. Isolate it
+        // instead of dropping every legal event that happened to share the shard.
+        const middle = Math.ceil(batch.length / 2)
+        await this.deliverChunkBatch(runId, batch.slice(0, middle), advance, ack)
+        await this.deliverChunkBatch(runId, batch.slice(middle), advance, ack)
+        return
+      }
+      this.log.error(
+        { run_id: runId, kind: "chunk", items: batch.length, seqs: batch.length ? [batch[0].seq, batch.at(-1)?.seq] : [], err: error },
+        "server refused outbox chunks; quarantining them",
+      )
+      this.quarantine(runId, batch, error)
+      advance(batch.length)
+    }
   }
 
   private remove(runId: string) {

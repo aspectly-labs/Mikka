@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Pool } from 'pg'
-import { withChatFiles, type ChatFileScope } from '@mikka/protocol/chat-attachments'
+import { CHAT_FILE_MAX_BYTES, CHAT_IMAGE_MAX_BYTES, withChatFiles, type ChatFileScope } from '@mikka/protocol/chat-attachments'
+import { observePoolCommits } from '@/lib/db/commit-effects'
 import {
   dbUrl,
   seedUser,
@@ -19,7 +20,9 @@ test(
   { skip: !dbUrl },
   async (t) => {
     const database = new Pool({ connectionString: dbUrl, max: 3 })
+    observePoolCommits(database)
     const store = await import('./store')
+    const uploadOperations = await import('./upload')
     const { pool } = await import('@/lib/db')
     const { workspacePool } = await import('@/lib/workspace-db')
     const owner = await seedUser(database, 'files-owner'),
@@ -70,37 +73,108 @@ test(
       await Promise.all([database.end(), pool.end(), workspacePool.end()])
     })
     const bytes = Buffer.from('# 需求说明\n\n保留 Markdown 和原始文件。\n')
-    const upload = async (scope: ChatFileScope) => {
-      const started = await store.beginChatFile(owner, scope, {
-        name: '需求说明.md',
+    const upload = async (scope: ChatFileScope, name = '需求说明.md') => {
+      const started = await uploadOperations.beginChatFile(owner, scope, {
+        name,
         size: bytes.length,
         mediaType: 'text/markdown',
       })
       assert.equal('uploadUrl' in started, false, 'isolated acceptance uses the inline storage adapter')
-      const file = await store.completeChatFile(owner, started.id, bytes)
+      const file = await uploadOperations.completeChatFile(owner, started.id, bytes)
       assert.deepEqual(
-        await store.completeChatFile(owner, started.id, bytes),
+        await uploadOperations.completeChatFile(owner, started.id, bytes),
         file,
         'completion retry preserves the immutable identity',
       )
       return file
     }
+
+    await t.test('the signed Eve attachment operation records custody once in the registered Bot chat', async (t) => {
+      t.mock.property(process, 'env', {
+        ...process.env,
+        BETTER_AUTH_SECRET: randomBytes(32).toString('hex'),
+        MIKKA_API_INGRESS: '',
+        MIKKA_EVE_HOST: 'local',
+      })
+      const [{ handleEveProductRequest }, { internalEveAuthorization }, { registerSession }] = await Promise.all([
+        import('../eve/product-gateway'), import('../eve/auth'), import('../eve/scope'),
+      ])
+      const stored = await upload({ kind: 'bot', id: bot }, 'eve-gateway.md')
+      const scope = { ownerId: owner, botId: bot, workspaceId: workspace.id, surface: 'web' as const }
+      const other = { ...scope, botId: otherBot }
+      const session = randomUUID(), otherSession = randomUUID()
+      t.after(async () => {
+        await database.query('DELETE FROM eve_sessions WHERE session_id=ANY($1::text[])', [[session, otherSession]])
+      })
+      await registerSession(scope, session)
+      await registerSession(other, otherSession)
+      const send = (sessionId: string, principal = scope) => handleEveProductRequest(new Request(
+        'http://127.0.0.1/mikka/api/internal/eve/tools', {
+          method: 'POST', headers: { authorization: internalEveAuthorization(principal), 'content-type': 'application/json' },
+          body: JSON.stringify({ operation: 'validateChatAttachments', version: 1, sessionId, fileIds: [stored.id] }),
+        },
+      ))
+      const usedAt = async () => (await database.query<{ usedAt: Date | null }>(
+        'SELECT "usedAt" FROM chat_attachments WHERE id=$1', [stored.id],
+      )).rows[0].usedAt
+      assert.equal((await send(otherSession)).status, 404)
+      const wrongBot = await send(otherSession, other)
+      assert.deepEqual(await wrongBot.json(), { status: 'rejected', code: 'notFound' })
+      assert.equal(await usedAt(), null)
+      const accepted = await send(session)
+      assert.deepEqual(await accepted.json(), { status: 'validated' })
+      const custody = await usedAt()
+      assert.ok(custody instanceof Date)
+      assert.deepEqual(await (await send(session)).json(), { status: 'validated' })
+      assert.deepEqual(await usedAt(), custody)
+      await database.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspace.id, owner])
+      try { assert.equal((await send(session)).status, 404) }
+      finally { await database.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspace.id, owner]) }
+    })
+
     await t.test('R2 keeps a recoverable owner through a rolled-back publication, retry and cleanup', async (t) => {
-      const objects = new Map<string, Buffer>()
+      const objects = new Map<string, { data: Buffer; size: number; etag: string }>()
+      const requests: string[] = []
       const server = createServer(async (request, response) => {
-        const path = request.url!
-        if (!request.headers.authorization?.startsWith('AWS4-HMAC-SHA256 ')) {
+        const parsed = new URL(request.url!, 'http://localhost')
+        const path = parsed.pathname
+        const existing = objects.get(path)
+        const source = request.headers['x-amz-copy-source']
+        requests.push(source ? 'COPY' : request.method!)
+        if (!request.headers.authorization?.startsWith('AWS4-HMAC-SHA256 ') &&
+            !parsed.searchParams.has('X-Amz-Signature')) {
           response.writeHead(403).end()
+        } else if (typeof source === 'string') {
+          const staged = objects.get(source)
+          if (!staged || staged.etag !== request.headers['x-amz-copy-source-if-match']) {
+            response.writeHead(412).end()
+            return
+          }
+          objects.set(path, staged)
+          response.writeHead(200).end('<CopyObjectResult><ETag>' + staged.etag + '</ETag></CopyObjectResult>')
         } else if (request.method === 'PUT') {
           const chunks: Buffer[] = []
-          for await (const chunk of request) chunks.push(Buffer.from(chunk))
-          objects.set(path, Buffer.concat(chunks))
+          const hash = createHash('md5')
+          const small = Number(request.headers['content-length']) < 1024 * 1024
+          let size = 0
+          for await (const chunk of request) {
+            if (small) chunks.push(Buffer.from(chunk))
+            size += chunk.length
+            hash.update(chunk)
+          }
+          objects.set(path, { data: Buffer.concat(chunks), size, etag: '"' + hash.digest('hex') + '"' })
           response.writeHead(200).end()
         } else if (request.method === 'DELETE') {
           objects.delete(path)
           response.writeHead(204).end()
+        } else if (!existing) {
+          response.writeHead(404).end()
+        } else if (request.headers['if-match'] && request.headers['if-match'] !== existing.etag) {
+          response.writeHead(412).end()
+        } else if (request.method === 'HEAD') {
+          response.writeHead(200, { 'content-length': existing.size, etag: existing.etag }).end()
         } else {
-          response.writeHead(objects.has(path) ? 200 : 404).end(objects.get(path))
+          response.writeHead(200, { etag: existing.etag }).end(existing.data)
         }
       })
       server.listen(0, '127.0.0.1')
@@ -124,11 +198,71 @@ test(
       const storage = await import('@/lib/artifacts/storage')
       const data = Buffer.from('initial body')
       const changed = Buffer.from('changed body')
-      const start = () => store.beginChatFile(owner, { kind: 'bot', id: bot }, {
+      const scope = { kind: 'bot', id: bot } as const
+      const start = () => uploadOperations.beginChatFile(owner, scope, {
         name: 'receipt.txt', mediaType: 'text/plain', size: data.length,
+      })
+      async function uploadDirect(
+        grant: Awaited<ReturnType<typeof uploadOperations.beginChatFile>>,
+        body: Buffer | AsyncIterable<Uint8Array>,
+      ) {
+        assert.ok(grant.uploadUrl)
+        const signed = new URL(grant.uploadUrl)
+        assert.equal(signed.searchParams.get('X-Amz-Expires'), '300')
+        assert.match(signed.searchParams.get('X-Amz-SignedHeaders')!, /content-length;content-type/)
+        const result = await fetch(grant.uploadUrl, {
+          method: 'PUT',
+          headers: grant.headers,
+          body: body as BodyInit,
+          duplex: 'half',
+        } as RequestInit)
+        assert.equal(result.status, 200)
+      }
+      await t.test('100 MiB uses one browser PUT and one conditional CopyObject with no original read or inline bytes', async () => {
+        await assert.rejects(uploadOperations.beginChatFile(owner, scope, {
+          name: 'limit.png', mediaType: 'image/png', size: CHAT_IMAGE_MAX_BYTES + 1024 * 1024,
+        }), { code: 'imageTooLarge' })
+        await assert.rejects(uploadOperations.beginChatFile(owner, scope, {
+          name: 'limit.zip', mediaType: '', size: CHAT_FILE_MAX_BYTES + 1024 * 1024,
+        }), { code: 'tooLarge' })
+        const archive = await uploadOperations.beginChatFile(owner, scope, {
+          name: 'archive.zip', mediaType: 'application/zip', size: CHAT_FILE_MAX_BYTES,
+        })
+        const start = requests.length
+        async function* archiveBody() {
+          const chunk = new Uint8Array(1024 * 1024)
+          for (let sent = 0; sent < CHAT_FILE_MAX_BYTES; sent += chunk.length) yield chunk
+        }
+        await uploadDirect(archive, archiveBody())
+        await assert.rejects(store.uploadChatFilePart(owner, archive.id, 0, data), { code: 'notFound' })
+        const ready = await uploadOperations.completeChatFile(owner, archive.id)
+        assert.equal(ready.mediaType, 'application/zip')
+        assert.deepEqual(await uploadOperations.completeChatFile(owner, archive.id), ready)
+        assert.deepEqual(requests.slice(start), ['PUT', 'HEAD', 'COPY', 'DELETE'])
+        const file = await store.readChatFile(owner, archive.id)
+        assert.equal(file.inlineData, null)
+        assert.equal(file.sha256, null)
+        assert.equal(file.size, CHAT_FILE_MAX_BYTES)
+        assert.ok(file.uploadKey && file.storageKey)
+        assert.match(file.storageKey, /\/etag-[a-f0-9]{32}$/)
+        const key = '/chat-attachment-test/' + file.storageKey
+        const immutable = objects.get(key)
+        assert.equal(immutable?.size, CHAT_FILE_MAX_BYTES)
+        // A still-valid grant can overwrite staging, but cannot overwrite the ready file.
+        const replay = '/chat-attachment-test/' + file.uploadKey
+        objects.set(replay, { data, size: data.length, etag: '"replayed"' })
+        assert.deepEqual(await uploadOperations.completeChatFile(owner, archive.id), ready)
+        assert.equal(objects.get(key), immutable)
+        await database.query(`UPDATE chat_attachments SET "uploadExpiresAt"=now()-interval '1 second' WHERE id=$1`, [archive.id])
+        await store.cleanupChatFiles()
+        assert.equal(objects.has(replay), false)
+        await store.removeChatFile(owner, archive.id)
+        await store.cleanupChatFiles()
       })
       const first = await start()
       const abandoned = await start()
+      await uploadDirect(first, data)
+      await uploadDirect(abandoned, data)
       const readKey = (id: string, bytes: Buffer) =>
         `chat-files/${owner}/${id}/${createHash('sha256').update(bytes).digest('hex')}`
       // Fail the metadata write in PostgreSQL after the actual signed HTTP PUT.
@@ -136,9 +270,9 @@ test(
       await database.query(`ALTER TABLE chat_attachments ADD CONSTRAINT ${constraint}
         CHECK (id NOT IN ('${first.id}', '${abandoned.id}') OR state <> 'ready') NOT VALID`)
       try {
-        await assert.rejects(store.completeChatFile(peer, first.id, data), { code: 'notFound' })
+        await assert.rejects(uploadOperations.completeChatFile(peer, first.id), { code: 'notFound' })
         for (const { id } of [first, abandoned]) {
-          await assert.rejects(store.completeChatFile(owner, id, data), { code: '23514' })
+          await assert.rejects(uploadOperations.completeChatFile(owner, id), { code: '23514' })
           const key = readKey(id, data)
           const saved = await database.query('SELECT state,"storageKey" FROM chat_attachments WHERE id=$1', [id])
           assert.deepEqual(saved.rows[0], { state: 'uploading', storageKey: key })
@@ -148,29 +282,32 @@ test(
       } finally {
         await database.query(`ALTER TABLE chat_attachments DROP CONSTRAINT ${constraint}`)
       }
+      await uploadDirect(first, changed)
       const [published, replay] = await Promise.all([
-        store.completeChatFile(owner, first.id, changed),
-        store.completeChatFile(owner, first.id, changed),
+        uploadOperations.completeChatFile(owner, first.id),
+        uploadOperations.completeChatFile(owner, first.id),
       ])
       assert.deepEqual(published, replay)
       await t.test('the account job erases only its own uploaded files and retries after a transactional rollback', async (t) => {
         const departed = await seedUser(database, 'attachment-delete-owner')
         const personal = await seedWorkspace(database, departed, [{ userId: departed, role: 'admin' }])
         const privateBot = await seedBot(database, personal.id, departed)
-        const owned = await store.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
+        const owned = await uploadOperations.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
           name: 'private.txt', mediaType: 'text/plain', size: data.length,
         })
-        await store.completeChatFile(departed, owned.id, data)
+        await uploadDirect(owned, data)
+        await uploadOperations.completeChatFile(departed, owned.id)
         const ownedKey = (await store.readChatFile(departed, owned.id)).storageKey!
         assert.deepEqual(Buffer.from(await storage.getArtifactObjectBytes(ownedKey)), data)
         await assert.rejects(store.readChatFile(owner, owned.id), { code: 'notFound' })
-        const blockedDraft = await store.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
+        const blockedDraft = await uploadOperations.beginChatFile(departed, { kind: 'bot', id: privateBot }, {
           name: 'expired.txt', mediaType: 'text/plain', size: data.length,
         })
-        await store.completeChatFile(departed, blockedDraft.id, data)
+        await uploadDirect(blockedDraft, data)
+        await uploadOperations.completeChatFile(departed, blockedDraft.id)
         await store.removeChatFile(departed, blockedDraft.id)
         await store.removeChatFile(owner, abandoned.id)
-        await database.query(`UPDATE chat_attachments SET "uploadExpiresAt"=now()-interval '1 second' WHERE id=ANY($1::uuid[])`, [[blockedDraft.id, abandoned.id]])
+        await database.query(`UPDATE chat_attachments SET "uploadExpiresAt"=now()-interval '1 second' WHERE id=ANY($1::uuid[])`, [[owned.id, blockedDraft.id, abandoned.id]])
         const { requestAccountDeletion } = await import('@/lib/account/deletion-jobs')
         const { deleteAccount } = await import('@/lib/account/delete')
         const email = departed + '@example.invalid'
@@ -255,7 +392,7 @@ test(
       'same-origin chunks reject gaps, altered retries and other owners while allowing exact repeats',
       async () => {
         const { CHAT_FILE_CHUNK_BYTES } = await import('@mikka/protocol/chat-attachments')
-        const started = await store.beginChatFile(
+        const started = await uploadOperations.beginChatFile(
           owner,
           { kind: 'bot', id: bot },
           { name: 'chunk-budget.md', mediaType: 'text/markdown', size: CHAT_FILE_CHUNK_BYTES + 17 },
@@ -276,7 +413,7 @@ test(
         assert.deepEqual(await store.uploadChatFilePart(owner, started.id, 1, last), {
           received: first.length + last.length,
         })
-        await assert.rejects(store.completeChatFile(owner, started.id), { code: 'tooLong' })
+        await assert.rejects(uploadOperations.completeChatFile(owner, started.id), { code: 'tooLong' })
         await store.removeChatFile(owner, started.id)
         await assert.rejects(store.uploadChatFilePart(owner, started.id, 1, last), { code: 'notFound' })
       },
@@ -309,6 +446,39 @@ test(
         )
       },
     )
+    await t.test(
+      'SVG and binary archives complete cleanly and never enter LLM vision image blocks',
+      async () => {
+        const svgBytes = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')
+        const zipBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00])
+        const heicBytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70, 0x68, 0x65, 0x69, 0x63])
+        const svgStart = await uploadOperations.beginChatFile(owner, { kind: 'bot', id: bot }, {
+          name: 'vector.svg', size: svgBytes.length, mediaType: 'image/svg+xml',
+        })
+        const svgFile = await uploadOperations.completeChatFile(owner, svgStart.id, svgBytes)
+        assert.equal(svgFile.mediaType, 'image/svg+xml')
+        const zipStart = await uploadOperations.beginChatFile(owner, { kind: 'bot', id: bot }, {
+          name: 'bundle.zip', size: zipBytes.length, mediaType: 'application/zip',
+        })
+        const zipFile = await uploadOperations.completeChatFile(owner, zipStart.id, zipBytes)
+        assert.equal(zipFile.mediaType, 'application/zip')
+        const heicStart = await uploadOperations.beginChatFile(owner, { kind: 'bot', id: bot }, {
+          name: 'photo.heic', size: heicBytes.length, mediaType: 'image/heic',
+        })
+        const heicFile = await uploadOperations.completeChatFile(owner, heicStart.id, heicBytes)
+        assert.equal(heicFile.mediaType, 'image/heic')
+
+        const prompt = withChatFiles('inspect', [svgFile, zipFile, heicFile])
+        await store.validateChatFiles(owner, { kind: 'bot', id: bot }, prompt)
+        const parts = await store.chatFileContent(owner, { kind: 'bot', id: bot }, prompt)
+        assert.equal(parts.every((part) => part.type === 'text'), true)
+        const serialized = JSON.stringify(parts)
+        assert.match(serialized, /vector\.svg/)
+        assert.match(serialized, /<svg/)
+        assert.match(serialized, /bundle\.zip/)
+        assert.match(serialized, /photo\.heic/)
+      },
+    )
     await t.test('group drafts stay private; sent files follow current membership', async () => {
       const file = await upload({ kind: 'group', id: group })
       await assert.rejects(store.readChatFile(peer, file.id), { code: 'notFound' })
@@ -325,11 +495,11 @@ test(
       'authenticated Agent download requires an actual live run reference and its assigned device',
       async () => {
         const { GET } = await import('@/app/v1/devices/[deviceId]/runs/[runId]/attachments/[id]/route')
-        const file = await upload({ kind: 'thread', id: run })
+        const file = await upload({ kind: 'thread', id: run }, '需求说明.TXT')
         await store.validateChatFiles(owner, { kind: 'thread', id: run }, withChatFiles('read', [file]))
-        const request = (fileId: string, deviceId = device, credential = token) =>
+        const request = (fileId: string, deviceId = device, credential = token, query = '') =>
           GET(
-            new Request(`http://localhost/mikka/v1/devices/${deviceId}/runs/${run}/attachments/${fileId}`, {
+            new Request(`http://localhost/mikka/v1/devices/${deviceId}/runs/${run}/attachments/${fileId}${query}`, {
               headers: { 'x-mikka-device-session': '1', 'x-mikka-client-version': '0.0.456', authorization: `Bearer ${credential}` },
             }),
             { params: Promise.resolve({ deviceId, runId: run, id: fileId }) },
@@ -358,13 +528,25 @@ test(
         await database.query("UPDATE agent_runs SET status='succeeded' WHERE id=$1", [run])
         assert.equal((await request(file.id)).status, 404)
         await database.query("UPDATE agent_runs SET status='running' WHERE id=$1", [run])
+        const { workspaceStorageResponse } = await import('@/lib/workspace-storage/http')
+        const deleted = await workspaceStorageResponse(new Request('http://localhost/mikka/storage/attachments', {
+          method: 'DELETE', body: JSON.stringify({ ids: [file.id] }),
+        }), workspace.id, { id: owner } as Parameters<typeof workspaceStorageResponse>[2])
+        assert.deepEqual(await deleted.json(), { deletedIds: [file.id] })
+        const current = await (await request(file.id, device, token, '?transfer=stream&expired=metadata')).json()
+        assert.equal(current.expired, true)
+        assert.match(current.text, /保留 Markdown/)
+        const legacy = await (await request(file.id)).json()
+        assert.match(legacy.name, /\.expired\.text$/)
+        assert.match(Buffer.from(legacy.data, 'base64').toString('utf8'), /has expired[\s\S]*保留 Markdown/)
+
       },
     )
     await t.test('removed drafts and revoked workspace membership cannot be read or submitted', async () => {
       const file = await upload({ kind: 'thread', id: run })
       await store.removeChatFile(owner, file.id)
       await assert.rejects(store.readChatFile(owner, file.id), { code: 'notFound' })
-      await assert.rejects(store.completeChatFile(owner, file.id, bytes), { code: 'notFound' })
+      await assert.rejects(uploadOperations.completeChatFile(owner, file.id, bytes), { code: 'notFound' })
       await assert.rejects(
         store.validateChatFiles(owner, { kind: 'thread', id: run }, withChatFiles('', [file])),
         { code: 'notFound' },
@@ -385,6 +567,136 @@ test(
         Buffer.from(await store.chatFileBytes(await store.readChatFile(owner, ready.id))),
         bytes,
       )
+    })
+    await t.test('a thread with only persisted team custody charges that team', async () => {
+      const teamRun = await seedRun(database, { userId: owner, agentId: agent, workspaceId: workspace.id })
+      const { readWorkspaceStorageUsage } = await import('@/lib/workspace-storage/quota')
+      const before = await readWorkspaceStorageUsage(database, workspace.id)
+      try {
+        const started = await uploadOperations.beginChatFile(owner, { kind: 'thread', id: teamRun }, {
+          name: 'quota.txt', mediaType: 'text/plain', size: 10,
+        })
+        assert.ok(started.id)
+        const after = await readWorkspaceStorageUsage(database, workspace.id)
+        assert.equal(after.chatAttachmentBytes - before.chatAttachmentBytes, 10)
+      } finally {
+        await database.query('DELETE FROM agent_runs WHERE id=$1', [teamRun])
+      }
+    })
+    await t.test('storage quota serializes concurrent uploads with Drive and refunds deleted capacity', async () => {
+      const user = await seedUser(database, 'storage-owner')
+      const member = await seedUser(database, 'storage-member')
+      const tenant = await seedWorkspace(database, user, [{ userId: user, role: 'admin' }, { userId: member, role: 'member' }])
+      const quotaBot = await seedBot(database, tenant.id, user)
+      const quotaScope = { kind: 'bot', id: quotaBot } as const
+      const { workspaceStorageResponse } = await import('@/lib/workspace-storage/http')
+      const { readWorkspaceStorageUsage, readStoragePolicy } = await import('@/lib/workspace-storage/quota')
+      const { uploadDriveBlob } = await import('@/lib/drive/blobs')
+      const { createDriveVolume } = await import('@/lib/drive/volumes')
+      const { applyDriveWrite } = await import('@/lib/drive/store')
+      const driveActor = { ownerId: user, authorName: 'Storage fixture' }
+      const actor = (id: string) => ({ id } as Parameters<typeof workspaceStorageResponse>[2])
+      const request = (method: 'GET' | 'DELETE', selected?: string[]) =>
+        new Request('http://localhost/mikka/api/workspaces/' + tenant.id + '/storage', {
+          method, ...(selected ? { body: JSON.stringify({ ids: selected }) } : {}),
+        })
+      const override = (total: number, daily: number) => database.query(
+        `INSERT INTO workspace_storage_overrides("workspaceId","storageLimitBytes","dailyUploadLimitBytes")
+         VALUES($1,$2,$3) ON CONFLICT ("workspaceId") DO UPDATE SET "storageLimitBytes"=$2,"dailyUploadLimitBytes"=$3`,
+        [tenant.id, total, daily],
+      )
+      try {
+        const { deploymentMode } = await import('@/lib/governance/edition')
+        const grantSource = deploymentMode() === 'cloud' ? 'cloud' : 'license'
+        for (const [plan, limit] of [['free', 1e9], ['pro', 25e9], ['enterprise', 100e9]] as const) {
+          await database.query(`INSERT INTO mikka_workspace_entitlements("workspaceId",plan,source)
+            VALUES($1,$2,$3) ON CONFLICT ("workspaceId") DO UPDATE SET plan=$2`, [tenant.id, plan, grantSource])
+          assert.equal((await readStoragePolicy(database, tenant.id)).storageLimitBytes, limit)
+        }
+        const retentionRequest = () => new Request('http://localhost/mikka/api/workspaces/' + tenant.id + '/storage', {
+          method: 'PATCH', body: JSON.stringify({ largeAttachmentRetentionDays: 200 }),
+        })
+        assert.equal((await workspaceStorageResponse(retentionRequest(), tenant.id, actor(member))).status, 404)
+        const retained = await workspaceStorageResponse(retentionRequest(), tenant.id, actor(user))
+        assert.deepEqual(await retained.json(), { largeAttachmentRetentionDays: 200 })
+        await override(50, 84)
+        const volume = await createDriveVolume(database, driveActor,
+          { name: 'Quota Drive', workspaceId: tenant.id, driveScope: 'user', scopeId: user },
+          text => createHash('sha256').update(text).digest('hex'))
+        const blob = await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(24) })
+        const put = (path: string) => ({ op: 'put' as const, path, mode: 0o644 as const, sha256: blob.sha256, sizeBytes: blob.sizeBytes })
+        const head = await applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+          expectedDigest: volume.headDigest, mutationId: 'quota-write-1', changes: [put('one.bin'), put('same.bin')],
+        })
+        const begin = (name: string, size = 20) => uploadOperations.beginChatFile(user, quotaScope, { name, size, mediaType: 'application/zip' })
+        const concurrent = await Promise.allSettled([begin('first.zip'), begin('second.zip')])
+        const winners = concurrent.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+        const errors = concurrent.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+        assert.equal(winners.length, 1)
+        assert.equal(errors.length, 1)
+        assert.equal(errors[0].code, 'storageFull')
+        assert.deepEqual(errors[0].detail, { usedBytes: 44, limitBytes: 50 })
+        assert.deepEqual(await readWorkspaceStorageUsage(database, tenant.id), {
+          chatAttachmentBytes: 20, driveBytes: 24, uploadedLast24hBytes: 44,
+        })
+        const extra = await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(20) })
+        await assert.rejects(applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+          expectedDigest: head.headDigest, mutationId: 'quota-write-2',
+          changes: [{ ...put('new.bin'), sha256: extra.sha256, sizeBytes: extra.sizeBytes }],
+        }), { code: 'storageFull', detail: { usedBytes: 44, limitBytes: 50 } })
+        const { id } = winners[0]
+        await uploadOperations.completeChatFile(user, id, Buffer.alloc(20))
+        const summary = await workspaceStorageResponse(request('GET'), tenant.id, actor(user))
+        assert.equal(summary.status, 200)
+        assert.equal((await summary.json()).usedBytes, 44)
+        const denied = await workspaceStorageResponse(request('DELETE', [id]), tenant.id, actor(member))
+        assert.equal(denied.status, 404)
+        assert.equal((await workspaceStorageResponse(request('GET'), tenant.id, actor(outside))).status, 404)
+        const invalidBatch = await workspaceStorageResponse(request('DELETE', [id, randomUUID()]), tenant.id, actor(user))
+        assert.equal(invalidBatch.status, 404)
+        assert.equal((await readWorkspaceStorageUsage(database, tenant.id)).chatAttachmentBytes, 20)
+        const removed = await workspaceStorageResponse(request('DELETE', [id]), tenant.id, actor(user))
+        assert.deepEqual(await removed.json(), { deletedIds: [id] })
+        const next = await begin('third.zip')
+        assert.ok(next.id)
+        await assert.rejects(begin('rate.zip', 1), {
+          code: 'dailyQuotaExceeded', detail: { used24hBytes: 84, dailyLimitBytes: 84 },
+        })
+        assert.deepEqual(await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(24) }), blob)
+        const replay = await applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+          expectedDigest: volume.headDigest, mutationId: 'quota-write-1', changes: [put('one.bin'), put('same.bin')],
+        })
+        assert.equal(replay.replayed, true)
+        assert.equal((await readWorkspaceStorageUsage(database, tenant.id)).uploadedLast24hBytes, 84)
+      } finally {
+        await database.query('DELETE FROM drive_volumes WHERE "workspaceId"=$1', [tenant.id])
+        await database.query('DELETE FROM drive_blobs WHERE "ownerId"=$1', [user])
+        await database.query('DELETE FROM chat_attachments WHERE "userId"=$1', [user])
+        await database.query('DELETE FROM workspace_storage_uploads WHERE "workspaceId"=$1', [tenant.id])
+        await database.query('DELETE FROM workspace_storage_overrides WHERE "workspaceId"=$1', [tenant.id])
+        await database.query('DELETE FROM bots WHERE id=$1', [quotaBot])
+        await database.query('DELETE FROM mikka_workspaces WHERE id=$1', [tenant.id])
+        await database.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [[user, member]])
+      }
+    })
+    await t.test('expiry clears only a large original and retains its name and extracted text', async () => {
+      const legacyLarge = randomUUID()
+      const small = randomUUID()
+      const insert = (id: string, data: Buffer) => database.query(`
+        INSERT INTO chat_attachments(id,"userId","botId",name,"mediaType",size,state,sha256,"inlineData","textContent","usedAt")
+        VALUES($1,$2,$3,'notes.pdf','application/pdf',$4,'ready',$5,$6,'Extracted notes',now()-interval '400 days')`,
+        [id, owner, bot, data.length, createHash('sha256').update(data).digest('hex'), data])
+      await insert(legacyLarge, Buffer.alloc(5 * 1024 * 1024 + 1))
+      await insert(small, Buffer.alloc(10))
+      await store.cleanupChatFiles()
+      const expired = await store.readChatFile(owner, legacyLarge)
+      assert.equal(store.chatFileExpired(expired), true)
+      assert.equal(expired.name, 'notes.pdf')
+      assert.equal(expired.textContent, 'Extracted notes')
+      await assert.rejects(store.chatFileBytes(expired), { code: 'expired' })
+      const context = await store.chatFileContent(owner, { kind: 'bot', id: bot }, withChatFiles('Read', [expired]))
+      assert.match(JSON.stringify(context), /Extracted notes/)
+      assert.equal(store.chatFileExpired(await store.readChatFile(owner, small)), false)
     })
   },
 )

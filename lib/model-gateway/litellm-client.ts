@@ -8,21 +8,24 @@ import { wrapLanguageModel, type LanguageModel } from 'ai'
 import { setTimeout } from 'node:timers/promises'
 import { gatewayLiteLlm, managedLiteLlmModel } from './config'
 import { modelKeyOf, PRO_MODELS } from '../model-capabilities'
-import { isGatewayGenerationId } from './gateway-generation-id.mjs'
-import { decodeHostedCallId } from './hosted-call-id.mjs'
+import { isGatewayGenerationId } from '@mikka/protocol/model-gateway-generation-id'
+import { decodeHostedCallId } from '@mikka/protocol/hosted-call-id'
 import { managedSearchRoute, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './provider-config'
+import { toMicros } from './usage'
+import { parseCustomHeaders } from '../model-api-key-providers'
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 type ModelCallOptions = Parameters<Model['doStream']>[0]
 type ModelStreamResult = Awaited<ReturnType<Model['doStream']>>
 
 type Credential = {
-  provider: 'anthropic' | 'openai'
+  provider: 'anthropic' | 'openai' | 'gemini'
   apiKey: string
   baseUrl: string
   modelId: string
   nativeResponses?: true
   nativeMessages?: true
+  customHeaders?: Record<string, string>
 }
 
 function managedHaikuModel(config: ReturnType<typeof connection>, modelId: string, callId?: string) {
@@ -151,12 +154,6 @@ export function liteLLMResponseCost(headers: HeadersInit | undefined): number | 
   return toMicros(Number(raw))
 }
 
-function toMicros(dollars: unknown): number | null {
-  if (typeof dollars !== 'number' || dollars < 0) return null
-  const micros = Math.ceil(dollars * 1_000_000)
-  return Number.isSafeInteger(micros) ? micros : null
-}
-
 function receipt(headers: HeadersInit | undefined) {
   const generationId = new Headers(headers).get('x-litellm-call-id')
   const costMicros = liteLLMResponseCost(headers)
@@ -173,11 +170,13 @@ export function liteLLMGenerationId(metadata: unknown): string | undefined {
 }
 
 function providerFields(credential: Credential) {
+  const extraHeaders = credential.customHeaders ? parseCustomHeaders(credential.customHeaders) : undefined
   return {
     model: credential.provider + '/' + credential.modelId,
     custom_llm_provider: credential.provider,
     api_base: credential.baseUrl.replace(/\/+$/, ''),
     api_key: credential.apiKey,
+    ...(extraHeaders ? { extra_headers: extraHeaders } : {}),
     disable_fallbacks: true,
     num_retries: 0,
   }

@@ -84,6 +84,14 @@ test('DB shards are deterministic, disjoint and exhaustive, with unsharded execu
     assert.ok(shards.every(shard => shard.length > 0))
   }
   assert.deepEqual(scripts, ['test:g', 'test:c', 'test:f', 'test:a', 'test:d', 'test:b', 'test:e'])
+
+  // Weight-balanced LPT sharding keeps heaviest suites on separate shards while staying disjoint and exhaustive.
+  const weights = { 'test:a': 450, 'test:b': 320, 'test:c': 240, 'test:d': 200, 'test:e': 100, 'test:f': 90, 'test:g': 80 }
+  const weightedShards = ['1/3', '2/3', '3/3'].map(shard => shardScripts(scripts, shard, weights))
+  assert.equal(new Set(weightedShards.flat()).size, scripts.length)
+  assert.deepEqual(weightedShards.flat().sort(), [...scripts].sort())
+  const heavyIndices = ['test:a', 'test:b', 'test:c'].map(name => weightedShards.findIndex(shard => shard.includes(name)))
+  assert.equal(new Set(heavyIndices).size, 3, 'top 3 heaviest DB suites must land on distinct shards')
 })
 
 test('DB shard configuration rejects malformed, unsafe, out-of-range and empty selections', () => {

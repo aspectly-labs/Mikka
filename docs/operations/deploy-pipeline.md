@@ -1,9 +1,9 @@
 # Service manifest deployment contract
 
-The public build workflow produces a verified release manifest for every main
-push, including commits that reuse all six services. The application deployment
-workflow consumes the successful producer through its actual `workflow_run`
-event. It keeps the existing public driver and private operations entry point.
+A development merge runs source checks. It cannot publish an application image,
+start staging or apply migrations. For a release, a promoter dispatches the
+public build on `main`. A successful first attempt publishes a verified manifest
+and the application deployment workflow consumes its `workflow_run` event.
 Company environment maps, migration execution, service writers and rollback
 receipts belong to the private operations repository.
 
@@ -13,7 +13,7 @@ The deployment workflow holds the existing
 `cloudflare-application-deployment` concurrency group for the complete run.
 `queue: max` preserves pending manual releases; cancellation is disabled. Once
 the run acquires its turn, it reads main again. An older producer is recorded as
-superseded and performs no writes. The latest main build starts its own run.
+superseded and performs no writes. A promoter can request a fresh build for the new HEAD.
 Superseded runs are not successful deployment evidence.
 
 The public selector pins the private operations commit, the original producer
@@ -51,7 +51,28 @@ previous manifests, plus the provider's captured immutable versions. It restores
 the changed services in reverse order, verifies the restored state and retains
 additive database schema. A completed rollback makes the previous manifest the
 next release's baseline; it never claims that the rolled-back candidate is
-still serving. `pipeline-stage` supports an emergency replay of a successful
+still serving.
+
+A production promotion that fails restores its own services at once. When it
+restored every planned service but the check of the restored baseline then
+failed (for example the signed-in smoke failed for a reason outside the
+release), its summary keeps `rollback.status: failed` and every later promotion
+stops with `pipeline_previous_release_requires_recovery`. After fixing the
+cause, a promoter dispatches `pipeline-recover-production` with `pipeline_run`
+set to that production run, which must still be the latest production writer.
+The run writes nothing: production must still serve the baseline manifest, and
+the same baseline verification runs again. Only then does it upload a new
+`deploy-production` summary with `rollback.status: passed`, which makes the
+baseline current. A promotion that failed at `migrations` is recovered the same
+way, including a migration-only release whose `changedServices` is empty. It may
+have committed some migrations, which stay as additive schema, but it deployed
+no service, so it has no rollback and nothing to restore. Its recovery checks
+that production still serves the baseline and runs the baseline verification
+again. A refused or failed recovery changes nothing. A failed recovery becomes
+the latest production writer, so the next dispatch names that recovery run, not
+the original promotion.
+
+`pipeline-stage` supports an emergency replay of a successful
 main producer. Existing reviewed manual phases remain available for the release
 already in progress during migration to this workflow.
 
@@ -99,11 +120,14 @@ Keep the actual deployment failures and recovery results in [#3133](https://gith
 
 Selection compares the actual Deploy-step start and completion times. Run
 creation and start timestamps include concurrency waiting and do not establish
-writer order. A completed step is older only when it ended strictly before the
-selected writer began; equal, overlapping, missing or invalid intervals stop
-selection. Every remaining completed run stays eligible, including reruns of
-older runs. A proven pre-write failure sets no baseline. The original archive,
-provenance and provider readback requirements still apply independently.
+writer order. Once selection authenticates a writer, it can exclude a completed
+first attempt whose GitHub update time is verified to precede that writer's
+Deploy step. Reruns and entries with missing, invalid, equal or later update
+times still require job evidence. Among eligible Deploy steps, a step is older
+only when it ended strictly before the selected writer began. Equal, overlapping,
+missing or invalid intervals stop selection. A proven pre-write failure sets no
+baseline. The original archive, provenance and provider readback requirements
+still apply independently.
 
 ## Production activation
 

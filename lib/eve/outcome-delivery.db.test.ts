@@ -170,12 +170,12 @@ test('committed native outcomes deliver Telegram and existing phone Decisions on
     await f.deliver(scope,f.input);assert.equal(telegram.length,0,mutation);assert.equal(decisions,0,mutation)
    }
   })
-  await t.test('Telegram stays on the personal Coordinator and a live bound task',async()=>{
+  await t.test('Telegram follows its real source Bot and personal workspace, with a live bound task',async()=>{
    for(const mutation of ['team','other-bot','task']as const){const f=await fixture()
     if(mutation==='team')await app.query("UPDATE mikka_workspaces SET kind='team' WHERE id=$1",[f.workspace])
     if(mutation==='other-bot')await app.query('DELETE FROM coordinator_bots WHERE "botId"=$1',[f.bot])
     if(mutation==='task'){const issue=randomUUID();await app.query("INSERT INTO issues VALUES($1,$2,$3,'bound',$4)",[issue,f.owner,randomUUID(),{}]);await app.query('UPDATE coordinator_events SET "issueId"=$2 WHERE id=$1',[f.source,issue])}
-    await f.deliver(f.scope,f.input);assert.equal(telegram.length,0,mutation)
+    await f.deliver(f.scope,f.input);assert.equal(telegram.length,mutation==='other-bot'?1:0,mutation)
    }
   })
   await t.test('bound task delivery refreshes deletion metadata for every chunk without transferring the task body', async t => {

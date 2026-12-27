@@ -1,25 +1,25 @@
 # 首次引导（Onboarding）
 
-- **Status:** 当前实现，内容对齐 Capy（决定 [2026-11-15-1900](decisions/2026-11-15-1900-models-on-gateway-like-capy.md) 第 8 条；调研 [2026-11-15-capy-onboarding](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/research/2026-11-15-capy-onboarding.md)）。官方构建以 affectUI 的 Onboarding 块为素材，按 Capy 对齐（`mikka-hosted-ui/slots/onboarding.tsx`，`patches/onboarding.patch`；决定 [2026-11-27-1409](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md)）。
-- **历史：** 2026-10-30 的对话式引导（Bot 一句句说、背景光、建第一个 Bot）见本文件在 `caa5145c` 及以前的版本；公开构建的 `components/onboarding/onboarding.tsx` 仍是那一版，只要求能编译。
+- **Status:** 当前实现，内容与交互对齐 Capy 桌面端居中单栏分步引导（决定 [2026-11-15-1900](decisions/2026-11-15-1900-models-on-gateway-like-capy.md) 第 8 条；调研 [2026-11-15-capy-onboarding](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/research/2026-11-15-capy-onboarding.md)）。官方构建使用独立居中单栏引导壳（`mikka-hosted-ui/features/onboarding/onboarding.tsx` 与 `inline-api-key-dialog.tsx`；决定 [2026-11-27-1409](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md)）。
+- **历史：** 2026-10-30 的对话式引导（Bot 一句句说、背景光、建第一个 Bot）见本文件在 `caa5145c` 及以前的版本；公开构建只保留无头入口。
 
 ## 1. 什么时候出现
 
-- 第一次进入工作区时，盖在应用上；每人一次。完成或「跳过引导」后在 `user_onboarding` 记一行。
+- 第一次进入工作区时，以居中单栏全屏覆盖层出现；每人一次。打开 `/settings` 时不覆盖设置页。完成或「跳过引导」后在 `user_onboarding` 记一行。
 - 引导走到哪一步、哪些做了或跳过，存在服务端 `user_onboarding_progress`。刷新、去设置页再回来、换一台设备，都从同一步接着走。
-- 设置 › 偏好设置的「重新播放引导」清掉这两张表里这个人的记录。
+- 设置 › 偏好设置的「重新播放引导」清掉这两张表里这个人的记录并回到工作区重新展示引导。
 
-## 2. 四步
+## 2. 分步流程（最多 4 步，动态跳过不适用的步骤）
 
 | 步 | 对应 Capy | 内容 | 保存 |
 | --- | --- | --- | --- |
-| 1 工作区 | Workspace + Profile | 工作区名称和地址；你的名字 | `updateWorkspace`；名字走设置 › 账户的同一个保存 |
-| 2 模型 | Subscription | Claude、ChatGPT 订阅行（设置 › 模型与订阅的行原样搬入）和 API Key 行（去设置添加）；下面列出能用的模型：订阅和 Key 的全部模型，加上目录里 Mikka 额度的精选模型，每行有厂商图标、来源说明和价格。必须选一个 | `chooseBotModel`：Coordinator 的模型。没有工作区默认 |
-| 3 推荐 | Recommended | 可选的行：云电脑（E2B Key，当场填）、这台电脑（只在桌面端，去设置）、应用（Gmail、Google 日历、Notion、Slack，当场登录）、Linear（去设置）；团队工作区下面是邀请成员 | 各行自己的保存；邀请走 `createWorkspaceInvitation` |
-| 4 套餐 | Plan | Mikka Pro · $20/月：每月 $20 Mikka 额度、Cloudflare 云端机器、网关上的全部模型。「订阅」去 Stripe；「先跳过」继续 | `startPlanCheckout` |
+| 1 工作区 | Workspace + Profile | 你的名字与工作区名称（团队工作区包含带 `/w/` 前缀的工作区地址；个人工作区隐藏无意义的地址输入；无编辑权限时以只读展示） | `updateWorkspace`；名字走设置 › 账户的同一个保存 |
+| 2 模型 | Subscription | Claude、ChatGPT / Codex 订阅行（桌面端探测本机已登录账号并标「已检测到」，行内完成 OAuth / 设备码授权）和 API Key 行（弹窗内直接添加 Anthropic、OpenAI、DeepSeek、Kimi 或自定义端点）；不设默认模型单选列表，底部说明不绑定也可用 Mikka 额度，模型进主界面输入框随时切换 | 行内订阅 / Key 保存，不阻塞继续 |
+| 3 常用工具 | Recommended | 统一清单卡片，全部在引导内直接完成，不跳转设置页：GitHub（直连 OAuth）、这台设备（仅桌面端展示，直接调用本机 daemon 桥接）、常用一键应用（Gmail、Google 日历、Notion、Slack，当场登录）、Linear（直连 OAuth）；团队工作区末尾为可就地展开的「邀请成员」行（支持多邮箱输入与草稿暂存） | 各行自己的行内连接与保存；邀请走 `createWorkspaceInvitation` |
+| 4 套餐 | Plan | 仅在未订阅、计费已配置且尚未连接自有订阅/API Key 时出现：居中标题、Mikka Pro 价格与特性、下方明确说明免费版包含能力，单主操作「订阅」去 Stripe，次操作「先用免费版」直接进入工作区；已订阅、未启用计费或已绑自有模型时自动跳过 | `startPlanCheckout` / `completeOnboarding` |
 
-- 被邀请加入别人团队工作区的人从第 2 步开始，第 1 步记为已完成（Capy 的 invitee 路径）。
-- 引导不建 Bot（Capy 不建 Captain）。结束页列出还没做的：交第一件事、绑订阅或 Key、开云电脑；按「开始使用」打开新建任务。
+- 被邀请加入别人团队工作区的人自动跳过第 1 步，从第 2 步开始，进度条与「第 X 步，共 Y 步」按实际可见步数如实显示（Capy 的 invitee 路径）。
+- 引导不建 Bot（Capy 不建 Captain）；最后一步完成后直接调用 `completeOnboarding()` 进入工作区，不加多余的「一切就绪」中转页。
 
 ## 3. 新建任务里的设置清单
 

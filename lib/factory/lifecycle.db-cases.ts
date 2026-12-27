@@ -1,4 +1,6 @@
 import { personalRunMessageText } from '../personal-run-message';
+import { drizzle } from 'drizzle-orm/node-postgres';
+import { sendOwnedRunMessage } from '../run-control';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { handleFactoryQuestion } from './questions/http';
@@ -21,7 +23,7 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
   const deviceId=randomUUID(),agentId=randomUUID(),repoId=randomUUID();
   await pool.query(`INSERT INTO devices (id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,'owner','Disposable lifecycle',now(),'[{"harness":"codex","installed":true}]',now())`,[deviceId]);
   await pool.query(`INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Fixture','codex',$2)`,[agentId,deviceId]);
-  await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,'owner','/fixture/repo')`,[repoId,deviceId]);
+  await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','/fixture/repo','https://example.invalid/owner/fixture.git')`,[repoId,deviceId]);
   const store=createFactoryStore(pool,authorize,null,{});
   let rejectConfiguration=false;
   const queue:FactoryQueue=async(tx,userId,input,botId)=>{
@@ -151,9 +153,10 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     }finally{server.closeAllConnections();await new Promise<void>((resolve,reject)=>server.close(e=>e?reject(e):resolve()));}
   });
   await t.test('BE-8(C) answer delivery: run_messages lands in the origin run once, continuation carries the resume contract, failure leaves nothing',async()=>{
-    const ask=async(sessionId:string)=>{
+    const ask=async(sessionId:string,beforeStop?:(runId:string)=>Promise<void>)=>{
       const r=await store.route('owner',await fixture());
       const d=await dispatch('owner',{binding:factoryBinding(r.task),agentId,deviceRepoId:repoId});
+      if (beforeStop) await beforeStop(d.runId);
       await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='asked_human',"sessionId"=$3,report=$2 WHERE id=$1`,[d.runId,JSON.stringify({question:{questionId:randomUUID(),kind:'context',question:'Which branch?',options:[]}}),sessionId]);
       return {r,d,q:await questions.record('owner',d.runId)};
     };
@@ -193,6 +196,26 @@ export async function lifecycleCases(t:TestContext,pool:Pool,authorize:FactoryAu
     assert.equal(typeof cont.c.followUp,'string');
     const stored=(await pool.query('SELECT status,"continuationRunId" FROM factory_questions WHERE id=$1',[q.id])).rows[0];
     assert.deepEqual(stored,{status:'resuming',continuationRunId});
+    const ordinaryId = randomUUID();
+    const conflicting = await ask('be8-conflicting-answer-id', runId =>
+      sendOwnedRunMessage(drizzle(pool), 'owner', { runId, messageId: ordinaryId, text: 'Existing ordinary message' }));
+    const questionState = async () => (await pool.query(
+      'SELECT status,revision,"answerId","continuationRunId" FROM factory_questions WHERE id=$1', [conflicting.q.id],
+    )).rows[0];
+    const beforeConflict = await questionState();
+    const beforeTask = await store.read('owner', conflicting.r.task.id);
+    const submitConflict = (answerId: string) => questions.answer({ source: 'orchestrator', userId: 'owner' }, {
+      ...answer, answerId, reference: questionReference(conflicting.q),
+    });
+    await denies(() => submitConflict(answer.answerId), 'factoryQuestionIdentityConflict');
+    const existing = await messages(ordinaryId);
+    await denies(() => submitConflict(ordinaryId), 'factoryQuestionIdentityConflict');
+    assert.deepEqual(await messages(ordinaryId), existing);
+    assert.deepEqual(await messages(answer.answerId), delivered);
+    assert.deepEqual(await questionState(), beforeConflict);
+    assert.deepEqual(await store.read('owner', conflicting.r.task.id), beforeTask);
+    assert.equal(await runs(conflicting.r.task.issueId), 1, 'a colliding answer cannot create a continuation');
+    assert.deepEqual(await questions.answer({ source: 'orchestrator', userId: 'owner' }, answer), { ...results[0], replayed: true });
     // The claim hands the worker the original session to resume.
     const tx=await pool.connect();
     try {

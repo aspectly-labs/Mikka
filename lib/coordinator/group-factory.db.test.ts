@@ -91,7 +91,7 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     }
     const first=await scope('create')
     const response=await delegateGroupTask(client,first,adapters)
-    assert.match(response.text,/Factory/);assert.match(response.text,/\[Task\][\s\S]*\[Thread\]/)
+    assert.match(response.text,/Factory/);assert.match(response.text,/\[任务\][\s\S]*\[线程\]/)
     assert.deepEqual(await delegateGroupTask(client,first,adapters),response)
     assert.equal(dispatches,1)
     assert.equal((await trace(first.messageId)).events.filter(event=>event.type==='delegate' && event.outcome==='succeeded').length,1,'a receipt replay must not count another delegation')
@@ -124,10 +124,25 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     const artifactId=randomUUID()
     await client.query('INSERT INTO artifacts(id,"runId","issueId","userId") VALUES($1,$2,$3,\'requester\')',[artifactId,refs[0].runId,refs[0].issueId])
     await client.query('INSERT INTO artifact_versions("artifactId",version) VALUES($1,1)',[artifactId])
+    // Factory finished while the worker was interrupted before saving the silent acknowledgement.
+    const replay = async () => {
+      await client.query('UPDATE group_task_receipts SET result=NULL WHERE "messageId"=$1',[follow.messageId])
+      assert.deepEqual(await delegateGroupTask(client,silent,adapters),silentReceipt)
+      assert.equal(epochUpdates,1);assert.equal(dispatches,2)
+    }
+    await replay()
+    allowed=false
+    assert.equal(await reconcileGroupTaskReports(conversationId,{pool,authorize:adapters.authorize}),0)
+    allowed=true
+    assert.deepEqual(await groupsWithPendingTaskReports(client),[conversationId])
     assert.equal(await reconcileGroupTaskReports(conversationId,{pool,authorize:adapters.authorize}),1)
     assert.equal(await reconcileGroupTaskReports(conversationId,{pool,authorize:adapters.authorize}),0)
-    const reports=(await client.query(`SELECT "authorId",body FROM conversation_messages WHERE "authorType"='bot'`)).rows
+    await replay()
+    assert.deepEqual(await groupsWithPendingTaskReports(client),[])
+    const reports=(await client.query(`SELECT "conversationId","replyToId","authorId",body FROM conversation_messages WHERE "authorType"='bot'`)).rows
     assert.equal(reports.length,1);assert.equal(reports[0].authorId,reporter);assert.match(reports[0].body,/观察结果/);assert.ok(reports[0].body.includes(`artifact=${artifactId}`))
+    assert.equal(reports[0].conversationId,conversationId)
+    assert.equal(reports[0].replyToId,follow.messageId)
     const terminalTrace=await trace(follow.messageId)
     const terminal=groupTraceObservation('silent-delegation',terminalTrace,null)
     assert.equal(terminal.published,1);assert.equal(terminal.delegationCompleted,true);assert.ok(terminal.endToEndLatencyMs!==null)
@@ -153,7 +168,7 @@ test('PG: group delegation has one Task/Thread, requester scope, replay receipt,
     await client.query(`INSERT INTO attention_settings("userId",locale) VALUES('requester','en'),('reporter-owner','zh-CN')`)
     const english=await delegateGroupTask(client,await scope('status',refs[0].issueId),adapters)
     assert.match(english.text,/Task status:/);assert.doesNotMatch(english.text,/[\u3400-\u9fff]/)
-    assert.ok(english.text.includes(`${BASE_PATH}/en/`),'the initiating person selects the language, not the reporter owner')
+    assert.ok(english.text.includes(`${BASE_PATH}/`),'the initiating person selects the language, not the reporter owner')
     allowed=false;await assert.rejects(delegateGroupTask(client,first,adapters),/revoked/)
     assert.ok(authorizations>5)
     console.log(`Retained isolated group Factory bridge schema ${schema}; source/dispatch adapters synthetic, PG persistence real`)
@@ -181,10 +196,11 @@ test('localized task, producer thread and artifact links use the application nav
     const text=groupTaskReport({issueId,taskId:randomUUID(),runId,requestEpoch:randomUUID(),revision:4,stage:'approval',status:'passed',acceptedDeliverable:true,artifacts:[{id:artifactId}]},undefined,locale).text
     const links=[...text.matchAll(/\]\(([^)]+)\)/g)].map(match=>new URL(match[1],'https://fixture.invalid'))
     assert.equal(links.length,4)
-    for(const link of links) {assert.equal(link.searchParams.get('issue'),issueId);assert.equal(link.pathname,locale==='en'?`${BASE_PATH}/en/`:BASE_PATH || '/')}
+    for(const link of links) {assert.equal(link.searchParams.get('issue'),issueId);assert.equal(link.pathname,BASE_PATH || '/')}
     assert.equal(links[1].searchParams.get('thread'),runId);assert.equal(links[2].searchParams.get('thread'),runId)
     assert.equal(links[3].searchParams.get('artifact'),artifactId)
     assert.match(text,locale==='en'?/Task completed:/:/任务已完成/)
+    assert.match(text,locale==='en'?/\[Task\][\s\S]*\[Thread\]/:/\[任务\][\s\S]*\[线程\]/)
     if(locale==='en')assert.doesNotMatch(text,/[\u3400-\u9fff]/)
     for(const reason of ['repositoryRequired','noDevice','task_tool_disabled','execution_unavailable']) {
       const remedy=groupExecutionRemedy(reason,locale)

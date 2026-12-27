@@ -88,7 +88,7 @@ function rejectedAdmission(raw, summary) {
   const origin = (value, source) => {
     assert.deepEqual(Object.keys(value ?? {}).sort(), ['archiveSha256', 'artifactId', 'event', 'runAttempt', 'runId', 'source'])
     assert.equal(value.source, source)
-    assert.equal(value.event, 'push')
+    assert.ok(['push', 'workflow_dispatch'].includes(value.event))
     assert.match(value.archiveSha256, /^[a-f0-9]{64}$/)
     for (const key of ['runId', 'runAttempt', 'artifactId']) assert.match(value[key], number)
   }

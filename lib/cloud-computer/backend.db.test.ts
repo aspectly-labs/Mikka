@@ -46,7 +46,7 @@ test('real DB: additive migration, subagent owner isolation and separate thread 
     await seedFixtureWorkspace(pool, stranger.userId, 'team', stranger.workspaceId)
     await pool.query(`INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,'bob','Bob','bob@example.invalid','member','active')`, [alice.workspaceId])
     await pool.query(`CREATE TABLE "user"(id text PRIMARY KEY);INSERT INTO "user" VALUES('alice'),('bob');
-      CREATE TABLE agent_runs(id uuid PRIMARY KEY,"userId" text,"agentId" uuid,"deviceId" uuid,"botId" uuid,"agentDefinition" jsonb,"workspaceId" uuid,status text,"pauseReason" text,report jsonb,"stopRequestedAt" timestamptz,"finishedAt" timestamptz,"startedAt" timestamptz,"leaseExpiresAt" timestamptz,"updatedAt" timestamptz);
+      CREATE TABLE agent_runs(id uuid PRIMARY KEY,"userId" text,"agentId" uuid,"deviceId" uuid,"botId" uuid,"agentDefinition" jsonb,"workspaceId" uuid,status text,"pauseReason" text,report jsonb,"stopRequestedAt" timestamptz,"deletedAt" timestamptz,"finishedAt" timestamptz,"startedAt" timestamptz,"leaseExpiresAt" timestamptz,"updatedAt" timestamptz);
       CREATE TABLE agents(id uuid PRIMARY KEY,"userId" text NOT NULL,harness text NOT NULL);
       CREATE TABLE devices(id uuid PRIMARY KEY,"ownerId" text,kind text,enabled boolean DEFAULT true,"removedAt" timestamptz,"maxConcurrentRuns" integer NOT NULL DEFAULT 3);
       CREATE TABLE device_tokens("boundDeviceId" uuid,"revokedAt" timestamptz);
@@ -136,7 +136,7 @@ test('real DB: additive migration, subagent owner isolation and separate thread 
     await pool.query('INSERT INTO device_tokens("boundDeviceId") VALUES ($1)', [cancelledDevice])
     await assert.rejects(threadMachineAction(pool, alice, cancelledRun, 'end'), { status: 409 }, 'do not report cleanup complete while create is in flight')
     await assert.rejects(threadMachineAction(pool, alice, cancelledRun, 'end'), { status: 409 }, 'a retry must remain pending')
-    assert.equal(await recordThreadSandbox(pool, cancelledRun, 'late-sandbox', lease), false, 'late provider completion must not regain an ended lease')
+    assert.equal(await recordThreadSandbox(pool, cancelledRun, 'late-sandbox', lease, operation), false, 'late provider completion must not regain an ended lease')
     const ended = (await pool.query('SELECT state,"sandboxId","workerLeaseId" FROM thread_machines WHERE "runId"=$1', [cancelledRun])).rows[0]
     assert.deepEqual(ended, { state: 'ended', sandboxId: null, workerLeaseId: null })
     assert.ok((await pool.query('SELECT "revokedAt" FROM device_tokens WHERE "boundDeviceId"=$1', [cancelledDevice])).rows[0].revokedAt)

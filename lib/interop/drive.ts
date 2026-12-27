@@ -1,4 +1,5 @@
 import 'server-only'
+import { WorkspaceStorageError } from '@/lib/workspace-storage/error'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { pool } from '@/lib/db'
@@ -6,9 +7,10 @@ import { workspacePool } from '@/lib/workspace-db'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { ActionFailureError } from '@/lib/action-error'
 import { agentDriveOwner, DRIVE_MAX_FILE_BYTES, isDrivePath, isVolumeId, type DriveScope } from '@/lib/drive/contract'
-import { driveBytes, readDriveBlobObject, recordDriveBlob, storeDriveBlob } from '@/lib/drive/blobs'
+import { driveBytes, readDriveBlobObject, uploadDriveBlob } from '@/lib/drive/blobs'
 import { applyDriveWrite, DriveError, readDriveVersion } from '@/lib/drive/store'
 import { createDriveVolume, DriveVolumeError, listDriveVolumes, readDriveVolume, type DriveVolumeSummary } from '@/lib/drive/volumes'
+import { checkContextScopeBoundary } from '@/lib/instructions/context-scope'
 import { InteropError } from './errors'
 import { admitPrincipal, interopAllowed, principalReader, type InteropPrincipal } from './principal'
 import { authorizedThread } from './threads'
@@ -17,19 +19,19 @@ import { authorizedThread } from './threads'
  * Drive for Agents and Bots (decision 2026-11-19-2200 §4): one shared folder
  * per scope. `workspace` is the existing `team-workspace` scope.
  */
-export const INTEROP_DRIVE_SCOPES = ['bot', 'thread', 'environment', 'workspace'] as const
+const INTEROP_DRIVE_SCOPES = ['bot', 'thread', 'environment', 'workspace'] as const
 export type InteropDriveScope = typeof INTEROP_DRIVE_SCOPES[number]
 
 /** Read and write bounds for a tool or API call; larger files stay a human Drive surface. */
-export const INTEROP_DRIVE_READ_LIMIT = 1024 * 1024
-export const INTEROP_DRIVE_WRITE_LIMIT = 4 * 1024 * 1024
+const INTEROP_DRIVE_READ_LIMIT = 1024 * 1024
+const INTEROP_DRIVE_WRITE_LIMIT = 4 * 1024 * 1024
 /** The volume a scope's first write creates when it has none. */
-export const DEFAULT_SCOPE_VOLUME = 'Shared'
+const DEFAULT_SCOPE_VOLUME = 'Shared'
 
 const uuid = z.uuid()
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex')
 
-export type DriveTarget = {
+type DriveTarget = {
   /** What a caller named, echoed back. */
   scope: InteropDriveScope
   /** The stored scope and its id; a thread is always its root run. */
@@ -57,7 +59,7 @@ async function memberWorkspace(principal: InteropPrincipal) {
  * Every refusal is `interop_not_found`, so ids of other people and tenants
  * cannot be probed.
  */
-export async function resolveDriveTarget(principal: InteropPrincipal, input: { scope: string; scopeId?: string }, access: 'read' | 'write'): Promise<DriveTarget> {
+async function resolveDriveTarget(principal: InteropPrincipal, input: { scope: string; scopeId?: string }, access: 'read' | 'write'): Promise<DriveTarget> {
   const scope = z.enum(INTEROP_DRIVE_SCOPES).safeParse(input.scope)
   if (!scope.success) throw new InteropError('interop_invalid_request', { cause: scope.error })
   const action = access === 'read' ? 'canReadContent' : 'canSteer'
@@ -166,7 +168,7 @@ export async function readInteropDriveFile(principal: InteropPrincipal, input: {
     headDigest: version.digest, encoding, content: Buffer.from(bytes).toString(encoding) }
 }
 
-export const interopDriveWriteInput = z.object({
+const interopDriveWriteInput = z.object({
   scope: z.enum(INTEROP_DRIVE_SCOPES),
   scopeId: z.string().max(64).optional(),
   volumeId: z.string().refine(isVolumeId).optional(),
@@ -190,6 +192,15 @@ export async function writeInteropDriveFile(principal: InteropPrincipal, raw: un
   if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
   const input = parsed.data
   const target = await resolveDriveTarget(principal, input, 'write')
+  const driveBoundary = checkContextScopeBoundary({
+    store: 'drive',
+    category: 'persistent_artifact',
+    actorId: target.storageOwner,
+    ownerId: target.storageOwner,
+    sourceThreadId: target.driveScope === 'thread' ? target.scopeId : null,
+    targetThreadId: target.driveScope === 'thread' ? target.scopeId : null,
+  })
+  if (!driveBoundary.ok) throw new InteropError('interop_invalid_request')
   let volume = await selectVolume(target, input.volumeId)
   if (!volume) {
     const actor = { ownerId: target.storageOwner, authorName }
@@ -201,21 +212,23 @@ export async function writeInteropDriveFile(principal: InteropPrincipal, raw: un
       if (!volume) throw error
     }
   }
-  const changes = []
-  if (input.content === undefined) changes.push({ op: 'delete' as const, path: input.path })
-  else {
-    const bytes = driveBytes(Buffer.from(input.content, input.encoding ?? 'utf8'))
-    if (bytes.byteLength > Math.min(INTEROP_DRIVE_WRITE_LIMIT, DRIVE_MAX_FILE_BYTES)) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
-    const blob = await storeDriveBlob(target.storageOwner, bytes, { workspaceId: target.workspaceId })
-    await recordDriveBlob(pool, blob, bytes)
-    changes.push({ op: 'put' as const, path: input.path, mode: 0o644 as const, sha256: blob.sha256, sizeBytes: blob.sizeBytes })
-  }
   try {
+    const changes = []
+    if (input.content === undefined) changes.push({ op: 'delete' as const, path: input.path })
+    else {
+      const bytes = driveBytes(Buffer.from(input.content, input.encoding ?? 'utf8'))
+      if (bytes.byteLength > Math.min(INTEROP_DRIVE_WRITE_LIMIT, DRIVE_MAX_FILE_BYTES)) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
+      const blob = await uploadDriveBlob(pool, { ownerId: target.storageOwner,
+        workspaceId: target.workspaceId, bytes, shared: { workspaceId: target.workspaceId } })
+      changes.push({ op: 'put' as const, path: input.path, mode: 0o644 as const, sha256: blob.sha256, sizeBytes: blob.sizeBytes })
+    }
     const result = await applyDriveWrite(pool, { ownerId: target.storageOwner, volumeId: volume.id, driveScope: target.driveScope },
       { ownerId: target.storageOwner, authorName, threadId: target.driveScope === 'thread' ? target.scopeId : null },
       { expectedDigest: input.expectedDigest, mutationId: input.mutationId, changes })
     return { scope: target.scope, scopeId: target.scopeId, volumeId: volume.id, headVersionId: result.headVersionId, headDigest: result.headDigest, replayed: result.replayed }
   } catch (error) {
+    if (error instanceof WorkspaceStorageError)
+      throw new InteropError('interop_drive_unavailable', { detail: error.code === 'storageFull' ? 'storage_full' : 'daily_quota_exceeded', cause: error })
     if (error instanceof DriveError) {
       if (error.code === 'drive_version_conflict') throw new InteropDriveConflict(error)
       if (error.code === 'drive_not_found') denied(error)

@@ -226,7 +226,7 @@ test('locale and translations use actual ICU formatter; localized URL keeps quer
     const readonlyHeaders = await headers()
     assert.throws(() => readonlyHeaders.set('x', 'x'), /API_REQUEST_HEADERS_READONLY/)
   })
-  assert.equal(getPathname({ locale: 'en', href: { pathname: '/settings', query: { tab: 'a b' }, hash: 'details' } }), '/en/settings?tab=a+b#details')
+  assert.equal(getPathname({ locale: 'en', href: { pathname: '/settings', query: { tab: 'a b' }, hash: 'details' } }), '/settings?tab=a+b#details')
   assert.equal(getPathname({ locale: 'zh-CN', href: '/settings?tab=x#details' }), '/settings?tab=x#details')
   assert.equal(RouteResponse.redirect('https://example.test/a', { status: 303, headers: { 'cache-control': 'no-store' } }).status, 303)
 })

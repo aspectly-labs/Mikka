@@ -1,8 +1,9 @@
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { randomUUID } from 'node:crypto'
 import { SubscriptionRefusal, subscriptionRouteSchema } from '@mikka/protocol/subscription'
 import type { SubscriptionService } from './subscription-service'
-import { WorkerRefusal } from '../packages/daemon/src/subscription-worker-client'
+import { WorkerRefusal } from './subscription-worker-client'
 import { noteLogUser } from './request-log'
 import { accountLabel, failedUsage, usageCache } from './subscription-usage'
 import { stopRunsUsingSubscriptions } from './personal-policy'
@@ -10,13 +11,14 @@ import { ownerSettingsChanged } from './live/lists'
 import { expireSubscriptionAcquisitions } from './subscription-acquire-expiry'
 
 const id = z.uuid()
-const input = z.discriminatedUnion('action', [
+const oauthState = z.string().regex(/^[A-Za-z0-9_-]{43}$/)
+export const subscriptionActionBodySchema = z.discriminatedUnion('action', [
   // redirect 'code': Claude returns to Claude Code's code page (web, phones); without it, to localhost (the desktop app catches it).
   z.object({ action: z.literal('connect'), workspaceId: id, provider: z.enum(['codex', 'claude']), redirect: z.literal('code').optional() }).strict(),
   z.object({ action: z.literal('reconnect'), connectionId: id, revision: z.number().int().positive(), redirect: z.literal('code').optional() }).strict(),
   z.object({ action: z.literal('resume'), connectionId: id }).strict(),
-  z.object({ action: z.literal('poll'), connectionId: id, state: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict(),
-  z.object({ action: z.literal('callback'), connectionId: id, state: z.string().regex(/^[A-Za-z0-9_-]{43}$/), callbackUrl: z.string().min(1).max(8192) }).strict(),
+  z.object({ action: z.literal('poll'), connectionId: id, state: oauthState }).strict(),
+  z.object({ action: z.literal('callback'), connectionId: id, state: oauthState, callbackUrl: z.string().min(1).max(8192) }).strict(),
   z.object({ action: z.enum(['status', 'disconnect', 'recover']), connectionId: id, revision: z.number().int().positive().optional() }).strict(),
   z.object({ action: z.literal('remove'), connectionId: id, revision: z.number().int().positive() }).strict(),
   z.object({ action: z.literal('pause'), connectionId: id, paused: z.boolean() }).strict(),
@@ -24,6 +26,9 @@ const input = z.discriminatedUnion('action', [
   z.object({ action: z.literal('bind'), connectionId: id, revision: z.number().int().positive(), consumerId: z.string().min(1).max(128), route: subscriptionRouteSchema.exclude(['openai_siwc']), modelId: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/) }).strict()
 ])
 const headers = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' }
+export { headers as subscriptionHeaders }
+export const subscriptionAuthRequired = () => Response.json({ error: 'auth_required' }, { status: 401, headers })
+
 export interface SubscriptionHTTPDependencies {
   session(request: Request): Promise<{ userId: string; sessionId: string; tokenWorkspaceId?: string } | null>
   workspace(userId: string, workspaceId: string): Promise<void>
@@ -34,7 +39,7 @@ export interface SubscriptionHTTPDependencies {
 /** The refusal code a client may see. Worker codes are a fixed snake_case set
  * (packages/subscription-worker/errors.go); anything else stays generic. */
 
-export function refusalCode(error: unknown) {
+function refusalCode(error: unknown) {
   if (error instanceof SubscriptionRefusal) return error.code
   if (error instanceof WorkerRefusal && /^[a-z_]{1,64}$/.test(error.code)) return error.code
   return 'subscription_unavailable'
@@ -48,10 +53,12 @@ async function discardUnstarted(service: SubscriptionService, userId: string, co
     if (row.state === 'pending' || row.state === 'publication_pending' || row.state === 'connected') return
     await worker.call('disconnect', { revision: Number(row.epoch) })
     await service.repository.remove(userId, connectionId)
-  } catch { /* still listed; 移除 clears it */ }
+  } catch (error) {
+    console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_discard_unstarted_failed', code: refusalCode(error) }))
+  }
 }
 export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
-  return async (request: Request): Promise<Response> => {
+  return async (request: Request, body?: z.infer<typeof subscriptionActionBodySchema>): Promise<Response> => {
     const refused: { action?: string; provider?: string } = {}
     // The connection this request touched and what it looked like before, so any state change the worker made
     // (including on a refusal partway through, or a refresh that ended in reconnect_required) reaches open pages.
@@ -64,17 +71,17 @@ export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
     try {
       if (request.method !== 'POST' || request.headers.get('sec-fetch-site') === 'cross-site' || (request.headers.has('origin') && request.headers.get('origin') !== new URL(request.url).origin)) return Response.json({ error: 'request_refused' }, { status: 403, headers })
       const session = await deps.session(request)
-      if (!session) return Response.json({ error: 'auth_required' }, { status: 401, headers })
+      if (!session) return subscriptionAuthRequired()
       noteLogUser(session.userId)
       if (!request.headers.get('content-type')?.startsWith('application/json')) return Response.json({ error: 'invalid_request' }, { status: 415, headers })
-      const reader = request.body?.getReader()
-      if (!reader) throw new Error('invalid_request')
-      const chunks: Uint8Array[] = []; let size = 0
-      try { for (;;) { const { value, done } = await reader.read(); if (done) break; size += value.length; if (size > 12000) { await reader.cancel(); throw new Error('invalid_request') }; chunks.push(value) } } finally { reader.releaseLock() }
-      const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length }
-      const parsed = input.safeParse(JSON.parse(new TextDecoder().decode(bytes)))
-      if (!parsed.success) throw new Error('invalid_request')
-      const body = parsed.data
+      // defineRoute already validated the body. Standalone HTTP callers supply the raw stream.
+      if (body === undefined) {
+        const bytes = request.body && await boundedBytes(request.body, 12_000)
+        if (!bytes) throw new Error('invalid_request')
+        const parsed = subscriptionActionBodySchema.safeParse(JSON.parse(new TextDecoder().decode(bytes)))
+        if (!parsed.success) throw new Error('invalid_request')
+        body = parsed.data
+      }
       refused.action = body.action
       if (body.action === 'connect') refused.provider = body.provider
       const service = deps.service(['status', 'resume', 'disconnect', 'recover', 'remove', 'pause'].includes(body.action))
@@ -155,18 +162,20 @@ export function subscriptionHTTP(deps: SubscriptionHTTPDependencies) {
       if ((body.action !== 'bind' && body.action !== 'status' && body.action !== 'resume' && !pending) || await moved()) await ownerSettingsChanged(service.repository.pool, session.userId)
       return Response.json(result, { headers })
     } catch (error) {
-      if (watched && await moved().catch(() => false)) await ownerSettingsChanged(watched.pool, watched.userId)
+      if (watched && await moved()) await ownerSettingsChanged(watched.pool, watched.userId)
       const code = refusalCode(error)
       // Never the message, URL, state or body: those can carry provider or secret data.
-      try { (deps.log ?? console.warn)(JSON.stringify({ level: 'warn', msg: 'subscription_refused', action: refused.action ?? null, provider: refused.provider ?? null, code, error: error instanceof Error ? error.name : 'unknown' })) } catch { /* logging never breaks a request */ }
+      ;(deps.log ?? console.warn)(JSON.stringify({ level: 'warn', msg: 'subscription_refused', action: refused.action ?? null, provider: refused.provider ?? null, code, error: error instanceof Error ? error.name : 'unknown' }))
       return Response.json({ error: code }, { status: 409, headers })
     }
   }
 }
 
+const EXPECTED_LIST_RESUME_CODES = new Set(['stale_operation', 'credential_busy', 'unsupported_operation'])
+
 export async function subscriptionList(request: Request, deps: SubscriptionHTTPDependencies) {
   const session = await deps.session(request)
-  if (!session) return Response.json({ error: 'auth_required' }, { status: 401, headers })
+  if (!session) return subscriptionAuthRequired()
   try {
     const service = deps.service(true)
     const workspaceId = z.uuid().parse(new URL(request.url).searchParams.get('workspace'))
@@ -181,11 +190,16 @@ export async function subscriptionList(request: Request, deps: SubscriptionHTTPD
     const rows = all.filter(row => !row.providerSubject || (subjects.has(`${row.provider}:${row.providerSubject}`) ? false : (subjects.add(`${row.provider}:${row.providerSubject}`), true)))
     // Current saved chat selections here, not historical bindings or active runs.
     // This optional projection never exposes another workspace or member's bots.
-    const bots = await service.repository.connectionBots(session.userId, workspaceId).catch(() => [])
+    const bots = await service.repository.connectionBots(session.userId, workspaceId).catch(error => {
+      console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_connection_bots_failed', code: refusalCode(error) }))
+      return []
+    })
     // Listing needs custody only; sign-in needs the full runtime (connect). Offer
     // 连接 only when that runtime exists, or every click fails the same way.
     let signIn: SubscriptionService | null = null
-    try { signIn = deps.service(false) } catch { /* custody-only deployment: list and remove still work */ }
+    try { signIn = deps.service(false) } catch (error) {
+      if (!(error instanceof SubscriptionRefusal && error.code === 'backend_unavailable')) throw error
+    }
     const connections = await Promise.all(rows.map(async row => {
       let activeAttempt: Record<string, unknown> | null = null
       if (row.state === 'pending' && (!session.tokenWorkspaceId || session.tokenWorkspaceId === row.workspaceId)) {
@@ -196,7 +210,11 @@ export async function subscriptionList(request: Request, deps: SubscriptionHTTPD
           // A concurrent start/reconnect can advance the row after this list
           // snapshot. Never mix its new ceremony into the previous revision.
           if (resumed.revision === Number(row.epoch)) activeAttempt = { ...resumed, connectionId: row.id }
-        } catch { /* starting, another session, or expired: keep the row available for explicit restart */ }
+        } catch (error) {
+          if (!(error instanceof WorkerRefusal && EXPECTED_LIST_RESUME_CODES.has(error.code))) {
+            console.warn(JSON.stringify({ level: 'warn', msg: 'subscription_list_resume_failed', code: refusalCode(error) }))
+          }
+        }
       }
       return { id: row.id, provider: row.provider, state: row.state, revision: Number(row.epoch), account: accountLabel(row.accountLabel), paused: row.paused === true, lastErrorCode: row.lastErrorCode ?? null, activeAttempt, bots: bots.filter(bot => bot.connectionId === row.id && bot.workspaceId === workspaceId).map(({ id, name, color, shape, workspaceId }) => ({ id, name, color, shape, workspaceId })) }
     }))
@@ -214,7 +232,7 @@ const cachedUsage = usageCache()
  * once a minute. Tokens stay in the worker; a read never changes a connection. */
 export async function subscriptionUsage(request: Request, deps: SubscriptionHTTPDependencies) {
   const session = await deps.session(request)
-  if (!session) return Response.json({ error: 'auth_required' }, { status: 401, headers })
+  if (!session) return subscriptionAuthRequired()
   try {
     const service = deps.service(true)
     const workspaceId = z.uuid().parse(new URL(request.url).searchParams.get('workspace'))

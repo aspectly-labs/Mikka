@@ -190,6 +190,10 @@ export function subscriptionQuotaScope(window: Pick<QuotaWindow, 'model'>, model
   return 'unknown'
 }
 
+export function subscriptionQuotaVendor(route: SubscriptionRoute): "codex" | "claude_code" {
+  return SUBSCRIPTION_ROUTES[route].provider === "openai" ? "codex" : "claude_code"
+}
+
 // Unknown, stale, wrong-vendor or empty usage is not evidence of free capacity.
 // Use existing daemon readers' numbers; this helper never reads credentials.
 export function subscriptionQuotaState(
@@ -198,8 +202,7 @@ export function subscriptionQuotaState(
   now: number,
   modelId?: string,
 ): "available" | "unknown" | "exhausted" {
-  const vendor =
-    SUBSCRIPTION_ROUTES[route].provider === "openai" ? "codex" : "claude_code"
+  const vendor = subscriptionQuotaVendor(route)
   const observed = Date.parse(quota.observedAt)
   if (
     quota.vendor !== vendor ||

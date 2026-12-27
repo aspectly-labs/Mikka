@@ -1,28 +1,19 @@
 import 'server-only'
+import { withPoolTransaction } from '../db/pool-transaction'
 import type { Pool } from 'pg'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
-import { sandboxGone, threadMachineProvider } from './thread-machines'
+import { threadMachineProvider } from './thread-machines'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
+import { attemptSandboxKill, type KillSandbox, type PendingSandboxKill as Pending } from './sandbox-kill-custody'
+export type { KillSandbox } from './sandbox-kill-custody'
 
-/** Kills a sandbox on its owner's own E2B key (orchestration § 2). Tests replace threadMachineProvider.kill. */
-export type KillSandbox = (ownerId: string, sandboxId: string) => Promise<void>
-const ownerKill: KillSandbox = (ownerId, sandboxId) => threadMachineProvider.kill(sandboxId, ownerId)
-
-interface Pending { sandboxId: string; ownerId: string }
-
-/** One kill; the retry row goes once E2B confirms it or no longer has the sandbox. Never throws. */
-async function attempt(database: Pick<Pool, 'query'>, kill: KillSandbox, row: Pending) {
-  try { await kill(row.ownerId, row.sandboxId) }
-  catch (error) {
-    if (!sandboxGone(error)) {
-      // No error text: it could carry provider detail. The count is enough to find it.
-      await database.query('UPDATE sandbox_kill_retries SET attempts=attempts+1,"lastAttemptAt"=now() WHERE "sandboxId"=$1', [row.sandboxId])
-      return false
-    }
-  }
-  await database.query('DELETE FROM sandbox_kill_retries WHERE "sandboxId"=$1 AND "ownerId"=$2', [row.sandboxId, row.ownerId])
-  return true
-}
+/**
+ * Kills a sandbox of a deleted workspace on the key that created it, its owner's
+ * (orchestration § 2), including a personal key Cloud no longer uses for anything
+ * else (e2bTeardownAccount). Resolves to that key's name. Tests replace
+ * threadMachineProvider.kill.
+ */
+export const teardownKill: KillSandbox = (ownerId, sandboxId) => threadMachineProvider.kill(sandboxId, ownerId, { teardown: true })
 
 /**
  * 删除工作区, and account deletion for the workspaces only that person belongs
@@ -37,10 +28,7 @@ async function attempt(database: Pick<Pool, 'query'>, kill: KillSandbox, row: Pe
  */
 export async function teardownWorkspaceMachines(database: Pool, workspaceId: string, options: { exceptOwner?: string; kill?: KillSandbox } = {}) {
   const except = options.exceptOwner ?? null
-  const client = await database.connect()
-  let pending: Pending[]
-  try {
-    await client.query('BEGIN')
+  const pending = await withPoolTransaction(database, async client => {
     const threads = (await client.query<{ runId: string; ownerId: string; sandboxId: string | null; deviceId: string | null }>(
       'SELECT "runId","ownerId","sandboxId","deviceId" FROM thread_machines WHERE "workspaceId"=$1 AND ($2::text IS NULL OR "ownerId"<>$2) FOR UPDATE', [workspaceId, except])).rows
     const computers = (await client.query<{ ownerId: string; sandboxId: string | null; deviceId: string | null }>(
@@ -52,25 +40,28 @@ export async function teardownWorkspaceMachines(database: Pool, workspaceId: str
     // device_tokens are keyed by boundWorkspaceId, not "workspaceId": deleting the workspace's rows would leave them valid.
     await client.query('UPDATE device_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "boundDeviceId"=ANY($1::uuid[])', [devices])
     await client.query('UPDATE devices SET "removedAt"=COALESCE("removedAt",now()) WHERE id=ANY($1::uuid[]) AND kind=\'cloud\'', [devices])
-    pending = machines.flatMap(row => row.sandboxId ? [{ sandboxId: row.sandboxId, ownerId: row.ownerId }] : [])
+    const pending = machines.flatMap(row => row.sandboxId ? [{ sandboxId: row.sandboxId, ownerId: row.ownerId }] : [])
     if (pending.length) await client.query(`INSERT INTO sandbox_kill_retries ("sandboxId","ownerId") SELECT * FROM unnest($1::text[],$2::text[]) ON CONFLICT ("sandboxId") DO NOTHING`,
       [pending.map(row => row.sandboxId), pending.map(row => row.ownerId)])
     if (pending.length) armDueTimerAfterCommit(client, 'run-recovery')
-    await client.query('COMMIT')
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
-  const killed = await Promise.all(pending.map(row => attempt(database, options.kill ?? ownerKill, row)))
-  return { killed: killed.filter(Boolean).length, pending: killed.filter(done => !done).length }
+    return pending
+  })
+  const results = await Promise.all(pending.map(row => attemptSandboxKill(database, options.kill ?? teardownKill, row)))
+  const killed = results.filter(result => result.completed).length
+  return { killed, pending: pending.length - killed }
 }
 
 /**
- * The run-recovery cron's retry of kills a deletion could not finish; with
- * `ownerId`, only that person's (account deletion retries them while their key
- * still exists). Returns how many are still pending.
+ * The run-recovery cron's retry of kills a deletion could not finish, each when
+ * its wait is over (NEXT_ATTEMPT_SQL); with `ownerId`, all of that person's at
+ * once (account deletion retries them while their key still exists). Returns
+ * how many are still pending.
  */
 export async function retrySandboxKills(database: Pool, options: { ownerId?: string; kill?: KillSandbox; limit?: number } = {}) {
-  const rows = (await database.query<Pending>(`SELECT "sandboxId","ownerId" FROM sandbox_kill_retries WHERE ($1::text IS NULL OR "ownerId"=$1)
+  const rows = (await database.query<Pending>(`SELECT "sandboxId","ownerId",attempts FROM sandbox_kill_retries
+    WHERE ($1::text IS NOT NULL AND "ownerId"=$1) OR ($1::text IS NULL AND ("nextAttemptAt" IS NULL OR "nextAttemptAt"<=now()))
     ORDER BY "lastAttemptAt" NULLS FIRST,"createdAt" LIMIT $2`, [options.ownerId ?? null, options.limit ?? 50])).rows
   let killed = 0
-  for (const row of rows) if (await attempt(database, options.kill ?? ownerKill, row)) killed++
+  for (const row of rows) if ((await attemptSandboxKill(database, options.kill ?? teardownKill, row)).completed) killed++
   return { killed, pending: rows.length - killed }
 }

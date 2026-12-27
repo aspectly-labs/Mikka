@@ -13,18 +13,34 @@ import { workspaceSbom } from './workspace-sbom.mjs'
 
 const sourceSha = 'a'.repeat(40), repository = 'alexj11324/Mikka'
 
-test('API image merge queue admission is confined to the paired bot identity on main push', async () => {
+test('a rebuild of main is a first-attempt dispatch with no overlay input by a promoter', async () => {
   const yaml = createRequire(import.meta.url)('js-yaml')
   const workflow = yaml.load(await readFile(new URL('../../.github/workflows/cloudflare-api-image.yml', import.meta.url), 'utf8'))
-  const allowed = new Function('github', `return ${workflow.jobs['service-plan'].if}`)
-  const github = { repository_id: '1427517699', repository_owner_id: '359279274', ref: 'refs/heads/main', event_name: 'push',
-    actor_id: '118344674', actor: 'github-merge-queue[bot]', triggering_actor: 'github-merge-queue[bot]' }
-  assert.equal(allowed(github), true)
-  assert.equal(allowed({ ...github, triggering_actor: 'alexj11324' }), true)
-  assert.equal(allowed({ ...github, actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }), true)
-  for (const patch of [{ event_name: 'workflow_dispatch' }, { event_name: 'pull_request' }, { ref: 'refs/heads/feature' },
-    { repository_id: '7' }, { repository_owner_id: '7' }, { actor_id: '7' }, { actor: 'outsider' },
-    { actor_id: undefined }, { triggering_actor: 'outsider' }]) assert.equal(allowed({ ...github, ...patch }), false)
+  const job = name => {
+    const evaluate = new Function('github', 'inputs', 'contains', 'fromJSON', `return ${workflow.jobs[name].if}`)
+    return (github, inputs = {}) => evaluate(github, inputs, (list, value) => list.includes(value), JSON.parse)
+  }
+  const plan = job('service-plan'), publish = job('publish')
+  const base = { repository_id: '1427517699', repository_owner_id: '359279274', ref: 'refs/heads/main', event_name: 'workflow_dispatch', run_attempt: '1' }
+  for (const [actor_id, actor] of [['183887963', 'alexj11324'], ['158243242', 'devin-ai-integration[bot]']]) {
+    const github = { ...base, actor_id, actor, triggering_actor: actor }
+    assert.equal(plan(github, { overlay_sha: '' }), true, actor)
+    for (const event_name of ['push', 'pull_request', 'merge_group'])
+      assert.equal(plan({ ...github, event_name }, { overlay_sha: '' }), false, event_name)
+    assert.equal(publish(github, { overlay_sha: '' }), false, 'a rebuild never runs the legacy publication')
+  }
+  const owner = { ...base, actor_id: '183887963', actor: 'alexj11324', triggering_actor: 'alexj11324' }
+  for (const [actor_id, actor] of [['118344674', 'github-merge-queue[bot]'], ['37929162', 'mergify[bot]'], ['359292689', 'mikka-aspectly-labs[bot]']])
+    for (const event_name of ['push', 'workflow_dispatch'])
+      assert.equal(plan({ ...base, event_name, actor_id, actor, triggering_actor: actor }, { overlay_sha: '' }), false, actor)
+  for (const [patch, inputs] of [[{ run_attempt: '2' }], [{ repository_owner_id: '7' }], [{ actor_id: '7' }], [{ actor_id: undefined }], [{ ref: 'refs/heads/feature' }], [{ repository_id: '7' }],
+    [{ actor_id: '7', actor: 'outsider', triggering_actor: 'outsider' }], [{ triggering_actor: 'outsider' }],
+    [{ actor_id: '41898282', actor: 'github-actions[bot]', triggering_actor: 'github-actions[bot]' }],
+    [{ actor: 'renamed', triggering_actor: 'renamed' }], [{}, { overlay_sha: 'e'.repeat(40) }]])
+    assert.equal(plan({ ...owner, ...patch }, inputs ?? { overlay_sha: '' }), false, JSON.stringify([patch, inputs]))
+  // The owner's legacy publication still needs its explicit overlay and builds no release.
+  assert.equal(publish(owner, { overlay_sha: 'e'.repeat(40) }), true)
+  assert.equal(plan(owner, { overlay_sha: 'e'.repeat(40) }), false)
 })
 const identity = { repository, sha: sourceSha, runId: '42', kind: 'github-actions-main' }
 const run = (workflow, extra = {}) => ({ id: 1, head_sha: sourceSha, event: 'push', head_branch: 'main',
@@ -288,6 +304,12 @@ test('operator admission binds the real OIDC producer before any private credent
   for (const date of ['2026-02-30', '2026-01-01', '../2026-11-01']) assert.throws(() => operationsInput({...env, MIKKA_OPERATION:'vercel-project-billing', MIKKA_OPERATION_ACTION:'read', MIKKA_BILLING_FROM:date, MIKKA_BILLING_TO:'2026-11-20'}))
   assert.equal(operationsInput({...env, MIKKA_OPERATION:'hosted-ui-ci-workers', MIKKA_OPERATION_ACTION:'verify'}).action, 'verify')
   assert.equal(operationsInput({...env, MIKKA_OPERATION:'hosted-ui-ci-workers', MIKKA_OPERATION_ACTION:'deploy'}).action, 'deploy')
+  const ciDeploy = {...env, MIKKA_OPERATION:'hosted-ui-ci-workers', MIKKA_OPERATION_ACTION:'deploy-hosted-ui-ci'}
+  assert.deepEqual(operationsInput(ciDeploy), {operation:'hosted-ui-ci-workers', action:'deploy-hosted-ui-ci'})
+  assert.throws(() => operationsInput({...ciDeploy, MIKKA_OPERATION:'open-artifact-host'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+  for (const key of ['MIKKA_OPERATIONS_CI_RUN_ID', 'MIKKA_OPERATIONS_CI_RUN_ATTEMPT', 'MIKKA_OPERATIONS_CI_ARTIFACT_ID']) {
+    assert.throws(() => operationsInput({...ciDeploy, [key]:''}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+  }
   assert.throws(() => operationsInput({...env, MIKKA_OPERATION:'hosted-ui-ci-workers', MIKKA_OPERATION_ACTION:'remove'}))
   for (const action of ['inspect', 'provision', 'deploy', 'verify', 'enable']) {
     assert.deepEqual(
@@ -298,6 +320,17 @@ test('operator admission binds the real OIDC producer before any private credent
   assert.equal(operationsInput({...env, MIKKA_OPERATION:'open-artifact-host', MIKKA_OPERATION_ACTION:'inspect'}).target, 'staging')
   assert.throws(() => operationsInput({...env, MIKKA_OPERATION:'open-artifact-host', MIKKA_OPERATION_ACTION:'remove'}))
   assert.throws(() => operationsInput({...env, MIKKA_OPERATION:'open-artifact-host', MIKKA_OPERATION_ACTION:'inspect', WORLD_ENVIRONMENT:'invalid'}))
+  for (const op of ['cloudflare-rate-limit', 'posthog-native-alerts']) {
+    assert.deepEqual(operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:''}), {operation:op, action:'dry-run'})
+    assert.deepEqual(operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'dry-run'}), {operation:op, action:'dry-run'})
+    assert.deepEqual(operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'dry-run', MIKKA_RECONCILE_APPLY:'false'}), {operation:op, action:'dry-run'})
+    assert.deepEqual(operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'apply', MIKKA_RECONCILE_APPLY:'true'}), {operation:op, action:'apply'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'apply'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'apply', MIKKA_RECONCILE_APPLY:'false'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'dry-run', MIKKA_RECONCILE_APPLY:'true'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'remove'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+    assert.throws(() => operationsInput({...env, MIKKA_OPERATION:op, MIKKA_OPERATION_ACTION:'dry-run', MIKKA_RECONCILE_APPLY:'yes'}), {code:'PUBLIC_OPERATIONS_INPUT_REQUIRED'})
+  }
 })
 
 test('the public operator scopes source credentials, keeps provider delivery private and never publishes raw evidence', async () => {
@@ -313,8 +346,13 @@ test('the public operator scopes source credentials, keeps provider delivery pri
   assert.match(workflow, /environment: cloudflare-runtime-release/)
   assert.match(workflow, /hosted-ui-ci-workers/)
   assert.match(workflow, /open-artifact-host/)
-  assert.match(workflow, /options: \[[^\]]*\bdeploy\b[^\]]*\]/)
-  assert.match(workflow, /options: \[[^\]]*\bprovision\b[^\]]*\]/)
+  const dispatch = createRequire(import.meta.url)('js-yaml').load(workflow).on.workflow_dispatch
+  for (const op of ['cloudflare-rate-limit', 'posthog-native-alerts']) {
+    assert.ok(dispatch.inputs.operation.options.includes(op), op)
+  }
+  for (const action of ['deploy', 'deploy-hosted-ui-ci', 'provision', 'dry-run', 'apply']) {
+    assert.ok(dispatch.inputs.action.options.includes(action), action)
+  }
   assert.match(workflow, /permission-contents: read\n\s+permission-actions: read\n\s+permission-issues: read/)
   assert.match(workflow, /repositories: mikka-cloud/)
   assert.match(workflow, /MIKKA_PUBLIC_ACTIONS_TOKEN: \$\{\{ github.token \}\}/)

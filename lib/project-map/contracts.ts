@@ -1,8 +1,8 @@
 import { z } from 'zod'
 import type { IssueReader } from '@/lib/issue-visibility'
 
-export const optionRefSchema = z.object({ decisionId: z.uuid(), optionId: z.string().min(1).max(80) }).strict()
-export const decisionOptionSchema = z.object({
+const optionRefSchema = z.object({ decisionId: z.uuid(), optionId: z.string().min(1).max(80) }).strict()
+const decisionOptionSchema = z.object({
   id: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,79}$/),
   title: z.string().trim().min(1).max(200),
   disposition: z.enum(['selected', 'rejected', 'abandoned', 'retained']),
@@ -33,7 +33,7 @@ export const decisionSourceLocatorSchema = z.object({
   commitSha: z.string().regex(/^[a-f0-9]{40}$/).optional(),
   prNumber: z.number().int().positive().optional(),
 }).strict()
-export const decisionSourceSchema = z.object({
+const decisionSourceSchema = z.object({
   role: z.enum(['evidence', 'branch_work', 'stopped_at', 'merges_from']).default('evidence'),
   optionId: z.string().min(1).max(80).optional(),
   source: decisionSourceLocatorSchema,
@@ -78,7 +78,6 @@ export const recordDecisionSchema = z.object({
     ctx.addIssue({ code: 'custom', path: ['sources'], message: 'An inference requires original Mikka evidence' })
 })
 export type RecordDecisionInput = z.input<typeof recordDecisionSchema>
-export type ParsedDecisionInput = z.output<typeof recordDecisionSchema>
 export type DecisionOption = z.output<typeof decisionOptionSchema>
 export type DecisionSourceLocator = z.output<typeof decisionSourceLocatorSchema>
 export type DecisionSourceInput = z.output<typeof decisionSourceSchema>

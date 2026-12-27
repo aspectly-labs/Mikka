@@ -4,7 +4,7 @@ Three schedules keep the 建议 page and each person's profile current (R-21, R-
 Hono/Nitro API. Community deployments can run the same schedule through the
 [built-in scheduler](self-hosting-realtime.md#scheduled-work).
 
-Wrangler configures one native Cloudflare Cron Trigger, `0,15,30,45 * * * *`, so the Worker wakes four times per hour. On each run it reads Cloudflare's `scheduledTime` and calls, in parallel (`src/index.mjs`):
+Wrangler configures one native Cloudflare Cron Trigger, `0,15,30,45 * * * *`, so the Worker wakes four times per hour. On each run it reads Cloudflare's `scheduledTime` and calls, in parallel, the endpoints selected by the shared `@mikka/protocol/cron-schedule` delivery contract (`src/index.mjs` composes that contract for Cloudflare):
 
 | When (UTC) | Endpoints |
 | --- | --- |
@@ -33,11 +33,11 @@ All three endpoints answer 503 without `CRON_SECRET`, 401 for a wrong bearer, an
 
 The briefing is delivered by the Coordinator, not shown in 建议 (R-21). Writing a briefing with something in it queues a `daily_briefing` event in the person's Coordinator inbox (dedupe key `daily_briefing:<userId>:<localDate>:<daily|first>`, so at most one push per kind and day) and wakes the Coordinator. The event is triaged as needing the person; the Coordinator writes the briefing in its chat in the person's language, names the most important items, and asks before acting on any of them. An empty day pushes nothing. Where the Coordinator does not run (no AI Gateway), the event waits in the inbox for the next turn.
 
-- Each person's IANA time zone is stored in `user_time_zones` (`drizzle/20261027011046_user_time_zones.sql`). The browser's zone, sent as `tz` when the suggestions list loads, replaces any earlier value. The connect callbacks' IP-derived zone only fills a gap. A person without a stored zone gets no scheduled briefing; the lazy path below still serves them. A zone the person picks in Settings (`source = 'manual'`, `drizzle/20261029213936_settings_preferences.sql`) is never replaced by either; people with 每日建议 off, or 记忆 off, are skipped (docs/settings-backend/prefs.md).
+- On sign-in, including the first authenticated session after upgrade, and when the browser zone changes, call `preferences.reportTimeZone` with the detected IANA name. This populates `user_time_zones` for accounts missing a zone and preserves manual settings. The connect callbacks' IP-derived zone only fills a gap. Scheduled delivery requires a stored zone, 每日建议 and 记忆 enabled.
 - A zone is due from 08:00 until its local midnight. Every run writes the briefing for due people that have no row for their local date, so a briefing lands within 15 minutes of 08:00 and a missed run is caught up by the next one the same day. The `(userId, localDate)` primary key keeps it to one per day, even with overlapping runs.
 - A day with nothing to report still gets a row with `total = 0`, so it is not recomputed every 15 minutes; nothing is pushed for it.
 - Connecting an app still writes a `first` briefing at once (`writeFirstBriefing`) and the Coordinator pushes it. One written before 08:00 is replaced by that day's daily briefing, which is pushed too; one written after 08:00 is today's briefing.
-- The lazy path in `GET /api/suggestions` stays as the fallback: from 08:00 on, a read that finds no briefing for today writes and pushes it the same way. Before 08:00 it writes nothing early. The list's response no longer carries the briefing.
+- List and count reads are passive. A user refresh sends same-origin `POST /api/suggestions?tz=…&locale=…`, then reloads the list after HTTP 204. This can deliver a missing briefing from 08:00 onward. Coordinate rollout with clients that report the zone and support POST. A GET-only client cannot initialize a missing zone.
 
 ## Nightly profile merge from 04:00 local time
 
@@ -75,7 +75,11 @@ incident kill switches (`lib/deployment-switches.ts`). Otherwise it reports
 attempts that no `factory_monitor_observations` row records, and hands each (user, Bot) scope to that
 Bot's `monitor.reconcile`, until 50 seconds after the request started. Observed events are skipped
 and replays create no new transition. The response carries
-`factoryMonitor: { enabled, scopes, observed, failed, deferred }`; any failed scope answers 502. The backfill and the sweep run independently (`Promise.allSettled`): if either throws, the other still finishes, the answer is 502, `outcome: { suggestions, factoryMonitor }` reports `ok` or `failed` for each, and the failure is logged by name only.
+`factoryMonitor: { enabled, scopes, observed, failed, deferred }`. Any failed scope answers 502.
+The backfill and the sweep run independently (`Promise.allSettled`). If either throws, the other still
+finishes and the route answers 502. In `outcome`, a rejected branch reports `failed`. A fulfilled
+branch reports `ok` unless the GitHub scan saved progress for another pass, in which case
+`outcome.suggestions` reports `deferred`. The backfill logs error names without raw error messages.
 No Worker change, redeploy or new secret is needed: the Worker already calls this fixed path.
 
 ### Official GitHub compatibility relay recovery
@@ -121,6 +125,12 @@ webhook backend URL is absent. The API Container's
 outbound HTTPS interception admits only a fixed, bodyless, queryless POST and removes caller headers;
 the environment's named Service Binding selects the broker. No public maintenance route or caller-selected
 App, installation, delivery, URL, window, or budget is exposed.
+
+When the Cloud broker saves progress and needs another pass, the route returns 202 with
+`github: { configured: true, scanned, complete: false }`. That pass requests no redeliveries.
+The next hourly call resumes the scan. A failure in any branch still takes precedence and returns 502.
+The broker counts up to 10,000 distinct delivery attempts examined in each pass, including rechecked
+failure candidates. The 24-hour window can span several passes.
 
 GitHub network and response-body reads share at most 40 seconds, shortened to the reconcile route's
 remaining deadline. A timeout cancels the actual request. A quick GitHub failure still lets Gmail and
@@ -179,18 +189,18 @@ Non-empty, failed, unfinished, canceled or excessive empty-chunk streams cannot
 dispatch maintenance. The Worker forwards a fresh request without caller headers
 or body and rejects redirects explicitly because workerd does not support
 `redirect: 'error'`.
-Deploy the qualified private capability before the API consumer through the existing private release
-runbook. The receiving `/mikka/api/webhooks/github` route still requires `GITHUB_WEBHOOK_SECRET` to
+For the initial binding, deploy the qualified private capability before the API consumer through the
+existing private release runbook. For an existing binding, update the API reader first to recognize
+202 progress. An older reader reports that pass as a failure even though it made no retry requests.
+Completed passes keep the existing five fields and per-pass limit.
+The receiving `/mikka/api/webhooks/github` route still requires `GITHUB_WEBHOOK_SECRET` to
 match its GitHub App. The cron Worker continues to hold only its original scheduled-call credentials.
 
 ## Acceptance boundary
 
-`pnpm build` runs `scripts/migrate.mjs` last, after the subscription worker,
-Agent UI generation, shared frontend/API build and type checks succeed, so the
-production release applies pending migrations through the existing build flow. Do not apply the
-Production SQL by hand. Off production it skips unless `MIGRATE=1` (or every
-target is a loopback database); initialize any other non-production database
-only against its own dedicated database with `MIGRATE=1`. Branches have no automatic preview deployment.
+The release pipeline applies pending migrations separately from `pnpm build`.
+Use the [migration guide](migration-bootstrap.md) for isolated databases.
+Branches have no automatic preview deployment.
 
 GitHub's redelivery API returns 202 when it accepts the request. The receiving
 Mikka webhook also returns 202 before asynchronous suggestion ingestion

@@ -3,7 +3,7 @@ import { webUrlSchema } from './url-schema'
 
 export async function fetchPublicPage(url: string, options?: SearchOptions): Promise<ScrapeResult> {
   const target = webUrlSchema.parse(url)
-  // Eve 1.3.0 pins DNS results through a Node Undici dispatcher. Fetch
+  // Eve 1.9.0 pins DNS results through a Node Undici dispatcher. Fetch
   // implementations that ignore the dispatcher cannot enforce that policy.
   if (typeof process === 'undefined' || !process.versions?.node || globalThis.navigator?.userAgent === 'Cloudflare-Workers')
     throw new SearchProviderError('upstream_error', 'Eve web fetch requires Node networking')

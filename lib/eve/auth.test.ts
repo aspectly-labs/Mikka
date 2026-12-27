@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {signInternalEveAuthorization} from './host-authorization.mjs'
-import {internalEveAuthorization,internalEveScope,internalEveHeaders,internalEveRequestScope} from './auth'
+import {ActionFailureError} from '../action-error'
+import {WorkspaceError} from '../workspace-error'
+import {internalEveAuthorization,internalEveScope,internalEveHeaders,internalEveRequestScope,isRevokedEveScopeError} from './auth'
 import {conversationAddress,scopeAuth,scopeFromAuth} from './scope'
 
 test('host eve credentials bind exact owner, Bot, Workspace and surface with expiry',()=>{
@@ -58,4 +60,16 @@ test('an isolated operator can issue the same Eve credential with its explicit h
   process.env.BETTER_AUTH_SECRET = hostSecret
   assert.equal(header, internalEveAuthorization(scope, issuedAt))
   assert.deepEqual(internalEveScope(header, issuedAt - 1), scope)
+})
+
+test('isRevokedEveScopeError matches only known scope denials and preserves infrastructure failures', () => {
+  assert.equal(isRevokedEveScopeError(new ActionFailureError('workspaceAccessDenied')), true)
+  assert.equal(isRevokedEveScopeError(new WorkspaceError('workspaceAccessDenied')), true)
+  assert.equal(isRevokedEveScopeError(new Error('botNotFound')), true)
+  assert.equal(isRevokedEveScopeError(new ActionFailureError('validationGeneric')), false)
+  assert.equal(isRevokedEveScopeError(new WorkspaceError('workspaceNotFound')), false)
+  assert.equal(isRevokedEveScopeError(new Error('workspaceAccessDenied')), false)
+  assert.equal(isRevokedEveScopeError(Object.assign(new Error('relation "bots" does not exist'), { code: '42P01' })), false)
+  assert.equal(isRevokedEveScopeError(null), false)
+  assert.equal(isRevokedEveScopeError('botNotFound'), false)
 })

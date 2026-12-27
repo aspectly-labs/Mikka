@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { applyBaseline, labelShapeProblems } from './check-copy.mjs'
+import { applyBaseline, findCopyProblems, labelShapeProblems } from './check-copy.mjs'
 
 const rules = (key, value) => labelShapeProblems(key, value).map(problem => problem.rule)
 
@@ -41,4 +41,62 @@ test('the C-11 baseline is sorted, unique and only names C-11 rules', () => {
   const { c11 } = JSON.parse(readFileSync(new URL('./check-copy-baseline.json', import.meta.url), 'utf8'))
   assert.deepEqual(c11, [...new Set(c11)].sort())
   for (const id of c11) assert.match(id, /^messages\/(zh-CN|en)\.json \S+ C-11-(period|paren)$/)
+})
+
+test('findCopyProblems catches Artifact leaks, half-EN review/crew, colloquialisms, API leaks, vague buttons/errors, and typography drift', () => {
+  const zhBad = new Map([
+    ['Errors.artifactNotFound', '找不到这个成果。'],
+    ['IssueThreads.executionIdentity.outputOwner', '产物归属'],
+    ['SettingsRegistry.artifactShareVisibility.keywords', '产物|分享|可见'],
+    ['Automations.githubEvent.review_submitted', '提交 review'],
+    ['RightColumn.menu.crew', 'Crew'],
+    ['Automations.editor.linear.teamsError', 'Linear 团队没加载出来'],
+    ['MobileCore.review.tooLarge', '改动太大，没法在手机上显示'],
+    ['Settings.appearance.unavailable', '这项还没有接口'],
+    ['Onboarding.confirm', '确定'],
+    ['IssueThreads.tool.search', '"{target}"'],
+    ['HostedThread.steps.search', '已搜索“{target}”'],
+    ['Settings.agentProfiles.rolesPlaceholder', '前端, 审阅, 排障'],
+    ['FactoryFlow.blocked', '阻塞: {reason}'],
+    ['Devices.connect.hostPlaceholder', 'ssh 主机、主机名或 IP[:端口]'],
+    ['HostedSettings.models.fiveHourUsed', '5小时已用'],
+    ['Settings.apiKeys.models', '模型（可选）'],
+    ['Common.optional', '可选'],
+  ])
+  const zhHits = findCopyProblems(zhBad, 'zh')
+  assert.deepEqual(
+    zhHits.map(hit => hit.key),
+    [
+      'Errors.artifactNotFound',
+      'IssueThreads.executionIdentity.outputOwner',
+      'Automations.githubEvent.review_submitted',
+      'RightColumn.menu.crew',
+      'Automations.editor.linear.teamsError',
+      'MobileCore.review.tooLarge',
+      'Settings.appearance.unavailable',
+      'Onboarding.confirm',
+      'IssueThreads.tool.search',
+      'HostedThread.steps.search',
+      'Settings.agentProfiles.rolesPlaceholder',
+      'FactoryFlow.blocked',
+      'HostedSettings.models.fiveHourUsed',
+      'Settings.apiKeys.models',
+    ],
+  )
+
+  const enBad = new Map([
+    ['Settings.appearance.unavailable', 'No API for this yet'],
+    ['IssueDetail.operationFailed', 'Something went wrong. Please try again.'],
+    ['IssueDetail.dialog.deleting', 'Deleting...'],
+    ['IssueDetail.dialog.saving', 'Saving…'],
+  ])
+  const enHits = findCopyProblems(enBad, 'en')
+  assert.deepEqual(
+    enHits.map(hit => hit.key),
+    [
+      'Settings.appearance.unavailable',
+      'IssueDetail.operationFailed',
+      'IssueDetail.dialog.deleting',
+    ],
+  )
 })

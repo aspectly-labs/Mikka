@@ -11,8 +11,8 @@ import { e2bKeyAad, openSecret, sealSecret, SecretsKeyMissingError, userE2bKeyAa
 import { e2bKeyInput } from './format'
 import { guardSecretsDb, logSecretFailure, noAudit, requireSecretPermission, type SecretAuditHook } from './store'
 
-import { byoE2BKeyEnabled, E2BKeyError, type E2BKeyErrorCode } from './flag'
-export { byoE2BKeyEnabled, E2BKeyError, type E2BKeyErrorCode }
+import { byoE2BKeyEnabled, E2BKeyError } from './flag'
+export { byoE2BKeyEnabled, E2BKeyError }
 
 /** Design update (#436): no last4, verifiedAt or updatedAt in responses (still stored). */
 export interface E2BKeyStatus { configured: boolean; byoEnabled: boolean; lastErrorCode: string | null; lastErrorAt: string | null }
@@ -129,23 +129,25 @@ export async function recordE2BKeyError(userId: string, code: (typeof E2B_KEY_ER
 export async function getUserE2BApiKey(userId: string, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<string> {
   if (!byoE2BKeyEnabled(env)) throw new E2BKeyError('e2b_unavailable', 'Personal E2B keys are disabled on Cloud')
   await adoptWorkspaceKey(userId, env)
+  return (await openUserE2BKey(userId, env)).apiKey
+}
+
+/**
+ * The person's stored key, without the Cloud gate above. Only for shutting down
+ * a sandbox this key created when its workspace is deleted
+ * (lib/secrets/e2b-resource.ts e2bTeardownAccount): Cloud uses no personal key
+ * for anything else. keyId names the key, never any part of it.
+ */
+export async function openUserE2BKey(userId: string, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<{ apiKey: string; keyId: string }> {
   const [row] = await guardSecretsDb(() => db.select().from(userE2bKeys).where(eq(userE2bKeys.userId, userId)))
   if (!row) throw new E2BKeyError('e2b_key_missing')
-  try { return openSecret(row, userE2bKeyAad(userId), env) } catch (error) {
+  try { return { apiKey: openSecret(row, userE2bKeyAad(userId), env), keyId: `personal:${userId}:v${row.keyVersion}` } } catch (error) {
     if (error instanceof SecretsKeyMissingError) throw Object.assign(new E2BKeyError('e2b_unavailable', 'secrets key missing'), { cause: error })
     // Moved/tampered row or rotated key: never surface the raw crypto Error.
     logSecretFailure('e2b_unavailable', userId)
     // error-cause: the raw crypto error is never surfaced past the seal boundary
     throw new E2BKeyError('e2b_unavailable', 'decrypt failed')
   }
-}
-
-/** Maps an E2B HTTP status to the user-facing code (plan 1.3.1 错误处理). */
-export function e2bErrorCode(status: number): E2BKeyErrorCode {
-  if (status === 401 || status === 403) return 'e2b_key_invalid'
-  if (status === 429) return 'e2b_limit_reached'
-  if (status === 404) return 'e2b_template_unavailable'
-  return 'e2b_unavailable'
 }
 
 /**

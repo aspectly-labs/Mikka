@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 
-export const INVITATION_TOKEN_RE = /^[a-f0-9]{64}$/
+const INVITATION_TOKEN_RE = /^[a-f0-9]{64}$/
 
 export type WorkspaceInvitationPreview = {
   workspaceName: string

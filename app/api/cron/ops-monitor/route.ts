@@ -22,7 +22,7 @@ const handleGET = defineRoute(
       ])
       if (operational.status !== 'fulfilled' || provider.status !== 'fulfilled') throw Error('opsMonitorUnavailable')
       const result = operational.value, egress = provider.value
-      return Response.json({ ...result, egress }, { status: result.databaseAvailable && result.notificationStatus !== 'failed' && egress.status !== 'failed' ? 200 : 503, headers })
+      return Response.json({ ...result, egress }, { status: result.databaseAvailable && result.persisted === true && result.notificationStatus !== 'failed' && egress.status !== 'failed' ? 200 : 503, headers })
     } catch { return Response.json({ error: 'opsMonitorUnavailable', persisted: false }, { status: 503, headers }) }
   },
 )

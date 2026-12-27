@@ -102,8 +102,8 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
     await waitForMailboxGuard(pendingCommit, controller.signal)
   } catch (error) {
     failure = controller.signal.aborted ? cancelled() : error
-    if (commitSent && !committed) { discard ??= cancelled(); failure = new MailboxError('writeCommitUnconfirmed', 409, 'unconfirmed') }
-    else if (committed) failure = new MailboxError('writeCommitFinalizationFailed', 503, 'committed')
+    if (commitSent && !committed) { discard ??= cancelled(); failure = new MailboxError('writeCommitUnconfirmed', 409, 'unconfirmed', { cause: error }) }
+    else if (committed) failure = new MailboxError('writeCommitFinalizationFailed', 503, 'committed', { cause: error })
   } finally {
     for (const signal of signals) signal.removeEventListener('abort', abort)
     lease?.signal?.removeEventListener('abort', abort)

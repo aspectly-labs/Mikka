@@ -1,7 +1,7 @@
 # Start engineering Docker Cloud Sandboxes at Medium
 
 - Date: 2026-11-28
-- **Status:** Accepted
+- **Status:** Superseded in part by [fresh Medium sandbox for new tasks](2026-12-05-0346-fresh-medium-sandbox-for-new-tasks.md); Medium minimum sizing remains accepted
 - Source: Alex, 2026-11-28; [#3484 decision](https://github.com/aspectly-labs/Mikka/issues/3484#issuecomment-7245126640).
 - Rule: [Engineering Handbook — Local-first development discipline](../../engineering/HANDBOOK.md#local-first-development-discipline).
 
