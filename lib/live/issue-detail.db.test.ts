@@ -140,34 +140,30 @@ test('issue members and relations keys reach only the task audience, after the a
       assert.ok(!delivered.some(key => key.startsWith('suspended') || key.startsWith('outsider') || key.endsWith(unrelated)))
     })
 
-    await t.test('ACL writes invalidate only prior or current task readers once', async () => {
-      const { changeResourceAccess } = await import('../resource-access/store')
-      const id = await issue(team)
-      const reference = { kind: 'task' as const, id, workspaceId: team }
-      const owner = [`owner@${team}:${id}`]
-      const both = [...owner, `peer@${team}:${id}`]
-      const grant = { subjectId: 'peer', capabilities: ['canReadContent' as const] }
-      for (const [visibility, grants, expected, beforeSend] of [
-        ['private', [], both],
-        ['private', [], owner],
-        ['private', [{ ...grant, expiresAt: new Date(0).toISOString() }], owner],
-        ['private', [grant], owner, () => database.query(`UPDATE resource_access_grants SET "expiresAt"=now() WHERE "resourceKind"='task' AND "resourceId"=$1`, [id])],
-        ['private', [grant], both],
-        ['private', [], both],
-        ['shared', [], both],
-        ['private', [], owner, () => database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='peer'`, [team])],
-      ] as const) {
+    await t.test('deletion reaches only prior readers whose access is still valid at delivery', async () => {
+      const { actAs } = await import('../acting-user')
+      const { setIssueDeleted } = await import('../../app/actions/issue-operations')
+      for (const change of ['retained', 'expired', 'revoked', 'late grant', 'suspended']) {
         sent.length = 0
-        const { rows: [{ revision: expectedRevision }] } = await database.query(`SELECT revision FROM resource_access_policies WHERE kind='task' AND id=$1`, [id])
-        await scope.run(() => changeResourceAccess('owner', reference, {
-          visibility, grants: [...grants], expectedRevision, confirmExpansion: true,
-        }))
-        await beforeSend?.()
+        const id = await issue(team)
+        await database.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1`, [id])
+        const grant = () => database.query(`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+          VALUES ('task',$1,'account','peer','{canReadContent}')`, [id])
+        if (change !== 'late grant') await grant()
+        const deleted = await scope.run(() => actAs({ id: 'owner', [tokenWorkspace]: team }, () => setIssueDeleted({ id, revision: 1 })))
+        assert.ok('issue' in deleted, JSON.stringify(deleted))
+        if (change === 'late grant') await grant()
+        if (change === 'expired') await database.query(`UPDATE resource_access_grants SET "expiresAt"=now() WHERE "resourceKind"='task' AND "resourceId"=$1`, [id])
+        if (change === 'revoked') await database.query(`DELETE FROM resource_access_grants WHERE "resourceKind"='task' AND "resourceId"=$1`, [id])
+        if (change === 'suspended') await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='peer'`, [team])
         await drain()
-        assert.deepEqual(keys('issue_document'), expected)
+        const expected = [`owner@${team}:${id}`]
+        if (change === 'retained') expected.push(`peer@${team}:${id}`)
+        assert.deepEqual(keys('issue_document'), expected, change)
       }
       await database.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"='peer'`, [team])
     })
+
     await t.test('the actual member writers publish once after COMMIT and recheck membership when sent', async () => {
       const { actAs } = await import('../acting-user')
       const { inviteMember, removeMember } = await import('../../app/actions/collaboration')
