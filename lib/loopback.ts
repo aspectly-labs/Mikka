@@ -15,9 +15,6 @@ export function isLoopbackHost(hostname: string): boolean {
  */
 export const B64URL_43 = /^[A-Za-z0-9_-]{43}$/
 
-const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')
-export const s256 = async (value: string) => base64url(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))))
-
 /** http://127.0.0.1:<port>/return and nothing else — the address the app's listener gave out. */
 export function loopbackReturn(value: unknown): string | null {
   if (typeof value !== 'string' || value.length > 64) return null

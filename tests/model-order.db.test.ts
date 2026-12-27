@@ -6,7 +6,6 @@
 // Model ids are fixtures standing for what an account or CLI reported.
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
-import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { dbUrl, seedUser, seedWorkspace } from './support/workspace-admin-db'
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
@@ -123,49 +122,18 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal((await order.orderView(pool, scope, async () => [])).devices, 0, 'the supplied display snapshot is the one consumed')
   })
 
-  await t.test('the empty Settings order never waits on gateway metadata and a usable model still receives its capabilities', async t => {
-    const scope = await person('order-catalogue-http')
-    const provider = await import('../lib/model-catalog-server')
-    const env = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
-    let requests = 0, serveCatalogue = false
-    const upstream = createServer((request, response) => {
-      requests++
-      assert.equal(request.method, 'GET')
-      assert.equal(request.url, '/v1/mikka/catalog')
-      assert.equal(request.headers.authorization, 'Bearer order-catalogue-fixture')
-      if (serveCatalogue) {
-        response.writeHead(200, { 'content-type': 'application/json' })
-        response.end(JSON.stringify({ data: [{ id: 'anthropic/claude-haiku-5.5', owned_by: 'anthropic', type: 'language', tags: ['tool-use'], context_window: 85_000 }] }))
-      }
+  await t.test('settings use the key’s own model details and preserve independent subscription capabilities', async () => {
+    const scope = await person('order-catalogue')
+    await subscribe(scope, 'claude', ['claude-haiku-5-5'])
+    await keys.addApiKey(pool, scope.ownerId, { provider: 'anthropic', apiKey: `sk-${randomBytes(12).toString('hex')}` }, {
+      fetch: async () => Response.json({ data: [{ id: 'claude-haiku-5-5', max_input_tokens: 85_000,
+        capabilities: { effort: { supported: true, high: { supported: true } } } }] }),
     })
-    await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve))
-    const address = upstream.address()
-    assert.ok(address && typeof address !== 'string')
-    process.env.MIKKA_LITELLM_URL = `http://127.0.0.1:${address.port}`
-    process.env.MIKKA_LITELLM_MASTER_KEY = 'order-catalogue-fixture'
-    provider.resetModelCatalogForTests()
-    try {
-      const started = performance.now()
-      const empty = await order.orderView(pool, scope, async () => [])
-      t.diagnostic(`empty model order elapsed ${Math.round(performance.now() - started)}ms, catalogue HTTP requests ${requests}`)
-      assert.deepEqual([empty.credentials, empty.entries, empty.candidates], [0, [], []])
-      assert.equal(requests, 0, 'the authenticated credential projection has no model to enrich')
-
-      serveCatalogue = true
-      await subscribe(scope, 'claude', ['claude-haiku-5-5'])
-      const connected = await order.orderView(pool, scope, async () => [])
-      assert.equal(connected.credentials, 1)
-      assert.equal(connected.candidates[0]?.capabilities?.contextWindow, 85_000)
-      assert.equal(requests, 1, 'the usable candidate shares the existing catalogue read')
-    } finally {
-      for (const [name, value] of Object.entries(env)) {
-        if (value === undefined) delete process.env[name]
-        else process.env[name] = value
-      }
-      provider.resetModelCatalogForTests()
-      upstream.closeAllConnections()
-      await new Promise<void>(resolve => upstream.close(() => resolve()))
-    }
+    const { candidates } = await order.orderView(pool, scope, async () => [])
+    const key = candidates.find(item => item.source.kind === 'api_key')
+    assert.equal(key?.capabilities?.contextWindow, 85_000)
+    assert.deepEqual(key?.capabilities?.efforts, ['high'])
+    assert.equal(candidates.find(item => item.source.kind === 'subscription')?.capabilities?.contextWindow, undefined)
   })
 
   for (const allowed of [false, true]) await t.test(`prompt order facts omit Settings-only counts and capabilities when member sharing is ${allowed}`, async t => {
@@ -296,14 +264,33 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     await assert.rejects(order.checkOrderQuota(pool, scope, foreign, async () => { throw new Error('foreign retry reached quota probe') }), { code: 'executionAccountUnavailable' })
   })
 
+  await t.test('a refresh follows reported order, availability and explicit opt-outs', async () => {
+    const { ExecutionSettings } = await import('../lib/execution-settings')
+    const { changeEnabledModels } = await import('../lib/enabled-models')
+    const scope = await person('order-refresh')
+    const id = await subscribe(scope, 'codex', [])
+    const settings = new ExecutionSettings(pool)
+    const refresh = async (models: string[]) => {
+      await settings.refreshBotModels(scope, id, async () => models.map(id => ({ id })))
+      return (await order.readOrder(pool, scope)).entries.map(entry => entry.model)
+    }
+    assert.deepEqual(await refresh(['gpt-5', 'gpt-6', 'unknown-tier']), ['gpt-5'])
+    assert.deepEqual(await refresh(['unknown-tier', 'gpt-6', 'gpt-5']), ['unknown-tier'])
+    await changeEnabledModels(pool, scope, id, { kind: 'model', modelId: 'unknown-tier', enabled: false })
+    assert.deepEqual(await refresh(['unknown-tier', 'gpt-5']), ['gpt-5'])
+    assert.deepEqual(await refresh(['unknown-tier']), [], 'a stale binding offers no model')
+  })
+
   await t.test('an untouched list is each Agent\'s default, with no extra models, whatever the old routing column says; nothing is stored', async () => {
     const scope = await person('order-default')
     const claude = await subscribe(scope, 'claude', ['acct-sonnet-a', 'acct-opus-a'])
     await subscribe(scope, 'codex', ['acct-codex-top', 'acct-codex-next'])
+    // A later binding for the second Claude model interleaves the two accounts.
+    await pool.query(`UPDATE byos_bindings SET "createdAt"=now() + interval '1 second' WHERE "connectionId"=$1 AND "modelId"=$2`, [claude, 'acct-opus-a'])
     const view = await order.orderView(pool, scope)
     assert.equal(view.customized, false)
     // Decision 2026-11-15-1630: no lighter models are added for automatic routing.
-    assert.deepEqual(view.entries.map(entry => [entry.harness, entry.model]), [['claude_code', 'acct-opus-a'], ['codex', 'acct-codex-top']])
+    assert.deepEqual(view.entries.map(entry => [entry.harness, entry.model]), [['claude_code', 'acct-sonnet-a'], ['codex', 'acct-codex-top']])
     assert.deepEqual(view.entries[0].source, { kind: 'subscription', connectionId: claude })
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM model_order_entries WHERE "ownerId"=$1', [scope.ownerId])).rows[0].n, 0)
     assert.equal(view.candidates.length, 4)
@@ -311,7 +298,6 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       await order.changeOrder(pool, scope, { kind: 'autoRouting', enabled })
       assert.deepEqual((await order.readOrder(pool, scope)).entries, view.entries.map(({ id, harness, model, source }) => ({ id, harness, model, source })), 'the retired switch changes nothing')
     }
-    // Each Agent still gets its own default when Claude reports no Opus model.
     const noOpus = await person('order-default-per-agent')
     await subscribe(noOpus, 'claude', ['acct-sonnet-only', 'acct-haiku-only'])
     await subscribe(noOpus, 'codex', ['acct-codex-only'])
@@ -344,7 +330,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(await pointsFallback(pool, scope), { kind: 'subscription', bindingId: binding, model: 'acct-opus-p' }, 'the first allowed model')
     // The subscription is out of quota: the next one, the key.
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [claude, allowance('claude', 1)])
-    // The untouched list holds only opus here (decision 2026-11-02-1400): the key is not allowed, so nothing runs.
+    // The subscription supplies this Agent's default. No key has been added to the list.
     assert.equal(await pointsFallback(pool, scope), null, 'a key not in 优先使用的模型 is never used')
     const candidate = (await order.orderView(pool, scope)).candidates.find(item => item.source.kind === 'api_key')!
     await order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: candidate.harness, model: candidate.model, source: candidate.source }] })

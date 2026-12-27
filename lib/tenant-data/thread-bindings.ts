@@ -83,20 +83,18 @@ export async function readHumanControlTarget(
   return target && { ...target, planRepository: isNativeThreadPlanHarness(target.harness) && target.repositoryAvailable }
 }
 
+export async function readRunModelSource(q: Pick<PoolClient, 'query'>, ownerId: string, workspaceId: string | null, runId: string) {
+  const statement = dialect.sqlToQuery(sql`SELECT "agentDefinition"->>'modelSource' AS source,
+    "agentDefinition"#>>'{apiKey,keyId}' AS "keyId" FROM ${agentRuns}
+    WHERE id=${runId} AND "userId"=${ownerId} AND "workspaceId" IS NOT DISTINCT FROM ${workspaceId}`)
+  const { rows: [route] } = await q.query<{ source: string | null; keyId: string | null }>(statement.sql, statement.params)
+  return route
+}
+
 export async function executionBinding(q: Query, owner: Owner, runId: string) {
   const statement = dialect.sqlToQuery(sql`SELECT thread_id FROM ${agentRuns}
     WHERE id=${runId} AND ${ownedRuns(owner)}`)
   return (await q.query(statement.sql, statement.params)).rows[0]
-}
-
-/** The caller already locked the task. Lock its attempts in a stable order. */
-export async function lockTaskRuns(tx: PoolClient, task: { userId: string; workspaceId?: string | null; issueId: string }, ids: string[]) {
-  const statement = dialect.sqlToQuery(sql`SELECT id, status, "stopReason", "stopRequestedAt", "sessionId", report,
-      "deviceId", "deviceRepoId", "agentId", "baseBranch", "agentDefinition", "questionContinuation"
-    FROM ${agentRuns} WHERE id=ANY(${sql.param(ids)}::uuid[]) AND "userId"=${task.userId}
-      AND "workspaceId"=${task.workspaceId} AND "issueId"=${task.issueId}
-    ORDER BY id FOR UPDATE`)
-  return (await tx.query(statement.sql, statement.params)).rows
 }
 
 export async function billableExecution(q: Query, owner: Owner, runId: string) {
@@ -141,6 +139,27 @@ export function fenceFactoryRuns(tx: Pick<PoolClient, 'query'>,
 }
 
 type MachineOwner = { userId: string; workspaceId: string }
+
+export async function lockQueuedFactoryMachine(tx: Pick<PoolClient, 'query'>, actor: MachineOwner, runId: string, snapshotId: string) {
+  const statement = dialect.sqlToQuery(sql`SELECT m.state,m."sandboxId",(m.lifecycle->>'sponsoredUntil')::timestamptz AS "sponsoredUntil",
+     m.lifecycle->>'sponsoredSize' AS "sponsoredSize",
+     m."operationId",
+     r."agentDefinition"#>>'{taskCompute,provider}' AS "taskComputeProvider",
+     r."agentDefinition"#>>'{taskCompute,size}' AS "taskComputeSize",
+     repo."repoPath" AS "repositoryKey"
+    FROM thread_machines m
+    JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId" AND r."issueId"=m."issueId"
+    LEFT JOIN ${deviceRepos} repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
+    WHERE m."runId"=${runId} AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId} AND m."snapshotId"=${snapshotId}
+      AND r.status='queued' AND r."stopRequestedAt" IS NULL
+    FOR UPDATE OF m`)
+  const { rows: [row] } = await tx.query<{
+    state: string; sandboxId: string | null; sponsoredUntil: Date | null
+    sponsoredSize: string | null; operationId: string
+    taskComputeProvider: string | null; taskComputeSize: string | null; repositoryKey: string | null
+  }>(statement.sql, statement.params)
+  return row
+}
 
 export async function stopObservedRun(client: PoolClient, actor: MachineOwner,
   row: { runId: string; epoch: number; sandboxId: string | null }, cause: string, claimId: string, now: number) {

@@ -310,11 +310,8 @@ async function moveExecutionRows(client: PoolClient, ownerId: string, botId: str
   return moved.rowCount ?? 0
 }
 
-/**
- * A compacted summary is signed for its chat ([userId, botId], workflows/coordinator/steps.ts
- * product instruction preparation), so the moved one is signed again for the Coordinator's bot row; otherwise
- * the next turn would drop it as unverified. One that does not verify stays as it was.
- */
+// Historical summaries are signed for [ownerId, botId]. Keep unverifiable
+// text unchanged when moving the original Coordinator chat to its bot row.
 async function movedSummary(ownerId: string, botId: string, summary: string): Promise<string> {
   const key = readEnv('BETTER_AUTH_SECRET') ?? ''
   if (key.length < 32) return summary

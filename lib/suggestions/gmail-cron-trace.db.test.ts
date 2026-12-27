@@ -4,6 +4,7 @@ import { createServer } from 'node:http'
 import { context, propagation, trace } from '@opentelemetry/api'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base'
 import { mock, test } from 'node:test'
+import { useTestUsageContract } from '../../tests/support/usage-meter'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { seedUser } from '../../tests/support/workspace-admin-db'
 import { seedCoordinator } from '../../tests/support/coordinator-bot'
@@ -17,6 +18,7 @@ const prefix = 'mikka.cron.suggestions_reconcile.'
 const privateMarker = 'GmailFixturePrivateContent'
 
 test('authenticated Gmail backfill retains closed decision failures on the Cron span and leaves the pass due', async t => {
+  useTestUsageContract(t)
   let status = 503
   let calls = 0
   const decision = createServer((request, response) => {

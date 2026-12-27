@@ -132,8 +132,7 @@ export async function readThreadCost(runId: string, groupBy: import('@/lib/threa
 export async function readThreadSummary(runId: string): Promise<ActionResult<import('@/lib/thread-summary-read').ThreadSummary, 'runNotFound'>> {
   const { ownerId, workspaceId } = await conversationActor()
   const { pool } = await import('@/lib/db')
-  const catalogue = await (await import('@/lib/model-catalog-server')).modelCatalog()
-  const summary = await (await import('@/lib/thread-summary-read')).readThreadSummary(pool, { ownerId, workspaceId, runId, catalogue })
+  const summary = await (await import('@/lib/thread-summary-read')).readThreadSummary(pool, { ownerId, workspaceId, runId })
   return summary ?? { error: 'runNotFound' }
 }
 
@@ -364,11 +363,4 @@ export async function listConversations(input: DirectoryInput) {
   const [project] = await accessibleProjects(reader, projectDb, workspaceId, projectId)
   if (!project) throw new ActionFailureError('projectNotFound')
   return conversationDirectory(pool, reader, workspaceId, input, { projectIssueIds: project.issueIds })
-}
-
-export async function listConversationSidebar() {
-  const { reader, workspaceId } = await conversationActor()
-  const { conversationSidebar } = await import('@/lib/conversation-directory')
-  const { pool } = await import('@/lib/db')
-  return conversationSidebar(pool, reader, workspaceId, undefined, { nestChecks: true })
 }

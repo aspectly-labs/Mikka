@@ -80,7 +80,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       return { runId };
     };
     const dispatch = createFactoryDispatch(pool, store, queue, { configure: { execute: async () => {} }, freeze: async (tx, _task, id) => { await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: "fixture", harness: "codex" })]); } });
-    const questions = createFactoryQuestions(pool, authorize, store, dispatch);
+    const questions = createFactoryQuestions(pool, store, dispatch);
     const sweep = createFactoryReconciler(pool, store, questions);
     const reconcileFor = () => (userId: string, runId: string) => sweep.run(userId, runId);
     const issueId = randomUUID(), sourceEventId = randomUUID();

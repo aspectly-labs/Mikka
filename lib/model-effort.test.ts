@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { withModelOptions } from './model-effort'
-import { extractProviderSpeedModes, resolveSpeedModesFromEvidence } from './model-routing'
+import { extractProviderSpeedModes } from './model-routing'
 
 type Model = Parameters<typeof withModelOptions>[0]
 type Request = Parameters<Model['doStream']>[0]
@@ -28,18 +28,11 @@ test('a supported effort is added to each call; the call\'s own options win', as
   assert.deepEqual(codex.calls[0].providerOptions?.openai, { reasoningEffort: 'xhigh' })
 })
 
-test('no effort, or one a known model does not list, leaves the model as it is', () => {
-  const { model } = recorder('claude-haiku-5-5')
+test('the frozen provider effort reaches the model unchanged', async () => {
+  const { model, calls } = recorder('gpt-5.5')
   assert.equal(withModelOptions(model, { effort: null }), model)
-  assert.equal(withModelOptions(model, { effort: undefined }), model)
-  assert.equal(withModelOptions(recorder('gpt-5.5').model, { effort: 'max' }).modelId, 'gpt-5.5')
-  const gpt55 = recorder('gpt-5.5').model
-  assert.equal(withModelOptions(gpt55, { effort: 'max' }), gpt55, 'gpt-5.5 has no max effort')
-  // A model Mikka's built-in list does not know keeps the level the turn froze: freezeBotModel already checked it
-  // against the provider's own catalogue (lib/model-capabilities.ts, decision 2026-11-25-1700).
-  const unknown = recorder('some-new-model').model
-  assert.notEqual(withModelOptions(unknown, { effort: 'low' }), unknown)
-  assert.equal(withModelOptions(unknown, { effort: null }), unknown)
+  await withModelOptions(model, { effort: 'max' }).doGenerate({ prompt: [] })
+  assert.deepEqual(calls[0].providerOptions?.openai, { reasoningEffort: 'max' })
 })
 
 test('speed capabilities come strictly from server evidence and withModelOptions maps fast/ultrafast', async () => {
@@ -49,10 +42,6 @@ test('speed capabilities come strictly from server evidence and withModelOptions
   assert.deepEqual(extractProviderSpeedModes({ supports_fast_mode: true }), ['fast'])
   assert.deepEqual(extractProviderSpeedModes({ tags: ['fast', 'reasoning'] }), ['fast'])
   assert.equal(extractProviderSpeedModes({ id: 'gpt-6-astra' }), undefined)
-  assert.deepEqual(resolveSpeedModesFromEvidence({}), [])
-  assert.deepEqual(resolveSpeedModesFromEvidence({ prioritySupported: true, ultrafastSupported: false }), ['fast'])
-  assert.deepEqual(resolveSpeedModesFromEvidence({ prioritySupported: true, ultrafastSupported: true }), ['fast', 'ultrafast'])
-  assert.deepEqual(resolveSpeedModesFromEvidence({ advertised: [] }), [])
 
   const { model, calls } = recorder('openai/gpt-6-astra')
   await withModelOptions(model, { serviceTier: 'ultrafast' }).doStream({ prompt: [] })

@@ -54,7 +54,7 @@ import {
   type FactoryQueue,
 } from "./dispatch";
 import { createFactoryClaim } from "./claim";
-import { createFactoryQuestions as rawQuestions, questionReference } from "./questions/store";
+import { createFactoryQuestions as rawQuestions } from "./questions/store";
 import { bindFactoryQuestionsWorkspace } from './background-workspace';
 import { queueCloudQuestionContinuation } from "./questions/queue-continuation";
 import { cloudTaskTarget, ownedCloudTaskTarget } from "../computer/cloud-task-target";
@@ -268,14 +268,8 @@ test(
         task: FactoryTask,
         id: string,
       ) => factoryCheckAssignment(tx, task.userId, id);
-      const questions = createFactoryQuestions(
-        db,
-        authorize,
-        store,
-        dispatch,
-        assignment,
-      );
-      const claim = createFactoryClaim(store, questions, assignment);
+      const questions = createFactoryQuestions(db, store, dispatch);
+      const claim = createFactoryClaim(store, assignment);
       let chosenAction = "repair_code",
         modelCalls = 0;
       let mutateReceipt:
@@ -1689,7 +1683,6 @@ test(
                 "owner",
                 deviceId,
                 dispatched.runId,
-                new Date(Date.now() + 60000).toISOString(),
               );
               assert.equal(
                 (extras.policy as RunPolicy).permissions.network,
@@ -1718,7 +1711,6 @@ test(
               "owner",
               deviceId,
               d.runId,
-              new Date(Date.now() + 60000).toISOString(),
             );
             assert.equal(extras.baseBranch, sha);
             assert.equal(extras.verifyCommand, command);
@@ -1736,7 +1728,6 @@ test(
               "owner",
               deviceId,
               d.runId,
-              new Date(Date.now() + 60000).toISOString(),
             );
             return true;
           };
@@ -1945,13 +1936,13 @@ test(
             assert.ok(result, 'The normal cloud continuation must not use a new-run fallback');
             return result;
           });
-          const cloudQuestions = createFactoryQuestions(db, authorize, store, cloudDispatch, assignment);
+          const cloudQuestions = createFactoryQuestions(db, store, cloudDispatch);
           const q = await cloudQuestions.record('owner', origin.runId);
           const browserSessionId = randomUUID();
           await db.query('INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES($1,\'owner\',$2,now()+interval \'1 hour\',now(),now())', [browserSessionId, randomUUID()]);
           const beforeRun = (await db.query('SELECT to_jsonb(r) AS run FROM agent_runs r WHERE id=$1', [origin.runId])).rows;
           const beforeCandidate = (await db.query('SELECT to_jsonb(c) AS candidate FROM factory_candidates c WHERE id=$1', [pending.task.candidateId])).rows;
-          const answer = { reference: questionReference(q), answerId: randomUUID(), text: 'A' };
+          const answer = { reference: q.reference, answerId: randomUUID(), text: 'A' };
           // A retained VM relies on its actual worker capabilities, unlike a
           // fresh task whose official template supplies the harness.
           await db.query('UPDATE devices SET harnesses=\'[]\' WHERE id=$1', [childDevice]);
@@ -2034,14 +2025,14 @@ test(
               }
               // Admission preserves a paused/stale task VM. Its worker still has
               // to reconnect before claim; this is independent of parent state.
-              const cloudClaim = createFactoryClaim(store, cloudQuestions, assignment);
+              const cloudClaim = createFactoryClaim(store, assignment);
               await tx.query('SAVEPOINT worker_not_ready');
-              await assert.rejects(cloudClaim(tx, 'owner', childDevice, run.id, new Date(Date.now() + 60000).toISOString()),
+              await assert.rejects(cloudClaim(tx, 'owner', childDevice, run.id),
                 (error: unknown) => error instanceof FactoryError && error.code === 'factoryQuestionContinuationUnavailable');
               await tx.query('ROLLBACK TO SAVEPOINT worker_not_ready');
               await tx.query('UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),"sessionClosedAt"=NULL WHERE id=$1', [childDevice]);
               await tx.query("UPDATE thread_machines SET state='running' WHERE \"runId\"=$1", [run.id]);
-              const extras = await cloudClaim(tx, 'owner', childDevice, run.id, new Date(Date.now() + 60000).toISOString());
+              const extras = await cloudClaim(tx, 'owner', childDevice, run.id);
               assert.equal(extras.requireSessionResume, true);
               assert.equal(extras.resumeSessionId, nativeSession);
               assert.equal(extras.baseBranch, sha);
@@ -2097,7 +2088,7 @@ test(
                 await tx.query('BEGIN');
                 await tx.query('UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),"sessionClosedAt"=NULL WHERE id=$1', [childDevice]);
                 await tx.query("UPDATE thread_machines SET state='running' WHERE \"runId\"=$1", [recoveryRun.id]);
-                const extras = await createFactoryClaim(store, cloudQuestions, assignment)(tx, 'owner', childDevice, recoveryRun.id, new Date(Date.now() + 60000).toISOString());
+                const extras = await createFactoryClaim(store, assignment)(tx, 'owner', childDevice, recoveryRun.id);
                 assert.equal(extras.followUp, recoveryRun.questionContinuation.followUp);
                 assert.equal(extras.continuesRunId, run.id);
                 assert.equal(extras.resumeSessionId, nativeSession);
@@ -2147,7 +2138,7 @@ test(
               "startedAt"=now()-interval '1 second',"finishedAt"=now(),report=$3 WHERE id=$1`,
               [running.runId, sessionId, JSON.stringify(report)]);
             const recorded = await questions.record('owner', running.runId);
-            const q = await questions.escalate('owner', { reference: questionReference(recorded), eventId: randomUUID(), reason: 'The Owner decides.' });
+            const q = await questions.escalate('owner', { reference: recorded.reference, eventId: randomUUID(), reason: 'The Owner decides.' });
             assert.equal((q.request as any).handoff.purpose, 'verification_command', 'record retains the authentic handoff, including its mistake');
             const oldAttempt = (await db.query('SELECT * FROM factory_attempts WHERE id=$1', [running.task.attemptId])).rows[0];
             assert.deepEqual([oldAttempt.output.check.reportOnly, oldAttempt.output.check.inferCommand, oldAttempt.output.check.command],
@@ -2155,7 +2146,7 @@ test(
             const browserSessionId = randomUUID();
             await db.query(`INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt")
               VALUES ($1,'owner',$2,now()+interval '1 hour',now(),now())`, [browserSessionId, randomUUID()]);
-            const answer = { reference: questionReference(q), answerId: randomUUID(),
+            const answer = { reference: q.reference, answerId: randomUUID(),
               text: phase === 'verify' && kind === 'report' ? 'Continue inspecting the same candidate.\nThis is an explanation, not a command.' : 'Continue inspecting the same candidate. This is an explanation, not a command.' };
             const post = (userId = 'owner') => handleFactoryQuestion(questions, {
               actor: { userId, sessionId: browserSessionId }, authorization: null, method: 'POST',
@@ -2231,7 +2222,7 @@ test(
               const tx = await db.connect();
               try {
                 await tx.query('BEGIN');
-                const extras = await claim(tx, 'owner', deviceId, resumed.continuationRunId, new Date(Date.now()+60_000).toISOString());
+                const extras = await claim(tx, 'owner', deviceId, resumed.continuationRunId);
                 assert.equal(extras.requireSessionResume, true);
                 assert.equal(extras.resumeSessionId, sessionId);
                 assert.equal(extras.verifyCommand, undefined);
@@ -2323,7 +2314,7 @@ test(
                   method: "POST",
                   headers: { origin, "content-type": "application/json" },
                   body: JSON.stringify({
-                    reference: questionReference(q),
+                    reference: q.reference,
                     answerId: randomUUID(),
                     text: missingCommand ? command : "A",
                   }),
@@ -2345,7 +2336,6 @@ test(
                     "owner",
                     deviceId,
                     resumed.continuationRunId,
-                    new Date(Date.now() + 60000).toISOString(),
                   );
                   assert.equal(extras.requireSessionResume, true);
                   assert.equal(extras.resumeSessionId, session);
@@ -2445,7 +2435,6 @@ test(
                     "owner",
                     deviceId,
                     id,
-                    new Date(Date.now() + 60000).toISOString(),
                   );
                   return true;
                 } catch (error) {
@@ -3442,7 +3431,7 @@ test(
             current = await cloudStore.apply(userId, factoryBinding(current.task), randomUUID(), { action: 'advance', stage: 'review', reason: 'Independent check' });
             const candidateBefore = (await db.query('SELECT to_jsonb(c) AS value FROM factory_candidates c WHERE id=$1', [current.task.candidateId])).rows[0].value;
             const automatic = automaticFactoryDispatch(db);
-            const cloudQuestions = bindFactoryQuestionsWorkspace(db, rawQuestions(db, authorize, cloudStore, initialDispatch, assignment), botId);
+            const cloudQuestions = bindFactoryQuestionsWorkspace(db, rawQuestions(db, cloudStore, initialDispatch), botId);
             const cloudReconcile = createFactoryReconciler(db, cloudStore, cloudQuestions, { review: reconcileFactoryCheck, verify: reconcileFactoryCheck }, botId);
             for (const stage of ['review'] as const) {
               assert.equal(current.task.stage, stage);

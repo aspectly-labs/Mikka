@@ -16,7 +16,7 @@ export const factoryMerged = `EXISTS(SELECT 1 FROM factory_merges m WHERE m."tas
 export const factoryAccepted = `EXISTS(SELECT 1 FROM factory_deliverable_acceptances a WHERE a."taskId"=t.id AND a."candidateId"=t."candidateId" AND a."userId"=t."userId" AND candidate.kind IN ('report','deliverable'))`
 export const FACTORY_HANDOFF_STAGES = ['approval', 'publish', 'monitor'] as const
 
-export interface FactoryReviewSummary {
+interface FactoryReviewSummary {
   branch: string | null; additions: number | null; deletions: number | null; changedFiles: number | null;
   headSha: string | null; checks: ReviewCheckCounts | null; checksUpdatedAt: string | null;
 }
@@ -33,7 +33,7 @@ export function publicReviewSummary(pr: unknown, branch: unknown): FactoryReview
     checks: checks.counts, checksUpdatedAt: checks.updatedAt };
 }
 
-export const FACTORY_PUBLIC_STAGES = ['triage','spec','implement','review','handoff','completed','cancelled'] as const;
+const FACTORY_PUBLIC_STAGES = ['triage','spec','implement','review','handoff','completed','cancelled'] as const;
 export type FactoryPublicStage = typeof FACTORY_PUBLIC_STAGES[number];
 export type FactoryNeedsYou = { kind: 'spec_review' | 'question' | 'pr_review' | 'blocked' | 'failed'; since: string };
 export type FactoryCompletion = 'merged' | 'accepted' | 'answered';

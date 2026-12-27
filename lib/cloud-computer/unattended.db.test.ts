@@ -92,7 +92,6 @@ before(async()=>{
  mock.module('@/lib/secrets/e2b-runtime',{namedExports:{
    environmentSnapshotScope: () => 'team:test',
   sandboxKeyOwner:async(workspaceId:string,sandboxId:string)=>(await pool.query<{ownerId:string}>('SELECT "ownerId" FROM cloud_machines WHERE "sandboxId"=$1 AND "workspaceId"=$2 LIMIT 1',[sandboxId,workspaceId])).rows[0]?.ownerId??null,
-  e2bApiKey:async()=>LOCAL_E2B_KEY,
   computerTemplate:()=>'desktop',
   withE2BErrors:async(_owner:string,_creating:boolean,run:()=>Promise<unknown>)=>run(),
  }})

@@ -69,7 +69,6 @@ export const REQUIRED_SUITES = [
   { marker: 'app/api/runs/[runId]/workspace/files/route.ts', file: 'lib/coding-workspace/http-daemon.db.test.ts', script: 'test:coding-workspace-db' },
   { marker: 'packages/daemon/src/main.ts', file: 'lib/coding-workspace/http-daemon.db.test.ts', script: 'test:coding-workspace-db' },
   { marker: 'app/api/web/exchange/route.ts', file: 'tests/web-auth-handoff.db.test.ts', script: 'test:web-auth-db' },
-  { marker: 'lib/auth-mobile-refresh.ts', file: 'tests/mobile-refresh.db.test.ts', script: 'test:desktop-auth' },
   { marker: 'lib/workspace-selection.ts', file: 'tests/web-workspace-selection.db.test.ts', script: 'test:web-auth-db' },
   { marker: 'lib/project-map/decisions.ts', file: 'lib/project-map/decisions.db.test.ts', script: 'test:project-decisions-db' },
   { marker: 'lib/chat-attachments/store.ts', file: 'lib/chat-attachments/store.db.test.ts', script: 'test:chat-attachments-db' },
@@ -502,7 +501,6 @@ export function selectScripts(scripts, selection) {
 export const TEMPLATE_BOUND = [
   { script: 'test:personal-mailbox-default-off-db', reason: 'loads MIKKA_TEST_ENVIRONMENT_FILE, whose descriptor and identity marker name the bootstrapped database' },
   { script: 'test:test-accounts-db', reason: 'loads MIKKA_TEST_ENVIRONMENT_FILE, whose descriptor and identity marker name the bootstrapped database' },
-  { script: 'test:execution-settings-db', reason: 'asserts its connection is the database /mikka_e2e' },
   { script: 'test:approved-writes-db', reason: 'asserts every connection is 127.0.0.1:5432/mikka_e2e' },
   { script: 'test:factory-checks-db', reason: 'asserts its database is /mikka_e2e' },
   { script: 'test:ops-db', reason: 'asserts its database is /mikka_e2e or /mikka_transport_e2e' },

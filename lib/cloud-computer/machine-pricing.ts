@@ -125,7 +125,6 @@ export function machineListUsageMicroUsd(price: MachineListPrice, provisionedMs:
     BigInt(price.activeVcpuHourlyMicroUsd) * BigInt(activeVcpuMs))
 }
 
-export const machineChunkMicroUsd = (size: MachineSize) => prepaidMachineMicroUsd(machineHourlyMicroUsd(size))
 /** USD per hour, e.g. 0.2 for standard-3. */
 export const machineHourlyUsd = (size: MachineSize) => machineHourlyMicroUsd(size) / 1_000_000
 export const isMachineSize = (value: unknown): value is MachineSize => typeof value === 'string' && Object.hasOwn(MACHINE_SIZES, value)
