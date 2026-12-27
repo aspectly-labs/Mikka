@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { after, before, mock, test } from 'node:test'
-import { DND_DAYS, inDndWindow, pushAllowed } from '@/lib/push-allowed'
+import { DND_DAYS, inDndWindow } from '@/lib/push-allowed'
 import { SETTINGS_REGISTRY } from '@/lib/settings/registry'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 
@@ -323,10 +323,10 @@ dbTest('memoryAutoApprove governs extracted facts while self-added facts stay ap
   assert.equal((await memory.readMemoryView(userB, workspaceA)).facts.length, 0)
 })
 
-dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_preferences fallback enforce end-to-end', async () => {
-  const { savePreferences, readPreferences } = await import('@/lib/preferences')
+dbTest('desktop notifications respect DND and overrides independently of personal sound, phone and invitation settings', async () => {
+  const { savePreferences } = await import('@/lib/preferences')
   const { writeTimeZoneSetting } = await import('@/lib/suggestions/time-zone')
-  const { readNotificationRuntimeSettings } = await import('@/lib/settings/notification-preferences')
+  const { readDesktopNotificationRuntime } = await import('@/lib/settings/notification-preferences')
   const { sendOrganizationInvitationEmails } = await import('@/lib/governance/organization-invitation-mail')
   const { chooseDesktopNotifications } = await import('@/app/actions/desktop-notifications')
 
@@ -337,10 +337,6 @@ dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_
   // 1. Legacy fallback: userA sets legacy pushFinished=false & organizationInvitationEmails=false
   await savePreferences(userA, { pushFinished: false, organizationInvitationEmails: false })
   await savePreferences(unverifiedUser, { organizationInvitationEmails: false })
-  let prefsA = await readPreferences(userA)
-  let runtimeA = await readNotificationRuntimeSettings(userA)
-  assert.equal(pushAllowed(prefsA, ['finished'], { overrides: runtimeA.mobile, dnd: runtimeA.dnd, timeZone: runtimeA.timeZone }), false)
-  assert.equal(pushAllowed(prefsA, ['decide'], { overrides: runtimeA.mobile, dnd: runtimeA.dnd, timeZone: runtimeA.timeZone }), true)
 
   // Email invitations: verified userA suppressed via legacy fallback; unverifiedUser cannot suppress
   const sentEmails: string[] = []
@@ -379,28 +375,30 @@ dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_
     await pool.query('INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","botId",prompt,status) VALUES ($1,$2,$3,$4,$5,$6,\'Run\',$7)', [runId, userA, homeA, issueId, agentId, botId, status])
   }
 
-  // Enable desktop finished=true, desktop decide=false; mobile finished=false, mobile decide=true, notificationSound='none'
-  await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({
+  const desktopCandidates = [
+    { id: `run:${issueFinished}:finished:1`, issueId: issueFinished, kind: 'finished' as const },
+    { id: `run:${issueAwaiting}:awaiting:1`, issueId: issueAwaiting, kind: 'awaiting' as const },
+  ]
+  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [desktopCandidates[1]!.id] }, 'legacy finished=false and decide=true')
+  await savePreferences(userA, { pushDecide: false })
+  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [] }, 'legacy decide=false')
+
+  const path = 'personal?workspaceId=' + workspaceA
+  await personalRoute.PATCH(request(path, 'PATCH', patch({
     notifyDesktopFinished: true,
     notifyDesktopDecide: false,
     notifyMobileFinished: false,
     notifyMobileDecide: true,
     notificationSound: 'none',
   })))
-
-  const desktopCandidates = [
-    { id: `run:${issueFinished}:finished:1`, issueId: issueFinished, kind: 'finished' as const },
-    { id: `run:${issueAwaiting}:awaiting:1`, issueId: issueAwaiting, kind: 'awaiting' as const },
-  ]
-  const desktopChoice = await chooseDesktopNotifications(desktopCandidates)
-  assert.deepEqual(desktopChoice, { show: [`run:${issueFinished}:finished:1`] }, 'desktop allows finished override=true and suppresses decide override=false')
-
-  runtimeA = await readNotificationRuntimeSettings(userA)
-  assert.equal(runtimeA.sound, 'none')
-  assert.equal(runtimeA.mobile.finished, false)
-  assert.equal(runtimeA.mobile.decide, true)
-  await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ notificationSound: 'chime' })))
-  assert.equal((await readNotificationRuntimeSettings(userA)).sound, 'chime')
+  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [desktopCandidates[0]!.id] })
+  const { values } = await (await personalRoute.GET(request(path))).json()
+  assert.equal(values.notificationSound.value, 'none')
+  assert.equal(values.notifyMobileFinished.value, false)
+  assert.equal(values.notifyMobileDecide.value, true)
+  const updated = await personalRoute.PATCH(request(path, 'PATCH', patch({ notificationSound: 'chime', notifyDesktopDecide: true })))
+  assert.equal((await updated.json()).values.notificationSound.value, 'chime')
+  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: desktopCandidates.map(item => item.id) })
 
   // Full-day DND follows the user’s manual time zone.
   await writeTimeZoneSetting(userA, 'America/New_York')
@@ -410,7 +408,7 @@ dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_
     dndEnd: '00:00',
     dndDays: [...DND_DAYS],
   })))
-  runtimeA = await readNotificationRuntimeSettings(userA)
+  const runtimeA = await readDesktopNotificationRuntime(userA)
   assert.equal(runtimeA.timeZone, 'America/New_York')
   assert.equal(inDndWindow(runtimeA.dnd, runtimeA.timeZone), true)
 

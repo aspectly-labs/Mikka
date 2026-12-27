@@ -1,11 +1,9 @@
-import type { Preferences } from '@/lib/preferences'
 import { safeTimeZone } from '@/lib/suggestions/briefing'
 
 export const DND_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
-export type DndDay = (typeof DND_DAYS)[number]
+type DndDay = (typeof DND_DAYS)[number]
 export const DND_TIME_PATTERN = /^(?:[01]\d|2[0-3]):[0-5]\d$/
 export const NOTIFICATION_SOUNDS = ['default', 'subtle', 'chime', 'none'] as const
-export type NotificationSound = (typeof NOTIFICATION_SOUNDS)[number]
 
 export interface DndSchedule {
   enabled: boolean
@@ -21,10 +19,6 @@ export const DEFAULT_DND_SCHEDULE: DndSchedule = {
   days: DND_DAYS,
 }
 
-type PushReason = keyof typeof FLAG
-export type ChannelCategoryOverrides = Partial<Record<PushReason, boolean | null | undefined>>
-
-const FLAG = { decide: 'pushDecide', review: 'pushReview', finished: 'pushFinished', briefing: 'pushBriefing' } as const satisfies Record<string, keyof Preferences>
 const PREVIOUS_DAY: Record<DndDay, DndDay> = {
   mon: 'sun', tue: 'mon', wed: 'tue', thu: 'wed', fri: 'thu', sat: 'fri', sun: 'sat',
 }
@@ -67,30 +61,4 @@ export function inDndWindow(schedule: DndSchedule, timeZone?: string | null, now
   if (minutes >= start) return activeDays.has(day)
   if (minutes < end) return activeDays.has(PREVIOUS_DAY[day])
   return false
-}
-
-export interface PushPolicyOptions {
-  overrides?: ChannelCategoryOverrides
-  dnd?: DndSchedule
-  timeZone?: string | null
-  now?: Date
-}
-
-/**
- * Whether the person's 通知 settings let a notification with these reasons reach
- * the target channel. Explicit per-channel `personal_setting_values` overrides
- * win; null/undefined falls back to `user_preferences.push*`.
- */
-export function pushAllowed(
-  preferences: Pick<Preferences, 'proactive' | (typeof FLAG)[PushReason]>,
-  reasons: readonly PushReason[],
-  options?: PushPolicyOptions,
-): boolean {
-  if (!preferences.proactive || !reasons.length) return false
-  if (options?.dnd && inDndWindow(options.dnd, options.timeZone, options.now)) return false
-  return reasons.some(reason => {
-    const override = options?.overrides?.[reason]
-    const allowed = typeof override === 'boolean' ? override : preferences[FLAG[reason]]
-    return allowed === true
-  })
 }
