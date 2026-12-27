@@ -252,7 +252,11 @@ test('the server rejects retired methods, other module exports and inherited pro
     scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: desktopActions,
   })
-  for (const name of ['pending-actions.decidePendingAction', 'agents.listSubagentRuns', 'settings-activity.listActivity', 'desktop.desktopConfig', 'account.constructor', 'toString']) {
+  for (const name of [
+    'pending-actions.decidePendingAction', 'agents.listSubagentRuns', 'settings-activity.listActivity',
+    'devices.updatePolicy', 'devices.upsertRepository', 'billing.saveAutoRechargePolicy', 'ops-metrics.getWorkspaceOpsMetrics',
+    'desktop.desktopConfig', 'account.constructor', 'toString',
+  ]) {
     const response = await handle(request(name))
     assert.equal(response.status, 404, name)
     assert.equal(response.headers.get('x-mikka-action-not-found'), '1', name)

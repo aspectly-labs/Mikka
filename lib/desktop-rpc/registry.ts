@@ -12,7 +12,6 @@ import * as bots from '@/app/actions/bots'
 import * as collaboration from '@/app/actions/collaboration'
 import * as coordinator from '@/app/actions/coordinator'
 import * as desktopNotifications from '@/app/actions/desktop-notifications'
-import * as devices from '@/app/actions/devices'
 import * as enabledModels from '@/app/actions/enabled-models'
 import * as environments from '@/app/actions/environments'
 import * as executionSettings from '@/app/actions/execution-settings'
@@ -29,7 +28,6 @@ import * as memory from '@/app/actions/memory'
 import * as modelApiKeys from '@/app/actions/model-api-keys'
 import * as modelOrder from '@/app/actions/model-order'
 import * as onboarding from '@/app/actions/onboarding'
-import * as opsMetrics from '@/app/actions/ops-metrics'
 import * as passkeys from '@/app/actions/passkeys'
 import * as personalPolicy from '@/app/actions/personal-policy'
 import * as preferences from '@/app/actions/preferences'
@@ -90,7 +88,6 @@ const modules: Record<string, Record<string, Handler>> = {
     workspaceLink: desktopWorkspaceLink,
   },
   'desktop-notifications': desktopNotifications,
-  devices,
   'enabled-models': enabledModels,
   environments: {
     ...environments,
@@ -110,7 +107,6 @@ const modules: Record<string, Record<string, Handler>> = {
   'model-api-keys': { ...modelApiKeys, refreshApiKeyDaybreak: modelApiKeys.refreshApiKeyDaybreakAction },
   'model-order': modelOrder,
   onboarding,
-  'ops-metrics': opsMetrics,
   passkeys,
   'personal-policy': personalPolicy,
   preferences,

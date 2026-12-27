@@ -4,11 +4,10 @@ This document covers the Stream WS-G backend contracts (#3110, #2957) across Fra
 
 ## 1. Device Policy & Cross-Device Migration Capability (Frames 15 / 44–46)
 
-### Endpoints & Desktop RPC
+### HTTP endpoints
 
 - `GET /api/devices/:deviceId/policy?workspaceId=<optional-uuid>`
 - `PATCH /api/devices/:deviceId/policy?workspaceId=<optional-uuid>`
-- Desktop RPC: `devices.getPolicy(deviceId, workspaceId?)`, `devices.updatePolicy(deviceId, input, workspaceId?)`
 
 ### Authorization
 
@@ -35,13 +34,12 @@ This document covers the Stream WS-G backend contracts (#3110, #2957) across Fra
 
 ## 2. Device Repository Scope CRUD (Frames 15 / 44–46)
 
-### Endpoints & Desktop RPC
+### HTTP endpoints
 
 - `GET /api/devices/:deviceId/repositories`
 - `PUT /api/devices/:deviceId/repositories`
 - `PATCH /api/devices/:deviceId/repositories`
 - `DELETE /api/devices/:deviceId/repositories`
-- Desktop RPC: `devices.listRepositories`, `devices.upsertRepository`, `devices.patchRepository`, `devices.deleteRepository`
 
 ### Authorization & Semantics
 
@@ -51,12 +49,11 @@ This document covers the Stream WS-G backend contracts (#3110, #2957) across Fra
 
 ## 3. Billing Auto-Recharge & Financial Receipt Ownership (Frame 26)
 
-### Endpoints & Desktop RPC
+### HTTP endpoints
 
 - `GET /api/workspaces/:workspaceId/billing/settings`
 - `PUT /api/workspaces/:workspaceId/billing/settings` (alias `PATCH`)
 - Also surfaced on `GET /api/workspaces/:workspaceId/billing` (`BillingView.receipts` & `BillingView.autoRecharge`)
-- Desktop RPC: `billing.getBillingSettings(workspaceId?)`, `billing.saveAutoRechargePolicy(policy, workspaceId?)`
 
 ### Constraints & Ownership Verdicts
 
@@ -72,7 +69,6 @@ This document covers the Stream WS-G backend contracts (#3110, #2957) across Fra
 ## 4. Workspace Ops Metrics Read Model (Frame 30)
 
 - `GET /api/workspaces/:workspaceId/ops-metrics`
-- Desktop RPC: `ops-metrics.getWorkspaceOpsMetrics(workspaceId?)`
 - **Authorization**: active workspace `admin` only (`403` for members, suspended users, or cross-workspace callers).
 - **Tenant-scoped payload** (never queries global `pg_database_size`):
   - `channels`: `onlineDevices`, `boundDevices` (devices bound to `workspaceId` via `device_project_checkouts`, `cloud_machines`, or live `thread_machines`), `slackInstallations`, `slackBindings`, `telegramBindings` (task threads bound to `workspaceId`), `activeBots`.

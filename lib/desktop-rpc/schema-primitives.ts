@@ -32,14 +32,6 @@ import { API_KEY_PRESETS, API_KEY_PROTOCOLS, customHeadersSchema } from '@/lib/m
 import { gatewayFeaturesSchema } from '@/lib/model-gateway/features'
 import { setAppPolicyInput } from '@/lib/app-policy/apps'
 import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/points'
-import { autoRechargeInputSchema } from '@/lib/billing/auto-recharge-schema'
-import { overageInputSchema } from '@/lib/billing/overage-schema'
-import {
-  deleteDeviceRepositoryInput,
-  patchDeviceRepositoryInput,
-  updateDevicePolicyInput,
-  upsertDeviceRepositoryInput,
-} from '@/lib/settings/device-policy-contract'
 import { MAX_READ_BATCH, READ_BATCH_ACTIONS, type ReadBatchCall } from './read-batch-contract'
 import { USER_FACT_KINDS } from '@/lib/profile/kinds'
 import { definitionSchema as scheduleDefinition, webhookBatchListInput, webhookBatchInput } from '@/lib/schedules/contract'
@@ -220,9 +212,7 @@ export const rpcSchemaHelpers = {
   ISSUE_PRIORITY_CODES, createIssueStateInput, deleteIssueStateInput,
   reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput,
   MODEL_ROUTING_EFFORTS, chatModelOptionsSchema, gatewayFeaturesSchema,
-  setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, autoRechargeInputSchema, overageInputSchema,
-  deleteDeviceRepositoryInput, patchDeviceRepositoryInput, updateDevicePolicyInput,
-  upsertDeviceRepositoryInput, USER_FACT_KINDS, scheduleDefinition, webhookBatchListInput,
+  setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, USER_FACT_KINDS, scheduleDefinition, webhookBatchListInput,
   webhookBatchInput, DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX, savedViewScopes,
   saveViewInput, THREAD_COST_GROUPINGS, updateWorkspaceInput, editTaskCommentInput,
   setTaskCommentReactionInput, taskCommentRefSchema,
