@@ -1,6 +1,6 @@
 import { daemonTestMode } from '@mikka/protocol/repository'
 import { localTestAccountsMode } from '@mikka/protocol/local-test-mode'
-import { LOCALHOST_HOSTNAME, LOOPBACK_IPV4, LOOPBACK_IPV6_BRACKETED } from './env/hosts-constants.mjs'
+import { LOCALHOST_HOSTNAME, LOOPBACK_IPV4, LOOPBACK_IPV6_BRACKETED } from '@mikka/protocol/host-constants'
 import { runtimeEnv } from './env/runtime.mjs'
 
 /** Only the disposable GitHub Actions browser job, or its run in local test mode, can request a mock recording. */

@@ -65,6 +65,7 @@ async function prepareWorkspace(database: Pool) {
   if (!(await database.query("SELECT to_regclass('mikka_workspace_entitlements') relation")).rows[0].relation) await database.query(await readFile(new URL('../drizzle/20261109035010_team_entitlements.sql', import.meta.url), 'utf8'))
   // Canonical access reads the real Organization link table even for unattached Workspaces.
   if (!(await database.query("SELECT to_regclass('mikka_organization_workspaces') relation")).rows[0].relation) await database.query(await readFile(new URL('../drizzle/20261109035020_organization_governance.sql', import.meta.url), 'utf8'))
+  if (!(await database.query("SELECT 1 FROM information_schema.columns WHERE table_name='mikka_governance_member_outbox' AND column_name='seatSyncedAt'")).rows.length) await database.query(await readFile(new URL('../drizzle/20261206210000_member_outbox_seat_sync_recovery.sql', import.meta.url), 'utf8'))
   if (!(await database.query("SELECT to_regclass('mikka_organization_billing_accounts') relation")).rows[0].relation) await database.query(await readFile(new URL('../drizzle/20261110150009_billing_entitlements.sql', import.meta.url), 'utf8'))
 }
 

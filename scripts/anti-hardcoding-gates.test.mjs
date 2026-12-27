@@ -11,6 +11,8 @@ import {
   globToRegExp,
   isAllowedPath,
   normalizeRepoPath,
+  resolveRetiredModuleTarget,
+  suppressionCommentViolation,
 } from './oxlint-plugin-mikka.mjs'
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
@@ -31,6 +33,8 @@ function withFixtureRepo(files, fn) {
           'mikka/no-plan-name-branching': 'error',
           'mikka/no-hardcoded-model-ids': 'error',
           'mikka/no-hardcoded-hosts': 'error',
+          'mikka/require-suppression-reason': 'error',
+          'mikka/no-retired-module-import': 'error',
         },
       }),
     )
@@ -418,5 +422,105 @@ test('Repository maintains zero anti-hardcoding ratchet baselines', () => {
     fs.existsSync(baselinesDir),
     false,
     'scripts/baselines must stay deleted; all anti-hardcoding debt has been burned down to zero',
+  )
+})
+
+test('require-suppression-reason: rejects unreasoned oxlint-disable and @ts-* suppressions; allows explicit reasons', () => {
+  assert.ok(suppressionCommentViolation(' oxlint-disable-next-line no-control-regex'))
+  assert.ok(suppressionCommentViolation(' oxlint-disable-next-line no-control-regex -- x'))
+  assert.equal(suppressionCommentViolation(' oxlint-disable-next-line no-control-regex -- validate raw HTTP target'), null)
+  assert.ok(suppressionCommentViolation(' @ts-expect-error'))
+  assert.ok(suppressionCommentViolation(' @ts-ignore '))
+  assert.equal(suppressionCommentViolation(' @ts-expect-error negative contract test for union narrowing'), null)
+
+  withFixtureRepo(
+    {
+      'lib/bad-suppressions.ts': [
+        '// oxlint-disable-next-line no-control-regex',
+        'export const a = 1',
+        '// @ts-expect-error',
+        'export const b = 2',
+        '// @ts-ignore',
+        'export const c = 3',
+      ].join('\n'),
+      'lib/good-suppressions.ts': [
+        '// oxlint-disable-next-line no-control-regex -- validate raw HTTP target before URL parsing',
+        'export const a = 1',
+        '// @ts-expect-error intentional negative type test',
+        'export const b = 2',
+      ].join('\n'),
+    },
+    ({ runOxlint }) => {
+      const bad = runOxlint('lib/bad-suppressions.ts')
+      assert.equal(bad.status, 1)
+      assert.equal(bad.diagnostics.filter(d => d.code === 'mikka(require-suppression-reason)').length, 3)
+
+      const good = runOxlint('lib/good-suppressions.ts')
+      assert.equal(good.status, 0)
+      assert.equal(good.diagnostics.length, 0)
+    },
+  )
+})
+
+test('no-retired-module-import (R6): blocks new alias and relative imports of retired modules while allowing shrink-only baseline callers', () => {
+  assert.equal(resolveRetiredModuleTarget('@/lib/run-chain', 'lib/foo.ts'), 'lib/run-chain')
+  assert.equal(resolveRetiredModuleTarget('./run-chain', 'lib/foo.ts'), 'lib/run-chain')
+  assert.equal(resolveRetiredModuleTarget('../run-chain.ts', 'lib/sub/foo.ts'), 'lib/run-chain')
+  assert.equal(resolveRetiredModuleTarget('@/app/actions/projects', 'lib/foo.ts'), 'app/actions/projects')
+  assert.equal(resolveRetiredModuleTarget('@/lib/db/project-schema', 'lib/foo.ts'), 'lib/db/project-schema')
+  assert.equal(resolveRetiredModuleTarget('@/lib/db/projects', 'lib/foo.ts'), 'lib/db/projects')
+  assert.equal(resolveRetiredModuleTarget('@/lib/db/project-map-schema', 'lib/foo.ts'), 'lib/db/project-map-schema')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-access', 'lib/foo.ts'), 'lib/project-access')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-lifecycle', 'lib/foo.ts'), 'lib/project-lifecycle')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-input', 'lib/foo.ts'), 'lib/project-input')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-map/decisions', 'lib/foo.ts'), 'lib/project-map/')
+  assert.equal(resolveRetiredModuleTarget('./project-map/read.ts', 'lib/foo.ts'), 'lib/project-map/')
+  assert.equal(resolveRetiredModuleTarget('@/lib/resource-access/projects', 'lib/foo.ts'), 'lib/resource-access/projects')
+  assert.equal(resolveRetiredModuleTarget('@/lib/resource-access/personal-project-selection', 'lib/foo.ts'), 'lib/resource-access/personal-project-selection')
+  assert.equal(resolveRetiredModuleTarget('@/lib/resource-access/project-creation-default', 'lib/foo.ts'), 'lib/resource-access/project-creation-default')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-resources/device-checkouts', 'lib/foo.ts'), 'lib/project-resources/device-checkouts')
+  assert.equal(resolveRetiredModuleTarget('@/lib/billing/budget-project-labels', 'lib/foo.ts'), 'lib/billing/budget-project-labels')
+  assert.equal(resolveRetiredModuleTarget('@/lib/governance/service-project-access', 'lib/foo.ts'), 'lib/governance/service-project-access')
+  assert.equal(resolveRetiredModuleTarget('@/lib/live/project-map', 'lib/foo.ts'), 'lib/live/project-map')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-decision-prompt', 'lib/foo.ts'), 'lib/project-decision-prompt')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-decision-warnings', 'lib/foo.ts'), 'lib/project-decision-warnings')
+  assert.equal(resolveRetiredModuleTarget('@/lib/secrets/project-map-mask', 'lib/foo.ts'), 'lib/secrets/project-map-mask')
+  assert.equal(resolveRetiredModuleTarget('@/lib/task-project-options', 'lib/foo.ts'), 'lib/task-project-options')
+  assert.equal(resolveRetiredModuleTarget('@/lib/environments', 'lib/foo.ts'), null)
+  assert.equal(resolveRetiredModuleTarget('@/lib/threads/read', 'lib/foo.ts'), null)
+
+  withFixtureRepo(
+    {
+      'lib/new-caller.ts': [
+        "import { readRunChain } from '@/lib/run-chain'",
+        "import { listProjects } from '../app/actions/projects'",
+        "import { projectSchema } from '@/lib/db/project-schema'",
+        "import { readDecisions } from '@/lib/project-map/decisions'",
+        "import { projectAccess } from './project-access'",
+        'export const x = [readRunChain, listProjects, projectSchema, readDecisions, projectAccess]',
+      ].join('\n'),
+      'app/actions/projects.ts': "import { readRunChain } from '@/lib/threads/read'",
+      'lib/aliased.ts': "import { readRunChain as chain } from './threads/read.js'",
+      'lib/re-export.ts': "export { selectedChainSql as history } from '@/lib/threads/history-sql'",
+      'lib/namespace.ts': "import * as readers from '@/lib/threads/read'",
+      'lib/dynamic.ts': "export const readers = import('./threads/read')",
+      'lib/require.ts': "const readers = require('./threads/history-sql')",
+      'lib/all.ts': "export * from './threads/read'",
+      'lib/clean-caller.ts': "import { readThreadRunIds, readThreadRootRunId } from './threads/read'",
+    },
+    ({ runOxlint }) => {
+      const bad = runOxlint('lib/new-caller.ts')
+      assert.equal(bad.status, 1)
+      assert.equal(bad.diagnostics.filter(d => d.code === 'mikka(no-retired-module-import)').length, 5)
+
+      assert.equal(runOxlint('app/actions/projects.ts').status, 1)
+      for (const file of ['aliased', 're-export', 'namespace', 'dynamic', 'require', 'all']) {
+        const result = runOxlint(`lib/${file}.ts`)
+        assert.equal(result.diagnostics.filter(d => d.code === 'mikka(no-retired-module-import)').length, 1, file)
+      }
+
+      const clean = runOxlint('lib/clean-caller.ts')
+      assert.equal(clean.status, 0)
+    },
   )
 })

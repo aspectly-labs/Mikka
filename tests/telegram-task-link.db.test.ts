@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
+import { ownLiveRuntime } from './support/live-runtime'
 import { dbUrl, seedIssue, seedTeam, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
 test('Telegram /link resolves stable and historical task identity inside the current workspace ACL', { skip: !dbUrl }, async t => {
+  await ownLiveRuntime(t)
   const { Pool } = await import('pg')
   const connection = new Pool({ connectionString: dbUrl, max: 3 })
   const viewer = await seedUser(connection, 'telegram-viewer')
@@ -26,6 +28,7 @@ test('Telegram /link resolves stable and historical task identity inside the cur
     getTranslations: async () => Object.assign((key: string, values?: Record<string, unknown>) => JSON.stringify({ key, ...values }), { has: () => true }) } })
   const coordinator = await import('../lib/coordinator/coordinator-bot')
   mock.module('../lib/coordinator/coordinator-bot', { namedExports: { ...coordinator,
+    personalWorkspaceId: async (ownerId: string) => { assert.equal(ownerId, viewer); return workspace.id },
     coordinatorBot: async (ownerId: string, requestedWorkspace: string | null) => {
       assert.equal(ownerId, viewer)
       assert.equal(requestedWorkspace, null)

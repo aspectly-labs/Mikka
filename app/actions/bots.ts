@@ -21,9 +21,9 @@ export interface BotView {
   name: string
   color: string
   shape: string
-  /** The person's Coordinator (coordinator_bots): the left column draws it as the Coordinator, pinned on top. */
+  /** Current default chat route; not a pin or a permission. */
   coordinator?: boolean
-  /** The Environment it works in; its row menu's Move to marks it. */
+  /** The single Environment this Bot is bound to. */
   environmentId?: string | null
   /** Who can find it; its row menu's Share marks it. */
   visibility?: 'shared' | 'private'

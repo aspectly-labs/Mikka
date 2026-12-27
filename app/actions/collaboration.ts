@@ -93,7 +93,8 @@ export async function exchangeDocument(input: z.infer<typeof syncSchema>): Promi
       // fresh membership check needs no WS lock while holding the APP row.
       const state = !writing && stored ? stored.state : Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64')
       if (state.length > 1_400_000) throw new Error('document exceeds 1 MB')
-      const content = withIssueMetadata(yXmlFragmentToProsemirrorJSON(doc.getXmlFragment('default')) as JSONContent, readIssueMetadata(locked.content))
+      const body = yXmlFragmentToProsemirrorJSON(doc.getXmlFragment('default')) as JSONContent
+      const content = withIssueMetadata({ ...body, attrs: locked.content.attrs }, readIssueMetadata(locked.content))
       if (JSON.stringify(content).length > 250000) throw new Error('content exceeds size limit')
       const changed = writing && (!stored || state !== stored.state)
       let restored: DocumentExchange['restored']

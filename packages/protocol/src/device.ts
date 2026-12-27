@@ -16,6 +16,12 @@
 //
 // Naming (firm): the machine is a `device`; agents are named by `harness`.
 import { z } from "zod"
+import {
+  DEVICE_SESSION_HEADER as deviceSessionHeader,
+  DEVICE_SESSION_VERSION as deviceSessionVersion,
+  MIN_DAEMON_VERSION as minDaemonVersion,
+  SOURCE_DAEMON_VERSION as sourceDaemonVersion,
+} from './version-constants.mjs'
 import { taskMcpServerSchema } from './task-mcp'
 import { mcpDeviceCheckCommandSchema, mcpDeviceCheckReceiptSchema } from './mcp-check'
 import { workspaceReadCommand } from './coding-workspace'
@@ -203,8 +209,8 @@ export type DeviceRegistered = z.infer<typeof deviceRegistered>
  * Every device request carries this header. A request without it, or with an
  * older value, gets 426 `daemonUpgradeRequired`.
  */
-export const DEVICE_SESSION_HEADER = 'x-mikka-device-session'
-export const DEVICE_SESSION_VERSION = 1
+export const DEVICE_SESSION_HEADER = deviceSessionHeader
+export const DEVICE_SESSION_VERSION = deviceSessionVersion
 
 /** The daemon pings its gateway socket this often; the gateway answers without waking. */
 export const DEVICE_GATEWAY_PING_MS = 10_000
@@ -245,9 +251,9 @@ export type DeviceSessionReport = z.infer<typeof deviceSessionReportSchema>
  * Oldest local daemon the server serves. Older released clients cannot access
  * device business routes or register again, even with a fresh login.
  */
-export const MIN_DAEMON_VERSION = '0.0.456'
+export const MIN_DAEMON_VERSION = minDaemonVersion
 /** packages/daemon/package.json's version: a daemon run from source (dev, E2E). Releases are 0.0.<run number>. */
-export const SOURCE_DAEMON_VERSION = '0.0.1'
+export const SOURCE_DAEMON_VERSION = sourceDaemonVersion
 const stableVersion = z.string().regex(/^(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})\.(0|[1-9]\d{0,8})$/)
 /** What the server tells a daemon about releases: it updates when idle if `latest` is newer. */
 export const daemonVersionsSchema = z.object({ min: stableVersion, latest: stableVersion.optional() })
@@ -370,6 +376,10 @@ export function runnableSetup(recipe: SetupRecipe): SetupRecipe {
 }
 
 export const REPO_ORIGIN_HEADER = "x-mikka-repo-origin-check"
+/** Supports task-free claims with a server-bound thread and isolated workspace. */
+export const STANDALONE_THREAD_HEADER = "x-mikka-standalone-thread"
+/** #4072: negotiate pre-launch cancellation separately from basic Thread support. */
+export const STANDALONE_PRELAUNCH_HEADER = "x-mikka-standalone-prelaunch"
 export const ENVIRONMENT_SNAPSHOT_HEADER = "x-mikka-environment-snapshot"
 export const PORTABLE_TASK_WORKSPACE_HEADER = "x-mikka-portable-task-workspace"
 export const portableTaskWorkspaceReceiptSchema = z.strictObject({
@@ -421,7 +431,7 @@ export const runModelCredentialSchema = z.discriminatedUnion("kind", [
 ])
 export type RunModelCredential = z.infer<typeof runModelCredentialSchema>
 
-/** A native subscription uses only a scoped Mikka model gateway credential. */
+/** Native subscriptions and standalone CLI runs use a scoped model gateway credential. */
 export function isSubscriptionGatewayCredential(credential: RunModelCredential | undefined, protocol: 'anthropic' | 'openai'): credential is Extract<RunModelCredential, { kind: 'provider' }> {
   if (credential?.kind !== 'provider' || credential.protocol !== protocol ||
       !/^mkg_[A-Za-z0-9_-]{43}$/.test(credential.key) || !runModelCredentialSchema.safeParse(credential).success) return false
@@ -504,10 +514,12 @@ export const runAssignmentSchema = z.object({
   portableTaskWorkspace: portableTaskWorkspaceReceiptSchema.optional(),
   /** The server handles native model observations without transitioning run state. */
   acceptsModelObservations: z.literal(true).optional(),
+  acceptsPrelaunchCancellation: z.literal(true).optional(),
   runId: id,
   /** Optional telemetry, never authorization. A malformed carrier cannot prevent a run. */
   traceContext: z.unknown().transform(sanitizeTraceContext).optional(),
-  issueId: id,
+  issueId: id.nullable(),
+  threadId: z.uuid().optional(),
   deviceId: id,
   repoId: id,
   /** One-shot owner-scoped settings from the claim; unknown data keeps discovery. */
@@ -718,6 +730,32 @@ export const runAssignmentSchema = z.object({
   .refine(value => !value.codexGoal || (value.codexGoal.runId === value.runId && value.harness === 'codex'
     && !value.followUpControl && !value.requireSessionResume && !value.factoryCheck),
   { message: 'A Codex Goal requires its own assignment', path: ['codexGoal'] })
+  .refine(value => value.issueId !== null || Boolean(value.threadId),
+    { message: 'A task-free assignment requires a thread', path: ['threadId'] })
+  .refine(value => !value.acceptsPrelaunchCancellation || value.issueId === null,
+    { message: 'Pre-launch cancellation evidence is standalone only', path: ['acceptsPrelaunchCancellation'] })
+  .refine(value => value.issueId !== null || value.harness === 'mock' || Boolean(value.model && value.model !== 'auto'),
+    { message: 'A standalone CLI requires a frozen model', path: ['model'] })
+  .refine(value => value.issueId !== null || value.harness === 'mock' ||
+    (value.harness === 'codex' && isSubscriptionGatewayCredential(value.modelCredential, 'openai')) ||
+    (value.harness === 'claude_code' && isSubscriptionGatewayCredential(value.modelCredential, 'anthropic')),
+  { message: 'A standalone CLI requires its matching gateway credential', path: ['modelCredential'] })
+  .refine(value => value.issueId !== null || (
+    (!value.kind || value.kind === 'implement') && !value.pushBranch && !value.github?.branch &&
+    value.github?.subscribePr === undefined && value.github?.draft === undefined &&
+    !value.computer && !value.localComputer && !value.portableTaskWorkspace &&
+    !value.factoryCheck && !value.factoryExecuteKind && !value.questionId &&
+    !value.requireSessionResume && !value.preserveQuestionWorktree && !value.benchmark && !value.skillReceipt
+  ), { message: 'A standalone thread cannot receive task delivery authority', path: ['issueId'] })
+  .refine(value => value.issueId !== null || Boolean(value.remoteUrl) ||
+    (!value.repo && !value.github && !value.baseBranch && value.expectedRepoRemote === undefined),
+  { message: 'An empty thread workspace cannot name checkout settings', path: ['remoteUrl'] })
+  .refine(value => value.issueId !== null || (value.continuesRunId !== value.runId &&
+    (!(value.resumeSessionId !== undefined || value.requireWorktreeContinuation || value.resumeFrom) || Boolean(value.continuesRunId))),
+  { message: 'A thread continuation requires a distinct source', path: ['continuesRunId'] })
+  .refine(value => value.issueId !== null || !value.subscriptionBinding || Boolean(value.subscriptionContext &&
+    value.subscriptionContext.modelId === value.model),
+  { message: 'A standalone subscription requires a bound model', path: ['subscriptionContext'] })
 export type RunAssignment = z.infer<typeof runAssignmentSchema>
 
 /**

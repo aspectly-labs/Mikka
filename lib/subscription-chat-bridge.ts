@@ -1,13 +1,14 @@
 import 'server-only'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { randomUUID } from 'node:crypto'
 import { SubscriptionRefusal, type SubscriptionUse } from '@mikka/protocol/subscription'
 import { WorkerRefusal } from './subscription-worker-client'
-import { hostedCallId } from './model-gateway/hosted-call-id.mjs'
+import { hostedCallId } from '@mikka/protocol/hosted-call-id'
 import { stepIdentity } from './model-call-timing'
 import { db, pool } from './db'
 import { claimSubscriptionUsage, finishSubscriptionUsage, type ModelReceipt } from './model-gateway/ledger'
 import { SUBSCRIPTION_CHAT_CALL_HEADER } from './model-gateway/litellm-client'
-import { readRunChain } from './run-chain'
+import { readExecutionThreadId } from './thread-lifecycle-owner'
 import { BACKEND_FAILURES, GENERATION_FAILURES, PRIVATE_FAILURES } from './subscription-generation-diagnostics'
 import { chatEnvelopeSchema, SUBSCRIPTION_CHAT_MAX_BYTES, verifySubscriptionChat } from './subscription-chat-ticket'
 import { subscriptionRuntime } from './subscription-runtime'
@@ -22,19 +23,8 @@ const reported = (n: unknown) => typeof n === 'number' && Number.isSafeInteger(n
 
 async function readBoundedBody(request: Request) {
   if (!request.body || Number(request.headers.get('content-length')) > ENVELOPE_MAX_BYTES) return null
-  const reader = request.body.getReader()
-  const parts: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      size += value.byteLength
-      if (size > ENVELOPE_MAX_BYTES) { await reader.cancel(); return null }
-      parts.push(value)
-    }
-  } finally { reader.releaseLock() }
-  return Buffer.concat(parts).toString('utf8')
+  const bytes = await boundedBytes(request.body, ENVELOPE_MAX_BYTES)
+  return bytes && Buffer.from(bytes).toString('utf8')
 }
 
 function observeChatReceipt() {
@@ -109,7 +99,7 @@ export async function streamSubscriptionChat(
     catch (error) {
       return new Response(errorFrame(error), { headers })
     }
-    const threadId = use.runId ? (await readRunChain(pool, use.ownerId, use.runId))?.rootRunId : null
+    const threadId = use.runId ? await readExecutionThreadId(pool, { ...use, runId: use.runId }) : null
     if (use.runId && !threadId) return deny(403)
     if (!await claimSubscriptionUsage(db, { ...use, id: callId, model, threadId: threadId ?? null })) return deny(409)
     const reader = admitted.start().getReader()

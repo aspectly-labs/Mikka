@@ -14,43 +14,45 @@ import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { requireUser } from '@/lib/issue-access'
 import { currentDesktopSession } from '@/lib/desktop-rpc/session'
 
-/** 设置 › 计费. Admins only. */
-export async function getBilling(workspaceId?: string): Promise<ActionResult<BillingView>> {
+function withBillingActor<T>(
+  workspaceId: string | undefined,
+  work: (actor: Awaited<ReturnType<typeof currentWorkspaceActor>>) => Promise<T>,
+): Promise<ActionResult<T>> {
+  return workspaceAction(async () => work(await currentWorkspaceActor(workspaceId)))
+}
+
+function withBillingPrincipal<T>(
+  workspaceId: string | undefined,
+  work: (userId: string, resolvedWorkspaceId: string, principal: Awaited<ReturnType<typeof requireUser>>[typeof enterprisePrincipal]) => Promise<T>,
+): Promise<ActionResult<T>> {
   return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    return workspaceBillingView(actor.userId, actor.workspaceId)
+    const [user, actor] = await Promise.all([requireUser(), currentWorkspaceActor(workspaceId)])
+    return work(actor.userId, actor.workspaceId, user[enterprisePrincipal])
   })
 }
 
+/** 设置 › 计费. Admins only. */
+export async function getBilling(workspaceId?: string): Promise<ActionResult<BillingView>> {
+  return withBillingActor(workspaceId, actor => workspaceBillingView(actor.userId, actor.workspaceId))
+}
+
 export async function getCreditBilling(workspaceId?: string): Promise<ActionResult<CreditBillingView>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    return workspaceCreditBillingView(actor.userId, actor.workspaceId)
-  })
+  return withBillingActor(workspaceId, actor => workspaceCreditBillingView(actor.userId, actor.workspaceId))
 }
 
 /** Customer Portal: payment method, plan changes, cancel, invoices. `returnUrl` is this settings page. */
 async function openBillingPortalBody(returnUrl: string, workspaceId?: string): Promise<ActionResult<{ url: string }>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    return billingPortalUrl(actor.userId, actor.workspaceId, returnUrl)
-  })
+  return withBillingActor(workspaceId, actor => billingPortalUrl(actor.userId, actor.workspaceId, returnUrl))
 }
 
 /** Stripe Checkout for a configured capacity plan (Pro, Team, or Enterprise). */
 async function startPlanCheckoutBody(returnUrl: string, workspaceId?: string, priceId?: string): Promise<ActionResult<{ url: string }>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    return planCheckoutUrl(actor.userId, actor.workspaceId, returnUrl, undefined, undefined, priceId)
-  })
+  return withBillingActor(workspaceId, actor => planCheckoutUrl(actor.userId, actor.workspaceId, returnUrl, undefined, undefined, priceId))
 }
 
 /** One-time points purchase. Amount is USD: 10, 25 or 50. */
 async function startPointsPurchaseBody(workspaceId: string, amount: number): Promise<ActionResult<{ url: string }>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    return pointsPurchaseUrl(actor.userId, actor.workspaceId, amount, await getLocale())
-  })
+  return withBillingActor(workspaceId, async actor => pointsPurchaseUrl(actor.userId, actor.workspaceId, amount, await getLocale()))
 }
 
 /**
@@ -59,30 +61,19 @@ async function startPointsPurchaseBody(workspaceId: string, amount: number): Pro
  * that comes back to that chat. Amount is USD: 10, 25 or 50.
  */
 async function startChatPointsPurchaseBody(amount: number, botId: string | null): Promise<ActionResult<{ url: string } | { clientSecret: string }>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor()
-    return pointsPurchase(actor.userId, actor.workspaceId, amount, await getLocale(), { chat: { botId }, hosted: Boolean(currentDesktopSession()) })
-  })
+  return withBillingActor(undefined, async actor => pointsPurchase(actor.userId, actor.workspaceId, amount, await getLocale(), { chat: { botId }, hosted: Boolean(currentDesktopSession()) }))
 }
 
 /** Stripe hosts card verification and returns to this workspace's billing settings. */
 async function startCardVerificationBody(workspaceId?: string) {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    return (await import('@/lib/abuse/card')).createCardSetup(actor.userId,actor.workspaceId,undefined,await getLocale())
-  })
+  return withBillingActor(workspaceId, async actor => (await import('@/lib/abuse/card')).createCardSetup(actor.userId, actor.workspaceId, undefined, await getLocale()))
 }
 
 export async function cardVerificationStatus(workspaceId?: string) {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
-    const { cardVerificationStatus: readCardVerificationStatus } = await import('@/lib/abuse/card')
-    return readCardVerificationStatus(actor.userId, actor.workspaceId)
-  })
+  return withBillingActor(workspaceId, async actor => (await import('@/lib/abuse/card')).cardVerificationStatus(actor.userId, actor.workspaceId))
 }
 export async function getHostedUsage(workspaceId?: string) {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor(workspaceId)
+  return withBillingActor(workspaceId, async actor => {
     const { hostedUsage, ensureLegacyVerification } = await import('@/lib/abuse/runtime')
     await ensureLegacyVerification(actor.workspaceId)
     const { workspacePool } = await import('@/lib/workspace-db')
@@ -101,30 +92,21 @@ export async function getHostedUsage(workspaceId?: string) {
 }
 
 export async function getBillingSettings(workspaceId?: string): Promise<ActionResult<WorkspaceBillingSettingsView>> {
-  return workspaceAction(async () => {
-    const [user, actor] = await Promise.all([requireUser(), currentWorkspaceActor(workspaceId)])
-    return readWorkspaceBillingSettings(actor.userId, actor.workspaceId, user[enterprisePrincipal])
-  })
+  return withBillingPrincipal(workspaceId, (userId, resolvedWorkspaceId, principal) => readWorkspaceBillingSettings(userId, resolvedWorkspaceId, principal))
 }
 
 async function saveAutoRechargePolicyActionBody(
   policy: unknown,
   workspaceId?: string,
 ): Promise<ActionResult<WorkspaceBillingSettingsView>> {
-  return workspaceAction(async () => {
-    const [user, actor] = await Promise.all([requireUser(), currentWorkspaceActor(workspaceId)])
-    return writeWorkspaceAutoRecharge(actor.userId, actor.workspaceId, policy, user[enterprisePrincipal])
-  })
+  return withBillingPrincipal(workspaceId, (userId, resolvedWorkspaceId, principal) => writeWorkspaceAutoRecharge(userId, resolvedWorkspaceId, policy, principal))
 }
 
 async function saveOveragePolicyActionBody(
   policy: unknown,
   workspaceId?: string,
 ): Promise<ActionResult<WorkspaceBillingSettingsView>> {
-  return workspaceAction(async () => {
-    const [user, actor] = await Promise.all([requireUser(), currentWorkspaceActor(workspaceId)])
-    return writeWorkspaceOveragePolicy(actor.userId, actor.workspaceId, policy, user[enterprisePrincipal])
-  })
+  return withBillingPrincipal(workspaceId, (userId, resolvedWorkspaceId, principal) => writeWorkspaceOveragePolicy(userId, resolvedWorkspaceId, policy, principal))
 }
 
 // Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.

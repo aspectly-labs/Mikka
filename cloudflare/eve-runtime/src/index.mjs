@@ -1,6 +1,6 @@
 import { Container } from '@cloudflare/containers'
 import { hostConfiguration, hostResidency, nativeRequest, onDemandHost, singletonContainerName } from '../runtime/config.mjs'
-import { INTERNAL_PRODUCT_HOSTNAME } from '../../../lib/env/hosts-constants.mjs'
+import { INTERNAL_PRODUCT_HOSTNAME } from '@mikka/protocol/host-constants'
 
 const stateKey = 'mikka:eve-host:lifecycle:v1'
 const unavailable = () => Response.json({ ok: false, error: 'coordinatorUnavailable' }, {

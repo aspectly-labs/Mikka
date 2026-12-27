@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { test } from 'node:test'
 import { Pool } from 'pg'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
-import { lockSubagentEvents, readComputerEvents } from './event-log'
+import { lockSubagentEvents } from '@mikka/subagent-events/locking'
+import { readComputerEvents } from './event-log'
 
 const databaseURL = process.env.COMPUTER_TEST_DATABASE_URL ?? process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1' && !databaseURL) throw new Error('Computer event database URL required')

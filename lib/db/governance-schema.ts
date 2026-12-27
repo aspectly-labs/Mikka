@@ -135,14 +135,16 @@ export const organizationAuditExports = pgTable('mikka_organization_audit_export
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [index('mikka_org_audit_exports_org_expiry_idx').on(table.organizationId, table.expiresAt)])
 
-/** Revocation side effects are retried after the workspace transaction commits. */
+/** Revocation and per-seat billing side effects are retried after the workspace transaction commits. */
 export const governanceMemberOutbox = pgTable('mikka_governance_member_outbox', {
   id: uuid('id').primaryKey(),
   workspaceId: uuid('workspaceId').notNull(),
   userId: text('userId').notNull(),
-  operation: text('operation').$type<'suspend' | 'restore'>().notNull(),
+  operation: text('operation').$type<'suspend' | 'restore' | 'seat_sync'>().notNull(),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   deliveredAt: timestamp('deliveredAt', { withTimezone: true }),
+  seatSyncedAt: timestamp('seatSyncedAt', { withTimezone: true }),
+  seatSyncAttemptAt: timestamp('seatSyncAttemptAt', { withTimezone: true }),
 }, table => [index('mikka_governance_member_outbox_pending_idx').on(table.deliveredAt, table.createdAt)])
 
 export type SharingRule = 'allow' | 'approval_required' | 'deny'

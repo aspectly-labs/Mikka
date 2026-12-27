@@ -26,7 +26,9 @@ export const GET = defineRoute<'session', 'pat-scoped', { runId: string; commitS
   ({ request, params }) => {
     const url = new URL(request.url)
     url.searchParams.set('headSha', sha.parse(params.commitSha))
-    return handler(new Request(url, { method: 'GET', headers: request.headers, signal: request.signal }),
-      { params: Promise.resolve({ runId: params.runId }) })
+    return handler({
+      request: new Request(url, { method: 'GET', headers: request.headers, signal: request.signal }),
+      params: { runId: params.runId },
+    })
   },
 )

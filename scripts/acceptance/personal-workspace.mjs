@@ -1,5 +1,4 @@
 import { createHash } from 'node:crypto'
-import pins from '../../packages/daemon/harness/pins.json' with { type: 'json' }
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 export const PERSONAL_MODELS = Object.freeze({ claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' })
@@ -63,6 +62,10 @@ export async function selectAcceptancePersonal(client, { ownerId, workspace }, r
 export async function personalReadiness(client, scope, { harness = 'both', deviceId, agentId } = {}) {
   check(scope?.workspaceKind === 'personal' && scope.ownerId === scope.adminId && UUID.test(scope.workspaceId ?? ''), 'workspace_identity_mismatch')
   check(harness === 'both' || Object.hasOwn(PERSONAL_MODELS, harness), 'options_invalid')
+  // Raw production probes import the shared acceptance client without a
+  // workspace installation. Resolve the daemon pin contract only when the
+  // personal-native readiness path actually needs it.
+  const pins = (await import('@mikka/daemon/harness-pins', { with: { type: 'json' } })).default
   const read = async (operation, code) => {
     try { return { value: await operation() } } catch { return { code: `startup_personal_${code}` } }
   }

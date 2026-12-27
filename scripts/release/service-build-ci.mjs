@@ -4,10 +4,10 @@ import { execFileSync } from 'node:child_process'
 import { appendFile, cp, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { buildEnvironment, command, releaseId, verifyOverlayMain } from '../cloudflare-native-oci.mjs'
-import { childEnvironment, withOverlayKey } from '../cloudflare-ci.mjs'
+import { buildEnvironment, command, releaseId } from '../cloudflare-native-oci.mjs'
+import { checkoutFrontend, childEnvironment, frontendInstall } from '../cloudflare-ci.mjs'
 import { assertInputCoverage, buildContexts, registryImage, releaseManifest, serviceDigest, serviceNames, validateServiceManifest } from './service-builds.mjs'
-import { actionsMikkaRepository, officialMikkaRepository, privateMikkaRepository, publicRepositoryId } from '../cloudflare-source.mjs'
+import { actionsMikkaRepository, officialMikkaRepository, publicRepositoryId } from '../cloudflare-source.mjs'
 import { uiOverlay } from '../../lib/ui-overlay.mjs'
 import { isRebuildDispatcher, rebuildDispatchers, trustedRebuildRun } from './rebuild-provenance.mjs'
 
@@ -259,22 +259,44 @@ async function plan(directory) {
 }
 
 async function install(service, context, directory = root) {
-  if (['api', 'web'].includes(service)) {
-    assert.match(context.overlayCommit ?? '', /^[a-f0-9]{40}$/)
-    await withOverlayKey(process.env, async env => {
-      const overlay = join(root, '.hosted-ui')
-      command('git', ['init', '--quiet', overlay], { env, stage: 'OVERLAY_INIT' })
-      command('git', ['fetch', '--quiet', '--no-tags', 'git@github.com:' + privateMikkaRepository('mikka-hosted-ui') + '.git', context.overlayCommit], { cwd: overlay, env, stage: 'OVERLAY_FETCH' })
-      command('git', ['checkout', '--quiet', '--detach', 'FETCH_HEAD'], { cwd: overlay, env, stage: 'OVERLAY_CHECKOUT' })
-      verifyOverlayMain(overlay, context.overlayCommit, env)
-      verifyServiceOverlay(root, context.overlayCommit)
-    })
-  }
   const env = childEnvironment(process.env, context.sourceCommit, context.overlayCommit)
-  command('corepack', ['pnpm', 'install', '--frozen-lockfile', ...(['task', 'world', 'litellm'].includes(service) ? ['--ignore-scripts'] : [])], { cwd: directory, env, stage: 'SERVICE_INSTALL' })
-  if (['api', 'web'].includes(service)) command('corepack', ['pnpm', '--dir', '.hosted-ui', 'install', '--ignore-workspace', '--prod', '--ignore-scripts', '--frozen-lockfile'], { env, stage: 'OVERLAY_INSTALL' })
-  const local = { api: 'cloudflare/api/ingress', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
+  const pair = service === 'frontend-pair'
+  const frontend = pair || ['api', 'web'].includes(service)
+  if (frontend) {
+    env.MIKKA_UI_OVERLAY_DIR = join(directory, '.hosted-ui')
+    await checkoutFrontend(env)
+    verifyServiceOverlay(directory, context.overlayCommit)
+  }
+  const flags = pair ? ['--ignore-scripts', '--ignore-pnpmfile', '--package-import-method=copy']
+    : ['task', 'world', 'litellm'].includes(service) ? ['--ignore-scripts'] : []
+  command('corepack', ['pnpm', 'install', '--frozen-lockfile', ...flags], { cwd: directory, env, stage: 'SERVICE_INSTALL' })
+  if (frontend) command('corepack', pair ? [...frontendInstall, '--package-import-method=copy'] : frontendInstall,
+    { cwd: directory, env, stage: 'OVERLAY_INSTALL' })
+  const local = { api: 'cloudflare/api/ingress', web: 'cloudflare/web', task: 'cloudflare/task-sandbox', litellm: 'cloudflare/litellm' }[service]
   if (local) command('npm', ['ci', '--ignore-scripts', '--prefix', local], { env, stage: 'WORKER_INSTALL' })
+}
+
+async function verifyPair(path) {
+  const revision = await source()
+  const context = await readJson(path)
+  assert.equal(context.version, 1)
+  assert.equal(context.sourceCommit, revision)
+  assert.equal(context.overlayCommit, process.env.OVERLAY_SHA)
+  const dockerImage = process.env.PROBE_DOCKER_IMAGE
+  assert.match(dockerImage ?? '', /^node:[\w.-]+@sha256:[0-9a-f]{64}$/)
+  const { verifyPairingInWorkspace } = await import('../ci/integration-promotion-probe.mjs')
+  // Never expose the release job's checkout, plan or later manifest writer to the probe.
+  const directory = await mkdtemp(join(process.env.RUNNER_TEMP, 'frontend-pair-'))
+  try {
+    git(['checkout-index', '--all', '--prefix=' + directory + '/'])
+    await install('frontend-pair', context, directory)
+    const result = verifyPairingInWorkspace({
+      integrationDir: directory, sourceCommit: revision, overlaySha: context.overlayCommit, mode: 'release', dockerImage,
+    })
+    assert.equal(result.compatible, true, 'Selected frontend pair failed verification')
+  } finally {
+    await rm(directory, { recursive: true, force: true })
+  }
 }
 
 /** Copy the declared source inputs into an isolated build directory. */
@@ -350,6 +372,8 @@ async function build(service, planFile, directory) {
     run('node', ['scripts/release/hosted-ui.mjs', 'audit', 'apps/frontend/dist/web'], 'WEB_AUDIT')
   }
   if (service === 'api') {
+    const ingressTests = (await readdir(join(root, 'cloudflare/api/ingress'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/api/ingress/' + file)
+    run('node', ['--test', 'cloudflare/api/start.test.mjs', ...ingressTests], 'API_INGRESS_TESTS')
     run('node', ['apps/api/scripts/build.mjs'], 'API')
     run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--build-context', 'release=' + join(root, '.output'),
       '--build-arg', 'MIKKA_BUILD_REVISION=' + revision, '--build-arg', 'MIKKA_UI_OVERLAY_SHA=' + context.overlayCommit,
@@ -364,6 +388,8 @@ async function build(service, planFile, directory) {
     await cp(join(root, 'apps/api/generated/routes.json'), join(directory, 'routes.json'))
     await artifact('routes', 'routes.json')
   } else if (service === 'web') {
+    const webTests = (await readdir(join(root, 'cloudflare/web'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/web/' + file)
+    run('node', ['--test', ...webTests], 'WEB_TESTS')
     const { prepareRelease, gatewayConfig } = await import('../../cloudflare/web/prepare.mjs')
     const prepared = await prepareRelease({ id: release, assets: join(root, 'apps/frontend/dist/web'), api: 'mikka-build-api', cloud: 'mikka-build-cloud', sourceSha: revision, overlaySha: context.overlayCommit }, directory)
     const configFile = join(directory, 'web-config.json')
@@ -404,7 +430,8 @@ async function build(service, planFile, directory) {
     await bundle(directory, 'cloudflare/task-sandbox/wrangler.jsonc', 'workers/task-sandbox.mjs', env)
     await artifact('worker', 'workers/task-sandbox.mjs')
   } else if (service === 'litellm') {
-    run('node', ['--test', 'cloudflare/litellm/worker.test.mjs'], 'LITELLM_WORKER_TESTS')
+    const litellmTests = (await readdir(join(root, 'cloudflare/litellm'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/litellm/' + file)
+    run('node', ['--test', ...litellmTests], 'LITELLM_TESTS')
     run('docker', ['buildx', 'build', '--platform', 'linux/amd64', '--load', '--label', 'org.opencontainers.image.revision=' + revision,
       '--label', 'com.mikka.context=' + input.contextDigest, '-t', tag, 'deploy/litellm'], 'LITELLM_IMAGE')
     run('bash', ['deploy/litellm/offline-check.sh', tag], 'LITELLM_OFFLINE')
@@ -527,8 +554,9 @@ async function qualifyCachedLiteLlm(planDirectory, pull) {
     } finally { await rm(directory, { recursive: true, force: true }) }
     return
   }
-  command('node', ['--test', 'cloudflare/litellm/worker.test.mjs'], { env, stage: 'LITELLM_WORKER_TESTS' })
   command('corepack', ['pnpm', 'install', '--frozen-lockfile', '--ignore-scripts'], { env, stage: 'QUALIFICATION_INSTALL' })
+  const litellmTests = (await readdir(join(root, 'cloudflare/litellm'))).filter(file => file.endsWith('.test.mjs')).map(file => 'cloudflare/litellm/' + file)
+  command('node', ['--test', ...litellmTests], { env, stage: 'LITELLM_TESTS' })
   command('bash', ['deploy/litellm/offline-check.sh', receipt.image], { env, stage: 'LITELLM_OFFLINE' })
   command('bash', ['deploy/litellm/conversion-check.sh', receipt.image], { env, stage: 'LITELLM_PROTOCOLS' })
 }
@@ -537,6 +565,7 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     const [action, ...args] = process.argv.slice(2)
     if (action === 'plan') await plan(...args)
+    else if (action === 'verify-pair') await verifyPair(...args)
     else if (action === 'build') await build(...args)
     else if (action === 'publish') await publish(...args)
     else if (action === 'finish') await finish(...args)

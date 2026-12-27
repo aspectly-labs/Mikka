@@ -117,7 +117,7 @@ test('real PG: computer changes publish committed owner state without heartbeat 
         FOREIGN KEY ("botId","workspaceId","ownerId") REFERENCES bots(id,"workspaceId","ownerId"));
       CREATE TABLE thread_machines ("runId" uuid PRIMARY KEY,"botId" uuid,"ownerId" text,"workspaceId" uuid,"deviceId" uuid,state text,"sandboxId" text,epoch integer);`)
     await database.query(await readFile(new URL('../../drizzle/20261027164510_local_computer_reviews.sql', import.meta.url), 'utf8'))
-    for (const name of ['20261109035020_organization_governance.sql', '20261109035023_enterprise_live_session_authority.sql']) {
+    for (const name of ['20261109035020_organization_governance.sql', '20261206210000_member_outbox_seat_sync_recovery.sql', '20261109035023_enterprise_live_session_authority.sql']) {
       await database.query(await readFile(new URL('../../drizzle/' + name, import.meta.url), 'utf8'))
     }
     await database.query('INSERT INTO mikka_workspaces(id,"userId",kind) VALUES ($1,$2,\'team\'),($3,$2,\'team\')', [actor.workspaceId, actor.userId, other.workspaceId])
@@ -210,6 +210,9 @@ test('real PG: computer changes publish committed owner state without heartbeat 
       const client = await database.connect()
       try { await client.query('BEGIN'); await computerChanged(client, database, botId); await client.query('COMMIT') } finally { client.release() }
       await drain(); assert.equal(received.length, 0)
+      assert.deepEqual(await computerLiveTargets(database, database, { workspaceId: actor.workspaceId }), [{
+        scope: { ownerId: peer.userId, workspaceId: actor.workspaceId }, events: [{ kind: 'computer_state', id: peerBot }],
+      }], 'a workspace-wide notification reaches the remaining member only for their own Bot')
       const otherTarget = await computerLiveTargets(database, database, { ownerId: actor.userId, workspaceId: other.workspaceId })
       assert.equal(otherTarget.length, 1); assert.deepEqual(otherTarget[0].events, [{ kind: 'computer_state', id: otherBot }])
     })

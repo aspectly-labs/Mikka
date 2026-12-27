@@ -30,28 +30,24 @@ const ownsBot = async (userId: string, botId: string) =>
 const inGroup = async (userId: string, conversationId: string) =>
   Boolean((await pool.query(`SELECT 1 FROM conversation_members WHERE "conversationId"=$1::uuid AND "memberType"='user' AND "memberId"=$2 AND "leftAt" IS NULL`, [conversationId, userId])).rowCount)
 
-/** Whether pinning one more chat would pass the limit; a chat already pinned never does. A Coordinator counts while it is pinned by default. */
+/** Only the person's explicit pins consume capacity. */
 async function pinFull(userId: string, chatKey: string): Promise<boolean> {
   const { rows } = await pool.query<{ count: string }>(
-    `SELECT count(*) FROM (SELECT "chatKey" FROM chat_preferences WHERE "userId"=$1 AND pinned AND "chatKey"<>$2
-      UNION SELECT cb."botId"::text FROM coordinator_bots cb WHERE cb."ownerId"=$1 AND cb."botId"::text<>$2
-        AND NOT EXISTS (SELECT 1 FROM chat_preferences p WHERE p."userId"=$1 AND p."chatKey"=cb."botId"::text)) pins`,
-    [userId, chatKey])
+    'SELECT count(*) FROM chat_preferences WHERE "userId"=$1 AND pinned AND "chatKey"<>$2', [userId, chatKey])
   return Number(rows[0]?.count ?? 0) >= MAX_PINNED_CHATS
 }
 
-async function writePreference(userId: string, chatKey: string, change: ChatChange, pinnedDefault: boolean, group = false) {
-  // A first change keeps a chat pinned by default (the Coordinator) unless it is the pin itself.
+async function writePreference(userId: string, chatKey: string, change: ChatChange, group = false) {
   await pool.query(`WITH manual_revision AS (
     INSERT INTO conversation_reads AS r ("userId","conversationId","unreadRevision")
-    SELECT $1,$2,1 WHERE $8::boolean AND $6::boolean
+    SELECT $1,$2,1 WHERE $7::boolean AND $6::boolean
     ON CONFLICT ("userId","conversationId") DO UPDATE SET "unreadRevision"=r."unreadRevision"+1
   ) INSERT INTO chat_preferences ("userId","chatKey",pinned,muted,hidden,"markedUnread")
-    VALUES ($1,$2,COALESCE($3::boolean,$7::boolean),COALESCE($4::boolean,false),COALESCE($5::boolean,false),COALESCE($6::boolean,false))
+    VALUES ($1,$2,COALESCE($3::boolean,false),COALESCE($4::boolean,false),COALESCE($5::boolean,false),COALESCE($6::boolean,false))
     ON CONFLICT ("userId","chatKey") DO UPDATE SET pinned=COALESCE($3::boolean,chat_preferences.pinned), muted=COALESCE($4::boolean,chat_preferences.muted),
       hidden=COALESCE($5::boolean,chat_preferences.hidden), "markedUnread"=COALESCE($6::boolean,chat_preferences."markedUnread"),
       "pinOrder"=CASE WHEN $3::boolean IS FALSE THEN NULL ELSE chat_preferences."pinOrder" END, "updatedAt"=now()`,
-    [userId, chatKey, change.pinned ?? null, change.muted ?? null, change.hidden ?? null, change.markedUnread ?? null, pinnedDefault, group])
+    [userId, chatKey, change.pinned ?? null, change.muted ?? null, change.hidden ?? null, change.markedUnread ?? null, group])
 }
 
 /**
@@ -61,7 +57,7 @@ async function writePreference(userId: string, chatKey: string, change: ChatChan
 export async function setChatPreference(userId: string, botId: string, change: ChatChange): Promise<'ok' | 'notFound' | 'pinLimit'> {
   if (!await ownsBot(userId, botId)) return 'notFound'
   if (change.pinned && await pinFull(userId, botId)) return 'pinLimit'
-  await writePreference(userId, botId, change, await pinnedByDefault(userId, botId))
+  await writePreference(userId, botId, change)
   // The person's other screens (the home list, the bot's page) re-read after this committed write.
   await botChatChanged(pool, userId, botId)
   return 'ok'
@@ -71,7 +67,7 @@ export async function setChatPreference(userId: string, botId: string, change: C
 export async function setGroupPreference(userId: string, conversationId: string, change: Omit<ChatChange, 'muted'>): Promise<'ok' | 'notFound' | 'pinLimit'> {
   if (!await inGroup(userId, conversationId)) return 'notFound'
   if (change.pinned && await pinFull(userId, conversationId)) return 'pinLimit'
-  await writePreference(userId, conversationId, change, false, true)
+  await writePreference(userId, conversationId, change, true)
   await groupListReadChanged(pool, conversationId, userId)
   // An already open transcript must read the new personal revision before
   // it can acknowledge the end. Other members' read positions did not move.
@@ -112,13 +108,4 @@ export async function setChatOrder(userId: string, order: { pinned: string[]; li
     client.release()
   }
   return 'ok'
-}
-
-/**
- * Whether a chat is pinned before the person changes it: the Coordinator is,
- * like any bot they pin, and they can unpin it (Alex: the star is the pin, the
- * same for every bot; the Coordinator is an ordinary bot).
- */
-export async function pinnedByDefault(userId: string, botId: string): Promise<boolean> {
-  return Boolean((await pool.query('SELECT 1 FROM coordinator_bots WHERE "ownerId"=$1 AND "botId"=$2', [userId, botId])).rowCount)
 }

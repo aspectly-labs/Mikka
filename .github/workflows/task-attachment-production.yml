@@ -24,6 +24,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - run: node --test scripts/acceptance/task-attachment-*.test.mjs
 
   roundtrip:
@@ -49,6 +50,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 24
+      - uses: ./.github/actions/zero-install-protocol
       - name: Verify the open issue and current main served live
         id: release
         run: node scripts/acceptance/task-attachment-release.mjs

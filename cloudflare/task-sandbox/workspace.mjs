@@ -1,5 +1,5 @@
 import { DirectoryBackup } from '@cloudflare/sandbox'
-import { TASK_WORKSPACE_PREFIX, TASK_WORKSPACE_SUFFIX } from '../../packages/protocol/src/task-workspace-storage.mjs'
+import { TASK_WORKSPACE_PREFIX, TASK_WORKSPACE_SUFFIX } from '@mikka/protocol/task-workspace-storage'
 
 const path = '/workspace'
 const uuidArchive = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}\.tar\.zst$/

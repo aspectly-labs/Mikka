@@ -1,23 +1,24 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import { Pool } from 'pg'
-import { fillCredential } from '../../../lib/credentials/broker'
-import { verifyAppOidc } from '../../../lib/credentials/oidc'
-import { credentialBody, credentialFailure, privateHeaders } from '../../../lib/credentials/http'
-import { CredentialError } from '../../../lib/credentials/contracts'
-import { credentialRuntimeEnvironment } from '../../../lib/credentials/runtime-identity'
-import { readEnv } from '../../../lib/env/server'
+import { fillCredential } from '@mikka/credential-security/fill'
+import { verifyAppOidc } from './app-oidc'
+import { credentialBody, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
+import { CredentialError } from '@mikka/protocol/credential-contracts'
+import { credentialRuntimeEnvironment } from '@mikka/protocol/credential-identity'
+import { awsKms } from '@mikka/credential-security/kms'
+import { brokerEnv, readBrokerEnv } from './env'
 
-const pool = new Pool({ connectionString: readEnv('MIKKA_DATABASE_URL'), max: 3, connectionTimeoutMillis: 10_000 })
+const pool = new Pool({ connectionString: readBrokerEnv('MIKKA_DATABASE_URL'), max: 3, connectionTimeoutMillis: 10_000 })
 async function fill(request: IncomingMessage, response: ServerResponse, privateTransport: boolean) {
   let result: Response
   try {
     if (request.method !== 'POST') throw new CredentialError('credential_denied', 404)
     if (privateTransport) {
-      if (!credentialRuntimeEnvironment()) throw new CredentialError('credential_denied', 403)
+      if (!credentialRuntimeEnvironment(brokerEnv())) throw new CredentialError('credential_denied', 403)
     } else {
       const token = request.headers.authorization?.match(/^Bearer (\S+)$/)?.[1]
       if (!token) throw new CredentialError('credential_denied', 403)
-      await verifyAppOidc(token)
+      await verifyAppOidc(token, readBrokerEnv('VERCEL_ENV'))
     }
     const chunks: Buffer[] = []; let size = 0
     for await (const chunk of request) {
@@ -30,7 +31,7 @@ async function fill(request: IncomingMessage, response: ServerResponse, privateT
     try { input = await credentialBody(new Request('https://broker.invalid/api/fill', { method: 'POST', headers: { 'content-type': String(request.headers['content-type'] ?? '') }, body })) }
     finally { body.fill(0); for (const chunk of chunks) chunk.fill(0) }
     if (!input || typeof input !== 'object' || Object.keys(input).join() !== 'lease' || typeof (input as { lease?: unknown }).lease !== 'string') throw new CredentialError('credential_denied', 404)
-    result = Response.json(await fillCredential(pool, (input as { lease: string }).lease), { headers: privateHeaders })
+    result = Response.json(await fillCredential(pool, (input as { lease: string }).lease, { kms: awsKms('broker', brokerEnv()) }), { headers: privateHeaders })
   } catch (error) { result = credentialFailure(error) }
   response.writeHead(result.status, Object.fromEntries(result.headers)); response.end(await result.text())
 }

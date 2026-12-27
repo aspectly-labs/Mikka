@@ -5,7 +5,7 @@ import { chmod, mkdtemp, readFile, readlink, rm, stat, symlink, writeFile } from
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { recordTaskArchiveBase, restoreTaskArchive, verifyTaskArchive, writeTaskArchive } from '../src/task-workspace-archive.mjs'
+import { recordTaskArchiveBase, restoreTaskArchive, verifyTaskArchive, writeTaskArchive } from '@mikka/protocol/node-task-workspace-archive'
 
 test('portable checkout restores tracked edits and deletions, binary untracked files, modes and Git status', { skip: process.platform !== 'linux' }, async t => {
   const temp = await mkdtemp(join(tmpdir(), 'mikka-portable-worktree-'))

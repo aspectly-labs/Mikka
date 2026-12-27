@@ -3,7 +3,7 @@ import { createServer } from 'node:http'
 import { once } from 'node:events'
 import test from 'node:test'
 import { trace } from '@opentelemetry/api'
-import { databaseSignals, operationalAlertAssessment, internalSink, notifyAlerts, requestAlertAssessment, requestOutcomes, requestSlis, WINDOW_MS } from './monitor.mjs'
+import { databaseSignals, operationalAlertAssessment, internalSink, notifyAlerts, recordProbeFailure, requestAlertAssessment, requestOutcomes, requestSlis, WINDOW_MS } from './monitor.mjs'
 import { withRequestLog } from '../../lib/request-log.ts'
 
 const now = Date.parse('2026-10-31T12:00:00Z')
@@ -172,4 +172,36 @@ test('database health and each SLO denominator determine which alert recoveries 
   const recovered = operationalAlertAssessment({ requests: {}, database: { databaseAvailable: 1, dispatchTotal: 1, dispatchStarted: 1 } })
   assert.ok(recovered.assessed.includes('dispatch-start'))
   assert.deepEqual(recovered.alerts, [])
+})
+
+test('recordProbeFailure extracts closed codes from cause chains and enforces closed stage allowlist', t => {
+  const logged = [], privateMarker = 'private-stage-or-cause-secret'
+  t.mock.method(console, 'error', (...values) => logged.push(values))
+
+  const wrappedLock = new Error(privateMarker, { cause: Object.assign(new Error(privateMarker), { code: '55P03' }) })
+  const nestedTable = new Error(privateMarker, { cause: new Error(privateMarker, { cause: { code: '42P01' } }) })
+  const conflict = new Error(privateMarker, { cause: Object.assign(new Error('opsMonitorStateConflict'), { code: 'opsMonitorStateConflict' }) })
+  const unknownOuter = { code: 'XX999', cause: { code: '42703' } }
+  const circular = {}
+  circular.cause = circular
+  const hostileCause = Object.defineProperty({}, 'cause', { get() { throw new Error(privateMarker) } })
+
+  recordProbeFailure(wrappedLock, 'read_state')
+  recordProbeFailure(nestedTable, 'persist')
+  recordProbeFailure(conflict, 'persist')
+  recordProbeFailure(unknownOuter, 'read_state')
+  recordProbeFailure(circular, 'persist')
+  recordProbeFailure(hostileCause, 'read_state')
+  recordProbeFailure({ code: '42501' }, privateMarker)
+
+  assert.deepEqual(logged, [
+    ['[ops] database probe failed', { stage: 'read_state', code: '55P03' }],
+    ['[ops] database probe failed', { stage: 'persist', code: '42P01' }],
+    ['[ops] database probe failed', { stage: 'persist', code: 'opsMonitorStateConflict' }],
+    ['[ops] database probe failed', { stage: 'read_state', code: 'unknown' }],
+    ['[ops] database probe failed', { stage: 'persist', code: 'unknown' }],
+    ['[ops] database probe failed', { stage: 'read_state', code: 'unknown' }],
+    ['[ops] database probe failed', { stage: 'unknown', code: '42501' }],
+  ])
+  assert.ok(!JSON.stringify(logged).includes(privateMarker))
 })

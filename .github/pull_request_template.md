@@ -1,6 +1,8 @@
 ## What and why
 
-<!-- One or two sentences. Link MIK-xx / #nn. -->
+<!-- One or two sentences. Link MIK-xx / #nn.
+PR sizing (docs/engineering/HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline):
+- Prefer a 200-600 line cohesive vertical slice (size/M) with real production caller wiring + tests; no standalone unwired single-file PRs (`knip` blocks 0-reference orphans). -->
 
 ## UI changes
 

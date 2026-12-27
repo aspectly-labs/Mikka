@@ -41,10 +41,53 @@ import a from './a'
 export { b } from './b'
 const c = await import('./c')
 const d = require('./d')
+function hoisted() { return lateRequire('./before-declaration') }
+const localRequire = createRequire(import.meta.url)
+const lateRequire = createRequire(import.meta.url)
+const e = localRequire('./e')
+const f = createRequire(import.meta.url)('./f')
 `)
   assert.deepEqual(found.map(item => [item.spec, item.kind]), [
-    ['./a', 'import'], ['./b', 'export'], ['./c', 'dynamic-import'], ['./d', 'require'],
+    ['./a', 'import'], ['./b', 'export'], ['./c', 'dynamic-import'], ['./d', 'require'], ['./before-declaration', 'require'], ['./e', 'require'], ['./f', 'require'],
   ])
+})
+
+test('createRequire relative resolution follows only a proven local factory base', () => {
+  const found = importSpecifiers('apps/desktop/scripts/install.mjs', `
+const localFactory = createRequire(new URL('../package.json', import.meta.url))
+const local = localFactory('./package.json')
+const externalFactory = createRequire(require.resolve('electron/package.json'))
+const external = externalFactory('./package.json')
+const directoryFactory = createRequire(new URL('./fixtures/', import.meta.url))
+const insideDirectory = directoryFactory('./asset.json')
+`)
+  assert.equal(found.find(item => item.spec === './package.json' && item.baseFile !== null)?.baseFile, 'apps/desktop/package.json')
+  assert.equal(found.filter(item => item.spec === './package.json').at(-1)?.baseFile, null)
+  assert.equal(found.find(item => item.spec === './asset.json')?.baseFile, 'apps/desktop/scripts/fixtures/')
+})
+
+test('a createRequire alias cannot hide a cross-package require boundary violation', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/src/index.ts', `
+import { createRequire } from 'node:module'
+const packageRequire = createRequire(import.meta.url)
+const hidden = packageRequire('../../shared/src/public')
+export const consumerValue = hidden
+`)
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/relative-package-boundary' && finding.spec === '../../shared/src/public'))
+})
+
+test('a directory-rooted createRequire alias cannot hide a cross-package require boundary violation', t => {
+  const f = fixture(t)
+  f.write('packages/consumer/src/index.ts', `
+import { createRequire } from 'node:module'
+const fixtureRequire = createRequire(new URL('./fixture-root/', import.meta.url))
+const hidden = fixtureRequire('../../../shared/src/public')
+export const consumerValue = hidden
+`)
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/relative-package-boundary' && finding.spec === '../../../shared/src/public'))
 })
 
 test('a legal exported package import with a declared workspace dependency passes', t => {
@@ -66,6 +109,36 @@ test('a package import cannot bypass or miss the owning package exports map', t 
   f.write('packages/consumer/src/index.ts', "import { hidden } from '@test/shared/internal'\n")
   const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/undeclared-package-export' && finding.spec === '@test/shared/internal'))
+})
+
+test('public package export targets must stay inside the owner and resolve even when nothing imports them yet', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    exports: {
+      '.': './src/index.ts',
+      './missing': './src/missing.ts',
+      './escape': './../consumer/src/index.ts',
+      './absolute': '/tmp/shared.ts',
+      './bare': 'src/index.ts',
+    },
+  }))
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-missing' && finding.key === './missing'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-escapes-package' && finding.key === './escape'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-escapes-package' && finding.key === './absolute'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-invalid' && finding.key === './bare'))
+})
+
+test('string shorthand package exports are validated as public visibility targets', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({ name: '@test/shared', private: true, exports: './src/missing.ts' }))
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/export-target-missing' && finding.key === '.'))
+
+  f.write('packages/shared/src/missing.ts', 'export const shorthand = 1\n')
+  const repaired = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.equal(repaired.findings.filter(finding => finding.rule === 'architecture/export-target-missing').length, 0)
 })
 
 test('relative and alias imports cannot bypass package public interfaces, and the ratchet is shrink-only', t => {
@@ -92,6 +165,87 @@ test('shared packages cannot reverse-depend on root application implementation',
   f.write('packages/shared/src/public.ts', "import { rootValue } from '../../../lib/root-implementation'\nexport const sharedValue = rootValue\n")
   const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] })
   assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === '<root>'))
+})
+
+test('shared packages cannot depend on application or deployment units even through public exports', t => {
+  const f = fixture(t)
+  f.write('cloudflare/worker/package.json', JSON.stringify({
+    name: '@test/worker', private: true,
+    exports: { '.': './index.mjs' },
+  }))
+  f.write('cloudflare/worker/index.mjs', 'export const workerValue = 1\n')
+  f.write('apps/web/package.json', JSON.stringify({
+    name: '@test/web-app', private: true,
+    exports: { '.': './src/index.ts' },
+  }))
+  f.write('apps/web/src/index.ts', 'export const webValue = 1\n')
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    dependencies: { '@test/worker': 'workspace:*', '@test/web-app': 'workspace:*' },
+    exports: { '.': './src/index.ts', './public': './src/public.ts' },
+  }))
+  f.write('packages/shared/src/public.ts', "import { workerValue } from '@test/worker'\nimport { webValue } from '@test/web-app'\nexport const sharedValue = workerValue + webValue\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === 'cloudflare/worker'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === 'apps/web'))
+})
+
+test('deployment units cannot launder cross-unit or application dependencies through package exports', t => {
+  const f = fixture(t)
+  f.write('cloudflare/worker/package.json', JSON.stringify({
+    name: '@test/worker', private: true,
+    dependencies: { '@test/other-worker': 'workspace:*', '@test/web-app': 'workspace:*', '@test/shared': 'workspace:*' },
+    exports: { '.': './index.mjs' },
+  }))
+  f.write('cloudflare/other-worker/package.json', JSON.stringify({
+    name: '@test/other-worker', private: true,
+    exports: { '.': './index.mjs' },
+  }))
+  f.write('cloudflare/other-worker/index.mjs', 'export const otherValue = 1\n')
+  f.write('apps/web/package.json', JSON.stringify({
+    name: '@test/web-app', private: true,
+    exports: { '.': './src/index.ts' },
+  }))
+  f.write('apps/web/src/index.ts', 'export const webValue = 1\n')
+  f.write('cloudflare/worker/index.mjs', "import { otherValue } from '@test/other-worker'\nimport { webValue } from '@test/web-app'\nimport { sharedValue } from '@test/shared/public'\nexport const workerValue = otherValue + webValue + sharedValue\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === 'cloudflare/other-worker'))
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === 'apps/web'))
+  assert.equal(result.findings.filter(finding => finding.target === 'packages/shared').length, 0)
+})
+
+test('shared packages cannot hide monolith dependencies behind the root package name', t => {
+  const f = fixture(t)
+  f.write('packages/shared/package.json', JSON.stringify({
+    name: '@test/shared', private: true,
+    dependencies: { 'root-app': 'workspace:*' },
+    exports: { '.': './src/index.ts', './public': './src/public.ts' },
+  }))
+  f.write('lib/internal.ts', 'export const appValue = 1\n')
+  f.write('packages/shared/src/public.ts', "import { appValue } from 'root-app/lib/internal'\nexport const sharedValue = appValue\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  assert.ok(result.findings.some(finding => finding.rule === 'architecture/forbidden-dependency-direction' && finding.target === '<root>' && finding.spec === 'root-app/lib/internal'))
+})
+
+test('a package export of a worker entrypoint is a deployment boundary, not shared code', t => {
+  const f = fixture(t)
+  f.write('packages/eve-world/package.json', JSON.stringify({
+    name: '@test/eve-world', private: true,
+    exports: { '.': './src/node-world.mjs', './worker': './src/authority.mjs' },
+  }))
+  f.write('packages/eve-world/wrangler.jsonc', '{\n  // worker deployment entrypoint\n  "name": "eve-world", // inline comments are valid JSONC\n  "main": "src/authority.mjs",\n}\n')
+  f.write('packages/eve-world/src/node-world.mjs', 'export const nodeWorld = {}\n')
+  f.write('packages/eve-world/src/authority.mjs', 'export const authority = {}\n')
+  f.write('cloudflare/worker/package.json', JSON.stringify({
+    name: '@test/worker', private: true,
+    dependencies: { '@test/eve-world': 'workspace:*' },
+    exports: { '.': './index.mjs' },
+  }))
+  f.write('cloudflare/worker/index.mjs', "import { authority } from '@test/eve-world/worker'\nimport { nodeWorld } from '@test/eve-world'\nexport const workerValue = [authority, nodeWorld]\n")
+  const result = auditArchitectureBoundaries(f.root, { relativePackageBoundary: [], forbiddenDependencyDirection: [], cyclicPackageEdges: [] }, { targetBaseline: undefined })
+  const direction = result.findings.filter(finding => finding.rule === 'architecture/forbidden-dependency-direction')
+  assert.ok(direction.some(finding => finding.spec === '@test/eve-world/worker'))
+  assert.equal(direction.some(finding => finding.spec === '@test/eve-world'), false)
 })
 
 test('browser application source cannot import Node server builtins', t => {

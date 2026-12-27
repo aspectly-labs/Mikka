@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm'
 import yaml from 'js-yaml'
 import { select, diffRange, emit, desktopClosure, desktopEntryFiles, desktopRunPaths, desktopWorkspaceRoots, DESKTOP_VIRTUAL_INPUT, DESKTOP_PATH } from './select.mjs'
 import { buildGraph, dbId, sourceId, strictCommand } from './graph.mjs'
+import { resolveSelectedUnits } from './run-units.mjs'
 import { selectScripts, shardScripts } from '../run-db-tests.mjs'
 
 const change = (file, extra = {}) => ({file, status:'M', mode:'100644', oldMode:'100644', ...extra})
@@ -48,7 +49,7 @@ test('approved-write policy, provider and UI regressions have one selected prima
   for (const [input, proof] of [
     ['lib/operations/write-feature.ts', 'lib/operations/write-feature.test.ts'],
     ['lib/operations/policy-authorization.ts', 'lib/operations/policy-authorization.test.ts'],
-    ['lib/operations/write-client.ts', 'lib/operations/write-client.test.ts'],
+    ['lib/operations/write-view.ts', 'lib/operations/write-view.test.ts'],
   ]) {
     const result = await pick(input)
     const owners = result.units.filter(unit =>
@@ -66,6 +67,13 @@ test('web client edits select their consumers without server DB or Docker', asyn
   assert.deepEqual(result.db_suites, [])
   assert(result.source)
 })
+test('desktop SQL diagnostic changes select the action-read regression through its package export', async () => {
+  assert(plan.graph.dependencies[sourceId('tests/action-read-egress.db.test.ts')]?.some(edge => edge.target === sourceId('apps/desktop/test/db-query-diagnostics.cjs')))
+  const result = await pick('apps/desktop/test/db-query-diagnostics.cjs')
+  assert(result.db_suites.includes('test:activity-actor-db'))
+  assert(result.affected.includes(dbId('test:activity-actor-db')))
+})
+
 test('daemon is selected through its package dependency and protocol expands globally', async () => {
   const result = await pick('packages/daemon/src/adapters/codex.ts')
   assert.equal(result.full, false)
@@ -186,17 +194,42 @@ test('docs retain the fast tier but inventory is built before that decision', as
   assert.equal(r.db_suites.length, 0)
   assert(plan.db.files.length > 70)
 })
+
+test('desktop RPC contract documentation still selects Source checks for the approval gate', async () => {
+  const result = await pick('docs/architecture/desktop-rpc-contracts.md')
+  assert.equal(result.docs_only, false)
+  assert.equal(result.source, true)
+  assert.equal(result.full, false)
+  assert.deepEqual(result.db_suites, [])
+})
+
 test('fork PRs, main and merge queue use full immutable SHA ranges; other events full', () => {
   assert.deepEqual(diffRange({GITHUB_EVENT_NAME:'pull_request'}, {pull_request:{base:{sha:'base'},head:{sha:'fork'}}}), ['base','fork'])
   assert.deepEqual(diffRange({GITHUB_EVENT_NAME:'push',GITHUB_REF:'refs/heads/main'}, {before:'before',after:'after'}), ['before','after'])
   assert.deepEqual(diffRange({GITHUB_EVENT_NAME:'merge_group'}, {merge_group:{base_sha:'base',head_sha:'merge'}}), ['base','merge'])
   for (const name of ['schedule','workflow_dispatch','unknown']) assert.deepEqual(diffRange({GITHUB_EVENT_NAME:name}, {}), [])
 })
+test('full runs use every current task even when the trusted base lists removed units', () => {
+  const workflow = yaml.load(readFileSync('.github/workflows/ci-selection.yml', 'utf8'))
+  const expression = workflow.on.workflow_call.outputs.units.value.slice(3, -2)
+  const units = JSON.stringify(['ci-core-7', 'ci-retired'])
+  const selection = full => runInNewContext(expression, { jobs: { select: { outputs: { full, units } } } })
+  const CI_UNITS = selection('true')
+  const core = ['1/3', '2/3', '3/3'].flatMap(CI_UNIT_SHARD => resolveSelectedUnits('core', { CI_UNITS, CI_UNIT_SHARD }).names)
+  const integration = resolveSelectedUnits('integration', { CI_UNITS }).names
+  assert.deepEqual([...core, ...integration].sort(), Object.keys(plan.tasks).map(key => 'ci-' + key).sort())
+  assert.equal(selection('false'), units)
+  assert.throws(() => resolveSelectedUnits('core', { CI_UNITS: selection('false') }), /invalidUnitSelection/)
+})
 test('selected DB suites remain a nonempty subset and dynamic shards are exhaustive', () => {
   for (const selection of ['[]','null','["unknown"]','["test:a","test:a"]']) assert.throws(()=>selectScripts(['test:a'],selection))
   const scripts = selectScripts(plan.db.scripts, JSON.stringify(plan.db.scripts.slice(0,2)))
   assert.equal(shardScripts(scripts,'1/1').length,2)
   assert.throws(()=>shardScripts(scripts,'3/3'))
+})
+test('full DB inventory scales to 6 balanced shards', async () => {
+  const full = await select(plan, [], { force: true })
+  assert.deepEqual(full.db_matrix, { shard: ['1/8', '2/8', '3/8', '4/8', '5/8', '6/8', '7/8', '8/8'] })
 })
 test('shared aliases and glob imports become graph edges rather than missed test inputs', () => {
   assert(Object.values(plan.graph.dependencies).some(edges=>edges.some(e=>e.target.startsWith('source:packages/protocol/'))))
@@ -356,7 +389,7 @@ test('desktop paths route CI to desktop.yml; web-only and docs-only changes do n
       assert.equal(await routed([file]), false, file)
       assert.equal(await routed([file], 'merge_group'), false, file)
     }
-    // The page a build without the official UI compiles, reached through the plugin's virtual `mikka:application`.
+    // The headless page enters the public build through index.html.
     for (const event of ['pull_request', 'merge_group']) assert.equal(await routed(['apps/frontend/src/headless.ts'], event), true, event)
     // A global input no longer selects Desktop on a pull request; the merge group still runs it.
     for (const file of ['scripts/ci/select.mjs', '.github/workflows/ui-policy.yml', 'pnpm-lock.yaml', 'package.json']) {
@@ -371,7 +404,7 @@ test('on a pull request Desktop follows its Nx closure, its workflow, and lockfi
   const pr = (files, options = {}) => select(plan, files.map(file => typeof file === 'string' ? change(file) : file), { event: 'pull_request', ...options })
   const closure = desktopClosure(plan)
   assert.ok(closure.has('packages/protocol/src/index.ts'))
-  assert.ok(!closure.has('apps/frontend/src/headless.ts'), 'the graph does not see the virtual import; DESKTOP_VIRTUAL_INPUT does')
+  assert.ok(!closure.has('apps/frontend/src/headless.ts'), 'the graph does not see the HTML entry; DESKTOP_VIRTUAL_INPUT does')
   // A shared module Desktop imports, found through the graph rather than a path list.
   const shared = [...closure].find(file => file.startsWith('lib/') && !file.includes('.test.'))
   assert.ok(shared, 'Desktop imports at least one lib module')
@@ -433,10 +466,11 @@ test('every file the application plugin and Vite config read by name is a Deskto
     const literals = [...text.matchAll(/resolve\((frontend|repository|renderer|actionDirectory), '([^'$`]+)'\)/g)].map(([, base, path]) =>
       ({ frontend: 'apps/frontend/', repository: '', renderer: 'apps/desktop/src/renderer/', actionDirectory: 'app/actions/' })[base] + path)
       .filter(path => !/^(?:\.\.|public$|apps\/desktop\/dist$|dist)/.test(path) && /\.[a-z]+$/.test(path))
-    if (source.endsWith('application-plugin.mjs')) assert.ok(literals.includes('apps/frontend/src/headless.ts'), 'the plugin names the headless entry')
+    if (source.endsWith('application-plugin.mjs')) assert.ok(literals.includes('apps/desktop/src/offline.html'), 'the plugin embeds the desktop offline page')
     for (const path of literals) assert.ok(covered(path), `${source} reads ${path}`)
   }
-  for (const file of ['apps/frontend/index.html', 'app/actions/billing.ts', 'lib/desktop-rpc/registry.ts']) {
+  assert.match(readFileSync('apps/frontend/index.html', 'utf8'), /<script type="module" src="\/src\/headless\.ts">/)
+  for (const file of ['apps/frontend/index.html', 'apps/desktop/src/offline.html', 'app/actions/billing.ts', 'lib/desktop-rpc/registry.ts']) {
     for (const event of ['pull_request', 'merge_group']) assert.equal((await select(plan, [change(file)], { event })).desktop, true, `${file} on ${event}`)
   }
 })

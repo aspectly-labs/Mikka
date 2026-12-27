@@ -69,12 +69,28 @@ export async function triageInbox(userId: string, botId: string, signal = new Ab
  */
 export async function wakeCoordinator(userId: string, signal?: AbortSignal): Promise<void> {
   try {
-    // Resolving the Coordinator first moves any of its chat still stored the old way onto its personal Coordinator.
-    // A person with no workspace to resolve has no Coordinator turn to start; their bots still wake.
-    await coordinatorBot(userId, null).catch(() => undefined)
     await releaseAttention(userId)
-    for (const botId of await wakingChats(userId)) {
+    let chats = await wakingChats(userId)
+    if (chats.includes(null)) {
+      // Only unassigned legacy work needs the original personal Bot. A wake for
+      // an already-addressed team Bot must not create a personal Bot or Environment.
+      let backfilled = false
+      try {
+        await coordinatorBot(userId, null)
+        backfilled = true
+      } catch (error) {
+        // Legacy null-bot personal backfill failure must not prevent waking already-addressed team bots.
+        // Name and code only: messages can carry chat or database content.
+        console.error('Failed to backfill legacy personal Coordinator bot', {
+          name: error instanceof Error ? error.name : typeof error,
+          code: (error as { code?: unknown } | null)?.code,
+        })
+      }
+      if (backfilled) chats = await wakingChats(userId)
+    }
+    for (const botId of chats) {
       if (signal?.aborted) break
+      if (!botId) continue
       if (await coordinatorEnabled(userId, botId)) await wakeChat({ userId, botId }, signal)
     }
   } catch (error) {
@@ -119,11 +135,18 @@ export async function retryCoordinatorWakes(deadline = Date.now()+45_000) {
   const counts = {due:0,started:0,deferred:0,failed:0,exhausted:0,interrupted:0}
   const scopes = (await pool.query<{userId:string;botId:string}>(COORDINATOR_WAKE_SCOPES_SQL)).rows
   counts.due = scopes.length
-  for (const scope of scopes) {
+  for (const [index, scope] of scopes.entries()) {
     if (Date.now()>=deadline || !await coordinatorEnabled(scope.userId,scope.botId)) {counts.deferred++;continue}
     const remaining = deadline - Date.now()
     if (remaining <= 0) {counts.deferred++;continue}
-    try { counts[await wakeChat(scope, AbortSignal.timeout(Math.min(remaining, 2_147_483_647)), deadline)]++ } catch {counts.failed++}
+    const signal = AbortSignal.timeout(Math.min(remaining, 2_147_483_647))
+    try { counts[await wakeChat(scope, signal, deadline)]++ } catch {counts.failed++}
+    // The timeout signal is authoritative: it can fire in the same wall-clock
+    // millisecond before Date.now() reaches the epoch deadline.
+    if (signal.aborted) {
+      counts.deferred += scopes.length - index - 1
+      break
+    }
   }
   return counts
 }

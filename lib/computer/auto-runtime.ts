@@ -1,7 +1,9 @@
+import { readDefaultBot } from '@/lib/tenant-data/bot-ownership'
 import 'server-only'
-import { createHash, randomUUID } from 'node:crypto'
+import { stableIdentity } from '@/lib/stable-identity'
 import type { Pool } from 'pg'
-import { botListChanged } from '../live/lists'
+import { causeFields } from '@mikka/protocol/coded-error'
+import { DEFAULT_BOT_SHAPE } from '../bot-shapes'
 
 type Actor = { userId: string; workspaceId: string }
 export type BotCloudRuntime = { botId: string; harness: 'codex' | 'claude_code'; agentId: string }
@@ -14,33 +16,14 @@ export const botRuntimeProvisioner = {
   },
 }
 
-/** The owner's Coordinator in this workspace: an ordinary bot row (glossary:
- * the Coordinator is a bot), named in coordinator_bots and created on first
- * use. Its cloud runtime is its own, so a Coordinator run never borrows
- * another bot's (#727). A bot the person already named "Coordinator" keeps
- * its name; this one takes the next free one. */
+/** Route to an active Bot in this workspace. Seed a normal Bot on first use only;
+ * a display name, including "Coordinator", never grants access or overrides history. */
 export async function ensureCoordinatorBot(pool: Pool, actor: Actor) {
-  const find = async (query: Pick<Pool, 'query'>) => (await query.query<{ botId: string }>(
-    'SELECT "botId" FROM coordinator_bots WHERE "ownerId"=$1 AND "workspaceId"=$2', [actor.userId, actor.workspaceId])).rows[0]?.botId
-  const found = await find(pool)
-  if (found) return found
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`coordinator-bot:${actor.userId}:${actor.workspaceId}`])
-    let botId = await find(client)
-    if (!botId) {
-      const taken = new Set((await client.query<{ name: string }>(`SELECT lower(name) AS name FROM bots WHERE "ownerId"=$1 AND "workspaceId"=$2 AND lower(name) LIKE 'coordinator%'`, [actor.userId, actor.workspaceId])).rows.map(row => row.name))
-      let name = 'Coordinator'
-      for (let n = 2; taken.has(name.toLowerCase()); n++) name = `Coordinator ${n}`
-      botId = randomUUID()
-      await client.query('INSERT INTO bots (id,"workspaceId","ownerId",name) VALUES ($1,$2,$3,$4)', [botId, actor.workspaceId, actor.userId, name])
-      await client.query('INSERT INTO coordinator_bots ("ownerId","workspaceId","botId") VALUES ($1,$2,$3)', [actor.userId, actor.workspaceId, botId])
-      await botListChanged(client, botId)
-    }
-    await client.query('COMMIT')
-    return botId
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+  const found = (await readDefaultBot(pool, actor)).rows[0]
+  if (found) return found.botId
+  const { createOwnedBot } = await import('../bot-create')
+  const bot = await createOwnedBot({ ownerId: actor.userId, workspaceId: actor.workspaceId }, { name: 'Coordinator', shape: DEFAULT_BOT_SHAPE }, { seed: true })
+  return bot.id
 }
 
 async function findRuntime(pool: Pool, actor: Actor, botId: string, harness: string) {
@@ -61,8 +44,7 @@ async function bindOwnSubscription(pool: Pool, actor: Actor, runtime: BotCloudRu
   if (!/^[A-Za-z0-9._:-]{1,128}$/.test(model)) return
   const route = runtime.harness === 'codex' ? 'codex_cli' : 'claude_code_cli'
   const provider = runtime.harness === 'codex' ? 'codex' : 'claude'
-  const hash = createHash('sha256').update(JSON.stringify(['auto-runtime-binding', actor.userId, runtime.agentId, route])).digest('hex')
-  const id = `${hash.slice(0, 8)}-${hash.slice(8, 12)}-4${hash.slice(13, 16)}-8${hash.slice(17, 20)}-${hash.slice(20, 32)}`
+  const { id } = stableIdentity(JSON.stringify(['auto-runtime-binding', actor.userId, runtime.agentId, route]))
   await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
     SELECT $1,$2,$3,$4,c.id,c.epoch,$5,$6 FROM byos_connections c
     WHERE c."ownerId"=$2 AND c.provider=$7 AND c.state='connected' AND c.paused=false
@@ -78,7 +60,11 @@ export async function ensureBotCloudRuntime(pool: Pool, actor: Actor, botId: str
   if (!['auto', 'codex', 'claude_code'].includes(target.harness)) return null
   let runtime = await findRuntime(pool, actor, botId, target.harness)
   if (!runtime) {
-    try { await provisioner.provision(pool, actor, botId) } catch { return null }
+    try { await provisioner.provision(pool, actor, botId) }
+    catch (error) {
+      console.warn('[auto-runtime] bot runtime provision failed', { causes: causeFields(error) })
+      return null
+    }
     runtime = await findRuntime(pool, actor, botId, target.harness)
     if (!runtime) return null
   }

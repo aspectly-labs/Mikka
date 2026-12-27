@@ -4,7 +4,7 @@ import { SearchProviderError, type SearchOptions, type SearchProvider } from './
 import { abortable, assertPublicWebUrl, webUrlSchema, type ResolveHost } from './url-policy'
 
 const ENDPOINT = 'https://api.firecrawl.dev/v2/'
-export const FIRECRAWL_TIMEOUT_MS = 8000
+const FIRECRAWL_TIMEOUT_MS = 8000
 const MAX_RESPONSE_BYTES = 512_000
 const searchBody = z.object({ success: z.literal(true), data: z.object({ web: z.array(z.object({
   url: z.string(), title: z.string().optional(), description: z.string().optional(),
@@ -60,9 +60,9 @@ export function createFirecrawlProvider(fetchImpl: typeof fetch = fetch, options
       }), combined)
     } catch (error) {
       signal?.throwIfAborted()
-      if (timeout.aborted) throw Object.assign(new SearchProviderError('timeout', 'Firecrawl timed out'), { cause: error })
+      if (timeout.aborted) throw new SearchProviderError('timeout', 'Firecrawl timed out', { cause: error })
       if (error instanceof SearchProviderError) throw error
-      throw new SearchProviderError('error', 'Invalid Firecrawl response')
+      throw new SearchProviderError('error', 'Invalid Firecrawl response', { cause: error })
     }
   }
   return {

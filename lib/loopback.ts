@@ -1,4 +1,4 @@
-import { LOOPBACK_HOSTS as LOOPBACK_HOST_LIST, LOOPBACK_IPV4 } from './env/hosts-constants.mjs'
+import { LOOPBACK_HOSTS as LOOPBACK_HOST_LIST, LOOPBACK_IPV4 } from '@mikka/protocol/host-constants'
 
 const LOOPBACK_HOSTS = new Set<string>(LOOPBACK_HOST_LIST)
 

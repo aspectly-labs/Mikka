@@ -7,23 +7,23 @@ import { withTaskWorkspace } from '@/lib/task-workspace'
 import { enqueueWorkspaceAudit } from '@/lib/audit/delivery'
 import { requireWorkspace } from '@/lib/workspace-access'
 import { readGovernanceLease } from './lease'
-import { requireGovernanceFeature } from './entitlements'
+import { lockWorkspaceEntitlements } from './entitlements'
 import { GovernanceError } from './errors'
 import { csvCell } from './policy'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { enterprisePrincipal, type EnterpriseReader } from '@/lib/enterprise/principal'
 import { threadCostsPending } from '@/lib/settings/device-activity-contract'
 import { BYOK_WEB_SEARCH_USAGE_LABEL } from '@/lib/search/types'
+import { readGovernanceUsageCategories } from '@/lib/billing/usage-categories-query'
 
 /**
  * Every dimension this report can answer by. `day` and `model` are always
  * present in a row; `member`, `repository` and `environment` subdivide on top
  * of them, which keeps each row a dated point a chart can plot.
  */
-export const USAGE_GROUP_BY = ['day', 'model', 'member', 'repository', 'environment'] as const
-export type UsageGroupBy = (typeof USAGE_GROUP_BY)[number]
+const USAGE_GROUP_BY = ['day', 'model', 'member', 'repository', 'environment'] as const
 /** The optional subdivisions. Anything else in USAGE_GROUP_BY is always there. */
-export const USAGE_SUBDIVISIONS = ['member', 'repository', 'environment'] as const
+const USAGE_SUBDIVISIONS = ['member', 'repository', 'environment'] as const
 export type UsageSubdivision = (typeof USAGE_SUBDIVISIONS)[number]
 
 export type UsageRow = {
@@ -61,7 +61,7 @@ export function usageRange(input: { from?: string | null; to?: string | null }, 
 }
 
 /** Unknown is not zero: an omitted subdivision keeps the response exactly as it was. */
-export function usageSubdivision(input: string | null | undefined): UsageSubdivision | null {
+function usageSubdivision(input: string | null | undefined): UsageSubdivision | null {
   if (input === null || input === undefined || input === '') return null
   const match = USAGE_SUBDIVISIONS.find(value => value === input)
   if (!match) throw new GovernanceError('invalid_request')
@@ -130,11 +130,12 @@ export async function readWorkspaceUsage(workspaceId: string, reader: string | E
       rows = rawRows.map(row => ({ ...row, environmentName: row.environmentId ? names.get(row.environmentId) ?? null : null }))
     }
     const { rows: runs } = await tx.query<{ status: string; count: number }>('select status,count(*)::int as count from agent_runs where "workspaceId"=$1 and "createdAt">=$2 and "createdAt"<$3 group by status order by status', [workspaceId, from, to])
+    const categories = await readGovernanceUsageCategories(tx, { workspaceId, from, to })
     // availableGroupBy tells a new client what this report can be asked for without
     // reading the source, so the dimensions added here are discoverable rather than
     // sitting unused because nobody knew to pass a parameter.
     return { from: from.toISOString(), toExclusive: to.toISOString(), currency: 'USD', costUnit: 'microUSD',
-      groupBy: subdivision, availableGroupBy: [...USAGE_GROUP_BY], hosted: rows, runs, threadCosts: threadCostsPending }
+      groupBy: subdivision, availableGroupBy: [...USAGE_GROUP_BY], hosted: rows, categories, runs, threadCosts: threadCostsPending }
   }))
 }
 
@@ -161,7 +162,8 @@ export async function exportWorkspaceUsage(workspaceId: string, reader: string |
   const csv = [columns.map(csvCell).join(','), ...usage.hosted.map(row => columns.map(key => csvCell(row[key])).join(','))].join('\r\n') + '\r\n'
   await workspaceDb.transaction(async tx => {
     const { membership } = await requireWorkspace(tx, workspaceId, userId, true, typeof reader === 'string' ? undefined : reader[enterprisePrincipal])
-    await requireGovernanceFeature(tx, workspaceId, 'usageExport')
+    const { entitlements } = await lockWorkspaceEntitlements(tx, workspaceId)
+    if (!entitlements.usageExport) throw new GovernanceError('feature_unavailable')
     await enqueueWorkspaceAudit(tx, { workspaceId, actor: { type: 'user', id: userId, name: membership.name }, action: 'audit.exported', target: { type: 'usage' }, metadata: { count: usage.hosted.length, digest: createHash('sha256').update(csv).digest('hex') } })
   })
   return csv

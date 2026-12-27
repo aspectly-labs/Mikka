@@ -1,7 +1,7 @@
 import { z } from 'zod'
 import { bindingSchema } from '../factory/contract'
 
-export const skillEvaluationCommandSchema = z.discriminatedUnion('action', [
+const skillEvaluationCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('freeze_benchmark'), sourceRunId: z.uuid() }).strict(),
   z.object({ action: z.literal('dispatch_training'), instanceId: z.uuid() }).strict(),
   z.object({ action: z.literal('begin_evaluation'), instanceId: z.uuid(), proposalId: z.uuid(), candidateVersionId: z.uuid() }).strict(),

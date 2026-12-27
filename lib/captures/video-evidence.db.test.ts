@@ -10,7 +10,7 @@ import test from 'node:test'
 import { promisify } from 'node:util'
 import { CAPTURE_MAX_BYTES } from '@mikka/protocol/capture'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
-import { processCaptureVideo } from '../../packages/daemon/src/agents/capture-video.mjs'
+import { processCaptureVideo } from '@mikka/daemon/capture-video'
 
 const databaseUrl = process.env.E2E_DATABASE_URL
 const eligible = databaseUrl && isE2eTarget(databaseUrl) && databaseUrl === process.env.DATABASE_URL && databaseUrl === process.env.MIKKA_DATABASE_URL

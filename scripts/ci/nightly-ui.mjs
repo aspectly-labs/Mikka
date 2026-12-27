@@ -7,8 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { artifactFor, checkedRun, github, readArtifactMembers, repository } from '../release/pipeline-inputs.mjs'
 import { checkedServiceCache } from '../release/service-build-ci.mjs'
 import { validateReleaseManifest } from '../release/service-builds.mjs'
-import { assertNoSourceMaps } from '../release/hosted-ui.mjs'
-import { rendererActionContract } from '../../lib/renderer-actions.mjs'
+import { assertNoSourceMaps } from '@mikka/protocol/release-artifact-hygiene'
+import { rendererActionContract } from '@mikka/protocol/renderer-actions'
 
 const producer = '.github/workflows/cloudflare-api-image.yml'
 const hash = bytes => 'sha256:' + createHash('sha256').update(bytes).digest('hex')

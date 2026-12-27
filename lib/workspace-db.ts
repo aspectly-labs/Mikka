@@ -7,6 +7,7 @@ import { workspaceDatabaseURL } from '@/lib/db/config'
 import { sampleClient } from '@/lib/db/egress-sample'
 import { samplePoolTransport } from '@/lib/db/transport-sample'
 import { manageDatabasePool } from '@/lib/db/pool-lifecycle'
+import { DEFAULT_POOL_LIMITS } from '@/lib/db/execution-deadline'
 import { COMMIT_EXECUTOR, observePoolCommits } from '@/lib/db/commit-effects'
 import { currentTransactionBoundary } from '@/lib/db/transaction-boundary'
 import { isProductionEnv, readEnv, runtimeEnv } from '@/lib/env'
@@ -16,8 +17,8 @@ const globalDb = globalThis as unknown as { workspacePool?: Pool }
 const connectionString = workspaceDatabaseURL(runtimeEnv())
 const isPreview = readEnv('VERCEL_ENV') === 'preview'
 const pool = isPreview
-  ? new Pool({ connectionString, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 20000 })
-  : globalDb.workspacePool ?? new Pool({ connectionString, max: 5, connectionTimeoutMillis: 10000, idleTimeoutMillis: 20000 })
+  ? new Pool({ connectionString, ...DEFAULT_POOL_LIMITS })
+  : globalDb.workspacePool ?? new Pool({ connectionString, ...DEFAULT_POOL_LIMITS })
 manageDatabasePool(pool)
 observePoolCommits(pool)
 if (!isProductionEnv() && !isPreview) globalDb.workspacePool = pool

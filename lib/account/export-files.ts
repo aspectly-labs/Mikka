@@ -4,9 +4,6 @@ import type { Pool } from 'pg'
 import { getArtifactObjectStream } from '@/lib/artifacts/storage'
 import { readAccountExportFileState, scopedAccountExportFileRows, type ExportAuthorization } from '@/lib/tenant-data/export-readers'
 import type { TenantScope } from '@/lib/tenant-scope'
-import { ACCOUNT_EXPORT_PAGE_SIZE } from './export-page'
-
-export { ACCOUNT_EXPORT_PAGE_SIZE }
 
 type FileKind = 'artifact' | 'capture' | 'checkpoint' | 'attachment'
 export interface ExportFile {
@@ -103,7 +100,11 @@ export async function* streamExportFiles(scope: TenantScope, database: Pool, opt
       yield encoder.encode(sha256 ? '"}' : `","sha256":"${checksum}"}`)
       exported++; bytes += seen
     } finally {
-      if (!ended) await reader.cancel().catch(() => {})
+      if (!ended) {
+        await reader.cancel().catch(() => {
+          // boundary-fallback: preserve primary stream or authorization error if upstream reader cancel also rejects
+        })
+      }
       reader.releaseLock()
     }
   }

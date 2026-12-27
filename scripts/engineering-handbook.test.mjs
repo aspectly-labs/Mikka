@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
+import { validateCompatLifecycleLedger } from './compat-lifecycle-ledger.mjs'
+import { CROSS_REPO_PREFIXES } from './rule-as-code-audit.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const HANDBOOK_PATH = 'docs/engineering/HANDBOOK.md'
@@ -15,7 +17,6 @@ const REQUIRED_TEMPLATES = [
   'docs/engineering/templates/coe-postmortem.md',
 ]
 
-const CROSS_REPO_PREFIXES = ['mikka-hosted-ui/', 'mikka-cloud/']
 const LOCAL_DIR_PREFIXES = new Set([
   '.agents',
   '.claude',
@@ -34,10 +35,10 @@ const LOCAL_DIR_PREFIXES = new Set([
   'scripts',
   'tests',
 ])
-const LOCAL_ROOT_FILES = new Set(['AGENTS.md', 'CONTRIBUTING.md', 'package.json', 'ui-policy.json'])
+const LOCAL_ROOT_FILES = new Set(['AGENTS.md', 'CONTRIBUTING.md', 'package.json'])
 
-// A successor is a record in this folder, or a UI-only record in the private hosted repository
-// (UI decisions moved there on 2026-11-27; only the link's shape can be checked here).
+// Historical ADRs preserve their original UI-only successor URLs.
+// Check the archived link format without requiring a live repository.
 const HOSTED_DECISIONS_URL = 'https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/'
 const CANONICAL_ADR_STATUS_RE =
   /^(?:-\s+)?(?:\*\*Status:\*\*|Status:)\s*(Accepted\b|Superseded(?:\s+in\s+part)?\s+by\s+\[[^\]]+\]\(((?:https:\/\/github\.com\/aspectly-labs\/mikka-hosted-ui\/blob\/main\/docs\/design\/decisions\/)?[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+\.md)\))/
@@ -450,6 +451,63 @@ test('auditEngineeringHandbook rejects missing ADR Status headers, broken supers
   }
 })
 
+test('R4 compatibility-shim lifecycle ledger passes on repository and rejects invalid/missing fields', () => {
+  const live = validateCompatLifecycleLedger(REPO_ROOT)
+  assert.deepEqual(live.errors, [], `compat-lifecycle-ledger.json errors:\n${live.errors.join('\n')}`)
+  assert.ok(live.count >= 1, 'compat-lifecycle-ledger.json must track active transitional shims')
+
+  const dir = mkdtempSync(join(tmpdir(), 'mikka-compat-ledger-'))
+  try {
+    mkdirSync(join(dir, 'lib'), { recursive: true })
+    writeFileSync(join(dir, 'lib/shim.ts'), 'export const shim = true\n')
+    writeFileSync(
+      join(dir, 'ledger.json'),
+      JSON.stringify({
+        version: 1,
+        shims: [
+          {
+            id: 'Bad_ID',
+            path: 'lib/missing.ts',
+            owner: '',
+            reason: 'x',
+            retireCondition: '',
+            verifyDeleteBy: '2026-02-30',
+            canonicalReplacement: '',
+          },
+          {
+            id: 'dup-id',
+            path: 'lib/shim.ts',
+            owner: '#4066',
+            reason: 'Valid reason for first entry',
+            retireCondition: 'All callers migrated',
+            verifyDeleteBy: '2027-03-01',
+            canonicalReplacement: 'Canonical module',
+          },
+          {
+            id: 'dup-id',
+            path: 'lib/shim.ts',
+            owner: '#4066',
+            reason: 'Duplicate entry',
+            retireCondition: 'All callers migrated',
+            verifyDeleteBy: '2027-03-01',
+            canonicalReplacement: 'Canonical module',
+          },
+        ],
+      }),
+    )
+    const bad = validateCompatLifecycleLedger(dir, 'ledger.json')
+    assert.ok(bad.errors.some(e => e.includes('"id" must be a non-empty kebab-case string')))
+    assert.ok(bad.errors.some(e => e.includes('does not exist on disk')))
+    assert.ok(bad.errors.some(e => e.includes('"owner" must be a non-empty string')))
+    assert.ok(bad.errors.some(e => e.includes('"retireCondition" must be a non-empty string')))
+    assert.ok(bad.errors.some(e => e.includes('"verifyDeleteBy" must be a valid YYYY-MM-DD ISO date')))
+    assert.ok(bad.errors.some(e => e.includes('duplicate shim id "dup-id"')))
+    assert.ok(bad.errors.some(e => e.includes('duplicate shim path "lib/shim.ts"')))
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
 test('Architecture evolution policy (R1–R8), graded compatibility matrix, and 6-question exit plan stay intact', () => {
   const handbook = readFileSync(resolve(REPO_ROOT, HANDBOOK_PATH), 'utf8')
   const agents = readFileSync(resolve(REPO_ROOT, 'AGENTS.md'), 'utf8')
@@ -489,4 +547,44 @@ test('Architecture evolution policy (R1–R8), graded compatibility matrix, and 
     prTemplate.includes('docs/engineering/HANDBOOK.md#architecture-evolution-policy-r1r8'),
     '.github/pull_request_template.md must reference HANDBOOK.md#architecture-evolution-policy-r1r8',
   )
+})
+
+test('PR sizing and CI auto-cancel discipline stay documented and wired', () => {
+  const handbook = readFileSync(resolve(REPO_ROOT, HANDBOOK_PATH), 'utf8')
+  const agents = readFileSync(resolve(REPO_ROOT, 'AGENTS.md'), 'utf8')
+  const prTemplate = readFileSync(resolve(REPO_ROOT, '.github/pull_request_template.md'), 'utf8')
+
+  assert.match(handbook, /^### PR sizing and CI auto-cancel discipline$/m)
+  assert.ok(handbook.includes('200–600'), 'HANDBOOK.md must specify the 200–600 line vertical-slice sweet spot')
+  assert.ok(handbook.includes('.github/workflows/cancel-on-pr-close.yml'), 'HANDBOOK.md must reference cancel-on-pr-close.yml')
+  assert.ok(handbook.includes('scripts/ci/pr-size-policy.mjs'), 'HANDBOOK.md must reference pr-size-policy.mjs')
+  assert.ok(
+    agents.includes('docs/engineering/HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline'),
+    'AGENTS.md must link to HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline',
+  )
+  assert.ok(
+    prTemplate.includes('docs/engineering/HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline'),
+    '.github/pull_request_template.md must reference HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline',
+  )
+})
+
+test('Agent architecture governance (L1/L2/L4) reuse index, decision table, 4-stage isolation, and L4 gate stay intact', () => {
+  const handbook = readFileSync(resolve(REPO_ROOT, HANDBOOK_PATH), 'utf8')
+  const agents = readFileSync(resolve(REPO_ROOT, 'AGENTS.md'), 'utf8')
+  const codeowners = readFileSync(resolve(REPO_ROOT, '.github/CODEOWNERS'), 'utf8')
+
+  assert.match(handbook, /^### Agent architecture governance \(L1\/L2\/L4\)$/m)
+  assert.ok(handbook.includes('Adopt / Reuse Over Hand-Rolling'), 'HANDBOOK.md must codify Adopt / Reuse Over Hand-Rolling')
+  assert.ok(handbook.includes('Anti-legacy ossification'), 'HANDBOOK.md must include anti-legacy ossification rule')
+  assert.ok(handbook.includes('scripts/ci/architecture-approval-gate.mjs'), 'HANDBOOK.md must reference architecture-approval-gate.mjs')
+  assert.ok(handbook.includes('specify integration status'), 'HANDBOOK.md must document manifest-based Spec Kit upgrades')
+  assert.ok(
+    agents.includes('docs/engineering/HANDBOOK.md#agent-architecture-governance-l1l2l4'),
+    'AGENTS.md must link to HANDBOOK.md#agent-architecture-governance-l1l2l4',
+  )
+  assert.ok(agents.includes('### Canonical Reuse & Stack Index'), 'AGENTS.md must embed the always-resident reuse index')
+  assert.ok(agents.includes('Architecture Approval Gate'), 'AGENTS.md must define the Architecture Approval Gate tier')
+  assert.ok(agents.includes('4-stage permission isolation'), 'AGENTS.md must define 4-stage permission isolation')
+  assert.ok(codeowners.includes('/scripts/ci/'), '.github/CODEOWNERS must protect /scripts/ci/')
+  assert.ok(codeowners.includes('/.specify/'), '.github/CODEOWNERS must protect /.specify/')
 })

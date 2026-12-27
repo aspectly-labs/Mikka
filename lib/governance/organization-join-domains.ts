@@ -11,6 +11,7 @@ import { requireEnterpriseOrganization } from '@/lib/enterprise/access'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { workspaceDb } from '@/lib/workspace-db'
 import { enqueueOrganizationAudit } from './audit'
+import { enqueueOrganizationSeatSync } from './member-outbox'
 import { GovernanceError } from './errors'
 import { assertOrganizationAccountWritable } from './organization-ownership'
 import { requireOrganizationAdmin } from './organizations'
@@ -156,6 +157,7 @@ export async function joinOrganizationByDomain(organizationId: string, user: Acc
     if (member) return { organizationId, joined: true, role: member.role, added: false }
     await tx.insert(organizationMembers).values({ organizationId, userId: user.id, name: account.name, email: account.email, role: 'member' })
     await enqueueOrganizationAudit(tx, { organizationId, actorId: user.id, action: 'organization.member_joined_by_domain', targetId: allowed.id, metadata: { role: 'member' } })
+    await enqueueOrganizationSeatSync(tx, organizationId, user.id)
     return { organizationId, joined: true, role: 'member' as const, added: true }
   }).then(async ({ added, ...result }) => {
     if (added) {

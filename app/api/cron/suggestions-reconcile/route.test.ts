@@ -15,7 +15,10 @@ import type { ReconcileResult } from '@/lib/suggestions/reconcile'
 
 const originalSecret = process.env.CRON_SECRET
 const secret = 'source-only-cron-test-secret'
-const result = (): ReconcileResult => ({ people: 2, read: { gmail: 3 }, failed: {}, reconnect: {}, deferred: 1, linear: { deliveries: 4, notifications: 2 }, github: { configured: true, scanned: 30, failed: 27, redelivered: 25, errors: 0 } })
+const completedGitHub = { configured: true, scanned: 30, failed: 27, redelivered: 25, errors: 0 }
+const partialGitHub = { ...completedGitHub, redelivered: 24, errors: 1 }
+const unconfiguredGitHub = { configured: false, scanned: 0, failed: 0, redelivered: 0, errors: 0 }
+const result = (): ReconcileResult => ({ people: 2, read: { gmail: 3 }, failed: {}, reconnect: {}, deferred: 1, linear: { deliveries: 4, notifications: 2 }, github: { ...completedGitHub } })
 const reconcile = mock.fn(async (_options: { deadline: number }) => result())
 mock.module(new URL('../../../../lib/suggestions/reconcile.ts', import.meta.url).href, { namedExports: { reconcileSuggestions: reconcile } })
 const sweepResult = () => ({ enabled: true, scopes: 2, observed: 3, failed: 0, deferred: 0 })
@@ -137,7 +140,7 @@ test('an authorized call preserves all nested counts and gives reconciliation a 
 test('an unconfigured GitHub backfill reports 503 with the complete result', async () => {
   process.env.CRON_SECRET = secret
   const summary = result()
-  summary.github!.configured = false
+  summary.github = unconfiguredGitHub
   reconcile.mock.mockImplementation(async () => summary)
   const response = await GET(request())
   assert.equal(response.status, 503)
@@ -148,7 +151,7 @@ test('GitHub errors and caught source failures report 502 with the complete resu
   process.env.CRON_SECRET = secret
   for (const source of ['github-response', 'github-thrown', 'linear', 'composio', 'gmail']) {
     const summary = result()
-    if (source === 'github-response') summary.github!.errors = 1
+    if (source === 'github-response') summary.github = partialGitHub
     else if (source === 'github-thrown') { summary.github = null; summary.failed.github = 1 }
     else summary.failed[source] = 1
     reconcile.mock.mockImplementation(async () => summary)
@@ -277,6 +280,7 @@ const outcomeAttributes = (attributes: Record<string, unknown>) =>
 type DiagnosticCase = {
   name: string
   suggestions?: ReconcileResult
+  deferred?: boolean
   suggestionsThrows?: boolean
   factory?: ReturnType<typeof sweepResult>
   factoryThrows?: boolean
@@ -295,12 +299,20 @@ const successfulDiagnostics = {
   github_configured: true, github_errors: 0, factory_settlement: 'fulfilled',
   factory_enabled: true, factory_failed: 0, other_source_failed: false,
 }
+const deferredScan = { ...result(), github: { configured: true, scanned: 5_000, complete: false } } as const
+const progressDiagnostics = {
+  result: 'deferred', suggestions_settlement: 'fulfilled', suggestions_failed: false,
+  github_configured: true, factory_settlement: 'fulfilled', factory_enabled: true, factory_failed: 0, other_source_failed: false,
+}
 const diagnostics: DiagnosticCase[] = [
   { name: 'successful work', status: 200, expected: successfulDiagnostics },
+  { name: 'GitHub scan in progress', suggestions: deferredScan, deferred: true, status: 202, expected: progressDiagnostics },
+  { name: 'GitHub progress cannot mask a Factory failure', suggestions: deferredScan, deferred: true,
+    factory: { ...sweepResult(), failed: 1 }, status: 502, expected: { ...progressDiagnostics, result: 'failed', factory_failed: 1 } },
   { name: 'no due work', suggestions: { ...result(), people: 0, read: {}, deferred: 0, github: { configured: true, scanned: 0, failed: 0, redelivered: 0, errors: 0 } }, factory: { enabled: true, scopes: 0, observed: 0, failed: 0, deferred: 0 }, status: 200, expected: successfulDiagnostics },
-  { name: 'unconfigured GitHub', suggestions: { ...result(), github: { ...result().github!, configured: false } }, status: 503, expected: { ...successfulDiagnostics, result: 'unconfigured', github_configured: false } },
+  { name: 'unconfigured GitHub', suggestions: { ...result(), github: unconfiguredGitHub }, status: 503, expected: { ...successfulDiagnostics, result: 'unconfigured', github_configured: false } },
   { name: 'missing GitHub result', suggestions: { ...result(), github: null }, status: 503, expected: { result: 'unconfigured', suggestions_settlement: 'fulfilled', suggestions_failed: false, other_source_failed: false, factory_settlement: 'fulfilled', factory_enabled: true, factory_failed: 0 } },
-  { name: 'GitHub partial delivery', suggestions: { ...result(), github: { ...result().github!, errors: 1 } }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', github_errors: 1 } },
+  { name: 'GitHub partial delivery', suggestions: { ...result(), github: partialGitHub }, status: 502, expected: { ...successfulDiagnostics, result: 'failed', github_errors: 1 } },
   ...(['github', 'composio', 'gmail', 'notion'] as const).map(source => ({
     name: `${source} failure bucket`, suggestions: { ...result(), failed: { [source]: 2 } }, status: 502,
     expected: { ...successfulDiagnostics, result: 'failed', suggestions_failed: true, [`failed_${source}`]: 2 },
@@ -348,7 +360,7 @@ for (const item of diagnostics) test(`cron outcome OTLP: ${item.name}`, async ()
       ...(item.suggestionsThrows ? {} : summary),
       factoryMonitor: item.factoryThrows ? { enabled: true, scopes: 0, observed: 0, failed: 1, deferred: 0 } : factory,
       officialGitHubRelay: item.relayThrows ? { enabled: true, claimed: 0, delivered: 0, failed: 1, deferred: 0, expired: 0, purged: 0 } : officialGitHubRelay,
-      outcome: { suggestions: item.suggestionsThrows ? 'failed' : 'ok', factoryMonitor: item.factoryThrows ? 'failed' : 'ok', officialGitHubRelay: item.relayThrows ? 'failed' : 'ok' },
+      outcome: { suggestions: item.suggestionsThrows ? 'failed' : item.deferred ? 'deferred' : 'ok', factoryMonitor: item.factoryThrows ? 'failed' : 'ok', officialGitHubRelay: item.relayThrows ? 'failed' : 'ok' },
     })
     await Promise.all(disposed)
     await provider!.forceFlush()
@@ -419,7 +431,7 @@ test('cron outcome: unavailable tracing leaves the same business response', asyn
 
 test('cron outcome: a throwing observer preserves the response, budgets and work counts', async () => {
   process.env.CRON_SECRET = secret
-  const summary = { ...result(), github: { ...result().github!, errors: 1 } }
+  const summary = { ...result(), github: partialGitHub }
   let diagnosticWrites = 0, targetSpanId = ''
   let restore = () => {}
   reconcile.mock.mockImplementation(async () => {

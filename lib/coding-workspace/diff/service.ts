@@ -10,7 +10,7 @@ import { secretMaskerFor } from '../../secrets/runtime'
 import { resolveRunWorktree } from '../identity'
 import { requestWorkspaceRead, workspaceResultMaskPolicy } from '../requests'
 import { resolveReviewScope, withReviewTransaction, type ReviewActor, type ReviewScope } from './authority'
-import { latestDiffSnapshot, manifestRevision, readDiffSnapshot, readDiffFilePage, readStoredDiffFile, retainDiffFilePatch, retainDiffSnapshot } from './store'
+import { manifestRevision, readDiffSnapshot, readDiffFilePage, readStoredDiffFile, retainDiffFilePatch, retainDiffSnapshot } from './store'
 import type { GitHubPullSummary, ObservedPullState } from './github-state'
 
 export interface ExternalDiffProvider {
@@ -163,4 +163,3 @@ export async function diffFile(deps: DiffDependencies, actor: ReviewActor, runId
     }, { signal })
 }
 
-export { latestDiffSnapshot }

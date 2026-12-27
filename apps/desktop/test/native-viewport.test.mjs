@@ -4,9 +4,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { selectParityWorkspace } from './parity-page-ready.mjs'
 import { launchElectron } from './electron-launch.mjs'
 import { assertNativeViewport, assertViewportPng, setNativeViewport } from './native-viewport.mjs'
-import { selectWorkspaceMenuItem } from './parity-page-ready.mjs'
 
 // `sharp` is the product's own dependency; it used to be reached through the
 // Next install, which no longer exists.
@@ -39,7 +39,7 @@ test('real Electron keeps exact layout, edge interaction and unscaled pixels whe
   } finally { await application?.close(); await rm(profile, { recursive: true, force: true }) }
 })
 
-test('real Electron waits for a same-URL workspace document before reading the renderer', async () => {
+test('real Electron preserves the viewport over a same-URL document replacement', async () => {
   const profile = await mkdtemp(join(tmpdir(), 'mikka-workspace-document-'))
   let application
   try {
@@ -50,9 +50,10 @@ test('real Electron waits for a same-URL workspace document before reading the r
     await setNativeViewport(application, page, viewport)
     const before = await page.evaluate(() => performance.timeOrigin)
     let selected = false
-    const selection = selectWorkspaceMenuItem(page, page.getByRole('menuitemradio', { name: 'Switch workspace' })).then(() => { selected = true })
+    const selection = page.waitForEvent('domcontentloaded').then(() => { selected = true })
+    await page.locator('#workspace').click()
     // Observe the click while withholding completion of the asynchronous
-    // switch. The URL and all old DOM controls remain visible, as in the app.
+    // reload. The URL and all old DOM controls remain visible.
     await page.waitForFunction(() => document.documentElement.dataset.switchRequested === 'true')
     await page.waitForURL(page.url(), { waitUntil: 'domcontentloaded' })
     assert.equal(selected, false, 'the old same-URL wait must not satisfy the new document gate')
@@ -64,9 +65,9 @@ test('real Electron waits for a same-URL workspace document before reading the r
     assert.equal(await oldRead, true, 'a read issued in the old document loses its context on the real reload')
     assert.notEqual(await page.evaluate(() => performance.timeOrigin), before)
     await assertNativeViewport(page, viewport)
-    await page.locator('#workspace').evaluate(item => item.setAttribute('aria-checked', 'true'))
     const current = await page.evaluate(() => performance.timeOrigin)
-    await selectWorkspaceMenuItem(page, page.getByRole('menuitemradio', { name: 'Switch workspace' }))
+    await selectParityWorkspace(page, { workspaceName: 'Fixture' })
+    assert.equal(await page.evaluate(() => document.documentElement.dataset.switchRequested), 'true')
     assert.equal(await page.evaluate(() => performance.timeOrigin), current, 'an already-current choice does not require another document')
   } finally { await application?.close(); await rm(profile, { recursive: true, force: true }) }
 })

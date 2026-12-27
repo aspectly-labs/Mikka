@@ -2,10 +2,10 @@
 // Uses TypeScript AST imports plus package.json exports; string matching alone is
 // deliberately not enough for aliases, re-exports, dynamic imports and require().
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import ts from 'typescript'
+import { importSpecifiers, requireBaseDirectory } from './import-specifiers.mjs'
 
 export const ARCHITECTURE_BASELINE_PATH = 'scripts/architecture-boundary-baseline.json'
 export const architectureBoundaryMessage = 'Cross-package source must flow through the owning package manifest exports and declared dependencies. Do not bypass a package public interface with relative paths or aliases; extract a shared contract or use the exported API instead.'
@@ -15,7 +15,14 @@ const GENERATED_OR_FIXTURE = /(?:^|\/)(?:node_modules|\.next|dist|out|build|cove
 const DEPENDENCY_FIELDS = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
 const ROOT_IMPLEMENTATION = /^(?:app|apps|lib|scripts|tests)\//
 
-const scriptKind = file => file.endsWith('.tsx') ? ts.ScriptKind.TSX : file.endsWith('.jsx') ? ts.ScriptKind.JSX : file.endsWith('.js') || file.endsWith('.mjs') || file.endsWith('.cjs') ? ts.ScriptKind.JS : ts.ScriptKind.TS
+function ownershipZone(root, targetPath = null, deploymentEntrypoints = new Set()) {
+  if (targetPath && deploymentEntrypoints.has(targetPath)) return 'deployment-unit'
+  if (!root || root === '<root>') return 'application-core'
+  if (root.startsWith('packages/')) return 'shared-package'
+  if (root.startsWith('apps/')) return 'application-unit'
+  if (/^(?:cloudflare|services)\//.test(root)) return 'deployment-unit'
+  return 'application-core'
+}
 
 export function gitFiles(root = process.cwd(), patterns = []) {
   return execFileSync('git', ['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...patterns], {
@@ -53,27 +60,87 @@ export function ownerFor(file, packages) {
   return packages.find(pkg => file === pkg.root || file.startsWith(`${pkg.root}/`)) ?? null
 }
 
-export function importSpecifiers(file, source) {
-  const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest, true, scriptKind(file))
-  const found = []
-  const add = (node, spec, kind, typeOnly = false) => found.push({
-    spec, kind, typeOnly,
-    line: source.slice(0, node.getStart(tree)).split('\n').length,
-    column: node.getStart(tree) - source.lastIndexOf('\n', node.getStart(tree)),
-  })
-  function visit(node) {
-    if ((ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-      add(node.moduleSpecifier, node.moduleSpecifier.text, ts.isImportDeclaration(node) ? 'import' : 'export', ts.isImportDeclaration(node) ? !!node.importClause?.isTypeOnly : !!node.isTypeOnly)
+function stripJsoncComments(text) {
+  let result = ''
+  let quote = null
+  let escaped = false
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if (quote) {
+      result += char
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = null
+      continue
     }
-    if (ts.isCallExpression(node) && node.arguments[0] && ts.isStringLiteralLike(node.arguments[0])) {
-      if (node.expression.kind === ts.SyntaxKind.ImportKeyword) add(node.arguments[0], node.arguments[0].text, 'dynamic-import', false)
-      if (node.expression.getText(tree) === 'require') add(node.arguments[0], node.arguments[0].text, 'require', false)
+    if (char === '"' || char === "'") {
+      quote = char
+      result += char
+      continue
     }
-    ts.forEachChild(node, visit)
+    if (char === '/' && text[index + 1] === '/') {
+      while (index < text.length && text[index] !== '\n') index += 1
+      if (index < text.length) result += '\n'
+      continue
+    }
+    if (char === '/' && text[index + 1] === '*') {
+      index += 2
+      while (index < text.length && !(text[index] === '*' && text[index + 1] === '/')) {
+        if (text[index] === '\n') result += '\n'
+        index += 1
+      }
+      index += 1
+      continue
+    }
+    result += char
   }
-  visit(tree)
-  return found
+  return result
 }
+
+function stripJsoncTrailingCommas(text) {
+  let result = ''
+  let quote = null
+  let escaped = false
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index]
+    if (quote) {
+      result += char
+      if (escaped) escaped = false
+      else if (char === '\\') escaped = true
+      else if (char === quote) quote = null
+      continue
+    }
+    if (char === '"' || char === "'") {
+      quote = char
+      result += char
+      continue
+    }
+    if (char === ',') {
+      let next = index + 1
+      while (/\s/.test(text[next] ?? '')) next += 1
+      if (text[next] === '}' || text[next] === ']') continue
+    }
+    result += char
+  }
+  return result
+}
+
+function parseJsonc(text) {
+  return JSON.parse(stripJsoncTrailingCommas(stripJsoncComments(text)))
+}
+
+function deploymentEntrypointPaths(root, packages) {
+  const paths = new Set()
+  for (const pkg of packages) {
+    const configPath = posix.join(pkg.root, 'wrangler.jsonc')
+    if (!existsSync(resolve(root, configPath))) continue
+    const config = parseJsonc(readFileSync(resolve(root, configPath), 'utf8'))
+    if (typeof config.main === 'string') paths.add(posix.normalize(posix.join(pkg.root, config.main)))
+  }
+  return paths
+}
+
+export { importSpecifiers }
 
 function exportTarget(value, typeOnly = false) {
   if (typeof value === 'string') return value
@@ -86,6 +153,12 @@ function exportTarget(value, typeOnly = false) {
     }
   }
   return null
+}
+
+function exportEntries(exports) {
+  if (typeof exports === 'string') return [['.', exports]]
+  if (!exports || typeof exports !== 'object') return []
+  return Object.entries(exports)
 }
 
 function wildcardMatch(pattern, subpath) {
@@ -108,7 +181,7 @@ export function resolvePackageExport(pkg, spec, { typeOnly = false } = {}) {
     }
     return { subpath, error: 'package has no exports map' }
   }
-  for (const [key, value] of Object.entries(pkg.manifest.exports)) {
+  for (const [key, value] of exportEntries(pkg.manifest.exports)) {
     if (!wildcardMatch(key, subpath)) continue
     const raw = exportTarget(value, typeOnly)
     if (!raw) return { subpath, error: `export ${key} has no string target` }
@@ -116,6 +189,56 @@ export function resolvePackageExport(pkg, spec, { typeOnly = false } = {}) {
     return { subpath, target, targetPath: posix.normalize(posix.join(pkg.root, target)) }
   }
   return { subpath, error: 'subpath is not declared in package exports' }
+}
+
+function exportTargetStrings(value, found = []) {
+  if (typeof value === 'string') found.push(value)
+  else if (Array.isArray(value)) for (const item of value) exportTargetStrings(item, found)
+  else if (value && typeof value === 'object') for (const item of Object.values(value)) exportTargetStrings(item, found)
+  return found
+}
+
+function manifestLine(root, manifestPath, key) {
+  const source = readFileSync(resolve(root, manifestPath), 'utf8')
+  const index = source.indexOf(JSON.stringify(key))
+  return index < 0 ? 1 : source.slice(0, index).split('\n').length
+}
+
+function exportTargetPath(pkg, target) {
+  return posix.normalize(posix.join(pkg.root, target.replaceAll('*', '__wildcard__')))
+}
+
+/** Package exports are the monorepo's visibility boundary, so every concrete
+ * public target must stay inside its owning package and resolve to a real file. */
+export function packageExportSurfaceFindings(root, packages) {
+  const findings = []
+  for (const pkg of packages) {
+    if (!pkg.manifestPath || !pkg.manifest.exports) continue
+    for (const [key, value] of exportEntries(pkg.manifest.exports)) {
+      for (const target of exportTargetStrings(value)) {
+        const line = manifestLine(root, pkg.manifestPath, key)
+        if (posix.isAbsolute(target)) {
+          findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: 'package export target must be package-relative, not absolute' })
+          continue
+        }
+        if (!target.startsWith('./')) {
+          findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: 'package export target must be a valid relative target starting with ./' })
+          continue
+        }
+        const targetPath = exportTargetPath(pkg, target)
+        if (targetPath !== pkg.root && !targetPath.startsWith(`${pkg.root}/`)) {
+          findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: 'package export target escapes the owning package boundary' })
+          continue
+        }
+        if (target.includes('*')) continue
+        const exactPath = posix.normalize(posix.join(pkg.root, target))
+        let isFile = false
+        try { isFile = statSync(resolve(root, exactPath)).isFile() } catch { isFile = false }
+        if (!isFile) findings.push({ file: pkg.manifestPath, line, column: 1, package: pkg.name, key, target, reason: `package export target missing or not a file: ${target}` })
+      }
+    }
+  }
+  return findings
 }
 
 function declaredDependency(pkg, name) {
@@ -132,11 +255,14 @@ function edgeKey(edge) {
 
 export function analyzeArchitectureBoundaries(root = process.cwd()) {
   const packages = discoverPackages(root)
-  const byName = new Map(packages.map(pkg => [pkg.name, pkg]))
-  const packageNames = [...byName.keys()].sort((a, b) => b.length - a.length)
   const rootManifest = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'))
   const rootOwner = { name: rootManifest.name ?? '<root>', manifest: rootManifest, manifestPath: 'package.json', root: '<root>' }
+  const byName = new Map(packages.map(pkg => [pkg.name, pkg]))
+  if (!byName.has(rootOwner.name)) byName.set(rootOwner.name, rootOwner)
+  const packageNames = [...byName.keys()].sort((a, b) => b.length - a.length)
+  const deploymentEntrypoints = deploymentEntrypointPaths(root, packages)
   const files = sourceFiles(root)
+  const exportSurface = packageExportSurfaceFindings(root, packages)
   const relative = [], missingDependency = [], invalidExport = [], forbiddenDirection = [], serverBoundary = []
   const edges = []
 
@@ -149,8 +275,10 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
       let targetPackage = null
       let access = null
       let resolvedPath = null
+      let exported = null
       if (item.spec.startsWith('.')) {
-        resolvedPath = posix.normalize(posix.join(posix.dirname(file), item.spec))
+        if (item.kind === 'require' && item.baseFile === null) continue
+        resolvedPath = posix.normalize(posix.join(requireBaseDirectory(item.baseFile ?? file), item.spec))
         targetPackage = ownerFor(resolvedPath, packages)
         access = 'relative'
       } else if (item.spec.startsWith('@/')) {
@@ -170,7 +298,7 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
         if (targetPackage !== importerPackage && !declaredDependency(importerManifestOwner, name)) {
           missingDependency.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, package: name, spec: item.spec })
         }
-        const exported = resolvePackageExport(targetPackage, item.spec, { typeOnly: item.typeOnly })
+        exported = resolvePackageExport(targetPackage, item.spec, { typeOnly: item.typeOnly })
         if (exported.error || !existsSync(resolve(root, exported.targetPath ?? ''))) {
           invalidExport.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, package: name, spec: item.spec, reason: exported.error ?? `export target missing: ${exported.target}` })
         }
@@ -188,11 +316,19 @@ export function analyzeArchitectureBoundaries(root = process.cwd()) {
       if ((importerPackage?.root === 'packages/protocol' || importerPackage?.root === 'packages/config') && targetPackage.root !== importerPackage.root) {
         forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, spec: item.spec, access, reason: 'base protocol/config packages must not depend on another package' })
       }
+      const importerZone = ownershipZone(importerPackage?.root)
+      const targetZone = ownershipZone(targetPackage.root, access === 'package' ? exported?.targetPath : null, deploymentEntrypoints)
+      if (importerZone === 'shared-package' && ['application-core', 'application-unit', 'deployment-unit'].includes(targetZone)) {
+        forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, spec: item.spec, access, reason: 'shared packages must not depend on application or independent deployment units' })
+      }
+      if (access === 'package' && importerZone === 'deployment-unit' && ['application-core', 'application-unit', 'deployment-unit'].includes(targetZone)) {
+        forbiddenDirection.push({ file, line: item.line, column: item.column, importer, target: targetPackage.root, spec: item.spec, access, reason: 'independent deployment units must not depend on application units or other deployment units through package exports' })
+      }
     }
   }
 
   const cyclicEdges = cyclicPackageEdges(edges)
-  return { packages, files, relative, missingDependency, invalidExport, forbiddenDirection, serverBoundary, cyclicEdges, edges }
+  return { packages, files, exportSurface, relative, missingDependency, invalidExport, forbiddenDirection, serverBoundary, cyclicEdges, edges }
 }
 
 function cyclicPackageEdges(edges) {
@@ -295,6 +431,14 @@ export function auditArchitectureBoundaries(root = process.cwd(), baseline = loa
   const analysis = analyzeArchitectureBoundaries(root)
   const findings = []
   for (const message of baselineGrowth(baseline, targetBaseline)) findings.push({ file: ARCHITECTURE_BASELINE_PATH, line: 1, column: 1, rule: 'architecture/baseline-growth', message })
+  for (const item of analysis.exportSurface) {
+    const rule = item.reason.includes('valid relative')
+      ? 'architecture/export-target-invalid'
+      : item.reason.includes('escapes') || item.reason.includes('absolute')
+        ? 'architecture/export-target-escapes-package'
+        : 'architecture/export-target-missing'
+    findings.push({ ...item, rule, message: `${item.package} export ${item.key}: ${item.reason}` })
+  }
   for (const item of analysis.missingDependency) findings.push({ ...item, rule: 'architecture/missing-workspace-dependency', message: `${item.importer} imports ${item.package} without declaring it in ${item.importer === '<root>' ? 'package.json' : `${item.importer}/package.json`}.` })
   for (const item of analysis.invalidExport) findings.push({ ...item, rule: 'architecture/undeclared-package-export', message: `${item.spec} does not resolve through the owning package exports (${item.reason}).` })
   for (const item of analysis.serverBoundary) findings.push({ ...item, rule: 'architecture/server-code-in-browser-package', message: item.reason })

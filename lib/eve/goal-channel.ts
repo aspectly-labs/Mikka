@@ -1,7 +1,7 @@
 import { GET, POST, type RouteHandlerArgs } from 'eve/channels'
 import { botGoalControlSchema, type BotGoalRead } from '@mikka/protocol/run'
 import { ActionFailureError } from '../action-error'
-import { authenticateEveRequest, internalEveRequestScope } from './auth'
+import { authenticateEveRequest, internalEveRequestScope, isRevokedEveScopeError } from './auth'
 import { eveGoalAuth } from './goal-auth'
 import { assertSessionScope, conversationAddress, scopeFromAuth } from './scope'
 import { deliverAuthorizedSessionControl } from '@mikka/protocol/node-session-control-delivery'
@@ -16,7 +16,14 @@ async function goalSession(request: Request, args: RouteHandlerArgs) {
   const scope = scopeFromAuth(auth)
   if (scope.surface !== 'web') return null
   const session = await args.resolveSession(conversationAddress(scope))
-  if (session) await assertSessionScope(scope, session.id)
+  if (session) {
+    try {
+      await assertSessionScope(scope, session.id)
+    } catch (error) {
+      if (isRevokedEveScopeError(error) || (error instanceof Error && error.message === 'notFound')) return null
+      throw error
+    }
+  }
   return { scope, session }
 }
 
@@ -41,7 +48,10 @@ export const eveGoalRoutes = [
     if (!target?.session || target.session.id !== args.params.sessionId) {
       return Response.json({ error: 'notFound' }, { status: 404 })
     }
-    const input = botGoalControlSchema.safeParse(await request.json().catch(() => null))
+    let raw: unknown
+    try { raw = await request.json() }
+    catch { return Response.json({ error: 'validationGeneric' }, { status: 400 }) }
+    const input = botGoalControlSchema.safeParse(raw)
     if (!input.success) return Response.json({ error: 'validationGeneric' }, { status: 400 })
     const { scope, session } = target
     const { recordEveGoalControl } = await import('./goal-store')

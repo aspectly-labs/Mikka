@@ -1,7 +1,7 @@
 export const WEB_USER_LIMIT_PER_MINUTE = 10
 export const BYOK_WEB_SEARCH_USAGE_LABEL = 'Web Search'
 
-export type SearchResult = { title: string; url: string; snippet: string }
+type SearchResult = { title: string; url: string; snippet: string }
 
 export type SearchOutcome = 'ok' | 'rate_limited' | 'upstream_error' | 'timeout' | 'error'
 
@@ -25,8 +25,8 @@ export type ScrapeResponse =
 
 /** Thrown by providers so the caller can classify failures for metrics. */
 export class SearchProviderError extends Error {
-  constructor(readonly outcome: Exclude<SearchOutcome, 'ok'>, message: string) {
-    super(message)
+  constructor(readonly outcome: Exclude<SearchOutcome, 'ok'>, message: string, options?: ErrorOptions) {
+    super(message, options)
   }
 }
 

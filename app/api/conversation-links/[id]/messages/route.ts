@@ -9,5 +9,5 @@ export const GET = defineRoute<'session', 'pat-scoped', { id: string }>(
     origin: 'any',
     workspace: 'pat-scoped',
   },
-  ({ request, params }) => respondGroup(request, 'links', params.id),
+  ({ session, request, params }) => respondGroup(request, session, 'links', params.id),
 )

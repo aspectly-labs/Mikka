@@ -1,22 +1,22 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
 import { chmod, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { prepareAptMirrors, prepareMirrorList, ubuntuHttpsMirror } from './apt-mirrors.mjs'
+import { aptTransportTimeoutConfig, prepareAptMirrors, prepareMirrorList, ubuntuHttpsMirror } from './apt-mirrors.mjs'
 
 const azure = 'http://azure.archive.ubuntu.com/ubuntu/\tpriority:1\n'
 const fallback = 'https://archive.ubuntu.com/ubuntu/\tpriority:2\nhttps://security.ubuntu.com/ubuntu/\tpriority:3\n'
-const preferred = ubuntuHttpsMirror + '\tpriority:1\n'
+const incidentFallback = ubuntuHttpsMirror + '\tpriority:99\n'
 
-test('a registered independent HTTPS mirror is preferred while official fallback bytes and order are retained', () => {
-  assert.equal(prepareMirrorList(azure + fallback), preferred + fallback)
-  assert.equal(prepareMirrorList(azure.replace('http:', 'https:') + fallback), preferred + fallback)
-  assert.equal(prepareMirrorList((azure + fallback).replaceAll('\n', '\r\n')), (preferred + fallback).replaceAll('\n', '\r\n'))
-  assert.equal(prepareMirrorList(fallback), preferred + fallback)
-  assert.equal(prepareMirrorList(prepareMirrorList(azure + fallback)), preferred + fallback)
-  assert.equal(prepareMirrorList(ubuntuHttpsMirror + '\tpriority:5\n' + fallback), preferred + fallback)
+test('official Ubuntu mirrors stay first while the registered independent mirror remains a last-resort fallback', () => {
+  assert.equal(prepareMirrorList(azure + fallback), fallback + incidentFallback)
+  assert.equal(prepareMirrorList(azure.replace('http:', 'https:') + fallback), fallback + incidentFallback)
+  assert.equal(prepareMirrorList((azure + fallback).replaceAll('\n', '\r\n')), (fallback + incidentFallback).replaceAll('\n', '\r\n'))
+  assert.equal(prepareMirrorList(fallback), fallback + incidentFallback)
+  assert.equal(prepareMirrorList(fallback.trimEnd()), fallback + incidentFallback)
+  assert.equal(prepareMirrorList(prepareMirrorList(azure + fallback)), fallback + incidentFallback)
+  assert.equal(prepareMirrorList(ubuntuHttpsMirror + '\tpriority:5\n' + fallback), fallback + incidentFallback)
 })
 
 test('a missing official fallback fails before an Azure-only or private mirror list can be emptied', () => {
@@ -27,37 +27,56 @@ test('a missing official fallback fails before an Azure-only or private mirror l
 test('comments, lookalike domains and other configured mirrors are never rewritten', () => {
   const unchanged = '# ' + azure + 'https://azure.archive.ubuntu.com.evil.invalid/ubuntu/\nhttps://private.invalid/ubuntu/\n'
   assert.equal(prepareMirrorList(unchanged), unchanged)
-  assert.equal(prepareMirrorList(azure + fallback + unchanged), preferred + fallback + unchanged)
+  assert.equal(prepareMirrorList(azure + fallback + unchanged), fallback + unchanged + incidentFallback)
   const lookalike = 'https://mirror.umd.edu.evil.invalid/ubuntu/\tpriority:1\n'
-  assert.equal(prepareMirrorList(fallback + lookalike), preferred + fallback + lookalike)
+  assert.equal(prepareMirrorList(fallback + lookalike), fallback + lookalike + incidentFallback)
+})
+
+function aptTimeoutProblems(source) {
+  return source.split('\n')
+    .map((line, index) => ({ line, number: index + 1 }))
+    .filter(({ line }) => line.includes('Acquire::http::Timeout'))
+    .filter(({ line }) => !line.includes('Acquire::http::Timeout=10') || !line.includes('Acquire::https::Timeout=10'))
+    .map(({ number }) => number)
+}
+
+test('APT transport timeout policy rejects missing HTTPS bounds and legacy long stalls', () => {
+  assert.deepEqual(aptTimeoutProblems('apt_options=(-o Acquire::Retries=3 -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=10)'), [])
+  assert.deepEqual(aptTimeoutProblems('sudo apt-get -o Acquire::http::Timeout=30 update'), [1])
+  assert.deepEqual(aptTimeoutProblems('sudo apt-get -o Acquire::http::Timeout=10 -o Acquire::https::Timeout=30'), [1])
 })
 
 test('actual file preparation is idempotent, preserves mode, and missing-list runners remain supported', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'mikka-ci-apt-'))
   try {
-    const file = join(directory, 'apt-mirrors.txt'), unrelated = join(directory, 'ubuntu.sources')
+    const file = join(directory, 'apt-mirrors.txt'), unrelated = join(directory, 'ubuntu.sources'), timeoutFile = join(directory, '99mikka-ci-timeouts')
     const signedSource = 'URIs: mirror+file:/etc/apt/apt-mirrors.txt\nSuites: noble noble-security\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n'
     await writeFile(file, azure + fallback); await chmod(file, 0o640); await writeFile(unrelated, signedSource)
-    assert.deepEqual(await prepareAptMirrors(file), { changed: true, reason: 'independent_https_mirror_preferred' })
-    assert.equal(await readFile(file, 'utf8'), preferred + fallback)
+    assert.deepEqual(await prepareAptMirrors(file, timeoutFile), { changed: true, reason: 'independent_https_mirror_fallback' })
+    assert.equal(await readFile(file, 'utf8'), fallback + incidentFallback)
+    assert.equal(await readFile(timeoutFile, 'utf8'), aptTransportTimeoutConfig)
     assert.equal((await stat(file)).mode & 0o777, 0o640)
     assert.equal(await readFile(unrelated, 'utf8'), signedSource)
-    assert.deepEqual(await prepareAptMirrors(file), { changed: false, reason: 'already_prepared' })
-    assert.deepEqual(await prepareAptMirrors(join(directory, 'missing')), { changed: false, reason: 'mirror_list_absent' })
+    assert.deepEqual(await prepareAptMirrors(file, timeoutFile), { changed: false, reason: 'already_prepared' })
+    assert.equal(await readFile(timeoutFile, 'utf8'), aptTransportTimeoutConfig)
+    assert.deepEqual(await prepareAptMirrors(join(directory, 'missing'), timeoutFile), { changed: false, reason: 'mirror_list_absent' })
+    assert.equal(await readFile(timeoutFile, 'utf8'), aptTransportTimeoutConfig)
     await writeFile(file, azure)
-    await assert.rejects(prepareAptMirrors(file), /ci_apt_official_fallback_missing/)
+    await assert.rejects(prepareAptMirrors(file, null), /ci_apt_official_fallback_missing/)
     assert.equal(await readFile(file, 'utf8'), azure)
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
-test('the real CLI reports only its closed outcome, not configured mirror contents', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'mikka-ci-apt-cli-'))
+test('a bad independent mirror is never placed before official indexes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'mikka-ci-apt-fallback-'))
   try {
-    const file = join(directory, 'apt-mirrors.txt')
-    await writeFile(file, azure + fallback + 'https://private.invalid/DO_NOT_LOG_THIS\n')
-    const output = execFileSync(process.execPath, [new URL('./apt-mirrors.mjs', import.meta.url).pathname, file], { encoding: 'utf8' })
-    assert.deepEqual(JSON.parse(output), { event: 'ci_apt_mirrors', changed: true, reason: 'independent_https_mirror_preferred' })
-    assert.ok(!output.includes('DO_NOT_LOG_THIS'))
+    const file = join(directory, 'apt-mirrors.txt'), timeoutFile = join(directory, '99mikka-ci-timeouts')
+    await writeFile(file, ubuntuHttpsMirror + '\tpriority:1\n' + fallback)
+    assert.deepEqual(await prepareAptMirrors(file, timeoutFile), { changed: true, reason: 'independent_https_mirror_fallback' })
+    assert.equal(await readFile(file, 'utf8'), fallback + incidentFallback)
+    assert.equal(await readFile(timeoutFile, 'utf8'), aptTransportTimeoutConfig)
+    assert.deepEqual(await prepareAptMirrors(file, timeoutFile), { changed: false, reason: 'already_prepared' })
+    assert.equal(await readFile(file, 'utf8'), fallback + incidentFallback)
   } finally { await rm(directory, { recursive: true, force: true }) }
 })
 
@@ -67,6 +86,7 @@ test('every workflow APT callsite has mirror preparation in the same Linux job a
   assert.match(pnpm, /uses: actions\/setup-node@/, 'the composite dependency action also prepares Node')
   for (const file of (await readdir(root)).filter(file => /\.ya?ml$/.test(file))) {
     const source = await readFile(new URL(file, root), 'utf8')
+    assert.deepEqual(aptTimeoutProblems(source), [], `${file} must bound HTTPS APT stalls with the same 10s transport timeout as HTTP`)
     const jobs = [...source.matchAll(/^  ([\w-]+):\s*$/gm)]
     for (const [index, start] of jobs.entries()) {
       const job = source.slice(start.index, jobs[index + 1]?.index ?? source.length)

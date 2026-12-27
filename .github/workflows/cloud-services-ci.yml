@@ -105,6 +105,8 @@ jobs:
         run: node scripts/cloudflare-cloud-ci.mjs build
       - name: Verify the Cloud Services qualification
         run: node scripts/cloudflare-cloud-ci.mjs verify
+      # Only the Registry reader needs the public package in the parent checkout.
+      - uses: ./.github/actions/zero-install-protocol
       - name: Issue a short-lived Registry publication credential
         id: registry
         uses: ./.github/actions/cloudflare-registry-credentials

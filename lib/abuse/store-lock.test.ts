@@ -203,3 +203,22 @@ test('budget-service locks per-workspace hosted key instead of global hosted-fre
   assert.equal(source.includes('hosted-free-budget'), false)
   assert.match(source, /pg_advisory_xact_lock\(hashtextextended\(\$\{`hosted:\$\{workspaceId\}`\},0\)\)/)
 })
+
+test('HostedUsageStore applies classified transaction-local execution deadlines to both reserve and settle', async () => {
+  const ws = 'cdcdcdcd-0000-4000-8000-000000000008'
+  const reserveMock = createReservePool({ verified: true, free: 0, plan: 500_000, purchased: 0 })
+  await new HostedUsageStore(reserveMock.pool).reserve(ws, 'fixture/model', 'call-deadline-reserve')
+  assert.equal(reserveMock.queries[0]?.sql, 'BEGIN')
+  assert.match(reserveMock.queries[1]?.sql ?? '', /pg_catalog\.pg_settings/)
+  assert.deepEqual(reserveMock.queries[1]?.params, [5_000, 10_000, 30_000])
+
+  const settleMock = createSettlePool({
+    id: 'call-deadline-settle',
+    workspaceId: ws,
+    balance: { verified: true, free: 0, plan: 500_000, purchased: 0 },
+  })
+  await new HostedUsageStore(settleMock.pool).settle('call-deadline-settle', 10_000, 10, 5)
+  assert.equal(settleMock.queries[0]?.sql, 'BEGIN')
+  assert.match(settleMock.queries[1]?.sql ?? '', /pg_catalog\.pg_settings/)
+  assert.deepEqual(settleMock.queries[1]?.params, [10_000, 15_000, 30_000])
+})
