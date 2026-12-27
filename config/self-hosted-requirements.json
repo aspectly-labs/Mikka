@@ -3554,42 +3554,28 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Store each person's PR pins and saved list views per workspace in the installation database; deleting the account removes them.",
-    "test": "lib/saved-views-store.db.test.ts",
+    "test": "lib/pull-pins.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
   "app/actions/list-views.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "A signed-in workspace member reads and writes only their own PR pins and saved list views in the installation PostgreSQL database.",
-    "test": "lib/saved-views-store.db.test.ts",
+    "behavior": "A signed-in workspace member reads and writes their own PR pins in the installation PostgreSQL database.",
+    "test": "lib/pull-pins.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
   "lib/pull-pins.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Pin or unpin pull requests for one person in one workspace in the installation database, up to a fixed limit.",
-    "test": "lib/saved-views-store.db.test.ts",
-    "suite": "test:settings-prefs-db"
-  },
-  "lib/saved-views-store.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Save, list and delete one person's named list views per workspace and list in the installation database, up to a fixed limit.",
-    "test": "lib/saved-views-store.db.test.ts",
-    "suite": "test:settings-prefs-db"
-  },
-  "lib/saved-views.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Validate a saved list view's scope, name and small filter object before it is stored; no external service.",
-    "test": "lib/saved-views-store.db.test.ts",
+    "test": "lib/pull-pins.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
   "lib/list-owner-lock.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Serialize one person's writes to a list in one workspace with a transaction-scoped PostgreSQL advisory lock, so pin and saved-view limits hold under concurrent requests.",
-    "test": "lib/saved-views-store.db.test.ts",
+    "behavior": "Serialize a person's concurrent PR pin changes in one workspace so they stay within the limit.",
+    "test": "lib/pull-pins.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
   "app/actions/issue-metadata.ts": {

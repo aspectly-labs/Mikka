@@ -36,7 +36,6 @@ import { MAX_READ_BATCH, READ_BATCH_ACTIONS, type ReadBatchCall } from './read-b
 import { USER_FACT_KINDS } from '@/lib/profile/kinds'
 import { definitionSchema as scheduleDefinition, webhookBatchListInput, webhookBatchInput } from '@/lib/schedules/contract'
 import { DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX } from '@/lib/device-name'
-import { savedViewScopes, saveViewInput } from '@/lib/saved-views'
 import { THREAD_COST_GROUPINGS } from '@/lib/thread-cost-grouping'
 import { updateWorkspaceInput } from '@/lib/workspace-admin/general-input'
 import { editTaskCommentInput, setTaskCommentReactionInput, taskCommentRefSchema } from '@/lib/task-comments/contract'
@@ -213,7 +212,7 @@ export const rpcSchemaHelpers = {
   reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput,
   MODEL_ROUTING_EFFORTS, chatModelOptionsSchema, gatewayFeaturesSchema,
   setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, USER_FACT_KINDS, scheduleDefinition, webhookBatchListInput,
-  webhookBatchInput, DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX, savedViewScopes,
-  saveViewInput, THREAD_COST_GROUPINGS, updateWorkspaceInput, editTaskCommentInput,
+  webhookBatchInput, DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX,
+  THREAD_COST_GROUPINGS, updateWorkspaceInput, editTaskCommentInput,
   setTaskCommentReactionInput, taskCommentRefSchema,
 }
