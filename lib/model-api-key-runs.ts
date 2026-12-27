@@ -1,6 +1,5 @@
 import type { Pool, PoolClient } from 'pg'
 import { withExecutionDeadlineTransaction } from './db/execution-deadline'
-import { WorkspaceError } from './workspace-error'
 import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
 import { runControlChanged } from './device-gateway-notify'
@@ -16,18 +15,6 @@ export function withKeyRunLock<T>(pool: Pool, keyId: string, mode: 'register' | 
     const lock = mode === 'register' ? 'pg_advisory_xact_lock_shared' : 'pg_advisory_xact_lock'
     await tx.query(`SELECT ${lock}(hashtextextended($1,0))`, [`model-api-key-runs:${keyId.toLowerCase()}`])
     return work(tx)
-  })
-}
-
-/** xmin is only the row version observed by this authorization, never stored.
- * After waiting, lock that exact version through registration or refuse it. */
-export function registerRunApiKey(pool: Pool, runId: string, keyId: string, workspaceId: string | null, revision: string) {
-  return withKeyRunLock(pool, keyId, 'register', async tx => {
-    const linked = await tx.query(`INSERT INTO model_api_key_runs ("runId","keyId","workspaceId")
-      SELECT $1,id,$3 FROM model_api_keys WHERE id=$2 AND xmin::text=$4 FOR SHARE
-      ON CONFLICT ("runId") DO UPDATE SET "keyId"=EXCLUDED."keyId","workspaceId"=EXCLUDED."workspaceId"`,
-    [runId, keyId, workspaceId, revision])
-    if (!linked.rowCount) throw new WorkspaceError('apiKeyNotFound')
   })
 }
 

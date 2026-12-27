@@ -8,7 +8,7 @@ import { z } from 'zod'
 import { gatewayFeaturesSchema, type GatewayFeatures } from './model-gateway/features'
 import { assertOrganizationModelProvider } from '@/lib/governance/resource-access'
 import { workspaceMemberCredentialsAllowed } from '@/lib/personal-policy'
-import { registerRunApiKey, stopRunsUsingApiKeys, withKeyRunLock } from '@/lib/model-api-key-runs'
+import { stopRunsUsingApiKeys, withKeyRunLock } from '@/lib/model-api-key-runs'
 import { openSecret, sealSecret, SecretsKeyMissingError, type Sealed } from '@/lib/secrets/crypto'
 import { WorkspaceError } from '@/lib/workspace-error'
 import {
@@ -22,15 +22,9 @@ import {
 import type { DaybreakAccess } from './model-capabilities'
 
 /**
- * 「模型与订阅」 API keys and custom providers (orchestration.md § 1, § 2, § 6;
- * conflict C22). A key belongs to one person (你的连接) or to one workspace
- * (工作区连接), never both, and is never shared from one to the other (decision
- * 2026-11-27-1740). A person's key serves that person's own runs; a workspace's
- * key serves every member's runs in that workspace and is managed by its
- * admins. A key is checked against the provider's read-only model list before
- * it is saved, sealed with WORKSPACE_SECRETS_KEY, and never returned: views
- * carry its last four characters only. Only the server opens it for each
- * authorized model request.
+ * Model keys belong exclusively to one person or workspace (decision 2026-11-27-1740).
+ * Only workspace admins manage its keys. Active members can use them in that workspace.
+ * The server seals credentials after provider verification. Views expose only the last four.
  */
 type Query = Pick<Pool | PoolClient, 'query'>
 type Env = ProviderOptions['env']
@@ -96,8 +90,8 @@ export async function listApiKeys(
   return page
 }
 
-// Only the authenticated gateway can read by id alone. A chat supplies both
-// candidate owners, while management and refresh are bound to just one.
+// Only the authenticated gateway can read by id alone. Chat and run admission
+// supply eligible owners. Management and refresh are bound to just one.
 async function readKey(query: Query, id: string, scope: ApiKeyOwner | { userId: string; workspaceId: string } | null) {
   const owner = typeof scope === 'string' ? scope : scope && 'userId' in scope ? scope.userId : null
   const workspace = scope && typeof scope !== 'string' ? z.uuid().parse(scope.workspaceId) : null
@@ -110,8 +104,7 @@ async function readKey(query: Query, id: string, scope: ApiKeyOwner | { userId: 
   return row
 }
 
-/** Provider IO happens outside the database. Publish evidence only for the
- * same owner, sealed credential and endpoint that made the request. */
+/** Bind a provider result or run authorization to its owner, credential and endpoint. */
 function sameTarget(owner: ApiKeyOwner, row: Row & Sealed) {
   const { column, value } = ownedBy(owner)
   return {
@@ -303,13 +296,12 @@ export async function removeApiKey(pool: Pool, owner: ApiKeyOwner, id: string) {
   })
 }
 
-/** Read the owner and invalidation state together, never the key. */
+/** Management needs ownership only. Never expose sealed fields to the action. */
 export async function apiKeyOwnerOf(query: Query, id: string) {
-  if (!z.uuid().safeParse(id).success) return null
-  const { rows: [row] } = await query.query<Pick<Row, 'ownerId' | 'workspaceId' | 'modelsError'> & { revision: string }>(
-    'SELECT "ownerId","workspaceId","modelsError",xmin::text AS revision FROM model_api_keys WHERE id=$1', [id],
-  )
-  return row ?? null
+  if (!uuidOrNull(id)) return null
+  const { rows } = await query.query<Pick<Row, 'ownerId' | 'workspaceId'>>(
+    'SELECT "ownerId","workspaceId" FROM model_api_keys WHERE id=$1', [id])
+  return rows[0] ?? null
 }
 
 /** 订阅额度用完后，自动改用 API Key. On unless the person turned it off. */
@@ -434,13 +426,21 @@ export async function validateRunApiKey(query: Pool, runId: string, keyId: strin
   if (run.agentDefinition && run.agentDefinition.apiKey?.keyId !== keyId) throw new WorkspaceError('apiKeyNotFound')
   try { await revalidateExecutionIdentity(query, run) }
   catch (error) { if (error instanceof ExecutionIdentityError) throw new WorkspaceError('apiKeyNotFound', { cause: error }); throw error }
-  const key = await apiKeyOwnerOf(query, keyId)
-  // A person's own key serves their run in a workspace only while the admin switch allows members' own keys.
-  const own = key?.ownerId === run.userId && await memberKeysAllowed(query, run.workspaceId)
-  const workspaceKey = Boolean(key?.workspaceId && run.workspaceId && key.workspaceId === run.workspaceId && run.agentDefinition?.apiKey
-    && await executionMembersActive(run.workspaceId, [run.userId]))
-  if (!key || (!own && !workspaceKey)) throw new WorkspaceError('apiKeyNotFound')
-  if (key.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
-  await registerRunApiKey(query, runId, keyId, run.workspaceId, key.revision)
-  return { ownerId: own ? run.userId : key.workspaceId!, workspaceId: run.workspaceId }
+  // Only a frozen assignment can claim the workspace's key.
+  const workspaceId = run.agentDefinition?.apiKey && run.workspaceId && uuidOrNull(run.workspaceId)
+  const key = await readKey(query, keyId, workspaceId ? { userId: run.userId, workspaceId } : run.userId)
+  const allowed = key.workspaceId
+    ? await executionMembersActive(key.workspaceId, [run.userId])
+    : await memberKeysAllowed(query, run.workspaceId)
+  if (!allowed) throw new WorkspaceError('apiKeyNotFound')
+  const target = sameTarget(key.workspaceId ? { workspaceId: key.workspaceId } : run.userId, key)
+  return withKeyRunLock(query, keyId, 'register', async tx => {
+    const { rows: [current] } = await tx.query<Pick<Row, 'modelsError'>>(
+      `SELECT "modelsError" FROM model_api_keys WHERE ${target.sql} AND provider=$9 FOR SHARE`, [...target.values, key.provider])
+    if (!current) throw new WorkspaceError('apiKeyNotFound')
+    if (current.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
+    await tx.query(`INSERT INTO model_api_key_runs ("runId","keyId","workspaceId") VALUES ($1,$2,$3)
+      ON CONFLICT ("runId") DO UPDATE SET "keyId"=EXCLUDED."keyId","workspaceId"=EXCLUDED."workspaceId"`, [runId, keyId, run.workspaceId])
+    return { ownerId: key.workspaceId ?? run.userId, workspaceId: run.workspaceId }
+  })
 }

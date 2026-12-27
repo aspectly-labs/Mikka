@@ -473,12 +473,24 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
         await Promise.all([writer, waiter])
       }
     }
-    const queued = randomUUID(), pending = randomUUID()
+    const queued = randomUUID(), pending = randomUUID(), metadata = randomUUID()
     await pool.query(`INSERT INTO agent_runs (id,"userId","botId",status)
-      VALUES ($1,'alice',$3,'queued'),($2,'alice',$3,'queued')`, [queued, pending, teamBot])
+      VALUES ($1,'alice',$4,'queued'),($2,'alice',$4,'queued'),($3,'alice',$4,'queued')`, [queued, pending, metadata, teamBot])
     const claim = (id: string) => store.validateRunApiKey(pool, id, chatOnly.id)
     const edit = (route: string) => store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders: { 'X-Route': route } }, discovery)
     try {
+      assert.deepEqual(Object.keys((await store.apiKeyOwnerOf(pool, chatOnly.id))!).sort(), ['ownerId', 'workspaceId'])
+      // Renaming and refreshing the same catalogue must not block a run.
+      await interleave(() => store.updateApiKey(pool, 'alice', chatOnly.id, { name: 'Renamed' }, discovery), () => claim(metadata))
+      const refresh = (fetch: typeof chatFetch) => store.refreshApiKeyModels(pool, 'alice', chatOnly.id, { ...discovery, fetch })
+      await interleave(() => refresh(chatFetch), () => claim(metadata))
+      assert.equal((await pool.query('SELECT "keyId" FROM model_api_key_runs WHERE "runId"=$1', [metadata])).rows[0].keyId, chatOnly.id)
+      assert.equal(await stopped(metadata), false)
+      await interleave(() => store.updateApiKey(pool, 'alice', chatOnly.id, { apiKey: fakeKey('rotated') }, discovery),
+        () => assert.rejects(claim(pending), { code: 'apiKeyNotFound' }))
+      await interleave(() => refresh(fetchWith(() => new Response('', { status: 401 }))),
+        () => assert.rejects(claim(pending), { code: 'apiKeyInvalid' }))
+      await refresh(chatFetch)
       await interleave(() => edit('first'), () => assert.rejects(claim(pending), { code: 'apiKeyNotFound' }))
       await interleave(() => claim(queued), () => edit('second'))
       assert.equal(await stopped(queued), true, 'an earlier claim is visible to revocation')
@@ -504,6 +516,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
       assert.equal((await pool.query('SELECT 1 FROM model_api_key_runs WHERE "runId"=$1', [pending])).rowCount, 0)
     } finally {
       observer.release()
+      await pool.query('DROP TRIGGER pause_write ON model_api_keys; DROP TRIGGER pause_claim ON model_api_key_runs')
     }
 
     // Removing keys: only the owner (a person, or the workspace through its admin).
