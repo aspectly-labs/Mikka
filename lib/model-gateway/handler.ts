@@ -82,6 +82,9 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
     }
   }
   const metered = grant.source.kind === 'credits' && operation !== 'count_tokens'
+  const priced = grant.source.kind === 'credits' && (grant.model !== SELF_HOSTED_DEFAULT_CATALOG_ID || isCloudEdition())
+  const model = priced ? catalogModel(grant.model, await dependencies.catalogue()) : undefined
+  if (priced && !model?.pricing) return errorResponse(protocol, 503, 'model_gateway_model_unpriced')
   const holdId = randomUUID()
   if (metered) {
     try { await dependencies.reserve(grant, holdId) }
@@ -146,7 +149,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
     const cost = receipt.cost ?? liteLLMResponseCost(response.headers)
     if (metered) {
       const settledCost = receipt.usage
-        ? gatewayCostMicroUsd(catalogModel(grant.model, await dependencies.catalogue()), receipt.usage) : null
+        ? gatewayCostMicroUsd(model, receipt.usage) : null
       await dependencies.settle(holdId, settledCost, receipt.usage, generationId, receipt.messageId)
     } else if (nativeReceipt) {
       await nativeReceipt(receipt, complete && receipt.usage !== null)
@@ -249,12 +252,7 @@ export async function forwardNativeSubscription(grant: GatewayGrant, protocol: G
 async function resolveGatewayUpstream(grant: GatewayGrant, protocol: GatewayProtocol, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<{ upstream: GatewayUpstream; features?: import('./features').GatewayFeatures; daybreakAllowed?: boolean }> {
   const litellm = gatewayLiteLlm(env)
   if (!litellm) throw new GatewayRefusal(503, 'model_gateway_unconfigured')
-  if (grant.source.kind === 'credits') {
-    if (!isCloudEdition(env) && grant.model === SELF_HOSTED_DEFAULT_CATALOG_ID) return { upstream: litellm, daybreakAllowed: false }
-    const models = await (await import('@/lib/model-catalog-server')).modelCatalog()
-    if (!catalogModel(grant.model, models)?.pricing) throw new GatewayRefusal(400, 'model_gateway_model_unpriced')
-    return { upstream: litellm, daybreakAllowed: false }
-  }
+  if (grant.source.kind === 'credits') return { upstream: litellm, daybreakAllowed: false }
   if (grant.source.kind !== 'api_key') throw new GatewayRefusal(403, 'model_gateway_protocol_mismatch')
   const { openGatewayApiKey } = await import('@/lib/model-api-keys')
   const opened = await openGatewayApiKey(pool, grant.source.keyId, env).catch((error: unknown) => {

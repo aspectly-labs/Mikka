@@ -2,6 +2,7 @@ import "server-only";
 import { z } from "zod";
 import { pool } from "./db";
 import { ActionFailureError } from "./action-error";
+import type { CatalogModel } from "./model-catalog";
 import { botModelEffort } from "./bot-model-effort";
 import { ExecutionSettings, executionWorkspace } from "./execution-settings";
 import { botApiKeyChoice, usableApiKeys } from "./model-api-keys";
@@ -22,7 +23,7 @@ export async function freezeBotModel(
 ): Promise<HostedRuntimeSnapshot> {
   const workspaceId = scope.workspaceId ?? (await executionWorkspace(scope.ownerId, scope.botId));
   const botId = scope.botId ?? await (await import("./coordinator/coordinator-bot")).chatBotId(scope.ownerId, null, workspaceId, { backfill: false });
-  const { snapshot, fellBack } = await freezeBotModelChoice({ ...scope, botId, workspaceId }, dependencies);
+  const { snapshot, fellBack, offer } = await freezeBotModelChoice({ ...scope, botId, workspaceId }, dependencies);
   // The Bot's reasoning effort and serving speed tier are frozen with the turn's model.
   const [botEffort, orderRow, chatTier] = await Promise.all([
     botModelEffort(pool, { ownerId: scope.ownerId, workspaceId }, botId),
@@ -49,7 +50,7 @@ export async function freezeBotModel(
   let cyberProgram: import("./model-capabilities").CyberAccessProgram | undefined;
   const allowDaybreak = !fellBack && chatTier?.daybreak === true;
   if ((effort || chatTier?.pro || allowDaybreak) && snapshot.model) {
-    const capabilities = await frozenCapabilities(snapshot).catch(() => null);
+    const capabilities = await frozenCapabilities(snapshot, offer).catch(() => null);
     pro = chatTier?.pro === true && capabilities?.pro === true;
     if (pro || (effort && !capabilities?.efforts.includes(effort))) effort = undefined;
     if (allowDaybreak && snapshot.modelSelection && capabilities?.daybreak) {
@@ -73,13 +74,14 @@ export async function freezeBotModel(
 }
 
 /** What the frozen model can be asked for on its route: Mikka 额度, a subscription or a key. */
-async function frozenCapabilities(snapshot: HostedRuntimeSnapshot) {
+async function frozenCapabilities(snapshot: HostedRuntimeSnapshot, offer?: CatalogModel) {
   const [{ modelCapabilityReader }, { parseDaybreakAccess }] = await Promise.all([
     import("./model-capabilities-server"),
     import("./model-capabilities"),
   ]);
   const selection = snapshot.modelSelection;
-  if (!selection) return (await modelCapabilityReader(pool, []))({ source: "credits", modelId: snapshot.model! });
+  if (offer) return (await modelCapabilityReader(pool, [], new Map([[offer.id, offer]])))({ source: "credits", modelId: offer.id });
+  if (!selection) return null;
   if (selection.type === "subscription") {
     return (await modelCapabilityReader(pool, [selection.connectionId]))({ source: "subscription", connectionId: selection.connectionId,
       provider: selection.route === "claude_cpa" ? "claude" : "codex", modelId: selection.modelId });
@@ -100,7 +102,7 @@ async function frozenCapabilities(snapshot: HostedRuntimeSnapshot) {
 async function freezeBotModelChoice(
   scope: HostedModelScope & { botId: string },
   dependencies: HostedModelDependencies,
-): Promise<{ snapshot: HostedRuntimeSnapshot; fellBack: boolean }> {
+): Promise<{ snapshot: HostedRuntimeSnapshot; fellBack: boolean; offer?: CatalogModel }> {
   const workspaceId =
     scope.workspaceId ?? (await executionWorkspace(scope.ownerId, scope.botId));
   const settings = new ExecutionSettings(pool);
@@ -126,7 +128,7 @@ async function freezeBotModelChoice(
   const choice = await resolveBotModelChoice(pool, settings, settingsScope, scope.botId,
     { selected, key: keyChoice }, { keys });
   const fellBack = Boolean(choice.fallback);
-  if (choice.kind === "hosted") return { snapshot: { harness: "ai_sdk", model: choice.model }, fellBack };
+  if (choice.kind === "hosted") return { snapshot: { harness: "ai_sdk", model: choice.model.id }, fellBack, offer: choice.model };
   // Nothing chosen and nothing to fall back to: the chat asks for a model first (decision 2026-11-15-1900).
   if (choice.kind === "none") throw new ActionFailureError("executionModelUnknown");
   if (choice.kind === "apiKey")

@@ -6,7 +6,10 @@ import { defaultAgentCopy } from './agent-copy'
 import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
-import { credentialStates, liveCatalogIndex, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
+import { creditsModels } from './credits-models'
+import { hostedModelEnabled } from './enabled-models'
+import { catalogModel, isCatalogId, type CatalogModel } from './model-catalog'
+import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
 import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, modelKeyOf, parseDaybreakAccess, PRO_MODELS, type CyberAccessProgram } from './model-capabilities'
@@ -45,8 +48,9 @@ export type ModelDispatch =
 export async function modelNotAllowed(pool: Pool, scope: OrderScope, asked?: { harness: OrderEntry['harness']; model?: string } | null): Promise<{ error: 'modelNotAllowed'; asked: { harness: OrderEntry['harness']; model?: string }; allowed: { harness: OrderEntry['harness']; model: string }[] } | null> {
   // The Agent alone is not a model: with nothing on its list, dispatch's own card says what to add.
   if (!asked?.model) return null
-  // Any catalogue model may run on Mikka 额度 (decision 2026-11-15-2000).
-  if (asked.model && (await import('./model-catalog')).isCatalogId(asked.model)) return null
+  // A qualified ID can also name a key or seat. Dispatch checks the actual source
+  // and reads the credits catalogue only if no connected account offers the model.
+  if (isCatalogId(asked.model)) return null
   await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
   const { entries } = await readOrder(pool, scope)
   if (entries.some(entry => entry.harness === asked.harness && (!asked.model || entry.model === asked.model))) return null
@@ -99,12 +103,12 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const picked = exact ?? (explicit ? order.entries.find(entry => entry.harness === explicit.harness && entry.model === explicit.model)
     ?? candidates.filter(candidate => allowedAgent(candidate) && candidate.harness === explicit.harness && candidate.model === explicit.model)
       .map(candidate => ({ id: `thread:${candidate.harness}:${candidate.model}`, harness: candidate.harness, model: candidate.model, source: candidate.source }))[0] : undefined)
-  // A catalogue model (`vendor/model`) no connected credential offers runs on
-  // Mikka 额度 through the model gateway (decision 2026-11-15-2000); the run's
-  // key, if one lists it, is still chosen at queue time.
-  const credits = explicit && !picked && !exact && (await import('./model-catalog')).isCatalogId(explicit.model)
-    ? { id: `credits:${explicit.harness}:${explicit.model}`, harness: explicit.harness, model: explicit.model, source: { kind: 'credits' as const } } : undefined
-  const chosen = picked ?? credits
+  // Only a current credits offer can supply a route outside the connected credentials.
+  // Keep that same offer for speed and effort, including the configured self-hosted alias.
+  const offer = explicit && !picked && allowedAgent(explicit) && isCatalogId(explicit.model) && await hostedModelEnabled(pool, scope.ownerId)
+    ? catalogModel(explicit.model, await creditsModels(scope.ownerId)) : undefined
+  const chosen = picked ?? (explicit && offer
+    ? { id: `credits:${explicit.harness}:${offer.id}`, harness: explicit.harness, model: offer.id, source: { kind: 'credits' as const } } : undefined)
   const named = explicit ? { agent: HARNESS_NAMES[explicit.harness], model: explicit.model } : null
   // The thread's model is the only one tried: no subscription or key offers it on that Agent, so nothing runs and the card says so.
   if (named && !chosen) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named) }
@@ -181,7 +185,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     if (tier) cyberProgram = cyberAccessProgram(tier)
   }
   const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
-  const options = pro ? { pro: true as const } : await dispatchOptions(pool, plan.entry, candidates, stored, dependencies.requestedModel)
+  const options = pro ? { pro: true as const } : await dispatchOptions(pool, plan.entry, candidates, stored, dependencies.requestedModel, offer)
   if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, model: plan.model, entry: plan.entry, apiKey: plan.entry.source.kind === 'api_key', ...options, ...daybreak, ...quotaCheckPending }
   const { rows: [agent] } = await pool.query<{ id: string }>('SELECT id FROM agents WHERE "userId"=$1 AND "deviceId"=$2 AND harness=$3 AND ($4::text IS NULL OR id::text=$4) ORDER BY "createdAt",id LIMIT 1',
     [scope.ownerId, plan.deviceId, plan.entry.harness, dependencies.agentId ?? null])
@@ -191,7 +195,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
 }
 
 async function dispatchOptions(pool: Pool, entry: OrderEntry, candidates: Awaited<ReturnType<typeof orderCandidates>>,
-  { defaultEffort, defaultServiceTier }: Awaited<ReturnType<typeof readOrder>>, requested?: TaskRunSettings['model']) {
+  { defaultEffort, defaultServiceTier }: Awaited<ReturnType<typeof readOrder>>, requested?: TaskRunSettings['model'], offer?: CatalogModel) {
   const effort = (requested?.id === entry.model ? requested.effort : undefined) ?? (defaultEffort !== 'medium' ? defaultEffort : undefined)
   const serviceTier = defaultServiceTier === 'standard' ? undefined : defaultServiceTier
   if (!effort && !serviceTier) return {}
@@ -199,9 +203,9 @@ async function dispatchOptions(pool: Pool, entry: OrderEntry, candidates: Awaite
   const target = entry.source.kind === 'credits' ? { source: 'credits' as const, modelId: entry.model }
     : candidateTarget(candidates.find(candidate => entryKey(candidate) === entryKey(entry))!)
   const needsGateway = target.source === 'subscription' ? target.provider !== 'codex' && serviceTier
-    : target.source === 'credits' || effort || target.advertisedSpeedModes === undefined
+    : target.source === 'byok' && (effort || target.advertisedSpeedModes === undefined)
   const capabilityOf = await modelCapabilityReader(pool, target.source === 'subscription' ? [target.connectionId] : [],
-    needsGateway ? await liveCatalogIndex() : new Map())
+    needsGateway ? undefined : new Map(offer ? [[offer.id, offer]] : []))
   const capabilities = capabilityOf(target)
   return {
     ...(effort && capabilities.effortSource === 'provider' && capabilities.efforts.includes(effort) ? { effort } : {}),

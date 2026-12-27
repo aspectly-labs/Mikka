@@ -61,7 +61,7 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
   const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
   if (!isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
   const perMillion = (value: unknown) => {
-    const n = typeof value === 'string' || typeof value === 'number' ? Number(value) : NaN
+    const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : NaN
     return Number.isFinite(n) && n >= 0 ? Math.round(n * 1e6 * 1e4) / 1e4 : undefined
   }
   const price = entry.pricing && typeof entry.pricing === 'object' ? entry.pricing as Record<string, unknown> : null

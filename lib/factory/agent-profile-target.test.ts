@@ -11,14 +11,25 @@ import { agentProfileDigest, agentProfileInstructions, builtinAgentProfileSelect
 const memberships: string[] = []
 const inactive = new Set<string>()
 let providerCalls = 0, gatewayReads = 0
-mock.module(new URL('../model-gateway/config.ts', import.meta.url).href, { namedExports: {
-  ...await import('../model-gateway/config'), gatewayLiteLlm: () => ({ url: 'https://gateway.invalid', masterKey: 'test' }),
+let cloud = true, configured = true
+mock.module(new URL('../edition.ts', import.meta.url).href, { namedExports: {
+  ...await import('../edition'), isCloudEdition: () => cloud,
 } })
-mock.module(new URL('../model-catalog-server.ts', import.meta.url).href, { namedExports: { modelCatalog: async () => {
+mock.module(new URL('../model-gateway/config.ts', import.meta.url).href, { namedExports: {
+  ...await import('../model-gateway/config'), gatewayLiteLlm: () => configured ? { url: 'https://gateway.invalid', masterKey: 'test' } : null,
+} })
+mock.method(globalThis, 'fetch', async (url: string | URL | Request) => {
+  if (String(url) !== 'https://gateway.invalid/v1/mikka/catalog') {
+    providerCalls++
+    throw new Error('unexpected provider HTTP')
+  }
   gatewayReads++
-  return ['openai/future', 'openai/gpt-6-luna'].map(id => ({ id, vendor: 'openai', reasoning: ['high'], speedModes: ['fast'] }))
-} } })
-mock.method(globalThis, 'fetch', async () => { providerCalls++; throw new Error('unexpected provider HTTP') })
+  return Response.json({ data: ['openai/future', 'openai/gpt-6-luna', 'openai/unpriced'].map(id => ({
+    id, owned_by: 'openai', type: 'language', tags: ['tool-use'],
+    pricing: id === 'openai/unpriced' ? null : { input: '0.000001', output: '0.000002' },
+    reasoning_options: [{ values: ['high'] }], speed_modes: ['fast'],
+  })) })
+})
 mock.module(new URL('../subscription-runtime.ts', import.meta.url).href, { namedExports: {
   authorizeSubscriptionWorkspace: async (ownerId: string) => {
     memberships.push(ownerId)
@@ -57,6 +68,7 @@ function fixture(settings: { pro?: boolean; defaultEffort?: string; defaultServi
   const keys = [key(scope.ownerId), key(scope.ownerId), key(null, scope.workspaceId), key('unrelated-payor')]
   const shares = new Set(['payor', 'unrelated-payor'])
   const calls: Call[] = []
+  const hosted = { enabled: true }
   let allowed = true, health: unknown[] = [], afterLock: (() => void) | undefined, profile: AgentProfileSelection | undefined
   let profileState: { archivedAt?: Date; enabled?: boolean; version?: number; ownerId?: string; workspaceId?: string } = {}
   const mayUse = (owner: string) => owner === scope.ownerId || (allowed && shares.has(owner))
@@ -65,6 +77,9 @@ function fixture(settings: { pro?: boolean; defaultEffort?: string; defaultServi
     let kind: string, rows: unknown[]
     if (sql.includes('FROM model_order_settings')) {
       kind = 'settings'; rows = [{ location: 'cloud', customized: false, preferredHarness: 'codex', autoModelRouting: false, ...settings }]
+    } else if (sql.includes("'hostedModelEnabled'")) {
+      assert.deepEqual(params, [scope.ownerId])
+      kind = 'hosted'; rows = [hosted]
     } else if (sql.includes('FROM factory_agent_profiles')) {
       kind = 'profile_lock'
       rows = profile && params[0] === profile.profileId && params[1] === (profileState.ownerId ?? scope.ownerId) && params[2] === (profileState.workspaceId ?? scope.workspaceId)
@@ -109,7 +124,7 @@ function fixture(settings: { pro?: boolean; defaultEffort?: string; defaultServi
     profile = { profileId: randomUUID(), version: 1, digest: agentProfileDigest(definition, []), name: definition.name, source: 'explicit', reason: 'explicit', scope, definition, skills: [], instructions: agentProfileInstructions(definition, []), targetEntry: entry }
     return profile
   }
-  return { query: { query } as unknown as Pick<Pool, 'query'>, calls, connections, keys, shares, source, selection,
+  return { query: { query } as unknown as Pick<Pool, 'query'>, calls, connections, keys, shares, hosted, source, selection,
     policy(value: boolean) { allowed = value }, health(value: unknown[]) { health = value }, afterLock(value: () => void) { afterLock = value }, profileState(value: typeof profileState) { profileState = value } }
 }
 const result = async (fn: () => Promise<void>) => {
@@ -188,11 +203,42 @@ test('key speeds override the exact Gateway route, credits read it once, and Pro
   assert.deepEqual(await resolve(), ['api_key', undefined, 'fast', undefined])
   key.models = []
   assert.deepEqual(await resolve(), ['credits', 'high', 'fast', undefined])
-  assert.deepEqual(await resolve('openai/gpt-5.3-codex'), ['credits', undefined, undefined, undefined])
-  assert.deepEqual(await resolve('openai/gpt-6-luna', 0), ['credits', undefined, undefined, true])
+  assert.deepEqual(await resolve('openai/gpt-6-luna'), ['credits', undefined, undefined, true])
   key.models = [model]
   settings.defaultEffort = 'medium'
   assert.deepEqual(await resolve(model, 0), ['api_key', undefined, 'fast', undefined])
+})
+
+test('credits require an enabled, priced Cloud offer or the configured self-hosted alias', async t => {
+  const f = fixture()
+  const resolve = (model: string) => resolveModelDispatch(f.query as Pool, { ...scope, botId: null },
+    { harness: 'codex', model }, 'cloud', undefined, { skipCatalogueRefresh: true, probeQuota: false })
+  for (const model of ['openai/gpt-5.3-codex', 'openai/unpriced']) {
+    const refused = await resolve(model)
+    assert.equal(refused.kind, 'none', model)
+    assert.equal(refused.reason, 'notOffered')
+  }
+  const before = gatewayReads
+  f.hosted.enabled = false
+  assert.equal((await resolve('openai/future')).kind, 'none')
+  f.keys[0].models = ['openai/unpriced']
+  f.connections[0].models = ['openai/gpt-5.3-codex']
+  for (const [model, source] of [['openai/unpriced', 'api_key'], ['openai/gpt-5.3-codex', 'subscription']] as const) {
+    const target = await resolve(model)
+    assert.equal(target.kind, 'cloud')
+    assert.equal(target.entry.source.kind, source)
+  }
+  f.hosted.enabled = true
+  cloud = false
+  t.after(() => { cloud = true; configured = true })
+  const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../model-gateway/config')
+  assert.equal((await resolve('openai/future')).kind, 'none')
+  const alias = await resolve(SELF_HOSTED_DEFAULT_CATALOG_ID)
+  assert.equal(alias.kind, 'cloud')
+  assert.equal(alias.entry.source.kind, 'credits')
+  configured = false
+  assert.equal((await resolve(SELF_HOSTED_DEFAULT_CATALOG_ID)).kind, 'none')
+  assert.equal(gatewayReads, before)
 })
 
 test('a harness-only dispatch keeps its preference model even with a conflicting exact source', async () => {

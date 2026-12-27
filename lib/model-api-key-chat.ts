@@ -69,7 +69,7 @@ async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, 
  * its next call instead of switching to another credential (orchestration.md § 2).
  * The provider bills the key's owner; Mikka charges no credits (§ 7).
  */
-export async function resolveApiKeyChatModel(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, pro = false, cyberAccessProgram?: CyberAccessProgram): Promise<LanguageModel> {
+export async function resolveApiKeyChatModel(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, pro = false, cyberAccessProgram?: CyberAccessProgram): Promise<V4Model> {
   const first = await open(frozen, serviceTier, pro, cyberAccessProgram)
   return observedModel(new Proxy(first, { get(target, property) {
     const member = Reflect.get(target, property, target)

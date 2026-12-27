@@ -23,9 +23,9 @@ export async function requestedTaskSelection(pool: Pick<Pool, 'query'>, scope: {
   const destination = taskDestinationSchema.safeParse(event?.payload?.taskDestination)
   const explicit = event?.payload?.taskCommand?.intent === 'create_and_dispatch'
   if (explicit && !event.commandIssueId) throw new AgentProfileError('factorySourceMismatch')
-  // The command's Agent (task form or schedule) is the task's; a command without one is refused by dispatch.
+  // A scheduled command may inherit its Agent from the Bot and still specify a model.
   const agent = explicit ? taskAgentSchema.safeParse(event.payload.taskCommand.agent) : undefined
-  const model = event && (event.issueId === null || event.issueId === scope.issueId) && (!explicit || agent?.success)
+  const model = event && (event.issueId === null || event.issueId === scope.issueId)
     ? storedRunSettings(explicit ? event.payload.taskCommand.run : event.payload?.threadRunSettings, eventId).model : undefined
   const selection = { ...(destination.success ? { taskDestination: destination.data } : {}), ...(explicit ? { commandIssueId: String(event.commandIssueId) } : {}),
     ...(agent?.success ? { agent: agent.data } : {}), ...(model ? { model } : {}) }

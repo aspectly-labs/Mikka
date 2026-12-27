@@ -14,6 +14,10 @@ import { SELF_HOSTED_DEFAULT_CATALOG_ID } from './model-gateway/config'
 /** A Mikka 额度 pick (decision 2026-11-15-1900). */
 const CREDITS_MODEL = 'deepseek/deepseek-v4-pro'
 const CREDITS = creditsOptionId(CREDITS_MODEL)
+const offer = { id: CREDITS_MODEL, pricing: { input: 1, output: 2 } }
+mock.module(new URL('./model-catalog-server.ts', import.meta.url).href, { namedExports: {
+  modelCatalog: async () => [offer],
+} })
 
 type Fallback = { kind: 'api_key'; keyId: string; model: string } | { kind: 'subscription'; bindingId: string; model: string } | null
 let fallback: Fallback = null
@@ -112,23 +116,11 @@ test('a valid explicit API key does not query hosted policy', async () => {
 test('explicit hosted choice reads once before subscriptions and each new choice reads fresh policy', async () => {
   const f = fixture('alice', [true, false])
   f.state.own = [binding]
-  assert.deepEqual(await choose(f, { selected: CREDITS }), { kind: 'hosted', model: CREDITS_MODEL, chosen: true })
+  assert.deepEqual(await choose(f, { selected: CREDITS }), { kind: 'hosted', model: offer, chosen: true })
   assert.deepEqual(f.calls, ['hosted'])
-  f.state.own = []
-  // The source is off and nothing else can run: no model, so the chat asks for one.
-  assert.deepEqual(await choose(f, { selected: CREDITS }), { kind: 'none', chosen: false, fallback: 'preference' })
-  assert.equal(f.calls.filter(call => call === 'hosted').length, 2, 'false is reused by both consumers; no cross-call cache')
-  assert.equal(f.calls[1], 'hosted', 'the explicit choice still checks policy before reading subscriptions')
-})
-
-test('disabled explicit hosted choice keeps an available subscription fallback', async () => {
-  const f = fixture('alice', [false])
-  f.state.own = [binding]
-  assert.deepEqual(await choose(f, { selected: CREDITS }), {
-    kind: 'subscription', binding, chosen: false, fallback: 'preference',
-  })
-  assert.equal(f.calls[0], 'hosted')
-  assert.equal(f.calls.filter(call => call === 'hosted').length, 1)
+  // A disabled paid choice cannot silently use another account.
+  assert.deepEqual(await choose(f, { selected: CREDITS }), { kind: 'none', chosen: true })
+  assert.deepEqual(f.calls, ['hosted', 'hosted'])
 })
 
 for (const kind of ['subscription', 'api_key'] as const) test(`no choice takes the ${kind} 优先使用的模型 names, without reading hosted policy`, async () => {
@@ -152,7 +144,9 @@ test('no choice and nothing to fill in is no model, never a silent Mikka 额度 
   const configured = kind
   try {
     // A self-hosted server offers only its administrator's model: with nothing to choose, a chat uses it.
-    assert.deepEqual(await choose(fixture('alice', [true])), { kind: 'hosted', model: SELF_HOSTED_DEFAULT_CATALOG_ID, chosen: false })
+    const local = await choose(fixture('alice', [true]))
+    assert.ok(local.kind === 'hosted' && !local.chosen)
+    assert.equal(local.model.id, SELF_HOSTED_DEFAULT_CATALOG_ID)
     // A server with no model of its own still has no model to run.
     kind = 'none'
     assert.deepEqual(await choose(fixture('alice', [true])), { kind: 'none', chosen: false })
@@ -164,7 +158,7 @@ test('actual hosted policy failure on a Mikka 额度 pick propagates and the nex
   const f = fixture('alice', [failure, true])
   await assert.rejects(choose(f, { selected: CREDITS }), error => error === failure)
   assert.equal(fallbackReads, 0)
-  assert.deepEqual(await choose(f, { selected: CREDITS }), { kind: 'hosted', model: CREDITS_MODEL, chosen: true })
+  assert.deepEqual(await choose(f, { selected: CREDITS }), { kind: 'hosted', model: offer, chosen: true })
   assert.equal(f.calls.filter(call => call === 'hosted').length, 2)
 })
 

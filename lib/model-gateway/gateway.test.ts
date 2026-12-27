@@ -187,7 +187,11 @@ for (const interruption of ['cancel', 'upstream error'] as const) test(`native s
 })
 
 test('Mikka 额度: the gateway holds credit, streams the answer through, then settles at list price', async () => {
+  let reads = 0
   const { calls, dependencies } = harness()
+  const { catalogue, reserve } = dependencies
+  dependencies.catalogue = async () => ++reads === 1 ? catalogue() : []
+  dependencies.reserve = (grant, id) => { assert.equal(reads, 1); return reserve(grant, id) }
   const response = await handleModelGateway(post({ model: 'whatever', stream: true, messages: [] }), 'anthropic', 'messages', dependencies)
   assert.equal(response.status, 200)
   const text = await response.text()
@@ -197,6 +201,9 @@ test('Mikka 额度: the gateway holds credit, streams the answer through, then s
   // 1000 input at $3/M + 100 output at $15/M = 3000 + 1500 micro-USD.
   assert.deepEqual(calls.settled.map(([id, cost]) => [id, cost]), [[calls.reserved[0], 4500]])
   assert.deepEqual(calls.generationIds, ['call-fixture'])
+  assert.equal(reads, 1)
+  assert.equal((await handleModelGateway(post({ messages: [] }), 'anthropic', 'messages', dependencies)).status, 503)
+  assert.deepEqual([reads, calls.reserved.length, calls.fetched.length], [2, 1, 1])
 })
 
 test('a request is refused without a valid token, on the wrong protocol, or when nothing can pay', async () => {

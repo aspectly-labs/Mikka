@@ -1,5 +1,4 @@
 import { resolveDefaultHostedModel } from './abuse/resolve'
-import type { LanguageModel } from 'ai'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 import { agentModelSourceSchema } from './agent-model'
 import { resolveAgentExecutionModel } from './agent-execution-model'
@@ -44,7 +43,7 @@ export async function freezeHostedModelSelection(scope: HostedModelScope, runtim
   return { harness: 'ai_sdk', model: value.modelId, modelSelection: value }
 }
 /** Re-check the frozen identity, not the latest/default binding, on every model call. */
-export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime: HostedRuntimeSnapshot, dependencies: HostedModelDependencies, signal?: AbortSignal): Promise<LanguageModel> {
+export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime: HostedRuntimeSnapshot, dependencies: HostedModelDependencies, signal?: AbortSignal) {
   cancelled(signal)
   if (runtime.harness !== 'ai_sdk' || !runtime.model) throw refuse()
   if (runtime.modelSelection === undefined) {

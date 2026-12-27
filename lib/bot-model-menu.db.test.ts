@@ -230,6 +230,14 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
           service: () => ({ repository: new SubscriptionRepository(pool) }) as never,
           workspace: async () => {},
         }), { harness: "ai_sdk", model: extra.id });
+        readCatalogue = async () => [];
+        const unavailable = await botModelMenu(pool, settings, alice, bot);
+        assert.equal(unavailable.current.available, false);
+        assert.ok(!unavailable.groups.some(group => group.kind === "hosted"));
+        await assert.rejects(freezeBotModel({ ownerId: "alice", botId: bot, workspaceId: workspace }, {
+          service: () => ({ repository: new SubscriptionRepository(pool) }) as never,
+          workspace: async () => {},
+        }), { code: "executionModelUnknown" });
       } finally {
         readCatalogue = async () => catalogue;
       }

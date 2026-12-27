@@ -767,23 +767,43 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(run.kind === 'device' && [run.entry.model, run.entry.harness, run.entry.source], ['ds-a', 'codex', key])
   })
 
-  await t.test('a catalogue model no credential offers runs on Mikka 额度; a model a credential offers keeps that credential', async () => {
+  await t.test('native credits follow the current catalogue while a connected credential keeps its own offer', async t => {
     const scope = { ...await person('credits-dispatch'), botId: null }
     await device(scope.ownerId, [{ harness: 'claude_code', installed: true }, { harness: 'codex', installed: true }], true, { name: 'both' })
-    // Nothing connected: a catalogue model still has somewhere to run, on Mikka 额度 (decision 2026-11-15-2000).
-    const run = await resolveModelDispatch(pool, scope, { harness: 'claude_code', model: 'deepseek/deepseek-v4-pro' }, 'local')
-    assert.equal(run.kind, 'device')
-    assert.deepEqual(run.kind === 'device' && [run.entry.harness, run.entry.model, run.entry.source], ['claude_code', 'deepseek/deepseek-v4-pro', { kind: 'credits' }])
-    assert.equal(run.kind === 'device' && run.subscriptionBindingId, undefined, 'Mikka 额度 binds no subscription')
+    const env = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
+    t.after(() => {
+      for (const [name, value] of Object.entries(env)) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+    })
+    process.env.MIKKA_LITELLM_URL = 'https://models.example.test'
+    process.env.MIKKA_LITELLM_MASTER_KEY = 'synthetic-credits-dispatch'
+    const asked = { harness: 'claude_code', model: 'deepseek/deepseek-v4-pro' } as const
+    const data = [{ id: asked.model, owned_by: 'deepseek', type: 'language', tags: ['tool-use'], pricing: { input: 0.000001, output: 0.000002 } }]
+    const catalogue = t.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL) => {
+      assert.equal(url, 'https://models.example.test/v1/mikka/catalog')
+      return Response.json({ data })
+    })
     const { modelNotAllowed } = await import('../lib/model-dispatch')
-    assert.equal(await modelNotAllowed(pool as never, scope, { harness: 'codex', model: 'openai/gpt-6-sol' }), null, 'any catalogue model is allowed')
+    assert.equal(await modelNotAllowed(pool, scope, asked), null)
+    const run = await resolveModelDispatch(pool, scope, asked, 'local')
+    assert.equal(run.kind, 'device')
+    assert.deepEqual([run.entry.harness, run.entry.model, run.entry.source], [asked.harness, asked.model, { kind: 'credits' }])
+    assert.equal(run.subscriptionBindingId, undefined, 'Mikka 额度 binds no subscription')
+    assert.equal(catalogue.mock.callCount(), 1)
+    data.length = 0
+    const dropped = await resolveModelDispatch(pool, scope, asked, 'local')
+    assert.equal(dropped.kind, 'none')
+    assert.equal(dropped.reason, 'notOffered')
     // A bare model id is not a catalogue model: still only what a credential offers.
     const bare = await resolveModelDispatch(pool, scope, { harness: 'claude_code', model: 'deepseek-v4-pro' }, 'local')
     assert.deepEqual(bare.kind === 'none' && bare.reason, 'notOffered')
     // A subscription that lists the same model id keeps that credential instead.
-    await subscribe(scope, 'claude', ['anthropic/claude-sonnet-5.5'])
-    const sub = await resolveModelDispatch(pool, scope, { harness: 'claude_code', model: 'anthropic/claude-sonnet-5.5' }, 'local')
+    await subscribe(scope, 'claude', [asked.model])
+    const sub = await resolveModelDispatch(pool, scope, asked, 'local')
     assert.equal(sub.kind === 'device' && sub.entry.source.kind, 'subscription')
+    assert.equal(catalogue.mock.callCount(), 2)
   })
 
   await t.test('OpenAI-compatible API keys appear on both Claude Code and Codex and server-advertised speed tiers + defaultServiceTier persist and dispatch', async () => {

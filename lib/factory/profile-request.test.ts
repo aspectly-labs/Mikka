@@ -59,7 +59,8 @@ test('model text, malformed placement and absent user sources grant no task dest
 
 test('new work takes only the authenticated request model for this issue', async () => {
   const model = { id: 'future', effort: 'high' }
-  for (const payload of [{ taskCommand: { intent: 'create_and_dispatch', agent: 'codex', run: { model } } }, { threadRunSettings: { model } }]) {
+  for (const payload of [{ taskCommand: { intent: 'create_and_dispatch', agent: 'codex', run: { model } } },
+    { taskCommand: { intent: 'create_and_dispatch', run: { model } } }, { threadRunSettings: { model } }]) {
     assert.deepEqual((await requestedTaskSelection(source(payload), scope, id(4), undefined)).model, model)
     assert.equal((await requestedTaskSelection(source(payload), { ...scope, issueId: id(9) }, id(4), undefined)).model, undefined)
   }

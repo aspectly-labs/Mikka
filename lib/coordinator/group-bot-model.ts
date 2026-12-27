@@ -1,4 +1,5 @@
 import type { PoolClient } from 'pg'
+import { withModelOptions } from '@/lib/model-effort'
 import type { HostedModelScope, HostedRuntimeSnapshot } from '@/lib/subscription-model-snapshot'
 
 /** Use the same Bot binding choice and frozen non-secret references as its
@@ -26,8 +27,9 @@ export async function resolveGroupBotModel(scope: HostedModelScope, runtime: Hos
   const modelRequestPolicy = runtime.modelSelection?.type === 'subscription' && runtime.cyberAccessProgram
     ? { codexCyberAccessProgram: runtime.cyberAccessProgram }
     : undefined
-  return resolveFrozenHostedModel(scope, runtime, {
+  const model = await resolveFrozenHostedModel(scope, runtime, {
     service: () => subscriptionRuntime(false, false, modelRequestPolicy ? { modelRequestPolicy } : undefined),
     workspace: authorizeSubscriptionWorkspace,
   }, signal)
+  return runtime.modelSelection ? withModelOptions(model, { effort: runtime.effort }) : model
 }

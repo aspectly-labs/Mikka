@@ -18,6 +18,7 @@ test('a Gateway entry becomes a catalogue model with prices per million tokens; 
   assert.equal(parseGatewayModel({ id: 'Not A Catalogue Id', type: 'language', tags: ['tool-use'] }), null)
   const unpriced = parseGatewayModel({ id: 'zai/glm-5.3', type: 'language', tags: ['tool-use'] })
   assert.equal(unpriced?.pricing, null)
+  assert.equal(parseGatewayModel({ id: 'acme/empty', type: 'language', tags: ['tool-use'], pricing: { input: ' ', output: 0 } })?.pricing, null)
   assert.equal(unpriced?.name, 'glm-5.3')
 })
 

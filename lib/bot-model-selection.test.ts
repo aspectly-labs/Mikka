@@ -37,7 +37,7 @@ mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { po
 let savedEffort: string | null = null
 let advertisedEfforts: string[] = []
 mock.module('./model-catalog-server', { namedExports: {
-  modelCatalog: async () => [{ id: CREDITS_MODEL, reasoning: advertisedEfforts }],
+  modelCatalog: async () => [{ id: CREDITS_MODEL, pricing: { input: 1, output: 2 }, reasoning: advertisedEfforts }],
 } })
 const effortReads: unknown[][] = []
 mock.module(new URL('./bot-model-effort.ts', import.meta.url).href, { namedExports: {
