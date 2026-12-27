@@ -187,29 +187,3 @@ export async function readFactoryPublicationReceiptV2(
 export type FactoryPublicationReceiptV2 = Awaited<
   ReturnType<typeof readFactoryPublicationReceiptV2>
 >;
-
-/** Legacy monitor callers must explicitly adopt V2 before accepting production. */
-export async function readFactoryPublicationReceipt(
-  tx: PoolClient,
-  userId: string,
-  taskId: string,
-  candidateId: string,
-) {
-  const r = await readFactoryPublicationReceiptV2(
-    tx,
-    userId,
-    taskId,
-    candidateId,
-  );
-  if (
-    r.action === "deploy_production" ||
-    r.verifiedTarget.kind === "production-deployment"
-  )
-    throw new FactoryError("factoryPublicationReceiptRequired");
-  return {
-    ...r,
-    version: 1 as const,
-    action: r.action,
-    verifiedTarget: { ...r.verifiedTarget, kind: r.verifiedTarget.kind },
-  };
-}
