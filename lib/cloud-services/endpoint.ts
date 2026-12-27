@@ -69,6 +69,7 @@ const callbackCodeSchema = z
   .refine(value => ![...value].some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127))
 
 type Operation = 'connect' | 'disconnect' | 'status' | 'callback'
+type Mutation = z.infer<typeof cloudConnectBodySchema> | z.infer<typeof cloudDisconnectBodySchema>
 type Context = { request: Request; requestId: string }
 
 function invalid(requestId: string, param: string) {
@@ -114,7 +115,7 @@ function safeAuthorizationUrl(raw: string) {
 
 const bindSchema = z.object({ url: z.string().max(4096).refine(safeAuthorizationUrl) })
 
-async function parseMutation(operation: 'connect' | 'disconnect', { request, requestId }: Context) {
+async function parseMutation(operation: 'connect' | 'disconnect', { request, requestId }: Context): Promise<Mutation | Response> {
   const { origin } = selfHostedAddress()
   const site = request.headers.get('sec-fetch-site')
   const mime = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()

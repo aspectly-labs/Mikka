@@ -3,6 +3,7 @@ import { after, before, beforeEach, mock, test } from 'node:test'
 import { HOSTED_API_FLOOR, HOSTED_API_VERSION } from '@mikka/protocol/version'
 import { ActionFailureError } from '@/lib/action-error'
 import { CloudServiceError } from '@/lib/cloud-services/errors'
+import type { CloudClientStore } from '@/lib/cloud-services/store'
 import type { ConnectionModelEntry } from '@/lib/connection-models'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import {
@@ -57,10 +58,10 @@ const authorize = 'https://app.aspectlylabs.com/mikka/cloud/oauth/authorize'
 const cloudClient = {
   view: mock.fn(async () => makeCloudView({ serverSecret: SECRET_CANARY, accessToken: SECRET_CANARY })),
   beginBinding: mock.fn(async () => ({ url: authorize + '?state=abc', verifier: SECRET_CANARY })),
-  completeBinding: mock.fn(),
+  completeBinding: mock.fn<CloudClientStore['completeBinding']>(),
   register: mock.fn(),
   connectTeamKey: mock.fn(),
-  disconnect: mock.fn(),
+  disconnect: mock.fn<CloudClientStore['disconnect']>(),
   disconnectServer: mock.fn(),
 }
 const settingsChanged = mock.fn()
