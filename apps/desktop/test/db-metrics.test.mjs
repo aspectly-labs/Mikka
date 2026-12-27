@@ -141,7 +141,7 @@ assert.equal(require.cache[selectedEntry], undefined, 'tracing setup itself does
   assert.equal(JSON.stringify(attributed).includes('PRIVATE_'), false)
   // Exercise these shared chat routes even when an older vocabulary omits them.
   const labels = [...new Set([...sourceKeys.filter(key => !['otherScoped', 'noScope'].includes(key)),
-    '/api/approved-writes', '/api/conversations/[id]/read', '/api/mobile/reactions'])]
+    '/api/approved-writes', '/api/conversations/[id]/read', '/api/mobile/chat/image'])]
   const unlisted = ['noScope', '/v1/devices/PRIVATE_ID_CANARY/heartbeat', { private: 'PRIVATE_SCOPE_CANARY' }]
   await Promise.all([...labels, ...unlisted].map(route => routeScope.run(route, async () => {
     await Promise.resolve()
@@ -334,7 +334,7 @@ test('unattributed source refinement fits the unchanged control-response limit a
 test('the 78-source refinement rejects a historical 75-key partition without backfilling it', () => {
   assert.equal(unattributedSourceKeys.length, 78)
   const historical = sourceCounts({ otherScoped: 5 })
-  for (const key of ['/api/approved-writes', '/api/conversations/[id]/read', '/api/mobile/reactions']) delete historical[key]
+  for (const key of ['/api/approved-writes', '/api/conversations/[id]/read', '/api/mobile/chat/image']) delete historical[key]
   const original = JSON.stringify(historical)
   assert.equal(Object.keys(historical).length, 75)
   assert.throws(() => projectQuerySnapshot(counterSample({

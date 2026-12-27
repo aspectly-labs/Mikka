@@ -5,7 +5,7 @@ import { once } from 'node:events'
 import test, { mock } from 'node:test'
 import { Pool } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
-import { readHomeScopeProof } from './home-scope-proof'
+import { liveChannelId } from './scope'
 
 const url = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(url, 'REQUIRE_DB=1 needs PostgreSQL')
@@ -16,7 +16,7 @@ if (url) {
   if (process.env.ORVILO_DATABASE_URL) assert.equal(process.env.ORVILO_DATABASE_URL, url)
 }
 
-test('real tickets project only the active owned personal home and recheck a revoked Better Auth session', { skip: !url, timeout: 120_000 }, async () => {
+test('real tickets authorize only active workspaces and recheck a revoked Better Auth session', { skip: !url, timeout: 120_000 }, async () => {
   const database = new Pool({ connectionString: url, max: 4 })
   let handle!: (request: Request) => Promise<Response>
   const server = createServer(async (request, response) => {
@@ -75,10 +75,9 @@ test('real tickets project only the active owned personal home and recheck a rev
     assert.equal(foreign.status, 403, 'another owner\'s Personal Workspace cannot issue a ticket')
     assert.equal((await foreign.json()).error, 'workspaceAccessDenied')
     const home = await (await ticket(homeWorkspaceId)).json()
-    assert.equal(home.homeScope.expiresAt, home.expiresAt)
-    assert.deepEqual(readHomeScopeProof(home.homeScope.token, userId!, process.env.DEVICE_GATEWAY_PUSH_SECRET), {
-      ownerId: userId, workspaceId: homeWorkspaceId, expiresAt: home.expiresAt,
-    }, 'the real membership statement projects the actual owned personal workspace')
+    assert.equal(home.homeScope, undefined)
+    assert.equal(typeof home.protocol, 'string')
+    assert.equal(new URL(home.url).pathname, `/v1/live/${liveChannelId({ ownerId: userId!, workspaceId: homeWorkspaceId })}/socket`)
     await database.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspaceId, userId])
     assert.equal((await ticket()).status, 403, 'the existing active-member gate remains fresh')
     await database.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspaceId, userId])

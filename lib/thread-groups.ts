@@ -57,8 +57,6 @@ export function nextReply(stored: StoredReply, chunks: readonly Record<string, u
 }
 
 export type ThreadGroup = 'running' | 'blocked' | 'waiting' | 'idle' | 'resolved'
-/** The order everywhere: 等待你 → 进行中 → 受阻 → 空闲 → 已解决; what needs the person comes first (R-52). */
-export const THREAD_GROUPS: readonly ThreadGroup[] = ['waiting', 'running', 'blocked', 'idle', 'resolved']
 
 const ACTIVE = new Set(['queued', 'preparing', 'running', 'finishing'])
 const CLOSED_ISSUE = new Set(['done', 'canceled', 'duplicate'])
@@ -96,62 +94,4 @@ export function threadGroup(thread: GroupedThread, issue: GroupIssue | undefined
   if (outcome === 'idle') return 'idle'
   if (outcome === 'needs_input') return 'waiting'
   return thread.status === 'failed' ? 'blocked' : 'waiting'
-}
-
-/** A row of the list: a task's newest thread, with how many threads that task has had (第 N 次尝试). */
-export type ThreadRowOf<T> = T & { attempts: number }
-
-/**
- * Threads by group, each kept in the order given. A task's threads fold into
- * its newest one (by creation time), which carries the task's attempt count
- * and is grouped by its own state and outcome; a thread without a task is its
- * own row.
- */
-export function groupThreads<T extends GroupedThread>(threads: readonly T[], issueOf: (issueId: string) => GroupIssue | undefined): Record<ThreadGroup, ThreadRowOf<T>[]> {
-  const groups: Record<ThreadGroup, ThreadRowOf<T>[]> = { running: [], blocked: [], waiting: [], idle: [], resolved: [] }
-  const newest = new Map<string, T>()
-  const attempts = new Map<string, number>()
-  for (const thread of threads) {
-    if (!thread.issueId) continue
-    attempts.set(thread.issueId, (attempts.get(thread.issueId) ?? 0) + 1)
-    const current = newest.get(thread.issueId)
-    if (!current || thread.createdAt > current.createdAt) newest.set(thread.issueId, thread)
-  }
-  for (const thread of threads) {
-    if (thread.issueId && newest.get(thread.issueId) !== thread) continue
-    const issue = thread.issueId ? issueOf(thread.issueId) : undefined
-    groups[threadGroup(thread, issue)].push({ ...thread, attempts: thread.issueId ? attempts.get(thread.issueId)! : 1 })
-  }
-  return groups
-}
-
-export type PrGroup = 'review' | 'running' | 'merged'
-
-/** `state` is GitHub's, for the row's PR icon (R-34: never colour alone). */
-export type PullRequestRow = { url: string; number: number; issueId: string; group: PrGroup; state: Exclude<PrLink['state'], 'closed'> }
-type PrIssue = { id: string; metadata: { pullRequests: readonly PrLink[] } }
-
-/**
- * A bot's PRs: the pull requests linked to the tasks its threads worked on
- * (a run's report names no PR, so they go by task), newest thread first. An
- * open PR whose task still has one of these threads running is 进行中, any
- * other open PR waits for review, a merged one is 已合并, and a closed one is
- * left out.
- */
-export function pullRequestsOf(threads: readonly Omit<GroupedThread, 'createdAt' | 'outcome'>[], issues: readonly PrIssue[]): PullRequestRow[] {
-  const rows: PullRequestRow[] = []
-  const seen = new Set<string>()
-  for (const thread of threads) {
-    if (!thread.issueId || seen.has(thread.issueId)) continue
-    seen.add(thread.issueId)
-    const issue = issues.find(item => item.id === thread.issueId)
-    if (!issue) continue
-    const running = threads.some(item => item.issueId === issue.id && ACTIVE.has(item.status))
-    for (const pr of issue.metadata.pullRequests) {
-      const number = Number(/\/pull\/(\d+)\/?$/.exec(pr.url)?.[1])
-      if (pr.state === 'closed' || !number || rows.some(row => row.url === pr.url)) continue
-      rows.push({ url: pr.url, number, issueId: issue.id, group: pr.state === 'merged' ? 'merged' : running ? 'running' : 'review', state: pr.state })
-    }
-  }
-  return rows
 }

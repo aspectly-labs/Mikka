@@ -164,6 +164,15 @@
       "sourceHash": "f66f781115c9012493341acbc0b4ff2a3236c50b5239cc00c577224333a3a466"
     },
     {
+      "path": "/mikka/api/artifacts/[artifactId]",
+      "template": "/api/artifacts/[artifactId]",
+      "source": "app/api/artifacts/[artifactId]/route.ts",
+      "methods": [
+        "DELETE"
+      ],
+      "sourceHash": "e4649f99bc134feb8ee49c343b7326381c8c55f49fc3911c8299a8a04e43c039"
+    },
+    {
       "path": "/mikka/api/artifacts/[artifactId]/versions",
       "template": "/api/artifacts/[artifactId]/versions",
       "source": "app/api/artifacts/[artifactId]/versions/route.ts",
@@ -1898,7 +1907,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "e2dd4314ed9bdf9063f778b1eac0a7d72b27fd289349e9d31c1d8240f7e6573b"
+      "sourceHash": "9fe0f3d6d147845489d840055692a783370e97bb504d29a5287fde9ea271f570"
     },
     {
       "path": "/mikka/api/mcp",
@@ -1969,72 +1978,6 @@
       "sourceHash": "6d21882b19134d6131b5469007ce593b8592f77fcae7feb18081970f8d4dd8fa"
     },
     {
-      "path": "/mikka/api/mobile/artifacts/[id]",
-      "template": "/api/mobile/artifacts/[id]",
-      "source": "app/api/mobile/artifacts/[id]/route.ts",
-      "methods": [
-        "DELETE"
-      ],
-      "sourceHash": "362931fb5ac04e20d6149ca7700961dbeac10c80f0b34227db4d301921501cd7"
-    },
-    {
-      "path": "/mikka/api/mobile/attachments",
-      "template": "/api/mobile/attachments",
-      "source": "app/api/mobile/attachments/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "9c56cd7a1b3b0602c1e34b14e81099e8a82fdde1f8501a1a4781411dc9188513"
-    },
-    {
-      "path": "/mikka/api/mobile/billing",
-      "template": "/api/mobile/billing",
-      "source": "app/api/mobile/billing/route.ts",
-      "methods": [
-        "GET",
-        "POST"
-      ],
-      "sourceHash": "9a17c52fe9d52295b4ff6fa5d1012b424a53e8ea2f0a86370528738b7b5d70df"
-    },
-    {
-      "path": "/mikka/api/mobile/bots",
-      "template": "/api/mobile/bots",
-      "source": "app/api/mobile/bots/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "fd0cbbc01745215367c832b2da17a547452af34cf1601d138b9f74ed9d1f4f6e"
-    },
-    {
-      "path": "/mikka/api/mobile/bots/[id]",
-      "template": "/api/mobile/bots/[id]",
-      "source": "app/api/mobile/bots/[id]/route.ts",
-      "methods": [
-        "GET",
-        "PATCH"
-      ],
-      "sourceHash": "f41ac237c5d7aff03a7e6e6fa8c7fc558167a42ff76ed56d52780536f8a0bc10"
-    },
-    {
-      "path": "/mikka/api/mobile/chat",
-      "template": "/api/mobile/chat",
-      "source": "app/api/mobile/chat/route.ts",
-      "methods": [
-        "GET",
-        "POST"
-      ],
-      "sourceHash": "dfe06042680cdc50ee4806620dd5a62e64927919a87d908b1f2bdee15acd1dcb"
-    },
-    {
-      "path": "/mikka/api/mobile/chat-order",
-      "template": "/api/mobile/chat-order",
-      "source": "app/api/mobile/chat-order/route.ts",
-      "methods": [
-        "PUT"
-      ],
-      "sourceHash": "16075449b61ed69258a04a4d3e35de02e7295e2d6e3cb5fb5200bc0ae4f8bdcb"
-    },
-    {
       "path": "/mikka/api/mobile/chat/image",
       "template": "/api/mobile/chat/image",
       "source": "app/api/mobile/chat/image/route.ts",
@@ -2044,62 +1987,6 @@
       "sourceHash": "8e3408534b53b8fdc2afe6fe4c6ef5bc927a630856f6ab80813b58b6eb688849"
     },
     {
-      "path": "/mikka/api/mobile/chat/retry",
-      "template": "/api/mobile/chat/retry",
-      "source": "app/api/mobile/chat/retry/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "c15d43fb28a343a18d1e9ccd7108f72b0dc02eb4d848a242f7750850590c5dec"
-    },
-    {
-      "path": "/mikka/api/mobile/chat/stop",
-      "template": "/api/mobile/chat/stop",
-      "source": "app/api/mobile/chat/stop/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "a5712e7c0fbe989dbcdddbe5bda1cd2027d7367bb629d2ff2808e51a4af6ff4b"
-    },
-    {
-      "path": "/mikka/api/mobile/conversations",
-      "template": "/api/mobile/conversations",
-      "source": "app/api/mobile/conversations/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "6e75c7b08b81cdb7c41e0b5c0a8e8f221e29109862657647d8916c7cfd8bd582"
-    },
-    {
-      "path": "/mikka/api/mobile/groups/[id]",
-      "template": "/api/mobile/groups/[id]",
-      "source": "app/api/mobile/groups/[id]/route.ts",
-      "methods": [
-        "PATCH"
-      ],
-      "sourceHash": "ab2dedf92d284f90721a4eb032389675eb6ca279e545f1e3d7cb181a8c1d2ac6"
-    },
-    {
-      "path": "/mikka/api/mobile/home",
-      "template": "/api/mobile/home",
-      "source": "app/api/mobile/home/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "996169222498f1f28ca25d76a8744a0276ff4e15c1f59cf96c4a8e486fd620a8"
-    },
-    {
-      "path": "/mikka/api/mobile/model",
-      "template": "/api/mobile/model",
-      "source": "app/api/mobile/model/route.ts",
-      "methods": [
-        "GET",
-        "POST",
-        "PUT"
-      ],
-      "sourceHash": "1676af101740dda84fe2c40c622186abd923dd8cfeeb53e7efcb21bcca8c4a18"
-    },
-    {
       "path": "/mikka/api/mobile/open",
       "template": "/api/mobile/open",
       "source": "app/api/mobile/open/route.ts",
@@ -2107,54 +1994,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "69b32e03036df2b5ee159bbce2f4be132a6fe1d4c2ecb1d5133a0f426ddf0903"
-    },
-    {
-      "path": "/mikka/api/mobile/pending-actions/[id]",
-      "template": "/api/mobile/pending-actions/[id]",
-      "source": "app/api/mobile/pending-actions/[id]/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "d7e193d43011e0a209558eebc47cd476b5a2e445d987801e183b81d6c153086e"
-    },
-    {
-      "path": "/mikka/api/mobile/preferences",
-      "template": "/api/mobile/preferences",
-      "source": "app/api/mobile/preferences/route.ts",
-      "methods": [
-        "GET",
-        "PATCH"
-      ],
-      "sourceHash": "50217d128c7cbddf4fed23ce1a5ccb699fd39ebd8ef6cb450faec910c8ae937a"
-    },
-    {
-      "path": "/mikka/api/mobile/proactive-cards",
-      "template": "/api/mobile/proactive-cards",
-      "source": "app/api/mobile/proactive-cards/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "3d67f33406e7679b8784bd6c87c16273b7ba511d37f9b091e333d3926807ebde"
-    },
-    {
-      "path": "/mikka/api/mobile/profile",
-      "template": "/api/mobile/profile",
-      "source": "app/api/mobile/profile/route.ts",
-      "methods": [
-        "GET",
-        "PATCH"
-      ],
-      "sourceHash": "702f329aca95855b13d529de4082704b5d4dc1340df52dddd979d20871004c8c"
-    },
-    {
-      "path": "/mikka/api/mobile/profile/avatar",
-      "template": "/api/mobile/profile/avatar",
-      "source": "app/api/mobile/profile/avatar/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "db16646cc5cf825fafa7a847d3e263bf70de2a4c078625fdc1f5c7ada12bbab7"
+      "sourceHash": "3a362ac7f62929b509a7c1dea5351584fd0485c4eeb38fd41d2e895985702f40"
     },
     {
       "path": "/mikka/api/mobile/push-tokens",
@@ -2162,160 +2002,18 @@
       "source": "app/api/mobile/push-tokens/route.ts",
       "methods": [
         "DELETE",
-        "GET",
-        "POST"
+        "GET"
       ],
-      "sourceHash": "273c8a4212dfc0c9be8fa6045d6381fe126cdde15e16a80c1b05dbe05eb552ee"
+      "sourceHash": "73e6554d032127a61eff59f1b16ea6268ff8f546726ded4536cdabf04dc45dda"
     },
     {
       "path": "/mikka/api/mobile/push-tokens/[id]",
       "template": "/api/mobile/push-tokens/[id]",
       "source": "app/api/mobile/push-tokens/[id]/route.ts",
       "methods": [
-        "DELETE",
-        "PATCH"
+        "DELETE"
       ],
-      "sourceHash": "d26ba78cb34f281bfd53b2295e600aef5e24a8b5138579120df25fc2c7b0495d"
-    },
-    {
-      "path": "/mikka/api/mobile/push-tokens/[id]/test",
-      "template": "/api/mobile/push-tokens/[id]/test",
-      "source": "app/api/mobile/push-tokens/[id]/test/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "maxDuration": 90,
-      "sourceHash": "8dd9c1df3120d4600972f733ebc1445399c4ed44ed7eda3a8ffa9d471a50e933"
-    },
-    {
-      "path": "/mikka/api/mobile/reactions",
-      "template": "/api/mobile/reactions",
-      "source": "app/api/mobile/reactions/route.ts",
-      "methods": [
-        "GET",
-        "POST"
-      ],
-      "sourceHash": "52e3085c79b935f4e7ea9be10412b4a3ab3eee2e4e28201d60810b3cf617a5f8"
-    },
-    {
-      "path": "/mikka/api/mobile/search/messages",
-      "template": "/api/mobile/search/messages",
-      "source": "app/api/mobile/search/messages/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "620ace5e1791bfae0aa2521cb78338123c1ccd37d15641268765eb68fd991ce8"
-    },
-    {
-      "path": "/mikka/api/mobile/settings",
-      "template": "/api/mobile/settings",
-      "source": "app/api/mobile/settings/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "b8903933bc3fe18b502ed8929d15d3210581ed363224ace0ec8d455c00c4b61f"
-    },
-    {
-      "path": "/mikka/api/mobile/suggestions/[id]",
-      "template": "/api/mobile/suggestions/[id]",
-      "source": "app/api/mobile/suggestions/[id]/route.ts",
-      "methods": [
-        "DELETE",
-        "POST"
-      ],
-      "sourceHash": "3421048c154af1d373578f4dc37bcfeb5c557b3f52630ddf8981fdd87079673b"
-    },
-    {
-      "path": "/mikka/api/mobile/task-presentations",
-      "template": "/api/mobile/task-presentations",
-      "source": "app/api/mobile/task-presentations/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "ada72b1b6e4f1029dc59bd32d7a6a8afc3d3f1164a16cd1974092879c1b8ab8e"
-    },
-    {
-      "path": "/mikka/api/mobile/tasks",
-      "template": "/api/mobile/tasks",
-      "source": "app/api/mobile/tasks/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "33aa233521df64adce9128ede63900b2f30ed9595cd4eb3d48acaa50b13e7309"
-    },
-    {
-      "path": "/mikka/api/mobile/tasks/[id]",
-      "template": "/api/mobile/tasks/[id]",
-      "source": "app/api/mobile/tasks/[id]/route.ts",
-      "methods": [
-        "GET",
-        "PATCH"
-      ],
-      "sourceHash": "b0decc081a7bcd71ce3ad811f22607926e443faf328738e0cffddd4d9d589eac"
-    },
-    {
-      "path": "/mikka/api/mobile/tasks/[id]/comments",
-      "template": "/api/mobile/tasks/[id]/comments",
-      "source": "app/api/mobile/tasks/[id]/comments/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "e473d17743517cb98dbad72083f321bc7c397f1ed1610e797964024f9d8e917e"
-    },
-    {
-      "path": "/mikka/api/mobile/threads",
-      "template": "/api/mobile/threads",
-      "source": "app/api/mobile/threads/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "de0da6eb14ce58b051f7a222e4fa93bb4c8baebce903860c268f5f41869936cf"
-    },
-    {
-      "path": "/mikka/api/mobile/threads/[id]",
-      "template": "/api/mobile/threads/[id]",
-      "source": "app/api/mobile/threads/[id]/route.ts",
-      "methods": [
-        "GET",
-        "POST"
-      ],
-      "sourceHash": "17540c2650268e4b4b6df358942aa6fc4c3c069b6a90f76950e9d879d37ee93d"
-    },
-    {
-      "path": "/mikka/api/mobile/threads/[id]/artifacts",
-      "template": "/api/mobile/threads/[id]/artifacts",
-      "source": "app/api/mobile/threads/[id]/artifacts/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "8d6ff12d9562a9ba600a4bba126577461153d8cdadaaf25731ddfcd6512132f2"
-    },
-    {
-      "path": "/mikka/api/mobile/threads/[id]/continue",
-      "template": "/api/mobile/threads/[id]/continue",
-      "source": "app/api/mobile/threads/[id]/continue/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "3de55a484adef57f56e0efd691c757ed1193f7c8f187451b359727953abdc917"
-    },
-    {
-      "path": "/mikka/api/mobile/threads/[id]/machine",
-      "template": "/api/mobile/threads/[id]/machine",
-      "source": "app/api/mobile/threads/[id]/machine/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "e6871f6fa722eef76b4fe049725b9fd2ee727acb9e7a7bd7af5ddb9a002d04a6"
-    },
-    {
-      "path": "/mikka/api/mobile/threads/[id]/stop",
-      "template": "/api/mobile/threads/[id]/stop",
-      "source": "app/api/mobile/threads/[id]/stop/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "6c11b82608f691ad79db9d74f4cd4b91d863a02ca74ab84ab271b5608e77f562"
+      "sourceHash": "019c2584d1fb8f8c170a8b9140fcd759d9223ba2b9f7bbdc1c6cc36666a0af05"
     },
     {
       "path": "/mikka/api/model-gateway/anthropic/v1/messages",
