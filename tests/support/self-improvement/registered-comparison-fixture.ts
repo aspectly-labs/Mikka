@@ -1,9 +1,9 @@
 import { createHash,randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { skillMarkdown,type SkillAssignmentReceipt } from '@mikka/protocol/skill'
-import { BASELINE_ARTIFACT,BASELINE_MARKDOWN,BASELINE_SKILL } from '../builtin-skill'
-import { SKILL_PATH } from '../regression'
-import { REPORT_BENCHMARK,buildTask,freezeBenchmarkInstance } from '../report-benchmark'
+import { BASELINE_ARTIFACT,BASELINE_MARKDOWN,BASELINE_SKILL } from '../../../lib/self-improvement/builtin-skill'
+import { SKILL_PATH } from '../../../lib/self-improvement/regression'
+import { REPORT_BENCHMARK,buildTask,freezeBenchmarkInstance } from '../../../lib/self-improvement/report-benchmark'
 
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex')
 /** All identities, outputs and documents are synthetic. This is not a

@@ -17,7 +17,7 @@ const output = async (session: Awaited<ReturnType<CodexAdapter['start']>>) => {
   for await (const event of session.events()) if (event.type === 'chunk' && event.chunk.type === 'text-delta') text += event.chunk.delta
   return JSON.parse(text)
 }
-const adapter = (extra = {}) => new CodexAdapter({ sandbox: new NoSandbox(), stateDir: tempDir(), userHome: tempDir(), binary: resolve(import.meta.dirname, 'fakes/fake-codex.mjs'), ...extra })
+const adapter = (extra = {}) => new CodexAdapter({ sandbox: new NoSandbox(), stateDir: tempDir(), binary: resolve(import.meta.dirname, 'fakes/fake-codex.mjs'), ...extra })
 
 it.each([true, false])('accepts a native command request only for its own live turn (live: %s)', async live => {
   const cwd = await makeRepo()

@@ -1,9 +1,7 @@
-import { constants, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, unlinkSync, watch, writeFileSync } from 'node:fs'
+import { constants, closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, unlinkSync, watch, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { dirname, join } from 'node:path'
 import { z } from 'zod'
-import { anonymousCodexHintSchema } from '@mikka/protocol/codex-startup'
-import { anonymousClaudeHintSchema } from '@mikka/protocol/claude-startup'
 import { deviceRegistered } from '@mikka/protocol/device'
 import { sanitizeTraceContext } from '@mikka/protocol/trace-context'
 import { readJson, writeJsonAtomic } from './fs-util'
@@ -19,7 +17,7 @@ const configSchema = z.object({
   protectionBypass: z.string().regex(/^[A-Za-z0-9_-]{20,256}$/).optional(),
   traceContext: z.unknown().transform(sanitizeTraceContext).optional(),
   tracing: deviceRegistered.shape.tracing,
-  /** Existing trusted host opt-in, used by isolated candidate acceptance only. */
+  /** Explicit trusted host opt-in for runtime diagnostics. */
   collectCliTiming: z.literal(true).optional(),
 }).strict()
 
@@ -44,29 +42,18 @@ function consumeInitialRun(path: string, bootstrap: string): string | undefined 
   return runId
 }
 
-/** Optional preparation metadata. Unsafe filesystem ownership is not an
- * optional parse failure; it remains a rejected handoff. */
-function consumeAnonymous<T extends { runId: string; bootstrapSha256: string }>(path: string, bootstrap: string, runId: string | undefined, schema: z.ZodType<T>): T | undefined {
+// Released bootstrap brokers still publish both private sidecars. Reject
+// unsafe paths, then discard them unread. Only the claim can start a CLI.
+function removeLegacyHint(path: string) {
   let fd: number
   try { fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK) }
   catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return; throw error }
-  let body: string | undefined
   try {
     const stat = fstatSync(fd)
     if (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)
-      throw Error('Unsafe anonymous Claude handoff')
-    if (stat.size <= 32768) {
-      const bytes = Buffer.alloc(32769), count = readSync(fd, bytes, 0, bytes.length, 0)
-      if (count === stat.size && count <= 32768) body = bytes.subarray(0, count).toString('utf8')
-    }
+      throw Error('Unsafe legacy bootstrap handoff')
   } finally { closeSync(fd) }
   unlinkSync(path)
-  if (body === undefined) return
-  try {
-    const parsed = schema.safeParse(JSON.parse(body))
-    if (parsed.success && parsed.data.runId === runId &&
-      parsed.data.bootstrapSha256 === createHash('sha256').update(bootstrap).digest('hex')) return parsed.data
-  } catch { /* Malformed optional configuration retains ordinary startup. */ }
 }
 
 /** Read a one-use control-plane handoff. Never accept a symlink, a file
@@ -82,9 +69,9 @@ export function consumeCloudBootstrap(path: string) {
     if (url.username || url.password || url.search || url.hash || (config.protectionBypass && !url.hostname.endsWith('.vercel.app'))) throw new Error('Invalid cloud worker server')
     unlinkSync(path)
     const initialRunId = consumeInitialRun(join(dirname(path), 'initial-run.json'), body)
-    const anonymousClaudeHint = consumeAnonymous(join(dirname(path), 'anonymous-claude.json'), body, initialRunId, anonymousClaudeHintSchema)
-    const anonymousCodexHint = consumeAnonymous(join(dirname(path), 'anonymous-codex.json'), body, initialRunId, anonymousCodexHintSchema)
-    return { ...config, ...(initialRunId ? { initialRunId } : {}), ...(anonymousClaudeHint ? { anonymousClaudeHint } : {}), ...(anonymousCodexHint ? { anonymousCodexHint } : {}) }
+    removeLegacyHint(join(dirname(path), 'anonymous-claude.json'))
+    removeLegacyHint(join(dirname(path), 'anonymous-codex.json'))
+    return { ...config, ...(initialRunId ? { initialRunId } : {}) }
   } finally { closeSync(fd) }
 }
 
