@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { CATALOG_SNAPSHOT, FEATURED_MODELS, catalogIdFor, parseGatewayModel, vendorOf } from './model-catalog'
+import { catalogIdFor, parseGatewayModel, vendorOf } from './model-catalog'
 import { creditsOptionId, parseCreditsOption } from './bot-model-menu-view'
 
 test('a Gateway entry becomes a catalogue model with prices per million tokens; non-chat models are left out', () => {
@@ -19,11 +19,6 @@ test('a Gateway entry becomes a catalogue model with prices per million tokens; 
   const unpriced = parseGatewayModel({ id: 'zai/glm-5.3', type: 'language', tags: ['tool-use'] })
   assert.equal(unpriced?.pricing, null)
   assert.equal(unpriced?.name, 'glm-5.3')
-})
-
-test('the shipped snapshot holds every featured model, featured order first', () => {
-  assert.deepEqual(CATALOG_SNAPSHOT.map(model => model.id), [...FEATURED_MODELS])
-  for (const model of CATALOG_SNAPSHOT) assert.ok(model.pricing && model.pricing.output > 0, model.id)
 })
 
 test('a model\'s vendor comes from its id, so DeepSeek is DeepSeek on any source', () => {

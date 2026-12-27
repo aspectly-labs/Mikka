@@ -152,8 +152,6 @@ export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questio
     escalate: async (...args: Parameters<Questions['escalate']>) => question(args[0], factoryBackgroundReference(args[1], 'questionId'), () => questions.escalate(...args)),
     answer: async (...args: Parameters<Questions['answer']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.answer(...args)),
     recover: async (...args: Parameters<Questions['recover']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.recover(...args)),
-    claimContinuation: (...args: Parameters<Questions['claimContinuation']>) => run(args[0], args[2], () => questions.claimContinuation(...args),
-      typeof args[4] === 'function' ? undefined : args[4]),
     async pending(userId, runId, readScope = 'bot', scopedBotId) {
       const acting = actingContext.getStore()
       if (scopedBotId && (acting?.userId !== userId || !acting.tokenWorkspaceId)) throw new FactoryError('factoryNotFound')

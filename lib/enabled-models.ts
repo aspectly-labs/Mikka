@@ -11,21 +11,26 @@ type Scope = { ownerId: string; workspaceId: string; manageWorkspaceKeys?: boole
 type ModelSourceKind = 'subscription' | 'api_key' | 'hosted'
 export interface EnabledModelsSource {
   id: string; kind: ModelSourceKind
-  /** `known`: Mikka's LiteLLM catalogue has the model (lib/model-known.ts); a listed model it lacks is added by its own id. */
+  /** Each source reports its own models. */
   models: { id: string; family: string | null; enabled: boolean; fresh: boolean; known: boolean }[]
   enabledCount: number; total: number; freshCount: number; autoEnable?: boolean
   refreshedAt: string | null; refreshError: 'invalid' | 'unavailable' | null
 }
 type SourceRow = { id: string; kind: ModelSourceKind; ids: string[]; settings: ModelSettings | null; refreshedAt: string | null; refreshError: EnabledModelsSource['refreshError'] }
-const project = (row: SourceRow, known: ReadonlySet<string>): EnabledModelsSource => {
-  const models = row.ids.map(id => ({ id, family: modelDisplayName(id).family,
+async function hostedModelIds(ownerId: string) {
+  const { creditsModels } = await import('./credits-models')
+  return (await creditsModels(ownerId)).map(model => model.id)
+}
+const project = (row: SourceRow): EnabledModelsSource => {
+  const models = row.ids.map(id => ({
+    id, family: modelDisplayName(id).family, known: !row.refreshError,
     enabled: row.settings?.models[id]?.enabled ?? true, fresh: row.settings?.models[id]?.fresh ?? false,
-    known: row.kind === 'hosted' || known.has(id) }))
+  }))
   return { id: row.id, kind: row.kind, models, total: models.length, enabledCount: models.filter(item => item.enabled).length,
     freshCount: models.filter(item => item.fresh).length, ...(row.kind === 'subscription' ? { autoEnable: row.settings?.autoEnable ?? true } : {}),
     refreshedAt: row.refreshedAt, refreshError: row.refreshError }
 }
-async function sources(query: Pick<Pool | PoolClient, 'query'>, scope: Scope): Promise<SourceRow[]> {
+async function sources(query: Pick<Pool | PoolClient, 'query'>, scope: Scope, hostedIds: string[]): Promise<SourceRow[]> {
   const subscriptions = await query.query<SourceRow>(`SELECT id::text,'subscription' AS kind,
     COALESCE("modelCatalog"->'models','[]'::jsonb) AS ids,"modelSettings" AS settings,
     "modelSettings"->>'refreshedAt' AS "refreshedAt",NULL AS "refreshError" FROM byos_connections
@@ -35,22 +40,15 @@ async function sources(query: Pick<Pool | PoolClient, 'query'>, scope: Scope): P
     WHERE "ownerId"=$1 OR ($3::boolean AND "workspaceId"=$2::uuid) ORDER BY ("ownerId" IS NULL),"createdAt",id`,
   [scope.ownerId, z.uuid().safeParse(scope.workspaceId).success ? scope.workspaceId : null, scope.manageWorkspaceKeys === true])
   const hosted = await query.query<{ enabled: boolean }>('SELECT "hostedModelEnabled" AS enabled FROM "user" WHERE id=$1', [scope.ownerId])
-  const { creditsModels } = await import('./credits-models')
-  const hostedIds = (await creditsModels(scope.ownerId)).map(model => model.id)
   const hostedEnabled = hosted.rows[0]?.enabled ?? true
   return [...subscriptions.rows, ...keys.rows, { id: 'hosted', kind: 'hosted', ids: hostedIds,
     settings: { autoEnable: false, models: Object.fromEntries(hostedIds.map(id => [id, { enabled: hostedEnabled, fresh: false, manual: true }])) },
     refreshedAt: null, refreshError: null }]
 }
-/** Which listed ids Mikka's catalogue knows, read once per answer. */
-async function knownIds(rows: readonly SourceRow[]) {
-  const { knownModelCatalogue, knownModels } = await import('./model-known')
-  return knownModels(rows.flatMap(row => row.kind === 'hosted' ? [] : row.ids), await knownModelCatalogue())
-}
 export async function readEnabledModels(query: Pick<Pool | PoolClient, 'query'>, scope: Scope) {
-  const rows = await sources(query, scope)
-  const known = await knownIds(rows)
-  return { sources: rows.map(row => project(row, known)) }
+  const hostedIds = await hostedModelIds(scope.ownerId)
+  const rows = await sources(query, scope, hostedIds)
+  return { sources: rows.map(project) }
 }
 export type ModelSettingsChange = { kind: 'model'; modelId: string; enabled: boolean } | { kind: 'all'; enabled: boolean }
   | { kind: 'auto'; enabled: boolean } | { kind: 'seen' }
@@ -65,6 +63,7 @@ const changeInput = z.discriminatedUnion('kind', [
 export async function changeEnabledModels(pool: Pool, scope: Scope, sourceId: string, input: ModelSettingsChange) {
   const change = changeInput.parse(input)
   if (sourceId !== 'hosted') z.uuid().parse(sourceId)
+  const hostedIds = sourceId === 'hosted' ? await hostedModelIds(scope.ownerId) : []
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -79,7 +78,7 @@ export async function changeEnabledModels(pool: Pool, scope: Scope, sourceId: st
         if (!key.rowCount) throw new WorkspaceError('executionModelUnknown')
       }
     }
-    const row = (await sources(client, scope)).find(row => row.id === sourceId)
+    const row = (await sources(client, scope, hostedIds)).find(row => row.id === sourceId)
     if (!row) throw new WorkspaceError('executionModelUnknown')
     if (change.kind === 'auto' && kind !== 'subscription') throw new WorkspaceError('validationGeneric')
     if (change.kind === 'model' && !row.ids.includes(change.modelId)) throw new WorkspaceError('executionModelUnknown')
@@ -102,7 +101,7 @@ export async function changeEnabledModels(pool: Pool, scope: Scope, sourceId: st
       await client.query('DELETE FROM model_order_entries WHERE "sourceKind"=$1 AND "sourceId"=$2::uuid AND model=ANY($3::text[])', [kind, sourceId, disabled])
     }
     await client.query('COMMIT')
-    return project({ ...row, settings }, await knownIds([row]))
+    return project({ ...row, settings })
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
 }
 

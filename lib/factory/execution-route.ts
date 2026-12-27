@@ -24,7 +24,7 @@ export const EXECUTION_ROUTE_VERSION = 1 as const
  * (`devices.kind='local'`, the registered daemon); `cloud` is Mikka's
  * Cloudflare task machine (`devices.kind='cloud'`).
  */
-export type ExecutionPlace = 'cloud' | 'device'
+type ExecutionPlace = 'cloud' | 'device'
 
 /**
  * The executor that runs the run on a place: the native CLI inside the CF

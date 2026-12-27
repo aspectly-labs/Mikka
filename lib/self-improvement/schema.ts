@@ -8,7 +8,6 @@ const skillEvaluationCommandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('dispatch_evaluation'), evaluationId: z.uuid() }).strict(),
   z.object({ action: z.literal('compare_evaluation'), evaluationId: z.uuid() }).strict(),
 ])
-export type SkillEvaluationCommand = z.infer<typeof skillEvaluationCommandSchema>
 
 export const commandSchema = z.discriminatedUnion('action', [
   z.object({ action: z.literal('feedback'), eventId: z.uuid(), runId: z.uuid(),
@@ -25,5 +24,4 @@ export const commandSchema = z.discriminatedUnion('action', [
 ])
 export type Feedback = Extract<z.infer<typeof commandSchema>, { action: 'feedback' }>
 export type ImprovementHandoff = Extract<z.infer<typeof commandSchema>, { action: 'handoff' }>
-export type ImprovementRegistration = Extract<z.infer<typeof commandSchema>, { action: 'register_candidate' }>
 export type ImprovementRehearsal = Extract<z.infer<typeof commandSchema>, { action: 'rehearse' }>

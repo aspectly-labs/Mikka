@@ -69,7 +69,6 @@ before(async () => {
   mock.module('@/lib/secrets/e2b-runtime', { namedExports: {
     environmentSnapshotScope: () => 'team:test',
     sandboxKeyOwner: async () => userId,
-    e2bApiKey: async () => LOCAL_E2B_KEY,
     computerTemplate: () => 'desktop',
     withE2BErrors: async (_owner: string, _creating: boolean, run: () => Promise<unknown>) => run(),
   } })

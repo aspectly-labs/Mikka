@@ -199,7 +199,7 @@ test('Enterprise execution authority keeps verified device/workflow/cron provena
     const id = await queuedRun()
     let hook = false
     const claimed = await native(() => claimLocalRun(pool, id, deviceId, new Date(Date.now() + 60_000), undefined, async tx => {
-      await guardFactoryClaim(tx, userId, deviceId, id, new Date(Date.now() + 60_000).toISOString()); hook = true
+      await guardFactoryClaim(tx, userId, deviceId, id); hook = true
     }), { runId: id })
     assert.equal(claimed.status, 200); assert.equal((await claimed.json()).value, 'claimed'); assert.equal(hook, true)
     assert.equal((await control.query('SELECT status,"machineAuthority" FROM agent_runs WHERE id=$1', [id])).rows[0].status, 'preparing')

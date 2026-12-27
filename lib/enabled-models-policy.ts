@@ -1,3 +1,4 @@
+import type { modelDetails } from './model-catalog'
 import type { ModelSpeedMode } from './model-routing'
 
 interface ModelToggle { enabled: boolean; fresh: boolean; manual: boolean }
@@ -7,6 +8,7 @@ export interface ModelSettings {
   models: Record<string, ModelToggle>
   /** Server-discovered speed modes per model id (from provider /models capability metadata). */
   speedModes?: Record<string, readonly ModelSpeedMode[]>
+  modelInfo?: Record<string, ReturnType<typeof modelDetails>>
 }
 
 export function reconcileSubscriptionModels(ids: string[], previous?: ModelSettings | null): ModelSettings {

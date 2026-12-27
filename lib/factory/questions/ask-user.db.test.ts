@@ -57,7 +57,7 @@ test("pending Factory questions list by task and by run in AskUserQuestion shape
         await tx.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId","deviceId","deviceRepoId","botId","workspaceId",status,prompt) VALUES ($1,$2,$3,$4,$5,$6,$7,(SELECT "workspaceId" FROM issues WHERE id=$3),'queued','Fixture')`, [runId, userId, input.issueId, input.agentId, fixture[userId].deviceId, input.deviceRepoId, scopeBotId]);
         return { runId };
       }, { configure: { execute: async () => {} }, freeze: async (tx, _task, id) => { await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: "fixture", harness: "codex" })]); } });
-      return { store, dispatch, questions: createFactoryQuestions(pool, authorize, store, dispatch) };
+      return { store, dispatch, questions: createFactoryQuestions(pool, store, dispatch) };
     };
     const { store, dispatch, questions } = runtimeForBot();
     const asked = async (kind: string, text: string, options: string[], user = "owner", botId: string | null = null, legacyWorkspace?: string) => {
@@ -330,7 +330,7 @@ test("pending Factory questions list by task and by run in AskUserQuestion shape
 
     await t.test("botId scope: a store bound to another bot sees nothing, on read and write paths", async () => {
       const other = createFactoryStore(pool, authorize, randomUUID(), { independent: factoryCheckIndependent });
-      const otherQuestions = createFactoryQuestions(pool, authorize, other, dispatch);
+      const otherQuestions = createFactoryQuestions(pool, other, dispatch);
       const notFound = { code: "factoryNotFound" };
       await assert.rejects(other.read("owner", b.taskId), notFound);
       await assert.rejects(otherQuestions.read("owner", b.questionId), notFound);

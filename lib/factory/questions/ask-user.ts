@@ -18,10 +18,11 @@ type QuestionView = {
  * `{label, description, value}` with an empty description (Factory stores labels only).
  * `value` is the option's stable identifier: it currently equals `label` and
  * switches to a real option id if options get one later. */
-export function toAskUserQuestion(q: QuestionView) {
+function toAskUserQuestion(q: QuestionView) {
   const stored = q.answerSource === "human" && q.answerId && q.continuationRunId
     ? z.object({ source: z.literal("human"), input: z.object({ answerId: z.literal(q.answerId), text: z.string().min(1) }) }).safeParse(q.answer)
     : undefined;
+  const question = maskFactoryNote(q.question);
   return {
     ...(stored?.success ? { recordedAnswer: maskFactoryNote(stored.data.input.text) } : {}),
     questionId: q.id,
@@ -30,8 +31,8 @@ export function toAskUserQuestion(q: QuestionView) {
     status: q.status,
     type: q.kind,
     // Same human/model text as the ledger notes: masked before it leaves the server.
-    originalText: maskFactoryNote(q.question),
-    question: maskFactoryNote(q.question),
+    originalText: question,
+    question,
     header: HEADERS[q.kind] ?? q.kind.slice(0, 12),
     options: (q.options ?? []).map((label) => ({ label, description: "", value: label })),
     multiSelect: false,
@@ -49,7 +50,10 @@ const query = z.union([
 ]);
 
 export async function handleFactoryQuestionList(
-  service: { pending(userId: string, runId?: string, readScope?: "bot" | "user", botId?: string): Promise<unknown[]>; list(userId: string, taskId: string, readScope?: "bot" | "user", view?: "history" | "pending"): Promise<unknown[]> },
+  service: {
+    pending(userId: string, runId?: string, readScope?: "bot" | "user", botId?: string): Promise<QuestionView[]>;
+    list(userId: string, taskId: string, readScope?: "bot" | "user", view?: "history" | "pending"): Promise<QuestionView[]>;
+  },
   request: { actor: { userId: string } | null; authorization: string | null; method: string; url: string },
 ) {
   if (!request.actor || request.authorization) return { status: 401, body: { error: "authRequired" } };
@@ -60,9 +64,9 @@ export async function handleFactoryQuestionList(
   const { taskId, runId } = parsed.data;
   const botId = parsed.data.botId?.toLowerCase();
   try {
-    const rows = (taskId
+    const rows = taskId
       ? await service.list(request.actor.userId, taskId.toLowerCase(), "user", "pending")
-      : await service.pending(request.actor.userId, runId?.toLowerCase(), "user", botId)) as QuestionView[];
+      : await service.pending(request.actor.userId, runId?.toLowerCase(), "user", botId);
     // Pending queries apply the optional origin/continuation run or Bot scope before the 50-row cap.
     const questions = rows
       .filter((q) => (PENDING_QUESTION_STATUSES as readonly string[]).includes(q.status))

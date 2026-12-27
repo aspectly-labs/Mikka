@@ -62,7 +62,6 @@ mock.module('../../secrets/e2b-runtime', { namedExports: {
   environmentSnapshotScope: () => 'team:test',
   computerTemplate: () => 'desktop',
   sandboxKeyOwner: async () => 'fixture-owner',
-  e2bApiKey: async () => LOCAL_E2B_KEY,
   withE2BErrors: async (_owner: string, _creating: boolean, run: () => Promise<unknown>) => run(),
 } })
 const { prepareTerminal, existingTerminal, terminalRequest, revokeRunTerminal } = await import('./runtime')
