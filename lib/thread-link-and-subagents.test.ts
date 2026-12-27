@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { before, beforeEach, mock, test } from 'node:test'
+import type { RequestWorkspaceUser } from './request-workspace'
 import { tokenWorkspace } from './tokens/principal'
 
 const OWNER = 'owner-user'
@@ -80,7 +81,7 @@ function resetState() {
 }
 
 let lifecycle: typeof import('./thread-lifecycle')
-let taskRunsActions: typeof import('../app/actions/task-runs')
+let reader: RequestWorkspaceUser
 let subagentRead: typeof import('./subagent-run-read')
 let directory: typeof import('./conversation-directory')
 
@@ -216,16 +217,17 @@ before(async () => {
   })
 
   lifecycle = await import('./thread-lifecycle')
-  taskRunsActions = await import('../app/actions/task-runs')
+  const { conversationActor } = await import('../app/actions/_internal/task-runs-reads')
+  reader = (await conversationActor()).reader
   subagentRead = await import('./subagent-run-read')
   directory = await import('./conversation-directory')
 })
 
 beforeEach(resetState)
 
-test('updateThread pins workspace token scope in conversationActor and links the whole run chain while notifying both old and new tasks', async () => {
-  const result = await taskRunsActions.updateThread(CHILD_CONT, { taskId: NEW_TASK })
-  assert.deepEqual(result, { updated: true })
+test('conversationActor pins the workspace for patchThread to move the whole run chain', async () => {
+  const result = await lifecycle.patchThread(reader, CHILD_CONT, { taskId: NEW_TASK })
+  assert.deepEqual(result, state.runs.get(ROOT_RUN))
   assert.deepEqual(state.outsideChecks, [{ workspaceId: WORKSPACE, runId: CHILD_CONT }])
   assert.deepEqual(state.updatedChains, [{ chainIds: [ROOT_RUN, CHILD_CONT], issueId: NEW_TASK }])
   assert.equal(state.runs.get(ROOT_RUN)?.issueId, NEW_TASK)
@@ -233,9 +235,9 @@ test('updateThread pins workspace token scope in conversationActor and links the
   assert.deepEqual(state.liveEvents, [`runList:${ROOT_RUN}`, `run:${ROOT_RUN}`, `issueThreads:${OLD_TASK}`])
 })
 
-test('updateThread supports unlinking (taskId: null) and notifies previous task', async () => {
-  const result = await taskRunsActions.updateThread(ROOT_RUN, { taskId: null })
-  assert.deepEqual(result, { updated: true })
+test('patchThread supports unlinking (taskId: null) and notifies previous task', async () => {
+  const result = await lifecycle.patchThread(reader, ROOT_RUN, { taskId: null })
+  assert.deepEqual(result, state.runs.get(ROOT_RUN))
   assert.equal(state.runs.get(ROOT_RUN)?.issueId, null)
   assert.equal(state.runs.get(CHILD_CONT)?.issueId, null)
   assert.deepEqual(state.liveEvents, [`runList:${ROOT_RUN}`, `run:${ROOT_RUN}`, `issueThreads:${OLD_TASK}`])
@@ -244,38 +246,38 @@ test('updateThread supports unlinking (taskId: null) and notifies previous task'
 test('patchThread refuses unauthorized, deleted, unbound or cross-workspace target tasks and revoked source tasks', async () => {
   // Task in another workspace is refused even if owned by the same user.
   state.allowedTasks.add(`${OTHER_WORKSPACE}:${FORBIDDEN_TASK}`)
-  const res = await taskRunsActions.updateThread(ROOT_RUN, { taskId: FORBIDDEN_TASK })
-  assert.deepEqual(res, { error: 'taskNotFound' })
+  const res = await lifecycle.patchThread(reader, ROOT_RUN, { taskId: FORBIDDEN_TASK })
+  assert.equal(res, 'forbidden')
   assert.equal(state.runs.get(ROOT_RUN)?.issueId, OLD_TASK)
   assert.deepEqual(state.liveEvents, [])
 
   // Revoking access to the source task blocks both unlinking and moving away (cannot resurrect transcript).
   state.allowedTasks.delete(`${WORKSPACE}:${OLD_TASK}`)
-  assert.deepEqual(await taskRunsActions.updateThread(ROOT_RUN, { taskId: null }), { error: 'taskNotFound' })
-  assert.deepEqual(await taskRunsActions.updateThread(ROOT_RUN, { taskId: NEW_TASK }), { error: 'taskNotFound' })
+  assert.equal(await lifecycle.patchThread(reader, ROOT_RUN, { taskId: null }), 'forbidden')
+  assert.equal(await lifecycle.patchThread(reader, ROOT_RUN, { taskId: NEW_TASK }), 'forbidden')
   assert.equal(state.runs.get(ROOT_RUN)?.issueId, OLD_TASK)
   assert.deepEqual(state.updatedChains, [])
 })
 
 test('patchThread refuses retargeting subagents and independent checks', async () => {
   // Subagent run
-  const sub = await taskRunsActions.updateThread(SUBAGENT_RUN, { taskId: NEW_TASK })
-  assert.deepEqual(sub, { error: 'runNotFound' })
+  const sub = await lifecycle.patchThread(reader, SUBAGENT_RUN, { taskId: NEW_TASK })
+  assert.equal(sub, null)
   assert.equal(state.runs.get(SUBAGENT_RUN)?.issueId, OLD_TASK)
 
   // Independent check by kind
   state.runs.get(ROOT_RUN)!.kind = 'factory_verify'
-  assert.deepEqual(await taskRunsActions.updateThread(ROOT_RUN, { taskId: NEW_TASK }), { error: 'runNotFound' })
+  assert.equal(await lifecycle.patchThread(reader, ROOT_RUN, { taskId: NEW_TASK }), null)
 
   // Independent check by factory_attempts stage
   state.runs.get(ROOT_RUN)!.kind = 'implement'
   state.runs.get(ROOT_RUN)!.independentCheck = true
-  assert.deepEqual(await taskRunsActions.updateThread(ROOT_RUN, { taskId: NEW_TASK }), { error: 'runNotFound' })
+  assert.equal(await lifecycle.patchThread(reader, ROOT_RUN, { taskId: NEW_TASK }), null)
   assert.deepEqual(state.updatedChains, [])
 })
 
 test('listThreadChildren projects finishedAt alongside createdAt', async () => {
-  const children = await lifecycle.listThreadChildren({ id: OWNER, [tokenWorkspace]: WORKSPACE }, ROOT_RUN)
+  const children = await lifecycle.listThreadChildren(reader, ROOT_RUN)
   assert.ok(children)
   assert.equal(children.length, 1)
   assert.equal(children[0].id, SUBAGENT_RUN)
@@ -335,7 +337,7 @@ test('conversationDirectory excludes subagent child runs and searches by task id
       }
     },
   }
-  const page = await directory.conversationDirectory(fakeDb, { id: OWNER, [tokenWorkspace]: WORKSPACE }, WORKSPACE, { search: 'fro-42' })
+  const page = await directory.conversationDirectory(fakeDb, reader, WORKSPACE, { search: 'fro-42' })
   assert.match(capturedSql, /root\."threadRelation" IS DISTINCT FROM 'subagent'/)
   assert.match(capturedSql, /strpos\(lower\(coalesce\(identifier,''\)\),lower\(\$\d+\)\)>0/)
   assert.equal(page.items.length, 1)
