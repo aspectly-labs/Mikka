@@ -119,7 +119,16 @@ async function paidTimeout(lease: Lease, target: Target, requestedMs: number, re
     // last confirmed timeout stays until the provider confirms the new one
     // (useE2BKeepAlivePayment): until then the sandbox can only run to the old one.
     if (funded) {
-      const activation = await pool.query(`UPDATE e2b_compute_leases SET "chunkIndex"=$2,"previousPaidUntil"="paidUntil",
+      // Only two active windows are retained. Queue the finished one before it rolls off the lease.
+      const activation = await pool.query(`WITH lease AS (
+        SELECT * FROM e2b_compute_leases WHERE "operationId"=$1 AND "chunkIndex"=$2-1 FOR UPDATE
+      ), completed AS (
+        UPDATE hosted_usage u SET "metronomeDueAt"=now(),"machineCompute"=jsonb_build_object('activeSeconds',$3::int/1000)
+        FROM lease l WHERE u.id='machine:e2b:'||l."operationId"||':'||l."previousActiveChunkIndex"
+          AND l."previousActiveChunkIndex">l."lastSettledChunkIndex" AND l."previousPaidUntil"<=now()
+          AND u.state='settled' AND u."metronomeCustomerId" IS NOT NULL AND u."metronomeIngestedAt" IS NULL
+        RETURNING u.id
+      ) UPDATE e2b_compute_leases SET "chunkIndex"=$2,"previousPaidUntil"="paidUntil",
         "previousActiveChunkIndex"="activeChunkIndex","activeChunkIndex"=$2,
         "previousActiveChunkStartedAt"="activeChunkStartedAt",
         "activeChunkStartedAt"=CASE WHEN "activeChunkIndex"=-1 THEN COALESCE("activeChunkStartedAt",now()) ELSE greatest(now(),"paidUntil") END,
@@ -127,7 +136,9 @@ async function paidTimeout(lease: Lease, target: Target, requestedMs: number, re
         "renewalReviewAt"=CASE WHEN "sandboxId" IS NOT NULL THEN clock_timestamp()+interval '30 seconds' ELSE NULL END,
         ${CLEAR_RENEWAL_SQL},
         "pendingAt"=NULL,"pendingRunId"=NULL,"fundingOpenedAt"=NULL
-        WHERE "operationId"=$1 AND "chunkIndex"=$2-1`, [lease.operationId, index, MACHINE_CHUNK_MS])
+        WHERE "operationId" IN (SELECT "operationId" FROM lease)
+        RETURNING EXISTS (SELECT 1 FROM completed) AS queued`, [lease.operationId, index, MACHINE_CHUNK_MS])
+      if (activation.rows[0]?.queued) armDueTimerSoon('billing-entitlements')
       if (activation.rowCount && !creation) {
         activated = index
         armDueTimerSoon('run-recovery')

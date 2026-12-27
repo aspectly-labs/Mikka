@@ -148,17 +148,19 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
         const cost = receipt.cost
         const tokens = decisionTokenUsage((payload as {usage?:unknown} | null)?.usage)
         report({ usage: tokens, totalCostUsd: cost === null ? null : cost / 1_000_000 })
-        // The receipt already carries the real counts; settle them instead of the
-        // zeros this used to record, which made every routing decision look free.
-        if (store) await store.settle(callId, cost, decisionTokenCount(tokens.inputTokens), decisionTokenCount(tokens.outputTokens),
-          receipt.generation,
-          { read: decisionTokenCountOrNull(tokens.inputTokenDetails.cacheReadTokens), write: decisionTokenCountOrNull(tokens.inputTokenDetails.cacheWriteTokens) })
+        const inputCount = decisionTokenCountOrNull(tokens.inputTokens)
+        const outputCount = decisionTokenCountOrNull(tokens.outputTokens)
+        const state = await store?.settle(callId, cost, inputCount ?? 0, outputCount ?? 0, receipt.generation,
+          inputCount === null || outputCount === null ? null : {
+            read: decisionTokenCountOrNull(tokens.inputTokenDetails.cacheReadTokens),
+            write: decisionTokenCountOrNull(tokens.inputTokenDetails.cacheWriteTokens),
+          })
         if (store && isCloudEdition()) await (await import('@/lib/abuse/alerts')).checkAbuseAlerts()
         const answers = validatedAnswers(payload, requestedQuestions)
         report({ metadata: decisionJudgmentMetadata(answers), invalid: !answers })
         // These fields come from the response envelope, not an answer or input.
         const generation = receipt.generation
-        if (signal?.aborted || !receipt.modelPresent || !generation || !/^[a-zA-Z0-9_-]{1,200}$/.test(generation) || receipt.cost === null) {
+        if (signal?.aborted || !receipt.modelPresent || !generation || !/^[a-zA-Z0-9_-]{1,200}$/.test(generation) || (cost === null && state !== 'queued')) {
           report({ invalid: true })
           observeDecisionFailure(purpose, signal?.aborted ? 'cancelled' : 'invalid_response')
           return null
@@ -217,15 +219,6 @@ function decisionTokenUsage(value: unknown) {
     outputTokens: usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens,
     inputTokenDetails: { cacheReadTokens: details.cached_tokens, cacheWriteTokens: details.cache_write_tokens ?? usage.cache_creation_input_tokens },
   }
-}
-
-/**
- * A ledger token total, or 0 when the envelope carried no usable number. These
- * columns have always meant "this call ran", so an absent total stays 0 here.
- */
-function decisionTokenCount(value: unknown): number {
-  const count = decisionTokenCountOrNull(value)
-  return count ?? 0
 }
 
 /**

@@ -1,5 +1,5 @@
 import { queryMonthlyOverageMicroUsd } from '../billing/overage-window'
-import type { SettledUsageReceipt } from '../billing/stripe-meter-settlement'
+import { armDueTimerAfterCommit } from '../due-timer'
 import { abuseLimits, PaidResourceError } from './policy'
 import { MICRO_USD_PER_POINT } from '../billing/points'
 import {
@@ -22,8 +22,9 @@ type LockedUsageRow = {
   reservedFree: string | number
   reservedPurchased: string | number
   reservedUnpaid: string | number
-  model?: unknown
-  billingSource?: unknown
+  metronomeCustomerId: string | null
+  metronomeDimensions: { service_tier?: string } | null
+  metronomeDueAt: Date | null
   costMicroUsd?: string | number | null
   unpaidMicroUsd?: string | number | null
   freeMicroUsd?: string | number | null
@@ -105,20 +106,21 @@ export async function settleLockedUsage(
   generationId?: string,
   cache?: { read: number | null; write: number | null } | null,
   messageId?: string | null,
-  prepaid = false,
-): Promise<SettledUsageReceipt | null> {
+  source: 'receipt' | 'prepaid' | 'metronome' = 'receipt',
+) {
+  const prepaid = source === 'prepaid'
   const probe = (
     await tx.query<{ workspaceId: string; state: string }>(
       'SELECT "workspaceId", state FROM hosted_usage WHERE id=$1',
       [id],
     )
   ).rows[0]
-  if (!probe || probe.state === 'settled' || probe.state === 'failed') return null
+  if (!probe || probe.state === 'settled' || probe.state === 'failed') return
   await lockWorkspaces(tx, probe.workspaceId)
   const row = (
     await tx.query<LockedUsageRow>('SELECT * FROM hosted_usage WHERE id=$1 FOR UPDATE', [id])
   ).rows[0]
-  if (!row || row.state === 'settled' || row.state === 'failed') return null
+  if (!row || row.state === 'settled' || row.state === 'failed') return
   if (generationId && row.generationId && generationId !== row.generationId)
     throw new Error('usage_generation_mismatch')
   if (messageId) {
@@ -127,6 +129,24 @@ export async function settleLockedUsage(
   const cacheValue = (value: number | null) =>
     typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : null
   const cacheColumns = [cacheValue(cache?.read ?? null), cacheValue(cache?.write ?? null)]
+  // The provider prices native search as one bundle. An ordinary model
+  // receipt needs both token counts and cannot substitute a provider price.
+  const tier = row.metronomeDimensions?.service_tier
+  if (source === 'receipt' && row.metronomeDueAt) return 'queued' as const
+  if (source === 'receipt' && tier === 'native_search' && cost !== null && cost > 0) {
+    await tx.query('UPDATE hosted_usage SET "metronomeDueAt"=now() WHERE id=$1', [id])
+    armDueTimerAfterCommit(tx, 'billing-entitlements')
+  } else if (source === 'receipt' && tier && tier !== 'native_search') {
+    if (cost !== 0 || cache) cost = null
+    if (cache && inputTokens + outputTokens > 0) {
+      await tx.query(
+        `UPDATE hosted_usage SET state='unknown',"generationId"=COALESCE($2,"generationId"),
+         "inputTokens"=$3,"outputTokens"=$4,"cacheReadTokens"=$5,"cacheWriteTokens"=$6,"metronomeDueAt"=now()
+         WHERE id=$1`, [id, generationId ?? null, inputTokens, outputTokens, ...cacheColumns])
+      armDueTimerAfterCommit(tx, 'billing-entitlements')
+      return 'queued' as const
+    }
+  }
   // Unknown cost never means free. Retain the receipt record and keep its hold
   // until the receipt is reconciled using this same method.
   if (cost === null) {
@@ -136,7 +156,7 @@ export async function settleLockedUsage(
        "cacheReadTokens"=COALESCE($5,"cacheReadTokens"),"cacheWriteTokens"=COALESCE($6,"cacheWriteTokens") WHERE id=$1`,
       [id, generationId ?? null, inputTokens, outputTokens, ...cacheColumns],
     )
-    return null
+    return
   }
   if (!Number.isSafeInteger(cost) || cost < 0)
     throw new Error('invalid_usage_cost')
@@ -158,7 +178,7 @@ export async function settleLockedUsage(
       `UPDATE hosted_usage SET state='settled',"costMicroUsd"=$2,"freeMicroUsd"=0,"purchasedMicroUsd"=0,"inputTokens"=$3,"outputTokens"=$4,"generationId"=COALESCE($5,"generationId"),"unpaidMicroUsd"=$2,"platformMicroUsd"=$2,"cacheReadTokens"=$6,"cacheWriteTokens"=$7,"settledAt"=now() WHERE id=$1`,
       [id, cost, inputTokens, outputTokens, generationId ?? null, ...cacheColumns],
     )
-    return null
+    return
   }
   const { reservedFree, free, plan, allocations, purchased, purchasedAllocations, unpaid, platformFunded } =
     await computePaidSettlementBuckets(tx, row, cost, available, legacyRow, prepaid)
@@ -175,18 +195,6 @@ export async function settleLockedUsage(
       JSON.stringify(allocations), JSON.stringify(purchasedAllocations), ...cacheColumns, platformFunded,
     ],
   )
-  const authorizedChargedMicroUsd = plan + purchased
-  if (authorizedChargedMicroUsd <= 0) return null
-  return {
-    usageId: id,
-    workspaceId: row.workspaceId,
-    model: typeof row.model === 'string' ? row.model : '',
-    billingSource: typeof row.billingSource === 'string' ? row.billingSource : null,
-    costMicroUsd: cost,
-    authorizedChargedMicroUsd,
-    platformMicroUsd: platformFunded,
-    settledAt: new Date(),
-  }
 }
 
 export async function adjustSettledMachineCostLocked(

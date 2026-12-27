@@ -13,6 +13,7 @@ export interface CatalogModel {
   maxTokens: number | null
   /** USD per million tokens, the provider's list price. */
   pricing: { input: number; output: number; cacheRead?: number; cacheWrite?: number } | null
+  variableProvider?: boolean
   tags: string[]
   /** Reasoning efforts the model takes, empty when it has none. */
   reasoning: string[]
@@ -79,6 +80,7 @@ export function parseGatewayModel(raw: unknown): CatalogModel | null {
     contextWindow: count(entry.context_window), maxTokens: count(entry.max_tokens),
     pricing: input === undefined || output === undefined ? null : { input, output, ...(cacheRead === undefined ? {} : { cacheRead }), ...(cacheWrite === undefined ? {} : { cacheWrite }) },
     tags, reasoning,
+    ...(price?.varies_by_provider === true ? { variableProvider: true } : {}),
     ...(speedModes && speedModes.length ? { speedModes } : {}),
   }
 }

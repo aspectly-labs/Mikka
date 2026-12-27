@@ -1632,6 +1632,8 @@ export const workspaceSettings = pgTable('workspace_settings', {
 export const workspaceBilling = pgTable('workspace_billing', {
   workspaceId: uuid('workspaceId').primaryKey(),
   stripeCustomerId: text('stripeCustomerId').unique(),
+  metronomeCustomerId: uuid('metronomeCustomerId').unique(),
+  metronomeContractId: uuid('metronomeContractId').unique(),
   stripeSubscriptionId: text('stripeSubscriptionId').unique(),
   plan: text('plan'),
   status: text('status'),

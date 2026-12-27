@@ -4,12 +4,12 @@ import { workspacePool } from '@/lib/workspace-db'
 import { isCloudEdition } from '@/lib/edition'
 import { HostedUsageStore } from './store'
 import { acquireHostedQuota } from '@/lib/governance/hosted-quota'
-import { createProductionStripeMeterSettler } from '@/lib/billing/stripe-meter-settlement'
+import { authorizeUsage } from '@/lib/billing/metronome'
 export const hostedUsage = new HostedUsageStore(pool, {
   metered: isCloudEdition(),
   quota: acquireHostedQuota,
   workspaceDatabase: workspacePool,
-  onSettled: createProductionStripeMeterSettler(pool),
+  authorizeUsage,
 })
 /**
  * The legacy snapshot lives with workspaces, not in the application's DB.

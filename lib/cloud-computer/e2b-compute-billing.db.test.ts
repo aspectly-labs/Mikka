@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Sandbox } from 'e2b'
+import { parseMachineLedgerLabel } from './machine-pricing'
 import { Pool, type PoolClient } from 'pg'
 import { startExternalServices } from '../../tests/fakes/external-services.mjs'
 import { LOCAL_E2B_KEY } from '../../tests/fakes/e2b.mjs'
@@ -37,6 +38,14 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
       else process.env[key] = value
     }
   })
+  t.mock.module(new URL('../billing/metronome.ts', import.meta.url).href, { namedExports: {
+    authorizeUsage: async (db: Pool, payer: string, label: string) => {
+      const { rows: [target] } = await db.query(`INSERT INTO workspace_billing ("workspaceId","metronomeCustomerId","metronomeContractId")
+        VALUES ($1,gen_random_uuid(),gen_random_uuid()) ON CONFLICT ("workspaceId") DO UPDATE SET "workspaceId"=$1
+        RETURNING "metronomeCustomerId" AS customer,"metronomeContractId" AS contract`, [payer])
+      return { ...target, dimensions: parseMachineLedgerLabel(label) }
+    },
+  } })
   const { pool } = await import('@/lib/db')
   pool.options.max = 1
   pool.options.connectionTimeoutMillis = 5_000
@@ -104,6 +113,9 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
     { id: `machine:e2b:${operationId}:${index}`, model: 'machine/e2b-medium', state: 'settled', cost: 19_200, runId: chargedRunId, unpaid: 0 })
   assert.deepEqual(await receipts(), [expected(0, runId)])
 
+  const metered = async (receipt: string) => (await fixture.query(`SELECT "machineCompute" FROM hosted_usage
+    WHERE id=$1 AND "metronomeDueAt" IS NOT NULL`, [receipt])).rows[0]?.machineCompute
+  assert.equal(await metered(expected(0, runId).id), undefined, 'prepayment is not usage')
   const { readThreadCost } = await import('../thread-cost')
   const billed = await readThreadCost(fixture, { ownerId, workspaceId, runId, groupBy: 'machine' })
   assert.deepEqual(billed?.machines?.map(({ provider, size, vcpu, ramGib, pricingVersion, pricingSource, chargedMicroUsd }) =>
@@ -805,6 +817,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
       { settled: true, refundedMicroUsd: 299 * 64 },
     )
     assert.deepEqual(await usage(errOp, 0), { state: 'settled', cost: '64' })
+    assert.deepEqual(await metered(`machine:e2b:${errOp}:0`), { activeSeconds: 1 })
   })
 
   await t.test('kill custody keeps post-kill settlement pending through an outage and retries it once', async () => {
