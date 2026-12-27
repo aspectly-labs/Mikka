@@ -11,7 +11,7 @@ import { readIssueThreads, loadIssueDocument, encodedIssueDocument } from '../ta
 import { runArtifactSubmissions } from '../artifacts/run-submissions';
 // Real #192 migrations/store/dispatch/questions/claim and #193 consumers.
 // Run production code over isolated PG; queue, actor and terminal reports are fixtures.
-// #331 host invocation uses a real loopback HTTP provider fixture and synthetic PNG.
+// #331 host invocation uses a loopback HTTP provider fixture.
 // No real provider, account credential, screenshot or visual understanding is claimed.
 import assert from "node:assert/strict";
 import test from "node:test";

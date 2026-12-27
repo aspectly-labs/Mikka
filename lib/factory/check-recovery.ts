@@ -9,7 +9,6 @@ import {
   DECISION_MODEL,
   decisionRequestInput,
   type DecisionContext,
-  type DecisionImage,
   type DecisionQuestion,
 } from "../coordinator/decision";
 import { factoryBinding, type FactoryBinding } from "./contract";
@@ -34,25 +33,8 @@ type FactoryCheckRecoveryPending = {
 };
 export type FactoryCheckRecoveryResult =
   FactorySnapshot | FactoryCheckRecoveryPending;
-interface FactoryRecoveryImage {
-  image: DecisionImage;
-  artifact: string;
-  runId: string;
-  sessionId: string;
-  candidateId: string;
-  sha: string;
-  observedAt: string;
-}
 export interface FactoryCheckRecoveryDependencies {
   invoke?: typeof invokeDecision;
-  /** Actual host artifact reader; local/DB reads only, no external requests under this transaction. */
-  collectImages?: (
-    tx: PoolClient,
-    state: Awaited<ReturnType<typeof readFactoryCheckFailure>>,
-  ) => Promise<{
-    requiresVisual: boolean;
-    images: readonly FactoryRecoveryImage[];
-  }>;
 }
 const questions: DecisionQuestion[] = [
   {
@@ -67,8 +49,6 @@ const questions: DecisionQuestion[] = [
     ],
   },
 ];
-const hash = (value: string | Buffer) =>
-  createHash("sha256").update(value).digest("hex");
 const pending = (
   binding: FactoryBinding,
   reason: string,
@@ -77,13 +57,9 @@ const sameBinding = (task: FactoryTask, binding: FactoryBinding) =>
   Object.entries(factoryBinding(task)).every(
     ([key, value]) => binding[key as keyof FactoryBinding] === value,
   );
-function imageSource({artifact,runId,sessionId,candidateId,sha,observedAt}:FactoryRecoveryImage) {
-  return {artifact,runId,sessionId,candidateId,sha,observedAt};
-}
 function receiptMatches(
   execution: DecisionExecution | null | undefined,
   digest: string,
-  images: string[],
   startedAfter: number,
 ) {
   if (!execution) return false;
@@ -95,9 +71,8 @@ function receiptMatches(
     typeof execution.providerGenerationId === "string" &&
     /^[a-zA-Z0-9_-]{1,200}$/.test(execution.providerGenerationId) &&
     execution.requestDigest === digest &&
-    isDeepStrictEqual(execution.imageDigests, images) &&
-    execution.vision ===
-      (images.length ? "image-input-submitted" : "no-image-input") &&
+    isDeepStrictEqual(execution.imageDigests, []) &&
+    execution.vision === "no-image-input" &&
     Number.isFinite(started) &&
     Number.isFinite(completed) &&
     started >= startedAfter &&
@@ -112,8 +87,6 @@ type PreparedInvocation = {
   botId: string | null;
   context: DecisionContext;
   requestDigest: string;
-  imageDigests: string[];
-  imageSources: ReturnType<typeof imageSource>[];
   token: string;
   startedAfter: number;
   observationDigest: string;
@@ -147,25 +120,7 @@ function buildRecoveryDigest(
   task: FactoryTask,
   binding: FactoryBinding,
   state: CheckFailureState,
-  collected: { requiresVisual: boolean; images: readonly FactoryRecoveryImage[] },
 ) {
-  const start = new Date(state.run.startedAt).getTime();
-  const end = new Date(state.run.finishedAt).getTime();
-  const invalidImage = collected.images.some((item) => {
-    const observed = Date.parse(item.observedAt);
-    return (
-      !item.artifact ||
-      item.runId !== state.run.id ||
-      item.sessionId !== state.run.sessionId ||
-      item.candidateId !== state.candidate.id ||
-      item.sha !== state.candidate.sha ||
-      !Number.isFinite(observed) ||
-      observed < start ||
-      observed > end
-    );
-  });
-  if (invalidImage) return { ok: false as const };
-  const imageSources = collected.images.map(imageSource);
   const context: DecisionContext = {
     text: JSON.stringify({
       hostObservation: {
@@ -179,26 +134,19 @@ function buildRecoveryDigest(
         startedAt: state.run.startedAt,
         finishedAt: state.run.finishedAt,
         evidence: state.attempt.evidence,
-        imageSources,
+        imageSources: [],
       },
       untrustedData: redactFactoryCheckText(
         JSON.stringify({ request: task.route, failure: state.attempt.output.completion }),
       ).slice(0, 48000),
     }),
-    images: collected.images.map(({ image }) => ({ ...image })),
-    requiresVisual: collected.requiresVisual,
+    images: [],
+    requiresVisual: false,
   };
-  try {
-    const requestDigest = hash(
-      JSON.stringify({ model: DECISION_MODEL, input: decisionRequestInput(context), questions }),
-    );
-    const imageDigests = (context.images ?? []).map((image) =>
-      hash(Buffer.from(image.dataUrl.slice(image.dataUrl.indexOf(",") + 1), "base64")),
-    );
-    return { ok: true as const, context, imageSources, requestDigest, imageDigests };
-  } catch {
-    return { ok: false as const };
-  }
+  const requestDigest = createHash("sha256")
+    .update(JSON.stringify({ model: DECISION_MODEL, input: decisionRequestInput(context), questions }))
+    .digest("hex");
+  return { context, requestDigest };
 }
 
 async function invokeRecoveryDecision(
@@ -240,7 +188,6 @@ async function invokeRecoveryDecision(
 async function prepareRecoveryInvocation(
   tx: PoolClient,
   store: ReturnType<typeof createFactoryStore>,
-  dependencies: FactoryCheckRecoveryDependencies,
   userId: string,
   binding: FactoryBinding,
   finalId: string,
@@ -262,11 +209,9 @@ async function prepareRecoveryInvocation(
     return { kind: "done", done: pending(binding, "decision_in_progress") };
   if ((old?.result.tries ?? 0) >= orchestratorSettings({}).maxFixAttempts)
     return { kind: "done", done: pending(binding, "decision_budget_exhausted") };
-  const collected = dependencies.collectImages
-    ? await dependencies.collectImages(tx, state)
-    : { requiresVisual: state.attempt.output.check.requiresVisual === true, images: [] };
-  const built = buildRecoveryDigest(task, binding, state, collected);
-  if (!built.ok) return { kind: "done", done: pending(binding, "visual_evidence_unavailable") };
+  if (state.attempt.output.check.requiresVisual === true)
+    return { kind: "done", done: pending(binding, "visual_evidence_unavailable") };
+  const built = buildRecoveryDigest(task, binding, state);
   const token = randomUUID();
   const startedAfter = Date.now();
   const tries = (old?.result.tries ?? 0) + 1;
@@ -277,8 +222,8 @@ async function prepareRecoveryInvocation(
     tries,
     expiresAt: new Date(startedAfter + 10000).toISOString(),
     requestDigest: built.requestDigest,
-    imageDigests: built.imageDigests,
-    imageSources: built.imageSources,
+    imageDigests: [],
+    imageSources: [],
     observationDigest,
     ...(sdkToolCallId ? { sdkToolCallId } : {}),
   };
@@ -291,8 +236,6 @@ async function prepareRecoveryInvocation(
     botId: task.botId,
     context: built.context,
     requestDigest: built.requestDigest,
-    imageDigests: built.imageDigests,
-    imageSources: built.imageSources,
     token,
     startedAfter,
     observationDigest,
@@ -302,7 +245,6 @@ async function prepareRecoveryInvocation(
 async function settleRecoveryInvocation(
   tx: PoolClient,
   store: ReturnType<typeof createFactoryStore>,
-  dependencies: FactoryCheckRecoveryDependencies,
   userId: string,
   binding: FactoryBinding,
   finalId: string,
@@ -335,15 +277,6 @@ async function settleRecoveryInvocation(
     ]);
     return pending(binding, reason);
   }
-  if (dependencies.collectImages) {
-    const currentImages = await dependencies.collectImages(tx, state);
-    if (
-      currentImages.requiresVisual !== prepared.context.requiresVisual ||
-      !isDeepStrictEqual(currentImages.images.map(({ image }) => ({ ...image })), prepared.context.images) ||
-      !isDeepStrictEqual(currentImages.images.map(imageSource), prepared.imageSources)
-    )
-      fail("factoryStale");
-  }
   await checkFactoryRecoveryBudget(tx, task, choice);
   const execution = result!.execution;
   const rationale = `Decision model selected ${choice}; original run ${state.run.id}; generation ${execution.providerGenerationId}.`;
@@ -355,7 +288,7 @@ async function settleRecoveryInvocation(
     tx,
   );
   const recovery = {
-    choice, rationale, execution, answer, imageSources: prepared.imageSources,
+    choice, rationale, execution, answer, imageSources: [],
     failedAttemptId: state.attempt.id, failedRunId: state.run.id, candidateId: state.candidate.id,
     ...(sdkToolCallId ? { sdkToolCallId } : {}),
   };
@@ -369,7 +302,7 @@ async function settleRecoveryInvocation(
     finalId,
     JSON.stringify({
       kind: "factory_check_recovery", binding, input: { binding, choice }, execution, answer,
-      requestDigest: prepared.requestDigest, imageDigests: prepared.imageDigests, imageSources: prepared.imageSources,
+      requestDigest: prepared.requestDigest, imageDigests: [], imageSources: [],
       ...(sdkToolCallId ? { sdkToolCallId } : {}),
     }),
     JSON.stringify(next),
@@ -400,7 +333,7 @@ export function createFactoryCheckRecovery(
     const finalId = factoryEventId("check-recovery-model-v2", binding.attemptId);
     const reservationId = factoryEventId("check-recovery-invocation-v2", binding.attemptId);
     const prepared = await withPoolTransaction(pool, (tx) =>
-      prepareRecoveryInvocation(tx, store, dependencies, userId, binding, finalId, reservationId, sdkToolCallId),
+      prepareRecoveryInvocation(tx, store, userId, binding, finalId, reservationId, sdkToolCallId),
     );
     if (prepared.kind === "done") return prepared.done;
     const result = await invokeRecoveryDecision(pool, invoke, userId, binding.issueId, prepared, signal);
@@ -411,12 +344,12 @@ export function createFactoryCheckRecovery(
         : null;
     const valid = Boolean(
       result &&
-        receiptMatches(result.execution, prepared.requestDigest, prepared.imageDigests, prepared.startedAfter) &&
+        receiptMatches(result.execution, prepared.requestDigest, prepared.startedAfter) &&
         !signal?.aborted,
     );
     return withPoolTransaction(pool, (tx) =>
       settleRecoveryInvocation(
-        tx, store, dependencies, userId, binding, finalId, reservationId,
+        tx, store, userId, binding, finalId, reservationId,
         prepared, result, answer, choice, valid, sdkToolCallId,
       ),
     );
