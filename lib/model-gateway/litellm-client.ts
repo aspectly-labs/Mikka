@@ -29,12 +29,13 @@ type Credential = {
   customHeaders?: Record<string, string>
 }
 
-function managedHaikuModel(config: ReturnType<typeof connection>, modelId: string, callId?: string, serviceTier?: ModelSpeedMode) {
+function managedMessagesModel(config: ReturnType<typeof connection>, modelId: string, callId?: string, serviceTier?: ModelSpeedMode) {
   const baseURL = config.baseURL + '/mikka/managed-search/haiku'
   return createGateway({ baseURL, apiKey: config.apiKey, async fetch(_input, init) {
     const stream = new Headers(init?.headers).get('ai-language-model-streaming') === 'true'
     const path = stream ? '/stream/language-model' : '/generate/language-model'
     const headers = new Headers({ 'authorization': 'Bearer ' + config.apiKey, 'content-type': 'application/json' })
+    headers.set('x-pass-ai-language-model-id', modelId)
     if (callId) headers.set('x-litellm-call-id', callId)
     const body = JSON.parse(String(init?.body))
     delete body.headers
@@ -83,7 +84,7 @@ async function gatewayGenerationCost(config: ReturnType<typeof connection>, mode
   return null
 }
 
-function managedHaikuStream(result: ModelStreamResult, lookupCost: (id: string | undefined, signal: AbortSignal) => Promise<number | null>) {
+function managedMessagesStream(result: ModelStreamResult, lookupCost: (id: string | undefined, signal: AbortSignal) => Promise<number | null>) {
   const reader = result.stream.getReader()
   const cancellation = new AbortController()
   let generationId: string | undefined
@@ -233,7 +234,7 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
     if (!backend) return
     const managed = options.credential ? undefined : managedSearchRoute(modelId)
     if (managed?.backend === 'openai' && backend === 'openai') return responsesModel(managed.alias)
-    if (managed?.backend === 'anthropic' && backend === 'anthropic') return managedHaikuModel(config, modelId, options.callId, options.serviceTier)
+    if (managed?.backend === 'anthropic' && backend === 'anthropic') return managedMessagesModel(config, modelId, options.callId, options.serviceTier)
     if (backend === 'openai' && options.credential?.provider === 'openai' && options.credential.nativeResponses)
       return responsesByDefault ? undefined : responsesModel()
     if (backend === 'anthropic' && options.credential?.provider === 'anthropic' && options.credential.nativeMessages)
@@ -258,7 +259,7 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
       async wrapStream({ doStream, params }) {
         const selected = searchModel(params)
         const result = await (selected ? selected.doStream(params) : doStream())
-        if (selected?.provider === 'gateway') return managedHaikuStream(result, (generationId, signal) =>
+        if (selected?.provider === 'gateway') return managedMessagesStream(result, (generationId, signal) =>
           gatewayGenerationCost(config, modelId, generationId, params.abortSignal ? AbortSignal.any([signal, params.abortSignal]) : signal))
         const { liteLLM } = receipt(result.response?.headers)
         let streamCost: number | null = null

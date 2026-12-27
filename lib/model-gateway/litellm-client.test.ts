@@ -47,7 +47,7 @@ test('Managed Haiku forwards search through the pinned TypeSafe path and settles
     const url = new URL(String(input))
     assert.equal(url.origin, 'https://proxy.example')
     assert.deepEqual(Object.fromEntries(new Headers(init?.headers)), init?.method === 'POST'
-      ? { authorization: 'Bearer test-proxy-key', 'content-type': 'application/json' }
+      ? { authorization: 'Bearer test-proxy-key', 'content-type': 'application/json', 'x-pass-ai-language-model-id': haiku }
       : { authorization: 'Bearer test-proxy-key' })
     if (init?.method === 'POST') {
       assert.equal(url.pathname, '/v1/mikka/managed-search/haiku/stream/language-model')
@@ -64,7 +64,7 @@ test('Managed Haiku forwards search through the pinned TypeSafe path and settles
       id: haikuGeneration, model: haiku, is_byok: false, total_cost: 0.037981, billable_web_search_calls: 1,
     } })
   }, async () => {
-    const result = await createLiteLLMModel(haiku).doStream({ ...haikuOptions(), headers: { 'x-caller-private': 'ignored' },
+    const result = await createLiteLLMModel(haiku).doStream({ ...haikuOptions(), headers: { 'x-caller-private': 'ignored', 'x-pass-ai-language-model-id': 'anthropic/override' },
       providerOptions: { gateway: { order: ['ignored'] } } })
     assert.equal(new Headers(result.response?.headers).has('x-litellm-call-id'), false)
     const reader = result.stream.getReader()

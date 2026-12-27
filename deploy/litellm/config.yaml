@@ -28,7 +28,7 @@ model_list:
   - model_name: mikka-decision
     litellm_params:
       model: openai/openai/gpt-6-luna-decisions
-      api_base: https://ai-gateway.vercel.sh/v1
+      api_base: os.environ/VERCEL_AI_GATEWAY_API_BASE
       api_key: os.environ/AI_GATEWAY_API_KEY
     model_info:
       mode: decisions
@@ -46,9 +46,9 @@ model_list:
       api_key: os.environ/AI_GATEWAY_API_KEY
   # These approved Gateway allocations speak native protocols. The credits
   # wildcard remains the Chat Completions route for ordinary managed calls.
-  - model_name: mikka-native-responses/openai/gpt-6-luna
+  - model_name: mikka-native-responses/openai/*
     litellm_params:
-      model: openai/openai/gpt-6-luna
+      model: openai/openai/*
       api_base: os.environ/VERCEL_AI_GATEWAY_API_BASE
       api_key: os.environ/AI_GATEWAY_API_KEY
     model_info:
@@ -97,7 +97,6 @@ general_settings:
         ai-gateway-protocol-version: "0.0.1"
         ai-gateway-auth-method: api-key
         ai-language-model-specification-version: "4"
-        ai-language-model-id: anthropic/claude-haiku-5.5
         ai-language-model-streaming: "true"
       auth: true
     - path: /v1/mikka/managed-search/haiku/generate/language-model
@@ -110,7 +109,6 @@ general_settings:
         ai-gateway-protocol-version: "0.0.1"
         ai-gateway-auth-method: api-key
         ai-language-model-specification-version: "4"
-        ai-language-model-id: anthropic/claude-haiku-5.5
         ai-language-model-streaming: "false"
       auth: true
     - path: /v1/mikka/gateway-generation

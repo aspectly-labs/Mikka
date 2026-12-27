@@ -10,9 +10,10 @@ import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
-HAIKU = 'anthropic/claude-haiku-5.5'
-HAIKU_STREAM_ID = 'gen_01ARZ3NDEKTSV4RRFFQ69G5FAV'
-HAIKU_GENERATE_ID = 'gen_01ARZ3NDEKTSV4RRFFQ69G5FAW'
+MANAGED_RESPONSES = 'openai/gpt-5.4-mini'
+MANAGED_MESSAGES = 'anthropic/fixture-messages'
+MESSAGES_STREAM_ID = 'gen_01ARZ3NDEKTSV4RRFFQ69G5FAV'
+MESSAGES_GENERATE_ID = 'gen_01ARZ3NDEKTSV4RRFFQ69G5FAW'
 
 MODEL_KEYS = {
     'zai/glm-5': 'sk-person-key',
@@ -90,7 +91,7 @@ class Provider(BaseHTTPRequestHandler):
     def native_search(self):
         request = json.loads(self.rfile.read(int(self.headers.get('content-length', 0))) or b'{}')
         key = self.headers.get('authorization')
-        model = 'openai/gpt-6-luna' if key == 'Bearer sk-vercel-fixture' else 'gpt-5.5'
+        model = MANAGED_RESPONSES if key == 'Bearer sk-vercel-fixture' else 'gpt-5.5'
         if key not in ('Bearer sk-person-search-fixture', 'Bearer sk-vercel-fixture'):
             self.send_error(401)
             return
@@ -98,7 +99,7 @@ class Provider(BaseHTTPRequestHandler):
         stream = request.get('stream') is True
         tool_types = [tool.get('type') for tool in tools]
         stream_shape = stream and tool_types == ['web_search', 'function'] and tools[1].get('name') == 'lookup'
-        fallback_shape = (not stream and model == 'openai/gpt-6-luna' and tool_types == ['web_search']
+        fallback_shape = (not stream and model == MANAGED_RESPONSES and tool_types == ['web_search']
                           and request.get('tool_choice') == 'required' and tools[0].get('search_context_size') == 'low')
         if (request.get('model') != model or not (stream_shape or fallback_shape)
                 or request.get('store') is not False
@@ -114,7 +115,7 @@ class Provider(BaseHTTPRequestHandler):
         response = {'id': 'resp-search-fixture', 'object': 'response', 'status': 'completed', 'created_at': 1,
                     'model': model, 'output': [search, message],
                     'usage': {'input_tokens': 5, 'output_tokens': 2, 'total_tokens': 7}}
-        if model == 'openai/gpt-6-luna':
+        if model == MANAGED_RESPONSES:
             response['usage']['cost'] = 0.037981
         if not stream:
             body = json.dumps(response).encode()
@@ -200,7 +201,8 @@ class Provider(BaseHTTPRequestHandler):
                 or self.headers.get('ai-gateway-auth-method') != 'api-key'
                 or self.headers.get('ai-gateway-protocol-version') != '0.0.1'
                 or self.headers.get('ai-language-model-specification-version') != '4'
-                or self.headers.get('ai-language-model-id') != HAIKU
+                or self.headers.get('ai-language-model-id') != MANAGED_MESSAGES
+                or self.headers.get('x-pass-ai-language-model-id') is not None
                 or self.headers.get('x-litellm-call-id') is not None
                 or streaming not in ('true', 'false')):
             self.send_error(400, 'unexpected Gateway TypeSafe headers')
@@ -214,7 +216,7 @@ class Provider(BaseHTTPRequestHandler):
             self.send_error(400, 'unexpected Gateway TypeSafe request')
             return
         mode = streaming == 'true'
-        metadata = {'gateway': {'generationId': HAIKU_STREAM_ID if mode else HAIKU_GENERATE_ID}}
+        metadata = {'gateway': {'generationId': MESSAGES_STREAM_ID if mode else MESSAGES_GENERATE_ID}}
         usage = {'inputTokens': {'total': 5}, 'outputTokens': {'total': 2}}
         reason = {'unified': 'stop', 'raw': 'end_turn'}
         call = {'type': 'tool-call', 'toolCallId': 'search-id', 'toolName': 'web_search', 'input': '{}', 'providerExecuted': True}
@@ -234,16 +236,20 @@ class Provider(BaseHTTPRequestHandler):
             self.wfile.flush()
 
     def do_GET(self):
+        # LiteLLM refreshes upstream token limits when it starts.
+        if self.path == '/v1/models':
+            self.write_json({'data': []})
+            return
         url = urlsplit(self.path)
         generation = url.query.removeprefix('id=')
         if (url.path != '/v1/generation' or not url.query.startswith('id=')
-                or generation not in (HAIKU_STREAM_ID, HAIKU_GENERATE_ID)):
+                or generation not in (MESSAGES_STREAM_ID, MESSAGES_GENERATE_ID)):
             self.send_error(404)
             return
         if self.headers.get('authorization') != 'Bearer sk-vercel-fixture':
             self.send_error(401)
             return
-        self.write_json({'data': {'id': generation, 'model': HAIKU, 'is_byok': False,
+        self.write_json({'data': {'id': generation, 'model': MANAGED_MESSAGES, 'is_byok': False,
                                  'total_cost': 0.037981, 'gateway_cost': 0.037981, 'billable_web_search_calls': 1}})
 
 

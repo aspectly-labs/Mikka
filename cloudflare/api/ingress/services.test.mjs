@@ -125,6 +125,18 @@ test('only the named business workflow callback forwards signed bytes to the mat
   assert.equal(publicWorkflowDispatch('https://app.example/.well-known/openid-configuration'), false)
 })
 
+test('only managed search carries the selected model through the private bridge', async () => {
+  const id = 'x-pass-ai-language-model-id'
+  const headers = { [id]: 'anthropic/fixture', 'x-pass-authorization': 'ignored' }
+  for (const mode of ['generate', 'stream', null]) {
+    const path = mode ? `/v1/mikka/managed-search/haiku/${mode}/language-model` : '/v1/messages'
+    const request = new Request('https://litellm.internal' + path, { method: 'POST', headers })
+    const result = await liteLlmRequest(request, { fetch: req => new Response(null, { headers: req.headers }) })
+    assert.equal(result.headers.get(id), mode ? headers[id] : null)
+    assert.equal(result.headers.get('x-pass-authorization'), null)
+  }
+})
+
 test('the private LiteLLM bridge forwards only the model routes with their auth and content headers', async () => {
   const seen = []
   const binding = { fetch: async request => { seen.push(request); return new Response('ok') } }

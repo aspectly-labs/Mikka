@@ -82,11 +82,14 @@ for (const model of ['mikka-title', 'neon/gpt-5-mini']) {
   })
 }
 
-const managedResponses = 'openai/gpt-6-luna'
+// Exercise different allocations. The pinned proxy streams only Responses models it recognizes.
+const managedResponses = 'openai/gpt-5.4-mini'
+const managedMessages = 'anthropic/fixture-messages'
+
 function setLiteLLMEnvironment(t: import('node:test').TestContext) {
   t.mock.property(process, 'env', {
     ...process.env, MIKKA_LITELLM_URL: url, MIKKA_LITELLM_MASTER_KEY: masterKey,
-    MIKKA_NATIVE_RESPONSES_MODEL: managedResponses, MIKKA_NATIVE_MESSAGES_MODEL: managedHaiku,
+    MIKKA_NATIVE_RESPONSES_MODEL: managedResponses, MIKKA_NATIVE_MESSAGES_MODEL: managedMessages,
   })
 }
 
@@ -117,8 +120,7 @@ for (const byok of [true, false]) test(`LiteLLM keeps ${byok ? 'BYOK' : 'Managed
   }
 })
 
-const managedHaiku = 'anthropic/claude-haiku-5.5'
-const haikuSearch = {
+const messagesSearch = {
   prompt: [{ role: 'user' as const, content: [
     { type: 'text' as const, text: 'fixture' },
     { type: 'file' as const, mediaType: 'image/png', data: { type: 'url' as const, url: new URL('https://example.com/fixture.png') } },
@@ -129,14 +131,14 @@ const haikuSearch = {
   ],
 }
 
-for (const byok of [true, false]) test(`LiteLLM preserves ${byok ? 'BYOK Messages' : 'Managed Haiku TypeSafe'} search, citations and images`, { skip }, async t => {
+for (const byok of [true, false]) test(`LiteLLM preserves ${byok ? 'BYOK Messages' : 'Managed Messages TypeSafe'} search, citations and images`, { skip }, async t => {
   setLiteLLMEnvironment(t)
   const { createLiteLLMModel, liteLLMCost, liteLLMGenerationId } = await import('../lib/model-gateway/litellm-client')
-  const modelId = byok ? 'claude-haiku-5-5' : managedHaiku
+  const modelId = byok ? 'claude-haiku-5-5' : managedMessages
   const model = createLiteLLMModel(modelId, byok ? {
     credential: { modelId, provider: 'anthropic', apiKey: 'sk-person-messages-fixture', baseUrl: provider!, nativeMessages: true },
   } : {})
-  const result = await model.doStream(haikuSearch)
+  const result = await model.doStream(messagesSearch)
   const parts = await Array.fromAsync(result.stream)
   assert.ok(!parts.some(part => part.type === 'error'))
   assert.ok(parts.some(part => part.type === 'tool-result' && part.toolName === 'web_search'))
@@ -153,10 +155,10 @@ for (const byok of [true, false]) test(`LiteLLM preserves ${byok ? 'BYOK Message
   }
 })
 
-test('LiteLLM routes nonstreaming Managed Haiku search to its actual generation receipt', { skip }, async t => {
+test('LiteLLM routes nonstreaming Managed Messages search to its actual generation receipt', { skip }, async t => {
   setLiteLLMEnvironment(t)
   const { createLiteLLMModel, liteLLMCost, liteLLMGenerationId } = await import('../lib/model-gateway/litellm-client')
-  const result = await createLiteLLMModel(managedHaiku).doGenerate(haikuSearch)
+  const result = await createLiteLLMModel(managedMessages).doGenerate(messagesSearch)
   assert.ok(result.content.some(part => part.type === 'tool-result' && part.toolName === 'web_search'))
   assert.ok(result.content.some(part => part.type === 'source' && part.sourceType === 'url' && part.url === 'https://example.com/source'))
   assert.equal(liteLLMCost(result.providerMetadata), 37981)
