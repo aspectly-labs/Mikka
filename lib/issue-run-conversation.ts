@@ -9,15 +9,6 @@ export function runIsActive(status: string) {
   return ['queued', 'preparing', 'running', 'waiting_input', 'finishing'].includes(status)
 }
 
-/**
- * The agent is generating or running right now: the composer's button is stop.
- * A run waiting for the person's answer (`waiting_input`) is live but idle, so the
- * composer sends; stopping it stays in the thread header (usability review N1).
- */
-export function runIsWorking(status: string) {
-  return runIsActive(status) && status !== 'waiting_input'
-}
-
 /** One line about what a finished run did: the report's summary, else the first line of its error. */
 export function runSummaryText(run: { report: unknown; error: string | null }): string | null {
   return runSummaryView(run).summary
@@ -51,7 +42,7 @@ type ThreadStepStatus = 'running' | 'ok' | 'failed'
  * Structured (#2937): `kind`, `status`, `target` (the file, pattern, URL or query it acted on), `scope` (where a search
  * looked), and `outputTruncated` when the daemon kept only the end of the output. `output` is everything stored.
  */
-export type ThreadStep = {
+type ThreadStep = {
   id: string; name: string; detail: string | null; failed: boolean; command?: string; output?: string; exitCode?: number | null; ms?: number
   kind: ThreadStepKind; status: ThreadStepStatus; target?: string; scope?: string; outputTruncated?: true
   /** The call's input as JSON, masked and cut as the output is, for the opened row (an edit's diff, a tool's inputs). */

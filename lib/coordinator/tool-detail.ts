@@ -5,7 +5,7 @@ import { toolAction } from './tool-activity'
  * A preview's top-level fields. A preview is cut at 200 characters, so when it is not whole JSON its leading
  * `"key": value` pairs are read one by one; a string cut short is read as what arrived plus an ellipsis, and ends the read.
  */
-export function previewFields(text: string | undefined): Record<string, unknown> {
+function previewFields(text: string | undefined): Record<string, unknown> {
   if (!text) return {}
   try {
     const parsed: unknown = JSON.parse(text)

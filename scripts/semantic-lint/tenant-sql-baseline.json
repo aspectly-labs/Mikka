@@ -131,38 +131,6 @@
       "a945e5594acafa06f34aeba5": 1
     }
   },
-  "app/api/mobile/artifacts/[id]/route.ts": {
-    "fingerprints": {
-      "1f5d040de3476c2e5b6ed6c5": 1,
-      "df665dfb5a8c5c74fa5cdd6e": 1
-    }
-  },
-  "app/api/mobile/bots/[id]/route.ts": {
-    "fingerprints": {
-      "79e23f6dcb8d468453308a5e": 2
-    }
-  },
-  "app/api/mobile/bots/route.ts": {
-    "fingerprints": {
-      "7a254ef212fc1b4655da6f57": 1
-    }
-  },
-  "app/api/mobile/open/route.ts": {
-    "fingerprints": {
-      "0f50505ce224077f07404b3e": 1
-    }
-  },
-  "app/api/mobile/tasks/route.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 1
-    }
-  },
-  "app/api/mobile/threads/[id]/artifacts/route.ts": {
-    "fingerprints": {
-      "3cff621432a1ea720d76fa45": 1,
-      "59bd01f9e6db4b30d784e2a3": 1
-    }
-  },
   "app/api/settings/[read]/route.ts": {
     "fingerprints": {
       "85170608d41b8bc1c3f52d2c": 1,
@@ -551,12 +519,6 @@
       "e0910ea50bb7c8b71f311bd6": 1,
       "e5a5061b04b8ffcaf2764c83": 1,
       "f39b4c85f9909ceda00813ec": 1
-    }
-  },
-  "lib/chat-preferences.ts": {
-    "fingerprints": {
-      "423dfa76b475b9ebe5bf5e9e": 1,
-      "c9221b2f5ce66be13f3a26cf": 1
     }
   },
   "lib/cloud-computer/browser-authority.ts": {
@@ -1183,9 +1145,7 @@
   "lib/execution-settings.ts": {
     "fingerprints": {
       "031d5bc4e49b0c90eeab9877": 1,
-      "10ebd8f064a5048fc5dd9430": 1,
       "89b08f76e29849e968cae36a": 1,
-      "d3f331891b85c9bb8e912430": 1,
       "e9ab4e58bfc67333343e4d6f": 1,
       "f5912f58a6ed2828c7cc263a": 1
     }
@@ -1215,7 +1175,6 @@
     "fingerprints": {
       "42d60e959f9a93b8239f8cf6": 1,
       "7e339ab6df1764d35fac9ab5": 1,
-      "90834667a0d1af78a937953e": 1,
       "f7bc55ef6a6e7978cce3be34": 1
     }
   },
@@ -1382,8 +1341,7 @@
   },
   "lib/factory/monitor-incidents.ts": {
     "fingerprints": {
-      "41b93d13589169bc958c838e": 1,
-      "687db979368157fabbcd0237": 1
+      "41b93d13589169bc958c838e": 1
     }
   },
   "lib/factory/monitor-issue-links.ts": {
@@ -1401,7 +1359,6 @@
   "lib/factory/monitor.ts": {
     "fingerprints": {
       "074622cf1c4b78042cd193ca": 1,
-      "1c18e4fe11e4377931b60d71": 1,
       "5ebe29542a1b626c894e19b5": 1,
       "8985f1f267018ec50f5a4391": 1,
       "fa45457cb807dcdcd776d578": 1
@@ -1783,42 +1740,6 @@
       "bb5ae9b8137a61f665d32843": 1
     }
   },
-  "lib/mcp/artifacts.ts": {
-    "fingerprints": {
-      "40e6c86d92c7ad607a0161d8": 1
-    }
-  },
-  "lib/mobile-attachments.ts": {
-    "fingerprints": {
-      "018bfd63ae8c43566bdbd292": 1
-    }
-  },
-  "lib/mobile-task-edit.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 2
-    }
-  },
-  "lib/mobile-thread-artifacts.ts": {
-    "fingerprints": {
-      "40e6c86d92c7ad607a0161d8": 1,
-      "98dc860c242393fe388ebb4b": 1
-    }
-  },
-  "lib/mobile-threads.ts": {
-    "fingerprints": {
-      "199a2c0f0f0f74094bb73662": 1
-    }
-  },
-  "lib/mobile-web-scope.ts": {
-    "fingerprints": {
-      "8d1929cb32aceb3eb68b7a8e": 1
-    }
-  },
-  "lib/mobile-web-target.ts": {
-    "fingerprints": {
-      "0f50505ce224077f07404b3e": 2
-    }
-  },
   "lib/model-admission/store.ts": {
     "fingerprints": {
       "f7f88d2023b5c1fb06cfdc5b": 1
@@ -1906,12 +1827,6 @@
       "c6adb81bbe40d81030b0865d": 1,
       "d7f38b44f475c696435af16e": 1,
       "df40e213d955b797d5c3fe98": 1
-    }
-  },
-  "lib/reactions.ts": {
-    "fingerprints": {
-      "8880eda9cb0bac87153706ec": 1,
-      "98357da45a64ec251d95d819": 1
     }
   },
   "lib/reconcile-due.ts": {
@@ -2372,11 +2287,8 @@
   "lib/tokens/scope.ts": {
     "fingerprints": {
       "114ecc29e8d0502a0dca6b25": 1,
-      "12b2f730920e3e62caa32097": 1,
       "181d2d3ec21aa745f2183ec1": 1,
-      "275422701e8d7523e78e8492": 1,
       "a2faaf7d7e793c1a35bed12f": 1,
-      "c68dd11e97da79c8a6b5111b": 1,
       "d91241b9aa1b5dcff6233077": 1,
       "dc1b57ba11ba8fe5065979a1": 1,
       "faa75af7841b0513810df0e2": 1

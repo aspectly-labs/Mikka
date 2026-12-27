@@ -1,41 +1,88 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { randomUUID } from "node:crypto";
+import test, { mock } from "node:test";
 import { FactoryError } from "./contract";
-import { factoryDispatchEnabled, handleFactoryDispatch } from "./dispatch-http";
 
-const url = "https://app.example/api/factory/tasks";
-const base = { userId: "u1", origin: "https://app.example", url, body: { x: 1 }, enabled: true };
-const task = { id: "t1", stage: "execute", status: "running" };
-const ok = (replayed: boolean) => async () => async (userId: string, input: unknown) => {
-  assert.equal(userId, "u1"); assert.deepEqual(input, { x: 1 });
-  return { task, runId: "r1", replayed, binding: { taskId: "t1" } } as never;
-};
-const never = async () => { throw new Error("dispatch must not be called"); };
-
-test("auth, origin and flag gates run before dispatch", async () => {
-  assert.deepEqual(await handleFactoryDispatch(never, { ...base, userId: null }), { status: 401, body: { error: "authRequired" } });
-  assert.deepEqual(await handleFactoryDispatch(never, { ...base, origin: "https://evil.example" }), { status: 403, body: { error: "originRejected" } });
-  assert.deepEqual(await handleFactoryDispatch(never, { ...base, origin: null }), { status: 403, body: { error: "originRejected" } });
-  assert.deepEqual(await handleFactoryDispatch(never, { ...base, enabled: false }), { status: 404, body: { error: "factoryLifecycleUnavailable" } });
-});
-test("new dispatch returns 201 with run, replay returns 200", async () => {
-  const created = await handleFactoryDispatch(ok(false), base);
-  assert.equal(created.status, 201);
-  assert.deepEqual({ ...(created.body as object), task: undefined }, { taskId: "t1", runId: "r1", stage: "execute", status: "running", replayed: false, binding: { taskId: "t1" }, task: undefined });
-  assert.equal((await handleFactoryDispatch(ok(true), base)).status, 200);
-});
-test("factory errors map to HTTP codes; other errors propagate", async () => {
-  const fail = (code: string) => async () => async () => { throw new FactoryError(code); };
-  for (const [code, status] of [["factoryNotFound", 404], ["factoryInvalid", 422], ["factoryStale", 409], ["factoryReplayMismatch", 409], ["factoryLifecycleUnavailable", 404]] as const)
-    assert.deepEqual(await handleFactoryDispatch(fail(code), base), { status, body: { error: code } }, code);
-  await assert.rejects(handleFactoryDispatch(async () => async () => { throw new Error("boom"); }, base), /boom/);
-});
-
-test("route gate (route.ts): issue mutations AND routing AND lifecycle flags", () => {
-  const on = { MIKKA_FACTORY_ROUTING_ENABLED: "1", MIKKA_FACTORY_LIFECYCLE_ENABLED: "1" };
-  assert.equal(factoryDispatchEnabled(true, on), true);
-  assert.equal(factoryDispatchEnabled(false, on), false, "issue mutations off");
-  assert.equal(factoryDispatchEnabled(true, { ...on, MIKKA_FACTORY_ROUTING_ENABLED: undefined }), true, "routing ships on without a legacy variable");
-  assert.equal(factoryDispatchEnabled(true, { ...on, MIKKA_FACTORY_LIFECYCLE_ENABLED: "0" }), false, "lifecycle off");
-  assert.equal(factoryDispatchEnabled(true, { ...on, MIKKA_FACTORY_ROUTING_ENABLED: "true" }), false, "only the literal 1 enables");
+test("registered Factory POSTs route masked text and dispatch on the authorized Bot after releasing the read client", async t => {
+  const origin = "https://app.example", user = { id: "owner" }, botId = randomUUID(), runId = randomUUID();
+  const binding = { taskId: randomUUID(), issueId: randomUUID(), attemptId: randomUUID(), revision: 1, candidateId: null };
+  const task = {
+    id: binding.taskId, issueId: binding.issueId, attemptId: binding.attemptId, revision: 1,
+    candidateId: null, stage: "execute", status: "pending",
+  };
+  const running = { ...task, revision: 2, status: "running" };
+  const bound = { ...binding, revision: 2 };
+  const input = { binding, agentId: randomUUID(), deviceRepoId: randomUUID() };
+  let leased = false, replayed = false;
+  const tx = { query: async () => ({ rows: [] }), release: () => { leased = false; } };
+  const mocks = [
+    // GET-only imports share this route module. The PG suites cover workspace admission.
+    mock.module("@/lib/factory/workspace-reader", { namedExports: { factoryWorkspaceReader: assert.fail } }),
+    mock.module("@/lib/issue-access", { namedExports: { issueForUser: assert.fail } }),
+    mock.module("@/lib/api-auth", { namedExports: {
+      getApiSession: async () => ({ user, session: { id: "session" } }),
+    } }),
+    mock.module("@/lib/factory/workspace-http", { namedExports: {
+      factoryHumanMembershipResponse: assert.fail,
+      factoryHumanWorkspaceResponse: (actor: unknown, work: () => Promise<Response>) => {
+        assert.equal(actor, user);
+        return work();
+      },
+    } }),
+    mock.module("@/lib/db", { namedExports: { pool: { connect: async () => { leased = true; return tx; } } } }),
+    mock.module("@/lib/factory/server", { namedExports: {
+      factoryHumanStore: {
+        readTask: async (client: unknown, owner: string, id: string) => {
+          assert.equal(client, tx);
+          assert.equal(owner, user.id);
+          if (id !== task.id) throw new FactoryError("factoryNotFound");
+          return { botId };
+        },
+      },
+    } }),
+    mock.module("@/lib/factory/runtime", { namedExports: {
+      factoryLifecycleEnabled: () => true,
+      factoryRuntimeForBot: (bot: string | null) => ({
+        store: { route: async (owner: string, body: Record<string, unknown>) => {
+          assert.equal(bot, null);
+          assert.equal(owner, user.id);
+          assert.equal(body.issueId, binding.issueId);
+          assert.doesNotMatch(JSON.stringify(body), /ghp_fixtureFixture1234/);
+          assert.match(String(body.rationale), /REDACTED/);
+          return { task, attempts: [] };
+        } },
+        dispatch: async (owner: string, body: unknown) => {
+          assert.equal(leased, false);
+          assert.equal(bot, botId);
+          assert.equal(owner, user.id);
+          assert.deepEqual(body, input);
+          return { task: running, binding: bound, runId, replayed, attempts: [] };
+        },
+      }),
+    } }),
+  ];
+  t.after(() => { for (const entry of mocks) entry.restore(); });
+  const route = await import("@/app/api/factory/tasks/route/route");
+  const dispatch = await import("@/app/api/factory/tasks/route");
+  const request = (suffix: string, body: unknown) => new Request(origin + "/api/factory/tasks" + suffix, {
+    method: "POST", headers: { origin }, body: JSON.stringify(body),
+  });
+  const rationale = "use ghp_fixtureFixture1234";
+  const routed = await route.POST(request("/route", {
+    issueId: binding.issueId, sourceEventId: randomUUID(), eventId: randomUUID(), rationale,
+  }));
+  assert.equal(routed.status, 200);
+  assert.deepEqual(await routed.json(), { taskId: task.id, stage: task.stage, status: task.status, binding, task });
+  assert.equal((await dispatch.POST(request("", { ...input, extra: 1 }))).status, 422);
+  const foreign = await dispatch.POST(request("", { ...input, binding: { ...binding, taskId: randomUUID() } }));
+  assert.equal(foreign.status, 404);
+  assert.equal(leased, false);
+  for (replayed of [false, true]) {
+    const result = await dispatch.POST(request("", input));
+    assert.equal(result.status, replayed ? 200 : 201);
+    assert.equal(result.headers.get("cache-control"), "private, no-store");
+    assert.deepEqual(await result.json(), {
+      taskId: task.id, runId, stage: task.stage, status: "running", replayed, binding: bound, task: running,
+    });
+  }
 });

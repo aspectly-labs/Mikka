@@ -8,15 +8,13 @@ import { syntheticModelResult } from "../../tests/support/self-improvement/evalu
 import { SKILL_PATH } from "./regression";
 import { canonicalSkill } from "./source";
 import {
-  monitorProbePassed,
-  monitorProbeFailed,
+  monitorProbeOutcome,
   type MonitorAudit,
 } from "../factory/monitor-probe";
 import {
   createSkillActivationAdapters,
   probeSkillActivation,
   readSkillApprovalEvidence,
-  withdrawSkillApproval,
 } from "./activation";
 import { assertPublicationTarget } from "../factory/publication-receipt";
 import {
@@ -81,8 +79,8 @@ function fixture(environment = "preview") {
     stage: "publish",
     status: "pending",
   };
-  let lifecycle: Array<Record<string, unknown>> = [],
-    before = 0,
+  const lifecycle: Array<Record<string, unknown>> = [];
+  let before = 0,
     registered = true,
     passing = true,
     run: Record<string, unknown> | undefined;
@@ -117,37 +115,23 @@ function fixture(environment = "preview") {
   };
   const tx = {
     query: async (sql: string, values: unknown[] = []) => {
-      if (sql.includes("INSERT INTO improvement_skill_lifecycle")) {
-        const operation = sql.includes("'withdraw'") ? "withdraw" : "activate";
-        if (
-          !lifecycle.some(
-            (row) =>
-              row.publicationId === values[5] && row.operation === operation,
-          )
-        )
-          lifecycle.push({
-            id: values[0],
-            userId: values[1],
-            issueId: values[2],
-            repoId: values[3],
-            versionId: values[4],
-            operation,
-            publicationId: values[5],
-            approvalId: values[6],
-          });
+      if (sql.includes("INSERT INTO improvement_skill_lifecycle") && sql.includes("'activate'")) {
+        lifecycle.push({
+          id: values[0],
+          userId: values[1],
+          issueId: values[2],
+          repoId: values[3],
+          versionId: values[4],
+          operation: "activate",
+          publicationId: values[5],
+          approvalId: values[6],
+        });
         return { rows: [], rowCount: 1 };
       }
       if (sql.includes("improvement_skill_lifecycle")) {
         if (sql.includes("operation='withdraw'"))
           return {
-            rows: lifecycle.filter((row) => row.operation === "withdraw"),
-          };
-        if (sql.includes("JOIN factory_publications"))
-          return {
-            rows: lifecycle.filter(
-              (row) =>
-                row.operation === "activate" && row.approvalId === values[0],
-            ),
+            rows: lifecycle.filter((row) => row.operation === "withdraw" && row.versionId === values[0]),
           };
         if (sql.includes("ORDER BY")) return { rows: lifecycle.slice(-1) };
         return {
@@ -194,9 +178,7 @@ function fixture(environment = "preview") {
     get before() {
       return before;
     },
-    get lifecycle() {
-      return lifecycle;
-    },
+    lifecycle,
     set registered(v: boolean) {
       registered = v;
     },
@@ -210,7 +192,7 @@ function fixture(environment = "preview") {
 }
 
 for (const environment of ["preview", "production"])
-  test(`activation uses held transaction and reads back exact raw digest in ${environment}`, async () => {
+  test(`activation reads back the exact digest and refuses replay after withdrawal in ${environment}`, async () => {
     const f = fixture(environment);
     const receipt = await f.adapter.execute(f.input, f.tx);
     assert.equal(f.before, 1);
@@ -228,21 +210,17 @@ for (const environment of ["preview", "production"])
     const replay = await f.adapter.reconcile!(f.input, null, f.tx);
     assert.equal(replay.reference, receipt.reference);
     assert.equal(f.lifecycle.length, 1);
-    await withdrawSkillApproval(
-      f.tx,
-      f.task as never,
-      f.input.authorization!.approvalId,
+    f.lifecycle.push({ ...f.lifecycle[0], id: randomUUID(), operation: "withdraw" });
+    await assert.rejects(
+      f.adapter.reconcile!(f.input, null, f.tx),
+      { code: "factorySkillActivationEvidenceRequired" },
     );
-    await withdrawSkillApproval(
-      f.tx,
-      f.task as never,
-      f.input.authorization!.approvalId,
-    );
-    assert.equal(f.lifecycle.length, 2);
     await assert.rejects(
       f.adapter.execute(f.input, f.tx),
-      /factorySkillActivation/,
+      { code: "factorySkillActivationEvidenceRequired" },
     );
+    assert.equal(f.before, 1);
+    assert.deepEqual(f.lifecycle.map(row => row.operation), ["activate", "withdraw"]);
   });
 
 test("activation fails before effect for absent transaction, stale binding, revoked source, failing comparison and missing final human fence", async () => {
@@ -342,11 +320,7 @@ test("monitor requires same-version post-publication host mount and sees failure
     "skill-mount-unverified",
   );
   f.run = run;
-  await withdrawSkillApproval(
-    f.tx,
-    f.task as never,
-    f.input.authorization!.approvalId,
-  );
+  f.lifecycle.push({ ...f.lifecycle[0], id: randomUUID(), operation: "withdraw" });
   assert.equal(
     (await probeSkillActivation(f.tx, publication, runId, f.task.userId))
       .errorCode,
@@ -395,23 +369,23 @@ test("Skill monitor outcome checks require exact proof and distinguish real fail
     { verify: { status: "passed" } },
   );
   const audit = { ...observed, runId } as unknown as MonitorAudit;
-  assert.equal(monitorProbePassed(audit, publication), true);
+  assert.equal(monitorProbeOutcome(audit, publication), "passed");
   assert.equal(
-    monitorProbePassed(
+    monitorProbeOutcome(
       { ...audit, skill: { ...audit.skill!, sha256: "f".repeat(64) } },
       publication,
     ),
-    false,
+    "blocked",
   );
   assert.equal(
-    monitorProbeFailed(
+    monitorProbeOutcome(
       { ...audit, errorCode: "skill-run-failed", exitCode: 1 },
       publication,
     ),
-    true,
+    "failed",
   );
   assert.equal(
-    monitorProbeFailed(
+    monitorProbeOutcome(
       {
         ...audit,
         errorCode: "skill-mount-unverified",
@@ -420,7 +394,7 @@ test("Skill monitor outcome checks require exact proof and distinguish real fail
       },
       publication,
     ),
-    false,
+    "blocked",
   );
 });
 

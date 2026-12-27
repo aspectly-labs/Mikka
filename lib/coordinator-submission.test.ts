@@ -213,7 +213,7 @@ test('unexpected stored scope and database failures are never accepted as a dupl
 let userId: string | null = 'owner'
 let current = fixture()
 const callbacks: Array<() => unknown> = []
-let retiredPosts: ((request: Request) => Promise<Response>)[]
+let retiredPost: typeof import('../app/api/coordinator/messages/route').POST
 let sendSuggestion: typeof import('../app/actions/coordinator').sendSuggestion
 let retryCoordinatorTurn: typeof import('../app/actions/coordinator').retryCoordinatorTurn
 let pollCoordinatorChat: typeof import('../app/actions/coordinator').pollCoordinatorChat
@@ -267,7 +267,6 @@ before(async () => {
   mock.module('@/lib/coordinator/coordinator-bot', { namedExports: { coordinatorBot: async () => ({ botId: COORDINATOR_BOT, workspaceId: 'a4000000-0000-4000-8000-0000000c0de2' }), chatBotId: async (_owner: string, botId: string | null | undefined) => botId ?? COORDINATOR_BOT, openChatBotId: async (_user: unknown, botId: string | null | undefined) => botId ?? COORDINATOR_BOT } })
   mock.module('@/lib/request-log', { namedExports: { noteLogRpcAction: () => {}, noteLogUser: () => undefined, withRequestLog: (_path: string, handler: unknown) => handler } })
   mock.module('@/lib/coordinator/store', { namedExports: {
-    CHAT_FIRST_PAGE: 200,
     chatView: async () => { chatReadTrace.push('view'); return chatSnapshot() },
     chatUpdate: async () => { chatReadTrace.push('update'); return chatSnapshot() },
     chatVersion: async () => ({ version: CHAT_VERSION, cursor: 0, working: retryWorking, error: null }),
@@ -276,7 +275,7 @@ before(async () => {
       chatReadTrace.push('version')
       return { version: CHAT_VERSION, cursor: 0, working: retryWorking, error: null, expiries: [chatExpiry], observedAt: chatObservedAt }
     },
-    botChats: async () => ({}), citationSources: async () => ({}),
+    citationSources: async () => ({}),
   } })
   mock.module('@/lib/live/list-read-server', { namedExports: { ownerListRead: async (owner: string, expiries: Date[], observedAt: number) => {
     assert.equal(owner, 'owner'); assert.deepEqual(expiries, [chatExpiry]); assert.equal(observedAt, chatObservedAt)
@@ -292,20 +291,17 @@ before(async () => {
       ? { ...options, schedule: callback => { callbacks.push(callback) } }
       : options)) satisfies typeof background.afterJob,
   } })
-  retiredPosts = [(await import('../app/api/coordinator/messages/route')).POST, (await import('../app/api/mobile/chat/route')).POST]
+  retiredPost = (await import('../app/api/coordinator/messages/route')).POST
   ;({ sendSuggestion, retryCoordinatorTurn, pollCoordinatorChat } = await import('../app/actions/coordinator'))
 })
 test('retired personal HTTP sends stop before writing an event or waking a Bot', async () => {
   current = fixture()
   callbacks.length = 0
-  for (const [index, post] of retiredPosts.entries()) {
-    const path = index === 0 ? '/api/coordinator/messages' : '/api/mobile/chat'
-    const response = await post(new Request('https://synthetic.example' + path, {
-      method: 'POST', body: JSON.stringify({ text: 'retired send', submissionId }),
-    }))
-    assert.equal(response.status, 410)
-    assert.deepEqual(await response.json(), { error: 'coordinatorSendRetired' })
-  }
+  const response = await retiredPost(new Request('https://synthetic.example/api/coordinator/messages', {
+    method: 'POST', body: JSON.stringify({ text: 'retired send', submissionId }),
+  }))
+  assert.equal(response.status, 410)
+  assert.deepEqual(await response.json(), { error: 'coordinatorSendRetired' })
   assert.equal(current.rows.size, 0)
   assert.equal(callbacks.length, 0)
 })
