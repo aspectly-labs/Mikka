@@ -60,6 +60,7 @@
     "./build-cloud-worker",
     "./harness-pins",
     "./install-capture-tools",
+    "./run-drive",
     "./test-mcp-client",
     "./package.json"
   ],
