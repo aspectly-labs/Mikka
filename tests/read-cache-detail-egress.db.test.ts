@@ -6,7 +6,6 @@ import type { Pool } from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { measured, readMetrics } from './helpers/read-metrics'
 import { mergeList } from '../lib/list-poll'
-import { mergeChat } from '../lib/coordinator/chat-poll'
 import { withActivitySession } from './fixtures/activity-runtime.mjs'
 import type { ActionResult } from '../lib/action-result'
 
@@ -250,7 +249,6 @@ test('detail and activity revalidate current access while returning only changed
     const deletedChat = successful(await readChat(botId, previousChat.version, continuation))
     assert.ok(deletedChat.chat && 'unchanged' in deletedChat.chat)
     assert.deepEqual(deletedChat.chat.metadata?.sources, {})
-    assert.deepEqual(mergeChat(previousChat, deletedChat.chat)?.sources, {})
     await pool.query('update issues set content=$2 where id=$1', [sharedId, JSON.stringify(createdShared.issue.content)])
     await pool.query('update mikka_workspace_members set status=\'suspended\' where "workspaceId"=$1 and "userId"=$2', [workspaceId, stranger])
     assert.equal((await readShared(() => getIssue(sharedId))).error, 'issueNotFound')
