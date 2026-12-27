@@ -9,12 +9,6 @@
       "e351e436093c0947b1775af7": 1
     }
   },
-  "app/actions/artifacts.ts": {
-    "fingerprints": {
-      "2c8c3a7d7d593ea016ddfc4b": 1,
-      "40e6c86d92c7ad607a0161d8": 1
-    }
-  },
   "app/actions/coordinator.ts": {
     "fingerprints": {
       "40e6c86d92c7ad607a0161d8": 1
@@ -2061,9 +2055,7 @@
   "lib/subagent-run-read.ts": {
     "fingerprints": {
       "1a97b78f85ed5dac19e9bae7": 1,
-      "692d152f03bca358f6b50756": 1,
-      "85cc85d1ade9d7d62a170923": 1,
-      "c4d25d6f67172ff68a71edc2": 1
+      "85cc85d1ade9d7d62a170923": 1
     }
   },
   "lib/subscription-repository.ts": {
