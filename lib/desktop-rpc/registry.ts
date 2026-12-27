@@ -98,8 +98,6 @@ const functions = {
   'agents.stopRun': m.agents.stopRun,
   'agents.resumeQuotaPausedRunOnApiKey': m.agents.resumeQuotaPausedRunOnApiKey,
   'agents.retryQuotaPausedRun': m.agents.retryQuotaPausedRun,
-  'agents.resumeQuotaPausedRunOnCredits': m.agents.resumeQuotaPausedRunOnCredits,
-  'agents.resumeAllQuotaPausedOnCredits': m.agents.resumeAllQuotaPausedOnCredits,
   'agents.sendDeviceCommand': m.agents.sendDeviceCommand,
   'app-policy.getAppPolicy': m.appPolicy.getAppPolicy,
   'app-policy.updateAppPolicy': m.appPolicy.updateAppPolicy,

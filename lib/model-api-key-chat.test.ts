@@ -8,8 +8,7 @@ let keySpeedModes: Record<string, readonly ('fast' | 'ultrafast')[]> | undefined
 let keyDaybreak: import('./model-capabilities').DaybreakAccess | undefined
 let rateAllowed = true
 const rateUsers: string[] = []
-const credentials: unknown[] = []
-const callOpts: unknown[] = []
+const credentials: Array<{ serviceTier?: string; cyberAccessProgram?: string }> = []
 mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { pool: {} } })
 mock.module(new URL('./model-api-keys.ts', import.meta.url).href, { namedExports: {
   usableApiKeys: async () => [{ provider: keyProvider, responsesApi, models: advertisedModels }],
@@ -32,10 +31,10 @@ mock.module(new URL('./model-catalog-server.ts', import.meta.url).href, { namedE
   ],
 } })
 mock.module(new URL('./model-gateway/litellm-client.ts', import.meta.url).href, { namedExports: {
-  createLiteLLMModel: (modelId: string, options: unknown) => {
+  createLiteLLMModel: (modelId: string, options: typeof credentials[number]) => {
     credentials.push(options)
     return { specificationVersion: 'v4', provider: 'litellm', modelId, supportedUrls: {},
-      doGenerate: async (opts: unknown) => { calls++; callOpts.push(opts); return { content: [] } } }
+      doGenerate: async () => { calls++; return { content: [] } } }
   },
 } })
 mock.module(new URL('./search/rate-limit.ts', import.meta.url).href, { namedExports: {
@@ -66,13 +65,10 @@ test('API key chat routes through LiteLLM and reopens authorization at every cal
     keyId: 'key', modelId: 'chosen-model', coordinator: true } as never, 'ultrafast')
   if (typeof ultraModel !== 'object' || ultraModel.specificationVersion !== 'v4') throw Error('Expected a model')
   await ultraModel.doGenerate({ prompt: [] })
-  assert.deepEqual((callOpts.at(-1) as { providerOptions?: Record<string, unknown> }).providerOptions, {
-    openai: { serviceTier: 'ultrafast' },
-    openaiCompatible: { service_tier: 'ultrafast' },
-  })
+  assert.equal(credentials.at(-1)?.serviceTier, 'ultrafast')
   keySpeedModes = { 'chosen-model': [] }
   await ultraModel.doGenerate({ prompt: [] })
-  assert.equal((callOpts.at(-1) as { providerOptions?: unknown }).providerOptions, undefined)
+  assert.equal(credentials.at(-1)?.serviceTier, undefined)
 
   // OpenAI BYOK Daybreak re-verifies provider and live Daybreak entitlement on every call.
   keyProvider = 'custom'
@@ -84,11 +80,29 @@ test('API key chat routes through LiteLLM and reopens authorization at every cal
     keyId: 'key', modelId: 'chosen-model', coordinator: true } as never, undefined, 'daybreak_red')
   if (typeof daybreakModel !== 'object' || daybreakModel.specificationVersion !== 'v4') throw Error('Expected a model')
   await daybreakModel.doGenerate({ prompt: [] })
-  assert.equal((credentials.at(-1) as { cyberAccessProgram?: string }).cyberAccessProgram, 'daybreak_red')
+  assert.equal(credentials.at(-1)?.cyberAccessProgram, 'daybreak_red')
   keyDaybreak = { checkedAt: '2026-11-26T00:00:00.000Z', granted: [] }
   await assert.rejects(async () => daybreakModel.doGenerate({ prompt: [] }), /model_daybreak_unavailable/)
 })
 
+test('only the selected key and provider can supply speed evidence', async () => {
+  const { resolveApiKeyChatModel } = await import('./model-api-key-chat')
+  const modelId = 'gpt-5.5'
+  keyProvider = 'openai'
+  searchTags = ['fast']
+  keySpeedModes = undefined
+  const model = await resolveApiKeyChatModel({ type: 'api_key', ownerId: 'owner', workspaceId: 'workspace', keyId: 'key', modelId }, 'fast')
+  await model.doGenerate({ prompt: [] })
+  assert.equal(credentials.at(-1)?.serviceTier, 'fast')
+  keySpeedModes = { [modelId]: [] }
+  await model.doGenerate({ prompt: [] })
+  assert.equal(credentials.at(-1)?.serviceTier, undefined)
+  keySpeedModes = undefined
+  keyProvider = 'anthropic'
+  await model.doGenerate({ prompt: [] })
+  assert.equal(credentials.at(-1)?.serviceTier, undefined)
+  searchTags = ['web-search']
+})
 
 test('native search follows the actual key, endpoint protocol and advertised model capability', async () => {
   const { apiKeyNativeSearchBackend } = await import('./model-api-key-chat')

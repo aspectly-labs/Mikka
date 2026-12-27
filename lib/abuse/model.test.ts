@@ -23,7 +23,7 @@ const admissions: unknown[][] = []
 let denyAt: 'prepare' | 'send' | null = null
 let beforeSettlement: ((cost: number | null) => Promise<void>) | undefined, generationFailure: Error | undefined
 const modelOptions: unknown[] = []
-const factories: Array<{ callId?: string }> = []
+const factories: Array<{ callId?: string; serviceTier?: string }> = []
 let workflowIdentity: { workflowRunId: string; stepId: string; attempt: number } | undefined
 mock.module('workflow', { namedExports: {
   getStepMetadata: () => { if (!workflowIdentity) throw Error('not_in_step'); return workflowIdentity },
@@ -145,16 +145,18 @@ test('each actual reservation reaches its own LiteLLM call with the trusted nati
   assert.deepEqual(settlements.map(row => row.cost), [2000, 2000])
 })
 
-test('only the frozen effort reaches hosted generation and streaming', async () => {
-  const wrapped = await hostedModel('workspace', 'fixture-model', undefined, 'alice', {}, false, 'max')
-  const request = { prompt: [], providerOptions: { openai: { reasoningEffort: 'low' }, gateway: { models: ['another'] } } }
+test('only frozen effort and speed reach hosted generation and streaming', async () => {
+  const wrapped = await hostedModel('workspace', 'fixture-model', undefined, 'alice', {}, 'ultrafast', 'max')
+  const request = { prompt: [], headers: { 'anthropic-beta': 'spoofed' }, providerOptions: { litellm: { service_tier: 'priority' }, openai: { reasoningEffort: 'low' }, gateway: { models: ['another'] } } }
   await wrapped.doGenerate(request)
   const streamed = await wrapped.doStream(request)
   await streamed.stream.pipeTo(new WritableStream())
   assert.deepEqual(captured.map(event => event.properties?.['mikka.ai.effort']), ['max', 'max'])
+  assert.deepEqual(factories.filter(item => item.callId).map(item => item.serviceTier), ['ultrafast', 'ultrafast'])
   assert.equal(modelOptions.length, 2)
   for (const options of modelOptions) {
     assert.equal((options as { reasoning: unknown }).reasoning, 'max')
+    assert.equal((options as { headers: unknown }).headers, undefined)
     assert.equal((options as { providerOptions: unknown }).providerOptions, undefined)
   }
 })

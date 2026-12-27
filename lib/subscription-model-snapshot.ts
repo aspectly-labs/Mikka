@@ -47,14 +47,14 @@ export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime:
   cancelled(signal)
   if (runtime.harness !== 'ai_sdk' || !runtime.model) throw refuse()
   if (runtime.pro) throw new Error('model_pro_unavailable')
-  if (runtime.modelSelection === undefined) return resolveDefaultHostedModel(scope, runtime.model, undefined, runtime.effort)
+  const tier = runtime.serviceTier === 'fast' || runtime.serviceTier === 'ultrafast' ? runtime.serviceTier : undefined
+  if (runtime.modelSelection === undefined) return resolveDefaultHostedModel(scope, runtime.model, tier, runtime.effort)
   if (runtime.modelSelection.type === 'api_key') {
     const frozen = hostedApiKeySnapshotSchema.parse(runtime.modelSelection)
     const expected = selectionScope(frozen)
     if (expected.ownerId !== scope.ownerId || expected.botId !== scope.botId || expected.workspaceId !== scope.workspaceId || runtime.model !== frozen.modelId) throw refuse()
     cancelled(signal)
     const { resolveApiKeyChatModel } = await import('./model-api-key-chat')
-    const tier = runtime.serviceTier === 'fast' || runtime.serviceTier === 'ultrafast' ? runtime.serviceTier : undefined
     return resolveApiKeyChatModel(frozen, tier, runtime.cyberAccessProgram)
   }
   const frozen = hostedSubscriptionSnapshotSchema.parse(runtime.modelSelection)

@@ -39,7 +39,7 @@ export type BotModelChoice = ChoiceState & (
   | { kind: 'apiKey'; key: UsableApiKey; model: string; quota?: BotModelQuota }
 )
 
-export function apiKeyServesBotModel(key: UsableApiKey, model: string) {
+function apiKeyServesBotModel(key: UsableApiKey, model: string) {
   return Boolean(key.modelsError !== 'invalid' && apiKeyChatBaseUrl(key) && key.models.includes(model))
 }
 
@@ -73,9 +73,10 @@ export async function resolveBotModelChoice(
   settings: Settings,
   scope: ExecutionSettingsScope,
   botId: string | null,
-  preference: { selected?: string; key?: { keyId: string; model: string } },
+  preference: { chat?: { modes: { pro: boolean } }; selected?: string; key?: { keyId: string; model: string } },
   cached: { rows?: BotSubscriptionChoice[]; keys?: UsableApiKey[]; now?: number; fallback?: ModelCandidateSnapshot; hosted?: Promise<CatalogModel[]> } = {},
 ): Promise<BotModelChoice> {
+  if (preference.chat?.modes.pro) return { kind: 'none', chosen: true }
   const now = cached.now ?? Date.now()
   const keys = cached.keys ?? await usableApiKeys(pool, scope.ownerId, scope.workspaceId)
   const key = preference.key && keys.find(item => item.id === preference.key!.keyId && apiKeyServesBotModel(item, preference.key!.model))

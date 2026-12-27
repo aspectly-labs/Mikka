@@ -1,5 +1,5 @@
 import "server-only";
-import { catalogIdFor } from "./model-catalog";
+import { gatewayEntryFor } from "./model-catalog";
 import type { Pool } from "pg";
 import { z } from "zod";
 import { ActionFailureError } from "./action-error";
@@ -77,8 +77,8 @@ export async function botModelMenu(
     subscriptionsRead, keysRead, pointsRead, preferenceRead, catalogueRead, ownerNamesRead, choiceRead, gatewayRead,
   ]);
   const gateway = new Map(gatewayModels.map(model => [model.id, model]));
-  const priceFor = (modelId: string) => {
-    const price = gateway.get(catalogIdFor(modelId) ?? modelId)?.pricing;
+  const priceFor = (modelId: string, provider: string) => {
+    const price = gatewayEntryFor(gateway, modelId, provider)?.pricing;
     return price ? { price: { input: price.input, output: price.output } } : {};
   };
   // Claude first, then ChatGPT/Codex, as the resolver orders them (orchestration §2).
@@ -100,7 +100,7 @@ export async function botModelMenu(
     // The connection's own usage limit for this model: an exhausted one stays listed, dimmed with when it resets.
     const quota = subscriptionAvailability(row.quota, row.modelId, row.provider === "codex" ? "codex" : "claude", now);
     group.options.push({
-      id: row.bindingId, modelId: row.modelId, provider: row.provider, ...priceFor(row.modelId),
+      id: row.bindingId, modelId: row.modelId, provider: row.provider, ...priceFor(row.modelId, row.provider),
       route: { source: "subscription", connectionId: key, label: group.credentialLabel ?? "", service: row.provider },
       ...(quota.status === "exhausted" ? {
         unavailable: { reason: "quota" as const, resetsAt: quota.resetsAt },
@@ -111,7 +111,7 @@ export async function botModelMenu(
   // API keys and custom providers that reach bot chats (C22): the person's own, then the workspace's.
   const keyLabel = (key: (typeof keys)[number]) => [key.name, key.last4 ? `····${key.last4}` : null].filter(Boolean).join(" ") || key.provider;
   const keyOptions = (key: (typeof keys)[number]): BotModelMenuOption[] =>
-    key.models.map((model) => ({ id: apiKeyOptionId(key.id, model), modelId: model, provider: key.provider, ...priceFor(model),
+    key.models.map((model) => ({ id: apiKeyOptionId(key.id, model), modelId: model, provider: key.provider, ...priceFor(model, key.provider),
       ...(key.modelsError === "invalid" ? { health: modelRouteRejection("keyRefused")?.health } : {}),
       route: { source: "byok", connectionId: key.id, label: keyLabel(key) } }));
   const ownKeys = keys.filter((key) => key.mine);
@@ -137,9 +137,7 @@ export async function botModelMenu(
   ]);
   const state = { chosen: choice.chosen, ...(choice.fallback ? { fallback: choice.fallback } : {}) };
   let current: BotModelCurrent;
-  if (preference.chat.modes.pro) {
-    current = NO_MODEL;
-  } else if (choice.kind === "none") {
+  if (choice.kind === "none") {
     current = { ...NO_MODEL, ...state };
   } else if (choice.kind === "hosted") {
     current = { ...creditsOption(choice.model), kind: "hosted", ...state, available: usable, availability: usable ? "available" : "exhausted" };

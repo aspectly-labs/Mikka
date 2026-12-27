@@ -6,7 +6,7 @@ import { modelAdmission } from '@/lib/model-admission/runtime'
 import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { createLiteLLMModel, liteLLMBaseUrl, liteLLMCost, liteLLMGenerationId } from '@/lib/model-gateway/litellm-client'
 import { managedSearchRoute, nativeWebSearchBackendForTools } from '@/lib/model-gateway/provider-config'
-import type { ModelRoutingEffort } from '../model-routing'
+import type { ModelRoutingEffort, ModelSpeedMode } from '../model-routing'
 import { hostedBillingScope } from './context'
 import { checkAbuseAlerts } from './alerts'
 import { canUseMikkaPaid, hostedUsage as defaultHostedUsage } from './runtime'
@@ -132,7 +132,7 @@ export async function hostedModel(
   provider?: Model,
   ownerId?: string,
   metadataOrBilling: AiMetadata | HostedModelBilling = {},
-  pro = false,
+  serviceTier?: ModelSpeedMode,
   effort?: ModelRoutingEffort,
 ): Promise<Model> {
   const billingAdapter = 'usage' in metadataOrBilling ? metadataOrBilling as HostedModelBilling : undefined
@@ -145,9 +145,9 @@ export async function hostedModel(
     return { payer, organizationId: hostedBillingScope.getStore()?.billingOrganizationId ?? null }
   })
   if (provider) throw new ModelAdmissionError('modelRouteDenied')
-  const reasoning = pro ? undefined : effort
-  const model = createLiteLLMModel(modelId, { user: workspaceId, ...(pro ? { pro } : {}) })
-  const forCall = async (id: string) => createLiteLLMModel(modelId, { user: workspaceId, ...(pro ? { pro } : {}), callId: hostedCallId(id, await stepIdentity()) })
+  const options = { user: workspaceId, serviceTier }
+  const model = createLiteLLMModel(modelId, options)
+  const forCall = async (id: string) => createLiteLLMModel(modelId, { ...options, callId: hostedCallId(id, await stepIdentity()) })
   const reserve = async (id: string, args: CallArgs) => {
     await admitHostedModel(scope, modelId, { signal: args.abortSignal, auditAllowed: false })
     // An input-size boundary, not a prepaid or estimated-cost balance check.
@@ -174,9 +174,9 @@ export async function hostedModel(
       const selected = await forCall(id)
       // Callers cannot replace LiteLLM's routing, credentials or attribution.
       const prepared = {
-        ...args, headers: undefined, reasoning,
+        ...args, headers: undefined, reasoning: effort,
         // The managed Responses alias carries no SDK model metadata.
-        providerOptions: reasoning && search === 'openai' ? { openai: { forceReasoning: true, reasoningSummary: null } } : undefined,
+        providerOptions: effort && search === 'openai' ? { openai: { forceReasoning: true, reasoningSummary: null } } : undefined,
         maxOutputTokens: Math.min(args.maxOutputTokens ?? 4096, 4096),
         abortSignal: AbortSignal.any([
           AbortSignal.timeout(HOSTED_CALL_TIMEOUT_MS),
@@ -218,5 +218,5 @@ export async function hostedModel(
       const value = Reflect.get(target, key, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
-  }), { ...metadata, effort: reasoning, modelId, userId: scope.ownerId, route: 'litellm' })
+  }), { ...metadata, effort, modelId, userId: scope.ownerId, route: 'litellm' })
 }

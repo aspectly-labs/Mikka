@@ -57,7 +57,7 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
     cloudPurpose: repositoryKey ? 'task' : 'desktop', requestedModel: input.model, skipCatalogueRefresh: true, probeQuota: false,
   })
-  if (target.kind !== 'cloud' || (model && target.model !== model)) throw new ActionFailureError('threadModelUnavailable')
+  if (target.kind !== 'cloud' || (model && (target.matchedCatalogId ?? target.model) !== model)) throw new ActionFailureError('threadModelUnavailable')
   const dispatch = workerModelDispatchFromTarget(target, { mode: asked ? 'picked' : 'preference', location: 'cloud' })
   return {
     harness: target.harness,

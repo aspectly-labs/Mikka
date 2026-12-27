@@ -4,8 +4,7 @@ import { pool } from "./db";
 import { ActionFailureError } from "./action-error";
 import type { CatalogModel } from "./model-catalog";
 import { ExecutionSettings, executionWorkspace } from "./execution-settings";
-import { botApiKeyChoice, usableApiKeys } from "./model-api-keys";
-import { apiKeyServesBotModel, botModelPreference, resolveBotModelChoice } from "./bot-model-choice";
+import { botModelPreference, resolveBotModelChoice } from "./bot-model-choice";
 import { MODEL_ROUTING_EFFORTS, MODEL_SERVICE_TIERS, type ModelRoutingEffort } from "./model-routing";
 import {
   freezeHostedModelSelection,
@@ -22,18 +21,13 @@ export async function freezeBotModel(
 ): Promise<HostedRuntimeSnapshot> {
   const workspaceId = scope.workspaceId ?? (await executionWorkspace(scope.ownerId, scope.botId));
   const botId = scope.botId ?? await (await import("./coordinator/coordinator-bot")).chatBotId(scope.ownerId, null, workspaceId, { backfill: false });
-  const { snapshot, fellBack, offer } = await freezeBotModelChoice({ ...scope, botId, workspaceId }, dependencies);
-  // The Bot's reasoning effort and serving speed tier are frozen with the turn's model.
-  const [{ chat }, orderRow] = await Promise.all([
-    botModelPreference(pool, { ownerId: scope.ownerId, workspaceId }, botId),
-    pool.query<{ effort: string | null; tier: string | null }>(
-      `SELECT to_jsonb(model_order_settings)->>'defaultEffort' AS effort,
-              to_jsonb(model_order_settings)->>'defaultServiceTier' AS tier
-       FROM model_order_settings WHERE "ownerId"=$1 AND "workspaceId"=$2`,
-      [scope.ownerId, workspaceId],
-    ).then(result => result.rows[0] ?? null, () => null),
-  ]);
-  if (chat.modes.pro) throw new ActionFailureError("executionModelUnknown");
+  const { snapshot, fellBack, offer, chat } = await freezeBotModelChoice({ ...scope, botId, workspaceId }, dependencies);
+  const { rows: [orderRow] } = await pool.query<{ effort: string | null; tier: string | null }>(
+    `SELECT to_jsonb(model_order_settings)->>'defaultEffort' AS effort,
+            to_jsonb(model_order_settings)->>'defaultServiceTier' AS tier
+     FROM model_order_settings WHERE "ownerId"=$1 AND "workspaceId"=$2`,
+    [scope.ownerId, workspaceId],
+  );
   const workspaceEffort = MODEL_ROUTING_EFFORTS.find(item => item === orderRow?.effort);
   let effort: ModelRoutingEffort | undefined = chat.effort ?? (workspaceEffort && workspaceEffort !== "medium" ? workspaceEffort : undefined);
   // The chat's own speed (bot_model_choices.serviceTier) comes before the workspace's default.
@@ -86,22 +80,18 @@ async function frozenCapabilities(snapshot: HostedRuntimeSnapshot, offer?: Catal
 }
 
 async function freezeBotModelChoice(
-  scope: HostedModelScope & { botId: string },
+  scope: HostedModelScope & { botId: string; workspaceId: string },
   dependencies: HostedModelDependencies,
-): Promise<{ snapshot: HostedRuntimeSnapshot; fellBack: boolean; offer?: CatalogModel }> {
-  const workspaceId =
-    scope.workspaceId ?? (await executionWorkspace(scope.ownerId, scope.botId));
+): Promise<{ snapshot: HostedRuntimeSnapshot; fellBack: boolean; offer?: CatalogModel; chat: Awaited<ReturnType<typeof botModelPreference>>["chat"] }> {
+  const { workspaceId } = scope;
   const settings = new ExecutionSettings(pool);
   // An archived bot (its owner left or was suspended) runs nothing until an admin takes it over (§8.3).
   if (scope.botId && !(await settings.botActive(scope.ownerId, scope.botId)))
     throw new ActionFailureError("botNotFound");
   const settingsScope = { ownerId: scope.ownerId, workspaceId };
-  const keyChoice = await botApiKeyChoice(pool, settingsScope, scope.botId);
-  const keys = await usableApiKeys(pool, scope.ownerId, workspaceId);
-  // botModel creates the initial per-bot binding; a valid saved key keeps its
-  // existing precedence and needs no subscription default written.
-  const savedKey = keyChoice && keys.find(key => key.id === keyChoice.keyId && apiKeyServesBotModel(key, keyChoice.model));
-  const selected = savedKey ? undefined : await settings.botModel(settingsScope, scope.botId);
+  const { chat, key, selected: saved } = await botModelPreference(pool, settingsScope, scope.botId);
+  // Only an empty preference needs the first subscription binding created.
+  const selected = key ? undefined : saved ?? await settings.botModel(settingsScope, scope.botId);
   // A member's saved choice can still name an owner's subscription binding
   // (borrowed before owner-only, decision 2026-11-17): refuse the run as
   // theirs-not-yours, not an unselected model — menus keep their fallback
@@ -112,14 +102,14 @@ async function freezeBotModelChoice(
     throw new SubscriptionRefusal("account_unavailable");
   }
   const choice = await resolveBotModelChoice(pool, settings, settingsScope, scope.botId,
-    { selected, key: keyChoice }, { keys });
+    { selected, key, chat });
   const fellBack = Boolean(choice.fallback);
-  if (choice.kind === "hosted") return { snapshot: { harness: "ai_sdk", model: choice.model.id }, fellBack, offer: choice.model };
+  if (choice.kind === "hosted") return { snapshot: { harness: "ai_sdk", model: choice.model.id }, fellBack, chat, offer: choice.model };
   // Nothing chosen and nothing to fall back to: the chat asks for a model first (decision 2026-11-15-1900).
   if (choice.kind === "none") throw new ActionFailureError("executionModelUnknown");
   if (choice.kind === "apiKey")
     return {
-      fellBack,
+      fellBack, chat,
       snapshot: {
         harness: "ai_sdk",
         model: choice.model,
@@ -144,7 +134,7 @@ async function freezeBotModelChoice(
     dependencies,
   );
   return {
-    fellBack,
+    fellBack, chat,
     snapshot: choice.fallback === "points" && frozen.modelSelection
       ? { ...frozen, modelSelection: { ...frozen.modelSelection, afterPoints: true } }
       : frozen,

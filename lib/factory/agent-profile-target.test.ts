@@ -57,7 +57,7 @@ const { assertFrozenModelTarget, assertProfileTarget, assertProfileSelection } =
 const { resolveModelDispatch } = await import('../model-dispatch')
 
 type Connection = { id: string; ownerId: string; provider: 'claude' | 'codex'; models: string[]; state: string; paused: boolean; removed: boolean; epoch: string; bindingEpoch: string; quota: unknown; revision?: string; effortSupport?: Record<string, string[]> }
-type Key = { modelSettings?: import('../enabled-models-policy').ModelSettings; id: string; ownerId: string | null; workspaceId: string | null; provider: 'custom' | 'deepseek'; name: null; baseUrl: string; protocol: 'openai' | 'anthropic'; last4: string; models: string[]; modelsError: string | null; responsesApi: boolean }
+type Key = { modelSettings?: import('../enabled-models-policy').ModelSettings; id: string; ownerId: string | null; workspaceId: string | null; provider: 'custom' | 'deepseek' | 'openai'; name: null; baseUrl: string; protocol: 'openai' | 'anthropic'; last4: string; models: string[]; modelsError: string | null; responsesApi: boolean }
 type Call = { kind: string; params: unknown[]; rows: number }
 const quota = (used = .1, age = 0) => ({ vendor: 'codex', source: 'official', status: 'ok', plan: null, observedAt: new Date(Date.now() - age).toISOString(), windows: [{ kind: 'five_hour', used, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] })
 function fixture(settings: { defaultEffort?: string; defaultServiceTier?: string } = {}) {
@@ -111,7 +111,7 @@ function fixture(settings: { defaultEffort?: string; defaultServiceTier?: string
     } else if (sql.includes('FROM model_api_keys k') && sql.includes('JOIN unnest')) {
       kind = 'key_state'; rows = keys.filter(row => (params[0] as string[]).includes(row.id) && (params[1] as string[]).includes(row.ownerId ?? row.workspaceId!) && mayUseKey(row))
     } else if (sql.includes('WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)')) {
-      kind = 'usable_keys'; rows = keys.filter(row => (row.ownerId === params[0] || row.workspaceId === params[1]) && (params.length === 2 || row.id === params[2]))
+      kind = 'usable_keys'; rows = keys.filter(row => (row.ownerId === params[0] || (row.workspaceId !== null && row.workspaceId === params[1])) && (params.length === 2 || row.id === params[2]))
     } else if (sql.includes('FROM bot_model_choices c')) {
       kind = 'daybreak_choice'; rows = []
     } else assert.fail(`Unrecognized query: ${sql}`)
@@ -208,6 +208,62 @@ test('key speeds override the exact Gateway route and a model name cannot grant 
   key.models = [model]
   settings.defaultEffort = 'medium'
   assert.deepEqual(await resolve(model, 0), ['api_key', undefined, 'fast'])
+})
+
+test('a qualified model can use its enabled preset’s native ID on the requested harness with credits off', async () => {
+  const f = fixture(), [key, direct] = f.keys
+  const model = 'deepseek/deepseek-chat', native = 'deepseek-chat'
+  f.hosted.enabled = false
+  key.models = [native]
+  const resolve = (id = model, exactEntry?: OrderEntry) => resolveModelDispatch(f.query as Pool, { ...scope, botId: null },
+    { harness: 'codex', model: id }, 'cloud', undefined, { exactEntry, skipCatalogueRefresh: true, probeQuota: false })
+  const target = await resolve()
+  assert.equal(target.kind, 'cloud')
+  assert.equal(target.matchedCatalogId, model)
+  assert.deepEqual([target.model, target.entry.model, target.entry.source], [native, native, { kind: 'api_key', keyId: key.id }])
+  assert.equal(f.calls.some(call => call.kind === 'hosted'), false)
+  assert.equal((await resolve('openai/deepseek-chat')).kind, 'none')
+  assert.equal((await resolve(model, { ...f.source('api_key'), model })).kind, 'none', 'a fixed source requires the exact ID')
+  direct.provider = 'custom'
+  direct.models = [model]
+  const picked = await resolve()
+  assert.equal(picked.kind, 'cloud')
+  assert.equal(picked.matchedCatalogId, undefined)
+  assert.deepEqual([picked.model, picked.entry.source], [model, { kind: 'api_key', keyId: direct.id }])
+  direct.models = [native]
+  key.modelsError = 'invalid'
+  const rejected = await resolve()
+  assert.equal(rejected.kind, 'none')
+  assert.equal(rejected.reason, 'pickedUnavailable')
+  key.modelsError = null
+  key.responsesApi = false
+  assert.equal((await resolve()).kind, 'none')
+  key.responsesApi = true
+  key.modelSettings = { autoEnable: true, models: { [native]: { enabled: false, fresh: false, manual: true } } }
+  assert.equal((await resolve()).kind, 'none', 'a custom key with the same bare ID cannot replace a disabled preset')
+})
+
+test('an unscoped run cannot use a workspace key or a disabled personal model', async () => {
+  const { runCredentialSource } = await import('../run-credential-source')
+  const f = fixture(), [personal, , workspace, foreign] = f.keys
+  const model = 'deepseek/future'
+  personal.models = workspace.models = foreign.models = ['future']
+  personal.modelSettings = { autoEnable: true, models: { future: { enabled: false, fresh: false, manual: true } } }
+  const resolve = (workspaceId: string | null) => runCredentialSource(f.query, { ownerId: scope.ownerId, botId: null, harness: 'codex',
+    model, botWorkspaceId: null, choiceWorkspaceId: workspaceId, subscription: null })
+  assert.deepEqual((await resolve(scope.workspaceId)).apiKey, { keyId: workspace.id, model: 'future' })
+  assert.equal((await resolve(null)).apiKey, undefined)
+})
+
+test('a verified preset match keeps the requested effort when the remote offer supports it', async () => {
+  const f = fixture(), key = f.keys[0]
+  key.provider = 'openai'
+  key.models = ['future']
+  const model = 'openai/future'
+  const target = await resolveModelDispatch(f.query as Pool, { ...scope, botId: null }, { harness: 'codex', model }, 'cloud', undefined,
+    { requestedModel: { id: model, effort: 'high' }, skipCatalogueRefresh: true, probeQuota: false })
+  assert.equal(target.kind, 'cloud')
+  assert.deepEqual([target.model, target.entry.source, target.effort], ['future', { kind: 'api_key', keyId: key.id }, 'high'])
 })
 
 test('credits require an enabled, priced Cloud offer or the configured self-hosted alias', async t => {

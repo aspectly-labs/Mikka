@@ -1,3 +1,4 @@
+import { gatewayCatalog } from '../../tests/support/gateway-catalog'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { templateModelsFixture } from '../../tests/support/template-models'
 import { seedBoundBot, seedWorkRun } from '../../tests/support/workspace-admin-db'
@@ -21,6 +22,7 @@ if (url) {
 } else if (process.env.REQUIRE_DB === "1") assert.fail("REQUIRE_DB=1 needs E2E_DATABASE_URL");
 
 test("a stop-requested queued run ends instead of provisioning, at both check points", { skip: !url, timeout: 180000 }, async (t) => {
+  gatewayCatalog(t)
   const templates = templateModelsFixture();
   t.after(() => templates.restore());
   const admin = new Pool({ connectionString: url, max: 1 });
@@ -33,8 +35,6 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     d: process.env.DATABASE_URL,
     secrets: process.env.WORKSPACE_SECRETS_KEY,
     byos: process.env.MIKKA_BYOS_ENABLED,
-    litellmUrl: process.env.MIKKA_LITELLM_URL,
-    litellmKey: process.env.MIKKA_LITELLM_MASTER_KEY,
     e2b: process.env.E2B_API_KEY,
   };
   const pool = new Pool({ connectionString: target.toString(), max: 4 });
@@ -46,11 +46,6 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
     process.env.MIKKA_DATABASE_URL = process.env.DATABASE_URL = target.toString();
     process.env.WORKSPACE_SECRETS_KEY = randomBytes(32).toString("hex");
     process.env.MIKKA_BYOS_ENABLED = "1";
-    process.env.MIKKA_LITELLM_URL = "https://models.example.test/v1";
-    process.env.MIKKA_LITELLM_MASTER_KEY = "synthetic-claim-only";
-    const fetch = globalThis.fetch
-    t.mock.method(globalThis, 'fetch', (url: RequestInfo | URL, init?: RequestInit) =>
-      url === 'https://models.example.test/v1/mikka/catalog' ? Promise.resolve(Response.json({ data: [] })) : fetch(url, init))
     process.env.E2B_API_KEY = "synthetic-thread-stop-e2b-key";
     const db = await import("../db");
     appPool = db.pool;
@@ -573,8 +568,6 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       DATABASE_URL: saved.d,
       WORKSPACE_SECRETS_KEY: saved.secrets,
       MIKKA_BYOS_ENABLED: saved.byos,
-      MIKKA_LITELLM_URL: saved.litellmUrl,
-      MIKKA_LITELLM_MASTER_KEY: saved.litellmKey,
       E2B_API_KEY: saved.e2b,
     })) {
       if (value === undefined) delete process.env[key]; else process.env[key] = value;

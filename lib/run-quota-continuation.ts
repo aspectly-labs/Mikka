@@ -17,7 +17,6 @@ export async function continuationDefinition(
   prompt: string,
   key: RunApiKey | null,
   queued?: Run,
-  creditsModel?: string,
 ): Promise<WorkerDefinitionSnapshot | null> {
   if (!run.workspaceId || (queued && queued.workspaceId !== run.workspaceId)) {
     throw new ActionFailureError('executionAccountUnavailable')
@@ -27,17 +26,6 @@ export async function continuationDefinition(
   const definition = key ? apiKeyWorkerDefinition(snapshot, prompt, key) : retryWorkerDefinition(snapshot, prompt)
   if (!definition) return null
 
-  // #2938 (5): a credits continuation runs the chosen LiteLLM model on Mikka 额度.
-  if (creditsModel) {
-    definition.model = creditsModel
-    definition.modelSource = 'credits'
-    definition.modelDispatch = { mode: 'picked' }
-    definition.cliModelSelection = 'explicit'
-    definition.credits = { model: creditsModel }
-    delete definition.subscription
-    delete definition.apiKey
-    definition.definitionDigest = workerDefinitionDigest(definition)
-  }
   // Cloud continuations are queued on the Bot's parent device before a new child is provisioned.
   // Copy standing instructions from the source, but retain the new host-admitted placement.
   if (queued) {

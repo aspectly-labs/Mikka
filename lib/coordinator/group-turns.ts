@@ -272,8 +272,8 @@ function createTurnGenerator(
       let selected = selections.get(agent.id) ?? root.modelSelections?.[agent.id]
       if (!selected) {
         if (!runtime.prepareBot) throw Error('group_bot_model_unavailable')
-        const { harness, model, effort, modelSelection } = await runtime.prepareBot(agent, { ownerId: root.userId, workspaceId: root.workspaceId }, client)
-        selected = { harness, model, effort, modelSelection }
+        const { harness, model, effort, serviceTier, modelSelection, cyberAccessProgram } = await runtime.prepareBot(agent, { ownerId: root.userId, workspaceId: root.workspaceId }, client)
+        selected = { harness, model, effort, serviceTier, modelSelection, cyberAccessProgram }
         await client.query(`UPDATE group_turns SET "modelSelections"=jsonb_set("modelSelections",ARRAY[$2::text],$3::jsonb,true) WHERE "messageId"=$1`, [root.messageId, agent.id, JSON.stringify(selected)])
         selections.set(agent.id, selected)
       }

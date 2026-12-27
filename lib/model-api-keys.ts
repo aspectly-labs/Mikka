@@ -48,7 +48,7 @@ const keyAad = (id: string, owner: { ownerId: string | null; workspaceId: string
 const COLUMNS = `id,"ownerId","workspaceId",provider,name,"baseUrl",protocol,last4,models,
   "modelsError","responsesApi",features,"modelSettings","customHeaders",daybreak`
 
-const uuidOrNull = (value: string) => z.uuid().safeParse(value).success ? value : null
+const uuidOrNull = (value: string | null) => z.uuid().safeParse(value).success ? value : null
 /** The team admin switch for members' own keys in this workspace; a scope without a workspace has none. */
 const memberKeysAllowed = (query: Query, workspaceId: string | null) => workspaceId && uuidOrNull(workspaceId)
   ? workspaceMemberCredentialsAllowed(query, workspaceId) : Promise.resolve(true)
@@ -328,7 +328,7 @@ export type UsableApiKey = ReturnType<typeof usableKey>
 
 /** Never another member's key. The admin switch affects only the person's own
  * keys. Dispatch reads these sequentially on its transaction's client. */
-export async function usableApiKeys(query: Query, userId: string, workspaceId: string, selectedKeyId?: string): Promise<UsableApiKey[]> {
+export async function usableApiKeys(query: Query, userId: string, workspaceId: string | null, selectedKeyId?: string): Promise<UsableApiKey[]> {
   const rows = await keyRows(query, userId, uuidOrNull(workspaceId), selectedKeyId)
   const ownAllowed = !rows.some(row => row.ownerId === userId) || await memberKeysAllowed(query, workspaceId)
   return rows.filter(row => ownAllowed || row.ownerId !== userId).map(usableKey)

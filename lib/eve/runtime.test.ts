@@ -5,6 +5,8 @@ import type { DynamicModelContext } from 'eve'
 import { emptySessionView, foldEvents } from 'eve/events'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
 import type { HostedRuntimeSnapshot } from '../subscription-model-snapshot'
+import { HostedWorkflowModel } from '../abuse/workflow-model'
+import { WORKFLOW_SERIALIZE } from '@workflow/serde'
 import type { EveScope } from './scope'
 import { eveEventSubscriptionsEnabled } from './subscription-release'
 
@@ -162,10 +164,6 @@ mock.module(new URL('./evaluation-runtime.ts', import.meta.url).href, { namedExp
   evaluationForSession: async () => evaluation,
   evaluationModel: () => ({ modelId: 'evaluation-model' }),
 } })
-mock.module(new URL('../abuse/workflow-model.ts', import.meta.url).href, { namedExports: { HostedWorkflowModel: class {
-  modelId: string
-  constructor(ownerId: string, botId: string, modelId: string) { this.modelId = modelId; modelCalls.push({ ownerId, botId, modelId }) }
-} } })
 mock.module(new URL('../subscription-workflow-model.ts', import.meta.url).href, { namedExports: { SubscriptionWorkflowModel: class {
   modelId: string
   provider = 'fixture.subscription'
@@ -445,6 +443,27 @@ test('evaluation hooks and definitions leave business model and private capabili
   })
 })
 
+test('Eve freezes paid speed only on an interactive hosted turn and keeps the same usage reference', async () => {
+  await contextStorage.run(new ContextContainer(), async () => {
+    runtime = { harness: 'ai_sdk', model: 'fixture-model', effort: 'high', serviceTier: 'fast' }
+    await started({ data: { turnId: 'turn_1' } }, context())
+    const model = await modelForSession(context())
+    assert.ok(model instanceof HostedWorkflowModel)
+    assert.deepEqual(HostedWorkflowModel[WORKFLOW_SERIALIZE](model), {
+      ownerId: scope.ownerId, botId: scope.botId, modelId: 'fixture-model',
+      turnRef: 'eve:fixture-session:turn_1', effort: 'high', serviceTier: 'fast',
+    })
+    const child = await modelForSession(context({ parent: true }))
+    assert.ok(child instanceof HostedWorkflowModel)
+    assert.equal(child.serviceTier, undefined)
+    scheduled = true
+    await started({ data: { turnId: 'turn_2' } }, context({ turnId: 'turn_2' }))
+    const background = await modelForSession(context({ turnId: 'turn_2' }))
+    assert.ok(background instanceof HostedWorkflowModel)
+    assert.equal(background.serviceTier, undefined)
+  })
+})
+
 test('explicit standard serviceTier omits Codex priority while fast and ultrafast forward exact policies', async () => {
   const selection = { type: 'subscription' as const, bindingId: serverId, ownerId: 'subscription-owner', consumerId: scope.botId,
     workspaceId: scope.workspaceId, connectionId: serverId, connectionRevision: 7, modelId: 'shared-model', route: 'codex_cpa' as const }
@@ -457,12 +476,12 @@ test('explicit standard serviceTier omits Codex priority while fast and ultrafas
     runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection, serviceTier: 'ultrafast' }
     await started({ data: { turnId: 'turn_ultra' } }, context({ turnId: 'turn_ultra' }))
     await modelForSession(context({ turnId: 'turn_ultra' }))
-    assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexServiceTier: 'ultrafast', apiKeyServiceTier: 'ultrafast' } })
+    assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexServiceTier: 'ultrafast' } })
 
     runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection, serviceTier: 'fast' }
     await started({ data: { turnId: 'turn_fast' } }, context({ turnId: 'turn_fast' }))
     await modelForSession(context({ turnId: 'turn_fast' }))
-    assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexServiceTier: 'priority', claudeSpeed: 'fast', apiKeyServiceTier: 'fast' } })
+    assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexServiceTier: 'priority' } })
 
     runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection, serviceTier: 'standard', cyberAccessProgram: 'daybreak_blue' }
     await started({ data: { turnId: 'turn_daybreak_std' } }, context({ turnId: 'turn_daybreak_std' }))
@@ -472,7 +491,13 @@ test('explicit standard serviceTier omits Codex priority while fast and ultrafas
     runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection, serviceTier: 'fast', cyberAccessProgram: 'daybreak_red' }
     await started({ data: { turnId: 'turn_daybreak_fast' } }, context({ turnId: 'turn_daybreak_fast' }))
     await modelForSession(context({ turnId: 'turn_daybreak_fast' }))
-    assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexServiceTier: 'priority', claudeSpeed: 'fast', apiKeyServiceTier: 'fast', codexCyberAccessProgram: 'daybreak_red' } })
+    assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexServiceTier: 'priority', codexCyberAccessProgram: 'daybreak_red' } })
+
+    const claude = { ...selection, route: 'claude_cpa' as const }
+    runtime = { harness: 'ai_sdk', model: claude.modelId, modelSelection: claude, serviceTier: 'fast' }
+    await started({ data: { turnId: 'turn_claude' } }, context({ turnId: 'turn_claude' }))
+    await modelForSession(context({ turnId: 'turn_claude' }))
+    assert.deepEqual(modelCalls.at(-1), { selection: claude, requestPolicy: { claudeSpeed: 'fast' } })
 
     const apiKeySelection = { type: 'api_key' as const, ownerId: 'owner', workspaceId: scope.workspaceId, keyId: serverId, modelId: 'gpt-6-cyber' }
     runtime = { harness: 'ai_sdk', model: 'gpt-6-cyber', modelSelection: apiKeySelection, pro: true, cyberAccessProgram: 'daybreak_red' }
@@ -480,13 +505,13 @@ test('explicit standard serviceTier omits Codex priority while fast and ultrafas
     try {
       await started({ data: { turnId: 'turn_daybreak_pro' } }, context({ turnId: 'turn_daybreak_pro' }))
       await assert.rejects(modelForSession(context({ turnId: 'turn_daybreak_pro' })), /model_pro_unavailable/)
-      runtime = { harness: 'ai_sdk', model: apiKeySelection.modelId, modelSelection: apiKeySelection, serviceTier: 'standard', cyberAccessProgram: 'daybreak_red' }
+      runtime = { harness: 'ai_sdk', model: apiKeySelection.modelId, modelSelection: apiKeySelection, serviceTier: 'ultrafast', cyberAccessProgram: 'daybreak_red' }
       await started({ data: { turnId: 'turn_daybreak_key' } }, context({ turnId: 'turn_daybreak_key' }))
       const model = await modelForSession(context({ turnId: 'turn_daybreak_key' }))
       assert.equal(model && typeof model === 'object' && Reflect.get(model, 'nativeWebSearchBackend'), 'openai')
     } finally {
       searchBackend = undefined
     }
-    assert.deepEqual(modelCalls.at(-1), { selection: apiKeySelection, requestPolicy: { apiKeyCyberAccessProgram: 'daybreak_red' } })
+    assert.deepEqual(modelCalls.at(-1), { selection: apiKeySelection, requestPolicy: { apiKeyServiceTier: 'ultrafast', apiKeyCyberAccessProgram: 'daybreak_red' } })
   })
 })

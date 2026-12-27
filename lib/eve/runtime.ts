@@ -44,34 +44,20 @@ export async function modelForSession(ctx: DynamicModelContext) {
     const { assertEveGoalCanExecute } = await import('./goal-store')
     await assertEveGoalCanExecute(scope, { sessionId: ctx.session.id, turnId: ctx.turn.id })
   }
-  const { withModelOptions } = await import('../model-effort')
+  const tier = ctx.session.parent || turnRequest.get().scheduledRead ? 'standard' : runtime.serviceTier
   if (!runtime.modelSelection) {
     const [{ HostedWorkflowModel }, { eveTurnRef }] = await Promise.all([import('../abuse/workflow-model'), import('../usage-turn-ref')])
     // The receipt names the turn the saved reply carries as mikkaStreamId (lib/eve/projection.ts).
     const turnRef = ctx.turn ? eveTurnRef(ctx.session.id, ctx.turn.id) : null
-    const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, undefined, runtime.effort)
+    const hostedModel = new HostedWorkflowModel(scope.ownerId, scope.botId, runtime.model, turnRef, tier === 'fast' || tier === 'ultrafast' ? tier : undefined, runtime.effort)
     return runtime.nativeWebSearchBackend
       ? Object.assign(hostedModel, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })
       : hostedModel
   }
-  const [{ SubscriptionWorkflowModel }, { streamingModel }] = await Promise.all([
-    import('../subscription-workflow-model'), import('./streaming-model'),
+  const [{ SubscriptionWorkflowModel }, { streamingModel }, { withModelOptions }, { modelRequestPolicy }] = await Promise.all([
+    import('../subscription-workflow-model'), import('./streaming-model'), import('../model-effort'), import('../subscription-service-tier'),
   ])
-  const basePolicy = ctx.session.parent || turnRequest.get().scheduledRead || runtime.serviceTier === 'standard'
-    ? undefined
-    : runtime.serviceTier === 'ultrafast'
-      ? { codexServiceTier: 'ultrafast' as const, apiKeyServiceTier: 'ultrafast' as const }
-      : runtime.serviceTier === 'fast'
-        ? { codexServiceTier: 'priority' as const, claudeSpeed: 'fast' as const, apiKeyServiceTier: 'fast' as const }
-        : { codexServiceTier: 'priority' as const }
-  const daybreakPolicy = !runtime.cyberAccessProgram
-    ? undefined
-    : runtime.modelSelection.type === 'api_key'
-      ? { apiKeyCyberAccessProgram: runtime.cyberAccessProgram }
-      : runtime.modelSelection.route === 'codex_cpa'
-        ? { codexCyberAccessProgram: runtime.cyberAccessProgram }
-        : undefined
-  const requestPolicy = basePolicy || daybreakPolicy ? { ...basePolicy, ...daybreakPolicy } : undefined
+  const requestPolicy = modelRequestPolicy(runtime.modelSelection, tier, runtime.cyberAccessProgram)
   const model = withModelOptions(streamingModel(new SubscriptionWorkflowModel(runtime.modelSelection, requestPolicy)), { effort: runtime.effort })
   return runtime.nativeWebSearchBackend
     ? Object.assign(model, { nativeWebSearchBackend: runtime.nativeWebSearchBackend })

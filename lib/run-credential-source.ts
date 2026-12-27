@@ -2,7 +2,7 @@ import 'server-only'
 import type { Pool, PoolClient } from 'pg'
 import { apiKeyAfterQuota, botApiKeyChoice, usableApiKeys } from '@/lib/model-api-keys'
 import { gatewayKeyHarnesses, type ApiKeyView } from '@/lib/model-api-key-providers'
-import { isCatalogId, vendorOf } from '@/lib/model-catalog'
+import { isCatalogId, presetCatalogId } from '@/lib/model-catalog'
 import { subscriptionAvailability } from './subscription-quota'
 
 type Query = Pick<Pool | PoolClient, 'query'>
@@ -20,9 +20,7 @@ interface Binding { id: string; ownerId: string; connectionId: string; connectio
  */
 type RunKey = Pick<ApiKeyView, 'id' | 'provider' | 'protocol' | 'responsesApi' | 'models' | 'baseUrl' | 'modelsError'>
 async function runKeys(query: Query, ownerId: string, workspaceId: string | null): Promise<RunKey[]> {
-  const keys = workspaceId ? await usableApiKeys(query, ownerId, workspaceId)
-    : (await query.query<RunKey>(`SELECT id,provider,protocol,"responsesApi",models,"baseUrl",to_jsonb(k)->>'modelsError' AS "modelsError"
-      FROM model_api_keys k WHERE "ownerId"=$1 ORDER BY "createdAt",id`, [ownerId])).rows
+  const keys = await usableApiKeys(query, ownerId, workspaceId)
   return keys.filter(key => key.modelsError !== 'invalid')
 }
 
@@ -33,22 +31,6 @@ async function runKeys(query: Query, ownerId: string, workspaceId: string | null
  */
 export function runKeyHarnesses(key: Pick<ApiKeyView, 'provider' | 'protocol' | 'responsesApi' | 'baseUrl'>): string[] {
   return gatewayKeyHarnesses(key)
-}
-
-/** The presets that sell a catalogue vendor's models under their own ids. */
-const VENDOR_PRESET: Record<string, ApiKeyView['provider']> = { anthropic: 'anthropic', openai: 'openai', deepseek: 'deepseek', moonshotai: 'kimi' }
-
-/**
- * The person's key for a catalogue model (`vendor/model`): a preset key of that
- * vendor listing the model under its own id. "Same model, another source"
- * (decision 2026-11-15-1900): a key the person pays for comes before Mikka 额度.
- */
-function keyForCatalogModel(keys: RunKey[], harness: string, model: string): RunApiKey | undefined {
-  const vendor = vendorOf(model), preset = VENDOR_PRESET[vendor]
-  if (!preset) return
-  const native = model.slice(model.indexOf('/') + 1)
-  const key = keys.find(item => item.provider === preset && item.models.includes(native) && runKeyHarnesses(item).includes(harness))
-  return key ? { keyId: key.id, model: native } : undefined
 }
 
 /** The first compatible key serving the asked model; a default is chosen only with no model. */
@@ -125,10 +107,15 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
   const keys = await runKeys(query, input.ownerId, runWorkspaceId)
   // A catalogue model with no subscription named runs on the person's key for
   // that same model, else on Mikka 额度 through the model gateway (decision 2026-11-15-2000).
-  if (input.model && !input.subscription && isCatalogId(input.model) && !keys.some(key => key.models.includes(input.model!))) {
-    const named = input.keyId ? keys.find(key => key.id === input.keyId) : undefined
-    const keyed = named ? keyForCatalogModel([named], input.harness, input.model) : keyForCatalogModel(keys, input.harness, input.model)
-    return keyed ? { subscription: null, apiKey: keyed } : { subscription: null, credits: { model: input.model } }
+  if (input.model && !input.subscription && isCatalogId(input.model)) {
+    const { model, harness, keyId } = input
+    const eligible = keys.filter(key => (!keyId || key.id === keyId) && runKeyHarnesses(key).includes(harness))
+    if (!eligible.some(key => key.models.includes(model))) {
+      const native = model.slice(model.indexOf('/') + 1)
+      const key = eligible.find(key => key.models.includes(native) && presetCatalogId(key.provider, native) === model)
+      if (key) return { subscription: null, apiKey: { keyId: key.id, model: native } }
+      return keyId ? kept : { subscription: null, credits: { model } }
+    }
   }
   if (!keys.length) return kept
   // A thread's explicit model/key is independent of the Bot chat preference.

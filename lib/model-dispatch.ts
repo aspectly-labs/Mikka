@@ -8,7 +8,7 @@ import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
 import { creditsModels } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
-import { catalogModel, isCatalogId, type CatalogModel } from './model-catalog'
+import { catalogModel, isCatalogId, presetCatalogId, type CatalogModel } from './model-catalog'
 import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
 import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
@@ -35,9 +35,19 @@ import type { TaskRunSettings } from './task-run-settings-schema'
  */
 /** Why nothing runs: the list's reasons, or the model the thread named (decision 2026-11-02-1400). */
 export type DispatchNothingReason = NothingReason | 'cloudTemporarilyUnavailable' | 'notOffered' | 'namedDevice' | 'pickedNoDevice' | 'pickedUnavailable'
+interface DispatchTarget {
+  model: string
+  /** A qualified request verified against the selected preset's own native ID. */
+  matchedCatalogId?: string
+  entry: OrderEntry
+  effort?: ModelRoutingEffort
+  serviceTier?: ModelSpeedMode
+  cyberAccessProgram?: CyberAccessProgram
+  quotaCheckPending?: true
+}
 export type ModelDispatch =
-  | { kind: 'device'; deviceId: string; agentId: string; model: string; entry: OrderEntry; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; cyberAccessProgram?: CyberAccessProgram; subscriptionBindingId?: string; quotaCheckPending?: true }
-  | { kind: 'cloud'; harness: OrderEntry['harness']; model: string; entry: OrderEntry; apiKey: boolean; effort?: ModelRoutingEffort; serviceTier?: ModelSpeedMode; cyberAccessProgram?: CyberAccessProgram; quotaCheckPending?: true }
+  | DispatchTarget & { kind: 'device'; deviceId: string; agentId: string; subscriptionBindingId?: string }
+  | DispatchTarget & { kind: 'cloud'; harness: OrderEntry['harness']; apiKey: boolean }
   | { kind: 'none'; reason: DispatchNothingReason; card: ReturnType<typeof modelUnavailableCard>; skipped?: SkippedEntry[] }
 
 /**
@@ -100,9 +110,16 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const order = { ...stored, entries: entriesForAgent(stored.entries, targetHarness).filter(entry => allowedAgent(entry) && !excluded.has(entryKey(entry))), location: places }
   // A model the thread named: the first credential that offers it on that Agent (its own entry if it is listed).
   if (exact && (!allowedAgent(exact) || (explicit && (explicit.harness !== exact.harness || explicit.model !== exact.model)) || !candidates.some(candidate => entryKey(candidate) === entryKey(exact)))) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }
-  const picked = exact ?? (explicit ? order.entries.find(entry => entry.harness === explicit.harness && entry.model === explicit.model)
-    ?? candidates.filter(candidate => allowedAgent(candidate) && candidate.harness === explicit.harness && candidate.model === explicit.model)
-      .map(candidate => ({ id: `thread:${candidate.harness}:${candidate.model}`, harness: candidate.harness, model: candidate.model, source: candidate.source }))[0] : undefined)
+  const listed = exact ?? (explicit ? order.entries.find(entry => entry.model === explicit.model) : undefined)
+  const eligible = explicit && !listed ? candidates.filter(candidate => allowedAgent(candidate) && !excluded.has(entryKey(candidate))) : []
+  const direct = eligible.find(candidate => candidate.model === explicit?.model)
+  // Only the authorized key's own enabled model can match a qualified request.
+  // Keep its native ID for credential checks, execution and replay.
+  const preset = explicit && !direct && isCatalogId(explicit.model) ? eligible.find(candidate =>
+    candidate.source.kind === 'api_key' && presetCatalogId(candidate.provider, candidate.model) === explicit.model) : undefined
+  const candidate = direct ?? preset
+  const picked = listed ?? (candidate ? { id: `thread:${candidate.harness}:${candidate.model}`,
+    harness: candidate.harness, model: candidate.model, source: candidate.source } : undefined)
   // Only a current credits offer can supply a route outside the connected credentials.
   // Keep that same offer for speed and effort, including the configured self-hosted alias.
   const offer = explicit && !picked && allowedAgent(explicit) && isCatalogId(explicit.model) && await hostedModelEnabled(pool, scope.ownerId)
@@ -176,18 +193,22 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     if (tier) cyberProgram = cyberAccessProgram(tier)
   }
   const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
-  const options = await dispatchOptions(pool, plan.entry, candidates, stored, dependencies.requestedModel, offer)
-  if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, model: plan.model, entry: plan.entry, apiKey: plan.entry.source.kind === 'api_key', ...options, ...daybreak, ...quotaCheckPending }
+  const request = dependencies.requestedModel
+  const matchedCatalogId = preset && explicit ? explicit.model : undefined
+  const effort = request?.id === (matchedCatalogId ?? plan.model) ? request.effort : undefined
+  const options = await dispatchOptions(pool, plan.entry, candidates, stored, effort, offer)
+  const target = { model: plan.model, entry: plan.entry, ...(matchedCatalogId ? { matchedCatalogId } : {}), ...options, ...daybreak, ...quotaCheckPending }
+  if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, apiKey: plan.entry.source.kind === 'api_key', ...target }
   const { rows: [agent] } = await pool.query<{ id: string }>('SELECT id FROM agents WHERE "userId"=$1 AND "deviceId"=$2 AND harness=$3 AND ($4::text IS NULL OR id::text=$4) ORDER BY "createdAt",id LIMIT 1',
     [scope.ownerId, plan.deviceId, plan.entry.harness, dependencies.agentId ?? null])
   if (!agent) return { kind: 'none', reason: 'noDevice', card: modelUnavailableCard('noDevice') }
   const subscriptionBindingId = dependencies.bindSubscription !== false && plan.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agent.id, plan.entry.harness, plan.entry.source.connectionId, plan.entry.model) : undefined
-  return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, model: plan.model, entry: plan.entry, ...options, ...daybreak, ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...quotaCheckPending }
+  return { kind: 'device', deviceId: plan.deviceId, agentId: agent.id, ...target, ...(subscriptionBindingId ? { subscriptionBindingId } : {}) }
 }
 
 async function dispatchOptions(pool: Pool, entry: OrderEntry, candidates: Awaited<ReturnType<typeof orderCandidates>>,
-  { defaultEffort, defaultServiceTier }: Awaited<ReturnType<typeof readOrder>>, requested?: TaskRunSettings['model'], offer?: CatalogModel) {
-  const effort = (requested?.id === entry.model ? requested.effort : undefined) ?? (defaultEffort !== 'medium' ? defaultEffort : undefined)
+  { defaultEffort, defaultServiceTier }: Awaited<ReturnType<typeof readOrder>>, requestedEffort?: ModelRoutingEffort, offer?: CatalogModel) {
+  const effort = requestedEffort ?? (defaultEffort !== 'medium' ? defaultEffort : undefined)
   const serviceTier = defaultServiceTier === 'standard' ? undefined : defaultServiceTier
   if (!effort && !serviceTier) return {}
   // Only an authorized route can reach this point. A seat advertises efforts itself.

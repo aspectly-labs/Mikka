@@ -136,6 +136,21 @@ test('a catalogue model runs on Mikka 额度 unless a key of its vendor offers t
   assert.deepEqual(await runCredentialSource(query, { ...scope, model: 'deepseek/deepseek-chat', subscription: null }), { subscription: null, credits: { model: 'deepseek/deepseek-chat' } }, 'with no key, Mikka 额度 pays')
   assert.deepEqual(await runCredentialSource(query, { ...scope, model: 'claude-sonnet-fixture', subscription: null }), { subscription: null }, 'a provider id is never sent to Mikka 额度')
 })
+test('only the exact preset vendor and compatible harness can supply a bare catalogue ID', async () => {
+  const model = 'deepseek/deepseek-chat'
+  const select = (id: string, keyId?: string) => runCredentialSource(query, { ...scope, harness: 'codex', model: id, keyId, subscription: null })
+  assert.equal((await select('openai/deepseek-chat')).apiKey, undefined)
+  const preset = keys[0]
+  keys.push(key(5, [model], 'anthropic'))
+  assert.deepEqual((await select(model)).apiKey, { keyId: preset.id, model: 'deepseek-chat' })
+  keys.push({ ...key(6, [model], 'custom'), protocol: 'openai' })
+  assert.deepEqual((await select(model)).apiKey, { keyId: id(6), model })
+  assert.deepEqual((await select(model, preset.id)).apiKey, { keyId: preset.id, model: 'deepseek-chat' })
+  preset.modelsError = 'invalid'
+  assert.deepEqual(await select(model, preset.id), { subscription: null })
+  keys = [key(7, ['future'], 'kimi')]
+  assert.deepEqual((await select('moonshotai/future')).apiKey, { keyId: id(7), model: 'future' })
+})
 test('a named subscription keeps a catalogue-shaped model off Mikka 额度', async () => {
   const pinned = { ...subscription, modelId: 'anthropic/claude-opus-5.5' }
   assert.notDeepEqual((await runCredentialSource(query, { ...scope, model: 'anthropic/claude-opus-5.5', subscription: pinned })).credits, { model: 'anthropic/claude-opus-5.5' })

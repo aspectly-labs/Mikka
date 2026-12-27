@@ -7,10 +7,10 @@ test('a Gateway entry becomes a catalogue model with prices per million tokens; 
   assert.deepEqual(parseGatewayModel({
     id: 'deepseek/deepseek-v4-pro', owned_by: 'deepseek', name: 'DeepSeek V4 Pro', type: 'language', context_window: 1_000_000, max_tokens: 64_000,
     tags: ['reasoning', 'tool-use'], reasoning_options: [{ type: 'effort', values: ['low', 'high'] }],
-    pricing: { input: '0.00000044', output: '0.00000087', input_cache_read: '0.000000036' },
+    pricing: { input: '0.00000044', output: '0.00000087', input_cache_read: '0.000000036', input_cache_write: '0.0000004' },
   }), {
     id: 'deepseek/deepseek-v4-pro', vendor: 'deepseek', name: 'DeepSeek V4 Pro', contextWindow: 1_000_000, maxTokens: 64_000,
-    pricing: { input: 0.44, output: 0.87, cacheRead: 0.036 }, tags: ['reasoning', 'tool-use'], reasoning: ['low', 'high'],
+    pricing: { input: 0.44, output: 0.87, cacheRead: 0.036, cacheWrite: 0.4 }, tags: ['reasoning', 'tool-use'], reasoning: ['low', 'high'],
   })
   assert.equal(parseGatewayModel({ id: 'openai/gpt-image-2', type: 'image', tags: ['tool-use'] }), null)
   assert.equal(parseGatewayModel({ id: 'meta/llama-3.1-8b', type: 'language', tags: [] }), null, 'no tool use')

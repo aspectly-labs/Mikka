@@ -42,7 +42,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
     'local', deviceId, { harness, agentId: agent.id, requestedModel: model, skipCatalogueRefresh: true })
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
       target.entry.harness !== harness || !target.model.trim() || target.model === 'auto' ||
-      (model && target.model !== model.id)) throw new ActionFailureError('threadModelUnavailable')
+      (model && (target.matchedCatalogId ?? target.model) !== model.id)) throw new ActionFailureError('threadModelUnavailable')
   const source = target.entry.source
   const binding = target.subscriptionBindingId && byosEnabled()
     ? await nativeRunBinding(client, userId, agent.id, harness, workspaceId, target.subscriptionBindingId) : null

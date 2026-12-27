@@ -194,7 +194,7 @@ test('Bot group streams use the frozen subscription or API key and its effort, w
   assert.equal(streamModel.doStreamCalls.length, callsBeforeRefusal, 'refusal or an invalid frozen reference never reaches a fallback model')
 })
 
-test('group bot model freezes and resolves Daybreak access programs for subscription and BYOK routes', async (t) => {
+test('group bot model freezes speed and Daybreak access on the selected subscription or BYOK route', async (t) => {
   const scope = { ownerId: 'owner-daybreak', workspaceId: '10000000-0000-4000-8000-000000000099', botId: members[0].id }
   const subscriptionSelection = {
     type: 'subscription' as const,
@@ -225,7 +225,7 @@ test('group bot model freezes and resolves Daybreak access programs for subscrip
         freezeBotModel: async () => ({
           harness: 'ai_sdk',
           model: activeSelection.modelId,
-          effort: 'max',
+          effort: 'max', serviceTier: 'ultrafast',
           modelSelection: activeSelection,
           cyberAccessProgram: 'daybreak_red',
           secret: 'must-be-stripped',
@@ -261,11 +261,11 @@ test('group bot model freezes and resolves Daybreak access programs for subscrip
     harness: 'ai_sdk',
     model: 'gpt-6-luna',
     modelSelection: subscriptionSelection,
-    effort: 'max',
+    effort: 'max', serviceTier: 'ultrafast',
     cyberAccessProgram: 'daybreak_red',
   })
   await resolveGroupBotModel(scope, frozenSub, new AbortController().signal)
-  assert.deepEqual(runtimeCalls[0], [false, false, { modelRequestPolicy: { codexCyberAccessProgram: 'daybreak_red' } }])
+  assert.deepEqual(runtimeCalls[0], [false, false, { modelRequestPolicy: { codexServiceTier: 'ultrafast', codexCyberAccessProgram: 'daybreak_red' } }])
   assert.deepEqual(resolvedRuntimes[0], frozenSub)
 
   activeSelection = byokSelection
@@ -274,7 +274,7 @@ test('group bot model freezes and resolves Daybreak access programs for subscrip
     harness: 'ai_sdk',
     model: 'gpt-6-cyber',
     modelSelection: byokSelection,
-    effort: 'max',
+    effort: 'max', serviceTier: 'ultrafast',
     cyberAccessProgram: 'daybreak_red',
   })
   await resolveGroupBotModel(scope, frozenByok, new AbortController().signal)

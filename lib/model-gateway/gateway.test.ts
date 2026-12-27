@@ -28,11 +28,12 @@ test('usage is read from Anthropic and Responses streams, and from one JSON answ
 })
 
 test('cost is the list price with no markup, cached input at the cache price', () => {
-  const model = { pricing: { input: 3, output: 15, cacheRead: 0.3 } }
+  const model = { pricing: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 4.2 } }
   // 1M plain input at $3 + 1M output at $15 = $18 = 18,000,000 micro-USD.
   assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0 }), 18_000_000)
   assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 1000, cacheWriteTokens: 0 }), 300)
-  assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 1000 }), 3750)
+  assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 1000 }), 4200)
+  assert.equal(gatewayCostMicroUsd({ pricing: { input: 3, output: 15 } }, { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 1 }), null)
   assert.equal(gatewayCostMicroUsd({ pricing: null }, { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }), null)
 })
 

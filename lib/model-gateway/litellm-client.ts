@@ -11,6 +11,8 @@ import { isGatewayGenerationId } from '@mikka/protocol/model-gateway-generation-
 import { decodeHostedCallId } from '@mikka/protocol/hosted-call-id'
 import { managedSearchRoute, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './provider-config'
 import { toMicros } from './usage'
+import { applyServiceTier } from './upstream'
+import type { ModelSpeedMode } from '../model-routing'
 import { parseCustomHeaders } from '../model-api-key-providers'
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
@@ -27,7 +29,7 @@ type Credential = {
   customHeaders?: Record<string, string>
 }
 
-function managedHaikuModel(config: ReturnType<typeof connection>, modelId: string, callId?: string) {
+function managedHaikuModel(config: ReturnType<typeof connection>, modelId: string, callId?: string, serviceTier?: ModelSpeedMode) {
   const baseURL = config.baseURL + '/mikka/managed-search/haiku'
   return createGateway({ baseURL, apiKey: config.apiKey, async fetch(_input, init) {
     const stream = new Headers(init?.headers).get('ai-language-model-streaming') === 'true'
@@ -37,6 +39,7 @@ function managedHaikuModel(config: ReturnType<typeof connection>, modelId: strin
     const body = JSON.parse(String(init?.body))
     delete body.headers
     delete body.providerOptions
+    if (serviceTier === 'fast') body.providerOptions = { anthropic: { speed: 'fast' } }
     const response = await fetch(baseURL + path, {
       method: 'POST', signal: init?.signal, headers, redirect: 'error',
       body: JSON.stringify({ custom_body: body, ...(stream && { stream }) }),
@@ -181,7 +184,7 @@ function providerFields(credential: Credential) {
   }
 }
 
-export function createLiteLLMModel(modelId: string, options: { user?: string; credential?: Credential; callId?: string; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram } = {}) {
+export function createLiteLLMModel(modelId: string, options: { user?: string; credential?: Credential; callId?: string; serviceTier?: ModelSpeedMode; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram } = {}) {
   if (options.callId !== undefined && !decodeHostedCallId(options.callId)) throw new Error('hosted_call_identity_invalid')
   if (options.pro) throw new Error('model_pro_unavailable')
   const config = connection()
@@ -207,6 +210,8 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
       headers.set('x-litellm-api-key', 'Bearer ' + config.apiKey)
       payload.store = false
     }
+    const provider = options.credential?.provider ?? modelId.split('/', 1)[0]
+    applyServiceTier(payload, headers, provider === 'anthropic' ? 'anthropic' : 'openai', options.serviceTier)
     delete payload.access_programs
     delete payload.reasoning?.mode
     if (options.cyberAccessProgram) {
@@ -229,7 +234,7 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
     if (!backend) return
     const managed = options.credential ? undefined : managedSearchRoute(modelId)
     if (managed?.backend === 'openai' && backend === 'openai') return responsesModel(managed.alias)
-    if (managed?.backend === 'anthropic' && backend === 'anthropic') return managedHaikuModel(config, modelId, options.callId)
+    if (managed?.backend === 'anthropic' && backend === 'anthropic') return managedHaikuModel(config, modelId, options.callId, options.serviceTier)
     if (backend === 'openai' && options.credential?.provider === 'openai' && options.credential.nativeResponses)
       return responsesByDefault ? undefined : responsesModel()
     if (backend === 'anthropic' && options.credential?.provider === 'anthropic' && options.credential.nativeMessages)

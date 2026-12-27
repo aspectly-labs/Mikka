@@ -3,6 +3,7 @@ import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol
 import { parseCustomHeaders } from '../model-api-key-providers'
 import { managedLiteLlmModel } from './config'
 import type { GatewayProtocol } from './usage'
+import type { ModelSpeedMode } from '../model-routing'
 
 export type GatewayOperation = 'messages' | 'count_tokens' | 'responses'
 
@@ -18,6 +19,23 @@ export interface UpstreamRequest { url: string; headers: Record<string, string>;
 /** Client headers that carry protocol meaning. Authentication never passes through. */
 const FORWARDED = ['anthropic-version', 'anthropic-beta', 'accept', 'openai-beta']
 
+const FAST_MODE_BETA = 'fast-mode-2026-02-01'
+
+/** CLI and SDK callers cannot grant a paid tier. Encode only the verified turn setting. */
+export function applyServiceTier(body: Record<string, unknown>, headers: Headers, protocol: GatewayProtocol, tier?: ModelSpeedMode) {
+  delete body.service_tier
+  delete body.speed
+  const beta = (headers.get('anthropic-beta') ?? '').split(',').map(part => part.trim()).filter(part => part && part !== FAST_MODE_BETA)
+  if (protocol === 'anthropic' && tier === 'fast') {
+    body.speed = 'fast'
+    beta.push(FAST_MODE_BETA)
+  } else if (protocol === 'openai' && (tier === 'fast' || tier === 'ultrafast')) {
+    body.service_tier = tier === 'ultrafast' ? tier : 'priority'
+  }
+  if (beta.length) headers.set('anthropic-beta', beta.join(','))
+  else headers.delete('anthropic-beta')
+}
+
 export function upstreamRequest(input: {
   protocol: GatewayProtocol
   operation: GatewayOperation
@@ -27,42 +45,20 @@ export function upstreamRequest(input: {
   clientHeaders: Headers
   upstream: GatewayUpstream
   /** Server-verified serving speed tier frozen on the run, if any. */
-  serviceTier?: 'fast' | 'ultrafast'
+  serviceTier?: ModelSpeedMode
   /** Server-verified Daybreak program (`access_programs.cyber`) frozen on the run, if any. */
   cyberAccessProgram?: 'daybreak_blue' | 'daybreak_red'
 }): UpstreamRequest {
   if ((input.protocol === 'anthropic') !== (input.operation !== 'responses')) throw new Error('model_gateway_operation_mismatch')
-  const headers: Record<string, string> = { 'content-type': 'application/json', 'x-litellm-api-key': `Bearer ${input.upstream.masterKey}` }
+  const headers = new Headers({ 'content-type': 'application/json', 'x-litellm-api-key': `Bearer ${input.upstream.masterKey}` })
   for (const name of FORWARDED) {
     const value = input.clientHeaders.get(name)
-    if (value) headers[name] = value
+    if (value) headers.set(name, value)
   }
-  if (input.protocol === 'anthropic' && !headers['anthropic-version']) headers['anthropic-version'] = '2023-06-01'
+  if (input.protocol === 'anthropic' && !headers.has('anthropic-version')) headers.set('anthropic-version', '2023-06-01')
   const body = modelGatewayProtocolBody(input.protocol, input.body)
-  // Speed mode is server-owned (frozen on the run after capability verification).
-  // The CLI is not a trusted boundary: drop client service_tier/speed the same
-  // way subscription-service.ts deletes payload.service_tier, then re-apply only
-  // the grant. Leaving a client value when grant.serviceTier is unset let a
-  // credits run request OpenAI priority while Mikka settled at catalogue rates.
-  delete body.service_tier
-  delete body.speed
-  const openaiTarget = input.protocol === 'openai' || input.upstream.credential?.provider === 'openai'
-  const allowAnthropicFast = input.serviceTier === 'fast' && !openaiTarget && input.operation !== 'count_tokens'
-  if (headers['anthropic-beta'] && !allowAnthropicFast) {
-    const filtered = headers['anthropic-beta'].split(',').map(part => part.trim()).filter(part => part && part !== 'fast-mode-2026-02-01')
-    if (filtered.length) headers['anthropic-beta'] = filtered.join(',')
-    else delete headers['anthropic-beta']
-  }
-  if (input.serviceTier && input.operation !== 'count_tokens') {
-    if (openaiTarget) {
-      body.service_tier = input.serviceTier === 'ultrafast' ? 'ultrafast' : 'priority'
-    } else if (allowAnthropicFast) {
-      body.speed = 'fast'
-      const beta = headers['anthropic-beta']
-      if (!beta) headers['anthropic-beta'] = 'fast-mode-2026-02-01'
-      else if (!beta.split(',').map(part => part.trim()).includes('fast-mode-2026-02-01')) headers['anthropic-beta'] = `${beta},fast-mode-2026-02-01`
-    }
-  }
+  const protocol = input.upstream.credential?.provider === 'openai' ? 'openai' : input.protocol
+  applyServiceTier(body, headers, protocol, input.operation === 'count_tokens' ? undefined : input.serviceTier)
   if (input.cyberAccessProgram && input.operation === 'responses' && input.upstream.credential?.provider === 'openai' && !input.upstream.credential.chatCompletionsOnly) {
     body.access_programs = { cyber: input.cyberAccessProgram }
   }
@@ -83,5 +79,5 @@ export function upstreamRequest(input: {
   const path = input.protocol === 'anthropic'
     ? input.operation === 'count_tokens' ? '/v1/messages/count_tokens' : '/v1/messages'
     : '/v1/responses'
-  return { url: input.upstream.url.replace(/\/+$/, '') + path, headers, body }
+  return { url: input.upstream.url.replace(/\/+$/, '') + path, headers: Object.fromEntries(headers), body }
 }

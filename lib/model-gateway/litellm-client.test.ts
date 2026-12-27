@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test, type TestContext } from 'node:test'
 import { GatewayError } from '@ai-sdk/gateway'
+import { withModelOptions } from '../model-effort'
 import { createLiteLLMModel, createLiteLLMTranscriptionModel, liteLLMCost, liteLLMGenerationId, liteLLMResponseCost } from './litellm-client'
 
 const original = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
@@ -94,9 +95,10 @@ test('Managed Haiku keeps its generation ID when the Gateway receipt describes a
 for (const operation of ['doGenerate', 'doStream'] as const) test(`Managed Haiku ${operation} exposes the SDK generation ID on an HTTP failure`, async t => {
   await atProxy(t, async (_input, init) => {
     assert.equal(init?.method, 'POST')
+    assert.deepEqual(JSON.parse(String(init.body)).custom_body.providerOptions, { anthropic: { speed: 'fast' } })
     return Response.json({ error: { type: 'internal_server_error', message: 'fixture provider failed' }, generationId: haikuGeneration }, { status: 502 })
   }, async () => {
-    await assert.rejects(async () => createLiteLLMModel(haiku)[operation](haikuOptions()), (error: unknown) =>
+    await assert.rejects(async () => createLiteLLMModel(haiku, { serviceTier: 'fast' })[operation](haikuOptions()), (error: unknown) =>
       GatewayError.isInstance(error) && error.statusCode === 502 && error.generationId === haikuGeneration)
   })
 })
@@ -158,6 +160,32 @@ test('a reserved hosted call carries its own internal identity without replacing
   })
 })
 
+test('the SDK keeps frozen speed and effort together, ignoring untrusted speed fields and headers', async t => {
+  const modelId = 'fixture-model'
+  const requests: unknown[] = []
+  await atProxy(t, async (_input, init) => {
+    const { service_tier, speed, reasoning_effort } = JSON.parse(String(init?.body))
+    requests.push([service_tier, speed, new Headers(init?.headers).get('anthropic-beta'), reasoning_effort])
+    return Response.json({ id: 'response', object: 'chat.completion', created: 1, model: modelId,
+      choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }] })
+  }, async () => {
+    for (const [provider, serviceTier] of [['openai', 'fast'], ['openai', 'ultrafast'], ['anthropic', 'fast'], ['openai', undefined]] as const) {
+      const credential = { modelId, provider, apiKey: 'fixture', baseUrl: 'https://provider.example/v1' }
+      const model = createLiteLLMModel(modelId, { credential, serviceTier })
+      await withModelOptions(model, { effort: 'high' }).doGenerate({
+        prompt, headers: { 'anthropic-beta': 'other,fast-mode-2026-02-01' },
+        providerOptions: { litellm: { service_tier: 'flex', speed: 'fast' } },
+      })
+    }
+  })
+  assert.deepEqual(requests, [
+    ['priority', undefined, 'other', 'high'],
+    ['ultrafast', undefined, 'other', 'high'],
+    [undefined, 'fast', 'other,fast-mode-2026-02-01', 'high'],
+    [undefined, undefined, 'other', 'high'],
+  ])
+})
+
 test('stream settlement reads the final usage cost, not the initial receipt placeholder', async t => {
   const events = [
     { ...chunk, choices: [{ index: 0, delta: { content: 'ok' }, finish_reason: null }] },
@@ -170,12 +198,13 @@ test('stream settlement reads the final usage cost, not the initial receipt plac
     const body = JSON.parse(String(init?.body))
     assert.equal(body.model, 'mikka-credits/fixture/model')
     assert.equal(body.user, 'workspace-fixture')
+    assert.equal(body.service_tier, 'ultrafast')
     assert.equal(body.stream_options.include_usage, true)
     return new Response(events.map(event => 'data: ' + JSON.stringify(event) + '\n\n').join('') + 'data: [DONE]\n\n', {
       headers: { 'content-type': 'text/event-stream', 'x-litellm-call-id': 'proxy-call', 'x-litellm-response-cost': '0' },
     })
   }, async () => {
-    const result = await createLiteLLMModel('fixture/model', { user: 'workspace-fixture' }).doStream({ prompt: structuredClone(prompt) })
+    const result = await createLiteLLMModel('fixture/model', { user: 'workspace-fixture', serviceTier: 'ultrafast' }).doStream({ prompt: structuredClone(prompt) })
     const parts = await Array.fromAsync(result.stream)
     const finish = parts.find(part => part.type === 'finish')
     assert.equal(liteLLMCost(finish?.providerMetadata), 3)
@@ -292,6 +321,7 @@ test('OpenAI BYOK sends native search and ordinary tools together through LiteLL
     assert.equal(body.api_key, 'person-key')
     assert.equal(body.disable_fallbacks, true)
     assert.equal(body.store, false)
+    assert.equal(body.service_tier, 'priority')
     assert.ok(body.include.includes('web_search_call.action.sources'))
     return Response.json({
       id: 'search-response', object: 'response', status: 'completed', created_at: 1, model: modelId,
@@ -304,7 +334,7 @@ test('OpenAI BYOK sends native search and ordinary tools together through LiteLL
   }, async () => {
     const credential = { modelId, provider: 'openai' as const, apiKey: 'person-key', baseUrl: 'https://api.openai.com/v1' }
     await assert.rejects(async () => createLiteLLMModel(modelId, { credential }).doGenerate(request), /model_native_web_search_unavailable/)
-    const result = await createLiteLLMModel(modelId, { credential: { ...credential, nativeResponses: true } }).doGenerate(request)
+    const result = await createLiteLLMModel(modelId, { credential: { ...credential, nativeResponses: true }, serviceTier: 'fast' }).doGenerate(request)
     assert.equal(result.usage.inputTokens.total, 5)
     assert.equal(result.usage.outputTokens.total, 2)
     assert.ok(result.content.some(part => part.type === 'source' && part.sourceType === 'url' && part.url === url))

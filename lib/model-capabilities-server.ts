@@ -1,6 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import { catalogIdFor, type CatalogModel } from './model-catalog'
+import { gatewayEntryFor, type CatalogModel } from './model-catalog'
 import { providerSupportsOpenAIModes } from './model-catalog-metadata'
 import { daybreakTierFor, resolveModelCapabilities, type DaybreakAccess, type DaybreakTier, type ModelCapabilities } from './model-capabilities'
 import { resolveSpeedModesFromEvidence, type ModelSpeedMode } from './model-routing'
@@ -45,7 +45,7 @@ const strings = (value: unknown): Record<string, string> | null => {
  * A catalogue from an older connection revision is not evidence (lib/subscription-service-tier.ts).
  */
 export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connectionIds: readonly string[], gateway?: ReadonlyMap<string, CatalogModel>) {
-  const { liveCatalogIndex, gatewayEntryFor, jsonBoolMap } = await import('./model-order')
+  const { liveCatalogIndex, jsonBoolMap } = await import('./model-order')
   const ids = [...new Set(connectionIds)]
   const [catalog, rows] = await Promise.all([
     gateway ? Promise.resolve(gateway) : liveCatalogIndex(),
@@ -64,11 +64,9 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
       daybreak: current ? stringLists(row.daybreakSupport) : null,
     }]
   }))
-  const gatewayEntry = (modelId: string) => catalog.get(modelId) ?? (catalogIdFor(modelId) ? catalog.get(catalogIdFor(modelId)!) : undefined)
-
   return function capabilities(target: CapabilityTarget): ModelCapabilities {
     if (target.source === 'credits') {
-      const entry = gatewayEntry(target.modelId)
+      const entry = catalog.get(target.modelId)
       return resolveModelCapabilities({
         advertisedEfforts: entry?.reasoning, contextWindow: entry?.contextWindow,
         speedModes: resolveSpeedModesFromEvidence({ catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags }),
@@ -78,7 +76,7 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
       const entry = gatewayEntryFor(catalog, target.modelId, target.provider)
       return resolveModelCapabilities({
         advertisedEfforts: entry?.reasoning,
-        contextWindow: (entry ?? gatewayEntry(target.modelId))?.contextWindow,
+        contextWindow: entry?.contextWindow,
         speedModes: resolveSpeedModesFromEvidence(target.advertisedSpeedModes !== undefined
           ? { advertised: target.advertisedSpeedModes }
           : { catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags }),
@@ -101,7 +99,7 @@ export async function modelCapabilityReader(query: Pick<Pool, 'query'>, connecti
     return resolveModelCapabilities({
       speedModes,
       // The subscription's own catalogue names no context window; the Gateway's entry for the same model does.
-      contextWindow: (routed ?? gatewayEntry(model))?.contextWindow,
+      contextWindow: routed?.contextWindow,
       advertisedEfforts: connection?.efforts && Object.hasOwn(connection.efforts, model) ? connection.efforts[model] : undefined,
       advertisedDefault: connection?.defaults?.[model],
       daybreak: target.provider === 'codex' ? seatTier(connection?.daybreak?.[model]) : undefined,

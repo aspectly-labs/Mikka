@@ -369,9 +369,11 @@ test('bundled desktop accepts merged threads and group mentions', () => {
   assert.equal(validate.safeParse([[{ id: 'mentioned:two', kind: 'mentioned', issueId: peer }]]).success, false)
 })
 
-test('retired model favorite RPCs are removed while model menu, route and option RPCs stay registered', () => {
+test('retired model RPCs are removed while model menu, route and option RPCs stay registered', () => {
   const registry = readFileSync(new URL('./registry.ts', import.meta.url), 'utf8')
   const retired = [
+    'agents.resumeQuotaPausedRunOnCredits',
+    'agents.resumeAllQuotaPausedOnCredits',
     'execution-settings.addModelFavorite',
     'execution-settings.updateModelFavorite',
     'execution-settings.removeModelFavorite',

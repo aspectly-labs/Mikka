@@ -5,11 +5,10 @@ import type { UsableApiKey } from './model-api-keys'
 import type { ExecutionSettings } from './execution-settings'
 import type { CapabilityTarget } from './model-capabilities-server'
 import { gatewayKeyHarnesses } from './model-api-key-providers'
-import { catalogIdFor, type CatalogModel } from './model-catalog'
+import type { CatalogModel } from './model-catalog'
 import {
   MODEL_ROUTING_EFFORTS,
   MODEL_SERVICE_TIERS,
-  resolveSpeedModesFromEvidence,
   type ModelRoutingEffort,
   type ModelServiceTier,
   type ModelSpeedMode,
@@ -63,13 +62,6 @@ export function jsonBoolMap(value: unknown): Record<string, boolean> | null {
 export async function liveCatalogIndex(): Promise<Map<string, CatalogModel>> {
   const { modelCatalog } = await import('./model-catalog-server')
   return new Map((await modelCatalog()).map(model => [model.id, model]))
-}
-
-/** Server-verified speed modes for a Mikka Credits (`vendor/model`) catalogue model. */
-export async function creditsModelSpeedModes(model: string): Promise<readonly ModelSpeedMode[]> {
-  const catalog = await liveCatalogIndex()
-  const entry = catalog.get(model) ?? (catalogIdFor(model) ? catalog.get(catalogIdFor(model)!) : undefined)
-  return resolveSpeedModesFromEvidence({ catalogSpeedModes: entry?.speedModes, catalogTags: entry?.tags })
 }
 
 type Candidate = OrderCandidate & {

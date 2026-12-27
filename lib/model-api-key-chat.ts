@@ -5,7 +5,6 @@ import { pool } from './db'
 import { openApiKeyForChat, usableApiKeys } from './model-api-keys'
 import { cyberAccessProgram as wireCyberProgram, daybreakTierFor, type CyberAccessProgram } from './model-capabilities'
 import type { HostedApiKeySnapshot } from './subscription-model-snapshot'
-import { withModelOptions } from './model-effort'
 import type { ModelSpeedMode } from './model-routing'
 import { observedModel } from './tracing/ai'
 import { API_KEY_PRESET_ENDPOINTS, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './model-gateway/provider-config'
@@ -34,7 +33,18 @@ async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, 
     : provider === 'custom' && protocol === 'gemini'
       ? 'gemini'
       : 'openai'
-  const model = createLiteLLMModel(frozen.modelId, {
+  if (serviceTier) {
+    // An explicit empty list revokes speed. Only a missing list can use a matching Gateway entry.
+    let advertised = modelSpeedModes && Object.hasOwn(modelSpeedModes, frozen.modelId) ? modelSpeedModes[frozen.modelId] : undefined
+    if (advertised === undefined) {
+      const { modelCapabilityReader } = await import('./model-capabilities-server')
+      const capabilities = await modelCapabilityReader(pool, [])
+      advertised = capabilities({ source: 'byok', provider, modelId: frozen.modelId }).speedModes
+    }
+    if (!advertised.includes(serviceTier)) serviceTier = undefined
+  }
+  return createLiteLLMModel(frozen.modelId, {
+    ...(serviceTier && { serviceTier }),
     user: frozen.workspaceId,
     ...(cyberAccessProgram ? { cyberAccessProgram } : {}),
     credential: {
@@ -44,21 +54,6 @@ async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, 
       ...(customHeaders ? { customHeaders } : {}),
     },
   })
-  if (!serviceTier) return model
-  // Verify server-advertised speed support against the exact authorized key and model before encoding the tier.
-  const advertised = modelSpeedModes && Object.hasOwn(modelSpeedModes, frozen.modelId) ? modelSpeedModes[frozen.modelId] : undefined
-  let supported: readonly ModelSpeedMode[] = advertised ?? []
-  if (advertised === undefined) {
-    const { gatewayLiteLlm } = await import('./model-gateway/config')
-    if (gatewayLiteLlm()) {
-      const directMatch = provider === 'openai' || provider === 'anthropic' || (provider === 'custom' && frozen.modelId.includes('/'))
-      if (directMatch) {
-        const { creditsModelSpeedModes } = await import('./model-order')
-        supported = await creditsModelSpeedModes(frozen.modelId)
-      }
-    }
-  }
-  return supported.includes(serviceTier) ? withModelOptions(model, { serviceTier }) : model
 }
 
 /**

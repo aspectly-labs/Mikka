@@ -43,7 +43,7 @@ mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { po
   async query(sql: string, args: unknown[]) {
     if (!sql.includes('FROM bot_model_choices')) return { rows: [] }
     effortReads.push(args)
-    return { rows: [{ effort: savedEffort }] }
+    return { rows: [{ effort: savedEffort, apiKeyId: keyChoice?.keyId, apiKeyModel: keyChoice?.model }] }
   },
 } } })
 mock.module(new URL('./workspace-db.ts', import.meta.url).href, { namedExports: {
@@ -69,7 +69,6 @@ let keyChoice: { keyId: string; model: string; harness: string } | undefined
 let usableKeys: { id: string; provider: string; baseUrl: string | null; protocol: string; models: string[]; mine?: boolean; name?: string | null }[] = []
 const chatModels: unknown[] = []
 mock.module(new URL('./model-api-keys.ts', import.meta.url).href, { namedExports: {
-  botApiKeyChoice: async () => keyChoice,
   usableApiKeys: async () => usableKeys,
   apiKeyAfterQuota: async () => true,
 } })

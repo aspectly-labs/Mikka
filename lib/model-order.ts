@@ -28,14 +28,12 @@ import {
   type RunLocation,
   type StoredEntry,
 } from './model-order-plan'
-import { catalogIdFor, type CatalogModel } from './model-catalog'
 import { candidateTarget, orderCandidates, readOrder, type OrderScope } from './model-order-candidates'
 
 export {
   orderCandidates,
   selectedOrderCandidates,
   readOrder,
-  creditsModelSpeedModes,
   jsonBoolMap,
   liveCatalogIndex,
   personalRunDefaults,
@@ -44,17 +42,6 @@ export {
 } from './model-order-candidates'
 export { changeOrder, type OrderChange } from './model-order-mutations'
 export { displayModelOrder } from './model-order-plan'
-
-export function gatewayEntryFor(catalog: ReadonlyMap<string, CatalogModel>, model: string, provider: string): CatalogModel | undefined {
-  const id = catalogIdFor(model)
-  if (!id) return undefined
-  const entry = catalog.get(id)
-  if (!entry) return undefined
-  const directMatch = (provider === 'openai' && entry.vendor === 'openai')
-    || ((provider === 'anthropic' || provider === 'claude') && entry.vendor === 'anthropic')
-    || (provider === 'custom' && model.includes('/'))
-  return directMatch ? entry : undefined
-}
 
 /**
  * 模型与订阅 › 优先使用的模型 and 运行位置 (decision 2026-11-02-1400), per

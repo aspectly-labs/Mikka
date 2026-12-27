@@ -145,7 +145,7 @@ export async function planQuotaExhausted(query: Query, run: Run): Promise<QuotaP
 }
 
 /** Keep the device and worktree for a local run or a retained Thread machine. */
-async function queueDeviceContinuation(tx: Pick<Tx, 'insert'>, query: Query, run: Run, key: RunApiKey | null, creditsModel?: string): Promise<string> {
+async function queueDeviceContinuation(tx: Pick<Tx, 'insert'>, query: Query, run: Run, key: RunApiKey | null): Promise<string> {
   await assertRunProjectResources(query, run)
   const id = crypto.randomUUID()
   const copied = quotaContinuationPrompt(run)
@@ -157,7 +157,7 @@ async function queueDeviceContinuation(tx: Pick<Tx, 'insert'>, query: Query, run
     // The continuation keeps the paused run's entry; a legacy run keeps the
     // host's automatic recovery as its origin rather than guessing 'web'.
     ...resolveRunOrigin({ sourceRun: run, defaultOrigin: run.source === 'mcp' ? 'api' : 'automation' }),
-    agentDefinition: await continuationDefinition(run, prompt, key, undefined, creditsModel), deviceId: run.deviceId, deviceRepoId: run.deviceRepoId,
+    agentDefinition: await continuationDefinition(run, prompt, key), deviceId: run.deviceId, deviceRepoId: run.deviceRepoId,
     status: 'queued', ...copied, kind: run.kind, baseBranch: run.baseBranch, ...retryFields(run, run.attempt),
   })
   await runListChanged(tx, id)
@@ -166,7 +166,7 @@ async function queueDeviceContinuation(tx: Pick<Tx, 'insert'>, query: Query, run
 }
 
 /** A cloud run's continuation goes through the cloud queue (like a lost run's), keyed so a repeat finds the same run. */
-export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding, key: RunApiKey | null, creditsModel?: string): Promise<string> {
+export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding, key: RunApiKey | null): Promise<string> {
   if (!hint.workspaceId || cloud.workspaceId !== hint.workspaceId) throw new ActionFailureError('executionAccountUnavailable')
   return withQuotaRunWorkspace(hint.userId, hint.id, async workspaceId => {
     if (workspaceId !== hint.workspaceId || workspaceId !== cloud.workspaceId) throw new ActionFailureError('executionAccountUnavailable')
@@ -198,7 +198,7 @@ export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding
           const { canReuseStandaloneMachine } = await import('./cloud-computer/thread-machines')
           if (!await canReuseStandaloneMachine(client, { userId: run.userId, workspaceId }, run.id, 'quota'))
             throw new ActionFailureError('runInvalid')
-          const runId = await queueDeviceContinuation(db, client, run, key, creditsModel)
+          const runId = await queueDeviceContinuation(db, client, run, key)
           const { bindCloudMachine } = await import('@/lib/computer/queue-run')
           await bindCloudMachine(client, { userId: run.userId, workspaceId }, runId, cloud.botId, null)
           return runId
@@ -218,13 +218,13 @@ export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding
           // keeps the host's automatic recovery as its origin, never 'web'.
           ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
           allowLocalRecovery: run.agentDefinition?.allowLocalRecovery, sourceEventId: run.agentDefinition?.allowLocalRecovery ? request?.sourceEventId : undefined,
-          executionNote: quotaContinuationNote(), withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${key ? 'api_key' : creditsModel ? 'credits' : 'original'}`, threadRunId: run.id, retry: { attempt: run.attempt },
+          executionNote: quotaContinuationNote(), withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${key ? 'api_key' : 'original'}`, threadRunId: run.id, retry: { attempt: run.attempt },
           // Preserve the selected model and credential; tenant admission grants neither.
-          ...(key ? { apiKey: key, model: key.model } : creditsModel ? { credits: { model: creditsModel }, model: creditsModel } : { ...threadRunModel(run.agentDefinition), model: run.agentDefinition?.model ?? '' }) }, client)
+          ...(key ? { apiKey: key, model: key.model } : { ...threadRunModel(run.agentDefinition), model: run.agentDefinition?.model ?? '' }) }, client)
         const [queued] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId))).limit(1)
         if (!queued) throw new ActionFailureError('runNotFound')
         await db.update(agentRuns).set({ kind: run.kind, baseBranch: run.baseBranch,
-          agentDefinition: await continuationDefinition(run, queued.prompt, key, queued, creditsModel), updatedAt: new Date() }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId)))
+          agentDefinition: await continuationDefinition(run, queued.prompt, key, queued), updatedAt: new Date() }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId)))
         await runListChanged(client, runId)
         await runChanged(client, runId)
         return runId
@@ -326,10 +326,10 @@ async function lockPaused(tx: Pick<Tx, 'select' | 'execute'>, userId: string, ru
  * subscription or login (if the quota is still out, it pauses again).
  * Owner only; a repeat returns the continuation already queued.
  */
-async function continuePausedRun(userId: string, runId: string, mode: 'apiKey' | 'original' | 'credits', creditsModel?: string): Promise<{ runId: string }> {
+async function continuePausedRun(userId: string, runId: string, mode: 'apiKey' | 'original'): Promise<{ runId: string }> {
   return withQuotaRunWorkspace(userId, runId, async workspaceId => {
   const client = await pool.connect()
-  let cloud: { run: Run; plan: QuotaScope; key: QuotaApiKey | null; creditsModel?: string } | null = null
+  let cloud: { run: Run; plan: QuotaScope; key: QuotaApiKey | null } | null = null
   let result: { runId: string } | null = null
   let wake: string | null | undefined
   try {
@@ -341,9 +341,9 @@ async function continuePausedRun(userId: string, runId: string, mode: 'apiKey' |
       if (!scope) throw new ActionFailureError('runInvalid')
       const key = mode === 'apiKey' ? await quotaKey(client, run, scope) ?? null : null
       if (mode === 'apiKey' && !key) throw new ActionFailureError('apiKeyNotFound')
-      if (scope.cloud) { cloud = { run, plan: scope, key, creditsModel }; return }
+      if (scope.cloud) { cloud = { run, plan: scope, key }; return }
       if (!await endPausedRun(tx, run.id, userId, workspaceId)) throw new ActionFailureError('runNotActive')
-      const retryRunId = await queueDeviceContinuation(tx, client, run, key, mode === 'credits' ? creditsModel : undefined)
+      const retryRunId = await queueDeviceContinuation(tx, client, run, key)
       if (key) await recordCoordinatorEvent(tx, runCredentialSwitchedEvent(run, scope.from, key, retryRunId, run.quotaResetsAt?.toISOString() ?? null))
       wake = run.deviceId
       result = { runId: retryRunId }
@@ -351,10 +351,10 @@ async function continuePausedRun(userId: string, runId: string, mode: 'apiKey' |
   } finally { client.release() }
   if (wake) notifyDeviceWork(wake)
   if (result) return afterContinue(userId, result)
-  const pending = cloud as { run: Run; plan: QuotaScope; key: QuotaApiKey | null; creditsModel?: string } | null
+  const pending = cloud as { run: Run; plan: QuotaScope; key: QuotaApiKey | null } | null
   if (!pending) throw new ActionFailureError('runNotActive')
   let retryRunId: string
-  try { retryRunId = await queueCloudQuotaContinuation(pending.run, pending.plan.cloud!, pending.key, pending.creditsModel) }
+  try { retryRunId = await queueCloudQuotaContinuation(pending.run, pending.plan.cloud!, pending.key) }
   catch (cause) {
     if (cause instanceof ActionFailureError) throw cause
     throw new ActionFailureError('runInvalid', undefined, undefined, { cause })
@@ -389,26 +389,10 @@ export function retryQuotaPausedRun(userId: string, runId: string) {
   return continuePausedRun(userId, runId, 'original')
 }
 
-/** For the quota card: move a quota-paused run onto a Mikka 额度 model. */
-export function resumeQuotaPausedRunOnCredits(userId: string, runId: string, model: string) {
-  return continuePausedRun(userId, runId, 'credits', model)
-}
-
-/** #2938 (5): every quota-paused run the owner has — the bulk switch's candidates. */
 export async function pausedQuotaRuns(userId: string): Promise<string[]> {
   return (await pool.query<{ id: string }>(
     `SELECT id::text AS id FROM agent_runs WHERE "userId"=$1 AND status='paused' AND "pauseReason"='quota_exhausted' ORDER BY "createdAt"`,
     [userId])).rows.map(row => row.id)
-}
-
-/** #2938 (5): bulk-switch all quota-paused threads to Mikka 额度; per-run failures are skipped. */
-export async function resumeAllQuotaPausedOnCredits(userId: string, model: string): Promise<{ runId: string; continued: string | null }[]> {
-  const results: { runId: string; continued: string | null }[] = []
-  for (const runId of await pausedQuotaRuns(userId)) {
-    try { results.push({ runId, continued: (await continuePausedRun(userId, runId, 'credits', model)).runId }) }
-    catch { results.push({ runId, continued: null }) }
-  }
-  return results
 }
 
 /** For the quota card: whether a key the paused run could go on with exists now (added since it paused). */

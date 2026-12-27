@@ -1,5 +1,7 @@
 import { z } from 'zod'
-import { daybreakTierFromProgram } from './model-capabilities'
+import { daybreakTierFromProgram, type CyberAccessProgram } from './model-capabilities'
+import type { HostedModelSelection } from './hosted-model-selection'
+import type { ModelServiceTier } from './model-routing'
 import type { NativeWebSearchBackend } from './model-gateway/provider-config'
 
 /** Internal Coordinator / Bot request policy, independent of the frozen model and effort. */
@@ -13,6 +15,22 @@ export const subscriptionModelRequestPolicySchema = z.strictObject({
   apiKeyCyberAccessProgram: z.enum(['daybreak_blue', 'daybreak_red']).optional(),
 })
 export type SubscriptionModelRequestPolicy = z.infer<typeof subscriptionModelRequestPolicySchema>
+
+/** Freeze only the selected route's settings. Its current credential must still authorize them. */
+export function modelRequestPolicy(selection: HostedModelSelection, tier: ModelServiceTier | undefined, program?: CyberAccessProgram) {
+  const policy: SubscriptionModelRequestPolicy = {}
+  if (selection.type === 'api_key') {
+    if (tier === 'fast' || tier === 'ultrafast') policy.apiKeyServiceTier = tier
+    if (program) policy.apiKeyCyberAccessProgram = program
+  } else if (selection.route === 'codex_cpa') {
+    if (tier === 'fast' || tier === undefined) policy.codexServiceTier = 'priority'
+    if (tier === 'ultrafast') policy.codexServiceTier = tier
+    if (program) policy.codexCyberAccessProgram = program
+  } else if (selection.route === 'claude_cpa' && tier === 'fast') {
+    policy.claudeSpeed = tier
+  }
+  return Object.keys(policy).length ? policy : undefined
+}
 
 export interface SubscriptionCatalogueModel {
   id: string

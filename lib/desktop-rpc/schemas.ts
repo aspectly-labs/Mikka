@@ -109,8 +109,6 @@ export const desktopActionSchemas = {
   'agents.stopRun': s.oneId,
   'agents.resumeQuotaPausedRunOnApiKey': s.oneId,
   'agents.retryQuotaPausedRun': s.oneId,
-  'agents.resumeQuotaPausedRunOnCredits': s.tuple(s.uuid, s.text(128)),
-  'agents.resumeAllQuotaPausedOnCredits': s.tuple(s.text(128)),
   'agents.sendDeviceCommand': s.tuple(s.object({ deviceId: s.uuid, kind: z.enum(['redetect', 'restart', 'update']) })),
   'app-policy.getAppPolicy': s.inWorkspace,
   'app-policy.updateAppPolicy': s.tuple(s.setAppPolicyInput, s.workspace),
