@@ -51,6 +51,13 @@ function handoff() {
   return { directory, path, hint, input, body, runId, locator }
 }
 
+it.each([undefined, true, false, 'true', 1])('accepts only absent or enabled trusted bootstrap timing (%s)', value => {
+  const path = join(tempDir(), 'bootstrap.json')
+  writeFileSync(path, JSON.stringify({ ...config(), collectCliTiming: value }), { mode: 0o600 })
+  if (value === undefined || value === true) expect(consumeCloudBootstrap(path).collectCliTiming).toBe(value)
+  else expect(() => consumeCloudBootstrap(path)).toThrow()
+})
+
 it('consumes a private locator tied to the exact one-use bootstrap without persisting it', async () => {
   const f = handoff()
   const consumed = consumeCloudBootstrap(f.path)
