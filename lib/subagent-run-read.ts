@@ -4,10 +4,8 @@ import type { SubagentFacts } from './subagent-card'
 
 /**
  * Sub-agents as child runs (#2939, Figma "Chat+右栏" section 22). A child points at the run that dispatched it
- * (agent_runs."parentRunId"); the database keeps the edge to one owner and one Workspace, sets it once and refuses a
- * loop (drizzle/20261122125925_subagent_runs.sql). Its card needs only id, name, profile{icon,color}, model, status and
- * brief: name and mark come from the run's frozen Agent Profile, as every thread read draws them, the model from the
- * run itself, the brief from the line its dispatcher wrote. Multi-agent arbitration stays with #1729.
+ * (agent_runs."parentRunId"). Local admission checks the parent's owner and Workspace before inserting the child.
+ * Cards show the frozen Profile name, current icon and color, the run's model and status, and the dispatcher's brief.
  */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -43,36 +41,6 @@ export function subagentFacts(value: unknown): SubagentFacts {
     model: typeof model === 'string' && model.trim() ? model : null,
     brief: normalizeBrief(typeof brief === 'string' ? brief : null),
   }
-}
-
-export class SubagentLinkError extends Error {
-  constructor(readonly code: 'runNotFound' | 'subagentParentMismatch' | 'subagentParentFixed' | 'subagentParentCycle', options?: { cause?: unknown }) { super(code, options); this.name = 'SubagentLinkError' }
-}
-
-/**
- * Record that `childRunId` was dispatched by `parentRunId`, with the line it was handed. Both runs must be the owner's;
- * the trigger keeps them in one Workspace and refuses a second parent or a loop. Repeating the same link only updates
- * an empty brief, so a retried dispatch is safe.
- */
-export async function linkSubagentRun(q: RunChainQueryable, ownerId: string, input: { parentRunId: string; childRunId: string; brief?: string | null }): Promise<void> {
-  if (!UUID.test(input.parentRunId) || !UUID.test(input.childRunId)) throw new SubagentLinkError('runNotFound')
-  const brief = normalizeBrief(input.brief)
-  // The edge's rules (one owner, one Workspace, set once, never a loop) are checked here, then the write keeps the
-  // first parent: main's schema (#2936 thread lifecycle) has no trigger for them.
-  const { rows: [facts] } = await q.query(`WITH RECURSIVE up AS (
-      SELECT id, "parentRunId", 0 AS depth FROM agent_runs WHERE id=$2 AND "userId"=$3
-      UNION ALL SELECT r.id, r."parentRunId", up.depth + 1 FROM agent_runs r JOIN up ON r.id = up."parentRunId" WHERE up.depth < 64)
-    SELECT c."workspaceId" AS "childWorkspace", c."parentRunId" AS "childParent", p."workspaceId" AS "parentWorkspace",
-      EXISTS (SELECT 1 FROM up WHERE up.id=$1) AS cycle
-    FROM agent_runs c JOIN agent_runs p ON p.id=$2 AND p."userId"=$3 WHERE c.id=$1 AND c."userId"=$3`, [input.childRunId, input.parentRunId, ownerId])
-  if (!facts) throw new SubagentLinkError('runNotFound')
-  if (input.childRunId === input.parentRunId || !facts.childWorkspace || facts.childWorkspace !== facts.parentWorkspace) throw new SubagentLinkError('subagentParentMismatch')
-  if (facts.childParent && facts.childParent !== input.parentRunId) throw new SubagentLinkError('subagentParentFixed')
-  if (facts.cycle) throw new SubagentLinkError('subagentParentCycle')
-  const { rows } = await q.query(`UPDATE agent_runs c SET "parentRunId"=$2, "threadRelation"=coalesce(c."threadRelation", 'subagent'), brief=coalesce(c.brief, $4)
-      WHERE c.id=$1 AND c."userId"=$3 AND (c."parentRunId" IS NULL OR c."parentRunId"=$2)
-      RETURNING c.id`, [input.childRunId, input.parentRunId, ownerId, brief])
-  if (!rows.length) throw new SubagentLinkError('runNotFound')
 }
 
 /** A dispatch's own one-line brief, on a run of the owner's that has none yet (a Bot's chat dispatch has no parent run). */

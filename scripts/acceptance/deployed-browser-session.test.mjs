@@ -166,7 +166,7 @@ function completedReports() {
         concurrentReconciliationExcluded: false }, sessionClosed: true,
       futureScheduleConfirmedAbsent: true, futureScheduleEvidence: 'observed-once-definition-and-committed-operation' },
     mobileDaemon: { ...proof, ...teamProof, status: 'pass',
-      checks: truth(['deployment','sessionOwner','mobileHomeOwner','publishedActions','enrollment',
+      checks: truth(['deployment','sessionOwner','workspaceOwner','publishedActions','enrollment',
         'registration','deviceOwner','schedulingDisabled','heartbeat','finalDeployment']),
       cleanup: truth(['credentialRevoked','oldCredentialRejected','deviceRemoved',
         'originalDevicesPreserved','originalCredentialsPreserved','sessionClosed']), errors: [] },

@@ -42,11 +42,6 @@ export const metadataSchema = z.object({
 export type IssueMetadata = z.infer<typeof metadataSchema>
 export type IssuePullRequest = z.infer<typeof pullRequestSchema>
 
-/** A named member owns the task when assigned; otherwise its admitted delegate provides the human-facing work owner. */
-export function taskWorkOwner(metadata: Pick<IssueMetadata, 'assignee' | 'delegate'>) {
-  return metadata.assignee ?? metadata.delegate
-}
-
 export const githubPullRequestKey = (url: string) => url.toLowerCase().replace(/\/$/, '')
 
 /** Preserve old assignments without continuing to present an Agent as a person.

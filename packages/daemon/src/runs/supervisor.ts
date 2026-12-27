@@ -90,7 +90,7 @@ import type {
 } from "../adapters/types"
 import { runStageChunk, runStateChunk, type RunChunk, type RunStage } from "../chunks"
 import { buildChildEnv } from "../env"
-import { worktreeGitWritePaths } from "../agents/publish"
+import { assertRunWorktree } from "../agents/publish"
 import {
   HarnessNotSupportedError,
   InvalidIdError,
@@ -1671,8 +1671,8 @@ export class RunSupervisor {
       prompt = await materializeChatFiles(prompt, directory, download)
       if (followUp) followUp = await materializeChatFiles(followUp, directory, download)
     }
-    const options = { ...baseOptions, cwd: worktree, toolApproval, mailbox,
-      gitWritePaths: await worktreeGitWritePaths(repo.path, worktree, runId) }
+    await assertRunWorktree(repo.path, worktree, runId)
+    const options = { ...baseOptions, cwd: worktree, toolApproval, mailbox }
 
     const resuming =
       entry.sessionId !== null && adapter.capabilities.supportsResume

@@ -210,7 +210,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       const url = new URL(request.url)
       const resource = /^\/scim\/([^/]+)(?:\/(.*))?$/.exec(url.pathname)
       const governance = /^\/api\/workspaces\/([^/]+)\/governance(\/usage)?$/.exec(url.pathname)
-      const mobileDetail = /^\/api\/mobile\/tasks\/([^/]+)$/.exec(url.pathname)
+      const taskFiles = /^\/api\/tasks\/([^/]+)\/attachments$/.exec(url.pathname)
       const organizationIdentity = /^\/api\/organizations\/([^/]+)\/identity$/.exec(url.pathname)
       let response: Response
       if (resource) response = await scim(request, resource[1], resource[2]?.split('/') ?? [])
@@ -228,9 +228,9 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
           const context = { params: Promise.resolve({ organizationId: organizationIdentity[1] }) }
           return request.method === 'GET' ? route.GET(request, context) : route.POST(request, context)
         })
-      } else if (mobileDetail && request.method === 'GET') {
+      } else if (taskFiles && request.method === 'GET') {
         response = await withMobileRequest(request, async () =>
-          (await import('../../app/api/mobile/tasks/[id]/route')).GET(request, { params: Promise.resolve({ id: mobileDetail[1] }) }))
+          (await import('../../app/api/tasks/[taskId]/attachments/route')).GET(request, { params: Promise.resolve({ taskId: taskFiles[1] }) }))
       } else if (url.pathname === '/api/web/begin') response = await (await import('../../app/api/web/begin/route')).POST(request)
       else if (url.pathname === '/api/web/return') response = await (await import('../../app/api/web/return/route')).GET(request)
       else if (url.pathname === '/api/web/exchange') response = await (await import('../../app/api/web/exchange/route')).POST(request)
@@ -245,7 +245,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       else if (url.pathname === '/api/account/deletion') response = await (await import('../../app/api/account/deletion/route')).POST(request)
       else if (url.pathname === '/api/mobile/push-tokens') {
         const route = await import('../../app/api/mobile/push-tokens/route')
-        response = request.method === 'POST' ? await route.POST(request) : await route.DELETE(request)
+        response = await route.GET(request)
       }
       else response = await handler(request)
       outgoing.writeHead(response.status, { ...Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie')), 'set-cookie': response.headers.getSetCookie() })
@@ -449,7 +449,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     const botId = randomUUID(), tokens: string[] = [], receipts: string[] = [], sent: Push[][] = [], failures: unknown[] = []
     await pool.query('insert into bots(id,"ownerId","workspaceId",name) values($1,$2,$3,\'Enterprise phone fixture\')', [botId, userId, workspaceId])
     // Only external delivery and Workflow execution are intercepted. Native
-    // session authentication, token registration, tenant checks and receipts
+    // session authentication, installation ownership, tenant checks and receipts
     // all use the production handlers and real PostgreSQL rows.
     const receiptWorkflow = async () => { throw new Error('unexpected_fixture_workflow_execution') }
     const workflow = context.mock.module(new URL('../../workflows/phone-push-receipts/workflow.ts', import.meta.url).href,
@@ -501,11 +501,13 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     return {
       register: async (bearerToken: string, sessionId: string) => {
         const token = 'ExpoPushToken[' + randomUUID().replaceAll('-', '') + ']'; tokens.push(token)
-        const registered = await fetch(appOrigin + '/api/mobile/push-tokens', { method: 'POST',
-          headers: { authorization: 'Bearer ' + bearerToken, 'content-type': 'application/json' },
-          body: JSON.stringify({ token, platform: 'ios', deviceName: 'Isolated enterprise fixture' }) })
+        const binding = randomUUID()
+        await pool.query(`insert into mobile_push_tokens(id,"userId","sessionId",token,platform)
+          values($1,$2,$3,$4,'ios')`, [binding, userId, sessionId, token])
+        const registered = await fetch(appOrigin + '/api/mobile/push-tokens', { headers: { authorization: 'Bearer ' + bearerToken } })
         assert.equal(registered.status, 200)
-        assert.equal((await pool.query('select "sessionId" from mobile_push_tokens where token=$1 and "userId"=$2', [token, userId])).rows[0]?.sessionId, sessionId)
+        const { installations } = await registered.json()
+        assert.ok(installations.some((row: { id: string; currentSession: boolean }) => row.id === binding && row.currentSession))
         return token
       },
       push: async (task: { issueId: string; runId: string | null } | null = null) => {
@@ -1219,14 +1221,14 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     await pool.query('insert into enterprise_org_policy ("organizationId","enforceSso","allowMachineCredentials") values ($1,true,false)', [organizationId])
     await pool.query('insert into mikka_governance_approval_templates (id,"workspaceId",name,rules,"createdBy") values ($1,$2,\'Read only\',$3,$4)', [templateId, workspaceId, { approvalMode: 'read_only' }, userId])
     await pool.query('insert into session(id,token,"userId","expiresAt","createdAt","updatedAt") values($1,$2,$3,now()+interval \'1 hour\',now(),now())', [plainSessionId, plainToken, userId])
-    await pool.query('insert into mikka_workspaces (id,"userId",name,kind) values ($1,$2,\'Mobile Personal fixture\',\'personal\')', [personalWorkspaceId, userId])
+    await pool.query('insert into mikka_workspaces (id,"userId",name,kind) values ($1,$2,\'Personal task fixture\',\'personal\')', [personalWorkspaceId, userId])
     await pool.query('insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values ($1,$2,\'Directory user\',$3,\'admin\',\'active\')', [personalWorkspaceId, userId, email])
     for (const [id, taskWorkspaceId] of [[personalTaskId, personalWorkspaceId], [organizationTaskId, workspaceId]]) {
       await pool.query('insert into issues(id,"userId","workspaceId","ownershipState",title,content,status,priority) values($1,$2,$3,\'bound\',\'Mobile cookie fixture\',$4,\'todo\',\'normal\')',
         [id, userId, taskWorkspaceId, { type: 'doc' }])
     }
-    const detailCall = (token: string, issueId: string, extraHeaders: Record<string, string> = {}) => fetch(`${appOrigin}/api/mobile/tasks/${issueId}`, {
-      headers: { authorization: `Bearer ${token}`, 'x-mikka-locale': 'en', ...extraHeaders }, signal: AbortSignal.timeout(10_000),
+    const detailCall = (token: string, issueId: string, extraHeaders: Record<string, string> = {}) => fetch(`${appOrigin}/api/tasks/${issueId}/attachments`, {
+      headers: { authorization: `Bearer ${token}`, 'x-mikka-locale': 'en', 'x-mikka-workspace-id': issueId === personalTaskId ? personalWorkspaceId : workspaceId, ...extraHeaders }, signal: AbortSignal.timeout(10_000),
     })
     const call = (token: string, csv = false) => fetch(`${appOrigin}/api/workspaces/${workspaceId}/governance/usage${csv ? '?format=csv' : ''}`, {
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, signal: AbortSignal.timeout(10_000),
@@ -1259,10 +1261,9 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       assert.equal((await summaryCall(plainToken)).status, 403)
       assert.equal((await pool.query('select count(*) from workspace_computer_policies where "workspaceId"=$1', [workspaceId])).rows[0].count, '0')
       const personal = await detailCall(plainToken, personalTaskId)
-      assert.equal(personal.status, 200, 'the registered mobile detail route reads this plain session Personal task without a selection cookie')
+      assert.equal(personal.status, 200, 'the registered Task files route reads this plain session Personal task without a selection cookie')
       const personalBody = await personal.json()
-      assert.equal(personalBody.task.id, personalTaskId)
-      assert.deepEqual(personalBody.live, { workspaceId: personalWorkspaceId, factoryActivityVersion: 1 })
+      assert.deepEqual(personalBody, { files: [], canEdit: true })
       const workspaceCookie = `mikka-workspace=${workspaceId}`
       const cookiePersonal = await detailCall(plainToken, personalTaskId, { cookie: workspaceCookie })
       assert.equal(cookiePersonal.status, 200, 'an unrelated enforced-SSO Workspace cookie must not gate this Personal task')
@@ -1271,17 +1272,16 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       for (const extraHeaders of organizationHeaders) {
         const denied = await detailCall(plainToken, organizationTaskId, extraHeaders)
         assert.equal(denied.status, 404, 'the actual Task Organization still requires SSO assurance')
-        assert.deepEqual(await denied.json(), { error: 'issueNotFound' })
+        assert.deepEqual(await denied.json(), { error: 'notFound' })
       }
       const admitted = await detailCall(assuredToken, organizationTaskId, { cookie: workspaceCookie })
       assert.equal(admitted.status, 200)
       const admittedBody = await admitted.json()
-      assert.equal(admittedBody.task.id, organizationTaskId)
-      assert.deepEqual(admittedBody.live, { workspaceId, factoryActivityVersion: 1 })
+      assert.deepEqual(admittedBody, { files: [], canEdit: true })
       for (const selected of [workspaceId, 'not-a-workspace', randomUUID()]) {
         const denied = await detailCall(plainToken, personalTaskId, { cookie: workspaceCookie, 'x-mikka-workspace-id': selected })
         assert.equal(denied.status, 404, 'an explicit inaccessible or invalid Workspace never falls back to the Personal task')
-        assert.deepEqual(await denied.json(), { error: 'issueNotFound' })
+        assert.deepEqual(await denied.json(), { error: 'notFound' })
       }
       const explicitlyPersonal = await detailCall(plainToken, personalTaskId, { cookie: workspaceCookie, 'x-mikka-workspace-id': personalWorkspaceId })
       assert.equal(explicitlyPersonal.status, 200)
@@ -1325,8 +1325,8 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       headers: { cookie: await applicationCookie(token), origin: appOrigin, 'content-type': 'application/json' },
       ...(input === undefined ? {} : { body: JSON.stringify(input) }), signal: AbortSignal.timeout(10_000),
     })
-    const detailCall = (token: string, id: string) => fetch(`${appOrigin}/api/mobile/tasks/${id}`, {
-      headers: { authorization: `Bearer ${token}`, 'x-mikka-locale': 'en' }, signal: AbortSignal.timeout(10_000),
+    const detailCall = (token: string, id: string) => fetch(`${appOrigin}/api/tasks/${id}/attachments`, {
+      headers: { authorization: `Bearer ${token}`, 'x-mikka-locale': 'en', 'x-mikka-workspace-id': id === personalTaskId ? personalWorkspaceId : workspaceId }, signal: AbortSignal.timeout(10_000),
     })
     const successState = async () => (await pool.query(`with successful_events as (
       select id from mikka_organization_audit_events where "organizationId"=$1 and action='sso.policy_changed'
@@ -1359,11 +1359,11 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       assert.equal((await pool.query('select count(*)::int as count from session where id=any($1::text[]) and "expiresAt">now() and "enterpriseIdentityId" is null', [sessionIds])).rows[0].count, 4)
       await deniedIdentity(await identityCall(owner.token))
       const locked = await detailCall(owner.token, taskId)
-      assert.equal(locked.status, 404); assert.deepEqual(await locked.json(), { error: 'issueNotFound' })
+      assert.equal(locked.status, 404); assert.deepEqual(await locked.json(), { error: 'notFound' })
       const personal = await detailCall(owner.token, personalTaskId)
       assert.equal(personal.status, 200)
       const personalBody = await personal.json()
-      assert.equal(personalBody.task.id, personalTaskId); assert.deepEqual(personalBody.live, { workspaceId: personalWorkspaceId, factoryActivityVersion: 1 })
+      assert.deepEqual(personalBody, { files: [], canEdit: true })
       const before = await successState(), input = { action: 'break-glass', reason }
       for (const token of [nonOwner.token, oldOwner.token]) {
         await deniedIdentity(await identityCall(token, input))
@@ -1388,7 +1388,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       const task = await detailCall(owner.token, taskId)
       assert.equal(task.status, 200)
       const taskBody = await task.json()
-      assert.equal(taskBody.task.id, taskId); assert.deepEqual(taskBody.live, { workspaceId, factoryActivityVersion: 1 })
+      assert.deepEqual(taskBody, { files: [], canEdit: true })
       await deniedIdentity(await identityCall(otherOwnerSession.token))
       const unaffected = await detailCall(owner.token, personalTaskId)
       assert.equal(unaffected.status, 200); assert.deepEqual(await unaffected.json(), personalBody)
@@ -1396,7 +1396,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       assert.equal(expired.rowCount, 1)
       await deniedIdentity(await identityCall(owner.token))
       const denied = await detailCall(owner.token, taskId)
-      assert.equal(denied.status, 404); assert.deepEqual(await denied.json(), { error: 'issueNotFound' })
+      assert.equal(denied.status, 404); assert.deepEqual(await denied.json(), { error: 'notFound' })
       const stillPersonal = await detailCall(owner.token, personalTaskId)
       assert.equal(stillPersonal.status, 200); assert.deepEqual(await stillPersonal.json(), personalBody)
       assert.deepEqual(await successState(), grantedState, 'expired recovery access cannot mint another successful grant or audit')

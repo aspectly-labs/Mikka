@@ -1,7 +1,6 @@
 // The Claude Code, Codex and Cursor adapters driven end to end through the
 // daemon, against fake CLIs that speak each real protocol (stream-json,
-// `codex app-server` JSON-RPC, ACP) and call Mikka's MCP hand-in tool. The
-// sandbox is off here; `agents.test.ts` and `real-agents.test.ts` cover it.
+// `codex app-server` JSON-RPC, ACP) and call Mikka's MCP hand-in tool.
 import { chmodSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
@@ -9,7 +8,6 @@ import { isTerminalRunState, type Harness } from "@mikka/protocol"
 import { execa } from "execa"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { NoSandbox } from "../src/agents/sandbox"
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import type { RunChunk } from "../src/chunks"
 import { Daemon } from "../src/main"
@@ -53,7 +51,6 @@ async function boot(server: MemoryServer, dataDir: string) {
       installed: true,
       version: "fake",
     })),
-    agentSandbox: new NoSandbox(),
     harnessBinaries: BINARIES,
   }).start()
   daemons.push(daemon)

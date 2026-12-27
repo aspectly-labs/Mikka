@@ -1,3 +1,4 @@
+import { checkProfileUnderRunLock } from './helpers/claim-profile'
 import { observePoolCommits } from '../lib/db/commit-effects'
 import { builtinGateway } from '../lib/builtin-gateway/runtime'
 import { factoryResourceWorkspace } from './helpers/factory-resource-boundary'
@@ -328,7 +329,7 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
       const source = await pool.query('SELECT "connectionId" FROM byos_bindings WHERE id=$1', [run.agentDefinition.subscription.bindingId])
       assert.equal(source.rows[0].connectionId, connection)
       if (profileId) assert.match(run.agentDefinition.instructions, /Keep this frozen responsibility/)
-      await (await import('../lib/factory/profile-admission')).assertRunProfileClaim(pool, run.id)
+      await checkProfileUnderRunLock(pool, run.id)
     }
     const cloudRuns = (await pool.query(`SELECT r.status,m.state FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1`, [who.id])).rows
     assert.deepEqual(cloudRuns, [{ status: 'failed', state: 'ended' }], 'startup recovery records an infrastructure failure before local admission')

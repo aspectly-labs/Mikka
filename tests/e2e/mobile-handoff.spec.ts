@@ -19,7 +19,7 @@ test('native session hands off through a real browser confirmation without silen
     expect(typeof token).toBe('string')
     await recordAuthenticationSecrets([token])
     const target = new URL(app('/api/mobile/open'), baseURL)
-    target.search = new URLSearchParams({ token, to: '/?section=coordinator' }).toString()
+    target.search = new URLSearchParams({ token, to: '/?settings=account' }).toString()
     // evaluate arguments are private, unlike Playwright's rendered goto(URL) title.
     await browserPage.evaluate(url => { window.location.assign(url) }, target.href)
     await expect(browserPage.getByRole('heading', { name: '登录 Mikka', exact: true })).toBeVisible()
@@ -29,7 +29,7 @@ test('native session hands off through a real browser confirmation without silen
     const rejected = await browserPage.request.post(app('/api/mobile/open'), { headers: { origin: 'https://foreign.example' }, form: { csrf: 'untrusted' } })
     expect(rejected.status()).toBe(403)
     await browserPage.getByRole('button', { name: '使用此账号继续', exact: true }).click()
-    await expect(browserPage).toHaveURL(url => url.pathname === app('/') && url.searchParams.get('section') === 'coordinator')
+    await expect(browserPage).toHaveURL(url => url.pathname === app('/') && url.searchParams.get('settings') === 'account')
     const confirmed = await (await browserPage.request.get(app('/api/auth/get-session'))).json()
     expect(confirmed.user.id === nativeSession.user.id).toBe(true)
     await captureAuthenticationCookies(browserContext)

@@ -45,10 +45,6 @@ export const IPC = {
   sshAutoLocal: "mikka:ssh:auto-local",
   deviceStatus: "mikka:device:status",
   devicePickRepo: "mikka:device:pick-repo",
-  deviceRepoEditors: "mikka:device:repo-editors",
-  deviceOpenRepoEditor: "mikka:device:open-repo-editor",
-  deviceRevealRepo: "mikka:device:reveal-repo",
-  deviceOpenRepoTerminal: "mikka:device:open-repo-terminal",
   deviceAgentLogins: "mikka:device:agent-logins",
   /** main -> renderer push of AuthState. */
   authChanged: "mikka:auth:changed",

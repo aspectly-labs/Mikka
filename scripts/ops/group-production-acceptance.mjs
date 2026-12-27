@@ -1,3 +1,4 @@
+import { RPC_HEADERS, rpcBody, rpcResult } from '../acceptance/rpc-actions.mjs'
 import assert from 'node:assert/strict'
 import { DECISION_MODEL } from '../../lib/coordinator/decision.ts'
 import { randomUUID } from 'node:crypto'
@@ -29,7 +30,7 @@ export async function runGroupProductionAcceptance({ env = process.env, fetchImp
   const decisionObservations = new Map()
   async function request(path, body, method = body ? 'POST' : 'GET') {
     const response = await fetchImpl(new URL(`/mikka${path}`, origin), { method, redirect: 'error', signal: AbortSignal.timeout(30000),
-      headers: { origin: origin.origin, 'cache-control': 'no-store', ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+      headers: { origin: origin.origin, 'cache-control': 'no-store', ...(cookie ? { cookie } : {}), ...(path === '/api/rpc' ? RPC_HEADERS : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}) })
     const data = await response.json().catch(() => null)
     return { response, data }
@@ -39,6 +40,11 @@ export async function runGroupProductionAcceptance({ env = process.env, fetchImp
     const result = await request(path, body, method)
     check(result.response.ok, `acceptance_http_${result.response.status}`)
     return result.data
+  }
+  async function model(action, args) {
+    const { result, failure } = rpcResult(await json('/api/rpc', rpcBody(action, args)))
+    check(!failure && result && !result.error, 'acceptance_model_refused')
+    return result
   }
   async function version() {
     const data = await json('/api/version')
@@ -81,7 +87,7 @@ export async function runGroupProductionAcceptance({ env = process.env, fetchImp
     await version()
     // This guard runs before every prompt, even after the initial selection.
     for (const bot of report.bots) {
-      const menu = await json(`/api/mobile/model?bot=${bot.id}`)
+      const menu = await model('execution-settings.getBotModelMenu', [bot.id])
       check(menu?.current?.available === true && menu.current.modelId === bot.modelId, 'acceptance_model_changed')
       assertFlashTestModel(menu.current.modelId)
     }
@@ -230,7 +236,7 @@ export async function runGroupProductionAcceptance({ env = process.env, fetchImp
       await json(`/api/bots/${bot.id}`, { publicRole }, 'PATCH')
       const profile = await json(`/api/bots/${bot.id}`)
       check(profile?.publicRole === publicRole, 'acceptance_public_role_not_persisted')
-      const menu = await json(`/api/mobile/model?bot=${bot.id}`)
+      const menu = await model('execution-settings.getBotModelMenu', [bot.id])
       // Discover only the normal owner's already-authorized native options.
       // This does not select or invoke a subscription during Flash acceptance.
       report.subscriptionOptions ??= (menu?.groups ?? []).filter(group => group.kind === 'subscription')
@@ -239,7 +245,7 @@ export async function runGroupProductionAcceptance({ env = process.env, fetchImp
       const option = choices.find(item => { try { assertFlashTestModel(item.modelId); return item.provider === 'deepseek' } catch { return false } })
       check(Boolean(option), 'acceptance_flash_model_unavailable')
       assertFlashTestModel(option.modelId)
-      const selected = await json('/api/mobile/model', { bot: bot.id, id: option.id }, 'PUT')
+      const selected = await model('execution-settings.chooseBotModel', [bot.id, option.id])
       check(selected?.current?.modelId === option.modelId && selected.current.available === true, 'acceptance_model_not_selected')
       fixture.modelId = option.modelId
     }

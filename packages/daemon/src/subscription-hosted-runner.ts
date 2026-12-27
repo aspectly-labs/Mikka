@@ -16,7 +16,6 @@ import { CodexAdapter } from './adapters/codex'
 import type { AgentSession, StartOptions } from './adapters/types'
 import { runPaths } from './agents/run-context'
 import type { spawnCli } from './agents/child'
-import type { AgentSandbox } from './agents/sandbox'
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
 import { requireRunToolApproval } from './agents/tool-approval'
 import { prepareMachineGitHub } from './agents/machine-github'
@@ -37,8 +36,6 @@ const computerProxy = fileURLToPath(new URL('./computer/proxy.mjs', import.meta.
 type Detail = UserErrorDetail<'subscription_hosted_runtime_unavailable'>
 const unavailable = (detail: Detail, cause?: unknown) => cause instanceof ClaudeInitializationError
   ? new Error(cause.code, { cause }) : new CodedError('subscription_hosted_runtime_unavailable', { detail, cause })
-
-const directSpawnOnly: AgentSandbox = { kind: 'none', async wrap() { throw unavailable('host_unsupported') } }
 
 /** Verification owns the same task directory as its CLI. Its entire process
  * group must stop on cancellation, timeout or a shell leader's early exit. */
@@ -236,7 +233,7 @@ export async function createHostedBotRunner(host: {
           else stop.addEventListener('abort', () => { void stopGroup(child) }, { once: true })
           return child
         }
-        const codexSpawn: typeof spawnCli = async (_sandbox, argv, input) => {
+        const codexSpawn: typeof spawnCli = async (argv, input) => {
           const child = spawnHosted({ command: argv[0], args: argv.slice(1), cwd: input.cwd,
             env: input.env, signal: lifetime.signal }) as ReturnType<typeof spawn>
           child.stderr?.resume()
@@ -248,7 +245,7 @@ export async function createHostedBotRunner(host: {
             stderrTail: () => '', kill: async () => { await stopGroup(child); await close() } }
         }
         const adapter = kind === 'codex'
-          ? new CodexAdapter({ stateDir: host.stateDir, binary: binaries.codex, sandbox: directSpawnOnly,
+          ? new CodexAdapter({ stateDir: host.stateDir, binary: binaries.codex,
             spawnCli: codexSpawn, cliTiming, computerMcp,
           })
           : new ClaudeAdapter({ stateDir: host.stateDir, binary: binaries.claude_code,

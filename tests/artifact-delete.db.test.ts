@@ -1,4 +1,4 @@
-// DELETE /api/mobile/artifacts/<id> (资料库, R-51) against a real PostgreSQL:
+// DELETE /api/artifacts/<id> (资料库, R-51) against a real PostgreSQL:
 // the owner deletes their own artifact with its versions, share links and stored
 // files; someone else's, one outside a workspace token's workspace, and one
 // already deleted are all 404 and nothing changes.
@@ -16,11 +16,11 @@ mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () 
 const removed: string[] = []
 let failRemoval = false
 let holdRemoval: ((signal: AbortSignal) => Promise<void>) | undefined
-mock.module(new URL('../lib/mobile-api.ts', import.meta.url).href, { namedExports: {
-  mobileUser: async () => caller ? { ...caller, name: 'Artifact fixture', email: `${caller.id}@example.invalid`, image: null, [enterprisePrincipal]: { kind: 'session', sessionId: 'artifact-delete-fixture' } } : null,
-  writeAllowed: () => true,
-  unauthorized: () => Response.json({ error: 'authRequired' }, { status: 401 }),
-  forbiddenOrigin: () => Response.json({ error: 'originNotAllowed' }, { status: 403 }),
+mock.module('@/lib/api-auth', { namedExports: {
+  auth: { api: { getSession: async () => caller ? {
+    user: { ...caller, name: 'Artifact fixture', email: `${caller.id}@example.invalid`, image: null, [enterprisePrincipal]: { kind: 'session', sessionId: 'artifact-delete-fixture' } },
+    session: { id: 'artifact-delete-fixture' },
+  } : null } },
 } })
 mock.module(new URL('../lib/artifacts/storage.ts', import.meta.url).href, { namedExports: {
   deleteArtifactObject: async (key: string, signal: AbortSignal) => {
@@ -35,7 +35,7 @@ mock.module('@/lib/intl/i18n-server', { namedExports: { getLocale: async () => '
 test('only the owner deletes an artifact; anything else is 404', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 2 })
-  const { DELETE } = await import('../app/api/mobile/artifacts/[id]/route')
+  const { DELETE } = await import('../app/api/artifacts/[artifactId]/route')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
   const { pool: appPool } = await import('../lib/db')
   const { workspacePool } = await import('../lib/workspace-db')
@@ -63,7 +63,10 @@ test('only the owner deletes an artifact; anything else is 404', { skip: !dbUrl 
     await pool.query('INSERT INTO artifact_shares (id,"artifactId","createdBy","tokenHash") VALUES ($1,$2,$3,$4)', [randomUUID(), id, userId, randomUUID()])
     return id
   }
-  const send = (id: string) => DELETE(new Request(`http://localhost/api/mobile/artifacts/${id}`, { method: 'DELETE' }), { params: Promise.resolve({ id }) })
+  const send = (artifactId: string, origin = 'http://localhost') => DELETE(
+    new Request(`http://localhost/api/artifacts/${artifactId}`, { method: 'DELETE', headers: { origin } }),
+    { params: Promise.resolve({ artifactId }) },
+  )
   const rows = async (id: string) => (await pool.query(`SELECT (SELECT count(*)::int FROM artifacts WHERE id=$1) AS artifacts,
     (SELECT count(*)::int FROM artifact_versions WHERE "artifactId"=$1) AS versions, (SELECT count(*)::int FROM artifact_shares WHERE "artifactId"=$1) AS shares`, [id])).rows[0]
 
@@ -74,7 +77,11 @@ test('only the owner deletes an artifact; anything else is 404', { skip: !dbUrl 
 
   await t.test('the owner deletes it with its versions, share links and stored file; again is 404', async () => {
     const id = await artifact(owner, home.id)
+    assert.equal((await send(id)).status, 401)
     caller = { id: owner }
+    assert.equal((await send(id, 'https://foreign.test')).status, 403)
+    assert.equal((await send(id, 'mikka://')).status, 403)
+    assert.deepEqual(await rows(id), { artifacts: 1, versions: 2, shares: 1 })
     const response = await send(id)
     assert.equal(response.status, 204)
     assert.deepEqual(await rows(id), { artifacts: 0, versions: 0, shares: 0 })
