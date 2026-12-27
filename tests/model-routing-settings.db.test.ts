@@ -20,7 +20,7 @@ test('the retired routing column is stored per owner and workspace, never expand
   const scope = { ownerId, workspaceId: first.id }
   const connectionId = randomUUID(), keyId = randomUUID()
   const source = { kind: 'subscription' as const, connectionId }
-  const candidates: (OrderCandidate & { provider: string })[] = ['reported-opus', 'reported-light', 'reported-standard']
+  const candidates: (OrderCandidate & { provider: string })[] = ['reported-standard', 'reported-light', 'reported-opus']
     .map(model => ({ harness: 'claude_code', model, name: model, source, provider: 'claude' }))
   candidates.push({ harness: 'claude_code', model: 'reported-other-key', name: 'reported-other-key', source: { kind: 'api_key', keyId }, provider: 'custom' })
   t.after(async () => {
@@ -37,7 +37,7 @@ test('the retired routing column is stored per owner and workspace, never expand
   assert.equal(initial.autoModelRouting, true)
   assert.equal(initial.customized, false)
   // Decision 2026-11-15-1630: the default list is each Agent's default model only.
-  assert.deepEqual(initial.entries.map(entry => entry.model), ['reported-opus'])
+  assert.deepEqual(initial.entries.map(entry => entry.model), ['reported-standard'])
   assert.equal((await pool.query('SELECT count(*)::int AS n FROM model_order_settings WHERE "ownerId"=$1', [ownerId])).rows[0].n, 0)
   assert.equal((await orderView(pool, { ownerId: otherId, workspaceId: first.id })).autoModelRouting, true)
 
@@ -54,9 +54,12 @@ test('the retired routing column is stored per owner and workspace, never expand
 
   const catalogue = ['claude-opus-5', 'claude-sonnet-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-fable-5-1']
     .map(model => ({ harness: 'claude_code' as const, model, name: model, source, provider: 'claude' }))
-  assert.deepEqual((await readOrder(pool, scope, catalogue)).entries.map(entry => entry.model), ['claude-opus-5-5'])
-  const futureCatalogue = [...catalogue, { ...catalogue[0], model: 'claude-opus-6', name: 'claude-opus-6' }]
-  assert.deepEqual((await readOrder(pool, scope, futureCatalogue)).entries.map(entry => entry.model), ['claude-opus-6'])
+  const defaults = async (reported: typeof catalogue) => (await readOrder(pool, scope, reported)).entries.map(entry => entry.model)
+  assert.deepEqual(await defaults(catalogue), ['claude-opus-5-5'])
+  const release = { ...catalogue[0], model: 'claude-opus-6', name: 'claude-opus-6' }
+  const futureCatalogue = [...catalogue, release]
+  assert.deepEqual(await defaults(futureCatalogue), ['claude-sonnet-5-5'], 'after older releases drop out, the first eligible offer wins')
+  assert.deepEqual(await defaults([release, ...catalogue]), [release.model], 'the same offers follow a changed server order')
   assert.equal(catalogue.length, 6, 'the complete manual catalogue is untouched')
 
   const entryId = randomUUID()
