@@ -5,13 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 
 const source = (path: string) => readFile(new URL(path, import.meta.url), 'utf8')
-test('claim route: the blockQuestionRetry (questions/retry.ts) end fires afterRunEnded before the 409', async () => {
-  const route = await source('../app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts')
-  const line = route.split('\n').find((l) => l.includes('blockQuestionRetry('))
-  assert.ok(line && /blockQuestionRetry\([^)]*\) && \(await afterRunEnded\(caller\.userId, runId\), true\)\) return/.test(line), 'retry block must call afterRunEnded')
-  assert.ok((route.match(/await afterRunEnded\(/g) ?? []).length >= 3, 'every claim-side failure end fires afterRunEnded')
-})
-
+// Claim-side failures are exercised through POST in tests/claim-response.test.ts.
 test('lease expiry and device-lost retry both fire afterRunEnded', async () => {
   const leases = await source('./run-leases.ts')
   const recovery = await source('./run-leases-recovery.ts')
