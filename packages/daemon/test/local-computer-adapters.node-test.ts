@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path'
 import { ClaudeAdapter } from '../src/adapters/claude'
 import { CodexAdapter } from '../src/adapters/codex'
 import { CursorAdapter } from '../src/adapters/cursor'
-import { NoSandbox } from '../src/agents/sandbox'
+import { spawnCli } from '../src/agents/child'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { buildChildEnv } from '../src/env'
 import { createLogger } from '../src/log'
@@ -23,8 +23,8 @@ for (const kind of ['claude_code', 'codex', 'cursor'] as const) test(`${kind} re
   const adapter = kind === 'claude_code'
     ? new ClaudeAdapter({ ...common, binary: resolve('test/fakes/fake-claude.mjs') })
     : kind === 'codex'
-      ? new CodexAdapter({ ...common, binary: resolve('test/fakes/fake-codex.mjs'), sandbox: new NoSandbox() })
-      : new CursorAdapter({ ...common, binary: resolve('test/fakes/fake-acp.mjs'), sandbox: new NoSandbox() })
+      ? new CodexAdapter({ ...common, binary: resolve('test/fakes/fake-codex.mjs'), spawnCli })
+      : new CursorAdapter({ ...common, binary: resolve('test/fakes/fake-acp.mjs') })
   for (const runId of ['allowed', 'denied']) {
     // This fixture only inspects configuration; no tool operation is granted.
     const toolApproval = new ToolApprovalGate(runId, {

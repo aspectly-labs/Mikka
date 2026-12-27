@@ -45,17 +45,16 @@ export async function runNativeCliThroughGateway({ provider, directory, service,
     const cwd = join(directory, 'native-cli-' + provider)
     await mkdir(cwd)
     await exec('git', ['init', '-q', cwd])
-    const [{ createLocalAdapters }, { ToolApprovalGate }, { NoSandbox }, { createLogger }, { buildChildEnv }] = await Promise.all([
+    const [{ createLocalAdapters }, { ToolApprovalGate }, { createLogger }, { buildChildEnv }] = await Promise.all([
       import('@mikka/daemon/local-adapters'),
       import('@mikka/daemon/tool-approval'),
-      import('@mikka/daemon/sandbox'),
       import('@mikka/daemon/log'),
       import('@mikka/daemon/env'),
     ])
     const stateDir = join(cwd, 'daemon')
     const harness = provider === 'claude' ? 'claude_code' : 'codex'
     const { startSubscription } = createLocalAdapters({
-      stateDir, store: { root: join(cwd, 'harness') }, sandbox: new NoSandbox(), binaries: { [harness]: path },
+      stateDir, store: { root: join(cwd, 'harness') }, binaries: { [harness]: path },
     })
     const protocol = provider === 'claude' ? 'anthropic' : 'openai'
     const assignment = {

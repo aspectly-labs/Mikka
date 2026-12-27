@@ -133,14 +133,13 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     const {registrationLogin} = await import('@mikka/daemon/login')
     const {HttpServerLink} = await import('@mikka/daemon/http-link')
     const {startDaemon} = await import('@mikka/daemon')
-    const {NoSandbox} = await import('@mikka/daemon/sandbox')
     const grant = await owner.request('devices/enrollment','POST')
     assert.equal(grant.status,200)
     const credential = await registrationLogin({serverUrl:origin+'/mikka',token:(await grant.json()).token})
     const dataDir = join(root,'daemon')
     daemon = await startDaemon({dataDir,flavor:'dev',link:new HttpServerLink(origin+'/mikka'),credential,
       harnesses:[{harness:'codex',installed:true,toolApproval:true,version:'fixture'}],
-      harnessBinaries:{codex:resolve('packages/daemon/test/fakes/fake-codex.mjs')}, agentSandbox:new NoSandbox(),
+      harnessBinaries:{codex:resolve('packages/daemon/test/fakes/fake-codex.mjs')},
       modelProbe:false, quotaSource:null, retainResources:true})
     await daemon.syncWithServer()
     const {deviceId,server:state} = daemon.status()

@@ -21,11 +21,7 @@ import { fixedCheckSnapshot } from "./check"
 import type { RunJournal } from "./journal"
 
 export interface PublicationDeps {
-  /**
-   * Runs a hand-in's verify command. The daemon passes a sandboxed one
-   * (`agents/verify.ts`); omitted, the command runs unsandboxed with the
-   * clean env, which is only for the mock harness and tests.
-   */
+  /** The host supplies its verifier. Mock-only daemons use the clean execa path. */
   verify?: (run: {
     runId: string
     worktree: string
@@ -33,7 +29,7 @@ export interface PublicationDeps {
     command: string
     timeoutMs: number
     signal: AbortSignal
-    /** A read-only check: verify may not write the worktree (ADR 0046). */
+    /** A read-only check cannot publish changes. */
     readOnly: boolean
     githubEnvironment?: Record<string, string>
   }) => Promise<VerifyResult>
