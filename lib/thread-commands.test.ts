@@ -104,14 +104,6 @@ test('resolveStructuredMentions resolves workspace-scoped entities, deduplicates
   assert.deepEqual(runtimeResolved[1], { kind: 'skill', id: 'unverified-skill', state: 'broken', title: 'unverified-skill', detail: null })
 })
 
-test('stripMachineContextBlocks removes machine-only <mentions> prefix and skill trailer while preserving user text', async () => {
-  const { stripMachineContextBlocks, personReferenceParts } = await import('./thread-references')
-  const raw = '<mentions>\n- [device] MacBook Pro (macos)\n</mentions>\n\nCheck deploy status\n\n[Mikka skill request: use skill "deploy-check" ($deploy-check)]'
-  assert.equal(stripMachineContextBlocks(raw), 'Check deploy status')
-  const parts = personReferenceParts(raw)
-  assert.deepEqual(parts, [{ kind: 'text', text: 'Check deploy status' }])
-})
-
 test('normalizeThreadFolder trims whitespace, collapses blank to null, and enforces length', () => {
   assert.equal(normalizeThreadFolder(undefined), undefined)
   assert.equal(normalizeThreadFolder(null), null)

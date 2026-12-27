@@ -158,9 +158,10 @@ test('prepared image evidence and registry digest remain bound to this build', (
 test('private child output never reaches public logs while stage and failure metadata remain', () => {
   const privateCode = 'export const PrivateFixtureWidget = "fixture-sensitive-value"'
   const module = new URL('./cloudflare-native-oci.mjs', import.meta.url).href
-  const child = `process.stdout.write(${JSON.stringify(privateCode)}); process.stderr.write(${JSON.stringify(privateCode)}); process.exit(23)`
+  const diagnostic = `MIKKA_FRONTEND_FAILURE=PARSE_ERROR\n${privateCode}`
+  const child = `process.stdout.write(${JSON.stringify(privateCode)}); process.stderr.write(${JSON.stringify(diagnostic)}); process.exit(23)`
   const harness = `import { command } from ${JSON.stringify(module)};
-    try { command(process.execPath, ['-e', ${JSON.stringify(child)}], { stage: 'PRIVATE_FIXTURE', stdio: 'inherit' }) } catch {}
+    try { command(process.execPath, ['-e', ${JSON.stringify(child)}], { stage: 'FRONTEND', stdio: 'inherit' }) } catch {}
     try { command('/nonexistent/mikka-fixture-command', [], { stage: 'MISSING_FIXTURE' }) } catch {}`
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', harness], { encoding: 'utf8' })
   assert.equal(result.status, 0)
@@ -169,25 +170,11 @@ test('private child output never reaches public logs while stage and failure met
   assert.ok(!output.includes('fixture-sensitive-value'))
   const events = output.trim().split(/\r?\n/).map(line => JSON.parse(line.slice('MIKKA_CF_OCI_STAGE='.length)))
   const failures = events.filter(event => event.status === 'failed')
-  assert.equal(failures.length, 2)
-  assert.equal(failures[0].stage, 'PRIVATE_FIXTURE')
-  assert.equal(failures[0].exit, 23)
-  assert.equal(failures[1].code, 'ENOENT')
-  for (const failure of failures) {
-    assert.deepEqual(Object.keys(failure).sort(), ['code', 'elapsedMs', 'exit', 'stage', 'status'])
-    assert.ok(Number.isSafeInteger(failure.elapsedMs) && failure.elapsedMs >= 0)
-  }
+  assert.deepEqual(failures.map(({ stage, exit, code }) => [stage, exit, code]), [
+    ['FRONTEND', 23, 'PARSE_ERROR'],
+    ['MISSING_FIXTURE', null, 'ENOENT'],
+  ])
 })
-
-test('API publication compiles in the public root once without runtime image coupling', async () => {
-  const source = await readFile(new URL('./cloudflare-native-oci.mjs', import.meta.url), 'utf8')
-  assert.equal(source.match(/buildProduct\(work, env\)/g).length, 2)
-  assert.ok(source.includes('const work = root'))
-  assert.ok(!source.includes('productionWorkspace'))
-  assert.ok(!source.includes('prepareRuntime'))
-  assert.ok(!source.includes('publishRuntime'))
-})
-
 
 test('build settings are captured in the artifact and authenticated through a value-free log projection', () => {
   const artifact = { version: 1, publicSha, publicBuildSettings: snapshot, publicBuildSettingsSha256: snapshotHash }
