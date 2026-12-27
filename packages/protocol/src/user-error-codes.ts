@@ -4,7 +4,7 @@
 // detail has a line in messages/zh-CN.json and messages/en.json under
 // `RunErrors.<code>.default` and `RunErrors.<code>.<detail>`;
 // scripts/error-cause-policy.mjs fails CI otherwise. Subscription refusal
-// codes (lib/subscription-refusal.ts) keep their own Coordinator copy.
+// codes (lib/primitives/error-input.ts) keep their own Coordinator copy.
 //
 // No imports: the CI guard loads this file directly with Node.
 export const USER_ERROR_CODES = {
