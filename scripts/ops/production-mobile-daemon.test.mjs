@@ -122,13 +122,6 @@ function fixture(options = {}) {
           workspace: selected ? { id: TEAM_WORKSPACE, kind: 'team' } : { id: WORKSPACE, kind: 'personal' },
           members: selected ? members(TEAM_WORKSPACE) : [] })
       }
-      if (path.endsWith('/api/mobile/home')) return response({
-        user: { id: options.foreignMobile ? id(90) : OWNER, email: ENV.SMOKE_OWNER_EMAIL },
-        workspace: selectedTeam(headers) && !options.wrongMobileWorkspace
-          ? { id: TEAM_WORKSPACE, kind: 'team' } : { id: WORKSPACE, kind: 'personal' },
-        workspaces: choices, bots: [], threads: { running: 0, waiting: 0 },
-        live: { ownerId: OWNER, workspaceId: null },
-      })
       if (path.endsWith('/api/desktop/discovery')) {
         assert.equal(options.core, true); assert.equal(method, 'GET')
         return response({ version: ENV.GITHUB_SHA, edition: 'cloud', basePath: '/mikka', desktopProtocol: { min: 0, max: 1 },
@@ -184,8 +177,10 @@ function fixture(options = {}) {
             200, options.dropSwitchCookie ? undefined : { 'set-cookie': 'mikka-workspace=' + TEAM_WORKSPACE + '; Path=/; Secure; HttpOnly; SameSite=Lax' })
         }
         if (body.action === 'desktop.bootstrap') {
-          assert.equal(options.core, true); assert.deepEqual(args, [TEAM_WORKSPACE])
-          result = { user: { id: OWNER }, cacheWorkspace: { workspaceId: TEAM_WORKSPACE, role: 'member' }, edition: 'cloud',
+          assert.deepEqual(args, [TEAM_WORKSPACE])
+          assert.ok(selectedTeam(headers))
+          result = { user: { id: options.foreignOwner ? id(90) : OWNER },
+            cacheWorkspace: { workspaceId: options.wrongWorkspace ? WORKSPACE : TEAM_WORKSPACE, role: 'member' }, edition: 'cloud',
             emailEnabled: true, features: { cloudComputer: options.cloudComputer ?? true, flags: { 'mikka-computer-billing': false, 'mikka-computer-tab-off': false } } }
         } else if (body.action === 'agents.pollDevices') result = { devices: devices(), live: { ownerId: OWNER, workspaceId: WORKSPACE } }
         else if (body.action === 'agents.setDeviceEnabled') {
@@ -312,7 +307,7 @@ test('real source HTTP client proves mobile owner, enroll, disabled heartbeat, r
   const f = fixture()
   const report = await f.run()
   assert.equal(report.status, 'pass', JSON.stringify(report))
-  assert.equal(report.checks.mobileHomeOwner, true)
+  assert.equal(report.checks.workspaceOwner, true)
   assert.equal(report.teamWorkspaceConfirmed, true)
   assert.equal(report.teamWorkspaceHash, createHash('sha256').update('team-workspace\0' + TEAM_WORKSPACE).digest('hex'))
   assert.equal(report.teamAdminMembershipVerified, true)
@@ -321,7 +316,7 @@ test('real source HTTP client proves mobile owner, enroll, disabled heartbeat, r
   assert.deepEqual(f.requests.filter(row => row.path.endsWith('/api/workspace')).map(row => [row.method, row.search]),
     [['GET', ''], ['GET', '?workspace=' + SECOND_TEAM], ['GET', '?workspace=' + TEAM_WORKSPACE], ['GET', '']])
   const switchedAt = f.requests.findIndex(row => row.action === 'workspace.switchWorkspace')
-  assert.ok(switchedAt > 0 && switchedAt < f.requests.findIndex(row => row.path.endsWith('/api/mobile/home')))
+  assert.ok(switchedAt > 0 && switchedAt < f.requests.findIndex(row => row.action === 'desktop.bootstrap'))
   assert.equal(f.requests.filter(row => row.action === 'workspace.switchWorkspace').length, 1)
   assert.equal(report.checks.heartbeat, true)
   assert.equal(report.client.version, '0.0.1')
@@ -465,15 +460,15 @@ test('an old truncated page or an invalid cursor cannot authorize resource creat
   }
 })
 
-test('wrong ops context and wrong mobile owner cannot create production resources', async () => {
+test('wrong ops context and wrong workspace owner cannot create production resources', async () => {
   const blocked = fixture()
   const first = await blocked.run({ env: { ...ENV, GITHUB_REF: 'refs/heads/main' } })
   assert.equal(first.status, 'fail')
   assert.equal(blocked.requests.length, 0)
-  const wrong = fixture({ foreignMobile: true })
+  const wrong = fixture({ foreignOwner: true })
   const second = await wrong.run()
   assert.equal(second.status, 'fail')
-  assert.equal(second.checks.mobileHomeOwner, false)
+  assert.equal(second.checks.workspaceOwner, false)
   assert.equal(wrong.requests.some(row => row.path.includes('/devices/enroll')), false)
   assert.equal(second.cleanup.sessionClosed, true)
   noSensitiveReport(second)
@@ -665,14 +660,14 @@ test('mobile refuses missing or ambiguous admin-bound teams before resource crea
     assert.equal(report.teamAdminMembershipVerified, false)
     assert.equal(report.resources.enrollmentAttempts, 0)
     assert.equal(f.requests.some(row => row.action === 'workspace.switchWorkspace'), false)
-    assert.equal(f.requests.some(row => row.path.endsWith('/api/mobile/home')), false)
+    assert.equal(f.requests.some(row => row.action === 'desktop.bootstrap'), false)
     assert.equal(report.cleanup.sessionClosed, true)
     noSensitiveReport(report)
   }
 })
 
-test('mobile requires the switched cookie readback and the actual home to identify the selected team', async () => {
-  for (const options of [{ dropSwitchCookie: true }, { wrongMobileWorkspace: true }]) {
+test('daemon proof verifies the switched cookie and the desktop bootstrap against the selected team', async () => {
+  for (const options of [{ dropSwitchCookie: true }, { wrongWorkspace: true }]) {
     const f = fixture(options), report = await f.run()
     assert.equal(report.status, 'fail')
     assert.equal(report.resources.enrollmentAttempts, 0)
@@ -680,11 +675,11 @@ test('mobile requires the switched cookie readback and the actual home to identi
     assert.equal(f.requests.filter(row => row.action === 'workspace.switchWorkspace').length, 1)
     if (options.dropSwitchCookie) {
       assert.deepEqual(report.teamFailure, { code: 'team_workspace_failed', detail: 'workspace_changed' })
-      assert.equal(f.requests.some(row => row.path.endsWith('/api/mobile/home')), false)
+      assert.equal(f.requests.some(row => row.action === 'desktop.bootstrap'), false)
     } else {
       assert.equal(report.teamWorkspaceConfirmed, true)
-      assert.equal(report.checks.mobileHomeOwner, false)
-      assert.ok(report.errors.some(row => row.code === 'mobile_home_failed'))
+      assert.equal(report.checks.workspaceOwner, false)
+      assert.ok(report.errors.some(row => row.code === 'workspace_owner_failed'))
     }
     noSensitiveReport(report)
   }

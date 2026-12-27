@@ -134,14 +134,16 @@ test('only host terminal provider chunks produce provider evidence', () => {
 })
 
 test('only an idle workspace with well-formed activity passes; nothing else is assumed idle', async () => {
-  const reader = (bots, threads) => async path => path === '/api/settings/workspace-bots' ? bots : { threads }
-  await assertWorkspaceIdle(reader({ bots: [{ status: 'idle', runningThreads: 0 }] }, [{ status: 'done' }]))
-  for (const [bots, threads] of [
-    [{ bots: [{ status: 'running', runningThreads: 1 }] }, []], [{ bots: [{ status: 'idle', runningThreads: 1 }] }, []],
-    [{ bots: [] }, [{ status: 'paused' }]], [{ bots: [] }, [{ status: 'waiting' }]],
-  ]) await assert.rejects(assertWorkspaceIdle(reader(bots, threads)), /workspace_busy/)
-  for (const [bots, threads] of [
-    [null, []], [{ bots: null }, []], [{ bots: [null] }, []], [{ bots: [{ status: 'idle', runningThreads: '0' }] }, []],
-    [{ bots: [{ status: 'unknown', runningThreads: 0 }] }, []], [{ bots: [] }, null], [{ bots: [] }, [{ status: 'unknown' }]],
-  ]) await assert.rejects(assertWorkspaceIdle(reader(bots, threads)), /response_invalid/)
+  const reader = bots => async path => {
+    assert.equal(path, '/api/settings/workspace-bots')
+    return bots
+  }
+  await assertWorkspaceIdle(reader({ bots: [{ status: 'idle', runningThreads: 0 }] }))
+  for (const bot of [
+    { status: 'running', runningThreads: 1 }, { status: 'idle', runningThreads: 1 }, { status: 'running', runningThreads: 0 },
+  ]) await assert.rejects(assertWorkspaceIdle(reader({ bots: [{ status: 'idle', runningThreads: 0 }, bot] })), /workspace_busy/)
+  for (const bots of [
+    null, { bots: null }, { bots: [null] }, { bots: [{ status: 'idle', runningThreads: '0' }] },
+    { bots: [{ status: 'unknown', runningThreads: 0 }] }, { bots: [{ status: 'idle', runningThreads: -1 }] },
+  ]) await assert.rejects(assertWorkspaceIdle(reader(bots)), /response_invalid/)
 })

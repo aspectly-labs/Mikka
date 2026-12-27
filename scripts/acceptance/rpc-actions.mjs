@@ -98,6 +98,20 @@ export function rpcResult(data) {
   try { return { result: decode(data.result) } } catch { return { failure: 'response_invalid' } }
 }
 
+/** Use the same authenticated action envelope as the browser. The account
+ * owns cookies, origin checking and timeouts. Never report a response body. */
+export async function accountRpc(account, action, args, signal) {
+  const response = await account.request('/api/rpc', {
+    method: 'POST', signal,
+    headers: { ...RPC_HEADERS, 'content-type': 'application/json' },
+    body: JSON.stringify(rpcBody(action, args)),
+  })
+  if (!response.ok) throw new Error(`RPC ${action}: HTTP ${response.status}`)
+  const decoded = rpcResult(await response.json())
+  if (decoded.failure || decoded.result?.error) throw new Error(`RPC ${action} refused`)
+  return decoded.result
+}
+
 /** The public version document names the Web release's source (`build`) and,
  * where the API is a separate binding, that binding's source (`apiBuild`). The
  * binding can be updated in place without a new Web release

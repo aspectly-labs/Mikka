@@ -36,7 +36,7 @@ test('Coordinator evaluation rejects Pro even when credentials are absent', () =
 
 
 test('application chat submissions are not mistaken for provider model calls', async () => {
-  for (const path of ['/mikka/api/coordinator/messages', '/mikka/api/mobile/chat']) {
+  for (const path of ['/mikka/api/coordinator/messages', '/mikka/api/agents/eve/v1/session']) {
     await assertTestModelRequest(new Request('http://127.0.0.1:3000' + path, { method: 'POST', body: JSON.stringify({ text: 'Run the Flash acceptance task' }) }))
   }
 })
@@ -46,4 +46,15 @@ test('conflicting Gateway model headers cannot hide Pro behind Flash', async () 
     method: 'POST', body: '{}',
     headers: { 'ai-language-model-id': 'deepseek/deepseek-flash', 'ai-model-id': 'deepseek/deepseek-v4-pro' },
   })), /Flash-only test policy/)
+})
+
+test('Web and desktop RPC model selections require a Flash option before sending', async () => {
+  for (const path of ['/mikka/api/rpc', '/mikka/api/desktop/rpc']) {
+    const select = option => assertTestModelRequest(new Request('http://127.0.0.1:3000' + path, {
+      method: 'POST', body: JSON.stringify({ action: 'execution-settings.chooseBotModel', args: [null, option] }),
+    }))
+    await select('apikey:key:deepseek-flash')
+    await assert.rejects(select('apikey:key:deepseek-v4-pro'), /Flash-only test policy/)
+    await assert.rejects(select('unknown'), /Flash-only test policy/)
+  }
 })

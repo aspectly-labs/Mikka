@@ -1,3 +1,4 @@
+import { accountRpc } from '../acceptance/rpc-actions.mjs'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { observeEveSession, submitEveMessage } from '../acceptance/eve-session.mjs'
@@ -6,10 +7,10 @@ import { decode, DESKTOP_RPC_VERSION } from '../../lib/desktop-rpc/wire.ts'
 
 export async function verifyBotPlan({ account, json, query, until, signal, progress, runId, origin, assertModel }) {
   const item = 'item12-bot-plan'
-  const named = await json('/api/mobile/bots', { name: `Plan Bot ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' })
+  const named = await accountRpc(account, 'bots.createBot', [{ name: `Plan Bot ${runId.slice(0, 8)}`, color: 'vert', shape: 'cercle' }], signal)
   assert.ok((await fetch('http://127.0.0.1:3191/refresh', { method: 'POST', signal })).ok)
   for (const bot of [null, named.id]) {
-    const menu = await json(`/api/mobile/model${bot ? '?bot=' + bot : ''}`)
+    const menu = await accountRpc(account, 'execution-settings.getBotModelMenu', [bot], signal)
     assertModel(menu.current?.modelId)
   }
   const sourceEvent = submission => until(async () => (await query(

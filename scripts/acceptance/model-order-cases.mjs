@@ -107,14 +107,10 @@ export function providerReceipt(detail) {
 }
 
 /** The workspace read counts every unfinished Bot run, including other owners
- * and old queued/paused runs; the capped mobile list is only an extra check. */
+ * and old queued or paused runs, without pagination. */
 export async function assertWorkspaceIdle(read) {
   const state = await read('/api/settings/workspace-bots')
   check(Array.isArray(state?.bots) && state.bots.every(bot => bot && ['idle', 'running'].includes(bot.status)
     && Number.isSafeInteger(bot.runningThreads) && bot.runningThreads >= 0), 'response_invalid')
   check(state.bots.every(bot => bot.status === 'idle' && bot.runningThreads === 0), 'workspace_busy')
-  const own = await read('/api/mobile/threads')
-  check(Array.isArray(own?.threads) && own.threads.every(thread => thread
-    && ['running', 'waiting', 'paused', 'failed', 'done', 'stopped'].includes(thread.status)), 'response_invalid')
-  check(own.threads.every(thread => !['running', 'waiting', 'paused'].includes(thread.status)), 'workspace_busy')
 }

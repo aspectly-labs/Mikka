@@ -109,7 +109,6 @@ function fixture(options = {}) {
     ] })
     if (url.pathname === '/mikka/api/settings/workspace-bots') return response({ bots: [{ id: id(5), ownerId: OWNER,
       status: options.busy ? 'running' : 'idle', runningThreads: options.busy ? 1 : 0, name: 'PRIVATE BOT NAME' }] })
-    if (url.pathname === '/mikka/api/mobile/threads') return response({ threads: options.busy ? [{ id: id(6), status: 'running', title: 'PRIVATE TASK TITLE' }] : [] })
     if (url.pathname === '/mikka/en' || url.pathname === '/mikka/en/settings') return new Response(viteDocument())
     if (url.pathname === '/mikka/renderer-manifest.json') {
       assert.equal(url.search, '?dpl=' + VITE_PIN)
@@ -331,7 +330,7 @@ test('existing work is reported as busy without stopping it or hiding available 
   assert.equal(report.status, 'partial')
   assert.equal(report.activity.code, 'workspace_busy')
   assert.equal(report.activity.unfinishedWorkspaceBotRuns, 1)
-  assert.equal(report.activity.activeOwnThreadsReturned, 1)
+  assert.equal(report.activity.scope, 'current_workspace_bot_runs')
   assert.ok(report.cases.every(item => item.status === 'ready'))
   assert.equal(f.calls.some(call => call.path.endsWith('/stop')), false)
   assert.equal(JSON.stringify(report).includes('PRIVATE TASK TITLE'), false)
