@@ -53,7 +53,7 @@ async function boot(answer: (body: { policyRevision: string }) => Response | Pro
   const runId = server.queueRun(DEVICE, { issueId: "issue-1", repoId: "repo", baseBranch: "main", harness: "claude_code", prompt, policy: resolveAgentSettings({}).policy })
   await daemon.syncWithServer()
   await waitFor(() => daemon.supervisor.get(runId).state === "running")
-  return { daemon, runId, checks, server, gate: gate! }
+  return { daemon, runId, checks, server, link, gate: gate! }
 }
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
@@ -114,12 +114,22 @@ it("does not share an in-flight check across gates or run identities", async () 
   expect(await Promise.all(waiters)).toEqual([true, true, true])
 })
 
-it("ends a running run through an existing stop command without querying remote tool authority", async () => {
-  const { daemon, runId, checks, server } = await boot(() => { throw Error('No operation-time auth RPC is allowed') })
-  expect(daemon.supervisor.get(runId).state).toBe("running")
+it("drains a stop pushed during a pending read and revokes the running session without remote auth", async () => {
+  const { daemon, runId, checks, server, link, gate } = await boot(() => { throw Error('No operation-time auth RPC is allowed') })
+  const reading = deferred<void>(), release = deferred<void>()
+  vi.spyOn(link, 'fetchCommands').mockImplementationOnce(async () => {
+    reading.resolve()
+    await release.promise
+    return []
+  })
+  server.pushWork(DEVICE)
+  await reading.promise
   server.requestStop(runId)
+  release.resolve()
   await daemon.supervisor.idle()
   expect(daemon.supervisor.get(runId)).toMatchObject({ state: "cancelled", stopReason: "cancelled" })
+  expect(gate.revoked).toBe(true)
+  expect(await gate.checkLive()).toBe(false)
   expect(checks).toEqual([])
 }, 20_000)
 
