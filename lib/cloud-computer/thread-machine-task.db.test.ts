@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../db/pool-transaction'
 import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 import { admitWorkThread } from '../threads/store'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
@@ -1628,24 +1629,18 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.equal((await pool.query('SELECT "removedAt" FROM devices WHERE id=$1', [device])).rows[0].removedAt, null);
     });
 
-    await t.test("parking inside an unobserved existing PoolClient commits without throwing on commit effects", async () => {
+    await t.test("a parked machine becomes visible when the owning transaction commits", async () => {
       const issueId = await task();
       const runId = await run(issueId, { status: "succeeded" });
       const device = randomUUID();
       await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,'Thread computer','cloud',true)`, [device, owner]);
-      await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","runningSince") VALUES ($1,$2,$3,$4,$5,'sandbox-unobserved-existing','snapshot-fixture',$6,'running',$7,now())`, [runId, workspaceId, owner, botId, issueId, randomUUID(), device]);
-      const unobservedPool = new Pool({ connectionString: target.toString(), max: 1 });
-      const existing = await unobservedPool.connect();
+      await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","runningSince") VALUES ($1,$2,$3,$4,$5,'sandbox-existing','snapshot-fixture',$6,'running',$7,now())`, [runId, workspaceId, owner, botId, issueId, randomUUID(), device]);
       const paused: string[] = [];
-      try {
-        await existing.query('BEGIN');
+      await withPoolTransaction(db.pool, async existing => {
         await parkThreadMachine(pool, actor, runId, async id => { paused.push(id); }, async () => null, existing);
-        await existing.query('COMMIT');
-      } finally {
-        existing.release();
-        await unobservedPool.end();
-      }
-      assert.deepEqual(paused, ['sandbox-unobserved-existing']);
+        assert.equal((await machine(runId)).state, 'running');
+      });
+      assert.deepEqual(paused, ['sandbox-existing']);
       assert.equal((await machine(runId)).state, 'paused');
     });
 
@@ -2189,6 +2184,43 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.equal((await pool.query('SELECT "revokedAt" FROM device_tokens WHERE id=$1', [token])).rows[0].revokedAt, null, 'the ended row no longer controls this device');
       assert.equal((await pool.query('SELECT "removedAt" FROM devices WHERE id=$1', [before.device])).rows[0].removedAt, null);
       assert.equal((await machine(next)).sandboxId, before.sandboxId);
+    });
+
+    await t.test('cloud fork and side retries adopt their own thread VM and never hijack the primary thread VM', async () => {
+      const admit = (issueId: string) => admitWorkThread(db.db, { workspaceId, ownerId: owner, botId, issueId, environmentId: null })
+      const pair = async (relation: 'fork' | 'side', parkSibling: boolean) => {
+        const issueId = await task(), [primaryThread, siblingThread] = await Promise.all([admit(issueId), admit(issueId)])
+        const primary = await parked(issueId, { status: 'succeeded' })
+        const sibling = parkSibling ? await parked(issueId, { status: 'failed' }) : { runId: await run(issueId, { status: 'failed' }), sandboxId: null }
+        await pool.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [primary.runId, primaryThread])
+        await pool.query('UPDATE agent_runs SET thread_id=$2,"parentRunId"=$3,"threadRelation"=$4 WHERE id=$1', [sibling.runId, siblingThread, primary.runId, relation])
+        return { issueId, primary, sibling, siblingThread }
+      }
+      const retryOf = async (p: Awaited<ReturnType<typeof pair>>, relation: 'fork' | 'side') => {
+        const id = await run(p.issueId)
+        await pool.query('UPDATE agent_runs SET thread_id=$2,"retryOf"=$3,"threadRelation"=$4 WHERE id=$1', [id, p.siblingThread, p.sibling.runId, relation])
+        return id
+      }
+      for (const relation of ['fork', 'side'] as const) {
+        const own = await pair(relation, true)
+        await pool.query(`UPDATE thread_machines SET "lastActiveAt"=now()+interval '10 seconds' WHERE "runId"=$1`, [own.primary.runId])
+        const retry = await retryOf(own, relation), ownFixture = fake()
+        await assert.rejects(ensureThreadMachine(pool, actor, retry, ownFixture.provider))
+        assert.deepEqual([ownFixture.calls, (await machine(retry)).sandboxId, (await machine(own.primary.runId)).sandboxId], [[`connect:${own.sibling.sandboxId}`], own.sibling.sandboxId, own.primary.sandboxId])
+
+        const noVm = await pair(relation, false), freshRetry = await retryOf(noVm, relation), freshFixture = fake()
+        await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '5 minutes' WHERE "runId"=$1`, [noVm.primary.runId])
+        await assert.rejects(ensureThreadMachine(pool, actor, freshRetry, freshFixture.provider))
+        assert.deepEqual(freshFixture.calls, ['create'])
+        assert.notEqual((await machine(freshRetry)).sandboxId, noVm.primary.sandboxId)
+
+        const ho = await pair(relation, true), ids = [ho.primary.runId, ho.sibling.runId]
+        await pool.query(`UPDATE agent_runs SET report='{"safePoint":{"session":"exited","checkpoint":"unavailable"}}'::jsonb WHERE id=ANY($1::uuid[])`, [ids])
+        await pool.query(`UPDATE thread_machines SET state='running',"runningSince"=now() WHERE "runId"=ANY($1::uuid[])`, [ids])
+        const freshRoot = await run(ho.issueId), hoRetry = await retryOf(ho, relation)
+        await pool.query('UPDATE agent_runs SET thread_id=$2,"parentRunId"=$3,"threadRelation"=$4 WHERE id=$1', [freshRoot, await admit(ho.issueId), ho.primary.runId, relation])
+        assert.deepEqual([await retainThreadMachineForHandoff(pool, actor, ho.primary.runId, freshRoot), await retainThreadMachineForHandoff(pool, actor, ho.primary.runId, hoRetry), await retainThreadMachineForHandoff(pool, actor, ho.sibling.runId, hoRetry)], [false, false, true])
+      }
     });
   } finally {
     await closeWorkspace?.();

@@ -28,7 +28,7 @@ import { workerCommand, logRuntimeRefreshFailure } from './thread-worker-logs'
 import { fencedPublication, quoteShell, REGISTRATION_WAITING } from '@/lib/computer/registration-command'
 import { openWorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
 import { hostedSnapshot } from './sponsored-task'
-import { portableTaskArchiveEnabled } from './e2b-task-workspace-archive'
+import { portableTaskArchiveEnabled } from './task-workspace-archive-store'
 import { assertRunProjectResources, isProjectExecutionRefusal, withRunProjectResources } from '../project-resources/run-lease'
 import { readEnv, runtimeEnv } from '@/lib/env/server'
 import type { Actor } from './subagents'
@@ -183,7 +183,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   if ((standaloneSource && !machine.sandboxId) || !machine || machine.snapshotId === 'pending' || (!machine.sandboxId && (!cloudTemplateOrigin(machine.snapshotId)
     || await e2bCanReplaceOperation(client, actor.userId, machine.operationId)))) {
     const kind = !repositoryTask ? 'desktop' : run.runHarness === 'claude_code' ? 'claude' : run.runHarness === 'codex' ? 'codex' : null
-    const newThread = run.threadRelation === 'fork' || run.threadRelation === 'side'
+    const newThread = (run.threadRelation === 'fork' || run.threadRelation === 'side') && !run.retryOf && !run.continuesRunId
     let adopted
     if (standaloneSource) {
       if (!kind || newThread) throw new RetainedTaskMachineUnavailable()

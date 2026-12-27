@@ -1,7 +1,5 @@
-// Client version gate (ADR 0011). Desktop sends its version on every REST
-// request (header), on Zero (forwarded header) and on the relay handshake
-// (query parameter). Below MIN_CLIENT_VERSION the server answers with the
-// typed error below, which the app turns into an update prompt.
+// Installed clients negotiate the hosted API floor separately from the
+// application version used by desktop discovery and daemon updates.
 import { coerce, gte, valid } from "semver"
 import { z } from "zod"
 import {
@@ -10,7 +8,6 @@ import {
 } from './version-constants.mjs'
 
 export const CLIENT_VERSION_HEADER = clientVersionHeader
-export const CLIENT_VERSION_PARAM = "client_version"
 
 /** Hosted wire compatibility is independent of app/store versions (an iOS OTA
  * does not change its native version). Floor zero admits released clients that
@@ -27,45 +24,18 @@ export const HOSTED_API_HEADERS = { [HOSTED_API_VERSION_HEADER]: String(HOSTED_A
  * response, so the renderer never sees one the server chose. */
 export const DESKTOP_SESSION_ACTIVE_HEADER = 'x-mikka-session-active'
 
-/**
- * Which version series the version above belongs to. The desktop (with the
- * daemon) and the phone release on their own schedules, so the server keeps a
- * minimum per series (MIN_CLIENT_VERSION / MIN_MOBILE_CLIENT_VERSION).
- */
+/** Installed clients identify the caller kind separately from the API version. */
 export const CLIENT_KIND_HEADER = "x-mikka-client"
 const LEGACY_MOBILE_KIND_HEADER = 'x-mikka-client-kind'
 const INSTALLED_CLIENT_KINDS = new Set(['desktop', 'mobile', 'daemon', 'cli'])
-/** The relay handshake carries the same value as a query parameter. */
-export const CLIENT_KIND_PARAM = "client_kind"
-
-export const CLIENT_KINDS = ["desktop", "mobile"] as const
-export const clientKind = z.enum(CLIENT_KINDS)
-export type ClientKind = z.infer<typeof clientKind>
-
-/**
- * A client that sends nothing — or something this version does not know — is
- * a desktop: every client older than the phone's sign-in is one, so the
- * default keeps the wire compatible (ADR 0011).
- */
-export function clientKindOf(value: string | null | undefined): ClientKind {
-  return value === "mobile" ? "mobile" : "desktop"
-}
 
 /** HTTP status for "update required" (426 Upgrade Required). */
 export const UPDATE_REQUIRED_STATUS = updateRequiredStatus
 
-export const updateRequiredError = z.object({
+const hostedUpgrade = z.object({
   error: z.literal("update_required"),
   minVersion: z.string(),
   message: z.string(),
-})
-export type UpdateRequiredError = z.infer<typeof updateRequiredError>
-
-export function isUpdateRequired(value: unknown): value is UpdateRequiredError {
-  return updateRequiredError.safeParse(value).success
-}
-
-const hostedUpgrade = updateRequiredError.extend({
   minApiVersion: z.number().int().nonnegative(),
   cause: z.object({
     code: z.enum(['api_version_missing', 'api_version_invalid', 'api_version_below_floor']),
@@ -112,16 +82,4 @@ export function meetsMinimumVersion(
   if (!valid(minimum)) throw new Error(`invalid minimum version: ${minimum}`)
   if (!version || !valid(version.trim())) return false
   return gte(coerce(version.trim()) ?? "0.0.0", minimum)
-}
-
-/**
- * Zero surfaces a non-OK status from the query/mutate endpoints as the
- * connection state `error` with the status in `reason`; 426 is our
- * "update required".
- */
-export function isZeroUpdateRequired(reason: string | undefined): boolean {
-  return (
-    typeof reason === "string" &&
-    new RegExp(`status ${UPDATE_REQUIRED_STATUS}\\b`).test(reason)
-  )
 }

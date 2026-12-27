@@ -7,9 +7,11 @@ import { githubAppInstallUrlFromSlug, githubAppSlug } from './github/install-url
 
 test('edition defaults to community and rejects misspelled deployment configuration', () => {
   assert.equal(getEdition({}), 'community')
-  assert.equal(getEdition({ MIKKA_EDITION: 'community' }), 'community')
+  assert.equal(getEdition({ MIKKA_EDITION: ' community ' }), 'community')
   assert.equal(isCloudEdition({ MIKKA_EDITION: 'cloud' }), true)
-  assert.throws(() => getEdition({ MIKKA_EDITION: 'enterprise' }), /MIKKA_EDITION_INVALID/)
+  for (const MIKKA_EDITION of ['CLOUD', 'Community', 'enterprise']) {
+    assert.throws(() => getEdition({ MIKKA_EDITION }), /MIKKA_EDITION_INVALID/)
+  }
 })
 
 test('community own-provider usage never touches hosted billing, including beyond the free trial', async () => {

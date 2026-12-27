@@ -31,6 +31,7 @@
     "./tool-approval": "./src/agents/tool-approval.ts",
     "./local-adapters": "./src/local-adapters.ts",
     "./rpc-server": "./src/rpc/server.ts",
+    "./run-drive": "./src/run-drive.ts",
     "./run-mailbox": "./src/run-mailbox.ts",
     "./mikka-mcp-backend": "./src/agents/mikka-mcp-backend.mjs",
     "./cloud-registration": "./src/cloud-registration.ts",
@@ -58,6 +59,7 @@
     "./build-cloud-worker",
     "./harness-pins",
     "./install-capture-tools",
+    "./run-drive",
     "./test-mcp-client",
     "./package.json"
   ],

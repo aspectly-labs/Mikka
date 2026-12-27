@@ -20,7 +20,7 @@ import { MAX_TURN_REFS } from '@/lib/turn-usage-limits'
 import { MAX_TURN_REF_LENGTH } from '@/lib/usage-turn-ref'
 import { structuredMentionsSchema } from '@mikka/protocol/slash-commands'
 import { codexGoalRequestSchema } from '@mikka/protocol/run'
-import { threadHistoryInput, threadHistoryPosition } from '@/lib/thread-history'
+import { THREAD_CHAIN_LIMIT, threadHistoryInput, threadHistoryPosition } from '@/lib/thread-history'
 import { assigneeSchema, delegateSchema, blockFlagSchema, labelSchema, pullRequestSchema } from '@/lib/issue-metadata'
 import { ISSUE_STATUS_CODES, ISSUE_PRIORITY_CODES } from '@/lib/issue-meta'
 import { createIssueStateInput, deleteIssueStateInput, reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput } from '@/lib/issue-states'
@@ -195,7 +195,7 @@ export const rpcSchemaHelpers = {
   replaceDependencyRepositoriesInput, workspaceRepositoryPolicyInput,
   createOnlyCommand, dispatchReceiptInput, taskListPageInput, taskPresentationsInput,
   MAX_TURN_REFS, MAX_TURN_REF_LENGTH, structuredMentionsSchema, codexGoalRequestSchema,
-  threadHistoryInput, threadHistoryPosition, blockFlagSchema, ISSUE_STATUS_CODES,
+  THREAD_CHAIN_LIMIT, threadHistoryInput, threadHistoryPosition, blockFlagSchema, ISSUE_STATUS_CODES,
   ISSUE_PRIORITY_CODES, createIssueStateInput, deleteIssueStateInput,
   reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput,
   MODEL_ROUTING_EFFORTS, chatModelOptionsSchema, gatewayFeaturesSchema,
