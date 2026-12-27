@@ -36,7 +36,7 @@ export async function queueTaskRun(userId: string, input: Parameters<typeof queu
     selection: [input.model, input.apiKeyId, input.subscriptionBindingId, input.pinnedDeviceId, Boolean(input.readOnly), execution?.id, source, ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : []), ...(input.codexGoal ? [{ codexGoal: input.codexGoal }] : [])],
     queue: async (tx, owner, request, scopeBot, context) => {
       const result = await queueFactoryRun(tx, owner, request, scopeBot, context, undefined, { threadRunId: input.threadRunId, model: input.model, apiKeyId: input.apiKeyId,
-        subscriptionBindingId: input.subscriptionBindingId, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, pinnedDeviceId: input.pinnedDeviceId, readOnly: context.stage === 'spec' || input.readOnly, execution, origin, originRef: dispatch.originRef ?? null })
+        subscriptionBindingId: input.subscriptionBindingId, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, pinnedDeviceId: input.pinnedDeviceId, readOnly: context.stage === 'spec' || Boolean(input.readOnly) || Boolean(context.readOnly), execution, origin, originRef: dispatch.originRef ?? null })
       if (input.codexGoal) {
         const { resume, ...goal } = codexGoalIntentSchema.parse(input.codexGoal)
         if (context.stage !== 'execute' || !input.threadRunId || !input.pinnedDeviceId || !sourceEventId ||

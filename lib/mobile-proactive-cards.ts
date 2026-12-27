@@ -18,10 +18,10 @@ import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { WorkspaceError } from '@/lib/workspace-error'
 
 /** Always empty: nothing waits for approval (ADR 2026-11-27-1615). The field stays one release for existing clients. */
-export type MobilePendingAction = PendingActionView
+type MobilePendingAction = PendingActionView
 export type MobileProactiveUser = NonNullable<Awaited<ReturnType<typeof mobileUser>>>
 
-export interface MobileProactiveBriefing {
+interface MobileProactiveBriefing {
   localDate: string
   kind: string
   total: number
@@ -30,7 +30,7 @@ export interface MobileProactiveBriefing {
   createdAt: string
 }
 
-export interface MobileSuggestionCard {
+interface MobileSuggestionCard {
   id: string
   source: string
   action: string
@@ -42,7 +42,7 @@ export interface MobileSuggestionCard {
   occurredAt: string
 }
 
-export interface MobileInProgressSuggestionCard extends MobileSuggestionCard {
+interface MobileInProgressSuggestionCard extends MobileSuggestionCard {
   state: string
   runId: string | null
   subagentId: string | null

@@ -1,12 +1,9 @@
 import type { PoolClient } from 'pg'
-import type { FactoryTask } from './store'
 import { digest, redactArtifact } from './evidence'
 import { factoryEventId } from './event-id'
-import { completedQuestionExecution } from './resumed-command-observations'
+import type { CompletedQuestionExecution } from './resumed-command-observations'
 
 type Query = Pick<PoolClient, 'query'>
-type Task = Pick<FactoryTask, 'id' | 'userId' | 'issueId'>
-type Candidate = { id: string; executionSha: string; producerExecution: { runId: string; sessionId: string } }
 export type ExecutionObservationWatermark = { source: number; producer: number }
 const iso = (value: unknown) => value instanceof Date ? value.toISOString() : typeof value === 'string' && Number.isFinite(Date.parse(value)) ? new Date(value).toISOString() : null
 const time = (value: unknown) => Date.parse(iso(value) ?? '')
@@ -113,10 +110,9 @@ async function toolActivity(tx: Query, run: RunWindow, through?: number) {
 
 /** This is a bounded observation of the same completed execution, not a new
  * authority source. A recovery never scans past its one admitted predecessor. */
-export async function questionExecutionObservations(tx: Query, task: Task, candidate: Candidate, watermark?: ExecutionObservationWatermark, maxLength = 24_000, projectionVersion: 1 | 2 = 2) {
-  const completed = await completedQuestionExecution(tx, task, candidate)
+export async function questionExecutionObservations(tx: Query, completed: CompletedQuestionExecution, watermark?: ExecutionObservationWatermark, maxLength = 24_000, projectionVersion: 1 | 2 = 2) {
   if (!completed) return { data: null, watermark: null, digest: digest(null) }
-  const { edge, row, bound } = completed
+  const { task, candidate, edge, row, bound } = completed
   const source = await toolActivity(tx, { runId: edge.sourceRunId, startedAt: row.sourceStartedAt, finishedAt: row.sourceFinishedAt,
     status: row.sourceStatus, stopReason: row.sourceStopReason }, watermark?.source)
   const producer = await toolActivity(tx, { runId: edge.continuationRunId, startedAt: row.producerStartedAt, finishedAt: row.producerFinishedAt,

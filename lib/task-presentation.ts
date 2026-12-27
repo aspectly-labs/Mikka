@@ -3,8 +3,9 @@ import type { ReviewLineSummary } from './code-review/summary-text'
 import type { InboxSource } from './inbox/contract'
 import type { IssueStatus } from './issue-meta'
 import { taskBlock, type BlockIssue } from './task-blocked'
-import type { FactoryFlowView } from './factory/public-flow'
+import type { FactoryCompletion, FactoryFlowView } from './factory/public-flow'
 import { taskStateOf, type TaskStateContext, type TaskStateRun, type TaskStateView } from './task-state'
+import type { UserWorkStatus, UserWorkStatusTask } from './user-work-status'
 
 export type TaskPresentation = TaskStateView & {
   linkedChats?: { id: string; title: string }[]
@@ -25,28 +26,15 @@ export type TaskPresentation = TaskStateView & {
   runStatus: string | null
   needsAction: NonNullable<FactoryFlowView['needsYou']>['kind'] | 'dependency' | 'flagged' | 'quota' | null
   blockedReason: NonNullable<ReturnType<typeof taskBlock>>['reason'] | 'factory' | null
-  completion: 'merged' | 'accepted' | null
-}
-/** Board attention is personal (including snooze and dismissal); task lifecycle is shared. */
-export function boardActivityState(task: TaskPresentation): TaskStateView {
-  if (task.inboxReason === undefined) return task
-  if (task.inboxReason === null) return task.group === 'pending' ? { ...task, state:'todo', reason:null, group:'todo' } : task
-  const common = { group: 'pending' as const, blockedBy: null }
-  switch (task.inboxReason) {
-    case 'needsReply': return { ...common, state:'waiting', reason:'needs_input' }
-    case 'confirm': return { ...common, state:'waiting', reason:'approval' }
-    case 'review': return { ...common, state:'waiting', reason:'pr_review' }
-    case 'offline': case 'quota': return { ...common, state:'blocked', reason:task.inboxReason }
-    case 'failed': return { ...common, state:'failed', reason:null }
-    default: return { ...common, state:'blocked', reason:'blocked' }
-  }
+  completion: FactoryCompletion | null
+  workStatus?: UserWorkStatus
 }
 
 type PresentationContext = Pick<TaskStateContext, 'schedule'> & { blockerIdentifier?: (id: string) => string | null }
 
 /** This projection describes work; it does not authorize approval or change
  * Task state. A successful Run alone never proves delivery or PR merge. */
-export function taskPresentation(issue: BlockIssue & { status: IssueStatus }, run: TaskStateRun | undefined,
+export function taskPresentation(issue: BlockIssue & UserWorkStatusTask & { status: IssueStatus }, run: TaskStateRun | undefined,
   flow: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'> | null, isOpen: (id: string) => boolean,
   context: PresentationContext = {}): TaskPresentation {
   const closed = ['done', 'canceled', 'duplicate'].includes(issue.status)

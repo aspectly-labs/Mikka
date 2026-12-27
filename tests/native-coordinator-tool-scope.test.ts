@@ -73,7 +73,7 @@ stub('../lib/pending-action-store.ts',{writeAccountAction:effect,proposeReposito
 stub('../lib/issue-access.ts',{issueForUser:effect})
 stub('../lib/telegram/client.ts',{postTelegramText:effect})
 stub('../lib/attention/store.ts',{recordDecision:effect,settleTurn:effect})
-stub('../lib/factory/server.ts',{dispatchFactoryRun:effect,factoryMonitor:{reconcile:effect},factoryStore:legacyFactoryStore,factoryForBot,factoryQuestions:{read:readQuestion,answer:effect,escalate:escalateQuestion,list:async()=>[questionView()],pending:async()=>[questionView()]},reconcileFactoryRuns:effect})
+stub('../lib/factory/server.ts',{dispatchFactoryRun:effect,factoryMonitor:{reconcile:effect},factoryStore:legacyFactoryStore,factoryForBot,factoryQuestions:{read:readQuestion,answer:effect,escalate:escalateQuestion,list:async()=>[questionView()],pending:async()=>[questionView()]}})
 stub('../lib/factory/public-task.ts',{readFactoryTaskView:readPublicTask})
 stub('../lib/self-improvement/source.ts',{readCommittedSkill:async()=>{revoked=true;return 'source bytes'}})
 stub('../lib/self-improvement/server.ts',{improvementStore:{},skillAssignments:{},improvementFactory:{rehearse:bridge,handoff:bridge,status:bridge},skillEvaluations:{freezeBenchmark:effect,dispatchNext:effect,beginEvaluation:effect,compare:effect},skillRegistry:{

@@ -7,7 +7,7 @@
  * them and hold the database transaction.
  */
 
-export type IssueMemberRole = 'owner' | 'member'
+type IssueMemberRole = 'owner' | 'member'
 
 /** The facts the rules need about the caller and the task. */
 export type MembershipCaller = {

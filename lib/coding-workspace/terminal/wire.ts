@@ -1,10 +1,11 @@
 import { createHash, createHmac, randomUUID } from 'node:crypto'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { TerminalError, TERMINAL_STATUS } from '@mikka/protocol/coding-terminal'
 import type { CloudflareReview } from '../cloudflare-review'
 import type { ReviewSessionLease } from '../review-sessions'
 import type { TaskReviewAuthority } from '../review-authority'
 
-export type TerminalOperation = 'stream' | 'input' | 'resize' | 'close' | 'revoke' | 'inspect'
+type TerminalOperation = 'stream' | 'input' | 'resize' | 'close' | 'revoke' | 'inspect'
 export type TerminalLease = ReviewSessionLease
 export type TerminalTarget = { runId: string; ownerId: string; workspaceId: string; sandboxId: string }
 export type TerminalPrepared = { cloudflare?: CloudflareReview; origin: string; boot: string; key: Buffer; bindingId: string }
@@ -45,20 +46,12 @@ export function signTerminalTicket(key: Buffer, value: Record<string, unknown>) 
 /** Remote bodies are untrusted diagnostics. Only closed public codes escape. */
 export async function terminalResponseError(response: Response): Promise<TerminalError> {
   let value: unknown
-  try {
-    const reader = response.body?.getReader()
-    if (reader) {
-      let text = ''
-      try {
-        while (text.length <= 1024) {
-          const item = await reader.read()
-          if (item.done) break
-          text += new TextDecoder().decode(item.value)
-        }
-        if (text.length <= 1024) value = JSON.parse(text)
-      } finally { await reader.cancel(); reader.releaseLock() }
-    }
-  } catch { /* A malformed error body never becomes user-visible text. */ }
+  if (response.body) {
+    try {
+      const bytes = await boundedBytes(response.body, 1024)
+      if (bytes) value = JSON.parse(Buffer.from(bytes).toString('utf8'))
+    } catch { /* A malformed error body never becomes user-visible text. */ }
+  }
   const code = value && typeof value === 'object' && 'error' in value ? value.error : undefined
   if (typeof code === 'string' && Object.hasOwn(TERMINAL_STATUS, code)) return new TerminalError(code as keyof typeof TERMINAL_STATUS)
   return new TerminalError('terminal_unavailable', { detail: 'protocol' })

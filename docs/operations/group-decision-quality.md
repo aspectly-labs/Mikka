@@ -6,6 +6,20 @@ that follows it. A successful silent turn is `complete` with `ignore` or
 existing `group_judgment_pending` diagnostic. They must not be combined in an
 engagement metric.
 
+## One request across retries
+
+Keep the conversation as the source of the request. Show reply progress on
+the group. A `group_chat` execution has no place in work history, including
+when an older backfill assigned it a thread ID. An explicit delegation or
+configured automation can start work. Correlate retries, reviews and status
+requests with the same work, and return the result to the authorized source
+conversation. A standalone work Thread can still exist without a board Task.
+
+This applies Warp's [work item lifecycle](https://docs.warp.dev/factories/how-factories-work/)
+and [same-thread reporting](https://docs.warp.dev/factories/integrations/slack/)
+to Mikka's existing conversation, Thread and Factory records. A handoff
+awaiting review remains open until the applicable acceptance condition below.
+
 ## Trace and feedback
 
 `GET /mikka/api/conversations/:id/decisions?limit=50` returns at most 100 turns

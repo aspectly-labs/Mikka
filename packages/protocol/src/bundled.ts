@@ -18,6 +18,8 @@ export interface BundledLiveEvent {
   data?: string
 }
 
+export type LivePrepareResult = { id: string; expiresAt: number } | { status: 401 | 403 }
+
 export interface BundledViewerInput { botId: string; mode: 'view' | 'control'; takeover?: boolean; subagentId?: string }
 export interface BundledViewerEvent { id: string; type: 'open' | 'message' | 'close' | 'error'; data?: Uint8Array }
 export type BundledViewerResult = { status: number; body: { url: string; expiresAt: string } | { error: string } }
@@ -75,7 +77,7 @@ export interface BundledBridge {
     disconnect(url: string): Promise<BundledServerState>
   }
   live: {
-    prepare(workspaceId: string): Promise<{ id: string; expiresAt: number } | null>
+    prepare(workspaceId: string): Promise<LivePrepareResult | null>
     connect(id: string): Promise<void>
     send(id: string, data: string): Promise<void>
     close(id: string): Promise<void>

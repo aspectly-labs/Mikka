@@ -69,7 +69,7 @@ export function rendererEventWithinLimit(event: unknown, properties: unknown): b
  * for `$exception`, so on desktop each entry's value becomes its type. The
  * in-app stack frames (function, bundled file, line, column) stay for grouping.
  */
-export function withoutErrorMessages<T extends { event: string; properties: Record<string, unknown> }>(event: T): T {
+function withoutErrorMessages<T extends { event: string; properties: Record<string, unknown> }>(event: T): T {
   if (event.event !== '$exception' || !Array.isArray(event.properties.$exception_list)) return event
   const list = (event.properties.$exception_list as Record<string, unknown>[]).map(entry => ({ ...entry, value: entry.type }))
   return { ...event, properties: { ...event.properties, $exception_list: list } }

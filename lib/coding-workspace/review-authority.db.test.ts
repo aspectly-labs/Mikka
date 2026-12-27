@@ -901,5 +901,57 @@ test('task review: current owner, session, tenant and immutable physical checkou
     assert.equal(await leaseRow(terminal.lease.id), undefined)
     assert.ok(await leaseRow(preview.lease.id))
   })
+  await t.test('read-only membership tx rolls back without committing or masking committed result / ReviewAuthorityError', async () => {
+    const f = await fixture()
+    const statements: string[] = []
+    const releasedWith: unknown[] = []
+    let failRollback = false
+    const membershipProxy = {
+      connect: async () => {
+        const client = await pool.connect()
+        const origQuery = client.query.bind(client)
+        const origRelease = client.release.bind(client)
+        return new Proxy(client, {
+          get(target, prop) {
+            if (prop === 'query') return (...args: unknown[]) => {
+              const sqlText = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string })?.text ?? ''
+              statements.push(sqlText.trim().toUpperCase())
+              if (failRollback && sqlText.trim().toUpperCase() === 'ROLLBACK') {
+                return Promise.reject(new Error('synthetic membership rollback failure'))
+              }
+              return Reflect.apply(origQuery, target, args)
+            }
+            if (prop === 'release') return (err?: Error | boolean) => {
+              releasedWith.push(err)
+              return origRelease(err)
+            }
+            const value = Reflect.get(target, prop, target)
+            return typeof value === 'function' ? value.bind(target) : value
+          },
+        })
+      },
+    } as unknown as Pool
+
+    // Happy path: membership runs BEGIN ... ROLLBACK and never COMMIT.
+    const ok = await resolve(pool, membershipProxy, f.session, f.taskId, {})
+    assert.equal(ok.runId, f.runId)
+    assert.ok(statements.includes('BEGIN'))
+    assert.ok(statements.includes('ROLLBACK'))
+    assert.equal(statements.includes('COMMIT'), false, 'read-only membership tx must never COMMIT')
+    assert.equal(releasedWith.at(-1), undefined)
+
+    // Rollback failure after database commits: committed result still returns and dirty membership connection is discarded.
+    failRollback = true
+    const committed = await resolve(pool, membershipProxy, f.session, f.taskId, {}, async authority => ({ committedRunId: authority.runId }))
+    assert.deepEqual(committed, { committedRunId: f.runId })
+    assert.ok(releasedWith.at(-1) instanceof Error, 'failed rollback must discard the membership connection')
+
+    // Rollback failure after ReviewAuthorityError: original ReviewAuthorityError is preserved, not masked.
+    await assert.rejects(
+      () => resolve(pool, membershipProxy, f.session, f.taskId, { bindingId: '0'.repeat(64) }),
+      (error: unknown) => error instanceof ReviewAuthorityError && error.code === 'review_binding_changed',
+    )
+    assert.ok(releasedWith.at(-1) instanceof Error)
+  })
   assert.equal(external, 0)
 })

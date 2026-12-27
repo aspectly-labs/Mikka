@@ -1,5 +1,5 @@
 import { waitUntil } from '@vercel/functions'
-import { CompositePropagator, W3CTraceContextPropagator, ExportResultCode, type ExportResult } from '@opentelemetry/core'
+import { CompositePropagator, W3CTraceContextPropagator } from '@opentelemetry/core'
 import { OTLPTraceExporter } from '@opentelemetry/exporter-trace-otlp-proto'
 import { registerInstrumentations } from '@opentelemetry/instrumentation'
 import { PgInstrumentation } from '@opentelemetry/instrumentation-pg'
@@ -13,8 +13,8 @@ import { sanitizeSpan } from './sanitize'
 import { RouteAttributesProcessor, pgRequestHook, pgResponseHook } from './spans'
 import { RunContextPropagator } from './context'
 import { RetainingSpanProcessor, RunSampler } from './sampling'
-import { createLogProvider, StageLogProcessor } from './logs'
-import { flushTelemetry, registerTelemetryFlush } from './flush'
+import { createLogProvider, EXPORT_PAUSE_MS, PausedExporter, StageLogProcessor } from './logs'
+import { registerTelemetryFlush, flushTelemetry } from './flush'
 import { HttpClientTracing } from './http-client'
 import type { Logger } from '@opentelemetry/api-logs'
 
@@ -22,34 +22,15 @@ import type { Logger } from '@opentelemetry/api-logs'
 // OpenTelemetry with Next's own request spans plus one span per pg statement,
 // exported to PostHog over OTLP HTTP/protobuf.
 
-/** After a failed export, spans are dropped for this long instead of retried. */
-export const EXPORT_PAUSE_MS = 60_000
+export { EXPORT_PAUSE_MS }
 
 /**
  * Sanitizes every span, then exports. Never reports a failure: the batch
  * processor would log it, and a failure pauses exporting for a minute so an
  * unreachable collector costs one attempt, not one per batch.
  */
-export class SafeExporter implements SpanExporter {
-  private pausedUntil = 0
-  constructor(private readonly inner: SpanExporter, private readonly now: () => number = Date.now) {}
-
-  export(spans: ReadableSpan[], done: (result: ExportResult) => void): void {
-    if (this.now() < this.pausedUntil) return done({ code: ExportResultCode.SUCCESS })
-    let clean: ReadableSpan[]
-    try { clean = spans.map(sanitizeSpan) } catch { return done({ code: ExportResultCode.SUCCESS }) }
-    try {
-      this.inner.export(clean, result => {
-        if (result.code !== ExportResultCode.SUCCESS) this.pausedUntil = this.now() + EXPORT_PAUSE_MS
-        done({ code: ExportResultCode.SUCCESS })
-      })
-    } catch {
-      this.pausedUntil = this.now() + EXPORT_PAUSE_MS
-      done({ code: ExportResultCode.SUCCESS })
-    }
-  }
-  shutdown(): Promise<void> { return this.inner.shutdown().catch(() => {}) }
-  forceFlush(): Promise<void> { return this.inner.forceFlush?.().catch(() => {}) ?? Promise.resolve() }
+export class SafeExporter extends PausedExporter<ReadableSpan> implements SpanExporter {
+  constructor(inner: SpanExporter, now: () => number = Date.now) { super(inner, sanitizeSpan, now) }
 }
 
 /**
@@ -65,7 +46,7 @@ class FlushOnRootEnd implements SpanProcessor {
     if (!this.serverless) return
     // Deferred jobs can outlive an ended local request. Their flush is retained too.
     if (span.parentSpanContext && !span.parentSpanContext.isRemote && !String(span.attributes['mikka.route']).startsWith('after:')) return
-    try { waitUntil(this.flush().catch(() => {})) } catch { /* not in a request */ }
+    waitUntil(Promise.allSettled(flushTelemetry(this.flush)))
   }
   forceFlush(): Promise<void> { return Promise.resolve() }
   shutdown(): Promise<void> { return Promise.resolve() }
@@ -87,7 +68,7 @@ export function createTracerProvider({ exporter, sampleRate, environment, versio
     // promotion, so APM and native Logs describe the same sampling decision.
     // The SDK batch flush drains queued spans, but not an export its timer
     // already started. Keep that transport in waitUntil as well.
-    spanProcessors: [...(httpClientTracing ? [new HttpClientTracing()] : []), new RouteAttributesProcessor(), new RetainingSpanProcessor(logger ? new StageLogProcessor(logger, batcher) : batcher), new FlushOnRootEnd(async () => { await Promise.allSettled([batcher.forceFlush().finally(() => exporter.forceFlush?.()), flushTelemetry()]) }, serverless)],
+    spanProcessors: [...(httpClientTracing ? [new HttpClientTracing()] : []), new RouteAttributesProcessor(), new RetainingSpanProcessor(logger ? new StageLogProcessor(logger, batcher) : batcher), new FlushOnRootEnd(() => batcher.forceFlush().finally(() => exporter.forceFlush?.()), serverless)],
   })
 }
 

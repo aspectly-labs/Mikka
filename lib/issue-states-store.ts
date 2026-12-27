@@ -9,8 +9,7 @@ import { issueStatusEvent } from '@/lib/coordinator-events'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import type { ActivityActor } from '@/lib/activity-actor'
 import type { IssueStatus } from '@/lib/issue-meta'
-import { issueStateType, type CreateIssueStateInput, type DeleteIssueStateInput, type IssueStateIcon, type IssueStateView, type ReorderIssueStatesInput, type SetDefaultIssueStateInput, type UpdateIssueStateInput } from '@/lib/issue-states'
-import type { MarkTone } from '@/lib/state-mark'
+import { issueStateType, type CreateIssueStateInput, type DeleteIssueStateInput, type IssueStateView, type ReorderIssueStatesInput, type SetDefaultIssueStateInput, type UpdateIssueStateInput } from '@/lib/issue-states'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Executor = typeof db | Transaction
@@ -33,7 +32,7 @@ export async function listIssueStates(executor: Executor, workspaceId: string): 
     position: workspaceIssueStates.position, taskCount: sql<number>`coalesce(${counts.count}, 0)`,
   }).from(workspaceIssueStates).leftJoin(counts, eq(counts.stateId, workspaceIssueStates.id))
     .where(eq(workspaceIssueStates.workspaceId, workspaceId)).orderBy(asc(workspaceIssueStates.position), asc(workspaceIssueStates.createdAt))
-  return rows.map(row => ({ ...row, icon: row.icon as IssueStateIcon, color: row.color as MarkTone, category: row.category as IssueStatus, taskCount: Number(row.taskCount) }))
+  return rows.map(row => ({ ...row, icon: row.icon as IssueStateView['icon'], color: row.color as IssueStateView['color'], category: row.category as IssueStatus, taskCount: Number(row.taskCount) }))
 }
 
 async function lockedState(tx: Transaction, workspaceId: string, id: string) {

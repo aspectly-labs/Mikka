@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { composerSelector } from './composer-diagnostics.mjs'
 import { execFileSync } from 'node:child_process'
 import { request } from 'node:http'
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
@@ -9,7 +10,7 @@ import { performance } from 'node:perf_hooks'
 import { setTimeout as delay } from 'node:timers/promises'
 import { chromium } from '@playwright/test'
 import { launchElectron } from './electron-launch.mjs'
-import { waitForBundledSession } from './bundled-session.mjs'
+import { signInBundledAccount } from './bundled-sign-in.mjs'
 import { closeElectron, stopLocalDaemons } from './native-cleanup.mjs'
 import { readNativeDaemonMetadata } from './native-metadata.mjs'
 import { setNativeViewport } from './native-viewport.mjs'
@@ -19,7 +20,6 @@ import { captureGeneratedWorkspaceName } from './generated-workspace-name.mjs'
 import { recordNativeCleanup } from './native-auth-diagnostics.mjs'
 import { acquireTestAccounts, auditEvidence } from '../../../scripts/test-accounts/session.mjs'
 import { loadEnvironment } from '../../../scripts/test-accounts/environment.mjs'
-import { continueInSystemBrowser } from './browser-handoff.mjs'
 
 const root = fileURLToPath(new URL('../../..', import.meta.url))
 const environment = await loadEnvironment()
@@ -67,9 +67,9 @@ try {
   scope = await acquireTestAccounts({ runId: `desktop-idle-${Date.now()}`, workerId: 'hour', requestId: `hour-${Date.now()}`, ttlMs: 300_000 })
   releaseObserver = await observeAccountRelease(scope)
   generatedWorkspaceName = await captureGeneratedWorkspaceName(scope)
-  nativeResources = await captureNativeResources(scope)
+  nativeResources = await captureNativeResources(scope, { readerDefaults: true })
   browser = await chromium.launch({ headless: true })
-  const context = await browser.newContext({ storageState: scope.owner.storageStatePath, viewport: { width: 1440, height: 900 } })
+  const context = await browser.newContext({ timezoneId: 'UTC', storageState: scope.owner.storageStatePath, viewport: { width: 1440, height: 900 } })
   const web = await context.newPage()
   const webLive = { ready: 0, pong: 0 }
   web.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
@@ -80,49 +80,19 @@ try {
   application = await launchElectron({
     ...(process.env.MIKKA_DESKTOP_EXECUTABLE ? { executablePath: process.env.MIKKA_DESKTOP_EXECUTABLE } : {}),
     args: process.env.MIKKA_DESKTOP_EXECUTABLE ? [] : [join(root, 'apps/desktop')], cwd: root,
-    env: { ...process.env, MIKKA_DESKTOP_RENDERER: 'bundled', MIKKA_USER_DATA_DIR: profile }, timeout: 90_000,
+    env: { ...process.env, TZ: 'UTC', MIKKA_DESKTOP_RENDERER: 'bundled', MIKKA_USER_DATA_DIR: profile }, timeout: 90_000,
   })
   const page = await application.firstWindow({ timeout: 90_000 })
   report.nativeViewport = await setNativeViewport(application, page, { width: 1440, height: 900 })
-  await page.waitForFunction(() => Boolean(window.mikka?.bundled))
-  await page.evaluate(() => {
-    window.__mikkaIdleLive = { ready: 0, pong: 0 }
-    window.mikka.bundled.live.onEvent(event => {
-      if (event.type !== 'message') return
-      if (event.data === 'pong') window.__mikkaIdleLive.pong++
-      else { try { if (JSON.parse(event.data).type === 'live_ready') window.__mikkaIdleLive.ready++ } catch { /* not a live control frame */ } }
-    })
+  await signInBundledAccount({
+    application, page, browser, account: scope.owner, scope, origin: environment.origin,
+    mark: phase => { report.authPhase = phase },
   })
-  await application.evaluate(({ shell }) => {
-    globalThis.__mikkaIdleBrowser = null
-    shell.openExternal = async url => { globalThis.__mikkaIdleBrowser = url }
-  })
-  // The reusable account baseline is initialized through the default zh-CN
-  // landing page. Keep that locale: opening /en legitimately renames its
-  // generated personal workspace, which would leave the account dirty.
-  const handoff = page.evaluate(() => window.mikka.bundled.signIn({ provider: 'google', locale: 'zh-CN', next: '/' }))
-  let handoffError
-  handoff.catch(error => { handoffError = error })
-  let external
-  for (let attempt = 0; attempt < 150; attempt++) {
-    if (handoffError) throw new Error('DESKTOP_IDLE_HANDOFF_FAILED', { cause: handoffError })
-    external = await application.evaluate(() => globalThis.__mikkaIdleBrowser)
-    if (external) break
-    await delay(100)
-  }
-  assert.equal(new URL(external).origin, environment.origin)
-  const systemBrowser = await context.newPage()
-  await continueInSystemBrowser(systemBrowser, external)
-  await handoff
-  const identity = await waitForBundledSession(page, scope.owner.userId)
-  await systemBrowser.close()
-  assert.equal(identity.user.id, scope.owner.userId)
-  await scope.recordResource({ type: 'session', id: identity.session.id, ownerId: scope.owner.userId })
   const webOrigin = new URL(environment.origin)
   webOrigin.port = String(runtime.hosted.port)
   await web.goto(`${webOrigin.origin}/mikka`, { waitUntil: 'domcontentloaded' })
   await page.goto('mikka://app/mikka', { waitUntil: 'domcontentloaded' })
-  // Reinstall the observer after navigation; its only output is control-frame counts.
+  // Record only control-frame counts from the measured document.
   await page.evaluate(() => {
     window.__mikkaIdleLive = { ready: 0, pong: 0 }
     window.mikka.bundled.live.onEvent(event => {
@@ -132,7 +102,8 @@ try {
     })
   })
   for (const target of [web, page]) {
-    await target.locator('textarea[data-chat-composer]').first().waitFor({ state: 'visible', timeout: 60_000 })
+    await target.getByRole('heading', { name: '今天要处理什么？', exact: true }).waitFor({ timeout: 60_000 })
+    await target.locator(composerSelector + ':visible').waitFor({ timeout: 60_000 })
     assert.equal(await target.evaluate(() => document.visibilityState), 'visible')
   }
   const readNativeService = () => page.evaluate(async () => {

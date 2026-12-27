@@ -62,10 +62,10 @@ for (const [canonicalId, entry] of Object.entries(NATIVE_MODEL_METADATA)) {
 }
 
 /** Exact tier metadata for reported native CLI models. Unlisted models remain `standard`. */
-export const CATALOG_MODEL_TIERS: Readonly<Record<string, ModelRoutingTier>> = Object.freeze(builtTiers)
+const CATALOG_MODEL_TIERS: Readonly<Record<string, ModelRoutingTier>> = Object.freeze(builtTiers)
 
 /** Exact supported reasoning efforts per native CLI harness and reported model ID. */
-export const CATALOG_EFFORT_MODELS: Readonly<Record<OrderHarness, Readonly<Record<string, readonly ModelRoutingEffort[]>>>> = Object.freeze({
+const CATALOG_EFFORT_MODELS: Readonly<Record<OrderHarness, Readonly<Record<string, readonly ModelRoutingEffort[]>>>> = Object.freeze({
   claude_code: Object.freeze(builtEfforts.claude_code),
   codex: Object.freeze(builtEfforts.codex),
 })
@@ -87,12 +87,6 @@ export const EVE_FACTORY_PROVIDER_DEFAULT_MODELS = Object.freeze({
   'vertex-ai': 'vertex_ai/claude-sonnet-4-5',
 } as const)
 
-export type EveFactoryProviderId = keyof typeof EVE_FACTORY_PROVIDER_DEFAULT_MODELS
-
-export function defaultEveFactoryModelForProvider(provider: EveFactoryProviderId): string {
-  return EVE_FACTORY_PROVIDER_DEFAULT_MODELS[provider]
-}
-
 /** Historical receipt identifier retained for persisted decision receipts; new calls use `mikka-decision`. */
 export const LEGACY_DECISION_MODEL = 'openai/gpt-6-luna-decisions' as const
 
@@ -103,7 +97,6 @@ export const MANAGED_WEB_SEARCH_MODELS = {
   responses: 'openai/gpt-6-luna',
   messages: 'anthropic/claude-haiku-5.5',
 } as const
-
 
 /**
  * Models supporting `reasoning.mode: "pro"` on Mikka Credits and OpenAI BYOK keys

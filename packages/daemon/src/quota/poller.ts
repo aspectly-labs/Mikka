@@ -8,7 +8,22 @@ import {
 } from "@mikka/protocol"
 
 import type { Logger } from "../log"
-import { sanitizeError } from "./files"
+
+// Redacts bearer tokens, vendor API keys, and JWTs from error strings.
+// Adapted from codeburn (MIT), Copyright (c) 2026 AgentSeal.
+// See packages/daemon/THIRD_PARTY_NOTICES.md.
+function sanitizeError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error)
+  return raw
+    .replace(/\0/g, "")
+    .replace(/Bearer\s+\S+/gi, "Bearer [REDACTED]")
+    .replace(/sk-ant-[A-Za-z0-9_-]+/gi, "[REDACTED]")
+    .replace(/sk-[A-Za-z0-9_-]+/gi, "[REDACTED]")
+    .replace(/ya29\.[A-Za-z0-9._-]+/g, "[REDACTED]")
+    .replace(/gh[opusr]_[A-Za-z0-9_]+/g, "[REDACTED]")
+    .replace(/eyJ[A-Za-z0-9._-]+/g, "[REDACTED]")
+    .slice(0, 240)
+}
 
 export interface QuotaSource {
   readonly id: "local_credentials" | "official"

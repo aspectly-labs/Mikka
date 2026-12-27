@@ -106,30 +106,36 @@ export async function retainDiffSnapshot(client: PoolClient, scope: ReviewScope,
   return snapshot
 }
 
-export async function readDiffSnapshot(database: WorkspaceQuery, scope: ReviewScope, id: string): Promise<DiffSnapshot> {
+async function findDiffSnapshot(database: WorkspaceQuery, scope: ReviewScope,
+  selection: { id: string } | { source: DiffRevision['source'] | undefined }): Promise<DiffSnapshot | null> {
+  const { runId, repoId, workspaceId, ownerId } = scope.identity
+  const filter = 'id' in selection ? 'id=$6' : '($6::text IS NULL OR source=$6)'
   const { rows: [row] } = await database.query<{ snapshot: unknown; files: number; additions: number; deletions: number; complete: boolean }>(
     `SELECT s.snapshot,count(f.path)::int AS files,
       coalesce(sum(coalesce(${jsonbSafeIntSql(`f.patch->'file'`, 'additions')},${jsonbSafeIntSql('f.metadata', 'additions')})),0)::int AS additions,
       coalesce(sum(coalesce(${jsonbSafeIntSql(`f.patch->'file'`, 'deletions')},${jsonbSafeIntSql('f.metadata', 'deletions')})),0)::int AS deletions,
       coalesce(bool_and(f.patch IS NOT NULL AND f.patch->>'format' IN ('text','binary')) FILTER (WHERE f.path IS NOT NULL),true) AS complete
       FROM coding_workspace_snapshots s LEFT JOIN coding_workspace_snapshot_files f ON f."snapshotId"=s.id
-      WHERE s.id=$1 AND s."runId"=$2 AND s."repoId"=$3 AND s."boardId"=$4 AND s."workspaceId"=$5 GROUP BY s.id`,
-  [id, scope.identity.runId, scope.identity.repoId, scope.boardId, scope.identity.workspaceId])
-  if (!row) throw unavailable()
+      WHERE s.id=(SELECT id FROM coding_workspace_snapshots
+        WHERE "runId"=$1 AND "repoId"=$2 AND "boardId"=$3 AND "workspaceId"=$4 AND "ownerId"=$5 AND ${filter}
+        ORDER BY "createdAt" DESC,id DESC LIMIT 1)
+      GROUP BY s.id`,
+  [runId, repoId, scope.boardId, workspaceId, ownerId, 'id' in selection ? selection.id : selection.source ?? null])
+  if (!row) return null
   const saved = diffSnapshot.parse(row.snapshot)
   if (!isDeepStrictEqual(saved.identity, scope.identity) || saved.taskId !== scope.taskId) throw unavailable()
   return { ...saved, isStale: true, counts: { files: row.files, additions: row.additions, deletions: row.deletions,
     complete: saved.availability !== 'unavailable' && row.complete } }
 }
 
-export async function latestDiffSnapshot(database: WorkspaceQuery, scope: ReviewScope, source?: DiffRevision['source']) {
-  // A Run keeps its repository binding when its optional Task changes. A
-  // newer snapshot on its previous board is not this board's latest snapshot.
-  const { rows: [row] } = await database.query<{ id: string }>(`SELECT id FROM coding_workspace_snapshots
-    WHERE "runId"=$1 AND "repoId"=$2 AND "workspaceId"=$3 AND "boardId"=$4 AND "ownerId"=$5
-      AND ($6::text IS NULL OR source=$6) ORDER BY "createdAt" DESC,id DESC LIMIT 1`,
-  [scope.identity.runId, scope.identity.repoId, scope.identity.workspaceId, scope.boardId, scope.identity.ownerId, source ?? null])
-  return row ? readDiffSnapshot(database, scope, row.id) : null
+export async function readDiffSnapshot(database: WorkspaceQuery, scope: ReviewScope, id: string): Promise<DiffSnapshot> {
+  const snapshot = await findDiffSnapshot(database, scope, { id })
+  if (!snapshot) throw unavailable()
+  return snapshot
+}
+
+export function latestDiffSnapshot(database: WorkspaceQuery, scope: ReviewScope, source?: DiffRevision['source']) {
+  return findDiffSnapshot(database, scope, { source })
 }
 
 export async function readDiffFilePage(database: WorkspaceQuery, scope: ReviewScope, snapshot: DiffSnapshot, viewerId: string,
