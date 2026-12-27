@@ -69,18 +69,20 @@ import {
   appendFactoryCheckContinuationContext,
   configureFactoryCheck,
   producerCommandObservations,
-  priorReviewArtifactObservations,
+  historicalFactoryCheckAssignment,
   factoryCheckAssignment,
   factoryCheckGates,
   factoryRepairBrief,
   currentFactoryRequest,
 } from "./checks";
+import { readPriorReviewArtifactObservations } from "./prior-review-observations";
 import { reconcileFactoryCheck } from "./reconcile-check";
 import {
   createFactoryCheckRecovery,
   type FactoryCheckRecoveryDependencies,
 } from "./check-recovery";
 
+const priorReviewArtifactObservations = readPriorReviewArtifactObservations.bind(null, historicalFactoryCheckAssignment);
 const createFactoryDispatch: typeof rawDispatch = (...args) => resourceBoundFactoryDispatch(args[0], rawDispatch(...args));
 const createFactoryReconciler: typeof rawReconciler = (source, store, questions, consumers, botId, automatic, boundary) =>
   rawReconciler(source, store, questions, consumers, botId, automatic, boundary ?? factoryResourceWorkspace(source));
