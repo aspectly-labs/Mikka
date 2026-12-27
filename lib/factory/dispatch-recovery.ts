@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg';
 import { isDeviceOnline } from '@mikka/protocol/device';
 import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit';
+import { withPoolTransaction } from '../db/pool-transaction';
 
 /** Why a Factory run cannot start on its assigned device. Frontend (#453) keys copy on these codes. */
 const FACTORY_DISPATCH_FAILURE_REASONS = ['deviceOffline', 'deviceDisabled', 'harnessUnavailable', 'e2bKeyNotConfigured'] as const;
@@ -134,11 +135,9 @@ export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured?: C
    * and `SKIP LOCKED` only reduce contention between concurrent session reports.
    */
   async function deviceOnline(userId: string, deviceId: string, wasUnavailable = false): Promise<string[]> {
-    const tx = await pool.connect();
-    try {
-      await tx.query('BEGIN');
+    return withPoolTransaction(pool, async tx => {
       const { rows: [device] } = await tx.query('SELECT id,name,enabled,"sessionOpenedAt","sessionClosedAt",harnesses FROM devices WHERE id=$1 AND "ownerId"=$2', [deviceId, userId]);
-      if (!device || !factoryDeviceOnline(device)) { await tx.query('COMMIT'); return []; }
+      if (!device || !factoryDeviceOnline(device)) return [];
       const { rows } = await tx.query(`SELECT r.id AS "runId", r."issueId", r."botId", t.id AS "taskId"
         FROM agent_runs r
         JOIN factory_attempts a ON a."runId"=r.id
@@ -151,14 +150,8 @@ export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured?: C
         if (await insertEvent(tx, { userId, botId: run.botId, kind: 'run_redispatched', dedupeKey: `run_redispatched:${run.runId}`, issueId: run.issueId, runId: run.runId, payload: { taskId: run.taskId, deviceId } }))
           resumed.push(run.runId);
       }
-      await tx.query('COMMIT');
       return resumed;
-    } catch (error) {
-      await tx.query('ROLLBACK').catch(() => {
-        // boundary-fallback: preserve original transaction error if PostgreSQL ROLLBACK fails on a broken connection
-      });
-      throw error;
-    } finally { tx.release(); }
+    });
   }
 
   /** Preserve the ownership check before reporting the disabled capability. */

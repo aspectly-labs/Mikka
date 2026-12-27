@@ -62,12 +62,16 @@ async function createApiKeyBody(input: unknown, workspaceId?: string, options?: 
   })
 }
 
-async function updateApiKeyBody(id: string, input: unknown, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
+function mutateApiKeysPage(workspaceId: string | undefined, mutate: (current: Actor) => Promise<unknown>): Promise<SettingsActionResult<ApiKeysPage>> {
   return settingsWorkspaceAction(async () => {
     const current = await actor(workspaceId)
-    await updateStoredApiKey(pool, await ownerForKey(current, id), id, input)
+    await mutate(current)
     return readApiKeysPage(current)
   })
+}
+
+async function updateApiKeyBody(id: string, input: unknown, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
+  return mutateApiKeysPage(workspaceId, async current => updateStoredApiKey(pool, await ownerForKey(current, id), id, input))
 }
 
 async function deleteApiKeyBody(id: string, workspaceId?: string): Promise<SettingsActionResult<{ removed: boolean }>> {
@@ -79,11 +83,7 @@ async function deleteApiKeyBody(id: string, workspaceId?: string): Promise<Setti
 
 /** 重新获取模型 for one key; the page's list comes back with the result or the reason. */
 async function refetchApiKeyModelsBody(id: string, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return settingsWorkspaceAction(async () => {
-    const current = await actor(workspaceId)
-    await refreshApiKeyModels(pool, await ownerForKey(current, id), id)
-    return readApiKeysPage(current)
-  })
+  return mutateApiKeysPage(workspaceId, async current => refreshApiKeyModels(pool, await ownerForKey(current, id), id))
 }
 
 /** Refreshes OpenAI Trusted Access for Cyber (Daybreak) grants for one of the person's own API keys (#3315). */
@@ -110,28 +110,16 @@ async function updateApiKeyShareBody(_input: { id: string; shared: boolean }, wo
 }
 
 export async function updateApiKeyAfterQuota(on: boolean, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return settingsWorkspaceAction(async () => {
-    const current = await actor(workspaceId)
-    await setApiKeyAfterQuota(pool, current.userId, on)
-    return readApiKeysPage(current)
-  })
+  return mutateApiKeysPage(workspaceId, current => setApiKeyAfterQuota(pool, current.userId, on))
 }
 
 export async function updateApiKeyWebSearch(on: boolean, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return withFreshSession(() => settingsWorkspaceAction(async () => {
-    const current = await actor(workspaceId)
-    await setApiKeyWebSearch(pool, current.userId, on)
-    return readApiKeysPage(current)
-  }))
+  return withFreshSession(() => mutateApiKeysPage(workspaceId, current => setApiKeyWebSearch(pool, current.userId, on)))
 }
 
 /** Turns off request features a custom provider rejects (decision 2026-11-15-2000). Owner only (a workspace key's admins). */
 async function updateApiKeyFeaturesBody(id: string, features: import('@/lib/model-gateway/features').GatewayFeatures, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return settingsWorkspaceAction(async () => {
-    const current = await actor(workspaceId)
-    await setApiKeyFeatures(pool, await ownerForKey(current, id), id, features)
-    return readApiKeysPage(current)
-  })
+  return mutateApiKeysPage(workspaceId, async current => setApiKeyFeatures(pool, await ownerForKey(current, id), id, features))
 }
 
 /** These read-only probes never persist the credential. */
