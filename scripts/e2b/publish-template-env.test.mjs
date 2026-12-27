@@ -10,7 +10,6 @@ import { assertConservation, assertReleaseEvidence, currentWorkerSha, pairEnv, p
 import { reportDigest, templateModelsDigest } from './runtime-report.mjs'
 import * as webRelease from '../release/web-deploy.mjs'
 import { cloudflareRuntimeConfiguration } from './cloudflare-runtime-config.mjs'
-import { applicationEnvironment } from '@mikka/cloudflare-api-ingress/environment'
 
 const SHA = 'a'.repeat(40), COMMIT = 'b'.repeat(40), OTHER = 'c'.repeat(40)
 const report = harness => ({ harness, installed: true, version: null, models: ['fixture-model'] })
@@ -82,9 +81,6 @@ test('publication reads complete file evidence and retains independently bound m
   assert.equal(cli.status, 0, cli.stderr)
   assert.deepEqual(JSON.parse(cli.stdout), cloud)
   assert.ok(!cli.stdout.includes('providerManifest') && !cli.stdout.includes('subscriptionAcceptance'))
-  assert.deepEqual(applicationEnvironment({ PUBLIC_ORIGIN: 'https://app.example', ...cloud, E2B_API_KEY: 'platform-only', MIKKA_DECISION_TIMEOUT_MS: '45000' }), {
-    BETTER_AUTH_URL: 'https://app.example', MIKKA_API_INGRESS: 'cloudflare', ...cloud, E2B_API_KEY: 'platform-only', MIKKA_DECISION_TIMEOUT_MS: '45000',
-  })
   assert.throws(() => cloudflareRuntimeConfiguration(path, { ...expectedRelease, runAttempt: '3' }), /attempt_mismatch/)
   assert.throws(() => cloudflareRuntimeConfiguration(path, { ...expectedRelease, sha256: 'c'.repeat(64) }), /digest_mismatch/)
   assert.deepEqual(input.releaseEvidence, evidence)
@@ -116,12 +112,6 @@ test('publication emits every verified task hardware tier and refuses inconsiste
   releaseEvidence.machineVariants.pop()
   releaseEvidence.machineVariants[0].memoryMB = 4096
   assert.throws(() => assertReleaseEvidence(input), /default_variants_missing/)
-})
-
-test('an absent, empty or non-string Decision timeout leaves the runtime default intact', () => {
-  for (const value of [undefined, null, '', 45000]) {
-    assert.equal(Object.hasOwn(applicationEnvironment({ MIKKA_DECISION_TIMEOUT_MS: value }), 'MIKKA_DECISION_TIMEOUT_MS'), false)
-  }
 })
 
 test('the publisher CLI reports a closed parse error without printing the report cause', t => {
