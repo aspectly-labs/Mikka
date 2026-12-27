@@ -416,8 +416,7 @@ const credentialBaseUrl = z.url().max(500).refine(value => {
 
 /**
  * The model credential a run is given at claim (orchestration.md § 6): an
- * API key, or a provider's base URL, protocol and key. The daemon's
- * `RunCredential` (packages/daemon/src/agents/run-credential.ts).
+ * API key, or a provider's base URL, protocol and key. Only the selected CLI receives it.
  */
 export const runModelCredentialSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("api_key"), key: credentialKey }).strict(),
@@ -555,9 +554,8 @@ export const runAssignmentSchema = z.object({
   subscriptionLease: nativeLeaseSchema.optional(),
   subscriptionContext: nativeBrokerContextSchema.optional(),
   /**
-   * The run's own API key, opened for this claim only. Never with
-   * `subscriptionBinding`. The daemon keeps it in memory and hands it only
-   * to the run's Agent process or container; it is never journaled.
+   * Scoped gateway credential issued at claim, including subscription runs.
+   * The daemon passes it to the selected CLI and never journals it.
    */
   modelCredential: runModelCredentialSchema.optional(),
   /** Local host authority comes only from the server's owner-bound Bot run. */

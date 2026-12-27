@@ -38,6 +38,7 @@ type TestSession = {
 let apiSession: TestSession | null = null
 let browserSession: { user: TestUser; session: { id: string } } | null = null
 let workspaceError: WorkspaceError | null = null
+let cloudRunsEnabled = true
 let requireWorkspaceCalls: Array<{ workspaceId: string; userId: string; admin: boolean; principal: unknown }> = []
 let dispatchRecoveryCalls = 0
 let disconnectGitHubCalls = 0
@@ -230,7 +231,7 @@ before(async () => {
   })
   mock.module('@/lib/cloud-computer-flag', {
     namedExports: {
-      cloudComputerRunsEnabled: () => true,
+      cloudComputerRunsEnabled: () => cloudRunsEnabled,
       cloudComputerTasksEnabled: () => true,
       byosEnabled: () => true,
       byosEnrollmentEnabled: () => true,
@@ -278,6 +279,7 @@ beforeEach(() => {
   apiSession = makeBrowserSession()
   browserSession = makeBrowserSession()
   workspaceError = null
+  cloudRunsEnabled = true
   requireWorkspaceCalls = []
   dispatchRecoveryCalls = 0
   disconnectGitHubCalls = 0
@@ -324,25 +326,34 @@ test('P0 #1: workspace-scoped PATs are refused on account-global device and inte
   // 2. GET /api/devices refuses PAT session.
   assert.equal((await devices.GET(new Request(`${ORIGIN}/api/devices`))).status, 403)
 
-  // 3. GET & POST /api/devices/:deviceId/commands refuse PAT session even with matching Origin.
+  // 3. GET & POST /api/devices/:deviceId/commands refuse PAT session even with matching Origin, ambient cookie, or malformed body.
   const cmdParams = { params: Promise.resolve({ deviceId: DEV_1 }) }
-  assert.equal((await commands.GET(new Request(`${ORIGIN}/api/devices/${DEV_1}/commands`), cmdParams)).status, 403)
+  assert.equal((await commands.GET(new Request(`${ORIGIN}/api/devices/${DEV_1}/commands`, {
+    headers: { authorization: `Bearer mkp_${'a'.repeat(43)}`, cookie: 'session=valid' },
+  }), cmdParams)).status, 403)
   assert.equal((await commands.POST(new Request(`${ORIGIN}/api/devices/${DEV_1}/commands`, {
     method: 'POST',
-    headers: { origin: ORIGIN, 'content-type': 'application/json' },
+    headers: { origin: ORIGIN, authorization: `Bearer mkp_${'a'.repeat(43)}`, cookie: 'session=valid', 'content-type': 'application/json' },
     body: JSON.stringify({ kind: 'restart' }),
+  }), cmdParams)).status, 403)
+  assert.equal((await commands.POST(new Request(`${ORIGIN}/api/devices/${DEV_1}/commands`, {
+    method: 'POST',
+    headers: { origin: ORIGIN, authorization: `Bearer mkp_${'a'.repeat(43)}`, 'content-type': 'application/json' },
+    body: JSON.stringify({}),
   }), cmdParams)).status, 403)
   assert.equal(enqueueCommandCalls, 0)
 
-  // 4. GET/POST/DELETE/PATCH /api/integrations/composio refuse PAT session.
-  assert.equal((await composio.GET(new Request(`${ORIGIN}/api/integrations/composio`))).status, 403)
+  // 4. GET/POST/DELETE/PATCH /api/integrations/composio refuse PAT session (including before body validation).
+  assert.equal((await composio.GET(new Request(`${ORIGIN}/api/integrations/composio`, {
+    headers: { authorization: `Bearer mkp_${'a'.repeat(43)}`, cookie: 'session=valid' },
+  }))).status, 403)
   for (const method of ['POST', 'DELETE', 'PATCH'] as const) {
     const res = await composio[method](new Request(`${ORIGIN}/api/integrations/composio`, {
       method,
-      headers: { origin: ORIGIN, 'content-type': 'application/json' },
-      body: JSON.stringify({ accountId: 'acc-1' }),
+      headers: { origin: ORIGIN, authorization: `Bearer mkp_${'a'.repeat(43)}`, cookie: 'session=valid', 'content-type': 'application/json' },
+      body: JSON.stringify({}),
     }))
-    assert.equal(res.status, 403, `composio ${method} must reject PAT`)
+    assert.equal(res.status, 403, `composio ${method} must reject PAT before body validation`)
   }
 
   // 5. GET & DELETE /api/integrations/github and GET /api/integrations/github/connect/intent refuse PAT.
@@ -534,4 +545,22 @@ test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-po
   assert.equal(policyRes.status, 200)
   assert.equal(requireWorkspaceCalls.length, 1)
   assert.deepEqual(requireWorkspaceCalls[0].principal, { kind: 'pat', tokenId: 'pat-1', workspaceId: WS_1 })
+
+  // Computer routes enforce feature flag (503) and strict Origin (403) BEFORE reading/validating request bodies.
+  apiSession = makeBrowserSession()
+  const botParams = { params: Promise.resolve({ botId: BOT_1 }) }
+  cloudRunsEnabled = false
+  assert.equal((await computerRuns.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runs`, {
+    method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: '{}',
+  }), botParams)).status, 503)
+  assert.equal((await computerSub.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/subscription`, {
+    method: 'POST', headers: { origin: ORIGIN, 'content-type': 'application/json' }, body: '{}',
+  }), botParams)).status, 503)
+  cloudRunsEnabled = true
+  assert.equal((await computerRuns.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runs`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  }), botParams)).status, 403)
+  assert.equal((await computerSub.POST(new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/subscription`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
+  }), botParams)).status, 403)
 })

@@ -1,5 +1,3 @@
-import type { AnonymousCodexCandidate } from './anonymous-codex-spare'
-import type { AnonymousClaudeCandidate } from './anonymous-claude-spare'
 import type { McpDeviceCheckCommand } from '@mikka/protocol/mcp-check'
 import { captureRunFailure } from "@mikka/protocol/run-failure"
 // Daemon boot, shared by every mode (ADR 0004): started by the desktop app,
@@ -46,9 +44,6 @@ import {
   type RunCommand,
 } from "@mikka/protocol"
 
-import { ClaudeAdapter } from "./adapters/claude"
-import { CodexAdapter } from "./adapters/codex"
-import { CursorAdapter } from "./adapters/cursor"
 import { MockAdapter } from "./adapters/mock"
 import type { AgentAdapter } from "./adapters/types"
 import { publishRun, snapshotTree } from "./agents/publish"
@@ -80,7 +75,7 @@ import { probeHarnessModels, sweepModelProbeHomes, type ModelReport } from "./mo
 import { writeCloudRegistration } from "./cloud-registration"
 import { reusableHostedModels, type HostedModelProbe } from "./cloud-model-probe"
 import { sweepRunCredentials } from "./agents/harness-home"
-import { createLocalSubscriptionRunner } from "./subscription-local-runner"
+import { createLocalAdapters } from "./local-adapters"
 import { preflightLocalSubscription } from "./subscription-preflight"
 import { logCodedError } from "@mikka/protocol/coded-error"
 import { isSafeId } from "./ids"
@@ -163,8 +158,6 @@ export interface DaemonOptions {
   preloadedModels?: HostedModelProbe
   /** One-use control-plane locator; the existing registered claim still authorizes it. */
   initialRunId?: string
-  /** Trusted one-use bootstrap optimization; fresh claim still grants authority. */
-  anonymousClaudeCandidate?: AnonymousClaudeCandidate; anonymousCodexCandidate?: AnonymousCodexCandidate
   /** Linux-only operator mode; no native/local credential source is opened. */
   hostedSubscriptions?: boolean
   /** Private task-image entry only. Registration has completed on the server. */
@@ -244,6 +237,7 @@ export class Daemon {
   private stopPromise: Promise<void> | null = null
   private starting: Promise<Daemon> | null = null
   private adapters = new Map<Harness, AgentAdapter>()
+  private readonly sandbox: AgentSandbox | null
   /** Registered (or re-registered) with the server since this start. */
   private registered = false
   /** Run ids the server sent that were refused as unsafe (reported once). */
@@ -301,6 +295,9 @@ export class Daemon {
     this.paths = daemonPaths(options.dataDir)
     this.log = options.log ?? createLogger({ dir: this.paths.logs })
     this.initialRunHint = options.initialRunId
+    // Hosted subscriptions start their CLIs through the hosted runner.
+    this.sandbox = options.hostedSubscriptions ? null
+      : options.agentSandbox === undefined ? new NoSandbox() : options.agentSandbox
   }
 
   async start() {
@@ -348,12 +345,10 @@ export class Daemon {
     this.worktrees = new WorktreeManager(this.options.taskRegistered ? '/workspace/worktrees' : paths.worktrees,
       this.options.retainResources, Boolean(this.options.taskRegistered || this.options.e2bContainerRuntime))
     this.repositories = new RepositoryCache(this.options.taskRegistered ? '/workspace/repos' : paths.repos, undefined, this.options.retainResources)
-    // Hosted subscriptions start their CLIs through the hosted runner.
-    this.sandbox = this.options.hostedSubscriptions ? null : await this.createAgentSandbox()
     // Any route's 426 stops the daemon before its next request.
     this.options.link.onUpgradeRequired?.(latest => this.enterUpdateRequired(latest))
     if (this.stopped) throw new Error("daemon stopped during startup")
-    if (!this.options.hostedSubscriptions && this.sandbox) this.localComputerDriver = await detectComputerDriver()
+    if (this.sandbox) this.localComputerDriver = await detectComputerDriver()
     if (this.localComputerDriver) {
       this.localComputerBroker = new ComputerBroker({
         driver: this.localComputerDriver,
@@ -430,11 +425,7 @@ export class Daemon {
           journal: this.journal,
           binaries: this.options.harnessBinaries,
           collectCliTiming: this.options.collectCliTiming,
-          anonymousClaudeCandidate: this.options.anonymousClaudeCandidate, anonymousCodexCandidate: this.options.anonymousCodexCandidate,
-          ...(this.options.e2bContainerRuntime ? { dockerSocket: "unix:///run/mikka-container/docker.sock" as const } : {}),
           computerBroker: this.cloudComputerBroker ?? this.options.computerBroker,
-          // The cloud machine's own probe decides which subscription models a run may use here.
-          ...(this.modelProbeOn() ? { reportedModels: (harness: "codex" | "claude_code") => this.reportedModels(harness) } : {}),
         })
       : undefined
     this.hostedBinaries = hosted?.binaries
@@ -450,39 +441,36 @@ export class Daemon {
     }
     await this.cloudComputerBroker?.listen()
     if (this.stopped) throw new Error("daemon stopped during startup")
-    const adapters = (this.adapters = new Map<Harness, AgentAdapter>([
-      ...(daemonTestMode(process.env) ? [[
-        "mock",
-        new MockAdapter({
-          stateDir: paths.adapterState,
-          fixturesDir: this.options.fixturesDir,
-          speed: this.options.mockSpeed,
-        }),
-      ] as [Harness, AgentAdapter]] : []),
-      ...(hosted
-        ? hosted.harnesses.map(
-            (harness) =>
-              [
-                harness,
-                {
-                  harness,
-                  capabilities: {
-                    supportsInterject: true,
-                    // The hosted path verifies its ledger/journal before native resume.
-                    supportsResume: true,
-                  },
-                  envAllow: [],
-                  async start() {
-                    throw new Error("subscription_binding_required")
-                  },
-                  async resume() {
-                    throw new Error("subscription_binding_required")
-                  },
-                },
-              ] as [Harness, AgentAdapter]
-          )
-        : this.realAdapters()),
-    ]))
+    const local = this.sandbox ? createLocalAdapters({
+      stateDir: paths.adapterState,
+      sandbox: this.sandbox,
+      store: this.harnessStore(),
+      binaries: this.options.harnessBinaries,
+      journal: this.journal,
+      computerProvider: runId => this.localComputerFor(runId),
+    }) : undefined
+    const adapters = local?.adapters ?? new Map<Harness, AgentAdapter>()
+    this.adapters = adapters
+    if (daemonTestMode(process.env)) {
+      adapters.set("mock", new MockAdapter({
+        stateDir: paths.adapterState,
+        fixturesDir: this.options.fixturesDir,
+        speed: this.options.mockSpeed,
+      }))
+    }
+    if (hosted) {
+      const unbound = async () => { throw new Error("subscription_binding_required") }
+      for (const harness of hosted.harnesses) {
+        adapters.set(harness, {
+          harness,
+          // The hosted runner verifies its ledger and journal before native resume.
+          capabilities: { supportsInterject: true, supportsResume: true },
+          envAllow: [],
+          start: unbound,
+          resume: unbound,
+        })
+      }
+    }
     this.supervisor = new RunSupervisor({
       runActivityChanged: active => this.rpc?.publishRunActivity(active),
       acquireWorkspaceControl: this.options.e2bContainerRuntime || this.options.taskRegistered
@@ -496,7 +484,7 @@ export class Daemon {
       outbox: this.outbox,
       worktrees: this.worktrees,
       adapters,
-      startSubscription: hosted?.start ?? this.localSubscriptions()?.start,
+      startSubscription: hosted?.start ?? local?.startSubscription,
       startCredential: hosted?.start,
       prepareSubscription: hosted?.prepare,
       prepareRunMailbox: this.options.link.prepareRunMailbox?.bind(this.options.link),
@@ -1242,7 +1230,7 @@ export class Daemon {
     return info.harness === 'claude_code' || info.harness === 'codex' ? true : undefined
   }
 
-  /** A subscription run here uses the run-bound model gateway (subscription-local-runner.ts). */
+  /** A subscription run here uses the run-bound model gateway (local-adapters.ts). */
   private localSubscriptionCapable(info: HarnessInfo) {
     return (info.harness === "claude_code" || info.harness === "codex") && info.installed &&
       this.supportsToolApproval(info) === true && Boolean(this.options.link.nativeContext)
@@ -1286,15 +1274,9 @@ export class Daemon {
   private hostedBinaries: Partial<Record<"codex" | "claude_code", string>> | undefined
 
   private modelProbeOn() {
-    // A cloud machine probes its own CLIs too (Alex, 2026-11-03): its runs start only on a model they reported.
+    // A cloud machine reports its own CLI catalogue. The claim selects the model.
     if (this.options.hostedSubscriptions) return this.options.modelProbe ?? !daemonTestMode(process.env)
     return this.options.modelProbe ?? (!this.options.harnesses && !daemonTestMode(process.env))
-  }
-
-  /** What a harness's CLI reported here, probing first when no probe has finished yet. */
-  private async reportedModels(harness: "codex" | "claude_code") {
-    if (!this.modelReports.has(harness)) await this.probeModels().catch((err: unknown) => { this.log.warn({ err }, "model probe failed") })
-    return this.modelReports.get(harness) ?? null
   }
 
   /**
@@ -1366,21 +1348,10 @@ export class Daemon {
   }
   private lastHarnessScan = Date.now()
   private rescanning = false
-  private sandbox: AgentSandbox | null = null
-
-  /** The agent sandbox (one per daemon), or null where there is none. */
-  private agentSandbox(): AgentSandbox | null {
-    return this.sandbox
-  }
-
-  private async createAgentSandbox(): Promise<AgentSandbox | null> {
-    if (this.options.agentSandbox !== undefined) return this.options.agentSandbox
-    return new NoSandbox()
-  }
 
   /** Run the repository's verify command; without a CLI starter, only mock runs exist. */
   private verifier(): SupervisorDeps["verify"] {
-    const sandbox = this.agentSandbox()
+    const sandbox = this.sandbox
     if (!sandbox) return undefined
     return ({
       runId,
@@ -1408,48 +1379,13 @@ export class Daemon {
     }
   }
 
-  private realAdapters(): [Harness, AgentAdapter][] {
-    const options = this.adapterOptions()
-    if (!options) return []
-    return [
-      ["claude_code", new ClaudeAdapter(options.claude)],
-      ["codex", new CodexAdapter(options.codex)],
-      ["cursor", new CursorAdapter(options.cursor)],
-    ]
-  }
-
-  /** What every real adapter of this daemon is built with, subscription runs included. */
-  private adapterOptions() {
-    const sandbox = this.agentSandbox()
-    if (!sandbox) return undefined
-    const stateDir = this.paths.adapterState
-    const bin = this.options.harnessBinaries ?? {}
-    const computerProvider = (runId: string) => {
-      const assignment = this.journal.get(runId)?.assignment
-      if (!assignment?.localComputer || assignment.computer || !assignment.policy?.permissions.computer_use) return undefined
-      return localComputerMcp({ broker: this.localComputerBroker, runId,
-        permission: decide('computer_use', { policy: assignment.policy }), readOnly: assignment.policy.readOnly,
-        proxyPath: fileURLToPath(new URL('./computer/proxy.mjs', import.meta.url)), nodeBinary: process.execPath })
-    }
-    return {
-      claude: { sandbox, stateDir, binary: bin.claude_code, ensureBinary: () => ensureHarness(this.harnessStore(), "claude_code"), computerProvider },
-      codex: { sandbox, stateDir, binary: bin.codex, ensureBinary: () => ensureHarness(this.harnessStore(), "codex"), computerProvider },
-      cursor: { sandbox, stateDir, binary: bin.cursor, computerProvider },
-    }
-  }
-
-  /**
-   * Subscription runs on this device receive the run-scoped Mikka model
-   * gateway credential (subscription-local-runner.ts).
-   */
-  private localSubscriptions() {
-    const options = this.adapterOptions()
-    if (!options) return undefined
-    return createLocalSubscriptionRunner({
-      stateDir: this.paths.adapterState,
-      journal: this.journal,
-      claude: options.claude,
-      codex: options.codex,
+  private localComputerFor(runId: string) {
+    const assignment = this.journal.get(runId)?.assignment
+    if (!assignment?.localComputer || assignment.computer || !assignment.policy?.permissions.computer_use) return undefined
+    return localComputerMcp({
+      broker: this.localComputerBroker, runId,
+      permission: decide('computer_use', { policy: assignment.policy }), readOnly: assignment.policy.readOnly,
+      proxyPath: fileURLToPath(new URL('./computer/proxy.mjs', import.meta.url)), nodeBinary: process.execPath,
     })
   }
 
@@ -2074,7 +2010,6 @@ export class Daemon {
 
   private async stopInternal() {
     this.stopped = true
-    const anonymousClosing = Promise.all([this.options.anonymousClaudeCandidate?.close(), this.options.anonymousCodexCandidate?.close()])
     this.localComputerBroker?.suspend()
     await this.starting?.catch(() => undefined)
     await this.maintenance
@@ -2097,7 +2032,6 @@ export class Daemon {
       await this.localComputerBroker?.close()
       await this.cloudComputerBroker?.close()
     }
-    await anonymousClosing
     await this.outbox?.close()
     await daemonTracer.shutdown()
     const release = this.releaseLock

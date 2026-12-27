@@ -4,7 +4,14 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
-import { analyzeArchitectureBoundaries, auditArchitectureBoundaries, importSpecifiers, resolvePackageExport } from './architecture-boundaries.mjs'
+import {
+  ARCHITECTURE_BASELINE_PATH,
+  analyzeArchitectureBoundaries,
+  auditArchitectureBoundaries,
+  buildShrunkArchitectureBaseline,
+  importSpecifiers,
+  resolvePackageExport,
+} from './architecture-boundaries.mjs'
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'mikka-architecture-boundaries-'))
@@ -351,6 +358,67 @@ test('the CI command fails on a deliberate violation and passes after removal', 
   rmSync(join(f.root, 'packages/consumer/src/escape.ts'))
   const accepted = spawnSync(process.execPath, [policy], { cwd: f.root, encoding: 'utf8' })
   assert.equal(accepted.status, 0, accepted.stderr)
+})
+
+test('CLI allows unratcheted baseline reductions in default mode, fails stale entries under --strict-ratchet, and tightens via --write-baseline', t => {
+  const f = fixture(t)
+  execFileSync('git', ['config', 'user.email', 'test@example.invalid'], { cwd: f.root })
+  execFileSync('git', ['config', 'user.name', 'Architecture Fixture'], { cwd: f.root })
+  f.write('packages/consumer/src/escape.ts', "import { sharedValue } from '../../shared/src/public'\nexport const escaped = sharedValue\n")
+  const initialAnalysis = analyzeArchitectureBoundaries(f.root)
+  const item = initialAnalysis.relative[0]
+  const baseline = {
+    version: 1,
+    relativePackageBoundary: [{ file: item.file, importer: item.importer, target: item.target, spec: item.spec, access: item.access, count: 1 }],
+    forbiddenDependencyDirection: [],
+    cyclicPackageEdges: [],
+  }
+  f.write(ARCHITECTURE_BASELINE_PATH, `${JSON.stringify(baseline, null, 2)}\n`)
+  execFileSync('git', ['add', '-A'], { cwd: f.root })
+  execFileSync('git', ['commit', '-q', '-m', 'base'], { cwd: f.root })
+  execFileSync('git', ['branch', '-M', 'main'], { cwd: f.root })
+  execFileSync('git', ['update-ref', 'refs/remotes/origin/main', 'main'], { cwd: f.root })
+  execFileSync('git', ['checkout', '-q', '-b', 'feature'], { cwd: f.root })
+
+  const policy = join(process.cwd(), 'scripts/architecture-boundaries.mjs')
+  const run = (args = []) => spawnSync(process.execPath, [policy, ...args], { cwd: f.root, encoding: 'utf8' })
+
+  assert.equal(run().status, 0)
+
+  // Adding a new violation still fails immediately in default mode and --write-baseline refuses.
+  f.write('packages/consumer/src/second.ts', "import { sharedValue } from '../../shared/src/public'\nexport const second = sharedValue\n")
+  assert.equal(run().status, 1)
+  const refusedWrite = run(['--write-baseline'])
+  assert.equal(refusedWrite.status, 1)
+  assert.match(refusedWrite.stderr, /refusing --write-baseline/)
+  rmSync(join(f.root, 'packages/consumer/src/second.ts'))
+
+  // Removing the baselined debt WITHOUT touching the shared baseline passes default mode
+  // (preventing cross-PR merge conflicts), while --strict-ratchet flags the stale entry.
+  rmSync(join(f.root, 'packages/consumer/src/escape.ts'))
+  const cleanAnalysis = analyzeArchitectureBoundaries(f.root)
+  assert.deepEqual(buildShrunkArchitectureBaseline(cleanAnalysis, baseline).relativePackageBoundary, [])
+
+  const batchFriendlyPass = run()
+  assert.equal(batchFriendlyPass.status, 0, batchFriendlyPass.stderr)
+  assert.match(batchFriendlyPass.stdout, /1 ratchetable via --write-baseline/)
+
+  const strictFail = run(['--strict-ratchet'])
+  assert.equal(strictFail.status, 1)
+  assert.match(strictFail.stderr, /stale relative-package boundary baseline entry/)
+
+  // Running --write-baseline tightens the shared ledger, passing --strict-ratchet --base origin/main.
+  const wrote = run(['--write-baseline'])
+  assert.equal(wrote.status, 0, wrote.stderr)
+  const tightened = JSON.parse(readFileSync(join(f.root, ARCHITECTURE_BASELINE_PATH), 'utf8'))
+  assert.deepEqual(tightened.relativePackageBoundary, [])
+  const strictPass = run(['--strict-ratchet', '--base', 'origin/main'])
+  assert.equal(strictPass.status, 0, strictPass.stderr)
+
+  // Unresolvable --base fails closed.
+  const badBase = run(['--base', 'refs/heads/does-not-exist'])
+  assert.equal(badBase.status, 1)
+  assert.match(badBase.stderr, /cannot resolve --base ref/)
 })
 
 test('the same policy command is a local check and a required source CI step', () => {
