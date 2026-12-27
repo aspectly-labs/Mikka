@@ -1,7 +1,8 @@
 import { registerFactoryProfile, withFactoryTransaction } from './transaction'
 import { withDatabaseClient } from '../db'
 import { and, eq, sql } from 'drizzle-orm'
-import { agentRuns, type factoryTasks, type factoryAttempts, type factoryCandidates } from '../db/schema'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns, factoryTasks, type factoryAttempts, type factoryCandidates } from '../db/schema'
 import { secretMaskerFor } from '../secrets/runtime'
 import { factoryEventId } from "./event-id";
 import { readIssueMetadata } from "../issue-metadata";
@@ -404,7 +405,6 @@ async function applyAdoptRetryChange(
       (monitor as Record<string, unknown>).deviceRepoId !== prior.deviceRepoId)) fail("factoryRunMismatch");
     if (!task.workspaceId || retry.workspaceId !== task.workspaceId || prior.workspaceId !== task.workspaceId) fail("factoryRunMismatch");
     const { admitWorkThread } = await import('../threads/store');
-    const { drizzle } = await import('drizzle-orm/node-postgres');
     const database = drizzle(tx);
     const threadId = retry.thread_id && retry.thread_id !== prior.thread_id
       ? retry.thread_id
@@ -930,27 +930,13 @@ export function createFactoryStore(
           candidateId: null,
           reason: route.rationale,
         };
-        await tx.query(
-          `INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,stage,status,revision,"attemptId",reason,"botId","scopeVersion","workspaceId") VALUES ($1,$2,$3,$4,$5,$6,$7,1,$8,$9,$10,$11,$12)`,
-          [
-            task.id,
-            userId,
-            task.issueId,
-            task.sourceEventId,
-            JSON.stringify(task.route),
-            task.stage,
-            task.status,
-            task.attemptId,
-            task.reason,
-            botId,
-            task.scopeVersion,
-            task.workspaceId,
-          ],
-        );
-        await tx.query(
-          'INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason,output) VALUES ($1,$2,$3,1,1,$4,$5,$6)',
-          [task.attemptId, task.id, task.stage, task.status, task.reason, JSON.stringify({ requestEpoch: task.sourceEventId })],
-        );
+        // Seed the attempt from the inserted task, including a waiting clarification.
+        const db = drizzle(tx);
+        const created = db.insert(factoryTasks).values(task).returning().getSQL();
+        await db.execute(sql`WITH created AS (${created})
+          INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason,output)
+          SELECT "attemptId",id,stage,1,1,status,reason,jsonb_build_object('requestEpoch',"sourceEventId")
+          FROM created`);
         return save(tx, task, route.eventId, route);
       }, existing);
     },

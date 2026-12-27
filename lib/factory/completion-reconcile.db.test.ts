@@ -235,7 +235,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(retry.status, 200);
       for (const duplicate of duplicates) assert.deepEqual(duplicate, retry);
       const mismatch = await handleFactory(human, { ...request, body: { ...request.body, reason: 'A different retry' } });
-      assert.equal(mismatch.status, 409);
+      assert.deepEqual(mismatch, { status: 409, body: { error: 'factoryReplayMismatch' } });
       assert.equal(completedDispatches, 1, 'ordinary retry must not repeat the completion dispatch');
       const pending = (await store.read('owner', f.task.id)).task;
       assert.equal(pending.stage, 'execute');
