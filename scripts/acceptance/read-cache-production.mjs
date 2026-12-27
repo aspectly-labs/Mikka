@@ -5,8 +5,6 @@ import { pathToFileURL } from 'node:url'
 import { cacheReadActions } from '@mikka/protocol/renderer-actions'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { changedListIds, heldListPositions, mergeList, readListPositions } from '../../lib/list-poll.ts'
-import { mergeChat } from '../../lib/coordinator/chat-poll.ts'
-import { persistentReadData } from '../../lib/swr/cache-policy.ts'
 import { ORIGIN, REPOSITORY, successfulRelease } from './project-decisions.mjs'
 import { attestReadiness, ReadinessError, triggerGuard } from './production-readiness.mjs'
 import { createReadClient, discoverReadActions, requestAllowed as readRequestAllowed } from './read-cache.mjs'
@@ -23,15 +21,10 @@ const acceptanceIssue = (issueNumber, guard) => {
   check(issueNumber === 1372 || issueNumber === 1415 && guard.trigger === 'workflow_run', 'trigger_rejected')
   return { issueUrl: `${repositoryApi}/issues/${issueNumber}`, purpose: issueNumber === 1415 ? 'production-read-cache-migration' : 'production-read-cache' }
 }
-export const SCENARIOS = Object.freeze(['cold', 'warm', 'reload-restored', 'scoped-focus-catchup'])
+export const SCENARIOS = Object.freeze(['cold', 'warm', 'reload', 'scoped-focus-catchup'])
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value)
 const version = value => typeof value === 'string' && /^[0-9a-f]{32}$/.test(value)
 const integer = value => Number.isSafeInteger(value) && value >= 0
-const clone = value => JSON.parse(JSON.stringify(value))
-const restoreRead = (key, data) => {
-  const projected = persistentReadData(key, data)
-  return projected === undefined ? undefined : clone(projected)
-}
 const blocked = new Set(['trigger_rejected', 'attestation_required', 'account_required', 'build_mismatch', 'sign_in_failed',
   'session_missing', 'session_identity', 'session_close_failed', 'existing_bot_missing', 'existing_task_missing',
   'existing_thread_missing', 'existing_chat_tail_missing',
@@ -179,18 +172,23 @@ export function mergeReadList(previous, next, limit) {
 
 export function mergeReadChat(previous, next) {
   check(next && version(next.version) && integer(next.cursor), 'response_invalid')
-  if (next.unchanged === true) check(previous && previous.version === next.version, 'chat_merge_invalid')
-  else {
-    check(Array.isArray(next.items) && next.items.every(item => integer(item?.position)), 'response_invalid')
-    if (next.after !== undefined) check(previous && integer(next.after) && next.after <= previous.cursor
-      && next.baseCursor === previous.cursor, 'chat_merge_invalid')
+  if (next.unchanged === true) {
+    check(previous && previous.version === next.version && previous.cursor === next.cursor, 'chat_merge_invalid')
+    return { ...previous, ...next.metadata }
   }
-  const merged = mergeChat(previous, next), proof = merged?.continuation
-  check(merged && Array.isArray(merged.items) && proof && integer(proof.after) && integer(proof.cursor)
-    && proof.after <= proof.cursor && proof.cursor === merged.cursor && version(proof.prefix), 'chat_merge_invalid')
-  check(new Set(merged.items.map(item => item.position)).size === merged.items.length, 'chat_merge_invalid')
-  check(!merged.restoreToolMetadata && !('toolMetadata' in merged), 'chat_merge_invalid')
-  return merged
+  const proof = next.continuation
+  check(Array.isArray(next.items) && next.items.every(item => integer(item?.position)), 'response_invalid')
+  check(proof && integer(proof.after) && proof.after <= proof.cursor && proof.cursor === next.cursor
+    && version(proof.prefix), 'chat_merge_invalid')
+  let items = next.items
+  if (next.after !== undefined) {
+    check(previous?.continuation && next.after === previous.continuation.after
+      && next.baseCursor === previous.cursor, 'chat_merge_invalid')
+    const prefix = previous.items.filter(item => !item.pending && item.position <= next.after)
+    items = [...prefix, ...items]
+  }
+  check(new Set(items.map(item => item.position)).size === items.length, 'chat_merge_invalid')
+  return { ...next, items }
 }
 
 const listArguments = previous => {
@@ -199,7 +197,6 @@ const listArguments = previous => {
   return [held && held.length === previous.positions?.length ? previous.version : undefined, held]
 }
 const chatProof = chat => chat?.continuation && { ...chat.continuation,
-  ...(chat.restoreToolMetadata ? { restoreToolMetadata: true } : {}),
   sourceIds: Object.keys(chat.sources ?? {}).slice(0, 400), artifactIds: Object.keys(chat.artifacts ?? {}).slice(0, 400) }
 const mode = value => value?.unchanged === true ? 'unchanged' : value?.delta === true || value?.after !== undefined ? 'delta' : 'snapshot'
 
@@ -270,7 +267,6 @@ export async function runProductionReadCache({ env = process.env, event, attesta
     const record = measurements.at(-1)
     record.responseMode = mode(value)
     if (Array.isArray(value?.items)) record.receivedItems = value.items.length
-    if (Array.isArray(value?.toolMetadata?.rows)) record.toolMetadataRows = value.toolMetadata.rows.length
   }
   const action = async (name, args, surface, scenario) => access(await client.action(name, args, surface, scenario))
   try {
@@ -298,35 +294,20 @@ export async function runProductionReadCache({ env = process.env, event, attesta
     const issueId = held.issues.items[0].id
     report.existingVisibleTasks = held.issues.items.length
     for (const scenario of SCENARIOS) {
-      // Restore the historical cache protocol’s allowed read models. A rejected record
-      // has no proof; redacted tool labels request a prefix metadata repair.
-      // This still does not exercise IndexedDB, first paint, or a focus event.
-      if (scenario === 'reload-restored') held = {
-        issues: restoreRead(['issues', ownerId, workspaceId], held.issues),
-        threads: restoreRead(['threads', ownerId], held.threads),
-        chat: restoreRead(['coordinator-chat', botId], held.chat),
-        detail: restoreRead(['issue', issueId], held.detail),
-        activity: restoreRead(['issue-activity-versions', issueId], held.activity),
-        prefix: restoreRead('settings:issue-prefix', held.prefix),
-      }
+      // The client holds reads in memory only. Reload discards every version and cursor.
+      if (scenario === 'reload') held = {}
       if (scenario !== 'cold') {
         const next = (await action('syncIssueList', listArguments(held.issues), 'task-list', scenario)).snapshot
         listScope(next, true); measureResult(next); held.issues = mergeReadList(held.issues, next, 100)
       }
       const threads = (await action('syncThreadList', listArguments(held.threads), 'thread-list', scenario)).snapshot
       listScope(threads); measureResult(threads); held.threads = mergeReadList(held.threads, threads, 200)
-      const refreshMetadata = scenario === 'reload-restored' || scenario === 'scoped-focus-catchup'
-      const chat = (await action('syncCoordinatorChat', [botId, refreshMetadata ? undefined : held.chat?.version, chatProof(held.chat)], 'bot-chat', scenario)).chat
+      const chatArgs = held.chat
+        ? [botId, scenario === 'scoped-focus-catchup' ? undefined : held.chat.version, chatProof(held.chat)]
+        : [botId]
+      const chat = (await action('syncCoordinatorChat', chatArgs, 'bot-chat', scenario)).chat
       check(chat?.botId === botId, 'scope_changed'); listScope(chat); measureResult(chat)
-      try { held.chat = mergeReadChat(held.chat, chat) }
-      catch (error) {
-        // Match the browser's single bounded reset when a restored prefix's
-        // tool identities cannot be repaired completely. Both responses count.
-        if (!(error instanceof ProductionReadCacheError && error.code === 'chat_merge_invalid' && held.chat?.restoreToolMetadata && chat.after !== undefined)) throw error
-        const full = (await action('syncCoordinatorChat', [botId], 'bot-chat', scenario)).chat
-        check(full?.botId === botId, 'scope_changed'); listScope(full); measureResult(full)
-        held.chat = mergeReadChat(undefined, full)
-      }
+      held.chat = mergeReadChat(held.chat, chat)
       const detail = await action('pollIssue', [issueId, held.detail?.readVersion], 'task-detail', scenario)
       check(detail.viewerId === ownerId, 'scope_changed'); check(version(detail.version), 'response_invalid'); measureResult(detail)
       if (detail.unchanged === true) check(held.detail?.readVersion === detail.version, 'list_merge_invalid')
@@ -348,7 +329,6 @@ export async function runProductionReadCache({ env = process.env, event, attesta
       const prefix = await client.json('/mikka/api/settings/issue-prefix', 'settings', scenario)
       check(typeof prefix?.suggested === 'string' && Array.isArray(prefix.teamKeys)
         && prefix.teamKeys.every(key => typeof key === 'string'), 'response_invalid')
-      held.prefix = prefix
     }
     // Exercise a one-item incremental repair without changing production data.
     // Discard one actually held row and its proof; every retained proof still
