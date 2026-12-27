@@ -11,8 +11,6 @@ import { McpHttpTimingCollector } from '../src/mcp-http-timing'
 import { startCliTimingCollector } from '../src/official-cli-timing'
 import { runRuntimeTimings } from '../src/run-runtime-timing'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
-import { writeCodexMcpContext } from '../src/codex-mcp-context'
-import { readMcpContext } from '../src/agents/mikka-mcp-context.mjs'
 import { runDecisionCatalogueSchema } from '@mikka/protocol'
 
 // Load the real app claim catalogue without pulling app-only type aliases into the daemon typecheck.
@@ -308,7 +306,7 @@ it.each(['claude_code', 'codex'] as const)('puts the host observation URL only i
 })
 
 it.each(['00-11111111111111111111111111111111-2222222222222222-01', undefined])(
-  'passes the real run trace carrier %s through the late wrapper and observes the exact claim catalogue',
+  'passes the real run trace carrier %s through the run server and observes the exact claim catalogue',
   async traceparent => {
     const api = await backend(), observed = receivedEvents(), runId = randomUUID()
     const run = runRuntimeTimings.begin(runId, 'device', 'codex')
@@ -319,14 +317,12 @@ it.each(['00-11111111111111111111111111111111-2222222222222222-01', undefined])(
       mcp: { url: api.url, token: syntheticToken, decisionCatalogue: RUN_DECISION_CATALOGUE, ...(traceparent ? { traceparent } : {}) } })
     const spec = ctx.mcpServer()
     expect(spec.env).toHaveProperty('MIKKA_DECISION_MCP_TRACEPARENT', traceparent ?? '')
-    const bound = writeCodexMcpContext(privateDir, runId, spec)
-    expect(JSON.stringify(bound.server)).not.toContain(syntheticToken)
-    const mcp = client('', '', { MIKKA_DECISION_MCP_TRACEPARENT: '00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01' }, bound.server)
+    expect(JSON.stringify(spec.args)).not.toContain(syntheticToken)
+    const mcp = client('', '', { MIKKA_DECISION_MCP_TRACEPARENT: '00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01' }, spec)
     try {
       const listed = await mcp.request('tools/list')
       expect(listed).toMatchObject({ result: { tools: expect.arrayContaining([RUN_DECISION_CATALOGUE.tool]) } })
       await observed.until(events => events.some(event => event.type === 'catalogue_ready'))
-      expect(readMcpContext(...bound.server.args.slice(1) as [string, string, string]).env).toEqual(spec.env)
       expect(api.calls).toEqual([])
       await mcp.close(); await receiver.close()
       const receipt = run.finish()!.mcpHttpTiming!
@@ -334,5 +330,5 @@ it.each(['00-11111111111111111111111111111111-2222222222222222-01', undefined])(
       expect(receipt).toMatchObject({ version: 3, expectedCatalogueSha256: sha256, observedChildren: 1,
         rejectedEvents: 0, truncated: false, children: [{ catalogue: { source: 'claim', sha256 } }], requests: [] })
       expect(JSON.stringify(receipt)).not.toContain(syntheticToken)
-    } finally { await mcp.close(); await receiver.close(); run.close(); bound.close(); await api.close() }
+    } finally { await mcp.close(); await receiver.close(); run.close(); await api.close() }
   })

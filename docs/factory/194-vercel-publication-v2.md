@@ -74,9 +74,10 @@ still exist; intervention must inspect it rather than minting a success receipt.
 
 `readFactoryPublicationReceiptV2(tx, ownerId, taskId, candidateId)` returns the
 existing envelope with `version: 2`, the exact action/target/targetEnvironment,
-candidate and publication/approval IDs. It requires a succeeded ledger entry,
-passed publish attempt and consistent current candidate/approval provenance.
-The caller must first authorize and lock the Factory transaction.
+candidate and publication/approval IDs. The caller must first authorize and
+lock the Factory transaction. The reader requires a successful publication
+for the owner's current candidate, an unrevoked approval and a task that has
+not been cancelled or revoked.
 
 `verifiedTarget` retains operationId, repository, SHA, reference and observedAt,
 and adds this provider identity:
@@ -96,13 +97,10 @@ provider: {
 `reference` is the immutable HTTPS `*.vercel.app` deployment URL. Moving Git
 aliases and shared production domains cannot identify the candidate. A provider
 READY receipt proves deployment identity, not application health or user acceptance.
-#195 must explicitly adopt V2 and add a production probe tied to this deployment,
-SHA and environment; the legacy V1 reader rejects production. Preview or local
-artifact observations cannot satisfy a production check. This change deliberately
-does not modify #195's validator.
-For real-user production acceptance, #195 must additionally establish that the
-current production domain/alias routes to this deployment; probing only its
-immutable deployment URL does not establish the shared production domain's state.
+[Monitor V2](195-vercel-monitor-v2.md) binds production observations to this
+deployment, SHA and environment. It checks the production alias before and
+after the health probe. Preview and local artifact observations cannot satisfy
+a production check.
 
 ## Historical protocol verification
 

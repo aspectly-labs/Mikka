@@ -12,11 +12,11 @@ import { RunJournal } from '../src/runs/journal'
 import { createLogger } from '../src/log'
 import { ClaudeAdapter } from '../src/adapters/claude'
 import { CodexAdapter } from '../src/adapters/codex'
-import { NoSandbox } from '../src/agents/sandbox'
+import { spawnCli } from '../src/agents/child'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { buildChildEnv } from '../src/env'
 import type { AgentAdapter } from '../src/adapters/types'
-import { snapshotTree, worktreeGitWritePaths } from '../src/agents/publish'
+import { snapshotTree } from '../src/agents/publish'
 import { runPolicy } from '../src/permissions'
 import { WorktreeManager } from '../src/worktrees'
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
@@ -134,8 +134,7 @@ it('supplies a private run-local helper to each real harness without modifying t
   const f = await fixture()
   for (const harness of ['claude_code', 'codex', 'cursor'] as const) {
     const runDir = join(f.root, harness)
-    const ctx = new RunContext({ harness, worktree: f.worktree, runDir, privateDir: tempDir(), github, childPath: f.path,
-      gitWritePaths: await worktreeGitWritePaths(f.repo, f.worktree, 'github-test') })
+    const ctx = new RunContext({ harness, worktree: f.worktree, runDir, privateDir: tempDir(), github, childPath: f.path })
     const env = ctx.tempEnv()
     expect(env.PATH.split(delimiter)[0]).toBe(join(runDir, 'github', 'bin'))
     expect(env.GIT_CONFIG_VALUE_0).toBe('')
@@ -168,7 +167,7 @@ it('lets the agent commit when the person signs commits with a program the sandb
   expect(result.exitCode).toBe(0)
 })
 
-it('gives plan and read-only sessions the same owner credential, without delivery, and respects network deny/ceiling', async () => {
+it('gives plan and read-only sessions the same owner credential, without delivery', async () => {
   const f = await fixture()
   const policy = runPolicy(undefined)
   for (const options of [{ kind: 'plan' as const }, { policy: { ...policy, readOnly: true } }]) {
@@ -184,12 +183,6 @@ it('gives plan and read-only sessions the same owner credential, without deliver
     expect(ctx.instructions()).not.toContain('You own delivery')
     expect(ctx.agentDelivers).toBe(false)
   }
-  const denied = new RunContext({ harness: 'codex', worktree: f.worktree, runDir: tempDir(), privateDir: tempDir(), github, childPath: f.path,
-    policy: { ...policy, permissions: { ...policy.permissions, network: 'deny' } } })
-  expect(denied.policy().allowDomains).not.toContain('github.com')
-  const bounded = new RunContext({ harness: 'codex', worktree: f.worktree, runDir: tempDir(), privateDir: tempDir(), github, childPath: f.path,
-    policy: { ...policy, networkCeiling: ['api.github.com'] } })
-  expect(bounded.policy().allowDomains).not.toContain('github.com')
 })
 
 it('accepts only an already committed and pushed HEAD with passing PR checks; it never commits or pushes', async () => {
@@ -275,8 +268,8 @@ it('real tool progress keeps a CI wait alive without disabling the watchdog or s
 it.each(['codex', 'claude_code'] as const)('only current %s tool activity produces internal progress', async harness => {
   const root = tempDir(), worktree = await makeRepo()
   const binary = join(import.meta.dirname, 'fakes', harness === 'codex' ? 'fake-codex.mjs' : 'fake-claude.mjs')
-  const common = { stateDir: join(root, 'adapters'), sandbox: new NoSandbox(), binary }
-  const adapter = harness === 'codex' ? new CodexAdapter(common) : new ClaudeAdapter({ ...common, configDir: tempDir() })
+  const common = { stateDir: join(root, 'adapters'), binary }
+  const adapter = harness === 'codex' ? new CodexAdapter({ ...common, spawnCli }) : new ClaudeAdapter(common)
   const session = await adapter.start({ runId: 'progress-test', cwd: worktree, prompt: 'TOOL_PROGRESS_TEST', env: buildChildEnv(),
     log: createLogger({ level: 'silent' }), toolApproval: new ToolApprovalGate('progress-test', { isLive: () => true }) })
   const events = []

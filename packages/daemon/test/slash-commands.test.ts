@@ -5,7 +5,7 @@ import { runStateForStop } from "@mikka/protocol/daemon"
 
 import { ClaudeAdapter, claudeChunks } from "../src/adapters/claude"
 import { CodexAdapter, codexItemChunks, rewriteCodexSkillSlash } from "../src/adapters/codex"
-import { NoSandbox } from "../src/agents/sandbox"
+import { spawnCli } from "../src/agents/child"
 import { ToolApprovalGate } from "../src/agents/tool-approval"
 import type { AgentEvent } from "../src/adapters/types"
 import { buildChildEnv } from "../src/env"
@@ -178,7 +178,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     const stateDir = tempDir("mikka-codex-cmd-state-")
     const logFile = join(stateDir, "codex-rpc.jsonl")
     const cwd = await makeRepo()
-    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+    const adapter = new CodexAdapter({ stateDir, spawnCli, binary })
 
     const session = await adapter.start({
       runId: "codex-cmd-run-1",
@@ -314,7 +314,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     chmodSync(binary, 0o755)
     const stateDir = tempDir("mikka-codex-mailbox-cmd-")
     const cwd = await makeRepo()
-    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+    const adapter = new CodexAdapter({ stateDir, spawnCli, binary })
     const mailbox = {
       tools: [{ name: "ping", description: "Ping test tool", inputSchema: { type: "object" as const, properties: {} } }],
       request: async () => ({ content: [{ type: "text" as const, text: "pong" }], isError: false }),
@@ -389,7 +389,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     const stateDir = tempDir('mikka-plan-mode-')
     const logFile = join(stateDir, 'codex-rpc.jsonl')
     const cwd = await makeRepo()
-    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+    const adapter = new CodexAdapter({ stateDir, spawnCli, binary })
     const options = {
       cwd,
       env: { ...buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } }), FAKE_CODEX_LOG_FILE: logFile },
@@ -516,7 +516,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     const stateDir = tempDir("mikka-codex-skill-rewrite-")
     const logFile = join(stateDir, "codex-skill-rpc.jsonl")
     const cwd = await makeRepo()
-    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+    const adapter = new CodexAdapter({ stateDir, spawnCli, binary })
 
     const session = await adapter.start({
       runId: "codex-skill-run-1",
@@ -584,7 +584,7 @@ describe("Issue #3333: runtime slash commands, blocklist, real /compact, system 
     const stateDir = tempDir("mikka-codex-skill-race-")
     const logFile = join(stateDir, "codex-skill-race-rpc.jsonl")
     const cwd = await makeRepo()
-    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+    const adapter = new CodexAdapter({ stateDir, spawnCli, binary })
 
     const session = await adapter.start({
       runId: "codex-skill-race-1",
@@ -623,7 +623,7 @@ it.each(['new', 'existing'] as const)("keeps an admitted Codex goal alive across
   const stateDir = tempDir("mikka-codex-goal-")
   const logFile = join(stateDir, "received.jsonl")
   const cwd = await makeRepo()
-  const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+  const adapter = new CodexAdapter({ stateDir, binary, spawnCli })
   const goal = { id: "f1e7993a-41b9-4d0f-90db-8644272aefd9", objective: "Verify the scripted fixture", tokenBudget: 500 }
   const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
   const log = createLogger({ level: "silent" })
@@ -700,7 +700,7 @@ it('restores the paused Goal with its remaining budget before opening the origin
   const stateDir = tempDir('mikka-codex-goal-resume-')
   const logFile = join(stateDir, 'received.jsonl')
   const cwd = await makeRepo()
-  const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+  const adapter = new CodexAdapter({ stateDir, binary, spawnCli })
   const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
   const log = createLogger({ level: 'silent' })
   const goal = { id: 'f1e7993a-41b9-4d0f-90db-8644272aefd9', objective: 'Verify the scripted fixture', tokenBudget: 500 }
@@ -751,7 +751,7 @@ it.each([
   const stateDir = tempDir('mikka-codex-goal-pause-')
   const logFile = join(stateDir, 'received.jsonl')
   const cwd = await makeRepo()
-  const adapter = new CodexAdapter({ stateDir, binary, sandbox: new NoSandbox() })
+  const adapter = new CodexAdapter({ stateDir, binary, spawnCli })
   const goal = { id: 'f1e7993a-41b9-4d0f-90db-8644272aefd9', objective: 'Verify the scripted fixture', tokenBudget: 500 }
   const env = buildChildEnv({ host: { PATH: process.env.PATH, HOME: stateDir } })
   const session = await adapter.start({ runId: 'pause-native-goal', cwd, prompt: goal.objective, codexGoal: goal,

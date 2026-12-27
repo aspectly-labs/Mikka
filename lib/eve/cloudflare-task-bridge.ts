@@ -3,8 +3,7 @@ import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { portableTaskWorkspaceReceiptSchema } from '@mikka/protocol/device'
-import { checkedWorkspaceStream } from '../cloud-computer/e2b-task-workspace-archive'
-import type { loadTaskWorkspaceArchive } from '../cloud-computer/task-workspace-archive-store'
+import { openVerifiedWorkspaceArchive, type loadTaskWorkspaceArchive } from '../cloud-computer/task-workspace-archive-store'
 import type { Masker } from '../secrets/mask'
 import { releaseGrant, withSponsoredTaskGrant, type TaskMachineActor } from '../cloud-computer/sponsored-task'
 import { newWebSocketRpcSession, type RpcTarget } from 'capnweb'
@@ -166,8 +165,7 @@ export async function captureOwnedCloudflareTaskWorkspace(pool: Pool, actor: Tas
       if (!body) throw Error('Cloudflare task workspace archive is unavailable')
       return body
     }
-    for await (const _chunk of checkedWorkspaceStream(await read(), receipt, mask)) { /* verify the sealed source first */ }
-    return { manifest: { id, ...receipt }, stream: await read(), dispose }
+    return { manifest: { id, ...receipt }, stream: await openVerifiedWorkspaceArchive(read, receipt, mask), dispose }
   } catch (error) {
     await dispose().catch(disposeError => {
       console.warn('[cloudflare-task-bridge] failed to dispose portable archive', { runId, causes: causeFields(disposeError) })

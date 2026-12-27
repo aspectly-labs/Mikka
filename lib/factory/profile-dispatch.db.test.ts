@@ -1,6 +1,7 @@
 // Production resolver, cloud queue, stage dispatcher and worker freeze on real
 // PostgreSQL. Reports, subscriptions and the model-routing transport are synthetic;
 // provider lifecycle is observed at its boundary, never called or claimed live.
+import { checkProfileUnderRunLock } from '../../tests/helpers/claim-profile'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash, randomUUID } from 'node:crypto'
@@ -578,7 +579,8 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
         ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...(target.source.kind === 'api_key' ? { apiKeyId: target.source.keyId } : {}),
       }, tx)
       const child = (await tx.query('SELECT * FROM agent_runs WHERE id=$1', [queued.runId])).rows[0]
-      const { providerContinuationDefinition, providerContinuationMatches, providerContinuationLaunchMatches } = await import('../run-provider-fallback')
+      const { providerContinuationDefinition } = await import('../agent-kit/worker')
+      const { providerContinuationMatches, providerContinuationLaunchMatches } = await import('../run-provider-fallback')
       const prompt = (await import('../run-retry')).providerContinuationPrompt(run.prompt)
       const definition = providerContinuationDefinition(run.agentDefinition, child.agentDefinition, prompt)
       definition.executionIdentity = await (await import('../execution-identity')).freezeExecutionIdentity(tx, { ...child, agentDefinition: definition }, undefined, f.workspaceId)
@@ -1215,7 +1217,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal(run.agentDefinition.agentProfile.profileId, 'default')
     assert.equal(run.agentDefinition.agentProfile.source, 'default')
     assert.deepEqual(run.agentDefinition.agentProfile.targetEntry.source, { kind: 'subscription', connectionId: f.connections.codex })
-    await (await import('./profile-admission')).assertRunProfileClaim(pool, result.runId)
+    await checkProfileUnderRunLock(pool, result.runId)
     assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "issueId"=$1', [issueId])).rowCount, 1)
     assert.equal((await pool.query('SELECT 1 FROM factory_tasks WHERE "issueId"=$1 AND "botId"=$2', [issueId, chatBotId])).rowCount, 1)
     assert.deepEqual(decisionCounts(), beforeDecisions, 'The zero-configuration named model requires neither Profile nor model Decision')
@@ -1242,7 +1244,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal((await pool.query("SELECT 1 FROM bot_cloud_runtimes WHERE \"botId\"=$1 AND harness='codex'", [f.botId])).rowCount, 0)
   })
   const { claimCloudRun } = await import('../computer/claim')
-  const { assertRunProfileClaim, AgentProfileAdmissionError } = await import('./profile-admission')
+  const { AgentProfileAdmissionError } = await import('./profile-admission')
   const { rebindExecutionDevice } = await import('../execution-identity')
   const claimFixture = async (inherit = false) => {
     const f = await fixture(true, false, inherit)
@@ -1411,7 +1413,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     await assert.rejects(profiles.assertProfileSelection(pool, f.scope, f.selected.agentProfile!), { code: 'agentProfileModelUnavailable', detail: 'checking' }, 'a fresh selection still cannot use the stale observation')
     assert.equal(await questionExecutionContinuation(pool, f.resumed.task, f.resumed.task.attemptId), null, 'a plan receipt is not implementation evidence')
     assert.equal((await questionPlanContinuation(pool, f.resumed.task, f.resumed.task.attemptId))?.questionOriginRunId, f.first.runId)
-    await assertRunProfileClaim(pool, f.child.id)
+    await checkProfileUnderRunLock(pool, f.child.id)
     assert.equal((await f.claimRun(f.child.id))?.ownerId, f.ownerId)
     const claimed = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [f.child.id])).rows[0]
     assert.equal(claimed.status, 'preparing'); assert.ok(claimed.startedAt)
@@ -1709,11 +1711,11 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
   await t.test('queue Available crosses 60s before claim; one exact-source usage refresh admits the original run', async t => {
     t.mock.timers.enable({ apis: ['Date'], now: Date.now() })
     const f = await claimFixture(), before = usageCalls.length
-    await assertRunProfileClaim(pool, f.runId)
+    await checkProfileUnderRunLock(pool, f.runId)
     t.mock.timers.tick(60_000)
-    await assertRunProfileClaim(pool, f.runId)
+    await checkProfileUnderRunLock(pool, f.runId)
     t.mock.timers.tick(1)
-    await assert.rejects(assertRunProfileClaim(pool, f.runId), AgentProfileAdmissionError, 'the unchanged final gate rejects the expired snapshot')
+    await assert.rejects(checkProfileUnderRunLock(pool, f.runId), AgentProfileAdmissionError, 'the unchanged final gate rejects the expired snapshot')
     usageProbe = async (ownerId, connectionId) => {
       assert.equal(ownerId, f.ownerId); assert.equal(connectionId, f.connections.claude_code)
       // An independent connection must be able to write: no claim/source row
@@ -1793,9 +1795,9 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.deepEqual(frozen.targetEntry.source, { kind: 'subscription', connectionId: f.connections.claude_code })
     assert.deepEqual(f.definition.modelDispatch?.entry, frozen.targetEntry, 'the preferred order UUID and full source entry survive freezing and relocation unchanged')
     await profiles.assertProfileSelection(pool, f.scope, frozen)
-    await assertRunProfileClaim(pool, f.runId)
+    await checkProfileUnderRunLock(pool, f.runId)
     t.mock.timers.tick(60_001)
-    await assert.rejects(assertRunProfileClaim(pool, f.runId), error => {
+    await assert.rejects(checkProfileUnderRunLock(pool, f.runId), error => {
       assert.ok(error instanceof AgentProfileAdmissionError)
       assert.equal(error.detail, 'current_profile')
       assert.ok(error.cause instanceof profiles.AgentProfileError)
@@ -2148,14 +2150,13 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       note: 'Repair this exact Factory candidate and retain every finding.', attachedChecks: [] }
     const { POST } = await import('../../app/api/tasks/[taskId]/review/send/route')
     const { createRequestScope, runRequestScope } = await import('../../apps/api/src/context')
-    const { nativeReviewSendReceipt } = await import('../code-review/send-contract')
     const token = (await pool.query('SELECT token FROM "session" WHERE id=$1', [f.who.credential.id])).rows[0].token
     const send = async () => {
       const request = new Request(`http://127.0.0.1:3199/api/tasks/${f.issueId}/review/send`, { method: 'POST',
         headers: { authorization: 'Bearer ' + token, 'x-mikka-workspace-id': f.workspaceId, 'content-type': 'application/json' }, body: JSON.stringify(input) })
       const response = await runRequestScope(createRequestScope(request), () => POST(request, { params: Promise.resolve({ taskId: f.issueId }) }))
       assert.equal(response.status, 200, await response.clone().text())
-      return nativeReviewSendReceipt.parse(await response.json())
+      return await response.json() as { state: string; agent: { batchId: string; delivery?: { kind: string; runId?: string } | null }; github: { state: string } }
     }
     const receipt = await send()
     assert.equal(receipt.state, 'sent'); assert.equal(receipt.agent.delivery?.kind, 'factory_repair'); assert.equal(receipt.github.state, 'accepted')

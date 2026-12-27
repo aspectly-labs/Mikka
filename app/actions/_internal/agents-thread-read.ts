@@ -14,7 +14,7 @@ import { readThreadQuestionState, type ThreadQuestionDeadline } from '@/lib/issu
 import { isReadOnlyForHuman, projectIssueThreads, threadQuestionRunId, withRunChain, type IssueThread } from '@/lib/issue-threads'
 import { parseUnifiedDiff, type ThreadChangesResult } from '@/lib/thread-changes'
 import { readThreadChunks, threadChunkCursor, type ThreadChunkCursor } from '@/lib/thread-chunks'
-import { readLatestThreadHistory, readThreadHistory } from '@/lib/thread-history-read'
+import { readLatestThreadHistory, readThreadHistory, threadHistoryKey } from '@/lib/thread-history-read'
 import { threadHistoryInput, threadHistoryPosition, type ThreadHistoryInput, type ThreadHistoryPosition } from '@/lib/thread-history'
 import { threadPromptView } from '@/lib/thread-prompt'
 import { threadReadReceipts } from '@/lib/thread-reads'
@@ -141,7 +141,7 @@ export async function readOlderIssueThreadImpl(issueId: string | null, runId: st
   const runIds = chain.attempts.slice(from).map(attempt => attempt.runId)
   if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
   const page = await readThreadHistory(runIds, 'before', position)
-  return { chain: runIds.join(','), before: page.more ? page.earliest : null, chunks: page.chunks,
+  return { chain: threadHistoryKey(runIds), before: page.more ? page.earliest : null, chunks: page.chunks,
     messages: await readThreadMessages(runIds, user.id, row.userId, page.messageIds, goalRunIds(chain)) }
 }
 
@@ -220,9 +220,10 @@ async function loadThreadAuxiliaries(args: {
   thread: IssueThread
   liveStatus: string
   replyAvailable: boolean
+  threadRelation: IssueThread['threadRelation']
   history: ThreadHistoryInput | null
 }) {
-  const { row, user, issue, chain, runIds, thread, liveStatus, replyAvailable, history } = args
+  const { row, user, issue, chain, runIds, thread, liveStatus, replyAvailable, threadRelation, history } = args
   const [{ threadLiveReferences, documentLiveWorkspace }, { workspacePool }] = await Promise.all([import('@/lib/live/panels'), import('@/lib/workspace-db')])
   const chainRunIds = chain.attempts.map(attempt => attempt.runId)
   const quotaView = row.userId === user.id ? import('@/lib/run-quota-view') : null
@@ -247,9 +248,9 @@ async function loadThreadAuxiliaries(args: {
     }) : undefined,
     row.userId === user.id && history
       ? import('@/lib/thread-commands').then(({ readLatestThreadCommandPayload }) => readLatestThreadCommandPayload(pool, user.id, chainRunIds)) : undefined,
-    row.userId === user.id && row.issueId && row.workspaceId
+    row.userId === user.id && row.issueId && row.workspaceId && threadRelation !== 'side'
       ? import('@/lib/factory/thread-task-read').then(({ readThreadFactoryTaskId }) =>
-        readThreadFactoryTaskId(pool, { viewerId: user.id, ownerId: row.userId, issueId: row.issueId, workspaceId: row.workspaceId, issue }))
+        readThreadFactoryTaskId(pool, { viewerId: user.id, ownerId: row.userId, issueId: row.issueId, workspaceId: row.workspaceId, issue, threadRelation, chainRunIds }))
       : null,
   ])
   return { runs, issueWorkspaceId, context, composerModel, delivery, quota, modelFallback, plan, goalDetails, runtimeCommands, factoryTaskId }
@@ -298,7 +299,7 @@ export async function readIssueThreadImpl(
   const { task: prompt, hasInstructions } = threadPromptView(stored.prompt, stored.promptTaskStart, stored.promptTaskLength)
   if (!thread) throw new ActionFailureError('runNotFound')
   const controls = await resolveThreadFailureAndControls({ row, user, chain, thread })
-  const aux = await loadThreadAuxiliaries({ row, user, issue, chain, runIds, thread, liveStatus: controls.liveStatus, replyAvailable: controls.replyAvailable, history })
+  const aux = await loadThreadAuxiliaries({ row, user, issue, chain, runIds, thread, liveStatus: controls.liveStatus, replyAvailable: controls.replyAvailable, threadRelation: controls.threadRelation, history })
   return {
     readReceipts,
     delivery: controls.planWorking && aux.delivery ? { ...aux.delivery, modes: [] } : aux.delivery,

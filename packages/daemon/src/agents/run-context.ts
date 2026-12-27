@@ -1,10 +1,9 @@
 import { policySnapshotHash } from '@mikka/protocol/node-policy-snapshot'
 import { PERSONAL_MESSAGE_INSTRUCTIONS } from '@mikka/protocol/personal-agent-message'
 import { prepareGitHubEnvironment, type RunGitHub } from './github-runtime'
-import { runAppsHost, type RunApps, type RunMcp } from './run-apps'
-// What every real harness adapter needs about one run: its declared policy
-// (what it writes and reaches; runs use no sandbox, decision 2026-11-01-2335),
-// the Mikka MCP server (hand-in tools) and the handoff file it writes, and
+import type { RunMcpOptions } from './run-apps'
+// Each adapter uses the run's verified policy, the Mikka MCP server
+// (hand-in tools), the handoff file it writes, and
 // the instructions that tell the agent how a run ends.
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
@@ -17,7 +16,6 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs"
-import { homedir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 
 import type { Harness, RunKind } from "@mikka/protocol"
@@ -44,7 +42,6 @@ import { verifyAssignedSkills, verifyMountedSkill } from '@mikka/protocol/node-s
 import type { AgentReport, ExitEvent } from "../adapters/types"
 import { assertSafeId } from "../ids"
 import type { Logger } from "../log"
-import { daemonPaths } from "../paths"
 import {
   policyInstructions,
   runPolicy,
@@ -52,32 +49,7 @@ import {
 } from "../permissions"
 import { CAPTURES_DIR } from "../captures"
 import { ownDir } from "./harness-home"
-import type { SandboxPolicy } from "./sandbox"
 import { localGitOrigin } from './local-git-origin'
-
-/**
- * Model API and login domains per harness: always reachable from that
- * harness's sandbox (ADR 0009), whatever the repo's list says.
- */
-export const HARNESS_DOMAINS: Record<Exclude<Harness, "mock">, string[]> = {
-  claude_code: [
-    "anthropic.com",
-    "*.anthropic.com",
-    "claude.ai",
-    "*.claude.ai",
-    "claude.com",
-    "*.claude.com",
-  ],
-  codex: ["openai.com", "*.openai.com", "chatgpt.com", "*.chatgpt.com"],
-  cursor: [
-    "cursor.sh",
-    "*.cursor.sh",
-    "cursor.com",
-    "*.cursor.com",
-    "cursorapi.com",
-    "*.cursorapi.com",
-  ],
-}
 
 export const MCP_SERVER_SCRIPT = resolve(import.meta.dirname, "mikka-mcp.mjs")
 
@@ -110,13 +82,10 @@ export interface McpServerSpec {
 /** Trusted daemon callback, evaluated separately for each local run. */
 export type ComputerSpecProvider = (runId: string, policy?: RunPolicy) => McpServerSpec | undefined
 
-export interface RunContextOptions {
+export interface RunContextOptions extends RunMcpOptions {
   github?: RunGitHub
   /** Local daemon-owned native gh config, never supplied by an assignment. */
   githubEnvironment?: Record<string, string>
-  /** The run's app entries; their Mikka server host joins the sandbox's reachable hosts. */
-  apps?: RunApps
-  mcp?: RunMcp
   /** Acceptance-only loopback receiver supplied by the host, never a task variable. */
   mcpHttpObservationUrl?: string
   githubRuntime?: { nodeBinary: string; ghBinary: string }
@@ -133,10 +102,6 @@ export interface RunContextOptions {
   factoryCheck?: import('@mikka/protocol').RunAssignment['factoryCheck']
   verifyCommand?: string
   worktree: string
-  /** Extra domains for this run (the repo's allow-list). */
-  networkAllow?: readonly string[]
-  /** Where this machine's harness reaches its API, beyond the vendor's own hosts. */
-  harnessDomains?: readonly string[]
   /** The workspace's agent policy (ADR 0028); defaults when absent. */
   policy?: RunPolicy
   /** Host-verified final policy binding, checked before any run files exist. */
@@ -148,17 +113,12 @@ export interface RunContextOptions {
   profileSkills?: readonly ProfileRunSkill[]
   /** Repository Skill names the Profile declared; pinned from this checkout. */
   repositorySkills?: readonly string[]
-  /** Extra writable paths (the harness's own session store). */
-  extraWrite?: readonly string[]
-  /** Per-worktree git metadata, object store and this run's branch ref. */
-  gitWritePaths?: readonly string[]
   /**
    * The run's own dir in the daemon's state dir (handoff file, temp files,
-   * the harness's per-run home). Writable from the sandbox; nothing the
-   * daemon later executes lives there.
+   * the harness's per-run home).
    */
   runDir: string
-  /** The daemon's data dir; its secrets are unreadable (`daemonSecrets`). */
+  /** The daemon's data dir must still resolve at CLI launch. */
   privateDir: string
   /** Node binary for the MCP server; defaults to the daemon's own. */
   nodeBinary?: string
@@ -184,63 +144,12 @@ interface HandoffFile {
   previewDatabaseBranch?: unknown
 }
 
-/**
- * Credential stores no agent may read, whatever its harness: with reads
- * open, a file copied into the worktree would leave with the push.
- * (Keychain items are read through securityd, not these files.)
- */
-export function credentialDenyRead(
-  /** Its own login stays readable; null (verify) hides every harness login. */
-  harness: Exclude<Harness, "mock"> | null,
-  home = homedir(),
-): string[] {
-  return [
-    ".ssh",
-    ".aws",
-    ".gnupg",
-    ".netrc",
-    ".docker/config.json",
-    ".kube",
-    ".config/gcloud",
-    ".config/gh",
-    ".npmrc",
-    ".git-credentials",
-    ".pypirc",
-    ".cargo/credentials.toml",
-    ".gem/credentials",
-    // Other harnesses' logins; each harness still reads its own.
-    ...(harness === "codex" ? [] : [".codex/auth.json"]),
-    ...(harness === "claude_code" ? [] : [".claude/.credentials.json"]),
-  ].map((path) => join(home, path))
-}
-
-/**
- * The daemon's own files no agent may read: the RPC secret, the device
- * credential, the run journal (run tokens), queued uploads, logs.
- *
- * The whole data dir cannot be denied with this run's dirs allowed back:
- * Cursor stats the parents of its data dir and gives up when it cannot.
- */
-export function daemonSecrets(dataDir: string): string[] {
-  const paths = daemonPaths(realpathSync(dataDir))
-  return [
-    paths.secret,
-    paths.device,
-    paths.journal,
-    paths.outbox,
-    paths.logs,
-    paths.devRepos,
-    join(paths.adapterState, "pids"),
-  ]
-}
-
 /** Where one run's daemon-side files live under an adapter's state dir. */
 export function runPaths(stateDir: string, runId: string) {
   const id = assertSafeId("run id", runId)
   return {
     /** The daemon's data dir (`stateDir` is `<dataDir>/adapters`). */
     privateDir: resolve(stateDir, ".."),
-    /** Writable from the sandbox. */
     runDir: join(stateDir, "runs", id),
     /** Daemon only. */
     pidFile: join(stateDir, "pids", `${id}.pgid`),
@@ -499,47 +408,12 @@ export class RunContext {
     return this.options.harness
   }
 
-  policy(): SandboxPolicy {
-    // A read-only check (ADR 0046) may read the worktree but not change it:
-    // the run dir stays writable so its handoff still lands, and the
-    // worktree moves from `allowWrite` to `denyWrite`.
-    const readOnly = runPolicy(this.options.policy).readOnly === true
-    const fixtureOrigin = this.options.github?.repository === 'mikka-e2e/core-loop' && this.agentDelivers ? localGitOrigin() : undefined
-    return {
-      allowWrite: [
-        ...(readOnly ? [] : [this.worktree, ...(this.options.gitWritePaths ?? [])]),
-        this.runDir,
-        ...(this.options.extraWrite ?? []),
-        ...(fixtureOrigin ? [fixtureOrigin] : []),
-      ],
-      // The daemon runs git here after the agent: the `.git` file (which
-      // says where the repo is) stays read-only. Only the daemon-validated
-      // per-worktree administration and object/ref paths are writable.
-      denyWrite: [
-        // The fixture's refs/objects are writable for push; its configuration
-        // and hooks must remain host-owned because fixture verification runs Git.
-        ...(fixtureOrigin ? [join(fixtureOrigin, 'config'), join(fixtureOrigin, 'hooks')] : []),
-        join(this.worktree, ".git"),
-        join(this.gitDir, "commondir"),
-        join(this.gitDir, "gitdir"),
-        join(this.gitDir, "config.worktree"),
-        // A repository's config and hooks in the shared clone, outside the
-        // working directory, are declared read-only here too.
-        ...(this.options.gitWritePaths?.length ? [join(this.gitDir, "..", "..", "config"), join(this.gitDir, "..", "..", "hooks")] : []),
-        ...(readOnly ? [this.worktree, ...(this.options.gitWritePaths ?? [])] : []),
-      ],
-      denyRead: [
-        ...credentialDenyRead(this.options.harness),
-        ...daemonSecrets(this.options.privateDir),
-      ],
-      allowDomains: [
-        ...HARNESS_DOMAINS[this.options.harness],
-        ...(this.options.harnessDomains ?? []),
-        ...(runAppsHost(this.options.apps) ? [runAppsHost(this.options.apps)!] : []),
-        ...(this.options.mcp ? [new URL(this.options.mcp.url).host] : []),
-        // Network access is open for every run (ADR 2026-11-27-1615).
-        "*",
-      ],
+  /** Codex and Cursor may also be launched directly by an embedded host. */
+  assertLaunchInputs() {
+    if (this.options.github?.repository === 'mikka-e2e/core-loop' && this.agentDelivers) localGitOrigin()
+    realpathSync(this.options.privateDir)
+    for (const endpoint of [this.options.apps?.apps[0], this.options.mcp]) {
+      if (endpoint && !URL.canParse(endpoint.url)) throw new TypeError('Invalid URL')
     }
   }
 

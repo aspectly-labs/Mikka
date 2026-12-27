@@ -11,7 +11,6 @@
 import { z } from 'zod'
 import {
   DEFAULT_POSTHOG_API_HOST,
-  LEGACY_PUBLIC_ENV,
   normalizedPublicUrl,
   publicEnv,
   type Environment,
@@ -22,7 +21,6 @@ import { runtimeEnv } from './runtime.mjs'
 declare const process: { env: Environment }
 
 export {
-  LEGACY_PUBLIC_ENV,
   publicEnv,
   type Environment,
 }
@@ -32,7 +30,6 @@ const optionalHttpUrl = z.preprocess(
   z.url({ protocol: /^https?$/ }).optional(),
 )
 
-export { DEFAULT_POSTHOG_API_HOST }
 export const DEFAULT_POSTHOG_UI_HOST = 'https://us.posthog.com'
 
 function inlinedOrRuntime(inlined: string | undefined, name: PublicEnvName, env?: Environment): string | undefined {

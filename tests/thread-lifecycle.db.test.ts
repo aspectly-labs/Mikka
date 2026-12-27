@@ -526,6 +526,56 @@ test('enrichSideNoteEvents resolves pending, answered (lastReply & chunk fallbac
   assert.equal(e3?.kind === 'side_note' ? e3.error : null, 'sandbox timed out')
 })
 
+test('retried side thread clears stale failure in enrichSideNoteEvents and listThreadChildren and never inherits primary Factory failure', async () => {
+  const [{ enrichSideNoteEvents }, { readThreadFactoryTaskId }, { conversationDirectory }] = await Promise.all([
+    import('@/lib/thread-commands'), import('@/lib/factory/thread-task-read'), import('@/lib/conversation-directory'),
+  ])
+  const { workspace, agentId, issueId, rootId: parentId } = await fixture()
+  const failedSideId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'failed' })
+  const retryId = randomUUID(), plainForkId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
+  const factoryForkId = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId, status: 'succeeded' })
+  const legacyNullThreadSideId = randomUUID()
+  kept.push(failedSideId, retryId, plainForkId, factoryForkId, legacyNullThreadSideId)
+  await pool.query(`UPDATE agent_runs SET "parentRunId"=$1,"threadRelation"='side',error='old failure',outcome='failed',"finishedAt"=now()-interval '5 seconds' WHERE id=$2`, [parentId, failedSideId])
+  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf","threadRelation",thread_id,"createdAt") SELECT $1,"userId","agentId","workspaceId","issueId",'running',$2,'side',thread_id,"createdAt" FROM agent_runs WHERE id=$2`, [retryId, failedSideId])
+  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,outcome,"lastReply","parentRunId","threadRelation",thread_id) VALUES ($1,$2,$3,$4,$5,'succeeded','done','Legacy null thread answer.',$6,'side',NULL)`, [legacyNullThreadSideId, owner.id, agentId, workspace.id, issueId, parentId])
+  const staleInput: { systemEvent: import('@mikka/protocol/slash-commands').SystemEventData }[] = [
+    { systemEvent: { kind: 'side_note', question: 'Q-retry', sideRunId: failedSideId, status: 'failed', error: 'old failure' } },
+    { systemEvent: { kind: 'side_note', question: 'Q-legacy', sideRunId: legacyNullThreadSideId, status: 'pending' } },
+  ]
+  const [pending, legacyEnriched] = await enrichSideNoteEvents(pool, owner.id, staleInput)
+  assert.deepEqual(pending?.systemEvent.kind === 'side_note' ? [pending.systemEvent.status, pending.systemEvent.error] : null, ['pending', undefined])
+  assert.deepEqual(legacyEnriched?.systemEvent.kind === 'side_note' ? [legacyEnriched.systemEvent.status, legacyEnriched.systemEvent.answer] : null, ['answered', 'Legacy null thread answer.'])
+  const childrenNow = await listThreadChildren(owner, parentId)
+  const runningChild = childrenNow?.find(c => c.id === failedSideId)
+  assert.deepEqual([runningChild?.status, runningChild?.finishedAt], ['running', null])
+  assert.equal(childrenNow?.find(c => c.id === legacyNullThreadSideId)?.status, 'succeeded')
+  await pool.query(`UPDATE agent_runs SET status='succeeded',outcome='done',title='Resolved side retry',"titleSource"='manual',"lastReply"='Fresh retry answer.',"finishedAt"=now() WHERE id=$1`, [retryId])
+  const [answered] = await enrichSideNoteEvents(pool, owner.id, staleInput)
+  assert.deepEqual(answered?.systemEvent.kind === 'side_note' ? [answered.systemEvent.status, answered.systemEvent.answer, answered.systemEvent.error] : null, ['answered', 'Fresh retry answer.', undefined])
+  const doneChild = (await listThreadChildren(owner, parentId))?.find(c => c.id === failedSideId)
+  assert.deepEqual([doneChild?.status, doneChild?.outcome, doneChild?.title, Boolean(doneChild?.finishedAt)], ['succeeded', 'done', 'Resolved side retry', true])
+
+  await pool.query(`UPDATE agent_runs SET "parentRunId"=$1,"threadRelation"='fork' WHERE id=ANY($2::uuid[])`, [parentId, [plainForkId, factoryForkId]])
+  const directoryIds = new Set((await conversationDirectory(pool, owner, workspace.id, { archived: 'any' })).items.map(item => item.id))
+  assert.deepEqual([directoryIds.has(parentId), directoryIds.has(plainForkId), directoryIds.has(failedSideId)], [true, true, false])
+  const [e1, f1, a1, e2, f2, a2] = Array.from({ length: 6 }, () => randomUUID())
+  const tx = await pool.connect()
+  try {
+    await tx.query('BEGIN')
+    await tx.query(`INSERT INTO coordinator_events (id,"userId","issueId",kind,"dedupeKey",payload,tier,"deliveredAt") VALUES ($1,$2,$3,'user_message',$4,'{}','background',now()),($5,$2,$3,'user_message',$6,'{}','background',now())`, [e1, owner.id, issueId, `side-ft:${e1}`, e2, `fork-ft:${e2}`])
+    await tx.query(`INSERT INTO factory_tasks (id,"userId","workspaceId","issueId","sourceEventId",route,stage,status,"attemptId",reason) VALUES ($1,$2,$3,$4,$5,'{}'::jsonb,'execute','failed',$6,'primary failed'),($7,$2,$3,$4,$8,'{}'::jsonb,'execute','passed',$9,'fork passed')`, [f1, owner.id, workspace.id, issueId, e1, a1, f2, e2, a2])
+    await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,"runId",reason) VALUES ($1,$2,'execute',1,1,'failed',$3,'primary'),($4,$5,'execute',1,1,'passed',$6,'fork')`, [a1, f1, parentId, a2, f2, factoryForkId])
+    await tx.query('COMMIT')
+  } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
+  const read = (threadRelation: 'side' | 'fork', chainRunIds: string[]) => readThreadFactoryTaskId(pool, { viewerId: owner.id, ownerId: owner.id, issueId, workspaceId: workspace.id, issue: { userId: owner.id, scope: 'workspace', scopeVersion: 1, workspaceId: workspace.id, ownershipState: 'bound' }, threadRelation, chainRunIds })
+  try {
+    assert.deepEqual([await read('side', [failedSideId, retryId]), await read('fork', [plainForkId]), await read('fork', [factoryForkId])], [null, null, f2])
+  } finally {
+    await pool.query(`DELETE FROM factory_tasks WHERE id=ANY($1::uuid[])`, [[f1, f2]])
+  }
+})
+
 test('forkNote resolves web-submitted user messages by submissionId and cuts off multi-attempt chains accurately', async () => {
   const { forkNote } = await import('@/lib/thread-fork-context')
   const { readRunChain } = await import('@/lib/threads/read')

@@ -53,19 +53,20 @@ it('the sanitized run Git environment pushes the exact GitHub-shaped origin to t
   policy.permissions.git_push = 'allow'
   mkdirSync(join(root, 'private'))
   const context = (name: string) => new RunContext({
-    harness: 'claude_code', kind: 'implement', worktree, runDir: join(root, name), privateDir: join(root, 'private'),
+    harness: 'codex', kind: 'implement', worktree, runDir: join(root, name), privateDir: join(root, 'private'),
     childPath: `${binaries}:${process.env.PATH}`, policy,
     github: { endpoint: 'http://localhost:3110/mikka/api/runs/github-token', repository: 'mikka-e2e/core-loop', branch: 'main', runToken: 'synthetic', issueId: randomUUID() },
   })
-  const writablePolicy = context('writable').policy()
-  expect(writablePolicy.allowWrite).toContain(origin)
-  expect(writablePolicy.denyWrite).toContain(join(origin, 'config'))
-  expect(writablePolicy.denyWrite).toContain(join(origin, 'hooks'))
+  const writable = context('writable')
+  expect(writable.agentDelivers).toBe(true)
+  expect(git(['ls-remote', '--get-url', 'origin'], writable.tempEnv())).toBe(pathToFileURL(origin).href)
   policy.readOnly = true
-  expect(context('read-only').policy().allowWrite).not.toContain(origin)
+  expect(context('read-only').agentDelivers).toBe(false)
   policy.readOnly = false; policy.permissions.git_push = 'deny'
   // A stored git_push deny no longer withholds the agent's own push (decision 2026-11-02-1600).
-  expect(context('push-denied').policy().allowWrite).toContain(origin)
+  expect(context('push-denied').agentDelivers).toBe(true)
+  vi.stubEnv('MIKKA_DEV_GIT_ORIGIN', root)
+  expect(() => writable.assertLaunchInputs()).toThrow('Invalid local acceptance Git origin')
 })
 
 it('prepared native GitHub keeps the owned fixture origin and reads the prepared login through the synthetic CLI', async () => {

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { mock, test } from 'node:test'
+import { randomUUID } from 'node:crypto'
 import { WorkspaceError } from '../lib/workspace-error'
 
 // 设置 › 模型 actions (decision 2026-11-27-1740): a person's key is never shared into a
@@ -27,11 +28,10 @@ mock.module('@/lib/model-api-keys', { namedExports: {
   setApiKeyAfterQuota: async () => {},
   setApiKeyWebSearch: async (_pool: unknown, owner: string, on: boolean) => { calls.push({ name: 'webSearch', owner, options: on }) },
   apiKeyOwnerOf: async (_pool: unknown, id: string) => id === workspaceKeyId ? { ownerId: null, workspaceId: team.id } : id === ownKeyId ? { ownerId: 'alice', workspaceId: null } : null,
-  checkBaseUrl: (url: string) => url,
-  detectApiKeyProtocol: async () => ({ protocol: 'openai', models: [] }),
-  verifyApiKey: async () => ({ ok: true, models: [] }),
-  listApiKeys: async (_pool: unknown, _owner: string, workspace: unknown, options: { admin?: boolean }) => { calls.push({ name: 'list', owner: workspace, options }); return { keys: [], canShare: options.admin === true, apiKeyAfterQuota: true } },
-  usableApiKeys: async () => [{ id: workspaceKeyId, ownerId: team.id, mine: false, workspace: true }, { id: ownKeyId, ownerId: 'alice', mine: true, workspace: false }],
+  listApiKeys: async (_pool: unknown, _owner: string, workspace: unknown, admin: boolean) => {
+    calls.push({ name: 'list', owner: workspace, options: admin })
+    return { keys: [], sharedKeys: [], canShare: admin, apiKeyAfterQuota: true }
+  },
 } })
 const actions = await import('../app/actions/model-api-keys')
 const as = (workspace: typeof context.workspace, role: string) => { context = { workspace, role }; calls.length = 0 }
@@ -68,18 +68,15 @@ test('the workspace key is managed by its admins; a member is refused and own ke
   assert.deepEqual(await actions.deleteApiKey(workspaceKeyId, team.id), { error: 'workspaceAccessDenied' })
   assert.deepEqual(await actions.updateApiKey(workspaceKeyId, { name: 'Mine' }, team.id), { error: 'workspaceAccessDenied' })
   await actions.deleteApiKey(ownKeyId, team.id)
-  assert.deepEqual(calls, [{ name: 'remove', owner: { userId: 'alice' } }])
+  assert.deepEqual(calls, [{ name: 'remove', owner: 'alice' }])
 })
 
-test('the page: an admin manages the workspace keys; a member reads them under the workspace name', async () => {
-  as(team, 'admin')
-  const admin = await actions.getApiKeys(team.id)
-  assert.ok(!('error' in admin && admin.error))
-  assert.deepEqual([(admin as { canShare: boolean }).canShare, (admin as { sharedKeys: unknown[] }).sharedKeys], [true, []])
-  as(team, 'member')
-  const member = await actions.getApiKeys(team.id) as { canShare: boolean; sharedKeys: { id: string; ownerName: string }[] }
-  assert.equal(member.canShare, false)
-  assert.deepEqual(member.sharedKeys.map(key => [key.id, key.ownerName]), [[workspaceKeyId, team.name]], 'only the workspace\'s key, never a teammate\'s')
+test('only team admins can manage workspace connections from the settings page', async () => {
+  for (const [workspace, role, admin] of [[team, 'admin', true], [team, 'member', false], [personal, 'admin', false]] as const) {
+    as(workspace, role)
+    await actions.getApiKeys(workspace.id)
+    assert.deepEqual(calls, [{ name: 'list', owner: workspace, options: admin }])
+  }
 })
 
 test('moving a key between a person and the workspace is retired', async () => {
@@ -98,4 +95,44 @@ test('setting Web Search from any authorized workspace changes the signed-in acc
   as(personal, 'admin')
   await actions.updateApiKeyWebSearch(false, personal.id)
   assert.deepEqual(calls.filter(call => call.name !== 'list'), [{ name: 'webSearch', owner: 'alice', options: false }])
+})
+
+test('provider tests expose model ids only and reject invalid endpoints without sending a request', async t => {
+  as(team, 'member')
+  const request = t.mock.method(globalThis, 'fetch', async () => Response.json({
+    data: [{ id: 'model-a', service_tiers: ['priority'] }, { id: 'model-a' }, { id: '' }],
+  }))
+  const apiKey = randomUUID()
+  assert.deepEqual(await actions.testApiKey({ provider: 'openai', apiKey }, team.id), { ok: true, models: ['model-a'] })
+  assert.deepEqual(await actions.detectProtocol({ apiKey, baseUrl: 'https://127.0.0.1' }, team.id), {
+    error: 'apiKeyBaseUrlInvalid',
+  })
+  assert.equal(request.mock.callCount(), 1)
+  assert.deepEqual(calls, [])
+})
+
+test('the read-only provider test bounds streamed bytes, rejects redirects and closes every request', async t => {
+  as(team, 'member')
+  const responses = [
+    Response.json({ data: [], padding: '界'.repeat(700_000) }),
+    new Response('{'),
+    new Response(null, { status: 302, headers: { location: 'https://other.example.com' } }),
+    new Response(null, { status: 403 }),
+  ]
+  const requests: RequestInit[] = []
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    requests.push(init)
+    return responses.shift()!
+  })
+  const input = { provider: 'openai', apiKey: randomUUID() }
+  for (const error of ['apiKeyUnverifiable', 'apiKeyUnverifiable', 'apiKeyUnverifiable', 'apiKeyInvalid']) {
+    assert.deepEqual(await actions.testApiKey(input, team.id), { error })
+  }
+  assert.equal(requests.length, 4)
+  for (const request of requests) {
+    assert.equal(request.method ?? 'GET', 'GET')
+    assert.equal(request.redirect, 'manual')
+    assert.equal(request.signal?.aborted, true)
+  }
+  assert.deepEqual(calls, [])
 })

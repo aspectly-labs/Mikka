@@ -51,8 +51,8 @@ function conversation(): Record<string, unknown>[] {
   ]
 }
 
-dbTest('the chat reads compact parts and shows exactly what the full messages show', async t => {
-  const [{ createRequestDatabaseScope, db, pool }, schema, store, { chatItems, QUOTE_PREVIEW_CHARS }, { compactChatMessage, TOOL_PREVIEW_CHARS }, { asc, eq, and, sql }] = await Promise.all([
+dbTest('chatView preserves public replies and tool previews from compact parts', async t => {
+  const [{ createRequestDatabaseScope, db, pool }, schema, store, { QUOTE_PREVIEW_CHARS }, { compactChatMessage, TOOL_PREVIEW_CHARS }, { asc, eq, and, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('./store'), import('./context'), import('./chat-projection'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
@@ -75,14 +75,27 @@ dbTest('the chat reads compact parts and shows exactly what the full messages sh
     const full = await db.select({ id: schema.coordinatorMessages.id, position: schema.coordinatorMessages.position, message: schema.coordinatorMessages.message, createdAt: schema.coordinatorMessages.createdAt })
       .from(schema.coordinatorMessages).where(mine).orderBy(asc(schema.coordinatorMessages.position))
     const view = await store.chatView(owner, 200, botId)
-    assert.deepEqual(view.items, chatItems(full as never), 'the chat items are the same as from the full messages')
+    const base = (position: number) => ({ position, id: full[position - 1].id, createdAt: full[position - 1].createdAt.toISOString(), tools: [], threads: [], artifacts: [] })
+    const dispatch = { name: 'dispatch_run', displayName: 'Dispatch run' }
+    const rows = bigOutput.value.rows.slice(0, 4).map(row => `{"i": ${row.i}, "title": "${row.title}"}`).join(', ')
+    assert.deepEqual(view.items, [
+      { ...base(1), from: 'person', text: 'Fix the login bug and tell me when it is done' },
+      { ...base(2), from: 'coordinator', streamId: 'stream-1', text: `Started a thread [[run:${runId}]].`,
+        tools: ['list_issues', 'dispatch_run'], threads: [runId], activity: { thought: true, reasoningAt: [2, 5], tools: [
+          { call: 'call-1', name: 'list_issues', displayName: 'List issues', state: 'done', at: 0,
+            target: 'login '.repeat(100).slice(0, 159) + '…', input: `{"query": "${'login '.repeat(100)}"}`.slice(0, 200), output: `{"rows": [${rows}`.slice(0, 200) },
+          { ...dispatch, call: 'call-2', state: 'done', at: 0, input: `{"note": "${note}"}`.slice(0, 200),
+            quote: `${note.slice(0, QUOTE_PREVIEW_CHARS).trimEnd()}…`, output: `{"runId": "${runId}", "detail": "${'x'.repeat(200)}`.slice(0, 200) },
+        ] } },
+      { ...base(6), from: 'person', text: 'Here is a screenshot', images: 1 },
+      { ...base(7), from: 'coordinator', stopped: true, text: 'Stopped here.\n\nA corrected welcome', tools: ['dispatch_run', 'dispatch_run'],
+        activity: { thought: false, tools: [
+          { ...dispatch, call: 'call-4', state: 'running', at: 13, input: `{"note": "\\n${'y'.repeat(200)}`.slice(0, 200), quote: `${'y'.repeat(QUOTE_PREVIEW_CHARS)}…` },
+          { ...dispatch, call: 'call-5', state: 'running', at: 13, input: '{"note": "\\n", "prompt": "Use the prompt"}', quote: 'Use the prompt' },
+        ] } },
+    ])
     assert.doesNotMatch(JSON.stringify(view.items),/NoSuchToolError|private synthetic SDK error|"none"/)
     assert.deepEqual(view.persistedStreamIds, ['stream-1'])
-    assert.ok(view.items.some(item => item.threads.includes(runId)), 'the dispatched thread still shows')
-    assert.ok(view.items.some(item => item.activity?.tools.some(tool => tool.quote === `${note.slice(0, QUOTE_PREVIEW_CHARS).trimEnd()}…`)), 'the chat shows the note to its limit, then an ellipsis')
-    const quotes = Object.fromEntries(view.items.flatMap(item => item.activity?.tools ?? []).map(tool => [tool.call, tool.quote]))
-    assert.equal(quotes['call-4'], `${'y'.repeat(QUOTE_PREVIEW_CHARS)}…`, 'a newline-led note is trimmed, then cut with its ellipsis')
-    assert.equal(quotes['call-5'], 'Use the prompt', 'a note of only whitespace gives way to the prompt')
 
     const compact = (await db.select({ message: compactChatMessage }).from(schema.coordinatorMessages).where(mine).orderBy(asc(schema.coordinatorMessages.position))).map(row => row.message)
     assert.doesNotMatch(JSON.stringify(compact),/NoSuchToolError|private synthetic SDK error/,'SDK error text never crosses the SQL projection')
@@ -160,8 +173,8 @@ dbTest('stored failure with invalid tool evidence surfaces only valid receipts t
 })
 
 dbTest('real tool failures and bounded full-input metadata survive the database projection', async t => {
-  const [{ createRequestDatabaseScope, db, pool }, schema, { createCoordinatorRegistry }, { chatItems }, { compactChatMessage }, { asc, eq, and, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('../../workflows/coordinator/tools'), import('./context'), import('./chat-projection'), import('drizzle-orm'),
+  const [{ createRequestDatabaseScope, db, pool }, schema, { coordinatorTools }, store, { eq, sql }] = await Promise.all([
+    import('../db'), import('../db/schema'), import('../../workflows/coordinator/tools'), import('./store'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
   const owner = `test-tool-metadata-${randomUUID()}`, botId = randomUUID()
@@ -178,7 +191,7 @@ dbTest('real tool failures and bounded full-input metadata survive the database 
     await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: 'Metadata bot' })
     // Execute the actual registered read tool against this isolated PostgreSQL,
     // then pass its receipt through the persisted chat contract. No provider stub.
-    const registry = createCoordinatorRegistry(owner, botId, undefined, { switches: { issueTools: true, factoryRouting: true, factoryLifecycle: true } })
+    const registry = coordinatorTools(owner, botId, undefined, { switches: { issueTools: true, factoryRouting: true, factoryLifecycle: true } })
     const execute = registry.get_factory_task.execute as unknown as (input: { taskId: string }, options: { toolCallId: string; messages: [] }) => Promise<unknown>
     const failure = await execute({ taskId: randomUUID() }, { toolCallId: 'factory', messages: [] })
     assert.deepEqual(failure, { error: 'factoryNotFound' })
@@ -189,6 +202,12 @@ dbTest('real tool failures and bounded full-input metadata survive the database 
       { name: 'github_call', input: { name: 'pull_request_read', arguments: { a: padding, owner: 'alexj11324', repo: 'Mikka' } }, value: { isError: true, structuredContent: { error: 'repositoryNotFound', detail: 'not_visible_to_token' } }, code: 'repositoryNotFound', detail: 'not_visible_to_token', target: 'alexj11324/Mikka', displayName: 'GitHub · Pull request read' },
       { name: 'call_personal_mcp_tool', input: { name: 'search_pages', arguments: { a: padding, query: ' \n  决定🗺️ '.repeat(50) } }, value: { rows: [] }, target: Array.from('决定🗺️ '.repeat(50).trim()).slice(0, 159).join('') + '…', displayName: 'MCP · Search pages' },
       { name: 'call_app_tool', input: { tool: 'GMAIL_SEARCH_MESSAGES', arguments: { q: ' \t from:alex@example.invalid \n' } }, value: {}, target: 'from:alex@example.invalid', displayName: 'Gmail search messages' },
+      { name: 'web_search', input: { a: padding, query: 'find the latest deployment' }, value: {}, target: 'find the latest deployment' },
+      { name: 'call_personal_mcp_tool', input: { name: 'pull_request_read', arguments: { a: padding, owner: 'alexj11324', repo: 'Mikka' } }, value: {}, target: 'alexj11324/Mikka', displayName: 'MCP · Pull request read' },
+      { name: 'get_issue', input: { title: 'Fix', id: 2, aa: [1, { é: null, z: true }], skipped: undefined }, value: 'text', target: 'Fix',
+        inputPreview: '{"aa": [1, {"z": true, "é": null}], "id": 2, "title": "Fix"}', outputPreview: 'text' },
+      { name: 'list_issues', input: { query: 'login' }, value: 'boom', type: 'error-text', code: 'boom', target: 'login', displayName: 'List issues', inputPreview: '{"query": "login"}', outputPreview: 'boom' },
+      { name: 'list_issues', input: {}, value: [], inputPreview: '{}', outputPreview: '[]' },
       { name: 'list_issues', input: {}, value: { items: [{ error: 'notFound', ok: false }] } },
       { name: 'list_issues', input: {}, value: { error: '' } },
       { name: 'list_issues', input: {}, value: { error: false } },
@@ -204,13 +223,13 @@ dbTest('real tool failures and bounded full-input metadata survive the database 
       { role: 'tool', content: cases.map((entry, index) => ({ type: 'tool-result', toolCallId: `call-${index}`, toolName: entry.name, output: { type: entry.type ?? 'json', value: entry.value } })) },
     ]
     await db.insert(schema.coordinatorMessages).values(messages.map((message, index) => ({ id: randomUUID(), userId: owner, botId, position: index + 1, message })))
-    const mine = and(eq(schema.coordinatorMessages.userId, owner), eq(schema.coordinatorMessages.botId, botId))
-    const selected = { position: schema.coordinatorMessages.position, createdAt: schema.coordinatorMessages.createdAt }
-    const full = await db.select({ ...selected, message: schema.coordinatorMessages.message }).from(schema.coordinatorMessages).where(mine).orderBy(asc(schema.coordinatorMessages.position))
-    const compact = await db.select({ ...selected, message: compactChatMessage }).from(schema.coordinatorMessages).where(mine).orderBy(asc(schema.coordinatorMessages.position))
-    const tools = chatItems(compact as never)[0].activity!.tools
-    assert.deepEqual(tools, chatItems(full as never)[0].activity!.tools, 'full and SQL-projected messages expose identical tool metadata')
+    const tools = (await store.chatView(owner, 200, botId)).items[0].activity!.tools
+    assert.equal(tools.length, cases.length)
     for (const [index, entry] of cases.entries()) {
+      assert.equal(tools[index].call, `call-${index}`)
+      assert.equal(tools[index].name, entry.name)
+      if (entry.inputPreview) assert.equal(tools[index].input, entry.inputPreview)
+      if (entry.outputPreview) assert.equal(tools[index].output, entry.outputPreview)
       assert.equal(tools[index].state, entry.code || entry.failed ? 'error' : 'done', `case ${index} state`)
       assert.equal(tools[index].errorCode, entry.code, `case ${index} code`)
       assert.equal(tools[index].errorDetail, entry.detail, `case ${index} detail`)

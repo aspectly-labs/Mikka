@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { instructionsWithMemory, promptWithCachedContext } from './prompt-parts'
+import { promptWithCachedContext } from './prompt-parts'
 
 // ALE-67: what Mikka learnt about the person is a section of the system prompt
 // that takes part in the prompt cache, next to the person's own notes and never
@@ -9,17 +9,17 @@ import { instructionsWithMemory, promptWithCachedContext } from './prompt-parts'
 const PROFILE = '## What Mikka knows about the person\nMikka learnt these from the person\'s connected apps.\n- tool:\n  - Uses pnpm\n'
 
 test('with no memory and no profile the instructions are unchanged', () => {
-  assert.equal(instructionsWithMemory('base', ''), 'base')
-  assert.equal(instructionsWithMemory('base', '', ''), 'base')
+  assert.equal(promptWithCachedContext('base', '', '', '').instructions, 'base')
+  assert.equal(promptWithCachedContext('base', '', '', '', '').instructions, 'base')
 })
 
 test('the person\'s own notes and what Mikka learnt are two named sections, notes first', () => {
-  const both = instructionsWithMemory('base', '- Prefers Codex', PROFILE)
+  const both = promptWithCachedContext('base', '', '- Prefers Codex', '', PROFILE).instructions
   assert.match(both, /^base\n\n## What the person asked you to remember\n- Prefers Codex\n\n## What Mikka knows about the person/)
   assert.ok(both.indexOf('asked you to remember') < both.indexOf('Mikka knows'), 'the person\'s own words come first')
   // Either can stand alone.
-  assert.equal(instructionsWithMemory('base', '', PROFILE), `base\n\n${PROFILE}`)
-  assert.match(instructionsWithMemory('base', '- a note', ''), /remember\n- a note$/)
+  assert.equal(promptWithCachedContext('base', '', '', '', PROFILE).instructions, `base\n\n${PROFILE}`)
+  assert.match(promptWithCachedContext('base', '', '- a note', '', '').instructions, /remember\n- a note$/)
 })
 
 test('the profile rides inside the cached prefix, not the per-turn tail', () => {

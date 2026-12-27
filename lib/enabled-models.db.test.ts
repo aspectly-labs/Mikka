@@ -80,7 +80,8 @@ test('migration, toggles, source ownership, fresh keys, dispatch filters and row
     assert.deepEqual(result.models.find(item => item.id === 'newer'), { id: 'newer', family: null, enabled: false, fresh: true, known: false })
     await pool.query(`ALTER TABLE model_api_keys ADD COLUMN provider text DEFAULT 'deepseek', ADD COLUMN name text,
       ADD COLUMN "baseUrl" text, ADD COLUMN protocol text DEFAULT 'anthropic', ADD COLUMN last4 text DEFAULT 'test',
-      ADD COLUMN "responsesApi" boolean DEFAULT true, ADD COLUMN features jsonb`)
+      ADD COLUMN "responsesApi" boolean DEFAULT true, ADD COLUMN features jsonb,
+      ADD COLUMN "customHeaders" jsonb, ADD COLUMN daybreak jsonb`)
     // The team switch is on: the owner's own key serves here (decision 2026-11-27-1740).
     await pool.query('INSERT INTO workspace_personal_policies VALUES ($1,true)', [workspaceId])
     // Use the canonical sharing schema for the real usable-key read below.

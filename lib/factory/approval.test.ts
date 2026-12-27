@@ -27,7 +27,7 @@ import { type FactoryTask } from "./store";
 import { redactArtifact } from "./evidence";
 import { factoryBrowserHuman } from "./browser-human";
 import { createLocalPublicationAdapter } from "./local-publication";
-import { readFactoryPublicationReceipt } from "./publication-receipt";
+import { monitorPublicationSupported } from "./monitor-probe";
 import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { vercelProtocolFixture } from "../../tests/helpers/factory-vercel";
 import {
@@ -314,6 +314,21 @@ test(
         assert.equal(legacy?.publicationId, finished.publicationId);
       });
 
+      await t.test("legacy publish cannot recreate a missing reservation from an approval", async () => {
+        const state = await prepare();
+        const approved = await local.approve(actor, await request(state));
+        const files = await readdir(directory, { recursive: true });
+        // An older approval with no durable publication has no effect key to consume.
+        const removed = await pool.query(
+          'DELETE FROM factory_publications WHERE "taskId"=$1 AND "approvalId"=$2',
+          [state.task.id, approved.approvalId],
+        );
+        assert.equal(removed.rowCount, 1);
+        await rejects(() => local.publish(actor, publication(approved)), "factoryApprovalInvalid");
+        assert.deepEqual((await local.ledger(actor, state.task.id)).publications, []);
+        assert.deepEqual(await readdir(directory, { recursive: true }), files);
+      });
+
       await t.test('reservation SQL failure rolls back the approval, lifecycle events and publish transition together', async () => {
         const state = await prepare(), req = await request(state);
         await pool.query(`CREATE FUNCTION reject_approval_reservation() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reservation write failed'; END $$; CREATE TRIGGER reject_approval_reservation BEFORE INSERT ON factory_publications FOR EACH ROW WHEN (NEW."taskId"='${state.task.id}'::uuid) EXECUTE FUNCTION reject_approval_reservation()`);
@@ -520,12 +535,13 @@ test(
           );
           const tx = await pool.connect();
           try {
-            const handoff = await readFactoryPublicationReceipt(
+            const handoff = await readFactoryPublicationReceiptV2(
               tx,
               actor.userId,
               s.task.id,
               s.task.candidateId!,
             );
+            assert.equal(handoff.version, 2);
             assert.equal(handoff.candidate.environment, deviceEnvironment);
             assert.equal(handoff.targetEnvironment, req.targetEnvironment);
             assert.equal(
@@ -801,6 +817,14 @@ test(
           const other = await prepare(),
             otherApproval = await service.approve(actor, await request(other));
           await rejects(
+            () => service.revoke(actor, {
+              binding: otherApproval.binding,
+              eventId: randomUUID(),
+              approvalId: a.approvalId,
+            }),
+            "factoryApprovalInvalid",
+          );
+          await rejects(
             () =>
               local.publish(actor, {
                 ...publication(otherApproval),
@@ -887,7 +911,7 @@ test(
           const tx = await pool.connect();
           try {
             await tx.query("BEGIN");
-            const handoff = await readFactoryPublicationReceipt(
+            const handoff = await readFactoryPublicationReceiptV2(
               tx,
               actor.userId,
               s.task.id,
@@ -905,7 +929,7 @@ test(
             );
             await rejects(
               () =>
-                readFactoryPublicationReceipt(
+                readFactoryPublicationReceiptV2(
                   tx,
                   "foreign",
                   s.task.id,
@@ -1273,17 +1297,7 @@ test(
                     receipt.verifiedTarget.provider?.publicationId,
                     operation.id,
                   );
-                  if (environment === "production")
-                    await rejects(
-                      () =>
-                        readFactoryPublicationReceipt(
-                          tx,
-                          actor.userId,
-                          s.task.id,
-                          p.binding.candidateId!,
-                        ),
-                      "factoryPublicationReceiptRequired",
-                    );
+                  assert.ok(monitorPublicationSupported(receipt));
                 } finally {
                   tx.release();
                 }

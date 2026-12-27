@@ -5,7 +5,6 @@ import { DUE_TIMER_LIFETIME_MS } from '@/lib/workflow-wake-tokens'
 
 /** A timer run hands over to a fresh run after this long, so a long-lived timer
  * picks up newly deployed code instead of replaying an old deployment's steps. */
-export { DUE_TIMER_LIFETIME_MS }
 
 export type DueTimerDeps = {
   /** Step: does the work due now; returns the epoch ms of the earliest work due later, or null when none is left. */

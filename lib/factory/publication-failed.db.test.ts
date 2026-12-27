@@ -94,12 +94,16 @@ test('B2/B4: failed publications are terminal and a superseded candidate invalid
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM pg_constraint WHERE conname='factory_publications_taskId_candidateId_action_target_key'`)).rows[0].n, 0);
     const [a2, a3, a4] = [randomUUID(), randomUUID(), randomUUID()];
     for (const id of [a2, a3, a4]) await approve(id, candidateId, 'preview');
-    const row = (approvalId: string) => ({ approvalId, taskId, candidateId, action: 'deploy_preview', target: 'preview', eventId: randomUUID(), request: {} });
+    const row = (approvalId: string) => ({
+      approvalId, eventId: randomUUID(),
+      binding: { taskId, issueId, candidateId, attemptId: verifyAttempt, revision: 1 },
+      action: 'deploy_preview' as const, target: 'preview', targetEnvironment: 'preview',
+    });
     const claimed = (e: unknown) => e instanceof FactoryError && e.code === 'factoryPublicationAlreadyClaimed';
     const c1 = await pool.connect(), c2 = await pool.connect();
     try {
       await c1.query('BEGIN'); await c2.query('BEGIN');
-      // Both retries pass the "no live row" check; the second blocks on the partial key.
+      // Both retries use the same logical key. The second waits for the first transaction.
       const won = await reservePublication(c1, row(a2));
       let settled = false;
       const lost = reservePublication(c2, row(a3)).finally(() => { settled = true; });

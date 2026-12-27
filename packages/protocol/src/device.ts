@@ -416,8 +416,7 @@ const credentialBaseUrl = z.url().max(500).refine(value => {
 
 /**
  * The model credential a run is given at claim (orchestration.md § 6): an
- * API key, or a provider's base URL, protocol and key. The daemon's
- * `RunCredential` (packages/daemon/src/agents/run-credential.ts).
+ * API key, or a provider's base URL, protocol and key. Only the selected CLI receives it.
  */
 export const runModelCredentialSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("api_key"), key: credentialKey }).strict(),
@@ -555,9 +554,8 @@ export const runAssignmentSchema = z.object({
   subscriptionLease: nativeLeaseSchema.optional(),
   subscriptionContext: nativeBrokerContextSchema.optional(),
   /**
-   * The run's own API key, opened for this claim only. Never with
-   * `subscriptionBinding`. The daemon keeps it in memory and hands it only
-   * to the run's Agent process or container; it is never journaled.
+   * Scoped gateway credential issued at claim, including subscription runs.
+   * The daemon passes it to the selected CLI and never journals it.
    */
   modelCredential: runModelCredentialSchema.optional(),
   /** Local host authority comes only from the server's owner-bound Bot run. */
@@ -903,98 +901,3 @@ export const runCommandsAck = z.object({
   refusedSteers: z.array(z.uuid()).max(500).optional(),
 })
 export type RunCommandsAck = z.infer<typeof runCommandsAck>
-
-// --- Browsing a device's folders (ADR 0037) -----------------------------------
-//
-// Choosing a repository for a device means choosing a folder on THAT device,
-// not on the screen the person is looking at. The app asks the server
-// (`fsBrowse`, a user token), the server queues the request for the device,
-// the daemon picks it up on its own long-poll (`fsRequests`), lists the folder
-// and answers (`fsRespond`). Only folders are listed, never file contents.
-
-export const FS_REQUESTS_MAX_WAIT_SECONDS = 25
-/** How long `fsBrowse` waits for the device before answering 504. */
-export const FS_BROWSE_TIMEOUT_MS = 10_000
-export const FS_MAX_ENTRIES = 500
-
-export const fsBrowseRequest = z.object({
-  /** Absolute path on the device; omitted: the device's home folder. */
-  path: z.string().trim().min(1).max(4_000).optional(),
-  showHidden: z.boolean().optional(),
-})
-export type FsBrowseRequest = z.infer<typeof fsBrowseRequest>
-
-/** What the daemon is asked: a browse request with the server's request id. */
-export const fsPendingRequest = fsBrowseRequest.extend({ id: z.uuid() })
-export type FsPendingRequest = z.infer<typeof fsPendingRequest>
-
-export const fsRequestsResponse = z.object({
-  requests: z.array(fsPendingRequest).max(50),
-})
-export type FsRequestsResponse = z.infer<typeof fsRequestsResponse>
-
-export const fsEntry = z.object({
-  name: z.string().max(1_000),
-  path: z.string().max(4_000),
-  /** The folder is the top level of a git repo (it has a `.git`). */
-  isRepo: z.boolean(),
-})
-export type FsEntry = z.infer<typeof fsEntry>
-
-export const fsListing = z.object({
-  ok: z.literal(true),
-  path: z.string().max(4_000),
-  /** Null at the filesystem root. */
-  parent: z.string().max(4_000).nullable(),
-  home: z.string().max(4_000),
-  /** `darwin`, `linux`, `win32`: for path separators and wording. */
-  platform: z.string().max(50),
-  entries: z.array(fsEntry).max(FS_MAX_ENTRIES),
-  /** More folders existed than `FS_MAX_ENTRIES`. */
-  truncated: z.boolean(),
-  /**
-   * The git repo `path` is in, if any: its top level and `origin` (or the
-   * first remote). This is what `device.addRepo` should be given.
-   */
-  repo: z
-    .object({
-      path: z.string().max(4_000),
-      remoteUrl: z.string().max(2_000).nullable(),
-    })
-    .nullable(),
-})
-export type FsListing = z.infer<typeof fsListing>
-
-export const FS_ERROR_CODES = [
-  "not_found",
-  "not_a_directory",
-  "denied",
-  "failed",
-] as const
-export const fsFailure = z.object({
-  ok: z.literal(false),
-  code: z.enum(FS_ERROR_CODES),
-  message: z.string().max(1_000),
-})
-export type FsFailure = z.infer<typeof fsFailure>
-
-/** The daemon's answer, and `fsBrowse`'s 200 body. */
-export const fsResult = z.discriminatedUnion("ok", [fsListing, fsFailure])
-export type FsResult = z.infer<typeof fsResult>
-
-export const FS_ROUTES = {
-  /** App → server, user token, device owner only. */
-  browse: "/v1/devices/:deviceId/fs/browse",
-  /** Daemon → server, long-poll. */
-  requests: "/v1/devices/:deviceId/fs/requests",
-  /** Daemon → server. */
-  respond: "/v1/devices/:deviceId/fs/requests/:requestId",
-} as const
-
-export const fsPaths = {
-  browse: (deviceId: string) => `/v1/devices/${seg(deviceId)}/fs/browse`,
-  requests: (deviceId: string, waitSeconds: number) =>
-    `/v1/devices/${seg(deviceId)}/fs/requests?wait=${waitSeconds}`,
-  respond: (deviceId: string, requestId: string) =>
-    `/v1/devices/${seg(deviceId)}/fs/requests/${seg(requestId)}`,
-}
