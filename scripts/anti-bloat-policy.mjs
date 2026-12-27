@@ -1,11 +1,9 @@
 #!/usr/bin/env node
 // Tier 3 Rule-as-Code CI gate: Mechanical Anti-Bloat & No-Speculative-Defense AST Ratchet.
 //
-// Scans all production `.ts`/`.tsx`/`.mts`/`.mjs` files under `lib/` and `app/`
-// (excluding `*.test.*`, `*.spec.*`, `*.d.ts`, `*.d.mts`, `*.d.cts`, `generated/`,
-// `node_modules/`) using the TypeScript compiler AST and enforces four shrink-only
-// invariants against `scripts/anti-bloat-baseline.json` (plus `totalProductionLines`
-// LOC tracking in `summary` and CLI/`--json` delta output):
+// Scans production TypeScript and MJS files with the TypeScript compiler AST.
+// The checked-in baseline only covers lib/ and app/. Runtime workspaces use
+// the same shrink-only metrics derived directly from the trusted Git base.
 //
 //   1. File line-count cap: `<= 450` lines for all new production files
 //      (existing monoliths locked shrink-only in `fileLines`).
@@ -20,7 +18,7 @@
 //      that catch/rejection handler (existing occurrences locked shrink-only
 //      in `silentCatches`).
 //   4. Ban `// boundary-fallback:` comment-padding gaming (`boundaryFallbacks`):
-//      per-file count of `// boundary-fallback:` annotations across `lib/` & `app/`
+//      per-file count of `// boundary-fallback:` annotations across production sources
 //      is locked shrink-only so agents cannot silence catches by slapping new
 //      annotations onto speculative defensive branches.
 //   5. Ban silent rejection swallowing via discarded `Promise.allSettled(...)`
@@ -31,7 +29,7 @@
 // Usage:
 //   node scripts/anti-bloat-policy.mjs                    check against baseline + git ratchet base
 //   node scripts/anti-bloat-policy.mjs --base <ref>       check monotonicity against explicit git ref
-//   node scripts/anti-bloat-policy.mjs --write-baseline   regenerate exact baseline from current scan
+//   node scripts/anti-bloat-policy.mjs --write-baseline   regenerate exact lib/app baseline
 //   node scripts/anti-bloat-policy.mjs --json             print scan, heatmap, and audit JSON
 import { execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
@@ -40,7 +38,8 @@ import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
 
 export const BASELINE_PATH = 'scripts/anti-bloat-baseline.json'
-export const SCAN_ROOTS = Object.freeze(['lib', 'app'])
+const RUNTIME_ROOTS = ['packages/daemon/src', 'packages/protocol/src', 'apps/desktop/src']
+export const SCAN_ROOTS = Object.freeze(['lib', 'app', ...RUNTIME_ROOTS])
 export const DEFAULT_THRESHOLDS = Object.freeze({
   maxFileLines: 450,
   maxFunctionLines: 120,
@@ -48,7 +47,7 @@ export const DEFAULT_THRESHOLDS = Object.freeze({
 })
 
 const CONTROL_FLOW_KEYWORD_RE = /\b(?:if|for|while|do|switch|try|with)\b/g
-const PROD_PATH_PREFIX_RE = /^(?:lib|app)\//
+const isRuntime = file => RUNTIME_ROOTS.some(dir => file.startsWith(`${dir}/`))
 const PROD_SOURCE_EXT_RE = /\.(?:tsx?|mts|mjs)$/
 const DECLARATION_EXT_RE = /\.d\.[cm]?ts$/
 const TEST_OR_SPEC_RE = /\.(?:test|spec)\.[^/]+$/
@@ -76,9 +75,10 @@ const TRIVIAL_FALLBACK_REASONS = new Set([
 
 export function isProductionSourcePath(file) {
   const normalized = String(file ?? '').replaceAll('\\', '/').replace(/^\.\//, '')
-  if (!PROD_PATH_PREFIX_RE.test(normalized)) return false
+  if (!SCAN_ROOTS.some(dir => normalized.startsWith(`${dir}/`))) return false
   if (!PROD_SOURCE_EXT_RE.test(normalized) || DECLARATION_EXT_RE.test(normalized)) return false
   if (TEST_OR_SPEC_RE.test(normalized)) return false
+  if (isRuntime(normalized) && (/\.node-test\.[^/]+$/.test(normalized) || normalized.includes('/test-fixtures/'))) return false
   if (EXCLUDED_SEGMENT_RE.test(normalized)) return false
   return true
 }
@@ -121,7 +121,6 @@ function walkDirectoryFallback(root) {
   return collected.sort()
 }
 
-/** Lists all production `.ts`/`.tsx` files under `lib/` and `app/`. */
 export function productionSourceFiles(root = process.cwd()) {
   const existingRoots = SCAN_ROOTS.filter(dir => existsSync(resolve(root, dir)))
   if (existingRoots.length === 0) return []
@@ -734,14 +733,44 @@ export function scanAntiBloatRepository(root = process.cwd(), thresholds = DEFAU
   const startedAt = performance.now()
   const files = productionSourceFiles(root)
   const results = files.map(file => inspectAntiBloatSource(file, readFileSync(resolve(root, file), 'utf8'), thresholds))
-  const totalProductionLines = results.reduce((sum, entry) => sum + entry.lineCount, 0)
+  return { ...summarizeScan(results, thresholds), durationMs: Math.round(performance.now() - startedAt) }
+}
+
+function summarizeScan(results, thresholds) {
   return {
     thresholds: { ...thresholds },
     filesScanned: results.length,
-    totalProductionLines,
-    durationMs: Math.round(performance.now() - startedAt),
+    totalProductionLines: results.reduce((sum, entry) => sum + entry.lineCount, 0),
     results,
   }
+}
+
+function persistedScan(scan) {
+  return summarizeScan(scan.results.filter(entry => !isRuntime(entry.file)), scan.thresholds)
+}
+
+// Read only source blobs. Object IDs keep even paths containing tabs/newlines
+// out of the line-oriented batch protocol. Byte offsets preserve UTF-8 source.
+function runtimeBaseline(root, ref, thresholds) {
+  const options = { cwd: root, stdio: ['pipe', 'pipe', 'pipe'], maxBuffer: 64 * 1024 * 1024 }
+  const tree = execFileSync('git', ['ls-tree', '-r', '-z', ref, '--', ...RUNTIME_ROOTS], options)
+  const files = tree.toString().split('\0').filter(Boolean).map(row => {
+    const tab = row.indexOf('\t')
+    return { file: row.slice(tab + 1), oid: row.slice(0, tab).split(' ')[2] }
+  }).filter(({ file }) => isProductionSourcePath(file))
+  const input = files.map(({ oid }) => `${oid}\n`).join('')
+  const blobs = execFileSync('git', ['cat-file', '--batch'], { ...options, input })
+  let offset = 0
+  const results = files.map(({ file, oid }) => {
+    const end = blobs.indexOf(10, offset)
+    const [id, kind, size] = blobs.toString('utf8', offset, end).split(' ')
+    offset = end + 1 + Number(size)
+    if (id !== oid || kind !== 'blob' || blobs[offset] !== 10) throw new Error(`unreadable ${ref}:${file}`)
+    const source = blobs.toString('utf8', end + 1, offset)
+    offset += 1
+    return inspectAntiBloatSource(file, source, thresholds)
+  })
+  return buildBaselineFromScan({ results, thresholds })
 }
 
 function sortRecord(map) {
@@ -860,21 +889,21 @@ export function validateBaselineSchema(baseline, label = BASELINE_PATH) {
   return problems
 }
 
-function checkBaselineMonotonicity(baseline, previous, problems) {
+function checkBaselineMonotonicity(baseline, previous, problems, label = BASELINE_PATH) {
   if (!previous || previous === baseline) return
   for (const name of Object.keys(DEFAULT_THRESHOLDS)) {
     const prevVal = previous.thresholds?.[name]
     const currVal = baseline.thresholds?.[name]
     if (Number.isInteger(prevVal) && currVal > prevVal) {
       problems.push(
-        `${BASELINE_PATH}: thresholds.${name} loosened from ${prevVal} to ${currVal}; anti-bloat caps may only tighten`,
+        `${label}: thresholds.${name} loosened from ${prevVal} to ${currVal}; anti-bloat caps may only tighten`,
       )
     }
   }
   if (Object.hasOwn(previous, 'summary') && previous.summary !== undefined) {
     if (!Object.hasOwn(baseline, 'summary') || baseline.summary === undefined) {
       problems.push(
-        `${BASELINE_PATH}: cannot remove summary section; regenerate via \`--write-baseline\``,
+        `${label}: cannot remove summary section; regenerate via \`--write-baseline\``,
       )
     }
   }
@@ -883,7 +912,7 @@ function checkBaselineMonotonicity(baseline, previous, problems) {
     if (Object.hasOwn(previous, optionalSection) && previous[optionalSection] !== undefined) {
       if (!Object.hasOwn(baseline, optionalSection) || baseline[optionalSection] === undefined) {
         problems.push(
-          `${BASELINE_PATH}: cannot remove ${optionalSection} section; anti-bloat baseline is shrink-only`,
+          `${label}: cannot remove ${optionalSection} section; anti-bloat baseline is shrink-only`,
         )
       } else {
         sections.push(optionalSection)
@@ -896,11 +925,11 @@ function checkBaselineMonotonicity(baseline, previous, problems) {
     for (const [key, value] of Object.entries(currMap)) {
       if (!Object.hasOwn(prevMap, key)) {
         problems.push(
-          `${BASELINE_PATH}: cannot add ${key} to ${section}; anti-bloat baseline is shrink-only`,
+          `${label}: cannot add ${key} to ${section}; anti-bloat baseline is shrink-only`,
         )
       } else if (value > prevMap[key]) {
         problems.push(
-          `${BASELINE_PATH}: ${section} entry ${key} increased from ${prevMap[key]} to ${value}; anti-bloat baseline is shrink-only`,
+          `${label}: ${section} entry ${key} increased from ${prevMap[key]} to ${value}; anti-bloat baseline is shrink-only`,
         )
       }
     }
@@ -1182,7 +1211,7 @@ export function resolveRatchetBase(root = process.cwd(), env = process.env, expl
     }
   }
 
-  const requiresEventBase = eventName === 'pull_request' || eventName === 'merge_group'
+  const requiresEventBase = eventName === 'pull_request' || eventName === 'merge_group' || Boolean(eventBase)
   if (eventBase) {
     if (!hasCommit(eventBase)) {
       try {
@@ -1381,10 +1410,22 @@ export function runAntiBloatPolicy(root = process.cwd(), env = process.env, opti
     // boundary-fallback: non-git or unborn-HEAD fixture directory has no committed baseline
   }
 
-  const baselineTotalProductionLines = resolveBaselineProductionLines(baseline, previous)
+  const problems = auditAntiBloat(persistedScan(scan), baseline, previous)
+  const runtime = scan.results.filter(entry => isRuntime(entry.file))
+  let baselineTotalProductionLines = resolveBaselineProductionLines(baseline, previous)
+  try {
+    const before = runtimeBaseline(root, compareRef, scan.thresholds)
+    const after = buildBaselineFromScan({ ...scan, results: runtime })
+    checkBaselineMonotonicity(after, before, problems, `runtime vs ${compareRef}`)
+    if (baselineTotalProductionLines !== null) baselineTotalProductionLines += before.summary.totalProductionLines
+  } catch (error) {
+    if (runtime.length || base) {
+      problems.push(`cannot read runtime sources from ${compareRef}: ${error.message}`)
+      baselineTotalProductionLines = null
+    }
+  }
   const totalProductionLines = scan.totalProductionLines
   const totalProductionLinesDelta = baselineTotalProductionLines === null ? null : totalProductionLines - baselineTotalProductionLines
-  const problems = auditAntiBloat(scan, baseline, previous)
   return {
     scan,
     baseline,
@@ -1402,7 +1443,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const baseRef = parseBaseArg(argv)
 
   if (argv.includes('--write-baseline')) {
-    const scan = scanAntiBloatRepository(root, DEFAULT_THRESHOLDS)
+    const scan = persistedScan(scanAntiBloatRepository(root, DEFAULT_THRESHOLDS))
     const nextBaseline = buildBaselineFromScan(scan, DEFAULT_THRESHOLDS)
     const outPath = resolve(root, BASELINE_PATH)
     mkdirSync(dirname(outPath), { recursive: true })
@@ -1426,24 +1467,16 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
 
   const {
     scan,
-    baseline,
     totalProductionLines,
     baselineTotalProductionLines,
     totalProductionLinesDelta,
     problems,
   } = runAntiBloatPolicy(root, process.env, { baseRef })
 
-  const boundaryFallbackEntries = baseline && Object.hasOwn(baseline, 'boundaryFallbacks')
-    ? Object.entries(baseline.boundaryFallbacks ?? {})
-    : (scan?.results ?? [])
-        .filter(entry => (entry.boundaryFallbacks?.length ?? 0) > 0)
-        .map(entry => [entry.file, entry.boundaryFallbacks.length])
+  const baseline = scan && buildBaselineFromScan(scan)
+  const boundaryFallbackEntries = Object.entries(baseline?.boundaryFallbacks ?? {})
   const totalFallbacks = boundaryFallbackEntries.reduce((sum, [, count]) => sum + count, 0)
-  const discardedSettledEntries = baseline && Object.hasOwn(baseline, 'discardedAllSettled')
-    ? Object.entries(baseline.discardedAllSettled ?? {})
-    : (scan?.results ?? [])
-        .filter(entry => (entry.discardedAllSettled?.length ?? 0) > 0)
-        .map(entry => [entry.file, entry.discardedAllSettled.length])
+  const discardedSettledEntries = Object.entries(baseline?.discardedAllSettled ?? {})
   const totalDiscardedSettled = discardedSettledEntries.reduce((sum, [, count]) => sum + count, 0)
 
   if (argv.includes('--json')) {

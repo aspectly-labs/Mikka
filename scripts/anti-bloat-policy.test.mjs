@@ -66,8 +66,8 @@ function createGitFixture(t) {
   return { root, git, write, commit, run }
 }
 
-test('countLines and isProductionSourcePath follow POSIX line counts and strict lib/ + app/ scoping', () => {
-  assert.deepEqual(SCAN_ROOTS, ['lib', 'app'])
+test('countLines and isProductionSourcePath follow POSIX line counts and production source scoping', () => {
+  assert.deepEqual(SCAN_ROOTS, ['lib', 'app', 'packages/daemon/src', 'packages/protocol/src', 'apps/desktop/src'])
   assert.equal(countLines(''), 0)
   assert.equal(countLines('const a = 1'), 1)
   assert.equal(countLines('const a = 1\n'), 1)
@@ -80,6 +80,12 @@ test('countLines and isProductionSourcePath follow POSIX line counts and strict 
   assert.equal(isProductionSourcePath('lib/eve/host-authorization.mjs'), true)
   assert.equal(isProductionSourcePath('app/api/v1/threads/route.ts'), true)
   assert.equal(isProductionSourcePath('app/page.tsx'), true)
+  assert.equal(isProductionSourcePath('apps/desktop/src/preload/index.ts'), true)
+  assert.equal(isProductionSourcePath('packages/daemon/src/mikka-mcp.mjs'), true)
+  assert.equal(isProductionSourcePath('packages/protocol/src/device.ts'), true)
+  assert.equal(isProductionSourcePath('apps/desktop/build/config.ts'), false)
+  assert.equal(isProductionSourcePath('packages/daemon/src/adapters/acp.node-test.ts'), false)
+  assert.equal(isProductionSourcePath('packages/protocol/src/test-fixtures/subscription.ts'), false)
   assert.equal(isProductionSourcePath('lib/foo.test.ts'), false)
   assert.equal(isProductionSourcePath('lib/foo.db.test.ts'), false)
   assert.equal(isProductionSourcePath('lib/foo.test.mjs'), false)
@@ -440,6 +446,60 @@ test('validateBaselineSchema rejects loosened thresholds, unsorted keys, and inv
 
   const badFallbacks = { ...valid, boundaryFallbacks: { 'lib/c.ts': 0 } }
   assert.ok(validateBaselineSchema(badFallbacks).some(p => p.includes('boundaryFallbacks["lib/c.ts"]')))
+})
+
+test('runtime debt is measured from Git, never added to the writable lib/app baseline', t => {
+  const f = createGitFixture(t)
+  const daemon = 'packages/daemon/src/legacy.ts'
+  const desktop = 'apps/desktop/src/preload/index.ts'
+  const protocol = 'packages/protocol/src/a schema.mts'
+  f.write('lib/clean.ts', makeLines(1))
+  f.write(daemon, makeLines(451))
+  f.write(desktop, 'try { use() } catch {}\n')
+  f.write(protocol, makeFunctionOfLines('parseInput', 121))
+  f.write('apps/desktop/src/locale.ts', "export const title = '测试⚡'\n")
+  f.write('packages/daemon/src/demo.node-test.ts', makeLines(500))
+  assert.equal(f.run(['--write-baseline']).status, 0)
+  const saved = readFileSync(join(f.root, BASELINE_PATH), 'utf8')
+  assert.deepEqual(JSON.parse(saved).summary, { filesScanned: 1, totalProductionLines: 1 })
+  assert.match(f.run().stderr, /cannot read runtime sources from HEAD/)
+  f.commit('real runtime sources with pre-existing debt')
+  const base = f.git('rev-parse', 'HEAD').trim()
+
+  // No origin/main: uncommitted edits must still be checked against HEAD.
+  f.write(daemon, makeLines(452))
+  f.write(desktop, 'try { use() } catch {}\ntry { again() } catch {}\n')
+  f.write(protocol, makeFunctionOfLines('parseInput', 122))
+  f.write('apps/desktop/src/new.mjs', 'void Promise.allSettled(tasks)\n')
+  f.write('packages/daemon/src/deep.ts', makeNestedFunction('deep', 6))
+  f.write('packages/daemon/src/padding.ts', 'try { use() } catch { /* boundary-fallback: a platform API may be missing */ }\n')
+  assert.equal(f.run(['--write-baseline']).status, 0)
+  assert.equal(readFileSync(join(f.root, BASELINE_PATH), 'utf8'), saved)
+  const bad = f.run(['--json'])
+  assert.equal(bad.status, 1)
+  const { problems } = JSON.parse(bad.stdout)
+  for (const section of ['fileLines', 'functionLines', 'functionNesting', 'silentCatches', 'boundaryFallbacks', 'discardedAllSettled']) {
+    assert.ok(problems.some(problem => problem.includes(section)), problems.join('\n'))
+  }
+
+  for (const path of ['apps/desktop/src/new.mjs', 'packages/daemon/src/deep.ts', 'packages/daemon/src/padding.ts']) {
+    rmSync(join(f.root, path))
+  }
+  f.write(daemon, makeLines(450))
+  f.write(desktop, 'use()\n')
+  f.write(protocol, makeFunctionOfLines('parseInput', 120))
+  f.commit('remove runtime debt without writing a baseline')
+  const good = f.run(['--json', '--base', base])
+  assert.equal(good.status, 0, good.stdout + good.stderr)
+  const { summary } = JSON.parse(good.stdout)
+  assert.equal(summary.filesScanned, 5)
+  assert.equal(summary.totalProductionLinesDelta, -2)
+  assert.equal(summary.monolithFiles, 0)
+  assert.equal(summary.silentCatches, 0)
+  f.write(daemon, makeLines(451))
+  f.commit('regression after cleanup')
+  f.git('update-ref', 'refs/remotes/origin/main', 'HEAD^')
+  assert.match(f.run().stderr, /cannot add packages\/daemon\/src\/legacy.ts to fileLines/)
 })
 
 test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverged branch merge-base, and shallow PR fail-closed', t => {
