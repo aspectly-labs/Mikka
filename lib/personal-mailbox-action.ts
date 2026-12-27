@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { mailboxAck, mailboxSend } from '@mikka/protocol/mailbox'
-import { MailboxError } from './mailbox-error'
-import type { MailboxActor, SessionMailbox } from './session-mailbox'
+import { MailboxError, type MailboxActor, type SessionMailbox } from './session-mailbox'
 
 const personalMailboxRequest = z.discriminatedUnion('action', [
   z.object({ action: z.literal('send'), ...mailboxSend.shape }).strict(),
