@@ -86,7 +86,7 @@ export async function createDirectThread(
       if (environmentId && environmentId !== home.environmentId) throw new InteropError('interop_invalid_request')
       return recordPersonalSubmission(tx, userId, message, {
         botId, submissionId: requestId, filesValidated: true, taskDestination: machine,
-        threadRunSettings: environmentId || model ? { environmentId, model } : undefined,
+        threadRunSettings: environmentId || model ? { ...(environmentId && { environmentId }), ...(model && { model }) } : undefined,
       })
     })
   } catch (error) {

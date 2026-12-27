@@ -439,7 +439,7 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const second = await seedBoundBot(pool, team.id, teammate)
     const requestId = randomUUID()
     const submit = (botId: string, environmentId?: string) =>
-      createDirectThread(asTeammate, { message: 'Investigate latency', requestId, botId, environmentId })
+      createDirectThread(asTeammate, { message: 'Investigate latency', requestId, botId, environmentId, model: { id: 'gpt-5' } })
     const { rows: [other] } = await pool.query('SELECT "environmentId" FROM bots WHERE id=$1', [second])
     await assert.rejects(submit(first, other.environmentId), { code: 'interop_invalid_request' })
     await assert.rejects(submit(outsiderBot), { code: 'interop_not_found' })
