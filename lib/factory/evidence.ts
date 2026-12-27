@@ -142,7 +142,7 @@ async function evidenceRun(tx: PoolClient, task: FactoryTask, source: Pick<Facto
   const {
     rows: [run],
   } = await tx.query(
-    'SELECT id,"sessionId",status,"stopRequestedAt","stopReason",report,"startedAt","finishedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR SHARE',
+    'SELECT id,"sessionId",status,"stopRequestedAt",report,"startedAt","finishedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR SHARE',
     [source.runId, task.userId, task.issueId],
   );
   if (
@@ -349,9 +349,16 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
     if (!attempt.evidence.length)
       throw new FactoryError("factoryEvidenceRequired");
     const run = await evidenceRun(tx, task, attempt);
-    if (attempt.stage === "execute" &&
-        (run.stopReason !== "submitted" || (candidate.kind === "deliverable" ? candidate.sha !== null : !executionMatchesCandidate(run.report, candidate))))
-      throw new FactoryError("factoryEvidenceMismatch");
+    if (attempt.stage === "execute") {
+      // Use only the owner- and issue-scoped row locked by evidenceRun.
+      const { rows: [submission] } = await tx.query(
+        'SELECT report,"stopReason" FROM agent_runs WHERE id=$1',
+        [run.id],
+      );
+      if (submission?.stopReason !== "submitted" ||
+          (candidate.kind === "deliverable" ? candidate.sha !== null : !executionMatchesCandidate(run.report, candidate)))
+        throw new FactoryError("factoryEvidenceMismatch");
+    }
     for (const value of attempt.evidence) {
       const parsed = evidenceSchema.safeParse(value);
       if (!parsed.success) throw new FactoryError("factoryEvidenceMismatch");
