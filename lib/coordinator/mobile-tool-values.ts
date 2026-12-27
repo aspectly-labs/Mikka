@@ -177,6 +177,7 @@ function countLineDiff(oldText: string, newText: string): { linesAdded: number; 
 function parsePatchText(patchText: string): CodexFileChange[] {
   const changes: CodexFileChange[] = []
   const lines = patchText.split('\n')
+  const kindMap: Record<string, CodexFileChangeKind> = { Add: 'add', Update: 'update', Delete: 'delete' }
   let current: { path: string; changeKind: CodexFileChangeKind; added: number; removed: number; lines: string[] } | null = null
 
   const flush = () => {
@@ -195,7 +196,6 @@ function parsePatchText(patchText: string): CodexFileChange[] {
     const codexFile = /^\*\*\* (Add|Update|Delete) File: (.+)$/.exec(line)
     if (codexFile) {
       flush()
-      const kindMap: Record<string, CodexFileChangeKind> = { Add: 'add', Update: 'update', Delete: 'delete' }
       current = { path: codexFile[2].trim(), changeKind: kindMap[codexFile[1]], added: 0, removed: 0, lines: [] }
       continue
     }
@@ -210,22 +210,29 @@ function parsePatchText(patchText: string): CodexFileChange[] {
       current = { path: gitDiff[2].trim(), changeKind: 'update', added: 0, removed: 0, lines: [] }
       continue
     }
-    if (current) {
-      if (line.startsWith('new file mode ')) { current.changeKind = 'add'; continue }
-      if (line.startsWith('deleted file mode ')) { current.changeKind = 'delete'; continue }
-      if (line === '*** End Patch' || line === '*** End of File') continue
-      if (line.startsWith('+++') || line.startsWith('---')) {
-        if (line.startsWith('--- /dev/null')) current.changeKind = 'add'
-        else if (line.startsWith('+++ /dev/null')) current.changeKind = 'delete'
-        continue
-      }
-      if (line.startsWith('+')) { current.added++; current.lines.push(line) }
-      else if (line.startsWith('-')) { current.removed++; current.lines.push(line) }
-      else if (line.startsWith('@@') || line.startsWith(' ')) { current.lines.push(line) }
+    if (!current || line === '*** End Patch' || line === '*** End of File') continue
+    if (line.startsWith('new file mode ') || line.startsWith('--- /dev/null')) {
+      current.changeKind = 'add'
+    } else if (line.startsWith('deleted file mode ') || line.startsWith('+++ /dev/null')) {
+      current.changeKind = 'delete'
+    } else if (line.startsWith('+++') || line.startsWith('---')) {
+      continue
+    } else if (line.startsWith('+')) {
+      current.added++
+      current.lines.push(line)
+    } else if (line.startsWith('-')) {
+      current.removed++
+      current.lines.push(line)
+    } else if (line.startsWith('@@') || line.startsWith(' ')) {
+      current.lines.push(line)
     }
   }
   flush()
   return changes
+}
+
+function firstString(...values: unknown[]): string | undefined {
+  return values.find((value): value is string => typeof value === 'string')
 }
 
 export function extractFileChanges(
@@ -272,21 +279,16 @@ export function extractFileChanges(
     return [{ path, changeKind: 'delete' }]
   }
 
-  if (Array.isArray(args.edits)) {
-    let linesAdded = 0
-    let linesRemoved = 0
-    const diffParts: string[] = []
-    for (const edit of args.edits) {
-      const rec = recordOf(edit)
-      const oldText = typeof rec.old_string === 'string' ? rec.old_string : typeof rec.old_str === 'string' ? rec.old_str : undefined
-      const newText = typeof rec.new_string === 'string' ? rec.new_string : typeof rec.new_str === 'string' ? rec.new_str : undefined
-      if (oldText !== undefined && newText !== undefined) {
-        const computed = countLineDiff(oldText, newText)
-        linesAdded += computed.linesAdded
-        linesRemoved += computed.linesRemoved
-        if (computed.diff) diffParts.push(computed.diff)
-      }
-    }
+  const editList = Array.isArray(args.edits) ? args.edits.map(recordOf) : [args]
+  const pairs = editList.flatMap(rec => {
+    const oldText = firstString(rec.old_string, rec.old_str, rec.Target)
+    const newText = firstString(rec.new_string, rec.new_str, rec.Replacement)
+    return oldText !== undefined && newText !== undefined ? [countLineDiff(oldText, newText)] : []
+  })
+  if (pairs.length > 0 || Array.isArray(args.edits)) {
+    const linesAdded = pairs.reduce((sum, item) => sum + item.linesAdded, 0)
+    const linesRemoved = pairs.reduce((sum, item) => sum + item.linesRemoved, 0)
+    const diffParts = pairs.map(item => item.diff).filter(Boolean)
     return [{
       path,
       changeKind: 'update',
@@ -296,29 +298,7 @@ export function extractFileChanges(
     }]
   }
 
-  const oldText = typeof args.old_string === 'string' ? args.old_string
-    : typeof args.old_str === 'string' ? args.old_str
-    : typeof args.Target === 'string' ? args.Target
-    : undefined
-  const newText = typeof args.new_string === 'string' ? args.new_string
-    : typeof args.new_str === 'string' ? args.new_str
-    : typeof args.Replacement === 'string' ? args.Replacement
-    : undefined
-  if (oldText !== undefined && newText !== undefined) {
-    const computed = countLineDiff(oldText, newText)
-    return [{
-      path,
-      changeKind: 'update',
-      linesAdded: computed.linesAdded,
-      linesRemoved: computed.linesRemoved,
-      ...(computed.diff ? { diff: computed.diff } : {}),
-    }]
-  }
-
-  const content = typeof args.content === 'string' ? args.content
-    : typeof args.Content === 'string' ? args.Content
-    : typeof args.new_source === 'string' ? args.new_source
-    : undefined
+  const content = firstString(args.content, args.Content, args.new_source)
   if (lower === 'write' || lower === 'write_file' || lower === 'create_file') {
     const linesAdded = content !== undefined ? (content.length === 0 ? 0 : content.split('\n').length) : undefined
     return [{
@@ -332,17 +312,11 @@ export function extractFileChanges(
 }
 
 export function parseCommandEnvelope(value: unknown): { output: string; exitCode: number | null } | null {
-  if (
-    value &&
-    typeof value === 'object' &&
-    'output' in value &&
-    typeof value.output === 'string' &&
-    'exitCode' in value &&
-    (value.exitCode === null || (typeof value.exitCode === 'number' && Number.isInteger(value.exitCode)))
-  ) {
-    return { output: value.output, exitCode: value.exitCode }
+  if (!value || typeof value !== 'object' || !('output' in value) || typeof value.output !== 'string' || !('exitCode' in value)) {
+    return null
   }
-  return null
+  const exitCode = validExitCode(value.exitCode)
+  return exitCode !== undefined ? { output: value.output, exitCode } : null
 }
 
 /** Unwraps shell-result envelopes from Coordinator/Bot tool outputs without rewriting arbitrary JSON stdout. */
@@ -353,40 +327,29 @@ export function unwrapChatShellOutput(rawOutput: string | undefined): {
   if (!rawOutput) return {}
   const trimmed = rawOutput.trim()
   if (trimmed.startsWith('{')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed)
-      const cmdRes = parseCommandEnvelope(parsed)
-      if (cmdRes) {
-        return {
-          ...(cmdRes.output ? { aggregatedOutput: truncateMiddle(cmdRes.output, MAX_OUTPUT_CHARS) } : {}),
-          exitCode: cmdRes.exitCode,
-        }
+    const parsed = parseRawJson(trimmed)
+    const cmdRes = parseCommandEnvelope(parsed)
+    if (cmdRes) {
+      return {
+        ...(cmdRes.output ? { aggregatedOutput: truncateMiddle(cmdRes.output, MAX_OUTPUT_CHARS) } : {}),
+        exitCode: cmdRes.exitCode,
       }
-      const obj = recordOf(parsed)
-      const exitCode = validExitCode(obj.exitCode ?? obj.exit_code)
-      const stdout = typeof obj.stdout === 'string' ? obj.stdout : undefined
-      const stderr = typeof obj.stderr === 'string' ? obj.stderr : undefined
-      if (stdout !== undefined || stderr !== undefined) {
-        const combined = [stdout, stderr].filter(part => part && part.length > 0).join('\n')
-        return {
-          ...(combined ? { aggregatedOutput: truncateMiddle(combined, MAX_OUTPUT_CHARS) } : {}),
-          ...(exitCode !== undefined ? { exitCode } : {}),
-        }
+    }
+    const obj = recordOf(parsed)
+    const exitCode = validExitCode(obj.exitCode ?? obj.exit_code)
+    const stdout = typeof obj.stdout === 'string' ? obj.stdout : undefined
+    const stderr = typeof obj.stderr === 'string' ? obj.stderr : undefined
+    if (stdout !== undefined || stderr !== undefined) {
+      const combined = [stdout, stderr].filter(part => part && part.length > 0).join('\n')
+      return {
+        ...(combined ? { aggregatedOutput: truncateMiddle(combined, MAX_OUTPUT_CHARS) } : {}),
+        ...(exitCode !== undefined ? { exitCode } : {}),
       }
-      if (exitCode !== undefined && typeof obj.output === 'string') {
-        return {
-          ...(obj.output ? { aggregatedOutput: truncateMiddle(obj.output, MAX_OUTPUT_CHARS) } : {}),
-          exitCode,
-        }
-      }
-    } catch {
-      const fields = previewFields(trimmed)
-      const exitCode = validExitCode(fields.exitCode ?? fields.exit_code)
-      if (exitCode !== undefined && typeof fields.output === 'string' && fields.output) {
-        return {
-          aggregatedOutput: truncateMiddle(fields.output, MAX_OUTPUT_CHARS),
-          exitCode,
-        }
+    }
+    if (exitCode !== undefined && typeof obj.output === 'string') {
+      return {
+        ...(obj.output ? { aggregatedOutput: truncateMiddle(obj.output, MAX_OUTPUT_CHARS) } : {}),
+        exitCode,
       }
     }
   }
@@ -398,13 +361,7 @@ export function structuredOutputStatus(raw: string | undefined): 'running' | 'co
   if (!raw) return undefined
   const trimmed = raw.trim()
   if (!trimmed.startsWith('{')) return undefined
-  let statusVal: unknown
-  try {
-    const parsed: unknown = JSON.parse(trimmed)
-    statusVal = recordOf(parsed).status
-  } catch {
-    statusVal = previewFields(trimmed).status
-  }
+  const statusVal = recordOf(parseRawJson(trimmed)).status
   if (typeof statusVal !== 'string') return undefined
   const lower = statusVal.trim().toLowerCase()
   if (lower === 'declined' || lower === 'denied' || lower === 'rejected') return 'declined'

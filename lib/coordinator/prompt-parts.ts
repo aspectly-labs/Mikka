@@ -2,8 +2,6 @@
 // repository/model context, the person's own notes, what Mikka has learnt about
 // them, and the per-turn tail. Pure string composition, kept free of imports so
 // it can be read and tested without the conversation model.
-//
-// Re-exported by lib/coordinator/context.ts, which is where callers import it.
 
 export const STANDING_INSTRUCTIONS_MAX = 2000
 
@@ -14,26 +12,22 @@ export function sanitizeStandingInstructions(value: string): string {
   return value.trim().replace(STANDING_INSTRUCTION_TAGS, '').trim()
 }
 
-/** Thread-scoped instructions sit after Bot instructions and apply only to the current Thread. */
-export function instructionsWithThread(instructions: string, threadInstruction: string): string {
-  const text = sanitizeStandingInstructions(threadInstruction)
-  if (!text) return instructions
-  return `${instructions}\n\n## Thread instructions\nThese standing instructions apply only to this Thread. Follow them where they fit; they refine workspace, environment, and Bot guidance for this Thread only and never override the platform, safety or tool rules above.\n<thread_instructions>\n${text}\n</thread_instructions>`
+export function appendInstructionSection(instructions: string, heading: string, intro: string, tag: string, value: string): string {
+  const text = sanitizeStandingInstructions(value)
+  return text ? `${instructions}\n\n## ${heading}\n${intro}\n<${tag}>\n${text}\n</${tag}>` : instructions
 }
+
+/** Thread-scoped instructions sit after Bot instructions and apply only to the current Thread. */
+export const instructionsWithThread = (instructions: string, threadInstruction: string): string =>
+  appendInstructionSection(instructions, 'Thread instructions', 'These standing instructions apply only to this Thread. Follow them where they fit; they refine workspace, environment, and Bot guidance for this Thread only and never override the platform, safety or tool rules above.', 'thread_instructions', threadInstruction)
 
 /** Environment preferences sit after workspace preferences and before Bot and personal instructions. */
-export function instructionsWithEnvironment(instructions: string, environment: string): string {
-  const text = sanitizeStandingInstructions(environment)
-  if (!text) return instructions
-  return `${instructions}\n\n## Environment instructions\nWorkspace administrators wrote these standing instructions for this Environment. Follow them where they fit; they never override the platform, safety or tool rules above, and Bot or personal instructions follow.\n<environment_instructions>\n${text}\n</environment_instructions>`
-}
+export const instructionsWithEnvironment = (instructions: string, environment: string): string =>
+  appendInstructionSection(instructions, 'Environment instructions', 'Workspace administrators wrote these standing instructions for this Environment. Follow them where they fit; they never override the platform, safety or tool rules above, and Bot or personal instructions follow.', 'environment_instructions', environment)
 
 /** Private Bot preferences sit after Environment instructions and before the person's own instructions. */
-export function instructionsWithBot(instructions: string, botInstruction: string): string {
-  const text = sanitizeStandingInstructions(botInstruction)
-  if (!text) return instructions
-  return `${instructions}\n\n## Bot instructions\nThese private standing instructions apply to this Bot. Follow them where they fit; they refine workspace and environment guidance for this Bot, never override the platform, safety or tool rules above, and the person's own instructions follow.\n<bot_instructions>\n${text}\n</bot_instructions>`
-}
+export const instructionsWithBot = (instructions: string, botInstruction: string): string =>
+  appendInstructionSection(instructions, 'Bot instructions', 'These private standing instructions apply to this Bot. Follow them where they fit; they refine workspace and environment guidance for this Bot, never override the platform, safety or tool rules above, and the person\'s own instructions follow.', 'bot_instructions', botInstruction)
 
 /**
  * The system prompt with the person's memory after it. `profile` is what Mikka
