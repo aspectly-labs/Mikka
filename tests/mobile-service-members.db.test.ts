@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHmac, randomUUID } from 'node:crypto'
+import { createHmac } from 'node:crypto'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import { registerHooks } from 'node:module'
@@ -13,7 +13,7 @@ import { createApiHandler } from '../apps/api/src/application'
 import { routes } from '../apps/api/generated/routes'
 import { dbUrl, seedPersonalWorkspace, seedUser, seedWorkspace } from './support/workspace-admin-db'
 
-test('confirmed browser handoff require a current team administrator on the serving host', { skip: !dbUrl }, async t => {
+test('desktop browser handoff rechecks membership and service identities require a current administrator', { skip: !dbUrl }, async t => {
   // Resolve headers, locale and request context exactly as the registered API runtime does.
   const aliases: Record<string, string> = apiAliases
   const hooks = registerHooks({ resolve(specifier, context, next) {
@@ -34,7 +34,7 @@ test('confirmed browser handoff require a current team administrator on the serv
   const address = listener.address()
   assert.ok(address && typeof address !== 'string')
   const origin = 'http://127.0.0.1:' + address.port
-  const previous = { BETTER_AUTH_URL: process.env.BETTER_AUTH_URL, MIKKA_EDITION: process.env.MIKKA_EDITION, MIKKA_BASE_PATH: process.env.MIKKA_BASE_PATH, MIKKA_UI_OVERLAY_SHA: process.env.MIKKA_UI_OVERLAY_SHA }
+  const previous = { BETTER_AUTH_URL: process.env.BETTER_AUTH_URL, MIKKA_EDITION: process.env.MIKKA_EDITION, MIKKA_BASE_PATH: process.env.MIKKA_BASE_PATH }
   Object.assign(process.env, { BETTER_AUTH_URL: origin, MIKKA_BASE_PATH: '/mikka' })
   t.after(() => {
     for (const [key, value] of Object.entries(previous)) {
@@ -92,8 +92,8 @@ test('confirmed browser handoff require a current team administrator on the serv
     assert.equal(changed.result.user.name, 'Web edit')
   })
 
-  const members = (id: string) => '/settings/members?workspace=' + id
-  const open = async (credentials: string, workspaceId: string, to = members(workspaceId)) => {
+  const connections = (id: string) => '/settings?section=connections&workspace=' + id
+  const open = async (credentials: string, workspaceId: string, to = connections(workspaceId)) => {
     const generated = await fetch(api + 'auth/one-time-token/generate', { headers: { cookie: credentials } })
     assert.equal(generated.status, 200)
     const { token } = await generated.json()
@@ -111,59 +111,34 @@ test('confirmed browser handoff require a current team administrator on the serv
       headers: { cookie: [pending[0].split(';')[0], browserCookie].filter(Boolean).join('; '), origin }, body: new URLSearchParams({ csrf }) })
   }
   process.env.MIKKA_EDITION = 'community'
-  assert.equal((await open(cookie, first.id)).status, 403)
+  assert.equal((await confirm(await open(cookie, personal))).status, 303)
   process.env.MIKKA_EDITION = 'cloud'
   const { createLegacyPersonalAccessToken } = await import('../lib/tokens/store')
   const pat = await createLegacyPersonalAccessToken(owner, first.id, { name: 'Mobile handoff fixture' })
-  await t.test('opening Files confirms the member workspace', async () => {
-    const target = `/?section=artifacts&workspace=${first.id}`
-    const bare = await fetch(api + 'mobile/open?' + new URLSearchParams({ to: target }), { redirect: 'manual' })
-    assert.equal(bare.status, 403)
-    const accepted = await confirm(await open(memberCookie, first.id, target))
-    assert.equal(accepted.status, 303)
-    assert.equal(accepted.headers.get('location'), origin + '/mikka' + target.slice(1))
-    const foreign = await open(memberCookie, second.id, `/?section=artifacts&workspace=${second.id}`)
-    assert.equal(foreign.status, 403)
-  })
-  await t.test('Organization settings requires both a paired human session and a bound organization on the selected workspace', async () => {
-    const target = `/settings?section=organization&workspace=${first.id}`
-    process.env.MIKKA_UI_OVERLAY_SHA = 'a'.repeat(40)
-    assert.equal((await open(memberCookie, first.id, target)).status, 403, 'an unbound team cannot open Organization settings')
-    const orgId = randomUUID()
-    await pool.query('INSERT INTO mikka_organizations (id, name, "createdBy") VALUES ($1, $2, $3)', [orgId, 'Mobile Bound Org', owner])
-    await pool.query('INSERT INTO mikka_organization_workspaces ("workspaceId", "organizationId") VALUES ($1, $2)', [first.id, orgId])
-    try {
-      const bare = await fetch(api + 'mobile/open?' + new URLSearchParams({ to: target }), { redirect: 'manual' })
-      assert.equal(bare.status, 403)
-      const accepted = await confirm(await open(memberCookie, first.id, target))
-      assert.equal(accepted.status, 303)
-      assert.equal(accepted.headers.get('location'), origin + withBasePath(target))
-      assert.equal((await open(memberCookie, second.id, `/settings?section=organization&workspace=${second.id}`)).status, 403)
-      delete process.env.MIKKA_UI_OVERLAY_SHA
-      assert.equal((await open(memberCookie, first.id, target)).status, 403)
-    } finally {
-      await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [orgId])
-    }
-  })
-  const patOpen = await fetch(api + 'mobile/open?' + new URLSearchParams({ to: members(first.id) }), {
+  const patOpen = await fetch(api + 'mobile/open?' + new URLSearchParams({ to: connections(first.id) }), {
     redirect: 'manual', headers: { authorization: 'Bearer ' + pat.token },
   })
   assert.equal(patOpen.status, 403, 'a PAT cannot mint a human web handoff')
-  assert.equal((await open(cookie, personal)).status, 403)
-  assert.equal((await open(memberCookie, first.id)).status, 403)
+  const serviceIdentities = (session: string) => fetch(api + 'workspaces/' + first.id + '/service-identities', { headers: { cookie: session } })
+  const memberBrowser = await confirm(await open(memberCookie, first.id))
+  assert.equal(memberBrowser.status, 303)
+  const memberSession = memberBrowser.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
+  assert.equal((await serviceIdentities(memberSession)).status, 403)
   assert.equal((await open(memberCookie, second.id)).status, 403)
-  const uncredentialed = await fetch(api + 'mobile/open?' + new URLSearchParams({ to: members(first.id) }), { redirect: 'manual' })
+  const uncredentialed = await fetch(api + 'mobile/open?' + new URLSearchParams({ to: connections(first.id) }), { redirect: 'manual' })
   assert.equal(uncredentialed.status, 403)
   const confirmed = await confirm(await open(cookie, first.id))
   assert.equal(confirmed.status, 303)
-  assert.equal(confirmed.headers.get('location'), origin + withBasePath(members(first.id)))
+  assert.equal(confirmed.headers.get('location'), origin + withBasePath(connections(first.id)))
   assert.ok(confirmed.headers.getSetCookie().some(value => value.startsWith('mikka-workspace=' + first.id + ';')))
   const browserSession = confirmed.headers.getSetCookie().map(value => value.split(';')[0]).join('; ')
-  const accessible = await fetch(api + 'workspaces/' + first.id + '/service-identities', { headers: { cookie: browserSession } })
+  const accessible = await serviceIdentities(browserSession)
   assert.equal(accessible.status, 200)
   assert.deepEqual((await accessible.json()).identities, [])
   const pending = await open(cookie, first.id)
   await pool.query(`UPDATE mikka_workspace_members SET role='member' WHERE "workspaceId"=$1 AND "userId"=$2`, [first.id, owner])
+  assert.equal((await serviceIdentities(browserSession)).status, 403, 'a stale cookie does not retain administrative access')
+  await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [first.id, owner])
   const downgraded = await confirm(pending, memberCookie)
   assert.equal(downgraded.status, 403)
   const businessCookies = [auth.authCookies.sessionToken.name, auth.authCookies.sessionData.name, 'mikka-workspace']

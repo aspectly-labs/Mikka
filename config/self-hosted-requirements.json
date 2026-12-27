@@ -442,15 +442,11 @@
     "suite": "test:organization-join-domains-db"
   },
   "app/api/mobile/open/route.ts": {
-    "mode": "operator-configured",
-    "environment": [
-      "MIKKA_OFFICIAL_WEB_URL",
-      "MIKKA_OFFICIAL_WEB_ENABLED",
-      "MIKKA_UI_OVERLAY_SHA"
-    ],
-    "behavior": "Confirm the signed-in native account on its issuing origin. Self-hosted Task destinations use the configured official client, an expiring single-use record in the existing auth database, and a fresh Task access check. Organization settings requires account confirmation for an authorized workspace on a paired cloud deployment.",
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Confirm the issuing desktop account in a same-origin browser form. Restrict navigation to the desktop account and integration allowlist. Recheck session and selected workspace membership before issuing browser cookies.",
     "test": "tests/mobile-handoff.test.ts",
-    "suite": "test:desktop-auth"
+    "suite": "test:mobile"
   },
   "drizzle/20261116201620_mobile_push_installation_label.sql": {
     "mode": "built-in",
@@ -2282,29 +2278,6 @@
     "behavior": "Resolve bound, undeleted task IDs in the application database and their active recipients in the workspace database. Personal task notifications reach only the owner.",
     "test": "lib/live/notify-workspace.db.test.ts",
     "suite": "test:live-db"
-  },
-  "lib/mobile-task-handoff.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Accept only a validated Task or immutable receipt and an opaque rendezvous on the configured HTTPS server.",
-    "test": "lib/mobile-web-target.test.ts",
-    "suite": "test:mobile"
-  },
-  "lib/mobile-web-scope.ts": {
-    "mode": "built-in",
-    "environment": [
-      "MIKKA_UI_OVERLAY_SHA"
-    ],
-    "behavior": "Verify the signed-in account can open its selected workspace. The Organization destination also requires a cloud installation paired to its official UI. Community keeps existing destinations.",
-    "test": "tests/mobile-service-members.db.test.ts",
-    "suite": "test:web-auth-db"
-  },
-  "lib/mobile-web-target.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Preserve the allowlist for same-server mobile web handoff. The scoped Members destination requires the official page and current team administrator at exchange and confirmation.",
-    "test": "tests/mobile-service-members.db.test.ts",
-    "suite": "test:web-auth-db"
   },
   "lib/legacy-chat-content.ts": {
     "mode": "built-in",
