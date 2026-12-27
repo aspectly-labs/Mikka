@@ -362,3 +362,29 @@ test('a previously queued Coordinator deadline delivers its pending event throug
   assert.equal(await wake.recoverWakeDeadline(ticket), null)
   assert.equal(starts, 1, 'a retired deadline with no pending product event starts no Eve delivery')
 })
+
+test('legacy null-bot backfill failure does not starve already-addressed team bots', async () => {
+  events = [
+    { id: 'legacy-null', kind: 'user_message', payload: {}, tier: null },
+    { id: 'team-event', botId: 'team-bot', kind: 'user_message', payload: {}, tier: null },
+  ]
+  backfill = () => { throw Object.assign(new Error('sensitive db text'), { code: 'workspaceAccessDenied' }) }
+  const logged: unknown[][] = []
+  const prevError = console.error
+  console.error = (...args: unknown[]) => { logged.push(args) }
+  try {
+    await wake.wakeCoordinator('synthetic')
+  } finally {
+    console.error = prevError
+  }
+  assert.deepEqual(sentEvents, ['team-event'], 'team bot must still wake when personal null-bot backfill fails')
+  assert.equal(events[0].tier, null, 'unbackfilled legacy null-bot event remains untriaged')
+  assert.equal(events[1].tier, 'attention')
+  assert.ok(logged.some(([msg, meta]) =>
+    msg === 'Failed to backfill legacy personal Coordinator bot'
+    && (meta as { name?: string; code?: string })?.name === 'Error'
+    && (meta as { name?: string; code?: string })?.code === 'workspaceAccessDenied',
+  ))
+  assert.ok(!JSON.stringify(logged).includes('sensitive db text'), 'backfill error log must not leak raw error messages')
+})
+

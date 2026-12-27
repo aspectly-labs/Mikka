@@ -74,8 +74,19 @@ export async function wakeCoordinator(userId: string, signal?: AbortSignal): Pro
     if (chats.includes(null)) {
       // Only unassigned legacy work needs the original personal Bot. A wake for
       // an already-addressed team Bot must not create a personal Bot or Environment.
-      await coordinatorBot(userId, null)
-      chats = await wakingChats(userId)
+      let backfilled = false
+      try {
+        await coordinatorBot(userId, null)
+        backfilled = true
+      } catch (error) {
+        // Legacy null-bot personal backfill failure must not prevent waking already-addressed team bots.
+        // Name and code only: messages can carry chat or database content.
+        console.error('Failed to backfill legacy personal Coordinator bot', {
+          name: error instanceof Error ? error.name : typeof error,
+          code: (error as { code?: unknown } | null)?.code,
+        })
+      }
+      if (backfilled) chats = await wakingChats(userId)
     }
     for (const botId of chats) {
       if (signal?.aborted) break
