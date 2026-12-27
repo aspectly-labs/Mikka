@@ -2698,24 +2698,6 @@
       "sourceHash": "e6b1e37bfe39ffce5cf024c2d90e8753eec6713b702042c8deb1a1247a104bf6"
     },
     {
-      "path": "/mikka/api/service-identity/projects",
-      "template": "/api/service-identity/projects",
-      "source": "app/api/service-identity/projects/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "2918c5d1c70185554e2f38864cd58a4ffd432051dd7e8382393a794b8534d2e4"
-    },
-    {
-      "path": "/mikka/api/service-identity/projects/[projectId]",
-      "template": "/api/service-identity/projects/[projectId]",
-      "source": "app/api/service-identity/projects/[projectId]/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "57265b1f849b3ca099a9e6f37b9fa14bdd5adb6ab0ab04a5a0778f5aa7855b33"
-    },
-    {
       "path": "/mikka/api/settings/instructions/preview",
       "template": "/api/settings/instructions/preview",
       "source": "app/api/settings/instructions/preview/route.ts",
@@ -3762,16 +3744,6 @@
       "sourceHash": "99fba548aebaa621d498a41e9b26a5d1548d76c2893890a3d14d8f5cde1716ef"
     },
     {
-      "path": "/mikka/api/workspaces/[workspaceId]/personal-default-project",
-      "template": "/api/workspaces/[workspaceId]/personal-default-project",
-      "source": "app/api/workspaces/[workspaceId]/personal-default-project/route.ts",
-      "methods": [
-        "GET",
-        "PUT"
-      ],
-      "sourceHash": "dcc5af909216d2c06b40f52bda6b67fc4e7bccf427676343540667926db15130"
-    },
-    {
       "path": "/mikka/api/workspaces/[workspaceId]/service-identities",
       "template": "/api/workspaces/[workspaceId]/service-identities",
       "source": "app/api/workspaces/[workspaceId]/service-identities/route.ts",
@@ -3800,16 +3772,6 @@
         "POST"
       ],
       "sourceHash": "40b8271dd8e7b334c778aa5c7408708e39bedd0aaf11fd4339c2dc001f0aa76f"
-    },
-    {
-      "path": "/mikka/api/workspaces/[workspaceId]/service-identities/[identityId]/projects",
-      "template": "/api/workspaces/[workspaceId]/service-identities/[identityId]/projects",
-      "source": "app/api/workspaces/[workspaceId]/service-identities/[identityId]/projects/route.ts",
-      "methods": [
-        "GET",
-        "PUT"
-      ],
-      "sourceHash": "55cb4a9f801d18a16ca48666ee328e8bce6adadcf89fc4e84ac8de17e3d5070f"
     },
     {
       "path": "/mikka/api/workspaces/[workspaceId]/skills",

@@ -8,7 +8,6 @@ import { enterpriseAccessAllowed } from '@/lib/enterprise/access-policy'
 import { lockEnterpriseOrganizationRead } from '@/lib/enterprise/live-store'
 import { enterprisePrincipal, type EnterpriseReader } from '@/lib/enterprise/principal'
 import { writeTransaction } from '@/lib/operations/write-transaction'
-import { projectRepositoryKey, projectBranch } from '@/lib/project-resources/contracts'
 import { checkExpiry } from '@/lib/tokens/format'
 import { workspaceDb } from '@/lib/workspace-db'
 import type { WorkspaceTransaction } from '@/lib/workspace-access'
@@ -96,7 +95,7 @@ function serviceBearer(header: string | null) {
   return bearer && { hash: digest(bearer[0]), organizationBound: Boolean(bearer[1]) }
 }
 
-// Both callers keep the Workspace locks through their APP policy and resource reads.
+// Keeps the Workspace locks through the APP organization-policy check.
 async function lockServiceIdentity(workspace: WorkspaceTransaction, { hash, organizationBound }: { hash: string; organizationBound: boolean }) {
   const { rows: [candidate] } = await workspace.execute<{ id: string; workspaceId: string }>(sql`SELECT id,"workspaceId" FROM mikka_workspace_service_identities
     WHERE "credentialHash"=${hash}`)
@@ -122,11 +121,10 @@ async function lockServiceIdentity(workspace: WorkspaceTransaction, { hash, orga
 
 /**
  * Authenticate an `mksvc_` bearer as its service identity for the `/api/v1`
- * interop routes (decision 2026-11-19-2200). Same checks as the Project read:
- * a live team Workspace, an enabled unexpired credential, the Organization
- * binding of an `mksvc_org_` key and the Organization's machine-credential
- * policy. It proves only the nonhuman principal; every resource still needs
- * that service's explicit grant.
+ * interop routes (decision 2026-11-19-2200): requires a live team Workspace,
+ * an enabled unexpired credential, the Organization binding of an `mksvc_org_`
+ * key and the Organization's machine-credential policy. It proves only the
+ * nonhuman principal; every resource still needs that service's explicit grant.
  */
 export async function authenticateServiceCredential(header: string | null): Promise<{ workspaceId: string; serviceIdentityId: string } | null> {
   const bearer = serviceBearer(header)
@@ -137,67 +135,5 @@ export async function authenticateServiceCredential(header: string | null): Prom
     const { workspaceId, id, link } = identity
     if (link && !await writeTransaction(pool, app => serviceOrganizationAllowed(app, link.organizationId))) return null
     return { workspaceId, serviceIdentityId: id }
-  })
-}
-
-/** The bearer proves only this nonhuman principal. The existing SQL ACL checks its
- * explicit Project grant, expiry and every ancestor on each bounded read. */
-type ProjectRead = { after: string | null } | { projectId: string }
-
-export async function readServiceCredentialProjects(header: string | null, read: ProjectRead) {
-  const bearer = serviceBearer(header)
-  if (!bearer) return null
-  const cursor = 'after' in read ? z.uuid().nullable().parse(read.after) : null
-  const projectId = 'projectId' in read ? z.uuid().parse(read.projectId) : null
-  return workspaceDb.transaction(async workspace => {
-    const identity = await lockServiceIdentity(workspace, bearer)
-    if (!identity) return null
-    const { workspaceId, id, link } = identity
-    return writeTransaction(pool, async app => {
-      if (link && !await serviceOrganizationAllowed(app, link.organizationId)) return null
-      const grantPage = (after: string | null) => app.query<{ id: string; visibility: string }>(`SELECT p.id,p.visibility FROM resource_access_policies p
-        JOIN resource_access_grants g ON g."resourceKind"=p.kind AND g."resourceId"=p.id
-        WHERE p."workspaceId"=$1 AND p.kind='project' AND g."subjectKind"='service' AND g."subjectId"=$2
-          AND ($3::uuid IS NULL OR p.id>$3::uuid) AND ($4::uuid IS NULL OR p.id=$4::uuid)
-          AND mikka_resource_acl_allowed('service',$2,$1,'project',p.id,'canReadContent')
-        ORDER BY p.id LIMIT 101`, [workspaceId, id, after, projectId])
-      let { rows } = await grantPage(cursor)
-      if (projectId) {
-        if (!rows.length) throw new GovernanceError('not_found')
-        const { rows: [project] } = await workspace.execute<{
-          id: string; name: string; description: string; createdAt: string | Date; updatedAt: string | Date
-        }>(sql`SELECT id,name,description,"createdAt","updatedAt" FROM workspace_projects
-          WHERE id=${projectId}::uuid AND "workspaceId"=${workspaceId}::uuid AND "archivedAt" IS NULL`)
-        if (!project) throw new GovernanceError('not_found')
-        const { rows: repositories } = await workspace.execute<{
-          repositoryKey: string; baseBranch: string | null; isPrimary: boolean
-        }>(sql`SELECT "repositoryKey","baseBranch","isPrimary" FROM workspace_project_repositories
-          WHERE "projectId"=${projectId}::uuid AND "workspaceId"=${workspaceId}::uuid
-          ORDER BY "isPrimary" DESC,"repositoryKey"`)
-        const publicRepositories = repositories.flatMap(repo => {
-          const key = projectRepositoryKey.safeParse(repo.repositoryKey)
-          if (!key.success || key.data.startsWith('v2/file/')) return []
-          const branch = projectBranch.safeParse(repo.baseBranch)
-          return [{ repositoryKey: key.data, baseBranch: branch.success ? branch.data : null, isPrimary: repo.isPrimary }]
-        })
-        return {
-          ...project,
-          createdAt: new Date(project.createdAt).toISOString(), updatedAt: new Date(project.updatedAt).toISOString(),
-          visibility: rows[0].visibility, repositories: publicRepositories,
-        }
-      }
-      const projects: { id: string; name: string }[] = []
-      // Grants are in APP, while archival is authoritative in the Workspace DB.
-      // Only visible active Projects count toward the page or its continuation.
-      while (rows.length) {
-        const active = await workspace.execute<{ id: string; name: string }>(sql`SELECT id,name FROM workspace_projects
-          WHERE "workspaceId"=${workspaceId}::uuid AND id=ANY(${sql.param(rows.map(row => row.id))}::uuid[])
-            AND "archivedAt" IS NULL ORDER BY id`)
-        projects.push(...active.rows)
-        if (projects.length > 100 || rows.length < 101) break
-        rows = (await grantPage(rows[rows.length - 1].id)).rows
-      }
-      return { workspaceId, serviceIdentityId: id, projects: projects.slice(0, 100), nextCursor: projects.length > 100 ? projects[99].id : null }
-    })
   })
 }
