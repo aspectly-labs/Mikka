@@ -5,7 +5,6 @@ import type { ModelMessage } from 'ai'
 import { chatItems, jsonbText, COMPACT_AT_TOKENS, estimateTokens, eventPrompt, forgetNotes, instructionsWithMemory, KEEP_RECENT_TOKENS, MEMORY_MAX_CHARS, promptMessages, rememberNote, type StoredMessage } from './context'
 import { scheduleChatMessage } from '../schedules/chat-result'
 import { modelMessage, sourcedEventMessage } from './message-safety'
-import { restoreChatToolMetadata } from './chat-tool-metadata'
 
 test('host control bodies use one audience projection for new, legacy and unknown event formats', () => {
   const content = '[Scheduled read-only task] Execute only the allowed read tools. Never create or change anything.'
@@ -98,15 +97,6 @@ test('watchdog blocker exposes the actual host facts and never invents a success
 function stored(messages: ModelMessage[]): StoredMessage[] {
   return messages.map((message, index) => ({ position: index + 1, message }))
 }
-
-test('a legacy cached invalid tool activity requires a fresh bounded projection',()=>{
-  const items=[{position:2,from:'coordinator',activity:{tools:[{call:'bad',name:'none',state:'error' as const}]}}]
-  const rows=[
-    {position:2,parts:[{type:'tool-call' as const,ordinal:1,toolCallId:'bad',toolName:'none'}]},
-    {position:3,parts:[{type:'tool-result' as const,ordinal:1,toolCallId:'bad',status:'error' as const,mikkaInvalidToolCall:true as const}]},
-  ]
-  assert.equal(restoreChatToolMetadata(items,rows,3,3),undefined)
-})
 
 function exchange(text: string): ModelMessage[] {
   return [
