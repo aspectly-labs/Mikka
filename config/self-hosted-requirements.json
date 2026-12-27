@@ -2830,13 +2830,6 @@
     "test": "lib/thread-reads.db.test.ts",
     "suite": "test:conversation-reads"
   },
-  "lib/thread-reference-search.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Search only readable tasks, conversations and pull requests in the active installation workspace.",
-    "test": "tests/thread-references.db.test.ts",
-    "suite": "test:bot-threads-db"
-  },
   "lib/thread-references.ts": {
     "mode": "built-in",
     "environment": [],

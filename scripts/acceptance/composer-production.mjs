@@ -29,7 +29,6 @@ export const EXPECTED_TEAM_HASH = 'fb00a1d8c63a0ae1c56ff3273bd259fd0756b8631b83e
 export const MISSING_UUID = '00000000-0000-4000-8000-000000000099'
 export const DEFERRED_COMMANDS = Object.freeze(['private', 'share', 'shared', 'subscribe', 'unsubscribe'])
 export const BLOCKED_CLI_COMMANDS = Object.freeze(['login', 'logout', 'config', 'permissions', 'mcp', 'resume'])
-export const REFERENCE_KINDS = Object.freeze(['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin'])
 export const DICTATION_MAX_BYTES = 10 * 1024 * 1024
 
 const SHA = /^[a-f0-9]{40}$/
@@ -668,20 +667,14 @@ export async function runComposerAcceptance({
       }
     })
 
-    // P4: Mentions (@ 7 kinds, # Slack lazy-load, $ skills)
+    // P4: Workspace mentions, Slack channel lookup and enabled skills.
     await runRow(report.checks, 'P4', async setStage => {
-      setStage('rpc-references')
-      const kindCounts = {}
-      let all7KindsOk = true
-      for (const kind of REFERENCE_KINDS) {
-        const items = await client.rpc('task-runs.findThreadReferences', [workspaceId, '', kind])
-        if (!Array.isArray(items)) all7KindsOk = false
-        kindCounts[kind] = Array.isArray(items) ? items.length : -1
-      }
-
-      setStage('rpc-slack-skills')
-      const slack = await client.rpc('task-runs.listComposerSlackChannels', [workspaceId])
-      const slackShapeOk = typeof slack?.connected === 'boolean' && Array.isArray(slack?.channels)
+      setStage('rest-slack-skills')
+      const response = await client.request(`/api/integrations/slack?workspaceId=${workspaceId}&channels=1`)
+      const slack = await response.json()
+      const slackShapeOk = response.ok && slack.workspaceId === workspaceId && Array.isArray(slack.channels)
+        && (slack.installation === null || typeof slack.installation.connected === 'boolean')
+      const slackConnected = slack.installation?.connected === true && !slack.installation.revoking
 
       const skillsResp = await client.request('/api/skills')
       const skillsBody = await skillsResp.json().catch(() => null)
@@ -691,13 +684,19 @@ export async function runComposerAcceptance({
 
       setStage('rest-mentions')
       const mentionsStatuses = {}
+      const kindCounts = {}
       for (const type of ['task', 'bot', 'thread', 'pr', 'file']) {
         const resp = await client.request(`/api/mentions?workspaceId=${workspaceId}&type=${type}&q=`)
+        const mentions = await resp.json()
         mentionsStatuses[type] = resp.status
+        if (resp.status !== 200 || mentions.type !== type || !Array.isArray(mentions.items)
+          || !mentions.items.every(item => item.type === type && typeof item.id === 'string')) {
+          throw new Error('Invalid mention page for ' + type)
+        }
+        kindCounts[type] = mentions.items.length
       }
       const unsupportedMention = await client.request(`/api/mentions?workspaceId=${workspaceId}&type=device&q=`)
-      const unsupportedBody = await unsupportedMention.json().catch(() => null)
-      const mentionsSupportedOk = Object.values(mentionsStatuses).every(s => s === 200)
+      const unsupportedBody = await unsupportedMention.json()
       const mentionsUnsupported400 = unsupportedMention.status === 400 && unsupportedBody?.error === 'searchInvalidParam'
 
       // Browser checks on Coordinator composer
@@ -723,7 +722,7 @@ export async function runComposerAcceptance({
       await page.keyboard.type('#')
       await page.waitForTimeout(600)
       let hashContractOk = false
-      if (slack?.connected === false) {
+      if (!slackConnected) {
         const menuVisible = await mentionMenu.isVisible().catch(() => false)
         const leakedExpanded = await composer.locator('[aria-expanded="true"]').count()
         await page.keyboard.press('Escape')
@@ -736,10 +735,8 @@ export async function runComposerAcceptance({
       await clearEditor(page, editor)
 
       const pass =
-        all7KindsOk
-        && slackShapeOk
+        slackShapeOk
         && skillsOk
-        && mentionsSupportedOk
         && mentionsUnsupported400
         && atOpensPicker
         && dollarPickerContractOk
@@ -747,9 +744,8 @@ export async function runComposerAcceptance({
 
       return {
         pass,
-        all7KindsOk,
         kindCounts,
-        slackConnected: slack?.connected ?? null,
+        slackConnected,
         slackChannelCount: Array.isArray(slack?.channels) ? slack.channels.length : -1,
         skillsOk,
         skillsCount,
@@ -1226,7 +1222,7 @@ export async function runComposerAcceptance({
         ['coordinator.getBotCommands', [null]],
         ['agents.getThreadCommands', [{ issueId: null, runId: MISSING_UUID }]],
         ['agents.getThreadMachineOptions', [{ issueId: null, runId: MISSING_UUID }]],
-        ['task-runs.findThreadReferences', [MISSING_UUID, '', 'bot']],
+        ['task-runs.listConversations', [{ search: '' }]],
         ['task-runs.threadFolder', [MISSING_UUID]],
         ['task-runs.threadTags', [MISSING_UUID]],
       ]

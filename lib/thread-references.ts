@@ -1,12 +1,5 @@
 import { splitCitations } from './coordinator/citation-parts'
 
-export type ThreadReference = {
-  kind: 'task' | 'thread' | 'pr' | 'bot' | 'device' | 'subagent' | 'plugin' | 'slack_channel'
-  id: string
-  title: string
-  conversationKind?: 'chat'
-  detail?: string
-}
 const pullRequest = /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*\/?$/
 
 /** Strip machine-only context wrappers prepended/appended for the agent so human bubbles display only the user's text. */

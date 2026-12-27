@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 366,
+  "unfrozenCount": 364,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -362,10 +362,8 @@
     "task-list.setTaskUnread",
     "task-runs.deleteAllThreads",
     "task-runs.deleteThread",
-    "task-runs.findThreadReferences",
     "task-runs.forkThread",
     "task-runs.forkThreadFrom",
-    "task-runs.listComposerSlackChannels",
     "task-runs.listConversationSidebar",
     "task-runs.listConversations",
     "task-runs.listThreadFolders",
