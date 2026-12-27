@@ -25,5 +25,3 @@ export async function loadWorkspaceSwitcher(apiSession?: ApiSession): Promise<Wo
     accounts: [{ id: context.currentUserId, email: context.currentUser.email, choices: context.choices }, ...accounts],
   }
 }
-
-export type WorkspaceSwitcher = Awaited<ReturnType<typeof loadWorkspaceSwitcher>>

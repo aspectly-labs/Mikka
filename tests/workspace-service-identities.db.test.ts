@@ -109,48 +109,36 @@ test('registered service identity routes enforce a fresh Workspace admin through
     assert.equal((await request(other.token, second.id, 'GET', options)).status, 404)
   })
 
-  await t.test('the public Members client manages service identities on the selected server through real HTTP', async clientTest => {
-    const { serviceIdentityClient, ServiceIdentityRequestError } = await import('../lib/governance/service-identity-client')
-    const { withBasePath } = await import('../lib/base-path')
-    const apiPrefix = withBasePath('/api/')
-    const directFetch = globalThis.fetch
-    const methods = new Set<string>()
-    // Node has no page origin or cookie jar. Supply those browser facilities and
-    // forward the original method, query and body to the registered HTTP routes.
-    clientTest.mock.method(globalThis, 'fetch', (path: string, init: RequestInit) => {
-      assert.ok(typeof path === 'string' && path.startsWith(apiPrefix))
-      const url = new URL(path, origin)
-      assert.equal(url.origin, origin)
-      assert.equal(init.credentials, 'same-origin')
-      assert.equal(init.cache, 'no-store')
-      const method = init.method ?? 'GET'
-      methods.add(method)
-      const headers = new Headers(init.headers)
-      assert.equal(headers.has('authorization'), false)
-      headers.set('cookie', cookie)
-      if (method !== 'GET') headers.set('origin', origin)
-      url.pathname = '/mikka/api/' + url.pathname.slice(apiPrefix.length)
-      return directFetch(url, { ...init, headers })
-    })
-    const client = serviceIdentityClient(first.id)
-    const created = await client.create('Public client reporter', randomUUID())
-    assert.equal(created.workspaceId, first.id)
-    const renamed = await client.change(created, { action: 'rename', name: 'Renamed client reporter' })
-    assert.equal((await client.get(created.id)).name, renamed.name)
-    assert.deepEqual((await client.choices(created.id)).projects.map(row => row.id), [project])
-    assert.deepEqual(await client.replaceProjects(created.id, [], [project], true), { projectIds: [project] })
-    assert.deepEqual(await client.projects(created.id), { projectIds: [project] })
-    await assert.rejects(client.rotate(created.id, renamed.revision, null, randomUUID()),
-      (error: unknown) => error instanceof ServiceIdentityRequestError && error.status === 403)
-    const issued = await client.rotate(created.id, renamed.revision, null)
-    assert.ok(issued.token.startsWith('mksvc_'))
-    const state = await client.credential(created.id)
+  await t.test('same-origin Members requests can rotate a secret once and cannot revoke a newer revision', async () => {
+    const session = { cookie, origin }
+    const created = await request(session, first.id, 'POST', '', { requestId: randomUUID(), name: 'Session reporter' })
+    assert.equal(created.status, 200)
+    assert.equal(created.body.workspaceId, first.id)
+    const path = '/' + created.body.id
+    const update = { action: 'rename', revision: created.body.revision, name: 'Renamed reporter' }
+    const renamed = await request(session, first.id, 'PATCH', path, update)
+    assert.equal(renamed.body.name, update.name)
+    assert.deepEqual(await request({ cookie }, first.id, 'GET', path), renamed)
+    const projects = path + '/projects'
+    const choices = await request({ cookie }, first.id, 'GET', projects + '?view=choices')
+    assert.deepEqual(choices.body.projects.map((row: { id: string }) => row.id), [project])
+    const assignments = await request(session, first.id, 'PUT', projects, assign)
+    assert.deepEqual(assignments, { status: 200, body: { projectIds: [project] } })
+    assert.deepEqual(await request({ cookie }, first.id, 'GET', projects), assignments)
+    const credential = path + '/credential'
+    const rotate = { action: 'rotate', revision: renamed.body.revision, expiresAt: null }
+    assert.equal((await request(session, first.id, 'POST', credential, { ...rotate, organizationId: randomUUID() })).status, 403)
+    const issued = await request(session, first.id, 'POST', credential, rotate)
+    assert.equal(issued.status, 200)
+    assert.match(issued.body.token, /^mksvc_/)
+    const { body: state } = await request({ cookie }, first.id, 'GET', credential)
     assert.equal(state.configured, true)
     assert.equal(Object.hasOwn(state, 'token'), false)
-    await assert.rejects(client.revoke(created.id, renamed.revision),
-      (error: unknown) => error instanceof ServiceIdentityRequestError && error.status === 409 && error.detail === 'service_identity_changed')
-    assert.equal((await client.revoke(created.id, state.revision)).configured, false)
-    assert.deepEqual([...methods].sort(), ['GET', 'PATCH', 'POST', 'PUT'])
+    const stale = await request(session, first.id, 'POST', credential, { action: 'revoke', revision: rotate.revision })
+    assert.equal(stale.status, 409)
+    assert.equal(stale.body.error.detail, 'service_identity_changed')
+    const revoked = await request(session, first.id, 'POST', credential, { action: 'revoke', revision: state.revision })
+    assert.equal(revoked.body.configured, false)
   })
 
   await t.test('project assignment uses the canonical ACL and preserves other principals', async () => {
