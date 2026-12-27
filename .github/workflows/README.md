@@ -197,10 +197,12 @@ product regression. Main pushes and merge groups continue normal full coverage.
   workflow paths before predicting release work.
 - The run-dispatch and Controlled Skill improvement suites run in the CI
   database shards (`pnpm test:db`); they no longer have workflows of their own.
-- The `ui-policy.yml` concurrency key includes `github.run_id` only on `main`.
-  This prevents GitHub from evicting an older *pending* main verification,
-  in addition to not cancelling a running main job. Superseded PR checks may
-  still be cancelled.
+- Mergify tests a batch together and pushes its merges individually. First
+  attempts of those `main` pushes share a CI concurrency group. A new run
+  cancels pending or running checks in that group, even across batches.
+  All other runs on `main` stay isolated, including reruns and manual dispatches.
+  A cancelled push cannot qualify a release. To release that exact commit,
+  rerun its original push workflow. Each run still selects its own push diff.
 - Device Gateway, Minute Worker, Engineering Sandbox and E2B offline release
   validation use their existing main workflows. Production Readiness, Read
   Cache Production, Cloud Core and Task Attachment offline guards run on
