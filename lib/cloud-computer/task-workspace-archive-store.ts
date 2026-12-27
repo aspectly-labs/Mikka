@@ -1,13 +1,14 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import type { Masker } from '../secrets/mask'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { z } from 'zod'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { repositoryBindingMatches } from '@mikka/protocol/repository'
-import { deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
+import { artifactStorage, deleteArtifactObject, getArtifactObjectStream, putArtifactObjectStream } from '@/lib/artifacts/storage'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { TASK_WORKSPACE_PREFIX, TASK_WORKSPACE_SUFFIX } from '@mikka/protocol/task-workspace-storage'
 
@@ -22,6 +23,8 @@ const fenceSchema = z.object({ runId: uuid, epoch: z.number().int().positive().m
 export type TaskWorkspaceArchiveScope = z.infer<typeof scopeSchema>
 type TaskWorkspaceArchiveManifest = z.infer<typeof manifestSchema>
 type TaskWorkspaceArchiveFence = z.infer<typeof fenceSchema>
+
+export const portableTaskArchiveEnabled = () => artifactStorage('task-workspaces') === 'r2'
 
 function parseArchiveScope(scope: TaskWorkspaceArchiveScope) {
   const { ownerId, workspaceId, issueId, repositoryKey } = scopeSchema.parse(scope)
@@ -45,7 +48,9 @@ function objectKey(scope: string, id: string) {
 const preparedArchive = Symbol('preparedTaskWorkspaceArchive')
 type PreparedTaskWorkspaceArchive = Readonly<{ [preparedArchive]: string; manifest: Readonly<TaskWorkspaceArchiveManifest> }>
 
-function verifiedArchive(source: ReadableStream<Uint8Array>, manifest: TaskWorkspaceArchiveManifest) {
+type ByteReceipt = Pick<TaskWorkspaceArchiveManifest, 'size' | 'sha256'>
+
+function verifiedArchive(source: ReadableStream<Uint8Array>, manifest: ByteReceipt, signal?: AbortSignal) {
   const hash = createHash('sha256')
   let offset = 0
   return source.pipeThrough(new TransformStream<Uint8Array, Uint8Array<ArrayBuffer>>({
@@ -59,7 +64,22 @@ function verifiedArchive(source: ReadableStream<Uint8Array>, manifest: TaskWorks
     flush() {
       if (offset !== manifest.size || hash.digest('hex') !== manifest.sha256) throw new Error('Task workspace archive integrity mismatch')
     },
-  }))
+  }), { signal })
+}
+
+/** Providers seal and dispose their file. Only reopen it for upload after a full, clean pass. */
+export async function openVerifiedWorkspaceArchive<T extends ReadableStream<Uint8Array>>(
+  readSealed: () => Promise<T>, receipt: ByteReceipt, mask: Masker,
+) {
+  const { verifyTaskArchive } = await import('@mikka/protocol/node-task-workspace-archive')
+  const check = new AbortController()
+  try {
+    await verifyTaskArchive(verifiedArchive(await readSealed(), receipt, check.signal), mask)
+  } finally {
+    // A rejected member may leave a remote read waiting for more bytes.
+    check.abort()
+  }
+  return readSealed()
 }
 
 async function verifyStoredArchive(key: string, manifest: TaskWorkspaceArchiveManifest, signal: AbortSignal) {
