@@ -185,7 +185,7 @@ test('release report identity, both real subscription pins and computed worker h
   for (const mutate of [row => { row.sourceCommit = OTHER }, row => { row.workerSha = OTHER },
     row => { row.templates.codex.name = row.templates.codex.name.replace('-123-2-', '-123-1-') },
     row => { row.templates.claude.public = false }, row => { row.templates.desktop.preinstalled = false },
-    row => { delete row.subscriptionAcceptance.claude }, row => { row.subscriptionAcceptance.codex.model = 'gpt-6-pro' },
+    row => { delete row.subscriptionAcceptance.claude }, row => { row.subscriptionAcceptance.codex.model = '' },
     row => { row.subscriptionAcceptance.codex.credentialRoute = 'api_key' }, row => { row.subscriptionAcceptance.claude.replyVerifiedAfterTool = false }]) {
     const row = report(); mutate(row); assert.throws(() => releasePins(Buffer.from(JSON.stringify(row)), expected, WORKER))
   }
@@ -495,7 +495,7 @@ test('real CI CLI binds artifact bytes then refuses changed source/attempt/publi
   const directory = mkdtempSync(join(tmpdir(), 'task-secrets-cli-')), root = join(directory, 'repo'), temp = join(directory, 'runner')
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   mkdirSync(root); mkdirSync(temp)
-  for (const file of ['scripts/acceptance/task-secrets-ci.mjs', 'scripts/acceptance/thread-lifecycle-ci.mjs',
+  for (const file of ['scripts/acceptance/task-secrets-ci.mjs', 'scripts/acceptance/thread-lifecycle-ci.mjs', 'scripts/acceptance/model-order-cases.mjs',
     'scripts/release/web-deploy.mjs', 'scripts/ci-docs-only.mjs', 'scripts/cloudflare-source.mjs',
     'scripts/e2b/runtime-report.mjs', 'scripts/e2b/build-template.py',
     'scripts/e2b/machine-variants.mjs', 'scripts/e2b/machine-sizes.json']) {

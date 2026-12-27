@@ -3,6 +3,7 @@
  * No database/cron access, synthetic notification, existing-fact edit or new
  * credential path. The CLI never treats an unavailable production fixture as
  * a passed acceptance case. Only closed observations leave this driver. */
+import { SUBSCRIPTION_CASES } from './model-order-cases.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -21,8 +22,6 @@ const count = value => Number.isSafeInteger(value) && value >= 0
 const object = value => value && typeof value === 'object' && !Array.isArray(value)
 const digest = value => createHash('sha256').update(value).digest('hex')
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-const modelCases = Object.freeze([{ harness: 'claude_code', provider: 'claude', model: 'claude-haiku-5-5' },
-  { harness: 'codex', provider: 'codex', model: 'gpt-6-luna' }])
 const CODES = new Set(['target_refused', 'identity_failed', 'request_failed', 'unexpected_status', 'response_invalid',
   'fixture_binding_failed', 'inventory_incomplete', 'manual_fact_failed', 'idempotency_failed', 'scope_failed',
   'remove_failed', 'undo_failed', 'baseline_changed', 'receipt_failed', 'model_unavailable', 'model_changed',
@@ -401,7 +400,7 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
       producerBoundary: 'normal_notification_ingest_only_builtin_extraction_not_forced_or_paid_retried' }
     if (initial.enabled) {
       for (const bot of await listBots()) baselineBotIds.add(bot.id)
-      for (const sample of modelCases) {
+      for (const sample of SUBSCRIPTION_CASES) {
         const reused = selection.cases?.[sample.harness]?.reused
         if (reused) { report.models.push({ ...sample, status: 'reused', proof: reused }); continue }
         const result = { ...sample, status: 'failed', reply: false, usage: false, botStopped: false }
@@ -417,12 +416,13 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
           check(read.id === bot.id && read.name === botName, 'fixture_binding_failed')
           botId = bot.id; ownedBots.set(botId, botName)
           await checkpoint('bot_created_' + sample.harness)
-          await chooseOwnChatModel(client, botId, sample.harness)
-          const chosen = await rpc('execution-settings.getBotModelMenu', [botId])
+          const chosen = await chooseOwnChatModel(client, botId, sample.harness)
+          result.requestedModel = chosen.modelId
           const exactModel = current => current?.kind === 'subscription' && current.chosen === true
-            && current.provider === sample.provider && current.modelId === sample.model && current.fallback === undefined
+            && current.provider === sample.provider && current.modelId === chosen.modelId && current.fallback === undefined
+            && current.route?.source === 'subscription' && current.route.connectionId === chosen.route.connectionId
             && (current.available === true || current.availability === 'checking') && !current.quota?.fallback
-          check(exactModel(chosen.current), 'model_unavailable')
+          check(!chosen.quota?.fallback, 'model_unavailable')
           const beforeUse = ownedFact(await readMemory()).usedCount
           const prompt = `这是只读记忆验收。请从已提供的个人事实中找到 M1821 ${marker} 后面的值，只回复该值。不要调用工具，不要创建任务、派发工作、访问外部服务或修改任何数据。找不到就回复 MISSING。`
           const submitted = await request('model_submit', '/api/agents/eve/v1/session?botId=' + botId, {
@@ -440,7 +440,9 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
           const used = ownedFact(await readMemory())
           check(used.usedCount > beforeUse && used.recentUses.some(use => use.kind === 'thread' && use.id === botId), 'usage_not_observed')
           result.usage = true; result.usedCountIncrease = used.usedCount - beforeUse
-          check(exactModel((await rpc('execution-settings.getBotModelMenu', [botId])).current), 'model_changed')
+          const { current } = await rpc('execution-settings.getBotModelMenu', [botId])
+          check(exactModel(current), 'model_changed')
+          result.model = current.modelId
           await pin(); result.status = 'passed'
         } catch (error) {
           result.failure = failure(error)
@@ -470,7 +472,7 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
       }
       report.coverage.realUse = report.models.every(row => ['passed', 'reused'].includes(row.status)) ? 'both_fixed_subscription_bot_replies_and_usage_observed'
         : report.models.some(row => ['passed', 'reused'].includes(row.status)) ? 'one_subscription_observed_other_incomplete' : 'not_observed'
-    } else for (const sample of modelCases) {
+    } else for (const sample of SUBSCRIPTION_CASES) {
       const reused = selection.cases?.[sample.harness]?.reused
       report.models.push(reused ? { ...sample, status: 'reused', proof: reused }
         : { ...sample, status: 'blocked', reason: 'existing_memory_preference_disabled' })

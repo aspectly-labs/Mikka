@@ -37,7 +37,7 @@ def probe(marker, harness, max_wait=540):
                 value = json.load(response)
                 expires = datetime.datetime.fromisoformat(value['expiresAt'].replace('Z', '+00:00')).timestamp()
                 valid = response.status == 200 and bool(value.get('accessToken')) and expires > time.time()
-                valid = valid and value['modelId'] == ('gpt-6-luna' if harness == 'codex' else 'claude-haiku-5-5')
+                valid = valid and isinstance(run.get('model'), str) and bool(run['model']) and value['modelId'] == run['model']
                 valid = valid and value.get('route') == ('codex_cli' if harness == 'codex' else 'claude_code_cli')
                 identity = (value.get('accountId'), value.get('revision'))
                 valid = valid and isinstance(identity[0], str) and bool(identity[0])

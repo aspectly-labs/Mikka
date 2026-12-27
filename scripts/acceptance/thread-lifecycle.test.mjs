@@ -5,7 +5,7 @@ import { execFileSync } from 'node:child_process'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { cleanupLifecycleCase, createProviderObserver, isExactNativeCommand, lifecycleHash, MODELS, nativeEvidence, nativeSnapshotCommand,
+import { cleanupLifecycleCase, createProviderObserver, isExactNativeCommand, lifecycleHash, nativeEvidence, nativeSnapshotCommand,
   readOptions, reviewDeliveryValidation, runLifecycleCase, runThreadLifecycle, safeError } from './thread-lifecycle.mjs'
 import { watchRun } from './cloud-startup.mjs'
 
@@ -13,6 +13,7 @@ import { watchRun } from './cloud-startup.mjs'
 // temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
 process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update('fixture-admin@example.invalid').digest('hex')
 
+const MODELS = { claude_code: 'fixture-fir', codex: 'fixture-oak' }
 const id = n => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const SOURCE = 'a'.repeat(40), DIGEST = 'b'.repeat(64), SOURCE_FILE = { path: 'lib/cloud-computer/thread-lifecycle.ts', sha256: DIGEST, excerpt: 'export function decision() {}' }
 const OWNER = 'PRIVATE_SMOKE_USER', ADMIN = 'PRIVATE_TEAM_ADMIN', workspaceId = id(2), personalWorkspace = id(3), botId = id(4)
@@ -78,7 +79,6 @@ test('entry requires main workflow, exact source, runner temp, and the existing 
     { EXPECTED_SOURCE_SHA: 'latest' }, { RUNNER_TEMP: '.' }, { SMOKE_OWNER_EMAIL: 'different-owner@example.invalid' }]) {
     assert.throws(() => readOptions({ ...env, ...change }), /(?:lifecycle|startup)_/)
   }
-  assert.deepEqual(MODELS, { claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' })
 })
 
 test('Owner RPC action literals belong to the real registry and argument-schema closed sets', () => {
@@ -262,12 +262,12 @@ function mainClient({ configured = true, errorOnArchive = false, loseFirstProfil
         harness, model, credentialOwnerId: OWNER, source: { kind: 'subscription', connectionId: id(50 + index) } })) }
       if (action === 'workspace-secrets.getE2BKeyCapability') return { canEdit: true, configured, byoEnabled: true, lastErrorCode: null, lastErrorAt: null }
       if (action === 'execution-settings.getBotModelMenu') return { groups: Object.entries(MODELS).map(([harness, modelId], index) => ({
-        kind: 'subscription', provider: harness === 'codex' ? 'codex' : 'claude', options: [{ id: id(70 + index), modelId, provider: harness === 'codex' ? 'codex' : 'claude' }] })) }
+        kind: 'subscription', provider: harness === 'codex' ? 'codex' : 'claude', options: [{ id: id(70 + index), modelId, route: { source: 'subscription', connectionId: id(50 + index) }, provider: harness === 'codex' ? 'codex' : 'claude' }] })) }
       if (action === 'execution-settings.chooseBotModel') {
         const codex = args[1] === id(71)
         assert.ok(botNames.has(args[0]), 'only a Bot created by this case may receive a preference')
         return { current: { kind: 'subscription', chosen: true, id: args[1], available: true,
-          provider: codex ? 'codex' : 'claude', modelId: codex ? MODELS.codex : MODELS.claude_code } }
+          route: { source: 'subscription', connectionId: id(codex ? 51 : 50) }, provider: codex ? 'codex' : 'claude', modelId: codex ? MODELS.codex : MODELS.claude_code } }
       }
       if (action === 'bots.createBot') { const bot = id(nextBot++); botNames.set(bot, args[0].name); return { id: bot } }
       if (action === 'workspace.switchWorkspace') { selected = args[0]; return { workspaceId: selected } }

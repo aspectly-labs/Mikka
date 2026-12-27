@@ -7,7 +7,7 @@ import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import {
   CASES, ORIGIN, REPOSITORY, matchingReleases, verifyWorkerReleaseCandidate, workerReleaseProof, publicFailure as acceptanceFailure,
 } from './project-decisions.mjs'
-import { assertWorkspaceBotsIdle, caseOrderPlan, orderFingerprint, ownedSource } from './model-order-cases.mjs'
+import { assertWorkspaceBotsIdle, caseOrderPlan, entryKey, orderFingerprint, ownedSource, sourceId } from './model-order-cases.mjs'
 import { discoverRpcActions, releaseHeaders, releaseVersionGuard } from './rpc-actions.mjs'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 
@@ -218,12 +218,9 @@ export async function runReadiness({ env = process.env, event, plan, attestation
         const keys = item.kind === 'api_key' ? await json('/api/settings/api-keys?workspace=' + workspaceId) : { keys: [] }
         const connections = item.kind === 'subscription' ? await json('/api/subscriptions?workspace=' + workspaceId) : { connections: [] }
         const source = ownedSource(item, { order: originalOrder, keys, connections, ownerId })
-        const sourceId = item.kind === 'api_key' ? source.source.keyId : source.source.connectionId
-        check(uuid(sourceId), 'response_invalid')
-        Object.assign(result, { source: { kind: item.kind, id: sourceId }, ownSource: true,
+        Object.assign(result, { model: source.model, source: { kind: item.kind, id: sourceId(source) }, ownSource: true,
           cloudReady: true, reportedAvailabilityOnly: true })
-        const currentEntry = originalOrder.entries.find(entry => entry.harness === item.harness && entry.model === item.model
-          && (item.kind === 'api_key' ? entry.source?.keyId : entry.source?.connectionId) === sourceId)
+        const currentEntry = originalOrder.entries.find(entry => entryKey(entry) === entryKey(source))
         check(currentEntry?.block?.reason !== 'checking', 'source_checking')
         const single = caseOrderPlan(originalOrder, [source], ownerId)
         Object.assign(result, { status: 'ready', singleSourceAlreadySelected: single.already })

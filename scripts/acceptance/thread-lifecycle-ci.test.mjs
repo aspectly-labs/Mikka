@@ -457,7 +457,7 @@ test('continue-on-error never turns partial, failed or unconfirmed-cleanup evide
   const owner = { sourceCommit: SHA, status: 'passed', cleanup: { status: 'passed' }, issueAcceptance: 'incomplete',
     scope: 'real_owner_factory_question_pause_resume_with_native_report',
     cases: [['claude_code', 'claude-haiku-5-5'], ['codex', 'gpt-6-luna']].map(([harness, model]) => ({
-      harness, model, sourceCommit: SHA, status: 'passed', cleanup: { status: 'passed' },
+      harness, model, execution: { model }, continuationExecution: { model }, sourceCommit: SHA, status: 'passed', cleanup: { status: 'passed' },
     })) }
   const outcomes = { provider: 'success', owner: 'success' }
   const result = completeEvidence(SHA, provider, owner, outcomes)

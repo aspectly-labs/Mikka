@@ -1,3 +1,4 @@
+import { modelId } from './model-order-cases.mjs'
 // Reuse only a successfully confirmed case in an earlier attempt of this same
 // source-bound workflow run. A failed aggregate job does not erase a completed
 // paid case, and a successful unrelated step does not establish one.
@@ -63,8 +64,7 @@ export function memoryCasePassed(report, kind) {
   const model = report.models?.find(row => row.harness === kind)
   return model?.status === 'passed' && model.reply === true && model.usage === true && model.botStopped === true
     && Number.isSafeInteger(model.usedCountIncrease) && model.usedCountIncrease > 0
-    && (kind === 'claude_code' ? model.provider === 'claude' && model.model === 'claude-haiku-5-5'
-      : model.provider === 'codex' && model.model === 'gpt-6-luna')
+    && modelId(model.model) && model.requestedModel === model.model && model.provider === (kind === 'claude_code' ? 'claude' : 'codex')
 }
 
 /** The confirm step runs in the same trusted checkout/job after the real case.

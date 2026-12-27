@@ -2,14 +2,27 @@
  * acceptance drivers (project-decisions.mjs, production-readiness.mjs). They read
  * only what a caller passes in and send nothing themselves. */
 
-// The small models each case may select; the drivers name their own case ids.
-const MODELS = Object.freeze([
-  { model: 'deepseek-flash', harness: 'claude_code', kind: 'api_key' },
-  { model: 'claude-haiku-5-5', harness: 'claude_code', kind: 'subscription' },
-  { model: 'gpt-6-luna', harness: 'codex', kind: 'subscription' },
+export const SUBSCRIPTION_CASES = Object.freeze([
+  Object.freeze({ id: 'claude', harness: 'claude_code', provider: 'claude' }),
+  Object.freeze({ id: 'codex', harness: 'codex', provider: 'codex' }),
 ])
+export const modelId = value => typeof value === 'string' && value.length <= 128 && value.trim().length > 0
+
+/** Keep the account's reported order. A run receipt names a binding, so a
+ * second eligible subscription account would make attribution ambiguous. */
+export function ownSubscription(order, harness, ownerId, namedAgent = false) {
+  const choices = order.candidates?.filter(item => item.harness === harness && modelId(item.model)
+    && item.source?.kind === 'subscription' && uuid(item.source.connectionId)) ?? []
+  const preferred = namedAgent && order.entries?.find(entry => entry.harness === harness)
+  const candidate = namedAgent ? choices.find(item => entryKey(item) === entryKey(preferred)) : choices[0]
+  if (!candidate) return { failure: 'missing' }
+  if (choices.some(item => item.source.connectionId !== candidate.source.connectionId)) return { failure: 'ambiguous' }
+  if (candidate.credentialOwnerId !== ownerId) return { failure: 'owner_mismatch' }
+  return { candidate }
+}
+
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value)
-const runStatuses = new Set(['queued', 'preparing', 'running', 'waiting_input', 'paused', 'finishing', 'succeeded', 'failed', 'stopped', 'cancelled'])
+export const runStatuses = new Set(['queued', 'preparing', 'running', 'waiting_input', 'paused', 'finishing', 'succeeded', 'failed', 'stopped', 'cancelled'])
 const codes = new Set(['response_invalid', 'workspace_busy', 'source_missing', 'source_ambiguous', 'source_blocked',
   'cloud_unavailable', 'order_restore_unavailable', 'run_scope', 'run_model', 'run_credential', 'run_identity', 'checks_missing'])
 /** Carries a closed code and a status; callers project it into their own reports. */
@@ -22,8 +35,16 @@ export class AcceptanceError extends Error {
 }
 const check = (condition, code, status = 'blocked') => { if (!condition) throw new AcceptanceError(code, status) }
 
-const sourceId = entry => entry?.source?.kind === 'api_key' ? entry.source.keyId : entry?.source?.connectionId
-const entryKey = entry => JSON.stringify([entry?.harness, entry?.model, entry?.source?.kind, sourceId(entry)])
+export const sourceId = entry => entry?.source?.kind === 'api_key' ? entry.source.keyId : entry?.source?.connectionId
+export const entryKey = entry => JSON.stringify([entry?.harness, entry?.model, entry?.source?.kind, sourceId(entry)])
+export function subscriptionOptions(menu, provider, candidate) {
+  return (menu.groups ?? []).filter(group => group.kind === 'subscription' && group.provider === provider && group.owner === undefined)
+    .flatMap(group => group.options ?? [])
+    .filter(option => option.provider === provider && !option.unavailable && modelId(option.modelId) && uuid(option.id)
+      && option.route?.source === 'subscription' && uuid(option.route.connectionId)
+      && (!candidate || option.modelId === candidate.model && option.route.connectionId === candidate.source?.connectionId))
+}
+
 export function orderFingerprint(order) {
   return JSON.stringify({ location: order.location, customized: order.customized, preferredHarness: order.preferredHarness,
     entries: order.entries.map(entry => ({ id: entry.id, harness: entry.harness, model: entry.model, source: entry.source })) })
@@ -33,7 +54,10 @@ export function orderFingerprint(order) {
  * model. The entire temporary order contains only this case's own sources. */
 export function caseOrderPlan(order, wanted, ownerId) {
   check(wanted.length > 0 && wanted.length <= 2 && wanted.every(entry => entry.credentialOwnerId === ownerId
-    && MODELS.some(item => item.model === entry.model && item.harness === entry.harness && item.kind === entry.source?.kind)), 'run_identity')
+    && (entry.source?.kind === 'api_key' ? entry.harness === 'claude_code' && entry.model === 'deepseek-flash'
+      : entry.source?.kind === 'subscription' && SUBSCRIPTION_CASES.some(item => item.harness === entry.harness) && modelId(entry.model))
+    && order.candidates.some(candidate => entryKey(candidate) === entryKey(entry)
+      && candidate.credentialOwnerId === ownerId)), 'run_identity')
   const already = JSON.stringify(order.entries.map(entryKey)) === JSON.stringify(wanted.map(entryKey))
   if (!already) check(order.customized === true && Array.isArray(order.candidates)
     && order.entries.every(entry => order.candidates.some(candidate => entryKey(candidate) === entryKey(entry))), 'order_restore_unavailable')
@@ -41,33 +65,38 @@ export function caseOrderPlan(order, wanted, ownerId) {
 }
 
 export function ownedSource(item, { order, keys, connections, ownerId }) {
-  check(Array.isArray(order?.candidates) && Array.isArray(keys?.keys) && Array.isArray(connections?.connections), 'response_invalid')
+  check(Array.isArray(order?.candidates) && Array.isArray(item.kind === 'api_key' ? keys?.keys : connections?.connections), 'response_invalid')
   const own = item.kind === 'api_key'
     ? keys.keys.filter(key => key.provider === item.provider).map(key => key.id)
     : connections.connections.filter(connection => connection.provider === item.provider && connection.state === 'connected' && !connection.paused).map(connection => connection.id)
-  const choices = order.candidates.filter(entry => entry.model === item.model && entry.harness === item.harness
-    && entry.source?.kind === item.kind && own.includes(sourceId(entry)) && entry.credentialOwnerId === ownerId)
+  const choices = order.candidates.filter(entry => entry.harness === item.harness && modelId(entry.model)
+    && (item.kind === 'subscription' && item.model === undefined || entry.model === item.model)
+    && entry.source?.kind === item.kind && uuid(sourceId(entry)) && own.includes(sourceId(entry)) && entry.credentialOwnerId === ownerId)
   check(choices.length > 0, 'source_missing')
   // The public native receipt exposes its binding, not its connection id.
   // One eligible own account avoids claiming an unproved connection switch.
   check(new Set(choices.map(sourceId)).size === 1, 'source_ambiguous')
   const choice = choices[0]
   const row = order.entries.find(entry => entryKey(entry) === entryKey(choice))
-  if (row?.block && row.block.reason !== 'checking') throw new AcceptanceError('source_blocked', 'blocked', { block: row.block.reason })
+  if (row?.block && (item.model !== undefined && item.kind === 'subscription' || row.block.reason !== 'checking')) throw new AcceptanceError('source_blocked', 'blocked', { block: row.block.reason })
   check(order.location === 'cloud' && order.cloudReady === true, 'cloud_unavailable')
   if (row && order.cloudModels?.[row.id] !== 'ready') throw new AcceptanceError('cloud_unavailable')
   return choice
 }
 
+export function ownRunIdentity(identity, { ownerId, botId, workspaceId }) {
+  return identity?.version === 1 && identity.requester === ownerId && identity.executionPrincipal === ownerId
+    && identity.outputOwner === ownerId && identity.botId === botId && identity.botOwner === ownerId
+    && identity.workspaceId === workspaceId && identity.personalResourcePolicy === 'requester_only'
+}
+
 export function assertRunEvidence(found, { ownerId, workspaceId, botId, issueId, model, harness, kind, keyId }) {
   const run = found?.run, identity = run?.executionIdentity
   check(uuid(run?.id) && run.botId === botId && run.issueId === issueId && runStatuses.has(run.status), 'run_scope', 'failed')
-  check(MODELS.some(item => item.model === run.model) && run.model === model && run.harness === harness, 'run_model', 'failed')
+  check(modelId(model) && run.model === model && run.harness === harness, 'run_model', 'failed')
   check(run.credentialType === kind && (kind === 'api_key' ? !run.subscriptionRoute
     : run.subscriptionRoute === (harness === 'codex' ? 'codex_cli' : 'claude_code_cli')), 'run_credential', 'failed')
-  check(identity?.version === 1 && identity.requester === ownerId && identity.executionPrincipal === ownerId
-    && identity.outputOwner === ownerId && identity.botId === botId && identity.botOwner === ownerId
-    && identity.workspaceId === workspaceId && identity.personalResourcePolicy === 'requester_only', 'run_identity', 'failed')
+  check(ownRunIdentity(identity, { ownerId, botId, workspaceId }), 'run_identity', 'failed')
   const payer = identity.billingAccount?.model, runtime = identity.billingAccount?.runtime
   const resource = identity.resourceBindings?.find(item => item.kind === kind && item.id === payer?.resourceId)
   check(payer?.kind === kind && payer.ownerId === ownerId && resource?.ownerId === ownerId && resource.access === 'owner'

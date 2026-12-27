@@ -54,12 +54,11 @@ function fixture(options = {}) {
       scopeOptions: { workspaces: [{ id: TEAM, name: 'Team' }, { id: PERSONAL, name: 'Personal' }],
         projects: !options.noProject && selected === TEAM ? [{ id: PROJECT, name: 'Existing authorized project' }] : [] } }
   }
-  const choice = (bot, override = {}) => ({ id: id(bot.harness === 'codex' ? 21 : 20), provider: bot.harness === 'codex' ? 'codex' : 'claude',
-    modelId: bot.harness === 'codex' ? 'gpt-6-luna' : 'claude-haiku-5-5', kind: 'subscription', chosen: true, available: true, ...override })
-  const menu = bot => ({ groups: [
-    { kind: 'subscription', provider: 'claude', options: [{ id: id(20), provider: 'claude', modelId: 'claude-haiku-5-5' }] },
-    { kind: 'subscription', provider: 'codex', options: [{ id: id(21), provider: 'codex', modelId: 'gpt-6-luna' }] },
-  ], current: bot.harness ? choice(bot, options.fallbackHarness === bot.harness ? { fallback: 'quota', kind: 'apiKey' } : {}) : { kind: 'hosted' } })
+  const choices = ['claude', 'codex'].map((provider, i) => ({ id: id(20 + i), provider, modelId: 'fixture-' + provider,
+    route: { source: 'subscription', connectionId: id(30 + i) } }))
+  const menu = bot => ({ groups: choices.map(option => ({ kind: 'subscription', provider: option.provider, options: [option] })),
+    current: bot.harness ? { ...choices[bot.harness === 'codex' ? 1 : 0], kind: 'subscription', chosen: true, available: true,
+      ...(options.fallbackHarness === bot.harness ? { fallback: 'quota', kind: 'apiKey' } : {}) } : { kind: 'hosted' } })
   const fetchImpl = async (input, init = {}) => {
     const url = new URL(input), path = url.pathname.replace(/^\/mikka/, ''), method = init.method ?? 'GET'
     const headers = new Headers(init.headers), body = init.body ? JSON.parse(init.body) : null
@@ -229,7 +228,7 @@ test('owner memory CRUD, scopes, short undo and two real-stream usage contracts 
   assert.equal(added.subject.length, 78)
   assert.equal(clampSubject(added.subject), added.subject, 'the actual store must preserve the full nonce and challenge')
   assert.deepEqual(report.models.map(row => [row.harness, row.model, row.status, row.reply, row.usage, row.botStopped]), [
-    ['claude_code', 'claude-haiku-5-5', 'passed', true, true, true], ['codex', 'gpt-6-luna', 'passed', true, true, true],
+    ['claude_code', 'fixture-claude', 'passed', true, true, true], ['codex', 'fixture-codex', 'passed', true, true, true],
   ])
   assert.ok(['factRemoved', 'originalFactsPreserved', 'preferencePreserved', 'workspaceRestored', 'sessionRevoked'].every(key => report.cleanup[key]))
   assert.equal(f.facts.get(FACT).state, 'deleted'); assert.equal(f.facts.get(FACT).source, null)

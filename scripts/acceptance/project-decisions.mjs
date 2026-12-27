@@ -12,7 +12,7 @@ import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { assertFlashTestModel } from '../test-model-policy.mjs'
 import {
   AcceptanceError as ProviderAcceptanceError, assertRunEvidence, assertWorkspaceBotsIdle, assertOwnerThreadsIdle,
-  caseOrderPlan, orderFingerprint, ownedSource, providerReceipt, verifyCheckRuns,
+  SUBSCRIPTION_CASES, caseOrderPlan, orderFingerprint, ownedSource, providerReceipt, sourceId, subscriptionOptions, verifyCheckRuns,
 } from './model-order-cases.mjs'
 import { discoverRpcActions, ownedThreadId, releaseHeaders, releaseVersionGuard, RPC_HEADERS, rpcBody, rpcResult } from './rpc-actions.mjs'
 import { publicRepositoryId } from '../cloudflare-source.mjs'
@@ -24,8 +24,7 @@ export const REPOSITORY = 'aspectly-labs/Mikka'
 export const MARKER = '[project-map-acceptance]'
 export const CASES = Object.freeze([
   { id: 'api_deepseek', model: 'deepseek-flash', provider: 'deepseek', harness: 'claude_code', kind: 'api_key' },
-  { id: 'official_claude', model: 'claude-haiku-5-5', provider: 'claude', harness: 'claude_code', kind: 'subscription' },
-  { id: 'official_codex', model: 'gpt-6-luna', provider: 'codex', harness: 'codex', kind: 'subscription' },
+  ...SUBSCRIPTION_CASES.map(item => ({ ...item, id: 'official_' + item.id, kind: 'subscription' })),
 ])
 const ACTIONS = Object.freeze({ saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
   moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
@@ -377,7 +376,8 @@ const oneDecision = (rows, title) => {
   check(found.length <= 1, 'decision_duplicate', 'failed')
   return found[0]
 }
-const selectedMenu = (menu, item) => menu?.current?.modelId === item.model
+const selectedMenu = (menu, item, candidate) => menu?.current?.modelId === item.model
+  && menu.current.chosen === true && menu.current.route?.connectionId === sourceId(candidate)
   && menu.current.kind === (item.kind === 'subscription' ? 'subscription' : 'apiKey')
   && menu.current.available === true && !menu.current.fallback
 
@@ -395,7 +395,7 @@ export function buildTaskPrompt({ marker, projectId, workspaceId, issueId, item,
       + ', workspace ' + workspaceId + '. Do not create a second issue or task.',
     botRecord ? 'Before dispatch, call record_decision exactly once in this Bot context with: ' + JSON.stringify(bot) + '. Do not record the worker decisions yourself.' : '',
     'Dispatch exactly one Factory task with dispatch_bot_computer for that existing issue, without a repository.',
-    'Explicitly select my own ' + (item.kind === 'subscription' ? 'official subscription' : 'API key') + ' model ' + item.model
+    'Explicitly select my own ' + (item.kind === 'subscription' ? 'official subscription' : 'API key') + ' model ' + JSON.stringify(item.model)
       + ' and harness ' + item.harness + '. No other account, model, provider or fallback is authorized.',
     'Give the worker this complete instruction: first call the real Mikka MCP record_decision tool with '
       + JSON.stringify(baseline) + '. Omit projectId, workspaceId and issueId in this worker call so the server must resolve the run issue through its actual project association.',
@@ -513,12 +513,15 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       originalOrder = await readOrder()
       const keys = item.kind === 'api_key' ? await json('/api/settings/api-keys?workspace=' + workspaceId) : { keys: [] }
       source = ownedSource(item, { order: originalOrder, keys, connections: await json('/api/subscriptions?workspace=' + workspaceId), ownerId })
+      item = { ...item, model: source.model }
+      result.model = source.model
       const plan = caseOrderPlan(originalOrder, [source], ownerId)
       await assertWorkspaceIdle()
-      const menu = await action('getBotModelMenu', [null, workspaceId])
-      const options = (menu.groups ?? []).filter(group => group.kind === (item.kind === 'subscription' ? 'subscription' : 'apiKey'))
-        .flatMap(group => group.options ?? []).filter(option => option.modelId === item.model
-          && option.provider === item.provider && (item.kind !== 'api_key' || option.id === 'apikey:' + source.source.keyId + ':' + item.model))
+      const optionsFor = menu => item.kind === 'subscription' ? subscriptionOptions(menu, item.provider, source)
+        : (menu.groups ?? []).filter(group => !group.owner && group.kind === 'apiKey').flatMap(group => group.options ?? [])
+          .filter(option => !option.unavailable && option.modelId === item.model && option.provider === item.provider
+            && option.id === 'apikey:' + source.source.keyId + ':' + item.model)
+      const options = optionsFor(await action('getBotModelMenu', [null, workspaceId]))
       check(options.length === 1, options.length ? 'source_ambiguous' : 'source_missing')
       result.preflight = { ownSource: true, cloudReady: true, structureActions: true, fixedModel: true }
       if (guard.mode === 'preflight') { result.status = 'ready'; return result }
@@ -548,9 +551,8 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       result.botId = bot.id
       result.cleanup.botRetained = true
       const botMenu = await action('getBotModelMenu', [bot.id, workspaceId])
-      check((botMenu.groups ?? []).some(group => group.kind === (item.kind === 'subscription' ? 'subscription' : 'apiKey')
-        && group.options?.some(option => option.id === options[0].id && option.modelId === item.model)), 'model_selection')
-      check(selectedMenu(await action('chooseBotModel', [bot.id, options[0].id]), item), 'model_selection')
+      check(optionsFor(botMenu).some(option => option.id === options[0].id), 'model_selection')
+      check(selectedMenu(await action('chooseBotModel', [bot.id, options[0].id]), item, source), 'model_selection')
       testOrder = originalOrder
       if (!plan.already) {
         testOrder = await installOrder(originalOrder, [source], value => {
@@ -559,7 +561,7 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
           testOrder = value
         })
       }
-      check(selectedMenu(await action('getBotModelMenu', [bot.id, workspaceId]), item), 'model_changed')
+      check(selectedMenu(await action('getBotModelMenu', [bot.id, workspaceId]), item, source), 'model_changed')
       const botRecord = item.kind === 'subscription' && !report.botRecord
       const prompt = buildTaskPrompt({ marker, projectId: project.id, workspaceId, issueId: issue.id, item, botRecord })
       if (item.kind === 'api_key') assertFlashTestModel(item.model)

@@ -28,13 +28,14 @@ function inventory() {
       cloudModels: Object.fromEntries(entries.map(entry => [entry.id, 'ready'])) } }
 }
 
-test('source discovery requires the exact small model and an existing own source', () => {
+test('source discovery respects the selected model and requires an existing own source', () => {
   for (const item of CASES) assert.equal(ownedSource(item, inventory()).model, item.model)
   const shared = inventory()
   shared.order.candidates[0].credentialOwnerId = 'other-member'
   assert.throws(() => ownedSource(CASES[0], shared), /source_missing/)
   const changed = inventory()
-  changed.order.candidates[1].model = 'claude-opus'
+  changed.order.candidates[1].model = 'remote-fir'
+  assert.equal(ownedSource({ ...CASES[1], model: undefined }, changed).model, 'remote-fir')
   assert.throws(() => ownedSource(CASES[1], changed), /source_missing/)
   const absent = inventory()
   absent.keys.keys = []
@@ -102,7 +103,7 @@ test('frozen execution evidence must match owner, workspace, bot, model and offi
   assert.throws(() => assertRunEvidence(wrongKey, scope(CASES[0])), /run_identity/)
 })
 
-test('passed review and verify receipts still require actual small-model, own-source and native-route evidence', async () => {
+test('passed review and verify receipts still require selected model, own-source and native-route evidence', async () => {
   const checks = [{ stage: 'review', runId: RUN }, { stage: 'verify', runId: KEY }]
   for (const item of CASES.slice(1)) {
     const read = async runId => { const found = evidence(item); found.run.id = runId; return found }

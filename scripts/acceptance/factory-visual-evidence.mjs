@@ -11,6 +11,7 @@
  * program never emits an HTTP body, cookie, prompt, tool output or raw error.
  * Outputs are closed projections plus the fixture's actual downloaded media.
  */
+import { assertRunEvidence, ownSubscription } from './model-order-cases.mjs'
 import { ownedThreadId } from './rpc-actions.mjs'
 import { submitEveMessage } from './eve-session.mjs'
 import { createHash, randomUUID } from 'node:crypto'
@@ -41,7 +42,6 @@ const hash = value => createHash('sha256').update(value).digest('hex')
 const iso = now => new Date(now()).toISOString()
 const TERMINAL = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
-const route = { claude_code: 'claude_code_cli', codex: 'codex_cli' }
 const codes = new Set(['context', 'checkout', 'github', 'trigger', 'pull_request', 'window', 'runtime', 'release_artifact',
   'prior_receipt', 'attempt_budget', 'build_changed', 'sign_in', 'identity', 'owner_busy', 'fallback_enabled', 'profile',
   'profile_conflict', 'subscription_unavailable', 'bot', 'issue', 'dispatch', 'response', 'scope', 'run_failed',
@@ -258,25 +258,20 @@ export async function attestAcceptance(env, event, dependencies = {}) {
 
 /** Profile source may be explicit for a producer or host decision for an
  * independent check. In both cases the frozen profile and the shared payer,
- * requester, output owner, machine and exact small model must match. */
+ * requester, output owner, machine and exact selected model must match. */
 export function executionProof(evidence, { item, scope, profile, issueId, runId }) {
   const run = evidence?.run, identity = run?.executionIdentity
-  check(run?.id === runId && run.issueId === issueId && run.botId === scope.botId && run.harness === item.harness
-    && run.model === item.model && run.credentialType === 'subscription' && run.subscriptionRoute === route[item.harness]
-    && run.agentProfile?.profileId === profile.id && run.agentProfile.version === profile.version
-    && run.agentProfile.digest === profile.digest && ['explicit', 'decision'].includes(run.agentProfile.source), 'scope')
-  check(Array.isArray(identity?.resourceBindings), 'scope')
+  try {
+    assertRunEvidence(evidence, { ...scope, issueId, harness: item.harness, model: item.model, kind: 'subscription' })
+  } catch (cause) { throw new AcceptanceError('scope', cause) }
   const devices = identity.resourceBindings.filter(value => value.kind === 'device')
   const subscriptions = identity.resourceBindings.filter(value => value.kind === 'subscription')
-  const device = devices[0], subscription = subscriptions[0], payer = identity.billingAccount?.model, runtime = identity.billingAccount?.runtime
-  check(identity.version === 1 && identity.requester === scope.ownerId && identity.executionPrincipal === scope.ownerId
-    && identity.outputOwner === scope.ownerId && identity.botOwner === scope.ownerId && identity.botId === scope.botId
-    && identity.workspaceId === scope.workspaceId && identity.personalResourcePolicy === 'requester_only'
+  const device = devices[0], subscription = subscriptions[0]
+  check(run.id === runId && run.agentProfile?.profileId === profile.id && run.agentProfile.version === profile.version
+    && run.agentProfile.digest === profile.digest && ['explicit', 'decision'].includes(run.agentProfile.source)
     && devices.length === 1 && UUID.test(device?.id ?? '') && device.ownerId === scope.ownerId && device.access === 'owner'
-    && runtime?.kind === 'e2b' && runtime.ownerId === scope.ownerId && runtime.resourceId === scope.ownerId
-    && subscriptions.length === 1 && UUID.test(subscription?.id ?? '') && subscription.ownerId === scope.ownerId
-    && subscription.access === 'owner' && /^(0|[1-9][0-9]*)$/.test(subscription.revision ?? '')
-    && payer?.kind === 'subscription' && payer.ownerId === scope.ownerId && payer.resourceId === subscription.id, 'scope')
+    && identity.billingAccount.runtime.resourceId === scope.ownerId
+    && subscriptions.length === 1 && UUID.test(subscription?.id ?? '') && /^(0|[1-9][0-9]*)$/.test(subscription.revision ?? ''), 'scope')
   return { runId, status: run.status, harness: item.harness, model: item.model, credentialType: 'subscription',
     subscriptionRoute: run.subscriptionRoute, profileId: profile.id, profileVersion: profile.version, profileDigest: profile.digest,
     profileSource: run.agentProfile.source, requesterHash: hash(scope.ownerId).slice(0, 16), payerHash: hash(scope.ownerId).slice(0, 16),
@@ -740,7 +735,7 @@ export function fixture(sourceCommit, workerSha, item, driver) {
   const marker = `m1783-${sourceCommit.slice(0, 10)}-${item.id}-${driver.runId}-${driver.runAttempt}`
   const title = `${marker}.txt`, content = `Factory visual evidence #1783\nrevision=${sourceCommit}\nharness=${item.harness}\nstatus=verified\n`
   const repository = item.id === 'codex' ? HANDOFF_REPOSITORY : null, relativeFile = repository ? `docs/issue-1783/${title}` : title
-  const shared = `Use only the selected official subscription ${item.model} and cloud Linux. Create ${relativeFile} and deliver its text Artifact titled ${title}; its UTF-8 bytes must equal ${JSON.stringify(content)}. Read the actual file back. No merge, external message, account/configuration change, subagent, model switch or paid API key. `
+  const shared = `Use only the selected official subscription and cloud Linux. Create ${relativeFile} and deliver its text Artifact titled ${title}; its UTF-8 bytes must equal ${JSON.stringify(content)}. Read the actual file back. No merge, external message, account/configuration change, subagent, model switch or paid API key. `
   const negative = shared + 'This first run is an authorized negative acceptance of the host visual-evidence gate. Create and submit that ordinary Artifact, then call the ordinary Mikka submit MCP tool exactly once, with truthful passing file criteria, but without taking/uploading any screenshot or recording and without visualEvidence. The product host must refuse the handoff after this real submit. A prose assertion, report_blocked, fabricated report/capture, editing host state or skipping submit does not exercise this test and is a failure. Do not claim that the host allowed the handoff. Stop after the one submit.'
   const captureCommand = visualCommand({ marker, title, content, repository, relativeFile }, sourceCommit, workerSha)
   const setupCommand = visualSetupCommand(marker)
@@ -766,7 +761,7 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
   check(proof?.selected && SHA.test(proof.sourceCommit ?? '') && proof.cases?.[item.id]?.execute === true
     && proof.pins?.workerSourceCommit === proof.sourceCommit && SHA.test(proof.pins.workerSha ?? '') && directory, 'context')
   const client = createSessionClient(ORIGIN, fetchImpl), fixtureData = fixture(proof.sourceCommit, proof.pins.workerSha, item, proof.driver)
-  const result = { version: 1, issue: 1783, sourceCommit: proof.sourceCommit, case: item.id, harness: item.harness, model: item.model,
+  const result = { version: 1, issue: 1783, sourceCommit: proof.sourceCommit, case: item.id, harness: item.harness,
     driver: proof.driver, window: proof.window, runtime: proof.pins, status: 'running', startedAt: iso(now),
     scenario: fixtureData.repository ? 'repository_publication' : 'missing_evidence_then_deliverable',
     budget: { initialRequests: 1, followups: fixtureData.repository ? 0 : 1, maximumNativeRuns: fixtureData.repository ? 3 : 4, timeoutMs }, cleanup: { status: 'running', errors: [] } }
@@ -849,9 +844,10 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
       } catch (cause) { throw new AcceptanceError('repository_access', cause) }
       result.repositoryAccess = { repository: HANDOFF_REPOSITORY, source: 'current_owner_authorized_repositories', authorized: true }
     }
-    const candidates = (order.candidates ?? []).filter(value => value.harness === item.harness && value.model === item.model
-      && value.source?.kind === 'subscription' && UUID.test(value.source.connectionId ?? '') && value.credentialOwnerId === scope.ownerId)
-    check(candidates.length === 1 && Array.isArray(profiles.profiles), 'subscription_unavailable')
+    const { candidate } = ownSubscription(order, item.harness, scope.ownerId)
+    check(candidate && Array.isArray(profiles.profiles), 'subscription_unavailable')
+    item = { ...item, model: candidate.model }
+    result.model = item.model
     creditShare = ownCreditShare(client, scope.workspaceId, operation => lease.write(operation))
     result.creditShare = creditShare.state
     await creditShare.prepare()
@@ -871,18 +867,18 @@ export async function runProductionCase(proof, item, { env = process.env, fetchI
     prepared = true
     const createdProfile = await lease.write(() => client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: randomUUID(), profile: {
       name: fixtureData.marker, description: 'Issue #1783 visual handoff acceptance', enabled: true, harness: item.harness,
-      model: { mode: 'fixed', harness: item.harness, model: item.model, source: candidates[0].source }, effort: 'low', roles: [], skills: [], instructions: '',
+      model: { mode: 'fixed', harness: item.harness, model: item.model, source: candidate.source }, effort: 'low', roles: [], skills: [], instructions: '',
     } })))
     profile = createdProfile.profile
     check(UUID.test(profile?.id ?? '') && positive(profile.version) && DIGEST.test(profile.digest ?? '')
       && profile.harness === item.harness && profile.model?.model === item.model
-      && profile.model.source?.connectionId === candidates[0].source.connectionId, 'profile')
+      && profile.model.source?.connectionId === candidate.source.connectionId, 'profile')
     const bot = await lease.write(() => client.rpc('bots.createBot', [{ name: fixtureData.marker, color: 'gris', shape: 'cercle', model: null, repository: fixtureData.repository }]))
     check(UUID.test(bot?.id ?? ''), 'bot'); botId = bot.id; scope.botId = botId
     const observedBot = await client.json(`/api/bots/${botId}`)
     check(observedBot.id === botId && observedBot.name === fixtureData.marker, 'bot')
     result.botId = botId; result.profileId = profile.id
-    await lease.write(() => chooseOwnChatModel(client, botId, item.harness))
+    await lease.write(() => chooseOwnChatModel(client, botId, item.harness, candidate))
     const issue = await lease.write(() => client.rpc('issues.saveIssue', [{ title: fixtureData.marker, status: 'todo', priority: 'low', content: { type: 'doc', content: [
       { type: 'paragraph', content: [{ type: 'text', text: fixtureData.initial }] },
     ] } }]))

@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import {
-  AcceptanceError, CASES, MARKER, ORIGIN, REPOSITORY, actionResult, attestDeployment, buildTaskPrompt,
+  AcceptanceError, CASES as definitions, MARKER, ORIGIN, REPOSITORY, actionResult, attestDeployment, buildTaskPrompt,
   decisionProof, discoverActions, publicFailure, readChatState, runProjectDecisionsAcceptance, smallArtifactBytes, successfulRelease, triggerGuard, workerReleaseProof,
 } from './project-decisions.mjs'
 import { decode, encode } from '../../lib/desktop-rpc/wire.ts'
@@ -12,6 +12,7 @@ import { releaseVersionGuard } from './rpc-actions.mjs'
 
 const SHA = 'a'.repeat(40)
 const OWNER = 'synthetic-owner'
+const CASES = definitions.map((item, index) => ({ ...item, model: ['deepseek-flash', 'claude-haiku-5-5', 'gpt-6-luna'][index] }))
 const id = n => '10000000-0000-4000-8000-' + n.toString(16).padStart(12, '0')
 const WS = id(1), PROJECT = id(2), ISSUE = id(3), BOT = id(4), RUN = id(5)
 const KEY = id(6), CLAUDE = id(7), CODEX = id(8), DIRECTION = id(9)
@@ -419,15 +420,14 @@ function fixture({ active = false, noWorking = false, standalone = false, incomp
   const order = () => ({ location: 'cloud', cloudReady: true, customized: true, entries: entries.map(entry => ({
     ...entry, ...(entry.model === 'deepseek-flash' && !providerFailureAtChat ? { block: { reason: 'balance' } } : {}),
   })), candidates: sources, cloudModels: Object.fromEntries(entries.map(entry => [entry.id, 'ready'])) })
-  const menu = bot => ({
-    groups: [
-      { kind: 'apiKey', options: [{ id: 'apikey:' + KEY + ':deepseek-flash', modelId: 'deepseek-flash', provider: 'deepseek' }] },
-      { kind: 'subscription', options: [
-        { id: CLAUDE, modelId: 'claude-haiku-5-5', provider: 'claude' },
-        { id: CODEX, modelId: 'gpt-6-luna', provider: 'codex' },
-      ] },
-    ], current: bot?.chosen ? { modelId: bot.item.model, kind: bot.item.kind === 'api_key' ? 'apiKey' : 'subscription', available: true } : null,
+  const groups = CASES.map(({ provider, kind, model }, i) => {
+    const { keyId, connectionId } = sources[i].source
+    const route = { source: keyId ? 'byok' : 'subscription', connectionId: keyId ?? connectionId }
+    const id = keyId ? 'apikey:' + keyId + ':' + model : connectionId
+    return { kind: kind === 'api_key' ? 'apiKey' : kind, provider, options: [{ id, provider, modelId: model, route }] }
   })
+  const menu = bot => ({ groups, current: bot?.chosen ? { ...groups.find(group => group.provider === bot.item.provider).options[0],
+    chosen: true, kind: bot.item.kind === 'api_key' ? 'apiKey' : 'subscription', available: true } : null })
   const botForRun = runId => bots.find(bot => [bot.runId, bot.reviewId, bot.verifyId].includes(runId))
   const task = bot => ({
     task: { id: bot.taskId, issueId: bot.issueId, userId: OWNER, botId: bot.id, revision: 1, sourceEventId: id(90),
