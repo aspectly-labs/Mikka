@@ -58,12 +58,9 @@ test('a member can read legacy choices but only an admin can write', async () =>
  assert.equal(state.commits, 1)
 })
 
-test('writes accept at most 100 allow or deny choices with a canonical version', async () => {
+test('a malformed stored choice cannot be returned as an allow', async () => {
  const { settings, scope, state } = fixture()
- const permissions = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`tool_${i}`, i % 2 ? 'allow' : 'deny']))
- for (const invalid of [{ browser_payment:'ask' }, { send_slack_message:'ask' }, { ...permissions, extra:'deny' }])
-  await assert.rejects(async () => settings.setWorkspace(scope, invalid, '0'), { name: 'ZodError' })
- await assert.rejects(async () => settings.setWorkspace(scope, {}, '00'), { name: 'ZodError' })
- assert.equal(state.writes, 0)
- assert.deepEqual(await settings.setWorkspace(scope, permissions, '0'), { permissions, version: '1' })
+ state.permissions = { write_document: 'other' }
+ await assert.rejects(settings.readWorkspace(scope), { name: 'ZodError' })
+ assert.equal(state.commits, 0)
 })

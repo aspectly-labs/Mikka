@@ -2,12 +2,14 @@ import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { agentDefinitionSchema, exportDefinition, importDefinition, MAX_DEFINITION_BYTES, type AgentDefinition } from './definition'
 import { AgentKitError, type AgentKitStore, type AgentScope } from './store'
-import { writePolicySettingsSchema, type createWritePolicySettings } from '@/lib/operations/write-policy-settings'
+import type { createWritePolicySettings } from '@/lib/operations/write-policy-settings'
+import { workspacePolicyVersion, writeAction } from '@/lib/operations/write-policy'
 
 const version = z.number().int().positive()
 const requestId = z.uuid()
+const permissions = z.record(writeAction, z.enum(['allow', 'deny'])).refine(value => Object.keys(value).length <= 100)
 const commandSchema = z.discriminatedUnion('action',[
-  z.strictObject({ action:z.literal('set_workspace_write_policy'),permissions:writePolicySettingsSchema,expectedVersion:z.string().regex(/^(0|[1-9]\d*)$/) }),
+  z.strictObject({ action:z.literal('set_workspace_write_policy'), permissions, expectedVersion:workspacePolicyVersion }),
   z.strictObject({ action:z.literal('save'),definition:agentDefinitionSchema,expectedVersion:version,requestId }),
   z.strictObject({ action:z.literal('import'),document:z.unknown(),expectedVersion:version,requestId }),
   z.strictObject({ action:z.literal('rollback'),targetVersionId:z.uuid(),expectedVersion:version,requestId }),

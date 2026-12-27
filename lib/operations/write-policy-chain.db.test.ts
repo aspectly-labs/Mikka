@@ -95,8 +95,6 @@ const run={ownerId:owner,botId:null,workspaceId:null,runId}
  const nonAdmin=createWritePolicySettings(scopedPool,()=>async (_tx,signal)=>({signal,workspaceClient:{query:async()=>({rows:[{role:'member'}]})} as never,check:async()=>{},close:async()=>{}}))
  await assert.rejects(nonAdmin.setWorkspace(botScope,{[action]:'allow'},'0'),/workspaceAccessDenied/)
  assert.deepEqual(await settings.readWorkspace(botScope),{permissions:{},version:'0'})
- // The admin boundary is allow or deny; there is no ask to store.
- await assert.rejects(async()=>settings.setWorkspace(botScope,{[action]:'ask'},'0'))
  assert.deepEqual(await settings.setWorkspace(botScope,{[action]:'deny'},'0'),{permissions:{[action]:'deny'},version:'1'})
  const botService=createApprovedWrites(scopedPool,provider,action,{modelRun:{...botScope,runId:botRun},guard:membership})
  assert.equal((await botService.writeFromRun(input,randomUUID())).status,'done');assert.equal(writes,4)

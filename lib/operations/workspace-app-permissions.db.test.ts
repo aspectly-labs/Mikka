@@ -47,7 +47,7 @@ test('workspace app permissions', { skip: !dbUrl }, async t => {
   })
 
   await t.test('an admin can persist both app and write tool keys', async () => {
-    const saved = { slack: 'deny', send_slack_message: 'deny' }
+    const saved = { slack: 'deny', send_slack_message: 'deny' } as const
     assert.deepEqual(await settings.setWorkspace(workspaceScope, saved, '0'), { permissions: saved, version: '1' })
     assert.deepEqual(await settings.readWorkspace(workspaceScope), { permissions: saved, version: '1' })
   })

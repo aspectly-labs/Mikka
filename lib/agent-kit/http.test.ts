@@ -82,24 +82,31 @@ test('conflicts are distinct from infrastructure errors, and diagnostics stay pr
   assert.doesNotMatch(await response.text(),/secret-password|private-host/)
 })
 
-test('write policy settings use authenticated scope, gate, and strict request body', async () => {
+test('workspace write settings validate the command before dispatching with authenticated scope', async () => {
   const calls: unknown[] = []
-  const f = fixture()
+  const { request } = fixture()
+  const workspaceId = randomUUID()
   const handler = createAgentDefinitionHandler({
-    enabled: () => true, authenticate: async () => 'owner-a', scope: async (ownerId, bot) => ({ ownerId, botId: bot, workspaceId: bot ? randomUUID() : null }),
+    enabled: () => true, authenticate: async () => 'owner-a', scope: async (ownerId, botId) => ({ ownerId, botId, workspaceId }),
     store: {} as AgentKitStore, defaults: DEFAULT_AGENT_DEFINITION, evaluate: async () => null,
-    writePolicy: { enabled: () => true, settings: { readWorkspace: async scope => { calls.push(scope); return { permissions: {}, version: '0' } }, setWorkspace: async (scope, permissions) => { calls.push({ scope, permissions }); return { permissions: permissions as Record<string, 'allow' | 'deny'>, version: '1' } } } },
+    writePolicy: { enabled: () => true, settings: {
+      readWorkspace: async () => ({ permissions: {}, version: '0' }),
+      setWorkspace: async (scope, permissions, version) => {
+        calls.push({ scope, permissions, version })
+        return { permissions, version: '1' }
+      },
+    } },
   })
-  // The per-Bot command is retired; the strict body rejects it as invalid.
-  assert.equal((await handler(f.request({ action:'set_write_policy', permissions:{send_slack_message:'allow'}, expectedVersion:'0', ownerId:'other' }), botId)).status, 400)
-  assert.equal(calls.length, 0)
-  const result = await handler(f.request({ action:'set_workspace_write_policy', permissions:{send_slack_message:'allow'}, expectedVersion:'0' }), botId)
-  assert.equal(result.status, 200)
-  assert.equal((calls[0] as {scope:{ownerId:string}}).scope.ownerId, 'owner-a')
-  assert.equal((await handler(f.request({ action:'set_workspace_write_policy', permissions:{send_slack_message:'permit'}, expectedVersion:'0' }), botId)).status, 400)
-  // Allow or deny only: there is no ask (ADR 2026-11-27-1615).
-  assert.equal((await handler(f.request({ action:'set_workspace_write_policy', permissions:{send_slack_message:'ask'}, expectedVersion:'0' }), botId)).status, 400)
-  assert.equal((await handler(f.request({ action:'set_workspace_write_policy', permissions:{send_slack_message:'allow'}, expectedVersion:'0' }, { origin:'https://evil.test' }), botId)).status, 403)
-  // The per-Bot view is retired too.
+  const permissions = Object.fromEntries(Array.from({ length: 100 }, (_, i) => [`tool_${i}`, i % 2 ? 'allow' : 'deny']))
+  const command = { action: 'set_workspace_write_policy', permissions, expectedVersion: '0' }
+  for (const invalid of [
+    { action: 'set_write_policy' }, { ownerId: 'other' }, { expectedVersion: '00' }, { expectedVersion: 0 },
+    { permissions: { send_slack_message: 'permit' } }, { permissions: { send_slack_message: 'ask' } },
+    { permissions: { browser_payment: 'ask' } }, { permissions: { 'Bad-Key': 'deny' } }, { permissions: { ...permissions, extra: 'deny' } },
+  ]) assert.equal((await handler(request({ ...command, ...invalid }), botId)).status, 400)
+  assert.equal((await handler(request(command, { origin: 'https://evil.test' }), botId)).status, 403)
   assert.equal((await handler(new Request(`${origin}/api/bots/${botId}/definition?view=write_policy`), botId)).status, 400)
+  assert.equal(calls.length, 0)
+  assert.equal((await handler(request(command), botId)).status, 200)
+  assert.deepEqual(calls, [{ scope: { ownerId: 'owner-a', botId, workspaceId }, permissions, version: '0' }])
 })
