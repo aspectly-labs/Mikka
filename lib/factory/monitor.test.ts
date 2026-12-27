@@ -1,3 +1,4 @@
+import { withPoolTransaction } from "../db/pool-transaction";
 import { observePoolCommits } from '../db/commit-effects';
 import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
@@ -36,7 +37,7 @@ import {
 } from "../../tests/helpers/factory-vercel-publication";
 import { createVercelMonitorProbe } from "./vercel-monitor";
 import { vercelProtocolFixture } from "../../tests/helpers/factory-vercel";
-import { createLocalMonitorProbe } from "./monitor-probe";
+import { configuredMonitorProbes } from "./monitor-probe";
 import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { readFactoryArtifact } from "./evidence";
 import { registerHooks } from "node:module";
@@ -241,11 +242,11 @@ test(
             () => "disposable-protocol-fixture",
             { testOrigin: cloud.origin },
           ),
-          createLocalMonitorProbe({
-            root: targetRoot,
-            target: publicationTarget,
-            environment: targetEnvironment,
-            repository,
+          ...configuredMonitorProbes({
+            BETTER_AUTH_URL: "http://localhost:3100", FACTORY_PUBLICATION_MODE: "local-artifact",
+            FACTORY_LOCAL_PUBLICATION_ROOT: targetRoot, FACTORY_LOCAL_PUBLICATION_TARGET: publicationTarget,
+            FACTORY_LOCAL_PUBLICATION_ENVIRONMENT: targetEnvironment, FACTORY_LOCAL_PUBLICATION_REPOSITORY: repository,
+            FACTORY_LOCAL_PUBLICATION_CANDIDATE_ENVIRONMENT: "device:fixture",
           }),
         ],
       );
@@ -461,7 +462,7 @@ test(
       await pool.query(`UPDATE agent_runs SET status='running' WHERE id=$1`, [
         id,
       ]);
-      const audit = await monitor.probeRun(owner, id);
+      const audit = await withPoolTransaction(pool, tx => monitor.probeRun(owner, id, tx));
       assert.ok(audit);
       const rawArtifact = (
         await pool.query(
@@ -1044,6 +1045,7 @@ test(
             "sha",
             "session",
             "missing-verification-run",
+            "latest-verifier-stopped",
           ] as const) {
             const invalid = await toMonitor("owner", issueId, null);
             if (tamper === "sha")
@@ -1058,6 +1060,20 @@ test(
                 'DELETE FROM agent_runs WHERE id=(SELECT "runId" FROM factory_attempts WHERE "taskId"=$1 AND stage=\'verify\')',
                 [invalid.task.id],
               );
+            if (tamper === "latest-verifier-stopped") {
+              // Leave the earlier successful verification intact. The gate must use the latest attempt.
+              const newer = await run("owner", issueId, "acceptance");
+              await complete(newer);
+              await pool.query(`UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1`, [newer]);
+              await pool.query(`UPDATE factory_attempts SET position=position+10
+                WHERE "taskId"=$1 AND stage IN ('approval','publish','monitor')`, [invalid.task.id]);
+              const inserted = await pool.query(`INSERT INTO factory_attempts
+                (id,"taskId",stage,ordinal,position,status,"candidateId","runId","sessionId",reason,evidence,"finishedAt")
+                SELECT $2,"taskId",stage,ordinal+1,position+1,status,"candidateId",$3,$4,reason,evidence,"finishedAt"
+                FROM factory_attempts WHERE "taskId"=$1 AND stage='verify'`,
+                [invalid.task.id, randomUUID(), newer, `session:${newer}`]);
+              assert.equal(inserted.rowCount, 1);
+            }
             assert.equal(
               (await monitor.consume("owner", invalid.input)).outcome,
               "blocked",
@@ -1454,7 +1470,7 @@ test(
           );
           const replay = await Promise.all(
             Array.from({ length: 10 }, () =>
-              monitor.probeRun("owner", sample.runId),
+              withPoolTransaction(pool, tx => monitor.probeRun("owner", sample.runId, tx)),
             ),
           );
           assert.equal(new Set(replay.map((a) => a!.requestId)).size, 1);

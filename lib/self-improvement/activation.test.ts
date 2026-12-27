@@ -8,8 +8,7 @@ import { syntheticModelResult } from "./testing/evaluation-result-fixture";
 import { SKILL_PATH } from "./regression";
 import { canonicalSkill } from "./source";
 import {
-  monitorProbePassed,
-  monitorProbeFailed,
+  monitorProbeOutcome,
   type MonitorAudit,
 } from "../factory/monitor-probe";
 import {
@@ -395,23 +394,23 @@ test("Skill monitor outcome checks require exact proof and distinguish real fail
     { verify: { status: "passed" } },
   );
   const audit = { ...observed, runId } as unknown as MonitorAudit;
-  assert.equal(monitorProbePassed(audit, publication), true);
+  assert.equal(monitorProbeOutcome(audit, publication), "passed");
   assert.equal(
-    monitorProbePassed(
+    monitorProbeOutcome(
       { ...audit, skill: { ...audit.skill!, sha256: "f".repeat(64) } },
       publication,
     ),
-    false,
+    "blocked",
   );
   assert.equal(
-    monitorProbeFailed(
+    monitorProbeOutcome(
       { ...audit, errorCode: "skill-run-failed", exitCode: 1 },
       publication,
     ),
-    true,
+    "failed",
   );
   assert.equal(
-    monitorProbeFailed(
+    monitorProbeOutcome(
       {
         ...audit,
         errorCode: "skill-mount-unverified",
@@ -420,7 +419,7 @@ test("Skill monitor outcome checks require exact proof and distinguish real fail
       },
       publication,
     ),
-    false,
+    "blocked",
   );
 });
 

@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
-import { recordMonitorIncident } from '../lib/factory/monitor-incidents'
+import { recordMonitorFailure, recoverMonitorIncidents } from '../lib/factory/monitor-incidents'
 import { assertE2eTarget } from './helpers/e2e-target.mjs'
 
 const target=process.env.E2E_DATABASE_URL
@@ -36,21 +36,20 @@ test('completed deliveries create one private regression issue in the incident t
       await tx.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1',[taskId,candidateId])
       await tx.query('COMMIT')
     }catch(error){await tx.query('ROLLBACK');throw error}finally{tx.release()}
-    return {ownerId:owner,workspaceKey:`personal:${owner}`,fingerprint:'f'.repeat(64),checkKey:'c'.repeat(64),issueId,eventId:randomUUID(),outcome:'unhealthy' as const,publicationId:randomUUID(),candidateId,runId,evidenceDigest:'e'.repeat(64)}
+    return {ownerId:owner,workspaceKey:`personal:${owner}`,fingerprint:'f'.repeat(64),checkKey:'c'.repeat(64),issueId,taskId,candidateId}
   }
-  async function write(input:Parameters<typeof recordMonitorIncident>[1],rollback=false){
+  async function write(input:Parameters<typeof recordMonitorFailure>[1],rollback=false){
     return withTaskWorkspace(owner,workspaceId,async()=>{
       const tx=await pool.connect()
-      try{await tx.query('BEGIN');const result=await recordMonitorIncident(tx,input);await tx.query(rollback?'ROLLBACK':'COMMIT');return result}
+      try{await tx.query('BEGIN');const result=await recordMonitorFailure(tx,input);await tx.query(rollback?'ROLLBACK':'COMMIT');return result}
       catch(error){await tx.query('ROLLBACK');throw error}finally{tx.release()}
     })
   }
-  await t.test('ten replays create one follow-up; distinct events append to it and recovery retains it',async()=>{
+  await t.test('ten failures create one follow-up and recovery retains it',async()=>{
     const input=await seed()
     const repeated=await Promise.all(Array.from({length:10},()=>write(input)))
-    assert.equal(new Set(repeated.map(x=>x.incidentId)).size,1)
-    assert.equal(repeated.filter(x=>!x.replayed).length,1)
-    const incident=(await pool.query('SELECT * FROM factory_monitor_incidents WHERE id=$1',[repeated[0].incidentId])).rows[0]
+    assert.equal(new Set(repeated.map(x=>x.id)).size,1)
+    const incident=(await pool.query('SELECT * FROM factory_monitor_incidents WHERE id=$1',[repeated[0].id])).rows[0]
     assert.equal(incident.issueId,input.issueId)
     assert.ok(incident.followupIssueId)
     assert.notEqual(incident.followupIssueId,input.issueId)
@@ -62,28 +61,36 @@ test('completed deliveries create one private regression issue in the incident t
     assert.equal(JSON.stringify(followup).includes('fixture-private'),false)
     const version=(await pool.query('SELECT actor_type,actor_id FROM issue_versions WHERE "issueId"=$1',[followup.id])).rows[0]
     assert.deepEqual(version,{actor_type:'system',actor_id:'factory-monitor'})
-    await Promise.all(Array.from({length:9},()=>write({...input,eventId:randomUUID()})))
     const after=(await pool.query('SELECT * FROM factory_monitor_incidents WHERE id=$1',[incident.id])).rows[0]
     assert.equal(after.occurrences,10);assert.equal(after.followupIssueId,followup.id)
     assert.equal((await pool.query('SELECT count(*)::int n FROM issue_versions WHERE "issueId"=$1',[followup.id])).rows[0].n,1)
     assert.equal((await pool.query('SELECT count(*)::int n FROM linear_sync_outbox WHERE "issueId"=$1',[followup.id])).rows[0].n,0)
-    await write({...input,eventId:randomUUID(),outcome:'healthy'})
+    const tx = await pool.connect()
+    try {
+      await tx.query('BEGIN')
+      const issues = await recoverMonitorIncidents(tx, async (user, issue) => user === owner && issue === followup.id, input, randomUUID())
+      assert.deepEqual(issues, [followup.id])
+      await tx.query('COMMIT')
+    } catch (error) {
+      await tx.query('ROLLBACK')
+      throw error
+    } finally { tx.release() }
     assert.equal((await pool.query('SELECT status FROM factory_monitor_incidents WHERE id=$1',[incident.id])).rows[0].status,'recovered')
     assert.equal((await pool.query('SELECT status FROM issues WHERE id=$1',[followup.id])).rows[0].status,'todo')
     assert.equal((await pool.query('SELECT status FROM issues WHERE id=$1',[input.issueId])).rows[0].status,'done')
     const other=await seed()
     const isolated=await write({...other,workspaceKey:'workspace:another'})
-    assert.notEqual(isolated.incidentId,incident.id)
-    assert.notEqual((await pool.query('SELECT "followupIssueId" FROM factory_monitor_incidents WHERE id=$1',[isolated.incidentId])).rows[0].followupIssueId,followup.id)
+    assert.notEqual(isolated.id,incident.id)
+    assert.notEqual((await pool.query('SELECT "followupIssueId" FROM factory_monitor_incidents WHERE id=$1',[isolated.id])).rows[0].followupIssueId,followup.id)
   })
   await t.test('unfinished source reuses its issue even if it becomes done before another event',async()=>{
     const input={...await seed('todo'),fingerprint:'b'.repeat(64)}
     const first=await write(input)
     await pool.query('UPDATE issues SET status=\'done\' WHERE id=$1',[input.issueId])
-    await write({...input,eventId:randomUUID()})
-    assert.equal((await pool.query('SELECT "followupIssueId" FROM factory_monitor_incidents WHERE id=$1',[first.incidentId])).rows[0].followupIssueId,null)
+    await write(input)
+    assert.equal((await pool.query('SELECT "followupIssueId" FROM factory_monitor_incidents WHERE id=$1',[first.id])).rows[0].followupIssueId,null)
   })
-  await t.test('rollback leaves no issue, version, observation or consumed issue number',async()=>{
+  await t.test('rollback leaves no issue, version, incident or consumed issue number',async()=>{
     const input={...await seed(),fingerprint:'d'.repeat(64)}
     const before=(await pool.query('SELECT "lastIssueNumber" FROM "user" WHERE id=$1',[owner])).rows[0].lastIssueNumber
     const count=(await pool.query('SELECT count(*)::int n FROM issues WHERE "userId"=$1',[owner])).rows[0].n
@@ -91,6 +98,6 @@ test('completed deliveries create one private regression issue in the incident t
     assert.equal((await pool.query('SELECT "lastIssueNumber" FROM "user" WHERE id=$1',[owner])).rows[0].lastIssueNumber,before)
     assert.equal((await pool.query('SELECT count(*)::int n FROM issues WHERE "userId"=$1',[owner])).rows[0].n,count)
     assert.equal((await pool.query('SELECT count(*)::int n FROM factory_monitor_incidents WHERE "userId"=$1 AND fingerprint=$2',[owner,input.fingerprint])).rows[0].n,0)
-    assert.equal((await write(input)).replayed,false)
+    assert.equal((await write(input)).occurrences,1)
   })
 })
