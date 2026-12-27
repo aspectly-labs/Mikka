@@ -121,14 +121,8 @@ export function pickerRouteKey(option: BotModelMenuOption): string {
 
 export interface ModelRouteGroup { key: string; name: string; routes: BotModelMenuOption[] }
 
-const routeOrder: Record<BotModelGroupKind, number> = { subscription: 0, apiKey: 1, shared: 2, hosted: 3 }
-
-export function orderedRouteGroups(groups: BotModelMenuGroup[]): BotModelMenuGroup[] {
-  return [...groups].sort((a, b) => routeOrder[a.kind] - routeOrder[b.kind])
-}
-
 export function groupModelOptions(groups: BotModelMenuGroup[]): ModelRouteGroup[] {
-  const options = orderedRouteGroups(groups).flatMap(group => group.options)
+  const options = groups.flatMap(group => group.options)
   const byModel = Map.groupBy(options, option =>
     option.modelKey ?? modelKeyOf(option.modelId, option.provider, option.route?.label))
   return Array.from(byModel, ([key, routes]) => ({

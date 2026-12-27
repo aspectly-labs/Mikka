@@ -29,20 +29,19 @@ test('an unreported list supplies no levels or default', () => {
 
 test('route grouping normalizes provider ids and keeps custom endpoints under their own label', async () => {
   const { modelKeyOf } = await import('./model-capabilities')
-  const { groupModelOptions, orderedRouteGroups } = await import('./bot-model-menu-view')
+  const { groupModelOptions } = await import('./bot-model-menu-view')
   assert.notEqual(modelKeyOf('team-a/chat', 'custom', 'Proxy'), modelKeyOf('team-b/chat', 'custom', 'Proxy'))
   assert.notEqual(modelKeyOf('vendor/team-a/chat', 'mikka'), modelKeyOf('vendor/team-b/chat', 'mikka'))
   const key = modelKeyOf('anthropic/claude-opus-4.6', 'mikka')
   assert.equal(modelKeyOf('claude-opus-4-6', 'claude'), key)
   assert.equal(modelKeyOf('anthropic/claude-opus-4.6', 'custom', 'Team inference'), 'team inference/anthropic/claude-opus-4.6')
-  const groups = (['hosted', 'shared', 'apiKey', 'subscription'] as const).map(kind => ({
+  const groups = (['subscription', 'apiKey', 'shared', 'hosted'] as const).map(kind => ({
     kind, options: [{ id: kind, modelId: 'claude-opus-4-6', modelKey: key, provider: 'anthropic' }],
   }))
-  assert.deepEqual(orderedRouteGroups(groups).map(group => group.kind), ['subscription', 'apiKey', 'shared', 'hosted'])
   const [model] = groupModelOptions(groups)
   assert.deepEqual([model.key, model.name, model.routes.map(route => route.id)], [key, 'claude-opus-4-6', ['subscription', 'apiKey', 'shared', 'hosted']])
-  const named = { kind: 'hosted' as const, options: [{ ...groups[0].options[0], name: 'Published name' }] }
-  assert.equal(groupModelOptions([...groups.slice(1), named])[0].name, 'Published name')
+  const named = { kind: 'hosted' as const, options: [{ ...groups[3].options[0], name: 'Published name' }] }
+  assert.equal(groupModelOptions([...groups.slice(0, 3), named])[0].name, 'Published name')
 })
 
 test('Daybreak needs its own grant and combines with independently offered speed or Pro', async () => {

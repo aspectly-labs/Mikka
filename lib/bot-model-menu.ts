@@ -14,7 +14,7 @@ import { modelEnabled, type ModelSettings } from "./enabled-models-policy";
 import { modelRouteRejection, ModelRouteUnavailable, type ModelRouteHealth } from "./model-route-rejection";
 
 import {
-  pickerRouteKey, groupModelOptions, orderedRouteGroups, apiKeyOptionId,
+  pickerRouteKey, groupModelOptions, apiKeyOptionId,
   creditsOptionId,
   NO_MODEL,
   type BotModelCurrent,
@@ -126,15 +126,15 @@ export async function botModelMenu(
     route: { source: "credits", connectionId: null, label: "" },
     ...(usable ? {} : { unavailable: { reason: "points" as const }, health: modelRouteRejection("balance")?.health }),
   });
-  const groups = orderedRouteGroups([
-    ...(catalogue.length ? [{ kind: "hosted" as const, ...(hostedSource ? { hostedSource } : { points }),
-      options: catalogue.map(creditsOption) }] : []),
+  const groups: BotModelMenuGroup[] = [
     ...subscriptions.values(),
     ...ownKeys.map((key) => ({ kind: "apiKey" as const, credentialLabel: keyLabel(key), options: keyOptions(key) })),
     ...keys.filter((key) => !key.mine && ownerNames.has(key.ownerId)).map((key) => ({
       kind: "shared" as const, owner: ownerNames.get(key.ownerId)!, credentialLabel: keyLabel(key), options: keyOptions(key),
     })),
-  ]);
+    ...(catalogue.length ? [{ kind: "hosted" as const, ...(hostedSource ? { hostedSource } : { points }),
+      options: catalogue.map(creditsOption) }] : []),
+  ];
   const state = { chosen: choice.chosen, ...(choice.fallback ? { fallback: choice.fallback } : {}) };
   let current: BotModelCurrent;
   if (choice.kind === "none") {

@@ -331,8 +331,8 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       assert.equal(option.route?.kind, group.kind === "hosted" ? "credits" : "plan");
     }
     // Every option names its route (#2938): what pays, which connection, and the connection's own label.
-    assert.deepEqual([...new Set(coordinator.groups.flatMap((group) => group.options.map((option) => `${group.kind}:${option.route?.source}`)))].sort(),
-      ["hosted:credits", "subscription:subscription"]);
+    assert.deepEqual([...new Set(coordinator.groups.flatMap((group) => group.options.map((option) => `${group.kind}:${option.route?.source}`)))],
+      ["subscription:subscription", "hosted:credits"]);
     for (const group of coordinator.groups.filter((item) => item.kind === "subscription"))
       for (const option of group.options) assert.deepEqual([option.route?.label, option.route?.service, typeof option.route?.connectionId], [group.credentialLabel, group.provider, "string"]);
     assert.ok(coordinator.groups.filter((group) => group.kind === "hosted").every((group) => group.options.every((option) => option.route?.connectionId === null)), "Mikka 额度 has no connection");
