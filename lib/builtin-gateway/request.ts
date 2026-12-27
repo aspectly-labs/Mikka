@@ -1,4 +1,4 @@
-import { boundedBytes } from '@mikka/protocol/bounded-json'
+import { boundedJson } from '@mikka/protocol/bounded-json'
 import { bearerMatches, deviceGatewayTicketValid } from '@mikka/protocol/device-gateway'
 import { LIVE_CHANNEL, LIVE_ID, LIVE_REVISION_PARAM, liveInvalidations } from '@mikka/protocol/live'
 import { LIVE_PRESENCE_PARAM } from '@mikka/protocol/live-presence'
@@ -57,14 +57,10 @@ export async function gatewayRequest(request: Request, hub: GatewayHub, env: Env
   if (found.operation !== 'push' || request.method !== 'POST') return new Response(null, { status: 405 })
   if (found.kind === 'device') await hub.work(found.key)
   else {
-    if (Number(request.headers.get('content-length') ?? '0') > 2048) return new Response(null, { status: 400 })
-    if (!request.body) return new Response(null, { status: 400 })
     let events
     let revoke = false
     try {
-      const bytes = await boundedBytes(request.body, 2048)
-      if (!bytes) return new Response(null, { status: 400 })
-      const payload: unknown = JSON.parse(Buffer.from(bytes).toString('utf8'))
+      const payload = await boundedJson(request, 2048)
       revoke = liveRevocation(payload)
       if (!revoke) events = liveInvalidations(payload, true)
     } catch { return new Response(null, { status: 400 }) }
