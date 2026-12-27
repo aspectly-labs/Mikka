@@ -29,7 +29,8 @@
 //      (existing occurrences locked shrink-only; new ones must handle/log rejections).
 //
 // Usage:
-//   node scripts/anti-bloat-policy.mjs                    check against baseline + git ratchet base
+//   node scripts/anti-bloat-policy.mjs                    check against baseline + git ratchet base (allows unratcheted reductions so parallel PRs batch cleanly)
+//   node scripts/anti-bloat-policy.mjs --strict-ratchet   also fail on stale baseline entries that can be ratcheted down
 //   node scripts/anti-bloat-policy.mjs --base <ref>       check monotonicity against explicit git ref
 //   node scripts/anti-bloat-policy.mjs --write-baseline   regenerate exact baseline from current scan
 //   node scripts/anti-bloat-policy.mjs --json             print scan, heatmap, and audit JSON
@@ -916,7 +917,90 @@ function formatCatchKind(kind) {
   return 'silent .catch(() => null/undefined/[]/false)'
 }
 
-export function auditAntiBloat(scan, baseline, previous = baseline) {
+export function findStaleBaselineEntries(scan, baseline) {
+  const thresholds = baseline.thresholds
+  const enforceBoundaryFallbacks = Object.hasOwn(baseline, 'boundaryFallbacks') && baseline.boundaryFallbacks !== undefined
+  const enforceDiscardedAllSettled = Object.hasOwn(baseline, 'discardedAllSettled') && baseline.discardedAllSettled !== undefined
+
+  const scannedLinesByFile = new Map()
+  const actualLongFns = new Map()
+  const actualDeepFns = new Map()
+  const actualSilentByFile = new Map()
+  const actualBoundaryFallbacksByFile = new Map()
+  const actualDiscardedAllSettledByFile = new Map()
+
+  for (const entry of scan.results) {
+    scannedLinesByFile.set(entry.file, entry.lineCount)
+    for (const fn of entry.longFunctions) actualLongFns.set(fn.key, fn)
+    for (const fn of entry.deepFunctions) actualDeepFns.set(fn.key, fn)
+    if (entry.silentCatches.length > 0) actualSilentByFile.set(entry.file, entry.silentCatches)
+    if ((entry.boundaryFallbacks?.length ?? 0) > 0) actualBoundaryFallbacksByFile.set(entry.file, entry.boundaryFallbacks)
+    if ((entry.discardedAllSettled?.length ?? 0) > 0) actualDiscardedAllSettledByFile.set(entry.file, entry.discardedAllSettled)
+  }
+
+  const stale = []
+  for (const [file, allowed] of Object.entries(baseline.fileLines)) {
+    const actual = scannedLinesByFile.get(file)
+    if (actual === undefined) {
+      stale.push(`${BASELINE_PATH}: stale fileLines entry ${file} (file removed); run \`node scripts/anti-bloat-policy.mjs --write-baseline\``)
+    } else if (actual <= thresholds.maxFileLines) {
+      stale.push(`${BASELINE_PATH}: stale fileLines entry ${file} is now ${actual} <= ${thresholds.maxFileLines} lines; remove via \`--write-baseline\``)
+    } else if (actual < allowed) {
+      stale.push(`${BASELINE_PATH}: stale fileLines entry ${file} shrunk from ${allowed} to ${actual} lines; ratchet down via \`--write-baseline\``)
+    }
+  }
+
+  for (const [key, allowed] of Object.entries(baseline.functionLines)) {
+    const actual = actualLongFns.get(key)
+    if (!actual) {
+      stale.push(`${BASELINE_PATH}: stale functionLines entry ${key} (now <= ${thresholds.maxFunctionLines} lines or removed); shrink via \`--write-baseline\``)
+    } else if (actual.lineCount < allowed) {
+      stale.push(`${BASELINE_PATH}: stale functionLines entry ${key} shrunk from ${allowed} to ${actual.lineCount} lines; ratchet down via \`--write-baseline\``)
+    }
+  }
+
+  for (const [key, allowed] of Object.entries(baseline.functionNesting)) {
+    const actual = actualDeepFns.get(key)
+    if (!actual) {
+      stale.push(`${BASELINE_PATH}: stale functionNesting entry ${key} (now <= ${thresholds.maxNestingDepth} or removed); shrink via \`--write-baseline\``)
+    } else if (actual.maxDepth < allowed) {
+      stale.push(`${BASELINE_PATH}: stale functionNesting entry ${key} shrunk from ${allowed} to ${actual.maxDepth}; ratchet down via \`--write-baseline\``)
+    }
+  }
+
+  for (const [file, allowed] of Object.entries(baseline.silentCatches)) {
+    const actualCount = actualSilentByFile.get(file)?.length ?? 0
+    if (actualCount < allowed) {
+      const action = actualCount === 0 ? 'remove entry' : `ratchet down to ${actualCount}`
+      stale.push(`${BASELINE_PATH}: stale silentCatches entry ${file} shrunk from ${allowed} to ${actualCount}; ${action} via \`--write-baseline\``)
+    }
+  }
+
+  if (enforceBoundaryFallbacks) {
+    for (const [file, allowed] of Object.entries(baseline.boundaryFallbacks)) {
+      const actualCount = actualBoundaryFallbacksByFile.get(file)?.length ?? 0
+      if (actualCount < allowed) {
+        const action = actualCount === 0 ? 'remove entry' : `ratchet down to ${actualCount}`
+        stale.push(`${BASELINE_PATH}: stale boundaryFallbacks entry ${file} shrunk from ${allowed} to ${actualCount}; ${action} via \`--write-baseline\``)
+      }
+    }
+  }
+
+  if (enforceDiscardedAllSettled) {
+    for (const [file, allowed] of Object.entries(baseline.discardedAllSettled)) {
+      const actualCount = actualDiscardedAllSettledByFile.get(file)?.length ?? 0
+      if (actualCount < allowed) {
+        const action = actualCount === 0 ? 'remove entry' : `ratchet down to ${actualCount}`
+        stale.push(`${BASELINE_PATH}: stale discardedAllSettled entry ${file} shrunk from ${allowed} to ${actualCount}; ${action} via \`--write-baseline\``)
+      }
+    }
+  }
+
+  return stale
+}
+
+export function auditAntiBloat(scan, baseline, previous = baseline, options = {}) {
+  const { strictRatchet = false } = options
   const problems = validateBaselineSchema(baseline, BASELINE_PATH)
   if (problems.length) return problems
 
@@ -940,15 +1024,7 @@ export function auditAntiBloat(scan, baseline, previous = baseline) {
     }
   }
 
-  const scannedLinesByFile = new Map()
-  const actualLongFns = new Map()
-  const actualDeepFns = new Map()
-  const actualSilentByFile = new Map()
-  const actualBoundaryFallbacksByFile = new Map()
-  const actualDiscardedAllSettledByFile = new Map()
-
   for (const entry of scan.results) {
-    scannedLinesByFile.set(entry.file, entry.lineCount)
     if (entry.lineCount > thresholds.maxFileLines) {
       const allowed = baseline.fileLines[entry.file]
       if (!allowed) {
@@ -963,7 +1039,6 @@ export function auditAntiBloat(scan, baseline, previous = baseline) {
     }
 
     for (const fn of entry.longFunctions) {
-      actualLongFns.set(fn.key, fn)
       const allowed = baseline.functionLines[fn.key]
       if (!allowed) {
         problems.push(
@@ -977,7 +1052,6 @@ export function auditAntiBloat(scan, baseline, previous = baseline) {
     }
 
     for (const fn of entry.deepFunctions) {
-      actualDeepFns.set(fn.key, fn)
       const allowed = baseline.functionNesting[fn.key]
       if (!allowed) {
         problems.push(
@@ -991,7 +1065,6 @@ export function auditAntiBloat(scan, baseline, previous = baseline) {
     }
 
     if (entry.silentCatches.length > 0) {
-      actualSilentByFile.set(entry.file, entry.silentCatches)
       const allowed = baseline.silentCatches[entry.file] ?? 0
       if (allowed === 0) {
         for (const item of entry.silentCatches) {
@@ -1009,101 +1082,44 @@ export function auditAntiBloat(scan, baseline, previous = baseline) {
     }
 
     const fileFallbacks = entry.boundaryFallbacks ?? []
-    if (fileFallbacks.length > 0) {
-      actualBoundaryFallbacksByFile.set(entry.file, fileFallbacks)
-      if (enforceBoundaryFallbacks) {
-        const allowed = baseline.boundaryFallbacks[entry.file] ?? 0
-        const lines = fileFallbacks.map(item => `L${item.line}`).join(', ')
-        if (allowed === 0) {
-          problems.push(
-            `${entry.file}: ${fileFallbacks.length} \`// boundary-fallback:\` annotation(s) (${lines}) not in shrink-only baseline; handle/propagate errors or delete speculative catches instead of comment-padding`,
-          )
-        } else if (fileFallbacks.length > allowed) {
-          problems.push(
-            `${entry.file}: ${fileFallbacks.length} \`// boundary-fallback:\` annotations (${lines}) exceed shrink-only baseline (${allowed}); \`boundaryFallbacks\` is shrink-only`,
-          )
-        }
+    if (fileFallbacks.length > 0 && enforceBoundaryFallbacks) {
+      const allowed = baseline.boundaryFallbacks[entry.file] ?? 0
+      const lines = fileFallbacks.map(item => `L${item.line}`).join(', ')
+      if (allowed === 0) {
+        problems.push(
+          `${entry.file}: ${fileFallbacks.length} \`// boundary-fallback:\` annotation(s) (${lines}) not in shrink-only baseline; handle/propagate errors or delete speculative catches instead of comment-padding`,
+        )
+      } else if (fileFallbacks.length > allowed) {
+        problems.push(
+          `${entry.file}: ${fileFallbacks.length} \`// boundary-fallback:\` annotations (${lines}) exceed shrink-only baseline (${allowed}); \`boundaryFallbacks\` is shrink-only`,
+        )
       }
     }
 
     const fileDiscardedSettled = entry.discardedAllSettled ?? []
-    if (fileDiscardedSettled.length > 0) {
-      actualDiscardedAllSettledByFile.set(entry.file, fileDiscardedSettled)
-      if (enforceDiscardedAllSettled) {
-        const allowed = baseline.discardedAllSettled[entry.file] ?? 0
-        if (allowed === 0) {
-          for (const item of fileDiscardedSettled) {
-            const reasonHint = item.invalidReason
-              ? 'boundary-fallback comment requires a concrete non-trivial reason (>= 5 chars)'
-              : 'inspect rejected settlements or handle/log per-promise errors instead of discarding Promise.allSettled(...)'
-            problems.push(`${item.file}:${item.line} discarded Promise.allSettled(...); ${reasonHint}`)
-          }
-        } else if (fileDiscardedSettled.length > allowed) {
-          const lines = fileDiscardedSettled.map(item => `L${item.line}`).join(', ')
-          problems.push(
-            `${entry.file}: ${fileDiscardedSettled.length} discarded Promise.allSettled(...) call(s) (${lines}) exceed shrink-only baseline (${allowed}); inspect rejections or log errors explicitly`,
-          )
+    if (fileDiscardedSettled.length > 0 && enforceDiscardedAllSettled) {
+      const allowed = baseline.discardedAllSettled[entry.file] ?? 0
+      if (allowed === 0) {
+        for (const item of fileDiscardedSettled) {
+          const reasonHint = item.invalidReason
+            ? 'boundary-fallback comment requires a concrete non-trivial reason (>= 5 chars)'
+            : 'inspect rejected settlements or handle/log per-promise errors instead of discarding Promise.allSettled(...)'
+          problems.push(`${item.file}:${item.line} discarded Promise.allSettled(...); ${reasonHint}`)
         }
+      } else if (fileDiscardedSettled.length > allowed) {
+        const lines = fileDiscardedSettled.map(item => `L${item.line}`).join(', ')
+        problems.push(
+          `${entry.file}: ${fileDiscardedSettled.length} discarded Promise.allSettled(...) call(s) (${lines}) exceed shrink-only baseline (${allowed}); inspect rejections or log errors explicitly`,
+        )
       }
     }
   }
 
-  // Enforce strict downward ratchet: every reduction must shrink scripts/anti-bloat-baseline.json.
-  for (const [file, allowed] of Object.entries(baseline.fileLines)) {
-    const actual = scannedLinesByFile.get(file)
-    if (actual === undefined) {
-      problems.push(`${BASELINE_PATH}: stale fileLines entry ${file} (file removed); run \`node scripts/anti-bloat-policy.mjs --write-baseline\``)
-    } else if (actual <= thresholds.maxFileLines) {
-      problems.push(`${BASELINE_PATH}: stale fileLines entry ${file} is now ${actual} <= ${thresholds.maxFileLines} lines; remove via \`--write-baseline\``)
-    } else if (actual < allowed) {
-      problems.push(`${BASELINE_PATH}: stale fileLines entry ${file} shrunk from ${allowed} to ${actual} lines; ratchet down via \`--write-baseline\``)
-    }
-  }
-
-  for (const [key, allowed] of Object.entries(baseline.functionLines)) {
-    const actual = actualLongFns.get(key)
-    if (!actual) {
-      problems.push(`${BASELINE_PATH}: stale functionLines entry ${key} (now <= ${thresholds.maxFunctionLines} lines or removed); shrink via \`--write-baseline\``)
-    } else if (actual.lineCount < allowed) {
-      problems.push(`${BASELINE_PATH}: stale functionLines entry ${key} shrunk from ${allowed} to ${actual.lineCount} lines; ratchet down via \`--write-baseline\``)
-    }
-  }
-
-  for (const [key, allowed] of Object.entries(baseline.functionNesting)) {
-    const actual = actualDeepFns.get(key)
-    if (!actual) {
-      problems.push(`${BASELINE_PATH}: stale functionNesting entry ${key} (now <= ${thresholds.maxNestingDepth} or removed); shrink via \`--write-baseline\``)
-    } else if (actual.maxDepth < allowed) {
-      problems.push(`${BASELINE_PATH}: stale functionNesting entry ${key} shrunk from ${allowed} to ${actual.maxDepth}; ratchet down via \`--write-baseline\``)
-    }
-  }
-
-  for (const [file, allowed] of Object.entries(baseline.silentCatches)) {
-    const actualCount = actualSilentByFile.get(file)?.length ?? 0
-    if (actualCount < allowed) {
-      const action = actualCount === 0 ? 'remove entry' : `ratchet down to ${actualCount}`
-      problems.push(`${BASELINE_PATH}: stale silentCatches entry ${file} shrunk from ${allowed} to ${actualCount}; ${action} via \`--write-baseline\``)
-    }
-  }
-
-  if (enforceBoundaryFallbacks) {
-    for (const [file, allowed] of Object.entries(baseline.boundaryFallbacks)) {
-      const actualCount = actualBoundaryFallbacksByFile.get(file)?.length ?? 0
-      if (actualCount < allowed) {
-        const action = actualCount === 0 ? 'remove entry' : `ratchet down to ${actualCount}`
-        problems.push(`${BASELINE_PATH}: stale boundaryFallbacks entry ${file} shrunk from ${allowed} to ${actualCount}; ${action} via \`--write-baseline\``)
-      }
-    }
-  }
-
-  if (enforceDiscardedAllSettled) {
-    for (const [file, allowed] of Object.entries(baseline.discardedAllSettled)) {
-      const actualCount = actualDiscardedAllSettledByFile.get(file)?.length ?? 0
-      if (actualCount < allowed) {
-        const action = actualCount === 0 ? 'remove entry' : `ratchet down to ${actualCount}`
-        problems.push(`${BASELINE_PATH}: stale discardedAllSettled entry ${file} shrunk from ${allowed} to ${actualCount}; ${action} via \`--write-baseline\``)
-      }
-    }
+  // Only fail on stale lower baseline counts when --strict-ratchet is requested.
+  // Default CI allows unratcheted reductions so disjoint shrinking PRs do not
+  // all edit scripts/anti-bloat-baseline.json and serialize Mergify batches.
+  if (strictRatchet) {
+    problems.push(...findStaleBaselineEntries(scan, baseline))
   }
 
   return problems
@@ -1384,7 +1400,9 @@ export function runAntiBloatPolicy(root = process.cwd(), env = process.env, opti
   const baselineTotalProductionLines = resolveBaselineProductionLines(baseline, previous)
   const totalProductionLines = scan.totalProductionLines
   const totalProductionLinesDelta = baselineTotalProductionLines === null ? null : totalProductionLines - baselineTotalProductionLines
-  const problems = auditAntiBloat(scan, baseline, previous)
+  const strictRatchet = Boolean(options.strictRatchet)
+  const problems = auditAntiBloat(scan, baseline, previous, { strictRatchet })
+  const staleEntries = findStaleBaselineEntries(scan, baseline)
   return {
     scan,
     baseline,
@@ -1392,6 +1410,7 @@ export function runAntiBloatPolicy(root = process.cwd(), env = process.env, opti
     totalProductionLines,
     baselineTotalProductionLines,
     totalProductionLinesDelta,
+    staleEntries,
     problems,
   }
 }
@@ -1400,6 +1419,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const argv = process.argv.slice(2)
   const root = process.cwd()
   const baseRef = parseBaseArg(argv)
+  const strictRatchet = argv.includes('--strict-ratchet')
 
   if (argv.includes('--write-baseline')) {
     const scan = scanAntiBloatRepository(root, DEFAULT_THRESHOLDS)
@@ -1430,8 +1450,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     totalProductionLines,
     baselineTotalProductionLines,
     totalProductionLinesDelta,
+    staleEntries = [],
     problems,
-  } = runAntiBloatPolicy(root, process.env, { baseRef })
+  } = runAntiBloatPolicy(root, process.env, { baseRef, strictRatchet })
 
   const boundaryFallbackEntries = baseline && Object.hasOwn(baseline, 'boundaryFallbacks')
     ? Object.entries(baseline.boundaryFallbacks ?? {})
@@ -1462,6 +1483,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
           boundaryFallbacks: totalFallbacks,
           discardedAllSettledFiles: discardedSettledEntries.length,
           discardedAllSettled: totalDiscardedSettled,
+          ratchetableEntries: staleEntries.length,
         }
       : null
     process.stdout.write(
@@ -1475,6 +1497,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
           durationMs: scan?.durationMs ?? 0,
           summary,
           heatmap: baseline ? summarizeSubsystemHeatmap(baseline) : [],
+          staleEntries,
           problems,
         },
         null,
@@ -1494,6 +1517,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   }
 
   const totalSilent = Object.values(baseline.silentCatches).reduce((sum, n) => sum + n, 0)
+  const ratchetableSuffix = staleEntries.length > 0 ? `, ${staleEntries.length} ratchetable via --write-baseline` : ''
   process.stdout.write(
     `[anti-bloat-policy] ok: scanned ${scan.filesScanned} production files (${totalProductionLines} LOC${formatLineDelta(totalProductionLinesDelta)}) in ${scan.durationMs}ms `
     + `(ratchet: ${Object.keys(baseline.fileLines).length} monoliths, `
@@ -1501,6 +1525,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     + `${Object.keys(baseline.functionNesting).length} deep fns, `
     + `${totalSilent} silent catches across ${Object.keys(baseline.silentCatches).length} files, `
     + `${totalFallbacks} boundary-fallbacks across ${boundaryFallbackEntries.length} files, `
-    + `${totalDiscardedSettled} discarded allSettled across ${discardedSettledEntries.length} files)\n`,
+    + `${totalDiscardedSettled} discarded allSettled across ${discardedSettledEntries.length} files${ratchetableSuffix})\n`,
   )
 }
