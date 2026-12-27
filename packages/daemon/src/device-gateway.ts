@@ -48,8 +48,6 @@ export interface DeviceGatewaySocket {
 export function runDeviceGateway(socket: DeviceGatewaySocket, options: {
   signal: AbortSignal
   onOpen?: () => void
-  /** Synchronous invalidation is independent of a slow command drain. */
-  onWorkAvailable?: () => void
   onWork: () => Promise<void>
   pingMs?: number
   silenceMs?: number
@@ -91,11 +89,6 @@ export function runDeviceGateway(socket: DeviceGatewaySocket, options: {
         })
     }
     const abort = () => finish()
-    const signalWork = () => {
-      if (settled) return
-      try { options.onWorkAvailable?.(); work() }
-      catch (error) { finish(error instanceof Error ? error : new Error(String(error))) }
-    }
     const listeners: [SocketEventType, (event: SocketEvent) => void][] = [
       ["open", () => {
         if (settled || opened) return
@@ -111,12 +104,12 @@ export function runDeviceGateway(socket: DeviceGatewaySocket, options: {
           try { if (socket.readyState === 1) socket.send(DEVICE_GATEWAY_PING) }
           catch (error) { finish(error instanceof Error ? error : new Error(String(error))) }
         }, pingMs)
-        signalWork()
+        work()
       }],
       ["message", event => {
         if (!opened || settled) return
         lastMessage = performance.now()
-        if (event.data === "work") signalWork()
+        if (event.data === "work") work()
       }],
       ["close", event => finish(new DeviceGatewayClosedError(event.code))],
       ["error", () => finish(new Error("device gateway failed"))],
@@ -149,7 +142,6 @@ export interface DeviceSessionOptions {
   onOpen(): void
   /** After every attempt, opened or not, with what ended it. */
   onClose(error: unknown, opened: boolean): void
-  onWorkAvailable?(): void
   onWork(signal: AbortSignal): Promise<void>
   /** `stop` ends the session for good; `slow` waits the longest delay; anything else redials with backoff. */
   verdict?(error: unknown): DeviceSessionVerdict
@@ -211,7 +203,6 @@ export class DeviceSession {
         await runDeviceGateway(socket, {
           signal: attempt.signal,
           onOpen: () => { openedAt = performance.now(); this.options.onOpen() },
-          onWorkAvailable: this.options.onWorkAvailable,
           onWork: () => this.options.onWork(attempt.signal),
         })
         failure = new DeviceGatewayClosedError()

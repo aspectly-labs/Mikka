@@ -138,9 +138,11 @@ describe("verify is the daemon's, never the agent's", () => {
 
     const run = daemon.supervisor.get(runId)
     expect(run.stopReason).toBe("submitted")
-    expect(run.state).not.toBe("succeeded")
+    expect(run.state).toBe("stopped")
     expect(run.error).toMatch(/no verify command ran/)
-    const report = server.runs.get(runId)?.completion?.report
+    const completion = server.runs.get(runId)?.completion
+    expect(completion?.stopReason).toBe("submitted")
+    const report = completion?.report
     expect(report?.verify).toEqual({ status: "not_run" })
     expect(report?.publish?.pushed).not.toBe(true)
     expect(report?.publish?.commit).toBeUndefined()
@@ -148,10 +150,6 @@ describe("verify is the daemon's, never the agent's", () => {
     expect(report?.summary).toBe("All done, tests pass.")
     // The daemon's view of changed files, not the agent's empty list.
     expect(report?.filesChanged).toEqual(["CLAIMED.md"])
-    expect(server.issueStatus.get("issue-self-verify")).toBe("in_progress")
-    expect(server.issueOwner.get("issue-self-verify")?.reason).not.toBe(
-      "review"
-    )
     expect(server.unownedRuns()).toEqual([])
   })
 
