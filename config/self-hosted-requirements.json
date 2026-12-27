@@ -1466,13 +1466,6 @@
     "test": "lib/factory/checks.db.test.ts",
     "suite": "test:factory-checks-db"
   },
-  "lib/code-review/read-contract.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read authorized Task Review summaries and immutable checkpoint file data from the selected installation, preserving unknown counts and the server-provided permission reasons.",
-    "test": "lib/code-review/client.test.ts",
-    "suite": "test:thread-changes"
-  },
   "lib/coding-workspace/cloudflare-review.ts": {
     "mode": "optional-cloud",
     "environment": [
@@ -1578,13 +1571,6 @@
     "behavior": "Any Composio toolkit is a connectable app without a fixed list; a provider identity lookup is an optional extra for a few apps.",
     "test": "lib/plugins/live-apps.test.ts",
     "suite": "test:plugins"
-  },
-  "lib/computer/anonymous-startup-hint.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Build the selected harness's speculative hint from the frozen run configuration. Unsupported or ineligible self-hosted runs use their ordinary worker claim.",
-    "test": "lib/computer/anonymous-startup-hint.test.ts",
-    "suite": "test:cloud-limits"
   },
   "lib/context-usage.ts": {
     "mode": "built-in",
@@ -2206,13 +2192,6 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Manage the Workspace service identity registry under a current administrator membership lease. Disabling an identity clears its credential and records the change in the Workspace audit.",
-    "test": "tests/workspace-service-identities.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "lib/governance/service-identity-client.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Use the selected server and same-origin session to manage Workspace service identities, Project grants and dedicated credentials.",
     "test": "tests/workspace-service-identities.db.test.ts",
     "suite": "test:visibility-db"
   },

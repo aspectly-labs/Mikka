@@ -6,29 +6,29 @@
 // - Codex takes OpenAI-compatible endpoints as a custom model provider in
 //   its run config (`-c model_providers.mikka...`), reading the key from
 //   the env var it names.
-import { runModelCredentialSchema } from "@mikka/protocol/device"
+import type { RunAssignment } from "@mikka/protocol"
+import { runModelCredentialSchema, type RunModelCredential } from "@mikka/protocol/device"
 
-export type RunCredential =
-  // Legacy assignments are recognized so they fail closed instead of using a CLI's default endpoint.
-  | { kind: "api_key"; key: string }
-  | { kind: "provider"; protocol: "anthropic" | "openai"; baseUrl: string; key: string }
-
-/** Public marker recognized by adapters when decoding legacy broker credentials. */
-export const NATIVE_AUTH_PLACEHOLDER = "mikka-native-broker-placeholder"
+// Both paid keys and subscriptions can use the same gateway URL. The claim
+// supplies the binding. A CLI with no supplied key retains its own login.
+export type ModelAccess = Pick<RunAssignment, "modelCredential" | "subscriptionBinding">
+export function credentialSource(access: ModelAccess) {
+  return access.subscriptionBinding || !access.modelCredential ? "subscription" : "api_key"
+}
 
 const KEY_ENV = "MIKKA_MODEL_API_KEY"
-function checked(credential: RunCredential) {
+function checked(credential: RunModelCredential) {
   if (credential.kind !== "provider") throw new Error("Run credential unavailable")
   if (!runModelCredentialSchema.safeParse(credential).success) throw new Error("Run credential unavailable")
   return credential
 }
 
 /** The gateway's host, which the run's network policy must allow. */
-export function credentialDomain(credential: RunCredential | undefined): string | undefined {
+export function credentialDomain(credential: RunModelCredential | undefined): string | undefined {
   return credential?.kind === "provider" ? new URL(credential.baseUrl).hostname : undefined
 }
 
-export function claudeCredentialEnv(credential: RunCredential | undefined): Record<string, string> {
+export function claudeCredentialEnv(credential: RunModelCredential | undefined): Record<string, string> {
   if (!credential) return {}
   const value = checked(credential)
   if (value.protocol !== "anthropic") throw new Error("Claude Code takes Anthropic-compatible providers only")
@@ -39,7 +39,7 @@ export function claudeCredentialEnv(credential: RunCredential | undefined): Reco
 }
 
 /** `-c` overrides plus the env holding the key, for a Codex run. */
-export function codexCredential(credential: RunCredential | undefined): { args: string[]; env: Record<string, string> } {
+export function codexCredential(credential: RunModelCredential | undefined): { args: string[]; env: Record<string, string> } {
   if (!credential) return { args: [], env: {} }
   const value = checked(credential)
   if (value.protocol !== "openai") throw new Error("Codex takes OpenAI-compatible providers only")

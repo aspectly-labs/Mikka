@@ -25,14 +25,16 @@ updateWorkspace(input: { name?: string; slug?: string; icon?: string | null }): 
 
 - 权限：当前工作区的管理员。
 - `name`：去掉首尾空白后 1–120 个字符。
-- `slug`：3–64 位小写字母、数字或 `-`，首尾不能是 `-`。改 slug 时，旧 slug 写进 `mikka_workspace_slug_redirects`；以后打开 `/w/<旧 slug>` 会 308 跳到 `/w/<新 slug>`（只对该工作区的启用成员生效，非成员仍然得到 404，不会泄露新地址）。改回自己以前用过的 slug 时，那条重定向记录会被删掉。所有 slug 修改共用一把 advisory lock。`createWorkspace` 也不能占用别的工作区保留的旧 slug。
+- `slug`：3–64 位小写字母、数字或 `-`，首尾不能是 `-`。改名时将旧 slug 保留在 `mikka_workspace_slug_redirects` 中，只有启用中的工作区成员能用它查到新地址。改回自己以前用过的 slug 时，那条重定向记录会被删掉。所有 slug 修改共用一把 advisory lock。`createWorkspace` 也不能占用别的工作区保留的旧 slug。
 - `icon`：`null` 或 `''` 表示清除。只接受 `data:image/(png|jpeg|webp|gif);base64,...`，解码后不超过 200 KB，并且会核对文件头（magic bytes）。不接受 SVG，因为 SVG 里可以带脚本。
 - 存储方式：data URL 直接存在 `mikka_workspaces.icon`。该工作区图标接口直接校验并保存内联位图。账户头像另走 `user_avatars` 与现有 S3/R2 存储，见 [账户接口](account.md)。
 - 错误码：`workspaceAccessDenied`、`workspaceSlugTaken`、`workspaceIconInvalid`、`validationGeneric`。
 
-### `/w/[slug]` 回退 — `app/w/[slug]/route.ts`
+### 工作区旧链接
 
-按 slug 找不到工作区时，会调用 `resolveSlugRedirect(slug, userId)`（`lib/workspace-admin/general.ts`）查重定向表，找到就 308 跳到当前 slug。
+`app/w/[slug]/route.ts` 校验 slug 格式。格式错误返回 404，合法的 `/w/<slug>` 以 308 跳转到 `/<slug>`，保留原 slug。
+
+`desktop.workspaceLink` 调用 `lib/workspace-admin/links.ts` 的 `readWorkspaceLink`，在同一次查询中按当前或历史 slug 检查启用中的成员资格。成功时返回当前的 `{ workspaceId, slug }`，否则返回 `null`。切换工作区时还会重新校验成员资格。
 
 ### `deleteWorkspace(id, confirmName)`
 
@@ -65,21 +67,13 @@ deleteWorkspace(id: string, confirmName: string): Promise<ActionResult<{
 
 ## 成员
 
-### `removeWorkspaceMember(memberId, options?)` — `app/actions/workspace-settings.ts`
+### `workspace.updateWorkspaceMember` — `app/actions/workspace.ts`
 
-```ts
-removeWorkspaceMember(memberId: string, options?: { transferTo?: string }): Promise<ActionResult<{ removed: true; transferred: { bots: number } }>>
-```
+启用中的工作区管理员可提交 `{ workspaceId, userId, role, status, transferTo? }`。`role` 取 `admin` 或 `member`，`status` 取 `active` 或 `suspended`。工作区必须保留至少一位启用中的管理员。
 
-- `memberId` 是成员的 user id。权限：当前工作区的管理员。
-- 不能移除自己（`workspaceCannotRemoveSelf`，自己退出请用「离开」）；不能移除最后一位启用中的管理员（`workspaceLastAdmin`）。
-- 副作用：删除成员行；删除他在本工作区各团队里的成员资格；把同一邮箱下待处理的邀请标记为 revoked。
-- 立即失去访问：每个请求都会经过 `requireWorkspace` / `loadWorkspaceContext` 读取成员资格（`loadWorkspaceContext` 的 React cache 只在单次渲染内有效），所以被移除的人下一次请求就会被拒绝或被切到别的工作区。
-- 错误码：`workspaceAccessDenied`、`workspaceCannotRemoveSelf`、`workspaceMemberNotFound`、`workspaceLastAdmin`，以及下面「转交」的错误码。
+暂停后立即拒绝成员的工作区访问，同时保留成员记录和团队关系。仅暂停时可用 `transferTo` 把 Bot 转交给另一位启用中的成员。未转交的 Bot 随成员暂停，恢复成员资格时再启用。恢复前会检查席位限制。
 
-### `updateWorkspaceMember({ ..., transferTo? })` — `app/actions/workspace.ts`
-
-原有签名新增了可选参数 `transferTo`，只能在 `status: 'suspended'` 时传，否则返回 `validationGeneric`。返回格式还是原来的 `{ ok, data | error }`，因为现有组件依赖这个格式，没有改。
+成功时返回 `{ ok: true, data: undefined }`，失败时返回 `{ ok: false, code, error }`。权限不足、成员不存在和停用最后一位管理员分别对应 `workspaceAccessDenied`、`workspaceMemberNotFound` 和 `workspaceLastAdmin`。启用成员时传入 `transferTo` 会返回 `validationGeneric`。
 
 ### 转交（`transferTo`）— `lib/workspace-admin/members.ts`
 
@@ -153,7 +147,7 @@ listWorkspaceBots(): Promise<ActionResult<{ bots: Array<{
 
 ## 新增错误码（`lib/action-result.ts`，`messages/*.json` 的 `Errors` 下）
 
-`workspaceSlugTaken`、`workspaceIconInvalid`、`workspaceDeleteNameMismatch`、`workspaceHasActiveSubscription`、`workspaceCannotRemoveSelf`、`workspaceTransferTargetInvalid`、`botTransferBusy`、`botTransferNameConflict`、`teamNotFound`、`teamDeleteNameMismatch`、`botDefaultRepositoryUnavailable`。计费用到 `billingNotConfigured`、`billingNoSubscription`、`billingPlanInvalid`、`billingProviderFailed`（`lib/billing/service.ts`）。`usageLimitReached`、`usageCreditsExhausted` 有错误码和文案，但现在没有代码返回它们。
+`workspaceSlugTaken`、`workspaceIconInvalid`、`workspaceDeleteNameMismatch`、`workspaceHasActiveSubscription`、`workspaceTransferTargetInvalid`、`botTransferBusy`、`botTransferNameConflict`、`teamNotFound`、`teamDeleteNameMismatch`、`botDefaultRepositoryUnavailable`。计费用到 `billingNotConfigured`、`billingNoSubscription`、`billingPlanInvalid`、`billingProviderFailed`（`lib/billing/service.ts`）。`usageLimitReached`、`usageCreditsExhausted` 有错误码和文案，但现在没有代码返回它们。
 
 ## 测试
 

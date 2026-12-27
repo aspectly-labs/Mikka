@@ -5,7 +5,7 @@ import test from 'node:test'
 import { Pool } from 'pg'
 import type { ApiSession } from '../api-auth'
 import { tokenWorkspace } from '../tokens/principal'
-import { dbUrl, seedUser, seedWorkspace, seedBot, seedAgent, seedTeam } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedAbsentMembership, seedUser, seedWorkspace, seedBot, seedAgent, seedTeam } from '../../tests/support/workspace-admin-db'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 
@@ -261,11 +261,14 @@ test('review capabilities follow real team relation changes and their transactio
     const f = await fixture(linked, { workspaceId: workspace.id, botId: runtimeBot, teamId: team.id })
     return { ...f, adminId, workspace, team }
   }
-  await t.test('member removal fences under authority locks and closes after those locks release', async () => {
-    const { removeMember } = await import('../workspace-admin/members')
+  await t.test('a pending lifecycle event closes review for a missing member after releasing authority locks', async () => {
+    const { enqueueMemberLifecycle, drainMemberLifecycleOutbox } = await import('../governance/member-outbox')
+    const { workspaceDb } = await import('../workspace-db')
     const f = await administrativeFixture(), current = await grant(f)
     expectedMembers.set(f.workspace.id, null)
-    assert.equal((await removeMember(f.adminId, f.workspace.id, owner)).removed, true)
+    await seedAbsentMembership(pool, f.workspace.id, owner)
+    await workspaceDb.transaction(tx => enqueueMemberLifecycle(tx, f.workspace.id, owner, 'suspend'))
+    await drainMemberLifecycleOutbox(f.workspace.id, owner)
     assert.ok(closeIds.includes(current.lease.id)); assert.equal(await leaseRow(current.lease.id), undefined)
     await assert.rejects(resolve(pool, workspacePool!, session, f.taskId), error => error instanceof ReviewAuthorityError && error.status === 404)
     assert.equal((await pool.query('SELECT status FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceA, owner])).rows[0].status, 'active')

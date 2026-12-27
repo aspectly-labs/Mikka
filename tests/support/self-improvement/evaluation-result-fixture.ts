@@ -1,8 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import { DECISION_MODEL } from '../../coordinator/decision'
-import { digest } from '../contract'
-import { EFFECT_SCORER } from '../semantic-assessment'
-import type { EvaluationComparisonSnapshot, ModelEvaluationResult } from '../evaluation-comparison'
+import { DECISION_MODEL } from '../../../lib/coordinator/decision'
+import { digest } from '../../../lib/self-improvement/contract'
+import { EFFECT_SCORER } from '../../../lib/self-improvement/semantic-assessment'
+import type { EvaluationComparisonSnapshot, ModelEvaluationResult } from '../../../lib/self-improvement/evaluation-comparison'
 /** Fabricated transport/result for isolated tests. Never a real invocation,
  * baseline improvement, or authorization to activate a Skill. */
 export function syntheticModelResult(snapshot:EvaluationComparisonSnapshot):ModelEvaluationResult {

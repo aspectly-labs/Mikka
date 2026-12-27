@@ -1,5 +1,3 @@
-import type { AnonymousCodexCandidate } from './anonymous-codex-spare'
-import type { AnonymousClaudeCandidate } from './anonymous-claude-spare'
 // `mikka daemon | daemon login | daemon status` (ADR 0004). The desktop app
 // runs the same entry with `daemon --data-dir <userData>`.
 import { parseArgs } from "node:util"
@@ -75,7 +73,7 @@ const defaultIO: CliIO = {
 export async function runCli(
   argv: string[],
   io: CliIO = defaultIO,
-  privateConfig?: { taskRegistered?: () => void; protectionBypass?: string; preloadedModels?: HostedModelProbe; initialRunId?: string; collectCliTiming?: boolean; anonymousClaudeCandidate?: AnonymousClaudeCandidate; anonymousCodexCandidate?: AnonymousCodexCandidate }
+  privateConfig?: { taskRegistered?: () => void; protectionBypass?: string; preloadedModels?: HostedModelProbe; initialRunId?: string; collectCliTiming?: boolean }
 ): Promise<number | null> {
   const { values, positionals } = parseArgs({
     args: argv,
@@ -242,7 +240,6 @@ export async function runCli(
       taskRegistered: privateConfig?.taskRegistered,
       preloadedModels: privateConfig?.preloadedModels,
       initialRunId: privateConfig?.initialRunId,
-      anonymousClaudeCandidate: privateConfig?.anonymousClaudeCandidate, anonymousCodexCandidate: privateConfig?.anonymousCodexCandidate,
       collectCliTiming: privateConfig?.collectCliTiming,
       e2bContainerRuntime: values["e2b-container-runtime"],
       cloudComputer: values["e2b-computer"],

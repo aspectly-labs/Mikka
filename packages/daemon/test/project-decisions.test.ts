@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { MCP_SERVER_SCRIPT, prepareRunContextFiles } from '../src/agents/run-context'
 import type { RunTraceContext } from '@mikka/protocol/trace-context'
-import { runMcp } from '../src/agents/run-apps'
+import { runMcpOptions } from '../src/agents/run-apps'
 
 type Result = { tools?: { name: string; inputSchema: unknown }[]; content?: { type: string; text: string }[]; isError?: boolean }
 type Reply = { id: number; result?: Result; error?: { code: number; message: string } }
@@ -44,7 +44,7 @@ async function fixture(authority = true, tracing?: { carrier?: RunTraceContext; 
   const url = 'http://127.0.0.1:' + address.port + '/mikka/api/mcp'
   const spec = tracing ? prepareRunContextFiles({ harness: 'codex', worktree: directory,
     runDir: join(directory, 'run'), privateDir: directory,
-    mcp: authority ? runMcp({ url, token }, tracing.carrier) : undefined }).mcpServer() : {
+    ...runMcpOptions(authority ? { url, token } : undefined, tracing.carrier) }).mcpServer() : {
     command: process.execPath, args: [MCP_SERVER_SCRIPT, '--handoff', join(directory, 'handoff.json')],
     env: authority ? { MIKKA_DECISION_MCP_URL: url, MIKKA_DECISION_MCP_TOKEN: token } : {},
   }
@@ -108,12 +108,12 @@ test('an unbound local stdio server does not advertise or execute a decision wri
 
 test('claimed task MCP authority exists without app connections and rejects generic OAuth or untrusted URLs', () => {
   const mcp = { url: 'https://mikka.example/mikka/api/mcp', token, apps: [] }
-  expect(runMcp(mcp)).toEqual({ url: mcp.url, token })
-  expect(runMcp(undefined)).toBeUndefined()
-  expect(runMcp({ ...mcp, token: 'mka_external' })).toBeUndefined()
-  expect(runMcp({ ...mcp, url: 'http://mikka.example/mikka/api/mcp' })).toBeUndefined()
-  expect(runMcp({ ...mcp, url: 'https://user:password@mikka.example/mikka/api/mcp' })).toBeUndefined()
-  expect(runMcp({ ...mcp, url: 'https://mikka.example/api/other' })).toBeUndefined()
+  expect(runMcpOptions(mcp).mcp).toEqual({ url: mcp.url, token })
+  expect(runMcpOptions(undefined).mcp).toBeUndefined()
+  expect(runMcpOptions({ ...mcp, token: 'mka_external' }).mcp).toBeUndefined()
+  expect(runMcpOptions({ ...mcp, url: 'http://mikka.example/mikka/api/mcp' }).mcp).toBeUndefined()
+  expect(runMcpOptions({ ...mcp, url: 'https://user:password@mikka.example/mikka/api/mcp' }).mcp).toBeUndefined()
+  expect(runMcpOptions({ ...mcp, url: 'https://mikka.example/api/other' }).mcp).toBeUndefined()
 })
 
 const firstParent = '00-11111111111111111111111111111111-1111111111111111-01'
@@ -153,8 +153,8 @@ test.each([
 
 test('the host ignores assignment telemetry and a trace carrier never supplies task authority', async () => {
   const mcp = { url: 'https://mikka.example/mikka/api/mcp', token, traceparent: secondParent }
-  expect(runMcp(mcp)).toEqual({ url: mcp.url, token })
-  expect(runMcp(mcp, { traceparent: firstParent, runId: 'opaque-run', sessionId: 'opaque-session' }))
+  expect(runMcpOptions(mcp).mcp).toEqual({ url: mcp.url, token })
+  expect(runMcpOptions(mcp, { traceparent: firstParent, runId: 'opaque-run', sessionId: 'opaque-session' }).mcp)
     .toEqual({ url: mcp.url, token, traceparent: firstParent })
   const f = await fixture(false, { carrier: { traceparent: firstParent }, inherited: secondParent })
   expect((await f.call('tools/list')).result?.tools?.some(tool => tool.name === 'record_decision')).toBe(false)

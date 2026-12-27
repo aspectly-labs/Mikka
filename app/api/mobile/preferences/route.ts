@@ -26,12 +26,11 @@ export const PATCH = defineRoute(
     origin: 'native-mobile-allowed',
     workspace: 'none',
     write: true,
+    bodySchema: preferencesPatch,
   },
-  async ({ request, user }) => {
-    const patch = preferencesPatch.safeParse(await request.json().catch(() => null))
-    if (!patch.success) return json({ error: 'invalidPreferences' }, 400)
+  async ({ body, user }) => {
     try {
-      return json(await savePreferences(user.id, patch.data))
+      return json(await savePreferences(user.id, body))
     } catch (error) {
       if (error instanceof ActionFailureError && error.code === 'dailySuggestionsNeedMemory') {
         return json({ error: error.code }, 409)

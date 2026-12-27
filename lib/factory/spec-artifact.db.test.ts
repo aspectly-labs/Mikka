@@ -15,8 +15,8 @@ import { GovernanceError } from '../governance/errors';
 import { createFactoryStore, type FactoryTask } from './store';
 import { factoryBinding } from './dispatch';
 import { syncFactoryPresentation } from './stage-progress';
-import { parseFactorySpecArtifactRef, syncFactorySpecArtifact } from './spec-artifact';
-import { backfillFactorySpecArtifacts, type FactorySpecBackfillCursor } from './spec-artifact-backfill';
+import { syncFactorySpecArtifact } from './spec-artifact';
+import { ARTIFACT_MAX_BYTES } from '../artifacts/limits';
 
 const base = process.env.E2E_DATABASE_URL;
 const required = process.env.REQUIRE_DB === '1' || (process.env.CI === 'true' && process.env.GITHUB_ACTIONS === 'true');
@@ -78,8 +78,10 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
     const completed = await finish(first.task, first.runId);
     const task = completed.task;
     const output = (await pool.query('SELECT output FROM factory_attempts WHERE id=$1', [task.attemptId])).rows[0].output;
-    const ref = parseFactorySpecArtifactRef(output.specArtifact);
+    const ref = output.specArtifact;
     assert.ok(ref, 'the normal completion hook persists the plan reference');
+    assert.deepEqual(Object.keys(ref).sort(), ['artifactId', 'runId', 'sha256', 'version']);
+    assert.equal(ref.version, 1);
     assert.equal(ref.runId, first.runId);
     assert.equal(output.retained, 'preserved');
     assert.equal(output.requestEpoch, task.sourceEventId);
@@ -89,6 +91,8 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
     assert.equal(saved.workspaceId, workspaceId);
     assert.equal(saved.sha256, createHash('sha256').update(saved.inlineContent).digest('hex'));
     assert.equal(saved.size, Buffer.byteLength(saved.inlineContent));
+    assert.equal(saved.sha256, ref.sha256);
+    assert.ok(saved.inlineContent.includes(first.runId));
     assert.match(saved.inlineContent, /Retain workspace isolation/);
     assert.doesNotMatch(saved.inlineContent, /synthetic-secret|PRIVATE_PROMPT_NOT_A_SPEC|synthetic-session/);
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM coordinator_events WHERE kind='artifact_submitted' AND "runId"=$1`, [first.runId])).rows[0].n, 1);
@@ -152,119 +156,70 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
       assert.equal(recovered?.artifactId, rolledBackArtifact!, 'a retry reuses the same immutable object key');
     });
 
-    await t.test('explicit historical batches are bounded, quiet, resumable and reauthorize after inspection', async () => {
-      const historical = async () => {
-        const value = await fixture(), currentAttemptId = randomUUID();
-        await pool.query(`UPDATE factory_attempts SET status='passed',"finishedAt"=now() WHERE id=$1`, [value.task.attemptId]);
-        await pool.query(`INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,reason,output)
-          VALUES ($1,$2,'execute',1,2,'pending','Historical task continued',$3)`,
-          [currentAttemptId, value.task.id, JSON.stringify({ requestEpoch: value.task.sourceEventId })]);
-        await pool.query(`UPDATE factory_tasks SET "attemptId"=$2,stage='execute',status='pending',revision=revision+1 WHERE id=$1`,
-          [value.task.id, currentAttemptId]);
-        return { ...value, currentAttemptId };
-      };
-      const legacy = await historical(), scopeChanged = await historical(), sessionMismatch = await historical(), revoked = await historical();
-      await pool.query(`UPDATE agent_runs SET report=$2 WHERE id=$1`, [legacy.runId,
-        JSON.stringify({ summary: 'Keep the historical API.\nAPI_TOKEN=historical-private-fixture', filesChanged: [], verify: { status: 'not_run' } })]);
-      await pool.query(`UPDATE factory_attempts SET "sessionId"='other-session' WHERE id=$1`, [sessionMismatch.task.attemptId]);
-      const revokedDevice = randomUUID();
-      await pool.query(`INSERT INTO devices (id,"ownerId",name,harnesses) VALUES ($1,'spec-owner','Revoked fixture','[]')`, [revokedDevice]);
-      const definition = freezeWorkerDefinition({ harness: 'codex', instructions: 'Plan the change', prompt: 'Plan', parent: null, executionId: null });
-      const identity = await freezeExecutionIdentity(pool, { userId: 'spec-owner', botId: null, deviceId: revokedDevice, agentDefinition: definition });
-      await pool.query(`UPDATE agent_runs SET "deviceId"=$2,"agentDefinition"=$3 WHERE id=$1`,
-        [revoked.runId, revokedDevice, JSON.stringify({ ...definition, executionIdentity: identity })]);
-      await pool.query(`UPDATE devices SET enabled=false WHERE id=$1`, [revokedDevice]);
-      const count = async (table: 'artifacts' | 'artifact_versions' | 'coordinator_events') =>
-        Number((await pool.query(`SELECT count(*)::int AS n FROM ${table}`)).rows[0].n);
-      const before = { artifacts: await count('artifacts'), versions: await count('artifact_versions'), events: await count('coordinator_events') };
-      const inspect = await backfillFactorySpecArtifacts(pool, store, 'spec-owner', { limit: 2 });
-      assert.equal(inspect.mode, 'dry-run'); assert.equal(inspect.scanned, 2); assert.ok(inspect.nextCursor);
-      const sum = { scanned: inspect.scanned, wouldCreate: inspect.wouldCreate, unauthorized: inspect.skipped.unauthorized,
-        unavailable: inspect.skipped.sourceUnavailable };
-      let cursor: FactorySpecBackfillCursor | null = inspect.nextCursor;
-      while (cursor) {
-        const batch = await backfillFactorySpecArtifacts(pool, store, 'spec-owner', { limit: 2, cursor });
-        assert.ok(batch.scanned <= 2); assert.equal(batch.cursor.through, inspect.cursor.through);
-        sum.scanned += batch.scanned; sum.wouldCreate += batch.wouldCreate;
-        sum.unauthorized += batch.skipped.unauthorized; sum.unavailable += batch.skipped.sourceUnavailable;
-        cursor = batch.nextCursor;
-      }
-      assert.equal(sum.scanned, 6); assert.equal(sum.wouldCreate, 2);
-      assert.equal(sum.unauthorized, 1); assert.equal(sum.unavailable, 1);
-      assert.equal(await count('artifacts'), before.artifacts); assert.equal(await count('artifact_versions'), before.versions);
-      assert.equal(await count('coordinator_events'), before.events);
-      // Access is checked again when applying, even after a successful dry run.
-      await pool.query(`UPDATE issues SET "userId"='spec-other' WHERE id=$1`, [scopeChanged.issueId]);
-      const currentBefore = (await pool.query('SELECT "attemptId",stage,status,revision FROM factory_tasks WHERE id=$1', [legacy.task.id])).rows[0];
-      const applied = await backfillFactorySpecArtifacts(pool, store, 'spec-owner', { dryRun: false, limit: 100, cursor: inspect.cursor });
-      assert.equal(applied.created, 1); assert.equal(applied.existing, 2);
-      assert.equal(applied.skipped.unauthorized, 2); assert.equal(applied.skipped.sourceUnavailable, 1); assert.equal(applied.nextCursor, null);
-      assert.equal(await count('coordinator_events'), before.events, 'historical copies never queue a new Coordinator turn');
-      assert.deepEqual((await pool.query('SELECT "attemptId",stage,status,revision FROM factory_tasks WHERE id=$1', [legacy.task.id])).rows[0], currentBefore);
-      const legacyRef = parseFactorySpecArtifactRef((await pool.query('SELECT output FROM factory_attempts WHERE id=$1', [legacy.task.attemptId])).rows[0].output.specArtifact);
-      assert.ok(legacyRef); assert.equal(legacyRef.runId, legacy.runId);
-      const { rows: [document] } = await pool.query('SELECT "inlineContent" FROM artifact_versions WHERE "artifactId"=$1 AND version=1', [legacyRef.artifactId]);
-      assert.match(document.inlineContent, /Keep the historical API/);
-      assert.doesNotMatch(document.inlineContent, /historical-private-fixture|PRIVATE_PROMPT|synthetic-session/);
-      const replay = await backfillFactorySpecArtifacts(pool, store, 'spec-owner', { dryRun: false, limit: 100, cursor: inspect.cursor });
-      assert.equal(replay.created, 0); assert.equal(replay.existing, 3);
-      assert.equal(await count('artifacts'), before.artifacts + 1); assert.equal(await count('artifact_versions'), before.versions + 1);
-      assert.equal(await count('coordinator_events'), before.events);
-      assert.equal((await backfillFactorySpecArtifacts(pool, store, 'spec-other', { dryRun: false })).scanned, 0);
-      await assert.rejects(backfillFactorySpecArtifacts(pool, store, 'spec-owner', { limit: 101 }), { code: 'factoryInvalid' });
-      await assert.rejects(backfillFactorySpecArtifacts(pool, store, 'spec-owner', { cursor: { through: '2999-01-01T00:00:00.000Z', afterId: null } }), { code: 'factoryInvalid' });
+    const submit = async (summary: string, spec: unknown) => {
+      const plan = await fixture();
+      plan.report.summary = summary;
+      await pool.query('UPDATE agent_runs SET report=$2 WHERE id=$1', [plan.runId,
+        JSON.stringify({ ...plan.report, plan: { ...plan.report.plan, spec } })]);
+      await finish(plan.task, plan.runId);
+      const result = await pool.query(`SELECT a.title,v."inlineContent" AS content
+        FROM artifacts a JOIN artifact_versions v ON a.id=v."artifactId"
+        WHERE a."runId"=$1 AND v.version=1`, [plan.runId]);
+      assert.equal(result.rowCount, 1);
+      return result.rows[0];
+    };
+
+    await t.test('a summary-only submission saves the original text without inventing verification', async () => {
+      const summary = '先保留现有 API。\n再补工作区权限测试。';
+      const document = await submit(summary, null);
+      assert.equal(document.title, '方案 · Parser task');
+      assert.ok(document.content.includes(summary));
+      assert.doesNotMatch(document.content, /已验证|Verified/);
     });
 
-    await t.test('historical repair pins current membership before APP locks and skips a revoked tenant', async () => {
-      const historicalWorkspace = await seedFixtureWorkspace(pool, 'spec-owner', 'team');
-      const pending = await fixture(historicalWorkspace);
-      // PostgreSQL retains microseconds, but the cursor is serialized to JS
-      // milliseconds. A historical fixture must sit strictly before its cutoff.
-      await pool.query(`UPDATE factory_attempts SET status='passed',"finishedAt"=clock_timestamp()-interval '1 second' WHERE id=$1`, [pending.task.attemptId]);
-      const inspect = await backfillFactorySpecArtifacts(pool, store, 'spec-owner');
-      assert.equal(inspect.scanned, 7, JSON.stringify(inspect));
-      assert.equal(inspect.wouldCreate, 1, JSON.stringify(inspect));
-      await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='spec-owner'`, [historicalWorkspace]);
-      try {
-        const denied = await backfillFactorySpecArtifacts(pool, store, 'spec-owner', { dryRun: false, cursor: inspect.cursor });
-        assert.ok(denied.skipped.unauthorized > 0);
-        assert.equal((await pool.query('SELECT output FROM factory_attempts WHERE id=$1', [pending.task.attemptId])).rows[0].output.specArtifact, undefined);
-      } finally {
-        await pool.query(`UPDATE mikka_workspace_members SET status='active' WHERE "workspaceId"=$1 AND "userId"='spec-owner'`, [historicalWorkspace]);
-      }
-      let sawLease = false;
-      const observingStore = { lockTask: async (tx: PoolClient, userId: string, taskId: string) => {
-        if (taskId === pending.task.id) {
-          const probe = await pool.connect();
-          try {
-            await probe.query('BEGIN');
-            await assert.rejects(probe.query(`SELECT "userId" FROM mikka_workspace_members
-              WHERE "workspaceId"=$1 AND "userId"=$2 FOR UPDATE NOWAIT`, [historicalWorkspace, userId]), { code: '55P03' });
-            sawLease = true;
-          } finally { await probe.query('ROLLBACK'); probe.release(); }
-        }
-        return store.lockTask(tx, userId, taskId);
-      } };
-      const eventsBefore = (await pool.query('SELECT count(*)::int AS n FROM coordinator_events')).rows[0].n;
-      const applied = await backfillFactorySpecArtifacts(pool, observingStore, 'spec-owner', { dryRun: false, cursor: inspect.cursor });
-      assert.equal(applied.created, 1); assert.equal(sawLease, true);
-      assert.ok(parseFactorySpecArtifactRef((await pool.query('SELECT output FROM factory_attempts WHERE id=$1', [pending.task.attemptId])).rows[0].output.specArtifact));
-      assert.equal((await pool.query('SELECT count(*)::int AS n FROM coordinator_events')).rows[0].n, eventsBefore, 'restoring access still performs a quiet historical copy');
+    await t.test('structured submissions honor locale and redact every displayed field', async () => {
+      await pool.query(`INSERT INTO attention_settings("userId",locale) VALUES('spec-owner','en')
+        ON CONFLICT ("userId") DO UPDATE SET locale='en'`);
+      const document = await submit('Brief hand-in', {
+        title: 'Parser plan API_TOKEN=secret-fixture', summary: 'Keep the existing grammar.',
+        sections: [
+          { heading: 'Scope', items: ['Retain the public interface.', 'password=private-fixture'] },
+          { heading: 'Verification', items: ['Run the parser database tests.'] },
+        ],
+      });
+      assert.equal(document.title, 'Specification · Parser plan API_TOKEN=[REDACTED]');
+      assert.match(document.content, /Keep the existing grammar/);
+      assert.match(document.content, /## Scope/);
+      assert.match(document.content, /- Retain the public interface/);
+      assert.match(document.content, /Run the parser database tests/);
+      assert.doesNotMatch(JSON.stringify(document), /secret-fixture|private-fixture|Brief hand-in/);
     });
 
-    await t.test('a provider policy revoked after inspection skips only that historical plan and preserves database failures', async () => {
+    await t.test('large submitted plans preserve every section under the Markdown byte limit', async () => {
+      const { content } = await submit('', {
+        title: 'Large plan', summary: '\\'.repeat(4000),
+        sections: Array.from({ length: 30 }, (_, index) => ({
+          heading: `Section ${index}`, items: Array.from({ length: 50 }, (_, item) => `${item}: ` + '\\'.repeat(1980)),
+        })),
+      });
+      assert.ok(Buffer.byteLength(content) < ARTIFACT_MAX_BYTES.markdown);
+      assert.equal((content.match(/^## Section /gm) ?? []).length, 30);
+      assert.equal((content.match(/^- /gm) ?? []).length, 1500);
+      assert.ok(content.includes('…'));
+    });
+
+    await t.test('completion rechecks revoked provider access and rolls back failed publication', async () => {
       const { createRequestDatabaseScope } = await import('../db/request-scope');
       const { sealSecret } = await import('../secrets/crypto');
       // Enterprise reads both stores. Bind the canonical APP request scope to
       // this owned database without holding an APP connection ahead of WS.
       const requestScope = createRequestDatabaseScope(target.toString());
       try { await requestScope.run(async () => {
-        const candidates = [];
-        for (let i = 0; i < 2; i++) candidates.push(await fixture(await seedFixtureWorkspace(pool, 'spec-owner', 'team')));
-        candidates.sort((left, right) => left.task.attemptId < right.task.attemptId ? -1 : 1);
-        const [denied, allowed] = candidates, organizationId = randomUUID(), keyId = randomUUID();
+        const denied = await fixture(await seedFixtureWorkspace(pool, 'spec-owner', 'team'));
+        const allowed = await fixture();
+        const organizationId = randomUUID(), keyId = randomUUID();
         assert.ok(denied.task.workspaceId);
-        await pool.query(`INSERT INTO mikka_organizations(id,name,"createdBy") VALUES($1,'Historical plan policy','spec-owner')`, [organizationId]);
+        await pool.query(`INSERT INTO mikka_organizations(id,name,"createdBy") VALUES($1,'Plan provider policy','spec-owner')`, [organizationId]);
         await pool.query(`INSERT INTO mikka_organization_members("organizationId","userId",role,name,email)
           VALUES($1,'spec-owner','owner','Fixture','spec-owner@example.invalid')`, [organizationId]);
         await pool.query('INSERT INTO mikka_organization_workspaces("workspaceId","organizationId") VALUES($1,$2)', [denied.task.workspaceId, organizationId]);
@@ -278,38 +233,22 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
         definition.executionIdentity = await freezeExecutionIdentity(pool, { userId: 'spec-owner', botId: null, deviceId,
           agentDefinition: definition }, pool, denied.task.workspaceId);
         await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [denied.runId, JSON.stringify(definition)]);
-        await pool.query(`UPDATE factory_attempts SET status='passed',"finishedAt"=clock_timestamp()-interval '1 second'
-          WHERE id=ANY($1::uuid[])`, [candidates.map(value => value.task.attemptId)]);
-        const inspect = await backfillFactorySpecArtifacts(pool, store, 'spec-owner');
-        assert.equal(inspect.wouldCreate, 2, JSON.stringify(inspect));
-        const eventsBefore = (await pool.query('SELECT count(*)::int AS n FROM coordinator_events')).rows[0].n;
+        await executionIdentityForRun(pool, denied.runId, 'spec-owner');
         await pool.query(`UPDATE mikka_organization_resource_policies SET "allowedModelProviders"='[]',revision=revision+1 WHERE "organizationId"=$1`, [organizationId]);
-        await assert.rejects(executionIdentityForRun(pool, denied.runId, 'spec-owner'),
+        await assert.rejects(finish(denied.task, denied.runId),
           error => error instanceof GovernanceError && error.detail === 'access_denied');
-        // The policy refusal is expected; a genuine later APP write failure
-        // must still reject the batch and roll back that candidate's Artifact.
-        const constraint = `spec_backfill_failure_${randomUUID().replaceAll('-', '')}`;
-        await pool.query(`ALTER TABLE artifacts ADD CONSTRAINT "${constraint}" CHECK ("runId" IS DISTINCT FROM '${allowed.runId}'::uuid) NOT VALID`);
-        try {
-          await assert.rejects(backfillFactorySpecArtifacts(pool, store, 'spec-owner', { dryRun: false, cursor: inspect.cursor }),
-            { code: '23514', constraint });
-          assert.equal((await pool.query('SELECT id FROM artifacts WHERE "runId"=$1', [allowed.runId])).rowCount, 0);
-        } finally { await pool.query(`ALTER TABLE artifacts DROP CONSTRAINT "${constraint}"`); }
-        const visited: string[] = [];
-        const observingStore = { lockTask: async (tx: PoolClient, userId: string, taskId: string) => {
-          visited.push(taskId);
-          return store.lockTask(tx, userId, taskId);
-        } };
-        const applied = await backfillFactorySpecArtifacts(pool, observingStore, 'spec-owner', { dryRun: false, cursor: inspect.cursor });
-        assert.equal(applied.created, 1);
-        assert.equal(applied.skipped.unauthorized, inspect.skipped.unauthorized + 1);
-        assert.ok(visited.indexOf(denied.task.id) >= 0 && visited.indexOf(allowed.task.id) > visited.indexOf(denied.task.id),
-          'the real batch proceeds to a later candidate after the policy denial');
         assert.equal((await pool.query('SELECT id FROM artifacts WHERE "runId"=$1', [denied.runId])).rowCount, 0);
         assert.equal((await pool.query('SELECT output FROM factory_attempts WHERE id=$1', [denied.task.attemptId])).rows[0].output.specArtifact, undefined);
-        assert.ok(parseFactorySpecArtifactRef((await pool.query('SELECT output FROM factory_attempts WHERE id=$1', [allowed.task.attemptId])).rows[0].output.specArtifact));
-        assert.equal((await pool.query('SELECT count(*)::int AS n FROM coordinator_events')).rows[0].n, eventsBefore,
-          'both refusal and the permitted historical copy remain quiet');
+        const constraint = `spec_write_failure_${randomUUID().replaceAll('-', '')}`;
+        await pool.query(`ALTER TABLE artifacts ADD CONSTRAINT "${constraint}" CHECK ("runId" IS DISTINCT FROM '${allowed.runId}'::uuid) NOT VALID`);
+        try {
+          await assert.rejects(finish(allowed.task, allowed.runId), { code: '23514', constraint });
+          assert.equal((await pool.query('SELECT id FROM artifacts WHERE "runId"=$1', [allowed.runId])).rowCount, 0);
+        } finally { await pool.query(`ALTER TABLE artifacts DROP CONSTRAINT "${constraint}"`); }
+        await finish(allowed.task, allowed.runId);
+        const events = await pool.query(`SELECT "runId" FROM coordinator_events WHERE kind='artifact_submitted' AND "runId"=ANY($1::uuid[])`,
+          [[denied.runId, allowed.runId]]);
+        assert.deepEqual(events.rows, [{ runId: allowed.runId }]);
       }); } finally { await requestScope.close(); }
     });
 
@@ -319,7 +258,7 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
         await writer.query('BEGIN');
         // An existing Artifact performs no INSERT, so only the explicit writer
         // barrier can protect this transaction from account deletion.
-        await syncFactorySpecArtifact(writer, task, { historical: true });
+        await syncFactorySpecArtifact(writer, task);
         await deletion.query('BEGIN');
         const locked = async () => (await deletion.query<{ acquired: boolean }>(
           `SELECT pg_try_advisory_xact_lock(hashtextextended('mikka-account-write:' || $1::text,0)) AS acquired`, ['spec-owner'])).rows[0].acquired;
@@ -341,14 +280,6 @@ test('spec Artifact: real PG completion, immutable replay, concurrent writes and
       await pool.query('INSERT INTO account_deletion_guards("subjectId","jobId") VALUES ($1,$2)', ['spec-owner', randomUUID()]);
       try {
         await assert.rejects(synchronize(guardedTask), { code: '55000', message: 'account_deletion_pending' });
-        for (const dryRun of [true, false]) {
-          const tx = await pool.connect();
-          try {
-            await tx.query('BEGIN');
-            await assert.rejects(syncFactorySpecArtifact(tx, guardedTask, { historical: true, dryRun }),
-              { code: '55000', message: 'account_deletion_pending' });
-          } finally { await tx.query('ROLLBACK'); tx.release(); }
-        }
         assert.deepEqual((await pool.query(`SELECT
           (SELECT count(*)::int FROM artifacts) AS artifacts,
           (SELECT count(*)::int FROM artifact_versions) AS versions,
