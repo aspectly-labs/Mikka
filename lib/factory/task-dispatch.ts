@@ -5,7 +5,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { escapeLiteral, type Pool, type PoolClient, type QueryResult } from 'pg'
 import { FactoryError } from './contract'
 import { checkFactoryRepairBudget } from './check-recovery-evidence'
-import { factoryBinding, createFactoryDispatch, type FactoryQueue } from './dispatch'
+import { factoryBinding, createFactoryDispatch, defaultFactoryDispatchAdapters, type FactoryQueue } from './dispatch'
 import { factoryEventId } from './event-id'
 import { factoryLifecycleEnabled, factoryRuntimeForBot } from './runtime'
 import { notifyQueuedLocalRun } from '../device-gateway-notify'
@@ -147,13 +147,12 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
     } else if (!pendingSpec) task = undefined
     if (!task) task = (await runtime.store.route(userId, { issueId: input.issueId, eventId: factoryEventId('host-route', key), sourceEventId, needsSpec: Boolean(input.needsSpec), rationale: 'Authenticated task dispatch; placement and model selected by the host.' }, tx)).task
     await existing?.prepareAttempt?.(tx, task)
-    const dispatch = createFactoryDispatch(pool, runtime.store, input.queue)
+    const dispatch = createFactoryDispatch(pool, runtime.store, input.queue, { ...defaultFactoryDispatchAdapters, previousRunId: input.previousRunId })
     const result = await dispatch(userId, { binding: factoryBinding(task), agentId: input.agentId, deviceRepoId: input.deviceRepoId, ...(input.note ? { note: input.note } : {}) }, tx)
     if (initializeDelegate) await initializeDelegate(result.runId)
     const threadRequestKey = `thread:${input.previousRunId}:${sourceEventId}`
     if (input.previousRunId && (input.key === threadRequestKey || input.key === `coordinator:${threadRequestKey}`))
       await linkReplyVersionResult(tx, { sourceEventId, admissionRunId: input.previousRunId, userId, resultRunId: result.runId, issueId: input.issueId })
-    if (input.previousRunId) await tx.query('UPDATE agent_runs SET "continuesRunId"=$2 WHERE id=$1 AND "userId"=$3', [result.runId, input.previousRunId, userId])
     await tx.query('INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)', [task.id, receiptId, JSON.stringify({ key, digest, sourceEventId }), JSON.stringify({ runId: result.runId })])
     if (!existing) {
       await tx.query('COMMIT')

@@ -17,8 +17,7 @@ const safeSession = (credential: Credential): WebServerAccount => ({ server: cre
 const validSessionToken = (value: unknown): value is string => typeof value === 'string' && tokenPattern.test(value) && !/^(?:mkp_|mka_|mkr_)/.test(value)
 const validText = (value: unknown, max = 200): value is string => typeof value === 'string' && value.length > 0 && value.length <= max
 const workspaceActions = new Set(['workspace.switchWorkspace', 'workspace.createWorkspace', 'workspace.acceptWorkspaceInvitation'])
-async function selectsWorkspace(request: Request, path: string) {
-  if (path !== '/api/desktop/rpc' || request.method !== 'POST') return false
+async function selectsWorkspace(request: Request) {
   try { return workspaceActions.has((await request.clone().json())?.action) }
   catch { return false } // The RPC handler owns malformed-body rejection.
 }
@@ -48,7 +47,7 @@ export class WebServerDirectory {
   private snapshot: { version: number; account: WebServerAccount | null; expiredServer: string | null } = { version: 0, account: null, expiredServer: null }
   readonly app: URL
 
-  constructor(private options: { appUrl: string; fetch: WebFetch; storage?: StorageLike; sessionStorage?: StorageLike; now?: () => number; onChange?: () => Promise<void> | void }) {
+  constructor(private options: { appUrl: string; fetch: WebFetch; storage?: StorageLike; sessionStorage?: StorageLike; startOnSite?: boolean; now?: () => number; onChange?: () => Promise<void> | void }) {
     const app = canonicalWebServer(options.appUrl)
     if (!app) throw new WebConnectionError('web_connection_app_invalid')
     this.app = new URL(app)
@@ -70,12 +69,18 @@ export class WebServerDirectory {
         if (!this.validCredential(credential) || this.conflicts(credential.server, credential.user.id)) continue
         this.credentials.set(this.key(credential.server, credential.user.id), credential)
       }
-      if (typeof sessions?.active === 'string' && this.credentials.has(sessions.active)) this.activeId = sessions.active
+      // Select the site before any request. Keep accounts, preferences and
+      // drafts intact: this new document has no previous view to retire.
+      if (this.options.startOnSite && (sessions?.active || sessions?.expiredServer)) this.persistSession()
+      else if (typeof sessions?.active === 'string' && this.credentials.has(sessions.active)) this.activeId = sessions.active
       else if (sessions?.version === 1 && this.servers.has(sessions.expiredServer)) this.expiredServer = sessions.expiredServer
     } catch { /* A malformed directory cannot select an origin or invent authority. */ }
   }
   private persist() {
     try { this.options.storage?.setItem(directoryKey, JSON.stringify({ version: 1, servers: [...this.servers.values()], cloudUsers: [...this.cloudUsers] })) } catch { /* Memory remains usable when storage is unavailable. */ }
+    this.persistSession()
+  }
+  private persistSession() {
     try {
       if (this.credentials.size || this.expiredServer) this.options.sessionStorage?.setItem(sessionKey, JSON.stringify({ version: 1, credentials: [...this.credentials.values()], active: this.activeId, expiredServer: this.expiredServer }))
       else this.options.sessionStorage?.removeItem(sessionKey)
@@ -92,9 +97,11 @@ export class WebServerDirectory {
     return this.cloudUsers.has(userId) || [...this.credentials.values()].some(item => item.user.id === userId && item.server !== server)
   }
   private updateSnapshot() { const active = this.active(); this.snapshot = { version: this.generation, account: active ? safeSession(active) : null, expiredServer: this.expiredServer } }
-  private async changed() {
+  private async changed(expired?: Response) {
     this.generation++
     this.workspaceGeneration++
+    // The 401 belongs to the pinned expiry, even if selection changes during cleanup.
+    if (expired) this.responseVersions.set(expired, { account: this.generation, workspace: this.workspaceGeneration })
     this.workspaceIntent = ++this.requestSequence
     // A server/account/session transition cannot inherit another context's choice.
     for (const credential of this.credentials.values()) delete credential.workspaceId
@@ -113,29 +120,13 @@ export class WebServerDirectory {
     return [...this.servers.values()].map(server => ({ ...server, signIn: { ...server.signIn }, active: (this.active()?.server ?? this.expiredServer) === server.url,
       accounts: [...this.credentials.values()].filter(account => account.server === server.url).map(safeSession) }))
   }
-  getActiveAccount(): WebServerAccount | null { return this.snapshot.account }
   getVersion() { return this.generation }
   getWorkspaceVersion() { return this.workspaceGeneration }
-  /** The selected server's confirmed Workspace choice (the id its last switch
-   * response acknowledged), or null when the server's own default applies.
-   * A preference only: the server still checks membership on every request. */
-  getConfirmedWorkspaceId(): string | null { return this.active()?.workspaceId ?? null }
   isCurrentResponse(response: Response) {
     const version = this.responseVersions.get(response)
     return version?.account === this.generation && version.workspace === this.workspaceGeneration
   }
-  async readSession(): Promise<WebServerAccount | null> {
-    const active = this.active()
-    if (!active) return null
-    const response = await this.fetch(`${active.server}/api/desktop/rpc`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-mikka-desktop-protocol': '1' },
-      body: JSON.stringify({ version: 1, action: 'desktop.session', args: [] }) })
-    if (response.status === 401) return this.active() === active ? safeSession(active) : null
-    if (!response.ok) throw new WebConnectionError('web_connection_session_unavailable')
-    const value = await response.json() as { ok?: boolean; result?: DesktopSession }
-    if (!value.ok || value.result?.user.id !== active.user.id || value.result?.session.id !== active.session.id) throw new WebConnectionError('web_connection_session_invalid')
-    return safeSession(active)
-  }
-  /** Called by the original cookie SDK, never from remote response claims. */
+  /** Reserve identities from site cookie sessions, never from remote response claims. */
   async rememberCloudAccounts(userIds: readonly string[]) {
     for (const id of userIds) if (validText(id)) this.cloudUsers.add(id)
     let collision = false
@@ -170,8 +161,9 @@ export class WebServerDirectory {
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ state, challenge, callback }) })
     if (!response.ok) throw new WebConnectionError('web_connection_handoff_rejected')
     const value = await response.json() as { signInUrl?: unknown }
-    const target = typeof value.signInUrl === 'string' ? new URL(value.signInUrl, server.url) : null
-    if (!target || target.origin !== new URL(server.url).origin || target.pathname !== `${new URL(server.url).pathname.replace(/\/$/, '')}/sign-in`
+    const serverBase = new URL(server.url)
+    const target = typeof value.signInUrl === 'string' ? URL.parse(value.signInUrl, serverBase) : null
+    if (!target || target.origin !== serverBase.origin || target.pathname !== `${serverBase.pathname.replace(/\/$/, '')}/sign-in`
       || target.username || target.password || target.hash) throw new WebConnectionError('web_connection_handoff_rejected')
     if (version !== this.generation) throw new WebConnectionError('web_connection_session_changed')
     this.pending.set(state, { state, verifier, callback, server, expiresAt: this.now() + 600_000, version })
@@ -187,13 +179,11 @@ export class WebServerDirectory {
     const value = await response.json() as Record<string, unknown>
     const account = { token: value.token, user: value.user, session: value.session, server: pending.server.url }
     if (!this.validCredential(account, pending.server.url)) throw new WebConnectionError('web_connection_session_invalid')
-    if (pending.version !== this.generation || !this.servers.has(account.server)) {
+    const rejected = pending.version !== this.generation || !this.servers.has(account.server) ? 'web_connection_session_changed'
+      : this.conflicts(account.server, account.user.id) ? 'web_connection_account_conflict' : null
+    if (rejected) {
       await this.revoke(account).catch(() => {})
-      throw new WebConnectionError('web_connection_session_changed')
-    }
-    if (this.conflicts(account.server, account.user.id)) {
-      await this.revoke(account).catch(() => {})
-      throw new WebConnectionError('web_connection_account_conflict')
+      throw new WebConnectionError(rejected)
     }
     this.credentials.set(this.key(account.server, account.user.id), account)
     this.activeId = this.key(account.server, account.user.id)
@@ -245,20 +235,28 @@ export class WebServerDirectory {
     // This checks the installed official renderer, not the selected backend's
     // independently released revision. Otherwise any self-hosted build would
     // permanently trigger the cloud page's required-refresh guard.
-    if (localApi && url.pathname === `${localBase}/api/version`) {
+    // Browser sign-in also belongs to this origin, even with a remote workspace selected.
+    if (localApi && (url.pathname === `${localBase}/api/version` || url.pathname === `${localBase}/api/desktop/config`)) {
       const source = new Request(input instanceof Request ? input : url, init), headers = new Headers(source.headers)
       for (const name of ['authorization', 'cookie', 'x-mikka-session-cache', 'x-mikka-session-token', 'x-deployment-id', WORKSPACE_SELECTION_HEADER]) headers.delete(name)
       return this.options.fetch(new Request(source, { headers, credentials: 'omit', redirect: 'error' }))
     }
-    if (!account) {
+    // Share tokens belong to the link origin. Restricted artifacts additionally
+    // need this site's viewer cookie, never the selected server's bearer.
+    const siteShare = localApi && (init?.method ?? (input instanceof Request ? input.method : 'GET')) === 'GET'
+      && /^\/api\/(?:artifacts\/shared\/mks_[\w-]{1,124}(?:\/frame)?|threads\/shared\/mkt_[\w-]{32})$/.test(url.pathname.slice(localBase.length))
+    if (!account || siteShare) {
       if (!localApi || url.pathname.startsWith(`${localBase}/api/auth/`)) return this.options.fetch(input, init)
-      if (this.expiredServer) {
+      if (this.expiredServer && !siteShare) {
         const refusal = Response.json({ error: 'web_auth_session_expired' }, { status: 401, headers: { 'cache-control': 'no-store' } })
         this.responseVersions.set(refusal, { account: this.generation, workspace: this.workspaceGeneration })
         return refusal
       }
       const source = new Request(input instanceof Request ? input : url, init), version = this.generation, workspace = this.workspaceGeneration
-      const response = await this.options.fetch(new Request(source, { signal: AbortSignal.any([source.signal, this.requests.signal]) }))
+      const response = await this.options.fetch(new Request(source, {
+        signal: AbortSignal.any([source.signal, this.requests.signal]),
+        ...(siteShare && { credentials: 'same-origin', redirect: 'error' }),
+      }))
       if (version !== this.generation) { await response.body?.cancel(); throw new WebConnectionError('web_connection_session_changed') }
       this.responseVersions.set(response, { account: version, workspace })
       return response
@@ -272,7 +270,7 @@ export class WebServerDirectory {
     if (path.startsWith('/api/auth/')) return this.options.fetch(input, init)
     if (path === '/api/rpc') path = '/api/desktop/rpc'
     const target = `${account.server}${path}${url.search}`
-    if (new URL(target).origin !== remote.origin) throw new WebConnectionError('web_connection_origin_refused')
+    if (URL.parse(target)?.origin !== remote.origin) throw new WebConnectionError('web_connection_origin_refused')
     const source = new Request(input instanceof Request ? input : url, init)
     const headers = new Headers(source.headers)
     for (const name of ['cookie', 'authorization', 'x-mikka-session-cache', 'x-mikka-session-token', 'x-deployment-id', 'x-mikka-rpc', WORKSPACE_SELECTION_HEADER]) headers.delete(name)
@@ -286,7 +284,7 @@ export class WebServerDirectory {
     if (account.workspaceId) headers.set(WORKSPACE_SELECTION_HEADER, account.workspaceId)
     if (path === '/api/desktop/rpc') headers.set('x-mikka-desktop-protocol', '1')
     const version = this.generation, workspace = this.workspaceGeneration, sequence = ++this.requestSequence
-    const selecting = path === '/api/desktop/rpc' && source.method === 'POST' ? await selectsWorkspace(source, path) : false
+    const selecting = path === '/api/desktop/rpc' && source.method === 'POST' ? await selectsWorkspace(source) : false
     if (version !== this.generation || workspace !== this.workspaceGeneration) throw new WebConnectionError('web_connection_session_changed')
     if (selecting) this.workspaceIntent = Math.max(this.workspaceIntent, sequence)
     const intent = selecting ? sequence : undefined
@@ -330,17 +328,19 @@ export class WebServerDirectory {
         }
       }
     }
-    if (account.token === requestToken) {
-      const rotated = response.headers.get('x-mikka-session-token')
-      if (response.status === 401) {
-        this.credentials.delete(this.activeId!)
-        this.activeId = null
-        this.expiredServer = account.server
-        await this.changed()
-      } else if (response.ok && validSessionToken(rotated) && rotated !== requestToken) {
-        account.token = rotated
-        this.persist()
-      }
+    if (response.status === 401) {
+      // Only a rejection of the current credential owns the pinned expiry.
+      if (account.token !== requestToken) return response
+      this.credentials.delete(this.activeId!)
+      this.activeId = null
+      this.expiredServer = account.server
+      await this.changed(response)
+      return response
+    }
+    const rotated = response.headers.get('x-mikka-session-token')
+    if (account.token === requestToken && response.ok && validSessionToken(rotated) && rotated !== requestToken) {
+      account.token = rotated
+      this.persist()
     }
     this.responseVersions.set(response, { account: version, workspace: this.workspaceGeneration })
     return response

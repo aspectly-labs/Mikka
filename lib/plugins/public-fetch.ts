@@ -45,7 +45,7 @@ export function publicMcpFetch(origin: string, signal: AbortSignal, options: {
     } }))
     return new Response(body as ReadableStream<Uint8Array> | undefined, { status: response.status, statusText: response.statusText, headers: new Headers([...response.headers]) })
   }
-  return { fetch: fetcher, close: async () => { await Promise.allSettled([...dispatchers.values()].map(dispatcher => dispatcher.destroy())) } }
+  return { fetch: fetcher, close: async () => { await Promise.all([...dispatchers.values()].map(dispatcher => dispatcher.destroy())) } }
 }
 
 type LookupAnswer = { address: string; family: number }

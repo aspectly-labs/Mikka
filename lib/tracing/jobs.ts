@@ -1,4 +1,4 @@
-import { SpanStatusCode, context, isSpanContextValid, trace, type Span } from '@opentelemetry/api'
+import { SpanStatusCode, context, isSpanContextValid, trace } from '@opentelemetry/api'
 import { routeScope } from './labels'
 import { safeErrorAttributes } from '@mikka/protocol/tracing'
 
@@ -22,24 +22,17 @@ const isThenable = (value: unknown): value is PromiseLike<unknown> => typeof (va
  * database attribution correct without splitting the run into several traces.
  */
 export function runJob<T>(route: string, kind: JobKind, work: () => T): T {
-  let span: Span | undefined
-  let scope = context.active()
-  try {
-    const active = trace.getSpan(scope)
-    const from = active?.spanContext()
-    span = trace.getTracer('mikka.jobs').startSpan(route, { root: !from || !isSpanContextValid(from), attributes: { 'mikka.route': route, 'mikka.client_kind': kind, 'mikka.trace.critical': kind === 'workflow' || /coordinator|dispatch|run-|factory|computer/.test(route) } }, scope)
-    scope = trace.setSpan(scope, span)
-  } catch { span = undefined }
+  const parent = context.active()
+  const from = trace.getSpan(parent)?.spanContext()
+  const span = trace.getTracer('mikka.jobs').startSpan(route, { root: !from || !isSpanContextValid(from), attributes: { 'mikka.route': route, 'mikka.client_kind': kind, 'mikka.trace.critical': kind === 'workflow' || /coordinator|dispatch|run-|factory|computer/.test(route) } }, parent)
   const finish = (failed: boolean, error?: unknown) => {
-    try {
-      if (failed) {
-        span?.setAttributes(safeErrorAttributes(error))
-        span?.setStatus({ code: SpanStatusCode.ERROR })
-      }
-      span?.end()
-    } catch { /* tracing never breaks the job */ }
+    if (failed) {
+      span.setAttributes(safeErrorAttributes(error))
+      span.setStatus({ code: SpanStatusCode.ERROR })
+    }
+    span.end()
   }
-  return context.with(scope, () => routeScope.run(route, () => {
+  return context.with(trace.setSpan(parent, span), () => routeScope.run(route, () => {
     let result: T
     try { result = work() } catch (error) { finish(true, error); throw error }
     if (!isThenable(result)) { finish(false); return result }

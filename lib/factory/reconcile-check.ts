@@ -6,7 +6,7 @@ import type { RunReport } from "@mikka/protocol/run";
 import {
   FactoryError,
   factoryFlowVersion,
-  type FactoryBinding,
+  factoryBinding,
   type FactoryEvidence,
 } from "./contract";
 import { factoryCheckAssignment, verifierCommandEvidence } from "./checks";
@@ -14,14 +14,6 @@ import { factoryCheckIndependent } from "./check-independence";
 import { factoryEventId } from "./event-id";
 import { runCaptureEvidence } from "./evidence";
 import type { FactoryTask, createFactoryStore } from "./store";
-
-const binding = (t: FactoryTask): FactoryBinding => ({
-  taskId: t.id,
-  issueId: t.issueId,
-  attemptId: t.attemptId,
-  revision: t.revision,
-  candidateId: t.candidateId,
-});
 
 /** Uses the same completion records and transaction as spec/execute reconciliation. */
 export async function reconcileFactoryCheck(
@@ -54,31 +46,35 @@ export async function reconcileFactoryCheck(
   ) {
     await store.apply(
       task.userId,
-      binding(task),
+      factoryBinding(task),
       factoryEventId("check-cancel", run.id),
       { action: "cancel", reason: "Independent check cancelled", internal: true },
       tx,
     );
     return;
   }
-  const {
-    rows: [candidate],
-  } = await tx.query(
-    `SELECT * FROM factory_candidates WHERE id=$1 AND "taskId"=$2`,
-    [task.candidateId, task.id],
+  // Read the frozen assignment and candidate together after acquiring the run lock.
+  const { rows: [attempt] } = await tx.query(
+    `SELECT a.output, c.id AS "candidateId", c.sha, c.environment
+     FROM factory_attempts a LEFT JOIN factory_candidates c ON c.id=$3 AND c."taskId"=a."taskId"
+     WHERE a.id=$1 AND a."taskId"=$2`,
+    [task.attemptId, task.id, task.candidateId],
   );
+  const startedAt = run.startedAt ? new Date(run.startedAt).getTime() : NaN;
+  const finishedAt = run.finishedAt ? new Date(run.finishedAt).getTime() : NaN;
+  const validTiming = Number.isFinite(startedAt) && Number.isFinite(finishedAt) && startedAt <= finishedAt;
   const evidence: FactoryEvidence[] =
-    run.sessionId && run.report && candidate && run.finishedAt && Number.isFinite(new Date(run.finishedAt).getTime())
+    run.sessionId && run.report && attempt?.candidateId && Number.isFinite(finishedAt)
       ? [
           {
             artifact: `run-report:${run.id}`,
             kind: "report",
             runId: run.id,
             sessionId: run.sessionId,
-            candidateId: candidate.id,
-            sha: candidate.sha,
-            environment: candidate.environment,
-            recordedAt: new Date(run.finishedAt!).toISOString(),
+            candidateId: attempt.candidateId,
+            sha: attempt.sha,
+            environment: attempt.environment,
+            recordedAt: new Date(finishedAt).toISOString(),
           },
         ]
       : [];
@@ -100,12 +96,6 @@ export async function reconcileFactoryCheck(
     knownIssues: run.report?.knownIssues?.slice(0, 5),
     trustedFailureProvenance: false,
   };
-  // Keep the frozen check assignment for gate revalidation and audit.
-  const {
-    rows: [attempt],
-  } = await tx.query(`SELECT output FROM factory_attempts WHERE id=$1`, [
-    task.attemptId,
-  ]);
   if (
     task.stage === "verify" &&
     evidence.length &&
@@ -134,13 +124,9 @@ export async function reconcileFactoryCheck(
     "Independent check passed on the fixed candidate";
   if (
     !run.sessionId ||
-    !run.startedAt ||
-    !run.finishedAt ||
-    !Number.isFinite(new Date(run.startedAt).getTime()) ||
-    !Number.isFinite(new Date(run.finishedAt).getTime()) ||
-    new Date(run.finishedAt).getTime() < new Date(run.startedAt).getTime() ||
+    !validTiming ||
     !run.report ||
-    !candidate ||
+    !attempt?.candidateId ||
     (run.status === "stopped" && run.stopReason !== "asked_human") ||
     ["blocked", "device_lost", "timeout"].includes(run.stopReason)
   ) {
@@ -173,9 +159,7 @@ export async function reconcileFactoryCheck(
         run.report.check.readOnly !== true ||
         (!assignment.factoryCheck.reportOnly && run.report.verify.command !== (assignment.verifyCommand ?? run.report.verify.command)) ||
         run.report.filesChanged?.length !== 0 ||
-        !run.startedAt || !run.finishedAt ||
-        !Number.isFinite(new Date(run.startedAt).getTime()) || !Number.isFinite(new Date(run.finishedAt).getTime()) ||
-        new Date(run.finishedAt).getTime() < new Date(run.startedAt).getTime() ||
+        !validTiming ||
         (!assignment.factoryCheck.reportOnly && (
           !(Number.isFinite(run.report.verify.exitCode) || run.report.verify.exitCode === null) ||
           typeof run.report.verify.timedOut !== "boolean" ||
@@ -198,7 +182,7 @@ export async function reconcileFactoryCheck(
     await tx.query("SAVEPOINT factory_check_finish");
     finished = await store.apply(
       task.userId,
-      binding(task),
+      factoryBinding(task),
       event,
       {
         action: "finish",
@@ -226,7 +210,7 @@ export async function reconcileFactoryCheck(
     status = "blocked";
     finished = await store.apply(
       task.userId,
-      binding(task),
+      factoryBinding(task),
       event,
       {
         action: "finish",
@@ -241,7 +225,7 @@ export async function reconcileFactoryCheck(
   if (status === "passed") {
     await store.apply(
       task.userId,
-      binding(finished.task),
+      factoryBinding(finished.task),
       factoryEventId("check-advance", run.id),
       {
         action: "advance",

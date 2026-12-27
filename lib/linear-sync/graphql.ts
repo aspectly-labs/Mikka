@@ -7,7 +7,7 @@ export class LinearApiError extends Error {
   }
 }
 
-export function sanitizeLinearError(value: string) {
+function sanitizeLinearError(value: string) {
   return Array.from(value, character => {
     const codePoint = character.codePointAt(0) ?? 0
     return codePoint < 32 || codePoint === 127 ? ' ' : character
@@ -17,7 +17,7 @@ export function sanitizeLinearError(value: string) {
 /** How long one Linear request may take. Production never changes it;
  * tests/issue-scope-detachment.db.test.ts shortens it where a held request
  * has to time out, instead of waiting the full 12 s. */
-export const linearRequestTimeout = { ms: 12_000 }
+const linearRequestTimeout = { ms: 12_000 }
 
 export async function linearGraphQL<T>(accessToken: string, query: string, variables: Record<string, unknown> = {}): Promise<T> {
   let response: Response

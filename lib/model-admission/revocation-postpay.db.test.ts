@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { dbUrl, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { HostedUsageStore } from '../abuse/store'
 
@@ -17,6 +18,7 @@ mock.module(new URL('../abuse/runtime.ts', import.meta.url).href, { namedExports
 mock.module(new URL('../abuse/alerts.ts', import.meta.url).href, { namedExports: { checkAbuseAlerts: async () => {} } })
 
 test('a real policy rejection after accounting admission settles zero and leaves the positive balance usable', { skip: !dbUrl }, async t => {
+  await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: dbUrl, max: 4 })
   usage = new HostedUsageStore(pool)
   const ownerId=await seedUser(pool,'revocation-postpay')

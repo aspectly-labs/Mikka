@@ -14,7 +14,7 @@ Verify that the change matches its stated requirement and holds under real input
 - **Parsers & extractors**: enumerate empty payload, delimiter-only payload, delimiter inside body, and truncated input systematically across every `indexOf`/`lastIndexOf`/regex in the function.
 - **Null/undefined propagation**: nullable DB rows, optional JSONB fields, or sparse external API responses (GitHub, Linear, Composio) flowing into code assuming presence.
 - **Concurrency & ordering**: concurrent writes, duplicate webhook/cron delivery, stale closures, un-awaited promises, or missing transactions/idempotency keys.
-- **Error cause preservation (Mikka invariant)**: preserve `{ cause: error }`, use `CodedError` and localized `RunErrors.*`, log name/code only (`scripts/error-cause-policy.mjs`), and ensure failure paths never leave half-mutated state or stuck UI.
+- **Error cause preservation & no silent catches (Mikka invariant)**: preserve `{ cause: error }`, use `CodedError` and localized `RunErrors.*`, log name/code only (`scripts/error-cause-policy.mjs`), never silently swallow errors (`catch {}` or `catch(() => null | undefined | [] | false)`) without a genuine external boundary contract + `// boundary-fallback: <reason>` (`docs/architecture/anti-bloat-and-boundaries.md`), and ensure failure paths never leave half-mutated state or stuck UI.
 - **State machines**: unreachable or unhandled run/task/session states (including derived `Needs you` / `Waiting` vs workspace-defined task states) after this change.
 - **Requirement deviation**: code contradicts acceptance criteria or recorded decisions in the PR/issue/ADR — report even if internally consistent (two-option fix: align code or update the record).
 - **Tests & scripted model acceptance**: bug fixes include a regression test that fails pre-fix; DB/auth logic covers real boundaries; acceptance tests mock **only** the LiteLLM HTTP boundary and never send live model prompts (`docs/design/decisions/2026-11-20-1855-scripted-model-acceptance.md`).
@@ -22,6 +22,7 @@ Verify that the change matches its stated requirement and holds under real input
 ## Rule sources (deep mode)
 
 - Scope summary acceptance criteria
+- `docs/architecture/anti-bloat-and-boundaries.md`
 - `scripts/error-cause-policy.mjs`
 - `docs/design/decisions/2026-11-20-1855-scripted-model-acceptance.md`
 - `docs/ci/test-ownership.md`

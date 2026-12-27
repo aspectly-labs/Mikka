@@ -35,7 +35,7 @@ test('open top-ups cannot become plan Checkout receipts or block a new plan offe
     CREATE TEMP TABLE hosted_usage ("unpaidMicroUsd" bigint, "reservedUnpaid" bigint, state text, "createdAt" timestamptz);
   `)
   const [{ checkWorkspaceOfferEligibility }, { resourcePlanCheckout }] = await Promise.all([
-    import('../lib/billing/catalog'), import('../lib/billing/plan-checkout'),
+    import('../lib/billing/catalog-offer-eligibility'), import('../lib/billing/plan-checkout'),
   ])
 
   const ws = randomUUID(), customer = 'cus_reader_fixture', offer = 'fresh_offer_fixture'

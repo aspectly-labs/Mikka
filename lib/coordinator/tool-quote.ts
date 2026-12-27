@@ -10,7 +10,7 @@ export const QUOTE_SPACE = ' \\t\\n\\r\\f\\v'
 const EDGE_SPACE = /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g
 
 /** A call's words trimmed of edge whitespace, whole; nothing when empty or not text. */
-export function quoteText(text: unknown): string | undefined {
+function quoteText(text: unknown): string | undefined {
   return typeof text === 'string' ? text.replace(EDGE_SPACE, '') || undefined : undefined
 }
 
@@ -22,7 +22,7 @@ export function quotePreview(text: unknown): string | undefined {
 }
 
 /** The first of QUOTE_KEYS a tool input holds as text, whole and trimmed: what the chat quotes. */
-export function toolQuoteText(input: unknown): string | undefined {
+function toolQuoteText(input: unknown): string | undefined {
   if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
   for (const key of QUOTE_KEYS) { const words = quoteText((input as Record<string, unknown>)[key]); if (words) return words }
   return undefined
