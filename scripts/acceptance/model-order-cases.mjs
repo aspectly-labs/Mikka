@@ -108,9 +108,22 @@ export function providerReceipt(detail) {
 
 /** The workspace read counts every unfinished Bot run, including other owners
  * and old queued or paused runs, without pagination. */
-export async function assertWorkspaceIdle(read) {
-  const state = await read('/api/settings/workspace-bots')
+export function assertWorkspaceBotsIdle(state) {
   check(Array.isArray(state?.bots) && state.bots.every(bot => bot && ['idle', 'running'].includes(bot.status)
     && Number.isSafeInteger(bot.runningThreads) && bot.runningThreads >= 0), 'response_invalid')
   check(state.bots.every(bot => bot.status === 'idle' && bot.runningThreads === 0), 'workspace_busy')
+}
+
+/** Standalone runs have no Bot. Reject an incomplete owner snapshot before a
+ * model-order write, including a full page at the pollThreads limit. */
+export function assertOwnerThreadsIdle(page, { ownerId, workspaceId }) {
+  const version = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value)
+  check(ownerId && uuid(workspaceId) && page?.live?.ownerId === ownerId && page.live.workspaceId === workspaceId
+    && Array.isArray(page.items) && page.items.length < 200 && version(page.version)
+    && page.nextCursor == null && [page.truncated, page.hasMore, page.delta, page.unchanged].every(flag => flag === undefined || flag === false)
+    && page.items.every(row => uuid(row?.id) && runStatuses.has(row.status)), 'response_invalid')
+  const ids = new Set(page.items.map(row => row.id))
+  check(Array.isArray(page.positions) && page.positions.length === page.items.length && ids.size === page.items.length
+    && page.positions.every(row => version(row?.version) && ids.delete(row.id)), 'response_invalid')
+  check(page.items.every(row => ['succeeded', 'failed', 'stopped', 'cancelled'].includes(row.status)), 'workspace_busy')
 }

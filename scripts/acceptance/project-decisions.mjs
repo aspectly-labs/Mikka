@@ -11,7 +11,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { assertFlashTestModel } from '../test-model-policy.mjs'
 import {
-  AcceptanceError as ProviderAcceptanceError, assertRunEvidence, assertWorkspaceIdle,
+  AcceptanceError as ProviderAcceptanceError, assertRunEvidence, assertWorkspaceBotsIdle, assertOwnerThreadsIdle,
   caseOrderPlan, orderFingerprint, ownedSource, providerReceipt, verifyCheckRuns,
 } from './model-order-cases.mjs'
 import { discoverRpcActions, ownedThreadId, releaseHeaders, releaseVersionGuard, RPC_HEADERS, rpcBody, rpcResult } from './rpc-actions.mjs'
@@ -31,7 +31,7 @@ const ACTIONS = Object.freeze({ saveProject: 'projects.saveProject', listProject
   moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
   getBotModelMenu: 'execution-settings.getBotModelMenu', chooseBotModel: 'execution-settings.chooseBotModel',
   syncCoordinatorChat: 'coordinator.syncCoordinatorChat', stopCoordinatorTurn: 'coordinator.stopCoordinatorTurn',
-  listConversations: 'task-runs.listConversations', replyToThread: 'agents.replyToThread', stopThread: 'agents.stopThread' })
+  pollThreads: 'task-runs.pollThreads', listConversations: 'task-runs.listConversations', replyToThread: 'agents.replyToThread', stopThread: 'agents.stopThread' })
 const uuid = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(value)
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
 const digest = value => createHash('sha256').update(value).digest('hex')
@@ -441,17 +441,25 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
   const pin = async () => check(sameRelease(await json('/api/version')), 'build_mismatch')
   async function action(name, args) {
     check(Object.hasOwn(ACTIONS, name), 'action_not_allowed')
-    check(guard.mode === 'active' || name === 'getBotModelMenu', 'action_not_allowed')
+    check(guard.mode === 'active' || ['getBotModelMenu', 'pollThreads'].includes(name), 'action_not_allowed')
     check(refs[name] === ACTIONS[name], 'action_missing')
     const response = await request('/api/rpc', rpcBody(refs[name], args), 'POST', RPC_HEADERS)
     check(response.ok, 'action_refused', 'blocked', { httpStatus: response.status })
     return actionResult(await response.json().catch(() => null), name)
   }
   const readOrder = () => json('/api/settings/model-order?workspace=' + workspaceId)
+  async function assertWorkspaceIdle() {
+    const [workspace, threads] = await Promise.all([json('/api/settings/workspace-bots'), action('pollThreads', [])])
+    assertWorkspaceBotsIdle(workspace)
+    assertOwnerThreadsIdle(threads, { ownerId, workspaceId })
+  }
   async function installOrder(current, wanted, remember) {
     async function mutate(change) {
       await pin()
+      await assertWorkspaceIdle()
       check(orderFingerprint(await readOrder()) === orderFingerprint(current), 'order_restore_conflict')
+      // A lost response leaves only the last confirmed order safe to compare.
+      remember(current)
       current = await action('changeModelOrder', [change, workspaceId])
       remember(current)
     }
@@ -506,7 +514,7 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       const keys = item.kind === 'api_key' ? await json('/api/settings/api-keys?workspace=' + workspaceId) : { keys: [] }
       source = ownedSource(item, { order: originalOrder, keys, connections: await json('/api/subscriptions?workspace=' + workspaceId), ownerId })
       const plan = caseOrderPlan(originalOrder, [source], ownerId)
-      await assertWorkspaceIdle(json)
+      await assertWorkspaceIdle()
       const menu = await action('getBotModelMenu', [null, workspaceId])
       const options = (menu.groups ?? []).filter(group => group.kind === (item.kind === 'subscription' ? 'subscription' : 'apiKey'))
         .flatMap(group => group.options ?? []).filter(option => option.modelId === item.model
@@ -545,8 +553,11 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
       check(selectedMenu(await action('chooseBotModel', [bot.id, options[0].id]), item), 'model_selection')
       testOrder = originalOrder
       if (!plan.already) {
-        orderTouched = true; result.cleanup.orderRestored = false
-        testOrder = await installOrder(originalOrder, [source], value => { testOrder = value })
+        testOrder = await installOrder(originalOrder, [source], value => {
+          orderTouched = true
+          result.cleanup.orderRestored = false
+          testOrder = value
+        })
       }
       check(selectedMenu(await action('getBotModelMenu', [bot.id, workspaceId]), item), 'model_changed')
       const botRecord = item.kind === 'subscription' && !report.botRecord
@@ -727,10 +738,12 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
           safeWorkspace = false; result.status = 'failed'; result.code = 'cleanup_incomplete'
         }
       }
-      if (orderTouched) {
+      // Failed cases can restore after complete cleanup. A missing directory
+      // page or an unfinished Factory task cannot prove the workspace safe.
+      if (orderTouched && safeWorkspace) {
         try {
-          check(safeWorkspace && testOrder, 'cleanup_incomplete', 'failed')
-          await assertWorkspaceIdle(json)
+          check(testOrder, 'cleanup_incomplete', 'failed')
+          await assertWorkspaceIdle()
           check(orderFingerprint(await readOrder()) === orderFingerprint(testOrder), 'order_restore_conflict')
           const restored = await installOrder(testOrder, originalOrder.entries, value => { testOrder = value })
           check(JSON.stringify(restored.entries.map(value => [value.harness, value.model, value.source]))

@@ -7,7 +7,7 @@ import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import {
   CASES, ORIGIN, REPOSITORY, matchingReleases, verifyWorkerReleaseCandidate, workerReleaseProof, publicFailure as acceptanceFailure,
 } from './project-decisions.mjs'
-import { assertWorkspaceIdle, caseOrderPlan, orderFingerprint, ownedSource } from './model-order-cases.mjs'
+import { assertWorkspaceBotsIdle, caseOrderPlan, orderFingerprint, ownedSource } from './model-order-cases.mjs'
 import { discoverRpcActions, releaseHeaders, releaseVersionGuard } from './rpc-actions.mjs'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 
@@ -233,7 +233,7 @@ export async function runReadiness({ env = process.env, event, plan, attestation
     const workspace = await json('/api/settings/workspace-bots')
     report.activity = activityView(workspace)
     try {
-      await assertWorkspaceIdle(async () => workspace)
+      assertWorkspaceBotsIdle(workspace)
       report.activity.status = 'idle'
     } catch (error) { Object.assign(report.activity, publicFailure(error)) }
     report.actionDiscovery = await discoverReadinessActions(request)

@@ -298,7 +298,7 @@ const refs = { saveProject: 'projects.saveProject', listProjects: 'projects.list
   moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
   getBotModelMenu: 'execution-settings.getBotModelMenu', chooseBotModel: 'execution-settings.chooseBotModel',
   syncCoordinatorChat: 'coordinator.syncCoordinatorChat', stopCoordinatorTurn: 'coordinator.stopCoordinatorTurn',
-  listConversations: 'task-runs.listConversations', replyToThread: 'agents.replyToThread', stopThread: 'agents.stopThread' }
+  pollThreads: 'task-runs.pollThreads', listConversations: 'task-runs.listConversations', replyToThread: 'agents.replyToThread', stopThread: 'agents.stopThread' }
 const names = Object.keys(refs)
 const PIN = '370cc898-local-prebuilt-1'
 const document = (pin = PIN) => '<script type="module" crossorigin src="/mikka/assets/index-aBc123.js?dpl=' + pin + '"></script>'
@@ -407,7 +407,7 @@ test('workflow attests before OIDC and uploads only two explicit sanitized repor
   assert.ok(!workflow.includes('path: .cache'))
 })
 
-function fixture({ active = false, noWorking = false, providerFailureAtChat = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
+function fixture({ active = false, noWorking = false, standalone = false, incompleteCleanup = false, lostModelReceipt = false, providerFailureAtChat = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
   let tick = EPOCH, counter = 100, orderCounter = 500
   const ids = () => id(counter++)
   const sources = CASES.map((item, index) => ({
@@ -488,8 +488,15 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
       assert.equal(init.headers['x-mikka-rpc'], '1')
       assert.equal(body.version, 1)
       const name = names.find(name => refs[name] === body.action), args = decode(body.args)
-      assert.ok(active || name === 'getBotModelMenu', 'preflight must not mutate')
+      assert.ok(active || ['getBotModelMenu', 'pollThreads'].includes(name), 'preflight must not mutate')
       const value = args[0]
+      if (name === 'pollThreads') {
+        assert.deepEqual(args, [])
+        const version = 'a'.repeat(32)
+        const items = standalone === true || (standalone === 'restore' && bots.some(bot => bot.sent)) ? [{ id: id(999), botId: null, status: 'paused' }] : []
+        return rpc({ items, positions: items.map(({ id }) => ({ id, version })), version,
+          live: { ownerId: OWNER, workspaceId: WS } })
+      }
       if (name === 'listProjects') return rpc(projects)
       if (name === 'saveProject') {
         const project = { ...value, id: ids(), userId: OWNER, issueIds: [], revision: 1 }; projects.push(project); return rpc({ project })
@@ -522,6 +529,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
           items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [] } })
       }
       if (name === 'listConversations') {
+        if (incompleteCleanup === 'directory') return rpc({ items: [], cursor: 'more' })
         const bot = bots.find(bot => bot.id === value.botId)
         assert.equal(value.archived, 'any')
         const visible = bot.sent && !(providerFailureAtChat && bot.item.kind === 'api_key')
@@ -558,6 +566,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
         if (value.kind === 'remove') entries = entries.filter(entry => entry.id !== value.id)
         if (value.kind === 'add') entries.push(...value.entries.map(entry => ({ ...entry, id: id(orderCounter++), credentialOwnerId: OWNER })))
         if (value.kind === 'reorder') entries = value.ids.map(key => entries.find(entry => entry.id === key))
+        if (lostModelReceipt) throw new Error('response lost after commit')
         return rpc(order())
       }
     }
@@ -590,7 +599,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
     }
     if (/^\/api\/factory\/tasks\/[^/]+$/.test(path)) {
       const bot = bots.find(bot => bot.taskId === path.split('/').at(-1))
-      if (method === 'POST') bot.cancelled = true
+      if (method === 'POST' && incompleteCleanup !== 'task') bot.cancelled = true
       return Response.json(task(bot))
     }
     if (path.startsWith('/api/projects/')) {
@@ -619,9 +628,54 @@ test('DeepSeek balance blocker is independent; preflight checks both subscriptio
   assert.equal(report.status, 'partial')
   assert.equal(report.sessionClosed, true)
   assert.equal(f.projects.length, 0)
-  assert.ok(f.calls.every(call => call.method === 'GET' || (call.path === '/api/rpc' && call.action === refs.getBotModelMenu) || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
+  assert.ok(f.calls.every(call => call.method === 'GET' || (call.path === '/api/rpc' && [refs.getBotModelMenu, refs.pollThreads].includes(call.action)) || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
   for (const secret of ['private-password-sentinel', 'private-cookie-sentinel', env().SMOKE_OWNER_EMAIL])
     assert.ok(!JSON.stringify(report).includes(secret))
+})
+
+test('a paused standalone owner run blocks fixture creation and model changes even with idle Bots', async () => {
+  const f = fixture({ active: true, standalone: true })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
+  assert.equal(report.cases[1].code, 'workspace_busy')
+  assert.equal(f.projects.length, 0)
+  assert.equal(f.calls.some(call => call.action === refs.changeModelOrder), false)
+})
+
+test('an incomplete directory or a Factory task between attempts blocks restoration and later cases', async () => {
+  for (const incompleteCleanup of ['directory', 'task']) {
+    const f = fixture({ active: true, noWorking: true, incompleteCleanup })
+    const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+      ...f, newId: () => DIRECTION })
+    const failed = report.cases[1]
+    assert.equal(failed.code, 'cleanup_incomplete')
+    assert.equal(failed.cleanup.state, 'incomplete')
+    assert.equal(failed.cleanup.orderRestored, false)
+    assert.equal(f.bots.length, 1)
+    const afterSend = f.calls.slice(f.calls.findIndex(call => call.path === '/api/agents/eve/v1/session'))
+    assert.equal(afterSend.some(call => call.action === refs.changeModelOrder), false)
+  }
+})
+
+test('a lost first model-order receipt cannot claim restoration or authorize a second change', async () => {
+  const f = fixture({ active: true, lostModelReceipt: true })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+    ...f, newId: () => DIRECTION })
+  const failed = report.cases[1]
+  assert.equal(failed.code, 'order_restore_conflict')
+  assert.equal(failed.cleanup.orderRestored, false)
+  assert.equal(f.calls.filter(call => call.action === refs.changeModelOrder).length, 1)
+  assert.equal(f.bots.length, 1)
+})
+
+test('independent work arriving during a case also blocks model restoration', async () => {
+  const f = fixture({ active: true, standalone: 'restore' })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+    ...f, newId: () => DIRECTION })
+  const failed = report.cases[1]
+  assert.equal(failed.cleanup.state, 'stopped_evidence_retained')
+  assert.equal(failed.cleanup.failure.code, 'workspace_busy')
+  assert.equal(failed.cleanup.orderRestored, false)
+  assert.equal(f.bots.length, 1)
 })
 
 test('active subscriptions need working-time steering, same-run decisions, one Bot record and verified artifacts', async () => {

@@ -164,7 +164,9 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
         return result(machineFailure === 'missing_ended' ? { kind: 'cloud', state: 'ended', cloud: null } : null)
       }
       if (body.action === 'task-runs.pollThreads' && !new Headers(init.headers).has('x-mikka-workspace-id')) {
-        return result({ items: threads().map(row => ({ ...row, botId, status: 'succeeded' })), live: { ownerId, workspaceId } })
+        const items = threads().map(row => ({ ...row, botId, status: 'succeeded' }))
+        if (failure === 'standalone_busy') items.push({ id: id(909), botId: null, status: 'paused' })
+        return result({ items, live: { ownerId, workspaceId } })
       }
       if (body.action === 'workspace.switchWorkspace') {
         assert.deepEqual(args, [{ workspaceId, accountId: ownerId }])
@@ -375,6 +377,15 @@ test('workspace switch acknowledgement and cookie readback failures stop before 
     assert.equal(data.calls.some(value => value.body?.action === 'coordinator.syncCoordinatorChat'), false)
     assert.equal(data.submissions.length, 0); assert.equal(data.profiles.size, 0); assert.equal(data.state.closed, 1); safe(report)
   }
+})
+test('an unrelated paused standalone run blocks profile creation even without preparation', async () => {
+  const data = fixture({ failure: 'standalone_busy' })
+  const report = await run(data, true, {}, { prepare: false })
+  assert.equal(report.cases[0].code, 'workspace_busy')
+  assert.equal(data.calls.some(call => call.method === 'POST' && call.path === '/api/factory/agent-profiles'), false)
+  assert.equal(data.profiles.size, 0)
+  assert.equal(data.submissions.length, 0)
+  safe(report)
 })
 test('unsafe configuration blocks before any model call and reports only closed failure codes', async () => {
   for (const [failure, code] of [['busy', 'workspace_busy'], ['paid_fallback', 'paid_fallback_enabled'], ['build', 'build_mismatch']]) {

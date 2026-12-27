@@ -416,9 +416,11 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     ])
     check(chat?.botId === id && chat.enabled === true, 'coordinator_disabled')
     check(Array.isArray(chat.items) && page.live?.ownerId === ownerId && page.live.workspaceId === workspaceId
-      && Array.isArray(page.items) && page.items.length < 200 && !page.delta && !page.unchanged && !page.truncated && !page.hasMore
+      && Array.isArray(page.items) && page.items.length < 200 && page.nextCursor == null && !page.delta && !page.unchanged && !page.truncated && !page.hasMore
       && page.items.every(row => uuid(row?.id) && nativeStatuses.has(row.status)), 'response_invalid')
-    return { chat, threads: page.items.filter(row => row.botId === id) }
+    // The idle gate includes standalone work. Scope to the smoke Bot only
+    // when discovering runs owned by this submission.
+    return { chat, threads: page.items }
   }
   async function quiet(botId) {
     const [bots, { threads, chat }, tasks] = await Promise.all([
@@ -666,7 +668,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         const id = typeof value.streamId === 'string' ? value.streamId.replace(/:\d+$/, '') : null
         if (WORKFLOW.test(id ?? '')) workflowIds.add(id)
       }
-      for (const row of threads.filter(value => !baseline.threads.has(value.id))) {
+      for (const row of threads.filter(value => value.botId === botId && !baseline.threads.has(value.id))) {
         check(uuid(row.id), 'run_scope')
         const found = await read('/api/runs/' + row.id + '/evidence', { cleanup: true })
         if (found.run?.agentProfile?.profileId !== fixture.profileId) {
