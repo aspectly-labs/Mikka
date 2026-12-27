@@ -39,7 +39,9 @@ export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBod
       return new Response('Automations temporarily unavailable.', { status: 503, headers: noStore })
     }
   }
-  const suite = options.eveSubscribed ? null : completedCiSuite(event, payload)
+  const completed = completedCiSuite(event, payload)
+  const suite = options.eveSubscribed ? null : completed
+  const passed = completed?.conclusion === 'success' ? completed : null
   const hasNotifications = githubCandidateIds(event, payload).length > 0
   const refresh = (event === 'pull_request' && typeof payload.action === 'string' && PULL_REQUEST_REFRESH_ACTIONS.has(payload.action)) || Boolean(reviewCheckEvent(event, payload))
   const review = reviewRefreshEvent(event, payload.action)
@@ -47,13 +49,14 @@ export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBod
   const merged = event === 'pull_request' && payload.action === 'closed' && pr?.merged === true && typeof pr.html_url === 'string'
     ? { url: pr.html_url, headSha: typeof pr.head?.sha === 'string' ? pr.head.sha : null, mergeCommitSha: typeof pr.merge_commit_sha === 'string' ? pr.merge_commit_sha : null } : null
   const wake = options.eveSubscribed ? null : pullWakeEvent(event, payload)
-  if (!wake && !suite && !refresh && !review && !merged && !hasNotifications) { noteLogOutcome(automationEvents ? 'work' : 'ignored'); return new Response(null, { status: automationEvents ? 202 : 204, headers: noStore }) }
+  if (!wake && !suite && !passed && !refresh && !review && !merged && !hasNotifications) { noteLogOutcome(automationEvents ? 'work' : 'ignored'); return new Response(null, { status: automationEvents ? 202 : 204, headers: noStore }) }
   // A suite is a durable resume hint. Persist it before acknowledging GitHub:
   // afterJob work is best-effort and cannot be the only owner of this event.
   // Redelivery is safe through the Coordinator event outbox dedupe key.
   if (suite) await (await import('./ci-suite-wake')).wakeLinkedCiSuite(suite)
+  if (passed) await (await import('../thread-pull-recovery')).wakeThreadPullMerges(passed)
   // A synchronize event must update the qualified publication head before checking conflict.
-  if (wake && refresh) await (await import('./publication-webhook')).refreshPublishedPullRequest(event, payload)
+  const refreshed = wake && refresh ? await (await import('./publication-webhook')).refreshPublishedPullRequest(event, payload) : null
   if (wake && await (await import('./pull-request-wake')).wakePullRequestThreads(wake, deliveryKey)) {
     // The durable workflow rechecks only the authorized PR and original head.
     // Start it before acknowledgement so this delivery can be retried if it fails to start.
@@ -62,13 +65,15 @@ export async function dispatchVerifiedGitHubWebhook(event: string | null, rawBod
     await start(wakeConflictingPullRequest, [wake, deliveryKey])
   }
   const work = async () => {
-    if (refresh && !wake) await (await import('./publication-webhook')).refreshPublishedPullRequest(event, payload)
+    const hint = refresh && !wake ? await (await import('./publication-webhook')).refreshPublishedPullRequest(event, payload)
+      : refreshed
     if (review) await (await import('./publication-webhook')).invalidatePublishedPullReview(payload)
     if (merged) await (await import('@/lib/factory/server')).factoryMerges.pullRequestMerged(merged)
     if (hasNotifications) {
       const notifications = await (await import('@/lib/suggestions/sources')).githubWebhookNotifications(event, payload)
       if (notifications.length) await (await import('@/lib/suggestions/store')).ingestNotifications(notifications)
     }
+    if (hint) await (await import('../thread-pull-recovery')).wakeThreadPullMerges(hint)
   }
   // A suite-only delivery already persisted its wake. It has no other work
   // and should not allocate an empty after-response job.

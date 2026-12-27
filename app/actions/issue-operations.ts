@@ -331,7 +331,12 @@ export async function setIssueDeleted(input: { id: string; revision?: number; re
         if (!latest || (!input.restore && latest.revision !== input.revision)) return { error: 'issueOutdated' }
         const metadata = readIssueMetadata(latest.content)
         if (input.restore && metadata.deletedAt && Date.now() > issueRestoreDeadline(metadata.deletedAt)) return { error: 'issueRestoreWindow' }
-        if (!input.restore || metadata.deletedAt) await issueDeletionChanged(captureDatabaseQuery(tx), latest, Boolean(input.restore))
+        if (!input.restore || metadata.deletedAt) {
+          await issueDeletionChanged(captureDatabaseQuery(tx), latest, Boolean(input.restore))
+          // Restoring a task does not grant permission to merge a previously armed pull.
+          await tx.execute(sql`UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
+            WHERE "taskId"=${latest.id} AND "workspaceId"=${latest.workspaceId} AND state='armed'`)
+        }
         const content = withIssueDeletion(latest.content, input.restore ? null : new Date().toISOString())
         const [saved] = await tx.update(issues).set({ content, revision: latest.revision + 1, updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).returning()
         reviewTaskChanged(tx, latest, saved)
