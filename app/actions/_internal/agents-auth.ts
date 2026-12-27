@@ -5,8 +5,7 @@ import type { HarnessInfo } from '@mikka/protocol/harness'
 import type { PresenceDevice } from '@mikka/protocol/live-presence'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 import type { SystemEventData } from '@mikka/protocol/slash-commands'
-import { readHumanControlTarget } from '@/lib/tenant-data/thread-bindings'
-import { readRunChain, readThreadRunIds } from '@/lib/threads/read'
+import { readThreadRunIds } from '@/lib/threads/read'
 import { ActionFailureError } from '@/lib/action-error'
 import { actAs, requireUser } from '@/lib/acting-user'
 import { auth } from '@/lib/auth'
@@ -20,7 +19,7 @@ import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { requireIssueAccessWithoutBody } from '@/lib/issue-access'
 import type { ThreadQuestionAnswer } from '@/lib/issue-run-conversation'
 import type { ThreadQuestionDeadline } from '@/lib/issue-thread-questions'
-import { canReadThread, isReadOnlyForHuman, type IssueThread } from '@/lib/issue-threads'
+import { canReadThread, type IssueThread } from '@/lib/issue-threads'
 import { executionBotName, runBotId, runBotName, threadNameLines } from '@/lib/run-bot-name'
 import { headers } from '@/lib/server-runtime/headers'
 import type { ThreadChunkCursor } from '@/lib/thread-chunks'
@@ -268,20 +267,6 @@ export async function readableThread(issueId: string | null, runId: string, colu
     .where(and(workThreadRun, eq(agentRuns.id, binding.id), eq(agentRuns.userId, user.id), eq(agentRuns.workspaceId, user[tokenWorkspace]), isNull(agentRuns.issueId))).limit(1)
   if (!row) throw new ActionFailureError('runNotFound')
   return { row, user, issue: null }
-}
-
-export async function requireRunChain(userId: string, runId: string) {
-  const chain = await readRunChain(pool, userId, runId)
-  if (!chain) throw new ActionFailureError('runNotFound')
-  return chain
-}
-
-export async function assertHumanWritableThread(userId: string, row: { id: string; issueId: string | null; kind?: string | null; threadRelation?: string | null }) {
-  if (isReadOnlyForHuman(row)) throw new ActionFailureError('threadCannotContinue')
-  const chain = await requireRunChain(userId, row.id)
-  const target = await readHumanControlTarget(db, userId, chain.latestRunId, chain.rootRunId, row.issueId)
-  if (!target || isReadOnlyForHuman(target)) throw new ActionFailureError('threadCannotContinue')
-  return chain
 }
 
 /** Something a person says in a running thread; the daemon delivers it to the agent. */

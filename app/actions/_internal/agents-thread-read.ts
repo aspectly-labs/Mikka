@@ -23,7 +23,7 @@ import { WorkspaceError } from '@/lib/workspace-error'
 import {
   getWorkspaceReader, linkedThread, readableThread,
   threadColumns, threadCursorColumns, threadIdentityColumns, workThreadRun,
-  requireRunChain, requireThreadMembers, type IssueThreadDetail, type ThreadFullRow,
+  requireThreadMembers, type IssueThreadDetail, type ThreadFullRow,
 } from './agents-auth'
 
 const THREAD_CHANGES_MAX_TEXT = 8 * 1024 * 1024
@@ -131,10 +131,12 @@ async function readPagedThreadMessages(runIds: string[], viewerId: string, owner
   return { messages: all.filter(row => added.has(row.id)), messageUpdates: all.filter(row => !added.has(row.id)) }
 }
 
-export async function readOlderIssueThreadImpl(issueId: string | null, runId: string, before: ThreadHistoryPosition) {
+type ReadHistory = (userId: string, runId: string) => Promise<RunChain>
+
+export async function readOlderIssueThreadImpl(issueId: string | null, runId: string, before: ThreadHistoryPosition, readHistory: ReadHistory) {
   const position = threadHistoryPosition.parse(before)
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
-  const chain = await requireRunChain(row.userId, row.id)
+  const chain = await readHistory(row.userId, row.id)
   const from = chain.attempts.findIndex(attempt => attempt.runId === row.id)
   const runIds = chain.attempts.slice(from).map(attempt => attempt.runId)
   if (!runIds.includes(position.runId)) throw new ActionFailureError('runNotFound')
@@ -253,6 +255,7 @@ async function loadThreadAuxiliaries(args: {
 }
 
 export async function readIssueThreadImpl(
+  readHistory: ReadHistory,
   issueId: string | null,
   runId: string,
   after?: ThreadChunkCursor | ThreadHistoryInput | null,
@@ -265,9 +268,9 @@ export async function readIssueThreadImpl(
   const revisions = await readRevisions([{ kind: 'thread', id: runId }, { kind: 'run', id: runId },
     ...(threadId ? [{ kind: 'thread' as const, id: threadId }] : [])])
   const { row, user, issue } = resuming ? await readableThread(issueId, runId, threadCursorColumns) : await readableThread(issueId, runId, threadColumns)
-  if (row.id !== runId.toLowerCase()) return readIssueThreadImpl(issueId, row.id, after, runId)
+  if (row.id !== runId.toLowerCase()) return readIssueThreadImpl(readHistory, issueId, row.id, after, runId)
   const named = resuming ? row : { ...row, prompt: threadPromptView(row.prompt, row.promptTaskStart, row.promptTaskLength).task }
-  const chain = await requireRunChain(row.userId, row.id)
+  const chain = await readHistory(row.userId, row.id)
   let namedWithRootOrg = named
   if (chain.rootRunId !== row.id) {
     const [rootOrg] = await db.select({ tags: agentRuns.tags, folder: agentRuns.folder })

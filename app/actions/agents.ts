@@ -10,6 +10,7 @@ import type { ActionResult } from '@/lib/action-result'
 import { requestRunStop } from '@/lib/agent-runs'
 import { cacheReadAction } from '@/lib/cache-read-action'
 import { db, pool } from '@/lib/db'
+import { readHumanControlTarget } from '@/lib/tenant-data/thread-bindings'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
 import { agents, agentRuns, users } from '@/lib/db/schema'
 import { issueDeviceToken } from '@/lib/device-link'
@@ -19,14 +20,14 @@ import { runtimeEnv } from '@/lib/env/server'
 import { factoryEventId } from '@/lib/factory/event-id'
 import { withFreshSession } from '@/lib/fresh-session'
 import { issueThreadListText } from '@/lib/issue-thread-list-projection'
-import { ISSUE_THREAD_LIMIT, projectIssueThreads, withRunChain, type IssueThread } from '@/lib/issue-threads'
+import { ISSUE_THREAD_LIMIT, isReadOnlyForHuman, projectIssueThreads, withRunChain, type IssueThread } from '@/lib/issue-threads'
 import { withDevicePresence } from '@/lib/live/presence-read'
-import { listIssueRunChains, readRunChainCheckpoint, readThreadRunIds } from '@/lib/threads/read'
+import { listIssueRunChains, readRunChain, readRunChainCheckpoint, readThreadRunIds } from '@/lib/threads/read'
 import type { ThreadChangesResult } from '@/lib/thread-changes'
 import type { ThreadChunkCursor } from '@/lib/thread-chunks'
 import type { ThreadHistoryInput, ThreadHistoryPosition } from '@/lib/thread-history'
 import {
-  assertHumanWritableThread, getUserId, getWorkspaceReader, linkedThread, requireThreadHumanSession, issueThreadAccess, readAgents, readDevices,
+  getUserId, getWorkspaceReader, linkedThread, requireThreadHumanSession, issueThreadAccess, readAgents, readDevices,
   readableThread, requireThreadMembers, threadColumns, threadIdentityColumns, threadListColumns,
   threadReviewActor, withOwnWorkspaceRun,
   type AgentView, type DeviceView, type IssueThreadDetail,
@@ -36,17 +37,31 @@ import {
   decodeCheckpointDiff, readContextUsage, readIssueThreadImpl, readOlderIssueThreadImpl,
   readThreadIssueImpl, readThreadSummaryImpl, threadQuestions,
 } from './_internal/agents-thread-read'
-import { executeSendIssueThreadMessage, type OriginalSessionQuestion } from './_internal/agents-thread-write'
+import * as writes from './_internal/agents-thread-write'
 import {
   closeThreadReviewSession, getThreadGitHistoryImpl, getThreadGitStatusImpl, getThreadGitTurnDiffImpl,
   getThreadGitTurnsImpl, listThreadGitCheckpointsImpl, listThreadReviewSessionsImpl,
   openThreadBrowserImpl, openThreadTerminalImpl, withOwnerThreadMachine,
 } from './_internal/agents-workspace'
 
+async function requireRunChain(userId: string, runId: string) {
+  const chain = await readRunChain(pool, userId, runId)
+  if (!chain) throw new ActionFailureError('runNotFound')
+  return chain
+}
+
+async function assertHumanWritableThread(userId: string, row: { id: string; issueId: string | null; kind?: string | null; threadRelation?: string | null }) {
+  if (isReadOnlyForHuman(row)) throw new ActionFailureError('threadCannotContinue')
+  const chain = await requireRunChain(userId, row.id)
+  const target = await readHumanControlTarget(db, userId, chain.latestRunId, chain.rootRunId, row.issueId)
+  if (!target || isReadOnlyForHuman(target)) throw new ActionFailureError('threadCannotContinue')
+  return chain
+}
+
 async function originalSessionRetry(userId: string, runId: string, issueId: string) {
   const requestId = factoryEventId('question-owner-retry', runId)
   const eventId = factoryEventId('question-recover', requestId)
-  const { rows: [question] } = await pool.query<OriginalSessionQuestion>(`SELECT q.id AS "questionId",q.revision AS "questionRevision",
+  const { rows: [question] } = await pool.query<writes.OriginalSessionQuestion>(`SELECT q.id AS "questionId",q.revision AS "questionRevision",
     q.status AS "questionStatus",q."continuationRunId",q."originRunId",q."originSessionId",t."botId",t.status AS "taskStatus",r.status AS "runStatus",
     jsonb_build_object('taskId',t.id,'issueId',t."issueId",'attemptId',t."attemptId",'candidateId',t."candidateId",'revision',t.revision) AS binding,
     e.request AS "recoveryRequest"
@@ -172,9 +187,9 @@ export async function getIssueThreadContext(issueId: string | null, runId: strin
     return readContextUsage(runIds, row.id, latestRunId)
   })
 }
-export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition) { return withDatabaseOperation('/actions/threads/history', () => readOlderIssueThreadImpl(issueId, runId, before)) }
+export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition) { return withDatabaseOperation('/actions/threads/history', () => readOlderIssueThreadImpl(issueId, runId, before, requireRunChain)) }
 export async function getIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null): Promise<IssueThreadDetail> {
-  return withDatabaseOperation('/actions/threads/detail', () => readIssueThreadImpl(issueId, runId, after))
+  return withDatabaseOperation('/actions/threads/detail', () => readIssueThreadImpl(requireRunChain, issueId, runId, after))
 }
 export async function getThreadInstructions(issueId: string | null, runId: string): Promise<string> {
   return withDatabaseOperation('/actions/threads/instructions', async () => {
@@ -202,8 +217,17 @@ export async function getThreadTurnChanges(issueId: string | null, runId: string
   })
 }
 
+// Keep the legacy history lookup here until the thread ownership cutover.
+export const btwIssueThreadMessage = writes.executeBtwThreadMessage.bind(null, assertHumanWritableThread)
+export const compactThread = writes.executeCompactThread.bind(null, assertHumanWritableThread)
+export const setThreadCodexPlan = writes.executeSetThreadCodexPlan.bind(null, assertHumanWritableThread)
+export const pauseThreadGoal = writes.executePauseThreadGoal.bind(null, assertHumanWritableThread)
+export const resumeThreadGoal = writes.executeResumeThreadGoal.bind(null, assertHumanWritableThread)
+export const clearThreadGoal = writes.executeClearThreadGoal.bind(null, assertHumanWritableThread)
+export const createThreadReplyVersion = writes.executeCreateThreadReplyVersion.bind(null, assertHumanWritableThread)
+
 async function sendIssueThreadMessage(input: SendIssueThreadMessageInput): Promise<SendIssueThreadMessageResult> {
-  return executeSendIssueThreadMessage({ readOriginalSessionRetry: originalSessionRetry, refuseUnavailableReferences }, input)
+  return writes.executeSendIssueThreadMessage({ assertWritable: assertHumanWritableThread, readOriginalSessionRetry: originalSessionRetry, refuseUnavailableReferences }, input)
 }
 export async function getThreadContextStats(input: { issueId: string | null; runId: string }) {
   const owned = await readOwnerChainRunIds(input.issueId, input.runId)

@@ -1,7 +1,7 @@
 import 'server-only'
 import * as account from '@/app/actions/account'
 import * as agents from '@/app/actions/agents'
-import * as threadWrites from '@/app/actions/_internal/agents-thread-write'
+import { changeQueuedThreadReply } from '@/app/actions/_internal/agents-thread-write'
 import * as threadWorkspace from '@/app/actions/_internal/agents-workspace'
 import * as appPolicy from '@/app/actions/app-policy'
 import * as artifacts from '@/app/actions/artifacts'
@@ -52,7 +52,7 @@ import * as workspace from '@/app/actions/workspace'
 import * as workspaceSecrets from '@/app/actions/workspace-secrets'
 import * as workspaceSettings from '@/app/actions/workspace-settings'
 
-import * as taskComments from '@/lib/task-comments/store'
+import { deleteTaskComment, editTaskComment, getTaskCommentState, setTaskCommentReaction } from '@/lib/task-comments/store'
 import { desktopAccounts, desktopBootstrap, desktopSession, desktopWorkspaceLink } from './bootstrap'
 import type { DesktopActions } from './handler'
 import { desktopActionOutputSchemas } from './output-schemas'
@@ -69,7 +69,7 @@ type Implementations = {
 // Check coverage at compile time, including methods whose wire names differ from the implementation.
 const modules: Record<string, Record<string, Handler>> = {
   account,
-  agents: { ...agents, ...threadWrites, ...threadWorkspace },
+  agents: { ...agents, ...threadWorkspace, changeQueuedThreadReply },
   'app-policy': appPolicy,
   artifacts,
   'audit-log': auditLog,
@@ -123,7 +123,7 @@ const modules: Record<string, Record<string, Handler>> = {
   'review-settings': reviewSettings,
   settings: { ...settings, getInstructionPreview: instructions.getInstructionPreview },
   'settings-activity': settingsActivity,
-  'task-comments': taskComments,
+  'task-comments': { deleteTaskComment, editTaskComment, getTaskCommentState, setTaskCommentReaction },
   'task-domain': taskDomain,
   'task-list': taskList,
   'task-runs': taskRuns,

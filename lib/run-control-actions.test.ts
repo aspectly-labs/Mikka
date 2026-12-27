@@ -150,7 +150,6 @@ async function runChainQuery(sql: string, params: unknown[]) {
   throw new Error('Unexpected run-chain SQL shape')
 }
 let actions: typeof import('../app/actions/agents')
-let threadWrites: typeof import('../app/actions/_internal/agents-thread-write')
 const scheduledAfter = captureFixtureLiveEffects()
 before(async () => {
   // The receipt store has its own PostgreSQL coverage. This fixture models run controls.
@@ -343,7 +342,6 @@ before(async () => {
     return {continuationRunId:'owner-recovery-run'};
   }}})}});
   actions = await import('../app/actions/agents')
-  threadWrites = await import('../app/actions/_internal/agents-thread-write')
 })
 const rejected = (code: string) => (error: unknown) => error instanceof ActionFailureError && error.code === code
 
@@ -677,8 +675,8 @@ test('independent checks and subagents are strictly read-only for humans regardl
     assert.equal(working.thread.retryAvailable, false)
     assert.deepEqual(current.controlReads, [[runId, runId, 'owner', issueId]])
     assert.deepEqual(await actions.sendIssueThreadReply({ issueId, runId, text: 'Steer check' }), { error: 'threadCannotContinue', params: undefined })
-    await assert.rejects(threadWrites.btwIssueThreadMessage({ issueId, runId, text: 'Side note' }), rejected('threadCannotContinue'))
-    await assert.rejects(threadWrites.compactThread({ issueId, runId }), rejected('threadCannotContinue'))
+    await assert.rejects(actions.btwIssueThreadMessage({ issueId, runId, text: 'Side note' }), rejected('threadCannotContinue'))
+    await assert.rejects(actions.compactThread({ issueId, runId }), rejected('threadCannotContinue'))
 
     // Subagent run: exposes threadRelation='subagent', strictly read-only for humans.
     current = fixture(); viewer = 'owner'; current.run.status = 'running'; current.run.threadRelation = 'subagent'
@@ -687,8 +685,8 @@ test('independent checks and subagents are strictly read-only for humans regardl
     assert.equal(subagent.thread.replyAvailable, false)
     assert.equal(subagent.thread.retryAvailable, false)
     assert.deepEqual(await actions.sendIssueThreadReply({ issueId, runId, text: 'Hello subagent' }), { error: 'threadCannotContinue', params: undefined })
-    await assert.rejects(threadWrites.btwIssueThreadMessage({ issueId, runId, text: 'Side note' }), rejected('threadCannotContinue'))
-    await assert.rejects(threadWrites.compactThread({ issueId, runId }), rejected('threadCannotContinue'))
+    await assert.rejects(actions.btwIssueThreadMessage({ issueId, runId, text: 'Side note' }), rejected('threadCannotContinue'))
+    await assert.rejects(actions.compactThread({ issueId, runId }), rejected('threadCannotContinue'))
   } finally {
     if (routing === undefined) delete process.env.MIKKA_FACTORY_ROUTING_ENABLED; else process.env.MIKKA_FACTORY_ROUTING_ENABLED = routing
     if (lifecycle === undefined) delete process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED; else process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = lifecycle
