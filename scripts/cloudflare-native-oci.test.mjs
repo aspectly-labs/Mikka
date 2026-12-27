@@ -158,13 +158,11 @@ test('prepared image evidence and registry digest remain bound to this build', (
 test('private child output never reaches public logs while stage and failure metadata remain', () => {
   const privateCode = 'export const PrivateFixtureWidget = "fixture-sensitive-value"'
   const module = new URL('./cloudflare-native-oci.mjs', import.meta.url).href
-  const child = `process.stdout.write(${JSON.stringify(privateCode)}); process.stderr.write(${JSON.stringify(privateCode)}); process.exit(23)`
+  const diagnostic = `MIKKA_FRONTEND_FAILURE=PARSE_ERROR\n${privateCode}`
+  const child = `process.stdout.write(${JSON.stringify(privateCode)}); process.stderr.write(${JSON.stringify(diagnostic)}); process.exit(23)`
   const harness = `import { command } from ${JSON.stringify(module)};
-    try { command(process.execPath, ['-e', ${JSON.stringify(child)}], { stage: 'PRIVATE_FIXTURE', stdio: 'inherit' }) } catch {}
-    try { command('/nonexistent/mikka-fixture-command', [], { stage: 'MISSING_FIXTURE' }) } catch {}
-    try { command(process.execPath, ['apps/frontend/scripts/build.mjs', 'web'], {
-      stage: 'FRONTEND', env: { ...process.env, MIKKA_UI_OVERLAY_DIR: 'fixture-sensitive-value', MIKKA_UI_OVERLAY_SHA: '' }
-    }) } catch {}`
+    try { command(process.execPath, ['-e', ${JSON.stringify(child)}], { stage: 'FRONTEND', stdio: 'inherit' }) } catch {}
+    try { command('/nonexistent/mikka-fixture-command', [], { stage: 'MISSING_FIXTURE' }) } catch {}`
   const result = spawnSync(process.execPath, ['--input-type=module', '-e', harness], { encoding: 'utf8' })
   assert.equal(result.status, 0)
   const output = result.stdout + result.stderr
@@ -173,9 +171,8 @@ test('private child output never reaches public logs while stage and failure met
   const events = output.trim().split(/\r?\n/).map(line => JSON.parse(line.slice('MIKKA_CF_OCI_STAGE='.length)))
   const failures = events.filter(event => event.status === 'failed')
   assert.deepEqual(failures.map(({ stage, exit, code }) => [stage, exit, code]), [
-    ['PRIVATE_FIXTURE', 23, null],
+    ['FRONTEND', 23, 'PARSE_ERROR'],
     ['MISSING_FIXTURE', null, 'ENOENT'],
-    ['FRONTEND', 1, 'UI_CONFIGURATION'],
   ])
 })
 
