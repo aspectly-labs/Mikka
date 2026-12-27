@@ -284,7 +284,6 @@ const functions = {
   'model-api-keys.detectProtocol': m.modelApiKeys.detectProtocol,
   'model-api-keys.updateApiKey': m.modelApiKeys.updateApiKey,
   'model-api-keys.deleteApiKey': m.modelApiKeys.deleteApiKey,
-  'model-api-keys.updateApiKeyShare': m.modelApiKeys.updateApiKeyShare,
   'model-api-keys.updateApiKeyFeatures': m.modelApiKeys.updateApiKeyFeatures,
   'enabled-models.getEnabledModels': m.enabledModels.getEnabledModels,
   'enabled-models.setModelEnabled': m.enabledModels.setModelEnabled,

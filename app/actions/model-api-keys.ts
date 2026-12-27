@@ -50,16 +50,14 @@ export async function getApiKeys(workspaceId?: string): Promise<SettingsActionRe
 }
 
 /**
- * 添加连接. `share: true` is the hosted page's 添加工作区连接 (one-release name):
- * it adds a key owned by the workspace, by one of its admins. It never shares a
- * person's key.
+ * `share: true` lets a team admin add a workspace-owned key. A personal key keeps its owner.
  */
-async function createApiKeyBody(input: unknown, workspaceId?: string, options?: { share?: boolean }): Promise<SettingsActionResult<ApiKeyView>> {
-  return settingsWorkspaceAction(async () => {
+export async function createApiKey(input: unknown, workspaceId?: string, options?: { share?: boolean }): Promise<SettingsActionResult<ApiKeyView>> {
+  return withFreshSession(() => settingsWorkspaceAction(async () => {
     const current = await actor(workspaceId)
     if (options?.share) return addApiKey(pool, workspaceOwner(current), input, { addedBy: current.userId })
     return addApiKey(pool, current.userId, input)
-  })
+  }))
 }
 
 function mutateApiKeysPage(workspaceId: string | undefined, mutate: (current: Actor) => Promise<unknown>): Promise<SettingsActionResult<ApiKeysPage>> {
@@ -70,20 +68,20 @@ function mutateApiKeysPage(workspaceId: string | undefined, mutate: (current: Ac
   })
 }
 
-async function updateApiKeyBody(id: string, input: unknown, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return mutateApiKeysPage(workspaceId, async current => updateStoredApiKey(pool, await ownerForKey(current, id), id, input))
+export async function updateApiKey(id: string, input: unknown, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
+  return withFreshSession(() => mutateApiKeysPage(workspaceId, async current => updateStoredApiKey(pool, await ownerForKey(current, id), id, input)))
 }
 
-async function deleteApiKeyBody(id: string, workspaceId?: string): Promise<SettingsActionResult<{ removed: boolean }>> {
-  return settingsWorkspaceAction(async () => {
+export async function deleteApiKey(id: string, workspaceId?: string): Promise<SettingsActionResult<{ removed: boolean }>> {
+  return withFreshSession(() => settingsWorkspaceAction(async () => {
     const current = await actor(workspaceId)
     return removeApiKey(pool, await ownerForKey(current, id), id)
-  })
+  }))
 }
 
 /** 重新获取模型 for one key; the page's list comes back with the result or the reason. */
-async function refetchApiKeyModelsBody(id: string, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return mutateApiKeysPage(workspaceId, async current => refreshApiKeyModels(pool, await ownerForKey(current, id), id))
+export async function refetchApiKeyModels(id: string, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
+  return withFreshSession(() => mutateApiKeysPage(workspaceId, async current => refreshApiKeyModels(pool, await ownerForKey(current, id), id)))
 }
 
 /** Refreshes OpenAI Trusted Access for Cyber (Daybreak) grants for one of the person's own API keys (#3315). */
@@ -96,19 +94,6 @@ export async function refreshApiKeyDaybreakAction(id: string, workspaceId?: stri
   })
 }
 
-/**
- * Retired (decision 2026-11-27-1740): a person's key cannot move into a
- * workspace, nor a workspace's key to a person. Kept one release for the hosted
- * page's 移到工作区连接 / 移到你的连接 menu; it answers the conflict code
- * `apiKeySharingRetired` after the usual session checks and changes nothing.
- */
-async function updateApiKeyShareBody(_input: { id: string; shared: boolean }, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return settingsWorkspaceAction(async () => {
-    await actor(workspaceId)
-    throw new WorkspaceError('apiKeySharingRetired')
-  })
-}
-
 export async function updateApiKeyAfterQuota(on: boolean, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
   return mutateApiKeysPage(workspaceId, current => setApiKeyAfterQuota(pool, current.userId, on))
 }
@@ -118,31 +103,21 @@ export async function updateApiKeyWebSearch(on: boolean, workspaceId?: string): 
 }
 
 /** Turns off request features a custom provider rejects (decision 2026-11-15-2000). Owner only (a workspace key's admins). */
-async function updateApiKeyFeaturesBody(id: string, features: import('@/lib/model-gateway/features').GatewayFeatures, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
-  return mutateApiKeysPage(workspaceId, async current => setApiKeyFeatures(pool, await ownerForKey(current, id), id, features))
+export async function updateApiKeyFeatures(id: string, features: import('@/lib/model-gateway/features').GatewayFeatures, workspaceId?: string): Promise<SettingsActionResult<ApiKeysPage>> {
+  return withFreshSession(() => mutateApiKeysPage(workspaceId, async current => setApiKeyFeatures(pool, await ownerForKey(current, id), id, features)))
 }
 
 /** These read-only probes never persist the credential. */
-async function testApiKeyBody(input: unknown, workspaceId?: string) {
-  return settingsWorkspaceAction(async () => {
+export async function testApiKey(input: unknown, workspaceId?: string) {
+  return withFreshSession(() => settingsWorkspaceAction(async () => {
     await actor(workspaceId)
     return testApiKeyConnection(input)
-  })
+  }))
 }
 
-async function detectProtocolBody(input: unknown, workspaceId?: string) {
-  return settingsWorkspaceAction(async () => {
+export async function detectProtocol(input: unknown, workspaceId?: string) {
+  return withFreshSession(() => settingsWorkspaceAction(async () => {
     await actor(workspaceId)
     return detectApiKeyProtocol(input)
-  })
+  }))
 }
-
-// Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
-export async function createApiKey(...args: Parameters<typeof createApiKeyBody>) { return withFreshSession(() => createApiKeyBody(...args)) }
-export async function testApiKey(...args: Parameters<typeof testApiKeyBody>) { return withFreshSession(() => testApiKeyBody(...args)) }
-export async function detectProtocol(...args: Parameters<typeof detectProtocolBody>) { return withFreshSession(() => detectProtocolBody(...args)) }
-export async function updateApiKey(...args: Parameters<typeof updateApiKeyBody>) { return withFreshSession(() => updateApiKeyBody(...args)) }
-export async function deleteApiKey(...args: Parameters<typeof deleteApiKeyBody>) { return withFreshSession(() => deleteApiKeyBody(...args)) }
-export async function updateApiKeyShare(...args: Parameters<typeof updateApiKeyShareBody>) { return withFreshSession(() => updateApiKeyShareBody(...args)) }
-export async function refetchApiKeyModels(...args: Parameters<typeof refetchApiKeyModelsBody>) { return withFreshSession(() => refetchApiKeyModelsBody(...args)) }
-export async function updateApiKeyFeatures(...args: Parameters<typeof updateApiKeyFeaturesBody>) { return withFreshSession(() => updateApiKeyFeaturesBody(...args)) }

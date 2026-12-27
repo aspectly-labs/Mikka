@@ -41,18 +41,18 @@ export async function getCreditBilling(workspaceId?: string): Promise<ActionResu
 }
 
 /** Customer Portal: payment method, plan changes, cancel, invoices. `returnUrl` is this settings page. */
-async function openBillingPortalBody(returnUrl: string, workspaceId?: string): Promise<ActionResult<{ url: string }>> {
-  return withBillingActor(workspaceId, actor => billingPortalUrl(actor.userId, actor.workspaceId, returnUrl))
+export async function openBillingPortal(returnUrl: string, workspaceId?: string): Promise<ActionResult<{ url: string }>> {
+  return withFreshSession(() => withBillingActor(workspaceId, actor => billingPortalUrl(actor.userId, actor.workspaceId, returnUrl)))
 }
 
 /** Stripe Checkout for a configured capacity plan (Pro, Team, or Enterprise). */
-async function startPlanCheckoutBody(returnUrl: string, workspaceId?: string, priceId?: string): Promise<ActionResult<{ url: string }>> {
-  return withBillingActor(workspaceId, actor => planCheckoutUrl(actor.userId, actor.workspaceId, returnUrl, undefined, undefined, priceId))
+export async function startPlanCheckout(returnUrl: string, workspaceId?: string, priceId?: string): Promise<ActionResult<{ url: string }>> {
+  return withFreshSession(() => withBillingActor(workspaceId, actor => planCheckoutUrl(actor.userId, actor.workspaceId, returnUrl, undefined, undefined, priceId)))
 }
 
 /** One-time points purchase. Amount is USD: 10, 25 or 50. */
-async function startPointsPurchaseBody(workspaceId: string, amount: number): Promise<ActionResult<{ url: string }>> {
-  return withBillingActor(workspaceId, async actor => pointsPurchaseUrl(actor.userId, actor.workspaceId, amount, await getLocale()))
+export async function startPointsPurchase(workspaceId: string, amount: number): Promise<ActionResult<{ url: string }>> {
+  return withFreshSession(() => withBillingActor(workspaceId, async actor => pointsPurchaseUrl(actor.userId, actor.workspaceId, amount, await getLocale())))
 }
 
 /**
@@ -60,13 +60,13 @@ async function startPointsPurchaseBody(workspaceId: string, amount: number): Pro
  * 2026-11-02-1450): an embedded Checkout for a dialog there, or a hosted one
  * that comes back to that chat. Amount is USD: 10, 25 or 50.
  */
-async function startChatPointsPurchaseBody(amount: number, botId: string | null): Promise<ActionResult<{ url: string } | { clientSecret: string }>> {
-  return withBillingActor(undefined, async actor => pointsPurchase(actor.userId, actor.workspaceId, amount, await getLocale(), { chat: { botId }, hosted: Boolean(currentDesktopSession()) }))
+export async function startChatPointsPurchase(amount: number, botId: string | null): Promise<ActionResult<{ url: string } | { clientSecret: string }>> {
+  return withFreshSession(() => withBillingActor(undefined, async actor => pointsPurchase(actor.userId, actor.workspaceId, amount, await getLocale(), { chat: { botId }, hosted: Boolean(currentDesktopSession()) })))
 }
 
 /** Stripe hosts card verification and returns to this workspace's billing settings. */
-async function startCardVerificationBody(workspaceId?: string) {
-  return withBillingActor(workspaceId, async actor => (await import('@/lib/abuse/card')).createCardSetup(actor.userId, actor.workspaceId, undefined, await getLocale()))
+export async function startCardVerification(workspaceId?: string) {
+  return withFreshSession(() => withBillingActor(workspaceId, async actor => (await import('@/lib/abuse/card')).createCardSetup(actor.userId, actor.workspaceId, undefined, await getLocale())))
 }
 
 export async function cardVerificationStatus(workspaceId?: string) {
@@ -110,10 +110,5 @@ async function saveOveragePolicyActionBody(
 }
 
 // Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
-export async function openBillingPortal(...args: Parameters<typeof openBillingPortalBody>) { return withFreshSession(() => openBillingPortalBody(...args)) }
-export async function startPlanCheckout(...args: Parameters<typeof startPlanCheckoutBody>) { return withFreshSession(() => startPlanCheckoutBody(...args)) }
-export async function startPointsPurchase(...args: Parameters<typeof startPointsPurchaseBody>) { return withFreshSession(() => startPointsPurchaseBody(...args)) }
-export async function startChatPointsPurchase(...args: Parameters<typeof startChatPointsPurchaseBody>) { return withFreshSession(() => startChatPointsPurchaseBody(...args)) }
-export async function startCardVerification(...args: Parameters<typeof startCardVerificationBody>) { return withFreshSession(() => startCardVerificationBody(...args)) }
 export async function saveAutoRechargePolicy(...args: Parameters<typeof saveAutoRechargePolicyActionBody>) { return withFreshSession(() => saveAutoRechargePolicyActionBody(...args)) }
 export async function saveOveragePolicy(...args: Parameters<typeof saveOveragePolicyActionBody>) { return withFreshSession(() => saveOveragePolicyActionBody(...args)) }

@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 361,
+  "unfrozenCount": 360,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -293,7 +293,6 @@
     "model-api-keys.updateApiKey",
     "model-api-keys.updateApiKeyAfterQuota",
     "model-api-keys.updateApiKeyFeatures",
-    "model-api-keys.updateApiKeyShare",
     "model-api-keys.updateApiKeyWebSearch",
     "model-order.changeModelOrder",
     "model-order.checkModelOrderQuota",
