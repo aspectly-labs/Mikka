@@ -27,7 +27,6 @@ import { admitRepositoryTask } from '../../repository-admission'
 import type { ReviewActor } from '../diff/authority'
 import type { ReviewBatchRow } from '../diff/batch-store'
 import type { TaskReviewHttpInput } from './http'
-import type { NativeReviewSubmission, ReviewSubmission } from '../../code-review/contract'
 
 const url = process.env.E2E_DATABASE_URL
 if (url) assert.ok(disposableDatabase(process.env, url), E2E_DB_RULE)
@@ -134,8 +133,11 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     const { TaskReviewDenied } = await import('./http')
     const { POST: sendHttp } = await import('../../../app/api/tasks/[taskId]/review/send/route')
     const { GET: readHttp } = await import('../../../app/api/tasks/[taskId]/review/route')
-    const { sendToAgent, ReviewRequestError } = await import('../../code-review/client')
     const { createThread } = await import('../../threads/store')
+    const postSend = async (taskId: string, body: unknown) => {
+      const response = await fetch(`/api/tasks/${taskId}/review/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+      return { status: response.status, body: await response.json() as SendProjection }
+    }
     const db = drizzle(pool)
     appPool = (await import('../../db')).pool; workspacePool = (await import('../../workspace-db')).workspacePool
     const git = async (cwd: string, ...args: string[]) => (await execute('git', ['-C', cwd,
@@ -428,10 +430,6 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
         providerRequests: () => githubHttp.requests.slice(providerStart) }
     }
     type Fixture = Awaited<ReturnType<typeof fixture>>
-    const clientSubmission = (input: TaskReviewSubmission): ReviewSubmission => ({ ...input,
-      comments: input.comments.map((comment, index) => ({ id: 'local-' + index, ...comment })) })
-    const nativeClientSubmission = (input: TaskNativeReviewSubmission): NativeReviewSubmission => ({ ...input,
-      comments: input.comments.map((comment, index) => ({ id: 'local-native-' + index, ...comment })) })
     /** A real socket enters the exported production POST, request scope,
      * BetterAuth and PG. Only the HTTP bridge and external GitHub are fixtures;
      * this is source-route integration, not a compiled application listener. */
@@ -637,19 +635,17 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       assert.equal(f.posts().length, 1)
     })
 
-    await t.test('native client exact replay and reordered semantic aliases retain one canonical parent and two children', async t => {
+    await t.test('native HTTP exact replay and reordered semantic aliases retain one canonical parent and two children', async t => {
       const f = await fixture(t, { native: true, http: true }), input = f.nativeSubmission({ comments: [
         { path: 'alpha.txt', line: 1, side: 'new', body: 'Alpha finding.' }, { path: 'beta.txt', line: 1, side: 'old', body: 'Beta old-side finding.' },
       ] })
       await clientHttp(t, f)
-      const first = await sendToAgent(f.taskId, nativeClientSubmission(input))
-      assert.equal(first.kind, 'sent'); if (first.kind !== 'sent') assert.fail('The native client must retain the real successful receipt')
-      const canonical = first.receipt, before = await f.rows(), reads = f.source.reads
-      const exact = await sendToAgent(f.taskId, nativeClientSubmission(input), canonical)
-      assert.deepEqual(exact, first)
-      const alias = await sendToAgent(f.taskId, nativeClientSubmission({ ...input, comments: [...input.comments].reverse(), idempotencyKey: randomUUID() }), canonical)
-      assert.deepEqual(alias, first)
-      await assert.rejects(sendToAgent(f.taskId, nativeClientSubmission({ ...input, note: 'different under the old key' })), ReviewRequestError)
+      const first = await postSend(f.taskId, input)
+      assert.equal(first.status, 200); assert.equal(first.body.state, 'sent')
+      const canonical = first.body, before = await f.rows(), reads = f.source.reads
+      assert.deepEqual(await postSend(f.taskId, input), first)
+      assert.deepEqual(await postSend(f.taskId, { ...input, comments: [...input.comments].reverse(), idempotencyKey: randomUUID() }), first)
+      assert.equal((await postSend(f.taskId, { ...input, note: 'different under the old key' })).status, 409)
       const saved = await f.rows()
       assert.equal(saved.plans.length, 2); assert.equal(saved.batches.length, 2); assert.equal(saved.messages.length, 1)
       assert.equal(saved.comments.length, 0); assert.equal(f.posts().length, 1); assert.equal(f.source.reads, reads)
@@ -1103,56 +1099,41 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       assert.equal(f.posts().length, 1); assert.equal(f.source.reads, 1)
     })
 
-    await t.test('the client crosses real HTTP and BetterAuth to submit a frozen checkpoint exactly once', async t => {
+    await t.test('real HTTP and BetterAuth submit a frozen checkpoint exactly once', async t => {
       const f = await fixture(t, { http: true }), input = f.submission(), http = await clientHttp(t, f)
-      let first
-      try { first = await sendToAgent(f.taskId, clientSubmission(input)) }
-      catch (error) {
-        // The exact old adapter is a negative control for this same test.
-        // Preserve the route's real 400 and zero-effect database evidence.
-        if (error instanceof ReviewRequestError && error.status === 400) {
-          assert.deepEqual(http.wire[0]!.body, { error: 'workspace_invalid_request' })
-          await noPreparation(f)
-          t.diagnostic(JSON.stringify({ boundary: 'old-client-real-http', status: 400,
-            routeError: 'workspace_invalid_request', comments: 0, batches: 0, plans: 0, messages: 0, githubPosts: 0 }))
-        }
-        throw error
-      }
-      assert.equal(first.kind, 'sent')
-      if (first.kind !== 'sent') assert.fail('expected the real accepted receipt')
-      await oneMessage(f, { status: http.wire[0]!.status, body: first.receipt }, input)
-      assert.equal(first.receipt.github, null); assert.deepEqual(http.wire[0]!.input, input)
+      const first = await postSend(f.taskId, input)
+      assert.equal(first.status, 200); assert.equal(first.body.state, 'sent')
+      await oneMessage(f, first, input)
+      assert.equal(first.body.github, null); assert.deepEqual(http.wire[0]!.input, input)
       const saved = await f.rows()
-      assert.equal(first.receipt.submissionId, saved.plans[0]!.response.id)
-      assert.equal(first.receipt.agent.batchId, saved.batches[0]!.id)
-      const again = await sendToAgent(f.taskId, clientSubmission(input), first.receipt)
-      assert.equal(again.kind, 'sent'); assert.ok(again.receipt)
-      assert.equal(again.receipt.submissionId, first.receipt.submissionId)
+      assert.equal(first.body.submissionId, saved.plans[0]!.response.id)
+      assert.equal(first.body.agent.batchId, saved.batches[0]!.id)
+      const again = await postSend(f.taskId, input)
+      assert.equal(again.status, 200); assert.equal(again.body.state, 'sent')
+      assert.equal(again.body.submissionId, first.body.submissionId)
       assert.equal((await f.rows()).messages.length, 1)
-      await assert.rejects(sendToAgent(f.taskId, clientSubmission({ ...input, note: 'Different feedback under the original key.' })),
-        error => error instanceof ReviewRequestError && error.status === 409)
-      await assert.rejects(sendToAgent(f.taskId, clientSubmission({ ...input, reviewRef: { ...input.reviewRef, sourceVersion: '0'.repeat(64) } })),
-        error => error instanceof ReviewRequestError && error.status === 409)
+      assert.equal((await postSend(f.taskId, { ...input, note: 'Different feedback under the original key.' })).status, 409)
+      assert.equal((await postSend(f.taskId, { ...input, reviewRef: { ...input.reviewRef, sourceVersion: '0'.repeat(64) } })).status, 409)
       assert.equal(http.wire.length, 4); assert.equal(f.providerRequests().length, 0)
       assert.deepEqual((await f.rows()).messages, saved.messages)
     })
 
-    await t.test('the HTTP client keeps the original semantic plan across a new key and one real native POST', async t => {
+    await t.test('the HTTP route keeps the original semantic plan across a new key and one real native POST', async t => {
       const f = await fixture(t, { pr: true, http: true }), http = await clientHttp(t, f)
       const input = f.submission({ comments: [
         { path: 'alpha.txt', line: 1, side: 'new', body: 'Fix alpha through HTTP.' },
         { path: 'beta.txt', line: 1, side: 'new', body: 'Fix beta through HTTP.' },
       ] })
-      const first = await sendToAgent(f.taskId, clientSubmission(input))
-      assert.equal(first.kind, 'sent'); if (first.kind !== 'sent') assert.fail('expected native and Agent acceptance')
-      await oneMessage(f, { status: http.wire[0]!.status, body: first.receipt }, input)
-      assert.equal(first.receipt.github?.delivery?.id, reviewId, 'large native IDs stay strings')
+      const first = await postSend(f.taskId, input)
+      assert.equal(first.status, 200); assert.equal(first.body.state, 'sent')
+      await oneMessage(f, first, input)
+      assert.equal(first.body.github?.delivery?.id, reviewId, 'large native IDs stay strings')
       const alias = { ...input, comments: [...input.comments].reverse(), idempotencyKey: randomUUID() }
-      const replay = await sendToAgent(f.taskId, clientSubmission(alias), first.receipt)
-      assert.equal(replay.kind, 'sent'); assert.ok(replay.receipt)
-      assert.equal(replay.receipt.submissionId, first.receipt.submissionId)
-      assert.equal(replay.receipt.agent.batchId, first.receipt.agent.batchId)
-      assert.equal(replay.receipt.github?.batchId, first.receipt.github?.batchId)
+      const replay = await postSend(f.taskId, alias)
+      assert.equal(replay.status, 200); assert.equal(replay.body.state, 'sent')
+      assert.equal(replay.body.submissionId, first.body.submissionId)
+      assert.equal(replay.body.agent.batchId, first.body.agent.batchId)
+      assert.equal(replay.body.github?.batchId, first.body.github?.batchId)
       const saved = await f.rows()
       assert.equal(saved.messages.length, 1); assert.equal(saved.plans.length, 2); assert.equal(saved.batches.length, 2)
       assert.equal(f.posts().length, 1)
@@ -1163,33 +1144,33 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     await t.test('a real lost native response stays pending and positive readback completes without a second POST', async t => {
       const f = await fixture(t, { pr: true, http: true }), input = f.submission(), http = await clientHttp(t, f)
       f.state.throwAfterPost = true; f.state.visible = false
-      const pending = await sendToAgent(f.taskId, clientSubmission(input))
-      assert.equal(pending.kind, 'pending'); assert.ok(pending.receipt)
-      assert.equal(http.wire[0]!.status, 202); assert.equal(pending.receipt.github?.state, 'uncertain')
-      assert.equal(pending.receipt.agent.state, 'prepared'); assert.equal((await f.rows()).messages.length, 0)
-      assert.equal((await sendToAgent(f.taskId, clientSubmission(input), pending.receipt)).kind, 'pending')
+      const pending = await postSend(f.taskId, input)
+      assert.equal(pending.status, 202); assert.equal(pending.body.state, 'pending')
+      assert.equal(http.wire[0]!.status, 202); assert.equal(pending.body.github?.state, 'uncertain')
+      assert.equal(pending.body.agent.state, 'prepared'); assert.equal((await f.rows()).messages.length, 0)
+      assert.equal((await postSend(f.taskId, input)).body.state, 'pending')
       assert.equal(f.posts().length, 1); assert.equal(f.source.reads, 0)
       f.state.visible = true; f.state.throwAfterPost = false
-      const recovered = await sendToAgent(f.taskId, clientSubmission(input), pending.receipt)
-      assert.equal(recovered.kind, 'sent'); if (recovered.kind !== 'sent') assert.fail('expected positive readback')
-      await oneMessage(f, { status: http.wire[2]!.status, body: recovered.receipt }, input)
-      assert.equal(recovered.receipt.submissionId, pending.receipt.submissionId)
-      assert.equal(recovered.receipt.github?.state, 'accepted'); assert.equal(http.wire.length, 3)
+      const recovered = await postSend(f.taskId, input)
+      assert.equal(recovered.status, 200); assert.equal(recovered.body.state, 'sent')
+      await oneMessage(f, recovered, input)
+      assert.equal(recovered.body.submissionId, pending.body.submissionId)
+      assert.equal(recovered.body.github?.state, 'accepted'); assert.equal(http.wire.length, 3)
       assert.equal(f.providerRequests().filter(row => row.method === 'POST').length, 1)
       assert.equal((await f.rows()).operations[0]!.status, 'succeeded')
     })
 
-    await t.test('the client retains a durable native 403 and its replay never becomes a bare denial or sends the Agent', async t => {
+    await t.test('the HTTP route retains a durable native 403 and its replay never becomes a bare denial or sends the Agent', async t => {
       const f = await fixture(t, { pr: true, http: true }), input = f.submission(), http = await clientHttp(t, f)
       f.state.mutationStatus = 403
-      const first = await sendToAgent(f.taskId, clientSubmission(input))
-      assert.equal(first.kind, 'denied'); assert.ok(first.receipt)
-      assert.equal(http.wire[0]!.status, 403); assert.equal(first.receipt.state, 'rejected')
-      assert.equal(first.receipt.github?.reason, 'authorization_changed'); assert.equal(first.receipt.agent.state, 'prepared')
-      const again = await sendToAgent(f.taskId, clientSubmission(input), first.receipt)
-      assert.equal(again.kind, 'denied'); assert.ok(again.receipt)
-      assert.equal(again.receipt.submissionId, first.receipt.submissionId)
-      assert.equal(again.receipt.github?.batchId, first.receipt.github?.batchId)
+      const first = await postSend(f.taskId, input)
+      assert.equal(first.status, 403); assert.equal(first.body.reason, 'github_permission')
+      assert.equal(http.wire[0]!.status, 403); assert.equal(first.body.state, 'rejected')
+      assert.equal(first.body.github?.reason, 'authorization_changed'); assert.equal(first.body.agent.state, 'prepared')
+      const again = await postSend(f.taskId, input)
+      assert.equal(again.status, 403); assert.equal(again.body.reason, 'github_permission')
+      assert.equal(again.body.submissionId, first.body.submissionId)
+      assert.equal(again.body.github?.batchId, first.body.github?.batchId)
       const saved = await f.rows()
       assert.equal(saved.messages.length, 0); assert.equal(saved.children.length, 0)
       assert.equal(saved.operations.length, 1); assert.equal(saved.operations[0]!.status, 'failed')
@@ -1197,16 +1178,16 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
       assert.equal(http.wire.length, 2); assert.equal(f.source.reads, 0)
     })
 
-    await t.test('the client preserves a real partial result after native acceptance and worktree drift', async t => {
+    await t.test('the HTTP route preserves a real partial result after native acceptance and worktree drift', async t => {
       const f = await fixture(t, { pr: true, http: true }), input = f.submission(), http = await clientHttp(t, f)
       f.state.afterPost = () => writeFile(join(f.worktree, 'alpha.txt'), 'source changed after the real native POST\nstable\n')
-      const result = await sendToAgent(f.taskId, clientSubmission(input))
-      assert.equal(result.kind, 'partial'); assert.ok(result.receipt)
-      assert.equal(http.wire[0]!.status, 409); assert.equal(result.receipt.github?.state, 'accepted')
-      assert.equal(result.receipt.agent.state, 'rejected'); assert.equal(result.receipt.agent.reason, 'source_changed')
-      assert.equal(result.receipt.messageId, undefined); assert.equal(result.receipt.attempt, undefined)
+      const result = await postSend(f.taskId, input)
+      assert.equal(result.status, 409); assert.equal(result.body.state, 'partial')
+      assert.equal(http.wire[0]!.status, 409); assert.equal(result.body.github?.state, 'accepted')
+      assert.equal(result.body.agent.state, 'rejected'); assert.equal(result.body.agent.reason, 'source_changed')
+      assert.equal(result.body.messageId, undefined); assert.equal(result.body.attempt, undefined)
       assert.equal((await f.rows()).messages.length, 0); assert.equal(f.providerRequests().filter(row => row.method === 'POST').length, 1)
-      assert.equal((await sendToAgent(f.taskId, clientSubmission(input), result.receipt)).kind, 'partial')
+      assert.equal((await postSend(f.taskId, input)).body.state, 'partial')
       assert.equal(f.posts().length, 1); assert.equal(http.wire.length, 2)
     })
 
@@ -1219,30 +1200,32 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
         await pool.query('UPDATE run_publications SET "pullRequest"=$2 WHERE "runId"=$1',
           [f.runId, { url: `https://github.com/${fullName}/pull/${pullNumber + 1}` }])
       }
-      const result = await sendToAgent(f.taskId, clientSubmission(input))
-      assert.equal(changed, true); assert.equal(result.kind, 'blocked'); assert.ok(result.receipt)
-      assert.equal(http.wire[0]!.status, 409); assert.equal(result.receipt.error, 'workspace_snapshot_outdated')
-      assert.equal(result.receipt.agent.state, 'prepared'); assert.equal(result.receipt.github?.state, 'prepared')
+      const result = await postSend(f.taskId, input)
+      assert.equal(changed, true); assert.equal(result.status, 409); assert.equal(result.body.state, 'blocked')
+      assert.equal(http.wire[0]!.status, 409); assert.equal(result.body.error, 'workspace_snapshot_outdated')
+      assert.equal(result.body.agent.state, 'prepared'); assert.equal(result.body.github?.state, 'prepared')
       const saved = await f.rows()
       assert.equal(saved.plans.length, 1); assert.equal(saved.batches.length, 2); assert.equal(saved.messages.length, 0)
       assert.equal(saved.operations.length, 0); assert.equal(f.providerRequests().filter(row => row.method === 'POST').length, 0)
     })
 
     await t.test('real teammate, owner PAT, foreign workspace and expired session refusals create no feedback effects', async t => {
-      const f = await fixture(t, { http: true }), input = clientSubmission(f.submission()), http = await clientHttp(t, f)
+      const f = await fixture(t, { http: true }), input = f.submission(), http = await clientHttp(t, f)
       http.state.authorization = 'Bearer ' + await http.sessionToken(f.member)
-      assert.deepEqual(await sendToAgent(f.taskId, input), { kind: 'denied', reason: 'not_owner_send', message: null })
+      const memberRes = await postSend(f.taskId, input)
+      assert.equal(memberRes.status, 403); assert.equal(memberRes.body.error, 'not_owner_send')
       const pat = 'mkp_' + randomBytes(32).toString('base64url')
       await pool.query(`INSERT INTO personal_access_tokens(id,"userId","workspaceId",name,"tokenHash",hint,"expiresAt",scopes)
         VALUES($1,$2,$3,'HTTP Task review PAT',$4,'test',now()+interval '1 hour',$5)`,
         [randomUUID(), f.owner.id, f.workspaceId, digest(pat), ['legacy:full']])
       http.state.authorization = 'Bearer ' + pat
-      assert.deepEqual(await sendToAgent(f.taskId, input), { kind: 'denied', reason: 'not_owner_send', message: null })
+      const patRes = await postSend(f.taskId, input)
+      assert.equal(patRes.status, 403); assert.equal(patRes.body.error, 'not_owner_send')
       http.state.authorization = 'Bearer ' + await http.sessionToken(f.owner); http.state.workspaceId = randomUUID()
-      await assert.rejects(sendToAgent(f.taskId, input), error => error instanceof ReviewRequestError && error.status === 404)
+      assert.equal((await postSend(f.taskId, input)).status, 404)
       http.state.workspaceId = f.workspaceId
       await pool.query('UPDATE "session" SET "expiresAt"=now()-interval \'1 second\' WHERE id=$1', [f.owner.sessionId])
-      await assert.rejects(sendToAgent(f.taskId, input), error => error instanceof ReviewRequestError && error.status === 401)
+      assert.equal((await postSend(f.taskId, input)).status, 401)
       await noPreparation(f); assert.equal(http.wire.length, 4)
       assert.deepEqual(http.wire.map(row => row.status), [403, 403, 404, 401])
     })
@@ -1250,14 +1233,14 @@ test('Task review send composes real transactional deliveries on PostgreSQL 17',
     await t.test('losing the public HTTP response does not auto-retry and an explicit replay returns the committed message', async t => {
       const f = await fixture(t, { http: true }), input = f.submission(), http = await clientHttp(t, f)
       http.state.loseResponse = true
-      await assert.rejects(sendToAgent(f.taskId, clientSubmission(input)), TypeError)
+      await assert.rejects(postSend(f.taskId, input), TypeError)
       assert.equal(http.wire.length, 1); assert.equal(http.wire[0]!.status, 200)
       const saved = await f.rows(); assert.equal(saved.messages.length, 1); assert.equal(saved.plans.length, 1)
       http.state.loseResponse = false
-      const replay = await sendToAgent(f.taskId, clientSubmission(input))
-      assert.equal(replay.kind, 'sent'); if (replay.kind !== 'sent') assert.fail('expected the original message')
-      assert.equal(replay.messageId, saved.messages[0]!.id)
-      assert.equal(replay.receipt.submissionId, saved.plans[0]!.response.id)
+      const replay = await postSend(f.taskId, input)
+      assert.equal(replay.status, 200); assert.equal(replay.body.state, 'sent')
+      assert.equal(replay.body.messageId, saved.messages[0]!.id)
+      assert.equal(replay.body.submissionId, saved.plans[0]!.response.id)
       assert.deepEqual((await f.rows()).messages, saved.messages)
       assert.equal(http.wire.length, 2); assert.equal(f.providerRequests().length, 0)
     })

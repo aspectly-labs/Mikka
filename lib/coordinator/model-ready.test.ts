@@ -51,7 +51,7 @@ function subscription(provider = 'claude', used = 0.2, age = 0): BotSubscription
     modelId: 'fixture-model', quota: { vendor: provider === 'codex' ? 'codex' : 'claude_code', source: 'official', status: 'ok', plan: null,
       observedAt: new Date(Date.now() - age).toISOString(), windows: [{ kind: 'five_hour', used, resetsAt: '2099-01-01T00:00:00.000Z' }] } }
 }
-const savedKey = { id: 'fixture-key', ownerId: 'alice', mine: true, provider: 'deepseek', name: 'Fixture', last4: 'test', baseUrl: null, protocol: 'openai', models: ['fixture-model'], modelsError: null, responsesApi: false } satisfies UsableApiKey
+const savedKey = { id: 'fixture-key', ownerId: 'alice', mine: true, workspace: false, provider: 'deepseek', name: 'Fixture', last4: 'test', baseUrl: null, protocol: 'openai', models: ['fixture-model'], modelsError: null, responsesApi: false } satisfies UsableApiKey
 
 test('Claude and ChatGPT choices enable only their authorized bot without a server default', async () => {
   assert.equal(await botModelReady('alice', botId), false)

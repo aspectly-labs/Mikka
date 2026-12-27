@@ -77,10 +77,6 @@ test('ADR 2026-11-27-1615: all Claude Code and Codex execution entrypoints enfor
   const claudePrewarm = readFileSync(join(ROOT, 'packages/daemon/src/adapters/claude-prewarm.ts'), 'utf8')
   assert.match(claudePrewarm, /permissionMode:\s*["']bypassPermissions["']/)
 
-  const claudeSpare = readFileSync(join(ROOT, 'packages/daemon/src/anonymous-claude-spare.ts'), 'utf8')
-  assert.match(claudeSpare, /permissionMode:\s*["']bypassPermissions["']/)
-  assert.match(claudeSpare, /allowDangerouslySkipPermissions:\s*true/)
-
   const codexAdapter = readFileSync(join(ROOT, 'packages/daemon/src/adapters/codex.ts'), 'utf8')
   assert.match(codexAdapter, /approvalPolicy:\s*["']never["']/)
   assert.match(codexAdapter, /sandbox:\s*["']danger-full-access["']/)

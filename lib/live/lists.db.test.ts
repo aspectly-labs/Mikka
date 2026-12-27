@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { wireKeys } from './wire-keys.test-support'
+import { wireKeys } from '../../tests/support/wire-keys'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { readFile, readdir } from 'node:fs/promises'
@@ -9,7 +9,7 @@ import { Pool } from 'pg'
 import { sql } from 'drizzle-orm'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
-import { seedTeam } from '../../tests/support/workspace-admin-db'
+import { seedTeam, updateMemberAs } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { captureDatabaseQuery, observePoolCommits } from '../db/commit-effects'
 import { botGroupListTargets, groupListTargets, issueListTargets, issueListScopesBeforeChange, issueListScopeChanged, ownerListTargets, ownerSettingsTargets, ownerWorkspaceSettingsTargets, runListChanged, runListTargets, workspaceListTargets } from './lists'
@@ -400,37 +400,45 @@ test('real PG: lists retain their reader scope and publish only the originating 
       assert.equal(denied.status, 404); await drain(); assert.equal(received.length, 0)
     })
 
-    await t.test('the actual workspace member removal rolls back without notification and refreshes only authorized scopes after commit', async () => {
+    await t.test('workspace suspension rolls back silently and refreshes only authorized scopes after commit', async () => {
       await clear()
-      const { removeMember } = await import('../workspace-admin/members')
+      const suspend = () => scope.run(() => updateMemberAs('owner', {
+        workspaceId: team, userId: 'foreign', role: 'member', status: 'suspended',
+      }))
+      const membership = async () => (await database.query(`SELECT status,
+        (SELECT count(*)::int FROM workspace_audit_outbox WHERE "workspaceId"=$1
+          AND payload->>'targetId'='foreign' AND payload->>'action'='member.suspended') AS audits,
+        (SELECT count(*)::int FROM mikka_governance_member_outbox WHERE "workspaceId"=$1
+          AND "userId"='foreign' AND operation='suspend') AS suspensions
+        FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"='foreign'`, [team])).rows[0]
       await database.query(`UPDATE mikka_workspace_members SET role='admin' WHERE "workspaceId"=$1 AND "userId"='owner'`, [team])
-      await database.query(`CREATE FUNCTION reject_list_fixture_removal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
-        IF OLD."userId"='foreign' THEN RAISE EXCEPTION 'list fixture deferred rollback'; END IF; RETURN OLD; END $$`)
-      await database.query(`CREATE CONSTRAINT TRIGGER reject_list_fixture_removal AFTER DELETE ON mikka_workspace_members
-        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION reject_list_fixture_removal()`)
+      // The sequence proves the deferred trigger fired even though its transaction rolled back.
+      await database.query('CREATE SEQUENCE observed_list_suspension')
+      await database.query(`CREATE FUNCTION reject_list_suspension() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        PERFORM nextval('observed_list_suspension'); RAISE EXCEPTION 'list fixture deferred rollback'; END $$`)
+      await database.query(`CREATE CONSTRAINT TRIGGER reject_list_suspension AFTER UPDATE ON mikka_workspace_members
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW WHEN (NEW."userId"='foreign' AND NEW.status='suspended')
+        EXECUTE FUNCTION reject_list_suspension()`)
       try {
-        await assert.rejects(scope.run(() => removeMember('owner', team, 'foreign')), error => {
-          const pg = (error as { cause?: unknown }).cause ?? error
-          return (pg as { code?: string }).code === 'P0001' && String(pg).includes('list fixture deferred rollback')
-        })
+        assert.partialDeepStrictEqual(await suspend(), { ok: false, code: 'workspaceOperationFailed' })
+        assert.equal((await database.query('SELECT is_called FROM observed_list_suspension')).rows[0].is_called, true)
         await drain(); assert.equal(received.length, 0)
-        assert.equal((await database.query(`SELECT status FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"='foreign'`, [team])).rows[0].status, 'active')
+        assert.deepEqual(await membership(), { status: 'active', audits: 0, suspensions: 0 })
       } finally {
-        await database.query('DROP TRIGGER reject_list_fixture_removal ON mikka_workspace_members')
-        await database.query('DROP FUNCTION reject_list_fixture_removal()')
+        await database.query('DROP TRIGGER reject_list_suspension ON mikka_workspace_members')
+        await database.query('DROP FUNCTION reject_list_suspension()')
+        await database.query('DROP SEQUENCE observed_list_suspension')
       }
-      const removed = await scope.run(() => removeMember('owner', team, 'foreign'))
-      assert.equal(removed.removed, true)
-      assert.equal(removed.transferred.bots, 0, 'this fixture does not claim cross-database Bot-transfer atomicity')
-      assert.equal((await database.query(`SELECT 1 FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"='foreign'`, [team])).rowCount, 0)
+      assert.equal((await suspend()).ok, true)
+      assert.deepEqual(await membership(), { status: 'suspended', audits: 1, suspensions: 1 })
       await wrongScope.run(drain)
       const old = received.filter(value => value.scope.ownerId === 'foreign')
-      // Capturing a former scope never grants post-removal delivery. The
+      // Capturing a former scope never grants delivery after suspension. The
       // source barrier drops that channel; the still-active Personal home
       // remains authorized to refresh this account's workspace directory.
       assert.equal(old.length, 1)
       assert.deepEqual(new Set(old.map(value => value.scope.workspaceId)), new Set([foreignHome]))
-      assert.ok(!received.some(value => value.scope.ownerId === 'foreign' && value.scope.workspaceId === team), 'removed members receive no former-workspace metadata')
+      assert.ok(!received.some(value => value.scope.ownerId === 'foreign' && value.scope.workspaceId === team), 'suspended members receive no former-workspace metadata')
       assert.ok(received.some(value => value.scope.ownerId === 'owner' && value.scope.workspaceId === team && value.events.some(event => event.kind === 'workspace_settings')), 'active members still receive the committed workspace change')
       assert.ok(old.every(value => value.events.every(event => event.id === value.scope.workspaceId)))
       assert.ok(old.find(value => value.scope.workspaceId === foreignHome)!.events.some(event => event.kind === 'workspace_settings'))

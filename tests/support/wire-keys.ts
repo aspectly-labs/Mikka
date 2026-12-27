@@ -7,7 +7,7 @@ import { liveInvalidations, type LiveInvalidation } from '@mikka/protocol/live'
 export function wireKeys(body: unknown, message = 'a key carries a kind, an id and at most its revision', revisions?: LiveInvalidation[]): LiveInvalidation[] {
   const events = liveInvalidations(body, true)
   assert.ok(events, message)
-  for (const event of events) assert.ok(['id,kind', 'id,kind,rev'].includes(Object.keys(event).sort().join(',')), message)
+  for (const event of events) assert.ok(['id,kind', 'id,kind,rev'].includes(Object.keys(event).sort((a, b) => a.localeCompare(b)).join(',')), message)
   revisions?.push(...events.filter(event => event.rev !== undefined))
   return events.map(({ kind, id }) => ({ kind, id }))
 }

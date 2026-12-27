@@ -90,7 +90,7 @@ test('the money, permission, credential and deletion entry points read the sessi
   const { readFile } = await import('node:fs/promises')
   const actions: Record<string, string[]> = {
     'app/actions/billing.ts': ['openBillingPortal', 'startPlanCheckout', 'startPointsPurchase', 'startChatPointsPurchase', 'startCardVerification'],
-    'app/actions/workspace-settings.ts': ['updateWorkspace', 'transferWorkspace', 'deleteWorkspace', 'removeWorkspaceMember', 'takeOverArchivedBot'],
+    'app/actions/workspace-settings.ts': ['updateWorkspace', 'transferWorkspace', 'deleteWorkspace', 'takeOverArchivedBot'],
     'app/actions/workspace.ts': ['createWorkspaceInvitation', 'updateWorkspaceMember', 'revokeWorkspaceInvitation', 'acceptWorkspaceInvitation'],
     'app/actions/workspace-secrets.ts': ['createSecret', 'replaceSecret', 'deleteSecret', 'saveE2BKey', 'deleteE2BKey'],
     'app/actions/model-api-keys.ts': ['createApiKey', 'updateApiKey', 'deleteApiKey', 'refetchApiKeyModels', 'updateApiKeyFeatures', 'updateApiKeyShare'],

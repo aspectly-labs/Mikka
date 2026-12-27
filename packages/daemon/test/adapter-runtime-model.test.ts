@@ -39,7 +39,7 @@ it('does not replace the Claude root model with a subagent assistant model', asy
   const dataDir = tempDir(), worktree = await makeRepo()
   const binary = resolve(import.meta.dirname, 'fakes/fake-claude.mjs')
   chmodSync(binary, 0o755)
-  const adapter = new ClaudeAdapter({ stateDir: join(dataDir, 'adapters'), sandbox: new NoSandbox(), configDir: tempDir(), binary })
+  const adapter = new ClaudeAdapter({ stateDir: join(dataDir, 'adapters'), binary })
   const session = await adapter.start({ runId: 'root-model-test', cwd: worktree, prompt: 'MODEL SUBAGENT', model: 'requested-model',
     env: buildChildEnv(), log: createLogger(), toolApproval: modelObservationGate('root-model-test') })
   try {
@@ -55,7 +55,7 @@ it('synchronously reports a delayed authentic Claude observation before its turn
   const dataDir = tempDir(), worktree = await makeRepo(), observations: Array<{ sessionId: string; model: string }> = []
   const binary = resolve(import.meta.dirname, 'fakes/fake-claude.mjs')
   chmodSync(binary, 0o755)
-  const adapter = new ClaudeAdapter({ stateDir: join(dataDir, 'adapters'), sandbox: new NoSandbox(), configDir: tempDir(), binary })
+  const adapter = new ClaudeAdapter({ stateDir: join(dataDir, 'adapters'), binary })
   const session = await adapter.start({ runId: 'delayed-model-test', cwd: worktree, prompt: 'MODEL DELAYED SUBAGENT', model: 'delayed-requested',
     env: buildChildEnv(), log: createLogger(), toolApproval: modelObservationGate('delayed-model-test'),
     onRuntimeModel: (sessionId, model) => { observations.push({ sessionId, model }) } })

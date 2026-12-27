@@ -3,7 +3,7 @@ import { AfterQueue } from './after'
 import { CookieJar } from './cookies'
 import { storedLocale } from '@mikka/protocol/locale-cookie'
 
-export type Locale = 'zh-CN' | 'en'
+type Locale = 'zh-CN' | 'en'
 type Memo = { children: Map<unknown, Memo>; result?: { value: unknown; error: boolean } }
 export type RequestScope = {
   request: Request

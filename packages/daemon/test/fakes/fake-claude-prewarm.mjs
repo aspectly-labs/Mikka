@@ -14,7 +14,7 @@ const sessionId = flag('--session-id')
 const mode = flag('--fixture-mode')
 const exerciseTools = args.includes('--fixture-mikka-tools')
 const initialization = { commands: [], agents: [], output_style: 'default', account: {
-  apiProvider: mode === 'wrong_account' ? 'gateway' : 'firstParty', tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR',
+  apiProvider: 'firstParty', apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'none',
 } }
 const send = message => process.stdout.write(JSON.stringify(message) + '\n')
 const success = (frame, response) => send({ type: 'control_response', response: {
