@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { assertRunEvidence, assertWorkspaceIdle, caseOrderPlan, orderFingerprint, ownedSource, providerReceipt, verifyCheckRuns } from './model-order-cases.mjs'
+import { assertRunEvidence, assertWorkspaceBotsIdle, assertOwnerThreadsIdle, caseOrderPlan, orderFingerprint, ownedSource, providerReceipt, verifyCheckRuns } from './model-order-cases.mjs'
 
 const OWNER = 'acceptance-owner'
 const WS = '10000000-0000-4000-8000-000000000001'
@@ -133,15 +133,28 @@ test('only host terminal provider chunks produce provider evidence', () => {
   assert.equal(providerReceipt({ chunks: [{ chunk: { ...host, data: { ...host.data, error: 'HTTP 402 Authorization: secret' } } }] }), null)
 })
 
-test('only an idle workspace with well-formed activity passes; nothing else is assumed idle', async () => {
-  const reader = (bots, threads) => async path => path === '/api/settings/workspace-bots' ? bots : { threads }
-  await assertWorkspaceIdle(reader({ bots: [{ status: 'idle', runningThreads: 0 }] }, [{ status: 'done' }]))
-  for (const [bots, threads] of [
-    [{ bots: [{ status: 'running', runningThreads: 1 }] }, []], [{ bots: [{ status: 'idle', runningThreads: 1 }] }, []],
-    [{ bots: [] }, [{ status: 'paused' }]], [{ bots: [] }, [{ status: 'waiting' }]],
-  ]) await assert.rejects(assertWorkspaceIdle(reader(bots, threads)), /workspace_busy/)
-  for (const [bots, threads] of [
-    [null, []], [{ bots: null }, []], [{ bots: [null] }, []], [{ bots: [{ status: 'idle', runningThreads: '0' }] }, []],
-    [{ bots: [{ status: 'unknown', runningThreads: 0 }] }, []], [{ bots: [] }, null], [{ bots: [] }, [{ status: 'unknown' }]],
-  ]) await assert.rejects(assertWorkspaceIdle(reader(bots, threads)), /response_invalid/)
+test('the workspace inventory must show no unfinished Bot work', () => {
+  assertWorkspaceBotsIdle({ bots: [{ status: 'idle', runningThreads: 0 }] })
+  for (const bot of [
+    { status: 'running', runningThreads: 1 }, { status: 'idle', runningThreads: 1 }, { status: 'running', runningThreads: 0 },
+  ]) assert.throws(() => assertWorkspaceBotsIdle({ bots: [{ status: 'idle', runningThreads: 0 }, bot] }), /workspace_busy/)
+  for (const state of [
+    null, { bots: null }, { bots: [null] }, { bots: [{ status: 'idle', runningThreads: '0' }] },
+    { bots: [{ status: 'unknown', runningThreads: 0 }] }, { bots: [{ status: 'idle', runningThreads: -1 }] },
+  ]) assert.throws(() => assertWorkspaceBotsIdle(state), /response_invalid/)
+})
+
+test('standalone work and incomplete or mis-scoped owner snapshots cannot authorize a model change', () => {
+  const scope = { ownerId: OWNER, workspaceId: WS }, version = 'a'.repeat(32)
+  const row = { id: RUN, botId: null, status: 'succeeded' }
+  const page = { live: scope, items: [row], version, positions: [{ id: RUN, version }] }
+  assertOwnerThreadsIdle(page, scope)
+  for (const status of ['queued', 'preparing', 'running', 'waiting_input', 'paused', 'finishing'])
+    assert.throws(() => assertOwnerThreadsIdle({ ...page, items: [{ ...row, status }] }, scope), /workspace_busy/)
+  for (const invalid of [
+    { live: { ...scope, ownerId: 'other' } }, { live: { ...scope, workspaceId: BOT } },
+    { truncated: true }, { hasMore: true }, { nextCursor: 'next' }, { delta: true }, { unchanged: true },
+    { items: Array(200).fill(row) }, { positions: [] }, { positions: [{ id: ISSUE, version }] },
+    { items: [{ ...row, status: 'unknown' }] }, { items: [row, row], positions: [...page.positions, ...page.positions] },
+  ]) assert.throws(() => assertOwnerThreadsIdle({ ...page, ...invalid }, scope), /response_invalid/)
 })

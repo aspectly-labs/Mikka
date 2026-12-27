@@ -1,31 +1,26 @@
 import { z } from 'zod'
 import { artifactOutsideToken } from '@/lib/tokens/scope'
 import { deleteOwnArtifact } from '@/lib/artifacts/delete'
+import { artifactPath } from '@/lib/workspace-navigation'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { defineRoute } from '@/lib/primitives/define-route'
 
-
 const notFound = () => Response.json({ error: 'Not found' }, { status: 404, headers: { 'Cache-Control': 'private, no-store' } })
 
-/**
- * `DELETE /api/mobile/artifacts/<id>`: deletes one of the person's own files
- * from a bot's 资料库, from the web or the phone (R-51). Signed in like the
- * artifact reads (lib/artifacts/route.ts); a workspace token reaches only its
- * workspace's artifacts. Someone else's, one outside the token, an unknown id
- * and one already deleted all read as 404.
- */
-export const DELETE = defineRoute<'mobile-or-session', 'none', { id: string }>(
+/** Remove the owner's file, versions and shares. Storage retries belong to the retirement worker. */
+export const DELETE = defineRoute<'session', 'none', { artifactId: string }>(
   {
-    route: '/api/mobile/artifacts/[id]',
-    auth: 'mobile-or-session',
-    origin: 'native-mobile-allowed',
+    route: artifactPath('[artifactId]'),
+    auth: 'session',
+    origin: 'same-origin-or-desktop',
     workspace: 'none',
     write: true,
+    freshSession: true,
   },
   async ({ user, params }) => {
-    const id = z.uuid().safeParse(params.id)
+    const id = z.uuid().safeParse(params.artifactId)
     if (!id.success) return notFound()
     if (await artifactOutsideToken(user, id.data)) return notFound()
     const context = await loadWorkspaceContext(undefined, user)

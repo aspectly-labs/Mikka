@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { liveIdKey, publishLiveTargets } from './publish'
+import { publishLiveTargets } from './publish'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import type { LiveScope } from './scope'
 
@@ -46,13 +46,6 @@ async function botGroupChatTargets(database: Database, workspaceDatabase: Databa
   return (await Promise.all(groups.map(id => groupChatTargets(database, workspaceDatabase, id)))).flat()
 }
 
-/** The group chats that hold these messages (a reaction names a message only). */
-async function messageGroups(database: Database, messageIds: readonly string[]) {
-  const { rows } = await database.query<{ conversationId: string }>(
-    `SELECT DISTINCT "conversationId" FROM conversation_messages WHERE id=ANY($1::uuid[])`, [messageIds])
-  return rows.map(row => row.conversationId)
-}
-
 /**
  * Register at the real writer: nothing is sent before its COMMIT, a rollback
  * sends nothing, and an autocommitted write sends after it. Sent on its own,
@@ -66,8 +59,3 @@ export const groupChatChanged = (executor: object, conversationId: string, reade
   })
 
 export const botGroupChatsChanged = (executor: object, botId: string) => publishLiveTargets(executor, `group-chat:bot:${botId}`, (database, workspace) => botGroupChatTargets(database, workspace, botId))
-
-/** A reaction was set or cleared: the group chats holding these messages re-read (a bot chat's are its owner's own). */
-export const groupMessagesChanged = (executor: object, messageIds: readonly string[]) =>
-  publishLiveTargets(executor, `group-chat:messages:${liveIdKey(messageIds)}`, async (database, workspace) =>
-    (await Promise.all((await messageGroups(database, messageIds)).map(id => groupChatTargets(database, workspace, id)))).flat())

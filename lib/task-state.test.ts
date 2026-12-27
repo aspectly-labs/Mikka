@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { attemptStateOf, taskGroupOf, taskStateOf, type TaskReason, type TaskState, type TaskStateRun } from './task-state'
+import { taskGroupOf, taskStateOf, type TaskReason, type TaskState, type TaskStateRun } from './task-state'
 import type { BlockIssue } from './task-blocked'
 
 const task = (status = 'todo', prs: string[] = []): BlockIssue => ({ status, metadata: { pullRequests: prs.map(state => ({ url: 'https://github.com/acme/app/pull/1', state: state as 'open' })) } })
@@ -65,13 +65,4 @@ test('dependency and flag reasons preserve the task state; only dependency expos
     assert.equal(taskStateOf(task('done'), null, { block }).reason, null)
     assert.equal(taskStateOf(task(), run('waiting_input'), { block }).reason, 'needs_input')
   }
-})
-
-test('every attempt state comes from that attempt, with replacement precedence and no waiting', () => {
-  for (const status of ['queued', 'preparing', 'running', 'finishing']) assert.equal(attemptStateOf(run(status)), 'running')
-  for (const item of [run('waiting_input'), run('succeeded', { outcome: 'needs_input' }), run('running', { awaitingApproval: true }), run('paused', { pauseReason: 'human_control' })]) assert.equal(attemptStateOf(item), 'paused')
-  for (const status of ['succeeded', 'stopped', 'cancelled']) assert.equal(attemptStateOf(run(status)), 'done')
-  for (const item of [run('failed'), run('succeeded', { outcome: 'failed' })]) assert.equal(attemptStateOf(item), 'failed')
-  for (const item of [run('paused'), run('succeeded', { outcome: 'blocked' }), run('queued', { deviceOffline: true })]) assert.equal(attemptStateOf(item), 'blocked')
-  assert.equal(attemptStateOf(run('failed', { threadReplacedBy: 'next' })), 'replaced')
 })

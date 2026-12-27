@@ -7,7 +7,7 @@ import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import {
   CASES, ORIGIN, REPOSITORY, matchingReleases, verifyWorkerReleaseCandidate, workerReleaseProof, publicFailure as acceptanceFailure,
 } from './project-decisions.mjs'
-import { assertWorkspaceIdle, caseOrderPlan, orderFingerprint, ownedSource } from './model-order-cases.mjs'
+import { assertWorkspaceBotsIdle, caseOrderPlan, orderFingerprint, ownedSource } from './model-order-cases.mjs'
 import { discoverRpcActions, releaseHeaders, releaseVersionGuard } from './rpc-actions.mjs'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 
@@ -123,7 +123,7 @@ export function requestAllowed(url, method) {
   if (method === 'POST') return !search && ['/mikka/api/auth/sign-in/email', '/mikka/api/auth/sign-out'].includes(path)
   if (method !== 'GET') return false
   if (['/mikka/api/version', '/mikka/api/auth/get-session', '/mikka/api/bots', '/mikka/api/settings/workspace-bots',
-    '/mikka/api/mobile/threads', '/mikka/en'].includes(path)) return !search
+    '/mikka/en'].includes(path)) return !search
   if (path === '/mikka/en/settings') return search === '?section=models'
   if (['/mikka/renderer-manifest.json', '/mikka/renderer-actions.json'].includes(path)) return webDeploymentPin(url) !== null
   if (['/mikka/api/settings/model-order', '/mikka/api/settings/api-keys', '/mikka/api/subscriptions'].includes(path))
@@ -136,13 +136,11 @@ export async function discoverReadinessActions(request) {
   return (await discoverRpcActions(request, { origin: ORIGIN, pages: PAGES, actions: readinessRpcActions })).diagnostics
 }
 
-function activityView(workspace, own) {
+function activityView(workspace) {
   check(Array.isArray(workspace?.bots) && workspace.bots.every(bot => uuid(bot?.id)
     && ['idle', 'running'].includes(bot.status) && Number.isSafeInteger(bot.runningThreads) && bot.runningThreads >= 0), 'response_invalid')
-  check(Array.isArray(own?.threads) && own.threads.every(thread => ['running', 'waiting', 'paused', 'failed', 'done', 'stopped'].includes(thread?.status)), 'response_invalid')
-  return { scope: 'current_workspace_bot_runs_and_owner_mobile_thread_list',
+  return { scope: 'current_workspace_bot_runs',
     workspaceBots: workspace.bots.length, unfinishedWorkspaceBotRuns: workspace.bots.reduce((sum, bot) => sum + bot.runningThreads, 0),
-    ownThreadsReturned: own.threads.length, activeOwnThreadsReturned: own.threads.filter(thread => ['running', 'waiting', 'paused'].includes(thread.status)).length,
     allProjectIdleVerified: false, runtimeLeasesVerified: false }
 }
 
@@ -232,10 +230,10 @@ export async function runReadiness({ env = process.env, event, plan, attestation
       } catch (error) { Object.assign(result, publicFailure(error)) }
       report.cases.push(result)
     }
-    const workspace = await json('/api/settings/workspace-bots'), own = await json('/api/mobile/threads')
-    report.activity = activityView(workspace, own)
+    const workspace = await json('/api/settings/workspace-bots')
+    report.activity = activityView(workspace)
     try {
-      await assertWorkspaceIdle(async path => path === '/api/settings/workspace-bots' ? workspace : own)
+      assertWorkspaceBotsIdle(workspace)
       report.activity.status = 'idle'
     } catch (error) { Object.assign(report.activity, publicFailure(error)) }
     report.actionDiscovery = await discoverReadinessActions(request)

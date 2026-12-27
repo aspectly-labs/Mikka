@@ -8,12 +8,6 @@ import { modelKeyOf, type ModelModes } from './model-capabilities'
 import { modelDisplayName } from './model-display-name'
 import type { ModelRouteHealth } from './model-route-rejection'
 
-/**
- * The retired id of 「Mikka 默认」 (decision 2026-11-15-1900). No menu offers it
- * and no save accepts it; it only lets old clients and tests be recognised.
- */
-export const HOSTED_CHOICE = '00000000-0000-0000-0000-000000000000'
-
 /** The menu's id for a catalogue model run on Mikka 额度: `credits:<vendor/model>`. */
 export const creditsOptionId = (model: string) => `credits:${model}`
 export function parseCreditsOption(id: string): string | null {

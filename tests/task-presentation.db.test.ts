@@ -332,7 +332,6 @@ test('Task presentation batches keep current tenant authority and one Factory pr
       const { loadIssueDocument, encodedIssueDocument, upsertThreadMessage } = await import('../lib/task-comments/issue-document')
       const { readTaskWork } = await import('../lib/task-work-read')
       const { requireUser } = await import('../lib/issue-access')
-      const { mobileTask } = await import('../lib/mobile-tasks')
       const task = await makeTask(shared), foreign = await makeTask(other)
       const a = await makeFactory(task), b = await makeFactory(foreign, { workspaceId: other })
       const stageId = randomUUID(), humanId = randomUUID()
@@ -355,16 +354,6 @@ test('Task presentation batches keep current tenant authority and one Factory pr
         assert.deepEqual(presentation?.factoryStageComments, [{ threadId: a.id, messageId: stageId }])
         const denied = await as(reader, shared, async () => readTaskWork(await requireUser(), shared, foreign))
         assert.equal(denied.presentation, null)
-        for (const work of [false, true]) {
-          const detail = await as(reader, shared, async () => mobileTask(await requireUser(), task, shared, work))
-          assert.ok(detail, JSON.stringify({ owner: reader === owner, work }))
-          const discussions = detail.timeline.filter(fact => fact.kind !== 'history')
-          assert.deepEqual(discussions.map(fact => fact.id).sort(), [
-            `discussion:${a.id}:${stageId}`, `discussion:${a.id}:${humanId}`, `discussion:${b.id}:${stageId}`,
-          ].sort())
-          assert.deepEqual(discussions.filter(fact => fact.actor === 'bot').map(fact => [fact.threadId, fact.messageId, fact.body]),
-            [[a.id, stageId, 'Review']])
-        }
       }
       assert.equal((await batch([task])).items[task].factoryStageComments, undefined)
       const { taskPresentationsInput } = await import('../lib/task-presentation-input')
