@@ -1,21 +1,6 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { governanceJson, governanceMutationSession, governanceResponse, governanceSession } from '@/lib/governance/http'
 import { getServiceIdentity, updateServiceIdentity } from '@/lib/governance/service-identities'
 import { defineRoute } from '@/lib/primitives/define-route'
-
-type Context = { params: Promise<{ workspaceId: string; identityId: string }> }
-
-const GETBody = freshSessionRoute(async (request: Request, context: Context) => governanceResponse(async () => {
-  const { workspaceId, identityId } = await context.params
-  const session = await governanceSession(request, workspaceId)
-  return getServiceIdentity(workspaceId, session.user, identityId)
-}))
-
-const PATCHBody = freshSessionRoute(async (request: Request, context: Context) => governanceResponse(async () => {
-  const { workspaceId, identityId } = await context.params
-  const session = await governanceMutationSession(request, workspaceId)
-  return updateServiceIdentity(workspaceId, session.user, identityId, await governanceJson(request))
-}))
 
 export const GET = defineRoute<'public', 'none', { workspaceId: string; identityId: string }>(
   {
@@ -25,7 +10,10 @@ export const GET = defineRoute<'public', 'none', { workspaceId: string; identity
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => GETBody(request, { params: Promise.resolve(params) }),
+  ({ request, params: { workspaceId, identityId } }) => governanceResponse(async () => {
+    const session = await governanceSession(request, workspaceId)
+    return getServiceIdentity(workspaceId, session.user, identityId)
+  }),
 )
 
 export const PATCH = defineRoute<'public', 'none', { workspaceId: string; identityId: string }>(
@@ -36,5 +24,8 @@ export const PATCH = defineRoute<'public', 'none', { workspaceId: string; identi
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => PATCHBody(request, { params: Promise.resolve(params) }),
+  ({ request, params: { workspaceId, identityId } }) => governanceResponse(async () => {
+    const session = await governanceMutationSession(request, workspaceId)
+    return updateServiceIdentity(workspaceId, session.user, identityId, await governanceJson(request))
+  }),
 )

@@ -14,7 +14,7 @@ import { assertBatchSourceEvidence, assertNativeBatchSourceEvidence } from './ba
 import { retainedReviewScope, assertRetainedReviewBoard, type RetainedReviewBoard } from './authority'
 import { appendReviewFeedback } from './feedback'
 
-export const reviewBatchReference = z.strictObject({ batchId: z.uuid(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/) })
+const reviewBatchReference = z.strictObject({ batchId: z.uuid(), fingerprint: z.string().regex(/^[a-f0-9]{64}$/) })
 const conflict = () => new WorkspaceReviewError('workspace_review_conflict')
 async function assertSource(database: Pick<PoolClient, 'query'>,
   row: ReviewBatchRow & { workspaceId: string; reviewTaskId: string | null; sourceSnapshot: unknown; retainedBoard: RetainedReviewBoard }) {

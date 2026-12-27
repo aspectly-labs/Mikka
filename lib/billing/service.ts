@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { db, pool } from '@/lib/db'
 import { stripeWebhookEvents, workspaceBilling } from '@/lib/db/schema'
 import { HostedUsageStore } from '@/lib/abuse/store'
-import { MICRO_USD_PER_POINT } from '@/lib/abuse/policy'
+import { MICRO_USD_PER_POINT, pointsToCreditCents } from './points'
 import { workspaceMembers } from '@/lib/db/workspace-schema'
 import { BILLING_LIVE_STATUSES } from '@/lib/workspace-admin/general'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
@@ -18,8 +18,6 @@ import { activeSeatCountForBillingAccount } from './seat-sync'
 import { applySubscriptionEvent } from './subscription-webhook'
 import { applyPlanRefundEvent, drainPlanRefundReceipts } from './plan-refunds'
 import { drainBillingEntitlements } from './entitlement-outbox'
-import { organizationBillingAccounts, organizationMembers } from '@/lib/db/governance-schema'
-import { requireOrganizationAdmin } from '@/lib/governance/organizations'
 import { autoRechargePolicy } from './auto-recharge'
 import { overagePolicy, readMonthlyOverageMicroUsd } from './overage'
 import { authTrustedOrigins } from '@/lib/auth-config'
@@ -56,19 +54,6 @@ async function activeMembers(workspaceId: string) {
 export async function workspaceBillingView(actorId: string, workspaceId: string, env: Env = runtimeEnv()): Promise<BillingView> {
   await requireAdmin(actorId, workspaceId)
   return readBillingAccount(workspaceId, env)
-}
-
-/** Organization admins receive billing metadata without acquiring private workspace content access. */
-export async function organizationBillingView(actorId: string, organizationId: string, env: Env = runtimeEnv()) {
-  const account = await workspaceDb.transaction(async tx => {
-    await requireOrganizationAdmin(tx, organizationId, actorId)
-    const [row] = await tx.select().from(organizationBillingAccounts).where(eq(organizationBillingAccounts.organizationId, organizationId)).limit(1)
-    const [members] = await tx.select({ count: sql<number>`count(*)::int` }).from(organizationMembers)
-      .where(and(eq(organizationMembers.organizationId, organizationId), eq(organizationMembers.status, 'active')))
-    return { workspaceId: row?.workspaceId ?? null, members: members?.count ?? 0 }
-  })
-  return { organizationId, accountWorkspaceId: account.workspaceId,
-    billing: account.workspaceId ? { ...await readBillingAccount(account.workspaceId, env), members: account.members } : null }
 }
 
 /** Internal read after an enclosing Workspace/Organization authority check. */
@@ -162,7 +147,6 @@ export async function planCheckoutUrl(
     try { price = resourcePrice(configuredPrice, targetPriceId) }
     catch (error) { throw new WorkspaceError('billingResourcePlanUnavailable', { cause: error }) }
     const { billingCatalogPlanId, extractStripeProductId, prepareCheckoutOfferCandidate, resolveEligibleCheckoutOffer } = await import('./catalog')
-    const { pointsToCreditCents } = await import('./hosted-usage')
     const catalogId = billingCatalogPlanId(price.plan, price.seatModel)
     const planEntry = {
       id: catalogId,

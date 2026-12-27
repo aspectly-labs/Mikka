@@ -14,10 +14,10 @@ const githubApiEnvironment = { GITHUB_ACTIONS: 'true', GITHUB_REPOSITORY: 'alexj
 const env = githubApiEnvironment
 const context = sourceContext(env, publicSha, privateSha)
 const receipt = { version: 1, context, provider: context.provider, publicSha, privateSha, target: 'native-api', publication: 'none',
-  overlayCheckout: { repository: 'alexj11324/mikka-hosted-ui', requestedSha: privateSha, actualSha: privateSha },
+  overlayCheckout: { repository: 'aspectly-labs/Mikka-frontend', requestedSha: privateSha, actualSha: privateSha },
   stages: ['public-install', 'private-install', 'script-tests'].map(name => ({ name, exit: 0 })) }
 
-test('the native build belongs to the public checkout and pins the private overlay', () => {
+test('the native build belongs to the public checkout and pins the frontend checkout', () => {
   assert.equal(context.publicSha, publicSha)
   assert.equal(context.privateSha, privateSha)
   assert.throws(() => sourceContext({ ...env, GITHUB_SHA: privateSha }, publicSha, privateSha), /CI_PUBLIC_SOURCE_MISMATCH/)
@@ -130,8 +130,8 @@ test('API workflow keeps source qualification unprivileged and publication on th
   assert.ok(publish.includes('include-hidden-files: true'))
   assert.ok(!workflow.includes('WORKERS_CI'))
   const plan = sections['service-plan']
-  for (const condition of ["github.repository_id == '1427517699'", "github.actor_id == '183887963'",
-    "github.triggering_actor == 'alexj11324'", "github.event_name == 'push'", "github.ref == 'refs/heads/main'"])
+  for (const condition of ["github.repository_id == '1427517699'", "github.event_name == 'workflow_dispatch'",
+    "github.run_attempt == '1'", "inputs.overlay_sha == ''", "github.ref == 'refs/heads/main'"])
     assert.ok(plan.split('\n').find(line => line.trim().startsWith('if:')).includes(condition), condition)
   assert.ok(!plan.includes("github.event_name == 'pull_request'"), 'the protected environment rejects every PR ref, including the owner\'s')
   assert.ok(plan.includes('needs: source'))
@@ -142,7 +142,7 @@ test('API workflow keeps source qualification unprivileged and publication on th
   const build = sections['service-build']
   assert.ok(build.includes('needs: service-plan'))
   assert.ok(build.includes("if: needs.service-plan.outputs.changed == 'true'"))
-  assert.ok(build.includes("(matrix.service == 'api' || matrix.service == 'web') && secrets.HOSTED_UI_READ_KEY || ''"))
+  assert.doesNotMatch(workflow, /HOSTED_UI_READ_KEY|MIKKA_HOSTED_UI_GITHUB_OWNER/)
   assert.ok(build.includes('environment: cloudflare-runtime-release'))
   for (const step of ['Build and verify service', 'Publish immutable service image', 'Upload service artifact', 'Upload service cache receipt']) assert.ok(build.includes('name: ' + step), step)
   const qualification = sections['litellm-qualification']
@@ -225,14 +225,11 @@ test('a transferred public workflow retains the repository and actor pins while 
   assert.throws(() => sourceContext({ ...transferred, GITHUB_WORKFLOW_REF: env.GITHUB_WORKFLOW_REF }, publicSha, privateSha), /CI_WORKFLOW_REQUIRED/)
 })
 
-test('private UI ownership can move independently of operations during the staged transfer', () => {
-  for (const privateOwner of ['', 'alexj11324', 'aspectly-labs']) {
-    for (const uiOwner of ['', 'alexj11324', 'aspectly-labs']) {
-      const env = { MIKKA_PRIVATE_GITHUB_OWNER: privateOwner, MIKKA_HOSTED_UI_GITHUB_OWNER: uiOwner }
-      assert.equal(privateMikkaRepository('mikka-hosted-ui', env), `${uiOwner || privateOwner || 'alexj11324'}/mikka-hosted-ui`)
-      assert.equal(privateMikkaRepository('mikka-cloud', env), `${privateOwner || 'alexj11324'}/mikka-cloud`)
-    }
+test('only the operations repository can be selected for private checkout', () => {
+  for (const owner of ['', 'alexj11324', 'aspectly-labs']) {
+    const env = { MIKKA_PRIVATE_GITHUB_OWNER: owner }
+    assert.equal(privateMikkaRepository('mikka-cloud', env), `${owner || 'alexj11324'}/mikka-cloud`)
+    assert.throws(() => privateMikkaRepository('mikka-hosted-ui', env), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
   }
-  assert.throws(() => privateMikkaRepository('mikka-hosted-ui', { MIKKA_HOSTED_UI_GITHUB_OWNER: 'foreign' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
-  assert.throws(() => privateMikkaRepository('mikka-cloud', { MIKKA_PRIVATE_GITHUB_OWNER: 'foreign', MIKKA_HOSTED_UI_GITHUB_OWNER: 'aspectly-labs' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
+  assert.throws(() => privateMikkaRepository('mikka-cloud', { MIKKA_PRIVATE_GITHUB_OWNER: 'foreign' }), /CI_PRIVATE_REPOSITORY_OWNER_REQUIRED/)
 })

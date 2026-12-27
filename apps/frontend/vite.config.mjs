@@ -1,8 +1,6 @@
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
-import { existsSync } from 'node:fs'
-import { resolve } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { dirname, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { applicationPlugin, frontend, repository } from './scripts/application-plugin.mjs'
 import { deploymentPlugin, pinnedUrl } from './scripts/deployment-plugin.mjs'
@@ -31,18 +29,6 @@ function applicationBuild() {
   return resolvedApplicationBuild
 }
 
-/** The UI checkout's data-track-owner plugin (its scripts/track-owner/vite-plugin.mjs). Only an explicit
- * MIKKA_TRACK_OWNER=1 loads it: otherwise no code from the checkout is imported or run in this build process (the
- * checkout's JSX is still compiled, never executed here). A build that holds signing or release credentials must not
- * set it (scripts/ci/desktop-release-overlay-guard.test.mjs). */
-export async function trackOwnerPlugins(overlay, env = runtimeEnv()) {
-  if (envValue('MIKKA_TRACK_OWNER', env) !== '1') return []
-  const path = overlay.dir && resolve(overlay.dir, 'scripts/track-owner/vite-plugin.mjs')
-  if (!path || !existsSync(path)) return []
-  const { trackOwnerPlugin } = await import(pathToFileURL(path).href)
-  return [trackOwnerPlugin({ root: overlay.dir })]
-}
-
 export async function frontendConfig({ target = 'web', command = 'build', outdir, clean = true } = {}) {
   if (!['web', 'desktop'].includes(target)) throw new Error('FRONTEND_TARGET_INVALID')
   if (!['build', 'serve'].includes(command)) throw new Error('FRONTEND_COMMAND_INVALID')
@@ -56,12 +42,13 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
     await installationBuild({ ...env, MIKKA_UI_OVERLAY_DIR: directory && resolve(repository, directory) })
   }
   const overlay = uiOverlay(repository)
+  const turnstileKey = JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_TURNSTILE_SITE_KEY', env, '') : '')
   const deploymentId = target === 'web' && !development ? configuredDeploymentId() ?? '' : ''
   return {
     configFile: false,
-    root: frontend,
+    root: overlay.dir ? dirname(overlay.application.html) : frontend,
     base: '/mikka/',
-    publicDir: resolve(repository, 'public'),
+    publicDir: overlay.dir ? resolve(overlay.dir, 'packages/ui/notices') : resolve(repository, 'public'),
     // Never auto-export VITE_* or load a developer/backend credential file.
     envDir: false,
     envPrefix: [],
@@ -71,6 +58,7 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
     // counts as unset. Each is also inlined under the legacy name until
     // phase 2 of the rename.
     define: {
+      __MIKKA_TURNSTILE_SITE_KEY__: turnstileKey,
       ...withLegacyPublicDefines({
         'process.env.NODE_ENV': JSON.stringify(development ? 'development' : 'production'),
         'process.env.MIKKA_BASE_PATH': '"/mikka"',
@@ -79,7 +67,7 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
         // This is the existing explicitly public anti-bot widget key. Desktop
         // never imports its browser auth forms or third-party script loader.
         'process.env.MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY': JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_STRIPE_PUBLISHABLE_KEY', env, '') : ''),
-        'process.env.MIKKA_PUBLIC_TURNSTILE_SITE_KEY': JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_TURNSTILE_SITE_KEY', env, '') : ''),
+        'process.env.MIKKA_PUBLIC_TURNSTILE_SITE_KEY': turnstileKey,
         'process.env.POSTHOG_HOST': JSON.stringify(target === 'web' ? publicEnv('POSTHOG_HOST', env, '') : ''),
         'process.env.MIKKA_PUBLIC_POSTHOG_KEY': JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_POSTHOG_KEY', env, '') : ''),
         'process.env.MIKKA_PUBLIC_COMPUTER_ACCEPTANCE': JSON.stringify(target === 'web' ? publicEnv('MIKKA_PUBLIC_COMPUTER_ACCEPTANCE', env, '') : ''),
@@ -90,9 +78,8 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
       }),
       'process.env': '{}',
     },
-    plugins: [...await trackOwnerPlugins(overlay, env), await applicationPlugin(target, { deploymentId, overlay }), react(), await deploymentPlugin({ repository, deploymentId })],
+    plugins: [await applicationPlugin(target, { overlay }), react(), await deploymentPlugin({ repository, deploymentId })],
     experimental: deploymentId ? { renderBuiltUrl: filename => pinnedUrl(`/mikka/${filename}`, deploymentId) } : {},
-    // The official UI checkout (docs/ui-overlay.md) carries its own node_modules; React stays this repository's.
     resolve: { dedupe: ['react', 'react-dom'] },
     css: { postcss: { plugins: sharedStylePlugins(repository, { development, overlay }) } },
     build: {
@@ -102,6 +89,7 @@ export async function frontendConfig({ target = 'web', command = 'build', outdir
       sourcemap: false,
       // The preceding pass already uses the existing web minifier/targets.
       cssMinify: false,
+      license: overlay.dir ? { fileName: 'licenses.md' } : false,
       manifest: true,
       reportCompressedSize: false,
       rolldownOptions: {

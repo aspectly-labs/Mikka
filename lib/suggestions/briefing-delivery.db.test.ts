@@ -10,18 +10,29 @@ const target = process.env.E2E_DATABASE_URL
 const enabled = Boolean(target && disposableDatabase(process.env, target) && process.env.MIKKA_DATABASE_URL === target && process.env.DATABASE_URL === target)
 if (process.env.REQUIRE_DB === '1') assert.ok(enabled, 'matching isolated loopback *_e2e databases are required')
 
-test('cron, lazy suggestion reads and app connection deliver each briefing through the committed event', { skip: !enabled, timeout: 60_000 }, async t => {
+test('cron, explicit refresh and app connection deliver each briefing through the committed event', { skip: !enabled, timeout: 60_000 }, async t => {
   const direct: string[] = [], committed: string[] = [], scheduled: Promise<unknown>[] = []
   const wakeReady = new Map<string, () => void>()
   const next = await import('@/lib/server-runtime/server')
   t.mock.module('@/lib/server-runtime/server', { namedExports: { ...next, after: (work: () => Promise<unknown>) => { scheduled.push(work()) } } })
   t.mock.module('../coordinator/wake', { namedExports: { wakeCoordinator: async (userId: string) => { direct.push(userId) } } })
   const provider = await import('../composio')
-  t.mock.module('../composio', { namedExports: { ...provider, getComposio: () => null } })
+  const gmailReads: string[] = []
+  t.mock.module('../composio', { namedExports: {
+    ...provider,
+    getComposio: () => ({
+      connectedAccounts: { list: async () => ({ items: [{ id: 'fixture-gmail', status: 'ACTIVE', toolkit: { slug: 'gmail' } }] }) },
+      triggers: { listTypes: async () => ({ items: [] }), listActive: async () => ({ items: [] }) },
+    }),
+    runComposioAction: async (owner: string) => {
+      gmailReads.push(owner)
+      return { accountId: 'fixture-gmail', data: { messages: [] } }
+    },
+  } })
   t.mock.module('../coordinator/decide', { namedExports: { decide: async () => null } })
   let visitor: string | undefined
   t.mock.module('../api-auth', { namedExports: { getApiSession: async () => visitor ? { user: { id: visitor } } : null } })
-  const [{ pool }, { workspacePool }, { coordinatorWakeTransport }, { bootstrapSuggestions }, cron, suggestions] = await Promise.all([
+  const [{ db, pool }, { workspacePool }, { coordinatorWakeTransport }, { bootstrapSuggestions }, cron, suggestions] = await Promise.all([
     import('../db'), import('../workspace-db'), import('../coordinator/wake-after-commit'), import('./sources'),
     import('../../app/api/cron/briefings/route'), import('../../app/api/suggestions/route'),
   ])
@@ -37,7 +48,7 @@ test('cron, lazy suggestion reads and app connection deliver each briefing throu
   t.after(async () => {
     if (secret === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = secret
     delete coordinatorWakeTransport.wake
-    for (const table of ['coordinator_events', 'briefings', 'suggestions', 'user_time_zones']) await pool.query(`DELETE FROM ${table} WHERE "userId"=ANY($1::text[])`, [people])
+    for (const table of ['coordinator_events', 'briefings', 'suggestions', 'user_time_zones', 'suggestion_trigger_checks']) await pool.query(`DELETE FROM ${table} WHERE "userId"=ANY($1::text[])`, [people])
     await pool.query('DELETE FROM "user" WHERE id=ANY($1::text[])', [people])
     await (await import('../builtin-gateway/runtime')).builtinGateway()?.stop()
     await Promise.all([pool.end(), workspacePool.end()])
@@ -72,8 +83,16 @@ test('cron, lazy suggestion reads and app connection deliver each briefing throu
   const list = new Request('http://localhost/api/suggestions?tz=' + encodeURIComponent(timeZone))
   assert.equal((await suggestions.GET(list)).status, 200)
   assert.equal((await suggestions.GET(list)).status, 200)
+  assert.equal((await pool.query('SELECT 1 FROM briefings WHERE "userId"=$1', [lazy])).rowCount, 0)
+  const refresh = () => suggestions.POST(new Request(list.url, { method: 'POST', headers: { origin: new URL(list.url).origin } }))
+  assert.equal((await refresh()).status, 204)
+  assert.equal((await refresh()).status, 204)
+  const { userPreferences } = await import('../db/schema')
+  await db.insert(userPreferences).values({ userId: first, suggestionSources: { gmail: false } })
   await bootstrapSuggestions(first, 'composio', timeZone)
   await bootstrapSuggestions(first, 'composio', timeZone)
+  await bootstrapSuggestions(empty, 'composio', timeZone)
+  assert.deepEqual(gmailReads, [empty], 'only the connected owner without a Gmail opt-out may fetch mail')
   await Promise.all(waits)
   await Promise.all(scheduled)
   assert.deepEqual(committed.sort(), [daily, lazy, first].sort())

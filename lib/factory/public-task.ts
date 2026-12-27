@@ -1,11 +1,11 @@
 import type { Pool, PoolClient } from 'pg'
 import { withDatabaseClient } from '@/lib/db'
-import { factoryFlowVersion, type FactoryBinding } from './contract'
-import { factoryBinding } from './dispatch'
+import { writeTransaction } from '@/lib/operations/write-transaction'
+import { factoryBinding, factoryFlowVersion, type FactoryBinding } from './contract'
 import { maskFactoryNote } from './note-mask'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import type { Masker } from '@/lib/secrets/mask'
-import { publicFactoryStage, readFactoryFlow, type FactoryFlowView } from './public-flow'
+import { factoryWorkStatus, publicFactoryStage, readFactoryFlow, type FactoryCompletion, type FactoryFlowView } from './public-flow'
 import type { createFactoryStore, FactoryAttempt, FactoryCandidate, FactoryTask } from './store'
 
 const HISTORY_LIMIT = 20
@@ -21,16 +21,18 @@ export interface FactoryPublicTaskSummary {
   revision: number
   stage: FactoryFlowView['stage']
   needsYou?: FactoryFlowView['needsYou']
-  completion?: FactoryFlowView['completion']
+  completion?: FactoryCompletion
+  workStatus: FactoryFlowView['workStatus']
   binding: FactoryBinding
   reason: string
   candidateRunId: string | null
   candidateSha: string | null
 }
 
-export function publicFactoryTaskSummary(task: FactoryTask, state: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'>,
+export function publicFactoryTaskSummary(task: FactoryTask, state: Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion'> & Partial<Pick<FactoryFlowView, 'workStatus'>>,
   candidate: { candidateRunId: string | null; candidateSha: string | null }, mask?: Masker): FactoryPublicTaskSummary {
-  return { version: 2, id: task.id, issueId: task.issueId, botId: task.botId, revision: task.revision, ...state,
+  const workStatus = state.workStatus ?? factoryWorkStatus(task, state)
+  return { version: 2, id: task.id, issueId: task.issueId, botId: task.botId, revision: task.revision, ...state, workStatus,
     binding: factoryBinding(task), reason: text(task.reason, 4000, mask), candidateRunId: candidate.candidateRunId, candidateSha: candidate.candidateSha }
 }
 
@@ -62,42 +64,34 @@ function evidenceReferences(value: unknown, mask?: Masker) {
  * workers and the legacy browser detail route keep the original store contract.
  */
 export async function readFactoryTaskView(pool: Pool, store: Pick<ReturnType<typeof createFactoryStore>, 'readTask' | 'read'>, userId: string, taskId: string) {
-  const tx = await pool.connect()
-  try {
-    await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
+  const v2 = await writeTransaction(pool, async tx => {
     const task = await store.readTask(tx, userId, taskId)
-    if (factoryFlowVersion(task) === 2) {
-      // The Task's own tenant resolves the masker, so a saved workspace secret is
-      // masked here too, not only the built-in token patterns. It runs on the
-      // connection already held: secretMaskerFor reads through the global pool,
-      // and asking for a second connection while this transaction waits would
-      // starve a small pool. A failure is loud rather than a silent downgrade
-      // to the weaker built-in patterns (AGENTS.md "Keep error causes").
-      const mask = await withDatabaseClient(tx, () => secretMaskerFor({ workspaceId: task.workspaceId, ownerId: task.userId }))
-      const flow = await readFactoryFlow(tx, task)
-      const { rows } = await tx.query<Pick<FactoryAttempt, 'id' | 'stage' | 'status' | 'candidateId' | 'runId' | 'position' | 'reason' | 'evidence'> & { total: string }>(
-        `SELECT id,stage,status,"candidateId","runId",position,reason,evidence,count(*) OVER() AS total
-         FROM factory_attempts WHERE "taskId"=$1 AND "runId" IS NOT NULL ORDER BY position DESC LIMIT $2`, [task.id, HISTORY_LIMIT])
-      const attempts = rows.reverse().filter(attempt => flow.stages.includes(publicFactoryStage(attempt.stage, 'pending', false)))
-        .map(attempt => ({ id: attempt.id, stage: publicFactoryStage(attempt.stage, 'pending', false), status: attempt.status,
-          candidateId: attempt.candidateId, runId: attempt.runId, position: attempt.position, reason: text(attempt.reason, 1000, mask), evidence: evidenceReferences(attempt.evidence, mask) }))
-      const candidateIds = [...new Set([task.candidateId, ...attempts.map(attempt => attempt.candidateId)].filter((id): id is string => id !== null))]
-      const { rows: candidates } = await tx.query<FactoryCandidate>(`SELECT id,"taskId",sha,kind,repository,environment,scope,"runId" FROM factory_candidates
-        WHERE "taskId"=$1 AND id=ANY($2::uuid[]) ORDER BY "createdAt",id LIMIT $3`, [task.id, candidateIds, HISTORY_LIMIT + 1])
-      const pending = await clarification(tx, task, mask)
-      const result = { contractVersion: 2 as const, task: flow, binding: factoryBinding(task), sourceEventId: task.sourceEventId,
-        reason: text(task.reason, 4000, mask), ...(pending ? { clarification: pending } : {}), attempts,
-        candidates: candidates.map(candidate => ({ id: candidate.id, sha: candidate.sha, kind: candidate.kind,
-          repository: text(candidate.repository, 1000, mask), environment: text(candidate.environment, 1000, mask), scope: text(candidate.scope, 1000, mask), runId: candidate.runId })),
-        history: { limit: HISTORY_LIMIT, total: Number(rows[0]?.total ?? 0), truncated: Number(rows[0]?.total ?? 0) > HISTORY_LIMIT } }
-      await tx.query('COMMIT')
-      return result
-    }
-    await tx.query('COMMIT')
-  } catch (error) {
-    await tx.query('ROLLBACK')
-    throw error
-  } finally { tx.release() }
+    if (factoryFlowVersion(task) !== 2) return undefined
+    // The Task's own tenant resolves the masker, so a saved workspace secret is
+    // masked here too, not only the built-in token patterns. It runs on the
+    // connection already held: secretMaskerFor reads through the global pool,
+    // and asking for a second connection while this transaction waits would
+    // starve a small pool. A failure is loud rather than a silent downgrade
+    // to the weaker built-in patterns (AGENTS.md "Keep error causes").
+    const mask = await withDatabaseClient(tx, () => secretMaskerFor({ workspaceId: task.workspaceId, ownerId: task.userId }))
+    const flow = await readFactoryFlow(tx, task)
+    const { rows } = await tx.query<Pick<FactoryAttempt, 'id' | 'stage' | 'status' | 'candidateId' | 'runId' | 'position' | 'reason' | 'evidence'> & { total: string }>(
+      `SELECT id,stage,status,"candidateId","runId",position,reason,evidence,count(*) OVER() AS total
+       FROM factory_attempts WHERE "taskId"=$1 AND "runId" IS NOT NULL ORDER BY position DESC LIMIT $2`, [task.id, HISTORY_LIMIT])
+    const attempts = rows.reverse().filter(attempt => flow.stages.includes(publicFactoryStage(attempt.stage, 'pending', false)))
+      .map(attempt => ({ id: attempt.id, stage: publicFactoryStage(attempt.stage, 'pending', false), status: attempt.status,
+        candidateId: attempt.candidateId, runId: attempt.runId, position: attempt.position, reason: text(attempt.reason, 1000, mask), evidence: evidenceReferences(attempt.evidence, mask) }))
+    const candidateIds = [...new Set([task.candidateId, ...attempts.map(attempt => attempt.candidateId)].filter((id): id is string => id !== null))]
+    const { rows: candidates } = await tx.query<FactoryCandidate>(`SELECT id,"taskId",sha,kind,repository,environment,scope,"runId" FROM factory_candidates
+      WHERE "taskId"=$1 AND id=ANY($2::uuid[]) ORDER BY "createdAt",id LIMIT $3`, [task.id, candidateIds, HISTORY_LIMIT + 1])
+    const pending = await clarification(tx, task, mask)
+    return { contractVersion: 2 as const, task: flow, binding: factoryBinding(task), sourceEventId: task.sourceEventId,
+      reason: text(task.reason, 4000, mask), ...(pending ? { clarification: pending } : {}), attempts,
+      candidates: candidates.map(candidate => ({ id: candidate.id, sha: candidate.sha, kind: candidate.kind,
+        repository: text(candidate.repository, 1000, mask), environment: text(candidate.environment, 1000, mask), scope: text(candidate.scope, 1000, mask), runId: candidate.runId })),
+      history: { limit: HISTORY_LIMIT, total: Number(rows[0]?.total ?? 0), truncated: Number(rows[0]?.total ?? 0) > HISTORY_LIMIT } }
+  }, { begin: 'BEGIN ISOLATION LEVEL REPEATABLE READ' })
+  if (v2) return v2
   // Release the probe first: legacy reads own their transaction, including on a one-connection pool.
   return store.read(userId, taskId)
 }

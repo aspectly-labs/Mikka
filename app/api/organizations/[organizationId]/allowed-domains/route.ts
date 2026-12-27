@@ -1,22 +1,7 @@
-import { freshSessionRoute } from '@/lib/fresh-session'
 import { organizationSession } from '@/lib/enterprise/http'
 import { governanceJson, governanceResponse } from '@/lib/governance/http'
 import { addAllowedDomain, listAllowedDomains } from '@/lib/governance/organization-join-domains'
 import { defineRoute } from '@/lib/primitives/define-route'
-
-type Context = { params: Promise<{ organizationId: string }> }
-
-const GETBody = freshSessionRoute(async (request: Request, context: Context) => governanceResponse(async () => {
-  const { organizationId } = await context.params
-  const session = await organizationSession(request, organizationId)
-  return listAllowedDomains(organizationId, session.user.id)
-}))
-
-const POSTBody = freshSessionRoute(async (request: Request, context: Context) => governanceResponse(async () => {
-  const { organizationId } = await context.params
-  const session = await organizationSession(request, organizationId)
-  return addAllowedDomain(organizationId, session.user, await governanceJson(request))
-}))
 
 export const GET = defineRoute<'public', 'none', { organizationId: string }>(
   {
@@ -26,7 +11,10 @@ export const GET = defineRoute<'public', 'none', { organizationId: string }>(
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => GETBody(request, { params: Promise.resolve(params) }),
+  ({ request, params: { organizationId } }) => governanceResponse(async () => {
+    const session = await organizationSession(request, organizationId)
+    return listAllowedDomains(organizationId, session.user.id)
+  }),
 )
 
 export const POST = defineRoute<'public', 'none', { organizationId: string }>(
@@ -37,5 +25,8 @@ export const POST = defineRoute<'public', 'none', { organizationId: string }>(
     workspace: 'none',
     freshSession: true,
   },
-  ({ request, params }) => POSTBody(request, { params: Promise.resolve(params) }),
+  ({ request, params: { organizationId } }) => governanceResponse(async () => {
+    const session = await organizationSession(request, organizationId)
+    return addAllowedDomain(organizationId, session.user, await governanceJson(request))
+  }),
 )

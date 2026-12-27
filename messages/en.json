@@ -4746,7 +4746,6 @@
     "secretsUnavailable": "Secret storage isn't available right now. Please try again later.",
     "workspaceSlugTaken": "This URL is already in use. Choose another.",
     "projectDependencyReaderUnavailable": "Connect your GitHub account and allow the Mikka app to read your repository list, then retry.",
-    "suggestionSourceInvalid": "That source is not supported.",
     "runNotActive": "This run has ended and has no answerable question.",
     "scheduleRunAsUnavailable": "The person it runs as is no longer a member of this workspace.",
     "projectSaveFailed": "Could not save the project. Your input is kept; please try again shortly.",

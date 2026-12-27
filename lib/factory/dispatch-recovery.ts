@@ -1,9 +1,10 @@
 import type { Pool, PoolClient } from 'pg';
 import { isDeviceOnline } from '@mikka/protocol/device';
 import { wakeCoordinatorAfterCommit } from '../coordinator/wake-after-commit';
+import { withPoolTransaction } from '../db/pool-transaction';
 
 /** Why a Factory run cannot start on its assigned device. Frontend (#453) keys copy on these codes. */
-export const FACTORY_DISPATCH_FAILURE_REASONS = ['deviceOffline', 'deviceDisabled', 'harnessUnavailable', 'e2bKeyNotConfigured'] as const;
+const FACTORY_DISPATCH_FAILURE_REASONS = ['deviceOffline', 'deviceDisabled', 'harnessUnavailable', 'e2bKeyNotConfigured'] as const;
 export type FactoryDispatchFailureReason = (typeof FACTORY_DISPATCH_FAILURE_REASONS)[number];
 
 export interface FactoryDispatchDevice { id: string; name: string; enabled: boolean; lastSeenAt: Date | null; sessionOpenedAt: Date | null; sessionClosedAt: Date | null; harnesses: unknown; online?: boolean }
@@ -26,7 +27,7 @@ export function factoryDispatchFailureReason(device: FactoryDispatchDevice, harn
 }
 
 /** #453 clarification option: value 1-80, label 1-200, description <=300, action only for the cloud key link. */
-export interface FactoryClarificationOption { value: 'wait' | 'cloud'; label: string; description: string; action?: 'cloudKeySettings' }
+interface FactoryClarificationOption { value: 'wait' | 'cloud'; label: string; description: string; action?: 'cloudKeySettings' }
 export interface FactoryClarification { id: string; title: string; options: FactoryClarificationOption[]; multiple: false; allowCustom: false; task: string }
 
 /** Structured "wait or cloud" choice for a dispatch failure, in #453's question format. */
@@ -63,8 +64,6 @@ export interface FactoryDispatchStatus {
 
 /** The person's BYO E2B key presence. Never reads the platform key or the key value. */
 export type CloudKeyConfigured = (tx: PoolClient, userId: string) => Promise<boolean>;
-/** main has no BYO key store yet (#436/#438 unmerged), so nothing is configured. */
-export const noByoCloudKey: CloudKeyConfigured = async () => false;
 
 const taskRunSql = `SELECT t.id AS "taskId", t."botId", t."issueId", a."runId", r.status AS "runStatus", r."deviceId", ag.harness,
     d.id AS "dId", d.name, d.enabled, d."lastSeenAt", d."sessionOpenedAt", d."sessionClosedAt", d.harnesses
@@ -102,7 +101,7 @@ export async function recordFactoryDispatchFailure(tx: PoolClient, userId: strin
   return reason;
 }
 
-export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured: CloudKeyConfigured = noByoCloudKey) {
+export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured?: CloudKeyConfigured) {
   /** Strictly read-only (BE-16): failure.reasonCode is computed from the device state right now; nothing is written. */
   async function status(userId: string, taskId: string): Promise<FactoryDispatchStatus | null> {
     const { rows: [row] } = await pool.query(taskRunSql, [taskId, userId]);
@@ -110,16 +109,19 @@ export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured: Cl
     const device = row.dId ? { id: row.dId, name: row.name, enabled: row.enabled, lastSeenAt: row.lastSeenAt,
       sessionOpenedAt: row.sessionOpenedAt, sessionClosedAt: row.sessionClosedAt, harnesses: row.harnesses } as FactoryDispatchDevice : null;
     const reason = device && row.runStatus === 'queued' ? factoryDispatchFailureReason(device, row.harness) : null;
-    const client = reason ? await pool.connect() : null;
-    try {
-      return {
-        cloudDispatchAvailable: FACTORY_CLOUD_DISPATCH_AVAILABLE,
-        taskId, runId: row.runId ?? null, runStatus: row.runStatus ?? null,
-        device: device ? { id: device.id, name: device.name, online: factoryDeviceOnline(device), lastSeenAt: device.lastSeenAt?.toISOString() ?? null } : null,
-        failure: reason ? { reasonCode: reason } : null,
-        clarification: reason && client ? factoryDispatchClarification(taskId, row.runId, reason, await cloudKeyConfigured(client, userId)) : null,
-      };
-    } finally { client?.release(); }
+    let configured = false;
+    if (reason && cloudKeyConfigured) {
+      const client = await pool.connect();
+      try { configured = await cloudKeyConfigured(client, userId); }
+      finally { client.release(); }
+    }
+    return {
+      cloudDispatchAvailable: FACTORY_CLOUD_DISPATCH_AVAILABLE,
+      taskId, runId: row.runId ?? null, runStatus: row.runStatus ?? null,
+      device: device ? { id: device.id, name: device.name, online: factoryDeviceOnline(device), lastSeenAt: device.lastSeenAt?.toISOString() ?? null } : null,
+      failure: reason ? { reasonCode: reason } : null,
+      clarification: reason ? factoryDispatchClarification(taskId, row.runId, reason, configured) : null,
+    };
   }
 
   /**
@@ -133,11 +135,9 @@ export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured: Cl
    * and `SKIP LOCKED` only reduce contention between concurrent session reports.
    */
   async function deviceOnline(userId: string, deviceId: string, wasUnavailable = false): Promise<string[]> {
-    const tx = await pool.connect();
-    try {
-      await tx.query('BEGIN');
+    return withPoolTransaction(pool, async tx => {
       const { rows: [device] } = await tx.query('SELECT id,name,enabled,"sessionOpenedAt","sessionClosedAt",harnesses FROM devices WHERE id=$1 AND "ownerId"=$2', [deviceId, userId]);
-      if (!device || !factoryDeviceOnline(device)) { await tx.query('COMMIT'); return []; }
+      if (!device || !factoryDeviceOnline(device)) return [];
       const { rows } = await tx.query(`SELECT r.id AS "runId", r."issueId", r."botId", t.id AS "taskId"
         FROM agent_runs r
         JOIN factory_attempts a ON a."runId"=r.id
@@ -150,23 +150,16 @@ export function createFactoryDispatchRecovery(pool: Pool, cloudKeyConfigured: Cl
         if (await insertEvent(tx, { userId, botId: run.botId, kind: 'run_redispatched', dedupeKey: `run_redispatched:${run.runId}`, issueId: run.issueId, runId: run.runId, payload: { taskId: run.taskId, deviceId } }))
           resumed.push(run.runId);
       }
-      await tx.query('COMMIT');
       return resumed;
-    } catch (error) { await tx.query('ROLLBACK').catch(() => {}); throw error; } finally { tx.release(); }
+    });
   }
 
-  /**
-   * "Switch to cloud computer". 404 for a missing/foreign task; 409 cloudDispatchUnavailable while
-   * FACTORY_CLOUD_DISPATCH_AVAILABLE is false (even with a key); then 409 e2bKeyNotConfigured without a BYO key.
-   */
+  /** Preserve the ownership check before reporting the disabled capability. */
   async function switchToCloud(userId: string, taskId: string): Promise<{ status: number; body: Record<string, unknown> }> {
     const tx = await pool.connect();
     try {
       const { rows: [task] } = await tx.query('SELECT id FROM factory_tasks WHERE id=$1 AND "userId"=$2', [taskId, userId]);
       if (!task) return { status: 404, body: { error: 'factoryNotFound' } };
-      if (!FACTORY_CLOUD_DISPATCH_AVAILABLE) return { status: 409, body: { error: 'cloudDispatchUnavailable' } };
-      if (!await cloudKeyConfigured(tx, userId)) return { status: 409, body: { error: 'e2bKeyNotConfigured', action: 'cloudKeySettings', settingsUrl: '/settings?section=secrets' } };
-      // The BYO key store and cloud placement land with #436/#438; nothing starts here until then.
       return { status: 409, body: { error: 'cloudDispatchUnavailable' } };
     } finally { tx.release(); }
   }

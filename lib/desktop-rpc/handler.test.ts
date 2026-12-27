@@ -328,13 +328,17 @@ test('cached list cursors retain each reader limit, old calls and unique bounded
   }
 })
 
-test('cached chat metadata repair is literal, bounded and cannot authorize another reader', () => {
+test('chat continuations bound citation IDs and reject obsolete disk hints or forged authority', () => {
   for (const name of ['coordinator.pollCoordinatorChat', 'coordinator.syncCoordinatorChat'] as const) {
     const schema = desktopActionSchemas[name]
-    const continuation = { after: 2, cursor: 1, prefix: 'a'.repeat(32), restoreToolMetadata: true, sourceIds: [owner], artifactIds: [peer] }
+    const continuation = { after: 2, cursor: 1, prefix: 'a'.repeat(32), sourceIds: [owner], artifactIds: [peer] }
     assert.equal(schema.safeParse([]).success, true)
     assert.equal(schema.safeParse([null, undefined, continuation]).success, true)
-    for (const change of [{ restoreToolMetadata: false }, { restoreToolMetadata: 'true' }, { sourceIds: Array(401).fill(owner) }, { artifactIds: Array(401).fill(peer) }, { ownerId: peer }]) {
+    assert.equal(schema.safeParse([null, 'not-a-version', continuation]).success, false)
+    for (const change of [
+      { after: -1 }, { cursor: Number.MAX_SAFE_INTEGER + 1 }, { prefix: 'invalid' },
+      { restoreToolMetadata: true }, { sourceIds: Array(401).fill(owner) }, { artifactIds: Array(401).fill(peer) }, { ownerId: peer },
+    ]) {
       assert.equal(schema.safeParse([null, undefined, { ...continuation, ...change }]).success, false)
     }
   }

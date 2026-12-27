@@ -38,10 +38,6 @@ const { workspaceDb, workspacePool } = workspaceDatabase
 // Private to this exact scalar projection, membership predicate and ordering.
 const workspaceChoicesFamily = {}
 
-function workspaceLocale(value: string): WorkspaceLocale {
-  return value === 'en' ? 'en' : 'zh-CN'
-}
-
 import { WorkspaceError } from '@/lib/workspace-error'
 export { WorkspaceError }
 
@@ -64,7 +60,7 @@ export async function loadWorkspaceContext(requestedId?: string, authenticatedUs
   if (requestedId) z.uuid().parse(requestedId)
   const selection = workspaceSelection(currentRequestScope()?.headers)
   if (selection.present && !selection.workspaceId) throw new WorkspaceError('workspaceAccessDenied')
-  const [user, locale] = await Promise.all([authenticatedUser ?? requireUser(), getLocale().then(workspaceLocale)])
+  const [user, locale] = await Promise.all([authenticatedUser ?? requireUser(), getLocale()])
   const patWorkspace = (user as typeof user & { [tokenWorkspace]?: string })[tokenWorkspace]
   if (patWorkspace && (requestedId && requestedId !== patWorkspace || selection.workspaceId && selection.workspaceId !== patWorkspace)) throw new WorkspaceError('workspaceAccessDenied')
   // An explicit business target keeps its existing access check. A supplied
@@ -110,19 +106,10 @@ async function readWorkspaceContext(userId: string, email: string, name: string,
   const savedId = cookieStore.get('mikka-workspace')?.value
   // A cookie-less client starts in its own workspace, even if it joined a team first.
   const workspaceId = requestedId || (choices.find(item => item.id === savedId)?.id ?? personal?.id ?? choices[0]?.id)
-  let selected = choices.find(item => item.id === workspaceId)
-  if (selected) {
-    const nextName = renameGeneratedWorkspace(selected.name, locale, user.name)
-    if (nextName) {
-      const [owned] = await workspaceDb.select({ userId: workspaces.userId }).from(workspaces).where(eq(workspaces.id, selected.id)).limit(1)
-      if (owned?.userId === user.id) {
-        const name = nextName.slice(0, 120)
-        await workspaceDb.update(workspaces).set({ name }).where(and(eq(workspaces.id, selected.id), eq(workspaces.userId, user.id)))
-        choices = choices.map(item => item.id === selected?.id ? { ...item, name } : item)
-        selected = choices.find(item => item.id === workspaceId)
-      }
-    }
-  }
+  // The choices query admits only the viewer's own personal workspace.
+  // Localize its generated name for this request without renaming it for other clients.
+  if (personal) personal.name = renameGeneratedWorkspace(personal.name, locale, user.name)?.slice(0, 120) ?? personal.name
+  const selected = choices.find(item => item.id === workspaceId)
   if (!selected) throw new WorkspaceError('workspaceAccessDenied')
   return {
     organizationId: selected.organizationId, factorAt: selected.factorAt,

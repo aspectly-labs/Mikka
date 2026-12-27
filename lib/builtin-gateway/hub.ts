@@ -320,7 +320,7 @@ export class GatewayHub {
     }
     if (message.type === 'probe') {
       const seen = this.localPresence(message.key)
-      if (seen) void this.bus.publish({ type: 'presence', request: message.request, seen }).catch(() => {})
+      if (seen) void this.bus.publish({ type: 'presence', request: message.request, seen }).catch(() => this.disconnect())
       return
     }
     if (message.type === 'presence') {
