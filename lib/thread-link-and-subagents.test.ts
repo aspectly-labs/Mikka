@@ -82,10 +82,8 @@ function resetState() {
 let lifecycle: typeof import('./thread-lifecycle')
 let taskRunsActions: typeof import('../app/actions/task-runs')
 let subagentRead: typeof import('./subagent-run-read')
-let subagentCards: typeof import('./subagent-runs')
 let directory: typeof import('./conversation-directory')
 
-const dbSelectRows: unknown[][] = []
 
 function fakeQuery(sql: string, params: unknown[] = []) {
   const normalized = sql.replace(/\s+/g, ' ').trim()
@@ -172,14 +170,6 @@ before(async () => {
         const run = state.runs.get(runId)
         return !user[tokenWorkspace] || !run || run.workspaceId !== user[tokenWorkspace]
       },
-      runsOutsideToken: async (user: { id: string; [tokenWorkspace]?: string }, runIds: readonly string[]) => {
-        const out = new Set<string>()
-        for (const id of runIds) {
-          const run = state.runs.get(id)
-          if (!user[tokenWorkspace] || !run || run.workspaceId !== user[tokenWorkspace]) out.add(id)
-        }
-        return out
-      },
     },
   })
   mock.module('@/lib/threads/read', {
@@ -220,29 +210,18 @@ before(async () => {
   mock.module('@/lib/db', {
     namedExports: {
       pool: { query: async (sql: string, params?: unknown[]) => fakeQuery(sql, params) },
+      db: {},
       withDatabaseClient: async (_client: unknown, work: () => unknown) => work(),
-      db: {
-        select: () => {
-          const rows = dbSelectRows.shift() ?? []
-          const q = Promise.resolve(rows)
-          Object.assign(q, { from: () => q, where: () => q, orderBy: () => q, limit: () => q })
-          return q
-        },
-      },
     },
   })
 
   lifecycle = await import('./thread-lifecycle')
   taskRunsActions = await import('../app/actions/task-runs')
   subagentRead = await import('./subagent-run-read')
-  subagentCards = await import('./subagent-runs')
   directory = await import('./conversation-directory')
 })
 
-beforeEach(() => {
-  resetState()
-  dbSelectRows.length = 0
-})
+beforeEach(resetState)
 
 test('updateThread pins workspace token scope in conversationActor and links the whole run chain while notifying both old and new tasks', async () => {
   const result = await taskRunsActions.updateThread(CHILD_CONT, { taskId: NEW_TASK })
@@ -336,28 +315,6 @@ test('readSubagentRuns projects finishedAt from latest run and filters soft-dele
   assert.equal(rows[1].finishedAt, null)
   assert.match(queries[1], /latest\."finishedAt"/)
   assert.match(queries[1], /c\."deletedAt" IS NULL/)
-})
-
-test('listSubagentRuns projects finishedAt as ISO string or null', async () => {
-  dbSelectRows.push([{ id: ROOT_RUN }])
-  dbSelectRows.push([
-    {
-      id: SUBAGENT_RUN, name: 'Reviewer', profile: null, brief: 'Check diff',
-      status: 'succeeded', outcome: 'done', model: 'gpt-6-luna', botId: null, lastReply: 'LGTM',
-      createdAt: new Date('2026-11-24T10:00:00.000Z'),
-      finishedAt: new Date('2026-11-24T10:05:00.000Z'),
-    },
-    {
-      id: CHILD_CONT, name: 'Verifier', profile: null, brief: 'Run tests',
-      status: 'running', outcome: null, model: 'claude-haiku-5-5', botId: null, lastReply: null,
-      createdAt: new Date('2026-11-24T10:06:00.000Z'),
-      finishedAt: null,
-    },
-  ])
-  const cards = await subagentCards.listSubagentRuns({ id: OWNER, [tokenWorkspace]: WORKSPACE }, ROOT_RUN)
-  assert.equal(cards.length, 2)
-  assert.equal(cards[0].finishedAt, '2026-11-24T10:05:00.000Z')
-  assert.equal(cards[1].finishedAt, null)
 })
 
 test('conversationDirectory excludes subagent child runs and searches by task identifier as well as title', async () => {

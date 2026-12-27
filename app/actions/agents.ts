@@ -286,7 +286,6 @@ export async function mentionThreadBot(input: { issueId: string | null; runId: s
 export async function sendIssueThreadReply(input: SendIssueThreadMessageInput): Promise<ActionResult<{ sent: true } & SendIssueThreadMessageResult>> {
   return runAction(async () => ({ sent: true as const, ...await sendIssueThreadMessage(input) }))
 }
-export async function listSubagentRuns(runId: string) { return (await import('@/lib/subagent-runs')).listSubagentRuns(await getWorkspaceReader(), runId) }
 
 export async function listThreadReviewSessions(issueId: string | null, runId: string) { return withDatabaseOperation('/actions/threads/review-sessions', () => listThreadReviewSessionsImpl(issueId, runId)) }
 export async function openThreadTerminal(issueId: string | null, runId: string, input?: { name?: string }) { return withDatabaseOperation('/actions/threads/terminal/open', () => openThreadTerminalImpl(issueId, runId, input)) }

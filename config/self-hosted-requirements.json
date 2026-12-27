@@ -4113,7 +4113,7 @@
   "lib/factory/agent-profile-mark.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Pure Agent Profile mark glyphs, colours and thread-status-to-ProfileMarkState mapping; no network or credentials.",
+    "behavior": "Pure Agent Profile mark glyphs and colours; no network or credentials.",
     "test": "lib/factory/agent-profile.test.ts",
     "suite": "test:factory"
   },

@@ -104,7 +104,6 @@ export const desktopActionSchemas = {
   'agents.changeQueuedThreadReply': s.tuple(s.object({issueId: s.uuid.nullable(), runId: s.uuid, messageId: s.uuid, action: z.enum(['cancel','sendNow','edit']), text: s.text(10_000).optional()})),
   'agents.getThreadContinuationModels': s.tuple(s.uuid, s.uuid),
   'agents.getThreadName': s.oneId,
-  'agents.listSubagentRuns': s.oneId,
   'agents.stopRun': s.oneId,
   'agents.resumeQuotaPausedRunOnApiKey': s.oneId,
   'agents.retryQuotaPausedRun': s.oneId,

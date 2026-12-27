@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 365,
+  "unfrozenCount": 364,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -98,7 +98,6 @@
     "agents.getThreadUploadDownloadUrl",
     "agents.listAgents",
     "agents.listDevices",
-    "agents.listSubagentRuns",
     "agents.listThreadChangedFiles",
     "agents.listThreadEnvVars",
     "agents.listThreadGitCheckpoints",
