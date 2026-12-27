@@ -412,9 +412,9 @@ export class RunContext {
   assertLaunchInputs() {
     if (this.options.github?.repository === 'mikka-e2e/core-loop' && this.agentDelivers) localGitOrigin()
     realpathSync(this.options.privateDir)
-    const firstApp = this.options.apps?.apps[0]
-    if (firstApp) new URL(firstApp.url)
-    if (this.options.mcp) new URL(this.options.mcp.url)
+    for (const endpoint of [this.options.apps?.apps[0], this.options.mcp]) {
+      if (endpoint && !URL.canParse(endpoint.url)) throw new TypeError('Invalid URL')
+    }
   }
 
   /**
