@@ -20,18 +20,18 @@ type Row = {
   threadId: string | null
   id: string; issueId: string | null; identifier: string | null; title: string | null; asked: string
   taskTitle: string | null; agentName: string; pinned: boolean; at: string; state: DirectoryState
-  botId: string | null; status: string | null; harness: string | null; position: number; unread: boolean
+  botId: string | null; unread: boolean
   folder?: string | null; tags?: string[] | null
 }
 
-// Both readers resolve exactly one authorized conversation per root. A pin or
+// Resolve exactly one authorized conversation per root. A pin or
 // live question survives the idle threshold. A manual restore restarts its clock.
 const dialect = new PgDialect()
 const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline`)
 const unread = dialect.sqlToQuery(threadUnread)
 
 /** `groups`: the thread directory also lists the group chats the person is a member of (owner 2026-11-25: group chats
- * are threads with more members, resolved-pages.md); the Bot sidebar and the organization reads keep named chats only. */
+ * are threads with more members, resolved-pages.md); organization reads keep named chats only. */
 function conversationQuery(groups = false, references?: string) {
   const owner = '$' + (facts.params.length + 1), workspace = '$' + (facts.params.length + 2)
   const tenant = `r."userId"=${owner} AND r."workspaceId"=${workspace}`
@@ -51,11 +51,11 @@ function conversationQuery(groups = false, references?: string) {
   ), roots AS (
     SELECT 'run'::text AS kind,delivered.pulls,root.id,EXISTS (SELECT 1 FROM assigned receipt JOIN agent_runs ON agent_runs.id=receipt.id
       LEFT JOIN conversation_reads ON conversation_reads."userId"=${owner} AND conversation_reads."conversationId"='run:' || agent_runs.id::text
-      WHERE receipt.root=root.id AND (${unread.sql})) AS unread, coalesce(agent_runs.title,root.title) AS title, agents.name AS "agentName",agents.harness,
-      root."issueId",root.kind AS "runKind",i."issuedIdentifier" AS identifier,i.title AS "taskTitle",i.status,agent_runs.status AS "runStatus",
+      WHERE receipt.root=root.id AND (${unread.sql})) AS unread, coalesce(agent_runs.title,root.title) AS title, agents.name AS "agentName",
+      root."issueId",i."issuedIdentifier" AS identifier,i.title AS "taskTitle",agent_runs.status AS "runStatus",
       agent_runs."deviceId" AS "currentDeviceId", root."threadReplacedBy" IS NOT NULL AS replaced,
       root."conversationPinnedAt" IS NOT NULL AS pinned,root."conversationArchivedAt" AS manual,
-      root."conversationRestoredAt" AS restored,latest.touched,root.source,root.folder,root.tags,
+      root."conversationRestoredAt" AS restored,latest.touched,root.folder,root.tags,
       CASE WHEN root."promptTaskStart">=0 AND root."promptTaskLength" BETWEEN 0 AND length(root.prompt)-root."promptTaskStart"::bigint
         THEN left(substr(root.prompt,root."promptTaskStart"+1,root."promptTaskLength"),400) ELSE '' END AS asked,
       t.id AS "threadId", attached.id AS "botId", settings.days,settings."keepPins",
@@ -103,9 +103,9 @@ function conversationQuery(groups = false, references?: string) {
     SELECT 'chat'::text AS kind,'[]'::jsonb AS pulls,
       (coalesce(cp."markedUnread",false) OR EXISTS (SELECT 1 FROM conversation_messages unread
         WHERE unread."conversationId"=c.id AND unread.position>coalesce(receipt."lastReadPosition",0)
-          AND NOT (unread."authorType"='user' AND unread."authorId"=${owner}))) AS unread,c.id,c.title,NULL::text AS "agentName",NULL::text AS harness,
-      NULL::uuid AS "issueId",NULL::text AS identifier,NULL::text AS "taskTitle",NULL::text AS status,
-      NULL::text AS "runStatus",(c."conversationPinnedAt" IS NOT NULL) AS pinned,activity.touched,NULL::text AS source,NULL::text AS folder,NULL::jsonb AS tags,c.title AS asked,
+          AND NOT (unread."authorType"='user' AND unread."authorId"=${owner}))) AS unread,c.id,c.title,NULL::text AS "agentName",
+      NULL::uuid AS "issueId",NULL::text AS identifier,NULL::text AS "taskTitle",
+      (c."conversationPinnedAt" IS NOT NULL) AS pinned,activity.touched,NULL::text AS folder,NULL::jsonb AS tags,c.title AS asked,
       CASE WHEN turn.status IN ('running','queued') THEN 'working' WHEN turn.status='failed' THEN 'failed' ELSE 'idle' END AS state,
       to_char(activity.touched AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS at,
       (c."conversationArchivedAt" IS NOT NULL OR ((c."conversationPinnedAt" IS NULL OR NOT settings."keepPins") AND settings.days>0
@@ -236,9 +236,9 @@ async function directoryPage(database: ThreadQueryable, userId: string, workspac
   const param = (i: number) => '$' + (facts.params.length + i)
   const [archived,bot,search,state,id,pinned,at,pullState,kind,project,since,automation] = Array.from({length:12}, (_,i) => param(3+i))
   const statement = conversationQuery(true) + `, candidates AS (
-    SELECT kind,pulls,unread,id,title,"agentName",harness,"issueId",identifier,"taskTitle",status,pinned,touched,folder,tags,asked,state,at,archived,"botId","threadId" FROM visible
+    SELECT kind,pulls,unread,id,title,"agentName","issueId",identifier,"taskTitle",pinned,touched,folder,tags,asked,state,at,archived,"botId","threadId" FROM visible
     UNION ALL
-    SELECT n.kind,n.pulls,n.unread,n.id,n.title,n."agentName",n.harness,n."issueId",n.identifier,n."taskTitle",n.status,n.pinned,n.touched,n.folder,n.tags,n.asked,n.state,n.at,n.archived,${bot}::uuid,NULL::uuid FROM named_chats n
+    SELECT n.kind,n.pulls,n.unread,n.id,n.title,n."agentName",n."issueId",n.identifier,n."taskTitle",n.pinned,n.touched,n.folder,n.tags,n.asked,n.state,n.at,n.archived,${bot}::uuid,NULL::uuid FROM named_chats n
       WHERE ${bot}::uuid IS NULL OR EXISTS (SELECT 1 FROM conversation_members cm JOIN bots b ON b.id=${bot} AND b."ownerId"=${param(1)} AND b."workspaceId"=${param(2)}
         WHERE cm."conversationId"=n.id AND cm."memberType"='bot' AND cm."memberId"=b.id::text AND cm."leftAt" IS NULL)
   ) SELECT * FROM candidates WHERE (${archived}::boolean IS NULL OR archived=${archived})
@@ -258,41 +258,4 @@ async function directoryPage(database: ThreadQueryable, userId: string, workspac
   const needle = input.search.toLowerCase()
   return { items: page.map(row => item(row, row.kind === 'chat' ? linked.get(row.id) : undefined)).filter(row => !needle || row.title.toLowerCase().includes(needle) || (row.identifier ?? '').toLowerCase().includes(needle)),
     cursor: rows.length>page.length && last ? {id:last.id,at:last.at,pinned:last.pinned,kind:last.kind} : null }
-}
-
-/** A single bounded result per visible Bot, independent of thread-list paging. */
-export async function conversationSidebar(database: ThreadQueryable, reader: ConversationReader, workspaceId: string, botId?: string, options?: { nestChecks?: boolean }) {
-  const { userId } = taskReaderScope(reader)
-  return await withConversationWorkspace(reader, workspaceId, () => sidebarRows(database, userId, workspaceId, botId, options?.nestChecks)) ?? {}
-}
-
-async function sidebarRows(database: ThreadQueryable, userId: string, workspaceId: string, botId?: string, nestChecks?: boolean) {
-  const values = [...facts.params, userId, workspaceId]
-  const botFilter = botId ? `AND "botId"=$${values.push(botId)}::uuid` : ''
-  const parentFilter = nestChecks ? `WHERE v."issueId" IS NULL OR v."runKind" IN ('implement','plan') OR NOT EXISTS (
-      SELECT 1 FROM visible parent WHERE parent."issueId"=v."issueId" AND parent."botId"=v."botId"
-        AND parent."runKind" IN ('implement','plan') AND NOT parent.archived AND parent.source IS DISTINCT FROM 'mcp'
-    )` : ''
-  const statement = conversationQuery() + `, bot_rows AS (
-    SELECT kind,pulls,unread,id,title,"agentName",harness,"issueId",identifier,"taskTitle",status,"runStatus",pinned,touched,source,folder,tags,asked,state,at,archived,"botId","threadId"
-    FROM visible v ${parentFilter}
-    UNION ALL
-    SELECT n.*,b.id AS "botId",NULL::uuid AS "threadId" FROM named_chats n JOIN conversation_members cm ON cm."conversationId"=n.id AND cm."memberType"='bot' AND cm."leftAt" IS NULL
-      JOIN bots b ON b.id::text=cm."memberId" AND b."workspaceId"=$${facts.params.length+2} AND b."ownerId"=$${facts.params.length+1}
-  ), ranked AS (
-    SELECT *,count(*) FILTER (WHERE unread) OVER (PARTITION BY "botId")::integer AS "unreadCount",
-      row_number() OVER (PARTITION BY "botId" ORDER BY pinned DESC,
-      CASE WHEN state IN ('waiting','failed') THEN 0 WHEN state='working' THEN 1 WHEN status IN ('done','canceled','duplicate') OR "runStatus" IN ('succeeded','failed','stopped','cancelled','canceled') THEN 3 ELSE 2 END,
-      touched DESC,id DESC,kind DESC)::integer AS position
-    FROM bot_rows WHERE NOT archived AND "botId" IS NOT NULL AND source IS DISTINCT FROM 'mcp' ${botFilter}
-  ) SELECT * FROM ranked WHERE position<=9 ORDER BY "botId",position`
-  const rows = (await database.query(statement, values)).rows as (Row & { unreadCount: number })[]
-  const linked = await linkedTasksForChats(database, userId, workspaceId, rows.filter(row => row.kind === 'chat' && row.position <= 8).map(row => row.id))
-  const bots: Record<string,{ items: (ReturnType<typeof item> & {harness:string | null; status:string | null})[]; more:boolean; unreadCount:number }> = {}
-  for (const row of rows) {
-    const group = bots[row.botId!] ??= {items:[],more:false,unreadCount:row.unreadCount}
-    if (row.position===9) group.more=true
-    else group.items.push({...item(row, row.kind === 'chat' ? linked.get(row.id) : undefined),harness:row.harness,status:row.status})
-  }
-  return bots
 }

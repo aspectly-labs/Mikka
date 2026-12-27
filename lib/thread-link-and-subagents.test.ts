@@ -369,10 +369,10 @@ test('conversationDirectory excludes subagent child runs and searches by task id
         rows: [
           {
             kind: 'run', pulls: [], unread: false, id: ROOT_RUN, title: 'Fix auth race',
-            agentName: 'Codex', harness: 'codex', issueId: OLD_TASK, identifier: 'FRO-42',
-            taskTitle: 'Auth race', status: 'in_progress', pinned: false,
+            agentName: 'Codex', issueId: OLD_TASK, identifier: 'FRO-42',
+            taskTitle: 'Auth race', pinned: false,
             at: '2026-11-24T10:00:00.000000Z', asked: 'Fix auth race', state: 'idle',
-            botId: null, position: 1,
+            botId: null,
           },
         ],
       }

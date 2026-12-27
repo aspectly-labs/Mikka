@@ -341,7 +341,6 @@ const functions = {
   'list-views.listSavedViews': m.listViews.listSavedViews,
   'list-views.saveView': m.listViews.saveView,
   'list-views.deleteSavedView': m.listViews.deleteSavedView,
-  'task-runs.listConversationSidebar': m.taskRuns.listConversationSidebar,
   'task-runs.readConversationOrganization': m.taskRuns.readConversationOrganization,
   'task-runs.readThreadCost': m.taskRuns.readThreadCost,
   'task-runs.shareThread': m.taskRuns.shareThread,

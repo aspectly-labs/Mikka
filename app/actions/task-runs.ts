@@ -383,13 +383,6 @@ export async function listConversations(input: DirectoryInput) {
   return conversationDirectory(pool, reader, workspaceId, input, { projectIssueIds: project.issueIds })
 }
 
-export async function listConversationSidebar() {
-  const { reader, workspaceId } = await conversationActor()
-  const { conversationSidebar } = await import('@/lib/conversation-directory')
-  const { pool } = await import('@/lib/db')
-  return conversationSidebar(pool, reader, workspaceId, undefined, { nestChecks: true })
-}
-
 /** A workspace switch between composing and searching invalidates the old picker. */
 export async function findThreadReferences(
   expectedWorkspaceId: string,

@@ -355,7 +355,6 @@ export const desktopActionSchemas = {
   'list-views.listSavedViews': s.tuple(s.uuid, z.enum(s.savedViewScopes)),
   'list-views.saveView': s.tuple(s.saveViewInput),
   'list-views.deleteSavedView': s.tuple(s.uuid, s.uuid),
-  'task-runs.listConversationSidebar': s.none,
   'task-runs.readConversationOrganization': s.tuple(s.conversationTargetInput),
   'task-runs.readThreadCost': z.union([s.tuple(s.uuid), s.tuple(s.uuid, z.enum(s.THREAD_COST_GROUPINGS))]),
   'task-runs.shareThread': s.oneId,
