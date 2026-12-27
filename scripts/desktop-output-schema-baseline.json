@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 303,
+  "unfrozenCount": 298,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -155,7 +155,6 @@
     "bots.archiveBot",
     "bots.createBot",
     "bots.deleteBot",
-    "bots.followBot",
     "bots.getBotAccess",
     "bots.getWorkspaceBotDefaults",
     "bots.listArchivedOwnBots",
@@ -164,10 +163,6 @@
     "bots.listBotsForWorkspace",
     "bots.listWorkspaceBots",
     "bots.pollBots",
-    "bots.saveBotInstructions",
-    "bots.setBotAccess",
-    "bots.setBotEffort",
-    "bots.transferBot",
     "bots.updateBot",
     "collaboration.exchangeDocument",
     "collaboration.inviteMember",

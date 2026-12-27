@@ -243,6 +243,8 @@ test('the server rejects retired methods, other module exports and inherited pro
     'settings.getSettings', 'settings.patchPersonalSettings', 'settings.getInstructionPreview',
     'review-settings.saveCodeReviewRepository', 'review-settings.deleteCodeReviewRepository',
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
+    'bots.setBotEffort', 'bots.setBotAccess', 'bots.followBot',
+    'bots.transferBot', 'bots.saveBotInstructions',
     'desktop.desktopConfig', 'account.constructor', 'toString',
   ]) {
     const response = await handle(request(name))

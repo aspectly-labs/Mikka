@@ -183,7 +183,7 @@ export const rpcSchemaHelpers = {
   THREAD_CHAIN_LIMIT, threadHistoryInput, threadHistoryPosition, blockFlagSchema, ISSUE_STATUS_CODES,
   ISSUE_PRIORITY_CODES, createIssueStateInput, deleteIssueStateInput,
   reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput,
-  MODEL_ROUTING_EFFORTS, chatModelOptionsSchema, gatewayFeaturesSchema,
+  chatModelOptionsSchema, gatewayFeaturesSchema,
   setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, USER_FACT_KINDS, scheduleDefinition, webhookBatchListInput,
   webhookBatchInput, DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX,
   THREAD_COST_GROUPINGS, updateWorkspaceInput, editTaskCommentInput,

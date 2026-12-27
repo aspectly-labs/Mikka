@@ -74,7 +74,6 @@ const modules: Record<string, Record<string, Handler>> = {
   bots: {
     ...bots,
     getBotInstructions: instructions.getBotInstructions,
-    saveBotInstructions: instructions.updateBotInstructions,
   },
   collaboration,
   coordinator,
