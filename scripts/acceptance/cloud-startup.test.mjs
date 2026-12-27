@@ -845,10 +845,10 @@ test('startup intervals retain only closed fields and reject foreign run data or
   }
 })
 
-for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstrap_codex_initialize']) test(source + ' keeps its actual earlier origin and requires both real initialization boundaries', () => {
-  const harness = source === 'bootstrap_codex_initialize' ? 'codex' : 'claude_code'
+test('prepared_agent_start keeps its actual earlier origin and requires both real initialization boundaries', () => {
+  const harness = 'claude_code', source = 'prepared_agent_start'
   const runId = id(98), late = { ...startupTiming(runId, harness), phases: [] }
-  const early = { ...late, source, ...(source === 'bootstrap_claude_start' ? { claimAuthentication: 'oauth_environment', observedAuthSource: 'oauth_environment' } : {}), startedAt: epoch + 1000, endedAt: epoch + 3440, ms: 2440,
+  const early = { ...late, source, startedAt: epoch + 1000, endedAt: epoch + 3440, ms: 2440,
     phases: [{ name: 'daemon.adapter.cli_init.prewarm', startMs: 200, endMs: 1200, ms: 1000, outcome: 'ok' },
       { name: 'daemon.adapter.cli_init', startMs: 2200, endMs: 2201, ms: 1, outcome: 'ok' }] }
   const record = { runIdHash: late.runIdHash, harness }, item = stage('agent_start', 3500)
@@ -860,7 +860,9 @@ for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstr
   assert.equal(record.preparationTimingStatus, 'complete')
   assert.equal(hasStartupInitialization(record), true)
   assert.doesNotMatch(JSON.stringify(record), /PRIVATE|"cwd"|"token"/)
-  for (const preparation of [...(source === 'bootstrap_claude_start' ? [{ ...early, claimAuthentication: 'unverified' }, { ...early, claimAuthentication: undefined }, { ...early, observedAuthSource: 'unknown' }, { ...early, observedAuthSource: undefined }] : []), { ...early, truncated: true }, { ...early, outcome: 'error' },
+  for (const preparation of [{ ...early, phases: [...early.phases, early.phases[1]] },
+    { ...early, source: 'bootstrap_claude_start' }, { ...early, source: 'bootstrap_codex_initialize' },
+    { ...early, truncated: true }, { ...early, outcome: 'error' },
     { ...early, phases: [early.phases[0]] }, { ...early, phases: [early.phases[1]] },
     { ...early, phases: [{ ...early.phases[0], outcome: 'error' }, early.phases[1]] }]) {
     const failed = { runIdHash: late.runIdHash, harness }
@@ -870,10 +872,10 @@ for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstr
   }
 })
 
-for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstrap_codex_initialize']) test(source + ' invalid evidence cannot hide behind an otherwise valid ordinary initialization', () => {
-  const harness = source === 'bootstrap_codex_initialize' ? 'codex' : 'claude_code'
+test('prepared_agent_start invalid evidence cannot hide behind an otherwise valid ordinary initialization', () => {
+  const harness = 'claude_code', source = 'prepared_agent_start'
   const late = startupTiming(id(97), harness)
-  const early = { ...late, source, ...(source === 'bootstrap_claude_start' ? { claimAuthentication: 'oauth_environment', observedAuthSource: 'oauth_environment' } : {}), startedAt: epoch + 1000, endedAt: epoch + 3440, ms: 2440,
+  const early = { ...late, source, startedAt: epoch + 1000, endedAt: epoch + 3440, ms: 2440,
     phases: [{ name: 'daemon.adapter.cli_init.prewarm', startMs: 200, endMs: 1200, ms: 1000, outcome: 'ok' },
       { name: 'daemon.adapter.cli_init', startMs: 2200, endMs: 2201, ms: 1, outcome: 'ok' }] }
   const invalid = [{ ...early, source: 'unknown' }, { ...early, runIdHash: '0'.repeat(16) }, { ...early, harness: harness === 'codex' ? 'claude_code' : 'codex' },
@@ -899,7 +901,7 @@ for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstr
   }
 })
 
-test('ordinary startup evidence stays compatible while missing or failed CLI initialization stays incomplete', () => {
+test('ordinary startup evidence requires one successful CLI initialization', () => {
   for (const harness of ['claude_code', 'codex']) {
     const timing = startupTiming(id(96), harness), record = { runIdHash: timing.runIdHash, harness }
     const item = stage('agent_start', 3500); item.chunk.data.startupTiming = timing
@@ -907,7 +909,7 @@ test('ordinary startup evidence stays compatible while missing or failed CLI ini
     assert.equal(record.daemonPreparationTiming, undefined)
     assert.equal(record.preparationTimingStatus, 'unavailable')
     assert.equal(hasStartupInitialization(record), true)
-    for (const value of [{ ...timing, phases: [] }, { ...timing, truncated: true },
+    for (const value of [{ ...timing, phases: [] }, { ...timing, phases: [...timing.phases, ...timing.phases] }, { ...timing, truncated: true },
       { ...timing, phases: [{ ...timing.phases[0], outcome: 'error' }] }])
       assert.equal(hasStartupInitialization({ ...record, daemonStartupTiming: value }), false)
     assert.equal(hasStartupInitialization({ runIdHash: timing.runIdHash, harness }), false)

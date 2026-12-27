@@ -16,7 +16,7 @@ import { DAEMON_VERSION } from "../paths"
 // own `HOME` and `CLAUDE_CONFIG_DIR` in its run dir, so the person's
 // `~/.claude`, their login (Claude Code keys its macOS Keychain entry by the
 // config dir) and their settings are never read or written. The run's
-// credential arrives only through `subscriptionAuth`, on a one-shot pipe.
+// run-scoped model credential is supplied only in the child environment.
 // `settingSources: []` and `strictMcpConfig` keep project settings and other
 // MCP servers out too. The session store lives in that run home, so `resume`
 // works after a daemon restart; a follow-up run copies the earlier run's
@@ -33,7 +33,7 @@ import { ClaudeGenerationMetrics } from './generation-metrics'
 import { prepareClaudeSession, ClaudeProjectSettingsNotClaimable, type ClaudePrewarmBinding, type ClaudePreparation } from './claude-prewarm'
 import { hasActiveClaudeGoal } from './claude-native-goal'
 import { runRuntimeTimings } from '../run-runtime-timing'
-import type { Readable, Writable } from "node:stream"
+import type { Readable } from "node:stream"
 
 import {
   query,
@@ -71,9 +71,7 @@ import { nativeMcpProcess, type RunApps } from "../agents/run-apps"
 import { taskMcpSecretValues } from '@mikka/protocol'
 import type { AgentSandbox } from "../agents/sandbox"
 import { carryHistory, ownDir, wipeRunCredentials } from "../agents/harness-home"
-import { claudeCredentialEnv, credentialDomain, NATIVE_AUTH_PLACEHOLDER } from "../agents/run-credential"
-import { buildChildEnv } from "../env"
-import { taskExecutionEnv } from '@mikka/protocol/task-env'
+import { claudeCredentialEnv, credentialDomain, credentialSource } from "../agents/run-credential"
 import { mailboxInputs } from '@mikka/protocol/mailbox'
 import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
 import { mailboxToolResult, type RunMailbox } from '../run-mailbox'
@@ -115,37 +113,21 @@ export interface ClaudeAdapterOptions {
   /** The daemon's pinned Claude Code, installed on first need. */
   ensureBinary?: () => Promise<string>
   /** Trusted hosted transport; ordinary local sessions retain SDK spawning. */
-  spawnHosted?: (options: SpawnOptions, oauthToken?: string) => SpawnedProcess & { stderr?: Readable }
-  onHostedSession?(sessionId:string):Promise<void>
+  spawnHosted?: (options: SpawnOptions) => SpawnedProcess & { stderr?: Readable }
   /** Supplied only by trusted hosted infrastructure for this run. */
   computerMcp?: McpServerSpec
   computerProvider?: ComputerSpecProvider
   /** @deprecated Ignored: the person's own `~/.claude` is never read. */
   configDir?: string
-  /** Trusted owner-bound broker; the CLI receives no refresh grant. */
-  subscriptionAuth?: {
-    /** Only with the trusted hosted transport and the public socket marker. */
-    brokered?: true
-    accountId: string
-    /** A background lease cache supplies native SDK refresh requests locally. */
-    automaticRefresh?: true
-    verify?(): Promise<void>
-    token(): Promise<{
-      accountId: string
-      accessToken: string
-      expiresAt: string
-    }>
-  }
 }
 
-const SUBSCRIPTION_ERROR = "Claude subscription authentication unavailable"
 const INITIALIZATION_TIMEOUT_MS = 30_000
 
 /** CLI initialization includes local cold startup; it is not a credential check. */
 export class ClaudeInitializationError extends Error {
   readonly code: "claude_code_initialization_timeout" | "claude_code_initialization_failed"
-  constructor(timeout: boolean) {
-    super(timeout ? "Claude Code initialization timed out" : "Claude Code initialization failed")
+  constructor(timeout: boolean, cause?: unknown) {
+    super(timeout ? "Claude Code initialization timed out" : "Claude Code initialization failed", { cause })
     this.name = "ClaudeInitializationError"
     this.code = timeout ? "claude_code_initialization_timeout" : "claude_code_initialization_failed"
   }
@@ -514,36 +496,10 @@ async function untilSpoken(spoken: Promise<boolean>): Promise<boolean> {
   }
 }
 
-/** Preserve the SDK's executable selection; a native lease uses a one-shot pipe.
- * No access token enters argv, the process environment or an auth-cache file.
- * This transport alone does not attest a safe tool/owner runtime boundary. */
-function spawnBinary(binary?: string, oauthToken?: string) {
-  return (options: SpawnOptions): SpawnedProcess => {
-    if (oauthToken === undefined) return spawn(binary ?? options.command, options.args, {
-      cwd: options.cwd,
-      env: options.env,
-      stdio: ["pipe", "pipe", "pipe"],
-      signal: options.signal,
-    })
-    const env: NodeJS.ProcessEnv = { ...options.env, CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR: "3" }
-    delete env.CLAUDE_CODE_OAUTH_TOKEN
-    const child = spawn(binary ?? options.command, options.args, {
-      cwd: options.cwd,
-      env,
-      stdio: ["pipe", "pipe", "pipe", "pipe"],
-      signal: options.signal,
-    })
-    const pipe = child.stdio[3] as Writable
-    pipe.on("error", () => child.kill("SIGTERM"))
-    pipe.end(oauthToken)
-    return child
-  }
-}
-
 function claudePrewarmOptionsKey(options: SessionOptions) {
-  const { cwd, env, credential, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
+  const { cwd, env, modelCredential, subscriptionBinding, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
     kind, factoryCheck, verifyCommand, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume } = options
-  return JSON.stringify({ cwd, env, credential, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
+  return JSON.stringify({ cwd, env, modelCredential, subscriptionBinding, github, apps, mcp, mcpHttpObservationUrl, machineEnvironment,
     standaloneThread: options.standaloneThread,
     kind, factoryCheck, verifyCommand, networkAllow, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills, model, effort, serviceTier, runId, requireSessionResume,
     mailbox: options.mailbox?.tools })
@@ -606,8 +562,8 @@ export class ClaudeAdapter implements AgentAdapter {
   /** Trusted hosted fresh-task path. The same open/account/input logic runs
    * after checkout; no separate adapter or alternate CLI is introduced. */
   startPrepared(options: StartOptions, binding: ClaudePrewarmBinding, control: ClaudePreparation, stop: () => Promise<void>): Promise<AgentSession> {
-    if (!options.machineEnvironment || !this.options.spawnHosted ||
-      (!this.options.subscriptionAuth && !isSubscriptionGatewayCredential(options.credential, 'anthropic')) ||
+    if (!options.machineEnvironment || !this.options.spawnHosted || !options.subscriptionBinding ||
+      !isSubscriptionGatewayCredential(options.modelCredential, 'anthropic') ||
       options.continueSession || options.requireSessionResume || options.planTask) throw Error('Claude preparation requires a fresh hosted subscription')
     return this.open(binding.sessionId, 'new', options.prompt, options, { binding, control, stop })
   }
@@ -637,42 +593,6 @@ export class ClaudeAdapter implements AgentAdapter {
     const requiresOriginalSession = options.requireSessionResume || nativeGoalControl
     const paths = runPaths(this.options.stateDir, options.runId)
     const runDir = await claimRunDir(paths)
-    const externalAuth = this.options.subscriptionAuth
-    let nativeToken: string | undefined
-    let expiresAt = 0
-    if (externalAuth) {
-      if(externalAuth.brokered && !this.options.spawnHosted)throw new Error(SUBSCRIPTION_ERROR)
-      const clean = options.machineEnvironment ? options.env : taskExecutionEnv(buildChildEnv({
-        host: options.env,
-        runId:
-          options.env.MIKKA_RUN_ID === undefined ? undefined : options.runId
-      }), options)
-      if (
-        Object.entries(options.env).some(
-          ([name, value]) => clean[name] !== value
-        )
-      )
-        throw new Error(SUBSCRIPTION_ERROR)
-      try {
-        const token = await externalAuth.token()
-        expiresAt = Date.parse(token.expiresAt)
-        if (
-          token.accountId !== externalAuth.accountId ||
-          !externalAuth.accountId ||
-          typeof token.accessToken !== "string" ||
-          !token.accessToken ||
-          token.accessToken.length > 32768 ||
-          /[\r\n\0]/.test(token.accessToken) ||
-          !Number.isFinite(expiresAt) ||
-          expiresAt <= Date.now()
-        )
-          throw new Error(SUBSCRIPTION_ERROR)
-        nativeToken = token.accessToken
-        if(externalAuth.brokered && nativeToken!==NATIVE_AUTH_PLACEHOLDER)throw new Error(SUBSCRIPTION_ERROR)
-      } catch (error) {
-        throw new Error(SUBSCRIPTION_ERROR, { cause: error })
-      }
-    }
     // Never the host's login or config. This is config isolation only; a
     // hosted runner still requires an owner security boundary.
     const nativeHome = options.machineEnvironment ? options.env.HOME : join(runDir, "native-home")
@@ -682,13 +602,12 @@ export class ClaudeAdapter implements AgentAdapter {
     if (!options.machineEnvironment && mode === "continue" && options.continueSession) {
       carryHistory(join(runPaths(this.options.stateDir, options.continueSession.runId).runDir, "native-home", ".claude"), configDir, ["projects"])
     }
-    if (externalAuth && options.credential) throw new Error(SUBSCRIPTION_ERROR)
     if (plan && mode === 'continue' && await hasActiveClaudeGoal(configDir, sessionId)) {
       approval.revoke()
       throw new Error('Clear the active Claude Code Goal before starting Plan mode')
     }
-    const credentialEnv = claudeCredentialEnv(options.credential)
-    const providerDomain = credentialDomain(options.credential)
+    const credentialEnv = claudeCredentialEnv(options.modelCredential)
+    const providerDomain = credentialDomain(options.modelCredential)
     const computerMcp = plan ? undefined : this.options.computerMcp ?? this.options.computerProvider?.(options.runId, options.policy)
     const binary = this.options.binary ?? (this.options.spawnHosted ? undefined : await this.options.ensureBinary?.())
     const contextOptions = (preparing = false): RunContextOptions => ({
@@ -775,7 +694,6 @@ export class ClaudeAdapter implements AgentAdapter {
     /** The CLI's quota or rate-limit failure seen this turn, if any. */
     let quota: QuotaSignal | undefined
     let graceTimer: NodeJS.Timeout | undefined
-    let authTimer: NodeJS.Timeout | undefined
     let stderr = ""
     let stderrArrived: () => void = () => undefined
     const firstStderr = new Promise<void>(resolve => { stderrArrived = resolve })
@@ -789,32 +707,18 @@ export class ClaudeAdapter implements AgentAdapter {
     const gone = new Promise<void>((resolve) => (finished = resolve))
     let nativeExit = Promise.resolve(false)
 
-    if(externalAuth && this.options.onHostedSession) {
-      try{await this.options.onHostedSession(sessionId)}catch(error){throw new Error(SUBSCRIPTION_ERROR, { cause: error })}
-    }
     // No sandbox: the CLI starts directly. A revoked run gate stops it.
     const spawnLocal = (config: SpawnOptions): SpawnedProcess & { stderr?: Readable } => {
-      const child = spawnBinary(binary, nativeToken)(config)
+      const child = spawn(binary ?? config.command, config.args, {
+        cwd: config.cwd, env: config.env, stdio: ["pipe", "pipe", "pipe"], signal: config.signal,
+      })
       const off = options.toolApproval!.onRevoke(() => { child.kill("SIGTERM") })
       child.once("exit", off)
       return child
     }
-    const credentialSecrets = [nativeToken, options.credential?.key].filter((value): value is string => Boolean(value && value !== NATIVE_AUTH_PLACEHOLDER))
+    const secrets = options.modelCredential ? [options.modelCredential.key] : []
     const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
-    const capture = (error: unknown) => captureClaudeRunFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "claude", credential: options.credential ? "api_key" : "subscription", sensitiveText: [...sensitiveText, ...credentialSecrets] })
-    const refreshOptions = externalAuth?.automaticRefresh ? {
-      getOAuthToken: async ({ signal }: { signal: AbortSignal }): Promise<string | null> => {
-        if (signal.aborted || approval.revoked || ending) return null
-        const value = await externalAuth.token()
-        if (value.accountId !== externalAuth.accountId || !value.accessToken || /[\r\n\0]/.test(value.accessToken) ||
-          Date.parse(value.expiresAt) <= Date.now()) return null
-        nativeToken = value.accessToken
-        expiresAt = Date.parse(value.expiresAt)
-        if (!credentialSecrets.includes(nativeToken)) credentialSecrets.push(nativeToken)
-        options.onCredential?.('SUBSCRIPTION_ACCESS_TOKEN', nativeToken)
-        return nativeToken
-      },
-    } : {}
+    const capture = (error: unknown) => captureClaudeRunFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "claude", credential: credentialSource(options), sensitiveText: [...sensitiveText, ...secrets] })
     const traceContext = options.traceContext ?? daemonTracer.capture()
     const generations = new ClaudeGenerationMetrics(metrics => daemonTracer.generation(metrics, traceContext))
     const observeNative = (child: SpawnedProcess & { stderr?: Readable }) => {
@@ -832,9 +736,8 @@ export class ClaudeAdapter implements AgentAdapter {
             stderrArrived()
           })
     }
-    let preparedMikka = preparation && !externalAuth ? prepareMikkaMcpBridge(runMcpProfile(contextOptions(true))) : undefined
+    let preparedMikka = preparation ? prepareMikkaMcpBridge(runMcpProfile(contextOptions(true))) : undefined
     const sdkOptions = (context: Pick<RunContext, "worktree" | "tmpDir" | "tempEnv" | "mcpServer">, append: string): Options => ({
-        ...refreshOptions,
         includePartialMessages: daemonTracer.enabled,
         cwd: context.worktree,
         // The official CLI echoes the exact stdin user frame after reading
@@ -857,7 +760,6 @@ export class ClaudeAdapter implements AgentAdapter {
           permissions: claudePermissionRules(runPolicy(options.policy)),
           // Keep the issue marker last in PR bodies without changing commit attribution.
           attribution: { pr: "" },
-          ...(externalAuth ? { forceLoginMethod: "claudeai" as const } : {}),
           ...(options.serviceTier === "fast" ? { fastMode: true } : {}),
         },
         mcpServers: plan ? {} : {
@@ -904,7 +806,7 @@ export class ClaudeAdapter implements AgentAdapter {
         // The hosted runner passes the actual credential to the official CLI.
         spawnClaudeCodeProcess: (config: SpawnOptions) => {
           const child = this.options.spawnHosted
-            ? this.options.spawnHosted(config, nativeToken)
+            ? this.options.spawnHosted(config)
             : spawnLocal(config)
           observeNative(child)
           return child
@@ -977,7 +879,6 @@ export class ClaudeAdapter implements AgentAdapter {
       ending = true
       if (revokeRunGate) options.toolApproval?.revoke()
       clearTimeout(graceTimer)
-      clearTimeout(authTimer)
       prompts.close()
       session.close()
       await gone
@@ -1000,7 +901,6 @@ export class ClaudeAdapter implements AgentAdapter {
     }
     // The native text can hold the lease: only redacted copies reach the log,
     // and the run's error names a fixed class.
-    const secrets = credentialSecrets
     const subscriptionFailure = (category: string, fields: Record<string, unknown>) => {
       try {
         log.warn({
@@ -1019,11 +919,11 @@ export class ClaudeAdapter implements AgentAdapter {
       const handoff = ctx.readHandoff(log)
       // A missing continuation may be replaced by the caller below. Close
       // this transport without revoking the gate that the fresh open rechecks.
-      const retryingContinuation = checkingContinuation && !requiresOriginalSession && !externalAuth && !providerFailure
+      const retryingContinuation = checkingContinuation && !requiresOriginalSession && !providerFailure
       void end(
         handoff ?? {
           outcome: "failed",
-          error: externalAuth
+          error: options.subscriptionBinding
             ? subscriptionFailure(CLI_EXITED_EARLY, { detail: redactDiagnostic(error, secrets, 500) })
             : providerFailure ? providerFailureMessage(providerFailure) : `claude exited before the turn ended: ${error}`,
           ...(quota ? { quota } : {}),
@@ -1133,13 +1033,13 @@ export class ClaudeAdapter implements AgentAdapter {
           // stdout and stderr are separate pipes. A result can be delivered
           // before an earlier diagnostic's data callback, so briefly drain
           // that pipe before freezing the failure record.
-          if (message.is_error && externalAuth && !stderr) {
+          if (message.is_error && options.subscriptionBinding && !stderr) {
             let drainTimer: NodeJS.Timeout | undefined
             await Promise.race([firstStderr, new Promise<void>(resolve => { drainTimer = setTimeout(resolve, 100) })])
             clearTimeout(drainTimer)
           }
           lastError = message.is_error
-            ? externalAuth
+            ? options.subscriptionBinding
               ? subscriptionFailure(subscriptionFailureCategory(message, assistantError), resultDiagnostics(message, secrets))
               : providerFailure ? providerFailureMessage(providerFailure) : `Claude Code: ${resultError(message)}`
             : undefined
@@ -1163,73 +1063,30 @@ export class ClaudeAdapter implements AgentAdapter {
           diedEarly(errorMessage(error), claudeProviderException(error))
         }
       } finally {
-        clearTimeout(authTimer)
         spoke(false)
         finished()
       }
     })()
 
-    // New direct runners use the pinned SDK's oauth_token_refresh callback
-    // and a background lease cache. Legacy callers without that cache retain
-    // their old expiry behavior; no rotating refresh grant reaches a CLI.
-    authTimer = externalAuth && !externalAuth.brokered && !externalAuth.automaticRefresh
-      ? setTimeout(
-          () => {
-            void end({ outcome: "failed", error: SUBSCRIPTION_ERROR })
-          },
-          Math.min(2_147_483_647, Math.max(0, expiresAt - Date.now()))
-        )
-      : undefined
-    authTimer?.unref()
-    if (externalAuth) {
+    if (options.subscriptionBinding) {
+      // The claim already selected the gateway. Wait for the CLI to be
+      // ready and recheck the local run lease before releasing any input.
       let timer: NodeJS.Timeout | undefined
-      const traceAttributes = { "mikka.harness": "claude_code", "mikka.run.id_hash": runIdHash(options.runId) }
       let offRevoke: (() => void) | undefined
-      let authPhase: 'initialization' | 'account_info' | 'external_verify' = 'initialization'
-      let authReason: 'initialization_failed' | 'timeout' | 'revoked' | 'session_closed' | 'provider_refused' | 'source_refused' | 'verify_refused' = 'initialization_failed'
       try {
-        // accountInfo waits for this same SDK initialization promise. Give the
-        // cold CLI an explicit bounded startup budget before checking its
-        // account; no prompt is released until all checks below pass.
-        await daemonTracer.span("daemon.adapter.cli_init", traceAttributes, () => Promise.race([
-          session.initializationResult(),
-          new Promise<never>((_, reject) => {
-            timer = setTimeout(
-              () => { authReason = 'timeout'; reject(new ClaudeInitializationError(true)) },
-              INITIALIZATION_TIMEOUT_MS
-            )
-          }),
-          new Promise<never>((_, reject) => {
-            offRevoke = approval.onRevoke(() => {
-              authReason = 'revoked'
-              reject(new ClaudeInitializationError(false))
-            })
-          }),
-        ]))
-        clearTimeout(timer)
-        authPhase = 'account_info'
-        const account = await daemonTracer.span("daemon.adapter.account_check.account_info", traceAttributes, () => session.accountInfo())
-        authReason = ending ? 'session_closed' : account.apiProvider !== 'firstParty' ? 'provider_refused' : 'source_refused'
-        if (
-          ending ||
-          account.apiProvider !== "firstParty" ||
-          // Current Claude Code omits apiKeySource for the descriptor we
-          // supplied. Require that exact OAuth source when it is absent.
-          !(account.apiKeySource === "none" ||
-            (account.apiKeySource === undefined && account.tokenSource === "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"))
-        )
-          throw new Error(SUBSCRIPTION_ERROR)
-        authPhase = 'external_verify'
-        authReason = 'verify_refused'
-        await daemonTracer.span("daemon.adapter.account_check", traceAttributes, async () => { await externalAuth.verify?.() })
-        if (ending || approval.revoked) throw new Error(SUBSCRIPTION_ERROR)
+        await daemonTracer.span('daemon.adapter.cli_init',
+          { 'mikka.harness': 'claude_code', 'mikka.run.id_hash': runIdHash(options.runId) },
+          () => Promise.race([
+            session.initializationResult(),
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(() => reject(new ClaudeInitializationError(true)), INITIALIZATION_TIMEOUT_MS)
+              offRevoke = approval.onRevoke(() => reject(new ClaudeInitializationError(false)))
+            }),
+          ]))
+        if (ending || !await approval.checkLive()) throw new ClaudeInitializationError(false)
       } catch (error) {
-        // Cleanup revokes the gate too; detach before preserving the failure.
-        offRevoke?.()
-        try { log.warn({ event: 'claude_subscription_startup_failed', phase: authPhase, reason: authReason }, 'Subscription startup failed') } catch { /* Keep the original refusal. */ }
         await end(null)
-        if (authPhase === 'initialization') throw error instanceof ClaudeInitializationError ? error : new ClaudeInitializationError(false)
-        throw new Error(SUBSCRIPTION_ERROR, { cause: error })
+        throw error instanceof ClaudeInitializationError ? error : new ClaudeInitializationError(false, error)
       } finally {
         clearTimeout(timer)
         offRevoke?.()
@@ -1247,15 +1104,8 @@ export class ClaudeAdapter implements AgentAdapter {
         },
       })
     }
-    const assertSendAuth = async () => {
-      if (ending) throw new Error("The Claude session already ended")
-      if (externalAuth?.verify) {
-        try { await externalAuth.verify() } catch (error) { await end({ outcome: 'failed', error: SUBSCRIPTION_ERROR }); throw new Error(SUBSCRIPTION_ERROR, { cause: error }) }
-      }
-      if (externalAuth && !externalAuth.brokered && !externalAuth.automaticRefresh && Date.now() >= expiresAt) {
-        await end({ outcome: "failed", error: SUBSCRIPTION_ERROR })
-        throw new Error(SUBSCRIPTION_ERROR)
-      }
+    const assertOpen = () => {
+      if (ending || approval.revoked) throw new Error("The Claude session already ended")
     }
 
     if (followUpControl?.kind === "compact") {
@@ -1295,9 +1145,8 @@ export class ClaudeAdapter implements AgentAdapter {
         await end(null)
         throw Object.assign(new ProviderFailureError(providerFailure), { failureDetails })
       }
-      if (requiresOriginalSession || externalAuth || followUpControl?.kind === "compact") {
+      if (requiresOriginalSession || followUpControl?.kind === "compact") {
         await end(null)
-        if (externalAuth) throw new Error(SUBSCRIPTION_ERROR)
         if (nativeGoalControl) throw new Error("Original Claude session is unavailable for Goal")
         if (followUpControl?.kind === "compact") throw new Error("Original Claude session is unavailable for compaction")
         throw new Error("Original Claude question session is unavailable; refusing a fresh session")
@@ -1319,7 +1168,7 @@ export class ClaudeAdapter implements AgentAdapter {
       get runtimeModel() { return runtimeModel },
       events: () => queue.drain(),
       async send(text, modeOrOptions) {
-        await assertSendAuth()
+        assertOpen()
         const sendOpts = normalizeSendOptions(modeOrOptions)
         if (sendOpts.clientComposed) {
           sensitiveText.push(text)
@@ -1358,7 +1207,7 @@ export class ClaudeAdapter implements AgentAdapter {
         prompts.push(resolved)
       },
       async compact(instructions) {
-        await assertSendAuth()
+        assertOpen()
         const raw = instructions?.trim() ? `/compact ${instructions.trim()}` : "/compact"
         sensitiveText.push(raw)
         written++

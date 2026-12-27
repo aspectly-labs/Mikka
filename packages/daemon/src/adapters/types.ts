@@ -5,7 +5,7 @@
 // onto start -> events -> send / cancel, plus `resume(sessionId)`. A
 // follow-up run starts by continuing the earlier run's conversation
 // (`StartOptions.continueSession`), so a run never ends the chat.
-import type { RunCredential } from "../agents/run-credential"
+import type { ModelAccess } from "../agents/run-credential"
 import type { RunApps } from '../agents/run-apps'
 import type {
   HandoffReport,
@@ -69,12 +69,9 @@ interface AgentCapabilities {
   supportsResume: boolean
 }
 
-export interface SessionOptions {
+export interface SessionOptions extends ModelAccess {
   /** Parent run context for asynchronous SDK callbacks after adapter startup. */
   traceContext?: import('@mikka/protocol/trace-context').RunTraceContext
-  /** API key or custom provider for this run (agents/run-credential.ts), never written to disk. */
-  credential?: RunCredential
-  /** Trusted server-issued delivery binding, never model-selected. */
   /** The run owner's own GitHub credential for git and gh; `branch` is the task branch a delivering run pushes. */
   github?: { endpoint: string; repository: string; branch?: string; subscribePr?: boolean; draft?: boolean; runToken?: string; issueId: string | null; token?: string; expiresAt?: string | null }
   /** Host-prepared native gh config; credentials renew in the background. */

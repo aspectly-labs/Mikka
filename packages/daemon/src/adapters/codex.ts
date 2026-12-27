@@ -34,7 +34,7 @@ import {
   prepareCodexHome,
   wipeRunCredentials,
 } from "../agents/harness-home"
-import { codexCredential, credentialDomain, NATIVE_AUTH_PLACEHOLDER } from "../agents/run-credential"
+import { codexCredential, credentialDomain, credentialSource } from "../agents/run-credential"
 import { jsonlConnection } from "../agents/jsonl-rpc"
 import {
   MCP_SERVER_NAME,
@@ -52,8 +52,6 @@ import { taskMcpSecretValues } from '@mikka/protocol'
 import { rawCliShellAvailable, runPolicy } from "../permissions"
 import { toolOutputTail, type RunChunk } from "../chunks"
 import { DAEMON_VERSION } from "../paths"
-import { buildChildEnv } from "../env"
-import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { mailboxToolResult } from '../run-mailbox'
 import { codexMailboxCatalogue, codexMailboxResumeVersion, recordCodexMailboxSession, verifyCodexMailboxResume } from './codex-mailbox'
 import { classifyProviderFailure, ProviderFailureError, providerFailureMessage, type ProviderFailure } from "@mikka/protocol/provider-failure"
@@ -72,7 +70,6 @@ import type {
   TurnPlanUpdatedNotification,
   TurnStartParams,
   UserInput,
-  ChatGPTAuthTokens
 } from "./codex-protocol"
 import { codexPlanQuestion } from './codex-protocol'
 import {
@@ -95,52 +92,14 @@ export interface CodexAdapterOptions {
   spawnCli?: typeof spawnCli
   /** Trusted acceptance-only logs configuration, applied before native traces. */
   cliTiming?: { env: Record<string, string>; args: string[] }
-  /** Persist an owner-bound session before any prompt can execute. */
-  onHostedSession?(sessionId:string):Promise<void>
   /** Supplied only by trusted hosted infrastructure for this run. */
   computerMcp?: McpServerSpec
   computerProvider?: ComputerSpecProvider
   /** @deprecated Ignored: the person's own `CODEX_HOME` is never read. */
   userHome?: string
-  /** Only the trusted hosted spawn may route a subscription through Mikka's
-   * private run broker. The CLI receives a public transport marker, no OAuth
-   * token or claimed ChatGPT identity. Direct/local OAuth uses subscriptionAuth. */
-  hostedSubscriptionBroker?: { verify(): Promise<void> }
-  /** Trusted, owner-bound broker only; never a task/model-supplied credential. */
-  subscriptionAuth?: {
-    accountId: string
-    verify?(): Promise<void>
-    /** `true` handles the official app-server's explicit token-refresh request. */
-    token(forceRefresh: boolean): Promise<ChatGPTAuthTokens>
-  }
 }
 
 const SUBSCRIPTION_AUTH_ERROR = "Codex subscription authentication unavailable"
-
-function subscriptionTokens(
-  value: ChatGPTAuthTokens,
-  accountId: string
-): ChatGPTAuthTokens {
-  if (
-    !value ||
-    value.chatgptAccountId !== accountId ||
-    !/^[A-Za-z0-9_-]{1,128}$/.test(accountId) ||
-    typeof value.accessToken !== "string" ||
-    value.accessToken.length < 1 ||
-    value.accessToken.length > 32768 ||
-    /[\r\n\0]/.test(value.accessToken) ||
-    (value.chatgptPlanType !== undefined &&
-      (typeof value.chatgptPlanType !== "string" ||
-        !/^[A-Za-z0-9 _-]{1,40}$/.test(value.chatgptPlanType)))
-  )
-    throw new Error(SUBSCRIPTION_AUTH_ERROR)
-  // Select fields explicitly: refresh/ID tokens and arbitrary metadata never cross.
-  return {
-    accessToken: value.accessToken,
-    chatgptAccountId: accountId,
-    ...(value.chatgptPlanType ? { chatgptPlanType: value.chatgptPlanType } : {})
-  }
-}
 
 /** What a follow-up run copies from the earlier run's `CODEX_HOME`. */
 const CODEX_HISTORY = ["sessions", "archived_sessions", "session_index.jsonl"]
@@ -470,23 +429,6 @@ export class CodexAdapter implements AgentAdapter {
     const mailboxCatalogue = options.mailbox ? codexMailboxCatalogue(options.mailbox) : undefined
     const paths = runPaths(this.options.stateDir, options.runId)
     const runDir = await claimRunDir(paths)
-    const externalAuth = this.options.subscriptionAuth
-    const brokerAuth = this.options.hostedSubscriptionBroker
-    const managedAuth = Boolean(externalAuth || brokerAuth)
-    if (brokerAuth && (!this.options.spawnCli || externalAuth || options.credential)) throw new Error(SUBSCRIPTION_AUTH_ERROR)
-    if (managedAuth) {
-      const clean = options.machineEnvironment ? options.env : taskExecutionEnv(buildChildEnv({
-        host: options.env,
-        runId:
-          options.env.MIKKA_RUN_ID === undefined ? undefined : options.runId
-      }), options)
-      if (
-        Object.entries(options.env).some(
-          ([name, value]) => clean[name] !== value
-        )
-      )
-        throw new Error(SUBSCRIPTION_AUTH_ERROR)
-    }
     if (!options.machineEnvironment && mode === "continue" && options.continueSession) {
       try {
         const earlier = runPaths(
@@ -521,11 +463,8 @@ export class CodexAdapter implements AgentAdapter {
     // The official platform package includes code-mode helpers beside Codex.
     // Only an absolute host-selected CLI directory enters the filtered PATH.
     const childPath = isAbsolute(binary) ? dirname(binary) + delimiter + (options.env.PATH ?? '') : options.env.PATH
-    if (externalAuth && options.credential) throw new Error(SUBSCRIPTION_AUTH_ERROR)
-    const credential = codexCredential(brokerAuth
-      ? { kind: "provider", protocol: "openai", baseUrl: "https://mikka.invalid", key: NATIVE_AUTH_PLACEHOLDER }
-      : options.credential)
-    const providerDomain = credentialDomain(options.credential)
+    const credential = codexCredential(options.modelCredential)
+    const providerDomain = credentialDomain(options.modelCredential)
     const ctx = new RunContext({
       harnessDomains: providerDomain ? [providerDomain] : undefined,
       github: options.github,
@@ -591,10 +530,6 @@ export class CodexAdapter implements AgentAdapter {
         "-c", "model_providers.mikka.request_max_retries=2",
         "-c", "model_providers.mikka.stream_max_retries=2",
       ] : []),
-      ...(brokerAuth ? [
-        "-c", "model_providers.mikka.requires_openai_auth=false",
-        "-c", "model_providers.mikka.supports_websockets=false",
-      ] : []),
       ...(options.machineEnvironment ? ["-c", 'shell_environment_policy.inherit="all"', "-c", 'shell_environment_policy.ignore_default_excludes=true'] : []),
       // Personal devices retain their own run temp paths.
       ...Object.entries(ctx.tempEnv()).flatMap(([key, value]) => [
@@ -656,8 +591,8 @@ export class CodexAdapter implements AgentAdapter {
     let pendingControlTurn = false
     let ending = false
     let cancelling = false
-    const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.credential?.key ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
-    const capture = (error: unknown) => captureCodexRunFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "codex", credential: options.credential ? "api_key" : "subscription", sensitiveText })
+    const sensitiveText = [firstMessage, options.prompt ?? "", options.continueSession?.message ?? "", options.modelCredential?.key ?? "", options.apps?.token ?? "", ...taskMcpSecretValues(options.apps?.servers)]
+    const capture = (error: unknown) => captureCodexRunFailure(error, { runId: options.runId, appVersion: DAEMON_VERSION, provider: "codex", credential: credentialSource(options), sensitiveText })
     let failureDetails: RunFailure | undefined
     let lastError: string | undefined
     let lastFailure: CodexFailureInfo | undefined
@@ -768,23 +703,8 @@ export class CodexAdapter implements AgentAdapter {
         return { contentItems: result.content.map(part => ({ type: 'inputText', text: part.text })), success: !result.isError }
       }
       if (method === "account/chatgptAuthTokens/refresh") {
-        const previous =
-          params && typeof params === "object" && "previousAccountId" in params
-            ? params.previousAccountId
-            : undefined
-        if (!externalAuth || previous !== externalAuth.accountId) {
-          void finish({ outcome: "failed", error: SUBSCRIPTION_AUTH_ERROR })
-          throw new Error(SUBSCRIPTION_AUTH_ERROR)
-        }
-        try {
-          const auth = subscriptionTokens(await externalAuth.token(true), externalAuth.accountId)
-          sensitiveText.push(auth.accessToken)
-          options.onCredential?.("SUBSCRIPTION_ACCESS_TOKEN", auth.accessToken)
-          return auth
-        } catch (error) {
-          void finish({ outcome: "failed", error: SUBSCRIPTION_AUTH_ERROR })
-          throw new Error(SUBSCRIPTION_AUTH_ERROR, { cause: error })
-        }
+        void finish({ outcome: "failed", error: SUBSCRIPTION_AUTH_ERROR })
+        throw new Error(SUBSCRIPTION_AUTH_ERROR)
       }
       if (method === "item/commandExecution/requestApproval" || method === "item/fileChange/requestApproval") {
         if (!options.toolApproval) return { decision: "decline" }
@@ -925,7 +845,7 @@ export class CodexAdapter implements AgentAdapter {
             failureDetails = capture(error)
             lastFailure = codexFailureInfo(error)
             providerFailure = codexProviderFailure(error)
-            lastError = managedAuth
+            lastError = options.subscriptionBinding
               ? subscriptionFailure('error_notification', lastFailure)
               : providerFailure ? providerFailureMessage(providerFailure) : `Codex: ${error.message}`
           }
@@ -979,28 +899,16 @@ export class CodexAdapter implements AgentAdapter {
       if (turn.status === "failed" || lastError) {
         if (turn.error) failureDetails = capture(turn.error)
         providerFailure = codexProviderFailure(turn.error) ?? providerFailure
-        if (providerFailure) {
-          quota = mergeQuota(quota, codexQuotaSignal(turn.error, rateLimits))
-          const failure = codexFailureInfo(turn.error)
-          return finish({
-            outcome: "failed", providerFailure, ...(quota ? { quota } : {}),
-            error: managedAuth
-              ? subscriptionFailure('turn_completed', failure.category === 'unknown' && lastFailure ? lastFailure : failure)
-              : providerFailureMessage(providerFailure),
-          })
-        }
-      }
-      if (turn.status === "failed" || lastError) {
         quota = mergeQuota(quota, codexQuotaSignal(turn.error, rateLimits))
         const failure = codexFailureInfo(turn.error)
         return finish({
           outcome: "failed",
+          ...(providerFailure ? { providerFailure } : {}),
           ...(quota ? { quota } : {}),
-          error: managedAuth
+          error: options.subscriptionBinding
             ? subscriptionFailure('turn_completed', failure.category === 'unknown' && lastFailure ? lastFailure : failure)
-            : turn.error?.message
-              ? `Codex: ${turn.error.message}`
-              : lastError
+            : providerFailure ? providerFailureMessage(providerFailure)
+              : turn.error?.message ? `Codex: ${turn.error.message}` : lastError,
         })
       }
       if (goal && turn.status === 'completed') return finishGoal()
@@ -1022,10 +930,7 @@ export class CodexAdapter implements AgentAdapter {
       providerFailure = undefined
       turnStartFailure = undefined
       quota = undefined
-      const verify = externalAuth?.verify ?? brokerAuth?.verify
-      if (verify) {
-        try { await daemonTracer.span("daemon.adapter.account_check", { "mikka.harness": "codex", "mikka.run.id_hash": runIdHash(options.runId) }, () => verify()) } catch (error) { throw new Error(SUBSCRIPTION_AUTH_ERROR, { cause: error }) }
-      }
+      if (options.subscriptionBinding && !await approval.checkLive()) throw new Error('Run tool approval unavailable')
       turnUsage = undefined
       generations.startTurn()
       const result = rpc.sendRequest<{ turn: { id: string } }>("turn/start", {
@@ -1048,9 +953,9 @@ export class CodexAdapter implements AgentAdapter {
       const response = result.catch((error: unknown) => {
         failureDetails = capture(error)
         providerFailure = codexProviderFailure(error)
-        if (managedAuth) turnStartFailure = subscriptionFailure('turn_start', codexFailureInfo(error))
+        if (options.subscriptionBinding) turnStartFailure = subscriptionFailure('turn_start', codexFailureInfo(error))
         if (providerFailure) throw Object.assign(new ProviderFailureError(providerFailure), { failureDetails, cause: error })
-        if (managedAuth) throw Object.assign(new Error(turnStartFailure, { cause: error }), { failureDetails })
+        if (options.subscriptionBinding) throw Object.assign(new Error(turnStartFailure, { cause: error }), { failureDetails })
         throw Object.assign(error instanceof Error ? error : new Error(errorMessage(error), { cause: error }), { failureDetails })
       })
       if (options.mailbox) {
@@ -1126,7 +1031,7 @@ export class CodexAdapter implements AgentAdapter {
         failureDetails: failureDetails ?? capture(new Error("codex_cli_exited_early")),
         ...(providerFailure ? { providerFailure } : {}),
         ...(quota ? { quota } : {}),
-        error: managedAuth
+        error: options.subscriptionBinding
           ? subscriptionFailure('child_exit', { category: 'cli_exited_early' })
           : providerFailure ? providerFailureMessage(providerFailure) : `codex app-server exited (${signal ?? code}): ${child.stderrTail() || "no output"}`
       })
@@ -1134,7 +1039,7 @@ export class CodexAdapter implements AgentAdapter {
 
     const ready = <T,>(step: Promise<T>, label: string) =>
       untilReady(child, step, `codex ${label}`)
-    let startupPhase: 'initialize' | 'oauth_login' | 'thread_start' | 'turn_start' = 'initialize'
+    let startupPhase: 'initialize' | 'thread_start' | 'turn_start' = 'initialize'
     const discoveredSkills = new Map<string, string>()
     let skillsDiscovery: Promise<void> = Promise.resolve()
     const waitForSkillsDiscovery = async () => {
@@ -1162,28 +1067,6 @@ export class CodexAdapter implements AgentAdapter {
       const mailboxNativeVersion = codexMailboxResumeVersion(initialized.userAgent)
       if (mailboxCatalogue && mode !== 'new' && (!mailboxNativeVersion || mailboxNativeVersion !== mailboxResumeVersion))
         throw new Error('Run mailbox requires a verified original Codex thread')
-      if (externalAuth) {
-        startupPhase = 'oauth_login'
-        try {
-          const auth = subscriptionTokens(
-            await daemonTracer.span("daemon.adapter.auth.token", traceAttributes, () => externalAuth.token(false)),
-            externalAuth.accountId
-          )
-          sensitiveText.push(auth.accessToken)
-          options.onCredential?.("SUBSCRIPTION_ACCESS_TOKEN", auth.accessToken)
-          const loggedIn = await daemonTracer.span("daemon.adapter.account_check.login", traceAttributes, () => ready(
-            rpc.sendRequest<{ type: string }>("account/login/start", {
-              type: "chatgptAuthTokens",
-              ...auth
-            }),
-            "subscription login"
-          ))
-          if (loggedIn.type !== "chatgptAuthTokens")
-            throw new Error(SUBSCRIPTION_AUTH_ERROR)
-        } catch (error) {
-          throw new Error(SUBSCRIPTION_AUTH_ERROR, { cause: error })
-        }
-      }
       const thread: Omit<ThreadResumeParams, 'threadId'> = {
         cwd: ctx.worktree,
         // Nothing is asked and Codex's own sandbox is off: the equivalent of
@@ -1228,7 +1111,7 @@ export class CodexAdapter implements AgentAdapter {
             "thread/resume",
           )
         } catch (error) {
-          if (managedAuth || mode !== "continue" || ending || options.requireSessionResume || options.mailbox || goal || options.continueSession?.followUpControl?.kind === "compact") throw error
+          if (mode !== "continue" || ending || options.requireSessionResume || options.mailbox || goal || options.continueSession?.followUpControl?.kind === "compact") throw error
           log.info(
             { err: error, thread_id: threadId },
             "could not continue the earlier codex thread; starting a new one",
@@ -1246,7 +1129,6 @@ export class CodexAdapter implements AgentAdapter {
       resumedInPlanMode = response.collaborationMode?.mode === 'plan'
       if (resumedInPlanMode && !runtimeModel) throw new Error('Codex could not restore the run model')
       if (runtimeModel) options.onRuntimeModel?.(sessionId, runtimeModel)
-      if(managedAuth)await this.options.onHostedSession?.(sessionId)
       if (runtimeModel && (planTask || mailboxNativeVersion)) {
         const modes = await ready(rpc.sendRequest<{ data?: { mode?: string }[] }>('collaborationMode/list', {}), 'collaborationMode/list').catch(() => null)
         supportsPlan = modes?.data?.some(mode => mode.mode === 'plan') === true
@@ -1283,8 +1165,6 @@ export class CodexAdapter implements AgentAdapter {
       const followUpControl = mode === "continue" ? options.continueSession?.followUpControl : undefined
       if (goal) {
         if (!await approval.checkLive()) throw new Error('Codex goal lease ended before execution')
-        const verify = externalAuth?.verify ?? brokerAuth?.verify
-        await verify?.()
         sensitiveText.push(firstMessage)
         sensitiveText.push(goal.objective)
         if (!priorUsage && firstMessage.trim()) {
@@ -1327,7 +1207,7 @@ export class CodexAdapter implements AgentAdapter {
         queue.chunk({ type: 'data-codex-goal', id: 'codex-goal', data: { goalId: goal.id, sessionId, status: 'paused', ...priorUsage } })
         await finish({ outcome: 'succeeded', stopReason: 'goal_stopped' })
       } else {
-        if (managedAuth) {
+        if (options.subscriptionBinding) {
           const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined
           try { log.warn({ event: 'codex_subscription_startup_failed', phase: startupPhase,
             reason: typeof code === 'number' ? 'rpc_refused' : 'client_startup_failed',
@@ -1335,7 +1215,7 @@ export class CodexAdapter implements AgentAdapter {
         }
         await finish(null)
         if (error instanceof ProviderFailureError) throw error
-        if (managedAuth) throw new Error(turnStartFailure ?? SUBSCRIPTION_AUTH_ERROR, { cause: error })
+        if (options.subscriptionBinding) throw new Error(turnStartFailure ?? SUBSCRIPTION_AUTH_ERROR, { cause: error })
         throw new Error(
           `Could not start codex app-server: ${errorMessage(error)}. ${child.stderrTail()}`.trim(),
           { cause: error },

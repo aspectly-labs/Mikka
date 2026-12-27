@@ -1453,7 +1453,8 @@ export class RunSupervisor {
       effort: assignment.effort,
       ...(assignment.serviceTier ? { serviceTier: assignment.serviceTier } : {}),
       // In memory only: the adapter hands it to the run's CLI environment.
-      credential: assignment.modelCredential,
+      modelCredential: assignment.modelCredential,
+      subscriptionBinding: assignment.subscriptionBinding,
     }
     // A hosted spare can already spawn a CLI. Keep negotiated claims cold
     // until both checkout and mailbox have joined the ordinary start path.

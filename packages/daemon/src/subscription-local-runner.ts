@@ -61,7 +61,7 @@ export function createLocalSubscriptionRunner(host: LocalSubscriptionHost) {
         const adapter = kind === "codex" ? new CodexAdapter(host.codex) : new ClaudeAdapter(host.claude)
         let session: AgentSession
         try {
-          session = await adapter.start({ ...options, credential,
+          session = await adapter.start({ ...options, modelCredential: credential, subscriptionBinding: selected,
             ...(options.continueSession ? { requireSessionResume: true } : {}) })
         } catch (error) { throw startFailed(error) }
         const finish = () => { offRevoke(); close() }

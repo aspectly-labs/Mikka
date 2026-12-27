@@ -13,19 +13,10 @@ if (process.argv.some(arg => arg.startsWith('model_providers.openai.'))) {
 
 const send = (value) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...value })}\n`)
-const pending = new Map()
-let login = null
-let experimental = false
 let turn = 0
 const lines = createInterface({ input: process.stdin })
 lines.on("line", async (line) => {
-  const { id, method, params, result, error } = JSON.parse(line)
-  if (!method) {
-    const settled = pending.get(id)
-    pending.delete(id)
-    settled?.({ result, error })
-    return
-  }
+  const { id, method, params } = JSON.parse(line)
   if (id === undefined) return
   if (method === "initialize") {
     if (process.env.FIXTURE_TIMING_ENV === '1') writeFileSync(join(process.env.CODEX_HOME, 'fixture-timing-env.json'), JSON.stringify({
@@ -33,44 +24,10 @@ lines.on("line", async (line) => {
       genericCompression: process.env.OTEL_EXPORTER_OTLP_COMPRESSION ?? null,
       exporterConfigured: process.argv.some(arg => arg.startsWith('otel.exporter=')),
     }))
-    experimental = params.capabilities?.experimentalApi === true
+    if (params.capabilities?.experimentalApi !== true) process.exit(2)
     return send({ id, result: { userAgent: process.env.FAKE_CODEX_USER_AGENT ?? "codex_cli_rs/0.163.0 synthetic-fixture" } })
   }
-  if (method === "account/login/start") {
-    // Real Codex parses ChatGPT JWT claims. Never conceal the hosted runner's
-    // old bug by accepting its opaque public marker as an OAuth credential.
-    if (params.accessToken === "mikka-native-broker-placeholder")
-      return send({ id, error: { code: -32603, message: "Invalid OAuth token framing" } });
-    if (
-      !experimental ||
-      params.type !== "chatgptAuthTokens" ||
-      Object.keys(params).some(
-        (key) =>
-          ![
-            "type",
-            "accessToken",
-            "chatgptAccountId",
-            "chatgptPlanType"
-          ].includes(key)
-      ) ||
-      existsSync(join(process.env.CODEX_HOME, "auth.json")) ||
-      process.env.OPENAI_API_KEY
-    )
-      return send({
-        id,
-        error: { code: -1, message: "fixture auth boundary failed" }
-      })
-    if (params.accessToken === "fixture-unsupported")
-      return send({
-        id,
-        error: { code: -1, message: "fixture-secret-must-not-leak" }
-      })
-    if (params.accessToken === "fixture-paid-mode")
-      return send({ id, result: { type: "apiKey" } })
-    login = params
-    writeFileSync(join(process.env.CODEX_HOME, 'fixture-auth.json'), JSON.stringify({ tokenSha: createHash('sha256').update(params.accessToken).digest('hex') }))
-    return send({ id, result: { type: "chatgptAuthTokens" } })
-  }
+  if (method === "account/login/start") process.exit(2)
   const historyFile = join(process.env.CODEX_HOME, "sessions", "fixture-subscription-thread.json")
   if (method === "thread/resume") {
     if (!existsSync(historyFile)) return send({ id, error: { code: -32600, message: "Original thread unavailable" } })
@@ -80,27 +37,17 @@ lines.on("line", async (line) => {
     return send({ id, result: { thread: { id: history.resumeSessionId ?? history.sessionId } } })
   }
   if (method === "thread/start") {
-    if (!login && process.env.FIXTURE_MACHINE_AUTH && (process.env.MIKKA_MODEL_API_KEY === 'fixture-direct-provider-key' || /^mkg_[A-Za-z0-9_-]{43}$/.test(process.env.MIKKA_MODEL_API_KEY ?? ''))) {
-      const prefix = 'model_providers.mikka.base_url='
-      const baseUrl = JSON.parse(process.argv.find(value => value.startsWith(prefix)).slice(prefix.length))
-      if (baseUrl !== (process.env.MIKKA_MODEL_API_KEY === 'fixture-direct-provider-key' ? 'https://provider.example/v1' : 'https://mikka.test/api/model-gateway/openai/v1')) process.exit(2)
-      login = { type: 'apiKey' }
-      writeFileSync(join(process.env.CODEX_HOME, 'fixture-process.json'), JSON.stringify({ pid: process.pid }))
-      writeFileSync(join(process.env.CODEX_HOME, 'fixture-auth.json'), JSON.stringify({ tokenSha: createHash('sha256').update(process.env.MIKKA_MODEL_API_KEY).digest('hex'), baseUrl }))
-    }
-    // The owned hosted broker uses Codex's documented custom Responses
-    // provider, independently of the direct/local ChatGPT login fixture.
-    if (!login && process.env.MIKKA_MODEL_API_KEY === "mikka-native-broker-placeholder" &&
-      process.argv.includes('model_provider="mikka"') &&
-      process.argv.includes('model_providers.mikka.requires_openai_auth=false') &&
-      process.argv.some(arg => /^model_providers\.mikka\.base_url="http:\/\/127\.0\.0\.1:\d+"$/.test(arg)) &&
-      !existsSync(join(process.env.CODEX_HOME, "auth.json")) && !process.env.OPENAI_API_KEY)
-      login = { type: "ownedBroker" };
-    if (!login)
-      return send({
-        id,
-        error: { code: -1, message: "subscription login required" }
-      })
+    const key = process.env.MIKKA_MODEL_API_KEY
+    const direct = process.env.FIXTURE_MACHINE_AUTH && key === 'fixture-direct-provider-key'
+    const prefix = 'model_providers.mikka.base_url='
+    const baseUrl = JSON.parse(process.argv.find(value => value.startsWith(prefix)).slice(prefix.length))
+    if (!process.argv.includes('model_provider="mikka"') || !process.argv.includes('model_providers.mikka.env_key="MIKKA_MODEL_API_KEY"') ||
+      (direct ? baseUrl !== 'https://provider.example/v1' :
+        !/^mkg_[A-Za-z0-9_-]{43}$/.test(key ?? '') || baseUrl !== 'https://mikka.test/api/model-gateway/openai/v1') ||
+      (!process.env.FIXTURE_MACHINE_AUTH && (existsSync(join(process.env.CODEX_HOME, 'auth.json')) || process.env.OPENAI_API_KEY))) process.exit(2)
+    writeFileSync(join(process.env.CODEX_HOME, 'fixture-auth.json'), JSON.stringify({
+      tokenSha: createHash('sha256').update(key).digest('hex'), baseUrl,
+    }))
     mkdirSync(join(process.env.CODEX_HOME, "sessions"), { recursive: true })
     writeFileSync(historyFile, JSON.stringify({ sessionId: "fixture-subscription-thread", messages: [] }))
     return send({
@@ -191,27 +138,6 @@ lines.on("line", async (line) => {
       process.stderr.write("fixture-secret-must-not-leak")
       setTimeout(() => process.exit(1), 10)
       return
-    }
-    if (prompt.includes("REFRESH")) {
-      const key = `refresh-${turn}`
-      const reply = new Promise((resolve) => pending.set(key, resolve))
-      send({
-        id: key,
-        method: "account/chatgptAuthTokens/refresh",
-        params: {
-          reason: "unauthorized",
-          previousAccountId: prompt.includes("WRONG")
-            ? "other-account"
-            : login.chatgptAccountId
-        }
-      })
-      const response = await reply
-      if (
-        response.error ||
-        response.result?.chatgptAccountId !== login.chatgptAccountId ||
-        response.result?.accessToken !== "fixture-access-rotated"
-      )
-        return
     }
     send({
       method: "item/agentMessage/delta",

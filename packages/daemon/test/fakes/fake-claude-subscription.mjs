@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Synthetic native-auth process only; no provider/network requests.
-import { closeSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
+// Synthetic gateway process only; no provider/network requests.
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { createInterface } from "node:readline"
 import { execFileSync, spawn } from "node:child_process"
@@ -13,17 +13,17 @@ const flag = (key) => {
   const at = args.indexOf(key)
   return at < 0 ? undefined : args[at + 1]
 }
-const apiKey = (process.env.FIXTURE_MACHINE_AUTH && process.env.ANTHROPIC_API_KEY === 'fixture-direct-provider-key') || /^mkg_[A-Za-z0-9_-]{43}$/.test(process.env.ANTHROPIC_API_KEY ?? '')
-if (!apiKey && (process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR !== "3")) process.exit(2)
-const token = apiKey ? process.env.ANTHROPIC_API_KEY : readFileSync(3, "utf8")
-if (!apiKey) closeSync(3)
+const token = process.env.ANTHROPIC_API_KEY
+const direct = process.env.FIXTURE_MACHINE_AUTH && token === 'fixture-direct-provider-key'
+if (!direct && (!/^mkg_[A-Za-z0-9_-]{43}$/.test(token ?? '') ||
+  process.env.ANTHROPIC_BASE_URL !== 'https://mikka.test/api/model-gateway/anthropic')) process.exit(2)
 const config = process.env.CLAUDE_CONFIG_DIR ?? join(process.env.HOME, '.claude')
 if (
   !token ||
   !config ||
   config !== join(process.env.HOME, ".claude") ||
   (!process.env.FIXTURE_MACHINE_AUTH && existsSync(join(config, ".credentials.json"))) ||
-  (!apiKey && process.env.ANTHROPIC_API_KEY) ||
+  process.env.CLAUDE_CODE_OAUTH_TOKEN || process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR ||
   process.env.ANTHROPIC_AUTH_TOKEN ||
   (!process.env.FIXTURE_MACHINE_AUTH && (process.env.E2B_API_KEY || Object.keys(process.env).some((key) => /REFRESH_TOKEN|INFISICAL/.test(key))))
 )
@@ -42,7 +42,7 @@ if (flag('--resume') !== undefined) {
 const sessionId = history.resumeSessionId ?? requestedSession
 writeFileSync(historyFile, JSON.stringify(history))
 writeFileSync(join(config, 'fixture-auth.json'), JSON.stringify({ tokenSha: createHash('sha256').update(token).digest('hex'),
-  ...(apiKey ? { baseUrl: process.env.ANTHROPIC_BASE_URL } : {}) }))
+  baseUrl: process.env.ANTHROPIC_BASE_URL }))
 // Capture only the official effort flag and session identity, never auth argv/env.
 writeFileSync(join(config, 'fixture-effort.json'), JSON.stringify({ transport: 'cli', sessionId, effort: flag('--effort') ?? null, resumed: flag('--resume') !== undefined }))
 // Observe the real SDK settings without retaining any auth settings.
@@ -65,24 +65,16 @@ lines.on("line", async (line) => {
   }
   if (frame.type === "control_request") {
     if (frame.request.subtype === 'initialize') sdkServers = frame.request.sdkMcpServers ?? []
-    if (token === 'fixture-timeout') return
-    if (token === 'fixture-early-init') {
+    if (flag('--model') === 'fixture-timeout') return
+    if (flag('--model') === 'fixture-early-init') {
       out({ type: 'system', subtype: 'init', session_id: sessionId })
       out({ type: 'user', uuid: 'historical-frame', session_id: sessionId, parent_tool_use_id: null,
         isReplay: true, message: { role: 'user', content: [{ type: 'text', text: 'old task' }] } })
     }
-    if (token.startsWith('fixture-delayed')) await new Promise(resolve => setTimeout(resolve, 12_000))
     const initialize = {
-          commands: [],
-          agents: [],
-          models: [],
-          account: {
-            apiProvider: ["fixture-gateway", "fixture-delayed-gateway"].includes(token) ? "gateway" : "firstParty",
-            // Official 2.1.309 omits apiKeySource for descriptor-delivered OAuth.
-            ...(["fixture-paid", "fixture-delayed-paid"].includes(token) ? { apiKeySource: "ANTHROPIC_API_KEY" } : token === "fixture-legacy" ? { apiKeySource: "none" } : {}),
-            ...(["fixture-unknown", "fixture-delayed-unknown"].includes(token) ? {} : { tokenSource: token === "fixture-environment" ? "CLAUDE_CODE_OAUTH_TOKEN" : "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" })
-          }
-        }
+      commands: [], agents: [], models: [],
+      account: { apiProvider: 'firstParty', apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'none' },
+    }
     if (frame.request.subtype === 'claim_session') {
       process.chdir(frame.request.cwd)
       out({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id,
@@ -96,17 +88,8 @@ lines.on("line", async (line) => {
   history.messages.push(text); writeFileSync(historyFile, JSON.stringify(history))
   writeFileSync(processReceipt, JSON.stringify({ pid: process.pid, prompts }))
   if (args.includes('--replay-user-messages')) {
-    if (token === 'fixture-early-init') out({ ...frame, session_id: 'another-session', isReplay: true })
+    if (flag('--model') === 'fixture-early-init') out({ ...frame, session_id: 'another-session', isReplay: true })
     out({ ...frame, session_id: sessionId, isReplay: true })
-  }
-  if (text === 'REFRESH') {
-    if (process.env.CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH !== '1') process.exit(2)
-    const request_id = 'fixture-oauth-refresh'
-    const received = new Promise(resolve => pending.set(request_id, resolve))
-    out({ type: 'control_request', request_id, request: { subtype: 'oauth_token_refresh' } })
-    const response = await received
-    if (response.subtype !== 'success' || response.response?.accessToken !== 'fixture-access-rotated') process.exit(2)
-    writeFileSync(join(config, 'fixture-refresh.json'), JSON.stringify({ accepted: true }))
   }
   if (text === 'PROBE_MACHINE') {
     writeFileSync(join(config, 'fixture-machine.json'), JSON.stringify({ home: process.env.HOME, cwd: process.cwd(),

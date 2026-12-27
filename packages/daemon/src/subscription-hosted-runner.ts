@@ -204,7 +204,6 @@ export async function createHostedBotRunner(host: {
         if (scope && ((existsSync(previousLedger) && (!previous || JSON.stringify(previous.scope) !== JSON.stringify(expectedScope) || typeof previous.sessionId !== 'string')) ||
           ((assignment.requireSessionResume || threadResume) && (!previous || previous.sessionId !== assignment.resumeSessionId)))) throw unavailable('ledger_mismatch')
         if (scope) mkdirSync(dirname(ledger), { recursive: true, mode: 0o700 })
-        const record = async (sessionId: string) => { assertOpen(); if (scope) writeJsonAtomic(ledger, { scope, sessionId }) }
         const computer = assignment.computer
         if (computer && !host.computerBroker) throw unavailable('computer_unavailable')
         computerGrant = computer ? host.computerBroker!.spec(assignment.runId, decide('computer_use', { policy: assignment.policy }), { display: computer.display }) : undefined
@@ -250,14 +249,14 @@ export async function createHostedBotRunner(host: {
         }
         const adapter = kind === 'codex'
           ? new CodexAdapter({ stateDir: host.stateDir, binary: binaries.codex, sandbox: directSpawnOnly,
-            spawnCli: codexSpawn, cliTiming, computerMcp, onHostedSession: record,
+            spawnCli: codexSpawn, cliTiming, computerMcp,
           })
           : new ClaudeAdapter({ stateDir: host.stateDir, binary: binaries.claude_code,
-            computerMcp, onHostedSession: record, spawnHosted,
+            computerMcp, spawnHosted,
           })
         const runtimeOptions = { ...options, env, cwd, machineEnvironment: true as const,
           mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl,
-          credential: apiKey, ...(assignment.requireSessionResume || threadResume ? { requireSessionResume: true } : {}) }
+          modelCredential: apiKey, subscriptionBinding: selected, ...(assignment.requireSessionResume || threadResume ? { requireSessionResume: true } : {}) }
         let session: AgentSession
         if (preparation) {
           if (!(adapter instanceof ClaudeAdapter) || !scope || !subscription || continuation || assignment.requireSessionResume)
@@ -266,7 +265,7 @@ export async function createHostedBotRunner(host: {
             if (JSON.stringify(final.env) !== JSON.stringify(options.env) || final.toolApproval !== gate)
               throw unavailable('assignment_invalid')
             return { ...final, env, cwd: realpathSync(final.cwd), machineEnvironment: true as const,
-              mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl, credential: apiKey }
+              mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl, modelCredential: apiKey, subscriptionBinding: selected }
           })
           void finalOptions.catch(() => undefined)
           session = await adapter.startPrepared(runtimeOptions, { ...scope,
@@ -278,7 +277,8 @@ export async function createHostedBotRunner(host: {
         if ((assignment.requireSessionResume || threadResume) && session.sessionId !== assignment.resumeSessionId) {
           await session.cancel(); throw unavailable('session_mismatch')
         }
-        if (scope) await record(session.sessionId)
+        assertOpen()
+        if (scope) writeJsonAtomic(ledger, { scope, sessionId: session.sessionId })
         return {
           sessionId: session.sessionId,
           get runtimeModel() { return session.runtimeModel },
