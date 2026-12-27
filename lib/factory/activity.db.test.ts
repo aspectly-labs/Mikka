@@ -92,17 +92,18 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       } catch (error) { await tx.query('ROLLBACK'); throw error } finally { tx.release() }
       return { runId, attemptId, start, finish }
     }
-    const capture = async (issueId: string, runId: string, userId = owner) => {
+    const capture = async (issueId: string, runId: string, createdAt = new Date()) => {
       const id = randomUUID()
-      await pool.query(`INSERT INTO run_captures(id,"userId","runId","issueId",kind,"contentType",source,status,title,"storageKey","inlineContent",size,sha256)
-        VALUES($1,$2,$3,$4,'image','image/png','local','ready','Unreferenced screenshot',$5,$6,$7,$8)`,
-        [id,userId,runId,issueId,`fixture/${id}.png`,png,png.length,createHash('sha256').update(png).digest('hex')])
+      await pool.query(`INSERT INTO run_captures(id,"userId","runId","issueId",kind,"contentType",source,status,title,"storageKey","inlineContent",size,sha256,"createdAt")
+        VALUES($1,$2,$3,$4,'image','image/png','local','ready','Unreferenced screenshot',$5,$6,$7,$8,$9)`,
+        [id,owner,runId,issueId,`fixture/${id}.png`,png,png.length,createHash('sha256').update(png).digest('hex'),createdAt])
       return id
     }
     const f = await fixture(), first = await run(f, 1), review = await run(f, 2, 'review', 'advance')
     const fix = await run(f, 3, 'execute', 'repair'), retry = await run(f, 4, 'execute', 'adopt_retry')
     for (let i = 5; i <= 24; i++) await run(f, i, 'execute', 'retry')
-    const oldCapture = await capture(f.issueId, first.runId), reviewCapture = await capture(f.issueId, review.runId)
+    const oldCapture = await capture(f.issueId, first.runId, first.start)
+    const reviewCapture = await capture(f.issueId, review.runId, review.start)
     const another = await fixture(), anotherRun = await run(another, 1)
     const foreignCapture = await capture(another.issueId, anotherRun.runId)
     const misboundCapture = await capture(another.issueId, first.runId)
