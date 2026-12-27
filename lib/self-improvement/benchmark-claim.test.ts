@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
+import { isDeepStrictEqual } from 'node:util'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
-import { transpileModule, ModuleKind } from 'typescript'
+import { transpileModule, ModuleKind, ScriptTarget } from 'typescript'
 import * as mikkaProtocol from '@mikka/protocol'
 import * as codedErrorProtocol from '@mikka/protocol/coded-error'
 import * as daemonProtocol from '@mikka/protocol/daemon'
@@ -54,6 +55,7 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const db={select:()=>{selectionsRead++;return {from:()=>({where:()=>({limit:async()=>[selections.shift()]})})}},update:()=>({set:(values:object)=>({where:()=>({returning:async()=>{calls.push('block');Object.assign(run,values);return [{id:run.id}]}})})})}
   const benchmark={harness:'codex',model:'actual-observed-model',verifyCommand:'git diff --exit-code HEAD --',policy:{readOnly:true,networkAllow:[],permissions:{install_dependency:'deny',write_outside_repo:'deny',git_push:'deny',network:'allow'}},benchmark:{caseId:'case',benchmarkDigest:'digest',sourceCommit:'frozen-sha'}}
   const modules:Record<string,unknown>={
+    'node:util':{ isDeepStrictEqual },
     '@mikka/protocol':mikkaProtocol,
     '@/lib/db/commit-effects':{captureDatabaseQuery:(tx:unknown)=>tx},
     '@/lib/plugins/contracts':pluginContracts,
@@ -223,10 +225,19 @@ async function routeFixture(unavailable=false,stopped=false,modelDenied=false,is
   const claims=modules['@/lib/computer/claim'] as {claimLocalRun:(...args:unknown[])=>Promise<string>;claimCloudRun?:unknown}
   claims.claimCloudRun=async(_pool:unknown,_scope:unknown,runId:unknown,deviceId:unknown,lease:unknown,binding:unknown,guard:unknown,after:unknown)=>
     await claims.claimLocalRun(_pool,runId,deviceId,lease,binding,guard,after)==='claimed'?{}:null
-  const source=await readFile(new URL('../../app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts',import.meta.url),'utf8')
-  const exports:Record<string,unknown>={}
-  runInNewContext(transpileModule(source,{compilerOptions:{module:ModuleKind.CommonJS}}).outputText,
-    {exports,require:(name:string)=>{if(!Object.hasOwn(modules,name))throw Error(`Unexpected import ${name}`);return modules[name]},Response,URL,Date,process:{env}})
+  const evaluate = async (path: string) => {
+    const source = await readFile(new URL(path, import.meta.url), 'utf8')
+    const exports: Record<string, unknown> = {}
+    const require = (name: string) => {
+      if (!Object.hasOwn(modules, name)) throw Error(`Unexpected import ${name}`)
+      return modules[name]
+    }
+    runInNewContext(transpileModule(source, { compilerOptions: { module: ModuleKind.CommonJS, target: ScriptTarget.ES2022 } }).outputText,
+      { exports, require, Response, URL, Date, process: { env } })
+    return exports
+  }
+  modules['@/lib/computer/claim-admission'] = await evaluate('../computer/claim-admission.ts')
+  const exports = await evaluate('../../app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts')
   return {calls,credentialChecks,admissionScopes,projectLease,resourceFenceChecks,run,benchmark,repositoryReads,selectCount:()=>selectionsRead,finalResponseCalls:()=>responseCalls,post:exports.POST as (request:Request,context:{params:Promise<{deviceId:string;runId:string}>})=>Promise<Response>}
 }
 

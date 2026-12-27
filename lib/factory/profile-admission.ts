@@ -12,6 +12,7 @@ import { profileFixedModel } from './agent-profile-definition'
 import { watchdogProfileAdmission, watchdogProfileClaimContext, type ProfileFactoryContext } from './profile-watchdog'
 
 type Query = Pick<Pool | PoolClient, 'query'>
+type LockedClaim = import('@/lib/computer/claim').LockedClaim
 // Match the fixed-Profile target fence. Inherited/default roles still need the
 // complete preference catalogue; a frozen custom source cannot choose another.
 function profileQuotaCandidates(pool: Pool, scope: { ownerId: string; workspaceId: string }, selection: AgentProfileSelection) {
@@ -167,24 +168,25 @@ export async function admitProfileSelection(query: Query, input: {
  * native session keeps its admitted role; resource revocation is independently
  * checked by the existing execution-identity and credential gates. */
 export async function assertRunProfileClaim(query: Query, runId: string) {
-  const { rows: [run] } = await query.query<typeof import('@/lib/db/schema').agentRuns.$inferSelect>(
-    'SELECT * FROM agent_runs WHERE id=$1', [runId])
+  const { rows: [run] } = await query.query<LockedClaim['run']>('SELECT * FROM agent_runs WHERE id=$1', [runId])
   if (run) await assertProfileClaimRow(query, run)
 }
 
-/** Internal cloud-claim path only: the complete row was just selected FOR UPDATE
- * on this same client and transaction, with no intervening write or await.
- * All Profile/source/credential reads below remain fresh; other callers reload. */
-export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof import('@/lib/db/schema').agentRuns.$inferSelect) {
-  await assertProfileClaimRow(query, run)
+/** Reuse only this transaction's locked row. Profile, source and credential reads stay fresh. */
+export function assertLockedRunProfileClaim({ client, run }: LockedClaim) {
+  return assertProfileClaimRow(client, run)
 }
 
-async function assertProfileClaimRow(query: Query, run: typeof import('@/lib/db/schema').agentRuns.$inferSelect) {
-  const definition = run?.agentDefinition
+async function assertProfileClaimRow(query: Query, run: LockedClaim['run']) {
+  const definition = run.agentDefinition
   if (!definition?.agentProfile) return
   const workspaceId = definition.executionIdentity?.workspaceId
   if (!workspaceId || !run.issueId) throw new AgentProfileAdmissionError({ detail: 'scope_unavailable' })
   if ((definition.agentProfile.profileId === BUILTIN_AGENT_PROFILE_ID || definition.agentProfile.source === 'default') && (!isBuiltinAgentProfileSelection(definition.agentProfile) || definition.agentProfile.scope.ownerId !== run.userId || definition.agentProfile.scope.workspaceId !== workspaceId)) throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid' })
+  const profile = {
+    ownerId: run.userId, workspaceId, issueId: run.issueId, harness: definition.harness, model: definition.model,
+    apiKeyId: definition.apiKey?.keyId, subscriptionBindingId: definition.subscription?.bindingId, selection: definition.agentProfile,
+  }
   if (run.questionContinuation && (run.kind === 'implement' || run.kind === 'plan')) {
     const stage = run.kind === 'plan' ? 'spec' : 'execute'
     const { rows: [task] } = await query.query(`SELECT t.* FROM factory_tasks t
@@ -195,9 +197,7 @@ async function assertProfileClaimRow(query: Query, run: typeof import('@/lib/db/
     const readers = await import('./questions/execution-continuation')
     const edge = task ? await (run.kind === 'plan' ? readers.questionPlanContinuation : readers.questionExecutionContinuation)(query,task,task.attemptId) : null
     if (!edge || run.stopRequestedAt || run.status !== 'queued') throw new AgentProfileAdmissionError({ detail: 'question_receipt' })
-    const source = await admitProfileSelection(query, { ownerId: run.userId, workspaceId, issueId: run.issueId,
-      harness: definition.harness, model: definition.model, apiKeyId: definition.apiKey?.keyId,
-      subscriptionBindingId: definition.subscription?.bindingId, selection: definition.agentProfile, sourceRunId: edge.questionOriginRunId })
+    const source = await admitProfileSelection(query, { ...profile, sourceRunId: edge.questionOriginRunId })
     if (source !== edge.questionOriginRunId) throw new AgentProfileAdmissionError({ detail: 'question_origin' })
     return
   }
@@ -210,10 +210,7 @@ async function assertProfileClaimRow(query: Query, run: typeof import('@/lib/db/
   const watchdog = await watchdogProfileClaimContext(query, { id: run.id, userId: run.userId, issueId: run.issueId })
   if (watchdog) {
     if (!run.retryOf) throw new AgentProfileAdmissionError({ detail: 'watchdog_receipt' })
-    await admitProfileSelection(query, { ownerId: run.userId, workspaceId, issueId: run.issueId,
-      harness: definition.harness, model: definition.model, apiKeyId: definition.apiKey?.keyId,
-      subscriptionBindingId: definition.subscription?.bindingId, selection: definition.agentProfile,
-      sourceRunId: run.retryOf, factoryContext: watchdog })
+    await admitProfileSelection(query, { ...profile, sourceRunId: run.retryOf, factoryContext: watchdog })
     return
   }
   // Independent Factory checks deliberately clear retryOf and native SID.
@@ -222,6 +219,5 @@ async function assertProfileClaimRow(query: Query, run: typeof import('@/lib/db/
     const { providerContinuationLaunchMatches } = await import('@/lib/run-provider-fallback')
     if (await providerContinuationLaunchMatches(query, providerSource, run)) return
   }
-  await admitProfileSelection(query, { ownerId: run.userId, workspaceId, issueId: run.issueId,
-    harness: definition.harness, model: definition.model, apiKeyId: definition.apiKey?.keyId, subscriptionBindingId: definition.subscription?.bindingId, selection: definition.agentProfile, sourceRunId: definition.profileOriginRunId })
+  await admitProfileSelection(query, { ...profile, sourceRunId: definition.profileOriginRunId })
 }
