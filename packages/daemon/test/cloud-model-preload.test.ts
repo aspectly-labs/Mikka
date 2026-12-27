@@ -203,7 +203,7 @@ it('does not reuse models after a binary changes or when a selected CLI is missi
   expect(reusableHostedModels(probe, probe.binaries)).toBeUndefined()
 })
 
-it('registers frozen real reports before the first sync, serves its model gate without probing, and refreshes six hours after handoff', async () => {
+it('registers frozen reports before the first sync, exposes them in device status and refreshes six hours after handoff', async () => {
   vi.stubEnv('PATH', dirname(process.execPath))
   const root = tempDir(), claude = cli(root, 'claude_code')
   const probe = await probeHostedRuntimeModels({ claude_code: claude.binary })
@@ -220,7 +220,7 @@ it('registers frozen real reports before the first sync, serves its model gate w
   expect(register.mock.calls[0]?.[1].harnesses).toEqual(expect.arrayContaining([
     expect.objectContaining({ harness: 'claude_code', models: ['fixture-claude'] }),
   ]))
-  expect(await Reflect.get(daemon, 'reportedModels').call(daemon, 'claude_code')).toMatchObject({ models: ['fixture-claude'] })
+  expect(daemon.status().harnesses.find(info => info.harness === 'claude_code')?.models).toEqual(['fixture-claude'])
   expect(claude.calls()).toBe(1)
   offset += 6 * 3600_000 - 60_000
   await daemon.syncWithServer()
@@ -239,6 +239,8 @@ it('keeps the normal real-probe path when a cloud worker has no preloaded result
   const daemon = await new Daemon({ dataDir: tempDir(), flavor: 'dev', link: new MemoryServer('unprepared-models').link(),
     credential: 'fixture-credential', hostedSubscriptions: true, harnessBinaries: { claude_code: claude.binary }, modelProbe: true, quotaSource: null }).start()
   daemons.push(daemon)
-  expect(await Reflect.get(daemon, 'reportedModels').call(daemon, 'claude_code')).toMatchObject({ models: ['fixture-claude'] })
+  const models = () => daemon.status().harnesses.find(info => info.harness === 'claude_code')?.models
+  await waitFor(() => models()?.includes('fixture-claude'))
+  expect(models()).toEqual(['fixture-claude'])
   expect(claude.calls()).toBe(1)
 })

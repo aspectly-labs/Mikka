@@ -39,17 +39,6 @@ const mcpTiming = (runId, harness) => ({ version: 1, source: 'mikka_mcp_physical
   rejectedEvents: 0, truncated: false,
   children: [{ child: 1, startedAt: 1020, closedAt: null, lastSequence: 3, sent: 1, completed: 1, lost: 0 }],
   requests: [{ child: 1, sequence: 1, operation: 'decision_catalogue', startedAt: 1040, endedAt: 1050, durationMs: 10, status: 200, outcome: 'ok' }] })
-const bootstrapAcceptance = (runId, harness) => {
-  const base = { version: 1, runIdHash: createHash('sha256').update(runId).digest('hex').slice(0, 16), harness,
-    outcome: 'ok', truncated: false }
-  const source = harness === 'codex' ? 'bootstrap_codex_initialize' : 'bootstrap_claude_start'
-  return { version: 1, runIdHash: base.runIdHash, harness, source, bootstrapSha256: '1'.repeat(64), hintSha256: '2'.repeat(64),
-    startupTiming: { ...base, startedAt: 1200, endedAt: 1600, ms: 400, phases: [] },
-    preparationTiming: { ...base, startedAt: 1000, endedAt: 1500, ms: 500, source,
-      ...(harness === 'claude_code' ? { claimAuthentication: 'oauth_environment', observedAuthSource: 'oauth_environment' } : {}),
-      phases: [{ name: 'daemon.adapter.cli_init.prewarm', startMs: 0, endMs: 300, ms: 300, outcome: 'ok' },
-        { name: 'daemon.adapter.cli_init', startMs: 490, endMs: 500, ms: 10, outcome: 'ok' }] } }
-}
 const EVIDENCE = { sourceCommit: COMMIT, workerSha: SHA, acceptanceScope: { account: 'smoke_owner', workspaceRestored: true,
   requesterHash: OWNER.requesterHash, payerHash: OWNER.payerHash,
   personal: { personalWorkspaceConfirmed: true, personalWorkspaceHash: OWNER.workspaceHash } },
@@ -61,7 +50,6 @@ const EVIDENCE = { sourceCommit: COMMIT, workerSha: SHA, acceptanceScope: { acco
   credentialRoute: 'subscription', replyVerified: true, runId: `run-${kind}`, deviceId: `device-${kind}`,
   replyVerifiedAfterTool: true, toolEvidence: { toolCallHash: 'd'.repeat(16), outcome: 'ok' },
   officialBinarySha256: 'e'.repeat(64), officialCliVersion: 'fixture-version',
-  bootstrapAcceptance: bootstrapAcceptance('run-' + kind, harness),
   agentAcceptance: { runIdHash: createHash('sha256').update(`run-${kind}`).digest('hex').slice(0, 16), harness,
     kind: harness === 'claude_code' ? 'claude_user_ack' : 'codex_turn_start_ack', at: 1100, ms: 100 },
   runtimeAuthorization: { source: 'http_server_link', scope: 'daemon_http_server_link_and_task_fetch', complete: true, truncated: false, extraRemoteCalls: 0,

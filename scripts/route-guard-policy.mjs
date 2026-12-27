@@ -6,10 +6,12 @@
 // ceiling can only go down as routes migrate.
 //
 // Usage: node scripts/route-guard-policy.mjs                  check; exits 1 on violations
+//        node scripts/route-guard-policy.mjs --strict-ratchet also fail on stale lower baseline entries
+//        node scripts/route-guard-policy.mjs --write-baseline shrink baseline to remove migrated/deleted entries
 //        node scripts/route-guard-policy.mjs --base <ref>     also enforce diff-aware migration against <ref>
 //        node scripts/route-guard-policy.mjs --json           print scan + audit JSON
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import ts from 'typescript'
@@ -397,6 +399,65 @@ function validateBaselineSchema(baseline, label) {
   return problems
 }
 
+export function findStaleBaselineEntries(scan, baseline) {
+  const byFile = new Map(scan.results.map(entry => [entry.file, entry]))
+  const stale = []
+  for (const file of baseline.legacyRoutes) {
+    const entry = byFile.get(file)
+    if (!entry) {
+      stale.push(
+        `${BASELINE_PATH}: stale entry ${file} no longer exists; remove it and lower maxUnguardedRoutes`,
+      )
+    } else if (entry.status === 'guarded') {
+      stale.push(
+        `${BASELINE_PATH}: stale entry ${file} is now guarded with defineRoute; remove it and lower maxUnguardedRoutes`,
+      )
+    }
+  }
+  return stale
+}
+
+export function buildShrunkRouteGuardBaseline(scan, baseline) {
+  const errors = validateBaselineSchema(baseline, BASELINE_PATH)
+  if (errors.length) return { baseline: null, errors }
+
+  const legacySet = new Set(baseline.legacyRoutes)
+  for (const entry of scan.invalid) {
+    errors.push(...entry.specErrors)
+  }
+  for (const entry of scan.unguarded) {
+    if (!legacySet.has(entry.file)) {
+      const methods = entry.unguardedMethods.length ? entry.unguardedMethods.join(', ') : 'no HTTP methods'
+      errors.push(
+        `${entry.file}: unguarded API route (${methods}) is not in ${BASELINE_PATH}; wrap exported handlers in defineRoute(...) from @/lib/primitives/define-route`,
+      )
+    }
+  }
+  if (errors.length) return { baseline: null, errors }
+
+  const byFile = new Map(scan.results.map(entry => [entry.file, entry]))
+  const nextLegacyRoutes = baseline.legacyRoutes
+    .filter(file => byFile.get(file)?.status === 'unguarded')
+    .sort()
+  const nextLegacySet = new Set(nextLegacyRoutes)
+  const nextBaseline = {
+    version: 1,
+    maxUnguardedRoutes: nextLegacyRoutes.length,
+  }
+  if (baseline.exemptRoutes) {
+    const keptExempt = Object.fromEntries(
+      Object.entries(baseline.exemptRoutes)
+        .filter(([file]) => nextLegacySet.has(file))
+        .sort(([a], [b]) => a.localeCompare(b)),
+    )
+    if (Object.keys(keptExempt).length > 0) {
+      nextBaseline.exemptRoutes = keptExempt
+    }
+  }
+  nextBaseline.legacyRoutes = nextLegacyRoutes
+  return { baseline: nextBaseline, errors: [] }
+}
+
 export function auditApiRoutes(scan, baseline, previous = baseline, options = {}) {
   const problems = validateBaselineSchema(baseline, BASELINE_PATH)
   if (problems.length) return problems
@@ -458,18 +519,11 @@ export function auditApiRoutes(scan, baseline, previous = baseline, options = {}
     )
   }
 
-  // Enforce strict downward ratchet: migrated or removed legacy routes must leave the baseline.
-  for (const file of baseline.legacyRoutes) {
-    const entry = byFile.get(file)
-    if (!entry) {
-      problems.push(
-        `${BASELINE_PATH}: stale entry ${file} no longer exists; remove it and lower maxUnguardedRoutes`,
-      )
-    } else if (entry.status === 'guarded') {
-      problems.push(
-        `${BASELINE_PATH}: stale entry ${file} is now guarded with defineRoute; remove it and lower maxUnguardedRoutes`,
-      )
-    }
+  // Only fail on stale lower baseline entries when --strict-ratchet is requested.
+  // Default CI allows unratcheted reductions so parallel migrating PRs do not
+  // all edit scripts/route-guard-baseline.json and serialize Mergify batches.
+  if (options.strictRatchet) {
+    problems.push(...findStaleBaselineEntries(scan, baseline))
   }
 
   return problems
@@ -572,12 +626,14 @@ export function runRouteGuardPolicy(root = process.cwd(), env = process.env, opt
   const baseline = JSON.parse(readFileSync(resolve(root, BASELINE_PATH), 'utf8'))
   const scan = scanApiRoutes(root)
   const explicitBase = options.baseRef ?? ''
+  const strictRatchet = Boolean(options.strictRatchet)
   const { base, missingRequiredBase, reason } = resolveRatchetBase(root, env, explicitBase)
   if (missingRequiredBase) {
     return {
       scan,
       baseline,
       modified: [],
+      staleEntries: [],
       problems: [`${BASELINE_PATH}: ${reason}`],
     }
   }
@@ -597,20 +653,51 @@ export function runRouteGuardPolicy(root = process.cwd(), env = process.env, opt
       )
     : baseline
   const modified = base ? modifiedApiRoutes(root, base) : []
-  const problems = auditApiRoutes(scan, baseline, previous, { modifiedRoutes: modified })
-  return { scan, baseline, modified, problems }
+  const problems = auditApiRoutes(scan, baseline, previous, { modifiedRoutes: modified, strictRatchet })
+  const staleEntries = validateBaselineSchema(baseline, BASELINE_PATH).length === 0
+    ? findStaleBaselineEntries(scan, baseline)
+    : []
+  return { scan, baseline, modified, staleEntries, problems }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const baseRef = parseBaseArg(process.argv.slice(2))
-  if (process.argv.includes('--json')) {
+  const argv = process.argv.slice(2)
+  const baseRef = parseBaseArg(argv)
+  const strictRatchet = argv.includes('--strict-ratchet')
+
+  if (argv.includes('--write-baseline')) {
+    const baselineFile = resolve(process.cwd(), BASELINE_PATH)
+    if (!existsSync(baselineFile)) {
+      process.stderr.write(`[route-guard-policy] missing baseline at ${BASELINE_PATH}\n`)
+      process.exit(1)
+    }
+    const baseline = JSON.parse(readFileSync(baselineFile, 'utf8'))
+    const scan = scanApiRoutes()
+    const { baseline: nextBaseline, errors } = buildShrunkRouteGuardBaseline(scan, baseline)
+    if (errors.length) {
+      process.stderr.write(
+        `[route-guard-policy] refusing --write-baseline due to ${errors.length} problem(s):\n${errors.map(error => `- ${error}`).join('\n')}\n`,
+      )
+      process.exit(1)
+    }
+    writeFileSync(baselineFile, `${JSON.stringify(nextBaseline, null, 2)}\n`, 'utf8')
+    process.stdout.write(
+      `[route-guard-policy] wrote ${BASELINE_PATH}: ${nextBaseline.legacyRoutes.length} legacy unguarded (${scan.guarded.length} guarded)\n`,
+    )
+    process.exit(0)
+  }
+
+  if (argv.includes('--json')) {
     const scan = scanApiRoutes()
     const baseline = existsSync(resolve(process.cwd(), BASELINE_PATH))
       ? JSON.parse(readFileSync(resolve(process.cwd(), BASELINE_PATH), 'utf8'))
       : null
     const { base } = resolveRatchetBase(process.cwd(), process.env, baseRef)
     const modified = base ? modifiedApiRoutes(process.cwd(), base) : []
-    const problems = baseline ? auditApiRoutes(scan, baseline, baseline, { modifiedRoutes: modified }) : []
+    const problems = baseline ? auditApiRoutes(scan, baseline, baseline, { modifiedRoutes: modified, strictRatchet }) : []
+    const staleEntries = baseline && validateBaselineSchema(baseline, BASELINE_PATH).length === 0
+      ? findStaleBaselineEntries(scan, baseline)
+      : []
     process.stdout.write(
       JSON.stringify(
         {
@@ -620,6 +707,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
           invalid: scan.invalid.map(entry => ({ file: entry.file, errors: entry.specErrors })),
           modified,
           maxUnguardedRoutes: scan.unguarded.length,
+          staleEntries,
           problems,
         },
         null,
@@ -629,7 +717,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     process.exit(0)
   }
 
-  const { scan, baseline, modified, problems } = runRouteGuardPolicy(process.cwd(), process.env, { baseRef })
+  const { scan, baseline, modified, staleEntries = [], problems } = runRouteGuardPolicy(process.cwd(), process.env, {
+    baseRef,
+    strictRatchet,
+  })
   if (problems.length) {
     process.stderr.write(
       `[route-guard-policy] ${problems.length} problem(s):\n${problems.map(problem => `- ${problem}`).join('\n')}\n`,
@@ -637,7 +728,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     process.exit(1)
   }
   const diffNote = modified.length ? `, ${modified.length} modified route(s) verified guarded` : ''
+  const ratchetableNote = staleEntries.length > 0 ? `, ${staleEntries.length} ratchetable via --write-baseline` : ''
   process.stdout.write(
-    `[route-guard-policy] ok: ${scan.guarded.length} guarded, ${scan.unguarded.length} legacy unguarded (ceiling ${baseline.maxUnguardedRoutes}${diffNote})\n`,
+    `[route-guard-policy] ok: ${scan.guarded.length} guarded, ${scan.unguarded.length} legacy unguarded (ceiling ${baseline.maxUnguardedRoutes}${diffNote}${ratchetableNote})\n`,
   )
 }
