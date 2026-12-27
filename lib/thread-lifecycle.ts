@@ -339,26 +339,26 @@ export async function sharedThread(token: string): Promise<Run | null> {
 export async function patchThread(user: ApiUser, runId: string, input: { taskId?: string | null, tags?: string[], folder?: string | null }): Promise<Run | null | 'forbidden'> {
   const source = await ownedRun(user, runId)
   if (!source) return null
-  if (input.taskId === undefined && input.tags === undefined && input.folder === undefined) return source
   const root = await readThreadRootRunId(pool, user.id, source.id)
   if (!root) return null
-  let previousIssueId: string | null = null
+  const db = drizzle(pool)
+  const liveRoot = sql`${agentRuns.id}=${root} AND ${agentRuns.userId}=${user.id}
+    AND ${agentRuns.workspaceId} IS NOT DISTINCT FROM ${source.workspaceId} AND ${agentRuns.deletedAt} IS NULL`
+  const [row] = await db.select({
+    issueId: agentRuns.issueId, threadRelation: agentRuns.threadRelation, kind: agentRuns.kind,
+  }).from(agentRuns).where(liveRoot)
+  if (!row) return null
+  if (input.taskId === undefined && input.tags === undefined && input.folder === undefined) return source
   if (input.taskId !== undefined) {
-    const [row] = await drizzle(pool).select({
-      issueId: agentRuns.issueId, workspaceId: agentRuns.workspaceId, threadRelation: agentRuns.threadRelation, kind: agentRuns.kind,
-    }).from(agentRuns).where(sql`${agentRuns.id}=${root} AND ${agentRuns.userId}=${user.id}
-      AND ${agentRuns.workspaceId} IS NOT DISTINCT FROM ${source.workspaceId} AND ${agentRuns.deletedAt} IS NULL`)
-    if (!row || row.threadRelation === 'subagent' || !isThreadRun({ kind: row.kind })) return null
-    previousIssueId = row.issueId
-    const moved = await retargetThreadTaskChain({ root, taskId: input.taskId, userId: user.id, workspaceId: row.workspaceId, previousIssueId })
+    if (row.threadRelation === 'subagent' || !isThreadRun({ kind: row.kind })) return null
+    const moved = await retargetThreadTaskChain({ root, taskId: input.taskId, userId: user.id, workspaceId: source.workspaceId, previousIssueId: row.issueId })
     if (moved !== true) return moved
   }
   if (input.tags !== undefined || input.folder !== undefined)
-    await drizzle(pool).update(agentRuns).set({ tags: input.tags, folder: input.folder })
-      .where(sql`${agentRuns.id}=${root} AND ${agentRuns.userId}=${user.id}`)
+    await db.update(agentRuns).set({ tags: input.tags, folder: input.folder }).where(liveRoot)
   await runListChanged(pool, root); await runChanged(pool, root)
-  if (previousIssueId && previousIssueId !== input.taskId)
-    await issueThreadsChanged(pool, previousIssueId)
+  if (input.taskId !== undefined && row.issueId && row.issueId !== input.taskId)
+    await issueThreadsChanged(pool, row.issueId)
   const { rows: [run] } = await pool.query(`SELECT * FROM agent_runs WHERE id=$1`, [root])
   return run ?? null
 }
