@@ -52,15 +52,6 @@
       "sourceHash": "3236a4a7df9f466a1feb85631f8e000d31836189c99a0ed1e3dc487bb990ea37"
     },
     {
-      "path": "/mikka/api/agent",
-      "template": "/api/agent",
-      "source": "app/api/agent/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "162086055032c63beb21b8080aa86274c409f41d2bbb14c6d6716f705ed86bda"
-    },
-    {
       "path": "/mikka/api/agent-cli-policy",
       "template": "/api/agent-cli-policy",
       "source": "app/api/agent-cli-policy/route.ts",
@@ -68,15 +59,6 @@
         "POST"
       ],
       "sourceHash": "3934079753101f444b47b2988327ec3b9258807555ae069eee9bb9f5f0205907"
-    },
-    {
-      "path": "/mikka/api/agent/images",
-      "template": "/api/agent/images",
-      "source": "app/api/agent/images/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "9701fd1012b2d4006f341e2a16fc68a9cec27adaa356da633b7a21f38e59f1b1"
     },
     {
       "path": "/mikka/api/agent/sessions",
