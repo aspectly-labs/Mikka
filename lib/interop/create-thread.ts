@@ -8,6 +8,8 @@ import { SubmissionConflictError } from '@/lib/coordinator/record-submission'
 import { recordPersonalSubmission } from '@/lib/coordinator-submission'
 import { taskDestinationSchema, type TaskDestination } from '@/lib/task-destination'
 import { taskRunSettingsSchema, type TaskRunSettings } from '@/lib/task-run-settings-schema'
+import { ThreadInvariantError } from '@/lib/threads/invariants'
+import { ensureBotHomeThread } from '@/lib/threads/store'
 import { InteropError } from './errors'
 import { admitPrincipal, type InteropPrincipal } from './principal'
 
@@ -206,11 +208,14 @@ export async function createDirectThread(
   }
 
   if (!recorded.duplicate) {
-    const ensureBotHome = deps.ensureBotHomeThread ?? (async (input: { workspaceId: string; ownerId: string; botId: string }) => {
-      const { ensureDirectThreadHome } = await import('@/lib/threads/runtime-wiring')
-      return db.transaction(tx => ensureDirectThreadHome(tx, input))
-    })
-    await ensureBotHome({ workspaceId, ownerId: userId, botId })
+    const home = { workspaceId, ownerId: userId, botId }
+    try {
+      if (deps.ensureBotHomeThread) await deps.ensureBotHomeThread(home)
+      else await db.transaction(tx => ensureBotHomeThread(tx, home))
+    } catch (error) {
+      if (error instanceof ThreadInvariantError) throw new InteropError('interop_invalid_request', { cause: error })
+      throw error
+    }
 
     const wake = deps.wake ?? (async (uid: string) => {
       const { wakeCoordinator } = await import('@/lib/coordinator/wake')

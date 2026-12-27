@@ -152,6 +152,20 @@ test('createDirectThread dispatches without a task, honors idempotency, and enfo
   assert.equal(submissions[0]?.options.botId, coordBotId)
   assert.equal(submissions[0]?.options.submissionId, reqId)
 
+  const { ThreadInvariantError } = await import('../threads/invariants')
+  const mismatch = new ThreadInvariantError('thread_environment_mismatch')
+  await assert.rejects(
+    createDirectThread(principal, { message: 'Wrong environment' }, {
+      admit: async () => {},
+      resolveDefaultBotId: async () => coordBotId,
+      assertCredentialSafe: async () => {},
+      recordSubmission: async () => ({ eventId, duplicate: false }),
+      ensureBotHomeThread: async () => { throw mismatch },
+      wake: async () => assert.fail('an invalid binding cannot wake Eve'),
+    }),
+    (error: unknown) => error instanceof InteropError && error.code === 'interop_invalid_request' && error.cause === mismatch,
+  )
+
   // 2. Full payload with botId, environmentId, model, and device machine (asserting exact tenant/owner SQL predicates & params)
   const queries: Array<{ sql: string; params: readonly unknown[] }> = []
   const resolveOwnedBotId = async (p: { userId: string; workspaceId: string }, id: string) => {

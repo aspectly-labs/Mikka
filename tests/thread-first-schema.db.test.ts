@@ -7,9 +7,8 @@ import test, { after } from 'node:test'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { Pool } from 'pg'
 import { dbUrl, seedAgent, seedBot, seedBoundBot, seedPersonalWorkspace, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { admitWorkThread, createThread, ensureBotHomeThread, reparentWorkThread } from '../lib/threads/store'
+import { admitWorkThread, createThread, ensureBotHomeThread } from '../lib/threads/store'
 import { withPoolTransaction } from '../lib/db/pool-transaction'
-import { ThreadInvariantError } from '../lib/threads/invariants'
 import { createBillingDualDatabase } from './support/billing-dual-db'
 import { backfillBotEnvironments } from '../scripts/bot-environment-backfill.mjs'
 import { backfillRunThreads } from '../scripts/migration-steps.mjs'
@@ -276,73 +275,38 @@ test('threads DB invariants: bot_home uniqueness, immutable environment_id, rigi
     /thread_environment_immutable/,
   )
 
-  // 3. Complete reparenting matrix (both domain helper and raw SQL trigger)
-  // Allowed: work Thread Bot A (env1) -> Bot B (env1)
-  const movedToB = await reparentWorkThread(db, { threadId: workA.id, workspaceId: wsA.id, targetBotId: botB })
-  assert.equal(movedToB.id, workA.id)
-  assert.equal(movedToB.botId, botB)
-  assert.equal(movedToB.environmentId, env1)
+  // 3. PostgreSQL validates changes under the target Bot's share lock.
+  const setBot = async (threadId: string, botId: string | null) => {
+    const { rows } = await pool.query(
+      'UPDATE threads SET bot_id = $1 WHERE id = $2 RETURNING id, bot_id, environment_id',
+      [botId, threadId],
+    )
+    return rows
+  }
+  const binding = { id: workA.id, environment_id: env1 }
+  assert.deepEqual(await setBot(workA.id, botB), [{ ...binding, bot_id: botB }])
+  for (const wrongEnvironment of [botC, coordinatorA]) {
+    await assert.rejects(setBot(workA.id, wrongEnvironment), /thread_environment_mismatch/)
+  }
+  await assert.rejects(setBot(workA.id, botOtherWs), /thread_bot_workspace_mismatch/)
+  await assert.rejects(setBot(workA.id, randomUUID()), /thread_bot_not_found/)
 
-  // Forbidden: work Thread Bot B (env1) -> Bot C (env2)
+  assert.deepEqual(await setBot(workA.id, null), [{ ...binding, bot_id: null }])
+  await assert.rejects(setBot(workA.id, botC), /thread_environment_mismatch/)
+  assert.deepEqual(await setBot(workA.id, botA), [{ ...binding, bot_id: botA }])
+  for (const assigned of [botA, coordinatorA]) {
+    await assert.rejects(setBot(standaloneNull.id, assigned), /thread_environment_mismatch/)
+  }
+  await assert.rejects(setBot(homeA.id, botB), /bot_home_not_reparentable/)
+  await assert.rejects(setBot(homeA.id, null), /bot_home_not_reparentable/)
+  await assert.rejects(setBot(coordHome.id, null), /bot_home_not_reparentable/)
   await assert.rejects(
-    reparentWorkThread(db, { threadId: workA.id, workspaceId: wsA.id, targetBotId: botC }),
-    (err: unknown) => err instanceof ThreadInvariantError && err.code === 'thread_environment_mismatch',
+    pool.query("UPDATE threads SET kind = 'bot_home' WHERE id = $1", [workA.id]),
+    /thread_kind_immutable/,
   )
   await assert.rejects(
-    pool.query('UPDATE threads SET bot_id = $1 WHERE id = $2', [botC, workA.id]),
-    /thread_environment_mismatch/,
-  )
-
-  // Forbidden: work Thread (env1) -> Coordinator (env2)
-  await assert.rejects(
-    reparentWorkThread(db, { threadId: workA.id, workspaceId: wsA.id, targetBotId: coordinatorA }),
-    (err: unknown) => err instanceof ThreadInvariantError && err.code === 'thread_environment_mismatch',
-  )
-  await assert.rejects(
-    pool.query('UPDATE threads SET bot_id = $1 WHERE id = $2', [coordinatorA, workA.id]),
-    /thread_environment_mismatch/,
-  )
-
-  // Forbidden: cross-workspace reparenting
-  await assert.rejects(
-    reparentWorkThread(db, { threadId: workA.id, workspaceId: wsA.id, targetBotId: botOtherWs }),
-    (err: unknown) => err instanceof ThreadInvariantError && err.code === 'thread_workspace_mismatch',
-  )
-  await assert.rejects(
-    pool.query('UPDATE threads SET bot_id = $1 WHERE id = $2', [botOtherWs, workA.id]),
-    /thread_bot_workspace_mismatch/,
-  )
-
-  // Allowed: detach work Thread from Bot B -> standalone (null), preserving env1
-  const detached = await reparentWorkThread(db, { threadId: workA.id, workspaceId: wsA.id, targetBotId: null })
-  assert.equal(detached.botId, null)
-  assert.equal(detached.environmentId, env1)
-
-  // Allowed: attach standalone (env1) -> Bot A (env1)
-  const reattached = await reparentWorkThread(db, { threadId: workA.id, workspaceId: wsA.id, targetBotId: botA })
-  assert.equal(reattached.botId, botA)
-
-  // Forbidden: attach standalone (null) -> Bot A (env1)
-  await assert.rejects(
-    reparentWorkThread(db, { threadId: standaloneNull.id, workspaceId: wsA.id, targetBotId: botA }),
-    (err: unknown) => err instanceof ThreadInvariantError && err.code === 'thread_environment_mismatch',
-  )
-
-  // Forbidden: attach standalone (null) -> Coordinator (env2)
-  await assert.rejects(reparentWorkThread(db, { threadId: standaloneNull.id, workspaceId: wsA.id, targetBotId: coordinatorA }), /thread_environment_mismatch/)
-
-  // Forbidden: bot_home reparenting (helper and raw SQL trigger)
-  await assert.rejects(
-    reparentWorkThread(db, { threadId: homeA.id, workspaceId: wsA.id, targetBotId: botB }),
-    (err: unknown) => err instanceof ThreadInvariantError && err.code === 'bot_home_not_reparentable',
-  )
-  await assert.rejects(
-    pool.query('UPDATE threads SET bot_id = $1 WHERE id = $2', [botB, homeA.id]),
-    /bot_home_not_reparentable/,
-  )
-  await assert.rejects(
-    pool.query('UPDATE threads SET bot_id = NULL WHERE id = $1', [homeA.id]),
-    /bot_home_not_reparentable/,
+    pool.query('UPDATE threads SET workspace_id = $1 WHERE id = $2', [wsB.id, workA.id]),
+    /thread_workspace_immutable/,
   )
 
   // 4. Rigid Bot environment invariants
