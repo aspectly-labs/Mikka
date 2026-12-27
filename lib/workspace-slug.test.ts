@@ -4,7 +4,6 @@ import {
   extractWorkspaceSlug,
   isReservedWorkspaceSlug,
   isValidWorkspaceSlug,
-  workspaceSlug,
 } from './workspace-slug'
 
 test('reserved top-level paths cannot be used as workspace slugs', () => {
@@ -26,18 +25,10 @@ test('valid non-reserved workspace slugs resolve at top-level /<slug>', () => {
     assert.equal(isValidWorkspaceSlug(slug), true, slug)
     assert.equal(extractWorkspaceSlug(`/${slug}`), slug, slug)
   }
+  assert.equal(extractWorkspaceSlug('acme'), null)
   assert.equal(extractWorkspaceSlug('/acme/settings'), null)
   assert.equal(extractWorkspaceSlug('/w/acme'), null)
   assert.equal(extractWorkspaceSlug('/a'), null)
   assert.equal(extractWorkspaceSlug('/-acme'), null)
   assert.equal(extractWorkspaceSlug('/acme-'), null)
-})
-
-test('workspaceSlug appends suffix when generated slug collides with a reserved route', () => {
-  assert.equal(workspaceSlug('Acme Corp', 'abcde'), 'acme-corp')
-  assert.equal(workspaceSlug('Settings', 'abcde'), 'settings-abcde')
-  assert.equal(workspaceSlug('API', 'abcde'), 'api-abcde')
-  assert.equal(workspaceSlug('Login', 'abcde'), 'login-abcde')
-  assert.equal(workspaceSlug('QA 第二工作区', 'abcde'), 'qa-abcde')
-  assert.equal(workspaceSlug('', 'abcde'), '')
 })

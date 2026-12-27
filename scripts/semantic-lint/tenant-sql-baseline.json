@@ -907,12 +907,6 @@
       "dc95da7950caf0318817ae3b": 1
     }
   },
-  "lib/computer/run-binding.ts": {
-    "fingerprints": {
-      "baa9cbb90423e0ebc9ef1e88": 1,
-      "eb042e36b5631e606efe5117": 1
-    }
-  },
   "lib/computer/run-model.ts": {
     "fingerprints": {
       "44761633961b07a29e18d872": 1,
@@ -1686,19 +1680,11 @@
       "eecca99d6bcf28fbd819712b": 1
     }
   },
-  "lib/factory/spec-artifact-backfill.ts": {
-    "fingerprints": {
-      "739d695a73b059634d6b0c78": 1
-    }
-  },
   "lib/factory/spec-artifact.ts": {
     "fingerprints": {
-      "1645ea749e4ead13986c21a7": 1,
       "305d850388e2d7a6295f5568": 1,
-      "70a29e29e877e392e14fce0a": 1,
       "b68d9d91225fbe7455ed3a49": 1,
       "e494927e98574e72b9685954": 1,
-      "ead1dcf5ecd7a2d4b57b9537": 1,
       "f1330ae593c6f105c7595379": 1
     }
   },
