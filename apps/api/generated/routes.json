@@ -1310,24 +1310,6 @@
       "sourceHash": "8b80497b9698900cc9051ed82a17c1f46d0c28ee647aef9d8ee7ff0f2104bc18"
     },
     {
-      "path": "/mikka/api/factory/tasks/[taskId]/dispatch",
-      "template": "/api/factory/tasks/[taskId]/dispatch",
-      "source": "app/api/factory/tasks/[taskId]/dispatch/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "70378b70437f23e0566723cf9d8b0f0227d60e922383226dd0130feeca293933"
-    },
-    {
-      "path": "/mikka/api/factory/tasks/[taskId]/dispatch/cloud",
-      "template": "/api/factory/tasks/[taskId]/dispatch/cloud",
-      "source": "app/api/factory/tasks/[taskId]/dispatch/cloud/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "bfe5c901f06f19e1170f716465f4a1bab85f0e0bfc1241a992109514203fd1af"
-    },
-    {
       "path": "/mikka/api/factory/tasks/[taskId]/evidence/[captureId]",
       "template": "/api/factory/tasks/[taskId]/evidence/[captureId]",
       "source": "app/api/factory/tasks/[taskId]/evidence/[captureId]/route.ts",
