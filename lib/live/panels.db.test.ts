@@ -362,7 +362,7 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       }, { configure: { execute: async () => {} }, freeze: async (tx, _task, id) => {
         await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: 'fixture', harness: 'codex' })])
       } })
-      const questions = createFactoryQuestions(databasePool, authorize, store, dispatch)
+      const questions = createFactoryQuestions(databasePool, store, dispatch)
       await scope.run(async () => {
         async function asked() {
           const issueId = await issue(), sourceEventId = randomUUID(), questionId = randomUUID()

@@ -11,6 +11,7 @@ import { mock, test } from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
+import { isolateQuestionWakes } from './support/question-wake'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 import { addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
 
@@ -788,10 +789,8 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   await t.test('an authenticated thread answer uses its Factory task Bot scope and resumes exactly once', async t => {
     const { factoryRuntimeForBot } = await import('../lib/factory/runtime')
     const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')
-    const { questionWakeRuntime, claimQuestionWake, finishQuestionWake } = await import('../lib/factory/questions/wake')
-    const wake = mock.method(questionWakeRuntime, 'enqueue', async (..._args: Parameters<typeof questionWakeRuntime.enqueue>) => 'fixture-workflow')
-    const workflowStatus = mock.method(questionWakeRuntime, 'status', async () => 'completed')
-    t.after(() => { wake.mock.restore(); workflowStatus.mock.restore() })
+    const { claimQuestionWake, finishQuestionWake } = await import('../lib/factory/questions/wake')
+    const { submit: wake } = isolateQuestionWakes(t)
     for (const scope of ['bot', 'legacy', 'separate-runtime'] as const) await t.test(scope === 'legacy' ? 'legacy task without a Bot' : scope === 'bot' ? 'Bot-owned task' : 'Coordinator task on another Bot computer in the same workspace', async () => {
       const legacyNullScope = scope === 'legacy'
       const b = await person()
@@ -850,7 +849,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         const claimTx = await pool.connect()
         try {
           await claimTx.query('BEGIN')
-          const originalClaim = await factoryRuntimeForBot(legacyNullScope ? null : b.botId).claim(claimTx, b.id, childDevice, initial.runId, new Date(Date.now() + 60_000).toISOString())
+          const originalClaim = await factoryRuntimeForBot(legacyNullScope ? null : b.botId).claim(claimTx, b.id, childDevice, initial.runId)
           assert.equal(originalClaim.preserveQuestionWorktree, true)
         } finally {
           try { await claimTx.query('ROLLBACK') } finally { claimTx.release() }
@@ -994,12 +993,17 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         [inputId, origin.id, JSON.stringify({ type: 'tool-input-available', toolName: 'shell', toolCallId: 'before-question',
           input: { command: 'wc -c REPORT.md && sha256sum REPORT.md' } }), observedAt, outputId,
           JSON.stringify({ type: 'tool-output-available', toolCallId: 'before-question', output: { exitCode: 0, output: '52 REPORT.md' } })])
-      const claim = await questions.claimContinuation(b.id, childDevice, next.id, new Date(Date.now() + 60_000).toISOString())
+      const { claimCloudRun } = await import('../lib/computer/claim')
+      const bindingId = next.agentDefinition.subscription.bindingId
+      await pool.query('INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)', [origin.id, bindingId])
+      let claim: Record<string, unknown> = {}
+      const claimed = await withProjectResourceLease(b.id, b.ws.id, () =>
+        claimCloudRun(pool, { userId: b.id, workspaceId: b.ws.id }, next.id, childDevice, new Date(Date.now() + 60_000),
+          bindingId, async tx => { claim = await runtime.claim(tx, b.id, childDevice, next.id) }, undefined, false))
+      assert.equal(claimed?.ownerId, b.id)
       assert.equal(claim.continuesRunId, origin.id, 'the host handoff resumes the question origin')
       assert.equal((await pool.query('SELECT "continuesRunId" FROM agent_runs WHERE id=$1', [next.id])).rows[0].continuesRunId, null,
         'claim does not invent a persisted predecessor to make the reader pass')
-      for (const id of [origin.id, next.id]) await pool.query('INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)',
-        [id, next.agentDefinition.subscription.bindingId])
       await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"sessionId"=$2,
         "worktreePath"=$3,"finishedAt"=clock_timestamp(),report=$4 WHERE id=$1`,
         [next.id, nativeSessionId, worktree, JSON.stringify({ summary: 'Synthetic resumed submission',

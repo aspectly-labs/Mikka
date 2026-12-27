@@ -3,7 +3,7 @@ import { getWorkflowMetadata } from 'workflow'
 import { wakeTokens } from '@/lib/workflow-wake-tokens'
 import { workflowWakes } from '../wake'
 import { maintainUntilCap } from '../thread-machine/lifecycle'
-import type { QuestionWake } from '@/lib/factory/questions/wake'
+import type { QuestionWake } from '@/lib/factory/questions/schema'
 
 export async function factoryCloudStageHandoff(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, providerContinuation = false, questionWake?: QuestionWake) {
   'use workflow'

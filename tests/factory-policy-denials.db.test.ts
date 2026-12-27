@@ -49,7 +49,7 @@ test('Factory task denials preserve public errors before policy and execution si
   await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [tokenId, owner, createHash('sha256').update(token).digest('hex')])
   await pool.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,$4,$5)', [repoId, deviceId, owner, remoteKey(remoteUrl), remoteUrl])
   await pool.query('INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,$2,\'Factory policy fixture\',\'codex\',$3)', [agentId, owner, deviceId])
-  const { factoryStore, factoryQuestions, questionSkillAssignments } = await import('../lib/factory/server')
+  const { factoryStore, factoryQuestions, questionHost } = await import('../lib/factory/server')
   const questionRoute = await import('../app/api/factory/questions/[questionId]/route')
   const claimRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   async function fixture(question = false, workspace = false) {
@@ -80,7 +80,7 @@ test('Factory task denials preserve public errors before policy and execution si
   await t.test('deleted questions return factoryNotFound and cannot create a continuation', async () => {
     const f = await fixture(true)
     const tx = await pool.connect()
-    try { await tx.query('BEGIN'); await questionSkillAssignments.lockAnswer!(owner, f.q!.id, tx) }
+    try { await tx.query('BEGIN'); await questionHost.lockAnswer(owner, f.q!.id, tx) }
     finally { await tx.query('ROLLBACK'); tx.release() }
     await pool.query('UPDATE issues SET content=\'{"attrs":{"mikka":{"deletedAt":"2026-10-25T00:00:00Z"}}}\' WHERE id=$1', [f.issueId])
     const response = await answer(f)
@@ -115,6 +115,6 @@ test('Factory task denials preserve public errors before policy and execution si
     const fault = new Error('synthetic database fault')
     let calls = 0
     const tx = { async query() { if (++calls === 1) return { rows: [{ originRunId: randomUUID() }] }; throw fault } } as unknown as PoolClient
-    await assert.rejects(questionSkillAssignments.lockAnswer!(owner, randomUUID(), tx), error => error === fault)
+    await assert.rejects(questionHost.lockAnswer(owner, randomUUID(), tx), error => error === fault)
   })
 })

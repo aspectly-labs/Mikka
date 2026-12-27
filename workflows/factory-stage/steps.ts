@@ -1,5 +1,5 @@
 import { withThreadWorkflowAuthority } from '@/lib/enterprise/execution-authority'
-import type { QuestionWake } from '@/lib/factory/questions/wake'
+import type { QuestionWake } from '@/lib/factory/questions/schema'
 
 export async function handoffStage(actor: { userId: string; workspaceId: string }, previousRunId: string | null, runId: string, providerContinuation = false, questionWake?: QuestionWake, workflowRunId?: string) {
   'use step'

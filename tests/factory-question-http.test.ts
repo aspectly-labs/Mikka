@@ -98,7 +98,6 @@ test(
     const store = createFactoryStore(pool, authorize, null, factoryTestLifecycle);
     const questions = createFactoryQuestions(
       pool,
-      authorize,
       store,
       async () => {
         throw new Error("fixture cannot dispatch; HTTP server must dispatch");

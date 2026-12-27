@@ -595,12 +595,12 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         assert.ok(result, 'recovery must use the real original-session queue'); return result;
       });
       let preparations = 0;
-      const questions = bindFactoryQuestionsWorkspace(pool, createFactoryQuestions(pool, authorize, store, dispatch, undefined, undefined, undefined, async (userId, scope) => {
+      const questions = bindFactoryQuestionsWorkspace(pool, createFactoryQuestions(pool, store, dispatch, { beforeRecovery: async (userId, scope) => {
         assert.deepEqual({ userId, ...scope }, { userId: owner, runId: f.next, workspaceId });
         preparations++;
         await prepareCloudQuestionRecovery(pool, userId, scope);
         assert.deepEqual(await unclaimedHistory(f), before, 'the actual runtime preparation leaves native and answer history untouched');
-      }), f.taskBot);
+      } }), f.taskBot);
       fixture.provider.state = async () => {
         fixture.calls.push('state');
         const probe = await pool.connect();
@@ -624,11 +624,11 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         const replay = await questions.recover(human, request);
         assert.equal(replay.continuationRunId, recovered.continuationRunId); assert.equal(replay.replayed, true);
         assert.equal(preparations, 1, 'recovery replay cannot refresh the VM or queue again');
-        const factoryClaim = createFactoryClaim(store, questions), lease = new Date(Date.now() + 60_000);
+        const factoryClaim = createFactoryClaim(store), lease = new Date(Date.now() + 60_000);
         let metadata: Record<string, unknown> = {};
         const claimed = await withFactoryBackgroundWorkspace(pool, owner, { kind: 'task', id: f.taskId, botId: f.taskBot }, () =>
           claimCloudRun(pool, actor, recovered.continuationRunId, f.prior.device, lease, f.bindingId,
-            async tx => { metadata = await factoryClaim(tx, owner, f.prior.device, recovered.continuationRunId, lease.toISOString()); }, undefined, false));
+            async tx => { metadata = await factoryClaim(tx, owner, f.prior.device, recovered.continuationRunId); }, undefined, false));
         assert.equal(claimed?.ownerId, owner);
         assert.equal(metadata.resumeSessionId, f.continuation.originSessionId);
         assert.equal(metadata.continuesRunId, f.prior.runId, 'native resume uses the actual original history');
@@ -660,7 +660,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       ]);
       const authorize = async (userId: string, issueId: string) => userId === owner && issueId === f.issueId;
       const store = createFactoryStore(pool, authorize, botId, factoryTestLifecycle);
-      const questions = createFactoryQuestions(pool, authorize, store, async () => { throw new Error('Settlement must not dispatch'); });
+      const questions = createFactoryQuestions(pool, store, async () => { throw new Error('Settlement must not dispatch'); });
       const settlement = await pool.connect();
       let refresh: Promise<{ result?: { runId: string; state: string }; error?: unknown }> | undefined;
       let settled: Awaited<ReturnType<typeof unclaimedHistory>> | undefined;
@@ -814,13 +814,13 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         assert.equal(pending.status, 'queued'); assert.equal(pending.startedAt, null); assert.equal(pending.sessionId, null);
         assert.deepEqual(pending.agentDefinition, f.definition);
         if (stage === 'execute') {
-          const { createFactoryQuestions } = await import('../factory/questions/store');
+          const { createFactoryClaim } = await import('../factory/claim');
+          const { withPoolTransaction } = await import('../db/pool-transaction');
           const { createFactoryStore } = await import('../factory/store');
           const { factoryTestLifecycle } = await import('../../tests/helpers/factory-test-authority');
           const authorize = async (userId: string, issueId: string) => userId === owner && issueId === f.issueId;
           const store = createFactoryStore(pool, authorize, botId, factoryTestLifecycle);
-          const service = createFactoryQuestions(pool, authorize, store, async () => { throw new Error('Upgrade must not dispatch another run'); });
-          const claim = await service.claimContinuation(owner, f.prior.device, f.next, new Date(Date.now() + 60_000).toISOString());
+          const claim = await withPoolTransaction(pool, tx => createFactoryClaim(store)(tx, owner, f.prior.device, f.next));
           assert.equal(claim.resumeSessionId, f.continuation.originSessionId);
           assert.equal(claim.requireSessionResume, true);
           assert.equal((await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [f.issueId])).rows[0].n, 2);

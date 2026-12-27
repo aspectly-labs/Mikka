@@ -325,12 +325,8 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       report=$3,"finishedAt"=now(),"updatedAt"=now() WHERE id=$1 AND status='queued'`,
     [f.run.id, profileRefusal, JSON.stringify({ summary: profileRefusal, filesChanged: [], verify: { status: 'not_run' }, openQuestions: [], nextStep: null })])
     const { createFactoryQuestions } = await import('./questions/store')
-    const { factoryCheckAssignment } = await import('./checks')
     const { reconcileFactoryCheck } = await import('./reconcile-check')
-    const questions = createFactoryQuestions(pool,
-      async (owner, issueId, tx) => (await tx.query('SELECT 1 FROM issues WHERE id=$1 AND "userId"=$2', [issueId, owner])).rowCount === 1,
-      f.store, async () => { throw new Error('An unclaimed refusal cannot start a question continuation') },
-      (tx, task, id) => factoryCheckAssignment(tx, task.userId, id))
+    const questions = createFactoryQuestions(pool, f.store, async () => { throw new Error('An unclaimed refusal cannot start a question continuation') })
     const reconcile = createFactoryReconciler(pool, f.store, questions, { review: reconcileFactoryCheck, verify: reconcileFactoryCheck }, f.botId)
     await reconcile.run(f.ownerId, f.run.id)
     return { ...f, blocked: await f.store.read(f.ownerId, f.task.id) }
@@ -343,9 +339,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const f = await exercise(true, false, false, false, 'prepared', 1)
     const { reconcileFactoryCheck } = await import('./reconcile-check')
     const { createFactoryQuestions } = await import('./questions/store')
-    const questions = createFactoryQuestions(pool,
-      async (owner, issue, tx) => (await tx.query('SELECT 1 FROM issues WHERE id=$1 AND "userId"=$2', [issue, owner])).rowCount === 1,
-      f.store, async () => { throw new Error('A recheck must never resume a native session') })
+    const questions = createFactoryQuestions(pool, f.store, async () => { throw new Error('A recheck must never resume a native session') })
     const reconcile = createFactoryReconciler(pool, f.store, questions, { review: reconcileFactoryCheck, verify: reconcileFactoryCheck }, f.botId, automaticFactoryDispatch(pool))
     const complete = async (runId: string, question = false, failed = false) => {
       const run = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [runId])).rows[0]
@@ -397,8 +391,10 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
         [humanSessionId, f.ownerId, `fixture-${randomUUID()}`])
       await assert.rejects(f.questions.recover(oldActor, { requestId: randomUUID(), expectedFailedRunId: f.verify.id, reference: oldReference }),
         (error: unknown) => (error as { code?: string }).code === 'factoryQuestionExpired')
-      await assert.rejects(f.questions.claimContinuation(f.ownerId, f.verify.deviceId, f.verify.id, new Date(Date.now() + 60_000).toISOString()),
-        (error: unknown) => (error as { code?: string }).code === 'factoryQuestionContinuationUnavailable')
+      const { createFactoryClaim } = await import('./claim')
+      const { withPoolTransaction } = await import('../db/pool-transaction')
+      await assert.rejects(withPoolTransaction(pool, tx => createFactoryClaim(f.store)(tx, f.ownerId, f.verify.deviceId, f.verify.id)),
+        { code: 'factoryClaimStale' })
     }
     // Changing present preferences cannot change either historical selection.
     await pool.query('UPDATE model_order_settings SET "preferredHarness"=\'claude_code\' WHERE "ownerId"=$1 AND "workspaceId"=$2', [f.ownerId, f.workspaceId])
@@ -1283,7 +1279,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const beforeClaim = f.inherit ? async (tx: import('pg').PoolClient) => {
       const queries = t.mock.method(tx, 'query')
       try {
-        const result = await (await import('./runtime')).guardFactoryClaim(tx, f.ownerId, f.threadDevice, f.runId, lease.toISOString())
+        const result = await (await import('./runtime')).guardFactoryClaim(tx, f.ownerId, f.threadDevice, f.runId)
         assert.equal(result.preserveQuestionWorktree, true)
         const lineageReads = queries.mock.calls.filter(call => {
           const query = call.arguments[0]
@@ -1340,19 +1336,18 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
         idempotencyKey: `factory:${context.attemptId}`, sourceEventId: context.sourceEventId,
       }, tx)
     })
-    const authorize = async (owner: string, issue: string, tx: import('pg').PoolClient) => (await tx.query('SELECT 1 FROM issues WHERE id=$1 AND "userId"=$2', [issue, owner])).rowCount === 1
-    const questions = bindFactoryQuestionsWorkspace(pool, createFactoryQuestions(pool, authorize, f.store, dispatch, undefined, undefined, undefined, async (ownerId, scope) => {
+    const questions = bindFactoryQuestionsWorkspace(pool, createFactoryQuestions(pool, f.store, dispatch, { beforeRecovery: async (ownerId, scope) => {
       // Observe only the existing provider boundary. No VM or model is called.
       assert.equal(ownerId, f.ownerId); assert.equal(scope.workspaceId, f.workspaceId)
       preparations.push({ ownerId, ...scope })
-    }), f.botId)
-    const factoryClaim = createFactoryClaim(f.store, questions)
+    } }), f.botId)
+    const factoryClaim = createFactoryClaim(f.store)
     let metadata: Record<string, unknown> = {}
     const claimRun = (runId: string) => {
       const lease = new Date(Date.now() + 30_000)
       return factoryResourceWorkspace(pool)(f.ownerId, f.task.id, () =>
         claimCloudRun(pool, f.actor, runId, f.deviceId, lease, subscriptionBindingId,
-          async tx => { metadata = await factoryClaim(tx, f.ownerId, f.deviceId, runId, lease.toISOString()) }, undefined, false))
+          async tx => { metadata = await factoryClaim(tx, f.ownerId, f.deviceId, runId) }, undefined, false))
     }
     const first = await dispatch(f.ownerId, { binding: factoryBinding(f.task), agentId: f.agents.codex, deviceRepoId: f.repoId, profileId: f.review!.id })
     const sandboxId = `synthetic-plan-thread-${first.runId}`
@@ -1613,9 +1608,8 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
         idempotencyKey: `factory:${context.attemptId}`, sourceEventId: context.sourceEventId,
       }, tx)
     })
-    const authorize = async (owner: string, issue: string, tx: import('pg').PoolClient) => (await tx.query('SELECT 1 FROM issues WHERE id=$1 AND "userId"=$2', [issue, owner])).rowCount === 1
-    const questions = bindFactoryQuestionsWorkspace(pool, createFactoryQuestions(pool, authorize, f.store, dispatch), f.botId)
-    const factoryClaim = createFactoryClaim(f.store, questions)
+    const questions = bindFactoryQuestionsWorkspace(pool, createFactoryQuestions(pool, f.store, dispatch), f.botId)
+    const factoryClaim = createFactoryClaim(f.store)
     const first = await dispatch(f.ownerId, { binding: factoryBinding(f.task), agentId: f.agents.codex, deviceRepoId: f.repoId, profileId })
     const sandboxId = `synthetic-default-thread-${first.runId}`
     // Provider preparation and completion are synthetic. The production queue,
@@ -1625,7 +1619,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     let claimMetadata: Record<string, unknown> = {}
     const claimRun = (runId: string) => factoryResourceWorkspace(pool)(f.ownerId, f.task.id, () =>
       claimCloudRun(pool, f.actor, runId, f.deviceId, lease, subscriptionBindingId,
-        async tx => { claimMetadata = await factoryClaim(tx, f.ownerId, f.deviceId, runId, lease.toISOString()) }, undefined, false))
+        async tx => { claimMetadata = await factoryClaim(tx, f.ownerId, f.deviceId, runId) }, undefined, false))
     assert.equal((await claimRun(first.runId))?.ownerId, f.ownerId)
     const origin = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [first.runId])).rows[0]
     assert.equal(origin.status, 'preparing'); assert.ok(origin.startedAt)

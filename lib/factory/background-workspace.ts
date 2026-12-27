@@ -145,12 +145,19 @@ export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questio
     list: (...args: Parameters<Questions['list']>) => withFactoryBackgroundWorkspace(pool, args[0],
       { kind: 'task', id: args[1], ...(args[2] === 'user' ? {} : { botId }) }, () => questions.list(...args)),
     record: (...args: Parameters<Questions['record']>) => run(args[0], args[1], () => questions.record(...args), args[2]),
-    settle: (...args: Parameters<Questions['settle']>) => run(args[0], args[1], () => questions.settle(...args), args[2]),
+    async settle(userId, raw, existing) {
+      // A deleted continuation still has a question. Acquire its task lease,
+      // then recheck both the question binding and run scope under that lock.
+      const runId = uuid(raw)
+      const { rows: [link] } = await (existing ?? pool).query<{ taskId: string }>(
+        'SELECT "taskId" FROM factory_questions WHERE "userId"=$1 AND "continuationRunId"=$2', [userId, runId])
+      if (!link) return null
+      return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: link.taskId, botId },
+        () => questions.settle(userId, runId, existing), existing)
+    },
     escalate: async (...args: Parameters<Questions['escalate']>) => question(args[0], factoryBackgroundReference(args[1], 'questionId'), () => questions.escalate(...args)),
     answer: async (...args: Parameters<Questions['answer']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.answer(...args)),
     recover: async (...args: Parameters<Questions['recover']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.recover(...args)),
-    claimContinuation: (...args: Parameters<Questions['claimContinuation']>) => run(args[0], args[2], () => questions.claimContinuation(...args),
-      typeof args[4] === 'function' ? undefined : args[4]),
     async pending(userId, runId, readScope = 'bot', scopedBotId) {
       const acting = actingContext.getStore()
       if (scopedBotId && (acting?.userId !== userId || !acting.tokenWorkspaceId)) throw new FactoryError('factoryNotFound')

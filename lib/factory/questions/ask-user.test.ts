@@ -7,7 +7,7 @@ const base = { id: "q1", taskId: "t1", originRunId: "r1", status: "open", questi
 async function pending(...rows: Awaited<ReturnType<Parameters<typeof handleFactoryQuestionList>[0]["pending"]>>) {
   const { body } = await handleFactoryQuestionList({ pending: async () => rows, list: async () => assert.fail() },
     { actor: { userId: "u" }, authorization: null, method: "GET", url: "https://x.test/" });
-  assert.ok("questions" in body);
+  assert.ok(body.questions);
   return body.questions;
 }
 
@@ -61,7 +61,7 @@ test("Bot pending selection reaches SQL before the cap and requires an admitted 
   const botId = "00000000-0000-4000-8000-00000000000b";
   const calls: { sql: string; values: unknown[] }[] = [];
   const pool = { query: async (sql: string, values: unknown[]) => { calls.push({ sql, values }); return { rows: [] }; } };
-  const questions = createFactoryQuestions(pool as never, async () => false, {} as never, async () => { throw new Error("read-only fixture"); });
+  const questions = createFactoryQuestions(pool as never, {} as never, async () => { throw new Error("read-only fixture"); });
   await assert.rejects(questions.pending("owner", undefined, "user", botId), { code: "factoryNotFound" });
   await assert.rejects(actingContext.run({ userId: "other", tokenWorkspaceId: workspaceId }, () => questions.pending("owner", undefined, "user", botId)), { code: "factoryNotFound" });
   assert.equal(calls.length, 0);

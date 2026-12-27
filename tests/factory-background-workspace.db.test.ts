@@ -309,7 +309,7 @@ test('background Factory transactions use persisted tenants before the APP pool 
     const id = await run(alpha)
     let guarded = false
     const result = await behindWorkspaceWriter(() => claimLocalRun(pool, id, deviceId, new Date(Date.now() + 60000), undefined, async tx => {
-      await guardFactoryClaim(tx, owner, deviceId, id, new Date(Date.now() + 60000).toISOString())
+      await guardFactoryClaim(tx, owner, deviceId, id)
       guarded = true
     }))
     assert.equal(result, 'claimed'); assert.equal(guarded, true)

@@ -264,14 +264,8 @@ test(
         task: FactoryTask,
         id: string,
       ) => factoryCheckAssignment(tx, task.userId, id);
-      const questions = createFactoryQuestions(
-        db,
-        authorize,
-        store,
-        dispatch,
-        assignment,
-      );
-      const claim = createFactoryClaim(store, questions, assignment);
+      const questions = createFactoryQuestions(db, store, dispatch);
+      const claim = createFactoryClaim(store, assignment);
       let chosenAction = "repair_code",
         modelCalls = 0;
       let mutateReceipt:
@@ -1686,7 +1680,6 @@ test(
                 "owner",
                 deviceId,
                 dispatched.runId,
-                new Date(Date.now() + 60000).toISOString(),
               );
               assert.equal(
                 (extras.policy as RunPolicy).permissions.network,
@@ -1715,7 +1708,6 @@ test(
               "owner",
               deviceId,
               d.runId,
-              new Date(Date.now() + 60000).toISOString(),
             );
             assert.equal(extras.baseBranch, sha);
             assert.equal(extras.verifyCommand, command);
@@ -1733,7 +1725,6 @@ test(
               "owner",
               deviceId,
               d.runId,
-              new Date(Date.now() + 60000).toISOString(),
             );
             return true;
           };
@@ -1942,7 +1933,7 @@ test(
             assert.ok(result, 'The normal cloud continuation must not use a new-run fallback');
             return result;
           });
-          const cloudQuestions = createFactoryQuestions(db, authorize, store, cloudDispatch, assignment);
+          const cloudQuestions = createFactoryQuestions(db, store, cloudDispatch);
           const q = await cloudQuestions.record('owner', origin.runId);
           const browserSessionId = randomUUID();
           await db.query('INSERT INTO "session"(id,"userId",token,"expiresAt","createdAt","updatedAt") VALUES($1,\'owner\',$2,now()+interval \'1 hour\',now(),now())', [browserSessionId, randomUUID()]);
@@ -2031,14 +2022,14 @@ test(
               }
               // Admission preserves a paused/stale task VM. Its worker still has
               // to reconnect before claim; this is independent of parent state.
-              const cloudClaim = createFactoryClaim(store, cloudQuestions, assignment);
+              const cloudClaim = createFactoryClaim(store, assignment);
               await tx.query('SAVEPOINT worker_not_ready');
-              await assert.rejects(cloudClaim(tx, 'owner', childDevice, run.id, new Date(Date.now() + 60000).toISOString()),
+              await assert.rejects(cloudClaim(tx, 'owner', childDevice, run.id),
                 (error: unknown) => error instanceof FactoryError && error.code === 'factoryQuestionContinuationUnavailable');
               await tx.query('ROLLBACK TO SAVEPOINT worker_not_ready');
               await tx.query('UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),"sessionClosedAt"=NULL WHERE id=$1', [childDevice]);
               await tx.query("UPDATE thread_machines SET state='running' WHERE \"runId\"=$1", [run.id]);
-              const extras = await cloudClaim(tx, 'owner', childDevice, run.id, new Date(Date.now() + 60000).toISOString());
+              const extras = await cloudClaim(tx, 'owner', childDevice, run.id);
               assert.equal(extras.requireSessionResume, true);
               assert.equal(extras.resumeSessionId, nativeSession);
               assert.equal(extras.baseBranch, sha);
@@ -2094,7 +2085,7 @@ test(
                 await tx.query('BEGIN');
                 await tx.query('UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),"sessionClosedAt"=NULL WHERE id=$1', [childDevice]);
                 await tx.query("UPDATE thread_machines SET state='running' WHERE \"runId\"=$1", [recoveryRun.id]);
-                const extras = await createFactoryClaim(store, cloudQuestions, assignment)(tx, 'owner', childDevice, recoveryRun.id, new Date(Date.now() + 60000).toISOString());
+                const extras = await createFactoryClaim(store, assignment)(tx, 'owner', childDevice, recoveryRun.id);
                 assert.equal(extras.followUp, recoveryRun.questionContinuation.followUp);
                 assert.equal(extras.continuesRunId, run.id);
                 assert.equal(extras.resumeSessionId, nativeSession);
@@ -2228,7 +2219,7 @@ test(
               const tx = await db.connect();
               try {
                 await tx.query('BEGIN');
-                const extras = await claim(tx, 'owner', deviceId, resumed.continuationRunId, new Date(Date.now()+60_000).toISOString());
+                const extras = await claim(tx, 'owner', deviceId, resumed.continuationRunId);
                 assert.equal(extras.requireSessionResume, true);
                 assert.equal(extras.resumeSessionId, sessionId);
                 assert.equal(extras.verifyCommand, undefined);
@@ -2342,7 +2333,6 @@ test(
                     "owner",
                     deviceId,
                     resumed.continuationRunId,
-                    new Date(Date.now() + 60000).toISOString(),
                   );
                   assert.equal(extras.requireSessionResume, true);
                   assert.equal(extras.resumeSessionId, session);
@@ -2442,7 +2432,6 @@ test(
                     "owner",
                     deviceId,
                     id,
-                    new Date(Date.now() + 60000).toISOString(),
                   );
                   return true;
                 } catch (error) {
@@ -3512,7 +3501,7 @@ test(
             current = await cloudStore.apply(userId, factoryBinding(current.task), randomUUID(), { action: 'advance', stage: 'review', reason: 'Independent check' });
             const candidateBefore = (await db.query('SELECT to_jsonb(c) AS value FROM factory_candidates c WHERE id=$1', [current.task.candidateId])).rows[0].value;
             const automatic = automaticFactoryDispatch(db);
-            const cloudQuestions = bindFactoryQuestionsWorkspace(db, rawQuestions(db, authorize, cloudStore, initialDispatch, assignment), botId);
+            const cloudQuestions = bindFactoryQuestionsWorkspace(db, rawQuestions(db, cloudStore, initialDispatch), botId);
             const cloudReconcile = createFactoryReconciler(db, cloudStore, cloudQuestions, { review: reconcileFactoryCheck, verify: reconcileFactoryCheck }, botId);
             for (const stage of ['review'] as const) {
               assert.equal(current.task.stage, stage);

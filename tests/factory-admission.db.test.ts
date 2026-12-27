@@ -233,7 +233,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
       const lease = new Date(now.getTime() + 90_000)
       const result = await factoryResourceWorkspace(pool)(f.userId, f.task.id, () =>
         claimLocalRun(pool, child.id, deviceB, lease, undefined, async tx => {
-          await guardFactoryClaim(tx, f.userId, deviceB, child.id, lease.toISOString())
+          await guardFactoryClaim(tx, f.userId, deviceB, child.id)
         }))
       assert.equal(result, 'claimed')
       await reclaim(f.userId, now)

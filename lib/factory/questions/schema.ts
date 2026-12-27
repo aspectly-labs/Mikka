@@ -14,6 +14,8 @@ export const QUESTION_STATUSES = [
   "superseded",
 ] as const;
 export const PENDING_QUESTION_STATUSES = ["open", "waiting_user", "resuming", "blocked"] as const satisfies readonly (typeof QUESTION_STATUSES)[number][];
+/** The durable workflow and its owning task exchange only a wake generation. */
+export type QuestionWake = { eventId: string; generation: string };
 export type QuestionKind = QuestionHandoff["kind"];
 export type QuestionStatus = (typeof QUESTION_STATUSES)[number];
 const text = z.string().trim().min(1).max(4000);
