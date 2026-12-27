@@ -3,7 +3,7 @@ import type { PoolClient } from 'pg'
 import { sql } from 'drizzle-orm'
 import type { workspaceDb } from '../workspace-db'
 import { runtimeEnv } from '@/lib/env/server'
-import { publishLiveTargets, type Target } from './publish'
+import { liveIdKey, publishLiveTargets, type Target } from './publish'
 import { liveGatewayConfig, type LiveScope } from './scope'
 import { ownerLiveScope } from './owner-scope'
 
@@ -138,11 +138,11 @@ export const archivePreferenceChanged = (executor: object, ownerId: string) => c
 export const threadDirectorySettingsChanged = (executor: object, workspaceId: string, ownerId?: string) =>
   changed(executor, `directory-settings:${workspaceId}:${ownerId ?? 'workspace'}`, async (_db, workspace) =>
     (await workspaceScopes(workspace, workspaceId, ownerId ? [ownerId] : null)).map(scope => target(scope, ['thread_list', 'group_list'])))
-export const ownerListChanged = (executor: object, ownerId: string, kinds: readonly OwnerListKind[]) => changed(executor, `owner:${ownerId}:${[...kinds].sort().join(',')}`, (_db, workspace) => homeListTargets(workspace, ownerId, kinds))
+export const ownerListChanged = (executor: object, ownerId: string, kinds: readonly OwnerListKind[]) => changed(executor, `owner:${ownerId}:${liveIdKey(kinds)}`, (_db, workspace) => homeListTargets(workspace, ownerId, kinds))
 /** 自动化: a workspace's schedules, their next run and their history. */
 export const scheduleListChanged = (executor: object, workspaceId: string) => workspaceListChanged(executor, workspaceId, ['schedule_list'])
 export const workspaceListChanged = (executor: object, workspaceId: string, kinds: readonly WorkspaceListKind[]) =>
-  changed(executor, `workspace:${workspaceId}:${[...kinds].sort().join(',')}`, async (_db, workspace) =>
+  changed(executor, `workspace:${workspaceId}:${liveIdKey(kinds)}`, async (_db, workspace) =>
     (await workspaceScopes(workspace, workspaceId)).map(scope => target(scope, kinds)))
 
 /** Personal prefixes and owner profile labels are resolved while reading the
@@ -211,7 +211,7 @@ export const ownerWorkspaceSettingsChanged = (executor: object, ownerId: string)
  * across selected workspaces. Their transport still uses the actual owned
  * home, and carries only that known list key. */
 export const ownerWorkspaceListsChanged = (executor: object, ownerId: string, kinds: readonly ('workspace_settings' | 'issue_list')[]) =>
-  changed(executor, `owner-workspaces:${ownerId}:${[...kinds].sort().join(',')}`, (_db, workspace) => homeListTargets(workspace, ownerId, kinds))
+  changed(executor, `owner-workspaces:${ownerId}:${liveIdKey(kinds)}`, (_db, workspace) => homeListTargets(workspace, ownerId, kinds))
 
 /** Capture only actual active members through the writer's locked workspace
  * transaction. A removed member may clear this known list after COMMIT; this

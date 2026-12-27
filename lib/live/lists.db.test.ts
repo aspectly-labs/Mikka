@@ -128,7 +128,11 @@ test('real PG: lists retain their reader scope and publish only the originating 
       for (const [id, owner] of [[runId, 'owner'], [foreignRunId, 'foreign']]) {
         assert.deepEqual(await deliveries(() => runListChanged(pool, id)), [[owner, team, 'thread_list', 'task_run_list']])
       }
-      assert.deepEqual(await deliveries(() => ownerListChanged(pool, 'owner', ['thread_list', 'thread_list'])), [['owner', home, 'thread_list']])
+      const lists = await deliveries(() => db.transaction(tx => withDatabaseTransaction(tx, async () => {
+        await ownerListChanged(tx, 'owner', ['thread_list'])
+        await ownerListChanged(tx, 'owner', ['thread_list', 'thread_list'])
+      })))
+      assert.deepEqual(lists, [['owner', home, 'thread_list']])
       const revisions = async () => (await database.query('SELECT kind, id, revision FROM live_revisions ORDER BY kind, id')).rows
       const previous = await revisions()
       assert.ok(previous.length > 0)
