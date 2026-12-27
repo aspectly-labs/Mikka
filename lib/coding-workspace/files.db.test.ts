@@ -912,6 +912,81 @@ test('coding workspace: real PostgreSQL authority, push delivery and daemon sour
       assert.equal((await pool.query('SELECT 1 FROM run_messages WHERE "runId"=ANY($1::uuid[])', [[a.runId, b.runId]])).rowCount, 0)
       assert.deepEqual(await snapshot(), before, 'rejecting stale A must not mutate current B or advance the task again')
     })
+
+    await t.test('submitFileMentions maps membership revocation to workspace_not_found while propagating abort and commit MailboxErrors', async () => {
+      const { MailboxError } = await import('../mailbox-error')
+      const { f, resolved, submitActor } = await submissionFixture()
+      const input = { runId: f.runId, repoId: f.repoId, text: 'Explain this selected source', requestId: randomUUID() }
+
+      // 1) Signal abort surfaces writeTransactionCancelled (409), not 404 workspace_not_found.
+      const aborted = new AbortController(); aborted.abort()
+      await assert.rejects(
+        () => submitFileMentions(pool, pool, submitActor, input, resolved, aborted.signal),
+        (error: unknown) => error instanceof MailboxError && error.message === 'writeTransactionCancelled' && error.status === 409,
+      )
+
+      // 2) Unconfirmed COMMIT surfaces writeCommitUnconfirmed (409, unconfirmed), not 404.
+      const unconfirmedDb = {
+        connect: async () => {
+          const client = await pool.connect()
+          const origQuery = client.query.bind(client)
+          return new Proxy(client, {
+            get(target, prop) {
+              if (prop === 'query') return (...args: unknown[]) => {
+                if (typeof args[0] === 'string' && args[0].trim().toUpperCase() === 'COMMIT') {
+                  return Promise.reject(new Error('synthetic lost commit ack'))
+                }
+                return Reflect.apply(origQuery, target, args)
+              }
+              const value = Reflect.get(target, prop, target)
+              return typeof value === 'function' ? value.bind(target) : value
+            },
+          })
+        },
+      } as unknown as Pool
+      await assert.rejects(
+        () => submitFileMentions(unconfirmedDb, pool, submitActor, { ...input, requestId: randomUUID() }, resolved),
+        (error: unknown) => error instanceof MailboxError && error.message === 'writeCommitUnconfirmed' && error.commitState === 'unconfirmed',
+      )
+
+      // 3) Committed finalization failure (membership lease close fails after DB commit) surfaces committed MailboxError, not 404.
+      const failingMembershipClose = {
+        connect: async () => {
+          const client = await pool.connect()
+          const origQuery = client.query.bind(client)
+          const origRelease = client.release.bind(client)
+          return new Proxy(client, {
+            get(target, prop) {
+              if (prop === 'query') return (...args: unknown[]) => {
+                const sqlText = typeof args[0] === 'string' ? args[0] : (args[0] as { text?: string })?.text
+                if (sqlText && sqlText.trim().toLowerCase() === 'rollback') {
+                  return Promise.reject(new Error('synthetic rollback failure'))
+                }
+                return Reflect.apply(origQuery, target, args)
+              }
+              if (prop === 'release') return () => { origRelease(true); throw new Error('synthetic release failure') }
+              const value = Reflect.get(target, prop, target)
+              return typeof value === 'function' ? value.bind(target) : value
+            },
+          })
+        },
+      } as unknown as Pool
+      await assert.rejects(
+        () => submitFileMentions(pool, failingMembershipClose, submitActor, { ...input, requestId: randomUUID() }, resolved),
+        (error: unknown) => error instanceof MailboxError && error.commitState === 'committed' && error.status === 503,
+      )
+
+      // 4) Revoked workspace membership (403 MailboxError) maps to workspace_not_found.
+      await pool.query('UPDATE mikka_workspace_members SET status=\'removed\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
+      try {
+        await assert.rejects(
+          () => submitFileMentions(pool, pool, submitActor, { ...input, requestId: randomUUID() }, resolved),
+          errorCode('workspace_not_found'),
+        )
+      } finally {
+        await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=$2', [workspaceId, owner])
+      }
+    })
   } finally {
     mock.restoreAll()
     for (const name of names) { if (previous[name] === undefined) delete process.env[name]; else process.env[name] = previous[name] }

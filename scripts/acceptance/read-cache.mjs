@@ -177,7 +177,6 @@ export function createReadClient(account, environment, actor, reads, refs = {}, 
 
 const success = result => { check(result && !result.error, 'read_action_refused'); return result }
 const snapshot = result => success(result).snapshot
-const clone = value => JSON.parse(JSON.stringify(value))
 const continuation = chat => ({ ...chat.continuation, sourceIds: Object.keys(chat.sources ?? {}), artifactIds: Object.keys(chat.artifacts ?? {}) })
 
 /** Actual HTTP cases; fixture edits are separate isolated-database operations,
@@ -200,15 +199,14 @@ export async function exerciseReadCases({ owner, peer, fixture, environment }) {
   const prefix = await owner.json(prefixPath, 'settings', 'cold')
   check(typeof prefix.suggested === 'string' && Array.isArray(prefix.teamKeys), 'settings_read_invalid')
 
-  for (const scenario of ['warm', 'reload-restored']) {
-    const restored = scenario === 'reload-restored'
-    const c = clone(chat), i = clone(issues), t = clone(threads), h = clone(history), d = clone(detail)
-    const nextChat = success(await action('syncCoordinatorChat', [fixture.botId, restored ? undefined : c.version, continuation(c)], 'bot-chat', scenario)).chat
-    check(restored ? Number.isInteger(nextChat.after) : nextChat.unchanged === true, 'chat_cursor_not_used')
-    check(snapshot(await action('syncIssueList', [i.version, i.positions], 'task-list', scenario)).unchanged === true, 'issue_cursor_not_used')
-    check(snapshot(await action('syncThreadList', [t.version, t.positions], 'thread-list', scenario)).unchanged === true, 'thread_cursor_not_used')
-    check(success(await action('pollIssue', [fixture.issueIds[0], d.version], 'task-detail', scenario)).unchanged === true, 'detail_cursor_not_used')
-    check(snapshot(await action('pollIssueActivityPage', [fixture.issueIds[0], h.version], 'task-activity', scenario)).unchanged === true, 'activity_cursor_not_used')
+  for (const scenario of ['warm', 'scoped-focus-catchup']) {
+    const refresh = scenario === 'scoped-focus-catchup'
+    const nextChat = success(await action('syncCoordinatorChat', [fixture.botId, refresh ? undefined : chat.version, continuation(chat)], 'bot-chat', scenario)).chat
+    check(refresh ? Number.isInteger(nextChat.after) : nextChat.unchanged === true, 'chat_cursor_not_used')
+    check(snapshot(await action('syncIssueList', [issues.version, issues.positions], 'task-list', scenario)).unchanged === true, 'issue_cursor_not_used')
+    check(snapshot(await action('syncThreadList', [threads.version, threads.positions], 'thread-list', scenario)).unchanged === true, 'thread_cursor_not_used')
+    check(success(await action('pollIssue', [fixture.issueIds[0], detail.version], 'task-detail', scenario)).unchanged === true, 'detail_cursor_not_used')
+    check(snapshot(await action('pollIssueActivityPage', [fixture.issueIds[0], history.version], 'task-activity', scenario)).unchanged === true, 'activity_cursor_not_used')
     const nextPrefix = await owner.json(prefixPath, 'settings', scenario)
     check(JSON.stringify(nextPrefix) === JSON.stringify(prefix), 'settings_read_changed')
   }

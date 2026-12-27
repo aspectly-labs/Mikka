@@ -52,7 +52,7 @@ function conversation(): Record<string, unknown>[] {
 }
 
 dbTest('the chat reads compact parts and shows exactly what the full messages show', async t => {
-  const [{ createRequestDatabaseScope, db, pool }, schema, store, { chatItems, QUOTE_PREVIEW_CHARS }, { compactChatMessage, compactChatToolMetadata, TOOL_PREVIEW_CHARS }, { asc, eq, and, sql }] = await Promise.all([
+  const [{ createRequestDatabaseScope, db, pool }, schema, store, { chatItems, QUOTE_PREVIEW_CHARS }, { compactChatMessage, TOOL_PREVIEW_CHARS }, { asc, eq, and, sql }] = await Promise.all([
     import('../db'), import('../db/schema'), import('./store'), import('./context'), import('./chat-projection'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!)
@@ -87,8 +87,6 @@ dbTest('the chat reads compact parts and shows exactly what the full messages sh
     const compact = (await db.select({ message: compactChatMessage }).from(schema.coordinatorMessages).where(mine).orderBy(asc(schema.coordinatorMessages.position))).map(row => row.message)
     assert.doesNotMatch(JSON.stringify(compact),/NoSuchToolError|private synthetic SDK error/,'SDK error text never crosses the SQL projection')
     assert.ok(JSON.stringify(full).includes('NoSuchToolError'),'original evidence remains stored')
-    const metadata = await db.select({ parts: compactChatToolMetadata }).from(schema.coordinatorMessages).where(mine)
-    assert.equal(metadata.flatMap(row=>row.parts).filter(part=>part.mikkaInvalidToolCall).length,1,'legacy result also invalidates a pre-fix cached activity')
     const calls = compact[1].content as { inputPreview: string }[]
     assert.equal(calls[1].inputPreview.length, TOOL_PREVIEW_CHARS)
     assert.match(calls[1].inputPreview, /^\{"query": "login login/, 'the input preview is the start of the input as JSON text')
