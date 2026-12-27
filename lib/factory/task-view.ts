@@ -1,6 +1,7 @@
 import type { Pool, PoolClient } from 'pg'
 import { actingContext } from '../activity-actor'
 import { withDatabaseClient } from '../db/request-scope'
+import { writeTransaction } from '../operations/write-transaction'
 import { tokenWorkspace } from '../tokens/principal'
 import { runsOutsideToken } from '../tokens/scope'
 import { maskFactoryNote } from './note-mask'
@@ -17,21 +18,10 @@ export type FactoryTaskReader<T = object> = (pool: Pool, store: TaskStore, userI
 
 /** Keep the owner/Bot/source/issue locks until the complete projection has been read. */
 export function factoryTaskReader<T>(project: (tx: PoolClient, task: FactoryTask) => Promise<T>): FactoryTaskReader<T> {
-  return async (pool, store, userId, taskId) => {
-    const tx = await pool.connect()
-    try {
-      await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
-      const task = await store.readTask(tx, userId, taskId)
-      const result = await withDatabaseClient(tx, () => project(tx, task))
-      await tx.query('COMMIT')
-      return result
-    } catch (error) {
-      await tx.query('ROLLBACK')
-      throw error
-    } finally {
-      tx.release()
-    }
-  }
+  return (pool, store, userId, taskId) => writeTransaction(pool, async tx => {
+    const task = await store.readTask(tx, userId, taskId)
+    return withDatabaseClient(tx, () => project(tx, task))
+  }, { begin: 'BEGIN ISOLATION LEVEL REPEATABLE READ' })
 }
 
 export async function factoryRunVisibility(userId: string, attempts: readonly { boundRunId: string | null; runId: string | null }[]) {
