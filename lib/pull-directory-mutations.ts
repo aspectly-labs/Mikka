@@ -79,6 +79,16 @@ export const pullMergeInput = z.strictObject({
   confirmFailedChecks: z.boolean().default(false),
 });
 export type PullMergeInput = z.input<typeof pullMergeInput>;
+const threadPullTarget = z.strictObject({
+  repo: pullRepoSchema,
+  number: pullNumberSchema,
+  confirmFailedChecks: z.boolean().optional(),
+});
+export const threadPullMergeInput = z.discriminatedUnion("enabled", [
+  threadPullTarget.extend({ enabled: z.literal(true), headSha: pullHeadShaSchema }),
+  threadPullTarget.extend({ enabled: z.literal(false), headSha: pullHeadShaSchema.nullish() }),
+]);
+export type ThreadPullMergeInput = z.input<typeof threadPullMergeInput>;
 export type PullMergeResult =
   | { kind: "merged"; mergeCommitSha: string | null }
   | { kind: "needs_confirm"; failing: number }

@@ -555,7 +555,7 @@ test('real PG: question receipts preserve one execution without opening a repair
         'attempts',(SELECT jsonb_agg(to_jsonb(a) ORDER BY a.position) FROM factory_attempts a WHERE a."taskId"=$2),
         'events',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e."eventId") FROM factory_events e WHERE e."taskId"=$2)) AS value`, [[f.originRunId, child.runId], task.id])).rows[0].value
       const before = await snapshot()
-      const observations = JSON.parse(await producerCommandObservations(pool, task, candidate))
+      const observations = JSON.parse((await producerCommandObservations(pool, task, candidate)).text)
       assert.deepEqual(observations.records, [], 'the current segment has submit only')
       assert.equal(observations.inheritedRecordsOmitted, false)
       assert.equal(observations.inheritedRecords.length, 1)
@@ -775,7 +775,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       ]
       for (const [label, sql, args, omitted] of corrupted) await transaction(async tx => {
         await tx.query(sql, args)
-        const result = JSON.parse(await producerCommandObservations(tx, task, candidate))
+        const result = JSON.parse((await producerCommandObservations(tx, task, candidate)).text)
         assert.deepEqual(result.inheritedRecords, [], label)
         assert.equal(result.inheritedRecordsOmitted, omitted, label)
         if (!omitted) assert.equal((await observe(tx)).data, null, label)

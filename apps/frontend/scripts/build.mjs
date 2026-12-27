@@ -72,6 +72,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const args = process.argv.slice(2)
   if (args.length > 1 || args.some(arg => !['web', 'desktop', '--desktop'].includes(arg))) throw new Error('FRONTEND_BUILD_ARGUMENTS_INVALID')
   const target = args.some(arg => arg === 'desktop' || arg === '--desktop') ? 'desktop' : 'web'
-  const result = await buildFrontend({ target })
+  const result = await buildFrontend({ target }).catch(error => {
+    // Use the bundler's structured diagnostic before Node renders its code frame.
+    const first = error.errors?.[0] ?? error
+    const code = /^(OFFICIAL_UI_|UI_OVERLAY_)/.test(first.message) ? 'UI_CONFIGURATION'
+      : first.code ?? (error.errors ? 'BUNDLE_ERROR' : 'BUILD_ERROR')
+    console.error('MIKKA_FRONTEND_FAILURE=' + code)
+    throw error
+  })
   process.stdout.write(`${JSON.stringify({ target, rendererBuild: result.rendererBuild, actions: result.usedActions.length, exports: result.exports, serverModules: result.serverModules })}\n`)
 }

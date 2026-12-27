@@ -117,10 +117,11 @@ external GitGuardian. Gates check each selected lane must succeed and each
 unselected lane must be skipped; failure, timeout, cancellation, missing output
 or unexpected skip cannot pass. Selected Analytics and Desktop run as reusable CI
 jobs (`analytics-ssr.yml`, `desktop.yml`), and their conclusions feed `UI policy
-(strict)` and `CI OK`. No workflow-level path filter is added to required workflows. Main concurrency,
-OIDC, daemon/Desktop exact-source CI gates, E2B release pairs and publication
-checks are unchanged. Existing browser-gate remains a compatibility status only;
-this change adds no browser tests.
+(strict)` and `CI OK`. Required workflows have no workflow-level path filter.
+Consecutive Mergify pushes can [cancel earlier main checks](../../.github/workflows/README.md#main-pushes-postmerge-checks).
+Daemon and Desktop releases still require a successful push run on the exact
+source commit. OIDC, E2B release pairs and publication checks are unchanged.
+The browser gate provides the compatibility status.
 
 ## Inspect and verify
 

@@ -177,7 +177,7 @@ test('a PR webhook records its line counts on the delivery and on the tasks it b
     // snapshot qualifies, then it waits while the lock owner commits a newer
     // head and task counts. Admission must be re-evaluated after that wait.
     const beforeRace = await task(delivered), lock = await pool.connect(), waiting = await pool.connect()
-    let oldEvent: Promise<void> | undefined
+    let oldEvent: ReturnType<typeof refreshPublishedPullRequest> | undefined
     let committed = 0
     try {
       const pid = (await waiting.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid
