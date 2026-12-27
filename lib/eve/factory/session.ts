@@ -17,7 +17,7 @@ const eveFactorySessionSchema = z.strictObject({
   effort: z.string().min(1).max(64).nullable(),
   readOnly: z.boolean(),
 })
-export type EveFactorySession = z.infer<typeof eveFactorySessionSchema>
+type EveFactorySession = z.infer<typeof eveFactorySessionSchema>
 
 export function eveFactorySessionAuth(auth: AuthResult | null | undefined): EveFactorySession | null {
   // SessionAuthContext attributes are string-valued; the frozen role plan is
