@@ -3,14 +3,12 @@ import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { agentRuns, conversationReads, issues } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import type { IssueReader } from '@/lib/issue-visibility'
+import { threadReadActivity, threadUnread } from './thread-read-query'
 
-// Match the transcript's precision. A reply and the end of a run are things
-// a reader can see. Lease renewals, title changes and the owner's sends are not.
-const threadReadActivity = sql<Date | null>`date_trunc('milliseconds', greatest(${agentRuns.lastReplyAt}, ${agentRuns.finishedAt}))`
+export { threadUnread }
+
 const threadReadKey = sql<string>`'run:' || ${agentRuns.id}::text`
 export const joinThreadRead = (userId: string) => and(eq(conversationReads.userId, userId), eq(conversationReads.conversationId, threadReadKey))
-export const threadUnread = sql<boolean>`coalesce(${conversationReads.manuallyUnread}, false)
-  or coalesce(${threadReadActivity} > coalesce(${conversationReads.runReadAt}, '-infinity'::timestamptz), false)`
 const threadReadRevision = sql<number>`coalesce(${conversationReads.unreadRevision}, 0)`
 
 export type ThreadReadChange =
@@ -87,7 +85,7 @@ async function writeRunRead(reader: IssueReader, workspaceId: string, change: Ex
   const { db, pool } = await import('@/lib/db')
   const userId = typeof reader === 'string' ? reader : reader.id
   const { issueVisibility } = await import('@/lib/issue-visibility')
-  const visibility = await issueVisibility(reader, false, workspaceId, db, { withTeamLinks: false })
+  const visibility = await issueVisibility(reader, false, workspaceId)
   if (!visibility.workspaceIds.includes(workspaceId)) return false
   const visible = db.select({ key: threadReadKey.as('key'), activity: threadReadActivity.as('activity') })
     .from(agentRuns).leftJoin(issues, eq(issues.id, agentRuns.issueId))

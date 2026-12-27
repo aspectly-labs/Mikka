@@ -8,21 +8,21 @@ import type { CredentialUseResult } from './saved-logins'
  * The person's read-only activity timeline (settings). Three sources, all
  * filtered to the signed-in person:
  * - `credential_use`: a Bot used one of their saved logins
- *   (credential_access_events, written by lib/credentials/broker.ts)
+ *   (credential_access_events, written by @mikka/credential-security/fill)
  * - `external_action`: a proposal in their accounts that they approved or
  *   declined (pending_actions with decidedAt; only the owner decides them)
  * - `coordinator_reminder`: the Coordinator told them about a matter
  *   (attention_log action 'notify', with the recorded reason)
  * Summaries are structured; the UI composes the sentence with i18n.
  */
-export type ActivityKind = 'credential_use' | 'external_action' | 'coordinator_reminder'
+type ActivityKind = 'credential_use' | 'external_action' | 'coordinator_reminder'
 
-export type ActivitySummary =
+type ActivitySummary =
   | { kind: 'credential_use'; site: string; account: string | null; credentialId: string | null; result: CredentialUseResult }
   | { kind: 'external_action'; action: string; decision: 'approved' | 'declined'; status: string; site: string | null; repository: string | null }
   | { kind: 'coordinator_reminder'; title: string; source: string; level: string; reason: string | null }
 
-export interface ActivityTarget {
+interface ActivityTarget {
   /** Thread (agent run). */
   runId: string | null
   /** Cloud-browser subagent thread. */
@@ -36,7 +36,7 @@ export interface ActivityTarget {
   url: string | null
 }
 
-export interface ActivityItem {
+interface ActivityItem {
   id: string
   kind: ActivityKind
   at: string

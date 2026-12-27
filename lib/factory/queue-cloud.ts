@@ -16,10 +16,14 @@ export async function queueFactoryCloudRun(pool: Parameters<typeof queueCloudRun
     issueId: input.issueId, botId: previous && !['cancelled','revoked'].includes(previous.status) ? previous.botId : input.factoryBotId !== undefined ? input.factoryBotId : input.withoutBot ? null : input.botId, agentId: input.agentId, deviceRepoId: input.deviceRepoId,
     ownerRequested: input.ownerRequested || Boolean(input.sourceEventId),
     note: input.note, key: input.idempotencyKey, previousRunId: input.threadRunId, sourceEventId: input.sourceEventId, needsSpec: input.needsSpec,
+    ...(input.forkParentRunId ? { fork: { workspaceId: actor.workspaceId, parentRunId: input.forkParentRunId } } : {}),
     selection: [input.model, input.apiKeyId, input.subscriptionBindingId, input.apiKey, Boolean(input.readOnly), input.execution?.id, ...(input.allowLocalRecovery === true ? [{ allowLocalRecovery: true }] : []), ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : [])],
     queue: (tx, _owner, _request, _bot, context) => queueCloudRun(pool, actor, { ...input,
       // The Factory's own cloud queue is the entry when the caller named none.
       ...resolveRunOrigin({ explicit: input.origin ? { origin: input.origin, originRef: input.originRef } : null, defaultOrigin: 'factory' }),
-      readOnly: context.stage === 'spec' || input.readOnly, sourceEventId: context.sourceEventId, idempotencyKey: `factory:${context.attemptId}` }, tx),
+      readOnly: context.stage === 'spec' || Boolean(input.readOnly) || Boolean(context.readOnly),
+      allowGitHubWrite: context.allowGitHubWrite,
+      factoryExecution: context.factoryExecution,
+      sourceEventId: context.sourceEventId, idempotencyKey: `factory:${context.attemptId}` }, tx, context),
   })
 }

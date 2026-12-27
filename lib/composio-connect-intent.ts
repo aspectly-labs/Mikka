@@ -12,10 +12,10 @@ import { B64URL_43, loopbackReturn } from './loopback'
  * single use, lives ten minutes, and is stored only as a hash. Composio keeps
  * the credentials; the intent carries none.
  */
-export const COMPOSIO_INTENT_TTL_MS = 10 * 60_000
+const COMPOSIO_INTENT_TTL_MS = 10 * 60_000
 const TOKEN = /^coi_[A-Za-z0-9_-]{43}$/
 const hash = (token: string) => createHash('sha256').update(token).digest('hex')
-export const isComposioIntentToken = (value: unknown): value is string => typeof value === 'string' && TOKEN.test(value)
+const isComposioIntentToken = (value: unknown): value is string => typeof value === 'string' && TOKEN.test(value)
 
 type Query = Pick<Pool, 'query'>
 

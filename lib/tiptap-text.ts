@@ -1,4 +1,4 @@
-import type { JSONContent } from '@tiptap/react'
+import type { JSONContent } from '@tiptap/core'
 
 /** One line of a list item's own text, without the marker. */
 function inlineText(node: JSONContent): string {

@@ -28,7 +28,7 @@ function imports(file) {
 test('product tool schemas keep their durable invocation boundary free of server modules', () => {
   // Product tool registries remain callable from durable business workflows.
   // Eve owns the agent loop; Node work still belongs in the tool implementations.
-  const names = new Set(['factoryCheckRecoverySchema', 'factoryDispatchSchema', 'contextQuestionAnswerSchema', 'questionReferenceSchema', 'questionEscalationSchema', 'commandSchema', 'skillEvaluationCommandSchema'])
+  const names = new Set(['factoryCheckRecoverySchema', 'factoryDispatchSchema', 'contextQuestionAnswerSchema', 'questionEscalationSchema'])
   const coordinator = resolve(root, 'workflows/coordinator')
   const bundled = new Set()
   function bundle(file) {
@@ -47,7 +47,7 @@ test('product tool schemas keep their durable invocation boundary free of server
     schemas.forEach(item => found.add((item.propertyName ?? item.name).text))
     return schemas.length ? [localPath(statement.moduleSpecifier.text, file)] : []
   }))
-  assert.ok(bundled.has(resolve(coordinator, 'tools.ts')) && bundled.has(resolve(coordinator, 'factory-tools.ts')), 'Coordinator tool registries are walked')
+  assert.ok(bundled.has(resolve(coordinator, 'tools.ts')), 'the live Bot registry is traversed')
   assert.deepEqual([...names].filter(name => !found.has(name)), [], 'Every coordinator tool schema import is covered')
   assert.ok(roots.length > 0, 'Coordinator tool schema imports are covered')
   const visited = new Set(), forbidden = []

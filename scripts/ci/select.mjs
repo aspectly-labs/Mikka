@@ -231,6 +231,8 @@ export async function main(env = process.env) {
     }
   } catch { force = true }
   const result = await select(plan, changes, { force, event: isMergifyBatch(event, env) ? 'merge_group' : env.GITHUB_EVENT_NAME, desktopInputs: desktopInputs(root, range, changes), root })
+  // Record the actual immutable selector identity, not just the requested base.
+  if (/^[a-f0-9]{40}$/.test(env.CI_POLICY_SHA ?? '')) result.policy_sha = env.CI_POLICY_SHA
   if (frozen) {
     result.unit_inventory = frozen.proof
     result.reasons.push('frozen dependency: complete unit inventory from reviewed main ancestor')

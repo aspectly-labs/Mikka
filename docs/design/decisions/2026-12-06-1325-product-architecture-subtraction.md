@@ -1,6 +1,6 @@
 # Product architecture subtraction: Bot, Thread, Environment
 
-- **Status:** Accepted
+- **Status:** Accepted; the Coordinator exception is superseded by [One Bot model](2026-12-17-1800-one-bot-model.md)
 
 2026-12-06. Explicit Tier-1 product architecture decision by Alex. Supersedes in part [2026-11-19-2100-environment-not-project.md](2026-11-19-2100-environment-not-project.md) (retires the remaining task-board Project concept completely) and [2026-11-10-2343-thread-attempt-is-a-run-in-a-chain.md](2026-11-10-2343-thread-attempt-is-a-run-in-a-chain.md) (elevates `Thread` from a runtime-inferred run chain to a first-class entity owning `Run`s).
 

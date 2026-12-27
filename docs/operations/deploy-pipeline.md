@@ -1,9 +1,9 @@
 # Service manifest deployment contract
 
-The public build workflow produces a verified release manifest for every main
-push, including commits that reuse all six services. The application deployment
-workflow consumes the successful producer through its actual `workflow_run`
-event. It keeps the existing public driver and private operations entry point.
+A development merge runs source checks. It cannot publish an application image,
+start staging or apply migrations. For a release, a promoter dispatches the
+public build on `main`. A successful first attempt publishes a verified manifest
+and the application deployment workflow consumes its `workflow_run` event.
 Company environment maps, migration execution, service writers and rollback
 receipts belong to the private operations repository.
 
@@ -13,7 +13,7 @@ The deployment workflow holds the existing
 `cloudflare-application-deployment` concurrency group for the complete run.
 `queue: max` preserves pending manual releases; cancellation is disabled. Once
 the run acquires its turn, it reads main again. An older producer is recorded as
-superseded and performs no writes. The latest main build starts its own run.
+superseded and performs no writes. A promoter can request a fresh build for the new HEAD.
 Superseded runs are not successful deployment evidence.
 
 The public selector pins the private operations commit, the original producer

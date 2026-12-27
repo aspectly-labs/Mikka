@@ -2,6 +2,9 @@
 // Postgres (both database targets on one URL) and seed helpers.
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { sql } from 'drizzle-orm'
+import { agentRuns } from '../../lib/db/schema'
 import { registeredTask } from '../helpers/registered-task'
 
 export const dbUrl = process.env.E2E_DATABASE_URL
@@ -35,18 +38,46 @@ export async function seedBot(pool: Pool, workspaceId: string, ownerId: string, 
   return id
 }
 
+/** A Bot admitted to a new Work Thread needs a real Environment in the same Workspace.
+ * Keep seedBot for deliberate legacy/unbound fixtures. */
+export async function seedBoundBot(pool: Pool, workspaceId: string, ownerId: string, options: {
+  id?: string; name?: string; environmentId?: string; workspacePool?: Pool
+} = {}) {
+  const id = options.id ?? randomUUID()
+  const environmentId = options.environmentId ?? randomUUID()
+  if (!options.environmentId) {
+    await (options.workspacePool ?? pool).query(`INSERT INTO workspace_environments
+      (id,"workspaceId",name,configuration,"createdBy","updatedBy") VALUES($1,$2,$3,'{}',$4,$4)`,
+      [environmentId, workspaceId, `Bot fixture Environment ${environmentId.slice(0, 8)}`, ownerId])
+  }
+  const [{ drizzle }, { bots }] = await Promise.all([import('drizzle-orm/node-postgres'), import('../../lib/db/schema')])
+  await drizzle(pool).insert(bots).values({ id, ownerId, workspaceId, name: options.name ?? `Bot ${id.slice(0, 8)}`, environmentId })
+  return id
+}
+
 export async function seedAgent(pool: Pool, userId: string, harness = 'codex') {
   const id = randomUUID()
   await pool.query('insert into agents (id,"userId",harness,name) values ($1,$2,$3,$4)', [id, userId, harness, `agent-${id.slice(0, 8)}`])
   return id
 }
 
-export async function seedRun(pool: Pool, input: { userId: string; agentId: string; workspaceId?: string; botId?: string | null; issueId?: string | null; status?: string; startedAt?: Date | null; finishedAt?: Date | null }) {
-  const id = randomUUID()
+type RunFixture = Omit<typeof agentRuns.$inferInsert, 'id' | 'status' | 'workspaceId'> & { id?: string; status?: string; workspaceId?: string }
+
+export async function seedRun(pool: Pool, input: RunFixture) {
+  const id = input.id ?? randomUUID()
   const workspaceId = input.workspaceId ?? (!input.botId && !input.issueId ? await seedPersonalWorkspace(pool, input.userId) : null)
-  await pool.query('insert into agent_runs (id,"userId","agentId","workspaceId","botId","issueId",status,"startedAt","finishedAt") values ($1,$2,$3,$4,$5,$6,$7,$8,$9)',
-    [id, input.userId, input.agentId, workspaceId, input.botId ?? null, input.issueId ?? null, input.status ?? 'succeeded', input.startedAt ?? null, input.finishedAt ?? null])
+  await drizzle(pool).insert(agentRuns).values({ ...input, id, workspaceId, status: sql`${input.status ?? 'succeeded'}` })
   return id
+}
+
+/** Normal work uses the same persisted identity as dispatch. */
+export async function seedWorkRun(pool: Pool, input: RunFixture & { workspaceId: string }) {
+  const { admitWorkThread } = await import('../../lib/threads/store')
+  const threadId = input.threadId ?? await admitWorkThread(drizzle(pool), {
+    workspaceId: input.workspaceId, ownerId: input.userId, issueId: input.issueId ?? null,
+    botId: input.botId ?? null, environmentId: null,
+  })
+  return seedRun(pool, { ...input, threadId })
 }
 
 /** Fixtures explicitly default to a personal tenant; production never backfills by creator. */

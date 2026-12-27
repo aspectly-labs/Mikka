@@ -54,6 +54,20 @@ const batch = () => ({ repository: { full_name: repository }, pull_request: {
   head: { ref: 'mergify/merge-queue/main/batch-1', repo: { full_name: repository } },
 } })
 
+test('an edit after closure cannot run PR acceptance or displace a reopened PR', () => {
+  const acceptance = yaml.load(readFileSync(new URL('../../.github/workflows/pr-acceptance.yml', import.meta.url), 'utf8'))
+  const job = acceptance.jobs.declaration
+  const runs = (action, state) => evaluate(job.if ?? 'true', { github: { event: { action, pull_request: { state } } } })
+  assert.equal(runs('edited', 'closed'), false)
+  assert.equal(runs('edited', undefined), true)
+  for (const action of ['opened', 'edited', 'synchronize', 'reopened', 'ready_for_review', 'converted_to_draft']) {
+    assert.ok(acceptance.on.pull_request_target.types.includes(action), action)
+    assert.equal(runs(action, 'open'), true, action)
+  }
+  assert.equal(acceptance.concurrency, undefined, 'skipped edits must not cancel another workflow run')
+  assert.deepEqual(job.concurrency, { group: 'pr-acceptance-${{ github.event.pull_request.number }}', 'cancel-in-progress': true })
+})
+
 test('only the same-repository Mergify queue author authenticates a batch candidate', () => {
   const selection = yaml.load(readFileSync(new URL('../../.github/workflows/ci-selection.yml', import.meta.url), 'utf8'))
   assert.equal(selection.on.workflow_call.outputs.mergify_batch.value, '${{ jobs.select.outputs.mergify_batch }}')

@@ -162,7 +162,6 @@ test('a renderer event larger than the bridge allows is never read, and a megaby
 test('a path the renderer already sanitized comes out of main unchanged', async t => {
   const { make, events } = await harness(t)
   const telemetry = make()
-  // apps/desktop/src/renderer/analytics.ts sends analyticsPath's result; main sanitizes it again.
   for (const path of ['/mikka/issue/:id', '/mikka/en/invite/:token/users/:redacted/:id', '/mikka/w/:slug']) telemetry.capture('$pageview', { $current_url: `mikka://app${path}` })
   await settle()
   await telemetry.flush()

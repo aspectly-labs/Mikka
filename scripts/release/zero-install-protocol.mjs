@@ -58,8 +58,12 @@ export function ensureZeroInstallProtocol(root) {
 async function importZeroInstallExport(entry) {
   if (entry.package === '@mikka/protocol' && entry.export === './public-env-names') return import('@mikka/protocol/public-env-names')
   if (entry.package === '@mikka/protocol' && entry.export === './deployment-id') return import('@mikka/protocol/deployment-id')
+  if (entry.package === '@mikka/protocol' && entry.export === './engineering-sandbox') return import('@mikka/protocol/engineering-sandbox')
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') return import('@mikka/protocol/renderer-actions')
   if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') return import('@mikka/protocol/release-artifact-hygiene')
+  if (entry.package === '@mikka/protocol' && entry.export === './route-path') return import('@mikka/protocol/route-path')
+  if (entry.package === '@mikka/protocol' && entry.export === './subscription-chat-route') return import('@mikka/protocol/subscription-chat-route')
+  if (entry.package === '@mikka/protocol' && entry.export === './internal-api-routes') return import('@mikka/protocol/internal-api-routes')
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')
 }
 
@@ -77,18 +81,50 @@ function validateZeroInstallSurface(entry, imported) {
     assert.equal(imported.releaseBuiltAfter('abcdef123456-124-1', id), true)
     return
   }
+  if (entry.package === '@mikka/protocol' && entry.export === './engineering-sandbox') {
+    assert.equal(imported.AUDIENCE, 'mikka-engineering-sandbox')
+    assert.equal(imported.REPOSITORY, 'alexj11324/Mikka')
+    assert.equal(typeof imported.githubRun, 'function')
+    assert.equal(imported.validJob({ workload: 'factory-handoff', sha: 'f'.repeat(40), issue: 1503 }), true)
+    assert.equal(imported.validJob({ workload: 'shell', sha: 'f'.repeat(40), issue: 1503 }), false)
+    return
+  }
   if (entry.package === '@mikka/protocol' && entry.export === './renderer-actions') {
     for (const key of ['publishedActions', 'publishedReadActions', 'rendererActionContract', 'readRendererActions']) assert.equal(typeof imported[key], 'function')
-    assert.equal(typeof imported.readRpcActions, 'object')
     const rendererBuild = 'a'.repeat(64)
-    const contract = imported.rendererActionContract({ version: 1, target: 'web', rendererBuild, usedActions: ['issues.pollIssue'], modules: { issues: ['pollIssue'] } })
-    assert.deepEqual(contract.usedActions, ['issues.pollIssue'])
-    assert.deepEqual(contract.modules, { issues: ['pollIssue'] })
-    assert.deepEqual(imported.publishedReadActions({ version: 1, target: 'web', usedActions: Object.values(imported.readRpcActions) }), { ...imported.readRpcActions })
+    const modules = {
+      coordinator: ['syncCoordinatorChat'], issues: ['listWorkspaceTaskPage', 'getIssue'],
+      'task-runs': ['listConversations'], agents: ['getIssueThread', 'getOlderIssueThread'],
+    }
+    const usedActions = Object.entries(modules).flatMap(([name, actions]) => actions.map(action => name + '.' + action))
+    const contract = imported.rendererActionContract({ version: 1, target: 'web', rendererBuild, usedActions, modules })
+    assert.deepEqual(contract.usedActions, usedActions)
+    assert.deepEqual(contract.modules, modules)
+    assert.deepEqual(imported.publishedReadActions(contract), { ...imported.readRpcActions })
+    assert.equal(imported.cacheReadActions.pollIssue, 'issues.pollIssue')
+    assert.throws(() => imported.publishedReadActions({ version: 1, target: 'web', usedActions: Object.values(imported.cacheReadActions) }))
     return
   }
   if (entry.package === '@mikka/protocol' && entry.export === './release-artifact-hygiene') {
     assert.equal(typeof imported.assertNoSourceMaps, 'function')
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './route-path') {
+    assert.equal(typeof imported.releaseRoutePath, 'function')
+    assert.equal(imported.releaseRoutePath('/mikka/%61pi/version'), imported.versionPath)
+    assert.equal(imported.releaseRoutePath('/%E0%A4%A'), '/%E0%A4%A')
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './subscription-chat-route') {
+    assert.equal(imported.subscriptionChatHost, 'subscription-chat.internal')
+    assert.equal(imported.subscriptionChatPath, '/mikka/api/internal/subscription/chat')
+    assert.equal(imported.subscriptionChatUrl, `https://${imported.subscriptionChatHost}${imported.subscriptionChatPath}`)
+    return
+  }
+  if (entry.package === '@mikka/protocol' && entry.export === './internal-api-routes') {
+    assert.deepEqual(imported.internalOnlyRoutes, ['/mikka/api/internal/subscription/chat'])
+    assert.equal(imported.internalOnlyPath('/mikka/api/internal/%73ubscription/chat'), true)
+    assert.equal(imported.internalOnlyPath('/mikka/api/version'), false)
     return
   }
   throw Error('ZERO_INSTALL_PROTOCOL_EXPORT_UNSUPPORTED')

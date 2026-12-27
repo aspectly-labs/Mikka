@@ -1,9 +1,8 @@
 ## What and why
 
 <!-- One or two sentences. Link MIK-xx / #nn.
-PR sizing & WIP discipline (docs/engineering/HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline):
-- Prefer a 200-600 line cohesive vertical slice (size/M) with real production caller wiring + tests; no standalone unwired single-file PRs (`knip` blocks 0-reference orphans).
-- Keep concurrent Ready PRs <= 10 per repo (open overflow work as `--draft`). -->
+PR sizing (docs/engineering/HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline):
+- Prefer a 200-600 line cohesive vertical slice (size/M) with real production caller wiring + tests; no standalone unwired single-file PRs (`knip` blocks 0-reference orphans). -->
 
 ## UI changes
 

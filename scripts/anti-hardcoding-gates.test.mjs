@@ -467,25 +467,57 @@ test('no-retired-module-import (R6): blocks new alias and relative imports of re
   assert.equal(resolveRetiredModuleTarget('./run-chain', 'lib/foo.ts'), 'lib/run-chain')
   assert.equal(resolveRetiredModuleTarget('../run-chain.ts', 'lib/sub/foo.ts'), 'lib/run-chain')
   assert.equal(resolveRetiredModuleTarget('@/app/actions/projects', 'lib/foo.ts'), 'app/actions/projects')
+  assert.equal(resolveRetiredModuleTarget('@/lib/db/project-schema', 'lib/foo.ts'), 'lib/db/project-schema')
+  assert.equal(resolveRetiredModuleTarget('@/lib/db/projects', 'lib/foo.ts'), 'lib/db/projects')
+  assert.equal(resolveRetiredModuleTarget('@/lib/db/project-map-schema', 'lib/foo.ts'), 'lib/db/project-map-schema')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-access', 'lib/foo.ts'), 'lib/project-access')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-lifecycle', 'lib/foo.ts'), 'lib/project-lifecycle')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-input', 'lib/foo.ts'), 'lib/project-input')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-map/decisions', 'lib/foo.ts'), 'lib/project-map/')
+  assert.equal(resolveRetiredModuleTarget('./project-map/read.ts', 'lib/foo.ts'), 'lib/project-map/')
+  assert.equal(resolveRetiredModuleTarget('@/lib/resource-access/projects', 'lib/foo.ts'), 'lib/resource-access/projects')
+  assert.equal(resolveRetiredModuleTarget('@/lib/resource-access/personal-project-selection', 'lib/foo.ts'), 'lib/resource-access/personal-project-selection')
+  assert.equal(resolveRetiredModuleTarget('@/lib/resource-access/project-creation-default', 'lib/foo.ts'), 'lib/resource-access/project-creation-default')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-resources/device-checkouts', 'lib/foo.ts'), 'lib/project-resources/device-checkouts')
+  assert.equal(resolveRetiredModuleTarget('@/lib/billing/budget-project-labels', 'lib/foo.ts'), 'lib/billing/budget-project-labels')
+  assert.equal(resolveRetiredModuleTarget('@/lib/governance/service-project-access', 'lib/foo.ts'), 'lib/governance/service-project-access')
+  assert.equal(resolveRetiredModuleTarget('@/lib/live/project-map', 'lib/foo.ts'), 'lib/live/project-map')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-decision-prompt', 'lib/foo.ts'), 'lib/project-decision-prompt')
+  assert.equal(resolveRetiredModuleTarget('@/lib/project-decision-warnings', 'lib/foo.ts'), 'lib/project-decision-warnings')
+  assert.equal(resolveRetiredModuleTarget('@/lib/secrets/project-map-mask', 'lib/foo.ts'), 'lib/secrets/project-map-mask')
+  assert.equal(resolveRetiredModuleTarget('@/lib/task-project-options', 'lib/foo.ts'), 'lib/task-project-options')
   assert.equal(resolveRetiredModuleTarget('@/lib/environments', 'lib/foo.ts'), null)
+  assert.equal(resolveRetiredModuleTarget('@/lib/threads/read', 'lib/foo.ts'), null)
 
   withFixtureRepo(
     {
       'lib/new-caller.ts': [
         "import { readRunChain } from '@/lib/run-chain'",
         "import { listProjects } from '../app/actions/projects'",
-        'export const x = [readRunChain, listProjects]',
+        "import { projectSchema } from '@/lib/db/project-schema'",
+        "import { readDecisions } from '@/lib/project-map/decisions'",
+        "import { projectAccess } from './project-access'",
+        'export const x = [readRunChain, listProjects, projectSchema, readDecisions, projectAccess]',
       ].join('\n'),
-      'lib/run-chain.ts': "export function readRunChain() { return null }\n",
-      'lib/clean-caller.ts': "import { ok } from './other'\nexport const y = ok\n",
+      'app/actions/projects.ts': "import { readRunChain } from '@/lib/threads/read'",
+      'lib/aliased.ts': "import { readRunChain as chain } from './threads/read.js'",
+      'lib/re-export.ts': "export { selectedChainSql as history } from '@/lib/threads/history-sql'",
+      'lib/namespace.ts': "import * as readers from '@/lib/threads/read'",
+      'lib/dynamic.ts': "export const readers = import('./threads/read')",
+      'lib/require.ts': "const readers = require('./threads/history-sql')",
+      'lib/all.ts': "export * from './threads/read'",
+      'lib/clean-caller.ts': "import { readThreadRunIds, readThreadRootRunId } from './threads/read'",
     },
     ({ runOxlint }) => {
       const bad = runOxlint('lib/new-caller.ts')
       assert.equal(bad.status, 1)
-      assert.equal(bad.diagnostics.filter(d => d.code === 'mikka(no-retired-module-import)').length, 2)
+      assert.equal(bad.diagnostics.filter(d => d.code === 'mikka(no-retired-module-import)').length, 5)
 
-      const selfFile = runOxlint('lib/run-chain.ts')
-      assert.equal(selfFile.status, 0)
+      assert.equal(runOxlint('app/actions/projects.ts').status, 1)
+      for (const file of ['aliased', 're-export', 'namespace', 'dynamic', 'require', 'all']) {
+        const result = runOxlint(`lib/${file}.ts`)
+        assert.equal(result.diagnostics.filter(d => d.code === 'mikka(no-retired-module-import)').length, 1, file)
+      }
 
       const clean = runOxlint('lib/clean-caller.ts')
       assert.equal(clean.status, 0)

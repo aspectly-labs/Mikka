@@ -4,8 +4,8 @@ import { before, beforeEach, mock, test } from 'node:test'
 let signedIn = true, reads = 0
 const identity = { id: 'owner' }
 const overview = {
-  needsYou: [{ kind: 'question', threadId: '10000000-0000-4000-8000-000000000001', createdAt: '2026-11-22T11:00:00.000Z', detail: 'question' }],
-  running: [{ runId: '20000000-0000-4000-8000-000000000001', issueId: '10000000-0000-4000-8000-000000000001', title: 'Fixture', status: 'running', updatedAt: '2026-11-22T11:00:00.000Z' }],
+  needsYou: [{ kind: 'question', issueId: '10000000-0000-4000-8000-000000000001', threadId: '30000000-0000-4000-8000-000000000001', createdAt: '2026-11-22T11:00:00.000Z', detail: 'question' }],
+  running: [{ runId: '20000000-0000-4000-8000-000000000001', threadId: '30000000-0000-4000-8000-000000000001', issueId: '10000000-0000-4000-8000-000000000001', title: 'Fixture', status: 'running', updatedAt: '2026-11-22T11:00:00.000Z' }],
   pullRequests: [{ issueId: '10000000-0000-4000-8000-000000000001', branch: 'feat', url: 'https://example.invalid/pr/1', state: 'open', status: 'published', updatedAt: '2026-11-22T11:00:00.000Z' }],
 }
 mock.module(new URL('../../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async () => signedIn ? { user: identity } : null } } } })
@@ -31,8 +31,14 @@ test('the overview aggregates needs-you, running work and pull requests with pri
 })
 
 test('a named workspace reaches the overview reader', async () => {
-  requestedWorkspace = 'workspace-one'
-  const response = await GET(new Request('https://mikka.example/api/coordinator/overview?workspaceId=workspace-one'))
+  requestedWorkspace = '40000000-0000-4000-8000-000000000001'
+  const response = await GET(new Request('https://mikka.example/api/coordinator/overview?workspaceId=' + requestedWorkspace))
   assert.equal(response.status, 200)
   assert.equal(reads, 1)
+})
+
+test('a malformed workspace is refused before reading the overview', async () => {
+  const response = await GET(new Request('https://mikka.example/api/coordinator/overview?workspaceId=workspace-one'))
+  assert.equal(response.status, 403)
+  assert.equal(reads, 0)
 })

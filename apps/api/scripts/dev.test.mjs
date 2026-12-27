@@ -81,7 +81,7 @@ test('development applies real locale, document cookie and private-link policies
   assert.equal(legacyRedirect.headers.get('referrer-policy'), 'no-referrer')
   assert.equal(legacyRedirect.headers.get('cache-control'), 'no-store')
   assert.equal(legacyRedirect.headers.get('vary'), 'Accept-Language, Cookie')
-  // Phase 1 of the cookie rename writes both names alike (i18n/locale-cookie.mjs).
+  // Phase 1 of the cookie rename writes both names alike (packages/protocol/src/locale-cookie.mjs).
   assert.deepEqual(legacyRedirect.headers.getSetCookie(), ['mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax'])
   assert.equal(transformed, 1)
   const nonDocument = await developmentDocument(request('/mikka/en', { headers: { Cookie: 'mikka-locale=zh-CN', 'Sec-Fetch-Dest': 'empty' } }), render)

@@ -137,13 +137,13 @@ deleteAccount(input: { email: string }): Promise<ActionResult<{ deleted: true; r
   - `accountDeletionPending`：任务已登记，但还没删完（外部清理被挡住，或文件还不能删）。
   - `authRequired`；会话不新鲜时 `SESSION_NOT_FRESH`。
 - 删除范围（`lib/account/delete.ts`）：
-  - **主库**：在一个事务里，按所有表的拥有者列（`userId` / `ownerId` / `owner_id` / `user_id`）删除本人的行——运行时从 `information_schema` 发现，以后新增的表自动覆盖。包括个人工作区（及其他只有本人的工作区）里的 Bot 及其线程、本人的 Coordinator、Bot 聊天、Agent、设备、任务、记忆、偏好、已保存的登录、模型订阅（BYOS）、Composio/Linear/Telegram/GitHub 连接、Artifact 及分享、截图、导出链接、头像、Factory 记录等。最后删除 `user` 行，外键 CASCADE 带走会话、登录账户、OAuth 授权等。
+  - **主库**：在一个事务里，按所有表的拥有者列（`userId` / `ownerId` / `owner_id` / `user_id`）删除本人的行——运行时从 `information_schema` 发现，以后新增的表自动覆盖。包括个人工作区（及其他只有本人的工作区）里的 Bot 及其线程、本人的各 Bot 私聊、Agent、设备、任务、记忆、偏好、已保存的登录、模型订阅（BYOS）、Composio/Linear/Telegram/GitHub 连接、Artifact 及分享、截图、导出链接、头像、Factory 记录等。最后删除 `user` 行，外键 CASCADE 带走会话、登录账户、OAuth 授权等。
   - 外键顺序：先删「别处指向本人行、且没有 ON DELETE CASCADE」的行（如 `byos_native_runs → byos_bindings`），然后逐条删除；某条因外键被挡就留到下一轮（savepoint 回滚），直到全部完成。如果某一轮一条也删不掉（被不属于本人的数据引用），整个删除回滚并抛错（非预期错误，不是错误码）。
   - **工作区库**（`lib/workspace-db.ts`，生产环境可能是另一个数据库）：
     - 只有本人一个成员的工作区（包括每人自动创建的个人工作区）：整个删除（团队、团队成员、团队任务链接、项目链接、邀请、成员、工作区）。主库里以这些工作区为键的行（密钥、设置、额度、离开成员留下的 Bot 等，不论谁写的）在主库事务里一并删除，规则和例外同「删除工作区」（`lib/workspace-rows.ts`，见 `workspace.md`）。
     - 与他人共享的工作区：只移除本人的成员身份和团队成员身份；发给本人邮箱的待处理邀请删除。
     - 本人的项目（`workspace_projects`）删除，但挂在共享工作区团队下的项目保留。
-  - **共享工作区里的 Bot**（决定 `2026-11-02-0231`，与成员离开时 `releaseDepartingMember` 相同）：本人在共享工作区的 Bot（不含 Coordinator）保留并暂停（`archivedAt`），`bots.ownerId` 置为 NULL（「待接管」，不匹配任何人；外键改为 `ON DELETE SET NULL`，`drizzle/20261102031000_bots_outlive_owner.sql`、`20261102031001_bots_owner_fkey_validate.sql`），出现在管理员的「已暂停的 Bot」里，接管（`takeOverBot`）时写入新的拥有者。置空前先删掉绑定在原拥有者上的行（云桌面、云运行时、运行绑定、agent kit、后台任务），与转交时相同。用量「按成员」里这些 Bot 归在「待接管」下。这些 Bot 的线程（`agent_runs`）连同其消息、检查点、截图、Artifact、工具审批和事件，以及线程所用的 Agent 行一起保留；未结束的线程标为 `stopped`；这些文件不从 R2 删除。线程上属于本人的凭据和机器（`run_tokens`、电脑绑定、线程机器）仍删除；本人创建的 Artifact / 截图公开链接删除。
+  - **共享工作区里的 Bot**（决定 `2026-11-02-0231`，与成员离开时 `releaseDepartingMember` 相同）：本人在共享工作区的所有 Bot（包括第一只）按同一规则保留并暂停（`archivedAt`），`bots.ownerId` 置为 NULL（「待接管」，不匹配任何人；外键改为 `ON DELETE SET NULL`，`drizzle/20261102031000_bots_outlive_owner.sql`、`20261102031001_bots_owner_fkey_validate.sql`），出现在管理员的「已暂停的 Bot」里，接管（`takeOverBot`）时写入新的拥有者。置空前先删掉绑定在原拥有者上的行（云桌面、云运行时、运行绑定、agent kit、后台任务），与转交时相同。用量「按成员」里这些 Bot 归在「待接管」下。这些 Bot 的线程（`agent_runs`）连同其消息、检查点、截图、Artifact、工具审批和事件，以及线程所用的 Agent 行一起保留；未结束的线程标为 `stopped`；这些文件不从 R2 删除。线程上属于本人的凭据和机器（`run_tokens`、电脑绑定、线程机器）仍删除；本人创建的 Artifact / 截图公开链接删除。
   - **共享工作区里留给团队的内容**：团队任务（`mikka_team_issues` 里的 issue，含正文、版本、成员）保留，`issues.userId` 仍是原 id（指向已不存在的用户）；本人创建的群聊（共享工作区、还有其他成员时）保留，本人的成员身份删除，**本人发过的群聊消息保留**在群聊历史里。本人对他人任务的成员身份（`issue_members.memberId`）删除。
   - **一致性**：每一步单独提交，任务记下当前阶段（`requested` → `external_pending` → `main_deleted` → `workspace_deleted` → `storage_pending` → `completed`），失败后从这一步重来。删主库前先给只有本人的工作区写 `account_deletion_workspace_guards`，之后的成员写入会被拒。
   - R2 文件（Artifact 版本、截图、头像）在两个库都删完后删除；删失败或上传授权还没过期时停在 `storage_pending`，下一次再删。保留线程的文件除外。

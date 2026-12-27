@@ -3,7 +3,7 @@
  * reason and its detail with the error, so it acts on the real cause instead
  * of guessing one.
  */
-export const RUN_INVALID_REASONS = {
+const RUN_INVALID_REASONS = {
   taskDestinationMismatch: 'The task was sent to a different place than this device.',
   issueUnavailable: 'The task is no longer available to this person.',
   deviceUnavailable: 'The device or its execution tool is unavailable.',
