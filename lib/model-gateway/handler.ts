@@ -123,13 +123,13 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
   if (type) headers.set('content-type', type)
   let nativeReceipt: Awaited<ReturnType<NonNullable<GatewayDependencies['beginSubscriptionReceipt']>>> | undefined
   if (response.ok && grant.source.kind === 'subscription' && operation !== 'count_tokens') {
-    if (!dependencies.beginSubscriptionReceipt || !grant.workspaceId) {
-      await response.body?.cancel().catch(() => undefined)
-      return errorResponse(protocol, 502, 'model_gateway_subscription_receipt_unavailable')
+    try {
+      if (!dependencies.beginSubscriptionReceipt || !grant.workspaceId) return errorResponse(protocol, 502, 'model_gateway_subscription_receipt_unavailable')
+      trace.getActiveSpan()?.setAttribute('mikka.model.call_id', holdId)
+      nativeReceipt = await dependencies.beginSubscriptionReceipt(grant, holdId)
+    } finally {
+      if (!nativeReceipt) await response.body?.cancel().catch(() => undefined)
     }
-    trace.getActiveSpan()?.setAttribute('mikka.model.call_id', holdId)
-    try { nativeReceipt = await dependencies.beginSubscriptionReceipt(grant, holdId) }
-    catch (error) { await response.body?.cancel().catch(() => undefined); throw error }
   }
   const observable = Boolean(nativeReceipt) || (operation !== 'count_tokens' && !!dependencies.recordExternal && !!grant.workspaceId)
   if ((!metered && !observable) || !response.body) {
