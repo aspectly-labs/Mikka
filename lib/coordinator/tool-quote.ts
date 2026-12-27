@@ -20,15 +20,3 @@ export function quotePreview(text: unknown): string | undefined {
   if (!whole) return undefined
   return whole.length > QUOTE_PREVIEW_CHARS ? `${whole.slice(0, QUOTE_PREVIEW_CHARS).trimEnd()}…` : whole
 }
-
-/** The first of QUOTE_KEYS a tool input holds as text, whole and trimmed: what the chat quotes. */
-function toolQuoteText(input: unknown): string | undefined {
-  if (!input || typeof input !== 'object' || Array.isArray(input)) return undefined
-  for (const key of QUOTE_KEYS) { const words = quoteText((input as Record<string, unknown>)[key]); if (words) return words }
-  return undefined
-}
-
-/** A tool input's words as the chat's quote, cut past QUOTE_PREVIEW_CHARS. */
-export function toolQuote(input: unknown): string | undefined {
-  return quotePreview(toolQuoteText(input))
-}

@@ -13,7 +13,7 @@ export async function factoryCloudStageHandoff(actor: { userId: string; workspac
     let handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId)
     while (typeof handoff === 'object') {
       await until(handoff.retryAt)
-      handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId)
+      handoff = await handoffStage(actor, previousRunId, runId, providerContinuation, questionWake, workflowRunId, handoff.planner)
     }
     if (!handoff) return
   } catch (error) {

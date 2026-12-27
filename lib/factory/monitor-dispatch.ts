@@ -4,11 +4,13 @@ import {readOnlyRunPolicy,defaultRunPolicy} from "@mikka/protocol/agent-policy";
 import { FactoryError } from "./contract";
 import type { FactoryTask } from "./store";
 import { digest } from "./evidence";
-import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
+import {
+  readFactoryPublicationReceiptV2,
+  type FactoryPublicationReceiptV2,
+} from "./publication-receipt";
 import { monitorPublicationSupported } from "./monitor-probe";
 import { intersectRunPolicy } from '../run-assignment-policy';
 
-type Publication = Awaited<ReturnType<typeof readFactoryPublicationReceiptV2>>;
 const live = ["queued", "preparing", "running", "waiting_input", "finishing"];
 function fail(code: string): never {
   throw new FactoryError(code);
@@ -93,7 +95,7 @@ async function monitorRun(
   return row;
 }
 
-function publicationBinding(receipt: Publication) {
+function publicationBinding(receipt: FactoryPublicationReceiptV2) {
   return {
     publicationId: receipt.publicationId,
     approvalId: receipt.approvalId,
@@ -112,7 +114,7 @@ export async function configureFactoryMonitorDispatch(
   tx: PoolClient,
   task: FactoryTask,
   runId: string,
-  receipt: Publication,
+  receipt: FactoryPublicationReceiptV2,
   replayed: boolean,
 ) {
   if (receipt.action === "activate_skill" && !replayed)

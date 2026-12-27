@@ -21,7 +21,3 @@ export async function getTranslations<N extends Namespace = never>(input?: N | {
   const locale = valid(options?.locale ?? await getLocale())
   return createTranslator<Messages, N>({ locale, messages: locale === 'en' ? en : zh, namespace: options?.namespace })
 }
-
-/** Build a translator outside a request, for a message rendered into a stored
- * payload (a Slack notice, a run summary). */
-export { createTranslator }

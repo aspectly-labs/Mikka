@@ -15,7 +15,7 @@ export type FactoryProgress = {
 }
 
 const dialect = new PgDialect()
-const factoryProgressAtSql = sql`GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
+export const factoryProgressAtSql = sql`GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
   (SELECT max(ch."createdAt") FROM ${runChunks} ch WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')))`
 
 export async function readFactoryProgress(tx: PoolClient, task: { id: string; userId: string; issueId: string }) {
