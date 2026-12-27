@@ -14,7 +14,7 @@ export const projectBranch = z.string().trim().min(1).max(250)
     && value.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock')))
 
 const envName = z.string().regex(SECRET_NAME).refine(name => !isReservedEnvName(name))
-const ENVIRONMENT_NETWORK_ACCESS = ['inherit', 'full', 'restricted', 'none'] as const
+export const ENVIRONMENT_NETWORK_ACCESS = ['inherit', 'full', 'restricted', 'none'] as const
 export type EnvironmentNetworkAccess = (typeof ENVIRONMENT_NETWORK_ACCESS)[number]
 export const PORTABLE_ENVIRONMENT_BASE = 'mikka-runtime-v1'
 

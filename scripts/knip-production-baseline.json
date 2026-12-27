@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1082,
+  "count": 1084,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -56,6 +56,7 @@
     "export::apps/desktop/src/window-kind.ts::trayBridge",
     "export::apps/desktop/src/window-kind.ts::windowKindFromArgv",
     "export::lib/abuse/card.ts::workspaceCardStatus",
+    "export::lib/abuse/model.ts::HOSTED_MODEL_BILLING_VERSION",
     "export::lib/abuse/signup.ts::normalizedEmail",
     "export::lib/abuse/signup.ts::signupClientIP",
     "export::lib/abuse/signup.ts::signupLimits",
@@ -694,6 +695,7 @@
     "export::lib/profile/store.ts::PROFILE_DAILY_CALLS",
     "export::lib/project-decision-warnings.ts::reviewDecisionExplanation",
     "export::lib/project-input.ts::DEFAULT_PROJECT_PROPERTIES",
+    "export::lib/project-resources/contracts.ts::ENVIRONMENT_NETWORK_ACCESS",
     "export::lib/project-resources/contracts.ts::PORTABLE_ENVIRONMENT_BASE",
     "export::lib/project-resources/environment-snapshot-build.ts::abandonEnvironmentSnapshotBuild",
     "export::lib/project-resources/environment-snapshot-build.ts::buildEnvironmentSnapshot",

@@ -24,6 +24,7 @@ export interface HostedModelBilling {
   usage: Pick<HostedUsageStore, 'metered' | 'reserve' | 'settle' | 'recordGeneration'>
   admit(workspaceId: string): Promise<unknown>
 }
+export const HOSTED_MODEL_BILLING_VERSION = 1
 
 /** Admission precedes reservation and every outbound model call. */
 export async function admitHostedModel(scope: { workspaceId: string; ownerId?: string }, modelId: string,
