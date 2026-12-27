@@ -62,10 +62,7 @@ test('every first-class write path reads the workspace app policy, not only the 
   assert.match(store, /botId: string \| null = null/)
   const { COMPOSIO_ACTIONS, isApprovalAction } = await import('../lib/composio-actions.ts')
   const { WRITE_TOOL_APPS } = await import('../lib/app-policy/apps.ts')
-  const { WRITE_ACTIONS } = await import('../lib/operations/write-schema.ts')
-  const accountWrites = Object.keys(COMPOSIO_ACTIONS).filter(isApprovalAction)
-  assert.deepEqual(Object.fromEntries(accountWrites.map(name => [name, COMPOSIO_ACTIONS[name].toolkit])), {
-    send_email: 'gmail', create_calendar_event: 'googlecalendar', update_calendar_event: 'googlecalendar',
-  })
-  assert.deepEqual(Object.keys(WRITE_TOOL_APPS).sort(), [...WRITE_ACTIONS].sort())
+  const { appWriteExamples } = await import('./support/app-write-examples.ts')
+  const actions = [...Object.keys(COMPOSIO_ACTIONS).filter(isApprovalAction), ...Object.keys(WRITE_TOOL_APPS)]
+  assert.deepEqual(actions.sort(), Object.keys(appWriteExamples).sort())
 })
