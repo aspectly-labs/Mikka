@@ -28,7 +28,6 @@
     "lib/coding-workspace/git/service.ts": 1,
     "lib/coding-workspace/submit.ts": 1,
     "lib/coding-workspace/task-review/send.ts": 1,
-    "lib/computer/anonymous-startup-hint.ts": 1,
     "lib/coordinator/instructions.ts": 1,
     "lib/db/governance-schema.ts": 1,
     "lib/db/projects.ts": 1,
