@@ -26,9 +26,6 @@ stub("../../../../../../lib/auth.ts", {
     }),
   },
 });
-stub("../../../../../../lib/desktop-rpc/handler.ts", {
-  humanSessionHeaders: (request: Request) => request.headers,
-});
 stub("../../../../../../lib/github/app-config.ts", {
   readGitHubAppConfig: async () => ({ id: "4840908", source: "database" }),
 });

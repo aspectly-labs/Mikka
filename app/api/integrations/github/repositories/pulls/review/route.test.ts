@@ -16,9 +16,6 @@ stub("../../../../../../../lib/auth.ts", {
     },
   },
 });
-stub("../../../../../../../lib/desktop-rpc/handler.ts", {
-  humanSessionHeaders: (request: Request) => request.headers,
-});
 stub("../../../../../../../lib/github/user-access.ts", {
   GitHubAccessError: class GitHubAccessError extends Error {
     constructor(readonly code: string, readonly status: number) {
@@ -47,7 +44,7 @@ beforeEach(() => {
 const post = (payload: unknown, origin = "https://mikka.example") =>
   new Request("https://mikka.example/api/integrations/github/repositories/pulls/review", {
     method: "POST",
-    headers: { origin, "content-type": "application/json", authorization: "Bearer test-token" },
+    headers: { origin, "content-type": "application/json", cookie: "mikka.session_token=fixture" },
     body: JSON.stringify(payload),
   });
 
@@ -77,6 +74,7 @@ test("POST /pulls/review submits APPROVE, COMMENT, and legacy REQUEST_CHANGES an
 
 test("POST /pulls/review enforces auth, origin, and head-SHA/body validation", async () => {
   owner = null;
+  assert.equal((await route.POST(post({}, "https://outside.example"))).status, 401);
   assert.equal((await route.POST(post({ repo: "Owner/Repo", number: 7, event: "APPROVE", expectedHeadSha: HEAD_SHA }))).status, 401);
   owner = "owner";
   assert.equal((await route.POST(post({ repo: "Owner/Repo", number: 7, event: "APPROVE", expectedHeadSha: HEAD_SHA }, "https://outside.example"))).status, 403);

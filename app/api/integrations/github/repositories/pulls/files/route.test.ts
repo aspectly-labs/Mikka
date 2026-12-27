@@ -21,9 +21,6 @@ stub("../../../../../../../lib/auth.ts", {
     },
   },
 });
-stub("../../../../../../../lib/desktop-rpc/handler.ts", {
-  humanSessionHeaders: (request: Request) => request.headers,
-});
 stub("../../../../../../../lib/github/user-access.ts", {
   GitHubAccessError: class GitHubAccessError extends Error {
     constructor(

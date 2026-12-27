@@ -23,9 +23,6 @@ stub("../../../../../../../lib/auth.ts", {
     },
   },
 });
-stub("../../../../../../../lib/desktop-rpc/handler.ts", {
-  humanSessionHeaders: (request: Request) => request.headers,
-});
 class MockGitHubAccessError extends Error {
   constructor(
     readonly code: string,

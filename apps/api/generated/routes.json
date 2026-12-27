@@ -1617,7 +1617,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "0523c34891bbe1199c1c05b6c43c3492b1d40facc91fd323d2e63b9cf0d9dbcb"
+      "sourceHash": "4a6fabd10848adee902a284df146038a50ec27f803b4c6c77999c1a20eb459b0"
     },
     {
       "path": "/mikka/api/integrations/github/repositories/pulls/review",
@@ -1627,7 +1627,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "c80b137431bcb5c0e76f479c1d92dcba3b4eb06a030d1c78786d7d3f232cac18"
+      "sourceHash": "7150d1ba17b98423e8899bd4da5732b679e4f74058cb277d1c530f04b03e6b1e"
     },
     {
       "path": "/mikka/api/integrations/github/repositories/pulls/threads/reply",
