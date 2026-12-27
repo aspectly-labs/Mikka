@@ -8,7 +8,7 @@ import { sql } from 'drizzle-orm'
 import { agentRuns } from '../db/schema'
 import { runChanged } from '../live/panels'
 import { runListChanged } from '../live/lists'
-import { connectForCommitEffects } from '../db/commit-effects'
+import { writeTransaction } from '@/lib/operations/write-transaction'
 import { taskActivityChanged } from '../factory/activity-live'
 import { ComputerError } from '@/lib/computer/store'
 import { afterRunEnded } from '@/lib/run-completion-effects'
@@ -24,28 +24,27 @@ import { releaseEndedThreadSnapshot } from './thread-machine-snapshots'
 import { cancelledBeforeLaunch, standaloneMachineSource, transferStandaloneMachine } from './thread-machine-handoff'
 
 export async function requestLifecycleStop(pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: ThreadLifecycleStopCause, claimId: string, now: number): Promise<boolean> {
-  const client = await pool.connect()
-  try {
-    await client.query('BEGIN')
+  const { notifyDeviceWork, runControlChanged } = await import('@/lib/device-gateway-notify')
+  const result = await writeTransaction(pool, async client => {
     const stopped = await stopObservedRun(client, actor, row, cause, claimId, now)
-    if (!stopped.rowCount) { await client.query('COMMIT'); return false }
-    const { notifyDeviceWork, runControlChanged } = await import('@/lib/device-gateway-notify')
+    if (!stopped.rowCount) return null
     await runChanged(client, row.runId)
     await runListChanged(client, row.runId)
     runControlChanged(client, { runIds: [row.runId] })
-    await client.query('COMMIT')
-    notifyDeviceWork(stopped.rows[0].deviceId)
-    return true
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+    return { deviceId: stopped.rows[0].deviceId as string | null }
+  })
+  if (!result) return false
+  notifyDeviceWork(result.deviceId)
+  return true
 }
 
 /**
  * A queued run whose stop was requested while it has a machine binding (stopOwnedRun leaves
  * those to the machine lifecycle) ends here instead of provisioning. The caller is inside
- * BEGIN and holds the agent_runs row lock. Same writes as the 'end' action: run 'stopped',
- * machine 'ended' (sandboxId kept so a failed kill stays retryable; a lease another worker
- * still holds keeps workerLeaseUntil so that worker cleans up its own sandbox). Commits and
- * returns the sandbox to kill, if any.
+ * BEGIN and holds the agent_runs row lock (and owns COMMIT). Same writes as the 'end' action:
+ * run 'stopped', machine 'ended' (sandboxId kept so a failed kill stays retryable; a lease
+ * another worker still holds keeps workerLeaseUntil so that worker cleans up its own sandbox).
+ * Returns the sandbox to kill, if any.
  */
 export async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: string, confirmedKilledSandboxId?: string, retain = false) {
   const m = (await client.query('SELECT "sandboxId","deviceId","workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
@@ -62,7 +61,6 @@ export async function endStopRequestedRun(client: PoolClient, actor: Actor, runI
       WHERE "runId"=$1`, [runId])
     if (m?.deviceId) await revokeDeviceTokens(client, m.deviceId)
     armDueTimerAfterCommit(client, 'run-recovery')
-    await client.query('COMMIT')
     return null
   }
   if (m) await client.query(`UPDATE thread_machines SET state='ended',"endedAt"=COALESCE("endedAt",now()),${COMPUTE_SECONDS_SQL},
@@ -76,7 +74,6 @@ export async function endStopRequestedRun(client: PoolClient, actor: Actor, runI
   }
   if (m?.sandboxId && m.sandboxId === confirmedKilledSandboxId) taskActivityChanged(client, runId)
   armDueTimerAfterCommit(client, 'run-recovery')
-  await client.query('COMMIT')
   return (m?.sandboxId as string | null) ?? null
 }
 
@@ -197,12 +194,10 @@ export async function acknowledgeQueuedThreadStop(
   if (!candidate.rowCount) return acknowledgeStandaloneStop(pool, actor, runId)
   const sponsored = candidate.rows[0]?.snapshotId === hostedSnapshot
   const kill = sponsored ? undefined : provider.prepareKill ? await provider.prepareKill(actor.userId, candidate.rows[0].sandboxId) : (sandboxId: string) => provider.kill(sandboxId, actor.userId)
-  const client = await connectForCommitEffects(pool)
-  try {
-    await client.query('BEGIN')
+  const ended = await writeTransaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
     const run = (await client.query(THREAD_MACHINE_SQL.lockQueuedStopRun, [runId, actor.userId, actor.workspaceId])).rows[0]
-    if (!run) { await client.query('ROLLBACK'); return false }
+    if (!run) return false
     const machine = (await client.query(`SELECT * FROM thread_machines
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
     // A native claim is authoritative even if a stale status says queued.
@@ -210,19 +205,19 @@ export async function acknowledgeQueuedThreadStop(
     // retryOf/continuesRunId. Protect actual history on this task/device; a
     // frozen Profile or lineage id without a claim is not such history.
     if (!machine?.sandboxId || machine.sandboxId !== candidate.rows[0].sandboxId ||
-      machine.operationId !== candidate.rows[0].operationId || !await canAcknowledgeQueuedThreadStop(client, actor, run, machine)) {
-      await client.query('ROLLBACK'); return false
-    }
+      machine.operationId !== candidate.rows[0].operationId || !await canAcknowledgeQueuedThreadStop(client, actor, run, machine))
+      return false
     // The persisted stop blocks claims; these same run/machine locks fence
     // adoption and provisioning. No nested transaction or Run write is used.
     if (machine.snapshotId === hostedSnapshot && sponsored) await releaseOwnedCloudflareTaskMachine(client, actor, runId, machine.operationId)
     else if (machine.snapshotId !== hostedSnapshot && kill) {
       await kill(machine.sandboxId)
       await settleE2BAwakeInterval(actor.userId, machine.sandboxId, undefined, client)
-    }
-    else { await client.query('ROLLBACK'); return false }
+    } else return false
     await endStopRequestedRun(client, actor, runId, machine.sandboxId)
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+    return true
+  })
+  if (!ended) return false
   await afterRunEnded(actor.userId, runId)
   return true
 }
@@ -254,9 +249,7 @@ export async function isTransferredStandaloneMachine(client: PoolClient, actor: 
 /** A pending allocation has nothing to kill. A transferred machine already
  * contains the Thread's previous work, so only the unclaimed attempt ends. */
 async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string) {
-  const client = await connectForCommitEffects(pool)
-  try {
-    await client.query('BEGIN')
+  const ended = await writeTransaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
     const statement = new PgDialect().sqlToQuery(sql`
       SELECT m."botId",m."sandboxId",COALESCE(r."retryOf",r."continuesRunId") AS source
@@ -274,21 +267,20 @@ async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string
           OR (${transferredStandaloneMachineProof()}))
       FOR UPDATE OF r,m`)
     const { rows: [row] } = await client.query(statement.sql, statement.params)
-    if (!row || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId)) {
-      await client.query('ROLLBACK')
-      return false
-    }
+    if (!row || !await standaloneRunBound(client, actor.userId, actor.workspaceId, runId)) return false
     let retain = Boolean(row.sandboxId)
     if (!retain && row.source) {
       const previous = await standaloneMachineSource(client, actor, row.source, { runId, botId: row.botId, stopping: true })
-      if (!previous) { await client.query('ROLLBACK'); return false }
+      if (!previous) return false
       if (previous.state !== 'ended') {
         await transferStandaloneMachine(client, actor, runId, row.botId, previous)
         retain = true
       }
     }
     await endStopRequestedRun(client, actor, runId, undefined, retain)
-  } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
+    return true
+  })
+  if (!ended) return false
   await afterRunEnded(actor.userId, runId)
   return true
 }
