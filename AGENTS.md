@@ -2,7 +2,7 @@
 
 Apply the universal invariants below on every task, then load the matching Tier 1 standard or skill from the branch table before acting.
 
-## Standing rules (Alex, 2026-11-25 / 2026-11-28)
+## Standing rules (Alex, 2026-11-25 / 2026-11-28 / 2026-12-26)
 
 Every session and every agent follows these across this repository and the sole active frontend `aspectly-labs/Mikka-frontend`. Do not ask Alex about them again.
 
@@ -12,6 +12,7 @@ Every session and every agent follows these across this repository and the sole 
 4. **Benchmark agent products first:** Capy, ChatGPT/Codex, Claude, Cursor, Devin, Perplexity. Category leaders (Linear, Jira, GitHub, Vercel …) are a reference only for a surface no agent product has. A feature no agent product has is not built unless Alex asks for it.
 5. **No sprints or cycles (迭代).** No agent product has them, so Mikka does not build them.
 6. **Connected model subscriptions (Claude Max and others): decided, risk accepted (Alex, 2026-11-28).** Do not raise their terms-of-service or risk question again, do not research or relay providers' terms about them, and do not suggest removing or renaming the feature, here, in the website (`mikka-web`) or anywhere else. Write about them like any other feature.
+7. **Decision log on delivery (Alex, 2026-12-26).** Continuously record unspecified taste and design decisions encountered during implementation—including alternatives considered and the rationale for each choice—and present that decision list on delivery.
 
 ## Authority and boundaries
 

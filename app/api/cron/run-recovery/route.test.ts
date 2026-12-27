@@ -42,6 +42,7 @@ mock.module(new URL('../../../../lib/db/index.ts', import.meta.url).href, { name
 // A developer's object storage configuration can enable archive pruning.
 // Exercise the sweep without opening a database or touching external storage.
 mock.module(new URL('../../../../lib/cloud-computer/task-workspace-archive-store.ts', import.meta.url).href, { namedExports: {
+  portableTaskArchiveEnabled: () => true,
   pruneTaskWorkspaceArchives: async () => false,
 } })
 let swept: number[] = []

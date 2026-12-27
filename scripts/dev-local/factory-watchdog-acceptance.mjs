@@ -108,19 +108,20 @@ This task exercises the host's existing stall recovery. Do not commit, push, cre
     const observe = async () => (await query(`SELECT t."sourceEventId",t.status AS "taskStatus",t.stage,r.status AS "runStatus",
       r."stopRequestedAt",r."finishedAt",r."leaseExpiresAt",r."stopReason",d."lastSeenAt",
       a.output->'watchdog' AS watchdog,cp."updatedAt" AS "checkpointAt",cp.files,cp."unavailableReason",
-      (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'='tool_output') AS "toolOutputAt",
-      GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
-        (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'='tool_output')) AS "progressAt"
+      tool."toolOutputAt",
+      GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",tool."toolOutputAt") AS "progressAt"
       FROM factory_tasks t JOIN factory_attempts a ON a.id=$2 AND a."taskId"=t.id
       JOIN agent_runs r ON r.id=$3 AND r."userId"=t."userId" JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=t."userId"
       LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
       LEFT JOIN run_checkpoints cp ON cp."runId"=r.id AND cp."userId"=t."userId"
+      LEFT JOIN LATERAL (SELECT max(ch."createdAt") AS "toolOutputAt" FROM run_chunks ch
+        WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')) tool ON true
       WHERE t.id=$1 AND t."userId"=$4`, [task.id, task.attemptId, original.id, ownerId]))[0]
     const local = await until(async () => {
       const state = await observe()
       assert.equal(state.runStatus, 'running', 'A stopped or waited before its checkpoint')
       const active = daemonStatus(root, runtime.daemonDataDir).runs.find(entry => entry.runId === original.id)
-      if (!active?.worktree || !state.files || state.unavailableReason) return null
+      if (!active?.worktree || !state.toolOutputAt || !state.files || state.unavailableReason) return null
       const bytes = await readFile(join(active.worktree, filename)).catch(() => null)
       return bytes?.equals(expected) ? active : null
     })

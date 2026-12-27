@@ -29,6 +29,12 @@ export async function seedAllowedModel(pool: Pool, userId: string, options: { wo
   return { workspaceId, connectionId: connection }
 }
 
+// A synthetic subscription has no provider polling its one-minute dispatch quota.
+export async function refreshAllowedModelQuota(pool: Pool, ownerId: string, workspaceId: string) {
+  await pool.query(`UPDATE byos_connections SET quota=jsonb_set(quota,'{observedAt}',to_jsonb($3::text),false)
+    WHERE "ownerId"=$1 AND "workspaceId"=$2`, [ownerId, workspaceId, new Date().toISOString()])
+}
+
 /** Removes what seedAllowedModel wrote for these people. */
 export async function cleanAllowedModels(pool: Pool, userIds: string[]) {
   await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [userIds]).catch(() => undefined)
