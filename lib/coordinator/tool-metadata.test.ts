@@ -6,18 +6,16 @@ import { chatItems, type ChatTool } from './context'
 type Metadata = { target?: string; displayName?: string; errorCode?: string; errorDetail?: string }
 const at = new Date('2026-11-05T12:00:00Z')
 
-function stored(name: string, input: unknown, value: unknown, outputType = 'json'): ChatTool & Metadata {
+function stored(name: string, call: object, result: object): ChatTool & Metadata {
   const messages = [
-    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call', toolName: name, input }] },
-    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'call', toolName: name, output: { type: outputType, value } }] },
-  ] as ModelMessage[]
+    { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'call', toolName: name, ...call }] },
+    { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'call', toolName: name, ...result }] },
+  ] as unknown as ModelMessage[]
   return chatItems(messages.map((message, index) => ({ position: index + 1, createdAt: at, message })))[0].activity!.tools[0]
 }
 
-test('a full tool result keeps its failure code after the visible output has been cut', async () => {
-  const input = { taskId: 'existing-task', title: 'ALEX-45' }
-  const result = { a: 'x'.repeat(350), error: 'factoryNotFound' }
-  const tool = stored('get_factory_task', input, result)
+test('a projected failure keeps its code even when the visible output has been cut', () => {
+  const tool = stored('get_factory_task', { target: 'ALEX-45' }, { status: 'error', errorCode: 'factoryNotFound', outputPreview: `{"a": "${'x'.repeat(193)}` })
   assert.equal(tool.state, 'error')
   assert.equal(tool.errorCode, 'factoryNotFound')
   assert.equal(tool.target, 'ALEX-45')
@@ -25,31 +23,29 @@ test('a full tool result keeps its failure code after the visible output has bee
   assert.equal(tool.output!.includes('factoryNotFound'), false, 'the failure does not depend on the cut preview')
 })
 
-test('explicit failure receipts retain code and detail without treating listed item failures as the call failure', async () => {
-  const rejected = { ok: false, code: 'worker_spawn_failed', detail: 'cli_not_installed', a: 'x'.repeat(300) }
-  for (const tool of [stored('dispatch_run', {}, rejected)]) {
-    assert.equal(tool.state, 'error')
-    assert.equal(tool.errorCode, 'worker_spawn_failed')
-    assert.equal(tool.errorDetail, 'cli_not_installed')
-  }
-  for (const output of [{ items: [{ error: 'factoryNotFound', ok: false }] }, { error: '' }, { error: null }, { error: false }, []]) {
-    assert.equal(stored('list_issues', {}, output).state, 'done')
-  }
-  const mcp = { isError: true, structuredContent: { error: 'repositoryNotFound', detail: 'not_visible_to_token' } }
-  assert.equal(stored('github_call', { name: 'pull_request_read' }, mcp).errorCode, 'repositoryNotFound')
+test('only a failed projection carries valid error identifiers', () => {
+  const tool = stored('dispatch_run', {}, { status: 'error', errorCode: 'worker_spawn_failed', errorDetail: 'cli_not_installed' })
+  assert.equal(tool.state, 'error')
+  assert.equal(tool.errorCode, 'worker_spawn_failed')
+  assert.equal(tool.errorDetail, 'cli_not_installed')
+  const invalid = stored('read_file', {}, { status: 'error', errorCode: 'notFound\n', errorDetail: 'private provider prose' })
+  assert.equal(invalid.state, 'error')
+  assert.equal(invalid.errorCode, undefined)
+  assert.equal(invalid.errorDetail, undefined)
+  const listed = stored('list_issues', {}, { status: 'done', outputPreview: '{"items": [{"error": "notFound"}]}', errorCode: 'notFound' })
+  assert.equal(listed.state, 'done')
+  assert.equal(listed.errorCode, undefined)
 })
 
-test('targets and dynamic call names come from the full input rather than the preview', async () => {
+test('the chat uses projected targets and operation names independently of a cut input', () => {
+  const inputPreview = `{"a": "${'x'.repeat(193)}`
   const query = 'find the latest deployment'
-  const input = { a: 'padding '.repeat(80), query }
-  assert.equal(stored('web_search', input, {}).target, query)
-  assert.equal(stored('web_search', input, {}).input!.includes(query), false)
+  const tool = stored('web_search', { inputPreview, target: query }, { status: 'done' })
+  assert.equal(tool.target, query)
+  assert.equal(tool.input, inputPreview)
   for (const name of ['github_call', 'call_personal_mcp_tool']) {
-    const request = { name: 'pull_request_read', arguments: { a: 'padding '.repeat(80), owner: 'alexj11324', repo: 'Mikka' } }
-    const prefix = name === 'github_call' ? 'GitHub' : 'MCP'
-    for (const tool of [stored(name, request, {})]) {
-      assert.equal(tool.target, 'alexj11324/Mikka')
-      assert.equal(tool.displayName, `${prefix} · Pull request read`)
-    }
+    const call = stored(name, { inputPreview, operationName: 'pull_request_read', target: 'alexj11324/Mikka' }, { status: 'done' })
+    assert.equal(call.target, 'alexj11324/Mikka')
+    assert.equal(call.displayName, `${name === 'github_call' ? 'GitHub' : 'MCP'} · Pull request read`)
   }
 })

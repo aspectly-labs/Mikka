@@ -1,3 +1,4 @@
+import type { BundledServer, BundledServerProbe } from '@mikka/protocol/bridge'
 import { HOSTED_API_HEADERS, meetsMinimumVersion } from '@mikka/protocol/version'
 import { remoteBase } from './bundled-policy'
 
@@ -6,7 +7,7 @@ const DESKTOP_PROTOCOL = 1
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
 const MAX_BODY = 64 * 1024
 
-export interface ServerSignIn { google: boolean; github: boolean; email: boolean }
+export type ServerSignIn = NonNullable<BundledServer['signIn']>
 export interface DiscoveredServer {
   /** origin + base path, no trailing slash: every request of this server's accounts goes under it. */
   url: string
@@ -15,11 +16,9 @@ export interface DiscoveredServer {
   edition: 'cloud' | 'community'
   signIn: ServerSignIn
 }
-export type ServerProbe =
+type ServerProbe =
   | { status: 'ok'; server: DiscoveredServer }
-  | { status: 'invalid_address' | 'https_required' | 'unreachable' | 'not_mikka' }
-  | { status: 'server_update_required'; version: string | null }
-  | { status: 'app_update_required'; minimum: string | null }
+  | Exclude<BundledServerProbe, { status: 'ok' }>
 
 /** `https://host/path` without a trailing slash; the one spelling every comparison uses. */
 export function canonicalServerUrl(value: string | URL): string {
@@ -30,7 +29,7 @@ export function canonicalServerUrl(value: string | URL): string {
 }
 
 /** Typed input to a candidate base. A bare host means HTTPS; plain HTTP only for this computer. */
-export function serverAddress(input: unknown): URL | 'invalid_address' | 'https_required' {
+function serverAddress(input: unknown): URL | 'invalid_address' | 'https_required' {
   if (typeof input !== 'string') return 'invalid_address'
   const text = input.trim()
   if (!text || text.length > 2048 || /\s/.test(text)) return 'invalid_address'
@@ -45,7 +44,7 @@ const text = (value: unknown, max: number) => typeof value === 'string' && value
 
 /** #1556's discovery document. Both an object and a list form are read for the
  * protocol range and sign-in methods, so the server keeps one source of truth. */
-export function parseDiscovery(value: unknown): { name: string; version: string; edition: 'cloud' | 'community'; basePath: string; protocol: [number, number]; signIn: ServerSignIn; minDesktopVersion: string | null } | null {
+function parseDiscovery(value: unknown): { name: string; version: string; edition: 'cloud' | 'community'; basePath: string; protocol: [number, number]; signIn: ServerSignIn; minDesktopVersion: string | null } | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const body = value as Record<string, unknown>
   const name = text(body.name, 200), version = text(body.version, 100)

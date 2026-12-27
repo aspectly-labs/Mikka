@@ -31,6 +31,9 @@ mock.module(new URL('../../../../lib/cloud-computer/orphan-sandboxes.ts', import
 } })
 let backstops = 0
 const recoverReplies = mock.fn(async () => 1)
+mock.module(new URL('../../../../lib/thread-pull-recovery.ts', import.meta.url).href, { namedExports: {
+  recoverThreadPullMerges: async () => {},
+} })
 mock.module(new URL('../../../../lib/thread-delivery-queue.ts', import.meta.url).href, { namedExports: {
   recoverStandaloneReplies: recoverReplies,
   recoverGitHubThreadEvents: async () => 0,
