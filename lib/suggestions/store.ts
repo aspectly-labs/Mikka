@@ -13,11 +13,24 @@ import { displayTitle, type ActionTitleInput } from './action-title'
 import { writeActionTitles } from './action-title-server'
 import { BRIEFING_HOUR, BRIEFING_WINDOW_MS, briefingCandidates, briefingContent, briefingHighlightInput, briefingHighlightQuestions, dueBriefingZones, readBriefingHighlights, type BriefingItem, localClock, localDate, localInstant, safeTimeZone } from './briefing'
 import type { ExternalNotification } from './notification'
-import { keepEnabledSources } from './source-settings'
 
 /** How far back the list reaches; older suggestions drop off. */
 const LIST_WINDOW_MS = 7 * 24 * 60 * 60 * 1000
 const LIST_LIMIT = 100
+
+// Honor historical opt-outs on connect and before scoring, storage or fact extraction.
+// GitHub and Linear have independent connections and always pass this filter.
+const composioSources = new Set(['gmail', 'googlecalendar', 'notion', 'slack'])
+
+export async function keepEnabledSources<T extends { userId: string; source: string }>(items: readonly T[]): Promise<T[]> {
+  const people = new Set<string>()
+  for (const { userId, source } of items) if (composioSources.has(source)) people.add(userId)
+  if (!people.size) return [...items]
+  const rows = await db.select({ userId: userPreferences.userId, sources: userPreferences.suggestionSources })
+    .from(userPreferences).where(inArray(userPreferences.userId, [...people]))
+  const settings = new Map(rows.map(row => [row.userId, row.sources]))
+  return items.filter(({ userId, source }) => !composioSources.has(source) || settings.get(userId)?.[source] !== false)
+}
 
 /**
  * Rates each new notification once with the attention model (R-20) and
@@ -37,7 +50,6 @@ export async function ingestNotifications(incoming: readonly ExternalNotificatio
   const woken = new Set<string>()
   const actionItems = new Map<string, ActionTitleInput[]>()
   let unresolved = false
-  // Apps the person turned off as a source in Settings are not read at all.
   const notifications = await keepEnabledSources(incoming)
   await Promise.all(notifications.map(async notification => {
     const [seen] = await db.select({ id: suggestions.id }).from(suggestions)
@@ -174,7 +186,7 @@ async function writeDailyBriefing(userId: string, timeZone: string, dueAt: Date,
 const dailySuggestionsAllowed = sql<boolean>`coalesce(${userPreferences.dailySuggestions} and ${userPreferences.memoryEnabled}, true)`
 
 /** Whether the person's daily briefing (每日建议) may be written: the cron, the lazy read and the first briefing all skip them when off. */
-export async function dailySuggestionsOn(userId: string): Promise<boolean> {
+async function dailySuggestionsOn(userId: string): Promise<boolean> {
   const [row] = await db.select({ on: dailySuggestionsAllowed }).from(userPreferences).where(eq(userPreferences.userId, userId)).limit(1)
   return row?.on ?? true
 }
