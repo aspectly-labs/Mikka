@@ -8,7 +8,7 @@ import type { ProjectExecutionInput } from './project-resources/store'
 import { cloudCheckout, cloudRunInsert, cloudWorkThread, queueSql, type QueueQuery } from '../tests/support/cloud-queue-sql'
 
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`
-const key = (n: number, models: string[], provider: UsableApiKey['provider'] = 'anthropic'): UsableApiKey => ({ id: id(n), ownerId: 'alice', mine: true, provider, name: null, last4: '1234', baseUrl: null, protocol: 'anthropic', responsesApi: true, models, modelsError: null })
+const key = (n: number, models: string[], provider: UsableApiKey['provider'] = 'anthropic'): UsableApiKey => ({ id: id(n), ownerId: 'alice', mine: true, workspace: false, provider, name: null, last4: '1234', baseUrl: null, protocol: 'anthropic', responsesApi: true, models, modelsError: null })
 const subscription = { id: id(9), ownerId: 'alice', connectionId: id(8), connectionRevision: 1, modelId: 'claude-sonnet-fixture' }
 const repository = { repoPath: 'v2/github.com/fixture/credential-source', remoteUrl: 'https://github.com/fixture/credential-source.git', baseBranch: 'main' }
 const projectSnapshot: ProjectExecutionSnapshot = { version: 1, workspaceId: id(2), projectId: null, projectRevision: null, policyRevision: 0, repositoryKey: repository.repoPath, baseBranch: repository.baseBranch, environment: null }
