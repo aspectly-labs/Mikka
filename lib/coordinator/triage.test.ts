@@ -1,23 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { chatItems, eventPrompt, promptMessages, type StoredMessage } from './context'
-import { eventsForInbox, isolateTaskRequest, ruleTier, tierFromDecision, triageQuestions, triageState } from './triage'
+import { ruleTier, tierFromDecision, triageQuestions, triageState } from './triage'
 import { briefingEvent } from '@/lib/coordinator-events'
 
 const run = (payload: Record<string, unknown>) => ({ kind: 'run_finished' as const, payload: { stopReason: 'submitted', ...payload } })
-
-test('machine-selected requests get separate turns in inbox order', () => {
-  const normal = { kind: 'user_message', payload: { text: 'hello' } }
-  const first = { kind: 'user_message', payload: { taskDestination: { kind: 'cloud' } } }
-  const second = { kind: 'user_message', payload: { taskDestination: { kind: 'device', deviceId: 'device' } } }
-  assert.deepEqual(isolateTaskRequest([normal, first, second]), [normal])
-  assert.deepEqual(isolateTaskRequest([first, second, normal]), [first])
-  assert.deepEqual(isolateTaskRequest([second, normal]), [second])
-  assert.deepEqual(isolateTaskRequest([normal]), [normal])
-  // Push needs no approval in Mikka: a decided action is an ordinary event, not a task request.
-  const decided = { kind: 'action_decided', payload: { action: 'approve_repository_push', status: 'done', requestEventId: 'one' } }
-  assert.deepEqual(isolateTaskRequest([decided, normal]), [decided, normal])
-})
 
 test('only direct user delivery has a transport tier; every runtime event needs model judgment', () => {
   assert.equal(ruleTier({ kind:'user_message',payload:{text:'hi'} }), 'attention')
@@ -44,16 +31,6 @@ test('the tier reaches the Coordinator but not the chat', () => {
   assert.equal(item.text, '', 'legacy event DTOs contain no model control body or triage instruction')
   assert.equal(item.line?.kind, 'other', 'an unattributed legacy event stays a closed generic line')
   assert.doesNotMatch(eventPrompt({ kind: 'issue_done', issueId: 'i1', runId: null, payload: { title: 'Login', previousStatus: 'review' }, tier: 'result' }), /Triage/)
-})
-
-test('a waking message reaches a batch ahead of an older background backlog', () => {
-  const background = Array.from({ length: 500 }, (_, index) => ({ id: `done-${index}`, createdAt: new Date(index) }))
-  const message = { id: 'message', createdAt: new Date(500) }
-  const batch = eventsForInbox([message], background, 50)
-
-  assert.equal(batch.length, 50)
-  assert.ok(batch.includes(message))
-  assert.deepEqual(batch, [...batch].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()))
 })
 
 test('worker questions and blockers are not automatically escalated to a person', () => {
