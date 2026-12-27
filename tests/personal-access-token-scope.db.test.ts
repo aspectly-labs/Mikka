@@ -207,7 +207,7 @@ test('API requests stay in their effective workspace on thread, evidence, propos
       await pool.query('INSERT INTO run_chunks(id,"runId",seq,chunk) VALUES($1,$2,1,$3)',
         [randomUUID(), id, { type: 'tool-output-available', toolCallId: 'read:1', output: id }])
     }
-    assert.equal((await output(`${retry}:read:1`)).body.output, retry)
+    assert.equal((await output(`${retry.toUpperCase()}:read:1`)).body.output, retry)
     assert.equal((await output('read:1')).body.output, ownRun)
     assert.equal((await output(`${otherRun}:read:1`)).status, 404)
   })

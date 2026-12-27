@@ -10,11 +10,12 @@ import type { RequestWorkspaceUser } from '@/lib/request-workspace'
 const OUTPUT_READ_MAX = 200_000
 
 /** chainChunks scopes calls to an attempt. Old unscoped IDs can themselves contain colons. */
-async function stepReference(user: RequestWorkspaceUser, anchor: string, stepId: string) {
+async function stepReference(user: RequestWorkspaceUser, runId: string, stepId: string) {
+  const anchor = runId.toLowerCase()
   const thread = await readThreadRunIds(pool, user.id, anchor)
   if (!thread || await runOutsideToken(user, anchor)) return null
   const scoped = splitRunScoped(stepId)
-  if (scoped) return thread.runIds.includes(scoped.runId) ? [scoped.runId, scoped.local] : null
+  if (scoped) return thread.runIds.includes(scoped.runId.toLowerCase()) ? [scoped.runId, scoped.local] : null
 
   // Prefer the original attempt. A bare reference elsewhere must identify exactly one attempt.
   const { rows: [match, other] } = await pool.query<{ runId: string }>(
