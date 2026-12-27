@@ -17,6 +17,8 @@ import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 import { dbUrl, seedUser, seedPersonalWorkspace, seedBoundBot, seedIssue } from '../../tests/support/workspace-admin-db'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { templateModelsFixture } from '../../tests/support/template-models'
+import { gatewayCatalog } from '../../tests/support/gateway-catalog'
+import type { TaskRunSettings } from '../task-run-settings-schema'
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence'
 import { nativeBatchFixture } from '../../tests/support/native-review-batch'
 import { nativeFeedbackGitHub } from '../../tests/support/native-feedback-github'
@@ -95,10 +97,10 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     import('../agent-kit/worker-digest'), import('../computer/bot-runtime-records'),
   ])
   appPool = modules[0].pool; workspacePool = modules[1].workspacePool
-  const [, , profiles, { bindAgentToConnection }, { queueCloudRun }, { createFactoryStore }, { createFactoryDispatch: rawDispatch, factoryBinding },
+  const [, , profiles, { bindAgentToConnection, resolveModelDispatch }, { queueCloudRun }, { createFactoryStore }, { createFactoryDispatch: rawDispatch, factoryBinding },
     { createFactoryReconciler: rawReconciler }, { automaticFactoryDispatch, factoryAutomaticRuntime }, { factoryCheckGates }, { factoryCheckIndependent },
     { workerDefinitionDigest }, { ensureRecordedBotHarnessRuntime }] = modules
-  const { resourceBoundFactoryDispatch, factoryResourceWorkspace } = await import('../../tests/helpers/factory-resource-boundary')
+  const { resourceBoundFactoryDispatch, factoryResourceWorkspace, seedFactoryDevice } = await import('../../tests/helpers/factory-resource-boundary')
   const { bindFactoryQuestionsWorkspace, bindFactoryStoreWorkspace } = await import('./background-workspace')
   const createFactoryDispatch: typeof rawDispatch = (...args) => resourceBoundFactoryDispatch(args[0], rawDispatch(...args))
   const createFactoryReconciler: typeof rawReconciler = (source, store, questions, consumers, botId, automatic, boundary) =>
@@ -149,6 +151,90 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const routed = await store.route(ownerId, { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Synthetic subscription profile stage fixture', needsSpec })
     return { scope, actor, ownerId, workspaceId, botId, issueId, sourceEventId, deviceId, repoId, agents, connections, implement, review, store, task: routed.task }
   }
+  await t.test('a fixed seat uses its own current effort list and rechecks a pause', async () => {
+    const f = await fixture(false)
+    const { entries: [exactEntry] } = await (await import('../model-order')).readOrder(pool, f.scope)
+    await pool.query(`UPDATE model_order_settings SET "defaultEffort"='high' WHERE "ownerId"=$1`, [f.ownerId])
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || $2::jsonb WHERE id=$1`,
+      [f.connections.codex, JSON.stringify({ effortSupport: { [model.codex]: ['medium', 'high'] } })])
+    const resolve = (requestedModel?: TaskRunSettings['model']) => resolveModelDispatch(pool, f.scope, undefined, 'cloud', undefined,
+      { exactEntry, requestedModel, skipCatalogueRefresh: true, probeQuota: false })
+    const effort = async (request?: TaskRunSettings['model']) => {
+      const target = await resolve(request)
+      assert.equal(target.kind, 'cloud')
+      assert.deepEqual(target.entry, exactEntry)
+      return target.effort
+    }
+    assert.equal(await effort(), 'high')
+    assert.equal(await effort({ id: model.codex, effort: 'medium' }), 'medium')
+    assert.equal(await effort({ id: model.codex, effort: 'low' }), undefined)
+    assert.equal(await effort({ id: model.claude_code, effort: 'medium' }), 'high')
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || '{"revision":"0"}' WHERE id=$1`, [f.connections.codex])
+    assert.equal(await effort(), undefined)
+    await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [f.connections.codex])
+    assert.equal((await resolve()).kind, 'none')
+  })
+
+  await t.test('a qualified task keeps its authorized native key and effort through device recovery', async t => {
+    const f = await fixture(false)
+    const { runCredentialSource } = await import('../run-credential-source')
+    const { modelDetails } = await import('../model-catalog')
+    const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../model-gateway/config')
+    const qualified = 'openai/future', personal = randomUUID(), workspace = randomUUID()
+    const gateway = gatewayCatalog(t, [SELF_HOSTED_DEFAULT_CATALOG_ID])
+    process.env.MIKKA_EDITION = 'community'
+    await seedFactoryDevice(pool, f.ownerId, f.workspaceId)
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [f.ownerId])
+    await pool.query(`UPDATE model_order_settings SET "defaultEffort"='high',"defaultServiceTier"='fast' WHERE "ownerId"=$1`, [f.ownerId])
+    const metadata = { autoEnable: true, models: {}, speedModes: { future: ['fast'] },
+      modelInfo: { future: modelDetails({ reasoning_options: [{ values: ['high'] }] }) } }
+    await pool.query(`INSERT INTO model_api_keys (id,"ownerId","workspaceId",provider,protocol,ciphertext,iv,"keyVersion",last4,models,"modelSettings","responsesApi")
+      VALUES ($1,$2,NULL,'openai','openai','synthetic-unopened','synthetic-unopened',1,'test','["future"]',$3,true),
+             ($4,NULL,$5,'openai','openai','synthetic-unopened','synthetic-unopened',1,'test',$6,NULL,false)`,
+      [personal, f.ownerId, JSON.stringify(metadata), workspace, f.workspaceId, JSON.stringify(['future', qualified])])
+    const options = { skipCatalogueRefresh: true, probeQuota: false }
+    const resolve = (id = qualified, effort: 'high' | 'low' = 'high') => resolveModelDispatch(pool, f.scope,
+      { harness: 'codex', model: id }, 'cloud', undefined, { ...options, requestedModel: { id, effort } })
+    const target = await resolve()
+    assert.equal(target.kind, 'cloud')
+    assert.deepEqual([target.matchedCatalogId, target.entry.source, target.model, target.serviceTier],
+      [qualified, { kind: 'api_key', keyId: personal }, 'future', 'fast'])
+    assert.equal((await resolve('deepseek/future')).kind, 'none')
+    for (const model of [undefined, qualified]) {
+      const conflict = await resolveModelDispatch(pool, f.scope, { harness: 'codex', model }, 'cloud', undefined, { ...options, exactEntry: target.entry })
+      assert.equal(conflict.kind, 'none', 'an exact source cannot replace a different preferred or requested ID')
+    }
+    const retry = (effort: 'high' | 'low') => resolveModelDispatch(pool, f.scope, target.entry, undefined, undefined,
+      { ...options, exactEntry: target.entry, withoutCloud: true, requestedModel: { id: target.model, effort } })
+    for (const effort of ['high', 'low'] as const) {
+      const cloud = effort === 'high' ? target : await resolve(qualified, effort), device = await retry(effort)
+      assert.equal(cloud.kind, 'cloud')
+      assert.equal(device.kind, 'device')
+      assert.equal(cloud.effort, effort === 'high' ? effort : undefined)
+      assert.deepEqual([device.entry, device.effort], [cloud.entry, cloud.effort])
+    }
+    await pool.query('UPDATE model_api_keys SET "responsesApi"=true WHERE id=$1', [workspace])
+    const direct = await resolve()
+    assert.equal(direct.kind, 'cloud')
+    assert.deepEqual([direct.entry.source, direct.model, direct.matchedCatalogId, direct.effort, direct.serviceTier],
+      [{ kind: 'api_key', keyId: workspace }, qualified, undefined, undefined, undefined])
+    await pool.query(`UPDATE model_api_keys SET models='["future"]' WHERE id=$1`, [workspace])
+    await pool.query(`UPDATE model_api_keys SET "modelSettings"='{"models":{"future":{"enabled":false}}}' WHERE id=$1`, [personal])
+    assert.equal((await retry('high')).kind, 'none', 'another key cannot replace the withdrawn selection')
+    const source = (choiceWorkspaceId: string | null) => runCredentialSource(pool, { ownerId: f.ownerId, botId: null,
+      harness: 'codex', model: qualified, botWorkspaceId: null, choiceWorkspaceId, subscription: null })
+    assert.deepEqual((await source(f.workspaceId)).apiKey, { keyId: workspace, model: 'future' })
+    assert.equal((await source(null)).apiKey, undefined)
+    await pool.query('UPDATE model_api_keys SET "responsesApi"=false WHERE id=$1', [workspace])
+    assert.equal((await resolve()).kind, 'none')
+    assert.equal(gateway.mock.callCount(), 0)
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=true WHERE id=$1', [f.ownerId])
+    const paid = await resolve(SELF_HOSTED_DEFAULT_CATALOG_ID)
+    assert.equal(paid.kind, 'cloud')
+    assert.equal(paid.entry.source.kind, 'credits')
+    assert.equal(gateway.mock.callCount(), 1)
+  })
+
   for (const withProfile of [false, true]) await t.test(`group intent preserves stale allowance without admission or refresh (${withProfile ? 'fixed Profile' : 'Default'})`, async () => {
     const f = await fixture(withProfile)
     const now = Date.now(), request = { location: 'cloud' as const, cloudPurpose: 'desktop' as const, ...(f.implement ? { profileId: f.implement.id } : {}) }
