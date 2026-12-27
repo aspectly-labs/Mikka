@@ -441,8 +441,9 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
     assert.equal(cloudClaims.filter(Boolean).length, 1)
     assert.deepEqual(cloudClaims.find(Boolean), { botId: bot.id, ownerId: actor.userId, display: ':1', policyVersion: 0, permission: 'allow' })
     const runId = first.runId, secondRunId = managedRun.runId
-    const another = await store.createBot(actor, 'Another bot')
-    await assert.rejects(queueCloudRun(pool, actor, { ...idempotent, botId: another.id }), { status: 409 })
+    await assert.rejects(queueCloudRun(pool, actor, { ...idempotent, withoutBot: true }), {
+      status: 409, message: 'Task request changed',
+    })
     const bindings = await pool.query('SELECT "botId","workspaceId","ownerId" FROM computer_run_bindings WHERE "runId" IN ($1,$2)', [runId, secondRunId])
     const binding = { botId: bot.id, workspaceId: actor.workspaceId, ownerId: actor.userId }
     assert.deepEqual(bindings.rows, [binding, binding], 'each run binds to the authorized Bot exactly once')
