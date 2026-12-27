@@ -10,7 +10,7 @@ import { once } from 'node:events'
 import test, { mock } from 'node:test'
 import { Pool } from 'pg'
 import { gzipSync } from 'node:zlib'
-import { dbUrl, seedAgent, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
+import { dbUrl, seedAbsentMembership, seedAgent, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
 const SENTINEL_TEAM = `TEAM-SENTINEL-${randomUUID().slice(0, 8)}`
@@ -132,10 +132,8 @@ test('account export follows live tenant authority: revocation removes team cont
     assert.equal(text.includes('LEGACY-SENTINEL'), false)
   })
 
-  await t.test('after a real member removal, no team byte, metadata row or object read survives', async () => {
-    const { removeMember } = await import('../workspace-admin/members')
-    const removed = await removeMember(admin, team.id, owner)
-    assert.equal(removed.removed, true)
+  await t.test('a missing membership excludes every team byte, metadata row and object read', async () => {
+    await seedAbsentMembership(database, team.id, owner)
     const before = fetched.length
     const { text, json } = await runExport(owner)
     assert.ok(json, 'the personal export still completes')
@@ -164,7 +162,7 @@ test('account export follows live tenant authority: revocation removes team cont
     assert.equal(text.includes(SENTINEL_TEAM), false)
     assert.ok(json && (json as unknown as { fileManifest: { complete: boolean } }).fileManifest.complete === true, 'the reduced personal export still completes honestly')
     assert.equal(fetched.slice(before).filter(key => teamArtifact.versionIds.some(id => key.includes(id))).length, 0)
-    await database.query('DELETE FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [team.id, owner])
+    await seedAbsentMembership(database, team.id, owner)
   })
 
   await t.test('revocation in the middle of a large protected file stops the stream with an identifiable failure', async () => {
@@ -174,8 +172,7 @@ test('account export follows live tenant authority: revocation removes team cont
     await database.query('INSERT INTO artifacts(id,"userId","workspaceId",kind,title,"latestVersion") VALUES($1,$2,$3,\'markdown\',\'large team document\',1)', [large, owner, team.id])
     await database.query('INSERT INTO artifact_versions(id,"artifactId",version,"storageKey","inlineContent",sha256,size,"authorName") VALUES($1,$2,1,$3,NULL,$4,$5,\'Fixture\')',
       [large, large, largeKey, hash(largeBytes), largeBytes.length])
-    const { removeMember } = await import('../workspace-admin/members')
-    onServe = async key => { if (key === largeKey) await removeMember(admin, team.id, owner) }
+    onServe = async key => { if (key === largeKey) await seedAbsentMembership(database, team.id, owner) }
     let error: unknown
     try { await runExport(owner) } catch (failure) { error = failure }
     assert.ok(error instanceof Error, 'the stream fails rather than completing')

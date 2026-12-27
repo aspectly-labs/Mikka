@@ -65,21 +65,13 @@ deleteWorkspace(id: string, confirmName: string): Promise<ActionResult<{
 
 ## 成员
 
-### `removeWorkspaceMember(memberId, options?)` — `app/actions/workspace-settings.ts`
+### `workspace.updateWorkspaceMember` — `app/actions/workspace.ts`
 
-```ts
-removeWorkspaceMember(memberId: string, options?: { transferTo?: string }): Promise<ActionResult<{ removed: true; transferred: { bots: number } }>>
-```
+启用中的工作区管理员可提交 `{ workspaceId, userId, role, status, transferTo? }`。`role` 取 `admin` 或 `member`，`status` 取 `active` 或 `suspended`。工作区必须保留至少一位启用中的管理员。
 
-- `memberId` 是成员的 user id。权限：当前工作区的管理员。
-- 不能移除自己（`workspaceCannotRemoveSelf`，自己退出请用「离开」）；不能移除最后一位启用中的管理员（`workspaceLastAdmin`）。
-- 副作用：删除成员行；删除他在本工作区各团队里的成员资格；把同一邮箱下待处理的邀请标记为 revoked。
-- 立即失去访问：每个请求都会经过 `requireWorkspace` / `loadWorkspaceContext` 读取成员资格（`loadWorkspaceContext` 的 React cache 只在单次渲染内有效），所以被移除的人下一次请求就会被拒绝或被切到别的工作区。
-- 错误码：`workspaceAccessDenied`、`workspaceCannotRemoveSelf`、`workspaceMemberNotFound`、`workspaceLastAdmin`，以及下面「转交」的错误码。
+暂停后立即拒绝成员的工作区访问，同时保留成员记录和团队关系。仅暂停时可用 `transferTo` 把 Bot 转交给另一位启用中的成员。未转交的 Bot 随成员暂停，恢复成员资格时再启用。恢复前会检查席位限制。
 
-### `updateWorkspaceMember({ ..., transferTo? })` — `app/actions/workspace.ts`
-
-原有签名新增了可选参数 `transferTo`，只能在 `status: 'suspended'` 时传，否则返回 `validationGeneric`。返回格式还是原来的 `{ ok, data | error }`，因为现有组件依赖这个格式，没有改。
+成功时返回 `{ ok: true, data: undefined }`，失败时返回 `{ ok: false, code, error }`。权限不足、成员不存在和停用最后一位管理员分别对应 `workspaceAccessDenied`、`workspaceMemberNotFound` 和 `workspaceLastAdmin`。启用成员时传入 `transferTo` 会返回 `validationGeneric`。
 
 ### 转交（`transferTo`）— `lib/workspace-admin/members.ts`
 
@@ -153,7 +145,7 @@ listWorkspaceBots(): Promise<ActionResult<{ bots: Array<{
 
 ## 新增错误码（`lib/action-result.ts`，`messages/*.json` 的 `Errors` 下）
 
-`workspaceSlugTaken`、`workspaceIconInvalid`、`workspaceDeleteNameMismatch`、`workspaceHasActiveSubscription`、`workspaceCannotRemoveSelf`、`workspaceTransferTargetInvalid`、`botTransferBusy`、`botTransferNameConflict`、`teamNotFound`、`teamDeleteNameMismatch`、`botDefaultRepositoryUnavailable`。计费用到 `billingNotConfigured`、`billingNoSubscription`、`billingPlanInvalid`、`billingProviderFailed`（`lib/billing/service.ts`）。`usageLimitReached`、`usageCreditsExhausted` 有错误码和文案，但现在没有代码返回它们。
+`workspaceSlugTaken`、`workspaceIconInvalid`、`workspaceDeleteNameMismatch`、`workspaceHasActiveSubscription`、`workspaceTransferTargetInvalid`、`botTransferBusy`、`botTransferNameConflict`、`teamNotFound`、`teamDeleteNameMismatch`、`botDefaultRepositoryUnavailable`。计费用到 `billingNotConfigured`、`billingNoSubscription`、`billingPlanInvalid`、`billingProviderFailed`（`lib/billing/service.ts`）。`usageLimitReached`、`usageCreditsExhausted` 有错误码和文案，但现在没有代码返回它们。
 
 ## 测试
 

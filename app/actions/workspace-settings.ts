@@ -10,7 +10,7 @@ import { workspaceAction } from '@/lib/workspace-admin/action'
 import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
 import { deleteWorkspaceData, readWorkspaceGeneral, transferWorkspaceOwnership, updateWorkspaceGeneral, workspaceDeletionImpact, workspaceTransferTargets, type WorkspaceDeletion, type WorkspaceDeletionImpact, type WorkspaceGeneral, type WorkspaceTransferTarget } from '@/lib/workspace-admin/general'
 import type { UpdateWorkspaceInput } from '@/lib/workspace-admin/general-input'
-import { archivedBots, removeMember, takeOverBot, type AssetTransfer, type MemberRemoval } from '@/lib/workspace-admin/members'
+import { archivedBots, takeOverBot, type AssetTransfer } from '@/lib/workspace-admin/members'
 import { envExact } from '@/lib/env/server'
 
 const COOKIE = 'mikka-workspace'
@@ -80,18 +80,6 @@ async function deleteWorkspaceBody(id: string, confirmName: string): Promise<Act
   })
 }
 
-/**
- * 移除成员 from the current workspace. `memberId` is the member's user id.
- * `transferTo` (optional) hands their bots in this workspace to another member.
- */
-async function removeWorkspaceMemberBody(memberId: string, options: { transferTo?: string } = {}): Promise<ActionResult<MemberRemoval>> {
-  return workspaceAction(async () => {
-    const actor = await currentWorkspaceActor()
-    const { label: _label, ...removed } = await removeMember(actor.userId, actor.workspaceId, memberId, options.transferTo, auditRequestContext(await headers()))
-    return removed
-  })
-}
-
 /** Bot 与 Agents › 已暂停: bots of people who left or were suspended, for admins (§8.3). */
 export async function listArchivedBots(workspaceId?: string): Promise<ActionResult<{ bots: { id: string; name: string; color: string; shape: string }[] }>> {
   return workspaceAction(async () => {
@@ -113,5 +101,4 @@ async function takeOverArchivedBotBody(botId: string, workspaceId?: string): Pro
 export async function updateWorkspace(...args: Parameters<typeof updateWorkspaceBody>) { return withFreshSession(() => updateWorkspaceBody(...args)) }
 export async function transferWorkspace(...args: Parameters<typeof transferWorkspaceBody>) { return withFreshSession(() => transferWorkspaceBody(...args)) }
 export async function deleteWorkspace(...args: Parameters<typeof deleteWorkspaceBody>) { return withFreshSession(() => deleteWorkspaceBody(...args)) }
-export async function removeWorkspaceMember(...args: Parameters<typeof removeWorkspaceMemberBody>) { return withFreshSession(() => removeWorkspaceMemberBody(...args)) }
 export async function takeOverArchivedBot(...args: Parameters<typeof takeOverArchivedBotBody>) { return withFreshSession(() => takeOverArchivedBotBody(...args)) }
