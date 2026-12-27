@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { Pool } from 'pg'
 import { Agent, getGlobalDispatcher, setGlobalDispatcher } from 'undici'
 import { hostedSnapshot } from '../../cloud-computer/sponsored-task'
-import { useTestMachineContract } from '../../../tests/support/machine-meter'
+import { useTestUsageContract } from '../../../tests/support/usage-meter'
 import { machineListUsageMicroUsd, machineSkuGeometry, machineSkuListPrice, MACHINE_CHUNK_MS } from '../../cloud-computer/machine-pricing'
 import { dbUrl, seedAgent, seedBoundBot, seedUser, seedWorkspace } from '../../../tests/support/workspace-admin-db'
 
@@ -15,7 +15,7 @@ type MeterSample =
   | { notStarted: true }
 
 test('Eve Factory Cloudflare machines require measured compute and deliver actual use', { skip: !dbUrl }, async t => {
-  useTestMachineContract(t)
+  useTestUsageContract(t)
   const fixture = new Pool({ connectionString: dbUrl })
   t.after(() => fixture.end())
 

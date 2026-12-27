@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { test } from 'node:test'
 import { Sandbox } from 'e2b'
-import { useTestMachineContract } from '../../tests/support/machine-meter'
+import { useTestUsageContract } from '../../tests/support/usage-meter'
 import { Pool, type PoolClient } from 'pg'
 import { startExternalServices } from '../../tests/fakes/external-services.mjs'
 import { LOCAL_E2B_KEY } from '../../tests/fakes/e2b.mjs'
@@ -38,7 +38,7 @@ test('hosted E2B prepays each verified five-minute interval once', { skip: !dbUr
       else process.env[key] = value
     }
   })
-  useTestMachineContract(t)
+  useTestUsageContract(t)
   const { pool } = await import('@/lib/db')
   pool.options.max = 1
   pool.options.connectionTimeoutMillis = 5_000

@@ -17,7 +17,7 @@ import { DAEMON_VERSION } from '@mikka/daemon/paths'
 import { orderMigrations } from '../scripts/migration-order.mjs'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { assignTaskEnvironment, seedRunProjectResources } from './helpers/run-project-resources'
-import { useTestMachineContract } from './support/machine-meter'
+import { useTestUsageContract } from './support/usage-meter'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { startPortableComputeProviders } from './support/portable-compute-providers.mjs'
@@ -36,7 +36,7 @@ const variant = (provider?: Provider) => {
 }
 
 test('provider-selected task runs keep their pin and restore the same workspace in both directions', { skip: !databaseUrl, timeout: 240_000 }, async t => {
-  useTestMachineContract(t)
+  useTestUsageContract(t)
   const target = new URL(databaseUrl!)
   const admin = new Pool({ connectionString: target.href })
   const name = 'provider_choice_' + randomUUID().replaceAll('-', '') + '_e2e'
