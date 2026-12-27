@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { actionLocale, actionTitlePrompt, clampTitle, displayTitle, parseActionTitles } from './action-title'
-import { BRIEFING_HOUR, briefingCandidates, briefingContent, briefingHighlightInput, briefingHighlightQuestions, dueBriefingZones, readBriefingHighlights, localClock, localDate, localInstant, safeTimeZone } from './briefing'
+import { briefingCandidates, briefingContent, briefingHighlightInput, briefingHighlightQuestions, dueBriefingZones, readBriefingHighlights, localClock, safeTimeZone } from './briefing'
 import { verifyGitHubSignature } from './github-webhook'
 import { composioNotification, githubCandidateIds, githubNotification, gmailNotification, notionNotification, notionSearchNotification, slackNotification } from './notification'
 import { readableText } from './card'
@@ -138,8 +138,8 @@ test('the briefing counts by source and names what the Decisions API picks, not 
 
 test('local dates follow the person\'s time zone', () => {
   const now = new Date('2026-10-23T02:00:00Z')
-  assert.equal(localDate('America/New_York', now), '2026-10-22')
-  assert.equal(localDate('Asia/Shanghai', now), '2026-10-23')
+  assert.equal(localClock('America/New_York', now).date, '2026-10-22')
+  assert.equal(localClock('Asia/Shanghai', now).date, '2026-10-23')
   assert.equal(safeTimeZone('Not/AZone'), 'UTC')
   assert.equal(safeTimeZone(null), 'UTC')
 })
@@ -196,12 +196,16 @@ test('action lines (R-45): the prompt carries the rule and examples, the answer 
 })
 
 test('08:00 local is found across offsets and DST changes', () => {
-  assert.equal(localInstant('Asia/Shanghai', '2026-10-27', 8).toISOString(), '2026-10-27T00:00:00.000Z')
-  assert.equal(localInstant('America/Los_Angeles', '2026-10-27', 8).toISOString(), '2026-10-27T15:00:00.000Z')
-  // The day after US clocks go back: PST, not PDT.
-  assert.equal(localInstant('America/Los_Angeles', '2026-11-02', 8).toISOString(), '2026-11-02T16:00:00.000Z')
-  assert.equal(localInstant('Asia/Kolkata', '2026-10-27', 8).toISOString(), '2026-10-27T02:30:00.000Z')
-  assert.equal(localInstant('not/a zone', '2026-10-27', 8).toISOString(), '2026-10-27T08:00:00.000Z')
+  for (const [zone, due] of [
+    ['Asia/Shanghai', '2026-10-27T00:00:00.000Z'],
+    ['America/Los_Angeles', '2026-10-27T15:00:00.000Z'],
+    ['America/Los_Angeles', '2026-11-02T16:00:00.000Z'], // PST after clocks go back.
+    ['Asia/Kolkata', '2026-10-27T02:30:00.000Z'],
+    ['not/a zone', '2026-10-27T08:00:00.000Z'],
+  ]) {
+    assert.deepEqual(dueBriefingZones([zone], new Date(Date.parse(due) - 1)), [])
+    assert.equal(dueBriefingZones([zone], new Date(due))[0].dueAt.toISOString(), due)
+  }
   assert.deepEqual(localClock('Asia/Shanghai', new Date('2026-10-26T23:59:00Z')), { date: '2026-10-27', hour: 7 })
   assert.deepEqual(localClock('UTC', new Date('2026-10-27T00:30:00Z')), { date: '2026-10-27', hour: 0 })
 })
@@ -214,7 +218,6 @@ test('a time zone is due from 08:00 until its local midnight', () => {
   assert.equal(due[0].dueAt.toISOString(), '2026-10-27T00:00:00.000Z')
   // 07:59 in Shanghai is not due yet.
   assert.deepEqual(dueBriefingZones(['Asia/Shanghai'], new Date('2026-10-26T23:59:00Z')), [])
-  assert.equal(BRIEFING_HOUR, 8)
 })
 
 test('search results keep the external id their trigger event has', () => {

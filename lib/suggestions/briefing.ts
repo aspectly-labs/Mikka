@@ -67,13 +67,8 @@ export function safeTimeZone(value: string | null | undefined): string {
   }
 }
 
-/** The calendar date (YYYY-MM-DD) at `now` in `timeZone`. */
-export function localDate(timeZone: string, now: Date = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone: safeTimeZone(timeZone), year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
-}
-
 /** The daily briefing is written at this local hour (R-21). */
-export const BRIEFING_HOUR = 8
+const BRIEFING_HOUR = 8
 
 /** The local calendar date and hour at `now` in `timeZone`. */
 export function localClock(timeZone: string, now: Date = new Date()): { date: string; hour: number } {
@@ -89,7 +84,7 @@ function offsetMs(timeZone: string, at: number) {
 }
 
 /** The instant `hour`:00 falls on `date` (YYYY-MM-DD) in `timeZone`. */
-export function localInstant(timeZone: string, date: string, hour: number): Date {
+function localInstant(timeZone: string, date: string, hour: number): Date {
   const zone = safeTimeZone(timeZone)
   const [year, month, day] = date.split('-').map(Number)
   const wall = Date.UTC(year, month - 1, day, hour)

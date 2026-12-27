@@ -435,7 +435,7 @@ dbTest('historical source opt-outs stay private, per recipient and read-only thr
   } finally { client.release() }
 })
 
-dbTest('每日建议 off: the briefings cron, the lazy read and the first briefing skip the person', async t => {
+dbTest('每日建议 off: the briefings cron, explicit refresh and the first briefing skip the person', async t => {
   as(people.dana)
   const { preferences, suggestionsStore: { todaysBriefing, writeDueBriefings, writeFirstBriefing }, db, schema, drizzle: { and, eq } } = m
   await preferences.setTimeZone('UTC')
@@ -447,18 +447,29 @@ dbTest('每日建议 off: the briefings cron, the lazy read and the first briefi
 
   assert.equal((await preferences.getPreferences()).dailySuggestions, true, 'on by default')
   await preferences.updatePreferences({ dailySuggestions: false })
-  assert.equal(await todaysBriefing(people.dana, 'UTC'), null)
+  await todaysBriefing(people.dana, 'UTC')
+  assert.equal((await todays()).length, 0, 'refresh skips them')
   await writeDueBriefings({ now })
   assert.equal((await todays()).length, 0, 'the cron skips them')
-  assert.equal(await writeFirstBriefing(people.dana, 'UTC'), false)
+  await writeFirstBriefing(people.dana, 'UTC')
+  assert.equal((await todays()).length, 0, 'connecting an app skips them')
 
   await preferences.updatePreferences({ dailySuggestions: true })
   await writeDueBriefings({ now })
   assert.equal((await todays()).length, 1, 'back on, the cron writes it again')
 
+  const cutoff = new Date(now).setUTCHours(8)
+  for (const [offset, expected] of [[0, 'first'], [-1, 'daily']] as const) {
+    await db.update(schema.briefings).set({ kind: 'first', createdAt: new Date(cutoff + offset) })
+      .where(eq(schema.briefings.userId, people.dana))
+    await todaysBriefing(people.dana, 'UTC')
+    assert.equal((await todays())[0].kind, expected, 'only a first briefing before 08:00 gives way to the daily one')
+  }
+
   await db.delete(schema.briefings).where(eq(schema.briefings.userId, people.dana))
   await preferences.updatePreferences({ memoryEnabled: false })
-  assert.equal(await todaysBriefing(people.dana, 'UTC'), null, '记忆 off keeps it off')
+  await todaysBriefing(people.dana, 'UTC')
+  assert.equal((await todays()).length, 0, '记忆 off keeps it off')
   await writeDueBriefings({ now })
   assert.equal((await todays()).length, 0)
 })

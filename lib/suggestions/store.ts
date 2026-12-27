@@ -11,7 +11,7 @@ import { extractFacts } from '@/lib/profile/extract'
 import { briefings, suggestions, userPreferences, users, userTimeZones } from '@/lib/db/schema'
 import { displayTitle, type ActionTitleInput } from './action-title'
 import { writeActionTitles } from './action-title-server'
-import { BRIEFING_HOUR, BRIEFING_WINDOW_MS, briefingCandidates, briefingContent, briefingHighlightInput, briefingHighlightQuestions, dueBriefingZones, readBriefingHighlights, type BriefingItem, localClock, localDate, localInstant, safeTimeZone } from './briefing'
+import { BRIEFING_WINDOW_MS, briefingCandidates, briefingContent, briefingHighlightInput, briefingHighlightQuestions, dueBriefingZones, readBriefingHighlights, type BriefingItem, localClock, safeTimeZone } from './briefing'
 import type { ExternalNotification } from './notification'
 
 /** How far back the list reaches; older suggestions drop off. */
@@ -126,11 +126,6 @@ export async function dismissSuggestion(userId: string, id: string, executor: Pi
   return rows.length > 0
 }
 
-async function briefingRow(userId: string, timeZone: string, kind: 'first' | 'daily', now: Date) {
-  const items = await db.select().from(suggestions).where(visible(userId, new Date(now.getTime() - BRIEFING_WINDOW_MS)))
-  return { userId, localDate: localDate(timeZone, now), kind, timeZone, ...briefingContent(items, await pickHighlights(userId, items)) }
-}
-
 /** The items the briefing names, picked by the Decisions API; none when it gives no answer (the counts still go out). */
 async function pickHighlights(userId: string, items: readonly BriefingItem[]): Promise<string[]> {
   const candidates = briefingCandidates(items)
@@ -142,75 +137,59 @@ async function pickHighlights(userId: string, items: readonly BriefingItem[]): P
   } catch { return [] }
 }
 
-type Briefing = typeof briefings.$inferSelect
+// A daily write can replace only a first briefing delivered before the local cutoff.
+const replaceableFirstBriefing = (dueAt: Date) => and(eq(briefings.kind, 'first'), lt(briefings.createdAt, dueAt))
 
-/** A daily briefing with nothing in it only records that the day was checked; the person sees no briefing. */
-const shown = (row: Briefing | undefined) => row && !(row.kind === 'daily' && !row.total) ? row : null
-
-/** True when the row still has to give way to today's daily briefing: none yet, or one written on connecting before it came due. */
-const pending = (row: Briefing | undefined, dueAt: Date) => !row || (row.kind === 'first' && row.createdAt < dueAt)
-
-/**
- * Hands a briefing with something in it to the Coordinator, which writes it to
- * the person in its chat (R-21). The event's dedupe key keeps it to one push
- * per briefing kind and local date. Its writer wakes the Coordinator on commit.
- */
-async function pushBriefing(row: Briefing): Promise<boolean> {
-  if (!row.total) return false
+/** A connection replaces today's briefing. Daily refresh and cron compete for the
+ * same row and only the winner can queue an event. Empty days still get a row. */
+async function writeBriefing(
+  userId: string,
+  timeZone: string,
+  trigger: 'first' | { dueAt: Date; now: Date },
+): Promise<'skipped' | 'empty' | 'written'> {
+  const daily = trigger === 'first' ? undefined : trigger
+  const now = daily?.now ?? new Date()
+  const recent = await db.select().from(suggestions).where(visible(userId, new Date(now.getTime() - BRIEFING_WINDOW_MS)))
+  const kind: 'first' | 'daily' = daily ? 'daily' : 'first'
+  const content = briefingContent(recent, await pickHighlights(userId, recent))
+  const fields = { kind, timeZone, ...content }
+  // First inserts use the database clock. A daily pass shares one timestamp throughout.
+  const [row] = await db.insert(briefings).values({
+    userId, localDate: localClock(timeZone, now).date, ...fields, createdAt: daily?.now,
+  }).onConflictDoUpdate({
+    target: [briefings.userId, briefings.localDate],
+    set: { ...fields, createdAt: daily?.now ?? new Date() },
+    setWhere: daily && replaceableFirstBriefing(daily.dueAt),
+  }).returning()
+  if (!row) return 'skipped'
+  if (!row.total) return 'empty'
   const items = (await briefingHighlights(row.userId, row.highlights)).map(item => ({ suggestionId: item.id, source: item.source, action: item.action, title: displayTitle(item), actor: item.actor, url: item.url, required: item.required }))
   const [person] = await db.select({ name: users.name }).from(users).where(eq(users.id, row.userId)).limit(1)
-  // A briefing enters the person's Coordinator chat: its bot row is resolved here. It summarises the account's
-  // suggestions, which name no workspace: the personal workspace's Coordinator.
+  // Account suggestions belong to the personal workspace. The event writer
+  // deduplicates by user, local date and kind and wakes the Coordinator on commit.
   const { botId } = await (await import('@/lib/coordinator/coordinator-bot')).coordinatorBot(row.userId, null)
   await recordCoordinatorEvent(db, briefingEvent({ ...row, counts: row.counts as Record<string, number> }, items, person?.name?.trim() || null, botId))
-  return true
-}
-
-/**
- * Writes the daily briefing from the last 24 hours, also when it is empty, so
- * each local date gets at most one, and pushes it. It replaces only a `first`
- * briefing written before `dueAt`. `saved` is null when another writer got
- * there first.
- */
-async function writeDailyBriefing(userId: string, timeZone: string, dueAt: Date, now: Date) {
-  const row = await briefingRow(userId, timeZone, 'daily', now)
-  const [saved] = await db.insert(briefings).values({ ...row, createdAt: now }).onConflictDoUpdate({
-    target: [briefings.userId, briefings.localDate],
-    set: { kind: row.kind, timeZone: row.timeZone, highlights: row.highlights, counts: row.counts, total: row.total, createdAt: now },
-    setWhere: and(eq(briefings.kind, 'first'), lt(briefings.createdAt, dueAt)),
-  }).returning()
-  return { saved: saved ?? null, pushed: saved ? await pushBriefing(saved) : false }
+  return 'written'
 }
 
 /** 每日建议 is on: no user_preferences row, or both dailySuggestions and memoryEnabled (it needs 记忆). */
 const dailySuggestionsAllowed = sql<boolean>`coalesce(${userPreferences.dailySuggestions} and ${userPreferences.memoryEnabled}, true)`
 
-/** Whether the person's daily briefing (每日建议) may be written: the cron, the lazy read and the first briefing all skip them when off. */
+/** Whether the person's daily briefing (每日建议) may be written: the cron, explicit refresh and the first briefing all skip them when off. */
 async function dailySuggestionsOn(userId: string): Promise<boolean> {
   const [row] = await db.select({ on: dailySuggestionsAllowed }).from(userPreferences).where(eq(userPreferences.userId, userId)).limit(1)
   return row?.on ?? true
 }
 
-/**
- * The person's current briefing. The briefings cron writes the daily one at
- * 08:00 their time; this is the fallback when it has not run yet. Before
- * 08:00 it is the latest briefing from the last day (yesterday's, or one
- * written on connecting an app), so nothing is written early.
- */
+/** An explicit refresh delivers a due briefing if the cron has not written it yet. */
 export async function todaysBriefing(userId: string, timeZoneName: string | null) {
-  const timeZone = safeTimeZone(timeZoneName)
   const now = new Date()
-  const { date: today, hour } = localClock(timeZone, now)
-  if (hour < BRIEFING_HOUR) {
-    const [latest] = await db.select().from(briefings).where(and(eq(briefings.userId, userId), gte(briefings.createdAt, new Date(now.getTime() - BRIEFING_WINDOW_MS)))).orderBy(desc(briefings.localDate)).limit(1)
-    return shown(latest)
-  }
-  const todays = async () => (await db.select().from(briefings).where(and(eq(briefings.userId, userId), eq(briefings.localDate, today))).limit(1))[0]
-  const existing = await todays()
-  const dueAt = localInstant(timeZone, today, BRIEFING_HOUR)
-  if (!pending(existing, dueAt) || !await dailySuggestionsOn(userId)) return shown(existing)
-  const { saved } = await writeDailyBriefing(userId, timeZone, dueAt, now)
-  return shown(saved ?? await todays())
+  const [zone] = dueBriefingZones([safeTimeZone(timeZoneName)], now)
+  if (!zone) return
+  const [existing] = await db.select({ kind: briefings.kind, createdAt: briefings.createdAt }).from(briefings)
+    .where(and(eq(briefings.userId, userId), eq(briefings.localDate, zone.localDate))).limit(1)
+  if (existing && !(existing.kind === 'first' && existing.createdAt < zone.dueAt)) return
+  if (await dailySuggestionsOn(userId)) await writeBriefing(userId, zone.timeZone, { dueAt: zone.dueAt, now })
 }
 
 /**
@@ -255,39 +234,30 @@ export async function writeDueBriefings({ now = new Date(), limit = 500, deadlin
     const rows = await db.select({ userId: userTimeZones.userId }).from(userTimeZones)
       .leftJoin(briefings, and(eq(briefings.userId, userTimeZones.userId), eq(briefings.localDate, zone.localDate)))
       .leftJoin(userPreferences, eq(userPreferences.userId, userTimeZones.userId))
-      .where(and(eq(userTimeZones.timeZone, zone.timeZone), dailySuggestionsAllowed, or(isNull(briefings.userId), and(eq(briefings.kind, 'first'), lt(briefings.createdAt, zone.dueAt)))))
+      .where(and(eq(userTimeZones.timeZone, zone.timeZone), dailySuggestionsAllowed, or(isNull(briefings.userId), replaceableFirstBriefing(zone.dueAt))))
       .limit(limit + 1 - people.length)
     people.push(...rows.map(row => ({ userId: row.userId, timeZone: zone.timeZone, dueAt: zone.dueAt })))
   }
-  const result = { zones: zones.length, due: Math.min(people.length, limit), written: 0, empty: 0, skipped: 0, failed: 0, deferred: Math.max(0, people.length - limit), pushed: 0 }
+  const result = { zones: zones.length, due: Math.min(people.length, limit), written: 0, empty: 0, skipped: 0, failed: 0, deferred: Math.max(0, people.length - limit) }
   const batch = people.slice(0, limit)
   for (let index = 0; index < batch.length; index += BRIEFING_CONCURRENCY) {
     if (Date.now() > deadline) { result.deferred += batch.length - index; break }
     await Promise.all(batch.slice(index, index + BRIEFING_CONCURRENCY).map(async person => {
       try {
-        const { saved, pushed: queued } = await writeDailyBriefing(person.userId, person.timeZone, person.dueAt, now)
-        if (queued) result.pushed++
-        if (!saved) result.skipped++
-        else if (saved.total) result.written++
-        else result.empty++
+        const status = await writeBriefing(person.userId, person.timeZone, { dueAt: person.dueAt, now })
+        result[status]++
       } catch (error) {
         result.failed++
         console.error('Daily briefing failed', { causes: causeFields(error) })
       }
     }))
   }
-  return result
+  return { ...result, pushed: result.written }
 }
 
-/**
- * Writes the briefing right after the person connects an app, replacing
- * today's, and queues it for the Coordinator. True when it was queued.
- */
+/** Deliver the first briefing after the person connects an app. */
 export async function writeFirstBriefing(userId: string, timeZoneName: string | null) {
-  if (!await dailySuggestionsOn(userId)) return false
-  const row = await briefingRow(userId, safeTimeZone(timeZoneName), 'first', new Date())
-  const [saved] = await db.insert(briefings).values(row).onConflictDoUpdate({ target: [briefings.userId, briefings.localDate], set: { kind: row.kind, timeZone: row.timeZone, highlights: row.highlights, counts: row.counts, total: row.total, createdAt: new Date() } }).returning()
-  return saved ? pushBriefing(saved) : false
+  if (await dailySuggestionsOn(userId)) await writeBriefing(userId, safeTimeZone(timeZoneName), 'first')
 }
 
 /** The suggestions a briefing names, in its order, skipping any since dismissed. */
