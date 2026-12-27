@@ -39,7 +39,7 @@ const taskStatuses = new Set(['pending', 'running', 'waiting', 'passed', 'failed
 const errorCodes = new Set([
   'configuration_required', 'origin_rejected', 'build_mismatch', 'account_required', 'sign_in_failed', 'session_identity',
   'http_refused', 'request_failed', 'response_invalid', 'workspace_missing', 'workspace_busy', 'task_inventory_truncated',
-  'coordinator_disabled', 'coordinator_busy', 'model_not_restorable', 'model_changed', 'model_selection',
+  'coordinator_disabled', 'coordinator_busy', 'bot_configuration', 'model_changed', 'model_selection',
   'paid_fallback_enabled', 'profiles_active', 'profile_changed', 'profile_scope', 'previous_fixture',
   'source_missing', 'source_ambiguous', 'source_blocked', 'cloud_unavailable', 'live_unavailable', 'live_disconnected',
   'task_timeout', 'interrupted', 'submission_refused', 'foreign_activity', 'task_scope', 'fixture_ambiguous',
@@ -61,24 +61,13 @@ const uuid = value => typeof value === 'string' && UUID.test(value)
 const settledTask = (task, candidates = []) => ['cancelled', 'revoked', 'completed', 'succeeded'].includes(task.status)
   || task.status === 'passed' && (task.stage === 'monitor'
     || task.stage === 'approval' && (Object.hasOwn(task, 'candidateSha') ? task.candidateSha : candidates.find(value => value.id === task.candidateId)?.sha) === null)
-const sameModel = (a, b) => a?.id === b?.id && a?.kind === b?.kind && a?.modelId === b?.modelId && a?.provider === b?.provider && a?.chosen === b?.chosen && !a?.fallback
+const sameModel = (a, b) => a?.id === b?.id && a?.kind === b?.kind && a?.modelId === b?.modelId && a?.provider === b?.provider
+  && a?.chosen === true && a.available === true && !a.fallback && a.route?.connectionId === b?.route?.connectionId
 const sourceKey = value => JSON.stringify([value?.harness, value?.model, value?.source?.kind, value?.source?.connectionId])
 const profilePath = (workspaceId, id = '') => '/api/factory/agent-profiles' + (id ? '/' + id : '') + '?workspaceId=' + workspaceId
 const profileDefinition = value => Object.fromEntries(['name', 'description', 'roles', 'enabled', 'harness', 'model', 'effort', 'instructions', 'skills']
   .filter(key => value[key] !== undefined).map(key => [key, structuredClone(value[key])]))
 
-
-/** Recovery metadata only: never persist menu labels, quotas or private Profile definitions. */
-function recoveryModel(value) {
-  const { id, kind, modelId, provider, chosen } = value ?? {}
-  const model = typeof modelId === 'string' && (modelId === '' || /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,199}$/.test(modelId))
-  const apiKey = typeof id === 'string' && /^apikey:[0-9a-f-]{36}:/i.test(id)
-    && uuid(id.slice(7, 43)) && id.slice(44) === modelId
-  check(['hosted', 'subscription', 'apiKey', 'shared'].includes(kind) && typeof chosen === 'boolean'
-    && model && typeof provider === 'string' && /^[a-z][a-z0-9_-]{0,47}$/.test(provider)
-    && (kind === 'apiKey' || kind === 'shared' ? apiKey && modelId !== '' : uuid(id)), 'recovery_metadata_invalid')
-  return { id, kind, modelId, provider, chosen }
-}
 
 /** Fixed runner-local file; replace the complete 0600 snapshot, never append private state. */
 export async function writeRecoveryJournal(journal) {
@@ -156,6 +145,8 @@ export function publicFailure(error) {
     ...(Number.isInteger(error?.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599 ? { httpStatus: error.httpStatus } : {}),
     ...(serverCodes.has(error?.serverCode) ? { serverCode: error.serverCode } : {}) }
 }
+export const observabilityBotName = item => 'Mikka observability ' + item.id
+
 export function fixtureIdentity(revision, item) {
   check(SHA.test(revision) && CASES.includes(item), 'configuration_required')
   const value = hash('mikka-observability:1512:' + revision + ':' + item.id)
@@ -190,9 +181,6 @@ export function preflightCase(item, { ownerId, menu, order, connections, keys, p
   check(keys?.apiKeyAfterQuota === false, 'paid_fallback_enabled')
   check(profiles.profiles.every(profile => profile.enabled === false || profile.archivedAt), 'profiles_active')
   const current = menu.current
-  const restoreImplicit = menu.preferenceState === 'absent'
-  check(restoreImplicit ? current?.chosen === false : current?.chosen === true && current.available === true && !current.fallback && typeof current.id === 'string'
-    && menu.groups.some(group => group.options?.some(option => option.id === current.id)), 'model_not_restorable')
   const options = menu.groups.filter(group => group.kind === 'subscription').flatMap(group => group.options ?? [])
     .filter(option => option.modelId === item.model && option.provider === item.provider && uuid(option.id))
   check(options.length === 1, options.length ? 'source_ambiguous' : 'source_missing')
@@ -206,7 +194,10 @@ export function preflightCase(item, { ownerId, menu, order, connections, keys, p
   check(order.location === 'cloud' && order.cloudReady === true && (!row || order.cloudModels?.[row.id] === 'ready'), 'cloud_unavailable')
   const offered = profiles.catalog?.models?.find(value => sourceKey(value) === sourceKey(source))
   check(offered?.available === true, 'source_blocked')
-  return { option: options[0], source, ...(restoreImplicit ? { restoreImplicit: true } : {}) }
+  check(current?.chosen === true && current.available === true && !current.fallback
+    && current.kind === 'subscription' && current.provider === item.provider && current.modelId === item.model
+    && current.id === options[0].id && current.route?.connectionId === source.source.connectionId, 'model_selection')
+  return { source }
 }
 export function runProof(found, { item, ownerId, workspaceId, botId, issueId, profileId }) {
   const run = found?.run, identity = run?.executionIdentity
@@ -334,7 +325,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     modelCase, submissionSource: browserSubmit ? 'browser' : 'api', cases: [], sessionClosed: false,
     preparation: { requested: prepare, profilesDisabled: 0, profilesRestored: 0, fallbackChanged: false, restoration: 'not_needed' } }
   const cookies = responseCookieJar(now)
-  let ownerId, workspaceId, botId, closeSession = false
+  let ownerId, workspaceId, closeSession = false
   // Full definitions never leave this closure or appear in the public report.
   const preparation = { profiles: [], fallback: null }
   const recovery = report.recovery = { version: 1, revision, scope: null, sequence: 0, checkpointFailures: 0,
@@ -390,25 +381,51 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
   }
   async function rpc(action, args, options = {}) {
     check(['issues.getIssue', 'agents.getIssueThread', 'task-runs.pollThreads',
-      'task-runs.pollTaskRuns', 'model-api-keys.updateApiKeyAfterQuota', 'workspace.switchWorkspace'].includes(action), 'configuration_required')
+      'task-runs.pollTaskRuns', 'execution-settings.getBotModelMenu', 'agents.stopThread', 'agents.getThreadMachine',
+      'coordinator.syncCoordinatorChat', 'coordinator.stopCoordinatorTurn', 'model-api-keys.updateApiKeyAfterQuota', 'workspace.switchWorkspace'].includes(action), 'configuration_required')
     const value = await read('/api/rpc', { ...options, body: { version: DESKTOP_RPC_VERSION, action, args: encode(args) },
       headers: { 'x-mikka-rpc': '1', ...options.headers } })
     check(value.ok === true, 'response_invalid')
     let result
     try { result = decode(value.result) } catch (cause) { throw new AcceptanceError('response_invalid', { cause }) }
+    if (action === 'agents.getThreadMachine' && result === null) return null
     check(result && !result.error, 'submission_refused')
     return result
   }
   const pin = async () => check((await read('/api/version')).build === revision, 'build_mismatch')
   const profileRead = (id = '', options = {}) => read(profilePath(workspaceId, id), options)
-  const menuRead = ({ inspectPreference = false, ...options } = {}) => read('/api/mobile/model?bot=' + botId + (inspectPreference ? '&choiceState=1' : ''), options)
-  async function quiet() {
-    const [bots, threads, tasks, chat] = await Promise.all([
-      read('/api/settings/workspace-bots'), read('/api/mobile/threads'), issueInventory(read, workspaceId), read('/api/coordinator/messages'),
+  // Smoke Bots are configured outside the runner. Never switch the owner's chat model for a test.
+  async function caseBot(item) {
+    const bots = await read('/api/bots')
+    check(Array.isArray(bots), 'response_invalid')
+    const configured = item.id === 'claude' ? env.MIKKA_OBSERVABILITY_CLAUDE_BOT_ID : env.MIKKA_OBSERVABILITY_CODEX_BOT_ID
+    check(configured === undefined || uuid(configured), 'bot_configuration')
+    const named = bots.filter(bot => bot?.name === observabilityBotName(item))
+    const matches = configured ? bots.filter(bot => bot?.id === configured) : named
+    if (browserSubmit) check(named.length === 1 && named[0].id === matches[0]?.id, 'bot_configuration')
+    check(matches.length === 1 && uuid(matches[0].id) && matches[0].ownerId === ownerId
+      && matches[0].workspaceId === workspaceId, 'bot_configuration')
+    return matches[0].id
+  }
+  const menuRead = (id, options) => rpc('execution-settings.getBotModelMenu', [id, workspaceId], options)
+  async function readBot(id, options) {
+    const [{ chat }, page] = await Promise.all([
+      rpc('coordinator.syncCoordinatorChat', [id], options),
+      rpc('task-runs.pollThreads', [], options),
     ])
-    check(Array.isArray(bots?.bots) && Array.isArray(threads?.threads) && Array.isArray(chat?.items), 'response_invalid')
+    check(chat?.botId === id && chat.enabled === true, 'coordinator_disabled')
+    check(Array.isArray(chat.items) && page.live?.ownerId === ownerId && page.live.workspaceId === workspaceId
+      && Array.isArray(page.items) && page.items.length < 200 && !page.delta && !page.unchanged && !page.truncated && !page.hasMore
+      && page.items.every(row => uuid(row?.id) && nativeStatuses.has(row.status)), 'response_invalid')
+    return { chat, threads: page.items.filter(row => row.botId === id) }
+  }
+  async function quiet(botId) {
+    const [bots, { threads, chat }, tasks] = await Promise.all([
+      read('/api/settings/workspace-bots'), readBot(botId), issueInventory(read, workspaceId),
+    ])
+    check(Array.isArray(bots?.bots), 'response_invalid')
     check(bots.bots.every(bot => bot.status === 'idle' && bot.runningThreads === 0)
-      && threads.threads.every(thread => ['failed', 'done', 'stopped'].includes(thread.status)), 'workspace_busy')
+      && threads.every(thread => nativeTerminal.has(thread.status)), 'workspace_busy')
     for (let index = 0; index < tasks.length; index += 10) {
       await Promise.all(tasks.slice(index, index + 10).map(async issue => {
         const ledger = await read('/api/factory/tasks?issueId=' + issue.id)
@@ -427,16 +444,15 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         }
       }))
     }
-    check(chat.botId === botId && chat.enabled === true, 'coordinator_disabled')
     check(chat.working === false && !chat.streamRunId && !chat.items.some(item => item.pending), 'coordinator_busy')
-    return { chat, threads: new Set(threads.threads.map(thread => thread.id)), issues: new Set(tasks.map(task => task.id)) }
+    return { chat, threads: new Set(threads.map(thread => thread.id)), issues: new Set(tasks.map(task => task.id)) }
   }
   async function inventory() {
-    const [menu, order, connections, keys, profiles] = await Promise.all([
-      menuRead({ inspectPreference: true }), read('/api/settings/model-order?workspace=' + workspaceId), read('/api/subscriptions?workspace=' + workspaceId),
+    const [order, connections, keys, profiles] = await Promise.all([
+      read('/api/settings/model-order?workspace=' + workspaceId), read('/api/subscriptions?workspace=' + workspaceId),
       read('/api/settings/api-keys?workspace=' + workspaceId), profileRead(),
     ])
-    return { ownerId, menu, order, connections, keys, profiles }
+    return { ownerId, order, connections, keys, profiles }
   }
   async function ownerIdle(cleanup = false) {
     // P0 makes both readers workspace-scoped. Inventory is the ordinary,
@@ -507,16 +523,21 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     report.preparation.workspaceScanAtomic = false
   }
   async function prepareSettings() {
-    await quiet(); await ownerIdle()
+    await ownerIdle()
     const state = await inventory()
     check(typeof state.keys.apiKeyAfterQuota === 'boolean', 'response_invalid')
     // Validate every other gate before changing settings. Actual case preflight
     // still reads the resulting server state with no exemptions.
-    const gates = cases.map(item => {
-      try { preflightCase(item, { ...state, keys: { ...state.keys, apiKeyAfterQuota: false },
-        profiles: { ...state.profiles, profiles: state.profiles.profiles.map(value => ({ ...value, enabled: false })) } }); return null }
-      catch (error) { return error }
-    })
+    const gates = []
+    for (const item of cases) {
+      try {
+        const id = await caseBot(item)
+        await quiet(id)
+        preflightCase(item, { ...state, menu: await menuRead(id), keys: { ...state.keys, apiKeyAfterQuota: false },
+          profiles: { ...state.profiles, profiles: state.profiles.profiles.map(value => ({ ...value, enabled: false })) } })
+        gates.push(null)
+      } catch (error) { gates.push(error) }
+    }
     // One unavailable subscription does not prevent the other selected case.
     // Each case still validates its own real state before making a model call.
     if (gates.every(Boolean)) throw gates[0]
@@ -612,7 +633,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     const result = { case: item.id, model: item.model, status: 'running', cleanup: { state: 'not_created' } }
     const fixture = fixtureTask(revision, item)
     const started = now()
-    let baseline, previousModel, selectedModel, temporarySelection, journal, restoreImplicit = false, profileCreated = false, modelTouched = false, submitted = false, browserWaiting = false, live, task, foreignActivity = false
+    let botId, baseline, selectedModel, journal, profileCreated = false, submitted = false, browserWaiting = false, live, task, foreignActivity = false
     const issueIds = new Set(), runIds = new Set(), proofs = new Map(), workflowIds = new Set()
     const { title, content, input } = fixture
     const expectedMessages = new Map(browserSubmit ? ['en', 'zh-CN'].map(locale => [browserSubmissionText(input, locale), locale]) : [[input, 'api']])
@@ -625,8 +646,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       return run
     }
     async function inspect(cleanup = false) {
-      const [chat, page] = await Promise.all([read('/api/coordinator/messages', { cleanup: true }), read('/api/mobile/bots/' + botId, { cleanup: true })])
-      check(Array.isArray(chat?.items) && Array.isArray(page?.threads), 'response_invalid')
+      const { chat, threads } = await readBot(botId, { cleanup })
       const fresh = chat.items.filter(value => value.position > baseline.chat.cursor)
       const human = fresh.filter(value => value.from === 'person'), matching = human.filter(value => expectedMessages.has(value.text))
       foreignActivity ||= human.some(value => !expectedMessages.has(value.text))
@@ -645,7 +665,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         const id = typeof value.streamId === 'string' ? value.streamId.replace(/:\d+$/, '') : null
         if (WORKFLOW.test(id ?? '')) workflowIds.add(id)
       }
-      for (const row of page.threads.filter(value => !baseline.threads.has(value.id))) {
+      for (const row of threads.filter(value => !baseline.threads.has(value.id))) {
         check(uuid(row.id), 'run_scope')
         const found = await read('/api/runs/' + row.id + '/evidence', { cleanup: true })
         if (found.run?.agentProfile?.profileId !== fixture.profileId) {
@@ -692,7 +712,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       return { chat, fresh }
     }
     async function end() {
-      const cleanup = result.cleanup = { state: 'complete', profileArchived: !profileCreated, modelRestored: !modelTouched,
+      const cleanup = result.cleanup = { state: 'complete', profileArchived: !profileCreated, modelUnchanged: !selectedModel,
         evidence: 'retained', ownRunsStopped: !submitted && !browserWaiting, ownMachinesEnded: !submitted && !browserWaiting, machines: [] }
       try {
         // Reconcile a real click whose push raced the wait deadline or abort.
@@ -708,15 +728,14 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
           const latest = await inspect(true)
           // A shared Coordinator is stopped only while its new human messages
           // still belong exclusively to this exact submission.
-          if (!foreignActivity && (latest.chat.working || latest.chat.streamRunId)) await read('/api/mobile/chat/stop', { body: { botId }, cleanup: true })
+          if (!foreignActivity && (latest.chat.working || latest.chat.streamRunId)) await rpc('coordinator.stopCoordinatorTurn', [botId], { cleanup: true })
           if (task && !settledTask(task.task, task.candidates)) {
             await read('/api/factory/tasks/' + task.task.id, { body: { binding: { taskId: task.task.id, revision: task.task.revision },
               eventId: fixture.profileId, action: 'cancel', reason: 'Issue #1512 bounded acceptance completed; retain evidence.' }, cleanup: true })
           }
           for (const proof of proofs.values()) if (!nativeTerminal.has(proof.status)) {
-            const stopped = await request('/api/mobile/threads/' + proof.runId + '/stop', { body: {}, cleanup: true })
-            const value = await stopped.json().catch(() => null)
-            check(stopped.ok || stopped.status === 409 && value?.error === 'runChainEnded', 'cleanup_incomplete')
+            const stopped = await rpc('agents.stopThread', [{ threadId: proof.runId, expectedLatestRunId: proof.runId }], { cleanup: true })
+            check(Array.isArray(stopped.stoppedRunIds), 'cleanup_incomplete')
           }
           const deadline = now() + 60_000
           for (;;) {
@@ -740,8 +759,8 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
             if (ended.status === 404 && value?.error === 'Thread unavailable') {
               const found = await read('/api/runs/' + runId + '/evidence', { cleanup: true })
               check(nativeTerminal.has(ownRun(found, runId).status), 'cleanup_incomplete')
-              const location = await read('/api/mobile/threads/' + runId + '/machine', { cleanup: true })
-              check(location?.machine === null, 'cleanup_incomplete')
+              const machine = await rpc('agents.getThreadMachine', [found.run.issueId, runId], { cleanup: true })
+              check(machine === null, 'cleanup_incomplete')
               receipt.status = 'not_created'
             } else {
               check(ended.status === 200 && value?.runId === runId && value.state === 'ended', 'cleanup_incomplete')
@@ -768,57 +787,32 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         } catch (error) { cleanup.state = 'incomplete'; cleanup.profileError = publicFailure(error) }
         await checkpoint(true)
       }
-      if (cleanup.ownRunsStopped && modelTouched) {
+      if (selectedModel) {
         try {
-          if (restoreImplicit) {
-            // No receipt means an uncertain first write: never guess ownership
-            // from equal model values or clear a later human choice.
-            check(temporarySelection, 'cleanup_incomplete')
-            try {
-              await checkpoint(true)
-              const restored = await read('/api/mobile/model', { method: 'PUT',
-                body: { bot: botId, mode: 'restore-implicit', ...temporarySelection }, cleanup: true })
-              check(restored.restored === true && restored.preferenceState === 'absent', 'model_changed')
-            } catch (error) {
-              if (!['request_failed', 'response_invalid'].includes(error?.code)) throw error
-              // An acknowledged selection allows one read after an uncertain
-              // restore response. Absence is the target, not a derived default.
-              check((await menuRead({ cleanup: true, inspectPreference: true })).preferenceState === 'absent', 'model_changed')
-            }
-          } else {
-            const current = (await menuRead({ cleanup: true })).current
-            if (!sameModel(current, previousModel)) {
-              check(sameModel(current, selectedModel), 'model_changed')
-              await checkpoint(true)
-              const restored = await read('/api/mobile/model', { method: 'PUT', body: { bot: botId, id: previousModel.id }, cleanup: true })
-              check(sameModel(restored.current, previousModel), 'model_changed')
-            }
-          }
-          cleanup.modelRestored = true
-          journal.model.restored = true
-        } catch (error) { cleanup.state = 'incomplete'; cleanup.modelError = publicFailure(error) }
-        await checkpoint(true)
+          check(sameModel((await menuRead(botId, { cleanup: true })).current, selectedModel), 'model_changed')
+          cleanup.modelUnchanged = true
+        } catch (error) { cleanup.modelError = publicFailure(error) }
       }
       live?.close()
-      if (!cleanup.ownRunsStopped || !cleanup.ownMachinesEnded || !cleanup.profileArchived || !cleanup.modelRestored) cleanup.state = 'incomplete'
+      if (!cleanup.ownRunsStopped || !cleanup.ownMachinesEnded || !cleanup.profileArchived || !cleanup.modelUnchanged) cleanup.state = 'incomplete'
       if (cleanup.state !== 'complete') { result.acceptanceStatus = result.status; result.status = 'blocked'; result.code = 'cleanup_incomplete' }
     }
     try {
       await pin()
-      baseline = await quiet()
+      botId = await caseBot(item)
+      result.botId = botId
+      baseline = await quiet(botId)
       check(Number.isSafeInteger(baseline.chat.cursor), 'response_invalid')
-      const state = await inventory(), planned = preflightCase(item, state)
-      previousModel = state.menu.current; restoreImplicit = planned.restoreImplicit === true
+      const menu = await menuRead(botId)
+      const planned = preflightCase(item, { ...await inventory(), menu })
+      selectedModel = menu.current
       check(!await profileRead(fixture.profileId, { missing: true }), 'previous_fixture')
       live = await openLiveImpl(read, workspaceId, { now })
-      result.preflight = { ownSubscription: true, cloudReady: true, workspaceIdle: true, modelRestorable: true, paidFallbackOff: true, soleFixedProfileAvailable: true, liveReady: true }
+      result.preflight = { ownSubscription: true, cloudReady: true, workspaceIdle: true, modelPreconfigured: true, paidFallbackOff: true, soleFixedProfileAvailable: true, liveReady: true }
       if (!execute) { result.status = 'ready'; return result }
-      journal = { case: item.id, profileId: fixture.profileId, profile: { write: 'intent', archived: false },
-        model: { before: restoreImplicit ? { preferenceState: 'absent' } : { preferenceState: 'present', choice: recoveryModel(previousModel) },
-          target: recoveryModel({ ...planned.option, kind: 'subscription', chosen: true }),
-          write: 'not_started', temporarySelection: null, restored: false } }
+      journal = { case: item.id, botId, profileId: fixture.profileId, profile: { write: 'intent', archived: false } }
       recovery.cases.push(journal)
-      await quiet()
+      await quiet(botId)
       await checkpoint()
       const profile = { name: fixture.marker, description: 'Issue #1512 bounded acceptance', enabled: true, harness: item.harness,
         model: { mode: 'fixed', harness: item.harness, model: item.model, source: planned.source.source }, effort: 'low', roles: [], skills: [], instructions: '' }
@@ -828,34 +822,12 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       check(created.profile?.id === fixture.profileId && created.profile.version === 1 && created.profile.name === fixture.marker, 'profile_scope')
       result.profileId = fixture.profileId
       journal.profile.write = 'acknowledged'; await checkpoint()
-      selectedModel = { ...planned.option, kind: 'subscription', chosen: true }
-      journal.model.write = 'intent'; await checkpoint()
-      modelTouched = true
-      let selected
-      try {
-        selected = await read('/api/mobile/model', { method: 'PUT', body: { bot: botId, id: planned.option.id,
-          ...(restoreImplicit ? { mode: 'temporary-if-absent' } : {}) } })
-      } catch (error) {
-        if (restoreImplicit && error?.httpStatus === 409 && error?.serverCode === 'modelChanged') {
-          modelTouched = false; journal.model.write = 'rejected'
-        }
-        throw error
-      }
-      if (restoreImplicit) {
-        const receipt = selected.temporarySelection
-        check(uuid(receipt?.bindingId) && typeof receipt.revision === 'string' && /^[0-9]{1,10}$/.test(receipt.revision), 'response_invalid')
-        temporarySelection = { bindingId: receipt.bindingId, revision: receipt.revision }
-        journal.model.temporarySelection = { ...temporarySelection }; await checkpoint()
-      }
-      check(selected.current?.id === planned.option.id && selected.current.kind === 'subscription' && selected.current.available === true && !selected.current.fallback, 'model_selection')
-      selectedModel = selected.current
-      journal.model.write = 'acknowledged'; await checkpoint()
       await pin()
       const available = await profileRead()
       check(available.profiles.filter(value => value.enabled && !value.archivedAt).every(value => value.id === fixture.profileId)
         && available.availability?.[fixture.profileId]?.available === true, 'profile_changed')
       check((await read('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
-      check(sameModel((await menuRead()).current, selectedModel), 'model_changed')
+      check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
       const deadline = now() + timeoutMs
       if (browserSubmit) {
         // New task, no project context, this workspace's Coordinator, explicit
@@ -887,7 +859,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         const profiles = await profileRead()
         check(profiles.profiles.filter(value => value.enabled && !value.archivedAt).length === 1
           && profiles.profiles.some(value => value.id === fixture.profileId && value.version === 1 && value.enabled), 'profile_changed')
-        check(sameModel((await menuRead()).current, selectedModel), 'model_changed')
+        check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
         check((await read('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
         if (task) {
           check([...proofs.values()].every(proof => !['failed', 'stopped', 'cancelled', 'paused', 'waiting_input'].includes(proof.status)), 'run_failed')
@@ -954,11 +926,8 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     ownerId = session.user.id
     Object.assign(report, await selectOwnPersonalWorkspace(read, rpc, ownerId))
     workspaceId = report.workspaceId
-    const chat = await read('/api/coordinator/messages')
-    check(uuid(chat.botId), 'response_invalid'); botId = chat.botId
-    report.botId = botId
     check(typeof ownerId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(ownerId), 'recovery_metadata_invalid')
-    recovery.scope = { ownerId, workspaceId, botId }; await checkpoint()
+    recovery.scope = { ownerId, workspaceId }; await checkpoint()
     if (prepare) await prepareSettings()
     for (const item of cases) {
       const result = await runCase(item); report.cases.push(result)

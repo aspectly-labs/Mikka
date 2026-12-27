@@ -131,10 +131,6 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     await botModelMenu(countedPool, settings, alice, botA);
     assert.equal(calls.filter(([sql]) => typeof sql === "string" && /FROM bot_model_choices\b/.test(sql)).length, 1,
       "one menu reads the scoped preference row once");
-    const ordinaryQueryCount = calls.length; calls.length = 0;
-    const inspected = await botModelMenu(countedPool, settings, alice, botA, Date.now(), true);
-    assert.equal(inspected.preferenceState, "absent");
-    assert.equal(calls.length, ordinaryQueryCount, "opt-in presence reuses the existing preference read");
     assert.deepEqual(Object.keys(menu).sort(), ["chat", "current", "groups", "models", "preferredRoutes"], "ordinary menu exposes additive picker fields without favorites");
     await t.test("an empty menu reuses raw credential reads in the real points fallback", async () => {
       await pool.query(`CREATE TABLE model_order_settings ("ownerId" text,"workspaceId" uuid,location text,customized boolean,"preferredHarness" text,"autoModelRouting" boolean)`);
@@ -319,7 +315,6 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     assert.equal(a.groups.flatMap((group) => group.options).filter((option) => option.modelId === "gpt-fixture").length, 1);
     const b = await botModelMenu(pool, settings, alice, botB);
     assert.deepEqual([b.current.provider, b.current.chosen], ["claude", false]);
-    assert.equal((await botModelMenu(pool, settings, alice, botA, Date.now(), true)).preferenceState, "present");
     const coordinator = await botModelMenu(pool, settings, alice, defaultBot);
     assert.deepEqual([coordinator.current.id, coordinator.current.kind, coordinator.current.chosen, coordinator.current.name], [CREDITS, "hosted", true, "Sonnet 5.5"]);
 
