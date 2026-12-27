@@ -256,6 +256,7 @@ test('the server rejects retired methods, other module exports and inherited pro
     'pending-actions.decidePendingAction', 'agents.listSubagentRuns', 'settings-activity.listActivity',
     'devices.updatePolicy', 'devices.upsertRepository', 'billing.saveAutoRechargePolicy', 'ops-metrics.getWorkspaceOpsMetrics',
     'onboarding.saveOnboardingStep', 'onboarding.setupChecklist', 'onboarding.onboardingDone',
+    'agents.openThreadTerminal', 'agents.openThreadBrowser', 'agents.getThreadGitHistory', 'automations.automationRunAsChoices',
     'desktop.desktopConfig', 'account.constructor', 'toString',
   ]) {
     const response = await handle(request(name))

@@ -38,11 +38,7 @@ import {
   readThreadIssueImpl, readThreadSummaryImpl, threadQuestions,
 } from './_internal/agents-thread-read'
 import * as writes from './_internal/agents-thread-write'
-import {
-  closeThreadReviewSession, getThreadGitHistoryImpl, getThreadGitStatusImpl, getThreadGitTurnDiffImpl,
-  getThreadGitTurnsImpl, listThreadGitCheckpointsImpl, listThreadReviewSessionsImpl,
-  openThreadBrowserImpl, openThreadTerminalImpl, withOwnerThreadMachine,
-} from './_internal/agents-workspace'
+import { withOwnerThreadMachine } from './_internal/agents-workspace'
 
 async function requireRunChain(userId: string, runId: string) {
   const chain = await readRunChain(pool, userId, runId)
@@ -85,17 +81,8 @@ async function refuseUnavailableReferences(userId: string, runId: string, text: 
   if ((await unavailableReferences({ userId, workspaceId: run.workspaceId }, text)).length) throw new ActionFailureError('referenceBroken')
 }
 
-async function threadGitScope(issueId: string | null, runId: string) {
-  const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
-  if (row.userId !== user.id) return null
-  const { rows: [meta] } = await pool.query<{ deviceRepoId: string | null }>('SELECT "deviceRepoId" FROM agent_runs WHERE id=$1', [row.id])
-  if (!meta?.deviceRepoId) return null
-  return { actor: await threadReviewActor(), runId: row.id, repoId: meta.deviceRepoId }
-}
-
 async function readOwnerChainRunIds(issueId: string | null, runId: string) {
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
-  if (row.userId !== user.id) return null
   const chain = await readThreadRunIds(pool, row.userId, row.id)
   return chain ? { row, user, ...chain } : null
 }
@@ -236,7 +223,6 @@ export async function getThreadContextStats(input: { issueId: string | null; run
 }
 export async function getThreadMachineOptions(input: { issueId: string | null; runId: string }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   const [{ DEFAULT_MACHINE_SIZE, filterMachineSizeOptionsByPlan, selectableMachineSizeOptions, isMachineSize }, { taskMachinePlanLimit }] = await Promise.all([
     import('@/lib/cloud-computer/machine-pricing'), import('@/lib/cloud-computer/task-provider-admission')])
   const options = filterMachineSizeOptionsByPlan(selectableMachineSizeOptions(), row.workspaceId ? await taskMachinePlanLimit(row.workspaceId) : undefined)
@@ -252,7 +238,6 @@ export async function setThreadMachineSize(input: { issueId: string | null; runI
   const { SELECTABLE_MACHINE_SIZES, filterMachineSizeOptionsByPlan, selectableMachineSizeOptions } = await import('@/lib/cloud-computer/machine-pricing')
   if (!(SELECTABLE_MACHINE_SIZES as readonly string[]).includes(input.machineSize)) throw new ActionFailureError('validationGeneric')
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   const { rootRunId: rootId, latestRunId: latestId } = await assertHumanWritableThread(user.id, row)
   if (row.workspaceId) {
     const allowed = filterMachineSizeOptionsByPlan(selectableMachineSizeOptions(), await (await import('@/lib/cloud-computer/task-provider-admission')).taskMachinePlanLimit(row.workspaceId))
@@ -270,7 +255,7 @@ export async function mentionThreadBot(input: { issueId: string | null; runId: s
   const text = z.string().trim().min(1).max(10_000).safeParse(input.text), botId = z.uuid().safeParse(input.botId)
   if (!text.success || !botId.success) throw new ActionFailureError('validationGeneric')
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id || !row.workspaceId) throw new ActionFailureError('runNotFound')
+  if (!row.workspaceId) throw new ActionFailureError('runNotFound')
   const { rows: [bot] } = await pool.query<{ id: string; ownerId: string }>(`SELECT id,"ownerId" FROM bots WHERE id=$1 AND "workspaceId"=$2`, [botId.data, row.workspaceId])
   if (!bot || !await (await import('@/lib/resource-access/store')).resourceActionAllowed(db, user.id, { kind: 'bot', id: bot.id, workspaceId: row.workspaceId }, 'canSteer'))
     throw new ActionFailureError('botNotFound')
@@ -286,12 +271,6 @@ export async function mentionThreadBot(input: { issueId: string | null; runId: s
 export async function sendIssueThreadReply(input: SendIssueThreadMessageInput): Promise<ActionResult<{ sent: true } & SendIssueThreadMessageResult>> {
   return runAction(async () => ({ sent: true as const, ...await sendIssueThreadMessage(input) }))
 }
-
-export async function listThreadReviewSessions(issueId: string | null, runId: string) { return withDatabaseOperation('/actions/threads/review-sessions', () => listThreadReviewSessionsImpl(issueId, runId)) }
-export async function openThreadTerminal(issueId: string | null, runId: string, input?: { name?: string }) { return withDatabaseOperation('/actions/threads/terminal/open', () => openThreadTerminalImpl(issueId, runId, input)) }
-export async function closeThreadTerminal(issueId: string | null, runId: string, input: { id: string; name?: string }) { return withDatabaseOperation('/actions/threads/terminal/close', () => closeThreadReviewSession(issueId, runId, 'terminal', input)) }
-export async function openThreadBrowser(issueId: string | null, runId: string, input?: { port?: number }) { return withDatabaseOperation('/actions/threads/browser/open', () => openThreadBrowserImpl(issueId, runId, input)) }
-export async function closeThreadBrowser(issueId: string | null, runId: string, input: { id: string }) { return withDatabaseOperation('/actions/threads/browser/close', () => closeThreadReviewSession(issueId, runId, 'preview', input)) }
 
 export async function listThreadUploads(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/uploads', async () => { const owned = await readOwnerChainRunIds(issueId, runId); return owned ? (await import('@/lib/thread-workspace')).listThreadUploads(pool, owned.user.id, owned.runIds.slice(-THREAD_PULL_PAGE_SIZE)) : null })
@@ -329,7 +308,6 @@ export async function listThreadPulls(issueId: string | null, runId: string) {
 export async function setThreadPullMergeWhenReady(issueId: string | null, runId: string, input: { repo: string; number: number; headSha: string; enabled: boolean; confirmFailedChecks?: boolean }) {
   return withDatabaseOperation('/actions/threads/pulls/merge-intent', async () => {
     const { row, user, issue } = await readableThread(issueId, runId, threadIdentityColumns)
-    if (row.userId !== user.id) return null
     const { runIds } = await requireThreadMembers(row.userId, row.id)
     const pulls = await import('@/lib/thread-pulls')
     const state = await pulls.setThreadPullMergeIntent(pool, user.id, row.workspaceId, issue?.id ?? null, row.id, input)
@@ -344,11 +322,16 @@ export async function syncThreadPullMerges(issueId: string | null, runId: string
   return withDatabaseOperation('/actions/threads/pulls/merge-sync', async () => { const owned = await readOwnerChainRunIds(issueId, runId); return owned ? (await import('@/lib/thread-pulls')).drainThreadPullMergeIntents(pool, owned.user.id, owned.runIds.slice(-THREAD_PULL_PAGE_SIZE)) : null })
 }
 
-export async function getThreadGitStatus(issueId: string | null, runId: string) { return withDatabaseOperation('/actions/threads/git-status', async () => getThreadGitStatusImpl(await threadGitScope(issueId, runId))) }
-export async function getThreadGitHistory(issueId: string | null, runId: string, input?: { cursor?: string; limit?: number }) { return withDatabaseOperation('/actions/threads/git-history', async () => getThreadGitHistoryImpl(await threadGitScope(issueId, runId), input)) }
-export async function getThreadGitTurns(issueId: string | null, runId: string) { return withDatabaseOperation('/actions/threads/git-turns', async () => getThreadGitTurnsImpl(await threadGitScope(issueId, runId))) }
-export async function getThreadGitTurnDiff(issueId: string | null, runId: string, input: { turnRunId?: string; live?: boolean; cursor?: string; limit?: number }) { return withDatabaseOperation('/actions/threads/git-turn-diff', async () => getThreadGitTurnDiffImpl(await threadGitScope(issueId, runId), input)) }
-export async function listThreadGitCheckpoints(issueId: string | null, runId: string) { return withDatabaseOperation('/actions/threads/git-checkpoints', async () => listThreadGitCheckpointsImpl(await threadGitScope(issueId, runId))) }
+export async function getThreadGitStatus(issueId: string | null, runId: string) {
+  return withDatabaseOperation('/actions/threads/git-status', async () => {
+    const { row } = await readableThread(issueId, runId, { ...threadIdentityColumns, deviceRepoId: agentRuns.deviceRepoId })
+    if (!row.deviceRepoId) return null
+    const actor = await threadReviewActor()
+    const { getRunGitStatus } = await import('@/lib/coding-workspace/git/service')
+    const { workspacePool } = await import('@/lib/workspace-db')
+    return (await getRunGitStatus({ database: pool, membership: workspacePool }, actor, row.id, row.deviceRepoId)).value
+  })
+}
 
 export async function startThread(input: import('@/lib/threads/standalone-input').StartThreadInput) {
   const reader = await getWorkspaceReader()

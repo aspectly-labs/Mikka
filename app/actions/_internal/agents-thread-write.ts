@@ -98,7 +98,6 @@ export async function executeSendIssueThreadMessage(
   const session = await requireThreadHumanSession(user.id)
   if (input.expectedOwnerId && session.user.id !== input.expectedOwnerId) throw new ActionFailureError('authRequired')
   if (input.expectedWorkspaceId && (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId) throw new ActionFailureError('workspaceAccessDenied')
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   const controlTarget = (await deps.assertWritable(user.id, row)).attempts.at(-1)
   if (input.goal !== undefined) {
     const { codexGoalRequestSchema } = await import('@mikka/protocol/run')
@@ -159,7 +158,6 @@ export async function executeBtwThreadMessage(
     throw new ActionFailureError('validationGeneric')
   }
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   const { latestRunId } = await assertWritable(user.id, row)
   const { spawnThread } = await import('@/lib/thread-lifecycle')
   const { appendThreadSystemEvent } = await import('@/lib/thread-commands')
@@ -172,7 +170,6 @@ export async function executeBtwThreadMessage(
 export async function executeCompactThread(assertWritable: AssertWritableFn, input: { issueId: string | null; runId: string; instructions?: string }) {
   const instructions = input.instructions?.trim().slice(0, 4_000) || undefined
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   await assertWritable(user.id, row)
   const display = instructions ? `/compact ${instructions}` : '/compact'
   const result = await sendThreadMessage(user.id, row.id, display, 'user', undefined, undefined, undefined, { kind: 'compact', ...(instructions ? { instructions } : {}) })
@@ -182,7 +179,6 @@ export async function executeCompactThread(assertWritable: AssertWritableFn, inp
 export async function executeSetThreadCodexPlan(assertWritable: AssertWritableFn, input: { issueId: string | null; runId: string; enabled: boolean }) {
   if (typeof input.enabled !== 'boolean') throw new ActionFailureError('validationGeneric')
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   await assertWritable(user.id, row)
   const { setThreadCodexPlanSelection } = await import('@/lib/thread-commands')
   if (!row.issueId) return setThreadCodexPlanSelection(pool, user.id, row.id, input.enabled)
@@ -194,7 +190,7 @@ async function requireHumanGoalTarget(assertWritable: AssertWritableFn, input: G
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
   const session = await requireThreadHumanSession(user.id)
   if (input.expectedOwnerId !== session.user.id) throw new ActionFailureError('authRequired')
-  if (row.userId !== user.id || !row.workspaceId || !row.issueId) throw new ActionFailureError('runNotFound')
+  if (!row.workspaceId || !row.issueId) throw new ActionFailureError('runNotFound')
   if (row.workspaceId !== input.expectedWorkspaceId || (await loadWorkspaceContext(undefined, session.user)).workspace.id !== input.expectedWorkspaceId)
     throw new ActionFailureError('workspaceAccessDenied')
   await assertWritable(user.id, row)
@@ -233,7 +229,6 @@ export async function executeClearThreadGoal(assertWritable: AssertWritableFn, i
 async function ownedReplyThread(input: { issueId: string | null; runId: string }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
   await requireThreadHumanSession(user.id, 'runNotFound')
-  if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   return { row, user }
 }
 

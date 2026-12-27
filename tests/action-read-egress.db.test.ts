@@ -356,7 +356,7 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
   const { and, eq, isNull, sql } = await import('drizzle-orm')
   const { agentRuns, agents, users } = await import('../lib/db/schema')
   const { runBotName, runBotId } = await import('../lib/run-bot-name')
-  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitTurnDiff, getThreadMachine, getThreadMachineOptions } = await import('../app/actions/agents')
+  const { findThreadIssue, getThreadChanges, getThreadTurnChanges, getThreadGitStatus, getThreadMachine, getThreadMachineOptions } = await import('../app/actions/agents')
   const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
   const threadChangesOutput = desktopActionOutputSchemas['agents.getThreadChanges']
   const threadTurnChangesOutput = desktopActionOutputSchemas['agents.getThreadTurnChanges']
@@ -562,15 +562,17 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
         validThreadChangesOutput(wrongChain.value)
         assert.ok(wrongChain.reads.every(read => !/\bfrom\s+run_checkpoints\b/i.test(read.text)), 'a foreign or wrong-chain turn never reaches checkpoint content')
       }
+      const status = await measured(() => withActivitySession(owner, () => getThreadGitStatus(issue, linked), workspace))
+      assert.equal(status.value, null)
+      const repoReads = status.reads.filter(read => read.fields.includes('deviceRepoId'))
+      assert.equal(repoReads.length, 1)
+      assert.ok(repoReads[0].fields.includes('workspaceId'))
       await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [linked, deviceRepo])
-      for (const turnRunId of [peerRun, solo]) {
-        const wrongGitTurn = await measured(() => withActivitySession(owner, () => getThreadGitTurnDiff(issue, linked, { turnRunId }), workspace))
-        assert.equal(wrongGitTurn.value, null)
-        assert.ok(wrongGitTurn.reads.every(read => !/\bfrom\s+["']?(?:coding_workspace|run_checkpoints)/i.test(read.text)), 'a foreign or wrong-chain git turn never reaches workspace diff or checkpoint content')
-      }
+      await assert.rejects(withActivitySession(peer, () => getThreadGitStatus(issue, linked), workspace), { code: 'runNotFound' })
+      await assert.rejects(withActivitySession(owner, () => getThreadGitStatus(issue, solo), workspace), { code: 'runNotFound' })
       await pool.query('DELETE FROM run_checkpoints WHERE "runId"=ANY($1::uuid[])', [[continued, peerRun, solo]])
     })
-    await t.test('a cyclic thread returns no checkpoint or git turn content', async () => {
+    await t.test('a cyclic thread returns no checkpoint or turn content', async () => {
       const first = randomUUID(), second = randomUUID()
       runIds.push(first, second)
       const thread = await createThread(db, { workspaceId: personalWorkspace, ownerId: owner })
@@ -580,10 +582,9 @@ test('thread identity reads keep owner-only, live membership and checkpoint beha
       await pool.query('INSERT INTO run_checkpoints("runId","userId","baseCommit",patch,files,"takenAt") VALUES($1,$2,$3,$4,1,now())',
         [second, owner, 'a'.repeat(40), patch('secret.md')])
       assert.deepEqual(await withActivitySession(owner, () => getThreadChanges(null, first), personalWorkspace), { state: 'none' })
-      await pool.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [first, deviceRepo])
-      const cyclicGitTurn = await measured(() => withActivitySession(owner, () => getThreadGitTurnDiff(null, first, { turnRunId: second }), personalWorkspace))
-      assert.equal(cyclicGitTurn.value, null)
-      assert.ok(cyclicGitTurn.reads.every(read => !/\bfrom\s+["']?(?:coding_workspace|run_checkpoints)/i.test(read.text)), 'a cyclic chain never reaches workspace diff or checkpoint content')
+      const cycle = await measured(() => withActivitySession(owner, () => getThreadTurnChanges(null, first, second), personalWorkspace))
+      assert.deepEqual(cycle.value, { state: 'none' })
+      assert.ok(cycle.reads.every(read => !/\bfrom\s+run_checkpoints\b/i.test(read.text)), 'a cyclic chain never reaches checkpoint content')
     })
     await t.test('suspension and removal are read afresh, including Bot threads without an issue', async () => {
       for (const status of ['suspended', 'removed']) {

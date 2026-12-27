@@ -240,9 +240,9 @@ async function readableThreadSelect(issueId: string, runId: string, columns: Thr
   return { row, user: access.user, issue: access.issue }
 }
 
-export function readableThread(issueId: string | null, runId: string, columns: typeof threadColumns): Promise<ReadableThreadResult<typeof threadColumns>>
-export function readableThread(issueId: string | null, runId: string, columns: typeof threadCursorColumns): Promise<ReadableThreadResult<typeof threadCursorColumns>>
-export function readableThread(issueId: string | null, runId: string, columns: typeof threadIdentityColumns): Promise<ReadableThreadResult<typeof threadIdentityColumns>>
+/** Issue reads require current membership and ownership. Standalone reads bind the
+ * same owner and workspace in the query, including when resolving a linked run. */
+export function readableThread<T extends ThreadColumns>(issueId: string | null, runId: string, columns: T): Promise<ReadableThreadResult<T>>
 export async function readableThread(issueId: string | null, runId: string, columns: ThreadColumns): Promise<ReadableThreadResult<ThreadColumns>> {
   if (issueId !== null) return readableThreadSelect(issueId, runId, columns)
   const user = await getWorkspaceReader()
