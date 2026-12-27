@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import type { CatalogModel } from '../lib/model-catalog'
-import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedIssue, seedRun, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 
 const catalogue: CatalogModel[] = [{ id: 'anthropic/claude-sonnet-5.5', vendor: 'anthropic', name: 'Claude Sonnet 5.5',
   contextWindow: 1_000_000, maxTokens: 64_000, pricing: null, tags: ['tool-use'], reasoning: [] }]
@@ -22,8 +22,12 @@ test('thread summary read', { skip: !dbUrl }, async t => {
   const other = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   const agent = await seedAgent(pool, owner, 'claude_code')
   const issue = await seedIssue(pool, owner, workspace.id)
-  const root = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue })
-  const next = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue, status: 'running' })
+  const threadId = randomUUID(), second = randomUUID()
+  await pool.query(`INSERT INTO threads (id, workspace_id, owner_id, issue_id)
+    VALUES ($1,$3,$4,$5), ($2,$3,$4,$5)`, [threadId, second, workspace.id, owner, issue])
+  const work = { userId: owner, agentId: agent, workspaceId: workspace.id, issueId: issue, threadId }
+  const root = await seedRun(pool, work)
+  const next = await seedRun(pool, { ...work, status: 'running' })
   await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=now()+interval \'1 second\' WHERE id=$1', [next, root])
   // 400 ASCII characters of brief and 40 said since: 100 + 10 estimated tokens.
   await pool.query('UPDATE agent_runs SET prompt=$2 WHERE id=$1', [root, 'a'.repeat(400)])
@@ -52,16 +56,16 @@ test('thread summary read', { skip: !dbUrl }, async t => {
   await pool.query(`INSERT INTO devices (id,"ownerId",name,platform) VALUES ($1,$2,'MacBook','darwin')`, [laptop, owner])
   const local = randomUUID()
   await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath") VALUES ($1,$2,$3,'/Users/owner/private-checkout')`, [local, laptop, owner])
-  const solo = await seedRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
+  const solo = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace.id })
   await pool.query(`UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3,"agentDefinition"='{"model":"house-model-9"}'::jsonb WHERE id=$1`, [solo, laptop, local])
 
   const teammateAgent = await seedAgent(pool, teammate)
-  const foreign = await seedRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: workspace.id })
+  const foreign = await seedWorkRun(pool, { userId: teammate, agentId: teammateAgent, workspaceId: workspace.id })
 
   await t.test('the owner reads every field from the chain in one read', async () => {
     const summary = await readThreadSummary(pool, { ownerId: owner, workspaceId: workspace.id, runId: root, catalogue })
     assert.ok(summary)
-    assert.equal(summary.threadId, root)
+    assert.equal(summary.threadId, threadId)
     assert.deepEqual(summary.cost, {
       credits: { microUsd: 1_500, unpricedReceipts: 0 },
       included: { microUsd: 0, unpricedReceipts: 1, bySource: { subscription: { microUsd: 0, unpricedReceipts: 1 }, api_key: { microUsd: 0, unpricedReceipts: 0 } } },
@@ -85,17 +89,13 @@ test('thread summary read', { skip: !dbUrl }, async t => {
     assert.doesNotMatch(JSON.stringify(summary), /private-checkout/)
   })
 
-  await t.test('one persisted thread identifies its summary, workspace, receipts and lifecycle through old and new links', async () => {
+  await t.test('one persisted thread identifies its summary, workspace, receipts and lifecycle through execution and thread links', async () => {
     const { readThreadWorkspace } = await import('../lib/thread-workspace-read')
     const { conversationDirectory } = await import('../lib/conversation-directory')
     const directory = async () => (await conversationDirectory(pool, owner, workspace.id, { archived: 'any' })).items
     const { readThreadCost } = await import('../lib/thread-cost')
     const { threadTags, threadFolder, deleteThread, readExecutionThreadId } = await import('../lib/thread-lifecycle-owner')
-    const threadId = randomUUID(), second = randomUUID()
     const actor = (runId: string) => ({ ownerId: owner, workspaceId: workspace.id, runId })
-    await pool.query(`INSERT INTO threads (id, workspace_id, owner_id, issue_id)
-      VALUES ($1,$3,$4,$5), ($2,$3,$4,$5)`, [threadId, second, workspace.id, owner, issue])
-    await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, next])
     const listed = await directory()
     assert.deepEqual(listed.filter(item => item.threadId === threadId).map(item => item.id), [root])
     assert.equal(listed.some(item => item.id === foreign), false)

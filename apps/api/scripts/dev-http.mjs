@@ -1,7 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { Agent } from 'node:http'
 import { join } from 'node:path'
-import { isMachinePath, pageResponse } from '../runtime/http-policy.mjs'
+import { isMachinePath } from '@mikka/protocol/http-policy'
+import { pageResponse } from '../runtime/http-policy.mjs'
 
 export function apiProxyOptions(target, agent) {
   const url = new URL(target)
@@ -44,7 +45,7 @@ export function developmentRequest(incoming, origin) {
 }
 export const developmentDocument = (request, render) => pageResponse(request, render, { production: false })
 
-export function developmentPages({ root, origin }) {
+export function developmentPages({ origin }) {
   return { name: 'mikka-development-pages', configureServer(server) {
     // Vite checks its slash-terminated base before post middlewares. Preserve the
     // public request while letting its normal Host/CORS and base checks run.
@@ -61,7 +62,7 @@ export function developmentPages({ root, origin }) {
         const request = developmentRequest(incoming, origin)
         const path = new URL(request.url).pathname
         if (isMachinePath(path)) return next()
-        const response = await developmentDocument(request, async () => server.transformIndexHtml(request.url, await readFile(join(root, 'apps/frontend/index.html'), 'utf8')))
+        const response = await developmentDocument(request, async () => server.transformIndexHtml(request.url, await readFile(join(server.config.root, 'index.html'), 'utf8')))
         outgoing.statusCode = response.status
         for (const [name, value] of response.headers) if (name !== 'set-cookie') outgoing.setHeader(name, value)
         const cookies = response.headers.getSetCookie(); if (cookies.length) outgoing.setHeader('set-cookie', cookies)

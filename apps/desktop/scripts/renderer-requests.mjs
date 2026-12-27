@@ -3,10 +3,10 @@
 // one (apps/api/generated/routes.json), for the web and desktop builds, and the
 // official UI's CI runs the same check against its own commit.
 //
-// The scan walks a renderer's module graph the way the build resolves it
-// (apps/frontend/scripts/application-plugin.mjs): from the frontend entry,
-// through `mikka:*`, `@/`, `@hosted/` and relative imports, with the desktop
-// aliases applied for the desktop target. In each module it records:
+// Both targets load apps/web and its workspace packages. Only Web imports
+// the browser runtime. The client transport prefixes relative REST paths,
+// chooses the platform RPC endpoint and defaults a request with a body to POST.
+// The scan also records:
 //
 // - a request whose URL is written at the call: `fetch('/api/x')`,
 //   `fetch(withBasePath(\`/api/x/${id}\`))`, or a request helper called with the
@@ -21,7 +21,7 @@
 //
 // It is still a lower bound: a URL assembled at run time from values the source
 // does not name cannot be read. The fixture end-to-end capture covers those.
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { dirname, join, relative, resolve, sep } from 'node:path'
 import ts from 'typescript'
 
@@ -37,43 +37,18 @@ export const HOLE = '\u0000'
 
 const slash = value => value.split(sep).join('/')
 
-/**
- * Where the desktop build takes each module from. `overlay` is the official UI
- * checkout (`.hosted-ui`), `aliases` the desktop replacements from
- * application-plugin.mjs (specifier → file under apps/desktop/src/renderer), and
- * `overlayAliases` its replacements inside the checkout.
- */
-function resolver(repository, overlay, aliases, overlayAliases, target) {
-  const renderer = join(repository, 'apps/desktop/src/renderer')
-  const file = candidate => {
-    for (const extension of EXTENSIONS) {
-      const path = `${candidate}${extension}`
-      if (existsSync(path) && statSync(path).isFile()) return path
-    }
-    return null
-  }
+function resolver(repository, overlay) {
   return (specifier, importer) => {
-    if (specifier === 'mikka:application') return join(overlay, 'core/renderer/index.tsx')
-    if (specifier === 'mikka:platform') return join(overlay, target === 'web' ? 'core/renderer/web/platform.tsx' : 'core/renderer/platform.tsx')
-    if (specifier === 'mikka:frontend-runtime') return target === 'web' ? join(repository, 'apps/frontend/src/web/runtime.ts') : join(overlay, 'core/renderer/installed-startup.ts')
-    if (specifier.startsWith('mikka:')) return null
-    const alias = aliases.get(specifier)
-    if (alias && importer !== join(renderer, alias)) return join(renderer, alias)
-    const overlayAlias = overlayAliases.get(specifier)
-    if (overlayAlias && importer !== join(overlay, overlayAlias)) return join(overlay, overlayAlias)
     let candidate
-    if (specifier.startsWith('@hosted/')) candidate = join(overlay, specifier.slice('@hosted/'.length))
+    if (/^@mikka\/(client|patterns|ui)$/.test(specifier)) candidate = join(overlay, 'packages', specifier.slice('@mikka/'.length), 'src/index')
     else if (specifier.startsWith('@/')) candidate = join(repository, specifier.slice(2))
     else if (specifier.startsWith('.')) candidate = resolve(dirname(importer), specifier)
     else return null
-    const found = file(candidate)
-    if (!found) return null
-    // The desktop build swaps the official UI's feature hook for its own, and the web its RPC transport.
-    const isFeatureAvailability = found === join(overlay, 'web/hooks/use-feature-availability.ts')
-      || found === join(overlay, 'shared/hooks/use-feature-availability.ts')
-    if (target === 'desktop' && isFeatureAvailability && importer !== join(renderer, 'feature-availability.ts')) return join(renderer, 'feature-availability.ts')
-    if (target === 'web' && found === join(renderer, 'rpc.ts') && importer !== join(repository, 'apps/frontend/src/web/rpc.ts')) return join(repository, 'apps/frontend/src/web/rpc.ts')
-    return found
+    for (const extension of EXTENSIONS) {
+      const path = candidate + extension
+      if (existsSync(path) && statSync(path).isFile()) return path
+    }
+    return null
   }
 }
 
@@ -92,25 +67,23 @@ function moduleSpecifiers(ast) {
 
 const parse = (path, source) => ts.createSourceFile(path, source, ts.ScriptTarget.Latest, true, /\.[jt]sx$/.test(path) ? ts.ScriptKind.TSX : ts.ScriptKind.TS)
 
-/**
- * Every module a target's renderer bundles (`desktop` or `web`), as
- * repository-relative paths, parsed once. Server modules are left out: the
- * build refuses them. The web build takes no desktop aliases.
- */
-export function rendererModules(repository, { overlay = join(repository, '.hosted-ui'), aliases, overlayAliases, target = 'desktop' }) {
-  if (target === 'web') { aliases = new Map(); overlayAliases = new Map() }
-  const resolveModule = resolver(repository, overlay, aliases, overlayAliases, target)
-  const entries = [join(repository, 'apps/frontend/src/index.ts'), ...[...aliases.values()].map(name => join(repository, 'apps/desktop/src/renderer', name))]
+/** Parse the shared application and target-specific runtime without executing checkout code. */
+export function rendererModules(repository, { overlay = join(repository, '.hosted-ui'), target = 'desktop' } = {}) {
+  if (!['desktop', 'web'].includes(target)) throw new Error('FRONTEND_TARGET_INVALID')
+  const resolveModule = resolver(repository, overlay)
+  const root = realpathSync(repository) + sep
+  const pending = [join(overlay, 'apps/web/src/main.tsx')]
+  if (target === 'web') pending.push(join(repository, 'apps/frontend/src/web/runtime.ts'))
   const modules = new Map()
-  const pending = [...new Set(entries)]
   while (pending.length) {
     const path = pending.pop()
     const name = slash(relative(repository, path))
     if (modules.has(name) || SERVER_FILE.test(name) || !/\.[cm]?[jt]sx?$/.test(path) || path.includes(`${sep}node_modules${sep}`)) continue
+    if (!realpathSync(path).startsWith(root)) throw new Error('FRONTEND_MODULE_OUTSIDE_REPOSITORY')
     const source = readFileSync(path, 'utf8')
     const ast = parse(path, source)
     const imports = new Map()
-    modules.set(name, { name, path, source, ast, imports })
+    modules.set(name, { name, path, source, ast, imports, target })
     for (const specifier of moduleSpecifiers(ast)) {
       const target = resolveModule(specifier, path)
       if (!target) continue
@@ -183,7 +156,11 @@ function queryOnly(node, values, depth = 0) {
  */
 function pathsOf(node, values, bind = new Map(), depth = 0) {
   node = unwrap(node)
-  if (!node || depth > 4) return []
+  if (!node || depth > 10) return []
+  if (ts.isCallExpression(node) && ts.isIdentifier(node.expression)) {
+    const fn = values.get(node.expression)
+    if (fn && ts.isArrowFunction(fn) && !ts.isBlock(fn.body)) return pathsOf(fn.body, values, bind, depth + 1)
+  }
   if (ts.isIdentifier(node)) {
     if (bind.has(node.text)) return [bind.get(node.text)]
     return values.has(node) ? pathsOf(values.get(node), values, bind, depth + 1) : []
@@ -335,10 +312,37 @@ export function rendererRequests(modules) {
   const record = (path, method, file) => {
     if (!path?.startsWith('/api/') && !path?.startsWith('/mikka/api/')) return
     const route = path.replace(/^\/mikka/, '').split(/[?#]/, 1)[0]
+    if (route === '/api/') return
     const site = sites.get(route) ?? { path: route, methods: new Set(), files: new Set(), bare: true }
     if (method) { site.methods.add(method); site.bare = false }
     site.files.add(file)
     sites.set(route, site)
+  }
+  // Resolve the actual transport declaration, including renamed imports. The
+  // schema is the first argument of rest/restOrNull, before the relative path.
+  const transport = [...info.values()].find(entry => entry.module.name.endsWith('/packages/client/src/transport.ts'))
+  const fetchApi = transport?.functions.get('fetchApi')
+  const fetchCall = fetchApi && helpers.get(key(transport, fetchApi))?.call
+  const clientCall = (entry, call, bind = new Map()) => {
+    if (!ts.isIdentifier(call.expression)) return null
+    const found = lookup(entry.module.name, call.expression.text)
+    if (!found || found.entry !== transport) return null
+    const name = found.fn.name?.text
+    if (!['fetchApi', 'request', 'rest', 'restOrNull'].includes(name)) return null
+    const index = name.startsWith('rest') ? 1 : 0
+    const options = unwrap(call.arguments[index + 1])
+    const body = options && ts.isObjectLiteralExpression(options) && options.properties.some(property => property.name?.text === 'body')
+    const method = methodOf(call, bind) ?? (body ? 'POST' : 'GET')
+    const paths = pathsOf(call.arguments[index], entry.values, bind).map(path => {
+      // fetchApi's native RPC branch precedes the ordinary relative path.
+      // Read both from the fetch expression so a changed prefix or IPC path is visible.
+      if (!fetchCall) throw new Error('FRONTEND_CLIENT_FETCH_REQUIRED')
+      const choices = pathsOf(fetchCall.arguments[0], transport.values, new Map([[parameterNames(fetchApi)[0], path]]))
+      const endpoint = path === 'rpc' && entry.module.target === 'desktop' ? choices[0] : choices.at(-1)
+      if (!endpoint?.startsWith('/mikka/api/')) throw new Error('FRONTEND_CLIENT_API_PREFIX_REQUIRED')
+      return endpoint
+    })
+    return { paths, method }
   }
   const consumed = new Set()
   /** The literal a request names, through the constants it is read from, is that request's, not a bare GET. */
@@ -354,7 +358,10 @@ export function rendererRequests(modules) {
     const visit = node => {
       if (ts.isCallExpression(node) && !navigates(node)) {
         const url = node.arguments[0]
-        if (url && isRequest(entry, node)) {
+        const client = clientCall(entry, node)
+        if (client) {
+          for (const path of client.paths) record(path, client.method, file)
+        } else if (url && isRequest(entry, node) && node !== fetchCall) {
           const paths = pathsOf(url, entry.values).filter(path => path.includes('/api/'))
           for (const path of paths) record(path, methodOf(node) ?? 'GET', file)
           if (paths.length) consume(url, entry.values)
@@ -367,7 +374,7 @@ export function rendererRequests(modules) {
         // A helper that builds its URL from its parameters, called with literals.
         const found = ts.isIdentifier(node.expression) ? lookup(file, node.expression.text) : null
         const helper = found && helpers.get(key(found.entry, found.fn))
-        if (helper) {
+        if (helper && !client) {
           const names = parameterNames(helper.fn)
           const bind = new Map()
           names.forEach((name, index) => {
@@ -375,7 +382,12 @@ export function rendererRequests(modules) {
             if (name && argument && ts.isStringLiteralLike(argument)) bind.set(name, argument.text)
           })
           const marked = new Map([...bind.keys()].map(name => [name, '\u0001']))
-          const usesParameter = bind.size > 0 && pathsOf(helper.call.arguments[0], helper.entry.values, marked).some(path => path.includes('\u0001'))
+          const clientHelper = clientCall(helper.entry, helper.call, marked)
+          if (clientHelper?.paths.some(path => path.includes('\u0001'))) {
+            const bound = clientCall(helper.entry, helper.call, bind)
+            for (const path of bound.paths) record(path, bound.method, file)
+          }
+          const usesParameter = !clientHelper && bind.size > 0 && pathsOf(helper.call.arguments[0], helper.entry.values, marked).some(path => path.includes('\u0001'))
           if (usesParameter) {
             for (const path of pathsOf(helper.call.arguments[0], helper.entry.values, bind)) {
               if (path.includes('/api/')) record(path, methodOf(helper.call, bind) ?? methodOf(node) ?? 'GET', file)

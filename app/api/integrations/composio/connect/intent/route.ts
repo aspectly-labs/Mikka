@@ -10,8 +10,7 @@ import { composioLoopback, createComposioConnectIntent } from '@/lib/composio-co
 import { listComposioPages } from '@/lib/composio-pagination'
 import { assertCatalogToolkit, composioToolkitLister, composioToolkitRetriever } from '@/lib/plugins/catalog'
 import { PluginError } from '@/lib/plugins/contracts'
-import { noteLogUser, withRequestLog } from '@/lib/request-log'
-import { freshSessionRoute } from '@/lib/fresh-session'
+import { noteLogUser } from '@/lib/request-log'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 /**
@@ -61,13 +60,13 @@ async function handlePOST(request: Request) {
 }
 
 // A credential flow: the session is read from the database, not the cookie cache.
-const unguardedPOST = freshSessionRoute(withRequestLog('/api/integrations/composio/connect/intent', handlePOST))
 export const POST = defineRoute(
   {
+    route: '/api/integrations/composio/connect/intent',
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
   },
-  ({ request }) => unguardedPOST(request),
+  ({ request }) => handlePOST(request),
 )

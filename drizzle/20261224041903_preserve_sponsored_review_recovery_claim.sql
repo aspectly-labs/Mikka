@@ -1,5 +1,16 @@
 -- target: MIKKA_DATABASE_URL
 
+-- An obsolete guest lease still needs to be revoked. Only its own machine
+-- may be woken or paused by that revocation or its eventual stop receipt.
+CREATE OR REPLACE FUNCTION mikka_review_owns_machine(m thread_machines, s coding_review_sessions)
+RETURNS boolean LANGUAGE sql IMMUTABLE AS $$
+  SELECT m."runId"=s."runId" AND m."ownerId"=s."ownerId" AND m."workspaceId"=s."workspaceId"
+    AND m."sandboxId"=s."sandboxId" AND m.epoch=s."machineEpoch" AND m."operationId"=s."machineOperationId"
+    AND m."issueId"=s."taskId" AND m."deviceId"=s."deviceId" AND m."repoId"=s."repoId"
+    AND CASE WHEN s.provider='cloudflare' THEN m."snapshotId"='cloudflare-task-v1' AND m.state IN ('running','paused')
+      ELSE m."snapshotId" IS DISTINCT FROM 'cloudflare-task-v1' END
+$$;
+
 CREATE OR REPLACE FUNCTION mikka_fence_coding_review() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE
   source jsonb;
@@ -54,18 +65,10 @@ BEGIN
         WHEN 'repo' THEN s."repoId"=target::uuid
         WHEN 'deviceToken' THEN s."deviceTokenId"=target::uuid
         ELSE false END
-      RETURNING s.*
+      RETURNING s."runId", s AS lease
   )
-  -- Match the direct APP revoke: retire old leases, but do not reset an
-  -- unrelated placement's recovery claim. This update cannot re-enter the
-  -- machine identity trigger.
   UPDATE thread_machines m SET "lifecycleAt"=clock_timestamp(),lifecycle=m.lifecycle-'reconcileId'-'reconcileUntil'
-  WHERE EXISTS (SELECT 1 FROM fenced s WHERE s."runId"=m."runId"
-    AND ((s.provider='e2b' AND m."snapshotId" IS DISTINCT FROM 'cloudflare-task-v1')
-      OR (s.provider='cloudflare' AND m."snapshotId"='cloudflare-task-v1' AND m.state IN ('running','paused')
-        AND m."ownerId"=s."ownerId" AND m."workspaceId"=s."workspaceId" AND m."sandboxId"=s."sandboxId"
-        AND m.epoch=s."machineEpoch" AND m."operationId"=s."machineOperationId"
-        AND m."issueId"=s."taskId" AND m."deviceId"=s."deviceId" AND m."repoId"=s."repoId")));
+    FROM fenced f WHERE m."runId"=f."runId" AND mikka_review_owns_machine(m, f.lease);
   RETURN CASE WHEN TG_OP='DELETE' THEN OLD ELSE NEW END;
 END;
 $$;

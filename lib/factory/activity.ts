@@ -1,23 +1,13 @@
 import { taskFactoryEvents } from '../task-factory-events'
-import type { Pool, PoolClient } from 'pg'
-import { actingContext } from '../activity-actor'
+import type { PoolClient } from 'pg'
 import { readFactoryComputerSessions } from '../cloud-computer/thread-machine-sessions'
-import { withDatabaseClient } from '../db/request-scope'
-import { tokenWorkspace } from '../tokens/principal'
-import { runsOutsideToken } from '../tokens/scope'
 import { projectFactoryAttempts, type FactoryAttemptViewSource, type FactoryAttemptTransitionSource } from './attempt-view'
 import { readFactoryTaskMedia } from './task-media'
 import { readFactoryActivityDocuments } from './activity-artifacts'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
-import { maskFactoryNote } from './note-mask'
 import { readFactoryFlow, type FactoryNeedsYou } from './public-flow'
-import type { createFactoryStore, FactoryTask } from './store'
-
-type Instant = Date | string | null
-const iso = (value: Instant | undefined) => value == null ? null : new Date(value).toISOString()
-const text = (value: string | null, limit = 200) => value == null ? null : maskFactoryNote(value).slice(0, limit)
-const githubPullRequest = (value: unknown): string | null => typeof value === 'string'
-  && /^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/.test(value) ? value : null
+import type { FactoryTask } from './store'
+import { factoryTaskReader, githubPullRequest, factoryRunVisibility, iso, text, type Instant } from './task-view'
 
 interface AttemptRow extends FactoryAttemptViewSource {
   /** Original binding stays private; a failed run join is not an unbound control stage. */
@@ -31,7 +21,7 @@ interface TransitionRow extends FactoryAttemptTransitionSource {
   id: string; createdAt: Instant; stage: FactoryTask['stage'] | null; status: FactoryTask['status'] | null
   revision: number | null; taskId: string | null; receiptCandidateId: string | null
 }
-export interface FactoryActivityWait {
+interface FactoryActivityWait {
   id: string; kind: FactoryNeedsYou['kind']; attemptId: string | null; runId: string | null
   startedAt: string; endedAt: string | null; durationMs: number
 }
@@ -97,37 +87,26 @@ async function questionWaits(tx: PoolClient, task: FactoryTask, endedAt: string 
 
 /** All three right-hand tabs share one authorized, repeatable-read snapshot.
  * No model, provider, transcript, secret, or object-store access occurs here. */
-export async function readFactoryActivity(pool: Pool, store: Pick<ReturnType<typeof createFactoryStore>, 'readTask'>, userId: string, taskId: string) {
-  const tx = await pool.connect()
-  try {
-    // The canonical authorization takes shared locks to fence revocation.
-    // Keep those locks even though this projection itself issues no writes.
-    await tx.query('BEGIN ISOLATION LEVEL REPEATABLE READ')
-    const task = await store.readTask(tx, userId, taskId)
-    const result = await withDatabaseClient(tx, () => projectFactoryActivity(tx, task))
-    await tx.query('COMMIT')
-    return result
-  } catch (error) { await tx.query('ROLLBACK'); throw error }
-  finally { tx.release() }
-}
+export const readFactoryActivity = factoryTaskReader(projectFactoryActivity)
 
 /** Caller has already applied the canonical owner/Bot/source/issue boundary. */
-export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
+async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   const flow = await readFactoryFlow(tx, task)
-  const { rows: [times] } = await tx.query<{ createdAt: Instant; observedAt: Instant; mergedAt: Instant; acceptedAt: Instant; cancelledAt: Instant }>(
+  const { rows: [times] } = await tx.query<{ createdAt: Instant; observedAt: Instant; mergedAt: Instant; acceptedAt: Instant; answeredAt: Instant; cancelledAt: Instant }>(
     `SELECT t."createdAt",transaction_timestamp() AS "observedAt",
       (SELECT min(m."finishedAt") FROM factory_merges m JOIN factory_candidates c ON c.id=m."candidateId" AND c."taskId"=m."taskId"
        WHERE m."taskId"=t.id AND m."candidateId"=t."candidateId" AND m."userId"=t."userId" AND m.status='merged' AND c.kind='repository') AS "mergedAt",
       (SELECT min(a."createdAt") FROM factory_deliverable_acceptances a JOIN factory_candidates c ON c.id=a."candidateId" AND c."taskId"=a."taskId"
        WHERE a."taskId"=t.id AND a."candidateId"=t."candidateId" AND a."userId"=t."userId" AND c.kind IN ('report','deliverable')) AS "acceptedAt",
+      (SELECT max(a."finishedAt") FROM factory_attempts a WHERE a."taskId"=t.id AND a.stage='execute' AND a.status='passed') AS "answeredAt",
       (SELECT min(e."createdAt") FROM factory_events e WHERE e."taskId"=t.id
        AND e.request->'change'->>'action' IN ('cancel','revoke') AND e.result->'task'->>'id'=t.id::text
        AND e.result->'task'->>'status' IN ('cancelled','revoked')) AS "cancelledAt"
      FROM factory_tasks t WHERE t.id=$1 AND t."userId"=$2`, [task.id, task.userId])
   const endedAtSource = flow.stage === 'cancelled' ? 'cancelled' : flow.completion === 'accepted' ? 'accepted'
-    : flow.completion === 'merged' ? 'merged' : null
+    : flow.completion === 'answered' ? 'answered' : flow.completion === 'merged' ? 'merged' : null
   const endedAt = iso(endedAtSource === 'cancelled' ? times.cancelledAt : endedAtSource === 'accepted' ? times.acceptedAt
-    : endedAtSource === 'merged' ? times.mergedAt : null)
+    : endedAtSource === 'answered' ? times.answeredAt : endedAtSource === 'merged' ? times.mergedAt : null)
   const observedAt = iso(times.observedAt)!
   const { rows: allAttempts } = await tx.query<AttemptRow>(`SELECT a.id,a.stage,a.position,a.status,a."candidateId",a."createdAt",a."finishedAt",a.reason,
       a."runId" AS "boundRunId",r.id AS "runId",left(r.report->>'summary',4000) AS summary,left(a.output->'completion'->>'summary',4000) AS "completionSummary",
@@ -141,13 +120,7 @@ export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) 
     LEFT JOIN agents agent ON agent.id=r."agentId" AND agent."userId"=$2
     LEFT JOIN devices device ON device.id=r."deviceId" AND device."ownerId"=$2
     WHERE a."taskId"=$1 ORDER BY a.position,a.id`, [task.id, task.userId, task.issueId, task.sourceEventId])
-  const actor = actingContext.getStore()
-  const scopedWorkspace = actor?.userId === task.userId ? actor.tokenWorkspaceId : undefined
-  const hiddenRuns = scopedWorkspace ? await runsOutsideToken({ id: task.userId, [tokenWorkspace]: scopedWorkspace },
-    allAttempts.flatMap(attempt => attempt.boundRunId ? [attempt.boundRunId] : [])) : new Set<string>()
-  // A historical attempt may name another owner's/task's run. Its original
-  // binding must stay hidden even though the authorized LEFT JOIN returned NULL.
-  for (const attempt of allAttempts) if (attempt.boundRunId && !attempt.runId) hiddenRuns.add(attempt.boundRunId)
+  const { hiddenRuns, scopedWorkspace } = await factoryRunVisibility(task.userId, allAttempts)
   const hiddenAttempts = new Set(allAttempts.filter(attempt => attempt.boundRunId && hiddenRuns.has(attempt.boundRunId)).map(attempt => attempt.id))
   const attempts = allAttempts.filter(attempt => !hiddenAttempts.has(attempt.id))
   const { rows: events } = await tx.query<TransitionRow>(`SELECT e."eventId" AS id,e."createdAt",e.request->'change'->>'action' AS action,
@@ -241,6 +214,6 @@ export async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) 
   }
 }
 
-export type FactoryActivitySnapshot = Awaited<ReturnType<typeof readFactoryActivity>>
+type FactoryActivitySnapshot = Awaited<ReturnType<typeof readFactoryActivity>>
 /** HTTP response: the route adds the authorized live subscription scope. */
 export type FactoryActivityView = FactoryActivitySnapshot & { liveWorkspaceId: string | null }

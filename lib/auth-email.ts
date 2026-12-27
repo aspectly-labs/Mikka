@@ -9,17 +9,17 @@ import { toMikkaErrorContract } from './primitives/error-contract'
 import { LOCALHOST_HOSTNAME, LOOPBACK_IPV4 } from '@mikka/protocol/host-constants'
 import { readEnv, runtimeEnv } from './env/server'
 
-export const AUTH_EMAIL_TTL_SECONDS = 15 * 60
+const AUTH_EMAIL_TTL_SECONDS = 15 * 60
 const EMAIL_OTP_TTL_SECONDS = 5 * 60
 /** Per-address limits that span codes and IP addresses, stored as verification rows (durable, shared by every
  * server). Better Auth's allowedAttempts resets with each new code; these do not. Past the failure budget an
  * address cannot redeem codes until the window ends and must use the emailed link (or request a reset link). */
-export const OTP_LIMITS = {
+const OTP_LIMITS = {
   failuresPerHour: 10, failuresPerDay: 20,
   issuesPerHour: 5, issuesPerDay: 10,
 } as const
 /** Every code request and code redemption answers no sooner than this, whatever the address or outcome. */
-export const AUTH_EMAIL_RESPONSE_FLOOR_MS = 500
+const AUTH_EMAIL_RESPONSE_FLOOR_MS = 500
 const HOUR_MS = 60 * 60_000
 const DAY_MS = 24 * HOUR_MS
 export const AUTH_EMAIL_FROM = mailFrom()

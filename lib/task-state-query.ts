@@ -24,7 +24,7 @@ export const runDeviceOffline = sql<boolean>`${run.status}='queued' and exists (
   and (d.enabled=false or not ${sql.raw(deviceSessionOpenSql('d'))}))`
 
 /** Retired: presence is the session columns, read by runDeviceOffline itself. */
-export const runOfflineDevice = sql<{ id: string; lastSeenAt: string | null } | null>`null::jsonb`
+const runOfflineDevice = sql<{ id: string; lastSeenAt: string | null } | null>`null::jsonb`
 
 /** The same bounded facts back mobile, detail and canonical batch state. */
 export const taskStateRunColumns = {
