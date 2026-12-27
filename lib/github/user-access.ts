@@ -4,7 +4,7 @@ import { auth } from '@/lib/auth'
 import { githubConnectionToken } from './connection'
 import { readGitHubAppConfig } from './app-config'
 
-export { GitHubAccessError, type GitHubAccessCode } from './user-access-error'
+export { GitHubAccessError } from './user-access-error'
 import { GitHubAccessError } from './user-access-error'
 import { noteGitHubRequest } from '@/lib/dispatch-timing'
 import { remainingRequestBudget, type RequestBudget } from '../request-budget'
