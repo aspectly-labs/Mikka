@@ -6,7 +6,7 @@ import { Pool } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { applyDriveWrite, DriveError, readDriveHistory, readDriveVersion, restoreDriveVersion, type DriveActor } from './store'
 import { createDriveVolume, listDriveVolumes, readDriveVolume } from './volumes'
-import { manifestDigest, type DriveChange, type DriveManifestEntry } from './contract'
+import { manifestCanonicalText, type DriveChange, type DriveManifestEntry } from './contract'
 
 /**
  * The Drive CAS against a real PostgreSQL, in a schema of its own.
@@ -123,7 +123,7 @@ test('Drive CAS on PG17: conflicts refuse with zero side effects, replays land o
 
   // The head digest equals the digest of the entries the tree really holds.
   const entries = afterRace.entries as DriveManifestEntry[]
-  assert.equal(afterRace.volume[0].headDigest, manifestDigest(entries, sha256))
+  assert.equal(afterRace.volume[0].headDigest, sha256(manifestCanonicalText(entries)))
   assert.equal(afterRace.volume[0].entryCount, 2)
 
   // A restore brings an earlier version back as a NEW version: history grows,

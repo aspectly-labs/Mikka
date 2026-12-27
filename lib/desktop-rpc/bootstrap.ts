@@ -34,10 +34,7 @@ export async function desktopBootstrap(workspaceId?: string): Promise<DesktopBoo
   if (!session) throw new ActionFailureError('authRequired')
   const [config, onboarding, scopes] = await Promise.all([
     desktopConfig(session.user.id),
-    onboardingDone(session.user.id).then(done => !done).catch(
-      // boundary-fallback: optional onboarding status lookup must not block desktop shell bootstrap
-      () => false,
-    ),
+    onboardingDone(session.user.id).then(done => !done),
     authorizedBootstrapScopes({ id: session.user.id, [enterprisePrincipal]: { kind: 'session', sessionId: session.session.id } }, workspaceId),
   ])
   let computer: 'none' | 'ask' = 'none'

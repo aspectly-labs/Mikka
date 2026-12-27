@@ -90,11 +90,41 @@ test('a late preparation is closed before connection and cannot replace the next
   assert.deepEqual(calls.at(-1), ['close', next.id])
 })
 
-test('no local ticket leaves the workspace unavailable and opens no socket', { skip: needsOfficialUi }, async t => {
-  const { calls, start, status, listeners } = await fixture(t, () => null)
+test('no local ticket leaves the workspace unavailable without refreshing or opening a socket', { skip: needsOfficialUi }, async t => {
+  const { calls, start, status, refresh, listeners } = await fixture(t, () => null)
   start(workspace)
   await setImmediate()
   assert.deepEqual(status, ['connecting', 'unavailable'])
+  assert.equal(refresh.mock.callCount(), 0)
   assert.deepEqual(calls, [['prepare', workspace]])
+  assert.equal(listeners.size, 0)
+})
+
+test('401/403 revocation marks unavailable and triggers refresh([]) without opening a socket', { skip: needsOfficialUi }, async t => {
+  let code = 401
+  const { calls, start, status, refresh, listeners } = await fixture(t, () => ({ status: code }))
+  for (code of [401, 403]) {
+    const stop = start(workspace)
+    await setImmediate()
+    stop()
+  }
+  assert.deepEqual(status, ['connecting', 'unavailable', 'connecting', 'unavailable'])
+  assert.deepEqual(refresh.mock.calls.map(c => c.arguments), [[[]], [[]]])
+  assert.deepEqual(calls, [['prepare', workspace], ['prepare', workspace]])
+  assert.equal(listeners.size, 0)
+})
+
+test('transient prepare failure enters offline and retries with backoff', { skip: needsOfficialUi }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, start, status, refresh, listeners } = await fixture(t, async () => { throw new Error('desktop_request_failed') })
+  const stop = start(workspace)
+  await setImmediate()
+  assert.deepEqual(status, ['connecting', 'offline'])
+  assert.equal(refresh.mock.callCount(), 0)
+  t.mock.timers.tick(1_000)
+  await setImmediate()
+  stop()
+  assert.deepEqual(calls, [['prepare', workspace], ['prepare', workspace]])
+  assert.deepEqual(status, ['connecting', 'offline', 'connecting', 'offline'])
   assert.equal(listeners.size, 0)
 })

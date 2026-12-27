@@ -183,7 +183,7 @@ export function claudeMailboxServer(mailbox: RunMailbox) {
 const SUBSCRIPTION_EXECUTION_ERROR = "Claude subscription execution failed"
 
 /** Claude Code's folder name for a project dir under `~/.claude/projects`. */
-export function claudeProjectDirName(cwd: string): string {
+function claudeProjectDirName(cwd: string): string {
   return cwd.replace(/[^a-zA-Z0-9]/g, "-")
 }
 
@@ -417,7 +417,7 @@ function toolResultText(content: unknown): { text: string; truncated: boolean } 
 }
 
 /** Normalize only failed SDK results, before their diagnostics become display strings. */
-export function captureClaudeRunFailure(error: unknown, context: RunFailureContext): RunFailure {
+function captureClaudeRunFailure(error: unknown, context: RunFailureContext): RunFailure {
   if (failureFrom(error) || !error || typeof error !== "object") return captureRunFailure(error, context)
   const value = error as Record<string, unknown>
   if (value.type !== "result" || value.is_error !== true) return captureRunFailure(error, context)

@@ -1,10 +1,9 @@
 import { parts, calls, turn, failure as eveFailure, type SessionView, type TurnOutcome } from 'eve/events'
 import type { sessions } from 'eve/server'
 import type { EveScope } from './scope'
-import { eveStreamId } from './stream-id'
 import { subscriptionRefusal } from '../subscription-refusal'
 
-export { eveStreamId }
+export const eveStreamId = (sessionId: string, turnId: string) => `eve:${sessionId}:${turnId}`
 
 const FAILURE_CODE = /^[a-zA-Z][a-zA-Z0-9_.:-]{0,127}(?: · ref [A-Za-z0-9_-]{1,128})?$/
 

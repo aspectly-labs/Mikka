@@ -69,7 +69,7 @@ export class StripeRequestError extends Error {
 }
 
 /** Form-encodes nested params the way Stripe expects (a[b]=c, a[0][b]=c). */
-export function stripeForm(params: Record<string, unknown>, prefix = ''): string[] {
+function stripeForm(params: Record<string, unknown>, prefix = ''): string[] {
   const pairs: string[] = []
   for (const [key, value] of Object.entries(params)) {
     if (value === undefined || value === null) continue
