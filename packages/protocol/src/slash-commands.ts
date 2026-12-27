@@ -537,68 +537,6 @@ export function mergeAvailableCommands(
   return result
 }
 
-export type CommandSectionKey = 'mikka' | 'harness' | 'skill' | 'mcp'
-
-export function commandSectionKey(source: AvailableCommandSource): CommandSectionKey {
-  if (source === 'mikka') return 'mikka'
-  if (source === 'skill') return 'skill'
-  if (source === 'mcp') return 'mcp'
-  return 'harness'
-}
-
-function scoreCommandMatch(cmd: AvailableCommand, needle: string): number {
-  if (!needle) return 1
-  const names = [cmd.name, ...(cmd._meta.aliases ?? [])].map(s => s.toLowerCase())
-  let best = 0
-  for (const n of names) {
-    if (n === needle) best = Math.max(best, 100)
-    else if (n.startsWith(needle)) best = Math.max(best, 80 - Math.min(20, n.length - needle.length))
-    else if (new RegExp(`(?:^|[-_:])${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}`).test(n)) {
-      best = Math.max(best, 55)
-    } else if (n.includes(needle)) {
-      best = Math.max(best, 35)
-    }
-  }
-  if (best === 0 && cmd.description.toLowerCase().includes(needle)) {
-    best = 15
-  }
-  return best
-}
-
-/**
- * Filter and rank commands by best match against a query (without leading `/`).
- */
-export function rankAvailableCommands(
-  commands: readonly AvailableCommand[],
-  query: string,
-): AvailableCommand[] {
-  const needle = normalizeCommandName(query).toLowerCase()
-  if (!needle) return [...commands]
-  return commands
-    .map((cmd, index) => ({ cmd, index, score: scoreCommandMatch(cmd, needle) }))
-    .filter(item => item.score > 0)
-    .sort((a, b) => b.score - a.score || a.index - b.index)
-    .map(item => item.cmd)
-}
-
-export const COMMAND_SECTION_ORDER: readonly CommandSectionKey[] = ['mikka', 'harness', 'skill', 'mcp']
-
-export function groupAvailableCommands(
-  commands: readonly AvailableCommand[],
-): { section: CommandSectionKey; commands: AvailableCommand[] }[] {
-  const buckets = new Map<CommandSectionKey, AvailableCommand[]>()
-  for (const cmd of commands) {
-    const key = commandSectionKey(cmd._meta.source)
-    const list = buckets.get(key)
-    if (list) list.push(cmd)
-    else buckets.set(key, [cmd])
-  }
-  return COMMAND_SECTION_ORDER.map(section => ({
-    section,
-    commands: buckets.get(section) ?? [],
-  })).filter(group => group.commands.length > 0)
-}
-
 // --- Bug 4: Per-harness skill mention resolution -----------------------------
 
 const SKILL_TOKEN_RE = /(^|[^A-Za-z0-9_\\])\$([a-z][a-z0-9-]{0,63})(?![A-Za-z0-9_-])/g
