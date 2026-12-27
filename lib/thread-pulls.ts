@@ -1,7 +1,13 @@
 import 'server-only'
 import { THREAD_PULL_PAGE_SIZE } from './thread-pull-limits'
-import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { withPoolTransaction } from './db/pool-transaction'
+import { armDueTimerSoon } from './due-timer'
+import { GitHubAccessError } from './github/user-access-error'
+import { publishedThreadPull } from './tenant-data/thread-bindings'
+import { threadChanged } from './live/panels'
+import { threadPullMergeInput, type ThreadPullMergeInput, type PullMergeResult } from './pull-directory-mutations'
+import { withRunWorkspace } from './run-completion'
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
 
 /** A pull request a thread published (run_publications.pullRequest receipt),
@@ -43,7 +49,7 @@ function repoNumber(url: string): { repo: string; number: number } | null {
 }
 
 /** Pull requests published by any run of a thread's chain, newest chain run
- * first, with the armed merge intent joined on (runId, repo, number). */
+ * first, with one merge choice per pull across all turns. */
 export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: string, runIds: readonly string[]): Promise<ThreadPullRef[]> {
   if (!runIds.length) return []
   const { rows } = await database.query<{
@@ -52,9 +58,13 @@ export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: st
   }>(
     `SELECT p."runId",p."issueId",p."pullRequest",i.state AS "intentState"
      FROM run_publications p
-     LEFT JOIN thread_pull_merge_intents i ON i."runId"=p."runId" AND i.repo=(regexp_match(p."pullRequest"->>'url','^https://github\\.com/([^/]+/[^/]+)/pull/[0-9]+'))[1]
-       AND i.number=(regexp_match(p."pullRequest"->>'url','/pull/([0-9]+)'))[1]::integer AND i."ownerId"=$2
-     WHERE p."runId"=ANY($1::uuid[]) AND p."userId"=$2 AND p."pullRequest"->>'url' IS NOT NULL
+     LEFT JOIN LATERAL (
+       SELECT state FROM thread_pull_merge_intents i
+       WHERE i."runId"=ANY($1::uuid[]) AND i."ownerId"=$2
+         AND lower(rtrim(p."pullRequest"->>'url','/'))=lower('https://github.com/'||i.repo||'/pull/'||i.number)
+       ORDER BY (state='armed') DESC,"updatedAt" DESC LIMIT 1
+     ) i ON true
+     WHERE p."runId"=ANY($1::uuid[]) AND p."userId"=$2 AND p.status='published' AND p."pullRequest"->>'url' IS NOT NULL
      ORDER BY p."updatedAt" DESC,p."runId" LIMIT $3`,
     [[...runIds], ownerId, THREAD_PULL_PAGE_SIZE])
   const pulls: ThreadPullRef[] = []
@@ -75,77 +85,81 @@ export async function listThreadPulls(database: Pick<Pool, 'query'>, ownerId: st
   return pulls
 }
 
-/** Arm or clear the intent for one pull the thread published. The pull must
- * be a publication receipt of this chain — an intent can never be planted on
- * a pull the thread did not produce. */
-export async function setThreadPullMergeIntent(database: Pick<Pool, 'query'>,
-  ownerId: string, workspaceId: string | null, taskId: string | null, runId: string,
-  input: { repo: string; number: number; headSha: string; enabled: boolean; confirmFailedChecks?: boolean }): Promise<ThreadPullRef['mergeIntentState']> {
-  const { rows: [pub] } = await database.query(
-    `SELECT 1 FROM run_publications WHERE "runId"=$1 AND "userId"=$2
-       AND "pullRequest"->>'url'=$3`, [runId, ownerId, `https://github.com/${input.repo}/pull/${input.number}`])
-  if (!pub) return null
-  if (input.enabled) {
-    await database.query(
-      `INSERT INTO thread_pull_merge_intents (id,"ownerId","workspaceId","taskId","runId",repo,number,"headSha","confirmFailedChecks",state,"failCode","mergeCommitSha")
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'armed',NULL,NULL)
-       ON CONFLICT ("runId",repo,number) DO UPDATE SET "headSha"=$8,"confirmFailedChecks"=$9,state='armed',"failCode"=NULL,"mergeCommitSha"=NULL,"updatedAt"=now()`,
-      [randomUUID(), ownerId, workspaceId ?? '00000000-0000-0000-0000-000000000000', taskId, runId, input.repo, input.number, input.headSha, !!input.confirmFailedChecks])
-    return 'armed'
-  }
-  await database.query(
-    `UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
-      WHERE "runId"=$1 AND "ownerId"=$2 AND repo=$3 AND number=$4 AND state='armed'`,
-    [runId, ownerId, input.repo, input.number])
-  return 'cancelled'
+type Target = { repo: string; number: number }
+type Intent = Target & { id: string; ownerId: string; workspaceId: string; runId: string; taskId: string; headSha: string }
+type Saved = { id: string; runId: string; state: 'armed' | 'cancelled' }
+
+export async function setThreadPullMergeIntent(database: Pool, ownerId: string, workspaceId: string | null,
+  runIds: readonly string[], input: ThreadPullMergeInput) {
+  if (!workspaceId || !runIds.length || !threadPullMergeInput.safeParse(input).success) return null
+  const saved = await withPoolTransaction(database, async client => {
+    const pub = await publishedThreadPull(client, {
+      ownerId, workspaceId, runIds, repo: input.repo, number: input.number, headSha: input.enabled ? input.headSha : null,
+    })
+    if (!pub) return null
+    const { rows } = await client.query<Saved>(`UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
+      WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "runId"=ANY($3::uuid[]) AND lower(repo)=lower($4)
+        AND number=$5 AND state='armed' RETURNING id,"runId",state`,
+    [ownerId, workspaceId, runIds, input.repo, input.number])
+    if (!input.enabled) return rows[0] ?? null
+    // Each arm gets a new identity, even when the same SHA is re-armed.
+    const armed = await client.query<Saved>(`INSERT INTO thread_pull_merge_intents
+      (id,"ownerId","workspaceId","taskId","runId",repo,number,"headSha")
+      VALUES (gen_random_uuid(),$1,$2,$3,$4,lower($5),$6,$7)
+      ON CONFLICT ("runId",repo,number) DO UPDATE SET id=excluded.id,"headSha"=excluded."headSha",
+        "taskId"=excluded."taskId","confirmFailedChecks"=false,state='armed',"failCode"=NULL,"mergeCommitSha"=NULL,"updatedAt"=now()
+      WHERE thread_pull_merge_intents."ownerId"=excluded."ownerId" AND thread_pull_merge_intents."workspaceId"=excluded."workspaceId"
+      RETURNING id,"runId",state`, [ownerId, workspaceId, pub.issueId, pub.runId, input.repo, input.number, input.headSha])
+    return armed.rows[0] ?? null
+  })
+  if (saved?.state === 'armed') armDueTimerSoon('run-recovery')
+  if (saved) await threadChanged(database, saved.runId)
+  return saved
 }
 
-/** Try every armed intent on these runs once. Still-blocked pulls stay armed;
- * merged pulls record their commit; terminal refusals close the intent. The
- * merge runs as the person with their own GitHub token — same gate as the
- * pull directory's merge endpoint. */
-export async function drainThreadPullMergeIntents(database: Pick<Pool, 'query'>,
-  ownerId: string, runIds: readonly string[], budget = { deadline: Date.now() + 50_000 }): Promise<ThreadPullMergeResult[]> {
+async function attempt(database: Pool, intent: Intent, deadline: number): Promise<ThreadPullMergeResult | null> {
+  const { ownerId, workspaceId, repo, number, headSha } = intent
+  const receipt = await withRunWorkspace(ownerId, workspaceId, () => publishedThreadPull(database, intent))
+  if (!receipt) return null
+  const moved: PullMergeResult = { kind: 'refused', code: 'githubMergeHeadMoved' }
+  const settle = (submit: () => Promise<PullMergeResult>) => withRunWorkspace(ownerId, workspaceId, () =>
+    withPoolTransaction(database, async client => {
+      const current = await publishedThreadPull(client, { ...intent, lock: true })
+      if (!current) return null
+      // Hold the intent and receipt through the SHA-bound write and settlement.
+      const result = current.headSha === headSha ? await submit() : moved
+      const merged = result.kind === 'merged'
+      const failed = result.kind === 'refused' && TERMINAL_REFUSALS.has(result.code)
+      if (merged || failed) await client.query(`UPDATE thread_pull_merge_intents
+        SET state=$2,"mergeCommitSha"=$3,"failCode"=$4,"updatedAt"=now() WHERE id=$1 AND state='armed'`,
+      [intent.id, merged ? 'merged' : 'failed', merged ? result.mergeCommitSha : null, failed ? result.code : null])
+      return result
+    }))
+  const result = receipt.headSha !== headSha ? await settle(async () => moved)
+    : await mergePullRequest(ownerId, { repo, number, expectedHeadSha: headSha }, pullMergeDependencies({ deadline }), settle)
+  if (!result) return null
+  const code = result.kind === 'merged' ? result.mergeCommitSha : result.kind === 'refused' ? result.code : null
+  const outcome = result.kind === 'merged' ? 'merged' : code && TERMINAL_REFUSALS.has(code) ? 'failed' : 'armed'
+  if (outcome !== 'armed') await threadChanged(database, intent.runId)
+  return { repo, number, outcome, code }
+}
+
+export async function drainThreadPullMergeIntents(database: Pool, ownerId: string, runIds: readonly string[],
+  id?: string, deadline = Date.now() + 50_000): Promise<ThreadPullMergeResult[]> {
   if (!runIds.length) return []
-  const { rows } = await database.query<{
-    id: string; runId: string; repo: string; number: number; headSha: string; confirmFailedChecks: boolean
-  }>(
-    `SELECT id,"runId",repo,number,"headSha","confirmFailedChecks" FROM thread_pull_merge_intents
-      WHERE "ownerId"=$1 AND "runId"=ANY($2::uuid[]) AND state='armed' ORDER BY "createdAt"`,
-    [ownerId, [...runIds]])
-  const deps = pullMergeDependencies(budget)
+  const { rows } = await database.query<Intent>(
+    `SELECT id,"ownerId","workspaceId","taskId","runId",repo,number,"headSha" FROM thread_pull_merge_intents
+      WHERE "ownerId"=$1 AND "runId"=ANY($2::uuid[]) AND state='armed' AND ($3::uuid IS NULL OR id=$3)
+      ORDER BY "createdAt"`, [ownerId, runIds, id])
   const results: ThreadPullMergeResult[] = []
   for (const intent of rows) {
-    // A cancel can land between the SELECT and the merge: atomically confirm
-    // the intent is still armed before calling the provider.
-    const { rows: armed } = await database.query<{ id: string }>(
-      `UPDATE thread_pull_merge_intents SET "updatedAt"=now() WHERE id=$1 AND "ownerId"=$2 AND state='armed' RETURNING id`,
-      [intent.id, ownerId])
-    if (!armed.length) continue
-    // A provider error (expired token, network) blocks this intent only —
-    // it must not abort the drain or the read that invoked it.
-    let outcome
+    if (Date.now() >= deadline) break
     try {
-      outcome = await mergePullRequest(ownerId, {
-      repo: intent.repo, number: intent.number,
-      expectedHeadSha: intent.headSha, confirmFailedChecks: intent.confirmFailedChecks,
-    }, deps)
-    } catch {
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'armed', code: null })
-      continue
-    }
-    if (outcome.kind === 'merged') {
-      await database.query(
-        `UPDATE thread_pull_merge_intents SET state='merged',"mergeCommitSha"=$3,"updatedAt"=now() WHERE id=$1 AND "ownerId"=$2 AND state='armed'`,
-        [intent.id, ownerId, outcome.mergeCommitSha])
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'merged', code: outcome.mergeCommitSha })
-    } else if (outcome.kind === 'refused' && TERMINAL_REFUSALS.has(outcome.code)) {
-      await database.query(
-        `UPDATE thread_pull_merge_intents SET state='failed',"failCode"=$3,"updatedAt"=now() WHERE id=$1 AND "ownerId"=$2 AND state='armed'`,
-        [intent.id, ownerId, outcome.code])
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'failed', code: outcome.code })
-    } else {
-      results.push({ repo: intent.repo, number: intent.number, outcome: 'armed', code: outcome.kind === 'refused' ? outcome.code : null })
+      const result = await attempt(database, intent, deadline)
+      if (result) results.push(result)
+    } catch (error) {
+      if (!(error instanceof GitHubAccessError || error instanceof DOMException)) throw error
+      results.push({ repo: intent.repo, number: intent.number, outcome: 'armed', code: 'githubUnavailable' })
     }
   }
   return results
