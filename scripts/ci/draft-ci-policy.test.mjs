@@ -7,6 +7,7 @@ import yaml from 'js-yaml'
 const workflow = readFileSync(new URL('../../.github/workflows/ui-policy.yml', import.meta.url), 'utf8')
 const docs = readFileSync(new URL('../../docs/dev-workflow.md', import.meta.url), 'utf8')
 const guard = "(github.event_name != 'pull_request' || github.event.pull_request.draft != true || needs.changes.outputs.mergify_batch == 'true')"
+const mergeQueueGuard = "(github.event_name != 'pull_request' || needs.changes.outputs.mergify_batch == 'true' || (github.base_ref != 'main' && github.event.pull_request.draft != true))"
 function job(name) {
   const sections = workflow.split('\njobs:\n')[1].split(/\n(?=  [a-z][a-z0-9-]+:\n)/)
   const result = sections.find(section => section.startsWith('  ' + name + ':\n'))
@@ -20,10 +21,13 @@ test('draft and ready transitions are both observed', () => {
   assert.match(workflow, /push:\n    branches: \[main\]/)
 })
 
-test('selected PR jobs defer for draft PRs but retain candidate execution', () => {
-  for (const name of ['ui-policy-full', 'ui-policy-integrations', 'source-checks', 'daemon-checks']) {
+test('selected PR jobs defer for draft PRs and heavy duplicate lanes defer to the merge queue on PRs to main', () => {
+  const sourceChecks = job('source-checks')
+  assert.ok(sourceChecks.includes(guard), 'source-checks must exclude draft PRs while running on ready PRs')
+  assert.ok(sourceChecks.includes('needs: changes'), 'source-checks must preserve trusted source selection')
+  for (const name of ['ui-policy-full', 'ui-policy-integrations', 'daemon-checks', 'desktop-checks', 'analytics-checks', 'browser-tests-full']) {
     const source = job(name)
-    assert.ok(source.includes(guard), name + ' must exclude draft PRs')
+    assert.ok(source.includes(mergeQueueGuard), name + ' must exclude draft PRs and defer regular PRs targeting main to the merge queue')
     assert.ok(source.includes('needs: changes'), name + ' must preserve trusted source selection')
   }
 })
@@ -115,4 +119,88 @@ test('batch candidates reuse runtime compatibility once and preserve native merg
     assert.equal(evaluate(lane.if, { github: { event_name: event }, needs: { changes: { outputs: { mergify_batch } } } }), expected)
   }
   assert(parsed.jobs['ui-policy'].needs.includes('runtime-compatibility-checks'))
+})
+
+test('two-tier CI: ordinary ready PRs to main skip heavy duplicate lanes while Mergify batches, non-main PRs, pushes and dispatch retain full heavy lanes', () => {
+  const parsed = yaml.load(workflow)
+  const gateEnv = parsed.jobs['ui-policy'].steps.find(step => step.name === 'Require every selected CI job').env
+  const allOutputs = {
+    docs_only: 'false', core: 'true', integration: 'true', source: 'true',
+    daemon: 'true', desktop: 'true', analytics: 'true', db: 'true', reused_run: '',
+  }
+  const regularMainPr = {
+    github: { event_name: 'pull_request', base_ref: 'main', event: { pull_request: { draft: false } } },
+    needs: { changes: { result: 'success', outputs: { ...allOutputs, mergify_batch: 'false' } } },
+  }
+  assert.equal(evaluate(parsed.jobs['source-checks'].if, regularMainPr), true, 'regular PR runs source-checks')
+  assert.equal(evaluate(parsed.jobs['frontend-screenshots'].if, regularMainPr), true, 'regular PR runs frontend-screenshots')
+  for (const name of [
+    'ui-policy-full', 'ui-policy-integrations', 'daemon-checks', 'desktop-checks',
+    'analytics-checks', 'workspace-governance-checks', 'browser-tests-full', 'candidate-checks', 'runtime-compatibility-checks',
+  ]) {
+    assert.equal(evaluate(parsed.jobs[name].if, regularMainPr), false, `regular PR to main skips ${name}`)
+  }
+  assert.equal(evaluate(gateEnv.EXPECT_SOURCE, regularMainPr), 'true')
+  assert.equal(evaluate(gateEnv.EXPECT_SCREENSHOTS, regularMainPr), true)
+  for (const key of ['EXPECT_CORE', 'EXPECT_INTEGRATION', 'EXPECT_DAEMON', 'EXPECT_DESKTOP', 'EXPECT_ANALYTICS', 'EXPECT_GOVERNANCE', 'EXPECT_CANDIDATE', 'EXPECT_RUNTIME']) {
+    assert.equal(evaluate(gateEnv[key], regularMainPr), false, `regular PR gate ${key}`)
+  }
+
+  const mergifyBatchPr = {
+    github: { event_name: 'pull_request', base_ref: 'main', event: { pull_request: { draft: true } } },
+    needs: { changes: { result: 'success', outputs: { ...allOutputs, mergify_batch: 'true' } } },
+  }
+  for (const name of [
+    'source-checks', 'ui-policy-full', 'ui-policy-integrations', 'daemon-checks', 'desktop-checks',
+    'analytics-checks', 'workspace-governance-checks', 'browser-tests-full', 'candidate-checks', 'runtime-compatibility-checks',
+  ]) {
+    assert.equal(evaluate(parsed.jobs[name].if, mergifyBatchPr), true, `Mergify batch runs ${name}`)
+  }
+  for (const key of ['EXPECT_CORE', 'EXPECT_INTEGRATION', 'EXPECT_DAEMON', 'EXPECT_DESKTOP', 'EXPECT_ANALYTICS', 'EXPECT_GOVERNANCE', 'EXPECT_CANDIDATE', 'EXPECT_RUNTIME']) {
+    assert.equal(evaluate(gateEnv[key], mergifyBatchPr), true, `Mergify batch gate ${key}`)
+  }
+
+  const nonMainPr = {
+    github: { event_name: 'pull_request', base_ref: 'dev', event: { pull_request: { draft: false } } },
+    needs: { changes: { result: 'success', outputs: { ...allOutputs, mergify_batch: 'false' } } },
+  }
+  for (const name of ['source-checks', 'ui-policy-full', 'ui-policy-integrations', 'daemon-checks', 'desktop-checks', 'analytics-checks', 'workspace-governance-checks', 'browser-tests-full']) {
+    assert.equal(evaluate(parsed.jobs[name].if, nonMainPr), true, `non-main PR runs ${name}`)
+  }
+
+  for (const event_name of ['push', 'workflow_dispatch']) {
+    const ctx = {
+      github: { event_name, base_ref: '', event: {} },
+      needs: { changes: { result: 'success', outputs: { ...allOutputs, mergify_batch: 'false' } } },
+    }
+    for (const name of ['source-checks', 'ui-policy-full', 'ui-policy-integrations', 'daemon-checks', 'browser-tests-full']) {
+      assert.equal(evaluate(parsed.jobs[name].if, ctx), true, `${event_name} runs ${name}`)
+    }
+    if (event_name === 'workflow_dispatch') {
+      for (const name of ['desktop-checks', 'analytics-checks']) {
+        assert.equal(evaluate(parsed.jobs[name].if, ctx), true, `workflow_dispatch runs ${name}`)
+      }
+    }
+  }
+})
+
+test('Mergify queue uses 1 active batch, 3 min coalescing window, light queue_conditions and full strict merge_conditions', () => {
+  const mergify = yaml.load(readFileSync(new URL('../../.mergify.yml', import.meta.url), 'utf8'))
+  assert.equal(mergify.merge_queue?.max_parallel_checks, 1)
+  const rule = mergify.queue_rules?.find(entry => entry.name === 'default')
+  assert.ok(rule, 'default queue rule must exist')
+  assert.equal(rule.merge_method, 'merge')
+  assert.deepEqual(rule.batch_size, { min: 1, max: 8 })
+  assert.equal(rule.batch_max_wait_time, '3 min')
+  assert.deepEqual(rule.queue_conditions, [
+    'base = main',
+    '-draft',
+    'check-success = @github-actions/UI policy (strict)',
+  ])
+  assert.deepEqual(rule.merge_conditions, [
+    'check-success = @github-actions/UI policy (strict)',
+    'check-success = @github-actions/Production build and browser interactions',
+    'check-success = @github-actions/Browser tests (before merge)',
+    'check-success = @github-actions/CI OK',
+  ])
 })
