@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { count, dbUrl, seedAgent, seedBot, seedIssue, seedProject, seedRun, seedTeam, seedTeamIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { count, dbUrl, seedAgent, seedBot, seedIssue, seedProject, seedRun, seedTeam, seedTeamIssue, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 
 test('workspace settings backend', { skip: !dbUrl }, async t => {
   const { Pool } = await import('pg')
@@ -12,7 +12,6 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const { WorkspaceError } = await import('../lib/workspace-access')
   const general = await import('../lib/workspace-admin/general')
-  const members = await import('../lib/workspace-admin/members')
   const teamAdmin = await import('../lib/workspace-admin/teams')
   const botAdmin = await import('../lib/workspace-admin/bots')
   const { pool: appPool } = await import('../lib/db')
@@ -414,10 +413,14 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     assert.equal(await count(pool, 'workspace_deletions WHERE id=$1', [workspace.id]), 1)
   })
 
-  await t.test('removeMember: guards, immediate access loss, bot transfer', async () => {
+  await t.test('suspension revokes access and transfers bots only within the selected workspace', async () => {
     const admin = await seedUser(pool, 'admin'), leaving = await seedUser(pool, 'leaving'), heir = await seedUser(pool, 'heir')
-    const ws = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }, { userId: leaving, role: 'member' }, { userId: heir, role: 'member' }])
-    const elsewhere = await seedWorkspace(pool, leaving, [{ userId: leaving, role: 'admin' }])
+    const inactive = await seedUser(pool, 'inactive')
+    const ws = await seedWorkspace(pool, admin, [
+      { userId: admin, role: 'admin' }, { userId: leaving, role: 'member' },
+      { userId: heir, role: 'member' }, { userId: inactive, role: 'member', status: 'suspended' },
+    ])
+    const elsewhere = await seedWorkspace(pool, leaving, [{ userId: leaving, role: 'admin' }, { userId: inactive, role: 'member' }])
     const team = await seedTeam(pool, ws.id, admin)
     await pool.query('insert into mikka_team_members ("teamId","userId") values ($1,$2)', [team.id, leaving])
     const bot = await seedBot(pool, ws.id, leaving, 'Helper')
@@ -427,44 +430,74 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     await pool.query(`insert into agent_kit_versions (id,owner_id,bot_key,version,definition,digest,source,request_key) values ($1,$2,$3,1,'{}',$4,'user','r1')`, [versionId, leaving, bot, 'a'.repeat(64)])
     await pool.query('update agent_kit_heads set active_version=$1 where owner_id=$2 and bot_key=$3', [versionId, leaving, bot])
 
-    await rejects(members.removeMember(admin, ws.id, admin), 'workspaceCannotRemoveSelf')
-    await rejects(members.removeMember(heir, ws.id, leaving), 'workspaceAccessDenied')
-    await rejects(members.removeMember(admin, ws.id, leaving, leaving), 'workspaceTransferTargetInvalid')
-    await rejects(members.removeMember(admin, ws.id, leaving, `${randomUUID()}`), 'workspaceTransferTargetInvalid')
+    const member = { workspaceId: ws.id, userId: leaving, role: 'member', status: 'suspended' }
+    const refuse = async (actor: string, input: Parameters<typeof updateMemberAs>[1], code: string) =>
+      assert.partialDeepStrictEqual(await updateMemberAs(actor, input), { ok: false, code })
+    await refuse(heir, member, 'workspaceAccessDenied')
+    await refuse(admin, { ...member, userId: randomUUID() }, 'workspaceMemberNotFound')
+    await refuse(admin, { ...member, role: 'owner' }, 'validationFailed')
+    await refuse(admin, { ...member, status: 'removed' }, 'validationFailed')
+    await refuse(admin, { ...member, transferTo: '' }, 'validationFailed')
+    await refuse(admin, { ...member, status: 'active', transferTo: heir }, 'validationGeneric')
+    await refuse(admin, { ...member, transferTo: leaving }, 'workspaceTransferTargetInvalid')
+    await refuse(admin, { ...member, transferTo: inactive }, 'workspaceTransferTargetInvalid')
+    const transfer = { ...member, transferTo: heir }
     const agent = await seedAgent(pool, leaving)
     const live = await seedRun(pool, { userId: leaving, agentId: agent, botId: bot, status: 'running', startedAt: new Date() })
-    await rejects(members.removeMember(admin, ws.id, leaving, heir), 'botTransferBusy')
+    await refuse(admin, transfer, 'botTransferBusy')
     await pool.query(`update agent_runs set status='succeeded', "finishedAt"=now() where id=$1`, [live])
     const clash = await seedBot(pool, ws.id, heir, 'helper')
-    await rejects(members.removeMember(admin, ws.id, leaving, heir), 'botTransferNameConflict')
+    await refuse(admin, transfer, 'botTransferNameConflict')
     await pool.query('delete from bots where id=$1', [clash])
-    assert.equal(await count(pool, 'mikka_workspace_members where "workspaceId"=$1 and "userId"=$2', [ws.id, leaving]), 1, 'refusals change nothing')
+    const membership = () => pool.query('SELECT status FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [ws.id, leaving])
+    assert.deepEqual((await membership()).rows, [{ status: 'active' }])
+    assert.equal(await count(pool, 'workspace_audit_outbox where "workspaceId"=$1', [ws.id]), 0, 'refusals roll back audit intent')
+    assert.equal(await count(pool, 'mikka_governance_member_outbox where "workspaceId"=$1', [ws.id]), 0)
 
-    const removed = await members.removeMember(admin, ws.id, leaving, heir)
-    assert.deepEqual({ removed: removed.removed, transferred: removed.transferred }, { removed: true, transferred: { bots: 1 } })
-    assert.ok(removed.label)
-    assert.equal(await count(pool, 'mikka_workspace_members where "workspaceId"=$1 and "userId"=$2', [ws.id, leaving]), 0)
-    assert.equal(await count(pool, 'mikka_team_members where "teamId"=$1 and "userId"=$2', [team.id, leaving]), 0)
+    assert.equal((await updateMemberAs(admin, transfer)).ok, true)
+    assert.deepEqual((await membership()).rows, [{ status: 'suspended' }])
+    assert.equal(await count(pool, 'mikka_team_members where "teamId"=$1 and "userId"=$2', [team.id, leaving]), 1)
     assert.equal(await count(pool, 'bots where id=$1 and "ownerId"=$2', [bot, heir]), 1)
     assert.equal(await count(pool, 'agent_kit_heads where bot_id=$1', [bot]), 0, 'owner-bound agent kit history is removed')
     assert.equal(await count(pool, 'agent_kit_versions where id=$1', [versionId]), 0)
     assert.equal(await count(pool, 'bots where id=$1 and "ownerId"=$2', [otherBot, leaving]), 1, 'bots in other workspaces stay with their owner')
     assert.equal(await count(pool, 'mikka_workspace_members where "workspaceId"=$1 and "userId"=$2', [elsewhere.id, leaving]), 1)
-    // The removed member's next request fails the membership check for this workspace.
+    // The retained team link cannot grant access while suspended.
     const { workspaceDb } = await import('../lib/workspace-db')
     const { requireWorkspace } = await import('../lib/workspace-access')
     await rejects(workspaceDb.transaction(tx => requireWorkspace(tx, ws.id, leaving)), 'workspaceAccessDenied')
   })
 
-  await t.test('removeMember: a suspended admin cannot act, and admins cannot remove themselves', async () => {
-    // The actor is always an active admin, so removing someone else always leaves one; the
-    // last-admin guard still protects against concurrent demotions inside the same lock.
+  await t.test('a stale desktop admin session cannot suspend a member after revocation', async () => {
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { withDesktopReadSession } = await import('../lib/desktop-rpc/session')
+    const { desktopActions } = await import('../lib/desktop-rpc/registry')
+    const admin = await seedUser(pool, 'admin'), member = await seedUser(pool, 'member')
+    const ws = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }, { userId: member, role: 'member' }])
+    const session = { user: { id: admin, name: 'Admin' }, session: { id: randomUUID() } }
+    const scope = createRequestScope(new Request('https://mikka.test/api/desktop/rpc'))
+    const action = desktopActions['workspace.updateWorkspaceMember']
+    const args = action.args.parse([{ workspaceId: ws.id, userId: member, role: 'member', status: 'suspended' }])
+    let refreshes = 0
+    const result = await runRequestScope(scope, () => withDesktopReadSession(session, {
+      fresh: false, refresh: async () => { refreshes++; return null },
+    }, () => action.invoke(args as never[])))
+    await scope.after.finish()
+    assert.equal(refreshes, 1)
+    assert.partialDeepStrictEqual(result, { ok: false })
+    assert.equal(await count(pool, `mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status='active'`, [ws.id, member]), 1)
+  })
+
+  await t.test('suspended admins cannot act or count as the last other admin', async () => {
     const admin = await seedUser(pool, 'admin'), second = await seedUser(pool, 'second')
     const ws = await seedWorkspace(pool, admin, [{ userId: admin, role: 'admin' }, { userId: second, role: 'admin', status: 'suspended' }])
-    await rejects(members.removeMember(second, ws.id, admin), 'workspaceAccessDenied')
-    await rejects(members.removeMember(admin, ws.id, admin), 'workspaceCannotRemoveSelf')
-    await members.removeMember(admin, ws.id, second)
-    assert.equal(await count(pool, 'mikka_workspace_members where "workspaceId"=$1', [ws.id]), 1)
+    const suspend = { workspaceId: ws.id, userId: admin, role: 'admin', status: 'suspended' }
+    assert.partialDeepStrictEqual(await updateMemberAs(second, suspend), { ok: false, code: 'workspaceAccessDenied' })
+    assert.partialDeepStrictEqual(await updateMemberAs(admin, suspend), { ok: false, code: 'workspaceLastAdmin' })
+    assert.equal((await updateMemberAs(admin, { ...suspend, userId: second, status: 'active' })).ok, true)
+    assert.equal((await updateMemberAs(second, suspend)).ok, true)
+    const rows = await pool.query('SELECT "userId", status FROM mikka_workspace_members WHERE "workspaceId"=$1', [ws.id])
+    assert.deepEqual(Object.fromEntries(rows.rows.map(row => [row.userId, row.status])), { [admin]: 'suspended', [second]: 'active' })
   })
 
   await t.test('suspend with transferTo hands bots over', async () => {
@@ -478,9 +511,7 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     await pool.query(`insert into agents (id,"userId",harness,name,"deviceId") values ($1,$2,'codex',$3,$4)`, [agent, target, `Cloud codex ${bot}`, device])
     await pool.query(`insert into bot_cloud_runtimes ("botId","workspaceId","ownerId",harness,"agentId","repoId") values ($1,$2,$3,'codex',$4,$5)`, [bot, ws.id, target, agent, repo])
     await seedRun(pool, { userId: target, agentId: agent, botId: bot, status: 'completed' })
-    const { workspaceDb } = await import('../lib/workspace-db')
-    const moved = await workspaceDb.transaction(tx => members.transferOnSuspend(tx, ws.id, target, heir))
-    assert.deepEqual(moved, { bots: 1 })
+    assert.equal((await updateMemberAs(admin, { workspaceId: ws.id, userId: target, role: 'member', status: 'suspended', transferTo: heir })).ok, true)
     assert.equal(await count(pool, 'bots where id=$1 and "ownerId"=$2', [bot, heir]), 1)
     assert.equal(await count(pool, 'bot_cloud_runtimes where "botId"=$1', [bot]), 0, 'the runtime is made again for the new owner')
     assert.equal(await count(pool, 'agent_runs where "agentId"=$1', [agent]), 1, 'the thread history stays')
