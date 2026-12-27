@@ -203,7 +203,7 @@ test('nothing can run: the card names why', () => {
   assert.deepEqual([spent.kind, spent.kind === 'none' && spent.reason], ['none', 'unavailable'])
 })
 
-test('an untouched list: opus first, then the first Codex model reported, else the first model anything reported', () => {
+test('an untouched list follows reported order for each Agent and prefers subscriptions', () => {
   const sub = (connectionId: string) => ({ kind: 'subscription' as const, connectionId })
   const key = (keyId: string) => ({ kind: 'api_key' as const, keyId })
   const claude = [
@@ -220,24 +220,25 @@ test('an untouched list: opus first, then the first Codex model reported, else t
   ]
   const models = (items: Parameters<typeof defaultOrderByAgent>[0]) => defaultOrderByAgent(items).map(item => item.model)
   assert.deepEqual(models(chatgpt), ['reported-codex-top'], 'only ChatGPT: its Codex model, no tier word needed')
-  assert.deepEqual(models([...claude, ...chatgpt]), ['reported-opus-x', 'reported-codex-top'], 'Claude and ChatGPT: each Agent keeps its own default')
+  assert.deepEqual(models([...claude, ...chatgpt]), ['reported-sonnet-x', 'reported-codex-top'], 'Claude and ChatGPT: each Agent keeps its own default')
   assert.deepEqual(models(deepseek), ['reported-deepseek-chat'], 'only a DeepSeek key: its first model')
-  assert.deepEqual(models(claude), ['reported-opus-x'], 'no Codex: opus only')
-  assert.deepEqual(models([...claude, ...deepseek]), ['reported-opus-x'], 'opus placed: other keys stay out')
-  // A key that runs Claude Code and reports opus counts; a subscription's opus wins over it.
-  const keyOpus = { harness: 'claude_code' as const, model: 'key-opus', name: 'key-opus', source: key('k') }
-  assert.deepEqual(models([keyOpus]), ['key-opus'])
-  assert.deepEqual(models([keyOpus, ...claude]), ['reported-opus-x'])
+  assert.deepEqual(models(claude), ['reported-sonnet-x'])
+  assert.deepEqual(models([...claude].reverse()), ['reported-opus-x'])
+  assert.deepEqual(models([...claude, ...deepseek]), ['reported-sonnet-x'])
+  const keyOpus = { ...claude[1], source: key('k') }
+  assert.deepEqual(models([keyOpus]), ['reported-opus-x'])
+  assert.deepEqual(defaultOrderByAgent([keyOpus, ...claude]), [claude[0]])
+  assert.deepEqual(models([...deepseek, keyOpus]), ['reported-deepseek-chat'])
   // An OpenAI-compatible key reports Codex models too.
   assert.deepEqual(models([{ harness: 'codex' as const, model: 'key-codex', name: 'key-codex', source: key('o') }]), ['key-codex'])
   assert.deepEqual(models([]), [], 'nothing connected: nothing')
   // A DeepSeek key serves both Agents: alone, its first model on Claude Code; beside ChatGPT, ChatGPT's Codex model stays on Codex.
   const both = deepseek.flatMap(item => [item, { ...item, harness: 'codex' as const }])
   assert.deepEqual(defaultOrderByAgent(both).map(item => [item.model, item.harness]), [['reported-deepseek-chat', 'claude_code']])
-  assert.deepEqual(defaultOrderByAgent([...claude, ...chatgpt, ...both]).map(item => [item.model, item.harness]), [['reported-opus-x', 'claude_code'], ['reported-codex-top', 'codex']])
+  assert.deepEqual(defaultOrderByAgent([...claude, ...chatgpt, ...both]).map(item => [item.model, item.harness]), [['reported-sonnet-x', 'claude_code'], ['reported-codex-top', 'codex']])
   // 优先使用的 Agent Codex: the same DeepSeek model lands on Codex instead.
   assert.deepEqual(defaultOrderByAgent(both, 'codex').map(item => [item.model, item.harness]), [['reported-deepseek-chat', 'codex']])
-  assert.deepEqual(defaultOrderByAgent([...claude, ...both], 'codex').map(item => [item.model, item.harness]), [['reported-opus-x', 'claude_code'], ['reported-deepseek-chat', 'codex']])
+  assert.deepEqual(defaultOrderByAgent([...claude, ...both], 'codex').map(item => [item.model, item.harness]), [['reported-sonnet-x', 'claude_code'], ['reported-deepseek-chat', 'codex']])
   // Which Agents run each model and credential; one-Agent credentials are untouched by the preference.
   assert.deepEqual(agentsByOffer(both).get(`reported-deepseek-chat\u0000d`), ['claude_code', 'codex'])
   assert.deepEqual(onPreferredAgent([...claude, ...both], 'codex').map(item => item.harness), ['claude_code', 'claude_code', 'codex', 'codex'])

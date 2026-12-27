@@ -300,10 +300,12 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const scope = await person('order-default')
     const claude = await subscribe(scope, 'claude', ['acct-sonnet-a', 'acct-opus-a'])
     await subscribe(scope, 'codex', ['acct-codex-top', 'acct-codex-next'])
+    // A later binding for the second Claude model interleaves the two accounts.
+    await pool.query(`UPDATE byos_bindings SET "createdAt"=now() + interval '1 second' WHERE "connectionId"=$1 AND "modelId"=$2`, [claude, 'acct-opus-a'])
     const view = await order.orderView(pool, scope)
     assert.equal(view.customized, false)
     // Decision 2026-11-15-1630: no lighter models are added for automatic routing.
-    assert.deepEqual(view.entries.map(entry => [entry.harness, entry.model]), [['claude_code', 'acct-opus-a'], ['codex', 'acct-codex-top']])
+    assert.deepEqual(view.entries.map(entry => [entry.harness, entry.model]), [['claude_code', 'acct-sonnet-a'], ['codex', 'acct-codex-top']])
     assert.deepEqual(view.entries[0].source, { kind: 'subscription', connectionId: claude })
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM model_order_entries WHERE "ownerId"=$1', [scope.ownerId])).rows[0].n, 0)
     assert.equal(view.candidates.length, 4)
@@ -311,7 +313,6 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       await order.changeOrder(pool, scope, { kind: 'autoRouting', enabled })
       assert.deepEqual((await order.readOrder(pool, scope)).entries, view.entries.map(({ id, harness, model, source }) => ({ id, harness, model, source })), 'the retired switch changes nothing')
     }
-    // Each Agent still gets its own default when Claude reports no Opus model.
     const noOpus = await person('order-default-per-agent')
     await subscribe(noOpus, 'claude', ['acct-sonnet-only', 'acct-haiku-only'])
     await subscribe(noOpus, 'codex', ['acct-codex-only'])
@@ -344,7 +345,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(await pointsFallback(pool, scope), { kind: 'subscription', bindingId: binding, model: 'acct-opus-p' }, 'the first allowed model')
     // The subscription is out of quota: the next one, the key.
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [claude, allowance('claude', 1)])
-    // The untouched list holds only opus here (decision 2026-11-02-1400): the key is not allowed, so nothing runs.
+    // The subscription supplies this Agent's default. No key has been added to the list.
     assert.equal(await pointsFallback(pool, scope), null, 'a key not in 优先使用的模型 is never used')
     const candidate = (await order.orderView(pool, scope)).candidates.find(item => item.source.kind === 'api_key')!
     await order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: candidate.harness, model: candidate.model, source: candidate.source }] })

@@ -151,8 +151,9 @@ export async function orderCandidatesWith(
   // subscription is known, while its account metadata and keys are loaded.
   const gatewayCatalogRead = rows.length ? liveCatalogIndex() : undefined
   // A subscription serves its owner only (decision 2026-11-17): no teammate's account is a candidate.
-  // Each account's models in the order the account listed them (its catalogue): the default takes the first Codex model.
-  const connectionIds = [...new Set(rows.map(row => String(row.connectionId)))]
+  // Binding timestamps can interleave accounts. Keep account order and rank each account's models together.
+  const accounts = Map.groupBy(rows, row => String(row.connectionId))
+  const connectionIds = [...accounts.keys()]
   const catalogRows = connectionIds.length ? (await query.query<{
     id: string; models: unknown; epoch: string; revision: string | null
     prioritySupport: unknown; ultrafastSupport: unknown; fastSupport: unknown
@@ -174,7 +175,9 @@ export async function orderCandidatesWith(
     },
   ]))
   const rank = (connectionId: string, model: string) => { const at = listed.get(connectionId)?.indexOf(model) ?? -1; return at < 0 ? Number.MAX_SAFE_INTEGER : at }
-  const subscriptions = rows.map(row => {
+  const subscriptions = Array.from(accounts, ([id, bindings]) =>
+    bindings.sort((a, b) => rank(id, String(a.modelId)) - rank(id, String(b.modelId))),
+  ).flat().map(row => {
     const harness = (row.provider === 'codex' ? 'codex' : 'claude_code') as OrderHarness
     const model = String(row.modelId)
     const connId = String(row.connectionId)
@@ -185,9 +188,7 @@ export async function orderCandidatesWith(
       source: { kind: 'subscription' as const, connectionId: connId }, provider, credentialOwnerId: String(row.ownerId),
       ...(speedModes.length ? { speedModes } : {}),
     }
-  }).map((item, at) => ({ item, at })).sort((a, b) => a.item.source.connectionId === b.item.source.connectionId
-    ? rank(a.item.source.connectionId, a.item.model) - rank(b.item.source.connectionId, b.item.model) || a.at - b.at
-    : a.at - b.at).map(({ item }) => item)
+  })
   // Through LiteLLM, any OpenAI-compatible key serves both Claude Code and Codex; Anthropic-protocol keys serve Claude Code.
   const keys = usableKeys.flatMap(key => key.models.flatMap(model =>
     gatewayKeyHarnesses(key).map(harness => apiKeyCandidate(key, model, harness as OrderHarness, gatewayCatalog, matchGatewayEntry))))
