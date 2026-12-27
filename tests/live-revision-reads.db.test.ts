@@ -221,7 +221,6 @@ test('authorized selected-workspace revision plan co-reads exactly the requested
   const { pool } = await import('../lib/db')
   const context = await import('../lib/desktop-rpc/read-batch-context')
   const { bumpLiveRevisions } = await import('../lib/live/revisions')
-  const readWorkspace = context.readBatchWorkspaceRevisions ?? ((database: Parameters<typeof context.readBatchRevisions>[0], refs: Parameters<typeof context.readBatchRevisions>[1]) => context.readBatchRevisions(database, refs))
   const teamId = randomUUID(), ownerId = `workspace-revision-${randomUUID()}`
   const kinds = ['thread_list', 'task_run_list', 'issue_list'] as const
   const plan = ['task-runs.syncThreadList', 'task-runs.pollTaskRuns', 'issues.syncIssueList'] as const
@@ -233,10 +232,10 @@ test('authorized selected-workspace revision plan co-reads exactly the requested
         const result = await pool.query(sql, values)
         statements.push({ refs: values[0].length, rows: result.rows.length, rowJsonBytes: Buffer.byteLength(JSON.stringify(result.rows)) })
         return result
-      } } as unknown as Parameters<typeof context.readBatchRevisions>[0]
+      } } as unknown as Parameters<typeof context.readBatchWorkspaceRevisions>[0]
       const values = await context.withReadBatchContext(async () => {
         const reads = []
-        for (const kind of kinds) reads.push(await readWorkspace(database, [{ kind, id: teamId }], { ownerId, workspaceId: teamId }))
+        for (const kind of kinds) reads.push(await context.readBatchWorkspaceRevisions(database, [{ kind, id: teamId }], { ownerId, workspaceId: teamId }))
         return reads
       }, planned ? plan : [])
       return { statements, values }

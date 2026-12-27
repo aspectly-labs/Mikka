@@ -741,7 +741,7 @@ test('Native workspace choices share only undispatched real SELECTs and retain f
   const { COMMIT_EXECUTOR } = await import('../lib/db/commit-effects')
   const { loadWorkspaceContext } = await import('../lib/workspace-access')
   const { withReadBatchContext } = await import('../lib/desktop-rpc/read-batch-context')
-  const { withDesktopSession } = await import('../lib/desktop-rpc/session')
+  const { withDesktopReadSession } = await import('../lib/desktop-rpc/session')
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { activityFixtureSession } = await import('./fixtures/activity-runtime.mjs')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
@@ -758,7 +758,7 @@ test('Native workspace choices share only undispatched real SELECTs and retain f
     const session = activityFixtureSession()
     assert.ok(session?.user)
     return runRequestScope(createRequestScope(new Request('http://localhost/api/desktop/rpc')), () =>
-      withDesktopSession(session, () => withReadBatchContext(() => work(reader()))))
+      withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, () => withReadBatchContext(() => work(reader()))))
   }, selected)
   const choices = (values: Read[]) => values.filter(read =>
     read.fields.join(',') === 'id,name,kind,role,mfa,o'
@@ -931,7 +931,7 @@ test('Native workspace choices share only undispatched real SELECTs and retain f
         () => [loadWorkspaceContext(selected, Object.assign(reader(), { [enterprisePrincipal]: { kind: 'session' as const, sessionId: 'principal-a' } })),
           loadWorkspaceContext(selected, Object.assign(reader(), { [enterprisePrincipal]: { kind: 'session' as const, sessionId: 'principal-b' } }))],
         () => [loadWorkspaceContext(selected, reader()), runRequestScope(createRequestScope(new Request('http://localhost/api/desktop/rpc')), () => loadWorkspaceContext(selected, reader()))],
-        () => [loadWorkspaceContext(selected, reader()), withDesktopSession({ session: { id: 'another-native-session' } }, () => loadWorkspaceContext(selected, reader()))],
+        () => [loadWorkspaceContext(selected, reader()), withDesktopReadSession({ session: { id: 'another-native-session' } }, { fresh: true, refresh: assert.fail }, () => loadWorkspaceContext(selected, reader()))],
       ]
       for (const [index, pair] of pairs.entries()) {
         const sample = await measured(() => native(() => Promise.all(pair())))

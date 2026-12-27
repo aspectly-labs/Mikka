@@ -1,6 +1,5 @@
 /** Only the Native transport coalesces these existing reads. Their original
  * authorization and any ordinary first-use initialization still apply. */
-export const READ_BATCH_ACTION = 'desktop.readBatch'
 export const MAX_READ_BATCH = 16
 export const READ_BATCH_ACTIONS = [
   'issues.syncIssueList',

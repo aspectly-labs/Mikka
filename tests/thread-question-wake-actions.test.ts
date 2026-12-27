@@ -10,7 +10,7 @@ import { RpcConflictError } from '../lib/desktop-rpc/conflict'
 import { createDesktopRpc } from '../lib/desktop-rpc/handler'
 import { desktopActionSchemas } from '../lib/desktop-rpc/schemas'
 import { desktopActionOutputSchemas } from '../lib/desktop-rpc/output-schemas'
-import { withDesktopSession } from '../lib/desktop-rpc/session'
+import { withDesktopReadSession } from '../lib/desktop-rpc/session'
 import { createBrowserRpc } from '../lib/browser-rpc/handler'
 import { FactoryError } from '../lib/factory/contract'
 import { threadQuestionView } from '../lib/issue-threads'
@@ -237,7 +237,7 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
   const browser = createBrowserRpc({ actions: registry, trustedBaseURL: origin,
     scope: async (_owner: string, work) => work(), authenticate: async headers => headers.has('cookie') ? OWNER : null })
   const desktop = createDesktopRpc({ actions: registry, authenticate: async headers => headers.get('authorization') === `Bearer ${bearer}` ? OWNER : null,
-    scope: async (owner, work) => withDesktopSession({ session: { id: 'fixture-human-session' }, user: { id: owner } }, work) })
+    scope: async (owner, work) => withDesktopReadSession({ session: { id: 'fixture-human-session' }, user: { id: owner } }, { fresh: true, refresh: assert.fail }, work) })
   const objective = 'Verify the complete goal.'
   const goal = { tokenBudget: 1_000 }
   selectedWorkspace = WORKSPACE

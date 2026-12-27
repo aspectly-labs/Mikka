@@ -4,7 +4,7 @@ import { DESKTOP_SESSION_CACHE_HEADER, recordNativeSessionCache } from './sessio
 
 /** An existing Better Auth signed cache, carried only by the native main process. */
 export { DESKTOP_SESSION_CACHE_HEADER }
-export const DESKTOP_SESSION_CACHE_MAX = 16_384
+const DESKTOP_SESSION_CACHE_MAX = 16_384
 
 export function validDesktopSessionCache(value: string | null | undefined): value is string {
   return typeof value === 'string' && value.length > 0 && value.length <= DESKTOP_SESSION_CACHE_MAX && /^[A-Za-z0-9_-]+$/.test(value)

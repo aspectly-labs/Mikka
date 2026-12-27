@@ -6,7 +6,7 @@ import { z } from 'zod'
 import { createBrowserRpc } from '../browser-rpc/handler'
 import { createDesktopRpc, desktopBearerHeaders, humanSessionHeaders } from './handler'
 import { desktopActionSchemas } from './schemas'
-import { currentDesktopSession, withDesktopSession, safeDesktopSession } from './session'
+import { currentDesktopSession, withDesktopReadSession, safeDesktopSession } from './session'
 import { decode, encode, UPDATE_REQUIRED } from './wire'
 import { withRequestLog } from '../request-log'
 
@@ -23,7 +23,7 @@ function fixture() {
   let calls = 0
   const handle = createDesktopRpc({
     authenticate: async headers => { assert.equal(headers.has('cookie'), false); return sessions.get(headers.get('authorization')!.slice(7)) ?? null },
-    scope: withDesktopSession,
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: {
       'fixture.read': { args: z.tuple([]), invoke: async () => { calls++; return { session: currentDesktopSession(), at: new Date(0), optional: undefined } } },
       'model-order.getModelOrder': { args: z.tuple([]), invoke: async () => { calls++; return [] } },
@@ -249,7 +249,7 @@ test('the live RPC surface matches the input schemas and the released output led
 test('the server rejects retired methods, other module exports and inherited properties', async () => {
   const handle = createDesktopRpc({
     authenticate: async () => sessions.get(tokenA)!,
-    scope: withDesktopSession,
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: desktopActions,
   })
   for (const name of ['pending-actions.decidePendingAction', 'settings-activity.listActivity', 'desktop.desktopConfig', 'account.constructor', 'toString']) {
@@ -287,7 +287,7 @@ test('Task presentation batch rejects forged authority and oversized input befor
   let calls = 0
   const handle = createDesktopRpc({
     authenticate: async () => sessions.get(tokenA)!,
-    scope: withDesktopSession,
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: { [action]: { args: desktopActionSchemas[action], invoke: async () => { calls++; return { version: 1, workspaceId: owner, items: {} } } } },
   })
   for (const args of [
@@ -433,7 +433,7 @@ test('producer outputs are schema-checked before encoding without leaking intern
   const canary = 'PRIVATE_OUTPUT_SHAPE_CANARY'
   const handle = createDesktopRpc({
     authenticate: async () => ({ user: { id: owner }, session: { id: 'session' } }),
-    scope: withDesktopSession,
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: {
       'fixture.read': { args: z.tuple([]), result: z.strictObject({ id: z.uuid() }), invoke: async () => { throw new Error('unreachable') } },
       'fixture.badOutput': { args: z.tuple([]), result: z.strictObject({ id: z.uuid() }), invoke: async () => ({ id: canary }) },

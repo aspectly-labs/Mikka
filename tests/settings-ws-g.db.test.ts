@@ -794,7 +794,7 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
   })
 
   await t.test('Desktop RPC actions enforce the same owner, admin and provider_unsupported contracts end to end', async () => {
-    const [{ desktopActions }, { withDesktopSession }, { createRequestScope, runRequestScope }] = await Promise.all([
+    const [{ desktopActions }, { withDesktopReadSession }, { createRequestScope, runRequestScope }] = await Promise.all([
       import('../lib/desktop-rpc/registry'),
       import('../lib/desktop-rpc/session'),
       import('../apps/api/src/context'),
@@ -803,8 +803,9 @@ test('WS-G device policy/repositories, billing settings, ops metrics and usage e
       currentActor = { id: userId }
       return runRequestScope(
         createRequestScope(new Request('https://mikka.test/api/desktop/rpc')),
-        () => withDesktopSession(
+        () => withDesktopReadSession(
           { user: { id: userId, name: userId, email: `${userId}@example.invalid` }, session: { id: 'rpc-fixture' } },
+          { fresh: true, refresh: assert.fail },
           () => desktopActions[name].invoke(desktopActions[name].args.parse(args) as never[]),
         ),
       ) as Promise<T>

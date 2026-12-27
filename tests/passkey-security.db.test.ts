@@ -156,7 +156,7 @@ test('passkey registration, authentication, audit, REST + Desktop RPC, 2FA guard
   const personalSecurityRoute = await import('../app/api/me/security/route')
   const { createDesktopRpc } = await import('../lib/desktop-rpc/handler')
   const { desktopActions } = await import('../lib/desktop-rpc/registry')
-  const { withDesktopSession } = await import('../lib/desktop-rpc/session')
+  const { withDesktopReadSession } = await import('../lib/desktop-rpc/session')
   const { decode, encode } = await import('../lib/desktop-rpc/wire')
   const { createLegacyPersonalAccessToken, createPersonalAccessToken } = await import('../lib/tokens/store')
   const { deleteAccount } = await import('../lib/account/delete')
@@ -260,7 +260,7 @@ test('passkey registration, authentication, audit, REST + Desktop RPC, 2FA guard
       if (!token) return null
       return auth.api.getSession({ headers: new Headers({ authorization: `Bearer ${token}` }), query: { disableCookieCache: true } })
     },
-    scope: withDesktopSession,
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: desktopActions,
   })
 
