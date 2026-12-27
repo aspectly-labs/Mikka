@@ -4,9 +4,7 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { agentRuns } from '../db/schema'
 import { pristineNativeThreadPlaceholderSql, reconcileUntilSql } from '../computer/queued-thread-placeholder'
-
-export const factoryProgressAtSql = `GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
-  (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')))`
+import { factoryProgressAtSql } from '../tenant-data/factory-progress'
 
 export function factoryProgressDeadline(stage: string, progressAt: Date) {
   return progressAt.getTime() + (stage === 'execute' ? 45 : 20) * 60_000
@@ -19,7 +17,7 @@ export type PausedPlanner = { sandboxId: string }
 export async function lockApprovedHandoff(tx: PoolClient, actor: { userId: string; workspaceId: string }, runId: string) {
   const db = drizzle(tx)
   const { rows: [approval] } = await db.execute<{ previousRunId: string; progressAt: string; current: boolean }>(sql`
-    SELECT spec."runId" AS "previousRunId", ${sql.raw(factoryProgressAtSql)} AS "progressAt",
+    SELECT spec."runId" AS "previousRunId", ${factoryProgressAtSql} AS "progressAt",
       (t.status='running' AND t."attemptId"=a.id AND t."sourceEventId"=approval."sourceEventId" AND a.status='running') AS current
     FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
     JOIN factory_spec_approvals approval ON approval."taskId"=t.id AND approval."userId"=t."userId"
