@@ -14,29 +14,7 @@ export function metronome(secret = stripeConfig()?.secretKey) {
   return new Metronome({ bearerToken: secret, baseURL: 'https://api.metronome.com', timeout: 10_000, logLevel: 'off' })
 }
 
-export const workspaceIngestAlias = (workspaceId: string) => `mikka:workspace:${workspaceId}`
-
-/** Only a currently contracted payer can use the hosted rate card. */
-export async function contractedPayer(client: Metronome, workspaceId: string, at: string) {
-  const alias = workspaceIngestAlias(workspaceId)
-  const customers = await client.v1.customers.list({ ingest_alias: alias })
-  const [customer] = customers.data
-  if (customers.data.length !== 1 || customers.hasNextPage() || !customer) throw new Error('metronome_payer_missing')
-  const contracts = await client.v2.contracts.list({ customer_id: customer.id, covering_date: at })
-  const [contract] = contracts.data
-  if (!contract?.rate_card_id || contracts.data.length !== 1 || contracts.hasNextPage() ||
-      contract.billing_provider_configuration_schedule?.length || contract.customer_billing_provider_configuration ||
-      contract.commits.length || contract.credits?.length || contract.recurring_credits?.length ||
-      contract.recurring_commits?.length || contract.discounts?.length ||
-      contract.scheduled_charges.length || contract.subscriptions?.length || contract.usage_filter.length)
-    throw new Error('metronome_contract_missing')
-  const { data: card } = await client.v1.contracts.rateCards.retrieve({ id: contract.rate_card_id })
-  if (!card.aliases?.some(item => item.name === 'mikka-hosted-usage') || card.fiat_credit_type?.name !== 'USD (cents)')
-    throw new Error('metronome_rate_card_missing')
-  return { customer, contract, card }
-}
-
-export type MeteredTokens = {
+type MeteredTokens = {
   model: string
   provider: string
   context_tier: string
@@ -47,7 +25,7 @@ export type MeteredTokens = {
   cache_write_tokens: number
   output_tokens: number
 }
-export type MeteredCompute =
+type MeteredCompute =
   | { provider: 'e2b'; size: string; active_seconds: number }
   | { provider: 'cloudflare'; size: string; provisioned_ms: number; active_vcpu_ms: number }
 
