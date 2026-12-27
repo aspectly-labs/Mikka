@@ -12,7 +12,8 @@ import { jsonbSafeDoubleSql } from '../primitives/jsonb-predicates'
 import { ComputerError } from '@/lib/computer/store'
 import { threadMachineTemplateKind, type CloudTemplateKind } from '@/lib/cloud-template-models'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
-import { admittedTaskCompute, taskMachineContinuationSource } from './task-compute-provider'
+import type { E2BMachineSize } from './machine-pricing'
+import { admittedTaskCompute, machineLeaseJoin, recordedMachineSize, taskMachineContinuationSource } from './task-compute-provider'
 import { hostedSnapshot } from './sponsored-task'
 import type { Actor } from './subagents'
 import { COMPUTE_SECONDS_SQL, RetainedTaskMachineUnavailable, revokeDeviceTokens, THREAD_MACHINE_SQL } from './thread-machines'
@@ -101,6 +102,7 @@ export async function adoptTaskMachine(
   runId: string,
   run: { issueId: string; runtimeBotId: string; repoPath: string; remoteUrl: string | null; thread_id: string | null; continuesRunId: string | null },
   templateKind: CloudTemplateKind,
+  requestedSize?: E2BMachineSize,
 ) {
   const sameThread = taskMachineContinuationSource(sql`${run.continuesRunId}`, sql`${run.thread_id}`)
   const db = drizzle(client)
@@ -119,9 +121,11 @@ export async function adoptTaskMachine(
     runId: string; state: 'paused' | 'running'; epoch: number; issueId: string | null; snapshotId: string; templateKind: string | null
     sandboxId: string; deviceId: string; repoId: string; filesystemSnapshotId: string | null
     snapshotOperationId: string | null; snapshotTakenAt: Date | null; snapshotState: string
-  }>(sql`SELECT m.* FROM thread_machines m
+    size: string | null
+  }>(sql`SELECT m.*, ${recordedMachineSize} AS size FROM thread_machines m
       JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
       JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
+      ${machineLeaseJoin}
     WHERE m."snapshotId"<>'cloudflare-task-v1' AND m."ownerId"=${actor.userId} AND m."workspaceId"=${actor.workspaceId}
       AND m."issueId"=${run.issueId} AND m."runId"<>${runId} AND ${sameThread}
       AND (m.state='paused' OR (m.state='running' AND m.lifecycle->>'phase'='handoff' AND m.lifecycle->>'handoffRunId'=${runId}::text
@@ -134,7 +138,8 @@ export async function adoptTaskMachine(
       AND repo."repoPath"=${run.repoPath} AND repo."remoteUrl" IS NOT DISTINCT FROM ${run.remoteUrl}
       AND (${templateKind}::text IS NULL OR m."templateKind"=${templateKind} OR (m."templateKind" IS NULL AND m."snapshotId"=${templateKind}))
     ORDER BY m."lastActiveAt" DESC LIMIT 1 FOR UPDATE OF m`)
-  if (!previous) {
+  // The most recent paused VM may belong to a read-only stage, outside the archive source query.
+  if (!previous || (previous.state === 'paused' && requestedSize && previous.size !== null && previous.size !== requestedSize)) {
     const busy = await client.query(THREAD_MACHINE_SQL.adoptBusyCheck, [actor.userId, actor.workspaceId, run.issueId, runId, run.repoPath, run.remoteUrl, templateKind])
     if (busy.rowCount) throw new ComputerError(409, 'Task runtime maintenance in progress')
     return null
