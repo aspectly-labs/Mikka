@@ -6,8 +6,8 @@
       "id": "legacy-run-chain",
       "path": "lib/threads/history-sql.ts",
       "owner": "#4066",
-      "reason": "Transitional read-path compatibility while historical runs migrate from recursive Run Chain inference to direct run.thread_id ownership.",
-      "retireCondition": "All production runs carry non-null thread_id, all callers in scripts/retired-module-import-baseline.json are migrated, the schema prevents null or split bindings, and Stage 4/5 contraction lands.",
+      "reason": "Some callers still identify work by a run or root run ID. Readers require agent_runs.thread_id for membership and use edges to detect broken bindings.",
+      "retireCondition": "No R6 legacy thread readers remain in use, every work attempt has a thread_id, and Stage 4/5 schema constraints prevent missing or split bindings.",
       "verifyDeleteBy": "2027-03-01",
       "canonicalReplacement": "Direct Thread ownership via run.thread_id (ADR 2026-12-06-1325)"
     },
@@ -16,7 +16,7 @@
       "path": "app/actions/projects.ts",
       "owner": "#4066",
       "reason": "Legacy Project server actions retained temporarily for backwards compatibility while remaining callers migrate to Environment (workspace_environments).",
-      "retireCondition": "Zero callers remain in scripts/retired-module-import-baseline.json and hosted UI / MikkaUI cut over to Environment-only surfaces.",
+      "retireCondition": "No callers of app/actions/projects remain in the R6 inventory and the shared web and desktop client uses only Environment actions.",
       "verifyDeleteBy": "2027-03-01",
       "canonicalReplacement": "Environment (workspace_environments) actions and contracts (ADR 2026-12-06-1325)"
     },
