@@ -55,7 +55,7 @@ export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, use
     if ((!repo.remoteUrl && !isolated) || (standalone && repo.deviceId !== run.deviceId))
       throw new ActionFailureError('runInvalid')
     let key: string | undefined
-    try { if (repo.remoteUrl) key = remoteKey(repo.remoteUrl) } catch (error) { throw Object.assign(new ActionFailureError('runInvalid'), { cause: error }) }
+    try { if (repo.remoteUrl) key = remoteKey(repo.remoteUrl) } catch (error) { throw new ActionFailureError('runInvalid', undefined, undefined, { cause: error }) }
     if (standalone && !isolated && (key !== expectedKey || repo.repoPath !== key)) throw new ActionFailureError('runInvalid')
     // The receipt binds the task to its repository and branch.
     const receipt = run.agentDefinition?.repositoryAdmission

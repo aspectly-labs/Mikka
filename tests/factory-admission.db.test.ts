@@ -153,6 +153,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
       assert.equal(run.agentDefinition.repositoryAdmission.authority, 'owner_credential')
       assert.equal(run.agentDefinition.repositoryAdmission.approvedAt, undefined)
       assert.equal(run.agentDefinition.repositoryAdmission.remoteKey, f.remoteKey)
+      assert.equal(run.origin, 'factory')
       assert.equal(run.dispatchKey, `factory:${f.task.attemptId}`)
       assert.equal(publication.scopeVersion, 1)
       assert.equal(publication.identifier, (await pool.query('SELECT "issuedIdentifier" FROM issues WHERE id=$1', [f.issueId])).rows[0].issuedIdentifier)
@@ -348,7 +349,8 @@ test('real Factory admission preserves host scope, policy and transaction owners
       assert.equal((await rowsFor(f)).publications, 1, 'the real caller commits its queue, assignment and publication together')
     })
 
-    await t.test('caller-owned rollback removes queue, publication, binding and dispatch receipt together', async () => {
+    for (const failure of ['explicit rollback', 'foreign key violation']) await t.test(
+      `caller-owned ${failure} removes queue, publication, binding and dispatch receipt together`, async () => {
       const f = await fixture({ destination: 'selected' })
       const before = await rowsFor(f)
       let runId: string | undefined
@@ -361,6 +363,7 @@ test('real Factory admission preserves host scope, policy and transaction owners
           runId = admitted.runId
           assert.equal((await tx.query('SELECT count(*)::int AS n FROM agent_runs WHERE id=$1', [runId])).rows[0].n, 1)
           assert.deepEqual(await rowsFor(f), before, 'the host adapter must not commit the caller transaction')
+          if (failure === 'foreign key violation') await assert.rejects(tx.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1', [runId, randomUUID()]), { code: '23503' })
           await rollbackFactoryTransaction(tx)
         } finally { try { await rollbackFactoryTransaction(tx) } finally { forgetFactoryTransaction(tx); tx.release() } }
       })

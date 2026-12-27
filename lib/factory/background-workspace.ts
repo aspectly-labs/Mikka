@@ -135,8 +135,8 @@ export function bindFactoryStoreWorkspace(pool: Pick<Pool, 'query'>, store: Stor
 
 type Questions = ReturnType<typeof createFactoryQuestions>
 export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questions: Questions, botId: string | null): Questions {
-  const question = <T>(userId: string, id: string, work: () => Promise<T>) =>
-    withFactoryBackgroundWorkspace(pool, userId, { kind: 'question', id, botId }, work)
+  const question = <T>(userId: string, id: string, work: () => Promise<T>, existing?: PoolClient) =>
+    withFactoryBackgroundWorkspace(pool, userId, { kind: 'question', id, botId }, work, existing)
   const run = <T>(userId: string, id: string, work: () => Promise<T>, existing?: PoolClient) =>
     withFactoryBackgroundWorkspace(pool, userId, { kind: 'run', id }, work, existing)
   return {
@@ -145,15 +145,11 @@ export function bindFactoryQuestionsWorkspace(pool: Pick<Pool, 'query'>, questio
     list: (...args: Parameters<Questions['list']>) => withFactoryBackgroundWorkspace(pool, args[0],
       { kind: 'task', id: args[1], ...(args[2] === 'user' ? {} : { botId }) }, () => questions.list(...args)),
     record: (...args: Parameters<Questions['record']>) => run(args[0], args[1], () => questions.record(...args), args[2]),
-    async settle(userId, raw, existing) {
-      // A deleted continuation still has a question. Acquire its task lease,
-      // then recheck both the question binding and run scope under that lock.
-      const runId = uuid(raw)
-      const { rows: [link] } = await (existing ?? pool).query<{ taskId: string }>(
-        'SELECT "taskId" FROM factory_questions WHERE "userId"=$1 AND "continuationRunId"=$2', [userId, runId])
-      if (!link) return null
-      return withFactoryBackgroundWorkspace(pool, userId, { kind: 'task', id: link.taskId, botId },
-        () => questions.settle(userId, runId, existing), existing)
+    async settle(userId, runId, existing) {
+      const id = uuid(runId)
+      const { rows: [q] } = await (existing ?? pool).query<{ id: string }>(
+        'SELECT id FROM factory_questions WHERE "continuationRunId"=$1 AND "userId"=$2', [id, userId])
+      return q ? question(userId, q.id, () => questions.settle(userId, id, existing), existing) : null
     },
     escalate: async (...args: Parameters<Questions['escalate']>) => question(args[0], factoryBackgroundReference(args[1], 'questionId'), () => questions.escalate(...args)),
     answer: async (...args: Parameters<Questions['answer']>) => question(args[0].userId, factoryBackgroundReference(args[1], 'questionId'), () => questions.answer(...args)),

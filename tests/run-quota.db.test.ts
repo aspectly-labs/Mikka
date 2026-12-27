@@ -274,8 +274,11 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     assert.deepEqual(recorded[0].payload, {
       reason: 'quota_exhausted', provider: 'codex', connectionId: null, resetsAt, why: 'noApiKey',
       actions: [{ action: 'addApiKey' }, { action: 'retryAfterReset', at: resetsAt }],
-      pausedThreadIds: [runId],
     })
+    const { readUsageLimits } = await import('../lib/usage-limits')
+    assert.deepEqual(await readUsageLimits(pool, p.id, p.workspaceId), [
+      { provider: 'codex', connectionId: null, resetsAt, pausedThreadIds: [runId] },
+    ])
     await reclaimLostRuns(p.id, new Date(Date.now() + 3_600_000))
     assert.equal((await row(runId)).status, 'paused', 'a paused run is not lost')
     await quotaEnd(p, runId, null)
@@ -337,6 +340,25 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     assert.deepEqual(frozen.apiKey, { keyId: same.id, model: 'subscription-model' })
     assert.equal(frozen.model, 'subscription-model')
     assert.notEqual(frozen.apiKey.keyId, chatKey.id)
+  })
+
+  await t.test('a local quota retry stays on the fork without displacing the primary task run', async () => {
+    const { latestTaskRun } = await import('../lib/thread-dispatch')
+    const p = await person('quota-fork')
+    await subscribe(p)
+    const issueId = await task(p.id, p.workspaceId)
+    const primary = await running(p, 'claude_code', undefined, issueId)
+    const { runId } = await queueRun(p.id, {
+      issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'subscription-model', fork: { parentRunId: primary },
+    }, p.botId)
+    await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"startedAt"=now() WHERE id=$1`, [runId, `session-${runId}`])
+    await quotaEnd(p, runId, null)
+    assert.equal((await latestTaskRun(pool, p.id, issueId))?.id, primary)
+    const retry = await quota.retryQuotaPausedRun(p.id, runId)
+    assert.equal((await latestTaskRun(pool, p.id, issueId))?.id, primary)
+    const child = await row(retry.runId)
+    assert.equal(child.thread_id, (await row(runId)).thread_id)
+    assert.equal(child.threadRelation, 'fork')
   })
 
   await t.test('(c) setting off: paused with apiKeyAfterQuotaOff even with a key; (d) retry keeps the original credential', async () => {
@@ -601,7 +623,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     }
   })
 
-  const pausedCloud = async (p: Person) => {
+  const pausedCloud = async (p: Person, fork = false) => {
     await subscribe(p)
     cloudWorkspaces.push(p.workspaceId)
     await pool.query('INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,\'pro\',\'cloud\') ON CONFLICT DO NOTHING', [p.workspaceId])
@@ -619,9 +641,13 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     const { ensureDeviceRepository } = await import('../lib/device-repositories')
     const repository = await ensureDeviceRepository(p.id,target.deviceId,p.remote)
     const { queueCloudRun } = await import('../lib/computer/queue-run')
-    const { runId } = await queueCloudRun(pool,{userId:p.id,workspaceId:p.workspaceId},{botId:p.botId,
-      issueId:await task(p.id,p.workspaceId),agentId:target.agentId,deviceRepoId:repository.id,
-      title:'Quota tenant continuation',body:'Synthetic metadata-only continuation.',model:'subscription-model',readOnly:true,withoutBot:true})
+    const actor = { userId: p.id, workspaceId: p.workspaceId }
+    const input = {
+      botId: p.botId, issueId: await task(p.id, p.workspaceId), agentId: target.agentId, deviceRepoId: repository.id,
+      title: 'Quota tenant continuation', body: 'Synthetic metadata-only continuation.', model: 'subscription-model', readOnly: true, withoutBot: true,
+    }
+    const forkParentRunId = fork ? (await queueCloudRun(pool, actor, input)).runId : undefined
+    const { runId } = await queueCloudRun(pool, actor, { ...input, forkParentRunId })
     await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted',"stopReason"='quota_exhausted',
       "sessionId"=$2,"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`,[runId,`quota-cloud-${runId}`])
     const paused = await row(runId)
@@ -635,13 +661,17 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
 
   await t.test('cloud quota queue waits for WS without retaining APP, freezes its persisted tenant and keeps one child', {timeout:20000}, async () => {
     const p = await person('quota-cloud-one-pool')
-    const original = await pausedCloud(p)
+    const original = await pausedCloud(p, true)
     const reader = await readerFor(p), cloud = {workspaceId:p.workspaceId,botId:p.botId}
     let networkCalls = 0
     const network = t.mock.method(globalThis,'fetch',async()=>{networkCalls++;throw new Error('No provider call belongs in quota queue admission')})
     try {
       const childId = await behindWorkspaceWriter(p,()=>actAs(reader,()=>quota.queueCloudQuotaContinuation(original,cloud,null)))
       const child = await row(childId)
+      const { latestTaskRun } = await import('../lib/thread-dispatch')
+      assert.equal((await latestTaskRun(pool, p.id, original.issueId))?.id, original.parentRunId)
+      assert.equal(child.thread_id, original.thread_id)
+      assert.equal(child.threadRelation, 'fork')
       assert.equal(child.workspaceId,p.workspaceId)
       assert.equal(child.agentDefinition.executionIdentity.workspaceId,p.workspaceId)
       assert.equal(child.retryOf,original.id); assert.equal(child.issueId,original.issueId); assert.equal(child.botId,null)
@@ -697,7 +727,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
         RETURN NEW;
       END $$`)
     try {
-      await pool.query(`CREATE TRIGGER "${name}" BEFORE UPDATE OF "retryOf" ON agent_runs FOR EACH ROW EXECUTE FUNCTION "${name}"()`)
+      await pool.query(`CREATE TRIGGER "${name}" BEFORE UPDATE OF "agentDefinition" ON agent_runs FOR EACH ROW EXECUTE FUNCTION "${name}"()`)
       await assert.rejects(actAs(reader,()=>quota.queueCloudQuotaContinuation(original,{workspaceId:p.workspaceId,botId:p.botId},null)),
         (error: unknown)=>{
           const cause = error instanceof Error && error.cause ? error.cause : error
