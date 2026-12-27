@@ -48,7 +48,7 @@ type Harness = BotDefaultAgent
 type Place = 'cloud' | { deviceId: string }
 
 /** What a new thread's dispatch already has: from the task (form, schedule, message) or the Bot model's tool call. */
-export interface NewThreadRequest {
+interface NewThreadRequest {
   place?: Place
   model?: { harness: Harness; model?: string }
   profileId?: string

@@ -230,12 +230,12 @@ export type ConsolidationDecider = (input: string, questions: DecisionQuestion[]
 
 type ChoiceQuestion = Extract<DecisionQuestion, { type: 'choice' }>
 /** One thing the Decision API decides tonight, with what each choice does. */
-export type ConsolidationItem =
+type ConsolidationItem =
   | { kind: 'pattern'; question: ChoiceQuestion; evidence: Record<string, unknown>; outcomes: Record<string, FactInput> }
   | { kind: 'stale'; question: ChoiceQuestion; evidence: Record<string, unknown>; fact: StoredFact }
   | { kind: 'slot'; question: ChoiceQuestion; evidence: Record<string, unknown>; facts: Record<string, StoredFact> }
 
-export interface ConsolidationPlan {
+interface ConsolidationPlan {
   /** Code rules: dated facts past their date, and a correction winning its slot. */
   updates: FactUpdate[]
   items: ConsolidationItem[]

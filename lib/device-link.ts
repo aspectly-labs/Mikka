@@ -29,8 +29,8 @@ const LIVE_RUN_STATUSES = ['queued', 'preparing', 'running', 'paused', 'waiting_
  * replaced the heartbeat's `revoked` list). Bounded to recent lease ends: a
  * daemon past its local grace has stopped the run itself.
  */
-export const TAKEN_BACK_WINDOW = '10 minutes'
-export const DEVICE_WORK_RUN_LIMIT = 500
+const TAKEN_BACK_WINDOW = '10 minutes'
+const DEVICE_WORK_RUN_LIMIT = 500
 const takenBackSql = (alias: string) => `(${alias}."leaseExpiresAt"<=now() AND ${alias}."leaseExpiresAt">now()-interval '${TAKEN_BACK_WINDOW}'
   AND (${alias}.status IN ('preparing','running','paused','waiting_input','finishing') OR ${alias}."stopReason"='device_lost'))`
 

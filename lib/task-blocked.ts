@@ -60,11 +60,3 @@ export function taskBlock(issue: BlockIssue, run: BlockRun | undefined, isOpen: 
   }
   return flag?.blocked ? { reason: 'flagged' } : null
 }
-
-/** The flag that moves a task out of 受阻 now: what its newest thread says is set aside until a newer one runs. */
-export function clearedBlock(run: Pick<BlockRun, 'runId'> | undefined): BlockFlag {
-  return { blocked: false, runId: run?.runId ?? null }
-}
-
-/** The flag that moves a task into 受阻 by hand. */
-export const FLAGGED_BLOCK: BlockFlag = { blocked: true, runId: null }
