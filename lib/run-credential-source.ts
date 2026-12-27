@@ -31,7 +31,7 @@ async function runKeys(query: Query, ownerId: string, workspaceId: string | null
  * API-key run routes through LiteLLM (decisions 2026-11-15-2000 & 2026-11-20-0530),
  * so any OpenAI-compatible key serves both Claude Code and Codex.
  */
-export function runKeyHarnesses(key: Pick<ApiKeyView, 'provider' | 'protocol' | 'responsesApi' | 'baseUrl'>): string[] {
+function runKeyHarnesses(key: Pick<ApiKeyView, 'provider' | 'protocol' | 'responsesApi' | 'baseUrl'>): string[] {
   return gatewayKeyHarnesses(key)
 }
 

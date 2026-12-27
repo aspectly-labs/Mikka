@@ -19,7 +19,7 @@ export type ProfileMarkValue = { icon: ProfileGlyph; color: ProfileColor }
 /** The built-in Default profile's fixed mark. */
 export const DEFAULT_PROFILE_MARK: ProfileMarkValue = { icon: 'square', color: 'blue' }
 
-export const profileGlyphSchema = z.enum(PROFILE_GLYPHS)
+const profileGlyphSchema = z.enum(PROFILE_GLYPHS)
 const profileColorSchema = z.enum(PROFILE_COLORS)
 /** What a save may send: a closed id, or null to fall back to the derived default. */
 export const profileMarkInputSchema = z.strictObject({ icon: profileGlyphSchema.nullable().optional(), color: profileColorSchema.nullable().optional() })
@@ -29,7 +29,7 @@ const isGlyph = (value: unknown): value is ProfileGlyph => typeof value === 'str
 const isColor = (value: unknown): value is ProfileColor => typeof value === 'string' && (PROFILE_COLORS as readonly string[]).includes(value)
 /** Colours before 2026-11-20, still in frozen runs and admitted by the column during a deploy: each keeps a colour of its own. */
 const LEGACY_COLORS: Readonly<Record<string, ProfileColor>> = { ink: 'blue', graphite: 'violet' }
-export const storedProfileColor = (value: unknown): ProfileColor | undefined =>
+const storedProfileColor = (value: unknown): ProfileColor | undefined =>
   isColor(value) ? value : typeof value === 'string' ? LEGACY_COLORS[value] : undefined
 
 /** Responsibility words, English and Chinese; on a tie of position the earlier entry wins. */

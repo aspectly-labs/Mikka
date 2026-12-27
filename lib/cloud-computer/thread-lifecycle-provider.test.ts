@@ -11,7 +11,6 @@ mock.module('../secrets/e2b-resource', { namedExports: {
 } })
 mock.module('../secrets/e2b-runtime', { namedExports: {
   environmentSnapshotScope: () => 'team:test',
-  e2bApiKey: async () => 'synthetic-provider-key',
   withE2BErrors: async (_owner: string, _creating: boolean, operation: () => Promise<unknown>) => operation(),
 } })
 const { Sandbox } = await import('e2b')

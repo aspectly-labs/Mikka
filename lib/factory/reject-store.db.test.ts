@@ -6,7 +6,6 @@ import test from "node:test";
 import { randomUUID } from "node:crypto";
 import { readFile, readdir } from "node:fs/promises";
 import { Pool, type PoolClient } from "pg";
-import { orchestratorSettings } from "@mikka/protocol/orchestrator";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { createFactoryStore } from "./store";
 import { createFactoryApprovals } from "./approval";
@@ -107,12 +106,13 @@ test("reject through the real Factory store", { skip: !url, timeout: 180000 }, a
       assert.equal(n, 1);
     });
 
-    await t.test("repair cap boundary: max prior execute attempts still repairs, max+1 ends failed", async () => {
-      const max = orchestratorSettings({}).maxFixAttempts;
-      const ok = await atApproval(max);
+    await t.test("reject permits the third repair and refuses a fourth", async () => {
+      const ok = await atApproval(3);
       const repaired = await service.reject(actor, { binding: ok.binding, eventId: randomUUID(), candidateId: ok.candidateId });
+      assert.equal(repaired.binding.candidateId, null);
+      assert.notEqual(repaired.binding.attemptId, ok.binding.attemptId);
       assert.equal((repaired as { repairBudgetExhausted?: boolean }).repairBudgetExhausted, undefined);
-      const over = await atApproval(max + 1);
+      const over = await atApproval(4);
       const out = await service.reject(actor, { binding: over.binding, eventId: randomUUID(), candidateId: over.candidateId });
       assert.equal((out as { repairBudgetExhausted?: boolean }).repairBudgetExhausted, true);
       const { rows: [task] } = await pool.query(`SELECT stage,status FROM factory_tasks WHERE id=$1`, [over.binding.taskId]);

@@ -82,6 +82,9 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
     }
   }
   const metered = grant.source.kind === 'credits' && operation !== 'count_tokens'
+  const priced = metered && (grant.model !== SELF_HOSTED_DEFAULT_CATALOG_ID || isCloudEdition())
+  const model = priced ? catalogModel(grant.model, await dependencies.catalogue()) : undefined
+  if (priced && !model?.pricing) return errorResponse(protocol, 503, 'model_gateway_model_unpriced')
   const holdId = randomUUID()
   if (metered) {
     try { await dependencies.reserve(grant, holdId) }
@@ -111,7 +114,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
       return errorResponse(protocol, 503, 'model_gateway_unconfigured')
     }
   } catch (error) {
-    if (metered) await dependencies.settle(holdId, 0, null)
+    if (metered) await dependencies.settle(holdId, error instanceof GatewayRefusal ? 0 : null, null)
     if (error instanceof GatewayRefusal) return errorResponse(protocol, error.status, error.code)
     if (request.signal.aborted) return errorResponse(protocol, 499, 'model_gateway_client_closed')
     console.warn(JSON.stringify({ msg: 'model_gateway_upstream_failed', runId: grant.runId, source: grant.source.kind, error: error instanceof Error ? error.name : 'unknown' }))
@@ -132,32 +135,26 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
     }
   }
   const observable = Boolean(nativeReceipt) || (operation !== 'count_tokens' && !!dependencies.recordExternal && !!grant.workspaceId)
-  if ((!metered && !observable) || !response.body) {
-    if (metered) await dependencies.settle(holdId, response.ok ? null : 0, null, generationId)
-    return new Response(response.body, { status: response.status, headers })
-  }
-  if (!response.ok) {
-    // A refused request (bad parameters, provider limits) cost nothing.
-    if (metered) await dependencies.settle(holdId, 0, null, generationId)
+  if (!response.ok || !response.body || (!metered && !observable)) {
+    // A rejected request incurred no usage. An upstream outage cannot establish that.
+    const rejected = response.status >= 400 && response.status < 500
+    if (metered) await dependencies.settle(holdId, rejected ? 0 : null, null, generationId)
     return new Response(response.body, { status: response.status, headers })
   }
   const tap = usageTap(type?.includes('text/event-stream') ?? false, async (text, complete) => {
     const receipt = readGatewayReceipt(protocol, text)
     const cost = receipt.cost ?? liteLLMResponseCost(response.headers)
     if (metered) {
-      const settledCost = receipt.usage
-        ? gatewayCostMicroUsd(catalogModel(grant.model, await dependencies.catalogue()), receipt.usage) : null
+      const settledCost = complete && receipt.usage
+        ? gatewayCostMicroUsd(model, receipt.usage) : null
       await dependencies.settle(holdId, settledCost, receipt.usage, generationId, receipt.messageId)
     } else if (nativeReceipt) {
       await nativeReceipt(receipt, complete && receipt.usage !== null)
     } else if (receipt.messageId || receipt.usage || cost !== null) {
       await dependencies.recordExternal?.(grant, holdId, { ...receipt, cost, generationId })
     }
-  }, nativeReceipt ? protocol : undefined)
-  if (nativeReceipt) return new Response(observeUsageStream(response.body, tap, request.signal), { status: response.status, headers })
-  // A client that stops reading still owes what the provider already produced.
-  request.signal.addEventListener('abort', () => { void tap.finish() }, { once: true })
-  return new Response(response.body.pipeThrough(tap.stream), { status: response.status, headers })
+  }, protocol)
+  return new Response(observeUsageStream(response.body, tap, request.signal), { status: response.status, headers })
 }
 
 export function modelGatewayDependencies(): GatewayDependencies {
@@ -250,9 +247,6 @@ async function resolveGatewayUpstream(grant: GatewayGrant, protocol: GatewayProt
   const litellm = gatewayLiteLlm(env)
   if (!litellm) throw new GatewayRefusal(503, 'model_gateway_unconfigured')
   if (grant.source.kind === 'credits') {
-    if (!isCloudEdition(env) && grant.model === SELF_HOSTED_DEFAULT_CATALOG_ID) return { upstream: litellm, daybreakAllowed: false }
-    const models = await (await import('@/lib/model-catalog-server')).modelCatalog()
-    if (!catalogModel(grant.model, models)?.pricing) throw new GatewayRefusal(400, 'model_gateway_model_unpriced')
     return { upstream: litellm, daybreakAllowed: false }
   }
   if (grant.source.kind !== 'api_key') throw new GatewayRefusal(403, 'model_gateway_protocol_mismatch')

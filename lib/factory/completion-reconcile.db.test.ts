@@ -38,7 +38,6 @@ import { AgentProfileError } from "./agent-profile-definition";
 import { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction, registerFactoryProfile } from "./transaction";
 import { factoryCheckIndependent } from "./check-independence";
 import { reconcileFactoryAfterCompletion } from "../run-completion-effects";
-import { orchestratorSettings } from "@mikka/protocol/orchestrator";
 import { createTestDatabase, dropTestDatabase } from "../../tests/support/drop-test-database";
 
 const url = process.env.E2E_DATABASE_URL;
@@ -81,7 +80,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       return { runId };
     };
     const dispatch = createFactoryDispatch(pool, store, queue, { configure: { execute: async () => {} }, freeze: async (tx, _task, id) => { await tx.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [id, JSON.stringify({ schemaVersion: 1, definitionDigest: "fixture", harness: "codex" })]); } });
-    const questions = createFactoryQuestions(pool, authorize, store, dispatch);
+    const questions = createFactoryQuestions(pool, store, dispatch);
     const sweep = createFactoryReconciler(pool, store, questions);
     const reconcileFor = () => (userId: string, runId: string) => sweep.run(userId, runId);
     const issueId = randomUUID(), sourceEventId = randomUUID();
@@ -1003,7 +1002,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       const f = await providerSource();
       let last = f.runId;
       const failures: string[] = [];
-      const length = orchestratorSettings({}).maxFixAttempts + 2;
+      const length = 5;
       for (let index = 0; index < length; index++) { failures.push(last); last = await providerChild(pool, last); }
       await sweep.run('owner', f.runId);
       const continued = await store.read('owner', f.task.id);
@@ -1122,8 +1121,8 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.deepEqual(pick((await store.read("owner", b.task.id)).task), bBefore, "reconcile.run must stay scoped to its own run binding");
     });
 
-    await t.test("G3: past maxFixAttempts a failed run stays failed with repair_budget_exhausted and no new attempt", async () => {
-      const max = orchestratorSettings({}).maxFixAttempts;
+    await t.test("G3: after three repairs a failed run stays failed with repair_budget_exhausted and no new attempt", async () => {
+      const max = 3;
       let cur = await runningTask();
       for (let i = 0; i < max; i++) {
         await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',error='boom',"finishedAt"=clock_timestamp() WHERE id=$1`, [cur.runId]);

@@ -34,7 +34,6 @@ stub('./live/scope.ts', { liveGatewayConfig: () => ({ url: 'https://live.example
 stub('./live/notify.ts', { scheduleLive: (work: () => Promise<unknown>) => { liveEffects.push(work) }, sendLiveInvalidations: async () => {} })
 stub('./composio.ts', {
   getComposio: () => ({}),
-  resolveActionAccount: async (_userId: string, _action: string, requested?: string) => ({ accountId: requested ?? selected, accounts: [] }),
   runComposioAction: async (...args: unknown[]) => {
     calls.push(args)
     const gate = args[4] as ((accountId: string, tool: { tags?: string[]; version?: string }) => Promise<{ error: string } | null>) | undefined

@@ -24,7 +24,7 @@ import {
   EVE_FACTORY_CONTRACT_VERSION, EVE_FACTORY_EXECUTOR, eveFactoryRefusal, eveFactoryRouteReceipt,
   isEveFactoryDefinition, readEveFactoryPlan, type EveFactoryDispatchRole, type EveFactoryPlan,
 } from './contract'
-import { admitEveFactoryProvider, assertEveFactoryRoleCapability } from './providers'
+import { admitEveFactoryProvider, assertEveFactoryRoleCapability, resolveEveFactoryProvider } from './providers'
 import { eveFactoryRoleInstructions } from './session'
 import { eveFactoryReportFor, eveFactoryResultFromMessages, type EveFactoryReportHost } from './evidence'
 import type { EveTurnSettlement } from '../settlement'
@@ -58,13 +58,7 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
   const role = stage ? stageRole[stage] : undefined
   if (!task || !role) eveFactoryRefusal('eveFactoryRouteMismatch')
   const eve = task.route && typeof task.route === 'object' ? (task.route as Record<string, unknown>).eveFactory : undefined
-  if (!eve || typeof eve !== 'object') eveFactoryRefusal('eveFactoryProviderUnavailable')
-  const selection = eve as Record<string, unknown>
-  const { descriptor, model, effort } = admitEveFactoryProvider({
-    provider: selection.provider,
-    ...(typeof selection.model === 'string' && selection.model ? { model: selection.model } : {}),
-    ...(typeof selection.effort === 'string' && selection.effort ? { effort: selection.effort } : {}),
-  })
+  const { descriptor, model, effort } = admitEveFactoryProvider(eve)
   const capabilityLimitations = assertEveFactoryRoleCapability(descriptor, role)
 
   const { rows: [issue] } = await tx.query<{ title: string; content: unknown; workspaceId: string }>(
@@ -81,7 +75,7 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     snapshot => Promise.resolve(snapshot),
   )
   const plan: EveFactoryPlan = {
-    version: EVE_FACTORY_CONTRACT_VERSION, role, provider: descriptor.id, model: model ?? descriptor.defaultModel,
+    version: EVE_FACTORY_CONTRACT_VERSION, role, provider: descriptor.id, model,
     effort, sessionOpens: 0, sessionId: null, deliveryId: null, capabilityLimitations, releasedWhileWaiting: true,
   }
   await tx.query(
@@ -164,7 +158,7 @@ const eveFactoryFreeze: FactoryDispatchAdapters['freeze'] = async (tx, task, run
   )
   const plan = readEveFactoryPlan(row?.attemptOutput)
   if (!row || !plan || !isEveFactoryDefinition(row.agentDefinition)) throw new FactoryError('eveFactoryRouteMismatch')
-  const { descriptor } = admitEveFactoryProvider({ provider: plan.provider, ...(plan.model ? { model: plan.model } : {}) })
+  const descriptor = resolveEveFactoryProvider(plan.provider)
   assertEveFactoryRoleCapability(descriptor, plan.role as EveFactoryDispatchRole)
   const taskCompute = { provider: 'cloudflare' as const, size: DEFAULT_MACHINE_SIZE }
   const taskMachine = {
@@ -211,24 +205,22 @@ export const eveFactoryDispatchAdapters: FactoryDispatchAdapters = {
 export async function queueFactoryEveRun(pool: Pool, userId: string, input: {
   issueId: string; botId: string; agentId: string; deviceRepoId: string; note?: string
   key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
-  provider: string; model?: string; effort?: string
+  selection: ReturnType<typeof admitEveFactoryProvider>
 }) {
-  const { descriptor, model, effort } = admitEveFactoryProvider({
-    provider: input.provider, ...(input.model ? { model: input.model } : {}), ...(input.effort ? { effort: input.effort } : {}),
-  })
+  const { selection: { descriptor, model, effort }, ...taskInput } = input
   if (!descriptor.workspaceWrite) eveFactoryRefusal('eveFactoryComputeUnavailable')
+  const eveFactory = { provider: descriptor.id, model, effort }
   const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../../factory/transaction')
   const tx = await pool.connect()
   try {
     await beginFactoryTransaction(tx)
-    const { provider: _p, model: _m, effort: _e, ...rest } = input
     const result = await queueFactoryTask(pool, userId, {
-      ...rest, selection: { provider: descriptor.id, model, effort, executor: EVE_FACTORY_EXECUTOR }, queue: queueEveFactoryStageRun,
+      ...taskInput, selection: { ...eveFactory, executor: EVE_FACTORY_EXECUTOR }, queue: queueEveFactoryStageRun,
     }, {
       client: tx,
       prepareAttempt: async (client, task) => {
         await client.query(`UPDATE factory_tasks SET route = COALESCE(route,'{}'::jsonb) || $2::jsonb WHERE id=$1`,
-          [task.id, JSON.stringify({ eveFactory: { provider: descriptor.id, model, effort } })])
+          [task.id, JSON.stringify({ eveFactory })])
       },
     })
     await commitFactoryTransaction(tx)

@@ -83,20 +83,18 @@ export async function readHumanControlTarget(
   return target && { ...target, planRepository: isNativeThreadPlanHarness(target.harness) && target.repositoryAvailable }
 }
 
+export async function readRunModelSource(q: Pick<PoolClient, 'query'>, ownerId: string, workspaceId: string | null, runId: string) {
+  const statement = dialect.sqlToQuery(sql`SELECT "agentDefinition"->>'modelSource' AS source,
+    "agentDefinition"#>>'{apiKey,keyId}' AS "keyId" FROM ${agentRuns}
+    WHERE id=${runId} AND "userId"=${ownerId} AND "workspaceId" IS NOT DISTINCT FROM ${workspaceId}`)
+  const { rows: [route] } = await q.query<{ source: string | null; keyId: string | null }>(statement.sql, statement.params)
+  return route
+}
+
 export async function executionBinding(q: Query, owner: Owner, runId: string) {
   const statement = dialect.sqlToQuery(sql`SELECT thread_id FROM ${agentRuns}
     WHERE id=${runId} AND ${ownedRuns(owner)}`)
   return (await q.query(statement.sql, statement.params)).rows[0]
-}
-
-/** The caller already locked the task. Lock its attempts in a stable order. */
-export async function lockTaskRuns(tx: PoolClient, task: { userId: string; workspaceId?: string | null; issueId: string }, ids: string[]) {
-  const statement = dialect.sqlToQuery(sql`SELECT id, status, "stopReason", "stopRequestedAt", "sessionId", report,
-      "deviceId", "deviceRepoId", "agentId", "baseBranch", "agentDefinition", "questionContinuation"
-    FROM ${agentRuns} WHERE id=ANY(${sql.param(ids)}::uuid[]) AND "userId"=${task.userId}
-      AND "workspaceId"=${task.workspaceId} AND "issueId"=${task.issueId}
-    ORDER BY id FOR UPDATE`)
-  return (await tx.query(statement.sql, statement.params)).rows
 }
 
 export async function billableExecution(q: Query, owner: Owner, runId: string) {

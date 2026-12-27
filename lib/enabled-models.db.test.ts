@@ -3,16 +3,17 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { assertE2eTarget } from '../tests/helpers/e2e-target.mjs'
 import { changeEnabledModels, readEnabledModels, hostedModelEnabled } from './enabled-models'
 import { executionModelOptions, executionBinding } from './execution-model-options'
 import { setBotApiKeyChoice, usableApiKeys } from './model-api-keys'
 
 const url = process.env.E2E_DATABASE_URL
-if (process.env.REQUIRE_DB === '1' && !url) throw new Error('Enabled models require isolated PostgreSQL')
-test('migration, toggles, source ownership, fresh keys, dispatch filters and row-lock refresh', { skip: !url }, async () => {
-  const target = new URL(url!)
-  assert.ok(['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))
-  assert.match(target.pathname, /^\/[a-z0-9_]+_e2e$/)
+if (url || process.env.REQUIRE_DB === '1') assertE2eTarget(url)
+test('migration, toggles, source ownership, fresh keys, dispatch filters and row-lock refresh', { skip: !url }, async t => {
+  t.mock.module(new URL('./model-catalog-server.ts', import.meta.url).href, { namedExports: {
+    modelCatalog: async () => [{ id: 'anthropic/claude-opus-4.6', pricing: { input: 1, output: 2 } }],
+  } })
   const schema = 'enabled_' + randomUUID().replaceAll('-', '')
   const admin = new Pool({ connectionString: url, max: 1 })
   await admin.query(`CREATE SCHEMA "${schema}"`)
@@ -34,9 +35,9 @@ test('migration, toggles, source ownership, fresh keys, dispatch filters and row
     await pool.query(await readFile(new URL('../drizzle/20261108120101_enabled_models.sql', import.meta.url), 'utf8'))
     let view = await readEnabledModels(pool, scope)
     assert.equal(view.sources.find(item => item.id === source)?.enabledCount, 2, 'legacy old releases stay available')
-    assert.deepEqual(view.sources.find(item => item.id === source)?.models.map(({ id, family }) => ({ id, family })), [
-      { id: 'claude-opus-4-5', family: 'Opus' }, { id: 'claude-opus-4-6', family: 'Opus' },
-    ], 'raw model IDs and the existing family classification reach the settings API')
+    assert.deepEqual(view.sources.find(item => item.id === source)?.models.map(({ id, family, known }) => [id, family, known]), [
+      ['claude-opus-4-5', 'Opus', true], ['claude-opus-4-6', 'Opus', true],
+    ])
     assert.equal(await hostedModelEnabled(pool, scope.ownerId), true)
     await assert.rejects(changeEnabledModels(pool, { ...scope, ownerId: 'other' }, source, { kind: 'all', enabled: false }), /executionModelUnknown/)
     // Decision 2026-11-27-1740: the workspace's own key is listed and changed by its admins only.
@@ -57,14 +58,7 @@ test('migration, toggles, source ownership, fresh keys, dispatch filters and row
     assert.equal((await executionModelOptions(pool, scope)).length, 1)
     await pool.query(`UPDATE model_api_keys SET models='["old","new"]' WHERE id=$1`, [key])
     view = await readEnabledModels(pool, scope)
-    assert.deepEqual(view.sources.find(item => item.id === key)?.models, [{ id: 'old', family: null, enabled: true, fresh: false, known: false }, { id: 'new', family: null, enabled: false, fresh: true, known: false }])
-    // Recognition (#2938): a listed model is known when Mikka's LiteLLM catalogue has it; one it lacks is added by its id.
-    const listing = randomUUID()
-    await pool.query(`INSERT INTO model_api_keys (id,"ownerId",models) VALUES ($1,'owner','["claude-opus-5-5","claude-embed-1"]')`, [listing])
-    assert.deepEqual((await readEnabledModels(pool, scope)).sources.find(item => item.id === listing)?.models.map(({ id, known }) => [id, known]),
-      [['claude-opus-5-5', true], ['claude-embed-1', false]])
-    assert.ok((await readEnabledModels(pool, scope)).sources.find(item => item.id === 'hosted')!.models.every(model => model.known), 'Mikka 额度 lists only catalogue models')
-    await pool.query('DELETE FROM model_api_keys WHERE id=$1', [listing])
+    assert.deepEqual(view.sources.find(item => item.id === key)?.models, [{ id: 'old', family: null, enabled: true, fresh: false, known: true }, { id: 'new', family: null, enabled: false, fresh: true, known: true }])
     const refreshedAt = view.sources.find(item => item.id === key)!.refreshedAt
     assert.ok(refreshedAt && Number.isFinite(Date.parse(refreshedAt)))
     await pool.query(`UPDATE model_api_keys SET models=models,"modelsError"='unavailable',"updatedAt"=now()+interval '1 hour' WHERE id=$1`, [key])
