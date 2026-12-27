@@ -261,9 +261,20 @@ test('issue thread lists accept only a task ID and refuse the retired work and a
   }
 })
 
+test('collaboration normalizes invite addresses and bounds member IDs before dispatch', () => {
+  assert.deepEqual(desktopActionSchemas['collaboration.inviteMember'].parse([owner, 'Name@EXAMPLE.COM']), [owner, 'name@example.com'])
+  for (const [action, args] of [['removeMember', []], ['setMemberRole', ['owner']], ['setMemberSubscribed', [true]]] as const) {
+    const member = desktopActionSchemas[`collaboration.${action}`]
+    assert.equal(member.safeParse([owner, 'a'.repeat(128), ...args]).success, true)
+    assert.equal(member.safeParse([owner, 'a'.repeat(129), ...args]).success, false)
+  }
+})
+
 test('memory RPC exposes manual, review, scope and undo actions with closed owner-free inputs', () => {
   const schemas = desktopActionSchemas as Record<string, z.ZodType | undefined>
   const manual = { requestId: owner, kind: 'preference', subject: 'Synthetic fact', scope: { kind: 'global', ids: [] } }
+  assert.deepEqual(desktopActionSchemas['memory.addFact'].parse([{ ...manual, scope: undefined }]), [manual])
+  assert.deepEqual(desktopActionSchemas['memory.updateFact'].parse([owner, '  revised  ']), [owner, 'revised'])
   const valid: [string, unknown[]][] = [
     ['memory.addFact', [manual]], ['memory.clearMemory', []],
     ['memory.reviewFact', [owner, 'approve']], ['memory.reviewFact', [owner, 'reject']],
@@ -273,7 +284,7 @@ test('memory RPC exposes manual, review, scope and undo actions with closed owne
   for (const [name, args] of valid) assert.equal(schemas[name]?.safeParse(args).success, true, name)
   const invalid: [string, unknown[]][] = [
     ['memory.addFact', [{ ...manual, userId: peer }]],
-    ['memory.addFact', [{ ...manual, subject: '' }]],
+    ['memory.addFact', [{ ...manual, subject: '' }]], ['memory.updateFact', [owner, '  ']],
     ['memory.addFact', [{ ...manual, kind: 'administrator' }]],
     ['memory.addFact', [{ ...manual, scope: { kind: 'global', ids: [peer] } }]],
     ['memory.reviewFact', [owner, 'approve', peer]], ['memory.reviewFact', [owner, 'force']],
@@ -377,6 +388,9 @@ test('自动化 lists accept 我的 and 定时 and nothing wider', () => {
   assert.equal(list.safeParse([{ owner: 'me', trigger: 'schedule', deleted: false }, workspace]).success, true)
   assert.equal(list.safeParse([{ owner: 'someone' }, workspace]).success, false)
   assert.equal(list.safeParse([{ trigger: 'github' }, workspace]).success, false)
+  assert.equal(list.safeParse([{ cursor: '2026-10-01T00:00:00.000000Z/' + workspace }, workspace]).success, true)
+  for (const input of [{ cursor: 'invalid' }, { scheduleId: workspace }, { limit: 1 }, { action: 'cancel' }])
+    assert.equal(list.safeParse([input, workspace]).success, false)
 })
 
 test('bundled desktop accepts merged threads and group mentions', () => {

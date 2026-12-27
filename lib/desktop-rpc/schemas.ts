@@ -6,6 +6,15 @@ import { projectInput, projectPatch } from '@/lib/project-input'
 import { createReadBatchSchema, rpcSchemaHelpers as s } from './schema-primitives'
 import { startThreadInput } from '@/lib/threads/standalone-input'
 
+const factSubject = s.text(200).trim().min(1)
+const memberId = s.text(128).min(1)
+const encodedState = s.text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional()
+const documentExchange = s.object({
+  id: s.uuid, vector: encodedState, update: encodedState, seed: encodedState, known: s.version.optional(), inlineFiles: z.literal(1).optional(),
+  restore: s.object({ versionId: s.uuid, revision: s.positive, documentVersion: s.version }).optional(),
+})
+export type DocumentExchangeInput = z.output<typeof documentExchange>
+
 const threadTarget = s.tuple(s.uuid.nullable(), s.uuid)
 
 /** Explicit transport whitelist. Optional parameters and array lengths are
@@ -127,7 +136,7 @@ export const desktopActionSchemas = {
   'bots.listArchivedOwnBots': s.inWorkspace,
   'bots.listWorkspaceBots': s.inWorkspace,
   'bots.getWorkspaceBotDefaults': s.inWorkspace,
-  'automations.listAutomations': s.tuple(s.object({ cursor: s.text(100).optional(), deleted: z.boolean().optional(), owner: z.literal('me').optional(), trigger: z.literal('schedule').optional() }), s.workspace),
+  'automations.listAutomations': s.tuple(s.scheduleListInput.omit({ scheduleId: true, limit: true }), s.workspace),
   'automations.getAutomation': s.tuple(s.uuid, s.workspace),
   'automations.flushAutomationBatch': s.tuple(s.webhookBatchInput, s.workspace),
   'automations.cancelAutomationBatch': s.tuple(s.webhookBatchInput, s.workspace),
@@ -150,12 +159,12 @@ export const desktopActionSchemas = {
   'automations.cancelAutomationRun': s.tuple(s.object({ scheduleId: s.uuid, version: s.positive, runId: s.uuid }), s.workspace),
   'automations.runAutomationNow': s.tuple(s.object({ scheduleId: s.uuid, version: s.positive, requestId: s.uuid }), s.workspace),
   'bots.listBotsForWorkspace': s.oneId,
-  'collaboration.exchangeDocument': s.tuple(s.object({ id: s.uuid, vector: s.text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(), update: s.text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(), seed: s.text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional(), known: s.version.optional(), inlineFiles: z.literal(1).optional(), restore: s.object({ versionId: s.uuid, revision: z.number().int().positive(), documentVersion: s.version }).optional() })),
+  'collaboration.exchangeDocument': s.tuple(documentExchange),
   'collaboration.listMembers': s.oneId,
-  'collaboration.inviteMember': s.tuple(s.uuid, z.email().max(254)),
-  'collaboration.removeMember': s.tuple(s.uuid, s.id),
-  'collaboration.setMemberRole': s.tuple(s.uuid, s.id, z.enum(['owner', 'member'])),
-  'collaboration.setMemberSubscribed': s.tuple(s.uuid, s.id, s.bool),
+  'collaboration.inviteMember': s.tuple(s.uuid, z.email().max(254).toLowerCase()),
+  'collaboration.removeMember': s.tuple(s.uuid, memberId),
+  'collaboration.setMemberRole': s.tuple(s.uuid, memberId, z.enum(['owner', 'member'])),
+  'collaboration.setMemberSubscribed': s.tuple(s.uuid, memberId, s.bool),
   'coordinator.pollCoordinatorChat': s.coordinatorRead,
   'coordinator.syncCoordinatorChat': s.coordinatorRead,
   'coordinator.coordinatorHistory': s.tuple(s.bot, s.count, z.number().int().min(1).max(200).optional()),
@@ -230,9 +239,9 @@ export const desktopActionSchemas = {
   'memory.getMemory': s.none,
   'memory.setMemory': s.tuple(s.bool),
   'memory.clearMemory': s.none,
-  'memory.addFact': s.tuple(s.object({ requestId: s.uuid, kind: z.enum(s.USER_FACT_KINDS), subject: s.text(200).trim().min(1), scope: s.memoryScope.optional() })),
+  'memory.addFact': s.tuple(s.object({ requestId: s.uuid, kind: z.enum(s.USER_FACT_KINDS), subject: factSubject, scope: s.memoryScope.default({ kind: 'global', ids: [] }) })),
   'memory.removeFact': s.oneId,
-  'memory.updateFact': s.tuple(s.uuid, s.text(200)),
+  'memory.updateFact': s.tuple(s.uuid, factSubject),
   'memory.reviewFact': s.tuple(s.uuid, z.enum(['approve', 'reject'])),
   'memory.setFactScope': s.tuple(s.uuid, s.memoryScope),
   'memory.undoRemoveFact': s.oneId,

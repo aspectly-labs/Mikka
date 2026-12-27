@@ -30,7 +30,7 @@ import { setAppPolicyInput } from '@/lib/app-policy/apps'
 import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/points'
 import { MAX_READ_BATCH, READ_BATCH_ACTIONS, type ReadBatchCall } from './read-batch-contract'
 import { USER_FACT_KINDS } from '@/lib/profile/kinds'
-import { definitionSchema as scheduleDefinition, webhookBatchListInput, webhookBatchInput } from '@/lib/schedules/contract'
+import { definitionSchema as scheduleDefinition, scheduleListInput, webhookBatchListInput, webhookBatchInput } from '@/lib/schedules/contract'
 import { DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX } from '@/lib/device-name'
 import { THREAD_COST_GROUPINGS } from '@/lib/thread-cost-grouping'
 import { updateWorkspaceInput } from '@/lib/workspace-admin/general-input'
@@ -179,7 +179,7 @@ export const rpcSchemaHelpers = {
   ISSUE_PRIORITY_CODES, createIssueStateInput, deleteIssueStateInput,
   reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput,
   chatModelOptionsSchema, gatewayFeaturesSchema,
-  setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, USER_FACT_KINDS, scheduleDefinition, webhookBatchListInput,
+  setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, USER_FACT_KINDS, scheduleDefinition, scheduleListInput, webhookBatchListInput,
   webhookBatchInput, DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX,
   THREAD_COST_GROUPINGS, updateWorkspaceInput, editTaskCommentInput,
   setTaskCommentReactionInput, taskCommentRefSchema,
