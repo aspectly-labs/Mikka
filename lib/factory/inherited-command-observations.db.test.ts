@@ -197,7 +197,7 @@ test('isolated PG: direct question recovery exposes historical native observatio
     assert.equal(recovered.status, 200)
     const result = recovered.body as Awaited<ReturnType<typeof f.store.read>>
     const candidate = { id: result.task.candidateId!, executionSha: head, producerExecution: { runId: f.producerRunId, sessionId: 'original-native-session' } }
-    const read = async (tx: Pick<PoolClient, 'query'> = pool, selected = candidate) => JSON.parse(await producerCommandObservations(tx, result.task, selected))
+    const read = async (tx: Pick<PoolClient, 'query'> = pool, selected = candidate) => JSON.parse((await producerCommandObservations(tx, result.task, selected)).text)
     const history = async (tx: Pick<PoolClient, 'query'> = pool) => ({
       original: await f.historical(),
       task: (await tx.query('SELECT to_jsonb(t) AS row FROM factory_tasks t WHERE id=$1', [f.task.id])).rows,

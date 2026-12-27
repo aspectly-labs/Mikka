@@ -1,7 +1,6 @@
 import { and, eq, gt, inArray, isNotNull, isNull, ne, or, sql } from 'drizzle-orm'
 import type { NodePgDatabase } from 'drizzle-orm/node-postgres'
 import { agentRuns, agents, conversationMembers, coordinatorSessions, devices, bots, conversations, groupTurns } from '@/lib/db/schema'
-import type * as schema from '@/lib/db/schema'
 import { deviceSessionOpen } from './device-presence'
 import { WORKING_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { runBotName } from '@/lib/run-bot-name'
@@ -25,7 +24,7 @@ export type ActiveAgent = {
 }
 
 
-type Database = NodePgDatabase<typeof schema>
+type Database = Pick<NodePgDatabase, 'select'>
 type ActiveRunRow = { agentId: string; name: string; runId: string; issueId: string | null; status: string; startedAt: Date }
 
 /**

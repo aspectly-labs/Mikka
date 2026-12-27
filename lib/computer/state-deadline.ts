@@ -8,20 +8,3 @@ export function computerLiveState(workspaceId: string, deadlines: readonly (Date
   const expiresAt = Math.min(...dates)
   return { workspaceId, deadline: { at: new Date(expiresAt).toISOString(), afterMs: Math.max(0, Math.ceil(expiresAt - now)) } }
 }
-
-/** Conservative browser deadline, anchored before the authenticated request.
- * The shared scheduler also uses a monotonic clock; wall-clock adjustments
- * cannot extend the server's observed lifetime. An unanchored cached value
- * requires an immediate read rather than assuming it just arrived. A new
- * authenticated response may rearm an already-consumed early deadline; its
- * request-start observation distinguishes that response from a cached render. */
-export function computerReadDeadline(read: (ComputerState & { requestedAt?: number }) | undefined, now = performance.now()) {
-  const deadline = read?.live?.deadline
-  if (!deadline || !read) return undefined
-  const elapsed = Number.isFinite(read.requestedAt) ? Math.max(0, now - read.requestedAt!) : Infinity
-  return {
-    at: deadline.at,
-    afterMs: Math.max(0, deadline.afterMs - elapsed),
-    ...(deadline.afterMs > 0 && Number.isFinite(read.requestedAt) ? { observation: read.requestedAt! } : {}),
-  }
-}

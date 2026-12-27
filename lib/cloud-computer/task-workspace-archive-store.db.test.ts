@@ -36,7 +36,7 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
   const database = `task_archive_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')
   target.pathname = `/${database}`
-  const pool = new Pool({ connectionString: target.href, max: 1, connectionTimeoutMillis: 2_000 })
+  const pool = new Pool({ connectionString: target.href, max: 2, connectionTimeoutMillis: 2_000 })
   // Explicit cleanup order: the admin pool is needed until the DB is dropped.
   try {
     const directory = new URL('../../drizzle/', import.meta.url)
@@ -346,6 +346,23 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       assert.equal(bucket.has(path(aFirstBytes)), false)
       await expectArchive(aNext.runId, aNextBytes)
       await expectArchive(sibling.runId, bArchive)
+
+      await pool.query('DELETE FROM issues WHERE id=$1', [issueId])
+      while (await pruneTaskWorkspaceArchives(pool)) { /* Reclaim the legacy Task pointer. */ }
+      assert.ok(bucket.has(path(aNextBytes)) && bucket.has(path(bArchive)), 'both Work Threads outlive the Task')
+
+      await pool.query('UPDATE threads SET owner_id=NULL WHERE id=$1', [a])
+      const custody = await pool.connect()
+      try {
+        await custody.query('BEGIN')
+        await custody.query('UPDATE threads SET owner_id=$2 WHERE id=$1', [a, ownerId])
+        assert.equal(await pruneTaskWorkspaceArchives(pool), false, 'ownership is changing')
+      } finally {
+        try { await custody.query('ROLLBACK') } finally { custody.release() }
+      }
+      assert.equal(await pruneTaskWorkspaceArchives(pool), true)
+      assert.equal(bucket.has(path(aNextBytes)), false)
+      assert.equal(bucket.has(path(bArchive)), true)
     })
   } finally {
     await dropTestDatabase(admin, database, pool)

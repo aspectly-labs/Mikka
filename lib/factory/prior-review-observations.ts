@@ -8,14 +8,12 @@ export type ObservedCandidate = {
   producerExecution: { runId: string; sessionId: string };
 };
 
-type Assignment = { baseBranch: string; factoryCheck: { stage: 'review' | 'verify' }; policy: { readOnly?: boolean } };
-type ValidateAssignment = (attemptId: string, runId: string) => Promise<Assignment>;
-
 /** Native tool observations from the latest preceding review, never its verdict.
  * The historical assignment validator retains the existing owner/candidate fence. */
 export async function readPriorReviewArtifactObservations(
+  validateAssignment: typeof import('./checks').historicalFactoryCheckAssignment,
   tx: Pick<PoolClient, 'query'>, task: FactoryTask, runId: string,
-  candidate: ObservedCandidate, validateAssignment: ValidateAssignment, maxLength = 16000,
+  candidate: ObservedCandidate, maxLength = 16000,
 ) {
   const context = { schemaVersion: 1, taskId: task.id, requestEpoch: task.sourceEventId,
     candidateId: candidate.id, candidateSha: candidate.executionSha };
@@ -51,7 +49,7 @@ export async function readPriorReviewArtifactObservations(
     !row.startedAt || !row.finishedAt || !Number.isFinite(new Date(row.startedAt).getTime()) ||
     !Number.isFinite(new Date(row.finishedAt).getTime()) || new Date(row.finishedAt) < new Date(row.startedAt))
     return finish(null, [], ['prior_review_binding_incomplete']);
-  const assignment = await validateAssignment(row.attemptId, row.runId);
+  const assignment = await validateAssignment(tx, task, row.attemptId, row.runId);
   if (assignment.baseBranch !== candidate.executionSha || assignment.factoryCheck.stage !== 'review' || assignment.policy.readOnly !== true)
     return finish(null, [], ['prior_review_assignment_mismatch']);
   // Count both sides, including duplicates outside the time window. Filtering

@@ -318,8 +318,12 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual((await order.readOrder(pool, noOpus)).entries.map(entry => [entry.harness, entry.model]), [['claude_code', 'acct-sonnet-only'], ['codex', 'acct-codex-only']])
     // Only a ChatGPT subscription: its Codex model.
     const chatgptOnly = await person('order-default-chatgpt')
-    await subscribe(chatgptOnly, 'codex', ['acct-codex-top', 'acct-codex-next'])
-    assert.deepEqual((await order.orderView(pool, chatgptOnly)).entries.map(entry => [entry.harness, entry.model]), [['codex', 'acct-codex-top']])
+    const codex = await subscribe(chatgptOnly, 'codex', ['acct-codex-top', 'acct-codex-next'])
+    await device(chatgptOnly.ownerId, [{ harness: 'codex', installed: true }])
+    await pool.query('UPDATE byos_connections SET quota=NULL WHERE id=$1', [codex])
+    const checking = await order.orderView(pool, chatgptOnly)
+    assert.deepEqual(checking.entries.map(entry => [entry.harness, entry.model]), [['codex', 'acct-codex-top']])
+    assert.equal(checking.places.devices[0].stage, 'ready', 'a pending quota check does not uninstall the selected Agent')
     // Only a DeepSeek key: DeepSeek's first reported model, on the key.
     const deepseekOnly = await person('order-default-deepseek')
     const key = await keys.addApiKey(pool, deepseekOnly.ownerId, { provider: 'deepseek', apiKey: `sk-${randomBytes(12).toString('hex')}` }, { fetch: (async () => Response.json({ data: [{ id: 'key-deepseek-first' }, { id: 'key-deepseek-second' }] })) as unknown as typeof fetch })
