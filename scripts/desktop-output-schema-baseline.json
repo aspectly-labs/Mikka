@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 364,
+  "unfrozenCount": 361,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
