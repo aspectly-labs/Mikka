@@ -440,7 +440,71 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.deepEqual(opened.modelSpeedModes, { 'chat-1': ['fast'] })
     await store.refreshApiKeyModels(pool, 'alice', chatOnly.id, { ...discovery, fetch: chatFetch })
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, chatOnly.id, env)).modelSpeedModes, undefined)
-    await store.removeApiKey(pool, 'alice', chatOnly.id)
+    // Pause the first transaction at COMMIT. The second must wait on it, not
+    // on our barrier, even if revocation has already scanned the run mappings.
+    const barrier = randomBytes(3).readUIntBE(0, 3)
+    await pool.query(`CREATE FUNCTION pause_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN PERFORM pg_advisory_xact_lock(${barrier}); RETURN NULL; END $$;
+      CREATE CONSTRAINT TRIGGER pause_write AFTER UPDATE OR DELETE ON model_api_keys
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pause_commit();
+      CREATE CONSTRAINT TRIGGER pause_claim AFTER INSERT ON model_api_key_runs
+        DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION pause_commit()`)
+    const observer = await admin.connect()
+    const waitForBlock = async (holder: number) => {
+      const end = Date.now() + 3500
+      do {
+        const { rows } = await observer.query<{ pid: number }>(
+          'SELECT pid FROM pg_locks WHERE NOT granted AND $1::int=ANY(pg_blocking_pids(pid))', [holder])
+        if (rows.length) return rows[0].pid
+        await new Promise(resolve => setTimeout(resolve, 5))
+      } while (Date.now() < end)
+      throw new Error('expected a waiting transaction')
+    }
+    const interleave = async (first: () => Promise<unknown>, second: () => Promise<unknown>) => {
+      const { rows: [{ pid }] } = await observer.query('SELECT pg_backend_pid() AS pid, pg_advisory_lock($1)', [barrier])
+      const writer = first()
+      let waiter: Promise<unknown> | undefined
+      try {
+        const blocked = await waitForBlock(pid)
+        waiter = second()
+        await waitForBlock(blocked)
+      } finally {
+        await observer.query('SELECT pg_advisory_unlock($1)', [barrier])
+        await Promise.all([writer, waiter])
+      }
+    }
+    const queued = randomUUID(), pending = randomUUID()
+    await pool.query(`INSERT INTO agent_runs (id,"userId","botId",status)
+      VALUES ($1,'alice',$3,'queued'),($2,'alice',$3,'queued')`, [queued, pending, teamBot])
+    const claim = (id: string) => store.validateRunApiKey(pool, id, chatOnly.id)
+    const edit = (route: string) => store.updateApiKey(pool, 'alice', chatOnly.id, { customHeaders: { 'X-Route': route } }, discovery)
+    try {
+      await interleave(() => edit('first'), () => assert.rejects(claim(pending), { code: 'apiKeyNotFound' }))
+      await interleave(() => claim(queued), () => edit('second'))
+      assert.equal(await stopped(queued), true, 'an earlier claim is visible to revocation')
+
+      // A retry of an already registered claim locks the run before checking
+      // its profile's key FOR SHARE. Revocation must never invert that order.
+      await pool.query('UPDATE agent_runs SET "stopRequestedAt"=NULL WHERE id=$1', [queued])
+      const retry = await pool.connect()
+      let change: Promise<unknown> | undefined
+      try {
+        await retry.query('BEGIN')
+        const { rows: [{ pid }] } = await retry.query('SELECT pg_backend_pid() AS pid FROM agent_runs WHERE id=$1 FOR UPDATE', [queued])
+        change = edit('third')
+        await waitForBlock(pid)
+        await retry.query('SELECT id FROM model_api_keys WHERE id=$1 FOR SHARE NOWAIT', [chatOnly.id])
+      } finally {
+        await retry.query('ROLLBACK')
+        retry.release()
+        await change
+      }
+      assert.equal(await stopped(queued), true)
+      await interleave(() => store.removeApiKey(pool, 'alice', chatOnly.id), () => assert.rejects(claim(pending), { code: 'apiKeyNotFound' }))
+      assert.equal((await pool.query('SELECT 1 FROM model_api_key_runs WHERE "runId"=$1', [pending])).rowCount, 0)
+    } finally {
+      observer.release()
+    }
 
     // Removing keys: only the owner (a person, or the workspace through its admin).
     await pool.query('UPDATE agent_runs SET "stopRequestedAt"=NULL')

@@ -1,5 +1,4 @@
 import 'server-only'
-import { withExecutionDeadlineTransaction } from './db/execution-deadline'
 import { executionMembersActive, revalidateExecutionIdentity, ExecutionIdentityError } from './execution-identity'
 import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
 import { randomUUID } from 'node:crypto'
@@ -9,7 +8,7 @@ import { z } from 'zod'
 import { gatewayFeaturesSchema, type GatewayFeatures } from './model-gateway/features'
 import { assertOrganizationModelProvider } from '@/lib/governance/resource-access'
 import { workspaceMemberCredentialsAllowed } from '@/lib/personal-policy'
-import { stopRunsUsingApiKeys } from '@/lib/model-api-key-runs'
+import { registerRunApiKey, stopRunsUsingApiKeys, withKeyRunLock } from '@/lib/model-api-key-runs'
 import { openSecret, sealSecret, SecretsKeyMissingError, type Sealed } from '@/lib/secrets/crypto'
 import { WorkspaceError } from '@/lib/workspace-error'
 import {
@@ -216,8 +215,12 @@ async function editKey(
   else if (custom && !replacement && !models?.length) models = undefined
   const endpointChanged = baseUrl !== row.baseUrl || protocol !== row.protocol || headersChanged
   const where = sameTarget(owner, row)
-  // Lock the verified key first. Its runs and notifications change only if the write commits.
   const save = async (tx: Query) => {
+    if (endpointChanged) {
+      const current = await tx.query(`SELECT 1 FROM model_api_keys WHERE ${where.sql}`, where.values)
+      if (!current.rowCount) throw new WorkspaceError('apiKeyNotFound')
+      await stopRunsUsingApiKeys(tx, { keyId: id })
+    }
     const { rows: [saved] } = await tx.query<Row>(
       `UPDATE model_api_keys SET name=$9,"baseUrl"=$10,protocol=$11,"customHeaders"=$12,
          ciphertext=COALESCE($13,ciphertext),iv=COALESCE($14,iv),"keyVersion"=COALESCE($15,"keyVersion"),
@@ -230,10 +233,9 @@ async function editKey(
         patch.apiKey?.slice(-4), JSON.stringify(models), verify, result?.speedModes, Boolean(replacement)],
     )
     if (!saved) throw new WorkspaceError('apiKeyNotFound')
-    if (endpointChanged) await stopRunsUsingApiKeys(tx, { keyId: id })
     return view(saved)
   }
-  return endpointChanged ? withExecutionDeadlineTransaction(pool, 'governanceWrite', save) : save(pool)
+  return endpointChanged ? withKeyRunLock(pool, id, 'revoke', save) : save(pool)
 }
 
 /** Recheck DNS on every custom refresh. Preserve the last good list on a
@@ -291,8 +293,8 @@ export async function removeApiKey(pool: Pool, owner: ApiKeyOwner, id: string) {
   const { column, value } = ownedBy(owner)
   const args = [z.uuid().parse(id), value]
   const predicate = `id=$1 AND ${column}=$2`
-  return withExecutionDeadlineTransaction(pool, 'governanceWrite', async tx => {
-    const owned = await tx.query(`SELECT 1 FROM model_api_keys WHERE ${predicate} FOR UPDATE`, args)
+  return withKeyRunLock(pool, id, 'revoke', async tx => {
+    const owned = await tx.query(`SELECT 1 FROM model_api_keys WHERE ${predicate}`, args)
     if (!owned.rowCount) return { removed: false }
     await stopRunsUsingApiKeys(tx, { keyId: id })
     const deleted = await tx.query(`DELETE FROM model_api_keys WHERE ${predicate}`, args)
@@ -304,8 +306,8 @@ export async function removeApiKey(pool: Pool, owner: ApiKeyOwner, id: string) {
 /** Read the owner and invalidation state together, never the key. */
 export async function apiKeyOwnerOf(query: Query, id: string) {
   if (!z.uuid().safeParse(id).success) return null
-  const { rows: [row] } = await query.query<Pick<Row, 'ownerId' | 'workspaceId' | 'modelsError'>>(
-    'SELECT "ownerId","workspaceId","modelsError" FROM model_api_keys WHERE id=$1', [id],
+  const { rows: [row] } = await query.query<Pick<Row, 'ownerId' | 'workspaceId' | 'modelsError'> & { revision: string }>(
+    'SELECT "ownerId","workspaceId","modelsError",xmin::text AS revision FROM model_api_keys WHERE id=$1', [id],
   )
   return row ?? null
 }
@@ -346,8 +348,7 @@ export async function usableApiKeys(query: Query, userId: string, workspaceId: s
  * (`validateRunApiKey`) and is checked again by its gateway token.
  */
 export async function openGatewayApiKey(query: Query, keyId: string, env?: Env) {
-  z.uuid().parse(keyId)
-  const row = await readKey(query, keyId, null)
+  const row = await readKey(query, z.uuid().parse(keyId), null)
   const key = view(row)
   return { key, apiKey: openKey(row, env, true), features: key.features ?? {}, customHeaders: key.customHeaders }
 }
@@ -423,7 +424,7 @@ const ACTIVE_RUN = ['queued', 'preparing', 'running', 'paused', 'waiting_input',
  * machine: the run owner's own key, or the key of the workspace the run is in
  * while the owner is an active member there. Never another member's key.
  */
-export async function validateRunApiKey(query: Query, runId: string, keyId: string): Promise<{ ownerId: string; workspaceId: string | null }> {
+export async function validateRunApiKey(query: Pool, runId: string, keyId: string): Promise<{ ownerId: string; workspaceId: string | null }> {
   z.uuid().parse(runId); z.uuid().parse(keyId)
   const { rows: [run] } = await query.query<{ userId: string; botId: string | null; deviceId: string | null; agentDefinition: WorkerDefinitionSnapshot | null; workspaceId: string | null; status: string; stopRequestedAt: Date | null }>(
     `SELECT r."userId",r."botId",r."deviceId",r."agentDefinition",COALESCE(b."workspaceId"::text,r."workspaceId"::text) AS "workspaceId",r.status,r."stopRequestedAt"
@@ -440,8 +441,6 @@ export async function validateRunApiKey(query: Query, runId: string, keyId: stri
     && await executionMembersActive(run.workspaceId, [run.userId]))
   if (!key || (!own && !workspaceKey)) throw new WorkspaceError('apiKeyNotFound')
   if (key.modelsError === 'invalid') throw new WorkspaceError('apiKeyInvalid')
-  // Recorded so removing the key stops this run (stopRunsUsingApiKeys).
-  await query.query(`INSERT INTO model_api_key_runs ("runId","keyId","workspaceId") VALUES ($1,$2,$3)
-    ON CONFLICT ("runId") DO UPDATE SET "keyId"=EXCLUDED."keyId","workspaceId"=EXCLUDED."workspaceId"`, [runId, keyId, run.workspaceId])
+  await registerRunApiKey(query, runId, keyId, run.workspaceId, key.revision)
   return { ownerId: own ? run.userId : key.workspaceId!, workspaceId: run.workspaceId }
 }
