@@ -292,10 +292,6 @@ export const pollingAllowlist = {
     "acceptance-only bounded ready wait and output heartbeat; not shipped product runtime",
     2,
   ),
-  "scripts/e2b/worker-live.ts": local(
-    "acceptance-only bounded machine and run waits; not shipped product runtime",
-    3,
-  ),
   "scripts/ci/pr-acceptance-github.mjs": external(
     "bounded GitHub API rate-limit retry (up to 4 attempts on 429 or 403 rate-limit headers); not idle polling",
     1,
