@@ -118,7 +118,7 @@ test('import and Eve write their work thread in the run transaction', { skip: !d
   const taskId = randomUUID(), sourceEventId = randomUUID(), attemptId = randomUUID(), secondAttemptId = randomUUID()
   await withPoolTransaction(pool, async tx => {
     await tx.query(`INSERT INTO factory_tasks (id,"userId","issueId","botId","sourceEventId",route,stage,status,"attemptId",reason)
-      VALUES ($1,$2,$3,$4,$5,'{"eveFactory":{"provider":"openrouter"}}','spec','pending',$6,'test')`, [taskId, userId, issueId, botId, sourceEventId, attemptId])
+      VALUES ($1,$2,$3,$4,$5,'{"eveFactory":{"provider":"openrouter","model":"openrouter/vendor/selected-model"}}','spec','pending',$6,'test')`, [taskId, userId, issueId, botId, sourceEventId, attemptId])
     await tx.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason)
       VALUES ($1,$2,'spec',1,1,'pending','test'),($3,$2,'spec',2,2,'pending','test')`, [attemptId, taskId, secondAttemptId])
   })
