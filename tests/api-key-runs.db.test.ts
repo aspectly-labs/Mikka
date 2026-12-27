@@ -14,7 +14,7 @@ import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, SESSION_LEASE_MS, STANDALONE_PRELAUNCH_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { apiKeyEndpoint } from '../lib/model-api-key-providers'
+import { liteLlmByokRoute } from '../lib/model-api-key-providers'
 import { dbUrl, seedBoundBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
 import { assignTaskEnvironment } from './helpers/run-project-resources'
@@ -778,12 +778,11 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
   await t.test('cloud queue refuses a key withdrawn after preflight even when another key serves the same model', async () => {
     const p = await person('key-withdrawn-before-cloud-queue')
     const selected = await addKey(p.id, 'anthropic', `sk-ant-${randomBytes(16).toString('hex')}`, ['key-model-a'])
-    // A preset replaces the owner's existing key. Use another preset that
-    // also serves Claude Code; the model list remains this test's fake fetch.
+    // Both presets can serve the selected model through the real gateway route.
     const other = await addKey(p.id, 'deepseek', `sk-${randomBytes(16).toString('hex')}`, ['key-model-a'])
     assert.notEqual(selected.id, other.id)
     for (const key of [selected, other]) {
-      assert.ok(apiKeyEndpoint(key, 'claude_code'))
+      assert.ok(liteLlmByokRoute(key, 'claude_code'))
       assert.ok(key.models.includes('key-model-a'))
     }
     const { agentId, repoId } = await botComputer(p)
