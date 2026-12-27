@@ -5,7 +5,7 @@ import { ActionFailureError } from "./action-error";
 import { stableIdentity } from "@/lib/stable-identity";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
-import { HOSTED_CHOICE, creditsOptionId, parseCreditsOption } from "./bot-model-menu-view";
+import { creditsOptionId, parseCreditsOption } from "./bot-model-menu-view";
 import { creditsModelOffered } from "./credits-models";
 import { subscriptionRouteReady } from "./subscription-routes";
 import { executionBinding, executionModelOptions } from "./execution-model-options";
