@@ -1443,8 +1443,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const baseRef = parseBaseArg(argv)
 
   if (argv.includes('--write-baseline')) {
-    const scan = persistedScan(scanAntiBloatRepository(root, DEFAULT_THRESHOLDS))
-    const nextBaseline = buildBaselineFromScan(scan, DEFAULT_THRESHOLDS)
+    const scan = scanAntiBloatRepository(root, DEFAULT_THRESHOLDS)
+    const nextBaseline = buildBaselineFromScan(persistedScan(scan), DEFAULT_THRESHOLDS)
     const outPath = resolve(root, BASELINE_PATH)
     mkdirSync(dirname(outPath), { recursive: true })
     writeFileSync(outPath, `${JSON.stringify(nextBaseline, null, 2)}\n`, 'utf8')
