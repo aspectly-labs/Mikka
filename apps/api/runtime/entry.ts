@@ -2,7 +2,8 @@ import { defineHandler } from 'nitro'
 import api from '../src/index'
 import { servedWeb, spaHtml } from '../generated/spa'
 import { servedVersion } from './served-version.mjs'
-import { isMachinePath, pageRedirect, applySecurityHeaders } from './http-policy.mjs'
+import { isMachinePath, applySecurityHeaders } from '@mikka/protocol/http-policy'
+import { pageRedirect } from './http-policy.mjs'
 import { serverPageResponse } from './server-page'
 
 export default defineHandler(async event => {

@@ -16,7 +16,7 @@ const owner = 'synthetic-prompt-owner', peer = 'synthetic-prompt-peer'
 const bot = '10000000-0000-4000-8000-000000000001'
 const snapshot = makeSnapshot('10000000-0000-4000-8000-000000000002', 1, DEFAULT_AGENT_DEFINITION, 'Synthetic frozen host policy', { harness: 'ai_sdk', model: 'synthetic' })
 const dialect = new PgDialect()
-type ReadKind = 'session' | 'messages' | 'preferences' | 'attention'
+type ReadKind = 'session' | 'messages' | 'preferences'
 type Preference = { memoryEnabled: boolean; personalInstructions: string }
 type Message = { position: number; message: Record<string, unknown> }
 const reads: { kind: ReadKind; owner: string; params: unknown[]; selection?: string[] }[] = []
@@ -97,7 +97,6 @@ const database = {
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 stub('../db/index.ts', { db: database, pool: null, withDatabaseClient: forbidden, withDatabaseTransaction: forbidden })
 stub('../attention/store.ts', {
-  attentionEnabled: async (who: string) => { reads.push({ kind: 'attention', owner: who, params: [who] }); return true },
   setAttentionEnabled: forbidden, recordDecision: forbidden, settleTurn: forbidden,
 })
 stub('../agent-runs.ts', { addRunMessage: forbidden, queueRun: forbidden, queueFactoryRun: forbidden, readRun: forbidden, requestRunStop: forbidden, visibleRuns: forbidden })
@@ -154,7 +153,6 @@ beforeEach(() => {
 
 test('actual hosted preparation reads prompt preferences once without attention or a second instruction query', async () => {
   const prompt = await composer.composeEveInstructions(owner, bot, snapshot)
-  assert.equal(reads.filter(row => row.kind === 'preferences' || row.kind === 'attention').length, 1)
   assert.deepEqual(reads.filter(row => row.kind === 'preferences').map(row => row.selection), [['memoryEnabled', 'personalInstructions']])
   assert.equal(prompt, promptWithCachedContext(instructionsWithPersonal(withCoordinatorPresentation(executionInstructions(snapshot)), preferences[owner].personalInstructions), cachedContextLines('Synthetic authorized repositories', 'Synthetic allowed models'), sessions[owner].memory, '\n' + SCHEDULE_INSTRUCTIONS + '\nSynthetic current availability').instructions)
   assert.equal(reads.length, 2, 'memory and one shared preference query; no history read')
@@ -185,7 +183,7 @@ test('next hosted prompt uses fresh changed and cleared values without changing 
   assert.doesNotMatch(second, /Synthetic personal instruction|Synthetic saved memory/)
   assert.equal(sessions[owner].memory, 'Synthetic saved memory')
   assert.equal(reads.filter(row => row.kind === 'preferences').length, 2)
-  assert.equal(reads.filter(row => row.kind === 'attention').length, 0)
+  assert.ok(reads.every(read => read.kind === 'session' || read.kind === 'preferences'))
 })
 
 test('prompt reader keeps missing-row defaults, owner scope and the legacy/native output contract', async () => {
