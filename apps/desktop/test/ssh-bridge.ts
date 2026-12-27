@@ -6,7 +6,7 @@ export async function createSshBridge(installer: SshInstaller) {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
   const location = new URL('https://app.example.test/mikka')
   let bridge!: MikkaBridge
-  mock.module('electron', { exports: {
+  mock.module('electron', { namedExports: {
     contextBridge: { exposeInMainWorld: (_name: string, value: MikkaBridge) => { bridge = value } },
     ipcRenderer: {
       invoke: async (channel: string, ...args: unknown[]) => handlers.get(channel)!({ senderFrame: { parent: null, url: location.href } }, ...args),
