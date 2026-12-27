@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { runContinuationAcceptance } from './factory-continuation.mjs'
 
 const env = { MIKKA_TEST_ACCOUNT_EMAIL: 'alexjiang20232024@gmail.com', MIKKA_TEST_ACCOUNT_PASSWORD: 'synthetic-test-credential',
@@ -60,4 +60,45 @@ test('a wrong authenticated identity signs out only the transient session and ne
   } }), /acceptance_session_identity/)
   assert.equal(calls.at(-1), '/mikka/api/auth/sign-out')
   assert.equal(calls.length, 4)
+})
+
+test('continuation binds the verified owner and task workspace to one RPC after checking the artifact', async t => {
+  const configured = await prepared(t)
+  const cases = JSON.parse(await readFile(configured.MIKKA_CONTINUATION_CASES_FILE, 'utf8'))
+  const first = cases[0], bytes = Buffer.alloc(first.initialBytes)
+  first.initialSha256 = createHash('sha256').update(bytes).digest('hex')
+  await writeFile(configured.MIKKA_CONTINUATION_CASES_FILE, JSON.stringify(cases))
+  const userId = randomUUID(), workspaceId = randomUUID(), candidateId = randomUUID(), runId = randomUUID()
+  for (const scope of [{ userId }, { userId: randomUUID(), workspaceId }, { userId, workspaceId }]) {
+    const bound = scope.userId === userId && scope.workspaceId === workspaceId
+    const calls = []
+    await assert.rejects(runContinuationAcceptance(configured, { fetchImpl: async (url, init) => {
+      const path = url.pathname.slice('/mikka/api'.length)
+      calls.push(path)
+      if (path === '/version') return Response.json({ build: configured.MIKKA_EXPECTED_BUILD })
+      if (path === '/auth/sign-in/email') return Response.json({}, { headers: { 'set-cookie': 'fixture=session; Path=/' } })
+      if (path === '/auth/get-session') return Response.json({ user: { id: userId, email: configured.MIKKA_TEST_ACCOUNT_EMAIL } })
+      if (path === '/auth/sign-out') return Response.json({})
+      if (path === `/factory/tasks/${first.taskId}`) return Response.json({
+        task: { id: first.taskId, candidateId, ...scope }, candidates: [{ id: candidateId, runId }],
+        attempts: ['review', 'verify'].map(stage => ({ stage, status: 'passed', candidateId })),
+      })
+      if (path === `/runs/${runId}/evidence`) return Response.json({
+        run: { harness: first.harness, credentialType: 'subscription', subscriptionRoute: 'claude_code_cli' },
+        artifacts: [{ title: first.artifactTitle, url: '/api/artifacts/fixture' }],
+      })
+      if (path === '/artifacts/fixture') return new Response(bytes)
+      assert.equal(path, '/rpc')
+      assert.equal(init.headers.cookie, 'fixture=session')
+      assert.equal(init.headers['x-mikka-rpc'], '1')
+      const { action, args: [{ requestId, ...target }] } = JSON.parse(init.body)
+      assert.equal(action, 'agents.replyToThread')
+      assert.match(requestId, /^[0-9a-f-]{36}$/)
+      assert.deepEqual(target, { threadId: first.threadRunId, text: first.followup, expectedOwnerId: userId, expectedWorkspaceId: workspaceId })
+      return new Response(null, { status: 403 })
+    } }), bound ? /RPC agents[.]replyToThread: HTTP 403/ : /acceptance_task_scope/)
+    assert.equal(calls.at(-1), '/auth/sign-out')
+    assert.equal(calls.filter(path => path === '/rpc').length, bound ? 1 : 0)
+    assert.equal(calls.includes('/artifacts/fixture'), bound)
+  }
 })

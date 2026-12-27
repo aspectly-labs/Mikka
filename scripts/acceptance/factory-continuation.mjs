@@ -87,6 +87,8 @@ export async function runContinuationAcceptance(env = process.env, { fetchImpl =
     for (const c of cases) {
       await pin()
       const before = await json(`/api/factory/tasks/${c.taskId}`)
+      if (!session.user.id || before.task?.id !== c.taskId || before.task.userId !== session.user.id || !before.task.workspaceId)
+        fail('acceptance_task_scope')
       const original = before.task.sourceEventId
       const initialCandidate = before.candidates.find(candidate => candidate.id === before.task.candidateId)
       if (!initialCandidate) fail('acceptance_initial_candidate_required')
