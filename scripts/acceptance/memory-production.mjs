@@ -3,6 +3,8 @@
  * No database/cron access, synthetic notification, existing-fact edit or new
  * credential path. The CLI never treats an unavailable production fixture as
  * a passed acceptance case. Only closed observations leave this driver. */
+import { delivery, emptySessionView, foldEvents, reply, turn } from 'eve/events'
+import { observeEveSession } from './eve-session.mjs'
 import { SUBSCRIPTION_CASES } from './model-order-cases.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
@@ -34,7 +36,7 @@ const BLOCKED_MODEL_CODES = new Set(['run_subscription_expired', 'run_quota_exce
 const actions = new Set(['workspace.switchWorkspace', 'memory.getMemory', 'memory.addFact', 'memory.setFactScope',
   'memory.removeFact', 'memory.undoRemoveFact', 'memory.reviewFact', 'bots.pollBots', 'bots.createBot',
   'execution-settings.getBotModelMenu', 'execution-settings.chooseBotModel',
-  'coordinator.pollCoordinatorChat', 'coordinator.stopCoordinatorTurn'])
+  'coordinator.syncCoordinatorChat', 'coordinator.stopCoordinatorTurn'])
 const businessWrites = new Set(['workspace.switchWorkspace', 'memory.addFact', 'memory.setFactScope',
   'memory.removeFact', 'memory.undoRemoveFact', 'memory.reviewFact', 'bots.createBot',
   'execution-settings.chooseBotModel'])
@@ -98,45 +100,21 @@ function memoryView(value) {
   return value
 }
 
-/** Observe the actual bounded NDJSON stream. Provider text and reasoning are
- * never returned. A usage row alone is not proof that a model answered. */
-export async function readMemoryTurn(response, expectedValue) {
-  check(response.status === 200 && response.body && response.headers.get('content-type')?.includes('application/x-ndjson'), 'model_stream_failed')
-  const workflow = response.headers.get('x-mikka-stream-run')
-  check(/^wrun_[A-Za-z0-9]+$/.test(workflow ?? ''), 'model_stream_failed')
-  const reader = response.body.getReader(), decoder = new TextDecoder(), text = new Map(), committed = new Set()
-  let buffer = '', bytes = 0, errored = false
-  const accept = line => {
-    if (!line.trim()) return
-    let event
-    try { event = JSON.parse(line) } catch (cause) { throw new MemoryProbeError('model_stream_failed', null, null, { cause }) }
-    check(object(event), 'model_stream_failed')
-    if (event.type === 'error') errored = true
-    if (event.type === 'tool') throw new MemoryProbeError('model_tools_observed')
-    if (['text', 'reset', 'committed'].includes(event.type)) {
-      check(typeof event.id === 'string' && event.id.length <= 200, 'model_stream_failed')
-      if (event.type === 'committed') committed.add(event.id)
-      else {
-        const value = event.type === 'text' ? event.delta : event.text
-        check(typeof value === 'string', 'model_stream_failed')
-        const combined = event.type === 'text' ? (text.get(event.id) ?? '') + value : value
-        check(combined.length <= 16_384, 'model_stream_failed'); text.set(event.id, combined)
-      }
-    }
-  }
-  try {
-    for (;;) {
-      const next = await reader.read()
-      if (next.done) { buffer += decoder.decode(); if (buffer.trim()) accept(buffer); break }
-      bytes += next.value.byteLength; check(bytes <= 1_000_000, 'model_stream_failed')
-      buffer += decoder.decode(next.value, { stream: true })
-      const lines = buffer.split('\n'); buffer = lines.pop() ?? ''
-      for (const line of lines) accept(line)
-    }
-    check(!errored && committed.size > 0, 'model_stream_failed')
-    check([...committed].some(id => text.get(id)?.trim() === expectedValue), 'model_reply_failed')
-    return { committedReply: true, workflowFingerprint: digest(workflow) }
-  } finally { await reader.cancel().catch(() => {}) }
+// Use Eve's durable receipt for exactly the submitted delivery. A usage row or
+// partial reply cannot prove that the model answered the hidden challenge.
+async function readMemoryTurn(client, botId, { sessionId, deliveryId }, challenge) {
+  const facts = []
+  await observeEveSession(client, botId, { sessionId, timeoutMs: 90_000,
+    fail: () => { throw new MemoryProbeError('model_stream_failed') },
+    onEvent(event) {
+      check(event.type !== 'call.requested', 'model_tools_observed')
+      facts.push(event)
+      return event.type === 'delivery.settled' && event.data.deliveryId === deliveryId
+    } })
+  const view = foldEvents(emptySessionView(), facts), receipt = delivery(view, deliveryId)
+  check(receipt?.outcome === 'handled' && receipt.turnId && turn(view, receipt.turnId)?.outcome === 'completed', 'model_stream_failed')
+  const text = reply(view, receipt.turnId).filter(part => part.kind === 'text').map(part => part.value).join('\n')
+  check(text.trim() === challenge, 'model_reply_failed')
 }
 
 export async function runMemoryProduction({ env = process.env, event, attestation, selection, fetchImpl = fetch,
@@ -159,10 +137,10 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
   let client, account, ownerId, originalWorkspaceId, selectedWorkspaceId, initial, originalCookie = '', source, phase = 'target'
   let factId, createAttempted = false, signInAttempted = false, closing = false, cleaning = 0, deadline = 0, target = attestation
   let marker, requestId, subject, challenge
-  const ownedBots = new Map(), candidateBotIds = new Set(), baselineBotIds = new Set(), allowedWorkspaces = new Set()
+  const ownedBots = new Map(), streams = new Map(), candidateBotIds = new Set(), baselineBotIds = new Set(), allowedWorkspaces = new Set()
   const ownedPendingFacts = new Map(), ownedPendingSuggestions = new Map()
   const boundedFetch = (url, init = {}) => {
-    const duration = closing || cleaning ? 20_000 : Math.min(new URL(url).pathname.endsWith('/coordinator/stream') ? 90_000 : 20_000, deadline - now())
+    const duration = closing || cleaning ? 20_000 : Math.min(streams.has(new URL(url).pathname.slice('/mikka'.length)) ? 90_000 : 20_000, deadline - now())
     check(Number.isFinite(duration) && duration > 0, 'request_failed')
     const signal = AbortSignal.timeout(Math.max(1, Math.floor(duration)))
     return fetchImpl(url, { ...init, signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal })
@@ -195,11 +173,14 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
     if (expected !== 200) return body
     check(body?.version === 1 && body.ok === true && Object.hasOwn(body, 'result'))
     const value = decode(body.result)
-    // The normal chat read exposes its previous turn's error as data. Keep it
-    // available for independent provider-block classification, not an RPC failure.
-    if (value?.ok === false || value?.error && action !== 'coordinator.pollCoordinatorChat')
+    if (value?.ok === false || value?.error)
       throw new MemoryProbeError('unexpected_status', 200, closedBody(value))
     return value?.ok === true && Object.hasOwn(value, 'data') ? value.data : value
+  }
+  const readChat = async botId => {
+    const { chat } = await rpc('coordinator.syncCoordinatorChat', [botId])
+    check(chat?.botId === botId, 'fixture_binding_failed')
+    return chat
   }
   const readMemory = async () => memoryView(await rpc('memory.getMemory'))
   const switchWorkspace = async id => {
@@ -263,7 +244,7 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
       check(['/api/auth/sign-in/email', '/api/auth/get-session', '/api/auth/sign-out', '/api/workspace', '/api/rpc', '/api/integrations/github', '/api/inbox'].includes(path)
         || [...ownedBots.keys(), ...candidateBotIds].some(id => path === '/api/bots/' + id)
         || path === '/api/agents/eve/v1/session' && ownedBots.has(url.searchParams.get('botId'))
-        || path === '/api/coordinator/stream' && ownedBots.has(url.searchParams.get('botId')), 'target_refused')
+        || (init.method ?? 'GET') === 'GET' && streams.get(path) === url.searchParams.get('botId'), 'target_refused')
       let businessWrite = path === '/api/auth/sign-in/email'
       if (path === '/api/agents/eve/v1/session') {
         const body = JSON.parse(init.body)
@@ -286,7 +267,7 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
         businessWrite = businessWrites.has(body.action)
         if (['memory.removeFact', 'memory.undoRemoveFact', 'memory.setFactScope', 'memory.reviewFact'].includes(body.action))
           check(factId && args[0] === factId || ownedPendingFacts.has(args[0]), 'fixture_binding_failed')
-        if (['execution-settings.getBotModelMenu', 'execution-settings.chooseBotModel', 'coordinator.pollCoordinatorChat', 'coordinator.stopCoordinatorTurn'].includes(body.action))
+        if (['execution-settings.getBotModelMenu', 'execution-settings.chooseBotModel', 'coordinator.syncCoordinatorChat', 'coordinator.stopCoordinatorTurn'].includes(body.action))
           check(ownedBots.has(args[0]), 'fixture_binding_failed')
         if (body.action === 'memory.addFact') check(args[0]?.requestId === requestId && args[0]?.subject === subject, 'fixture_binding_failed')
       }
@@ -433,10 +414,9 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
             && typeof submitted.deliveryId === 'string' && submitted.deliveryId.length > 0)
           promptSent = true
           phase = 'model_stream'
-          const stream = await client.request('/api/coordinator/stream?botId=' + botId + '&wait=1', {}, 90_000)
-          report.responses.push({ step: 'model_stream', httpStatus: stream.status })
-          const observed = await readMemoryTurn(stream, challenge)
-          result.reply = observed.committedReply; result.workflowFingerprint = observed.workflowFingerprint
+          streams.set('/api/agents/eve/v1/session/' + submitted.sessionId + '/stream', botId)
+          await readMemoryTurn(client, botId, submitted, challenge)
+          result.reply = true; result.workflowFingerprint = digest(submitted.sessionId)
           const used = ownedFact(await readMemory())
           check(used.usedCount > beforeUse && used.recentUses.some(use => use.kind === 'thread' && use.id === botId), 'usage_not_observed')
           result.usage = true; result.usedCountIncrease = used.usedCount - beforeUse
@@ -451,7 +431,7 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
           // downgrade a proven post-reply usage/target/selection defect.
           if (botId && promptSent && !result.reply) {
             try {
-              const chat = await rpc('coordinator.pollCoordinatorChat', [botId])
+              const chat = await readChat(botId)
               const providerCode = BLOCKED_MODEL_CODES.has(chat?.error) ? chat.error : BLOCKED_MODEL_CODES.has(chat?.cause) ? chat.cause : null
               if (providerCode) { result.status = 'blocked'; result.providerCode = providerCode }
             } catch { /* The original closed failure stays recorded. */ }
@@ -465,7 +445,7 @@ export async function runMemoryProduction({ env = process.env, event, attestatio
           }
           if (botId) await cleanupStep('stop_bot_' + sample.harness, async () => {
             const stopped = await rpc('coordinator.stopCoordinatorTurn', [botId]); check(typeof stopped?.stopped === 'boolean', 'cleanup_failed')
-            check((await rpc('coordinator.pollCoordinatorChat', [botId]))?.working === false, 'cleanup_failed')
+            check((await readChat(botId))?.working === false, 'cleanup_failed')
             result.botStopped = true
           })
         }

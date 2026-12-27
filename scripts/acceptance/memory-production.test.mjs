@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import yaml from 'js-yaml'
 import { encode, decode } from '../../lib/desktop-rpc/wire.ts'
 import { clampSubject } from '../../lib/profile/facts.ts'
-import { runMemoryProduction, readMemoryTurn } from './memory-production.mjs'
+import { runMemoryProduction } from './memory-production.mjs'
 import { memoryCasePassed } from './memory-production-cases.mjs'
 import { MEMORY_BRANCH, MemorySelectionError } from './memory-production-target.mjs'
 import { CORE_ISSUES, CORE_MODE, CORE_WORKFLOW, attestCoreProduction } from './self-hosted-production-target.mjs'
@@ -20,8 +20,8 @@ const NOW = Date.parse('2026-11-09T22:00:00.000Z')
 const response = (value, status = 200, headers = {}) => Response.json(value, { status, headers })
 const reply = result => response({ version: 1, ok: true, result: encode(result) })
 const denied = (code = 'workspaceAccessDenied', status = 403) => response({ version: 1, ok: false, error: { code, message: PASSWORD, private: COOKIE } }, status)
-const stream = events => new Response(events.map(item => JSON.stringify(item)).join('\n') + '\n',
-  { headers: { 'content-type': 'application/x-ndjson', 'x-mikka-stream-run': 'wrun_Fixture123' } })
+const stream = facts => new Response(JSON.stringify({ at: new Date(NOW).toISOString(), facts }) + '\n',
+  { headers: { 'content-type': 'application/x-ndjson', 'x-eve-stream-format': 'ndjson', 'x-eve-stream-version': '27' } })
 const ownRow = (factId, subject, reviewStatus = 'approved') => ({ id: factId, kind: 'preference', subject, userEdited: true,
   source: { kind: 'told', id: factId, url: null }, reviewStatus, scope: { kind: 'global', ids: [] },
   createdAt: new Date(NOW - 86_400_000).toISOString(), firstSeenAt: new Date(NOW - 86_400_000).toISOString(),
@@ -107,19 +107,31 @@ function fixture(options = {}) {
       assert.deepEqual(body.clientContext, { expectedOwnerId: OWNER, expectedWorkspaceId: TEAM })
       assert.match(headers.get('x-mikka-submission-id'), /^[a-f0-9-]{36}$/)
       assert.match(body.message, /不要调用工具/); assert.equal(body.message.includes('MEMORY1821_'), false, 'the model must retrieve the value, not repeat it from the prompt')
-      bot.queued = true; return response(options.invalidSubmitReceipt ? { queued: true } : { ok: true, sessionId: 'wrun_memory', deliveryId: headers.get('x-mikka-submission-id') }, options.submitStatus ?? 202)
+      bot.deliveryId = headers.get('x-mikka-submission-id')
+      return response(options.invalidSubmitReceipt ? { queued: true } : { ok: true, sessionId: 'wrun_' + bot.id, deliveryId: bot.deliveryId }, options.submitStatus ?? 202)
     }
-    if (path === '/api/coordinator/stream') {
-      const bot = bots.get(url.searchParams.get('botId')); assert.ok(bot?.queued); streamReads++
+    if (path.endsWith('/stream')) {
+      const bot = bots.get(url.searchParams.get('botId')); assert.ok(bot?.deliveryId); streamReads++
+      assert.equal(path, '/api/agents/eve/v1/session/wrun_' + bot.id + '/stream')
       if (options.budgetExpiredAfterStream) clock = NOW + 300_001
-      if (options.blockedHarness === bot.harness) { bot.error = 'run_quota_exceeded'; return stream([{ type: 'error' }]) }
+      if (options.blockedHarness === bot.harness) { bot.error = 'run_quota_exceeded'; return stream([]) }
       if (options.staleProviderCode) bot.error = 'run_quota_exceeded'
       const fact = facts.get(FACT), challenge = fact.subject.match(/(MEMORY1821_[a-f0-9]+)/)[1]
       if (!options.missingUsage) {
         fact.usedCount++; fact.recentUses.unshift({ kind: 'thread', id: bot.id, url: null, usedAt: new Date(NOW).toISOString() })
         facts.get(EXISTING).usedCount++ // a real prompt can also consume another already-approved fact
       }
-      return stream([{ type: 'text', id: 'turn', delta: options.wrongReply ? 'MISSING' : challenge }, { type: 'committed', id: 'turn', through: 1, quiet: false }])
+      const turnId = 'turn', deliveryId = options.foreignDelivery ? 'other' : bot.deliveryId
+      const events = [
+        { type: 'delivery.admitted', data: { deliveryId, source: { channel: 'web' } } },
+        { type: 'delivery.consumed', data: { deliveryId, turnId, parts: [] } },
+        { type: 'turn.started', data: { turnId, cause: { deliveryId }, follows: null } },
+        { type: 'content.completed', scope: { turnId }, data: { kind: 'text', partId: 'reply', phase: 'reply', value: options.wrongReply ? 'MISSING' : challenge } },
+      ]
+      if (options.tool) events.push({ type: 'call.requested', data: { input: PASSWORD } })
+      if (!options.partialReply) events.push({ type: 'turn.settled', data: { turnId, outcome: options.failedTurn ? 'failed' : 'completed', reply: ['reply'] } },
+        { type: 'delivery.settled', data: { turnId, deliveryId, outcome: 'handled' } })
+      return stream(events)
     }
     assert.equal(path, '/api/rpc'); assert.equal(body.version, 1); assert.equal(headers.get('x-mikka-rpc'), '1')
     const args = decode(body.args), action = body.action
@@ -172,7 +184,10 @@ function fixture(options = {}) {
       const bot = bots.get(args[0]); assert.notEqual(bot.id, OLD_BOT); assert.ok([id(20), id(21)].includes(args[1]))
       bot.harness = args[1] === id(21) ? 'codex' : 'claude_code'; return reply({ ok: true, data: menu(bot) })
     }
-    if (action === 'coordinator.pollCoordinatorChat') { const bot = bots.get(args[0]); assert.notEqual(bot.id, OLD_BOT); return reply({ botId: bot.id, working: false, error: bot.error ?? null, items: [] }) }
+    if (action === 'coordinator.syncCoordinatorChat') {
+      const bot = bots.get(args[0]); assert.notEqual(bot.id, OLD_BOT)
+      return reply({ chat: { botId: bot.id, working: false, error: bot.error ?? null, items: [] } })
+    }
     if (action === 'coordinator.stopCoordinatorTurn') {
       assert.notEqual(args[0], OLD_BOT)
       if (options.stopFailure) return denied('desktop_rpc_failed', 500)
@@ -230,6 +245,8 @@ test('owner memory CRUD, scopes, short undo and two real-stream usage contracts 
   assert.deepEqual(report.models.map(row => [row.harness, row.model, row.status, row.reply, row.usage, row.botStopped]), [
     ['claude_code', 'fixture-claude', 'passed', true, true, true], ['codex', 'fixture-codex', 'passed', true, true, true],
   ])
+  assert.deepEqual(report.models.map(row => row.workflowFingerprint), [...f.bots.values()].filter(bot => bot.deliveryId)
+    .map(bot => createHash('sha256').update('wrun_' + bot.id).digest('hex')))
   assert.ok(['factRemoved', 'originalFactsPreserved', 'preferencePreserved', 'workspaceRestored', 'sessionRevoked'].every(key => report.cleanup[key]))
   assert.equal(f.facts.get(FACT).state, 'deleted'); assert.equal(f.facts.get(FACT).source, null)
   assert.equal(f.facts.get(PENDING).reviewStatus, 'pending'); assert.equal(f.facts.get(EXISTING).usedCount, 2)
@@ -427,12 +444,13 @@ test('a durable fixture receipt must succeed before the first memory write', asy
   assert.equal(report.cleanup.sessionRevoked, true); privateOutput(report)
 })
 
-test('stream success requires a committed exact reply; a tool, provider error or partial text is not success', async () => {
-  for (const events of [[{ type: 'text', id: 'a', delta: 'answer' }], [{ type: 'error' }],
-    [{ type: 'tool', id: 'a', name: 'dispatch_run', state: 'running', input: PASSWORD }],
-    [{ type: 'text', id: 'a', delta: 'incorrect' }, { type: 'committed', id: 'a' }]]) await assert.rejects(readMemoryTurn(stream(events), 'answer'))
-  const value = await readMemoryTurn(stream([{ type: 'text', id: 'a', delta: 'wrong' }, { type: 'reset', id: 'a', text: 'answer' }, { type: 'committed', id: 'a' }]), 'answer')
-  assert.deepEqual(value, { committedReply: true, workflowFingerprint: createHash('sha256').update('wrun_Fixture123').digest('hex') })
+test('Eve receipts must settle the submitted delivery and completed reply without tools', async () => {
+  for (const options of [{ foreignDelivery: true }, { failedTurn: true }, { tool: true }, { partialReply: true }]) {
+    const f = fixture(options), report = await f.run()
+    assert.equal(f.state().streamReads, 2)
+    assert.ok(report.models.every(row => row.status === 'failed' && row.failure.code === (options.tool ? 'model_tools_observed' : 'model_stream_failed')))
+    privateOutput(report)
+  }
 })
 
 test('the main-dispatch live-build guard includes the memory issue without a relabelled event or credential bypass', async () => {
