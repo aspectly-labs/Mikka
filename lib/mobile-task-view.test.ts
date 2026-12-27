@@ -1,16 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { mobileTaskActivity, mobileTaskGroup, type MobileTaskAttempt } from './mobile-task-view'
+import { mobileTaskActivity, type MobileTaskAttempt } from './mobile-task-view'
 import type { ThreadOutcome } from './thread-groups'
 
 const task = (status = 'todo', states: ('open' | 'draft' | 'merged' | 'closed')[] = []) => ({ status, metadata: { pullRequests: states.map(state => ({ url: 'https://github.com/acme/app/pull/1', state })) } })
 const run = (status: string, outcome: ThreadOutcome | null = null) => ({ runId: 'run', status, outcome })
-
-test('compatibility group entry point delegates to task state', () => {
-  assert.equal(mobileTaskGroup(task(), run('failed')), 'pending')
-  assert.equal(mobileTaskGroup(task(), undefined, { block: { reason: 'flagged' } }), 'todo')
-  assert.equal(mobileTaskGroup(task(), run('succeeded', 'done')), 'todo')
-})
 
 test('activity numbers chronologically, sorts newest first, and keeps same-time replacements stable', () => {
   const attempt = (id: string, at: number, extra: Partial<MobileTaskAttempt> = {}): MobileTaskAttempt => ({ ...run('succeeded', 'idle'), runId: id, harness: 'codex', createdAt: new Date(at), threadReplacedBy: null, ...extra })

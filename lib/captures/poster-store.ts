@@ -12,7 +12,7 @@ interface Original {
   storageKey: string | null; inlineContent: Buffer | null
 }
 interface Poster { storageKey: string; inlineContent: Buffer | null; size: number; sha256: string }
-export type CapturePosterFile = CaptureView & { bytes: Uint8Array<ArrayBuffer> }
+type CapturePosterFile = CaptureView & { bytes: Uint8Array<ArrayBuffer> }
 export interface CapturePosterStorage {
   kind: () => 'r2' | 'inline'
   read: (key: string, signal: AbortSignal, maximum: number) => Promise<Uint8Array<ArrayBuffer>>

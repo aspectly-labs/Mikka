@@ -113,7 +113,7 @@ export async function readResourceManagementMetadata(reader: IssueReader, refere
 }
 
 const grantSchema = z.object({ subjectId: z.string().min(1).max(256), capabilities: z.array(z.enum(RESOURCE_ACTIONS)).min(1).max(RESOURCE_ACTIONS.length), expiresAt: z.iso.datetime().nullable().optional() }).strict()
-export const resourceAccessChangeSchema = z.object({ expectedRevision: z.number().int().positive(), visibility: z.enum(['shared', 'private']),
+const resourceAccessChangeSchema = z.object({ expectedRevision: z.number().int().positive(), visibility: z.enum(['shared', 'private']),
   grants: z.array(grantSchema).max(200), confirmExpansion: z.boolean().default(false) }).strict()
 
 /** Owner-managed sharing. This never transfers ownership or grants access to

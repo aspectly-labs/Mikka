@@ -26,8 +26,8 @@ export const PROFILE_MARK_STATES = ['working', 'idle', 'needs-you', 'failed'] as
 export type ProfileMarkState = (typeof PROFILE_MARK_STATES)[number]
 
 /** A run's status labels (运行中 / 等你 / 完成 / 失败 / 排队): the sub-agent card's, and the source of its ProfileMark state. */
-export const RUN_MARK_STATUSES = ['working', 'needs-you', 'done', 'failed', 'queued'] as const
-export type RunMarkStatus = (typeof RUN_MARK_STATUSES)[number]
+const RUN_MARK_STATUSES = ['working', 'needs-you', 'done', 'failed', 'queued'] as const
+type RunMarkStatus = (typeof RUN_MARK_STATUSES)[number]
 
 const QUEUED_STATUSES = new Set(['queued', 'preparing'])
 const WORKING_STATUSES = new Set(['working', 'running', 'finishing'])
@@ -39,7 +39,7 @@ const IDLE_STATUSES = new Set(['idle'])
  * One run's status label from its own fields: queued, working, needs you (waiting on an answer, paused, or ended on a
  * question), failed, or done once it has ended. The one mapping behind both the label and the mark (Figma 1356:5208).
  */
-export function runMarkStatusOf(run: { status?: string | null; outcome?: string | null; stopReason?: string | null }): RunMarkStatus {
+function runMarkStatusOf(run: { status?: string | null; outcome?: string | null; stopReason?: string | null }): RunMarkStatus {
   const status = run.status?.trim().toLowerCase() ?? ''
   const outcome = run.outcome?.trim().toLowerCase() ?? ''
   if (QUEUED_STATUSES.has(status)) return 'queued'
@@ -50,7 +50,7 @@ export function runMarkStatusOf(run: { status?: string | null; outcome?: string 
 }
 
 /** The ProfileMark state a status label draws (section 21): queued and done rest, still, in the Profile's own colour. */
-export function profileMarkStateOfStatus(status: RunMarkStatus): ProfileMarkState {
+function profileMarkStateOfStatus(status: RunMarkStatus): ProfileMarkState {
   return status === 'working' ? 'working' : status === 'needs-you' ? 'needs-you' : status === 'failed' ? 'failed' : 'idle'
 }
 

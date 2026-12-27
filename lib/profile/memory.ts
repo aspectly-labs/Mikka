@@ -24,7 +24,7 @@ export type { MemorySource } from './provenance'
 export type MemoryScope =
   | { kind: 'global'; ids: [] }
   | { kind: 'workspaces' | 'projects'; ids: string[] }
-export type MemoryAction = 'correct' | 'remove' | 'setScope' | 'approve' | 'reject' | 'undo'
+type MemoryAction = 'correct' | 'remove' | 'setScope' | 'approve' | 'reject' | 'undo'
 export type MemoryUse = { kind: 'thread' | 'task'; id: string; url: string | null; usedAt: string }
 export type MemoryItem = {
   id: string; kind: UserFactKind; subject: string; userEdited: boolean
@@ -35,7 +35,7 @@ export type MemoryItem = {
   usedCount: number; recentUses: MemoryUse[]
   scope: MemoryScope; actions: MemoryAction[]; undoUntil: string | null
 }
-export const MEMORY_UNDO_MS = 2 * 60_000
+const MEMORY_UNDO_MS = 2 * 60_000
 // Keep non-enumerable session/token provenance through the canonical gate.
 // Membership and projects live in DATABASE_URL; facts and uses in MIKKA_DATABASE_URL.
 export type MemoryReader = Parameters<typeof withTaskWorkspace>[0]

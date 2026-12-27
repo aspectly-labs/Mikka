@@ -3,7 +3,7 @@ import type { IssueMetadata } from './issue-metadata'
 
 export type TaskRelationKind = 'child' | 'parent' | 'blockedBy' | 'blocks' | 'duplicate' | 'related'
 type RelationTask = { id: string; status: string; metadata: Pick<IssueMetadata, 'parentId' | 'duplicateOfId' | 'blockedByIds' | 'relatedIds'> }
-export const closedRelationStatus = (status: string) => ['done', 'canceled', 'duplicate'].includes(status)
+const closedRelationStatus = (status: string) => ['done', 'canceled', 'duplicate'].includes(status)
 
 /** Group an already authorized relation for display. A resolved block remains a related task. */
 export function taskRelationKinds(task: RelationTask, row: RelationTask): TaskRelationKind[] {
@@ -47,27 +47,4 @@ function canonicalDescription(value: unknown): unknown {
 
 export function descriptionKey(content: JSONContent) {
   return JSON.stringify(canonicalDescription(content.content ?? []))
-}
-
-export function compareDescriptions(before: JSONContent, after: JSONContent) {
-  const left = before.content ?? []
-  const right = after.content ?? []
-  const a = left.map(node => JSON.stringify(canonicalDescription(node)))
-  const b = right.map(node => JSON.stringify(canonicalDescription(node)))
-  const table = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1))
-  if (a.length * b.length > 250000) return { content: after, changes: descriptionKey(before) === descriptionKey(after) ? 0 : 1 }
-  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) table[i][j] = a[i] === b[j] ? table[i + 1][j + 1] + 1 : Math.max(table[i + 1][j], table[i][j + 1])
-  const content: JSONContent[] = []
-  let i = 0, j = 0, changes = 0, changing = false
-  while (i < a.length || j < b.length) {
-    if (i < a.length && j < b.length && a[i] === b[j]) { content.push(right[j]); i++; j++; changing = false }
-    else {
-      if (!changing) changes++
-      changing = true
-      const removed = i < a.length && (j >= b.length || table[i + 1][j] >= table[i][j + 1])
-      const node = removed ? left[i++] : right[j++]
-      content.push({ ...node, attrs: { ...node.attrs, historyChange: removed ? 'removed' : 'added', historyGroup: changes } })
-    }
-  }
-  return { content: { type: 'doc', content }, changes }
 }
