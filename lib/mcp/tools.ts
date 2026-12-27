@@ -17,7 +17,7 @@ import { logReplyCompletion } from './reply-completion'
 import { coordinatorMessages, coordinatorSessions, issues } from '@/lib/db/schema'
 import { issueForUser } from '@/lib/issue-access'
 import { inspectStoredIssueMetadata, readIssueMetadata } from '@/lib/issue-metadata'
-import { issueView, taskIdentifiers } from '@/lib/task-identifier-server'
+import { issueSummary, taskIdentifiers } from '@/lib/task-identifier-server'
 import { tiptapToText } from '@/lib/tiptap-text'
 import { coordinatorLeaseActive } from '@/lib/coordinator/lease'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
@@ -154,8 +154,7 @@ export async function getIssue(userId: string, issueId: string) {
   const issue = await issueForUser(userId, issueId)
   if (!issue) return null
   const recentRuns = await runs.visibleRunStates(userId, { issueId: issue.id, limit: 5 })
-  const view = await issueView(issue)
-  const metadata = view.metadata
+  const { metadata, identifier } = await issueSummary(issue)
   const direct = [metadata.parentId, metadata.duplicateOfId, ...metadata.blockedByIds, ...metadata.relatedIds]
     .filter((id): id is string => id !== null)
   const attrs = sql`coalesce(nullif(${issues.content}->'attrs'->'mikka', 'null'::jsonb), ${issues.content}->'attrs'->'orvilo')`
@@ -178,7 +177,7 @@ export async function getIssue(userId: string, issueId: string) {
     return row ? [{ id: row.id, title: row.title, status: row.status }] : []
   })
   return {
-    id: issue.id, identifier: view.identifier, number: metadata.number ?? null, title: issue.title,
+    id: issue.id, identifier, number: metadata.number ?? null, title: issue.title,
     status: issue.status, priority: issue.priority, body: tiptapToText(issue.content).slice(0, 8000),
     delegate: metadata.delegate, labels: metadata.labels.map(label => label.name), assignee: metadata.assignee ? { kind: metadata.assignee.kind, id: metadata.assignee.id, name: metadata.assignee.name } : null,
     dueDate: metadata.dueDate, pullRequests: metadata.pullRequests,

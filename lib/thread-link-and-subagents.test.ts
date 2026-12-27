@@ -139,9 +139,14 @@ function fakeQuery(sql: string, params: unknown[] = []) {
     return { rows: [], rowCount: run ? 1 : 0 }
   }
   // listThreadChildren
-  if (normalized.startsWith('SELECT id,"threadRelation",kind,status,outcome,title,"sourceMessageId","createdAt","finishedAt" FROM agent_runs WHERE "parentRunId"=$1')) {
+  if (normalized.startsWith('SELECT c.id, c."threadRelation", c.kind, latest.status, latest.outcome,')) {
+    assert.match(normalized, /CROSS JOIN LATERAL/)
+    assert.match(normalized, /r\."deletedAt" IS NULL/)
+    assert.match(normalized, /r\.id = c\.id/)
+    assert.match(normalized, /r\.thread_id = c\.thread_id/)
+    assert.match(normalized, /WHERE c\."parentRunId" = \$1 AND c\."userId" = \$2 AND c\."deletedAt" IS NULL/)
     const rows = [...state.runs.values()]
-      .filter(r => r.parentRunId === params[0] && !r.deletedAt)
+      .filter(r => r.parentRunId === params[0] && r.userId === params[1] && !r.deletedAt)
       .map(r => ({
         id: r.id, threadRelation: r.threadRelation, kind: r.kind, status: r.status,
         outcome: r.outcome, title: r.title, sourceMessageId: r.sourceMessageId,
@@ -210,7 +215,7 @@ before(async () => {
   mock.module('@/lib/group-task-links', { namedExports: { linkedTasksForChats: async () => new Map() } })
   mock.module('@/lib/db', {
     namedExports: {
-      pool: { query: async (sql: string, params?: unknown[]) => fakeQuery(sql, params) },
+      pool: { query: async (sql: string | { text: string; values?: unknown[] }, params?: unknown[]) => typeof sql === 'string' ? fakeQuery(sql, params) : fakeQuery(sql.text, sql.values ?? params) },
       db: {},
       withDatabaseClient: async (_client: unknown, work: () => unknown) => work(),
     },
@@ -319,7 +324,7 @@ test('readSubagentRuns projects finishedAt from latest run and filters soft-dele
   assert.match(queries[1], /c\."deletedAt" IS NULL/)
 })
 
-test('conversationDirectory excludes subagent child runs and searches by task identifier as well as title', async () => {
+test('conversationDirectory excludes side and subagent child runs and searches by task identifier as well as title', async () => {
   let capturedSql = ''
   const fakeDb = {
     async query(sql: string) {
@@ -338,7 +343,7 @@ test('conversationDirectory excludes subagent child runs and searches by task id
     },
   }
   const page = await directory.conversationDirectory(fakeDb, reader, WORKSPACE, { search: 'fro-42' })
-  assert.match(capturedSql, /root\."threadRelation" IS DISTINCT FROM 'subagent'/)
+  assert.match(capturedSql, /COALESCE\(root\."threadRelation", ''\) NOT IN \('side', 'subagent'\)/)
   assert.match(capturedSql, /strpos\(lower\(coalesce\(identifier,''\)\),lower\(\$\d+\)\)>0/)
   assert.equal(page.items.length, 1)
   assert.equal(page.items[0].id, ROOT_RUN)
