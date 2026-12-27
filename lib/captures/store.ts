@@ -19,7 +19,7 @@ import { jsonbPath, jsonbSafeBool } from '../primitives/jsonb-predicates'
 import { captureView, configuredSkillRefs, createCaptureReads, createCaptureShare, loadedSkillRefs, profileWithMark, revokeCaptureShares, type RunAgentProfileMarkRow } from './capture-reads'
 import { currentRecording, failRecording, markRecordingStarted, openRecording, RECORDING_STEPS_MAX, recordStep, recordingSteps, runRecordings, type CaptureOwner } from './recording-store'
 
-export { captureView, createCaptureShare, currentRecording, failRecording, markRecordingStarted, openRecording, RECORDING_STEPS_MAX, recordStep, recordingSteps, revokeCaptureShares, runRecordings, type CaptureOwner }
+export { createCaptureShare, currentRecording, failRecording, markRecordingStarted, openRecording, recordStep, recordingSteps, revokeCaptureShares, runRecordings, type CaptureOwner }
 export const { readCapture, sharedCapture } = createCaptureReads({
   getObjectBytes: getArtifactObjectBytes,
 })

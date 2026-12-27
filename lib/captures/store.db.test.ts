@@ -557,7 +557,6 @@ dbTest('captures stay with their run\'s owner, uploads are checked, and recordin
       async captureScreenshot(_sandbox: unknown, display: number) { calls.push(`shot :${display}`); return PNG },
       async startScreenRecording(_sandbox: unknown, display: number, id: string, seconds: number) { if (failStart) throw new Error('ffmpeg missing'); calls.push(`record :${display} ${id} ${seconds}`) },
       async stopScreenRecording(_sandbox: unknown, display: number, id: string) { calls.push(`stop :${display} ${id}`); return { bytes: MP4, durationMs: 4200 } },
-      async discardScreenRecording(_sandbox: unknown, display: number, id: string) { calls.push(`discard :${display} ${id}`) },
     } as unknown as ConstructorParameters<typeof ScreenCaptures>[0]
     const screen = new ScreenCaptures(runtime)
     const worker = { userId: alice, workspaceId, deviceId: cloudDevice, tokenId: cloudToken }

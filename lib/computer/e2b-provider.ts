@@ -329,9 +329,3 @@ export async function stopScreenRecording(sandbox: Sandbox, display: number, id:
     await discardCaptureBestEffort(sandbox, display, id, signal)
   }
 }
-
-/** Stops and deletes a recording without keeping it. */
-export async function discardScreenRecording(sandbox: Sandbox, display: number, id: string) {
-  assertCaptureTarget(display, id)
-  await discardCapture(sandbox, display, id)
-}

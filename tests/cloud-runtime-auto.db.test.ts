@@ -801,7 +801,9 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.deepEqual([ready.task.stage, ready.task.status, ready.counts.executions, ready.counts.publications, ready.counts.approvals], ['spec', 'passed', 0, 0, 0])
     return ready
   }
-  for (const [index, entry] of ['coordinator', 'desktop', 'http'].entries()) await t.test(`normal ${entry} cloud needsSpec starts a genuine plan without publication authority`, async () => {
+  for (const [index, entry] of ['coordinator', 'desktop', 'http', 'expiry'].entries()) await t.test(entry === 'expiry'
+    ? 'the watchdog ends an expired approved queue without a worker'
+    : `normal ${entry} cloud needsSpec starts a genuine plan without publication authority`, async () => {
     // The writable executor must receive its own branch; changing document
     // metadata after creation cannot rename the already issued CLOU-7.
     const who = await person(`cloud-spec-${entry}`, true, 1201 + index)
@@ -825,7 +827,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         } finally { httpOwner = null }
       } else {
         sourceEventId = await ownerSpecRequest(who)
-        result = await (entry === 'coordinator'
+        result = await (entry !== 'desktop'
           ? steps.dispatchRun(who.id, { model: { harness: 'codex' as const }, issueId: who.issueId, repo: 'octo/repo', needsSpec: true, sourceEventId, requestKey: `spec:${randomUUID()}` }, undefined, who.botId)
           : steps.dispatchComputerThread(who.id, { botId: who.botId, issueId: who.issueId, harness: 'codex', needsSpec: true, sourceEventId }, `spec:${randomUUID()}`, undefined, undefined, who.botId)) as typeof result
       }
@@ -845,7 +847,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       assert.equal(planned.run.agentDefinition.executionIdentity.requester, who.id)
       assert.equal(planned.run.agentDefinition.executionIdentity.billingAccount.model.kind, 'subscription')
       assert.equal(planned.run.agentDefinition.executionIdentity.billingAccount.model.ownerId, who.id)
-      if (entry !== 'coordinator') return
+      if (entry === 'desktop' || entry === 'http') return
 
       const { rows: [plannerMachine] } = await pool.query(`SELECT m."sandboxId",m."deviceId",m."repoId",token.id AS "tokenId"
         FROM thread_machines m JOIN device_tokens token ON token."boundDeviceId"=m."deviceId" AND token."revokedAt" IS NULL
@@ -899,7 +901,26 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const [handoffActor, previousRunId, implementationRunId] = stageHandoffs.at(-1)!
       assert.equal(previousRunId, result.runId)
       const { handoffFactoryCloudStage } = await import('../lib/factory/cloud-stage-handoff')
-      assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId), true, 'the normal host handoff starts the fresh executor after approval commits')
+      if (entry === 'expiry') {
+        await pool.query(`UPDATE factory_tasks SET "updatedAt"=now()-interval '46 minutes' WHERE id=$1`, [ready.task.id])
+        await pool.query(`UPDATE factory_attempts SET "createdAt"=now()-interval '46 minutes' WHERE "runId"=$1`, [implementationRunId])
+        factoryAutomaticRuntime.enqueue = threadMachines.enqueueDurable
+        try { assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId), false) }
+        finally { factoryAutomaticRuntime.enqueue = previousEnqueue }
+        // Acknowledging the stop may already have queued a watchdog retry.
+        const { rows: [expired] } = await pool.query('SELECT r.status,m.state FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1', [implementationRunId])
+        assert.deepEqual(expired, { status: 'stopped', state: 'ended' })
+        return
+      }
+      await threadMachines.park(handoffActor, previousRunId)
+      const until = new Date(Date.now() + 60_000)
+      await pool.query('UPDATE thread_machines SET "workerLeaseId"=$2,"workerLeaseUntil"=$3 WHERE "runId"=$1', [previousRunId, randomUUID(), until])
+      const waiting = await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId)
+      assert.ok(typeof waiting === 'object' && waiting.planner)
+      assert.equal(waiting.retryAt, until.getTime())
+      assert.equal((await specState(who)).run.status, 'queued')
+      await pool.query('UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL WHERE "runId"=$1', [previousRunId])
+      assert.equal(await handoffFactoryCloudStage(appPool, handoffActor, previousRunId, implementationRunId, false, waiting.planner), true, 'the normal host handoff starts the fresh executor after approval commits')
       const implementation = await specState(who)
       assert.equal(implementation.task.id, ready.task.id)
       assert.equal(implementation.task.sourceEventId, ready.task.sourceEventId)

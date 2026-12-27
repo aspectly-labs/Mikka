@@ -15,6 +15,7 @@ const RECHECK = '60 seconds'
 /** A bot computer still running at E2B after an idle hour is asked again this often: only a pause or loss
  * E2B already made is caught, so a minute cadence bought nothing but a pass each minute (#1371). */
 const MACHINE_RECHECK = '10 minutes'
+export const PULL_MERGE_RETRY = '15 minutes'
 
 /**
  * When an ended run whose judge gave no answer is asked again (#1371): after as
@@ -26,7 +27,7 @@ const MACHINE_RECHECK = '10 minutes'
 export const OUTCOME_RETRY_AT_SQL = `("outcomeAt" + greatest(interval '1 hour', "outcomeAt" - coalesce("finishedAt", "updatedAt")))`
 
 /** The run-recovery sweeps (lib/run-recovery.ts), as RUN_RECOVERY_DUE_SQL labels each due time. */
-const RUN_RECOVERY_SWEEPS = ['leases', 'machines', 'outcomes', 'reviewSessions', 'taskMachines', 'sandboxKills', 'groupTurns', 'tasks', 'threadEvents', 'standaloneReplies'] as const
+const RUN_RECOVERY_SWEEPS = ['leases', 'machines', 'outcomes', 'reviewSessions', 'taskMachines', 'sandboxKills', 'groupTurns', 'tasks', 'threadEvents', 'standaloneReplies', 'pullMerges'] as const
 export type RunRecoverySweep = typeof RUN_RECOVERY_SWEEPS[number]
 
 /** Each run-recovery due time, as rows of `at` and the `sweep` that does it; parameters come from runRecoveryDueParams. */
@@ -69,6 +70,8 @@ export const RUN_RECOVERY_DUE_SQL = `
         AND (root."codexPlanEnabled" IS NOT TRUE OR (q.status='delivering' AND q."nextSystemAttemptAt" IS DISTINCT FROM 'infinity'::timestamptz))
         AND (r."finishedAt" IS NOT NULL OR q.status='delivering')
     UNION ALL ${standaloneReplyDueSql}
+    UNION ALL SELECT min("updatedAt")+interval '${PULL_MERGE_RETRY}', 'pullMerges'
+      FROM thread_pull_merge_intents WHERE state='armed'
     -- Human review expiry and unacknowledged close retries share this timer.
     UNION ALL SELECT min(coalesce("retryAt","expiresAt")), 'reviewSessions' FROM coding_review_sessions
     -- Every task machine has a persisted lifecycle deadline independent of a per-run Workflow.

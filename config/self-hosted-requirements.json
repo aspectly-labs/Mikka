@@ -2816,20 +2816,6 @@
     "test": "lib/thread-reads.db.test.ts",
     "suite": "test:conversation-reads"
   },
-  "lib/thread-reference-search.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Search only readable tasks, conversations and pull requests in the active installation workspace.",
-    "test": "tests/thread-references.db.test.ts",
-    "suite": "test:bot-threads-db"
-  },
-  "lib/thread-references.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Recognize and encode supported conversation citations using installation routes.",
-    "test": "tests/thread-references.db.test.ts",
-    "suite": "test:bot-threads-db"
-  },
   "lib/thread-reply-versions.ts": {
     "mode": "built-in",
     "environment": [],
@@ -3977,6 +3963,13 @@
     "test": "lib/interop/interop.test.ts",
     "suite": "test:interop"
   },
+  "lib/interop/create-thread.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Records a direct thread request and its Bot Home together before waking the coordinator.",
+    "test": "lib/interop/interop.db.test.ts",
+    "suite": "test:interop-db"
+  },
   "lib/interop/artifacts.ts": {
     "mode": "built-in",
     "environment": [],
@@ -4591,13 +4584,6 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Replaces ON DELETE CASCADE with ON DELETE SET NULL on agent_runs.\"issueId\" so deleting a Task preserves Thread runs and history.",
-    "test": "lib/interop/interop.test.ts",
-    "suite": "test:interop"
-  },
-  "lib/threads/runtime-wiring.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Ensures the canonical Bot Home before interop wake and reads workspace thread metadata in batches.",
     "test": "lib/interop/interop.test.ts",
     "suite": "test:interop"
   },

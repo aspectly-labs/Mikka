@@ -20,7 +20,7 @@ import { MAX_TURN_REFS } from '@/lib/turn-usage-limits'
 import { MAX_TURN_REF_LENGTH } from '@/lib/usage-turn-ref'
 import { structuredMentionsSchema } from '@mikka/protocol/slash-commands'
 import { codexGoalRequestSchema } from '@mikka/protocol/run'
-import { threadHistoryInput, threadHistoryPosition } from '@/lib/thread-history'
+import { THREAD_CHAIN_LIMIT, threadHistoryInput, threadHistoryPosition } from '@/lib/thread-history'
 import { assigneeSchema, delegateSchema, blockFlagSchema, labelSchema, pullRequestSchema } from '@/lib/issue-metadata'
 import { ISSUE_STATUS_CODES, ISSUE_PRIORITY_CODES } from '@/lib/issue-meta'
 import { createIssueStateInput, deleteIssueStateInput, reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput } from '@/lib/issue-states'
@@ -149,11 +149,6 @@ const reviseCoordinatorTurnInput = tuple(bot, z.discriminatedUnion('operation', 
   object({ operation: z.literal('edit'), position: positive, requestId: uuid, text: text(10_000).min(1) }),
   object({ operation: z.literal('regenerate'), position: positive, requestId: uuid }),
 ]))
-const findThreadReferencesInput = z.union([
-  tuple(uuid, text(120)),
-  tuple(uuid, text(120), z.enum(['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin']).optional()),
-  tuple(uuid, text(120), z.enum(['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin']).optional(), uuid.optional()),
-])
 
 export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType>): z.ZodType {
   return tuple(z.array(object({ action: z.enum(READ_BATCH_ACTIONS), args: z.array(z.unknown()) }))
@@ -184,7 +179,7 @@ export const rpcSchemaHelpers = {
   secret, scope, secretBase, importBase, document, metadata, orderChange, apiKey,
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
   coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
-  reviseCoordinatorTurnInput, findThreadReferencesInput,
+  reviseCoordinatorTurnInput,
   snapshotInput, candidatesSchema, settingsPatchInput, settingsResetInput,
   reviewRepositoryInput, reviewRepositoryKey, deviceConcurrencyInput,
   deletePasskeyInputSchema, renamePasskeyInputSchema, threadModelChoice,
@@ -195,7 +190,7 @@ export const rpcSchemaHelpers = {
   replaceDependencyRepositoriesInput, workspaceRepositoryPolicyInput,
   createOnlyCommand, dispatchReceiptInput, taskListPageInput, taskPresentationsInput,
   MAX_TURN_REFS, MAX_TURN_REF_LENGTH, structuredMentionsSchema, codexGoalRequestSchema,
-  threadHistoryInput, threadHistoryPosition, blockFlagSchema, ISSUE_STATUS_CODES,
+  THREAD_CHAIN_LIMIT, threadHistoryInput, threadHistoryPosition, blockFlagSchema, ISSUE_STATUS_CODES,
   ISSUE_PRIORITY_CODES, createIssueStateInput, deleteIssueStateInput,
   reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput,
   MODEL_ROUTING_EFFORTS, chatModelOptionsSchema, gatewayFeaturesSchema,

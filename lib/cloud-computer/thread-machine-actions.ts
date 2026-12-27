@@ -1,7 +1,6 @@
 import 'server-only'
 import { deviceSessionOpenSql } from '../device-presence'
 import type { ThreadLifecycleRow } from './thread-lifecycle-decision'
-import type { ThreadMachineStartMode } from './thread-machine-provision'
 import type { Pool, PoolClient } from 'pg'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
@@ -77,9 +76,17 @@ export async function endStopRequestedRun(client: PoolClient, actor: Actor, runI
   return (m?.sandboxId as string | null) ?? null
 }
 
+export type StandaloneStartMode = 'standalonePending' | Readonly<{
+  epoch: number
+  sandboxId: string
+  workerLeaseId: string | null
+  reconcileId: string
+  disconnected?: boolean
+}>
+
 export async function admitStandaloneStart(
   client: PoolClient, actor: Actor, run: Pick<typeof agentRuns.$inferSelect, 'id' | 'status' | 'startedAt' | 'sessionId' | 'deviceTokenId' | 'leaseExpiresAt'>,
-  standalone: boolean, machine: ThreadMachineRecord, startMode: ThreadMachineStartMode,
+  standalone: boolean, machine: ThreadMachineRecord, startMode: StandaloneStartMode,
 ) {
   const runId = run.id
   // The after-commit wake and recovery may race. Neither may re-bootstrap
