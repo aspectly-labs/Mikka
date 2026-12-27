@@ -16,7 +16,7 @@ function appLink(path: string, env: EnvMap) {
   return parsed ? `${parsed.origin}${BASE_PATH}${path}` : null
 }
 /** Slack's chat:write.customize: posting under another name and picture. Installations from before it was asked for lack it. */
-export const SLACK_CUSTOMIZE_SCOPE = 'chat:write.customize'
+const SLACK_CUSTOMIZE_SCOPE = 'chat:write.customize'
 
 /** The run-as person as Slack shows them: their name and, when it is a public https image, their picture. */
 async function runnerIdentity(userId: string) {
