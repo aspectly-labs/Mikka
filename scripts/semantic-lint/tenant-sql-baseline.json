@@ -1723,8 +1723,7 @@
   "lib/factory/watchdog.ts": {
     "fingerprints": {
       "7dca77102b9b6f72cb348fb7": 1,
-      "87891dd7efc9d5df5107ac5c": 1,
-      "c1588f0cf875b3d632ddfb89": 1
+      "87891dd7efc9d5df5107ac5c": 1
     }
   },
   "lib/github/ci-suite-wake.ts": {
