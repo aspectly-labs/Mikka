@@ -37,13 +37,14 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     assert.equal(await storedVersion(), version, 'replaying the same profile keeps the existing Workspace row')
     await rejects(general.updateWorkspaceGeneral(admin, ws.id, { icon: 'data:image/svg+xml;base64,PHN2Zz4=' }), 'workspaceIconInvalid')
     await rejects(general.updateWorkspaceGeneral(admin, ws.id, { slug: other.slug }), 'workspaceSlugTaken')
+    const { readWorkspaceLink } = await import('../lib/workspace-admin/links')
     const newSlug = `moved-${randomUUID().slice(0, 8)}`
     const moved = await general.updateWorkspaceGeneral(admin, ws.id, { slug: newSlug })
     assert.equal(moved.slug, newSlug)
-    assert.equal(await general.resolveSlugRedirect(ws.slug, admin), newSlug)
-    assert.equal(await general.resolveSlugRedirect(ws.slug, member), newSlug)
+    assert.deepEqual(await readWorkspaceLink(admin, ws.slug), { workspaceId: ws.id, slug: newSlug })
+    assert.deepEqual(await readWorkspaceLink(member, ws.slug), { workspaceId: ws.id, slug: newSlug })
     const stranger = await seedUser(pool, 'stranger')
-    assert.equal(await general.resolveSlugRedirect(ws.slug, stranger), null, 'non-members learn nothing')
+    assert.equal(await readWorkspaceLink(stranger, ws.slug), null, 'non-members learn nothing')
     // The old slug is reserved: another workspace cannot take it.
     await rejects(general.updateWorkspaceGeneral(admin, other.id, { slug: ws.slug }), 'workspaceSlugTaken')
     // Taking it back removes the redirect.

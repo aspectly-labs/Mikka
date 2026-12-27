@@ -6,7 +6,6 @@ import { telemetryId } from '@mikka/protocol/trace-context'
 import { DECISION_BILLING_FAILURE_CODES, DECISION_FAILURE_REASONS } from '../coordinator/decision-failure'
 import { shortName } from './labels'
 
-export { scrubString }
 
 // The last step before a span leaves the process (docs/operations/tracing.md,
 // "Privacy"). Only allowlisted attribute keys survive; SQL keeps its
@@ -23,7 +22,7 @@ export function statementId(text: string): string {
 }
 
 /** SQL text with string and number literals replaced by `?`, whitespace collapsed, cut to the limit. Placeholders ($1) stay. */
-export function normalizeStatement(text: string): string {
+function normalizeStatement(text: string): string {
   const normalized = text
     .replace(/(?:\b[eE])?'(?:[^']|'')*'/g, '?')
     .replace(/\$([A-Za-z_][\w]*)?\$[\s\S]*?\$\1\$/g, '?')
