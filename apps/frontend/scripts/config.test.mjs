@@ -128,7 +128,8 @@ test('without the official UI checkout the headless page builds for web and desk
     const application = web.plugins.find(plugin => plugin?.name === 'mikka-shared-application')
     assert.ok(application)
     await environment({ MIKKA_DEPLOYMENT_STAGE: 'production' }, async () => {
-      await assert.rejects(frontendConfig(), /OFFICIAL_UI_CHECKOUT_AND_REVISION_REQUIRED/)
+      const cli = fileURLToPath(new URL('./build.mjs', import.meta.url))
+      assert.throws(() => execFileSync(process.execPath, [cli, 'web'], { stdio: 'pipe' }), /MIKKA_FRONTEND_FAILURE=UI_CONFIGURATION/)
     })
     await environment({ MIKKA_UI_OVERLAY_DIR: '.missing-official-checkout' }, async () => {
       await assert.rejects(frontendConfig({ target: 'desktop' }), /OFFICIAL_UI_CHECKOUT_AND_REVISION_REQUIRED/)
