@@ -72,7 +72,6 @@ export const desktopActionSchemas = {
   'agents.getThreadMachineDetail': threadTarget,
   'agents.pauseOrResumeThreadMachine': s.tuple(s.uuid.nullable(), s.uuid, z.enum(['pause', 'resume'])),
   'agents.setThreadMachineKeepAwake': s.tuple(s.uuid.nullable(), s.uuid, s.bool),
-  'agents.moveThreadToTarget': s.tuple(s.uuid.nullable(), s.uuid, s.object({ deviceId: z.union([s.uuid, z.literal('cloud')]) })),
   'agents.retryAllQuotaPausedRuns': s.none,
   'agents.setThreadPullMergeWhenReady': s.tuple(s.uuid.nullable(), s.uuid, s.object({ repo: s.text(200).min(1), number: z.number().int().positive(), headSha: s.text(64).min(40).max(64), enabled: s.bool, confirmFailedChecks: s.bool.optional() })),
   'agents.syncThreadPullMerges': threadTarget,

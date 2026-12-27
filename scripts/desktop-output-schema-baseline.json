@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 317,
+  "unfrozenCount": 316,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -95,7 +95,6 @@
     "agents.listThreadEnvVars",
     "agents.listThreadPulls",
     "agents.mentionThreadBot",
-    "agents.moveThreadToTarget",
     "agents.pauseOrResumeThreadMachine",
     "agents.pauseThreadGoal",
     "agents.pollDevices",

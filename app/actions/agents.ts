@@ -281,9 +281,6 @@ export async function pauseOrResumeThreadMachine(issueId: string | null, runId: 
 export async function setThreadMachineKeepAwake(issueId: string | null, runId: string, keepAwake: boolean) {
   return withDatabaseOperation('/actions/threads/machine-keep-awake', () => withOwnerThreadMachine(issueId, runId, async (user, row) => (await import('@/lib/thread-workspace')).setThreadMachineKeepAwake(pool, user.id, row.workspaceId ?? null, row.id, keepAwake)))
 }
-export async function moveThreadToTarget(issueId: string | null, runId: string, target: { deviceId: string | 'cloud' }) {
-  return withDatabaseOperation('/actions/threads/move', () => withOwnerThreadMachine(issueId, runId, async (user, row) => (await import('@/lib/thread-lifecycle')).moveThread(user, row.id, target)))
-}
 export async function listThreadPulls(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/pulls', async () => {
     const owned = await readOwnerChainRunIds(issueId, runId)
