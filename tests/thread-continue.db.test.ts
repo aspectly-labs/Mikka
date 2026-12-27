@@ -1019,7 +1019,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       const producerAttemptId = current.attemptId
       current = (await runtime.store.apply(b.id, factoryBinding(current), randomUUID(), {
         action: 'advance', stage: 'review', reason: 'Independent review remains required' })).task
-      const result = JSON.parse(await producerCommandObservations(pool, current, candidate))
+      const result = JSON.parse((await producerCommandObservations(pool, current, candidate)).text)
       assert.deepEqual(result.records, [], 'the resumed segment has no new command observations')
       assert.equal(result.inheritedRecordsOmitted, false)
       assert.equal(result.inheritedRecords.length, 1, 'normal cloud answer/claim/settle preserves the pre-question command')
@@ -1040,7 +1040,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       ] as [string, string, unknown[]][]) {
         await assert.rejects(pool.query(statement, args), { code: '23514' }, label)
         assert.deepEqual(await lineage(), beforeLineage, `${label}: the rejected write changes no run authority`)
-        assert.deepEqual(JSON.parse(await producerCommandObservations(pool, current, candidate)), result,
+        assert.deepEqual(JSON.parse((await producerCommandObservations(pool, current, candidate)).text), result,
           `${label}: the admitted same-tenant question evidence stays intact`)
       }
       const corruptions: [string, string, unknown[]][] = [
@@ -1061,11 +1061,11 @@ test('a message to an ended thread runs it again in the same thread; only its ow
         try {
           await tx.query('BEGIN')
           await tx.query(sql, args)
-          assert.deepEqual(JSON.parse(await producerCommandObservations(tx, current, candidate)).inheritedRecords, [], label)
+          assert.deepEqual(JSON.parse((await producerCommandObservations(tx, current, candidate)).text).inheritedRecords, [], label)
         } finally { await tx.query('ROLLBACK'); tx.release() }
       }
-      assert.deepEqual(JSON.parse(await producerCommandObservations(pool, { ...current, userId: a.id }, candidate)).inheritedRecords, [])
-      assert.deepEqual(JSON.parse(await producerCommandObservations(pool, current, { ...candidate, executionSha: 'c'.repeat(40) })).inheritedRecords, [])
+      assert.deepEqual(JSON.parse((await producerCommandObservations(pool, { ...current, userId: a.id }, candidate)).text).inheritedRecords, [])
+      assert.deepEqual(JSON.parse((await producerCommandObservations(pool, current, { ...candidate, executionSha: 'c'.repeat(40) })).text).inheritedRecords, [])
       const wakesBeforeTerminalReplay = woken.length
       await loseAcknowledgement()
       assert.deepEqual(await sendThreadMessage(b.id, initial.runId, text, human, requestId), accepted)
