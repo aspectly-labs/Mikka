@@ -237,17 +237,13 @@ test('cloud locked run Profile: fresh authority and normal Task database budget'
       await other.query('ROLLBACK')
     } finally { other.release() }
   })
-  await t.test('local claims use the locked row and honor cloud binding, generic callers reload', async () => {
+  await t.test('local claims use the locked row and honor cloud binding and Profile revocation', async () => {
     const f = await fixture(), run = await f.prepare()
-    const { assertRunProfileClaim } = await import('../lib/factory/profile-admission')
     const local = () => claims.claimLocalRun(pool, run.runId, run.threadDevice, new Date(Date.now() + 60_000), run.bindingId)
     const blocked = await measure('local_cloud_bound', async phase => { phase('claim'); return local() })
     assert.equal(blocked.value, 'cloud-required')
     assert.equal(blocked.sample.phases.claim.repeatedRunReads, 0)
-    const first = await measure('generic_read', async phase => { phase('generic'); await assertRunProfileClaim(pool, run.runId) })
-    assert.equal(first.sample.phases.generic.repeatedRunReads, 1)
     await pool.query('UPDATE factory_agent_profiles SET "archivedAt"=now() WHERE id=$1', [f.profile.id])
-    await assert.rejects(assertRunProfileClaim(pool, run.runId), { code: 'agentProfileUnavailable' })
     await assert.rejects(local(), { code: 'agentProfileUnavailable' })
     await unchanged(run.runId)
   })

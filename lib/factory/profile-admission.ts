@@ -12,7 +12,6 @@ import { profileFixedModel } from './agent-profile-definition'
 import { watchdogProfileAdmission, watchdogProfileClaimContext, type ProfileFactoryContext } from './profile-watchdog'
 
 type Query = Pick<Pool | PoolClient, 'query'>
-type LockedClaim = import('@/lib/computer/claim').LockedClaim
 // Match the fixed-Profile target fence. Inherited/default roles still need the
 // complete preference catalogue; a frozen custom source cannot choose another.
 function profileQuotaCandidates(pool: Pool, scope: { ownerId: string; workspaceId: string }, selection: AgentProfileSelection) {
@@ -166,18 +165,9 @@ export async function admitProfileSelection(query: Query, input: {
 
 /** Queued new selections must still be current at the first claim. A resumed
  * native session keeps its admitted role; resource revocation is independently
- * checked by the existing execution-identity and credential gates. */
-export async function assertRunProfileClaim(query: Query, runId: string) {
-  const { rows: [run] } = await query.query<LockedClaim['run']>('SELECT * FROM agent_runs WHERE id=$1', [runId])
-  if (run) await assertProfileClaimRow(query, run)
-}
-
-/** Reuse only this transaction's locked row. Profile, source and credential reads stay fresh. */
-export function assertLockedRunProfileClaim({ client, run }: LockedClaim) {
-  return assertProfileClaimRow(client, run)
-}
-
-async function assertProfileClaimRow(query: Query, run: LockedClaim['run']) {
+ * checked by the existing execution-identity and credential gates. Reuse only
+ * the run locked in this transaction. Other admission reads stay fresh. */
+export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof import('@/lib/db/schema').agentRuns.$inferSelect) {
   const definition = run.agentDefinition
   if (!definition?.agentProfile) return
   const workspaceId = definition.executionIdentity?.workspaceId

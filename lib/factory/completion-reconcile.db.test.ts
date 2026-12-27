@@ -1,3 +1,4 @@
+import { checkProfileUnderRunLock } from '../../tests/helpers/claim-profile';
 import { observePoolCommits } from '../db/commit-effects';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
@@ -860,7 +861,6 @@ test("run completion enters review without the Coordinator; replays do not advan
       const review = await reviewDispatch('owner', { binding: factoryBinding(pending), agentId, deviceRepoId: providerRepoId });
       const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [review.runId])).rows[0];
       const profileApi = await import('./agent-profile');
-      const { assertRunProfileClaim } = await import('./profile-admission');
       const profileId = randomUUID();
       const role = profileApi.parseAgentProfile({ name: 'Independent review', harness: 'auto', model: { mode: 'inherit' }, instructions: 'Keep the frozen independent review responsibility.' });
       const beforeDefinition = providerDefinition('codex', original.prompt);
@@ -905,7 +905,7 @@ test("run completion enters review without the Coordinator; replays do not advan
       const queued = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [childId!])).rows[0];
       assert.equal(providerContinuationMatches(prior, queued), false, 'an independent check is deliberately not a native-session retry');
       assert.equal(await providerContinuationLaunchMatches(pool, prior, queued), true, 'the current check and exact host receipt authorize its launch');
-      await assertRunProfileClaim(pool, childId!);
+      await checkProfileUnderRunLock(pool, childId!);
       assert.equal(queued.agentDefinition.agentProfile.version, 1);
       assert.equal(queued.agentDefinition.agentProfile.instructions, role.instructions);
       assert.equal(await providerContinuationLaunchMatches(pool, prior, { ...queued, sessionId: prior.sessionId }), false, 'a check cannot inherit the failed native session');
@@ -958,7 +958,7 @@ test("run completion enters review without the Coordinator; replays do not advan
             assert.notEqual(replacement.task.attemptId, after.task.attemptId);
           }
           assert.equal(await providerContinuationLaunchMatches(guard, prior, queued), false, fault);
-          await assert.rejects(assertRunProfileClaim(guard, childId!), { message: 'agentProfileUnavailable' }, `${fault} cannot authorize the stale frozen role`);
+          await assert.rejects(checkProfileUnderRunLock(guard, childId!), { message: 'agentProfileUnavailable' }, `${fault} cannot authorize the stale frozen role`);
         } finally { await guard.query('ROLLBACK'); guard.release(); }
       }
       assert.equal(await providerContinuationLaunchMatches(pool, prior, queued), true, 'guard mutations are rolled back');

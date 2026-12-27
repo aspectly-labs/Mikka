@@ -51,10 +51,6 @@ export async function requeueLocalClaim(pool: Pool, claim: { runId: string; user
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
 }
 
-// Only the transaction below can pair its locked row with the client that read it.
-const claimLock = Symbol('claimLock')
-export type LockedClaim = { readonly [claimLock]: true; readonly client: PoolClient; readonly run: typeof import('@/lib/db/schema').agentRuns.$inferSelect }
-
 type BeforeClaim = (tx: PoolClient) => Promise<boolean | void>
 type AfterClaim = (tx: PoolClient) => Promise<void>
 type Actor = { userId: string; workspaceId: string }
@@ -109,9 +105,9 @@ async function claimQueuedRun(pool: Pool, actor: Actor, runId: string, deviceId:
       if (!cloud) await client.query('SELECT id FROM devices WHERE id=$1 FOR SHARE', [deviceId])
       await executionIdentityForRun(client, runId)
       if (beforeClaim && (await beforeClaim(client)) === false) { await client.query('ROLLBACK'); return null }
-      const run = (await client.query<LockedClaim['run']>('SELECT * FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3 AND status=$4 AND "stopRequestedAt" IS NULL AND "deletedAt" IS NULL AND "workspaceId"=$5 FOR UPDATE', [runId, deviceId, actor.userId, 'queued', actor.workspaceId])).rows[0]
+      const run = (await client.query<typeof import('@/lib/db/schema').agentRuns.$inferSelect>('SELECT * FROM agent_runs WHERE id=$1 AND "deviceId"=$2 AND "userId"=$3 AND status=$4 AND "stopRequestedAt" IS NULL AND "deletedAt" IS NULL AND "workspaceId"=$5 FOR UPDATE', [runId, deviceId, actor.userId, 'queued', actor.workspaceId])).rows[0]
       if (!run || await freeDeviceSlots(client, deviceId) < 1) { await client.query('COMMIT'); return null }
-      await assertLockedRunProfileClaim({ [claimLock]: true, client, run })
+      await assertLockedRunProfileClaim(client, run)
       let computer: Computer | undefined
       if (cloud) {
         const { desktop, creditsTokenHash } = cloud
