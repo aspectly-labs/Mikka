@@ -204,8 +204,7 @@ export async function parkThreadMachine(
       await pauseBoundMachine(existing, actor, runId, state, pause, readTail, true)
     }
     const reportPause = await writeParkedRow(existing, runId, state, intent)
-    // boundary-fallback: fixtures without commit observation do not emit a success receipt
-    try { afterDatabaseCommit(existing, `thread-machine-park:${runId}`, reportPause) } catch { /* noop */ }
+    afterDatabaseCommit(existing, `thread-machine-park:${runId}`, reportPause)
     return undefined
   }
 
