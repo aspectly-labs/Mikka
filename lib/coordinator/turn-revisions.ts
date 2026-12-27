@@ -30,20 +30,16 @@ type Revision = { id: string; botId: string; operation: string; fromPosition: nu
 
 const chatLock = (userId: string, botId: string) => sql`SELECT pg_advisory_xact_lock(hashtextextended(${`bot-chat:${userId}:${botId}`},0))`
 
-/** A UUID a revision's message is sent under, the same for every retry of the same revision. */
-export function revisionSubmissionId(revisionId: string) {
-  const bytes = createHash('sha256').update(JSON.stringify(['mikka-bot-chat-revision', revisionId])).digest().subarray(0, 16)
+function deterministicUuid(parts: readonly string[]) {
+  const bytes = createHash('sha256').update(JSON.stringify(parts)).digest().subarray(0, 16)
   bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128
   const hex = bytes.toString('hex')
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
-function revisionId(userId: string, requestId: string) {
-  const bytes = createHash('sha256').update(JSON.stringify(['mikka-bot-chat-revision-request', userId, requestId.toLowerCase()])).digest().subarray(0, 16)
-  bytes[6] = (bytes[6] & 15) | 64; bytes[8] = (bytes[8] & 63) | 128
-  const hex = bytes.toString('hex')
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
-}
+/** A UUID a revision's message is sent under, the same for every retry of the same revision. */
+export const revisionSubmissionId = (revisionId: string) => deterministicUuid(['mikka-bot-chat-revision', revisionId])
+const revisionId = (userId: string, requestId: string) => deterministicUuid(['mikka-bot-chat-revision-request', userId, requestId.toLowerCase()])
 
 const toolFree = (row: Row) => row.message.role === 'assistant' && !row.message.mikkaEvent && !row.message.mikkaScheduleResult
   && (typeof row.message.content === 'string' || Array.isArray(row.message.content) && row.message.content.every(part => part && typeof part === 'object' && ['text', 'reasoning'].includes(String((part as { type?: unknown }).type))))
