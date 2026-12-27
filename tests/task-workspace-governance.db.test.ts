@@ -101,7 +101,7 @@ test('workspace ownership: real split-database migration, ACL, immutable provena
     const { enterprisePrincipal } = await import('../lib/enterprise/principal')
     const { issueVisibility } = await import('../lib/issue-visibility')
     const { parseSearchParams, searchIssues } = await import('../lib/issue-search')
-    const { documentLiveTargets, runLiveTargets } = await import('../lib/live/panels')
+    const { issueAudienceTargets, runLiveTargets } = await import('../lib/live/panels')
     const { factoryLiveTargets } = await import('../lib/live/factory')
     const { registeredTask } = await import('./helpers/registered-task')
 
@@ -168,11 +168,11 @@ test('workspace ownership: real split-database migration, ACL, immutable provena
         params: parseSearchParams(new URLSearchParams({ q: 'No Team required' })),
       }))
       assert.deepEqual(outside.items, [])
-      const targets = await documentLiveTargets(app, workspace, teamless)
+      const targets = await issueAudienceTargets(app, workspace, [teamless], 'issue_document')
       assert.deepEqual(new Set(targets.map(target => JSON.stringify(target.scope))), new Set([
         JSON.stringify({ ownerId: owner, workspaceId: alpha }), JSON.stringify({ ownerId: member, workspaceId: alpha }),
       ]))
-      assert.deepEqual(await documentLiveTargets(app, workspace, unresolved), [])
+      assert.deepEqual(await issueAudienceTargets(app, workspace, [unresolved], 'issue_document'), [])
       assert.ok((await runLiveTargets(app, workspace, runA, 'run')).every(target => target.scope.workspaceId === alpha))
     })
     await t.test('real Factory storage honors browser selection and token pin; denied routing creates no rows or events', async () => {
@@ -260,7 +260,7 @@ test('workspace ownership: real split-database migration, ACL, immutable provena
       } finally { release(); await writing; await suspension; updater.release() }
       assert.deepEqual(await activeTaskWorkspaces(member, alpha), [])
       assert.equal(await issueForUser(member, teamless), null)
-      assert.equal((await documentLiveTargets(app, workspace, teamless)).some(target => target.scope.ownerId === member), false)
+      assert.equal((await issueAudienceTargets(app, workspace, [teamless], 'issue_document')).some(target => target.scope.ownerId === member), false)
     })
     await t.test('suspending an artifact issuer closes shared links but leaves other workspace access intact', async () => {
       const link = await createShare(owner, artifact)

@@ -74,10 +74,6 @@ export async function issueAudienceTargets(database: Database, workspaceDatabase
   })
 }
 
-export function documentLiveTargets(database: Database, workspaceDatabase: Database, issueId: string, viewerId: string | null = null) {
-  return issueAudienceTargets(database, workspaceDatabase, [issueId], 'issue_document', viewerId)
-}
-
 async function documentScopes(workspaceDatabase: Database, workspaceIds: string[], viewerId: string | null = null) {
   if (!workspaceIds.length) return []
   const { rows } = await workspaceDatabase.query<LiveScope>(
@@ -91,7 +87,7 @@ async function documentScopes(workspaceDatabase: Database, workspaceIds: string[
 
 /** Called after the action's ordinary task authorization, without sending content. */
 export async function documentLiveWorkspace(database: Database, workspaceDatabase: Database, issueId: string, viewerId: string) {
-  const targets = await documentLiveTargets(database, workspaceDatabase, issueId, viewerId)
+  const targets = await issueAudienceTargets(database, workspaceDatabase, [issueId], 'issue_document', viewerId)
   return targets.find(target => target.scope.ownerId === viewerId)?.scope.workspaceId ?? null
 }
 
@@ -203,7 +199,7 @@ export async function documentScopesBeforeChange(issue: { id: string; userId: st
  * Membership is rechecked after COMMIT, including for previously allowed keys. */
 export async function documentScopeChanged(executor: object, issueId: string, previous: LiveScope[]) {
   return publishLiveTargets(executor, `issue-scope:${issueId}`, async (pool, workspacePool) => {
-    const current = await documentLiveTargets(pool, workspacePool, issueId)
+    const current = await issueAudienceTargets(pool, workspacePool, [issueId], 'issue_document')
     const { rows } = previous.length ? await workspacePool.query<LiveScope>(
       `SELECT s."ownerId",s."workspaceId" FROM jsonb_to_recordset($1::jsonb) AS s("ownerId" text,"workspaceId" uuid)
         JOIN mikka_workspaces w ON w.id=s."workspaceId"
