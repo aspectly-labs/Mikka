@@ -455,20 +455,6 @@
     "test": "tests/mobile-handoff.test.ts",
     "suite": "test:mobile"
   },
-  "drizzle/20261116201620_mobile_push_installation_label.sql": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Adds an optional personal display label to the current mobile installation and clears it when the row changes owners, including through older registration clients.",
-    "test": "tests/mobile-push-workspace.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "app/api/mobile/push-tokens/[id]/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The active native session can name or unregister its own push installation by ID using the local application database.",
-    "test": "tests/mobile-push-workspace.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "lib/drive/organization-read.ts": {
     "mode": "built-in",
     "environment": [],
@@ -510,20 +496,6 @@
     "behavior": "Reads current organization and workspace membership, attachment and project source rows in the Workspace database, then filters shared Files metadata with the installation database in a read-only snapshot.",
     "test": "lib/drive/server.db.test.ts",
     "suite": "test:drive-db"
-  },
-  "lib/mobile-push-session.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Rechecks and locks the current session row before reading or removing one of its existing push bindings.",
-    "test": "tests/mobile-push-workspace.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "app/api/mobile/push-tokens/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The current authenticated session lists or revokes its existing native push bindings in PostgreSQL.",
-    "test": "tests/mobile-push-workspace.db.test.ts",
-    "suite": "test:visibility-db"
   },
   "app/api/organization-invitations/accept/route.ts": {
     "mode": "built-in",

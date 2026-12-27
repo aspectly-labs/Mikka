@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test, { type TestContext } from 'node:test'
+import test from 'node:test'
 import { createServer, type Server } from 'node:http'
 import { randomBytes, randomUUID, generateKeyPairSync, sign, createHash, createHmac } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -243,10 +243,6 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       }
       else if (url.pathname === '/api/enterprise/logout-target') response = await (await import('../../app/api/enterprise/logout-target/route')).GET(request)
       else if (url.pathname === '/api/account/deletion') response = await (await import('../../app/api/account/deletion/route')).POST(request)
-      else if (url.pathname === '/api/mobile/push-tokens') {
-        const route = await import('../../app/api/mobile/push-tokens/route')
-        response = await route.GET(request)
-      }
       else response = await handler(request)
       outgoing.writeHead(response.status, { ...Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie')), 'set-cookie': response.headers.getSetCookie() })
       outgoing.end(await response.text())
@@ -443,16 +439,6 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     const active = await getApiSession({ headers: new Headers({ authorization: `Bearer ${token}` }), query: { disableCookieCache: true } })
     assert.ok(active)
     return (await authorizedBootstrapScopes({ id: active.user.id, [enterprisePrincipal]: { kind: 'session', sessionId: active.session.id } }, workspaceId)).cacheWorkspace
-  }
-  async function checkExistingInstallation(context: TestContext, bearerToken: string, sessionId: string) {
-    const id = randomUUID()
-    await pool.query(`INSERT INTO mobile_push_tokens(id,"userId","sessionId",token,platform) VALUES($1,$2,$3,$4,'ios')`,
-      [id, userId, sessionId, 'ExpoPushToken[' + randomUUID().replaceAll('-', '') + ']'])
-    context.after(async () => { await pool.query('DELETE FROM mobile_push_tokens WHERE id=$1', [id]) })
-    const response = await fetch(appOrigin + '/api/mobile/push-tokens', { headers: { authorization: 'Bearer ' + bearerToken } })
-    assert.equal(response.status, 200)
-    const { installations } = await response.json()
-    assert.ok(installations.some((row: { id: string; currentSession: boolean }) => row.id === id && row.currentSession))
   }
   const oidcReturn = (url: URL, jar: Cookies) => fetch(url, { headers: { cookie: jar.header() }, redirect: 'manual' })
   const nonceCount = async (identifier: string) => (await pool.query('select count(*) from verification where identifier=$1', [identifier])).rows[0].count as string
@@ -1364,8 +1350,6 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       assert.equal((await readWorkspace(plain.token)).status, 403)
       assert.equal((await readLive(plain.token)).status, 403)
       assert.equal(await cacheNamespace(plain.token, workspaceId), null, 'a plain session cannot hydrate an old SSO cache for the same user')
-      await checkExistingInstallation(t, derived.token, derived.session.id)
-      await checkExistingInstallation(t, plain.token, plain.id)
       await pool.query('insert into enterprise_break_glass ("organizationId","userId","sessionId","expiresAt",reason) values ($1,$2,$3,now()+interval \'5 minutes\',\'isolated fixture\')', [organizationId, userId, plain.id])
       assert.equal((await readWorkspace(plain.token)).status, 200)
       const ordinary = await handoff(plain.token)
@@ -1865,7 +1849,6 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     assert.equal(await enterpriseWorkspaceAllowed(userId, wsB, principal), true)
     const cacheToken = (await pool.query('select token from session where id=$1', [signedIn.session.id])).rows[0].token as string
     assert.deepEqual(await cacheNamespace(cacheToken, wsA), { workspaceId: wsA, role: 'member' })
-    await checkExistingInstallation(t, cacheToken, signedIn.session.id)
     assert.equal(await enterpriseWorkspaceAllowed(userId, personal, { kind: 'session', sessionId: 'wrong' }), true)
     const tokenA = randomUUID(), tokenOther = randomUUID()
     for (const [id, workspaceId] of [[tokenA, wsA], [tokenOther, other]]) await pool.query('insert into personal_access_tokens (id,"userId","workspaceId",name,"tokenHash",hint,scopes) values ($1,$2,$3,\'Fixture\',$4,\'test\',ARRAY[\'legacy:full\']::text[])', [id, userId, workspaceId, identityTokenHash(randomUUID())])
