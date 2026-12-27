@@ -9,7 +9,7 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { seedTeam } from '../../tests/support/workspace-admin-db'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { observePoolCommits } from '../db/commit-effects'
-import { issueMemberTargets, issueRelationTargets } from './issue-detail'
+import { issueMembersChanged, issueRelationTargets } from './issue-detail'
 import type { LiveInvalidation } from '@mikka/protocol/live'
 import { liveChannelId, type LiveScope } from './scope'
 import { tokenWorkspace } from '../tokens/principal'
@@ -87,10 +87,12 @@ test('issue members and relations keys reach only the task audience, after the a
     const personal = await issue(null, { relatedIds: [child] })
 
     await t.test('members go to the task’s own audience only', async () => {
-      const targets = await issueMemberTargets(database, database, parent)
-      assert.deepEqual(new Set(targets.map(value => value.scope.ownerId)), new Set(['owner', 'peer']), 'a suspended member and an outsider get nothing')
-      assert.ok(targets.every(value => value.scope.workspaceId === team && value.events.every(event => event.kind === 'issue_members' && event.id === parent)))
-      assert.deepEqual(await issueMemberTargets(database, database, personal), [{ scope: { ownerId: 'owner', workspaceId: home }, events: [{ kind: 'issue_members', id: personal }] }])
+      for (const [id, workspaceId, owners] of [[parent, team, ['owner', 'peer']], [personal, home, ['owner']]] as const) {
+        await scope.run(() => issueMembersChanged(db, id))
+        await drain()
+        assert.deepEqual(sent.splice(0).sort((a, b) => a.scope.ownerId.localeCompare(b.scope.ownerId)),
+          owners.map(ownerId => ({ scope: { ownerId, workspaceId }, events: [{ kind: 'issue_members', id }] })))
+      }
     })
 
     await t.test('a task change reaches every connected task’s panel, each on its own audience', async () => {

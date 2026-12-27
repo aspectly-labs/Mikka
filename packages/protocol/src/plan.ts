@@ -92,17 +92,6 @@ export const planHandoff = z.object({
 })
 export type PlanHandoff = z.infer<typeof planHandoff>
 
-export const PLAN_SPLIT_LIMITS = { issues: 100, criteria: 50 } as const
-
-/**
- * The plan's priority as `issue.priority` stores it. The two orders are the
- * same on purpose: the sidebar's list (`PRIORITY_OF` in the desktop app) is
- * none, urgent, high, medium, low, so the index is the stored value.
- */
-export function planPriorityValue(priority: PlanPriority): 0 | 1 | 2 | 3 | 4 {
-  return PLAN_PRIORITIES.indexOf(priority) as 0 | 1 | 2 | 3 | 4
-}
-
 /**
  * Why a split cannot be turned into issues, or null when it can: keys have to
  * be unique, `parentKey` and `blockedBy` have to name keys in the same plan,
@@ -159,41 +148,4 @@ function firstCycle(byKey: Map<string, PlanIssue>): string[] | null {
     if (cycle) return cycle
   }
   return null
-}
-
-const paragraph = (value: string) => ({
-  type: "paragraph",
-  content: [{ type: "text", text: value }],
-})
-
-/**
- * The spec card's sections as the rich-text document `spec.body` stores: the
- * summary as a lead paragraph, then a heading and its bullets per section. The
- * card reads the agent's own sections, so this is only what the issue page
- * shows once the spec exists.
- */
-export function specDoc(spec: PlanSpec): {
-  type: "doc"
-  content: unknown[]
-} {
-  return {
-    type: "doc",
-    content: [
-      ...(spec.summary ? [paragraph(spec.summary)] : []),
-      ...spec.sections.flatMap((section) => [
-        {
-          type: "heading",
-          attrs: { level: 2 },
-          content: [{ type: "text", text: section.heading }],
-        },
-        {
-          type: "bulletList",
-          content: section.items.map((item) => ({
-            type: "listItem",
-            content: [paragraph(item)],
-          })),
-        },
-      ]),
-    ],
-  }
 }

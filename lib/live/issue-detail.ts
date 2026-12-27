@@ -15,12 +15,6 @@ export function relationIds(content: unknown): string[] {
   return [metadata.parentId, metadata.duplicateOfId, ...metadata.blockedByIds, ...metadata.relatedIds].filter((id): id is string => typeof id === 'string' && LIVE_ID.test(id))
 }
 
-/** Who sees an issue's members: the issue body's audience, re-checked when sent. */
-export async function issueMemberTargets(database: Database, workspaceDatabase: Database, issueId: string): Promise<Target[]> {
-  const { documentLiveTargets } = await import('./panels')
-  return (await documentLiveTargets(database, workspaceDatabase, issueId)).map(target => ({ scope: target.scope, events: [{ kind: 'issue_members', id: issueId }] }))
-}
-
 /** A task's change shows in its own connection list and in the list of every
  * task connected to it, in either direction. Each list's key goes to that
  * task's own audience; a key carries only the task whose list to re-read. */
@@ -79,7 +73,11 @@ export async function issueDeletionChanged(executor: Database, issue: { id: stri
 }
 
 /** A member was added to or removed from the issue. */
-export const issueMembersChanged = (executor: object, issueId: string) => publishLiveTargets(executor, `issue-detail:members:${issueId}`, (database, workspace) => issueMemberTargets(database, workspace, issueId))
+export const issueMembersChanged = (executor: object, issueId: string) =>
+  publishLiveTargets(executor, `issue-detail:members:${issueId}`, async (database, workspace) => {
+    const { issueAudienceTargets } = await import('./panels')
+    return issueAudienceTargets(database, workspace, [issueId], 'issue_members')
+  })
 /** These tasks' relations, title, status, priority or deletion changed. Pass a
  * task an edit disconnected too: after COMMIT its metadata no longer names it. */
 export const issueRelationsChanged = (executor: object, issueIds: readonly string[]) => publishLiveTargets(executor, `issue-detail:relations:${liveIdKey(issueIds)}`, (database, workspace) => issueRelationTargets(database, workspace, issueIds))

@@ -101,7 +101,7 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
   const tasks = await import('../app/api/factory/tasks/route')
   const detail = await import('../app/api/factory/tasks/[taskId]/route')
   const flow = await import('../app/api/factory/tasks/[taskId]/flow/route')
-  const status = await import('../app/api/factory/tasks/[taskId]/dispatch/route')
+  const activity = await import('../app/api/factory/tasks/[taskId]/activity/route')
   const approval = await import('../app/api/factory/tasks/[taskId]/approval/route')
   const questions = await import('../app/api/factory/questions/route')
   const question = await import('../app/api/factory/questions/[questionId]/route')
@@ -197,9 +197,9 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
   }
   const a = await createTask(alpha), b = await createTask(beta)
 
-  await t.test('actual task, flow, dispatch-status, approval and questions adapters reject another owned tenant', async () => {
+  await t.test('actual task, flow, activity, approval and questions adapters reject another owned tenant', async () => {
     const before = await state()
-    for (const [suffix, handler] of [['', detail.GET], ['/flow', flow.GET], ['/dispatch', status.GET], ['/approval', approval.GET]] as const) {
+    for (const [suffix, handler] of [['', detail.GET], ['/flow', flow.GET], ['/activity', activity.GET], ['/approval', approval.GET]] as const) {
       const response = await call('/api/factory/tasks/' + b.task.id + suffix, alpha, req => handler(req, params(b.task.id)))
       assert.equal(response.status, 404, suffix || 'detail')
       assert.deepEqual(await response.json(), { error: 'factoryNotFound' })
@@ -211,7 +211,7 @@ test('human Factory admission holds Workspace before APP and reuses Profile memb
     const dispatched = await call('/api/factory/tasks', alpha, tasks.POST, { binding: b.binding, agentId: randomUUID(), deviceRepoId: randomUUID() })
     assert.equal(dispatched.status, 404)
     assert.deepEqual(await state(), before)
-    for (const [suffix, handler] of [['', detail.GET], ['/flow', flow.GET]] as const) {
+    for (const [suffix, handler] of [['', detail.GET], ['/flow', flow.GET], ['/activity', activity.GET]] as const) {
       assert.equal((await call('/api/factory/tasks/' + a.task.id + suffix, alpha, req => handler(req, params(a.task.id)))).status, 200)
     }
     assert.equal(app.totalCount, 1); assert.equal(workspace.totalCount, 1)
