@@ -43,14 +43,9 @@ function hasMoreNodes(
   );
 }
 
-function mapMergeMethod(
+const mapMergeMethod = (
   method: "MERGE" | "SQUASH" | "REBASE" | null | undefined,
-): PullMergeMethod | null {
-  if (method === "MERGE") return "merge";
-  if (method === "SQUASH") return "squash";
-  if (method === "REBASE") return "rebase";
-  return null;
-}
+): PullMergeMethod | null => (method ? (method.toLowerCase() as PullMergeMethod) : null);
 
 function normalizeCommitAuthors(
   authorsNodes: readonly (GitHubCommitActor | null)[] | null | undefined,
@@ -265,25 +260,22 @@ function mapReviewThreads(reviewThreads: PullDetailRow["reviewThreads"]) {
   };
 }
 
+const REVIEWER_KIND: Record<string, PullReviewRequest["kind"]> = {
+  User: "user",
+  Team: "team",
+  Bot: "bot",
+  Mannequin: "mannequin",
+};
+
 function mapReviewRequests(reviewRequests: PullDetailRow["reviewRequests"]) {
   if (!reviewRequests) return undefined;
   const mapped: PullReviewRequest[] = reviewRequests.nodes.flatMap(
     (node): PullReviewRequest[] => {
       const reviewer = node.requestedReviewer;
       if (!reviewer) return [];
-      const kind: PullReviewRequest["kind"] =
-        reviewer.__typename === "User"
-          ? "user"
-          : reviewer.__typename === "Team"
-            ? "team"
-            : reviewer.__typename === "Bot"
-              ? "bot"
-              : reviewer.__typename === "Mannequin"
-                ? "mannequin"
-                : "other";
       return [
         {
-          kind,
+          kind: REVIEWER_KIND[reviewer.__typename ?? ""] ?? "other",
           login: reviewer.login ?? null,
           name: reviewer.name ?? null,
           slug: reviewer.slug ?? null,
@@ -303,35 +295,25 @@ function mapReviewRequests(reviewRequests: PullDetailRow["reviewRequests"]) {
   };
 }
 
+const mapOptional = <T, R>(value: T | null | undefined, map: (item: T) => R): R | null | undefined =>
+  value === undefined ? undefined : value ? map(value) : null;
+
 function mapMergePolicy(repository: PullDetailRepository, row: PullDetailRow) {
-  const mergeQueue: PullMergeQueue | null | undefined =
-    row.mergeQueue === undefined
-      ? undefined
-      : row.mergeQueue
-        ? { id: row.mergeQueue.id, url: safeGitHubUrl(row.mergeQueue.url) }
-        : null;
-  const mergeQueueEntry: PullMergeQueueEntry | null | undefined =
-    row.mergeQueueEntry === undefined
-      ? undefined
-      : row.mergeQueueEntry
-        ? {
-            id: row.mergeQueueEntry.id ?? null,
-            position: row.mergeQueueEntry.position ?? null,
-            state: row.mergeQueueEntry.state ?? null,
-            estimatedTimeToMerge:
-              row.mergeQueueEntry.estimatedTimeToMerge ?? null,
-          }
-        : null;
-  const autoMergeRequest: PullAutoMergeRequest | null | undefined =
-    row.autoMergeRequest === undefined
-      ? undefined
-      : row.autoMergeRequest
-        ? {
-            enabledAt: row.autoMergeRequest.enabledAt ?? null,
-            enabledBy: row.autoMergeRequest.enabledBy?.login ?? null,
-            mergeMethod: mapMergeMethod(row.autoMergeRequest.mergeMethod),
-          }
-        : null;
+  const mergeQueue: PullMergeQueue | null | undefined = mapOptional(row.mergeQueue, (queue) => ({
+    id: queue.id,
+    url: safeGitHubUrl(queue.url),
+  }));
+  const mergeQueueEntry: PullMergeQueueEntry | null | undefined = mapOptional(row.mergeQueueEntry, (entry) => ({
+    id: entry.id ?? null,
+    position: entry.position ?? null,
+    state: entry.state ?? null,
+    estimatedTimeToMerge: entry.estimatedTimeToMerge ?? null,
+  }));
+  const autoMergeRequest: PullAutoMergeRequest | null | undefined = mapOptional(row.autoMergeRequest, (req) => ({
+    enabledAt: req.enabledAt ?? null,
+    enabledBy: req.enabledBy?.login ?? null,
+    mergeMethod: mapMergeMethod(req.mergeMethod),
+  }));
   const hasMergePolicy =
     repository.mergeCommitAllowed !== undefined ||
     repository.squashMergeAllowed !== undefined ||

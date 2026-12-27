@@ -6,8 +6,8 @@ import {
 } from "./user-access";
 import { pullSummarySchema, rollupSchema } from "./pull-detail-schema";
 import { mapPullSummary } from "./pull-detail-map";
-import { readBoundedJsonResponse } from "./http-json";
-import { requestBudgetSignal, type RequestBudget } from "../request-budget";
+import { githubFetch, readBoundedJsonResponse } from "./http-json";
+import type { RequestBudget } from "../request-budget";
 import { pullPageInput, type PullDirectoryPage } from "../pull-directory";
 
 const query = `query PullDirectory($owner: String!, $name: String!, $after: String, $states: [PullRequestState!]) {
@@ -126,25 +126,12 @@ async function githubGraphql(
   graphql: string,
   variables: Record<string, unknown>,
 ): Promise<unknown> {
-  let response: Response;
-  try {
-    response = await fetch("https://api.github.com/graphql", {
-      method: "POST",
-      redirect: "error",
-      cache: "no-store",
-      signal: requestBudgetSignal(budget),
-      headers: {
-        authorization: `Bearer ${token}`,
-        accept: "application/vnd.github+json",
-        "content-type": "application/json",
-        "user-agent": "Mikka",
-      },
-      body: JSON.stringify({ query: graphql, variables }),
-    });
-  } catch {
-    // error-cause: network errors may contain the credential-bearing request.
-    throw new GitHubAccessError("githubUnavailable", 502);
-  }
+  const response = await githubFetch(token, "/graphql", {
+    method: "POST",
+    budget,
+    restVersion: false,
+    body: { query: graphql, variables },
+  });
   if (!response.ok) {
     await response.body?.cancel();
     throw new GitHubAccessError(
