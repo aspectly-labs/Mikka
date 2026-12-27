@@ -10,7 +10,6 @@ import {
 } from "@mikka/protocol/agent-policy"
 
 import { acpPermissionResponse } from "./adapters/cursor"
-import { claudeSettings } from "./adapters/claude"
 import { runInstructions } from "./agents/run-context"
 import {
   PERMISSION_DEFAULTS,
@@ -160,10 +159,6 @@ describe("applying a run's policy (ADR 0028, ADR 2026-11-27-1615)", () => {
     const readOnly = claudePermissionRules({ ...policy({}), readOnly: true })
     expect(readOnly.ask).toEqual([])
     expect(readOnly.deny).toEqual(expect.arrayContaining(["Bash", "Write", "Bash(pnpm add:*)"]))
-    const settings = claudeSettings(policy({}))
-    // Runs use no sandbox (decision 2026-11-01-2335): Claude Code's own stays off.
-    expect(settings.sandbox).toEqual({ enabled: false })
-    expect(settings.permissions?.deny).toEqual([])
   })
 
   it("lets every Cursor tool call go ahead, git push included", async () => {

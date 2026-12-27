@@ -496,11 +496,6 @@
       "d698b78b4f5320f6ac316195": 1
     }
   },
-  "lib/captures/bootstrap-evidence.ts": {
-    "fingerprints": {
-      "3daed0dfd0acee74be849c99": 1
-    }
-  },
   "lib/captures/poster-store.ts": {
     "fingerprints": {
       "9d1f3265ee3a61a7fbbd5cfb": 1,

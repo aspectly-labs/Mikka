@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { runApps, runAppsHost, nativeMcpProcess, hasRunAppServers, registeredRunAppServer, codexMcpServer } from './run-apps'
+import { runApps, runAppsHost, nativeMcpProcess, registeredRunAppServer, codexMcpServer } from './run-apps'
 import { claudeAppServers, claudeAppDeniedTools } from '../adapters/claude'
 import { codexAppArgs } from '../adapters/codex'
 import { cursorAppServers } from '../adapters/cursor'
@@ -100,10 +100,8 @@ it('keeps native connection credentials in memory and strips them from restart j
 
 it('native MCP-only tasks require a configured process and recognize only their assigned server names', () => {
   const apps = runApps({...mcp,apps:[],servers:[{name:'mcp_local',transport:'stdio',command:'node',args:[],env:{}}]})
-  expect(hasRunAppServers(apps)).toBe(true)
   expect(registeredRunAppServer(apps,'mcp_local')).toBe(true)
   expect(registeredRunAppServer(apps,'mcp_other')).toBe(false)
-  expect(hasRunAppServers(undefined)).toBe(false)
 })
 
 it('Codex connects legacy SSE through a pinned native bridge with headers kept out of argv', () => {

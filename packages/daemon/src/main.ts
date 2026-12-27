@@ -1,5 +1,3 @@
-import type { AnonymousCodexCandidate } from './anonymous-codex-spare'
-import type { AnonymousClaudeCandidate } from './anonymous-claude-spare'
 import type { McpDeviceCheckCommand } from '@mikka/protocol/mcp-check'
 import { captureRunFailure } from "@mikka/protocol/run-failure"
 // Daemon boot, shared by every mode (ADR 0004): started by the desktop app,
@@ -164,8 +162,6 @@ export interface DaemonOptions {
   preloadedModels?: HostedModelProbe
   /** One-use control-plane locator; the existing registered claim still authorizes it. */
   initialRunId?: string
-  /** Trusted one-use bootstrap optimization; fresh claim still grants authority. */
-  anonymousClaudeCandidate?: AnonymousClaudeCandidate; anonymousCodexCandidate?: AnonymousCodexCandidate
   /** Linux-only operator mode; no native/local credential source is opened. */
   hostedSubscriptions?: boolean
   /** Private task-image entry only. Registration has completed on the server. */
@@ -433,7 +429,6 @@ export class Daemon {
           journal: this.journal,
           binaries: this.options.harnessBinaries,
           collectCliTiming: this.options.collectCliTiming,
-          anonymousClaudeCandidate: this.options.anonymousClaudeCandidate, anonymousCodexCandidate: this.options.anonymousCodexCandidate,
           computerBroker: this.cloudComputerBroker ?? this.options.computerBroker,
         })
       : undefined
@@ -2074,7 +2069,6 @@ export class Daemon {
 
   private async stopInternal() {
     this.stopped = true
-    const anonymousClosing = Promise.all([this.options.anonymousClaudeCandidate?.close(), this.options.anonymousCodexCandidate?.close()])
     this.localComputerBroker?.suspend()
     await this.starting?.catch(() => undefined)
     await this.maintenance
@@ -2097,7 +2091,6 @@ export class Daemon {
       await this.localComputerBroker?.close()
       await this.cloudComputerBroker?.close()
     }
-    await anonymousClosing
     await this.outbox?.close()
     await daemonTracer.shutdown()
     const release = this.releaseLock

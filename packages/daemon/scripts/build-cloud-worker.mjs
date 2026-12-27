@@ -18,7 +18,7 @@ export async function copyRuntimeAssets(out) {
     await copyFile(resolve(root, 'src', path), resolve(out, path))
   }
   for (const path of [
-    'mikka-mcp.mjs', 'mikka-mcp-context.mjs', 'mikka-mcp-backend.mjs', 'mikka-mcp-worker.mjs',
+    'mikka-mcp.mjs', 'mikka-mcp-backend.mjs', 'mikka-mcp-worker.mjs',
     'mcp-stdio-launcher.mjs', 'capture-copy.mjs', 'github-credentials.mjs',
   ]) {
     await copyFile(resolve(root, 'src/agents', path), resolve(out, path))

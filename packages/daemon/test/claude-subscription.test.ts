@@ -201,6 +201,8 @@ it('disables only PR attribution in the ordinary native SDK launch', async () =>
   const settings = JSON.parse(readFileSync(join(processReceipt, '..', 'fixture-settings.json'), 'utf8'))
   // Omitting commit keeps Claude Code's default commit attribution.
   expect(settings.attribution).toEqual({ pr: '' })
+  expect(settings.sandbox).toEqual({ enabled: false })
+  expect(settings.deny).toEqual([])
 })
 
 it("delivers an access-only lease through the native input without reading host login", async () => {

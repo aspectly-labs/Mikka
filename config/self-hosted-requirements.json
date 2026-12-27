@@ -1579,13 +1579,6 @@
     "test": "lib/plugins/live-apps.test.ts",
     "suite": "test:plugins"
   },
-  "lib/computer/anonymous-startup-hint.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Build the selected harness's speculative hint from the frozen run configuration. Unsupported or ineligible self-hosted runs use their ordinary worker claim.",
-    "test": "lib/computer/anonymous-startup-hint.test.ts",
-    "suite": "test:cloud-limits"
-  },
   "lib/context-usage.ts": {
     "mode": "built-in",
     "environment": [],

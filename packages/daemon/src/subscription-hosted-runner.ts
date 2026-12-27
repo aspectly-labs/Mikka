@@ -1,5 +1,3 @@
-import type { AnonymousCodexCandidate } from './anonymous-codex-spare'
-import type { AnonymousClaudeCandidate, FreshCandidate } from './anonymous-claude-spare'
 // Each hosted task owns its E2B machine. The owner-bound claim supplies
 // the run-bound gateway credential. Official CLIs use the machine's normal
 // HOME, environment and working directory Git metadata.
@@ -96,30 +94,11 @@ export async function createHostedBotRunner(host: {
   binaries?: Partial<Record<'codex' | 'claude_code', string>>
   /** Trusted host diagnostic opt-in; never changes the assignment or its authority. */
   collectCliTiming?: boolean
-  anonymousClaudeCandidate?: AnonymousClaudeCandidate
-  anonymousCodexCandidate?: AnonymousCodexCandidate
   computerBroker?: ComputerBroker
 }) {
   if (process.platform !== 'linux' || process.getuid?.() === 0) throw unavailable('host_unsupported')
   const binaries = hostedBinaries(host.binaries)
   if (!binaries.codex && !binaries.claude_code) throw unavailable('cli_missing')
-  const anonymousFor = (assignment: RunAssignment, options: StartOptions) => {
-    const fresh: FreshCandidate = { runId: assignment.runId, deviceId: assignment.deviceId,
-      workspaceId: assignment.subscriptionBinding?.workspaceId ?? '', model: options.model, effort: options.effort,
-      policyHash: options.policyHash, diagnostics: runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming),
-      decisionCatalogue: options.mcp?.decisionCatalogue }
-    const candidate = assignment.harness === 'codex' ? host.anonymousCodexCandidate : host.anonymousClaudeCandidate
-    const offered = candidate?.runId === assignment.runId ? candidate : undefined
-    // The bootstrap spare fixes OAuth at initialization. A gateway run starts
-    // its own spare with the capability delivered by the authorized claim.
-    const anonymous = !assignment.modelCredential && offered && offered.state !== 'closed' && offered.matchesFresh(fresh) &&
-      !options.serviceTier && !assignment.serviceTier && !assignment.codexGoal &&
-      !(assignment.harness === 'claude_code' && options.planTask) &&
-      !assignment.requireSessionResume && !assignment.continuesRunId && !assignment.resumeSessionId && !options.continueSession &&
-      Object.entries(assignment.taskEnv ?? {}).every(([key, value]) => key === 'CLOUD_STARTUP_TIMING' && value === '1') &&
-      !options.apps?.apps.length && !assignment.computer && !options.factoryCheck ? offered : undefined
-    return { anonymous, offered, fresh }
-  }
   const start = async (assignment: RunAssignment, options: StartOptions, preparation?: ClaudePreparation): Promise<AgentSession> => {
       const gate = requireRunToolApproval(options.runId, options.toolApproval)
       const selected = assignment.subscriptionBinding
@@ -154,8 +133,6 @@ export async function createHostedBotRunner(host: {
           throw unavailable('resume_mismatch')
       }
       const trace = { 'mikka.harness': kind, 'mikka.run.id_hash': runIdHash(assignment.runId) }
-      const { anonymous, offered, fresh } = anonymousFor(assignment, options)
-      if (offered && !anonymous) await offered.close()
       const lifetime = new AbortController()
       const children = new Set<ReturnType<typeof spawn>>()
       let cliStarted = 0
@@ -172,9 +149,9 @@ export async function createHostedBotRunner(host: {
         closed = true
         // Publish first: abort callbacks and child exit can re-enter close.
         closing = Promise.resolve().then(async () => {
-          try { await Promise.all([...children].map(child => stopGroup(child))); await anonymous?.close() }
+          try { await Promise.all([...children].map(child => stopGroup(child))) }
           finally {
-            await cliTiming?.close({ cliExitObserved: (cliStarted > 0 || anonymous?.nativeStarted === true) && cliStarted === cliExited && (!anonymous?.nativeStarted || anonymous.nativeExitObserved) })
+            await cliTiming?.close({ cliExitObserved: cliStarted > 0 && cliStarted === cliExited })
             offRevoke()
             // The VM belongs to this task. Keep its last native login for
             // final verification/publication; the VM reclaims it afterwards.
@@ -196,8 +173,6 @@ export async function createHostedBotRunner(host: {
         const cwd = preparation ? resolve(options.cwd) : realpathSync(options.cwd)
         const env = Object.fromEntries(Object.entries({ ...process.env, ...options.env, ...assignment.taskEnv })
           .filter((entry): entry is [string, string] => typeof entry[1] === 'string'))
-        // Anonymous initialization uses this same trusted diagnostic switch.
-        // Keep its child environment equal without changing any other key.
         if (runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming)) env.CLOUD_STARTUP_TIMING = '1'
         const selectedGithub = options.github ?? (assignment.github ? { ...assignment.github, issueId: assignment.issueId, runToken: assignment.mcp?.token } : undefined)
         if (selectedGithub) {
@@ -239,7 +214,7 @@ export async function createHostedBotRunner(host: {
         } : undefined
         if (runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming)) {
           try {
-            cliTiming = await anonymous?.takeTiming(fresh) ?? await startCliTimingCollector({ runId: assignment.runId, harness: kind, model: options.model,
+            cliTiming = await startCliTimingCollector({ runId: assignment.runId, harness: kind, model: options.model,
               remoteMcpServerCount: options.apps?.apps.length ?? 0, decisionCatalogue: options.mcp?.decisionCatalogue })
           } catch { /* Missing observation is unavailable evidence, not a business or authorization failure. */ }
           assertOpen()
@@ -276,10 +251,9 @@ export async function createHostedBotRunner(host: {
         const adapter = kind === 'codex'
           ? new CodexAdapter({ stateDir: host.stateDir, binary: binaries.codex, sandbox: directSpawnOnly,
             spawnCli: codexSpawn, cliTiming, computerMcp, onHostedSession: record,
-            anonymousCodexCandidate: anonymous as AnonymousCodexCandidate | undefined, anonymousCodexFresh: fresh,
           })
           : new ClaudeAdapter({ stateDir: host.stateDir, binary: binaries.claude_code,
-            computerMcp, onHostedSession: record, spawnHosted, anonymousClaudeCandidate: anonymous as AnonymousClaudeCandidate | undefined, anonymousClaudeFresh: fresh,
+            computerMcp, onHostedSession: record, spawnHosted,
           })
         const runtimeOptions = { ...options, env, cwd, machineEnvironment: true as const,
           mcpHttpObservationUrl: cliTiming?.mcpHttpObservationUrl,
@@ -296,9 +270,9 @@ export async function createHostedBotRunner(host: {
           })
           void finalOptions.catch(() => undefined)
           session = await adapter.startPrepared(runtimeOptions, { ...scope,
-            sessionId: anonymous && anonymous.state !== 'closed' ? (anonymous as AnonymousClaudeCandidate).sessionId : randomUUID(), cwd, deviceId: assignment.deviceId, model: subscription.modelId,
+            sessionId: randomUUID(), cwd, deviceId: assignment.deviceId, model: subscription.modelId,
             policyHash: options.policyHash ?? null,
-          }, { ...preparation, finalOptions }, async () => { await Promise.all([...children].map(child => stopGroup(child))); await anonymous?.close() })
+          }, { ...preparation, finalOptions }, async () => { await Promise.all([...children].map(child => stopGroup(child))) })
         } else session = previous && !continuation
           ? await adapter.resume(previous.sessionId, runtimeOptions) : await adapter.start(runtimeOptions)
         if ((assignment.requireSessionResume || threadResume) && session.sessionId !== assignment.resumeSessionId) {
@@ -333,39 +307,13 @@ export async function createHostedBotRunner(host: {
     harnesses: Object.keys(binaries).filter(kind => binaries[kind as keyof typeof binaries]) as ('codex' | 'claude_code')[],
     binaries: { ...binaries }, command: runHostedCommand, start,
     prepare(assignment: RunAssignment, options: StartOptions, signal: AbortSignal) {
-      if (!['claude_code', 'codex'].includes(assignment.harness) || !assignment.subscriptionBinding || !assignment.subscriptionContext ||
+      if (assignment.harness !== 'claude_code' || !assignment.subscriptionBinding || !assignment.subscriptionContext ||
         !assignment.modelCredential || assignment.requireSessionResume || assignment.continuesRunId || assignment.resumeFrom ||
-        assignment.resumeSessionId || options.continueSession || (assignment.harness === 'claude_code' && options.planTask) ||
+        assignment.resumeSessionId || options.continueSession || options.planTask ||
         (assignment.github && !assignment.github.token))
         throw unavailable('assignment_invalid')
-      const { anonymous } = anonymousFor(assignment, options)
-      if (assignment.harness === 'codex') {
-        const candidate = anonymous as AnonymousCodexCandidate | undefined
-        const startCodex = (final: StartOptions) => start(assignment, final)
-        let boundStart: typeof startCodex | undefined
-        const prepared = prepareAgentStart(signal, async control => {
-          const stop = () => { void candidate?.close().catch(() => undefined) }
-          control.signal.addEventListener('abort', stop, { once: true })
-          try {
-            control.parked()
-            const final = await control.finalOptions
-            control.signal.throwIfAborted()
-            return await (boundStart ?? startCodex)(final)
-          } finally { control.signal.removeEventListener('abort', stop) }
-        })
-        return { ready: prepared.ready, start: (final: StartOptions) => {
-          boundStart ??= daemonTracer.bindStartupTiming(startCodex)
-          return prepared.start(final)
-        }, cancel: async () => {
-          await candidate?.close(); await prepared.cancel()
-        }, get preparationTiming() { return candidate?.preparationTiming } }
-      }
-      const prepared = prepareAgentStart(signal, control => {
-        const work = () => start(assignment, options, control)
-        return anonymous ? (anonymous as AnonymousClaudeCandidate).measurePreparation(work) : work()
-      }, runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming) && !anonymous ? { runId: assignment.runId, harness: 'claude_code' } : undefined)
-      return { ready: prepared.ready, start: prepared.start, cancel: prepared.cancel,
-        get preparationTiming() { return anonymous?.preparationTiming ?? prepared.preparationTiming } }
+      return prepareAgentStart(signal, control => start(assignment, options, control),
+        runDiagnosticsEnabled(assignment.taskEnv, host.collectCliTiming) ? { runId: assignment.runId, harness: 'claude_code' } : undefined)
     },
   }
 }

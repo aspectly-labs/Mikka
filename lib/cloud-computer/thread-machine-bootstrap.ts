@@ -7,7 +7,6 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
 import type { Sandbox } from 'e2b'
-import { anonymousStartupHint, firstAnonymousTask } from '../computer/anonymous-startup-hint'
 import { runChanged } from '../live/panels'
 import { connectForCommitEffects } from '../db/commit-effects'
 import { DEVICE_REGISTRATION_CHANNEL, subscribeShared } from '../db/listen'
@@ -75,7 +74,7 @@ export type ProvisionContext = {
   workerBroker?: WorkerBootstrapBroker
   portableTransfer: { archive: Awaited<ReturnType<typeof loadTaskWorkspaceArchive>> }
   run?: any; machine?: ThreadMachineRecord; sandbox?: Sandbox
-  anonymousFreshMachine?: boolean; expectedSha?: string; sourceSha?: string
+  expectedSha?: string; sourceSha?: string
   officialKind?: CloudTemplateKind | null; origin?: URL; handoff?: string; directory?: string; publish?: string
   registrationWaiting?: boolean; onRegistrationOutput?: (chunk: string) => void
 }
@@ -344,7 +343,7 @@ async function commitCredentialBootstrap(ctx: ProvisionContext, deviceId: string
   await client.query(`UPDATE factory_attempts SET output=jsonb_set(jsonb_set(output,'{check,deviceRepoId}',to_jsonb($2::text)),'{check,environment}',to_jsonb($3::text))
     WHERE "runId"=$1 AND stage IN ('review','verify') AND output ? 'check'`, [runId, repoId, `device:${deviceId}`])
   await client.query('COMMIT')
-  return { alreadyRunning: false as const, current, definition, handoffStartedAt: issuedCredential.now as Date }
+  return { alreadyRunning: false as const, current, handoffStartedAt: issuedCredential.now as Date }
 }
 
 async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: string, tokenSha256: string, handoffStartedAt: Date) {
@@ -372,7 +371,7 @@ async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: 
 }
 
 export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Promise<ThreadMachineActionResult & { registeredStandalone?: boolean }> {
-  const { pool, client, actor, runId, leaseId, run, machine, sandbox } = ctx
+  const { pool, client, actor, runId, leaseId, machine, sandbox } = ctx
   const deviceId = machine!.deviceId ?? randomUUID()
   const repoId = machine!.repoId ?? randomUUID()
   const credential = `orv_${randomBytes(32).toString('base64url')}`
@@ -380,21 +379,18 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
   ctx.refreshPhase = ctx.timings.next('credential_bootstrap')
   const committed = await commitCredentialBootstrap(ctx, deviceId, repoId, tokenSha256)
   if (committed.alreadyRunning) return { runId, state: 'running' }
-  const { current, definition, handoffStartedAt } = committed
+  const { current, handoffStartedAt } = committed
   ctx.refreshPhase = ctx.timings.next('publish_bootstrap')
   const protectionBypass = vercelPreviewProtectionBypass(ctx.origin!.toString())
   const bootstrap = JSON.stringify({ deviceId, workspaceId: actor.workspaceId, credential, server: ctx.origin!.toString(),
     traceContext: captureTraceContext({ runId }), tracing: daemonTraceSettings(),
     ...(protectionBypass ? { protectionBypass } : {}) })
   const initialRun = ctx.refreshRuntime ? '' : JSON.stringify({ version: 1, runId, bootstrapSha256: sha256Hex(bootstrap) })
-  const hint = anonymousStartupHint({
-    freshTask: firstAnonymousTask({ created: Boolean(ctx.anonymousFreshMachine), refresh: ctx.refreshRuntime, retained: Boolean(ctx.retainedSandboxId), question: ctx.exactQuestionMachine }, current),
-    runId, bootstrap, kind: current.kind, repository: run.repoPath, definition, userId: actor.userId, botId: current.botId,
-  })
   const uploads = [
     { path: ctx.handoff!, data: bootstrap }, { path: `${ctx.handoff!}.run`, data: initialRun },
-    { path: `${ctx.handoff!}.claude`, data: definition?.harness === 'claude_code' ? hint : '' },
-    { path: `${ctx.handoff!}.codex`, data: definition?.harness === 'codex' ? hint : '' },
+    // Released brokers validate four manifest entries. Empty sidecars are
+    // their existing representation for a run with no pre-claim hints.
+    { path: `${ctx.handoff!}.claude`, data: '' }, { path: `${ctx.handoff!}.codex`, data: '' },
   ]
   if (ctx.workerBroker?.active) ctx.workerBroker.assertAwaitingUpload()
   await sandbox!.files.write(uploads, { user: 'root', useOctetStream: false, ...runtimeRequestOptions(ctx.refreshBudget) })

@@ -1271,6 +1271,9 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
               assert.ok(locator);
               assert.deepEqual(JSON.parse(locator.data), { version: 1, runId, bootstrapSha256: createHash('sha256').update(primary.data).digest('hex') });
               assert.ok(!locator.data.includes(bootstrap.credential));
+              for (const suffix of ['.claude', '.codex']) {
+                assert.equal(files.find(file => file.path === primary.path + suffix)?.data, '');
+              }
               assert.equal('initialRunId' in JSON.parse(primary.data), false, 'old strict bootstrap consumers retain the original schema');
             },
           },

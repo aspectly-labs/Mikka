@@ -1,7 +1,5 @@
-import type { AnonymousCodexCandidate } from '../anonymous-codex-spare'
 import { readCodexGoal, type CodexGoalProgress } from './codex-goal'
 import { codexGoalExecutionSchema } from '@mikka/protocol/run'
-import type { FreshCandidate } from '../anonymous-claude-spare'
 import { captureRunFailure, failureFrom, type RunFailure, type RunFailureContext } from "@mikka/protocol/run-failure"
 import { codexFailureInfo, codexFailureMessage, type CodexFailureInfo, type CodexFailurePhase } from "./codex-failure"
 import { codexQuotaSignal, mergeQuota, type CodexRateLimits, type QuotaSignal } from "../runs/quota-exhausted"
@@ -49,7 +47,7 @@ import {
 } from "../agents/run-context"
 import type { AgentSandbox } from "../agents/sandbox"
 import { requireRunToolApproval } from "../agents/tool-approval"
-import { codexMcpServer, hasRunAppServers, nativeMcpProcess, registeredRunAppServer, type RunApps } from "../agents/run-apps"
+import { codexMcpServer, nativeMcpProcess, registeredRunAppServer, type RunApps } from "../agents/run-apps"
 import { taskMcpSecretValues } from '@mikka/protocol'
 import { rawCliShellAvailable, runPolicy } from "../permissions"
 import { toolOutputTail, type RunChunk } from "../chunks"
@@ -87,8 +85,6 @@ import {
 } from "./types"
 
 export interface CodexAdapterOptions {
-  anonymousCodexCandidate?: AnonymousCodexCandidate
-  anonymousCodexFresh?: FreshCandidate
   sandbox: AgentSandbox
   /** The daemon's adapter state dir (per-run dirs and homes live under it). */
   stateDir: string
@@ -615,15 +611,7 @@ export class CodexAdapter implements AgentAdapter {
       pidFile: paths.pidFile,
       marker: ctx.runDir,
     }
-    const adopted = mode === 'new' && !goal && !planTask && externalAuth && options.machineEnvironment && !computerMcp && !hasRunAppServers(options.apps) &&
-      this.options.anonymousCodexFresh ? await this.options.anonymousCodexCandidate?.adopt({
-        fresh: this.options.anonymousCodexFresh, cwd: ctx.worktree, env: spawnOptions.env, binary, mcp, traceContext,
-        repositoryRoot: options.gitWritePaths?.length === 1 ? options.gitWritePaths[0] : undefined,
-        assertLive: () => { if (approval.revoked) throw Error('Run tool approval unavailable') },
-        onRevoke: callback => approval.onRevoke(callback),
-      }) : undefined
-    if (adopted) nativeGenerations = adopted.nativeGenerations
-    if (!adopted && daemonTracer.generationsEnabled && traceContext) {
+    if (daemonTracer.generationsEnabled && traceContext) {
       const bypass = codexTraceEnvironment(spawnOptions.env)
       if (!bypass) {
         nativeUnavailableReason = 'platform_proxy_unverified'
@@ -642,7 +630,7 @@ export class CodexAdapter implements AgentAdapter {
       }
     }
     let child: Awaited<ReturnType<typeof spawnCli>>
-    try { child = adopted?.child ?? await (this.options.spawnCli ?? spawnCli)(this.options.sandbox, argv, spawnOptions) }
+    try { child = await (this.options.spawnCli ?? spawnCli)(this.options.sandbox, argv, spawnOptions) }
     catch (error) { closeNativeGenerations(false); throw error }
     // Existing owned-child shutdown determines the deadline. The receiver
     // stays live through native exporter shutdown and drains in the background.
@@ -652,7 +640,7 @@ export class CodexAdapter implements AgentAdapter {
     void child.exited.finally(off)
     // After the whole group is gone (`exited` kills it first).
     void child.exited.then(() => { wipeRunCredentials(runDir) })
-    const rpc: MessageConnection = adopted?.rpc ?? jsonlConnection(
+    const rpc: MessageConnection = jsonlConnection(
       child.process.stdout,
       child.process.stdin,
     )
@@ -966,7 +954,7 @@ export class CodexAdapter implements AgentAdapter {
           return
       }
     })
-    if (!adopted) rpc.listen()
+    rpc.listen()
 
     const turnCompleted = async (turn: TurnNotification["turn"]) => {
       if (pendingGoalInterrupt?.turnId === turn.id) pendingGoalInterrupt.settle()
@@ -1159,7 +1147,7 @@ export class CodexAdapter implements AgentAdapter {
     }
     try {
       const traceAttributes = { "mikka.harness": "codex", "mikka.run.id_hash": runIdHash(options.runId) }
-      const initialized = adopted?.initialized ?? await daemonTracer.span("daemon.adapter.cli_init", traceAttributes, () => ready(
+      const initialized = await daemonTracer.span("daemon.adapter.cli_init", traceAttributes, () => ready(
         rpc.sendRequest<{ userAgent?: string }>("initialize", {
           clientInfo: {
             name: "mikka",
@@ -1170,7 +1158,7 @@ export class CodexAdapter implements AgentAdapter {
         }),
         "initialize",
       ))
-      if (!adopted) await rpc.sendNotification("initialized")
+      await rpc.sendNotification("initialized")
       const mailboxNativeVersion = codexMailboxResumeVersion(initialized.userAgent)
       if (mailboxCatalogue && mode !== 'new' && (!mailboxNativeVersion || mailboxNativeVersion !== mailboxResumeVersion))
         throw new Error('Run mailbox requires a verified original Codex thread')
@@ -1198,7 +1186,6 @@ export class CodexAdapter implements AgentAdapter {
       }
       const thread: Omit<ThreadResumeParams, 'threadId'> = {
         cwd: ctx.worktree,
-        ...(adopted ? { config: adopted.threadConfig } : {}),
         // Nothing is asked and Codex's own sandbox is off: the equivalent of
         // `--dangerously-bypass-approvals-and-sandbox` (decision 2026-11-01-2335).
         approvalPolicy: "never",

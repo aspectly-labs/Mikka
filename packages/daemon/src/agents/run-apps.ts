@@ -49,7 +49,6 @@ export function runApps(mcp: RunAssignment['mcp']): RunApps | undefined {
 /** The Mikka server host the app entries reach. */
 export const runAppsHost = (apps?: RunApps) => apps?.apps[0] ? new URL(apps.apps[0].url).host : undefined
 
-export const hasRunAppServers = (apps?: RunApps) => Boolean(apps?.apps.length || apps?.servers?.length)
 export const registeredRunAppServer = (apps: RunApps | undefined, name: string) => Boolean(apps?.apps.some(app=>app.name === name) || apps?.servers?.some(server=>server.name === name))
 
 /** Codex speaks Streamable HTTP. Use the pinned upstream bridge for historical SSE connections. */

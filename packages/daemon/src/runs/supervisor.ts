@@ -1457,8 +1457,8 @@ export class RunSupervisor {
     }
     // A hosted spare can already spawn a CLI. Keep negotiated claims cold
     // until both checkout and mailbox have joined the ordinary start path.
-    const prewarm = !run.prelaunch && !goal && !(planTask && assignment.harness === 'claude_code') &&
-      !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
+    const prewarm = !run.prelaunch && !goal && !planTask &&
+      !startupDirectory && this.deps.prepareSubscription && assignment.harness === 'claude_code'
       && assignment.subscriptionBinding && assignment.subscriptionContext && assignment.modelCredential
       && !entry.sessionId && !entry.worktree && !assignment.continuesRunId && !assignment.resumeSessionId
       && !assignment.requireSessionResume && !assignment.resumeFrom

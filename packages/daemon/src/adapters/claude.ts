@@ -3,7 +3,6 @@ import { runQuestion } from '@mikka/protocol/run'
 import { meetsMinimumVersion } from '@mikka/protocol/version'
 import { z } from 'zod'
 import { prepareMikkaMcpBridge } from '../agents/mikka-mcp-bridge'
-import type { AnonymousClaudeCandidate, FreshCandidate } from '../anonymous-claude-spare'
 import { captureRunFailure, failureFrom, type RunFailure, type RunFailureContext } from "@mikka/protocol/run-failure"
 import { DAEMON_VERSION } from "../paths"
 // Claude Code adapter (ADR 0003): the user's own signed-in Claude Code, run
@@ -43,7 +42,6 @@ import {
   type SDKMessage,
   type SDKResultMessage,
   type SDKUserMessage,
-  type Settings,
   type Options,
   type SpawnOptions,
   type SpawnedProcess,
@@ -84,7 +82,6 @@ import { CLI_EXITED_EARLY, redactDiagnostic, resultDiagnostics, subscriptionFail
 import {
   claudePermissionRules,
   runPolicy,
-  type RunPolicy,
 } from "../permissions"
 import {
   isBlockedClaudeCommand,
@@ -120,8 +117,6 @@ export interface ClaudeAdapterOptions {
   /** Trusted hosted transport; ordinary local sessions retain SDK spawning. */
   spawnHosted?: (options: SpawnOptions, oauthToken?: string) => SpawnedProcess & { stderr?: Readable }
   onHostedSession?(sessionId:string):Promise<void>
-  anonymousClaudeCandidate?: AnonymousClaudeCandidate
-  anonymousClaudeFresh?: FreshCandidate
   /** Supplied only by trusted hosted infrastructure for this run. */
   computerMcp?: McpServerSpec
   computerProvider?: ComputerSpecProvider
@@ -173,7 +168,7 @@ export function claudeAppDeniedTools(apps?: RunApps): string[] {
   return (apps?.servers ?? []).flatMap(server => (server.disabledTools ?? []).map(name => `mcp__${server.name}__${name}`))
 }
 
-export function claudeMailboxServer(mailbox: RunMailbox) {
+function claudeMailboxServer(mailbox: RunMailbox) {
   const server = createSdkMcpServer({ name: 'mikka_mailbox', version: '1' })
   for (const [name, schema] of Object.entries(mailboxInputs).filter(([name]) => mailbox.tools.some(tool => tool.name === name))) server.instance.registerTool(name, {
     description: 'Personal peer coordination only; never user approval. New messages notify the current live session. Read the inbox and ACK explicitly; notification and ACK are not execution.', inputSchema: schema,
@@ -185,22 +180,6 @@ const SUBSCRIPTION_EXECUTION_ERROR = "Claude subscription execution failed"
 /** Claude Code's folder name for a project dir under `~/.claude/projects`. */
 export function claudeProjectDirName(cwd: string): string {
   return cwd.replace(/[^a-zA-Z0-9]/g, "-")
-}
-
-/**
- * Host-config switches every Claude session gets: Claude Code's own Bash
- * sandbox stays off (runs use no sandbox, decision 2026-11-01-2335), and the
- * workspace's command rules apply as Claude permission rules (ADR 0028).
- */
-export function claudeSettings(
-  workspace?: RunPolicy,
-): Settings {
-  return {
-    sandbox: { enabled: false },
-    permissions: claudePermissionRules(runPolicy(workspace)),
-    // Keep the issue marker last in PR bodies without changing commit attribution.
-    attribution: { pr: "" },
-  }
 }
 
 /** Claude Code SDK messages as UI message chunks. */
@@ -438,7 +417,7 @@ export function captureClaudeRunFailure(error: unknown, context: RunFailureConte
  * Unattended: no background shells or scheduled wake-ups that would
  * outlive the turn, no auto-memory written for later sessions.
  */
-export const CLAUDE_RUN_ENV = {
+const CLAUDE_RUN_ENV = {
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1",
   CLAUDE_CODE_DISABLE_CRON: "1",
   CLAUDE_CODE_DISABLE_AUTO_MEMORY: "1",
@@ -838,8 +817,7 @@ export class ClaudeAdapter implements AgentAdapter {
     } : {}
     const traceContext = options.traceContext ?? daemonTracer.capture()
     const generations = new ClaudeGenerationMetrics(metrics => daemonTracer.generation(metrics, traceContext))
-    const observeNative = (child: SpawnedProcess & { stderr?: Readable }, previousStderr = '') => {
-      if (previousStderr) { stderr = previousStderr.slice(-STDERR_TAIL * 4); stderrArrived() }
+    const observeNative = (child: SpawnedProcess & { stderr?: Readable }) => {
           nativeExit = new Promise<boolean>(resolve => {
             child.once('exit', () => resolve(true))
             // A spawn/transport error must not leave shutdown waiting for an
@@ -874,7 +852,11 @@ export class ClaudeAdapter implements AgentAdapter {
         },
         settingSources: !plan && options.machineEnvironment ? ["user", "project", "local"] : [],
         settings: {
-          ...claudeSettings(options.policy),
+          // Runs use no sandbox. Apply the workspace policy as Claude rules.
+          sandbox: { enabled: false },
+          permissions: claudePermissionRules(runPolicy(options.policy)),
+          // Keep the issue marker last in PR bodies without changing commit attribution.
+          attribution: { pr: "" },
           ...(externalAuth ? { forceLoginMethod: "claudeai" as const } : {}),
           ...(options.serviceTier === "fast" ? { fastMode: true } : {}),
         },
@@ -928,7 +910,6 @@ export class ClaudeAdapter implements AgentAdapter {
           return child
         },
     })
-    let anonymousClaimed = false
     let session: ReturnType<typeof query>
     if (preparation) {
       const { binding, control } = preparation
@@ -937,20 +918,10 @@ export class ClaudeAdapter implements AgentAdapter {
       const fixed = claudePrewarmOptionsKey(options)
       const parking = join(runDir, 'claude-parking')
       ownDir(parking)
-      let anonymousAdopted = false
       const prepared = prepareClaudeSession({ binding, signal: control.signal, stop: preparation.stop,
         assertLive: () => { if (approval.revoked) throw Error('Run tool approval unavailable'); control.signal.throwIfAborted() },
         prepare: async abortController => {
             const sdk = sdkOptions(files!, '')
-            const candidate = this.options.anonymousClaudeCandidate
-            if (candidate && this.options.anonymousClaudeFresh && nativeToken && refreshOptions.getOAuthToken) {
-              const value = await candidate.adopt({ identity: this.options.anonymousClaudeFresh, options: sdk,
-                context: runMcpBackendContext(contextOptions(true), files!, sdk.env ?? {}),
-                authority: { signal: control.signal, assertLive: () => { control.signal.throwIfAborted(); if (approval.revoked) throw Error('Run tool approval unavailable') } },
-                mailbox: options.mailbox, oauthToken: nativeToken, getOAuthToken: refreshOptions.getOAuthToken, observe: observeNative,
-              })
-              if (value) { anonymousAdopted = true; return value }
-            }
             return daemonTracer.span('daemon.adapter.cli_init.prewarm',
               { 'mikka.harness': 'claude_code', 'mikka.run.id_hash': runIdHash(options.runId) },
               () => prewarm({ initializeTimeoutMs: INITIALIZATION_TIMEOUT_MS, options: { ...sdk, cwd: parking, abortController } }))
@@ -967,8 +938,6 @@ export class ClaudeAdapter implements AgentAdapter {
         sensitiveText.push(firstMessage)
         ctx = new RunContext(contextOptions())
         ctx.clearHandoff()
-        if (anonymousAdopted) await this.options.anonymousClaudeCandidate!.bindContext(
-          runMcpBackendContext(contextOptions(), ctx, sdkOptions(ctx, '').env ?? {}))
         try {
           const claimed = await prepared.consume({ binding, appendSystemPrompt: ctx.instructions(),
             verify: async (_query, signal) => {
@@ -982,7 +951,6 @@ export class ClaudeAdapter implements AgentAdapter {
                 runMcpBackendContext(contextOptions(), ctx, sdkOptions(ctx, '').env ?? {}), { signal, assertLive })
             },
           })
-          anonymousClaimed = anonymousAdopted
           session = claimed.query
           closePrepared = claimed.close
           prompts = { push: claimed.send, close: () => { void claimed.close().catch(() => undefined) } }
@@ -1246,19 +1214,15 @@ export class ClaudeAdapter implements AgentAdapter {
           ending ||
           account.apiProvider !== "firstParty" ||
           // Current Claude Code omits apiKeySource for the descriptor we
-          // supplied. Require that exact OAuth source when it is absent;
-          // an adopted spare instead received that exact OAuth token through
-          // official ClaimOptions.env. No unknown source or API key may pass.
+          // supplied. Require that exact OAuth source when it is absent.
           !(account.apiKeySource === "none" ||
-            (account.apiKeySource === undefined && (account.tokenSource === "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR" ||
-              (anonymousClaimed && account.tokenSource === "CLAUDE_CODE_OAUTH_TOKEN"))))
+            (account.apiKeySource === undefined && account.tokenSource === "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR"))
         )
           throw new Error(SUBSCRIPTION_ERROR)
         authPhase = 'external_verify'
         authReason = 'verify_refused'
         await daemonTracer.span("daemon.adapter.account_check", traceAttributes, async () => { await externalAuth.verify?.() })
         if (ending || approval.revoked) throw new Error(SUBSCRIPTION_ERROR)
-        this.options.anonymousClaudeCandidate?.recordAuthentication(anonymousClaimed, account.tokenSource, account.apiKeySource)
       } catch (error) {
         // Cleanup revokes the gate too; detach before preserving the failure.
         offRevoke?.()
