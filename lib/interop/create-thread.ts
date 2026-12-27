@@ -19,7 +19,7 @@ const normalizedUuid = z.uuid().transform(value => value.toLowerCase())
  * Direct Thread creation payload for `POST /api/v1/threads` (#4072 / #4066).
  * Requires only a user message; no mandatory `taskId`/`issueId` is needed.
  */
-export const createThreadInputSchema = z.strictObject({
+const createThreadInputSchema = z.strictObject({
   message: z.string().trim().min(1).max(10_000),
   requestId: normalizedUuid.optional(),
   environmentId: normalizedUuid.optional(),
@@ -27,7 +27,7 @@ export const createThreadInputSchema = z.strictObject({
   model: taskRunSettingsSchema.shape.model,
   machine: taskDestinationSchema.optional(),
 })
-export type CreateThreadInput = z.infer<typeof createThreadInputSchema>
+type CreateThreadInput = z.infer<typeof createThreadInputSchema>
 
 const createThreadResultSchema = z.strictObject({
   eventId: z.uuid(),
@@ -40,7 +40,7 @@ const createThreadResultSchema = z.strictObject({
   model: taskRunSettingsSchema.shape.model.unwrap().nullable(),
   machine: taskDestinationSchema.nullable(),
 })
-export type CreateThreadResult = z.infer<typeof createThreadResultSchema>
+type CreateThreadResult = z.infer<typeof createThreadResultSchema>
 
 /**
  * Resolve `requestId` from the request body or the `Idempotency-Key` header.
@@ -50,21 +50,14 @@ export function extractCreateThreadInput(
   body: Record<string, unknown>,
   idempotencyHeader?: string | null,
 ): CreateThreadInput {
-  const headerKey = typeof idempotencyHeader === 'string' && idempotencyHeader.trim().length > 0
-    ? idempotencyHeader.trim()
-    : undefined
-  if (headerKey !== undefined && body.requestId !== undefined) {
-    const parsedHeader = normalizedUuid.safeParse(headerKey)
-    const parsedBody = normalizedUuid.safeParse(body.requestId)
-    if (!parsedHeader.success || !parsedBody.success || parsedHeader.data !== parsedBody.data) {
-      throw new InteropError('interop_invalid_request')
-    }
-  }
-  const merged = body.requestId === undefined && headerKey !== undefined
-    ? { ...body, requestId: headerKey }
-    : body
+  const headerKey = idempotencyHeader?.trim()
+  const merged = headerKey && body.requestId === undefined ? { ...body, requestId: headerKey } : body
   const parsed = createThreadInputSchema.safeParse(merged)
   if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
+  if (headerKey && body.requestId !== undefined) {
+    const header = normalizedUuid.safeParse(headerKey)
+    if (!header.success || header.data !== parsed.data.requestId) throw new InteropError('interop_invalid_request')
+  }
   return parsed.data
 }
 
@@ -72,7 +65,7 @@ type QueryExecutor = {
   query: (text: string, values?: readonly unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount?: number | null }>
 }
 
-export type CreateDirectThreadDeps = {
+type CreateDirectThreadDeps = {
   admit?: (principal: InteropPrincipal) => Promise<void>
   pool?: QueryExecutor
   workspacePool?: QueryExecutor
@@ -106,25 +99,22 @@ export type CreateDirectThreadDeps = {
  */
 export async function createDirectThread(
   principal: InteropPrincipal,
-  rawInput: unknown,
+  input: CreateThreadInput,
   deps: CreateDirectThreadDeps = {},
 ): Promise<CreateThreadResult> {
   if (principal.kind !== 'account') throw new InteropError('interop_scope_required')
-  const parsed = createThreadInputSchema.safeParse(rawInput)
-  if (!parsed.success) throw new InteropError('interop_invalid_request', { cause: parsed.error })
-
   const admit = deps.admit ?? admitPrincipal
   await admit(principal)
 
   const dbPool: QueryExecutor = deps.pool ?? pool
   const envPool: QueryExecutor = deps.workspacePool ?? workspacePool
   const { userId, workspaceId } = principal
-  const { message, environmentId, model, machine } = parsed.data
-  const requestId = parsed.data.requestId ?? (deps.generateRequestId ?? randomUUID)().toLowerCase()
+  const { message, environmentId, model, machine } = input
+  const requestId = input.requestId ?? (deps.generateRequestId ?? randomUUID)().toLowerCase()
 
   // Resolve and authorize target Bot (explicit owned bot in workspace via canonical owner reader, else workspace Coordinator).
   let botId: string
-  if (parsed.data.botId) {
+  if (input.botId) {
     const resolveOwned = deps.resolveOwnedBotId ?? (async (p, id) => {
       const { listOwnerBots } = await import('@/lib/coordinator/coordinator-bot')
       const owned = await listOwnerBots(p.userId, p.workspaceId)
@@ -132,7 +122,7 @@ export async function createDirectThread(
       if (!match) throw new InteropError('interop_not_found')
       return match.id
     })
-    botId = await resolveOwned(principal, parsed.data.botId)
+    botId = await resolveOwned(principal, input.botId)
   } else {
     const resolveDefault = deps.resolveDefaultBotId ?? (async (uid: string, wid: string) => {
       const { chatBotId } = await import('@/lib/coordinator/coordinator-bot')
@@ -142,7 +132,7 @@ export async function createDirectThread(
   }
 
   // Prevent cross-Bot replay of the same requestId: recordPersonalSubmission keys on (userId, botId, submissionId).
-  if (parsed.data.requestId) {
+  if (input.requestId) {
     const crossBot = await dbPool.query(
       'SELECT id FROM coordinator_events WHERE "userId"=$1 AND kind=\'user_message\' AND payload->>\'submissionId\'=$2 AND "botId" IS DISTINCT FROM $3::uuid LIMIT 1',
       [userId, requestId, botId],
@@ -175,10 +165,8 @@ export async function createDirectThread(
     }
   }
 
-  const assertCredentialSafe = deps.assertCredentialSafe ?? (async (uid: string, text: string) => {
-    const { assertCredentialSafeChat } = await import('@/lib/credentials/chat-guard')
-    await assertCredentialSafeChat(uid, text)
-  })
+  const assertCredentialSafe = deps.assertCredentialSafe
+    ?? (await import('@/lib/credentials/chat-guard')).assertCredentialSafeChat
   try {
     await assertCredentialSafe(userId, message)
   } catch (error) {
@@ -217,10 +205,7 @@ export async function createDirectThread(
       throw error
     }
 
-    const wake = deps.wake ?? (async (uid: string) => {
-      const { wakeCoordinator } = await import('@/lib/coordinator/wake')
-      await wakeCoordinator(uid)
-    })
+    const wake = deps.wake ?? (await import('@/lib/coordinator/wake')).wakeCoordinator
     await wake(userId)
   }
 

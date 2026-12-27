@@ -65,27 +65,30 @@ test('interop PAT scopes are selectable and the read-only set holds no write sco
 })
 
 test('POST /api/v1/threads input validation is strict and supports Idempotency-Key fallback', async () => {
-  const { createThreadInputSchema, extractCreateThreadInput } = await import('./create-thread')
+  const { extractCreateThreadInput } = await import('./create-thread')
   const reqId = 'a1111111-1111-4111-8111-11111111111a'
   const envId = 'b2222222-2222-4222-8222-22222222222b'
   const botId = 'c3333333-3333-4333-8333-33333333333c'
   const devId = 'd4444444-4444-4444-8444-44444444444d'
 
-  assert.equal(createThreadInputSchema.safeParse({ message: 'Fix flaky build' }).success, true)
-  assert.equal(createThreadInputSchema.safeParse({
+  assert.deepEqual(extractCreateThreadInput({ message: ' Fix flaky build ' }), { message: 'Fix flaky build' })
+  const full = extractCreateThreadInput({
     message: 'Run diagnostics',
     requestId: reqId.toUpperCase(),
     environmentId: envId,
     botId,
     model: { id: 'claude-sonnet-4-5', effort: 'high' },
     machine: { kind: 'device', deviceId: devId },
-  }).success, true)
-
-  // Reject empty message, legacy projectId, caller-chosen userId, or mandatory-task field
-  assert.equal(createThreadInputSchema.safeParse({ message: '   ' }).success, false)
-  assert.equal(createThreadInputSchema.safeParse({ message: 'hi', projectId: envId }).success, false)
-  assert.equal(createThreadInputSchema.safeParse({ message: 'hi', taskId: envId }).success, false)
-  assert.equal(createThreadInputSchema.safeParse({ message: 'hi', userId: 'other' }).success, false)
+  }, reqId)
+  assert.equal(full.requestId, reqId)
+  for (const body of [
+    { message: '   ' },
+    { message: 'hi', projectId: envId },
+    { message: 'hi', taskId: envId },
+    { message: 'hi', userId: 'other' },
+  ]) {
+    assert.throws(() => extractCreateThreadInput(body), { code: 'interop_invalid_request' })
+  }
 
   // Header fallback + mismatch refusal
   const fromHeader = extractCreateThreadInput({ message: 'hello' }, reqId.toUpperCase())
