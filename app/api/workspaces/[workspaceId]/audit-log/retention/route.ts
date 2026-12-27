@@ -4,8 +4,6 @@ import { auditRetentionInput, configureAuditRetention, readAuditRetention } from
 import { defineRoute } from '@/lib/primitives/define-route'
 
 const headers = { 'cache-control': 'private, no-store' }
-const workspaceIdParam = ({ params }: { params: { workspaceId: string } }) =>
-  z.uuid().safeParse(params.workspaceId).success ? params.workspaceId : undefined
 
 async function runRetention(action: () => Promise<unknown>) {
   try { return Response.json(await action(), { headers }) }
@@ -15,19 +13,43 @@ async function runRetention(action: () => Promise<unknown>) {
   }
 }
 
-export const GET = defineRoute<'session', 'pat-scoped', { workspaceId: string }>(
-  { route: '/api/workspaces/[workspaceId]/audit-log/retention', auth: 'session', origin: 'any', workspace: 'pat-scoped', workspaceId: workspaceIdParam },
+export const GET = defineRoute<'human-session-only', 'none', { workspaceId: string }>(
+  {
+    route: '/api/workspaces/[workspaceId]/audit-log/retention',
+    auth: 'human-session-only',
+    origin: 'any',
+    workspace: 'none',
+  },
   ({ session, params }) => !z.uuid().safeParse(params.workspaceId).success
     ? new Response(null, { status: 404, headers })
     : runRetention(() => readAuditRetention(session.user.id, params.workspaceId)),
 )
 
 // Credentials, permissions, money and deletion: the session is read from the database, not the cookie cache.
-export const PUT = defineRoute<'session', 'pat-scoped', { workspaceId: string }, unknown, z.infer<typeof auditRetentionInput>>(
-  { route: '/api/workspaces/[workspaceId]/audit-log/retention', auth: 'session', origin: 'same-origin-or-desktop', workspace: 'pat-scoped', workspaceId: workspaceIdParam, freshSession: true, bodySchema: auditRetentionInput },
-  ({ request, session, params, body }) => {
-    if (request.headers.get('origin') !== new URL(request.url).origin) return new Response(null, { status: 403, headers })
-    if (!z.uuid().safeParse(params.workspaceId).success) return new Response(null, { status: 404, headers })
-    return runRetention(() => configureAuditRetention(session.user.id, params.workspaceId, body))
+export const PUT = defineRoute<'human-session-only', 'none', { workspaceId: string }>(
+  {
+    route: '/api/workspaces/[workspaceId]/audit-log/retention',
+    auth: 'human-session-only',
+    origin: 'same-origin-or-desktop',
+    workspace: 'none',
+    freshSession: true,
+    onOriginFailure: () => new Response(null, { status: 403, headers }),
+  },
+  async ({ request, session, params }) => {
+    if (request.headers.get('origin') !== new URL(request.url).origin) {
+      return new Response(null, { status: 403, headers })
+    }
+    if (!z.uuid().safeParse(params.workspaceId).success) {
+      return new Response(null, { status: 404, headers })
+    }
+    let raw: unknown
+    try {
+      raw = await request.json()
+    } catch {
+      return Response.json({ error: 'invalidAuditRetention' }, { status: 400, headers })
+    }
+    const input = auditRetentionInput.safeParse(raw)
+    if (!input.success) return Response.json({ error: 'invalidAuditRetention' }, { status: 400, headers })
+    return runRetention(() => configureAuditRetention(session.user.id, params.workspaceId, input.data))
   },
 )

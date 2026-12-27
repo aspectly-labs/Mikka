@@ -1,3 +1,4 @@
+import { boundedJson } from '@mikka/protocol/bounded-json'
 import { AgentProfileError } from '@/lib/factory/agent-profile-definition'
 import { agentProfileReferenceSchema } from '@/lib/factory/agent-profile-reference'
 import { AgentProfileAdmissionError } from '@/lib/factory/profile-admission'
@@ -28,13 +29,26 @@ const inputSchema = z.object({ issueId: z.uuid(), harness: z.enum(['codex', 'cla
 const headers = { 'Cache-Control': 'private, no-store' }
 class AgentNoModelError extends Error { constructor(public harness: 'claude_code' | 'codex') { super('agentNoModel') } }
 
-export const POST = defineRoute<'session', 'none', { botId: string }, unknown, z.infer<typeof inputSchema>>(
-  { auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none', bodySchema: inputSchema, maxBodyBytes: 12_000 },
-  async ({ request, session, params, body }) => {
+export const POST = defineRoute<'session', 'none', { botId: string }>(
+  {
+    auth: 'session',
+    origin: 'same-origin-or-desktop',
+    workspace: 'none',
+  },
+  async ({ request, session, params }) => {
     if (!cloudComputerRunsEnabled()) return Response.json({ error: 'Cloud computer task unavailable' }, { status: 503, headers })
     if (!sameOriginMutationAllowed(request)) return Response.json({ error: 'Invalid origin' }, { status: 403, headers })
     const botId = params.botId
     if (!z.uuid().safeParse(botId).success) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
+    let raw: unknown
+    try {
+      raw = await boundedJson(request, 12_000)
+    } catch {
+      return Response.json({ error: 'Invalid request' }, { status: 400, headers })
+    }
+    const parsed = inputSchema.safeParse(raw)
+    if (!parsed.success) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
+    const body = parsed.data
   try {
     const [issue, context] = await Promise.all([issueForUser(session.user, body.issueId), loadWorkspaceContext(undefined, session.user)])
     if (!issue) return Response.json({ error: 'Task unavailable' }, { status: 404, headers })
@@ -130,17 +144,21 @@ export const POST = defineRoute<'session', 'none', { botId: string }, unknown, z
     }
     return Response.json(result, { status: 202, headers })
   } catch (error) {
-    if (error instanceof AgentNoModelError) {
-      const t = await getTranslations('Errors')
-      return Response.json({ error: 'agentNoModel', message: t('agentNoModel', { agent: AGENT_NAMES[error.harness] }), href: MODEL_SETTINGS_HREF }, { status: 409, headers })
-    }
-    if (error instanceof AgentProfileError) return Response.json({ error: error.code }, { status: error.status, headers })
-    if (error instanceof AgentProfileAdmissionError) return Response.json({ error: error.message }, { status: 409, headers })
-    if (error instanceof FactoryError) return Response.json({ error: error.code }, { status: 409, headers })
-    if (error instanceof TaskProviderAdmissionUnavailable) return Response.json({ error: error.message,
-      code: 'task_provider_unavailable', provider: error.provider, retryable: true }, { status: error.status, headers })
-    if (error instanceof ComputerError) return Response.json({ error: error.message }, { status: error.status, headers })
-    if (error instanceof WorkspaceError) return Response.json({ error: error.code }, { status: workspaceErrorStatus(error), headers })
-    return Response.json({ error: 'Cloud computer task unavailable' }, { status: 503, headers })
+    return computerRunErrorResponse(error)
   }
 })
+
+async function computerRunErrorResponse(error: unknown): Promise<Response> {
+  if (error instanceof AgentNoModelError) {
+    const t = await getTranslations('Errors')
+    return Response.json({ error: 'agentNoModel', message: t('agentNoModel', { agent: AGENT_NAMES[error.harness] }), href: MODEL_SETTINGS_HREF }, { status: 409, headers })
+  }
+  if (error instanceof AgentProfileError) return Response.json({ error: error.code }, { status: error.status, headers })
+  if (error instanceof AgentProfileAdmissionError) return Response.json({ error: error.message }, { status: 409, headers })
+  if (error instanceof FactoryError) return Response.json({ error: error.code }, { status: 409, headers })
+  if (error instanceof TaskProviderAdmissionUnavailable) return Response.json({ error: error.message,
+    code: 'task_provider_unavailable', provider: error.provider, retryable: true }, { status: error.status, headers })
+  if (error instanceof ComputerError) return Response.json({ error: error.message }, { status: error.status, headers })
+  if (error instanceof WorkspaceError) return Response.json({ error: error.code }, { status: workspaceErrorStatus(error), headers })
+  return Response.json({ error: 'Cloud computer task unavailable' }, { status: 503, headers })
+}

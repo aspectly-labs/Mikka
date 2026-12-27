@@ -10,6 +10,17 @@ const EXPO_TOKEN = z.string().regex(/^(?:Exponent|Expo)PushToken\[[A-Za-z0-9_-]{
 const registerSchema = z.object({ token: EXPO_TOKEN, platform: z.enum(['ios', 'android']), deviceName: z.string().trim().max(120).nullable().optional() }).strict()
 const deleteSchema = z.object({ token: EXPO_TOKEN }).strict()
 
+async function parsePushBody<T>(request: Request, schema: z.ZodType<T>): Promise<T | Response> {
+  let raw: unknown
+  try {
+    raw = await request.json()
+  } catch {
+    return json({ error: 'invalidPushToken' }, 400)
+  }
+  const parsed = schema.safeParse(raw)
+  return parsed.success ? parsed.data : json({ error: 'invalidPushToken' }, 400)
+}
+
 /** List only this person's bindings that are still eligible for native delivery. */
 export const GET = defineRoute<'mobile-or-session', 'none'>(
   { route: '/api/mobile/push-tokens', auth: 'mobile-or-session', origin: 'any', workspace: 'none', freshSession: true },
@@ -33,13 +44,15 @@ export const GET = defineRoute<'mobile-or-session', 'none'>(
 )
 
 /** POST with token, platform and optional deviceName binds this installation to the authenticated native session. */
-export const POST = defineRoute<'mobile-or-session', 'none', Record<string, string>, unknown, z.infer<typeof registerSchema>>(
-  { route: '/api/mobile/push-tokens', auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'none', write: true, freshSession: true, bodySchema: registerSchema },
-  async ({ request, body }) => {
+export const POST = defineRoute<'mobile-or-session', 'none'>(
+  { route: '/api/mobile/push-tokens', auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'none', write: true, freshSession: true },
+  async ({ request }) => {
     const session = await pushSession(request)
     noteLogUser(session?.userId)
     if (!session) return unauthorized()
     if (!writeAllowed(request)) return forbiddenOrigin()
+    const body = await parsePushBody(request, registerSchema)
+    if (body instanceof Response) return body
     return withPushSession(session, async () => {
       const values = { userId: session.userId, sessionId: session.sessionId, platform: body.platform,
         deviceName: body.deviceName ?? null, updatedAt: new Date() }
@@ -51,13 +64,15 @@ export const POST = defineRoute<'mobile-or-session', 'none', Record<string, stri
 )
 
 /** An old sign-out must not remove a token rebound to a newer session. */
-export const DELETE = defineRoute<'mobile-or-session', 'none', Record<string, string>, unknown, z.infer<typeof deleteSchema>>(
-  { route: '/api/mobile/push-tokens', auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'none', write: true, freshSession: true, bodySchema: deleteSchema },
-  async ({ request, body }) => {
+export const DELETE = defineRoute<'mobile-or-session', 'none'>(
+  { route: '/api/mobile/push-tokens', auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'none', write: true, freshSession: true },
+  async ({ request }) => {
     const session = await pushSession(request)
     noteLogUser(session?.userId)
     if (!session) return unauthorized()
     if (!writeAllowed(request)) return forbiddenOrigin()
+    const body = await parsePushBody(request, deleteSchema)
+    if (body instanceof Response) return body
     return removePushBinding(session, body)
   },
 )

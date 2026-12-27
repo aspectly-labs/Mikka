@@ -37,9 +37,26 @@ export const GET = defineRoute(
 )
 
 export const PATCH = defineRoute(
-  { route: '/api/integrations/github/repositories/verification', auth: 'human-session-only', origin: 'same-origin-or-desktop', workspace: 'none', freshSession: true, bodySchema: updateSchema, onAuthFailure: authFailed },
-  ({ request, user, body }) => {
-    if (request.headers.get('origin') !== new URL(request.url).origin) return Response.json({ viewerId: user.id, error: 'originNotAllowed' }, { status: 403, headers })
-    return runVerification(request, user.id, body.repository, { verifyCommand: body.verifyCommand || null })
+  {
+    route: '/api/integrations/github/repositories/verification',
+    auth: 'human-session-only',
+    origin: 'same-origin-or-desktop',
+    workspace: 'none',
+    freshSession: true,
+    onAuthFailure: authFailed,
+  },
+  async ({ request, user }) => {
+    if (request.headers.get('origin') !== new URL(request.url).origin) {
+      return Response.json({ viewerId: user.id, error: 'originNotAllowed' }, { status: 403, headers })
+    }
+    let raw: unknown
+    try {
+      raw = await request.json()
+    } catch {
+      return Response.json({ viewerId: user.id, error: 'invalidInput' }, { status: 400, headers })
+    }
+    const parsed = updateSchema.safeParse(raw)
+    if (!parsed.success) return Response.json({ viewerId: user.id, error: 'invalidInput' }, { status: 400, headers })
+    return runVerification(request, user.id, parsed.data.repository, { verifyCommand: parsed.data.verifyCommand || null })
   },
 )

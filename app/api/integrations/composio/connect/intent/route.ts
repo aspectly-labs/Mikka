@@ -27,14 +27,24 @@ const intentSchema = z.union([
 export const POST = defineRoute(
   {
     route: '/api/integrations/composio/connect/intent',
-    auth: 'session',
+    auth: 'human-session-only',
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
-    bodySchema: intentSchema,
   },
-  async ({ request, session, body }) => {
-    if (request.headers.get('origin') !== new URL(request.url).origin) return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
+  async ({ request, session }) => {
+    if (request.headers.get('origin') !== new URL(request.url).origin) {
+      return RouteResponse.json({ error: 'originNotAllowed' }, { status: 403 })
+    }
+    let raw: unknown
+    try {
+      raw = await request.json()
+    } catch {
+      return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
+    }
+    const parsed = intentSchema.safeParse(raw)
+    if (!parsed.success) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
+    const body = parsed.data
     const loopback = composioLoopback(body.loopback)
     if (!loopback) return RouteResponse.json({ error: 'invalidIntegration' }, { status: 400 })
     const composio = getComposio()

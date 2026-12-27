@@ -24,11 +24,19 @@ export const POST = defineRoute(
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    bodySchema: inputSchema,
     onOriginFailure: () => fail('originNotAllowed', 403),
   },
-  async ({ request, session, body }) => {
+  async ({ request, session }) => {
     if (request.headers.get('origin') !== new URL(request.url).origin) return fail('originNotAllowed', 403)
+    let raw: unknown
+    try {
+      raw = await request.json()
+    } catch {
+      return fail('githubPullRequestInvalid', 400)
+    }
+    const parsed = inputSchema.safeParse(raw)
+    if (!parsed.success) return fail('githubPullRequestInvalid', 400)
+    const body = parsed.data
     const issue = await issueForUser(session.user, body.issueId)
     if (!issue) return fail('issueNotFound', 404)
     const linked = readIssueMetadata(issue.content).pullRequests.find(pr => canonicalUrl(pr.url) === canonicalUrl(body.url))

@@ -9,13 +9,31 @@ import { defineRoute } from '@/lib/primitives/define-route'
 const schema = z.object({ operation: z.literal('read'), runId: z.uuid() }).strict()
 const unauthorized = () => Response.json({ error: 'unauthorized' }, { status: 401 })
 
-export const POST = defineRoute<'human-session-only', 'none', Record<string, string>, unknown, z.infer<typeof schema>>(
-  { auth: 'human-session-only', origin: 'same-origin-or-desktop', workspace: 'none', freshSession: true, write: true, bodySchema: schema, onOriginFailure: unauthorized, onAuthFailure: unauthorized },
-  async ({ request, user, body }) => {
+export const POST = defineRoute<'human-session-only', 'none'>(
+  {
+    auth: 'human-session-only',
+    origin: 'same-origin-or-desktop',
+    workspace: 'none',
+    freshSession: true,
+    write: true,
+    onOriginFailure: unauthorized,
+    onAuthFailure: unauthorized,
+  },
+  async ({ request, user }) => {
     // Reject omitted Origin as well while preserving the established 401 unauthorized contract.
-    if (request.headers.get('origin') !== new URL(request.url).origin) return unauthorized()
+    if (request.headers.get('origin') !== new URL(request.url).origin) {
+      return unauthorized()
+    }
+    let raw: unknown
     try {
-      const value = await readCliRunPolicy(pool, body.runId, user.id)
+      raw = await request.json()
+    } catch {
+      return Response.json({ error: 'invalidRequest' }, { status: 400 })
+    }
+    const result = schema.safeParse(raw)
+    if (!result.success) return Response.json({ error: 'invalidRequest' }, { status: 400 })
+    try {
+      const value = await readCliRunPolicy(pool, result.data.runId, user.id)
       return Response.json(value, { headers: { 'cache-control': 'no-store' } })
     } catch { return Response.json({ error: 'agentPolicyUnavailable' }, { status: 409 }) }
   },

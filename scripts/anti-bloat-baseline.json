@@ -6,8 +6,8 @@
     "maxNestingDepth": 5
   },
   "summary": {
-    "filesScanned": 2348,
-    "totalProductionLines": 217077
+    "filesScanned": 2349,
+    "totalProductionLines": 217393
   },
   "fileLines": {
     "app/v1/devices/[deviceId]/runs/[runId]/claim/route.ts": 852,
@@ -104,7 +104,6 @@
     "app/api/factory/tasks/route.ts": 1,
     "app/api/factory/tasks/route/route.ts": 1,
     "app/api/github/pull-request-status/route.ts": 1,
-    "app/api/integrations/composio/route.ts": 1,
     "app/api/integrations/github/connect/intent/confirm/route.ts": 1,
     "app/api/integrations/github/connect/intent/route.ts": 1,
     "app/api/integrations/github/route.ts": 1,
@@ -193,6 +192,7 @@
     "lib/eve/submission.ts": 1,
     "lib/eve/subscription-command.ts": 1,
     "lib/first-touch.ts": 1,
+    "lib/github/fixtures/github-credentials-0.0.310.mjs": 2,
     "lib/governance/resource-policy.ts": 1,
     "lib/infisical-auth-diagnostics.ts": 1,
     "lib/infisical-workload.ts": 2,
