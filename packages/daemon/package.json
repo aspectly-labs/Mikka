@@ -32,6 +32,7 @@
     "./tool-approval": "./src/agents/tool-approval.ts",
     "./subscription-local-runner": "./src/subscription-local-runner.ts",
     "./rpc-server": "./src/rpc/server.ts",
+    "./run-drive": "./src/run-drive.ts",
     "./run-mailbox": "./src/run-mailbox.ts",
     "./mikka-mcp-backend": "./src/agents/mikka-mcp-backend.mjs",
     "./cloud-registration": "./src/cloud-registration.ts",

@@ -5,7 +5,7 @@
 // Pull before the agent starts; push after a checkpoint and at the end. A
 // write that loses to a newer remote version never overwrites it: the local
 // version is kept beside it as `<name>.conflict-<run><ext>`.
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, relative, resolve, sep } from 'node:path'
 import { z } from 'zod'
@@ -37,7 +37,7 @@ export interface RunDrive {
   push(): Promise<boolean>
 }
 
-export type DriveCall = (name: string, args: Record<string, unknown>) => Promise<{ isError: boolean; value: Record<string, unknown> }>
+type DriveCall = (name: 'drive_list' | 'drive_read' | 'drive_write', args: Record<string, unknown>) => Promise<{ isError: boolean; value: Record<string, unknown> }>
 
 const sha = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex')
 
@@ -93,26 +93,26 @@ type MirrorOptions = {
   warn?: (message: string, detail?: unknown) => void
 }
 
+async function listVolume(call: DriveCall, { scope, scopeId }: DriveSyncScope, volumeId: string | null) {
+  const result = await call('drive_list', { scope, scopeId, ...(volumeId && { volumeId }) })
+  if (result.isError) throw new Error('drive_list failed')
+  const { volume, volumes } = listingSchema.parse(result.value)
+  // The server caps listings. Only a summary for this exact head proves completeness.
+  if (!volume) {
+    if (volumeId || volumes.length) throw new Error('drive volume unavailable')
+    return { id: null, headDigest: null, entries: [] }
+  }
+  const summary = volumes.find(v => v.id === volume.id && v.headDigest === volume.headDigest)
+  if ((volumeId && volume.id !== volumeId) || summary?.entryCount !== volume.entries.length) throw new Error('incomplete Drive listing')
+  return volume
+}
+
 function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSyncScope) {
   const { scope, scopeId } = grant
   const folder = join(root, scope, scopeId)
   const file = join(root, STATE_DIR, `${scope}-${scopeId}.json`)
   let baseline: ScopeState | undefined
   let complete = false
-
-  async function list(volumeId: string | null) {
-    const result = await call('drive_list', { scope, scopeId, ...(volumeId && { volumeId }) })
-    if (result.isError) throw new Error('drive_list failed')
-    const { volume, volumes } = listingSchema.parse(result.value)
-    // The server caps listings. Only a summary for this exact head proves completeness.
-    if (!volume) {
-      if (volumeId || volumes.length) throw new Error('drive volume unavailable')
-      return { id: null, headDigest: null, entries: [] }
-    }
-    const summary = volumes.find(v => v.id === volume.id && v.headDigest === volume.headDigest)
-    if ((volumeId && volume.id !== volumeId) || summary?.entryCount !== volume.entries.length) throw new Error('incomplete Drive listing')
-    return volume
-  }
 
   async function pull() {
     baseline = undefined
@@ -123,7 +123,7 @@ function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSy
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
       previous = { volumeId: null, headDigest: null, files: {} }
     }
-    const { id, headDigest, entries } = await list(previous.volumeId)
+    const { id, headDigest, entries } = await listVolume(call, grant, previous.volumeId)
     const files = previous.files
     const absent = new Set(Object.keys(files))
     complete = true
@@ -172,7 +172,7 @@ function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSy
       // Re-read the whole manifest after a head conflict, including paths yet to be uploaded.
       for (let attempt = 0; attempt < 2; attempt++) {
         if (!remote) {
-          const volume = await list(state.volumeId)
+          const volume = await listVolume(call, grant, state.volumeId)
           remote = new Map(volume.entries.map(e => [e.path, e.sha256]))
           state.volumeId = volume.id
           state.headDigest = volume.headDigest
@@ -180,9 +180,9 @@ function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSy
         if (remote.get(path) === digest) return true
         if (remote.get(path) !== expected) return false
         const expectedDigest = state.headDigest ?? '0'.repeat(64)
-        const mutationId = `sync:${runId}:${sha(`${path}\0${expectedDigest}\0${digest}`)}`
+        // The same path and digests can recur after a revert. Each new write needs its own receipt.
         const result = await call('drive_write', { scope, scopeId, ...(state.volumeId && { volumeId: state.volumeId }),
-          path, content: bytes.toString('base64'), encoding: 'base64', expectedDigest, mutationId })
+          path, content: bytes.toString('base64'), encoding: 'base64', expectedDigest, mutationId: randomUUID() })
         if (result.isError) {
           if (result.value.error !== 'interop_drive_conflict') throw new Error('drive_write failed')
           remote = undefined
@@ -280,7 +280,7 @@ export async function createRunDrive(host: {
     if (packet?.jsonrpc !== '2.0' || packet.id !== id || packet.error || !packet.result) throw new Error('drive rpc failed')
     return packet.result
   }
-  const call: DriveCall = async (name, args) => {
+  const call = async (name: string, args: Record<string, unknown>) => {
     const result = await rpc('tools/call', { name, arguments: args }) as { isError?: boolean; content?: { type: string; text: string }[] }
     const text = result.content?.find(part => part.type === 'text')?.text
     if (typeof text !== 'string') throw new Error('drive tool result missing')

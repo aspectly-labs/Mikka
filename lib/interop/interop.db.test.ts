@@ -4,8 +4,12 @@
 // resource ACL of their own Workspace. Cross-tenant grants never apply.
 import assert from 'node:assert/strict'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { mock, test } from 'node:test'
 import { Pool } from 'pg'
+import { conflictPath, createDriveMirror } from '@mikka/daemon/run-drive'
 import { createThread } from '../threads/store'
 import { dbUrl, seedBot, seedBoundBot, seedUser, seedWorkRun, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
@@ -161,6 +165,52 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const deletion = { scope: 'bot', scopeId: teammateBot, path: 'notes.md', expectedDigest: written.headDigest, mutationId: 'delete-0001' }
     await runInteropTool(asTeammateBot, 'drive_write', deletion)
     assert.deepEqual(await runInteropTool(asTeammateBot, 'drive_read', { scope: 'bot', scopeId: teammateBot, path: 'notes.md' }), notFound)
+  })
+
+  await t.test('Drive checkpoints preserve repeated edits, missing files and concurrent writers', async t => {
+    const root = await mkdtemp(join(tmpdir(), 'drive-checkpoints-'))
+    t.after(() => rm(root, { recursive: true, force: true }))
+    const scope = { scope: 'bot', scopeId: ownerBot } as const
+    const principal = await botPrincipal(owner, ownerBot)
+    const client = (runId: string) => createDriveMirror({
+      root: join(root, runId), runId, scopes: [{ ...scope, write: true }],
+      call: async (name, args) => {
+        const value = await runInteropTool(principal, name, args) as Record<string, unknown>
+        return { isError: 'error' in value, value }
+      },
+    })
+    const remote = (path: string) => runInteropTool(principal, 'drive_read', { ...scope, path }) as Promise<{ content: string }>
+    const runId = randomUUID()
+    const local = client(runId), other = client(randomUUID())
+    const folder = local.folders[0].path
+    assert.equal(await local.pull(), true)
+    // Returning to the same head must not replay the earlier A → B receipt.
+    for (const value of ['A', 'B', 'A', 'B']) {
+      await writeFile(join(folder, 'plan.md'), value)
+      assert.equal(await local.push(), true)
+      assert.equal((await remote('plan.md')).content, value)
+    }
+
+    await rm(join(folder, 'plan.md'))
+    await symlink(join(folder, 'empty'), join(folder, 'link'))
+    await writeFile(join(folder, 'empty'), '')
+    assert.equal(await local.push(), false)
+    assert.equal((await remote('plan.md')).content, 'B')
+    assert.equal((await remote('empty')).content, '')
+    assert.deepEqual(await remote('link'), notFound)
+
+    await local.pull()
+    await other.pull()
+    for (const path of ['plan.md', 'empty']) {
+      await writeFile(join(folder, path), 'local')
+      await writeFile(join(other.folders[0].path, path), 'other')
+    }
+    assert.equal(await other.push(), true)
+    assert.equal(await local.push(), true)
+    for (const path of ['plan.md', 'empty']) {
+      assert.equal(await readFile(join(folder, path), 'utf8'), 'other')
+      assert.equal((await remote(conflictPath(path, runId))).content, 'local')
+    }
   })
 
   await t.test('an environment Drive follows sharing and personal ownership', async () => {
