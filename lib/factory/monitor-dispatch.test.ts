@@ -1,3 +1,4 @@
+import { withPoolTransaction } from "../db/pool-transaction";
 import { observePoolCommits } from '../db/commit-effects';
 import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
@@ -24,7 +25,7 @@ import { remoteKey } from '@mikka/protocol/repository';
 import { createFactoryTestAuthority } from "../../tests/helpers/factory-test-authority";
 import { createLocalPublicationAdapter } from "./local-publication";
 import { createFactoryMonitor, monitorGate } from "./monitor";
-import { createLocalMonitorProbe } from "./monitor-probe";
+import { configuredMonitorProbes } from "./monitor-probe";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const local = process.env.FACTORY_MONITOR_DISPATCH_TEST_URL;
@@ -108,7 +109,12 @@ test(
       authorize,
       async () => "personal:owner",
       async () => {},
-      [createLocalMonitorProbe({ root, target, repository, environment })],
+      configuredMonitorProbes({
+        BETTER_AUTH_URL: "http://localhost:3100", FACTORY_PUBLICATION_MODE: "local-artifact",
+        FACTORY_LOCAL_PUBLICATION_ROOT: root, FACTORY_LOCAL_PUBLICATION_TARGET: target,
+        FACTORY_LOCAL_PUBLICATION_REPOSITORY: repository, FACTORY_LOCAL_PUBLICATION_ENVIRONMENT: environment,
+        FACTORY_LOCAL_PUBLICATION_CANDIDATE_ENVIRONMENT: `device:${deviceId}`,
+      }),
     );
     const input = (task: FactoryTask) => ({
       binding: binding(task),
@@ -363,7 +369,7 @@ test(
             `UPDATE agent_runs SET status='running',"sessionId"=$2 WHERE id=$1`,
             [result.runId, `session:${result.runId}`],
           );
-          const audit = await monitor.probeRun("owner", result.runId);
+          const audit = await withPoolTransaction(pool, tx => monitor.probeRun("owner", result.runId, tx));
           assert.equal(audit?.exitCode, 0);
           await pool.query(
             `UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"finishedAt"=clock_timestamp(),report=$2 WHERE id=$1`,
