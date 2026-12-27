@@ -91,16 +91,14 @@ test('native session bearer uses the same membership boundary without trusting a
   assert.equal((await request(workspace, { authorization })).status, 401)
 })
 
-test('only the actual personal home receives a bounded routing proof from the selected workspace', async () => {
+test('personal and team reads only issue the selected live ticket', async () => {
   owner = 'scope-owner'; memberships.add(`${owner}:${workspace}`); memberships.add(`${owner}:${second}`)
   personalHomes.add(`${owner}:${workspace}`)
   const before = membershipReads.length
   const home = await (await request()).json()
-  assert.ok(home.homeScope)
-  assert.equal(home.homeScope.ownerId, owner)
-  assert.equal(home.homeScope.workspaceId, workspace)
-  assert.equal(home.homeScope.expiresAt, home.expiresAt)
-  assert.match(home.homeScope.token, /^[A-Za-z0-9_-]+\.[a-f0-9]{64}$/)
+  assert.equal(home.homeScope, undefined)
+  assert.equal(typeof home.protocol, 'string')
+  assert.equal(deviceGatewayTicketValid(`live:${liveChannelId({ ownerId: owner, workspaceId: workspace })}`, home.protocol, secret), true)
   assert.equal(membershipReads.length, before + 1)
   const team = await (await request(second)).json()
   assert.equal(typeof team.protocol, 'string')

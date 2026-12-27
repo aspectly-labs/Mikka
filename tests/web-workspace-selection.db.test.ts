@@ -81,7 +81,7 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
   try {
     const { routes } = await import('../apps/api/generated/routes')
     const paths = new Set(['/api/auth/[...all]', '/api/desktop/rpc', '/api/workspace', '/api/workspace/switcher',
-      '/api/issues/search', '/api/factory/tasks', '/api/factory/tasks/[taskId]', '/api/mobile/threads'])
+      '/api/issues/search', '/api/factory/tasks', '/api/factory/tasks/[taskId]'])
     const selected = routes.filter(route => paths.has(route.template)).map(route => ({ ...route, path: withBasePath(route.template) }))
     assert.equal(selected.length, paths.size, 'the test loads the real generated route modules')
     application = createApiHandler(selected, undefined, createWebTransport({
@@ -163,8 +163,9 @@ test('remote Web Workspace selection survives bearer-only HTTP and never broaden
         assert.equal(detail.result?.issue?.id, issueIds.get(workspaceId))
         const search = await request('/api/issues/search?q=Workspace%20HTTP', workspaceId)
         assert.equal(search.status, 200); assert.deepEqual((await search.json()).items.map((item: { id: string }) => item.id), [issueIds.get(workspaceId)])
-        const threads = await request('/api/mobile/threads', workspaceId)
-        assert.equal(threads.status, 200); assert.deepEqual((await threads.json()).threads.map((item: { id: string }) => item.id), [runIds.get(workspaceId)])
+        const threads = await rpc<{ items: { id: string }[] }>('task-runs.pollThreads', [], workspaceId)
+        assert.equal(threads.response.status, 200)
+        assert.deepEqual(threads.result?.items.map(item => item.id), [runIds.get(workspaceId)])
       }
       const mismatchedCache = await rpc<{ cacheWorkspace: null }>('desktop.bootstrap', [beta], alpha)
       assert.equal(mismatchedCache.response.status, 200)
