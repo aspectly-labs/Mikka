@@ -239,7 +239,6 @@ before(async () => {
   })
   mock.module('./coordinator/store.ts', {
     namedExports: {
-      COORDINATOR_CONVERSATION_ROW_LIMIT: 500,
       citationSources: async (reader: { id: string }, citations: string[]) => {
         citationCalls.push({ userId: reader.id, citations })
         const out: Record<string, { kind: 'issue'; title: string; identifier: string; status: string } | { kind: 'run'; title: string; status: string }> = {

@@ -27,7 +27,7 @@ import {
 // Artifacts in Neon (who, which version, share links) with their files in R2.
 // Every read is scoped to the owner, or to a live share token.
 
-export type { ArtifactDetail, ArtifactListItem, ArtifactSummary, ArtifactVersionInfo } from '@/lib/artifacts/types'
+export type { ArtifactDetail, ArtifactListItem, ArtifactSummary } from '@/lib/artifacts/types'
 export { artifactSummaries, listArtifacts, listRunArtifacts, listTaskArtifacts, readArtifact, readArtifactContent, reportIssueKey }
 
 /** Who is handing an artifact over: the run's agent, or an agent signed in with OAuth. */

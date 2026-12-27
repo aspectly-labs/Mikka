@@ -10,7 +10,7 @@ import { runListChanged } from '@/lib/live/lists'
 import { OUTCOME_RETRY_AT_SQL } from '@/lib/run-recovery-due'
 
 /** Ended runs older than this are not judged (the backfill window too). */
-export const OUTCOME_WINDOW_DAYS = 7
+const OUTCOME_WINDOW_DAYS = 7
 /** How many runs one minute sweep judges. */
 const SWEEP_LIMIT = 10
 
@@ -26,7 +26,7 @@ export interface OutcomeJudges {
   decision(evidence: OutcomeEvidence, scope: { userId: string; botId: string | null }): Promise<Verdict | null>
 }
 
-export const defaultJudges: OutcomeJudges = {
+const defaultJudges: OutcomeJudges = {
   async decision(evidence, { userId, botId }) {
     try {
       const [{ hostedBillingScope }, { executionWorkspace }, { decide }] = await Promise.all([

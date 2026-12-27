@@ -14,7 +14,7 @@ export class McpValidationError extends Error {
 
 // User-provided MCP servers receive only their explicitly saved credential.
 // Never accept transport, forwarding, cookie or hop-by-hop headers as auth.
-export const mcpAuthSchema = z.object({
+const mcpAuthSchema = z.object({
   name: z.string().regex(/^(?:authorization|x-api-key|api-key|x-auth-token)$/i),
   value: z.string().min(1).max(4096).refine(value => !/[\r\n\0]/.test(value)),
 }).strict()
@@ -36,7 +36,7 @@ export const installSkillSchema = z.object({
   source: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\/[A-Za-z0-9_.-]{1,100}$/),
   slug: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/),
 }).strict()
-export const createManualSkillSchema = z.object({
+const createManualSkillSchema = z.object({
   name: z.string().trim().min(1).max(80).refine(value => !/[\r\n\0]/.test(value)),
   slug: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,99}$/),
   instructions: z.string().trim().min(1).max(12_000).refine(value => !value.includes('\0')),
@@ -68,7 +68,7 @@ export type McpWorkspacePage = {
  * Host-owned references only. `ownerId` is the requester and `grantId` is null; an execution
  * frozen while workspace sharing existed may still carry a grant ID, which every check refuses.
  */
-export const mcpServerGrantSchema = z.object({
+const mcpServerGrantSchema = z.object({
   id: z.uuid(), name: z.string().max(80), revision: z.number().int().positive(), ownerId: z.string().min(1),
   grantId: z.uuid().nullable(),
   /** A workspace (organization) server. Absent: a person's own connection (or a legacy share).
@@ -83,7 +83,7 @@ export type McpServerGrant = z.infer<typeof mcpServerGrantSchema>
 export type McpAuthority = z.infer<typeof mcpAuthoritySchema>
 /** Capy's server key (tool names are `key__tool`): a private server and a workspace
  * server with the same key never both reach a thread; the private one wins. */
-export const mcpServerKeySchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/)
+const mcpServerKeySchema = z.string().regex(/^[a-z0-9][a-z0-9_-]{0,39}$/)
 export function mcpServerKey(name: string): string {
   const key = name.normalize('NFKD').toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^[-_]+|-+$/g, '').slice(0, 40).replace(/[-_]+$/, '')
   return key || 'server'
@@ -108,7 +108,7 @@ export const updateWorkspaceMcpSchema = z.object({
   expectedRevision: z.number().int().positive().optional(),
 }).strict().refine(value => !(value.auth !== undefined && value.headers !== undefined))
   .refine(value => Object.keys(value).some(key => key !== 'expectedRevision'))
-export type WorkspaceMcpConnectionMode = 'shared' | 'member'
+type WorkspaceMcpConnectionMode = 'shared' | 'member'
 export type WorkspaceMcpServerView = {
   id: string; workspaceId: string; serverKey: string; name: string; url: string; transport: 'http' | 'sse';
   environmentId: string | null; connectionMode: WorkspaceMcpConnectionMode; authKind: 'none' | 'header' | 'oauth';

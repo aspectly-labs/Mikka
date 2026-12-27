@@ -18,7 +18,7 @@ import { byokWebSearchUsage, type WebSearchUsageDay } from '../search/usage'
  * daily bars); `seconds` is run time spent in the month, so a thread that started
  * last month and ran on adds time with no new thread.
  */
-export interface UsageRow { id: string; name: string; threads: number; seconds: number; /** The bots of someone who deleted their account: 「待接管」, no name. */ awaitingTakeover?: true }
+interface UsageRow { id: string; name: string; threads: number; seconds: number; /** The bots of someone who deleted their account: 「待接管」, no name. */ awaitingTakeover?: true }
 interface BotUsageRow extends UsageRow { color: string; shape: string; ownerId: string | null }
 export interface WorkspaceUsage {
   month: string
