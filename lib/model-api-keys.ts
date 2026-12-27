@@ -43,7 +43,7 @@ const MAX_MODELS = 200
 const MAX_BODY = 2 * 1024 * 1024
 const modelId = z.string().trim().min(1).max(128)
 
-export const addApiKeyInput = z.discriminatedUnion('provider', [
+const addApiKeyInput = z.discriminatedUnion('provider', [
   z.strictObject({
     provider: z.enum(API_KEY_PRESETS),
     name: z.string().trim().min(1).max(60).optional(),
@@ -61,7 +61,6 @@ export const addApiKeyInput = z.discriminatedUnion('provider', [
     replaceId: z.uuid().optional(),
   }),
 ])
-export type AddApiKeyInput = z.infer<typeof addApiKeyInput>
 
 export const updateApiKeyInput = z.strictObject({
   name: z.string().trim().max(60).nullable().optional(),
@@ -71,7 +70,6 @@ export const updateApiKeyInput = z.strictObject({
   models: z.array(modelId).max(MAX_MODELS).optional(),
   customHeaders: customHeadersSchema.nullable().optional(),
 })
-export type UpdateApiKeyInput = z.infer<typeof updateApiKeyInput>
 
 export type ApiKeyVerifyResult =
   | { ok: true; models: string[]; speedModes?: Record<string, readonly ModelSpeedMode[]> }

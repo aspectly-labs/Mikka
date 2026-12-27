@@ -4,7 +4,7 @@ import { createHmac } from 'node:crypto'
 import { actionLocale, actionTitlePrompt, clampTitle, displayTitle, parseActionTitles } from './action-title'
 import { BRIEFING_HOUR, briefingCandidates, briefingContent, briefingHighlightInput, briefingHighlightQuestions, dueBriefingZones, readBriefingHighlights, localClock, localDate, localInstant, safeTimeZone } from './briefing'
 import { verifyGitHubSignature } from './github-webhook'
-import { composioNotification, githubCandidateIds, githubNotification, gmailNotification, linearCommentNotification, linearIssueNotification, notionNotification, notionSearchNotification, slackNotification } from './notification'
+import { composioNotification, githubCandidateIds, githubNotification, gmailNotification, notionNotification, notionSearchNotification, slackNotification } from './notification'
 import { readableText } from './card'
 import { missingTriggers, needsConfig, triggerSlugs } from './triggers'
 
@@ -31,19 +31,6 @@ test('Composio events route by toolkit', () => {
   assert.equal(dm.externalId, 'D123:1761200000.0001')
   assert.equal(slackNotification(me, { channel: 'C1', ts: '1', text: 'deploy done', bot_id: 'B1' })!.automated, true)
   assert.equal(composioNotification({ userId: me, toolkitSlug: 'github', payload: {} }), null)
-})
-
-test('Linear: an issue assigned to me by someone else is required', () => {
-  const recipient = { userId: me, linearUserId: 'lin-me' }
-  const payload = { type: 'Issue', action: 'update', webhookTimestamp: 1, url: 'https://linear.app/x/issue/MIK-9', actor: { id: 'lin-dana', name: 'Dana', type: 'user' }, updatedFrom: { assigneeId: null }, data: { id: 'i1', identifier: 'MIK-9', title: 'Fix login', assigneeId: 'lin-me', updatedAt: '2026-10-23T10:00:00Z' } }
-  const issue = linearIssueNotification(recipient, payload)!
-  assert.equal(issue.required, true)
-  assert.equal(issue.title, 'Fix login')
-  assert.equal(issue.fromSelf, false)
-  assert.equal(linearIssueNotification(recipient, { ...payload, updatedFrom: { title: 'old' } }), null)
-  assert.equal(linearIssueNotification(recipient, { ...payload, data: { ...payload.data, assigneeId: 'lin-other' } }), null)
-  const comment = linearCommentNotification(recipient, { type: 'Comment', action: 'create', actor: { id: 'lin-me' }, data: { id: 'c1', body: 'done', userId: 'lin-me', issue: { title: 'Fix login' } } })!
-  assert.equal(comment.fromSelf, true)
 })
 
 test('GitHub: review requests and replies on my PRs', () => {
@@ -78,7 +65,7 @@ test('GitHub: a bot\'s comment or review is passed on for the Decisions API, mar
   assert.equal(githubNotification(recipient, 'issue_comment', { repository: { full_name: 'a/b' }, sender: { id: 7, login: 'dana', type: 'User' }, action: 'created', issue, comment: { id: 6, body: 'ok?' } })!.automated, false)
 })
 
-test('GitHub and Linear comments become readable lines, never raw markup', () => {
+test('GitHub comments become readable lines, never raw markup', () => {
   const recipient = { userId: me, githubId: '42' }
   const base = { repository: { full_name: 'a/b' }, sender: { id: 7, login: 'dana', type: 'User' }, action: 'created', issue: { number: 1, title: 'x', user: { id: 42 } } }
   // A fake hidden-metadata line in the shape a deploy bot leaves (a link reference definition), then an HTML comment, a heading and a link.
@@ -92,8 +79,6 @@ test('GitHub and Linear comments become readable lines, never raw markup', () =>
   assert.match(bare.excerpt, /only metadata/)
   assert.equal(readableText('Ship `v2` in the ~~old~~ new way'), 'Ship v2 in the old new way')
   assert.equal(readableText('- [x] done\n1. next'), 'done next')
-  const linear = linearCommentNotification({ userId: me, linearUserId: 'lin-1' }, { type: 'Comment', action: 'create', data: { id: 'c1', body: '## Heads up\nSee [doc](https://x.test)', issue: { title: 'T' } } })!
-  assert.equal(linear.title, 'Heads up See doc')
 })
 
 test('GitHub signatures are checked against the raw body', () => {
@@ -125,7 +110,6 @@ test('notices about one thread share a matter', () => {
   const recipient = { userId: me, githubId: '42' }
   const comment = githubNotification(recipient, 'issue_comment', { repository: { full_name: 'a/b' }, sender: { id: 7 }, action: 'created', issue: { number: 9, title: 'x', user: { id: 42 } }, comment: { id: 3, body: 'ping' } })!
   assert.equal(comment.matterKey, 'github:a/b#9')
-  assert.equal(linearCommentNotification({ userId: me, linearUserId: 'lin-me' }, { type: 'Comment', action: 'create', data: { id: 'c1', body: 'hi', issueId: 'i1' } })!.matterKey, 'linear:i1')
 })
 
 test('the briefing counts by source and names what the Decisions API picks, not the highest levels', () => {

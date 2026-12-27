@@ -31,7 +31,7 @@ export const callAppToolInput = z.object({
   arguments: z.record(z.string(), z.unknown()).describe('Arguments that match the tool\'s input schema.'),
   account_id: accountSelection,
 }).strict()
-export type ListAppToolsInput = z.infer<typeof listAppToolsInput>
+type ListAppToolsInput = z.infer<typeof listAppToolsInput>
 export type CallAppToolInput = z.infer<typeof callAppToolInput>
 
 export type AppTool = { slug: string; name: string; description?: string; tags?: readonly string[]; version?: string; toolkit?: { slug: string }; inputParameters?: unknown }
