@@ -129,7 +129,8 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   if (!compute || compute.provider !== 'e2b') throw new ComputerError(409, 'Task machine provider changed')
   const machineSize = compute.sku?.provider === 'e2b' ? compute.sku.size : run.agentDefinition?.projectExecution?.environment?.e2bMachineSize ?? undefined
   const requireVerifiedHardware = run.agentDefinition?.taskCompute?.requireVerifiedHardware === true
-  const priorSource = compute.sku && !st.exactQuestionMachine && !st.refreshRuntime && !run.retryOf && !run.questionContinuation && repositoryTask && run.issueId
+  const checkPlacement = compute.sku && !st.exactQuestionMachine && !st.refreshRuntime && !run.retryOf && !run.questionContinuation && repositoryTask
+  const priorSource = checkPlacement && run.issueId
     ? await previousTaskComputeSource(client, { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, runId, repositoryKey: run.repoPath }) : null
   const requiresPortableSource = Boolean(priorSource && (allocatedTaskProvider(priorSource) !== 'e2b' ||
     (priorSource.size !== null && priorSource.size !== machineSize) || (requireVerifiedHardware && !priorSource.hardwareVerified)))
@@ -189,7 +190,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
       if (!kind || newThread) throw new RetainedTaskMachineUnavailable()
       adopted = await adoptStandaloneMachine(client, actor, runId, run.runtimeBotId, standaloneSource)
     } else if (!newThread && !requiresPortableSource && run.issueId && kind) {
-      adopted = await adoptTaskMachine(client, actor, runId, run, kind)
+      adopted = await adoptTaskMachine(client, actor, runId, run, kind, checkPlacement && !run.continuesRunId ? machineSize : undefined)
     }
     if (adopted) { machine = adopted; st.retainedSandboxId = adopted.sandboxId }
     else {
