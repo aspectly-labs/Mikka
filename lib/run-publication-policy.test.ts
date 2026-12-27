@@ -9,6 +9,8 @@ const ready = { stopReason: 'submitted', kind: 'implement', report, assignment: 
 test('ADR 0024 uses existing task team and number without inventing a team', () => {
   assert.equal(publicationBranch('MIK-42'), 'mikka/mik-42')
   assert.equal(publicationBranch('ALEX-7'), 'mikka/alex-7')
+  assert.equal(publicationBranch('My-Team-9007199254740991', 'Dev/Fix/'), 'Dev/Fix/my-team-9007199254740991')
+  assert.equal(publicationBranch('My-Team-9007199254740992'), null)
   for (const identifier of [null, '', '#7', 'MIK-0', 'MIK-01', 'MIK-999999999999999999999', 'MIK/42']) assert.equal(publicationBranch(identifier), null)
 })
 
