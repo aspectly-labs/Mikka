@@ -12,7 +12,7 @@ import { MCP_SERVER_SCRIPT } from "../src/agents/run-context"
 import { CaptureUploader, uploadCaptures } from "../src/captures"
 import { DaemonError, ServerUnreachableError } from "../src/errors"
 import { Daemon } from "../src/main"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 
 const daemons: Daemon[] = []

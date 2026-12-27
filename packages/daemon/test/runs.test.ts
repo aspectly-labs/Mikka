@@ -15,10 +15,8 @@ import type { RunChunk } from "../src/chunks"
 import { Daemon } from "../src/main"
 import { RunJournal } from "../src/runs/journal"
 import { connectDaemonInDataDir } from "../src/rpc/client"
-import {
-  MemoryServer,
-  type SetupRecipe,
-} from "../src/server-link"
+import type { SetupRecipe } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { loseDeviceSession, makeRepo, tempDir, waitFor } from "./helpers"
 
 const git = (cwd: string, ...args: string[]) =>
@@ -53,9 +51,9 @@ async function boot(
   return daemon
 }
 
-async function setup(recipe?: SetupRecipe, leaseMs?: number) {
+async function setup(recipe?: SetupRecipe) {
   const repo = await makeRepo()
-  const server = new MemoryServer(DEVICE, { leaseMs })
+  const server = new MemoryServer(DEVICE)
   server.addRepo(DEVICE, {
     repoId: "repo-1",
     name: "sandbox",
@@ -372,7 +370,6 @@ describe("mock runs", () => {
         verify: { status: "passed", command: VERIFY },
       },
     })
-    expect(server.unownedRuns()).toEqual([])
     client.close()
   })
 
@@ -626,7 +623,7 @@ describe("mock runs", () => {
     expect(run.stopReason).toBe("cancelled")
     await waitFor(() => daemon.status().pendingUploads === 0)
     expect(server.runs.get(runId)?.completion?.stopReason).toBe("cancelled")
-    expect(server.unownedRuns()).toEqual([])
+    expect(server.runs.get(runId)?.state).toBe(run.state)
   })
 
   it("removes the worktree and branch of a cancelled run that changed nothing", async () => {
@@ -1068,7 +1065,7 @@ describe("run stops", () => {
       const completion = server.runs.get(runId)?.completion
       expect(completion?.stopReason).toBe(stopReason)
       if (fixture === "quota") expect(completion?.report.blockedOn).toBe("quota_exhausted")
-      expect(server.unownedRuns()).toEqual([])
+      expect(server.runs.get(runId)?.state).toBe(run.state)
     }
   )
 
@@ -1082,11 +1079,11 @@ describe("run stops", () => {
     expect(run.error).toBe(
       `Submitted, but the verify command failed: \`${VERIFY}\` exited with code 1`
     )
+    expect(server.runs.get(runId)?.state).toBe(run.state)
     expect(server.runs.get(runId)?.completion).toMatchObject({
       stopReason: "submitted",
       report: { filesChanged: ["BROKEN.md"], verify: { status: "failed" } },
     })
-    expect(server.unownedRuns()).toEqual([])
   })
 
   it("asks: the question reaches the server in the report", async () => {
@@ -1099,7 +1096,7 @@ describe("run stops", () => {
       stopReason: "asked_human",
       report: { openQuestions: ["Keep YAML config support, or move everything to JSON?"] },
     })
-    expect(server.unownedRuns()).toEqual([])
+    expect(server.runs.get(runId)?.state).toBe(run.state)
   })
 
   it("stall: the watchdog stops a run with no progress as timeout", async () => {
@@ -1109,8 +1106,8 @@ describe("run stops", () => {
     const run = await runToEnd(daemon, server, runId)
     expect(run.state).toBe("failed")
     expect(run.stopReason).toBe("timeout")
+    expect(server.runs.get(runId)?.state).toBe(run.state)
     expect(server.runs.get(runId)?.completion?.stopReason).toBe("timeout")
-    expect(server.unownedRuns()).toEqual([])
   })
 
   it("lease: a run keeps going while its session is open and stops as device_lost a minute after the socket is lost", async () => {
@@ -1149,7 +1146,7 @@ describe("run stops", () => {
       server.online = true
       await waitFor(() => daemon.status().pendingUploads === 0)
       expect(server.runs.get(runId)?.completion?.stopReason).toBe("device_lost")
-      expect(server.unownedRuns()).toEqual([])
+      expect(server.runs.get(runId)?.state).toBe(daemon.supervisor.get(runId).state)
     } finally {
       clock.mockRestore()
     }

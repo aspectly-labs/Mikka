@@ -4,43 +4,24 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import * as protocol from '@mikka/protocol'
 import { Daemon } from '../src/main'
 import { createLogger } from '../src/log'
-import { MemoryServer, type ServerLink } from '../src/server-link'
+import type { ServerLink } from '../src/server-link'
+import { MemoryServer } from './memory-server'
+import { TestSocket } from './gateway-socket'
 import * as deviceGateway from '../src/device-gateway'
-import { deviceGatewayRetryDelay, runDeviceGateway, type DeviceGatewaySocket } from '../src/device-gateway'
+import { deviceGatewayRetryDelay, runDeviceGateway } from '../src/device-gateway'
 import { HttpServerLink, SessionRejectedError } from '../src/server-link-http'
 import { DaemonUpgradeRequiredError, DeviceGatewayRequiredError, DeviceSessionRequiredError } from '../src/errors'
 import * as service from '../src/service'
 import { cleanupTempDirs, tempDir } from './helpers'
 
-type Event = { data?: unknown; code?: number }
-type EventType = 'open' | 'message' | 'close' | 'error'
-
-class Socket implements DeviceGatewaySocket {
+class Socket extends TestSocket {
   static instances: Socket[] = []
   static connect: (socket: Socket) => void = socket => socket.emit('open')
-  readyState = 0
-  sent: string[] = []
-  autoPong = true
-  listeners = new Map<EventType, Set<(event: Event) => void>>()
   constructor() {
+    super()
     Socket.instances.push(this)
     queueMicrotask(() => Socket.connect(this))
   }
-  addEventListener(type: EventType, listener: (event: Event) => void) {
-    if (!this.listeners.has(type)) this.listeners.set(type, new Set())
-    this.listeners.get(type)!.add(listener)
-  }
-  removeEventListener(type: EventType, listener: (event: Event) => void) { this.listeners.get(type)?.delete(listener) }
-  emit(type: EventType, event: Event = {}) {
-    if (type === 'open') this.readyState = 1
-    if (type === 'close') this.readyState = 3
-    for (const listener of [...this.listeners.get(type) ?? []]) listener(event)
-  }
-  send(data: string) {
-    this.sent.push(data)
-    if (this.autoPong && data === 'ping') this.emit('message', { data: 'pong' })
-  }
-  close() { if (this.readyState !== 3) this.emit('close') }
 }
 const last = () => Socket.instances.at(-1)!
 
@@ -54,16 +35,7 @@ type Call = { name: string; at: number; args: unknown[] }
  */
 function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComputer?: true; autoUpdate?: { install(version: string): Promise<void>; latest?(): Promise<string | undefined> }; runs?: string[] } = {}) {
   const calls: Call[] = []
-  const base: ServerLink = {
-    ...new MemoryServer('device-1').link(),
-    deviceGateway: async () => ({ url: 'wss://fixture.invalid', protocol: `mikka-ticket-1-${'0'.repeat(64)}` }),
-    fetchCommands: async () => [],
-    ackCommands: async () => {},
-    report: async () => ({}),
-    listRepos: async () => [],
-    pendingRuns: async () => [],
-    ...overrides,
-  }
+  const base = { ...new MemoryServer('device-1').link(), ...overrides }
   const link = new Proxy(base, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver)
