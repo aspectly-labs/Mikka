@@ -18,6 +18,7 @@ const skip = !url || !masterKey || !provider
 
 function dependencies(grant: GatewayGrant, settled: (GatewayUsage | null)[], credits = false): GatewayDependencies {
   return {
+    offer: async id => ({ id, vendor: 'fixture', name: id, contextWindow: null, maxTokens: null, pricing: { input: 1, output: 2 }, tags: [], reasoning: [] }),
     fetch, verify: async token => token === 'mkg_litellm' ? grant : null,
     upstream: async () => ({ upstream: { url: url!, masterKey: masterKey!, ...(credits ? {} : { credential: { provider: 'openai' as const, apiBase: provider!, key: 'sk-person-key', chatCompletionsOnly: true } }) } }),
     reserve: async () => {}, settle: async (_id, _cost, usage) => { settled.push(usage) },

@@ -62,8 +62,7 @@ async function settleReceipt(store: HostedModelBilling['usage'], id: string, res
     result.usage.inputTokens.total === undefined || result.usage.outputTokens.total === undefined
       ? null : { read: tokens.cacheReadTokens, write: tokens.cacheWriteTokens },
   )
-  if (store.metered !== false && (state === 'unknown' || (cost === null && state !== 'queued')))
-    throw new PaidResourceError('usage_cost_unavailable')
+  return store.metered === false || (state !== 'unknown' && (cost !== null || state === 'queued'))
 }
 
 async function wrapHostedStream(hostedUsage: HostedModelBilling['usage'], id: string, result: StreamResult): Promise<StreamResult> {
@@ -106,7 +105,7 @@ async function wrapHostedStream(hostedUsage: HostedModelBilling['usage'], id: st
           }
           if (chunk.type === 'finish') {
             finished = true
-            await settleReceipt(hostedUsage, id, chunk, generationId)
+            if (!await settleReceipt(hostedUsage, id, chunk, generationId)) throw new PaidResourceError('usage_cost_unavailable')
             if (hostedUsage.metered !== false) await checkAbuseAlerts()
           }
           if (!consumerCancelled) controller.enqueue(chunk)
@@ -199,12 +198,13 @@ export async function hostedModel(
   }
   const doGenerate: Model['doGenerate'] = async args => {
     const id = billing?.byokWebSearchId ?? randomUUID()
-    return execute(id, args, async (selected, prepared) => {
+    const { result, settled } = await execute(id, args, async (selected, prepared) => {
       const result = await selected.doGenerate(prepared)
-      await settleReceipt(hostedUsage, id, result)
-      if (hostedUsage.metered !== false) await checkAbuseAlerts()
-      return result
+      return { result, settled: await settleReceipt(hostedUsage, id, result) }
     })
+    if (!settled) throw new PaidResourceError('usage_cost_unavailable')
+    if (hostedUsage.metered !== false) await checkAbuseAlerts()
+    return result
   }
   const doStream: Model['doStream'] = async args => {
     const id = billing?.byokWebSearchId ?? randomUUID()
