@@ -39,7 +39,8 @@ export async function reconcileDue(pool: Pick<Pool, 'query'>, options: { factory
     (EXISTS (SELECT 1 FROM coding_workspace_requests WHERE "expiresAt"<=now())
       OR EXISTS (SELECT 1 FROM coding_workspace_mentions WHERE "expiresAt"<=now())) AS "workspaceEphemera",
     EXISTS (${WRITE_RECEIPTS_DUE_SQL}) AS "writeReceipts",
-    EXISTS (SELECT 1 FROM billing_entitlement_outbox WHERE "deliveredAt" IS NULL) AS "billingEntitlements"`,
+    (EXISTS (SELECT 1 FROM billing_entitlement_outbox WHERE "deliveredAt" IS NULL)
+      OR EXISTS (SELECT 1 FROM hosted_usage WHERE "metronomeDueAt"<=now())) AS "billingEntitlements"`,
   runRecoveryDueParams(options.factoryLifecycle))
   const due = rows[0] ?? { wakes: false, schedules: false, recovery: false, deletions: false, artifactRetirements: false, audit: false, workspaceEphemera: false, writeReceipts: false, billingEntitlements: false }
   if (!due.audit && options.workspace) {

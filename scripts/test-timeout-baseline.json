@@ -110,7 +110,6 @@
     "scripts/ffmpeg-install.test.mjs": 1,
     "scripts/ops/recovery-drill.test.mjs": 1,
     "tests/billing-management.db.test.ts": 1,
-    "tests/bot-summary-bytes.db.test.ts": 1,
     "tests/byos-application.test.mjs": 1,
     "tests/claim-profile-lock.db.test.ts": 1,
     "tests/cloud-device-handoff.db.test.ts": 1,
