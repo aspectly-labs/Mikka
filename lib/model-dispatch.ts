@@ -143,25 +143,22 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const quotaCheckPending = deferStaleQuota && states.get(plan.entry.id)?.quotaCheckPending ? { quotaCheckPending: true as const } : {}
   // A chat preference applies only to the exact route and model a task follows. Recheck the
   // actual key provider or subscription epoch before the run gets its immutable gateway grant.
+  const candidate = candidates.find(candidate => entryKey(candidate) === entryKey(plan.entry))
+  const bot = [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator']
   let pro = false
-  if (plan.entry.harness === 'codex' && plan.entry.source.kind !== 'subscription' &&
-    PRO_MODELS.has(modelKeyOf(plan.model, plan.entry.source.kind === 'credits' ? 'mikka' : 'openai'))) {
-    const keyId = plan.entry.source.kind === 'api_key' ? plan.entry.source.keyId : null
-    const { rows } = await pool.query(`SELECT 1 FROM bot_model_choices c
-      LEFT JOIN model_api_keys k ON k.id=c."apiKeyId"
-      WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3 AND c.pro
-        AND (($4::uuid IS NULL AND c."creditsModel"=$5) OR (k.id=$4 AND k.provider='openai' AND k."responsesApi" AND c."apiKeyModel"=$5))`,
-      [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', keyId, plan.model])
-    pro = rows.length > 0
-  }
   let cyberProgram: CyberAccessProgram | undefined
-  if (plan.entry.harness === 'codex' && plan.entry.source.kind === 'api_key') {
-    const { rows: [row] } = await pool.query<{ daybreak: unknown }>(
-      `SELECT to_jsonb(k)->'daybreak' AS daybreak FROM bot_model_choices c
+  if (plan.entry.harness === 'codex' && plan.entry.source.kind === 'credits' && PRO_MODELS.has(modelKeyOf(plan.model, 'mikka'))) {
+    const { rowCount } = await pool.query(`SELECT 1 FROM bot_model_choices
+      WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3 AND pro AND "creditsModel"=$4`, [...bot, plan.model])
+    pro = Boolean(rowCount)
+  } else if (plan.entry.harness === 'codex' && plan.entry.source.kind === 'api_key') {
+    const { rows: [row] } = await pool.query<{ pro: boolean; daybreak: unknown }>(
+      `SELECT c.pro, CASE WHEN c.daybreak THEN k.daybreak END AS daybreak FROM bot_model_choices c
         JOIN model_api_keys k ON k.id=c."apiKeyId"
-        WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3 AND (to_jsonb(c)->'daybreak' = 'true'::jsonb)
+        WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3
           AND k.id=$4 AND k.provider='openai' AND k."responsesApi" AND c."apiKeyModel"=$5`,
-      [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', plan.entry.source.keyId, plan.model])
+      [...bot, plan.entry.source.keyId, plan.model])
+    pro = row?.pro === true && candidate?.capabilities?.pro === true
     const tier = daybreakTierFor(parseDaybreakAccess(row?.daybreak), plan.model)
     if (tier) cyberProgram = cyberAccessProgram(tier)
   } else if (plan.entry.harness === 'codex' && plan.entry.source.kind === 'subscription') {
@@ -171,7 +168,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
         JOIN byos_connections conn ON conn.id=b."connectionId"
         WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3 AND (to_jsonb(c)->'daybreak' = 'true'::jsonb)
           AND conn.id=$4 AND conn.provider='codex' AND conn.state='connected' AND b."modelId"=$5`,
-      [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', plan.entry.source.connectionId, plan.model])
+      [...bot, plan.entry.source.connectionId, plan.model])
     const tiers = row ? codexDaybreakSupport(row.modelCatalog, Number(row.epoch), plan.model) : []
     const tier = tiers.includes('blue') ? 'blue' : tiers.includes('red') ? 'red' : undefined
     if (tier) cyberProgram = cyberAccessProgram(tier)
@@ -179,13 +176,14 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
   const resolvedSpeedModes = plan.entry.source.kind === 'credits'
     ? (stored.defaultServiceTier !== 'standard' ? await creditsModelSpeedModes(plan.model) : [])
-    : (candidates.find(candidate => entryKey(candidate) === entryKey(plan.entry))?.speedModes ?? [])
+    : (candidate?.speedModes ?? [])
   const serviceTier = pro ? { pro: true as const } : stored.defaultServiceTier !== 'standard' && resolvedSpeedModes.includes(stored.defaultServiceTier)
     ? { serviceTier: stored.defaultServiceTier as ModelSpeedMode }
     : {}
   const bareModel = plan.model.includes('/') ? plan.model.split('/').pop()! : plan.model
   const effortModelId = /^claude-(?:fable|opus|sonnet|haiku)-\d+\.\d+$/.test(bareModel) ? bareModel.replace('.', '-') : bareModel
-  const effort = !pro && stored.defaultEffort !== 'medium' && supportedModelEfforts(effortModelId, plan.entry.harness).includes(stored.defaultEffort)
+  const efforts = plan.entry.source.kind === 'api_key' ? candidate?.capabilities?.efforts : supportedModelEfforts(effortModelId, plan.entry.harness)
+  const effort = !pro && stored.defaultEffort !== 'medium' && efforts?.includes(stored.defaultEffort)
     ? { effort: stored.defaultEffort }
     : {}
   if (plan.kind === 'cloud') return { kind: 'cloud', harness: plan.entry.harness, model: plan.model, entry: plan.entry, apiKey: plan.entry.source.kind === 'api_key', ...effort, ...serviceTier, ...daybreak, ...quotaCheckPending }
