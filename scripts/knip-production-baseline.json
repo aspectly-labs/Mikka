@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1046,
+  "count": 1042,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -470,8 +470,6 @@
     "export::lib/factory/server.ts::factoryForBot",
     "export::lib/factory/server.ts::factoryRequestSource",
     "export::lib/factory/server.ts::factoryRoutingEnabled",
-    "export::lib/factory/spec-artifact.ts::factorySpecMarkdown",
-    "export::lib/factory/spec-artifact.ts::parseFactorySpecArtifactRef",
     "export::lib/factory/task-detail.ts::factoryCriteria",
     "export::lib/factory/vercel-monitor.ts::createVercelMonitorProbe",
     "export::lib/factory/vercel-monitor.ts::FACTORY_HEALTH_PATH",
@@ -916,7 +914,6 @@
     "file::lib/computer/run-binding.ts",
     "file::lib/enterprise/provisioning.ts",
     "file::lib/factory/lifecycle.db-cases.ts",
-    "file::lib/factory/spec-artifact-backfill.ts",
     "file::lib/factory/test-support/check-ancestry-fixture.ts",
     "file::lib/github/fixtures/github-credentials-0.0.310.mjs",
     "file::lib/governance/provisioning.ts",
@@ -1016,7 +1013,6 @@
     "type::lib/factory/public-flow.ts::FactoryReviewSummary",
     "type::lib/factory/public-receipt.ts::FactoryActionReceipt",
     "type::lib/factory/questions/schema.ts::ContextQuestionAnswer",
-    "type::lib/factory/spec-artifact.ts::FactorySpecSource",
     "type::lib/factory/store.ts::FactoryPublicationStatus",
     "type::lib/factory/task-detail.ts::FactoryCheckCriterion",
     "type::lib/link-preview.ts::DispatchedFetchInit",
