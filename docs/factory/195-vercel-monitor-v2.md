@@ -1,8 +1,11 @@
 # Factory monitor V2 production binding
 
-Consumes #194 receipt V2 explicitly in normal monitor dispatch, probe recording,
-observation and gate validation. The old V1 reader remains unchanged and rejects
-production. No stages, migrations, publication ledger or orchestration workers
+Monitor dispatch, probe recording and gate validation use the V2 publication
+receipt. A production probe requires a V2 receipt with a production deployment
+and a matching provider binding. The probe rejects a V1 receipt before making
+any network request.
+
+No stages, migrations, publication ledger or orchestration workers
 are added. #193's two frozen question-ancestry fixes are included unchanged.
 
 The finished GET-only monitor registers by default when the
