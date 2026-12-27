@@ -3021,9 +3021,15 @@ test(
         });
       } finally { queueModule.restore(); }
 
-      async function failedReview() {
+      async function failedReview({ requiresVisual = false } = {}) {
         const r = await pendingReview(),
           d = await start(r.task);
+        // Reconciliation records the exact check output in the immutable completion receipt.
+        if (requiresVisual) await db.query(
+          `UPDATE factory_attempts SET output=jsonb_set(output,'{check,requiresVisual}','true'::jsonb)
+            WHERE id=$1 AND "taskId"=$2 AND "runId"=$3`,
+          [r.task.attemptId, r.task.id, d.runId],
+        );
         await terminal(d.runId, "receipt-v2-" + r.task.id, true);
         await reconcile("owner");
         return { snapshot: await state(r.task.id), runId: d.runId };
@@ -3043,6 +3049,7 @@ test(
         assert.equal(networkRequests.length, before + 1);
         const recovery = next.attempts.find(attempt => attempt.id === next.task.attemptId)!.output.recovery as { execution: { modelId: string } };
         assert.equal(recovery.execution.modelId, DECISION_MODEL);
+        assert.equal(Object.hasOwn(recovery, "sdkToolCallId"), false, "Only an SDK tool call supplies its ID");
       });
       for (const mode of [
         "null",
@@ -3050,6 +3057,7 @@ test(
         "defer",
         "request-digest",
         "image-digest",
+        "submitted-image",
         "generation",
         "model",
         "time",
@@ -3072,6 +3080,8 @@ test(
                 result.execution.requestDigest = "0".repeat(64);
               if (mode === "image-digest")
                 result.execution.imageDigests = ["0".repeat(64)];
+              if (mode === "submitted-image")
+                result.execution.vision = "image-input-submitted";
               if (mode === "generation")
                 result.execution.providerGenerationId = "";
               if (mode === "model")
@@ -3086,6 +3096,7 @@ test(
               const outcome = await recoverRaw("owner", input);
               assert.ok("pending" in outcome);
               assert.equal(outcome.pending, true);
+              assert.equal(outcome.reason, mode === "defer" ? "model_deferred" : "model_unavailable");
               assert.deepEqual(await state(snapshot.task.id), snapshot);
               assert.equal(modelCalls, initialCalls + 1);
             } finally {
@@ -3170,7 +3181,7 @@ test(
           assert.equal(modelCalls, count + 1);
         },
       );
-      for (const mode of ["cancel", "revoke-access", "new-binding"] as const)
+      for (const mode of ["cancel", "revoke-access", "new-binding", "changed-observation"] as const)
         await t.test(
           "actual model return cannot apply after " + mode,
           async () => {
@@ -3178,7 +3189,11 @@ test(
               input = { binding: factoryBinding(snapshot.task) };
             chosenAction = "retry_check";
             beforeModel = async () => {
-              if (mode === "revoke-access")
+              if (mode === "changed-observation")
+                await db.query("UPDATE factory_attempts SET reason=$2 WHERE id=$1", [
+                  snapshot.task.attemptId, "Changed during inference",
+                ]);
+              else if (mode === "revoke-access")
                 await db.query('UPDATE issues SET "userId"=$2 WHERE id=$1', [
                   snapshot.task.issueId,
                   "other",
@@ -3234,145 +3249,6 @@ test(
             );
           },
         );
-      const png =
-        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
-      for (const mode of [
-        "valid",
-        "missing",
-        "foreign-session",
-        "wrong-sha",
-        "future-time",
-        "changed-during-call",
-      ] as const)
-        await t.test(
-          "actual shared image request " +
-            mode +
-            " binds pixels and original provenance",
-          async () => {
-            const { snapshot, runId } = await failedReview(),
-              input = { binding: factoryBinding(snapshot.task) },
-              chunkId = randomUUID();
-            await db.query(
-              'INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt") SELECT $1,id,99,$3,"finishedAt" FROM agent_runs WHERE id=$2',
-              [
-                chunkId,
-                runId,
-                JSON.stringify({
-                  type: "file",
-                  mediaType: "image/png",
-                  url: png,
-                }),
-              ],
-            );
-            const collector: NonNullable<
-              FactoryCheckRecoveryDependencies["collectImages"]
-            > = async (tx, observation) => {
-              const {
-                rows: [chunk],
-              } = await tx.query(
-                'SELECT chunk,"createdAt" FROM run_chunks WHERE id=$1 AND "runId"=$2',
-                [chunkId, observation.run.id],
-              );
-              return {
-                requiresVisual: true,
-                images:
-                  mode === "missing"
-                    ? []
-                    : [
-                        {
-                          image: { dataUrl: chunk.chunk.url, detail: "high" },
-                          artifact: "run-chunk:" + chunkId,
-                          runId,
-                          sessionId:
-                            mode === "foreign-session"
-                              ? "foreign"
-                              : observation.run.sessionId,
-                          candidateId: observation.candidate.id,
-                          sha:
-                            mode === "wrong-sha"
-                              ? "b".repeat(40)
-                              : observation.candidate.sha,
-                          observedAt:
-                            mode === "future-time"
-                              ? new Date(Date.now() + 60000).toISOString()
-                              : chunk.createdAt.toISOString(),
-                        },
-                      ],
-              };
-            };
-            const withImages = createFactoryCheckRecovery(db, store, {
-              invoke: modelInvoke,
-              collectImages: collector,
-            });
-            const count = modelCalls;
-            chosenAction = "retry_check";
-            if (mode === "changed-during-call") {
-              beforeModel = async () => {
-                await db.query("UPDATE run_chunks SET chunk=$2 WHERE id=$1", [
-                  chunkId,
-                  JSON.stringify({
-                    type: "file",
-                    mediaType: "image/png",
-                    url: png.replace("RZk", "RZl"),
-                  }),
-                ]);
-              };
-              try {
-                await assert.rejects(
-                  withImages("owner", input),
-                  (e) => e instanceof FactoryError && e.code === "factoryStale",
-                );
-              } finally {
-                beforeModel = undefined;
-              }
-              assert.deepEqual(await state(snapshot.task.id), snapshot);
-              return;
-            }
-            const outcome = await withImages("owner", input);
-            if (mode === "valid") {
-              assert.ok("task" in outcome);
-              const receipt = outcome.attempts.find(
-                (a) => a.id === outcome.task.attemptId,
-              )!.output.recovery as any;
-              assert.equal(receipt.execution.vision, "image-input-submitted");
-              assert.deepEqual(receipt.execution.imageDigests, [
-                createHash("sha256")
-                  .update(Buffer.from(png.split(",")[1], "base64"))
-                  .digest("hex"),
-              ]);
-              assert.equal(
-                receipt.imageSources[0].artifact,
-                "run-chunk:" + chunkId,
-              );
-              assert.equal(receipt.imageSources[0].sha, sha);
-              assert.equal(receipt.imageSources[0].runId, runId);
-              assert.equal(
-                receipt.sdkToolCallId,
-                undefined,
-                "REST does not fabricate an SDK ID",
-              );
-              const request = networkRequests.at(-1) as any;
-              assert.equal(
-                request.input[0].content.find(
-                  (part: any) => part.type === "input_image",
-                ).image_url,
-                png,
-              );
-              assert.equal(
-                request.input[0].content.find(
-                  (part: any) => part.type === "input_image",
-                ).detail,
-                "high",
-              );
-              assert.equal(modelCalls, count + 1);
-            } else {
-              assert.ok("pending" in outcome);
-              assert.equal(outcome.reason, "visual_evidence_unavailable");
-              assert.equal(modelCalls, count);
-              assert.deepEqual(await state(snapshot.task.id), snapshot);
-            }
-          },
-        );
       await t.test("recovery requires a positive real balance and records actual cost without reserving funds",async()=>{
         const {snapshot}=await failedReview(),binding=factoryBinding(snapshot.task);
         const before=networkRequests.length;
@@ -3396,7 +3272,7 @@ test(
         assert.equal((await usage.balance(billingWorkspaceId)).free,Number(allowance.remaining)-1);
       });
       await modelDatabase!.run(() => exerciseFactoryRecoveryEntry(t, {
-        db, botId: coordinatorBot, failedReview, png, sha, modelInvoke,
+        db, botId: coordinatorBot, failedReview, modelInvoke,
         callCount: () => modelCalls,
         chooseRetry: () => { chosenAction = "retry_check"; },
         latestRequest: () => networkRequests.at(-1),

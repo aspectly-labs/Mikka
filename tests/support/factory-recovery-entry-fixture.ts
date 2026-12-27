@@ -1,8 +1,8 @@
-// Isolated PG suite only. All model transport, image bytes and native actors
-// are fixtures; registered tool/step/runtime/store/decision code is real.
+// The isolated PG suite runs the registered tool, step, runtime, store and decision code.
 import assert from "node:assert/strict";
 import { mock, type TestContext } from "node:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
+import type { DecisionExecution } from "../../lib/coordinator/decide";
 import type { Pool } from "pg";
 import type { FactorySnapshot } from "../../lib/factory/store";
 import type { FactoryCheckRecoveryDependencies } from "../../lib/factory/check-recovery";
@@ -18,9 +18,7 @@ export async function exerciseFactoryRecoveryEntry(
     db: Pool;
     /** The person's Coordinator bot row, which the review's factory task belongs to. */
     botId: string;
-    failedReview: () => Promise<{ snapshot: FactorySnapshot; runId: string }>;
-    png: string;
-    sha: string;
+    failedReview: (options?: { requiresVisual: boolean }) => Promise<{ snapshot: FactorySnapshot; runId: string }>;
     modelInvoke: NonNullable<FactoryCheckRecoveryDependencies["invoke"]>;
     callCount: () => number;
     chooseRetry: () => void;
@@ -105,7 +103,6 @@ export async function exerciseFactoryRecoveryEntry(
       afterAgentTool: async () => {},
     });
     const actual = await import("../../lib/factory/runtime");
-    let collectImages: FactoryCheckRecoveryDependencies["collectImages"];
     stub("../../lib/factory/runtime.ts", {
       ...actual,
       factoryRuntimeForBot: (botId: string | null) => {
@@ -120,7 +117,7 @@ export async function exerciseFactoryRecoveryEntry(
             assert.equal(applicationPool.totalCount - applicationPool.idleCount, 0,
               "registered recovery releases its actual APP client before invoking the model");
             return fixture.modelInvoke(...args);
-          }, collectImages },
+          } },
         );
       },
     });
@@ -150,78 +147,53 @@ export async function exerciseFactoryRecoveryEntry(
       messages: [],
       context: {},
     };
-    for (const mode of ["text", "image", "missing-image"] as const)
-      await t.test(
-        "registered recovery entry -> actual step/runtime/decision: " + mode,
-        async () => {
-          const { snapshot, runId } = await fixture.failedReview(),
-            input = { binding: factoryBinding(snapshot.task) },
-            count = fixture.callCount();
-          fixture.chooseRetry();
-          collectImages = async (tx, observation) => {
-            assert.equal(observation.run.id, runId);
-            if (mode !== "image")
-              return { requiresVisual: mode === "missing-image", images: [] };
-            const {
-              rows: [run],
-            } = await tx.query(
-              'SELECT "finishedAt" FROM agent_runs WHERE id=$1',
-              [runId],
-            );
-            return {
-              requiresVisual: true,
-              images: [
-                {
-                  image: { dataUrl: fixture.png, detail: "high" },
-                  artifact: "synthetic-entry-image:" + runId,
-                  runId,
-                  sessionId: observation.run.sessionId,
-                  candidateId: observation.candidate.id,
-                  sha: fixture.sha,
-                  observedAt: run.finishedAt.toISOString(),
-                },
-              ],
-            };
-          };
-          const result = (await tools.recover_factory_check.execute!(
-            input,
-            call,
-          )) as any;
-          if (mode === "missing-image") {
-            assert.equal(result.pending, true);
-            assert.equal(result.reason, "visual_evidence_unavailable");
-            assert.equal(fixture.callCount(), count);
-            return;
-          }
-          assert.equal(result.task.stage, "review");
-          assert.equal(result.task.status, "pending");
-          assert.equal(result.task.candidateId, snapshot.task.candidateId);
-          const receipt = result.attempts.find(
-            (a: any) => a.id === result.task.attemptId,
-          ).output.recovery;
-          assert.equal(receipt.sdkToolCallId, call.toolCallId);
-          assert.equal(
-            receipt.execution.vision,
-            mode === "image" ? "image-input-submitted" : "no-image-input",
-          );
-          assert.equal(fixture.callCount(), count + 1);
-          const request = fixture.latestRequest() as any;
-          assert.equal(
-            request.input[0].content.filter(
-              (part: any) => part.type === "input_image",
-            ).length,
-            mode === "image" ? 1 : 0,
-          );
-          assert.deepEqual(
-            await tools.recover_factory_check.execute!(input, {
-              ...call,
-              toolCallId: "fixture-replay-context",
-            }),
-            result,
-          );
-          assert.equal(fixture.callCount(), count + 1);
-        },
+    await t.test("registered recovery sends the original text and replays the decision", async () => {
+      const { snapshot, runId } = await fixture.failedReview();
+      const input = { binding: factoryBinding(snapshot.task) };
+      const count = fixture.callCount();
+      fixture.chooseRetry();
+      const result = (await tools.recover_factory_check.execute!(input, call)) as FactorySnapshot;
+      assert.equal(result.task.stage, "review");
+      assert.equal(result.task.status, "pending");
+      assert.equal(result.task.candidateId, snapshot.task.candidateId);
+      const receipt = result.attempts.find(a => a.id === result.task.attemptId)!.output.recovery as {
+        sdkToolCallId: string; execution: DecisionExecution; imageSources: unknown[];
+      };
+      assert.equal(receipt.sdkToolCallId, call.toolCallId);
+      assert.equal(receipt.execution.vision, "no-image-input");
+      assert.deepEqual(receipt.execution.imageDigests, []);
+      assert.deepEqual(receipt.imageSources, []);
+      assert.equal(fixture.callCount(), count + 1);
+      const request = fixture.latestRequest() as { input: { content: { type: string; text: string }[] }[] };
+      assert.equal(receipt.execution.requestDigest, createHash("sha256").update(JSON.stringify(request)).digest("hex"));
+      const parts = request.input[0].content;
+      assert.deepEqual(parts.map(part => part.type), ["input_text"]);
+      const { hostObservation } = JSON.parse(parts[0].text);
+      assert.equal(hostObservation.runId, runId);
+      assert.deepEqual(hostObservation.imageSources, []);
+      assert.deepEqual(
+        await tools.recover_factory_check.execute!(input, { ...call, toolCallId: "fixture-replay-context" }),
+        result,
       );
+      assert.equal(fixture.callCount(), count + 1);
+    });
+    await t.test("registered recovery leaves a required visual judgment pending before reservation", async () => {
+      const { snapshot } = await fixture.failedReview({ requiresVisual: true });
+      const binding = factoryBinding(snapshot.task);
+      const count = fixture.callCount();
+      const previousRequest = fixture.latestRequest();
+      assert.deepEqual(await tools.recover_factory_check.execute!({ binding }, call), {
+        pending: true, reason: "visual_evidence_unavailable", binding,
+      });
+      assert.equal(fixture.callCount(), count);
+      assert.equal(fixture.latestRequest(), previousRequest);
+      const { rows: [task] } = await db.query(
+        `SELECT t.revision,t.status,EXISTS(SELECT 1 FROM factory_events e WHERE e."taskId"=t.id
+          AND e.request->>'kind'='factory_check_recovery_invocation') AS reserved
+          FROM factory_tasks t WHERE t.id=$1`, [snapshot.task.id],
+      );
+      assert.deepEqual(task, { revision: snapshot.task.revision, status: snapshot.task.status, reserved: false });
+    });
     await t.test(
       "registered recovery rejects suspended Workspace membership without model or task effects",
       async () => {
