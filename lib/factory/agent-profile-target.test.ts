@@ -60,7 +60,7 @@ type Connection = { id: string; ownerId: string; provider: 'claude' | 'codex'; m
 type Key = { modelSettings?: import('../enabled-models-policy').ModelSettings; id: string; ownerId: string | null; workspaceId: string | null; provider: 'custom' | 'deepseek'; name: null; baseUrl: string; protocol: 'openai' | 'anthropic'; last4: string; models: string[]; modelsError: string | null; responsesApi: boolean }
 type Call = { kind: string; params: unknown[]; rows: number }
 const quota = (used = .1, age = 0) => ({ vendor: 'codex', source: 'official', status: 'ok', plan: null, observedAt: new Date(Date.now() - age).toISOString(), windows: [{ kind: 'five_hour', used, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] })
-function fixture(settings: { pro?: boolean; defaultEffort?: string; defaultServiceTier?: string } = {}) {
+function fixture(settings: { defaultEffort?: string; defaultServiceTier?: string } = {}) {
   const connection = (ownerId: string): Connection => ({ id: randomUUID(), ownerId, provider: 'codex', models: ['fixed-model', 'other-model'], state: 'connected', paused: false, removed: false, epoch: '1', bindingEpoch: '1', quota: quota() })
   // A key is a person's or a workspace's, never shared (decision 2026-11-27-1740).
   const key = (ownerId: string | null, workspaceId: string | null = null): Key => ({ id: randomUUID(), ownerId, workspaceId, provider: 'deepseek', name: null, baseUrl: 'https://example.invalid', protocol: 'openai', last4: 'fake', models: ['fixed-model', 'other-model'], modelsError: null, responsesApi: true })
@@ -113,7 +113,7 @@ function fixture(settings: { pro?: boolean; defaultEffort?: string; defaultServi
     } else if (sql.includes('WHERE ("ownerId"=$1 OR "workspaceId"=$2::uuid)')) {
       kind = 'usable_keys'; rows = keys.filter(row => (row.ownerId === params[0] || row.workspaceId === params[1]) && (params.length === 2 || row.id === params[2]))
     } else if (sql.includes('FROM bot_model_choices c')) {
-      kind = 'daybreak_choice'; rows = settings.pro && sql.includes('c.pro') ? [{}] : []
+      kind = 'daybreak_choice'; rows = []
     } else assert.fail(`Unrecognized query: ${sql}`)
     calls.push({ kind, params: structuredClone(params), rows: rows.length })
     return { rows, rowCount: rows.length }
@@ -181,8 +181,8 @@ test('dispatch uses only the selected account’s current, exact effort list for
   assert.equal(gatewayReads, before)
 })
 
-test('key speeds override the exact Gateway route, credits read it once, and Pro excludes effort and speed', async () => {
-  const settings = { defaultEffort: 'high', defaultServiceTier: 'fast', pro: true }
+test('key speeds override the exact Gateway route and a model name cannot grant Pro', async () => {
+  const settings = { defaultEffort: 'high', defaultServiceTier: 'fast' }
   const f = fixture(settings)
   const model = 'openai/future', key = f.keys[0]
   const resolve = async (id = model, reads = 1) => {
@@ -191,22 +191,23 @@ test('key speeds override the exact Gateway route, credits read it once, and Pro
       { skipCatalogueRefresh: true, probeQuota: false })
     assert.equal(target.kind, 'cloud')
     assert.equal(gatewayReads - before, reads)
-    return [target.entry.source.kind, target.effort, target.serviceTier, target.pro]
+    assert.equal('pro' in target, false)
+    return [target.entry.source.kind, target.effort, target.serviceTier]
   }
   key.provider = 'custom'
   key.models = [model]
-  assert.deepEqual(await resolve(), ['api_key', 'high', 'fast', undefined])
+  assert.deepEqual(await resolve(), ['api_key', 'high', 'fast'])
   key.modelSettings = { autoEnable: true, models: {}, speedModes: { [model]: [] } }
-  assert.deepEqual(await resolve(), ['api_key', 'high', undefined, undefined])
+  assert.deepEqual(await resolve(), ['api_key', 'high', undefined])
   key.provider = 'deepseek'
   key.modelSettings.speedModes = { [model]: ['fast'] }
-  assert.deepEqual(await resolve(), ['api_key', undefined, 'fast', undefined])
+  assert.deepEqual(await resolve(), ['api_key', undefined, 'fast'])
   key.models = []
-  assert.deepEqual(await resolve(), ['credits', 'high', 'fast', undefined])
-  assert.deepEqual(await resolve('openai/gpt-6-luna'), ['credits', undefined, undefined, true])
+  assert.deepEqual(await resolve(), ['credits', 'high', 'fast'])
+  assert.deepEqual(await resolve('openai/gpt-6-luna'), ['credits', 'high', 'fast'])
   key.models = [model]
   settings.defaultEffort = 'medium'
-  assert.deepEqual(await resolve(model, 0), ['api_key', undefined, 'fast', undefined])
+  assert.deepEqual(await resolve(model, 0), ['api_key', undefined, 'fast'])
 })
 
 test('credits require an enabled, priced Cloud offer or the configured self-hosted alias', async t => {
