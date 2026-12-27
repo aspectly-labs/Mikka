@@ -25,7 +25,7 @@ test('team single-MD review, tenant-bound assignment and withdrawal use the exis
   t.after(async () => {
     await (await import('../builtin-gateway/runtime')).builtinGateway()?.stop()
     await rm(directory, { recursive: true, force: true })
-    await Promise.all([pool.end(), (await import('../db')).pool.end(), (await import('../workspace-db')).workspacePool.end()])
+    await Promise.all([pool.end(), import('../db').then(db => db.pool.end()), import('../workspace-db').then(db => db.workspacePool.end())])
   })
   async function run(userId=member,workspaceId=workspace.id,harness='codex') {
     const botId=await seedBot(pool,workspaceId,userId),issueId=await seedIssue(pool,userId,workspaceId)
