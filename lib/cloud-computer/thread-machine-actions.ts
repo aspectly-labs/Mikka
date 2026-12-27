@@ -25,22 +25,26 @@ import { cancelledBeforeLaunch, standaloneMachineSource, transferStandaloneMachi
 
 export async function requestLifecycleStop(pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: ThreadLifecycleStopCause, claimId: string, now: number): Promise<boolean> {
   const { notifyDeviceWork, runControlChanged } = await import('@/lib/device-gateway-notify')
-  const deviceId = await writeTransaction(pool, async client => {
+  const result = await writeTransaction(pool, async client => {
     const stopped = await stopObservedRun(client, actor, row, cause, claimId, now)
     if (!stopped.rowCount) return null
     await runChanged(client, row.runId)
     await runListChanged(client, row.runId)
     runControlChanged(client, { runIds: [row.runId] })
-    return stopped.rows[0].deviceId as string | null
+    return { deviceId: stopped.rows[0].deviceId as string | null }
   })
-  if (deviceId === null) return false
-  notifyDeviceWork(deviceId)
+  if (!result) return false
+  notifyDeviceWork(result.deviceId)
   return true
 }
 
 /**
- * Ends a stop-requested queued run within the caller's open transaction (caller owns COMMIT).
- * Returns the sandbox ID to kill, if any.
+ * A queued run whose stop was requested while it has a machine binding (stopOwnedRun leaves
+ * those to the machine lifecycle) ends here instead of provisioning. The caller is inside
+ * BEGIN and holds the agent_runs row lock (and owns COMMIT). Same writes as the 'end' action:
+ * run 'stopped', machine 'ended' (sandboxId kept so a failed kill stays retryable; a lease
+ * another worker still holds keeps workerLeaseUntil so that worker cleans up its own sandbox).
+ * Returns the sandbox to kill, if any.
  */
 export async function endStopRequestedRun(client: PoolClient, actor: Actor, runId: string, confirmedKilledSandboxId?: string, retain = false) {
   const m = (await client.query('SELECT "sandboxId","deviceId","workerLeaseId","workerLeaseUntil" FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE', [runId, actor.userId, actor.workspaceId])).rows[0]
@@ -48,6 +52,10 @@ export async function endStopRequestedRun(client: PoolClient, actor: Actor, runI
   const stopped = await client.query(THREAD_MACHINE_SQL.stopQueuedRun, [runId, actor.userId])
   if (stopped.rowCount) { await runListChanged(client, runId); await runChanged(client, runId) }
   if (retain) {
+    // No native process existed for this attempt. Keep the transferred
+    // filesystem and schedule normal parking without forging a daemon exit.
+    // This attempt's unpublished registration credential must not survive it,
+    // while the device itself remains the Thread's retained machine.
     await client.query(`UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL,"lifecycleAt"=now(),
       lifecycle=(lifecycle-'reconcileId'-'reconcileUntil')||'{"stoppedBeforeClaim":true}'::jsonb
       WHERE "runId"=$1`, [runId])
@@ -74,6 +82,8 @@ export async function admitStandaloneStart(
   standalone: boolean, machine: ThreadMachineRecord, startMode: ThreadMachineStartMode,
 ) {
   const runId = run.id
+  // The after-commit wake and recovery may race. Neither may re-bootstrap
+  // the other's already acquired worker, even after it has registered.
   let reconnectAllocation = false
   if (typeof startMode === 'object' && !machine?.deviceId && machine?.sandboxId) {
     const allocation = new PgDialect().sqlToQuery(sql`SELECT 1 FROM ${agentRuns} r
@@ -100,6 +110,8 @@ export async function admitStandaloneStart(
   return reconnectAllocation
 }
 
+// A fresh allocation can fail after recording the sandbox but before binding
+// the dedicated device. The run still points at its coordinator in this window.
 export function unboundAllocation(actor: Actor, runId: string) {
   return sql`m."deviceId" IS NULL AND m."repoId" IS NULL AND m."sandboxId" IS NOT NULL
     AND m."issueId" IS NULL AND m."snapshotId" NOT IN ('pending',${hostedSnapshot})
@@ -118,6 +130,9 @@ type QueuedStopCandidateRun = {
   worktreePath: string | null; questionContinuation: unknown; runtimeBotId: string; issueId: string | null; deviceId: string | null; deviceRepoId: string | null
 }
 
+/** Shared by explicit Stop and a queued wake that observes Stop before any
+ * provider work. A never-claimed continuation may still own its task's native
+ * history, so checking only the current run's status is not enough to kill. */
 export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: Actor, run: QueuedStopCandidateRun, machine: ThreadMachineRecord | undefined) {
   if (run.workspaceId !== actor.workspaceId || run.status !== 'queued' || !run.stopRequestedAt || run.startedAt != null || run.sessionId != null ||
     run.deviceTokenId != null || run.leaseExpiresAt != null || run.worktreePath != null || run.questionContinuation != null) return false
@@ -132,6 +147,9 @@ export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: 
         JOIN thread_machines m ON m."runId"=r.id WHERE r.id=${run.id} AND ${unboundAllocation(actor, run.id)}`)
       return Boolean((await client.query(fresh.sql, fresh.params)).rowCount)
     }
+    // The task-machine migration added a nullable column without backfilling
+    // old machines. A verified never-claimed binding may still be stopped;
+    // this does not assign a Task or authorize a wake, adoption or credential.
     if (!machine.deviceId || !machine.repoId || machine.deviceId !== run.deviceId || machine.repoId !== run.deviceRepoId) return false
     const target = await client.query(`SELECT 1 FROM devices d
       JOIN device_repos repo ON repo."deviceId"=d.id AND repo."userId"=d."ownerId"
@@ -142,10 +160,19 @@ export async function canAcknowledgeQueuedThreadStop(client: PoolClient, actor: 
   return !await hasNativeMachineHistory(client, actor, run.id, run.issueId, machine?.deviceId ?? null, legacyMachine)
 }
 
+/** A rejected first claim may leave no daemon journal or lifecycle to acknowledge
+ * Stop. This host path handles only a bound, never-claimed run without native
+ * continuity. Its frozen Profile and retry lineage are not proof of a claim.
+ * Keep the original queued binding on an uncertain kill, so ordinary Stop can
+ * retry; only a confirmed kill (including provider not-found) commits the end. */
 export async function acknowledgeQueuedThreadStop(
-  pool: Pool, actor: Actor, runId: string,
+  pool: Pool,
+  actor: Actor,
+  runId: string,
   provider: Pick<typeof threadMachineProvider, 'kill' | 'prepareKill'> = threadMachineProvider,
 ): Promise<boolean> {
+  // This read releases its pool client before credential preparation. It is
+  // only a preflight: every authority/native check is repeated under locks.
   const statement = new PgDialect().sqlToQuery(sql`SELECT m."snapshotId",m."operationId",m."sandboxId" FROM ${agentRuns} r
     JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=b."workspaceId"
@@ -173,9 +200,15 @@ export async function acknowledgeQueuedThreadStop(
     if (!run) return false
     const machine = (await client.query(`SELECT * FROM thread_machines
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR UPDATE`, [runId, actor.userId, actor.workspaceId])).rows[0]
+    // A native claim is authoritative even if a stale status says queued.
+    // An adopted machine may retain the same task's native history without
+    // retryOf/continuesRunId. Protect actual history on this task/device; a
+    // frozen Profile or lineage id without a claim is not such history.
     if (!machine?.sandboxId || machine.sandboxId !== candidate.rows[0].sandboxId ||
       machine.operationId !== candidate.rows[0].operationId || !await canAcknowledgeQueuedThreadStop(client, actor, run, machine))
       return false
+    // The persisted stop blocks claims; these same run/machine locks fence
+    // adoption and provisioning. No nested transaction or Run write is used.
     if (machine.snapshotId === hostedSnapshot && sponsored) await releaseOwnedCloudflareTaskMachine(client, actor, runId, machine.operationId)
     else if (machine.snapshotId !== hostedSnapshot && kill) {
       await kill(machine.sandboxId)
@@ -189,6 +222,8 @@ export async function acknowledgeQueuedThreadStop(
   return true
 }
 
+/** Proof that this run's machine was transferred from its parent rather than
+ * freshly allocated for this attempt. r/m are the current run and machine. */
 function transferredStandaloneMachineProof() {
   return sql`m."sandboxId" IS NOT NULL AND m.state IN ('running','paused','error')
     AND m."deviceId"=r."deviceId" AND m."repoId"=r."deviceRepoId"
@@ -201,6 +236,7 @@ function transferredStandaloneMachineProof() {
           OR (${cancelledBeforeLaunch('p')})))`
 }
 
+/** Whether the currently locked standalone run owns a transferred filesystem. */
 export async function isTransferredStandaloneMachine(client: PoolClient, actor: Actor, runId: string) {
   const statement = new PgDialect().sqlToQuery(sql`SELECT 1 FROM ${agentRuns} r
     JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId"
@@ -210,6 +246,8 @@ export async function isTransferredStandaloneMachine(client: PoolClient, actor: 
   return Boolean((await client.query(statement.sql, statement.params)).rowCount)
 }
 
+/** A pending allocation has nothing to kill. A transferred machine already
+ * contains the Thread's previous work, so only the unclaimed attempt ends. */
 async function acknowledgeStandaloneStop(pool: Pool, actor: Actor, runId: string) {
   const ended = await writeTransaction(pool, async client => {
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])

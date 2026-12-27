@@ -68,12 +68,23 @@ export async function finishThreadRegistration(client: Pick<PoolClient, 'query'>
 }
 
 export type ThreadRegistrationPreparation = {
-  runId: string; deviceId: string; repoId: string; ownerId: string; workspaceId: string; repoPath: string
-  baseBranch: string | null | undefined; verifyCommand: string | null | undefined; remoteUrl: string | null | undefined
-  tokenId: string; tokenSha256: string
+  runId: string
+  deviceId: string
+  repoId: string
+  ownerId: string
+  workspaceId: string
+  repoPath: string
+  baseBranch: string | null | undefined
+  verifyCommand: string | null | undefined
+  remoteUrl: string | null | undefined
+  tokenId: string
+  tokenSha256: string
 }
 
-/** Five parameterized DML statements executed in order inside the caller's transaction. */
+/**
+ * Five parameterized DML statements executed in order inside the caller's
+ * transaction while preserving run/machine locks and later fresh rebind.
+ */
 export async function prepareThreadRegistration(client: Pick<PoolClient, 'query'>, p: ThreadRegistrationPreparation): Promise<{ now: Date }> {
   await client.query('INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,$3,\'cloud\',true) ON CONFLICT(id) DO UPDATE SET "removedAt"=NULL', [p.deviceId, p.ownerId, 'Thread computer'])
   await client.query('INSERT INTO device_repos (id,"deviceId","userId","repoPath","baseBranch","verifyCommand","remoteUrl") VALUES ($1,$2,$3,$4,$5,$6,$7) ON CONFLICT(id) DO NOTHING', [p.repoId, p.deviceId, p.ownerId, p.repoPath, p.baseBranch, p.verifyCommand, p.remoteUrl])

@@ -27,7 +27,10 @@ type FrozenEnvironment = {
   variables?: Record<string, string>; secretIds?: string[]
 }
 
-/** Setup tab machine detail for one thread; unavailable provider reads degrade only that section. */
+/** The Setup tab's machine detail for one thread (docs/design/thread-run-right-panel.md):
+ * state, provider specs, the last metrics sample, session uptime and snapshot/setup recipe.
+ * Everything it reports is read, never fabricated: provider calls that find a gone or paused
+ * sandbox degrade that section, not the whole response. */
 export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: string, signal: AbortSignal) {
   const [machineRes, sessionsRes, runRes] = await Promise.all([
     pool.query<MachineRow>(`SELECT m."runId",m."sandboxId",m."snapshotId",m.state,
@@ -49,6 +52,8 @@ export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: s
 
   let sandbox: { state: string; startedAt: string | null; endAt: string | null; cpuCount: number | null; memoryMB: number | null; templateId: string | null } | null = null
   let metrics: { timestamp: string; cpuUsedPct: number; cpuCount: number; memUsed: number; memTotal: number; diskUsed: number; diskTotal: number } | null = null
+  // A Cloudflare-sponsored machine never takes the owner's E2B key: its
+  // provider reads are skipped rather than refused (devin-review).
   const ignoreMissingE2B = async <T>(work: () => Promise<T>): Promise<T | null> => {
     try { return await work() }
     catch (error) {
@@ -77,13 +82,18 @@ export async function readThreadMachineDetail(pool: Pool, actor: Actor, runId: s
       diskUsed: latest.diskUsed, diskTotal: latest.diskTotal,
     }
   }
+
   return {
-    runId, kind: 'cloud' as const, state,
+    runId,
+    kind: 'cloud' as const,
+    state,
     sandboxId: machine.sandboxId ? machine.sandboxId.slice(0, 6) : null,
     templateKind: machine.templateKind,
     createdAt: machine.createdAt ? new Date(machine.createdAt).toISOString() : null,
     lastActiveAt: machine.lastActiveAt ? new Date(machine.lastActiveAt).toISOString() : null,
-    sandbox, metrics, uptimeSeconds,
+    sandbox,
+    metrics,
+    uptimeSeconds,
     runningSince: runningSession ? new Date(runningSession.startedAt).toISOString() : null,
     snapshot: { filesystemSnapshotId: machine.filesystemSnapshotId, snapshotTakenAt: machine.snapshotTakenAt ? new Date(machine.snapshotTakenAt).toISOString() : null, state: machine.snapshotState },
     setup: environment?.setup ? { command: environment.setup.command ?? null, copyFiles: environment.setup.copyFiles ?? [], approved: environment.setup.approved === true } : null,

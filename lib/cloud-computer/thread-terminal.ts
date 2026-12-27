@@ -13,7 +13,12 @@ import { terminalGrant } from '@/lib/coding-workspace/terminal/wire'
 import { HEADERS, origin, body, failure, relayTerminal } from '@/lib/coding-workspace/terminal/http'
 import { hostedSnapshot } from './sponsored-task'
 
+/** #2940: an owner's terminal on the thread's own machine. Unlike a task-review
+ * terminal it runs beside the executor — the ticket carries control:'thread',
+ * which the gateway honours by skipping the daemon lock + idle receipt (that
+ * fence exists for review provenance, not for the owner's own box). */
 type ThreadTerminalScope = TaskReviewAuthority & { threadTerminal: true }
+
 type MachineRow = {
   issueId: string; worktreePath: string | null; runStatus: string; startedAt: Date | null
   pauseReason: string | null; leaseExpiresAt: Date | null; deviceTokenId: string | null
@@ -24,7 +29,8 @@ type MachineRow = {
 async function authenticated(request: Request): Promise<{ session: ApiSession; workspaceId: string }> {
   const session = await getApiSession({ headers: request.headers })
   if (!session?.user?.id) throw new ReviewAuthorityError('review_auth_required')
-  const workspaceId = (await loadWorkspaceContext(undefined, session.user)).workspace.id
+  const context = await loadWorkspaceContext(undefined, session.user)
+  const workspaceId = context.workspace.id
   if (!apiWorkspaceAllowed(session, workspaceId)) throw new ReviewAuthorityError('review_scope_denied')
   return { session, workspaceId }
 }
@@ -42,7 +48,10 @@ async function loadScope(client: PoolClient, session: ApiSession, workspaceId: s
     [runId, session.user.id, workspaceId])
   if (!row) throw new ReviewAuthorityError('review_not_found')
   if (row.runStatus === 'stopped' || row.runStatus === 'cancelled') throw new ReviewAuthorityError('review_machine_gone')
+  // Never wake billable compute: a thread terminal only attaches to a running machine.
   if (row.state !== 'running') throw new TerminalError('terminal_unavailable', { detail: 'machine_state' })
+  // A Cloudflare-sponsored machine never takes the owner's E2B key; its terminal
+  // rides the sponsored review path instead.
   if (row.snapshotId === hostedSnapshot) throw new TerminalError('terminal_unsupported', { detail: 'sponsored' })
   if (!row.sandboxId || !row.deviceId || !row.repoId || !row.worktreePath || !row.deviceTokenId)
     throw new TerminalError('terminal_unsupported', { detail: 'binding' })
@@ -89,7 +98,8 @@ export function threadTerminalHandlers(deps: Dependencies) {
     let opened: { scope: ThreadTerminalScope; lease: { id: string; expiresAt: string } } | undefined
     try {
       origin(request, true)
-      const name = nameOf(request), initial = await deps.authority(request, runId)
+      const name = nameOf(request)
+      const initial = await deps.authority(request, runId)
       opened = await deps.authorized(request, runId, async (scope, client) => ({ scope,
         lease: await deps.begin(scope, { kind: 'terminal', name }, client) }), expectOf(initial))
       const prepared = await deps.prepare(opened.scope, request.signal, opened.lease)
@@ -99,7 +109,8 @@ export function threadTerminalHandlers(deps: Dependencies) {
         return { scope, lease, ticket: deps.grant(prepared, scope, lease, 'stream') }
       }, expectOf(initial))
       const abort = new AbortController()
-      const upstream = await deps.request(prepared, 'stream', admitted.ticket, '', AbortSignal.any([request.signal, abort.signal]))
+      const signal = AbortSignal.any([request.signal, abort.signal])
+      const upstream = await deps.request(prepared, 'stream', admitted.ticket, '', signal)
       const events = relayTerminal(upstream, () => deps.close(admitted.scope, { kind: 'terminal', id: admitted.lease.id, name }), abort)
       return new Response(events, { headers: { ...HEADERS, 'Content-Type': 'text/event-stream; charset=utf-8',
         'X-Accel-Buffering': 'no', 'X-Terminal-Session-Id': admitted.lease.id } })
@@ -115,14 +126,17 @@ export function threadTerminalHandlers(deps: Dependencies) {
   const control = (request: Request, runId: string, operation: 'input' | 'resize') => route(async () => {
     origin(request)
     const { value, requestId } = await body(request, operation)
-    const scope = await deps.authority(request, runId), name = nameOf(request)
-    const prepared = await deps.existing(scope, request.signal), payload = JSON.stringify(value)
+    const scope = await deps.authority(request, runId)
+    const name = nameOf(request)
+    const prepared = await deps.existing(scope, request.signal)
+    const payload = JSON.stringify(value)
     const admitted = await deps.authorized(request, runId, async (current, client) => {
       const lease = await deps.read(current, { kind: 'terminal', name }, client)
       if (!lease) throw new TerminalError('terminal_ended')
       return { scope: current, lease, ticket: deps.grant(prepared, current, lease, operation, payload) }
     }, expectOf(scope))
-    await (await deps.request(prepared, operation, admitted.ticket, payload, request.signal)).body?.cancel()
+    const response = await deps.request(prepared, operation, admitted.ticket, payload, request.signal)
+    await response.body?.cancel()
     return new Response(null, { status: 204, headers: { ...HEADERS, ...(requestId ? { 'X-Terminal-Request-Id': requestId } : {}) } })
   })
 
@@ -130,7 +144,8 @@ export function threadTerminalHandlers(deps: Dependencies) {
     stream,
     list: (request: Request, runId: string) => route(async () => {
       origin(request)
-      return Response.json({ terminals: await deps.list(await deps.authority(request, runId)) }, { headers: HEADERS })
+      const scope = await deps.authority(request, runId)
+      return Response.json({ terminals: await deps.list(scope) }, { headers: HEADERS })
     }),
     input: (request: Request, runId: string) => control(request, runId, 'input'),
     resize: (request: Request, runId: string) => control(request, runId, 'resize'),
@@ -139,8 +154,10 @@ export function threadTerminalHandlers(deps: Dependencies) {
       const name = nameOf(request)
       const current = await deps.authorized(request, runId, async (scope, client) => ({ scope,
         lease: await deps.read(scope, { kind: 'terminal', name }, client) }))
-      if (current.lease && (await deps.revoke(current.scope, { kind: 'terminal', id: current.lease.id })).pending)
-        throw new TerminalError('terminal_unavailable', { detail: 'runtime' })
+      if (current.lease) {
+        const result = await deps.revoke(current.scope, { kind: 'terminal', id: current.lease.id })
+        if (result.pending) throw new TerminalError('terminal_unavailable', { detail: 'runtime' })
+      }
       return new Response(null, { status: 204, headers: HEADERS })
     }),
   }

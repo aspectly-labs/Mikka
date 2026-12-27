@@ -189,6 +189,7 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
     return { runId, state: 'running' }
   }
   try {
+    // Machine time is paid from Mikka 额度 before the machine opens (decision 2026-11-15-1900).
     const chunk = { provider: 'cloudflare' as const, ownerId: actor.userId, workspaceId: actor.workspaceId, runId, operationId: handoff.operationId, index: 0, size: handoff.size }
     if (!(handoff.metered ? await holdCloudflareCompute(pool, chunk) : await fundMachineChunk(chunk)))
       throw new PaidResourceError('points_exhausted')
@@ -217,8 +218,12 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
       } finally { registered.release() }
       await runChanged(pool, runId)
       return { runId, state: 'running' }
-    } finally { void cancelQuietly(archive?.stream) }
+    } finally {
+      void cancelQuietly(archive?.stream)
+    }
   } catch (error) {
+    // Revoke before any external release. A lost response leaves the same
+    // operation eligible for its durable DO alarm and existing recovery timer.
     const warnCleanup = (label: string) => (cleanupError: unknown) => {
       console.warn(`[sponsored-lifecycle] failed to ${label}`, { runId, causes: causeFields(cleanupError) })
     }

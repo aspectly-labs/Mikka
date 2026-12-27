@@ -107,8 +107,14 @@ export class SubagentStore {
       throw error
     }
   }
-  async update(actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds?: Subagent['needs'], options?: { expectedActionId?: string; ignoreMissing?: false }): Promise<Subagent>
-  async update(actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds: Subagent['needs'], options: { expectedActionId?: string; ignoreMissing: true }): Promise<Subagent | undefined>
+  async update(
+    actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds?: Subagent['needs'],
+    options?: { expectedActionId?: string; ignoreMissing?: false },
+  ): Promise<Subagent>
+  async update(
+    actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds: Subagent['needs'],
+    options: { expectedActionId?: string; ignoreMissing: true },
+  ): Promise<Subagent | undefined>
   async update(
     actor: Actor, botId: string, id: string, status: Subagent['status'], rawStep: string, rawNeeds: Subagent['needs'] = null,
     options?: { expectedActionId?: string; ignoreMissing?: boolean },
@@ -126,7 +132,7 @@ export class SubagentStore {
       return row
     })
     if (changed) notifySubagentEvents({ ownerId: actor.userId, workspaceId: actor.workspaceId })
-    if (isTerminalSubagent(status)) await this.cleanup(actor, botId, id)
+    if (changed && isTerminalSubagent(status)) await this.cleanup(actor, botId, id)
     return changed ?? (options?.ignoreMissing ? undefined : await this.get(actor, botId, id))
   }
   private async sandboxId(actor: Actor): Promise<string | undefined> {
@@ -159,8 +165,9 @@ export class SubagentStore {
       if (stopped) { notifySubagentEvents({ ownerId: actor.userId, workspaceId: actor.workspaceId }); return stopped }
     }
     const machine = await this.machine(actor, botId, id)
+    // Cleanup first; failures remain retryable and must not claim a stop succeeded.
     await runtimeRequest(machine.sandboxId, machine.row, '/stop', {})
-    return (await this.update(actor, botId, id, 'stopped', 'stopped'))!
+    return this.update(actor, botId, id, 'stopped', 'stopped')
   }
   async action(actor: Actor, botId: string, id: string, action: Record<string, unknown>) {
     const { row, sandboxId } = await this.machine(actor, botId, id)

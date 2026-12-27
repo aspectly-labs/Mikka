@@ -52,6 +52,7 @@ export async function selectTaskProvider(
 }
 
 const cloudflareSizes = Object.keys(MACHINE_SIZES) as MachineSize[]
+
 const hardwareLimit = z.strictObject({ vcpu: z.number().positive(), ramGib: z.number().positive() })
 const hardwareLimitsByPlan = z.strictObject({
   free: hardwareLimit.nullable().optional(),
@@ -59,7 +60,14 @@ const hardwareLimitsByPlan = z.strictObject({
   enterprise: hardwareLimit.nullable().optional(),
 })
 
-/** Default Mikka Cloud task-machine limits by plan (#3330); overridden by MIKKA_TASK_MACHINE_PLAN_LIMITS. */
+/**
+ * Default Mikka Cloud task-machine limits by workspace plan (#3330):
+ * - Free ($0): cloud machines unavailable (`null`); paid plan required.
+ * - Pro ($20/mo): up to Large (4 vCPU / 16 GiB — Small, Medium, Large),
+ *   matching Capy's $20 tier geometry while billing at E2B list price.
+ * - Enterprise: up to Ultra (8 vCPU / 32 GiB).
+ * Operators may override per-plan limits via `MIKKA_TASK_MACHINE_PLAN_LIMITS`.
+ */
 export const DEFAULT_CLOUD_TASK_MACHINE_PLAN_LIMITS: Readonly<Record<Plan, MachineGeometry | null>> = {
   free: null,
   pro: { vcpu: 4, ramGib: 16 },
@@ -80,6 +88,9 @@ export function configuredTaskMachinePlanLimits(
   return isCloudEdition(env) ? DEFAULT_CLOUD_TASK_MACHINE_PLAN_LIMITS : null
 }
 
+/** Borrow the current Workspace lease to resolve the effective cloud-machine plan ceiling.
+ * Returns `null` when the plan disallows cloud machines, a geometry cap when limited,
+ * or `undefined` when uncapped (community/self-hosted without explicit operator limits). */
 export async function taskMachinePlanLimit(workspaceId: string): Promise<MachineGeometry | null | undefined> {
   const limitsByPlan = configuredTaskMachinePlanLimits()
   if (!limitsByPlan) return undefined

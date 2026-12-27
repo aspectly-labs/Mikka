@@ -103,7 +103,9 @@ export async function lockPolicyAndQuestions(st: ProvisionContext, opts: { recov
     await lockQuestionRuntimeUpgrade(st.client, st.actor, st.runId, opts.upgradeQuestionId, st.questionRuntimeUpgrade)
 }
 
-/** Display :1 and its driver lease, published under the workspace policy lock. */
+/** Display :1 and its driver lease, published under the workspace policy lock so a
+ * concurrent policy change (ComputerStore.setPolicy) cannot be overwritten with an older version.
+ * No person can watch or take over a thread desktop (decision 1050): the lease is never controlled. */
 export async function startThreadDesktop(pool: Pool, actor: Actor, runId: string, leaseId: string, sandbox: Sandbox, runtime: typeof threadDesktop, budget?: RuntimeBudget) {
   await runtime.startDesktop(sandbox, 1, true, budget)
   await writeTransaction(pool, async client => {

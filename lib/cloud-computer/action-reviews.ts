@@ -21,13 +21,21 @@ async function sweepBrowserMutations(q: Pick<Pool, 'query'>, userId: string) {
   await q.query(`UPDATE pending_actions SET ${SCRUB} WHERE "userId"=$1 AND action='browser_operation' AND input ? 'mutation' AND status IN ('done','declined','failed')`, [userId])
 }
 
+/** The operation a workflow judged within_task, bound to the subagent row's
+ * activeActionId. The row is the durable replay handle: a retry after a lost
+ * response replays the same actionId and the gateway receipt dedupes it —
+ * never a second click. There is no pending_actions record, digest or policy
+ * revision; deny is re-read from the workspace policy at execution. */
 export type BrowserActionInput = {
   actionId: string; workspaceId: string; botId: string; subagentId: string; epoch: number
   loaderId: string; origin: string; observationId: string; effect: BrowserEffect
   mutation: BrowserMutation; summary: string
 }
 
-/** Decisions judgment (within_task) is the only gate before the action; deny still blocks. */
+/** Only the workflow holding the real visual-model/Decisions response calls
+ * this adapter. Neither HTTP input nor model output provides authorization.
+ * The Decisions judgment (within_task) is the only gate before the action;
+ * there is no human approval step (Alex, 2026-10-30). Deny still blocks. */
 export async function browserAction(pool: Pool, actor: Actor, botId: string, id: string, mutation: BrowserMutation, rawSummary: string, observation: VisualObservation, judgment: Judgment) {
   if (judgment.scope !== 'within_task' || judgment.execution.vision !== 'image-input-submitted' || judgment.execution.imageDigests[0] !== observationMetadata(observation).imageDigest)
     throw new ComputerError(409, 'Browser judgment unavailable')
@@ -48,7 +56,10 @@ export async function browserAction(pool: Pool, actor: Actor, botId: string, id:
   return { state: 'running' as const, actionId: input.actionId }
 }
 
-/** Executes the stored operation; gateway receipt dedupes replayed actionIds. */
+/** Executes the stored operation. Live scope/policy is re-read under the same
+ * locks the writers take, the epoch and the bound action id must still match,
+ * and the sandbox gateway's durable receipt makes a replayed actionId return
+ * the old result instead of executing again. */
 export async function executeBrowserAction(pool: Pool, actor: Actor, input: BrowserActionInput): Promise<{ data: Record<string, unknown> } | { error: string }> {
   let bound = false, invoking = false
   try {
@@ -72,7 +83,16 @@ export async function executeBrowserAction(pool: Pool, actor: Actor, input: Brow
     const stale = message === 'observation_stale' || message === 'browserActionExpired'
     if (bound) {
       if (stale) await pool.query(`UPDATE bot_subagents SET "activeActionId"=NULL,status='running',needs=NULL,step='Page or authorization changed; observing again' WHERE id=$1 AND "ownerId"=$2 AND "activeActionId"=$3 AND status IN ('running','needs_you')`, [input.subagentId, actor.userId, input.actionId])
-      else if (invoking) await new SubagentStore(pool).update(actor, input.botId, input.subagentId, 'needs_you', 'Action outcome unknown; do not repeat blindly', null, { expectedActionId: input.actionId, ignoreMissing: true })
+      else if (invoking) {
+        await new SubagentStore(pool)
+          .update(actor, input.botId, input.subagentId, 'needs_you', 'Action outcome unknown; do not repeat blindly', null, { expectedActionId: input.actionId, ignoreMissing: true })
+          .catch(recoveryError => {
+            console.warn('[action-reviews] failed to mark subagent needs_you after unknown action outcome', {
+              subagentId: input.subagentId,
+              name: recoveryError instanceof Error ? recoveryError.name : typeof recoveryError,
+            })
+          })
+      }
     }
     return { error: stale ? 'browserActionExpired' : 'browserActionOutcomeUnknown' }
   } finally {

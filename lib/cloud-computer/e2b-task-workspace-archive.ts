@@ -26,7 +26,9 @@ const cleanupSandbox = (sandbox: Pick<Sandbox, 'commands'>, command: string, use
 export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, receipt: z.infer<typeof receiptSchema>, mask: Masker) {
   const reader = source.getReader()
   const validation = new PassThrough()
-  let verifyError: unknown, verifyFailed = false, rejectPending: ((error: unknown) => void) | undefined
+  let verifyError: unknown
+  let verifyFailed = false
+  let rejectPending: ((error: unknown) => void) | undefined
   const checked = verifyTaskArchive(validation, mask).then(
     () => undefined,
     error => { verifyFailed = true; verifyError = error; rejectPending?.(error) },
@@ -42,7 +44,10 @@ export function checkedWorkspaceStream(source: ReadableStream<Uint8Array>, recei
       })
   const digest = createHash('sha256')
   let size = 0
-  const abort = async () => { validation.destroy(); await cancelQuietly(reader) }
+  const abort = async () => {
+    validation.destroy()
+    await cancelQuietly(reader)
+  }
   return new ReadableStream<Uint8Array>({
     async pull(controller) {
       try {

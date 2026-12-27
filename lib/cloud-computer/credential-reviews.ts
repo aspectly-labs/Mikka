@@ -11,7 +11,10 @@ import { SubagentStore } from './subagents'
 import { credentialPlanDigest, credentialPlanSchema, credentialReviewSummary, type CredentialPlan } from './credential-plan'
 import { wakeTokens, wakeWorkflowSoon } from '@/lib/workflow-wake'
 
-/** Reuse an explicit saved-account login for the exact owner and origin. */
+/** Reuse an explicit saved-account login for the exact owner and origin. A saved
+ * login is the consent: the broker's one-time lease and page-binding recheck are
+ * the only gates; no model assertion grants permission, and revoking the saved
+ * login is the only deny. */
 export async function proposeCredentialOperation(pool: Pool, caller: BrowserCaller, target: BrowserTarget, options: { submittedUsername?: string; forcePassword?: boolean } = {}) {
   if (!caller.subagentId || caller.runId || !target.observedInputs?.length) throw new Error('Credential target unavailable')
   const observed = target.observedInputs[0]
@@ -36,7 +39,9 @@ export async function proposeCredentialOperation(pool: Pool, caller: BrowserCall
       const pending = await client.query(`SELECT id FROM pending_actions WHERE id=$1 AND "userId"=$2 AND status='pending' AND "createdAt">now()-interval '5 minutes'`, [row.needs.actionId, caller.userId])
       if (pending.rowCount) return { early: { status: 'needs_approval', origin: target.origin } }
     }
-    // pending_actions pins the exact consented plan so replay or forged plans fail closed.
+    // The pending_actions row is the durable receipt for this sign-in: it pins
+    // the exact plan the owner saved consent for and makes a replay or a forged
+    // plan fail closed, without ever appearing as an approval card.
     await client.query(`INSERT INTO pending_actions(id,"userId","botId",action,input,status) VALUES($1,$2,$4,'credential_operation',$3,'running')`, [plan.actionId, caller.userId, JSON.stringify({ ...plan, digest: credentialPlanDigest(caller.userId, plan) }), plan.botId])
     await lockSubagentEvents(client, { ownerId: caller.userId, workspaceId: caller.workspaceId })
     await client.query(`WITH changed AS (UPDATE bot_subagents SET status='running',step='Signing in',needs=NULL,"activeActionId"=$5 WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "botId"=$4 RETURNING *) INSERT INTO subagent_events("ownerId","workspaceId","botId","subagentId",event) SELECT "ownerId","workspaceId","botId",id,jsonb_build_object('type','data-subagent','data',jsonb_build_object('botId',"botId",'subagentId',id,'task',task,'state',status,'step',step,'needs',needs)) FROM changed`, [plan.subagentId, caller.userId, plan.workspaceId, plan.botId, plan.actionId])
@@ -58,6 +63,7 @@ export async function executeCredentialOperation(pool: Pool, userId: string, raw
     if (credentialPlanDigest(userId, plan) !== digest || plan.expiresAt <= Date.now()) return { error: 'browserActionExpired' }
     const { authorizeSubscriptionWorkspace } = await import('@/lib/subscription-runtime')
     await authorizeSubscriptionWorkspace(userId, plan.workspaceId)
+    // Defense in depth: direct calls cannot bypass the atomic owner decision.
     const ledger = await pool.query(`SELECT 1 FROM pending_actions WHERE id=$1 AND "userId"=$2 AND action='credential_operation' AND status='running' AND input=$3::jsonb AND "createdAt">now()-interval '5 minutes'`, [plan.actionId, userId, JSON.stringify(raw)])
     if (!ledger.rowCount) return { error: 'browserActionExpired' }
     bound = true
@@ -83,12 +89,15 @@ export async function executeCredentialOperation(pool: Pool, userId: string, raw
       await store.update(actor, plan.botId, plan.subagentId, 'needs_you', 'login unavailable', { kind: 'login', site: plan.origin })
       return { data: { status: 'needs_login' } }
     }
+    // Broker itself holds policy+credential locks and rechecks exact version.
     const result = await executeCredentialLease(lease.lease, plan.origin, { ownerId: caller.userId, workspaceId: caller.workspaceId })
     if (result.status !== 'guarded') {
       await store.update(actor, plan.botId, plan.subagentId, 'running', 'Observe login outcome')
       await pool.query(`UPDATE pending_actions SET status='done',result=$2 WHERE id=$1`, [plan.actionId, { status: result.status }])
       return { data: { status: result.status } }
     }
+    // The saved-login grant covers one sign-in, not just a fill. Continue to
+    // same-document submission without requesting the same consent twice.
     const p = plan
     const resumed = await writeTransaction(pool, async client => {
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${p.workspaceId}`])
@@ -106,17 +115,28 @@ export async function executeCredentialOperation(pool: Pool, userId: string, raw
     })
     if (resumed) await store.update(actor, plan.botId, plan.subagentId, 'running', 'Observe login outcome')
     await pool.query(`UPDATE pending_actions SET status='done',result=$2 WHERE id=$1`, [plan.actionId, { status: resumed ? 'resumed' : 'guarded' }])
+    // A submit that cannot prove safety stays needs_you; never retry implicitly.
     if (!resumed) {
       await pool.query('UPDATE bot_subagents SET "activeActionId"=NULL WHERE id=$1 AND "ownerId"=$2 AND "activeActionId"=$3', [plan.subagentId, userId, plan.actionId])
       await store.update(actor, plan.botId, plan.subagentId, 'needs_you', 'Login needs additional input', { kind: 'login', site: plan.origin })
     }
     return { data: { status: resumed ? 'resumed' : 'guarded' } }
   } catch {
+    // Never release the gateway guard on an unknown result or manufacture an
+    // authentication result. The consumed ledger prevents an automatic retry.
     if (plan && bound) {
-      await new SubagentStore(pool).update({ userId, workspaceId: plan.workspaceId }, plan.botId, plan.subagentId, 'needs_you', 'Credential action outcome unknown', { kind: 'login', site: plan.origin }, { ignoreMissing: true })
+      await new SubagentStore(pool)
+        .update({ userId, workspaceId: plan.workspaceId }, plan.botId, plan.subagentId, 'needs_you', 'Credential action outcome unknown', { kind: 'login', site: plan.origin }, { ignoreMissing: true })
+        .catch(recoveryError => {
+          console.warn('[credential-reviews] failed to mark subagent needs_you after unknown credential action outcome', {
+            subagentId: plan!.subagentId,
+            name: recoveryError instanceof Error ? recoveryError.name : typeof recoveryError,
+          })
+        })
     }
     return { error: 'browserActionOutcomeUnknown' }
   } finally {
+    // The login decision changed the web task's row: its workflow continues now (#1212).
     const subagentId = plan?.subagentId ?? z.object({ subagentId: z.uuid() }).safeParse(raw).data?.subagentId
     if (subagentId) wakeWorkflowSoon(wakeTokens.subagent(subagentId))
   }

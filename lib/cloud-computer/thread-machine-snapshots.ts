@@ -12,7 +12,11 @@ import { threadLifecycleProvider, threadSnapshotName, threadSnapshotsEnabled } f
 import type { Actor } from './subagents'
 import { isE2bSnapshotUnusable, type ThreadMachineRecord } from './machine-types'
 import {
-  COMPUTE_SECONDS_SQL, isUnclaimedQueuedRun, THREAD_MACHINE_SQL, threadMachineArchiveProvider, type threadMachineProvider,
+  COMPUTE_SECONDS_SQL,
+  isUnclaimedQueuedRun,
+  THREAD_MACHINE_SQL,
+  threadMachineArchiveProvider,
+  type threadMachineProvider,
 } from './thread-machines'
 
 export type ThreadSnapshotRow = {
@@ -36,6 +40,11 @@ async function deleteAndClearSnapshot(query: Pick<PoolClient, 'query'>, ownerId:
     WHERE "runId"=$1 AND "filesystemSnapshotId"=$2`, [runId, snapshotId])
 }
 
+/**
+ * Forgets a thread's lost sandbox so a new one is created for the same thread
+ * (orchestration.md § 4): a new operation ID, the running interval closed.
+ * With a lease, only that lease's row is reset.
+ */
 export async function replaceGoneSandbox(query: Pick<Pool, 'query'>, runId: string, template: string, leaseId?: string) {
   const replaced = (await query.query<ThreadMachineRecord>(`UPDATE thread_machines SET "sandboxId"=NULL,"operationId"=$2,"snapshotId"=$4,"templateKind"=$5,state='starting',"restoreStartedAt"=NULL,
       "environmentSnapshotId"=NULL,
@@ -46,7 +55,10 @@ export async function replaceGoneSandbox(query: Pick<Pool, 'query'>, runId: stri
   return replaced
 }
 
-async function releaseSupersededThreadSnapshots(client: Pick<PoolClient, 'query'>, actor: Actor, issueId: string | null, runId: string, keepSnapshotId: string) {
+/** Delete snapshots this run superseded. A failure keeps the old reference so
+ * account cleanup can retry it; a not-found result is already gone. */
+async function releaseSupersededThreadSnapshots(client: Pick<PoolClient, 'query'>, actor: Actor, issueId: string | null,
+  runId: string, keepSnapshotId: string) {
   if (!issueId) return
   const { rows } = await client.query<{ runId: string; filesystemSnapshotId: string }>(`SELECT "runId","filesystemSnapshotId" FROM thread_machines
     WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "issueId"=$3 AND "runId"<>$4
@@ -54,6 +66,7 @@ async function releaseSupersededThreadSnapshots(client: Pick<PoolClient, 'query'
   for (const row of rows) await deleteAndClearSnapshot(client, actor.userId, row.runId, row.filesystemSnapshotId, true)
 }
 
+/** Adopt one exact per-run image and supersede older task images. */
 async function adoptThreadSnapshot(client: Pick<PoolClient, 'query'>, actor: Actor, runId: string, machine: ThreadSnapshotRow, snapshotId: string) {
   const updated = await client.query(`UPDATE thread_machines SET "filesystemSnapshotId"=$3,"snapshotTakenAt"=now(),"snapshotState"='ready'
     WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$4 AND "snapshotState" IN ('none','creating') AND state<>'ended'
@@ -83,11 +96,19 @@ async function reconcileSnapshotByName(
   return 'missing'
 }
 
+/** A snapshot whose create response was lost may exist under this run's exact
+ * name. One match is adopted, zero or several are a recorded failure; a failed
+ * listing leaves `creating` so a later pass reconciles instead of taking a
+ * second snapshot. DB state, never provider metadata, remains the source. */
 export async function reconcileCreatingSnapshot(client: Pick<PoolClient, 'query'>, actor: Actor, runId: string, machine: ThreadSnapshotRow) {
   const outcome = await reconcileSnapshotByName(client, actor, runId, machine, true)
   return outcome === 'adopted' || outcome === 'failed'
 }
 
+/** Retirement is the end of the task's VM and its snapshots. A snapshot still
+ * referenced by another row of the same task is kept for that row; otherwise
+ * an acknowledged delete clears this row. A failed delete keeps the reference
+ * so account cleanup can retry it. */
 export async function releaseEndedThreadSnapshot(pool: Pool, actor: Actor, runId: string, snapshotId: string) {
   const shared = await pool.query(`SELECT 1 FROM thread_machines
     WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "filesystemSnapshotId"=$3 AND "runId"<>$4 LIMIT 1`,
@@ -98,16 +119,23 @@ export async function releaseEndedThreadSnapshot(pool: Pool, actor: Actor, runId
   [runId, actor.userId, actor.workspaceId, snapshotId])
 }
 
-/** Snapshot the task filesystem after native exit and credential scrub. Failures never block pause. */
+/** Snapshot the task's filesystem only after its native process exited and the
+ * credential paths are removed. A failure never fails the pause: the next run
+ * takes a new snapshot. `creating` is persisted before provider I/O so a lost
+ * ACK is reconciled, not repeated. */
 export async function takeThreadSnapshot(client: PoolClient, actor: Actor, runId: string, machine: ThreadSnapshotRow) {
   if (machine.snapshotState === 'creating') { await reconcileSnapshotByName(client, actor, runId, machine, true); return }
   if (machine.snapshotState !== 'none' && machine.snapshotState !== 'failed') return
+  // A park transaction can roll back after the provider created the image
+  // (a pause failure). The exact per-run name recovers that image instead of
+  // taking a second one. A failed listing proceeds; storage cannot block pause.
   if (machine.snapshotState === 'none') {
     const existing = await reconcileSnapshotByName(client, actor, runId, machine, false)
     if (existing === 'adopted' || existing === 'failed') return
   }
   try {
-    // Connecting would resume a provider-paused VM; leave the snapshot to the next run.
+    // Connecting would resume a provider-paused VM. Leave the snapshot to the
+    // next run, which resumes it and parks again.
     const observed = await threadLifecycleProvider.info(machine.sandboxId, actor.userId)
     if (observed.state !== 'running') return
     const sandbox = await threadMachineArchiveProvider.connectRunning(actor.userId, machine.sandboxId, client)
@@ -118,7 +146,8 @@ export async function takeThreadSnapshot(client: PoolClient, actor: Actor, runId
     await markThreadSnapshotFailed(client, runId, machine)
     return
   }
-  const operationId = randomUUID(), staleSnapshotId = machine.filesystemSnapshotId
+  const operationId = randomUUID()
+  const staleSnapshotId = machine.filesystemSnapshotId
   const intent = await client.query(`UPDATE thread_machines SET "snapshotOperationId"=$3,"snapshotState"='creating'
     WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$4 AND "snapshotState" IN ('none','failed') AND state<>'ended' RETURNING "runId"`,
   [runId, machine.epoch, operationId, machine.sandboxId])
@@ -129,7 +158,10 @@ export async function takeThreadSnapshot(client: PoolClient, actor: Actor, runId
       WHERE "runId"=$1 AND epoch=$2 AND "sandboxId"=$4 AND "snapshotOperationId"=$5 AND state<>'ended' RETURNING "runId"`,
     [runId, machine.epoch, created.snapshotId, machine.sandboxId, operationId])
     if (updated.rowCount) {
-      if (staleSnapshotId && staleSnapshotId !== created.snapshotId) await tryDeleteSnapshot(actor.userId, staleSnapshotId)
+      // A stale image from before a restore is replaced by this newer one.
+      if (staleSnapshotId && staleSnapshotId !== created.snapshotId) {
+        await tryDeleteSnapshot(actor.userId, staleSnapshotId)
+      }
       await releaseSupersededThreadSnapshots(client, actor, machine.issueId, runId, created.snapshotId)
     }
   } catch {
@@ -137,6 +169,9 @@ export async function takeThreadSnapshot(client: PoolClient, actor: Actor, runId
   }
 }
 
+/** Record an unusable snapshot and delete it best-effort, then let the caller
+ * rebuild from the official template. The row keeps `unavailable` so no later
+ * wake retries a snapshot E2B already rejected. */
 async function releaseUnusableSnapshot(pool: Pool, actor: Actor, runId: string, epoch: number, operationId: string) {
   const row = (await pool.query<{ filesystemSnapshotId: string | null }>(`UPDATE thread_machines SET "snapshotState"='unavailable',"restoreStartedAt"=NULL
     WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND epoch=$4 AND "operationId"=$5 AND state='restore'
@@ -144,10 +179,17 @@ async function releaseUnusableSnapshot(pool: Pool, actor: Actor, runId: string, 
   if (row?.filesystemSnapshotId) await deleteAndClearSnapshot(pool, actor.userId, runId, row.filesystemSnapshotId)
 }
 
-/** Transition into `restore` under epoch/operation/task/repo/template fence; never crosses tasks. */
+/** One transition into `restore`: epoch + operation fence, the same task,
+ * owner, workspace, repository and template kind, and a queued unstopped run.
+ * Returns null when any guard no longer holds; the caller may then fall back
+ * to the official template. A snapshot never crosses tasks. */
 export async function restoreThreadMachineFromSnapshot(
-  pool: Pool, actor: Actor, runId: string, leaseId: string,
-  expected: { sandboxId: string | null; kind?: string | null }, template: string,
+  pool: Pool,
+  actor: Actor,
+  runId: string,
+  leaseId: string,
+  expected: { sandboxId: string | null; kind?: string | null },
+  template: string,
   provider: Pick<typeof threadMachineProvider, 'create'>,
 ) {
   const transition = await writeTransaction(pool, async client => {
@@ -175,8 +217,11 @@ export async function restoreThreadMachineFromSnapshot(
   if (!transition) return null
   const metadata = { application: 'mikka-thread', workspaceId: actor.workspaceId, runId, operationId: transition.operationId }
   try {
-    return { sandbox: await threadLifecycleProvider.createFromSnapshot(transition.filesystemSnapshotId, transition.operationId, metadata, actor.userId), machine: transition }
+    const sandbox = await threadLifecycleProvider.createFromSnapshot(transition.filesystemSnapshotId, transition.operationId, metadata, actor.userId)
+    return { sandbox, machine: transition }
   } catch (error) {
+    // Missing geometry is an unresolved historical snapshot, not a provider
+    // refusal. Preserve its filesystem and stop before replacing its checkout.
     if (!isE2bSnapshotUnusable(error)) throw error
     if (!await e2bSnapshotFallbackSafe(pool, actor.userId, transition.operationId)) throw error
     await releaseUnusableSnapshot(pool, actor, runId, transition.epoch, transition.operationId)
@@ -184,6 +229,7 @@ export async function restoreThreadMachineFromSnapshot(
     // error-cause: the unusable snapshot is already recorded; this new error reports that the lease moved away
     if (!replaced) throw new ComputerError(409, 'Thread provisioning cancelled')
     const fallback = { application: 'mikka-thread', workspaceId: actor.workspaceId, runId, operationId: replaced.operationId }
-    return { sandbox: await provider.create(replaced.snapshotId, replaced.operationId, fallback, actor.userId), machine: replaced }
+    const sandbox = await provider.create(replaced.snapshotId, replaced.operationId, fallback, actor.userId)
+    return { sandbox, machine: replaced }
   }
 }
