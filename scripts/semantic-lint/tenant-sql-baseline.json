@@ -1024,11 +1024,6 @@
       "843716dae5daadff44dfa14b": 1
     }
   },
-  "lib/coordinator/turn-revisions.ts": {
-    "fingerprints": {
-      "0599f2398d35023becfe4b17": 1
-    }
-  },
   "lib/coordinator/wake.ts": {
     "fingerprints": {
       "3e59243e2bc4907b33bf8684": 1

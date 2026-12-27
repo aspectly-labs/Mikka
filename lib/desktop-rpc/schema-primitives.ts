@@ -166,10 +166,6 @@ const createBotInput = tuple(object({
   name: text(200).trim().min(1), color: text(50).min(1).optional(), shape: text(50).min(1), model: text(1000).nullish(), repository: text(2048).nullish(), ...botSettingFields,
   visibility: z.enum(['shared', 'private']).optional(), subscribers: z.array(id).max(200).optional(),
 }), workspace)
-const reviseCoordinatorTurnInput = tuple(bot, z.discriminatedUnion('operation', [
-  object({ operation: z.literal('edit'), position: positive, requestId: uuid, text: text(10_000).min(1) }),
-  object({ operation: z.literal('regenerate'), position: positive, requestId: uuid }),
-]))
 const findThreadReferencesInput = z.union([
   tuple(uuid, text(120)),
   tuple(uuid, text(120), z.enum(['task', 'thread', 'pr', 'bot', 'device', 'subagent', 'plugin']).optional()),
@@ -205,7 +201,7 @@ export const rpcSchemaHelpers = {
   secret, scope, secretBase, importBase, document, metadata, orderChange, apiKey,
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
   coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
-  reviseCoordinatorTurnInput, findThreadReferencesInput,
+  findThreadReferencesInput,
   snapshotInput, candidatesSchema, settingsPatchInput, settingsResetInput,
   reviewRepositoryInput, reviewRepositoryKey, deviceConcurrencyInput,
   deletePasskeyInputSchema, renamePasskeyInputSchema, threadModelChoice,

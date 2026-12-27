@@ -49,7 +49,6 @@ export {
   recordTriageFailure,
   sendRetryOf,
   setEventTier,
-  storedReasoning,
   untriagedEvents,
   wakingChats,
 } from './triage-store'

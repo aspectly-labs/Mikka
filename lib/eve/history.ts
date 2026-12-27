@@ -1,8 +1,7 @@
 import type { SessionHistoryMessage } from 'eve/channels'
 import type { EveScope } from './scope'
 
-/** Only old text is imported. Historic rich rows remain immutable in Mikka. A turn an Edit or Regenerate replaced
- * (`mikkaSuperseded`, lib/coordinator/turn-revisions.ts) is not part of the conversation. */
+/** Import visible text only. Rich rows and superseded turns stay in the stored transcript. */
 export async function priorHistory(scope: EveScope): Promise<SessionHistoryMessage[]> {
   if (scope.surface !== 'web') return []
   const { pool } = await import('../db')
