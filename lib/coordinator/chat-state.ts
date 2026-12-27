@@ -18,7 +18,7 @@ export type LastMessage = { role: string; streamId?: string; createdAt?: Date }
  */
 export type CoordinatorChatState = { working: boolean; error: string | null; cause?: string; failureDetails?: RunFailure }
 
-/** Whether the turn holding the lease has stored its reply: what follows (finishing the execution, a phone push, releasing the lease) is not work the person waits for. */
+/** The chat stops spinning when the turn stores its reply, before lease release. */
 function replied(session: Session | undefined, last: LastMessage | undefined): boolean {
   return Boolean(session?.leaseHolder && last?.role === 'assistant' && last.streamId?.startsWith(`${session.leaseHolder}:`))
 }

@@ -23,7 +23,6 @@ const homes = new Map<string, string>()
 
 let currentUser: { id: string; email: string; name: string } | null = null
 let sessionId = `wsc-session-${randomUUID()}`
-let expoBodies: Record<string, unknown>[][] = []
 
 let pool: (typeof import('@/lib/db'))['pool']
 let workspacePool: (typeof import('@/lib/workspace-db'))['workspacePool']
@@ -63,17 +62,6 @@ const WS_C_KEYS = [
 before(async () => {
   if (!available) return
   process.env.WORKSPACE_SECRETS_KEY ??= randomBytes(32).toString('base64')
-  const originalFetch = globalThis.fetch
-  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-    if (url === 'https://exp.host/--/api/v2/push/send') {
-      const payload = JSON.parse(String(init?.body ?? '[]')) as Record<string, unknown>[]
-      expoBodies.push(payload)
-      return Response.json({ data: payload.map((_, idx) => ({ status: 'ok', id: `ticket-${idx}` })) })
-    }
-    return originalFetch(input, init)
-  }) as typeof fetch
-
   mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) } })
   mock.module('@/lib/intl/i18n-server', { namedExports: { getLocale: async () => 'en', getTranslations: async () => Object.assign((key: string) => key, { has: () => true }) } })
   mock.module('@/lib/session', { namedExports: { getSession: async () => currentUser ? { user: currentUser, session: { id: sessionId } } : null } })
@@ -130,8 +118,6 @@ before(async () => {
 after(async () => {
   if (!available) return
   const workspaceIds = [workspaceA, workspaceB, foreignWorkspace, ...homes.values()]
-  await pool.query('DELETE FROM mobile_push_receipts WHERE user_id=ANY($1)', [allUsers])
-  await pool.query('DELETE FROM mobile_push_tokens WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM issues WHERE "userId"=ANY($1)', [allUsers])
@@ -343,7 +329,6 @@ dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_
   const { readNotificationRuntimeSettings } = await import('@/lib/settings/notification-preferences')
   const { sendOrganizationInvitationEmails } = await import('@/lib/governance/organization-invitation-mail')
   const { chooseDesktopNotifications } = await import('@/app/actions/desktop-notifications')
-  const { pushReply } = await import('@/lib/mobile-push')
 
   await pool.query('DELETE FROM personal_setting_values WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM user_preferences WHERE "userId"=ANY($1)', [allUsers])
@@ -378,7 +363,7 @@ dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_
   await sendOrganizationInvitationEmails(outcomes, 'https://app.example.test', async msg => { sentEmails.push(msg.to) })
   assert.deepEqual(sentEmails.sort(), [`${userA}@example.invalid`, `${unverifiedUser}@example.invalid`].sort())
 
-  // 3. Desktop vs Mobile independent channel overrides + real chooseDesktopNotifications & pushReply
+  // Desktop notification overrides apply independently of stored mobile preferences.
   asUser(userA)
   const issueFinished = randomUUID()
   const issueAwaiting = randomUUID()
@@ -389,9 +374,6 @@ dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_
   const botId = randomUUID()
   await pool.query('INSERT INTO agents (id,"userId",name,harness) VALUES ($1,$2,\'Codex\',\'codex\')', [agentId, userA])
   await pool.query('INSERT INTO bots (id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,\'Notify Bot\')', [botId, userA, homeA])
-  await pool.query('INSERT INTO mobile_push_tokens (id,"userId","sessionId",token,platform,"createdAt","updatedAt") VALUES ($1,$2,$3,$4,\'ios\',now(),now())', [
-    randomUUID(), userA, sessionId, 'ExpoPushToken[wsc-device]',
-  ])
   for (const [issueId, runId, status] of [[issueFinished, runFinished, 'succeeded'], [issueAwaiting, runAwaiting, 'waiting_input']] as const) {
     await pool.query('INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority) VALUES ($1,$2,$3,\'Task\',\'{"type":"doc"}\',\'todo\',\'normal\')', [issueId, userA, homeA])
     await pool.query('INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","botId",prompt,status) VALUES ($1,$2,$3,$4,$5,$6,\'Run\',$7)', [runId, userA, homeA, issueId, agentId, botId, status])
@@ -413,42 +395,24 @@ dbTest('scheduled DND, channel x category matrix, sound preset, and legacy user_
   const desktopChoice = await chooseDesktopNotifications(desktopCandidates)
   assert.deepEqual(desktopChoice, { show: [`run:${issueFinished}:finished:1`] }, 'desktop allows finished override=true and suppresses decide override=false')
 
-  const prevEdition = process.env.MIKKA_EDITION
-  process.env.MIKKA_EDITION = 'cloud'
-  try {
-    expoBodies = []
-    await pushReply(userA, botId, 'Finished work', ['finished'])
-    assert.equal(expoBodies.length, 0, 'mobile finished=false suppresses phone push')
+  runtimeA = await readNotificationRuntimeSettings(userA)
+  assert.equal(runtimeA.sound, 'none')
+  assert.equal(runtimeA.mobile.finished, false)
+  assert.equal(runtimeA.mobile.decide, true)
+  await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ notificationSound: 'chime' })))
+  assert.equal((await readNotificationRuntimeSettings(userA)).sound, 'chime')
 
-    await pushReply(userA, botId, 'Decision needed', ['decide'])
-    assert.equal(expoBodies.length, 1, 'mobile decide=true delivers phone push')
-    assert.equal(expoBodies[0]![0]!.sound, null, 'notificationSound=none sends silent push (sound: null)')
+  // Full-day DND follows the user’s manual time zone.
+  await writeTimeZoneSetting(userA, 'America/New_York')
+  await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({
+    dndEnabled: true,
+    dndStart: '00:00',
+    dndEnd: '00:00',
+    dndDays: [...DND_DAYS],
+  })))
+  runtimeA = await readNotificationRuntimeSettings(userA)
+  assert.equal(runtimeA.timeZone, 'America/New_York')
+  assert.equal(inDndWindow(runtimeA.dnd, runtimeA.timeZone), true)
 
-    // Switch sound to 'chime' -> system push uses 'default' sound
-    await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ notificationSound: 'chime' })))
-    expoBodies = []
-    await pushReply(userA, botId, 'Decision with chime', ['decide'])
-    assert.equal(expoBodies.length, 1)
-    assert.equal(expoBodies[0]![0]!.sound, 'default')
-
-    // 4. Full-day scheduled DND in user's manual IANA timezone suppresses both mobile push and desktop notifications
-    await writeTimeZoneSetting(userA, 'America/New_York')
-    await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({
-      dndEnabled: true,
-      dndStart: '00:00',
-      dndEnd: '00:00',
-      dndDays: [...DND_DAYS],
-    })))
-    runtimeA = await readNotificationRuntimeSettings(userA)
-    assert.equal(runtimeA.timeZone, 'America/New_York')
-    assert.equal(inDndWindow(runtimeA.dnd, runtimeA.timeZone), true)
-
-    expoBodies = []
-    await pushReply(userA, botId, 'Muted during DND', ['decide'])
-    assert.equal(expoBodies.length, 0, 'active DND suppresses mobile push')
-    assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [] }, 'active DND suppresses desktop notifications')
-  } finally {
-    if (prevEdition === undefined) delete process.env.MIKKA_EDITION
-    else process.env.MIKKA_EDITION = prevEdition
-  }
+  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [] }, 'active DND suppresses desktop notifications')
 })

@@ -169,11 +169,6 @@
     "kind": "core",
     "env": {}
   },
-  "core-39": {
-    "command": "pnpm test:mobile-push",
-    "kind": "core",
-    "env": {}
-  },
   "core-40": {
     "command": "pnpm test:mobile",
     "kind": "core",

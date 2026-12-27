@@ -54,7 +54,7 @@ export const REQUIRED_SUITES = [
   { marker: 'lib/account/passkeys.ts', file: 'tests/passkey-security.db.test.ts', script: 'test:enterprise-db' },
   { marker: 'lib/enterprise/sso-plugin.ts', file: 'lib/enterprise/http.db.test.ts', script: 'test:enterprise-db' },
   { marker: 'lib/governance/organizations.ts', file: 'lib/enterprise/governance.db.test.ts', script: 'test:enterprise-db' },
-  { marker: 'lib/mobile-push.ts', file: 'tests/mobile-push-workspace.db.test.ts', script: 'test:visibility-db' },
+  { marker: 'lib/mobile-push-session.ts', file: 'tests/mobile-push-workspace.db.test.ts', script: 'test:visibility-db' },
   { marker: 'app/api/workspaces/[workspaceId]/governance/route.ts', file: 'tests/team-governance-api.db.test.ts', script: 'test:visibility-db' },
   { marker: 'lib/governance/entitlements.ts', file: 'tests/governance-seats.db.test.ts', script: 'test:visibility-db' },
   { marker: 'lib/task-workspace.ts', file: 'tests/task-workspace-governance.db.test.ts', script: 'test:visibility-db' },

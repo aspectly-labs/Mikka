@@ -4,8 +4,8 @@ import { Pool } from 'pg'
 import { test, expect, register, parseBrowserRpc } from './fixtures'
 
 // The Thinking row (「思考中」) is for work the person is waiting on. After the turn
-// stores its reply, the workflow still finishes up (execution record, phone
-// push decision, next inbox read, lease release) for a few seconds; the line
+// stores its reply, the workflow still finishes up (execution record,
+// next inbox read, lease release) for a few seconds. The line
 // must not stay under the finished reply. A message sent meanwhile is still
 // work to come, so the line shows for it.
 //

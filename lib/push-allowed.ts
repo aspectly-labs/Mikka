@@ -1,5 +1,4 @@
 import type { Preferences } from '@/lib/preferences'
-import type { PushReason } from '@/lib/push-reasons'
 import { safeTimeZone } from '@/lib/suggestions/briefing'
 
 export const DND_DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const
@@ -22,9 +21,10 @@ export const DEFAULT_DND_SCHEDULE: DndSchedule = {
   days: DND_DAYS,
 }
 
+type PushReason = keyof typeof FLAG
 export type ChannelCategoryOverrides = Partial<Record<PushReason, boolean | null | undefined>>
 
-const FLAG = { decide: 'pushDecide', review: 'pushReview', finished: 'pushFinished', briefing: 'pushBriefing' } as const satisfies Record<PushReason, keyof Preferences>
+const FLAG = { decide: 'pushDecide', review: 'pushReview', finished: 'pushFinished', briefing: 'pushBriefing' } as const satisfies Record<string, keyof Preferences>
 const PREVIOUS_DAY: Record<DndDay, DndDay> = {
   mon: 'sun', tue: 'mon', wed: 'tue', thu: 'wed', fri: 'thu', sat: 'fri', sun: 'sat',
 }
