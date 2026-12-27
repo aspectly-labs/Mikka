@@ -558,16 +558,21 @@ test('shrink-only baseline lifecycle, --write-baseline, git monotonicity, diverg
   // Restore committed baseline (461) before testing downward shrink enforcement.
   f.git('checkout', '--', BASELINE_PATH)
 
-  // 4. Shrinking legacy file and removing silent catch genuinely fails until baseline is shrunk with --write-baseline.
+  // 4. Shrinking legacy file and removing silent catch passes default CI without touching the shared
+  //    baseline (so parallel shrinking PRs batch in Mergify without conflicts), while --strict-ratchet
+  //    flags stale entries until --write-baseline tightens the floor.
   f.write('lib/legacy.ts', `${makeLines(456)}export function ok() {\n  try { return 1 }\n  catch (err) { throw err }\n}\n`)
-  const stale = f.run(['--base', 'origin/main'])
+  const batchFriendlyPass = f.run(['--base', 'origin/main'])
+  assert.equal(batchFriendlyPass.status, 0, batchFriendlyPass.stderr)
+  assert.match(batchFriendlyPass.stdout, /2 ratchetable via --write-baseline/)
+  const stale = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(stale.status, 1)
   assert.match(stale.stderr, /stale fileLines entry lib\/legacy\.ts shrunk from 461 to 460/)
   assert.match(stale.stderr, /stale silentCatches entry lib\/legacy\.ts shrunk from 1 to 0/)
 
-  // Updating baseline downward passes cleanly!
+  // Updating baseline downward passes BOTH default and --strict-ratchet cleanly!
   f.run(['--write-baseline'])
-  const shrunkPass = f.run(['--base', 'origin/main'])
+  const shrunkPass = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(shrunkPass.status, 0, shrunkPass.stderr)
   const shrunkBaseline = JSON.parse(readFileSync(join(f.root, BASELINE_PATH), 'utf8'))
   assert.equal(shrunkBaseline.fileLines['lib/legacy.ts'], 460)
@@ -703,7 +708,8 @@ test('Invariant 4 (boundaryFallbacks shrink-only ratchet) blocks comment-padding
   assert.equal(increasedFallback.status, 1)
   assert.match(increasedFallback.stderr, /lib\/adapter\.ts: 3 `\/\/ boundary-fallback:` annotations .* exceed shrink-only baseline \(2\)/)
 
-  // (ii) Removing an existing // boundary-fallback: annotation triggers downward ratchet and PASSES after --write-baseline!
+  // (ii) Removing an existing // boundary-fallback: annotation passes default CI without touching the shared
+  //      baseline, fails --strict-ratchet until ratcheted, and passes both after --write-baseline!
   f.write(
     'lib/adapter.ts',
     [
@@ -714,12 +720,16 @@ test('Invariant 4 (boundaryFallbacks shrink-only ratchet) blocks comment-padding
       '',
     ].join('\n'),
   )
-  const staleRemoved = f.run(['--base', 'origin/main'])
+  const unratchetedRemoved = f.run(['--base', 'origin/main'])
+  assert.equal(unratchetedRemoved.status, 0, unratchetedRemoved.stderr)
+  assert.match(unratchetedRemoved.stdout, /8 LOC \(delta -3\)/)
+  assert.match(unratchetedRemoved.stdout, /1 ratchetable via --write-baseline/)
+  const staleRemoved = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(staleRemoved.status, 1)
   assert.match(staleRemoved.stderr, /stale boundaryFallbacks entry lib\/adapter\.ts shrunk from 2 to 1/)
 
   f.run(['--write-baseline'])
-  const removedPass = f.run(['--base', 'origin/main'])
+  const removedPass = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(removedPass.status, 0, removedPass.stderr)
   // (iii) totalProductionLines delta accurately reports net subtraction (-3 LOC) in BOTH CLI and --json!
   assert.match(removedPass.stdout, /8 LOC \(delta -3\)/)
@@ -854,14 +864,18 @@ test('Invariant 5 (discardedAllSettled): blocks silent rejection swallowing via 
   assert.equal(bumped.status, 1)
   assert.match(bumped.stderr, /cannot add lib\/clean\.ts to discardedAllSettled; anti-bloat baseline is shrink-only/)
 
-  // Removing discarded Promise.allSettled in teardown.ts triggers downward ratchet and passes after --write-baseline!
+  // Removing discarded Promise.allSettled in teardown.ts passes default CI without touching the shared
+  // baseline, fails --strict-ratchet until ratcheted, and passes both after --write-baseline!
   f.git('checkout', '--', 'lib/clean.ts', BASELINE_PATH)
   f.write('lib/teardown.ts', 'export async function teardown(ps: Promise<unknown>[]) {\n  const settled = await Promise.allSettled(ps)\n  return settled\n}\n')
-  const stale = f.run(['--base', 'origin/main'])
+  const unratcheted = f.run(['--base', 'origin/main'])
+  assert.equal(unratcheted.status, 0, unratcheted.stderr)
+  assert.match(unratcheted.stdout, /1 ratchetable via --write-baseline/)
+  const stale = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(stale.status, 1)
   assert.match(stale.stderr, /stale discardedAllSettled entry lib\/teardown\.ts shrunk from 1 to 0/)
   f.run(['--write-baseline'])
-  const pass = f.run(['--base', 'origin/main'])
+  const pass = f.run(['--strict-ratchet', '--base', 'origin/main'])
   assert.equal(pass.status, 0, pass.stderr)
 })
 

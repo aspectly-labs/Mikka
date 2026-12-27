@@ -31,11 +31,10 @@ export function shortName(name: unknown): string | undefined {
 
 /** `workflow:<workflow>/<step>` while a Workflow step body runs, else undefined. */
 export function workflowStepRoute(): string | undefined {
-  try {
-    const store = ((globalThis as Record<symbol, unknown>)[STEP_CONTEXT] as AsyncLocalStorage<StepContext> | undefined)?.getStore()
-    const step = shortName(store?.stepMetadata?.stepName)
-    return step ? `workflow:${shortName(store?.workflowMetadata?.workflowName) ?? 'unknown'}/${step}` : undefined
-  } catch { return undefined }
+  const storage = (globalThis as Record<symbol, unknown>)[STEP_CONTEXT] as Partial<AsyncLocalStorage<StepContext>> | undefined
+  const store = typeof storage?.getStore === 'function' ? storage.getStore() : undefined
+  const step = shortName(store?.stepMetadata?.stepName)
+  return step ? `workflow:${shortName(store?.workflowMetadata?.workflowName) ?? 'unknown'}/${step}` : undefined
 }
 
 /** The label for a query issued now: the innermost request, action or job label, else the Workflow step. */

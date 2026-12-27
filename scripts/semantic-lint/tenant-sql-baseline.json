@@ -1021,10 +1021,8 @@
   },
   "lib/coordinator/store.ts": {
     "fingerprints": {
-      "40e6c86d92c7ad607a0161d8": 1,
       "83d9b06a257da648d88e62af": 1,
-      "843716dae5daadff44dfa14b": 1,
-      "93aa2c63e34691dea46dd424": 1
+      "843716dae5daadff44dfa14b": 1
     }
   },
   "lib/coordinator/turn-revisions.ts": {
@@ -2345,12 +2343,6 @@
       "02e3fe5aad80ca85ace4db35": 2
     }
   },
-  "lib/swr/cache-policy.ts": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 2,
-      "10b8ecc0d7ffa69355fc2ad9": 1
-    }
-  },
   "lib/task-attachments/store.ts": {
     "fingerprints": {
       "c6adb81bbe40d81030b0865d": 1
@@ -2610,8 +2602,7 @@
   },
   "packages/daemon/src/agents/run-context.ts": {
     "fingerprints": {
-      "b83fe1fc7fea9bdd266b9cf9": 1,
-      "e3b0c44298fc1c149afbf4c8": 1
+      "b83fe1fc7fea9bdd266b9cf9": 1
     }
   },
   "packages/daemon/src/rpc/server.ts": {
