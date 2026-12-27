@@ -37,7 +37,7 @@ import { DAEMON_VERSION } from "../paths"
 // agent. An explicitly approved, pushed submission can finish unverified;
 // its report keeps `not_run`, and the server may open only a draft PR.
 import { quotaStopApplies } from "./quota-exhausted"
-import { runApps, runMcp } from '../agents/run-apps'
+import { runMcpOptions } from '../agents/run-apps'
 import { startTaskSecretBridge, type TaskSecretBridge } from '../task-secret-bridge'
 import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { materializeChatFiles, type DownloadedChatFile } from '../agents/chat-files'
@@ -1412,8 +1412,7 @@ export class RunSupervisor {
         ? { ...assignment.github, runToken: assignment.mcp?.token, issueId: assignment.issueId } : undefined,
       githubEnvironment: run.github?.env,
       onCredential: (name: string, value: string) => this.addCredential(runId, name, value),
-      apps: runApps(assignment.mcp),
-      mcp: runMcp(assignment.mcp, traceContext),
+      ...runMcpOptions(assignment.mcp, traceContext),
       runId,
       ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, priorUsage: goal.priorUsage } } : {}),
       requireSessionResume: assignment.requireSessionResume,
@@ -1453,12 +1452,13 @@ export class RunSupervisor {
       effort: assignment.effort,
       ...(assignment.serviceTier ? { serviceTier: assignment.serviceTier } : {}),
       // In memory only: the adapter hands it to the run's CLI environment.
-      credential: assignment.modelCredential,
+      modelCredential: assignment.modelCredential,
+      subscriptionBinding: assignment.subscriptionBinding,
     }
     // A hosted spare can already spawn a CLI. Keep negotiated claims cold
     // until both checkout and mailbox have joined the ordinary start path.
-    const prewarm = !run.prelaunch && !goal && !(planTask && assignment.harness === 'claude_code') &&
-      !startupDirectory && this.deps.prepareSubscription && ['claude_code', 'codex'].includes(assignment.harness)
+    const prewarm = !run.prelaunch && !goal && !planTask &&
+      !startupDirectory && this.deps.prepareSubscription && assignment.harness === 'claude_code'
       && assignment.subscriptionBinding && assignment.subscriptionContext && assignment.modelCredential
       && !entry.sessionId && !entry.worktree && !assignment.continuesRunId && !assignment.resumeSessionId
       && !assignment.requireSessionResume && !assignment.resumeFrom
@@ -1742,34 +1742,30 @@ export class RunSupervisor {
     // subscription starts which can spawn and then reject without a session.
     run.prelaunch = undefined
     try {
-      session = await this.stage(runId, "agent_start", async () => preparedSession
-      ? await preparedSession.start({ ...options, prompt })
-      : assignment.subscriptionBinding
-      ? this.deps.startSubscription
-        ? await (async () => {
-            if (assignment.requireSessionResume && !resuming)
-              this.deps.journal.update(runId, { questionResumeState: "starting" })
-            return this.deps.startSubscription!(assignment, { ...options, prompt,
-              ...((assignment.requireSessionResume || assignment.issueId === null) && continueSession ? { continueSession } : {}) })
-          })()
-        : (()=>{throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'runner_missing' })})()
-      : assignment.modelCredential && this.deps.startCredential
-      ? await this.deps.startCredential(assignment, { ...options, prompt,
-          ...(assignment.issueId === null && continueSession ? { continueSession } : {}) })
-      : resuming
-      ? await adapter.resume(entry.sessionId as string, options)
-      : await (async () => {
-          if (assignment.requireSessionResume)
-            this.deps.journal.update(runId, {
-              questionResumeState: "starting",
-            })
-          return adapter.start({
-            ...options,
-            prompt,
-            continueSession,
-            requireSessionResume: assignment.issueId === null && continueSession ? true : assignment.requireSessionResume,
-          })
-        })(), undefined, preparedSession)
+      session = await this.stage(runId, "agent_start", async () => {
+        const start = { ...options, prompt }
+        if (preparedSession) return preparedSession.start(start)
+        if (assignment.subscriptionBinding) {
+          if (!this.deps.startSubscription)
+            throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'runner_missing' })
+          if (assignment.requireSessionResume && !resuming)
+            this.deps.journal.update(runId, { questionResumeState: "starting" })
+          const resume = assignment.requireSessionResume || assignment.issueId === null
+          return this.deps.startSubscription(assignment, resume && continueSession ? { ...start, continueSession } : start)
+        }
+        if (assignment.modelCredential && this.deps.startCredential) {
+          return this.deps.startCredential(assignment,
+            assignment.issueId === null && continueSession ? { ...start, continueSession } : start)
+        }
+        if (resuming) return adapter.resume(entry.sessionId as string, options)
+        if (assignment.requireSessionResume)
+          this.deps.journal.update(runId, { questionResumeState: "starting" })
+        return adapter.start({
+          ...start,
+          continueSession,
+          requireSessionResume: assignment.issueId === null && continueSession ? true : assignment.requireSessionResume,
+        })
+      }, undefined, preparedSession)
     } catch (error) {
       if (assignment.skillReceipt) this.deps.journal.update(runId, { skillMount: undefined, execution: undefined, runtime: undefined })
       if (assignment.followUpControl?.kind === "compact") {

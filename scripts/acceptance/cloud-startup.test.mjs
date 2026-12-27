@@ -390,10 +390,9 @@ test('the selected dispatch refusal retains its code before queueing and still c
     })
     return new Response(events.map(event => JSON.stringify(event)).join('\n') + '\n', { headers: response.headers })
   }
-  let queued = 0
-  const report = await runCloudStartup(oneCodexCandidate(), { env, ...io, onCandidateRunQueued: () => { queued++ } }), sample = report.samples[0]
+  const report = await runCloudStartup(oneCodexCandidate(), { env, ...io }), sample = report.samples[0]
   assert.equal(report.status, 'failed')
-  assert.equal(sample.runId, undefined); assert.equal(queued, 0)
+  assert.equal(sample.runId, undefined)
   assert.equal(sample.error, 'startup_dispatch_refused')
   assert.deepEqual(sample.failure, { phase: 'coordinator_stream', code: 'startup_dispatch_refused' })
   assert.deepEqual(sample.dispatchRefusal, { code: 'machineUnavailable' })
@@ -846,10 +845,10 @@ test('startup intervals retain only closed fields and reject foreign run data or
   }
 })
 
-for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstrap_codex_initialize']) test(source + ' keeps its actual earlier origin and requires both real initialization boundaries', () => {
-  const harness = source === 'bootstrap_codex_initialize' ? 'codex' : 'claude_code'
+test('prepared_agent_start keeps its actual earlier origin and requires both real initialization boundaries', () => {
+  const harness = 'claude_code', source = 'prepared_agent_start'
   const runId = id(98), late = { ...startupTiming(runId, harness), phases: [] }
-  const early = { ...late, source, ...(source === 'bootstrap_claude_start' ? { claimAuthentication: 'oauth_environment', observedAuthSource: 'oauth_environment' } : {}), startedAt: epoch + 1000, endedAt: epoch + 3440, ms: 2440,
+  const early = { ...late, source, startedAt: epoch + 1000, endedAt: epoch + 3440, ms: 2440,
     phases: [{ name: 'daemon.adapter.cli_init.prewarm', startMs: 200, endMs: 1200, ms: 1000, outcome: 'ok' },
       { name: 'daemon.adapter.cli_init', startMs: 2200, endMs: 2201, ms: 1, outcome: 'ok' }] }
   const record = { runIdHash: late.runIdHash, harness }, item = stage('agent_start', 3500)
@@ -861,7 +860,9 @@ for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstr
   assert.equal(record.preparationTimingStatus, 'complete')
   assert.equal(hasStartupInitialization(record), true)
   assert.doesNotMatch(JSON.stringify(record), /PRIVATE|"cwd"|"token"/)
-  for (const preparation of [...(source === 'bootstrap_claude_start' ? [{ ...early, claimAuthentication: 'unverified' }, { ...early, claimAuthentication: undefined }, { ...early, observedAuthSource: 'unknown' }, { ...early, observedAuthSource: undefined }] : []), { ...early, truncated: true }, { ...early, outcome: 'error' },
+  for (const preparation of [{ ...early, phases: [...early.phases, early.phases[1]] },
+    { ...early, source: 'bootstrap_claude_start' }, { ...early, source: 'bootstrap_codex_initialize' },
+    { ...early, truncated: true }, { ...early, outcome: 'error' },
     { ...early, phases: [early.phases[0]] }, { ...early, phases: [early.phases[1]] },
     { ...early, phases: [{ ...early.phases[0], outcome: 'error' }, early.phases[1]] }]) {
     const failed = { runIdHash: late.runIdHash, harness }
@@ -871,10 +872,10 @@ for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstr
   }
 })
 
-for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstrap_codex_initialize']) test(source + ' invalid evidence cannot hide behind an otherwise valid ordinary initialization', () => {
-  const harness = source === 'bootstrap_codex_initialize' ? 'codex' : 'claude_code'
+test('prepared_agent_start invalid evidence cannot hide behind an otherwise valid ordinary initialization', () => {
+  const harness = 'claude_code', source = 'prepared_agent_start'
   const late = startupTiming(id(97), harness)
-  const early = { ...late, source, ...(source === 'bootstrap_claude_start' ? { claimAuthentication: 'oauth_environment', observedAuthSource: 'oauth_environment' } : {}), startedAt: epoch + 1000, endedAt: epoch + 3440, ms: 2440,
+  const early = { ...late, source, startedAt: epoch + 1000, endedAt: epoch + 3440, ms: 2440,
     phases: [{ name: 'daemon.adapter.cli_init.prewarm', startMs: 200, endMs: 1200, ms: 1000, outcome: 'ok' },
       { name: 'daemon.adapter.cli_init', startMs: 2200, endMs: 2201, ms: 1, outcome: 'ok' }] }
   const invalid = [{ ...early, source: 'unknown' }, { ...early, runIdHash: '0'.repeat(16) }, { ...early, harness: harness === 'codex' ? 'claude_code' : 'codex' },
@@ -900,7 +901,7 @@ for (const source of ['prepared_agent_start', 'bootstrap_claude_start', 'bootstr
   }
 })
 
-test('ordinary startup evidence stays compatible while missing or failed CLI initialization stays incomplete', () => {
+test('ordinary startup evidence requires one successful CLI initialization', () => {
   for (const harness of ['claude_code', 'codex']) {
     const timing = startupTiming(id(96), harness), record = { runIdHash: timing.runIdHash, harness }
     const item = stage('agent_start', 3500); item.chunk.data.startupTiming = timing
@@ -908,7 +909,7 @@ test('ordinary startup evidence stays compatible while missing or failed CLI ini
     assert.equal(record.daemonPreparationTiming, undefined)
     assert.equal(record.preparationTimingStatus, 'unavailable')
     assert.equal(hasStartupInitialization(record), true)
-    for (const value of [{ ...timing, phases: [] }, { ...timing, truncated: true },
+    for (const value of [{ ...timing, phases: [] }, { ...timing, phases: [...timing.phases, ...timing.phases] }, { ...timing, truncated: true },
       { ...timing, phases: [{ ...timing.phases[0], outcome: 'error' }] }])
       assert.equal(hasStartupInitialization({ ...record, daemonStartupTiming: value }), false)
     assert.equal(hasStartupInitialization({ runIdHash: timing.runIdHash, harness }), false)
@@ -1649,46 +1650,12 @@ test('a version change after failed execution stops later dispatches and preserv
   assert.ok(io.samples.every(sample => sample.deleted && sample.machineEnded))
 })
 
-test('candidate bootstrap callback runs once after owner provenance and before any task stream observation', async () => {
-  const io = fixture({ candidate: true, runtime: true }), original = io.fetchImpl, order = []
-  io.fetchImpl = async (url, init) => {
-    if (url.pathname.includes('/api/runs/') && url.pathname.endsWith('/evidence')) order.push('owner-provenance')
-    if (url.pathname.endsWith('/api/live/ticket')) order.push('task-watch')
-    return original(url, init)
-  }
-  let count = 0, published
-  const report = await runCloudStartup(oneCodexCandidate(), { env, ...io, onCandidateRunQueued: async binding => {
-    count++; order.push('bootstrap')
-    assert.equal(binding.deviceId, deviceId); assert.equal(binding.agentId, agentId)
-    assert.equal(binding.harness, 'codex'); assert.equal(binding.model, 'gpt-6-luna')
-    assert.ok(binding.workspaceId && binding.runId && binding.issueId)
-    assert.ok(order.indexOf('owner-provenance') >= 0)
-    assert.equal(order.includes('task-watch'), false)
-    published = { version: 1, runId: binding.runId, harness: binding.harness,
-      bootstrapSha256: 'a'.repeat(64), hintSha256: 'b'.repeat(64) }
-    return published
-  } })
-  assert.equal(count, 1)
-  assert.equal(report.status, 'candidate_subscription_proved', JSON.stringify(report))
-  assert.deepEqual(report.samples[0].bootstrapPublication, published)
+test('candidate owner verification precedes any task observation and cleans up on refusal', async () => {
+  const io = fixture({ candidate: true, runtime: true, wrongScope: true })
+  const report = await runCloudStartup(oneCodexCandidate(), { env, ...io })
+  assert.equal(report.samples[0].status, 'failed')
+  assert.equal(io.calls.some(call => call.path.endsWith('/api/live/ticket')), false)
   assert.equal(report.samples[0].cleanup.status, 'passed')
-})
-
-test('candidate bootstrap refuses provenance failure and retains normal cleanup after a publication failure', async () => {
-  let calls = 0
-  const refused = await runCloudStartup(oneCodexCandidate(), { env, ...fixture({ candidate: true, runtime: true, wrongScope: true }),
-    onCandidateRunQueued: async () => { calls++; throw Error('must not start') } })
-  assert.equal(calls, 0)
-  assert.equal(refused.samples[0].status, 'failed')
-  const io = fixture({ candidate: true, runtime: true })
-  const failed = await runCloudStartup(oneCodexCandidate(), { env, ...io, onCandidateRunQueued: async () => {
-    calls++; throw Error('PRIVATE_BOOTSTRAP_SECRET')
-  } })
-  assert.equal(calls, 1)
-  assert.deepEqual(failed.samples[0].failure, { phase: 'bootstrap_publication', code: 'startup_bootstrap_publication_failed' })
-  assert.equal(failed.samples[0].cleanup.status, 'passed')
-  assert.ok(io.samples[0].cancelled && io.samples[0].deleted)
-  assert.doesNotMatch(JSON.stringify(failed), /PRIVATE_BOOTSTRAP_SECRET/)
 })
 
 test('repository Git receipt stays independent and closed', () => {
