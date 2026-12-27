@@ -98,10 +98,8 @@ async function readCheckRepair(tx: Query, task: FactoryTask, attemptId: string, 
  * requirement. Question context and producer reports cannot supply one. */
 async function consumedFactoryAnswer(tx: Query, task: FactoryTask, inheritedId?: string | null): Promise<string> {
   let candidateId = task.candidateId ?? inheritedId;
-  if (!candidateId) return '';
-  let repairs = inheritedId ? 1 : 0;
   const seen = new Set<string>();
-  for (;;) {
+  for (let repairs = inheritedId ? 1 : 0; candidateId; repairs++) {
     if (seen.has(candidateId) || repairs > orchestratorSettings({}).maxFixAttempts) throw new FactoryError('factoryRecoveryBudgetExceeded');
     seen.add(candidateId);
     const { rows: [row] } = await tx.query(`SELECT producer.id AS "runId",producer."sessionId",producer."questionContinuation",a.id AS "producerAttemptId",
@@ -127,11 +125,9 @@ async function consumedFactoryAnswer(tx: Query, task: FactoryTask, inheritedId?:
     if (!row && repairs === 0) return '';
     if (!row || (repairs > 0 && (!row.producerComplete || !row.epochMatches))) throw new FactoryError('factorySourceMismatch');
     if (!row.questionContinuation && !row.id) {
-      const previous = (await readCheckRepair(tx, task, row.producerAttemptId, row.runId))?.inheritedId;
-      if (!previous) return '';
+      candidateId = (await readCheckRepair(tx, task, row.producerAttemptId, row.runId))?.inheritedId;
+      if (!candidateId) break;
       if (!row.producerComplete || !row.epochMatches) throw new FactoryError('factorySourceMismatch');
-      candidateId = previous;
-      repairs++;
       continue;
     }
     if (!row.questionContinuation) throw new FactoryError('factorySourceMismatch');
@@ -157,6 +153,7 @@ async function consumedFactoryAnswer(tx: Query, task: FactoryTask, inheritedId?:
       '',
     ].join('\n\n');
   }
+  return '';
 }
 
 /** The current owner turn belongs to this task epoch, not the mutable issue.
