@@ -151,6 +151,7 @@ test('only the frozen effort reaches hosted generation and streaming', async () 
   await wrapped.doGenerate(request)
   const streamed = await wrapped.doStream(request)
   await streamed.stream.pipeTo(new WritableStream())
+  assert.deepEqual(captured.map(event => event.properties?.['mikka.ai.effort']), ['max', 'max'])
   assert.equal(modelOptions.length, 2)
   for (const options of modelOptions) {
     assert.equal((options as { reasoning: unknown }).reasoning, 'max')
@@ -205,6 +206,13 @@ test('stream finish settles before delivery; every call has its own ledger ident
     [2000, 2000],
   )
 })
+test('a rolled back receipt leaves the same reservation pending reconciliation', async () => {
+  beforeSettlement = async cost => { if (cost !== null) throw Error('write rolled back') }
+  const wrapped = await hostedModel('workspace', 'fixture-model')
+  await assert.rejects(Promise.resolve(wrapped.doGenerate({ prompt: [] })), /write rolled back/)
+  assert.deepEqual(settlements, [{ id: reservations[0], cost: null }])
+})
+
 test('missing provider cost is held for reconciliation, never silently free', async () => {
   cost = undefined
   await assert.rejects(

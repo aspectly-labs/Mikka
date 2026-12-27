@@ -191,14 +191,13 @@ export function apiKeyWorkerDefinition(snapshot: WorkerDefinitionSnapshot, promp
 function apiKeyModelDispatch(dispatch: WorkerModelDispatch | undefined, key: { keyId: string; model: string }): WorkerModelDispatch | undefined {
   if (!dispatch) return undefined
   if (dispatch.routing && dispatch.routing.model !== key.model) throw new Error('agentWorkerApiKeyMismatch')
-  const frozen = structuredClone(dispatch)
-  const entry = frozen.entry
-  if (entry && (entry.source.kind !== 'api_key' || entry.source.keyId !== key.keyId || entry.model !== key.model)) {
-    delete frozen.pro
-    delete frozen.cyberAccessProgram
-    frozen.entry = { ...entry, id: `api_key:${entry.harness}:${key.model}:${key.keyId}`, model: key.model, source: { kind: 'api_key', keyId: key.keyId } }
+  const { entry, mode, location, followed } = dispatch
+  if (entry?.source.kind === 'api_key' && entry.source.keyId === key.keyId && entry.model === key.model) return structuredClone(dispatch)
+  // A new credential has not authorized the original route's effort, speed or paid modes.
+  return {
+    mode, ...(location ? { location } : {}), ...(followed ? { followed } : {}),
+    ...(entry ? { entry: { ...entry, id: `api_key:${entry.harness}:${key.model}:${key.keyId}`, model: key.model, source: { kind: 'api_key', keyId: key.keyId } } } : {}),
   }
-  return frozen
 }
 
 /** Match a claimed run's subscription without following a later Agent edit. */

@@ -214,6 +214,7 @@ test('group bot model freezes and resolves Daybreak access programs for subscrip
         freezeBotModel: async () => ({
           harness: 'ai_sdk',
           model: activeSelection.modelId,
+          effort: 'max',
           modelSelection: activeSelection,
           cyberAccessProgram: 'daybreak_red',
           secret: 'must-be-stripped',
@@ -249,6 +250,7 @@ test('group bot model freezes and resolves Daybreak access programs for subscrip
     harness: 'ai_sdk',
     model: 'gpt-6-luna',
     modelSelection: subscriptionSelection,
+    effort: 'max',
     cyberAccessProgram: 'daybreak_red',
   })
   await resolveGroupBotModel(scope, frozenSub, new AbortController().signal)
@@ -261,6 +263,7 @@ test('group bot model freezes and resolves Daybreak access programs for subscrip
     harness: 'ai_sdk',
     model: 'gpt-6-cyber',
     modelSelection: byokSelection,
+    effort: 'max',
     cyberAccessProgram: 'daybreak_red',
   })
   await resolveGroupBotModel(scope, frozenByok, new AbortController().signal)

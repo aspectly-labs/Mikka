@@ -30,10 +30,12 @@ export async function continuationDefinition(
   // #2938 (5): a credits continuation runs the chosen LiteLLM model on Mikka 额度.
   if (creditsModel) {
     definition.model = creditsModel
+    definition.modelSource = 'credits'
+    definition.modelDispatch = { mode: 'picked' }
     definition.cliModelSelection = 'explicit'
     definition.credits = { model: creditsModel }
     delete definition.subscription
-    delete (definition as unknown as Record<string, unknown>).apiKey
+    delete definition.apiKey
     definition.definitionDigest = workerDefinitionDigest(definition)
   }
   // Cloud continuations are queued on the Bot's parent device before a new child is provisioned.

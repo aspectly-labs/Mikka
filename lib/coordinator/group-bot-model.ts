@@ -13,6 +13,7 @@ export async function freezeGroupBotModel(scope: HostedModelScope, client: PoolC
   return {
     harness: value.harness,
     model: value.model,
+    ...(value.effort ? { effort: value.effort } : {}),
     ...(value.modelSelection === undefined ? {} : { modelSelection: hostedModelSelectionSchema.parse(value.modelSelection) }),
     ...(value.cyberAccessProgram ? { cyberAccessProgram: value.cyberAccessProgram } : {}),
   }

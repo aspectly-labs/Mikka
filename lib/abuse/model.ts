@@ -145,6 +145,7 @@ export async function hostedModel(
     return { payer, organizationId: hostedBillingScope.getStore()?.billingOrganizationId ?? null }
   })
   if (provider) throw new ModelAdmissionError('modelRouteDenied')
+  const reasoning = pro ? undefined : effort
   const model = createLiteLLMModel(modelId, { user: workspaceId, ...(pro ? { pro } : {}) })
   const forCall = async (id: string) => createLiteLLMModel(modelId, { user: workspaceId, ...(pro ? { pro } : {}), callId: hostedCallId(id, await stepIdentity()) })
   const reserve = async (id: string, args: CallArgs) => {
@@ -172,7 +173,6 @@ export async function hostedModel(
       await admitHostedModel(scope, modelId, { signal: args.abortSignal })
       const selected = await forCall(id)
       // Callers cannot replace LiteLLM's routing, credentials or attribution.
-      const reasoning = pro ? undefined : effort
       const prepared = {
         ...args, headers: undefined, reasoning,
         // The managed Responses alias carries no SDK model metadata.
@@ -193,9 +193,12 @@ export async function hostedModel(
   }
   const doGenerate: Model['doGenerate'] = async args => {
     const id = billing?.byokWebSearchId ?? randomUUID()
-    const result = await execute(id, args, async (selected, prepared) => selected.doGenerate(prepared))
-    const { cost, settlement } = settleReceipt(hostedUsage, id, result)
-    await settlement
+    const { result, cost } = await execute(id, args, async (selected, prepared) => {
+      const result = await selected.doGenerate(prepared)
+      const { cost, settlement } = settleReceipt(hostedUsage, id, result)
+      await settlement
+      return { result, cost }
+    })
     if (hostedUsage.metered !== false) await checkAbuseAlerts()
     if (hostedUsage.metered !== false && cost === null)
       throw new PaidResourceError('usage_cost_unavailable')
@@ -215,5 +218,5 @@ export async function hostedModel(
       const value = Reflect.get(target, key, target)
       return typeof value === 'function' ? value.bind(target) : value
     },
-  }), { ...metadata, modelId, userId: scope.ownerId, route: 'litellm' })
+  }), { ...metadata, effort: reasoning, modelId, userId: scope.ownerId, route: 'litellm' })
 }

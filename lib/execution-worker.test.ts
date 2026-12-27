@@ -58,17 +58,19 @@ test("a fallback uses the newly admitted route's Pro and Daybreak settings", asy
   assert.equal(providerContinuationDefinition(next, source, base.prompt).modelDispatch?.cyberAccessProgram, "daybreak_blue");
 });
 
-test("quota retries preserve frozen routing and reject a different model", () => {
+test("quota retries keep the model and leave old route options on the original run", () => {
   const model = "reported-model";
   const key = { keyId: "10000000-0000-4000-8000-000000000002", model };
   const subscription = { id: "10000000-0000-4000-8000-000000000001", modelId: model, route: "codex_cli" };
   const entry = { id: "bound", model, harness: base.harness, source: { kind: "subscription" as const, connectionId: "connection" } };
   for (const shape of [{ version: 1, difficulty: "hard" }, { version: 2, required: "strongest" }] as const) {
     const routing = { ...shape, model, harness: base.harness, tier: "strongest", effort: "xhigh", reason: "difficulty_fit" } as const;
-    const source = freezeWorkerDefinition({ ...base, model, subscription, modelDispatch: { mode: "preference", entry, routing } });
+    const source = freezeWorkerDefinition({ ...base, model, subscription, modelDispatch: { mode: "preference", entry, routing, effort: "high", serviceTier: "fast" } });
     const before = structuredClone(source);
     const next = apiKeyWorkerDefinition(source, "resume", key);
-    assert.deepEqual(next.modelDispatch?.routing, routing);
+    assert.equal(next.modelDispatch?.routing, undefined);
+    assert.equal(next.modelDispatch?.effort, undefined);
+    assert.equal(next.modelDispatch?.serviceTier, undefined);
     assert.equal(next.modelDispatch?.entry?.source.kind, "api_key");
     assert.equal(apiKeyWorkerDefinition(source, "replay", key).definitionDigest, next.definitionDigest);
     const other = { ...key, model: "other-model" };
