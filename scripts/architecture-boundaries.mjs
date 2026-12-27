@@ -2,7 +2,7 @@
 // Uses TypeScript AST imports plus package.json exports; string matching alone is
 // deliberately not enough for aliases, re-exports, dynamic imports and require().
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { importSpecifiers, requireBaseDirectory } from './import-specifiers.mjs'
@@ -491,10 +491,80 @@ export function auditArchitectureBoundaries(root = process.cwd(), baseline = loa
   return { analysis, findings, stale }
 }
 
+function shrinkCountedEntries(entries, actualItems, keyOf = entryKey) {
+  const remaining = baselineMap(actualItems, keyOf)
+  const next = []
+  for (const entry of entries ?? []) {
+    const key = keyOf(entry)
+    const available = remaining.get(key) ?? 0
+    const nextCount = Math.min(entry.count ?? 1, available)
+    if (nextCount <= 0) continue
+    remaining.set(key, available - nextCount)
+    next.push({ ...entry, count: nextCount })
+  }
+  return next
+}
+
+export function buildShrunkArchitectureBaseline(analysis, baseline) {
+  const cyclicKeys = new Set(analysis.cyclicEdges.map(edgeKey))
+  return {
+    ...baseline,
+    relativePackageBoundary: shrinkCountedEntries(baseline.relativePackageBoundary, analysis.relative, entryKey),
+    forbiddenDependencyDirection: shrinkCountedEntries(baseline.forbiddenDependencyDirection, analysis.forbiddenDirection, entryKey),
+    cyclicPackageEdges: (baseline.cyclicPackageEdges ?? []).filter(edge => cyclicKeys.has(edgeKey(edge))),
+  }
+}
+
+function parseBaseArg(argv) {
+  for (let i = 0; i < argv.length; i += 1) {
+    if (argv[i] === '--base') return argv[i + 1] ?? ''
+    if (argv[i].startsWith('--base=')) return argv[i].slice('--base='.length)
+  }
+  return ''
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const result = auditArchitectureBoundaries()
+  const argv = process.argv.slice(2)
+  const root = process.cwd()
+  const baseRef = parseBaseArg(argv)
+  const strictRatchet = argv.includes('--strict-ratchet')
+  const writeBaseline = argv.includes('--write-baseline')
+
+  if (baseRef && !gitOk(root, ['rev-parse', '--verify', '--quiet', `${baseRef}^{commit}`])) {
+    console.error(`${ARCHITECTURE_BASELINE_PATH}: cannot resolve --base ref "${baseRef}"`)
+    process.exit(1)
+  }
+
+  const currentBaseline = loadArchitectureBaseline(root)
+  const auditOptions = baseRef ? { targetBaseline: loadTargetArchitectureBaseline(root, [baseRef]) } : {}
+  const result = auditArchitectureBoundaries(root, currentBaseline, auditOptions)
+
+  if (writeBaseline) {
+    if (result.findings.length) {
+      for (const finding of result.findings) console.error(`${finding.file}:${finding.line}:${finding.column} ${finding.rule}: ${finding.message}`)
+      console.error(`architecture boundaries: refusing --write-baseline due to ${result.findings.length} violation(s)`)
+      process.exit(1)
+    }
+    const nextBaseline = buildShrunkArchitectureBaseline(result.analysis, currentBaseline)
+    writeFileSync(resolve(root, ARCHITECTURE_BASELINE_PATH), `${JSON.stringify(nextBaseline, null, 2)}\n`, 'utf8')
+    console.log(
+      `architecture boundaries: wrote ${ARCHITECTURE_BASELINE_PATH} `
+      + `(${nextBaseline.relativePackageBoundary.length} relative, `
+      + `${nextBaseline.forbiddenDependencyDirection.length} direction, `
+      + `${nextBaseline.cyclicPackageEdges.length} cycle entries)`,
+    )
+    process.exit(0)
+  }
+
   for (const finding of result.findings) console.error(`${finding.file}:${finding.line}:${finding.column} ${finding.rule}: ${finding.message}`)
-  for (const stale of result.stale) console.error(stale)
-  if (result.findings.length || result.stale.length) process.exitCode = 1
-  else console.log('architecture boundaries: package exports, dependency declarations, direction and cycles pass')
+  if (strictRatchet) {
+    for (const stale of result.stale) console.error(stale)
+    if (result.findings.length || result.stale.length) process.exitCode = 1
+    else console.log('architecture boundaries: package exports, dependency declarations, direction and cycles pass')
+  } else if (result.findings.length) {
+    process.exitCode = 1
+  } else {
+    const ratchetableNote = result.stale.length > 0 ? ` (${result.stale.length} ratchetable via --write-baseline)` : ''
+    console.log(`architecture boundaries: package exports, dependency declarations, direction and cycles pass${ratchetableNote}`)
+  }
 }
