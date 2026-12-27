@@ -938,15 +938,6 @@
       "sourceHash": "41876456ac10f4e2b0cc0954891bf7f324f4d16693a98990e934534e75ff483e"
     },
     {
-      "path": "/mikka/api/devices/[deviceId]/active-threads",
-      "template": "/api/devices/[deviceId]/active-threads",
-      "source": "app/api/devices/[deviceId]/active-threads/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "c5a938db401ad708322805ef642b1f7c6bd0f6e27079279626ec63246ee15f16"
-    },
-    {
       "path": "/mikka/api/devices/[deviceId]/commands",
       "template": "/api/devices/[deviceId]/commands",
       "source": "app/api/devices/[deviceId]/commands/route.ts",
