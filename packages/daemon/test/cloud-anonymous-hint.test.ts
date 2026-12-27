@@ -10,7 +10,6 @@ import { consumeCloudBootstrap } from '../src/cloud-bootstrap'
 const roots: string[] = []
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }) })
 describe.each(['claude', 'codex'] as const)('%s bootstrap sidecar', harness => {
-const field = harness === 'codex' ? 'anonymousCodexHint' : 'anonymousClaudeHint'
 function fixture() {
   const root = mkdtempSync(join(tmpdir(), 'claude-hint-')); roots.push(root)
   const config = { deviceId: randomUUID(), workspaceId: randomUUID(), credential: 'orv_' + 'a'.repeat(43), server: 'https://mikka.example' }
@@ -25,24 +24,15 @@ function fixture() {
   const write = (value: unknown) => writeFileSync(path, JSON.stringify(value), { mode: 0o600 })
   return { root, path, hint, write, consume: () => consumeCloudBootstrap(join(root, 'bootstrap.json')) }
 }
-it('consumes only exact bootstrap/run metadata and leaves the original strict bootstrap intact', () => {
-  const f = fixture(); f.write(f.hint)
-  const result = f.consume()
-  expect(result.initialRunId).toBe(f.hint.runId)
-  expect(result[field]).toEqual(f.hint)
-  expect(existsSync(f.path)).toBe(false)
-})
-it.each(['missing', 'invalid', 'wrong_hash', 'wrong_run', 'unknown_key', 'oversize'])('falls back for optional %s metadata without altering the locator', kind => {
+it.each(['legacy', 'empty', 'missing', 'malformed'])('discards %s pre-claim hints while preserving the bound locator', kind => {
   const f = fixture()
-  if (kind === 'invalid') writeFileSync(f.path, '{', { mode: 0o600 })
-  else if (kind !== 'missing') f.write({ ...f.hint,
-    ...(kind === 'wrong_hash' ? { bootstrapSha256: '0'.repeat(64) } : {}),
-    ...(kind === 'wrong_run' ? { runId: randomUUID() } : {}),
-    ...(kind === 'unknown_key' ? { env: { credential: 'never accepted' } } : {}),
-    ...(kind === 'oversize' ? { extra: 'x'.repeat(32769) } : {}) })
+  if (kind === 'legacy') f.write(f.hint)
+  else if (kind !== 'missing') writeFileSync(f.path, kind === 'empty' ? '' : '{', { mode: 0o600 })
   const result = f.consume()
   expect(result.initialRunId).toBe(f.hint.runId)
-  expect(result[field]).toBeUndefined()
+  expect(result).not.toHaveProperty('anonymousClaudeHint')
+  expect(result).not.toHaveProperty('anonymousCodexHint')
+  expect(existsSync(f.path)).toBe(false)
 })
 it.each(['public', 'symlink', 'directory', 'fifo'])('rejects unsafe %s metadata instead of weakening filesystem permission checks', kind => {
   const f = fixture()
