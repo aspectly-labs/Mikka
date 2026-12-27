@@ -559,25 +559,6 @@
       "sourceHash": "3557344599d7b31f50cfebd1cc813bf89794b20ccd86ce2978df074c1e1cbd72"
     },
     {
-      "path": "/mikka/api/connections/[id]/models",
-      "template": "/api/connections/[id]/models",
-      "source": "app/api/connections/[id]/models/route.ts",
-      "methods": [
-        "GET",
-        "PATCH"
-      ],
-      "sourceHash": "8da5e64b336f47e34545680ae3a231bed56443ba52769e9560fb30d74dae162d"
-    },
-    {
-      "path": "/mikka/api/connections/[id]/models/refresh",
-      "template": "/api/connections/[id]/models/refresh",
-      "source": "app/api/connections/[id]/models/refresh/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "d28daed05f3a6810ec4c8f005d6217bd3d60f3c02af8026ab748fb70d8f8a46b"
-    },
-    {
       "path": "/mikka/api/conversation-links/[id]/messages",
       "template": "/api/conversation-links/[id]/messages",
       "source": "app/api/conversation-links/[id]/messages/route.ts",
