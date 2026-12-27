@@ -10,7 +10,6 @@
     "app/actions/task-runs.ts": 2,
     "app/actions/team-relations.ts": 3,
     "app/api/mcp/route.ts": 3,
-    "app/api/mobile/threads/[id]/route.ts": 1,
     "app/api/projects/[projectId]/decisions/from-message/route.ts": 1,
     "app/api/projects/[projectId]/decisions/route.ts": 1,
     "app/api/workspaces/[workspaceId]/personal-default-project/route.ts": 2,

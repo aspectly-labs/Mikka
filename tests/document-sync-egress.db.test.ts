@@ -32,8 +32,7 @@ test('a document poll with no edits on either side reads a version, not the body
   const { actAs } = await import('../lib/acting-user')
   const { saveIssue } = await import('../app/actions/issues')
   const { exchangeDocument } = await import('../app/actions/collaboration')
-  const { issueDocumentSeed } = await import('../lib/issue-document-seed')
-  const { serverIssueSchema } = await import('../lib/issue-editor-schema-snapshot')
+  const { issueDocumentBytes } = await import('./support/issue-document')
   const owner = `doc-sync-${randomUUID()}`
   const stranger = `doc-sync-stranger-${randomUUID()}`
   // About 20 KB of body: an ordinary long task description.
@@ -43,7 +42,7 @@ test('a document poll with no edits on either side reads a version, not the body
     const saved = await actAs(owner, () => saveIssue({ title: 'Document sync egress', content, status: 'todo', priority: 'normal' }))
     assert.ok('issue' in saved && saved.issue, JSON.stringify(saved))
     const id = saved.issue.id
-    const seed = issueDocumentSeed(serverIssueSchema(), content, id)
+    const seed = issueDocumentBytes(content)
     assert.ok(seed)
     const client = new Y.Doc()
 
@@ -91,7 +90,7 @@ test('description restore commits the document and history together, and ordinar
   const { actAs } = await import('../lib/acting-user')
   const { listIssueVersions, saveIssue } = await import('../app/actions/issues')
   const { exchangeDocument } = await import('../app/actions/collaboration')
-  const { issueDocumentSeed } = await import('../lib/issue-document-seed')
+  const { issueDocumentBytes } = await import('./support/issue-document')
   const { serverIssueSchema } = await import('../lib/issue-editor-schema-snapshot')
   const owner = `description-restore-${randomUUID()}`
   const client = new Y.Doc()
@@ -116,7 +115,7 @@ test('description restore commits the document and history together, and ordinar
     const { id, revision } = created.issue
     const [source] = await actAs(owner, () => listIssueVersions(id))
     assert.ok(source)
-    const seed = issueDocumentSeed(serverIssueSchema(), historical, id)
+    const seed = issueDocumentBytes(historical)
     assert.ok(seed)
     const first = await actAs(owner, () => exchangeDocument({ id, seed: encode(seed) }))
     assert.ok(first.update)

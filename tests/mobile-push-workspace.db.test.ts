@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import test, { mock } from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
@@ -71,7 +71,6 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
   t.after(async () => {
     provider.mock.restore(); wake.restore(); workflow.restore()
     globals.mikkaPool = previous.app; globals.workspacePool = previous.workspace
-    await admin.query('DELETE FROM "rateLimit" WHERE key=$1', ['push-test:' + createHash('sha256').update(owner).digest('hex')])
     await admin.query('DELETE FROM mobile_push_receipts WHERE user_id=ANY($1::text[])', [[owner, peer]])
     await admin.query('DELETE FROM enterprise_org_policy WHERE "organizationId"=$1', [organizationId])
     await admin.query('DELETE FROM mikka_organizations WHERE id=$1', [organizationId])
@@ -123,8 +122,8 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
     await admin.query('INSERT INTO mobile_push_tokens(id,"userId","sessionId",token,platform) VALUES($1,$2,$3,$4,\'ios\')', [randomUUID(), user, sessionId, value])
   }
   const { pushReply } = await import('../lib/mobile-push')
-  const { GET, POST, DELETE } = await import('../app/api/mobile/push-tokens/route')
-  const request = (method: 'POST' | 'DELETE' | 'PATCH', bearer: string, body: unknown, cookie?: string) => new Request(origin + '/api/mobile/push-tokens', {
+  const { GET, DELETE } = await import('../app/api/mobile/push-tokens/route')
+  const request = (method: 'DELETE', bearer: string, body: unknown, cookie?: string) => new Request(origin + '/api/mobile/push-tokens', {
     method, headers: { authorization: 'Bearer ' + bearer, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) },
     body: JSON.stringify(body),
   })
@@ -133,10 +132,14 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
     pushReply(owner, bot, 'Isolated task reply body', ['review'], { issueId, runId })
   const membership = (status: string) => admin.query('UPDATE mikka_workspace_members SET status=$3 WHERE "workspaceId"=$1 AND "userId"=$2', [alpha, owner, status])
   const tokenRows = async () => (await admin.query('SELECT token,"userId","sessionId","deviceName" FROM mobile_push_tokens WHERE "userId"=ANY($1::text[]) ORDER BY token', [[owner, peer]])).rows
-  const rebind = async () => {
-    assert.equal((await POST(request('POST', ownerSession.token, { token, platform: 'ios' }))).status, 200)
-    assert.equal((await admin.query('SELECT "sessionId" FROM mobile_push_tokens WHERE token=$1', [token])).rows[0].sessionId, ownerSession.id)
+  // Seed the pre-archive installations. New devices can no longer register.
+  const bind = async (session: typeof ownerSession, value: string, name?: string) => {
+    const { rows } = await admin.query(`INSERT INTO mobile_push_tokens(id,"userId","sessionId",token,platform,"deviceName")
+      VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(token) DO UPDATE SET "userId"=excluded."userId","sessionId"=excluded."sessionId"
+      RETURNING id`, [randomUUID(), session.userId, session.id, value, name ? 'android' : 'ios', name ?? null])
+    return rows[0].id as string
   }
+  const rebind = () => bind(ownerSession, token)
 
   await t.test('the installation directory returns only the viewer’s active session bindings and safe display fields', async () => {
     const list = async (bearer: string) => {
@@ -144,13 +147,11 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
       assert.equal(response.status, 200)
       assert.match(response.headers.get('cache-control') ?? '', /private, no-store/)
       const { installations } = await response.json() as {
-        installations: { id: string; deviceName: string | null; platform: string; updatedAt: string; currentSession: boolean; canTest: boolean; canRename: boolean; label: string | null }[]
+        installations: { id: string; deviceName: string | null; platform: string; updatedAt: string; currentSession: boolean; label: string | null }[]
       }
       for (const item of installations) {
-        assert.deepEqual(Object.keys(item).sort(), ['canRename', 'canTest', 'currentSession', 'deviceName', 'id', 'label', 'platform', 'updatedAt'])
+        assert.deepEqual(Object.keys(item).sort(), ['currentSession', 'deviceName', 'id', 'label', 'platform', 'updatedAt'])
         assert.ok(Number.isFinite(Date.parse(item.updatedAt)))
-        assert.equal(item.canTest, item.currentSession)
-        assert.equal(item.canRename, item.currentSession)
       }
       return installations
     }
@@ -159,7 +160,7 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
     try {
       const unauthenticated = await GET(new Request(origin + '/api/mobile/push-tokens'))
       assert.equal(unauthenticated.status, 401)
-      assert.equal((await POST(request('POST', otherSession.token, { token: otherToken, platform: 'android', deviceName: 'Tablet' }))).status, 200)
+      await bind(otherSession, otherToken, 'Tablet')
       const owned = await list(ownerSession.token)
       assert.equal(owned.length, 2)
       assert.deepEqual(owned.map(item => [item.platform, item.deviceName, item.currentSession]), [
@@ -183,21 +184,16 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
     const { DELETE: unsubscribe } = await import('../app/api/mobile/push-tokens/[id]/route')
     const otherSession = await nativeSession(owner)
     const value = 'ExpoPushToken[' + randomUUID() + ']'
-    const bind = async (bearer: string) => {
-      const response = await POST(request('POST', bearer, { token: value, platform: 'ios' }))
-      assert.equal(response.status, 200)
-      return (await response.json() as { id: string }).id
-    }
     const remove = (bearer: string, id: string) =>
       unsubscribe(request('DELETE', bearer, undefined), { params: Promise.resolve({ id }) })
     try {
-      const id = await bind(ownerSession.token)
+      const id = await bind(ownerSession, value)
       assert.ok(id)
       assert.equal((await remove(otherSession.token, id)).status, 404)
       assert.equal((await remove(peerSession.token, id)).status, 404)
-      assert.equal(await bind(otherSession.token), id)
+      assert.equal(await bind(otherSession, value), id)
       assert.equal((await remove(ownerSession.token, id)).status, 404)
-      assert.equal(await bind(peerSession.token), id)
+      assert.equal(await bind(peerSession, value), id)
       assert.equal((await remove(otherSession.token, id)).status, 404)
       const response = await remove(peerSession.token, id)
       assert.equal(response.status, 204)
@@ -206,41 +202,6 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
       assert.equal((await admin.query('SELECT id FROM mobile_push_tokens WHERE token=$1', [value])).rowCount, 0)
     } finally {
       await admin.query('DELETE FROM mobile_push_tokens WHERE token=$1', [value])
-      await admin.query('DELETE FROM "session" WHERE id=$1', [otherSession.id])
-    }
-  })
-
-  await t.test('installation labels belong to the person through re-registration and only the bound current session can edit them', async () => {
-    const { PATCH } = await import('../app/api/mobile/push-tokens/[id]/route')
-    const extraToken = 'ExpoPushToken[' + randomUUID() + ']'
-    const otherSession = await nativeSession(owner)
-    const register = async (bearer: string, deviceName: string) => {
-      assert.equal((await POST(request('POST', bearer, { token: extraToken, platform: 'ios', deviceName }))).status, 200)
-    }
-    const stored = async () => (await admin.query('SELECT id, label, "deviceName", "updatedAt" FROM mobile_push_tokens WHERE token=$1', [extraToken])).rows[0]
-    try {
-      await register(ownerSession.token, 'Phone')
-      const { id, label } = await stored()
-      assert.equal(label, null)
-      const rename = (bearer: string, body: unknown) =>
-        PATCH(request('PATCH', bearer, body), { params: Promise.resolve({ id }) })
-      assert.equal((await rename(otherSession.token, { label: 'Tablet' })).status, 404)
-      assert.equal((await rename(peerSession.token, { label: 'Other' })).status, 404)
-      for (const label of ['', '   ', 'x'.repeat(81)]) assert.equal((await rename(ownerSession.token, { label })).status, 400)
-      const name = 'x'.repeat(80)
-      assert.deepEqual(await (await rename(ownerSession.token, { label: name })).json(), { id, label: name })
-      const first = await stored()
-      assert.equal((await rename(ownerSession.token, { label: name })).status, 200)
-      assert.deepEqual(await stored(), first)
-      await register(otherSession.token, 'New OS name')
-      assert.deepEqual([(await stored()).label, (await stored()).deviceName], [name, 'New OS name'])
-      assert.equal((await rename(ownerSession.token, { label: 'Unavailable' })).status, 404)
-      await register(peerSession.token, 'Peer phone')
-      assert.deepEqual([(await stored()).id, (await stored()).label], [id, null])
-      assert.equal((await rename(peerSession.token, { label: 'Second phone' })).status, 200)
-      assert.equal((await stored()).label, 'Second phone')
-    } finally {
-      await admin.query('DELETE FROM mobile_push_tokens WHERE token=$1', [extraToken])
       await admin.query('DELETE FROM "session" WHERE id=$1', [otherSession.id])
     }
   })
@@ -407,7 +368,7 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
     assert.equal(sent.length, before + 1)
   })
 
-  await t.test('registration accepts only the real native session and restores a legacy NULL token', async () => {
+  await t.test('unsubscription requires the real active native session and a bounded token', async () => {
     await admin.query('UPDATE mobile_push_tokens SET "sessionId"=null WHERE token=$1', [token])
     const before = sent.length
     await push(); assert.equal(sent.length, before)
@@ -417,39 +378,28 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
     const signature = createHmac('sha256', context.secret).update(ownerSession.token).digest('base64')
     const cookie = context.authCookies.sessionToken.name + '=' + encodeURIComponent(ownerSession.token + '.' + signature)
     const snapshot = await tokenRows()
-    assert.equal((await POST(request('POST', pat.token, { token, platform: 'ios' }, cookie))).status, 401)
+    assert.equal((await DELETE(request('DELETE', pat.token, { token }, cookie))).status, 401)
+    assert.equal((await DELETE(request('DELETE', ownerSession.token, { token: 'x'.repeat(1024) }))).status, 413)
     for (const extra of [{ sessionId: peerSession.id }, { userId: peer }, { principal: { kind: 'session', sessionId: peerSession.id } }]) {
-      assert.equal((await POST(request('POST', ownerSession.token, { token, platform: 'ios', ...extra }))).status, 400)
+      assert.equal((await DELETE(request('DELETE', ownerSession.token, { token, ...extra }))).status, 400)
     }
     assert.deepEqual(await tokenRows(), snapshot)
     const expired = await nativeSession(owner)
     await admin.query('UPDATE "session" SET "expiresAt"=now()-interval \'1 second\' WHERE id=$1', [expired.id])
-    assert.equal((await POST(request('POST', expired.token, { token, platform: 'ios' }))).status, 401)
+    assert.equal((await DELETE(request('DELETE', expired.token, { token }))).status, 401)
     const revoked = await nativeSession(owner)
     await admin.query('DELETE FROM "session" WHERE id=$1', [revoked.id])
-    assert.equal((await POST(request('POST', revoked.token, { token, platform: 'ios' }))).status, 401)
+    assert.equal((await DELETE(request('DELETE', revoked.token, { token }))).status, 401)
     assert.deepEqual(await tokenRows(), snapshot)
     await push(); assert.equal(sent.length, before + 1)
   })
 
-  await t.test('late sign-out and failed registration cannot delete or replace a newer binding', async () => {
+  await t.test('late sign-out cannot delete a newer binding', async () => {
     const old = ownerSession
     ownerSession = await nativeSession(owner)
     await rebind()
     assert.equal((await DELETE(request('DELETE', old.token, { token }))).status, 204)
     assert.equal((await admin.query('SELECT "sessionId" FROM mobile_push_tokens WHERE token=$1', [token])).rows[0].sessionId, ownerSession.id)
-    const snapshot = await tokenRows(), before = sent.length
-    const name = 'phone_registration_' + randomUUID().replaceAll('-', '')
-    await admin.query('CREATE FUNCTION ' + name + '() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.token = \'' + token + '\' THEN RAISE EXCEPTION USING ERRCODE=\'P0001\', MESSAGE=\'Phone fixture rejects update\'; END IF; RETURN NEW; END; $$')
-    await admin.query('CREATE TRIGGER ' + name + ' AFTER UPDATE ON mobile_push_tokens FOR EACH ROW EXECUTE FUNCTION ' + name + '()')
-    try {
-      await assert.rejects(POST(request('POST', old.token, { token, platform: 'android', deviceName: 'Must roll back' })), error => pgCode(error) === 'P0001')
-      assert.deepEqual(await tokenRows(), snapshot)
-      assert.equal(sent.length, before)
-    } finally {
-      await admin.query('DROP TRIGGER ' + name + ' ON mobile_push_tokens')
-      await admin.query('DROP FUNCTION ' + name + '()')
-    }
     assert.equal((await DELETE(request('DELETE', ownerSession.token, { token }))).status, 204)
     assert.equal((await admin.query('SELECT id FROM mobile_push_tokens WHERE token=$1', [token])).rowCount, 0)
     await rebind()
@@ -476,38 +426,6 @@ test('phone delivery rechecks native sessions and the persisted Workspace with b
       partialFailure = false
       await admin.query('DELETE FROM mobile_push_tokens WHERE token=$1', [second])
     }
-  })
-
-  await t.test('explicit push tests target only the current installation and limit concurrent requests before delivery', async () => {
-    const { POST: testPush } = await import('../app/api/mobile/push-tokens/[id]/test/route')
-    await rebind()
-    const { rows: [device] } = await admin.query('SELECT id FROM mobile_push_tokens WHERE token=$1', [token])
-    const url = origin + '/api/mobile/push-tokens/' + device.id + '/test'
-    const call = (bearer: string, extra: HeadersInit = {}) => testPush(new Request(url, {
-      method: 'POST', headers: { authorization: 'Bearer ' + bearer, ...extra },
-    }), { params: Promise.resolve({ id: device.id }) })
-    const other = await nativeSession(owner)
-    const before = sent.length
-    assert.equal((await call(peerSession.token)).status, 404)
-    assert.equal((await call(other.token)).status, 404)
-    assert.equal((await call(ownerSession.token, { origin: 'https://elsewhere.invalid' })).status, 403)
-    assert.equal(sent.length, before)
-    const streamRequest = (body: string) => testPush(new Request(url, {
-      method: 'POST', headers: { authorization: 'Bearer ' + ownerSession.token }, body,
-    }), { params: Promise.resolve({ id: device.id }) })
-    assert.equal((await streamRequest('{}')).status, 400)
-    const rateKey = 'push-test:' + createHash('sha256').update(owner).digest('hex')
-    // An independent connection must already observe the quota before the transport sees any bytes.
-    onSend = async () => {
-      assert.equal((await admin.query('SELECT 1 FROM "rateLimit" WHERE key=$1', [rateKey])).rowCount, 1)
-    }
-    const results = await Promise.all([streamRequest(''), call(ownerSession.token)]).finally(() => { onSend = undefined })
-    assert.deepEqual(results.map(result => result.status).sort(), [202, 429])
-    assert.deepEqual(await results.find(result => result.status === 202)?.json(), { accepted: true })
-    assert.equal(sent.length, before + 1)
-    assert.deepEqual(sent.at(-1)?.message.to, [token])
-    assert.deepEqual(Object.keys(sent.at(-1)!.message.data).sort(), ['serverUrl', 'userId'])
-    assert.equal(sent.at(-1)?.message.data.userId, owner)
   })
 
   // P2 adds a real organization policy without manufacturing SSO assurance.

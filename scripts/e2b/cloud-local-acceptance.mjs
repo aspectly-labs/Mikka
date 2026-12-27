@@ -1,4 +1,5 @@
 // Actual cloud-worker repository task through fake E2B HTTP + fake LiteLLM.
+import { accountRpc } from '../acceptance/rpc-actions.mjs'
 import { submitEveMessage } from '../acceptance/eve-session.mjs'
 // New remote repository task on official E2B instances + real DeepSeek + local API.
 // Run only after local acceptance, with the isolated server's database env:
@@ -94,7 +95,7 @@ async function main() {
   metric.accountLeaseSource = ownsAccounts ? 'independent-helper' : 'owning-driver'
   stage = 'actor-fixture'
   actor = { userId: accounts.owner.userId, workspaceId: (await api('/api/workspace')).workspace.id }
-  botId = (await api('/api/mobile/bots', { name: `Cloud acceptance ${id.slice(0, 8)}`, color: 'bleu', shape: 'cercle' })).id
+  botId = (await accountRpc(accounts.owner, 'bots.createBot', [{ name: `Cloud acceptance ${id.slice(0, 8)}`, color: 'bleu', shape: 'cercle' }], abort.signal)).id
   stage = 'source-sandbox'
   const source = await Sandbox.create(parentTemplate, { ...connection, timeoutMs: 900_000, metadata: { purpose: 'isolated-cloud-source', acceptance: id } })
   sourceSandboxId = source.sandboxId

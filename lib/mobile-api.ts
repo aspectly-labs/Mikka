@@ -9,7 +9,7 @@ import { appOrigin } from '@/lib/mcp/resource'
  * better-auth's Expo plugin, which sends the session cookie as a header, so
  * these routes read the session the same way the web's do.
  */
-export const NO_STORE = { 'Cache-Control': 'private, no-store' }
+const NO_STORE = { 'Cache-Control': 'private, no-store' }
 
 export const json = (body: unknown, status = 200) => RouteResponse.json(body, { status, headers: NO_STORE })
 

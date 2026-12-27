@@ -76,15 +76,3 @@ export function taskStateOf(issue: BlockIssue, run?: TaskStateRun | null, contex
   if (issue.status === TASK_REVIEW_STATUS || issue.metadata.pullRequests.some(pr => OPEN_TASK_PR_STATES.some(state => state === pr.state))) return view('waiting', 'pr_review')
   return relation(context.schedule?.nextAt ? 'queued' : 'todo')
 }
-
-export type AttemptState = 'running' | 'paused' | 'done' | 'failed' | 'blocked' | 'replaced'
-/** Attempts show their own result, independent of the task's PRs or closed status. */
-export function attemptStateOf(run: TaskStateRun): AttemptState {
-  if (run.threadReplacedBy) return 'replaced'
-  if (attemptBlockReason(run)) return 'blocked'
-  if (run.awaitingApproval || run.status === 'waiting_input' || (run.status === 'paused' && run.pauseReason === 'human_control')) return 'paused'
-  if (['queued', 'preparing', 'running', 'finishing'].includes(run.status)) return 'running'
-  if (run.outcome === 'needs_input') return 'paused'
-  if (run.status === 'failed' || run.outcome === 'failed') return 'failed'
-  return 'done'
-}

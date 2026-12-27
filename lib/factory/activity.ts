@@ -213,7 +213,3 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
     events: taskFactoryEvents(task.id, events, attempts, artifacts),
   }
 }
-
-type FactoryActivitySnapshot = Awaited<ReturnType<typeof readFactoryActivity>>
-/** HTTP response: the route adds the authorized live subscription scope. */
-export type FactoryActivityView = FactoryActivitySnapshot & { liveWorkspaceId: string | null }

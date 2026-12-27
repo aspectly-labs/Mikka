@@ -312,8 +312,9 @@ independent review, exact artifact bytes and normal Owner acceptance. It uses
 both fixed subscriptions without browser submission or settings preparation;
 existing profile, subscription and paid-fallback preflight blockers remain.
 The original driver selects that account's personal workspace without restoring
-the prior workspace selection. It retains its existing temporary Profile/model
-cleanup and does not change credential values or scopes. Manual Factory runs
+the prior workspace selection. It requires both [dedicated test Bots](../../scripts/acceptance/run-observability.md#what-execution-does)
+with saved model choices and archives its temporary Profile after the run.
+Credential values, scopes and Bot model choices stay unchanged. Manual Factory runs
 also require the explicit `factory_acceptance` input.
 
 Read the native and Factory reports together. The native report's remaining

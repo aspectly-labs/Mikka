@@ -294,9 +294,12 @@ test('errors project provider 402 without raw error details', () => {
   assert.deepEqual(publicFailure(new Error('private-password')), { status: 'failed', code: 'acceptance_failed' })
 })
 
-const names = ['saveProject', 'listProjects', 'saveIssue', 'moveIssueToProject', 'getIssueThread', 'changeModelOrder']
 const refs = { saveProject: 'projects.saveProject', listProjects: 'projects.listProjects', saveIssue: 'issues.saveIssue',
-  moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder' }
+  moveIssueToProject: 'projects.moveIssueToProject', getIssueThread: 'agents.getIssueThread', changeModelOrder: 'model-order.changeModelOrder',
+  getBotModelMenu: 'execution-settings.getBotModelMenu', chooseBotModel: 'execution-settings.chooseBotModel',
+  syncCoordinatorChat: 'coordinator.syncCoordinatorChat', stopCoordinatorTurn: 'coordinator.stopCoordinatorTurn',
+  pollThreads: 'task-runs.pollThreads', listConversations: 'task-runs.listConversations', replyToThread: 'agents.replyToThread', stopThread: 'agents.stopThread' }
+const names = Object.keys(refs)
 const PIN = '370cc898-local-prebuilt-1'
 const document = (pin = PIN) => '<script type="module" crossorigin src="/mikka/assets/index-aBc123.js?dpl=' + pin + '"></script>'
 // The public action list of a Vite web release (apps/frontend/scripts/build.mjs, packages/protocol/src/renderer-actions.mjs).
@@ -404,7 +407,7 @@ test('workflow attests before OIDC and uploads only two explicit sanitized repor
   assert.ok(!workflow.includes('path: .cache'))
 })
 
-function fixture({ active = false, noWorking = false, providerFailureAtChat = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
+function fixture({ active = false, noWorking = false, standalone = false, incompleteCleanup = false, lostModelReceipt = false, providerFailureAtChat = false, submitStatus = 202, invalidSubmitReceipt = false } = {}) {
   let tick = EPOCH, counter = 100, orderCounter = 500
   const ids = () => id(counter++)
   const sources = CASES.map((item, index) => ({
@@ -469,7 +472,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
   async function fetchImpl(input, init) {
     const url = new URL(input), path = url.pathname.replace(/^\/mikka/, ''), method = init.method ?? 'GET'
     const body = init.body ? JSON.parse(init.body) : undefined
-    calls.push({ path, method })
+    calls.push({ path, method, action: body?.action })
     assert.equal(url.origin, ORIGIN)
     assert.equal(init.redirect, 'error')
     assert.equal(init.headers.authorization, undefined)
@@ -485,8 +488,15 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
       assert.equal(init.headers['x-mikka-rpc'], '1')
       assert.equal(body.version, 1)
       const name = names.find(name => refs[name] === body.action), args = decode(body.args)
-      assert.ok(active || ['listProjects', 'getIssueThread'].includes(name), 'preflight must not mutate')
+      assert.ok(active || ['getBotModelMenu', 'pollThreads'].includes(name), 'preflight must not mutate')
       const value = args[0]
+      if (name === 'pollThreads') {
+        assert.deepEqual(args, [])
+        const version = 'a'.repeat(32)
+        const items = standalone === true || (standalone === 'restore' && bots.some(bot => bot.sent)) ? [{ id: id(999), botId: null, status: 'paused' }] : []
+        return rpc({ items, positions: items.map(({ id }) => ({ id, version })), version,
+          live: { ownerId: OWNER, workspaceId: WS } })
+      }
       if (name === 'listProjects') return rpc(projects)
       if (name === 'saveProject') {
         const project = { ...value, id: ids(), userId: OWNER, issueIds: [], revision: 1 }; projects.push(project); return rpc({ project })
@@ -505,11 +515,58 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
         Object.assign(issue, { projectId: project.id, revision: issue.revision + 1 })
         return rpc({ issue })
       }
-      if (name === 'getIssueThread') return rpc({ thread: { rootRunId: args[1], modelFallback: [] }, chunks: [] })
+      if (name === 'getBotModelMenu' || name === 'chooseBotModel') {
+        const bot = bots.find(bot => bot.id === value)
+        if (name === 'chooseBotModel') bot.chosen = true
+        else assert.equal(args[1], WS)
+        return rpc(menu(bot))
+      }
+      if (name === 'stopCoordinatorTurn') return rpc({ stopped: true })
+      if (name === 'syncCoordinatorChat') {
+        const bot = bots.find(bot => bot.id === value)
+        const failed = providerFailureAtChat && bot?.sent && bot.item.kind === 'api_key'
+        return rpc({ chat: { botId: value, working: false, error: failed ? 'private-provider-error-sentinel' : null,
+          items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [] } })
+      }
+      if (name === 'listConversations') {
+        if (incompleteCleanup === 'directory') return rpc({ items: [], cursor: 'more' })
+        const bot = bots.find(bot => bot.id === value.botId)
+        assert.equal(value.archived, 'any')
+        const visible = bot.sent && !(providerFailureAtChat && bot.item.kind === 'api_key')
+        return rpc({ items: visible ? [{ kind: 'run', botId: bot.id, id: bot.runId, threadId: bot.threadId, issueId: bot.issueId }] : [], cursor: null })
+      }
+      if (name === 'getIssueThread') {
+        const bot = botForRun(args[1])
+        sequence.push('working:' + bot.item.id)
+        const working = !(noWorking && bot.item.id === 'official_claude') && !bot.steered && !bot.stopped
+        assert.equal(args[0], bot.issueId)
+        return rpc({ thread: { issueId: bot.issueId, threadId: bot.threadId, ownedByCurrentUser: true,
+          rootRunId: bot.runId, latestRunId: args[1], status: working ? 'running' : 'succeeded', modelFallback: [] }, chunks: [] })
+      }
+      if (name === 'replyToThread') {
+        const bot = bots.find(row => row.threadId === value.threadId)
+        assert.ok(bot, 'steer a persisted thread, never a run ID')
+        assert.ok(sequence.includes('working:' + bot.item.id), 'steering requires a prior working observation')
+        assert.equal(value.expectedOwnerId, OWNER)
+        assert.equal(value.expectedWorkspaceId, WS)
+        bot.token = /Direction token ([a-f0-9-]{36})/.exec(value.text)?.[1]
+        assert.ok(bot.token)
+        assert.equal(value.requestId, bot.token)
+        bot.steered = true; sequence.push('steered:' + bot.item.id)
+        return rpc({ sent: true, continued: false, runId: bot.runId })
+      }
+      if (name === 'stopThread') {
+        const bot = botForRun(value.expectedLatestRunId)
+        assert.equal(value.threadId, bot.threadId)
+        assert.notEqual(value.threadId, value.expectedLatestRunId)
+        bot.stopped = true
+        return rpc({ stoppedRunIds: [value.expectedLatestRunId] })
+      }
       if (name === 'changeModelOrder') {
         if (value.kind === 'remove') entries = entries.filter(entry => entry.id !== value.id)
         if (value.kind === 'add') entries.push(...value.entries.map(entry => ({ ...entry, id: id(orderCounter++), credentialOwnerId: OWNER })))
         if (value.kind === 'reorder') entries = value.ids.map(key => entries.find(entry => entry.id === key))
+        if (lostModelReceipt) throw new Error('response lost after commit')
         return rpc(order())
       }
     }
@@ -519,29 +576,14 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
       { id: CLAUDE, provider: 'claude', state: 'connected', paused: false },
       { id: CODEX, provider: 'codex', state: 'connected', paused: false },
     ] })
-    if (path === '/api/mobile/threads') return Response.json({ threads: [] })
     if (path === '/api/settings/workspace-bots') return Response.json({ bots: [{ status: 'idle', runningThreads: 0 }] })
     if (path === '/api/bots' && method === 'GET') return Response.json([{ id: BOT, name: 'Smoke Bot', ownerId: OWNER, workspaceId: WS }, ...bots])
     if (path === '/api/bots' && method === 'POST') {
       const item = CASES.find(item => body.name.endsWith(item.id)), issue = issues.at(-1), project = projects.at(-1)
       const bot = { ...body, id: ids(), ownerId: OWNER, workspaceId: WS, item, issueId: issue.id, projectId: project.id,
-        taskId: ids(), runId: ids(), reviewId: ids(), verifyId: ids(), candidateId: ids(), artifactId: ids(),
+        taskId: ids(), runId: ids(), threadId: ids(), reviewId: ids(), verifyId: ids(), candidateId: ids(), artifactId: ids(),
         chooseId: ids(), redirectId: ids(), sourceRef: ids(), botDecisionId: ids() }
       bots.push(bot); return Response.json(bot)
-    }
-    if (path === '/api/mobile/model') {
-      const bot = bots.find(bot => bot.id === (body?.bot ?? url.searchParams.get('bot')))
-      if (method === 'PUT') bot.chosen = true
-      return Response.json(menu(bot))
-    }
-    if (path === '/api/mobile/chat/stop') return Response.json({ stopped: true })
-    if (path === '/api/mobile/chat' && method === 'GET') {
-      const bot = bots.find(bot => bot.id === url.searchParams.get('bot'))
-      const failed = providerFailureAtChat && bot?.sent && bot.item.kind === 'api_key'
-      // stopChatTurn leaves a failed turn's lastError in the normal ChatView.
-      return Response.json({ botId: bot?.id, enabled: true, working: false, error: failed ? 'private-provider-error-sentinel' : null,
-        failure: failed ? { kind: 'failed' } : null, items: failed ? [{ from: 'person', text: 'private-user-message-sentinel' }] : [],
-        sources: {}, artifacts: {}, reactions: {} })
     }
     if (path === '/api/agents/eve/v1/session' && method === 'POST') {
       const bot = bots.find(bot => bot.id === url.searchParams.get('botId'))
@@ -557,7 +599,7 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
     }
     if (/^\/api\/factory\/tasks\/[^/]+$/.test(path)) {
       const bot = bots.find(bot => bot.taskId === path.split('/').at(-1))
-      if (method === 'POST') bot.cancelled = true
+      if (method === 'POST' && incompleteCleanup !== 'task') bot.cancelled = true
       return Response.json(task(bot))
     }
     if (path.startsWith('/api/projects/')) {
@@ -567,26 +609,6 @@ function fixture({ active = false, noWorking = false, providerFailureAtChat = fa
     if (/^\/api\/runs\/[^/]+\/evidence$/.test(path)) {
       const runId = path.split('/')[3], bot = botForRun(runId)
       return Response.json(evidence(bot, runId))
-    }
-    if (path.startsWith('/api/mobile/bots/')) {
-      const bot = bots.find(bot => bot.id === path.split('/').at(-1))
-      return Response.json({ threads: bot.sent && !(providerFailureAtChat && bot.item.kind === 'api_key') ? [{ id: bot.runId }] : [] })
-    }
-    if (/^\/api\/mobile\/threads\/[^/]+\/stop$/.test(path)) {
-      botForRun(path.split('/')[4]).stopped = true
-      return Response.json({ stopped: true })
-    }
-    if (/^\/api\/mobile\/threads\/[^/]+$/.test(path)) {
-      const bot = botForRun(path.split('/')[4])
-      if (method === 'GET') {
-        sequence.push('working:' + bot.item.id)
-        return Response.json({ working: !(noWorking && bot.item.id === 'official_claude') && !bot.steered && !bot.stopped })
-      }
-      assert.ok(sequence.includes('working:' + bot.item.id), 'steering requires a prior working observation')
-      bot.token = /Direction token ([a-f0-9-]{36})/.exec(body.text)?.[1]
-      assert.ok(bot.token)
-      bot.steered = true; sequence.push('steered:' + bot.item.id)
-      return Response.json({ queued: true }, { status: 202 })
     }
     if (path.startsWith('/api/artifacts/')) {
       const bot = bots.find(bot => bot.artifactId === path.split('/')[3])
@@ -606,9 +628,54 @@ test('DeepSeek balance blocker is independent; preflight checks both subscriptio
   assert.equal(report.status, 'partial')
   assert.equal(report.sessionClosed, true)
   assert.equal(f.projects.length, 0)
-  assert.ok(f.calls.every(call => call.method === 'GET' || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
+  assert.ok(f.calls.every(call => call.method === 'GET' || (call.path === '/api/rpc' && [refs.getBotModelMenu, refs.pollThreads].includes(call.action)) || ['/api/auth/sign-in/email', '/api/auth/sign-out'].includes(call.path)))
   for (const secret of ['private-password-sentinel', 'private-cookie-sentinel', env().SMOKE_OWNER_EMAIL])
     assert.ok(!JSON.stringify(report).includes(secret))
+})
+
+test('a paused standalone owner run blocks fixture creation and model changes even with idle Bots', async () => {
+  const f = fixture({ active: true, standalone: true })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'), ...f })
+  assert.equal(report.cases[1].code, 'workspace_busy')
+  assert.equal(f.projects.length, 0)
+  assert.equal(f.calls.some(call => call.action === refs.changeModelOrder), false)
+})
+
+test('an incomplete directory or a Factory task between attempts blocks restoration and later cases', async () => {
+  for (const incompleteCleanup of ['directory', 'task']) {
+    const f = fixture({ active: true, noWorking: true, incompleteCleanup })
+    const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+      ...f, newId: () => DIRECTION })
+    const failed = report.cases[1]
+    assert.equal(failed.code, 'cleanup_incomplete')
+    assert.equal(failed.cleanup.state, 'incomplete')
+    assert.equal(failed.cleanup.orderRestored, false)
+    assert.equal(f.bots.length, 1)
+    const afterSend = f.calls.slice(f.calls.findIndex(call => call.path === '/api/agents/eve/v1/session'))
+    assert.equal(afterSend.some(call => call.action === refs.changeModelOrder), false)
+  }
+})
+
+test('a lost first model-order receipt cannot claim restoration or authorize a second change', async () => {
+  const f = fixture({ active: true, lostModelReceipt: true })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+    ...f, newId: () => DIRECTION })
+  const failed = report.cases[1]
+  assert.equal(failed.code, 'order_restore_conflict')
+  assert.equal(failed.cleanup.orderRestored, false)
+  assert.equal(f.calls.filter(call => call.action === refs.changeModelOrder).length, 1)
+  assert.equal(f.bots.length, 1)
+})
+
+test('independent work arriving during a case also blocks model restoration', async () => {
+  const f = fixture({ active: true, standalone: 'restore' })
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+    ...f, newId: () => DIRECTION })
+  const failed = report.cases[1]
+  assert.equal(failed.cleanup.state, 'stopped_evidence_retained')
+  assert.equal(failed.cleanup.failure.code, 'workspace_busy')
+  assert.equal(failed.cleanup.orderRestored, false)
+  assert.equal(f.bots.length, 1)
 })
 
 test('active subscriptions need working-time steering, same-run decisions, one Bot record and verified artifacts', async () => {
@@ -705,25 +772,28 @@ test('the release guard fixes build and apiBuild at the first check', () => {
 })
 
 test('chat reader accepts only its normal route and shape while preserving live control state', async () => {
-  const view = { items: [{ text: 'private-chat-body' }], working: false, error: 'private-chat-error', failure: { kind: 'failed' },
+  const view = { botId: BOT, items: [{ from: 'coordinator', text: 'private-chat-body' }], working: false, error: 'private-chat-error',
     streamRunId: 'wrun_live_workflow' }
-  const request = async path => {
-    assert.equal(path, '/api/mobile/chat?bot=' + BOT)
-    return Response.json(view)
+  const action = async (name, args) => {
+    assert.equal(name, 'syncCoordinatorChat')
+    assert.deepEqual(args, [BOT])
+    return { chat: view }
   }
-  assert.deepEqual(await readChatState(request, BOT), { working: false, streamRunId: 'wrun_live_workflow', failed: true })
-  assert.deepEqual(await readChatState(async () => Response.json({ ...view, working: true, failure: null }), BOT),
+  assert.deepEqual(await readChatState(action, BOT), { working: false, streamRunId: 'wrun_live_workflow', failed: true })
+  assert.deepEqual(await readChatState(async () => ({ chat: { ...view, working: true } }), BOT),
     { working: true, streamRunId: 'wrun_live_workflow', failed: false })
   await assert.rejects(readChatState(async () => { throw Error('must not request another path') }, '../other'), /bot_scope/)
   for (const status of [401, 403, 500])
-    await assert.rejects(readChatState(async () => Response.json(view, { status }), BOT),
-      error => error.message === 'http_refused' && publicFailure(error).httpStatus === status)
-  for (const value of [{ error: 'private-envelope' }, { ...view, items: null }, { ...view, working: 'false' },
-    { ...view, error: {} }, { ...view, streamRunId: 123 }, { ...view, failure: { kind: 'unexpected' } }])
-    await assert.rejects(readChatState(async () => Response.json(value), BOT), /response_invalid/)
-  for (const failure of [{ kind: 'hosted', code: 'points_exhausted' }, { kind: 'subscription', notice: 'quota' },
-    { kind: 'wake', code: 'wake_exhausted' }, { kind: 'failed' }])
-    assert.equal((await readChatState(async () => Response.json({ ...view, failure }), BOT)).failed, true)
+    await assert.rejects(readChatState(async () => { throw new AcceptanceError('action_refused', 'blocked', { httpStatus: status }) }, BOT),
+      error => error.message === 'action_refused' && publicFailure(error).httpStatus === status)
+  for (const value of [{ error: 'private-envelope' }, { ...view, botId: id(120) }, { ...view, items: null }, { ...view, working: 'false' },
+    { ...view, error: {} }, { ...view, streamRunId: 123 }, { ...view, items: [{ from: 'unknown' }] }])
+    await assert.rejects(readChatState(async () => ({ chat: value }), BOT), /response_invalid/)
+  for (const [items, failed] of [
+    [[], false], [[{ from: 'person' }], true], [[{ from: 'person' }, { from: 'event' }], true],
+    [[{ from: 'person', native: true }], false], [[{ from: 'person', pending: true }], false],
+    [[{ from: 'person' }, { from: 'coordinator' }], false],
+  ]) assert.equal((await readChatState(async () => ({ chat: { ...view, items, error: null } }), BOT)).failed, failed)
 })
 
 
@@ -748,6 +818,8 @@ test('an ended thread cannot pass as mid-run steering and does not stop the othe
     ...f, newId: () => DIRECTION })
   assert.equal(report.cases[1].code, 'mid_run_window_missed')
   assert.equal(report.cases[1].status, 'blocked')
+  assert.equal(f.bots.find(bot => bot.item.id === 'official_claude').stopped, true)
+  assert.equal(report.cases[1].cleanup.orderRestored, true)
   assert.ok(!f.sequence.includes('steered:official_claude'))
   assert.equal(report.cases[2].status, 'pass')
 })

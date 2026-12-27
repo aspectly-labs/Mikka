@@ -4,7 +4,7 @@
  */
 import { mkdir, writeFile } from 'node:fs/promises'
 import { isDeepStrictEqual } from 'node:util'
-import { CASES, fixtureTask, ORIGIN } from './run-observability.mjs'
+import { CASES, fixtureTask, observabilityBotName, ORIGIN } from './run-observability.mjs'
 import { ACCEPTANCE_REPLAY_MARKER } from '../../lib/analytics-policy.ts'
 
 const REPORT = 'production-run-observability-report/browser-actor.receipt.json'
@@ -82,7 +82,7 @@ export async function startObservabilityBrowser({ ready, env = process.env, sign
     revision: null, case: null, sourceVerified: false, versionBefore: false, versionBeforeSubmit: false,
     freshContext: false, signInAttempted: false, signInResponseCompleted: false, normalSession: false,
     workspaceMatched: false, workspaceSelection: null, officialBusinessResponses: 0, foreignBusinessRequests: 0,
-    cloudBackendConfirmed: false, coordinatorSelected: false, cloudDestinationSelected: false, profileMatched: false,
+    cloudBackendConfirmed: false, botSelected: false, cloudDestinationSelected: false, profileMatched: false,
     replay: { sessionId: null, sdkLoaded: null, recordingStarted: null, snapshotObserved: null,
       sessionObservedAt: null, snapshotObservedAt: null, checkedAt: null, uploadAcknowledged: null },
     submitClicks: 0, submissionObserved: false, submissionOutcome: 'not_attempted', pageErrorCount: 0,
@@ -378,19 +378,18 @@ export async function startObservabilityBrowser({ ready, env = process.env, sign
     check(await run(() => dialog.locator('.ui-kb-create').count()) === (hostedTask ? 1 : 0), 'browser_selection_failed')
     const bot = hostedTask ? dialog.getByRole('button', { name: /^Bot to hand it to: .+$/ })
       : dialog.getByRole('combobox', { name: 'Bot to hand it to', exact: true })
-    const botCount = await run(() => bot.count())
-    check(botCount <= 1, 'browser_selection_failed')
-    if (hostedTask) check(await run(() => dialog.locator('.ui-kb-create__row')
-      .filter({ has: owned.page.getByText('Hand to', { exact: true }) }).count()) === botCount, 'browser_selection_failed')
-    if (botCount === 1) {
-      if (hostedTask) await pickHosted(bot, 'Coordinator')
-      else {
-        await click(bot)
-        await click(owned.page.getByRole('option', { name: 'Coordinator', exact: true }))
-      }
-      await unique(bot.getByText('Coordinator', { exact: true }), 'browser_selection_failed')
+    const botName = observabilityBotName(config.item)
+    check(await run(() => bot.count()) === 1, 'browser_selection_failed')
+    if (hostedTask) {
+      check(await run(() => dialog.locator('.ui-kb-create__row')
+        .filter({ has: owned.page.getByText('Hand to', { exact: true }) }).count()) === 1, 'browser_selection_failed')
+      await pickHosted(bot, botName)
+    } else {
+      await click(bot)
+      await click(owned.page.getByRole('option', { name: botName, exact: true }))
     }
-    report.coordinatorSelected = true
+    await unique(bot.getByText(botName, { exact: true }), 'browser_selection_failed')
+    report.botSelected = true
     if (hostedTask) await pickHosted(machine, 'Mikka Cloud')
     else {
       await click(machine)
@@ -445,8 +444,8 @@ export async function startObservabilityBrowser({ ready, env = process.env, sign
     report.stage = 'submit'
     // A menu can close without applying a disabled choice. Recheck the exact
     // values after Replay readiness, immediately before the one paid click.
-    check(await run(() => bot.count()) === botCount, 'browser_selection_failed')
-    if (botCount === 1) await unique(bot.getByText('Coordinator', { exact: true }), 'browser_selection_failed')
+    check(await run(() => bot.count()) === 1, 'browser_selection_failed')
+    await unique(bot.getByText(botName, { exact: true }), 'browser_selection_failed')
     await unique(machine.getByText('Mikka Cloud', { exact: true }), 'browser_selection_failed')
     await unique(profile.getByText(ready.marker, { exact: true }), 'browser_selection_failed')
     gate(); pageIsOfficial()

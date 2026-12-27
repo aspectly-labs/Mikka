@@ -63,8 +63,8 @@ async function writeThreadRead(reader: IssueReader, workspaceId: string, change:
           }
           return true
         }
-        const { setGroupPreference } = await import('@/lib/chat-preferences')
-        return await setGroupPreference(userId, change.chatId, { markedUnread: true }) === 'ok'
+        const { markGroupUnread } = await import('@/lib/chat-preferences')
+        return await markGroupUnread(userId, change.chatId) === 'ok'
       }
       if (!await writeRunRead(reader, workspaceId, change)) return false
       const { acknowledgeGroupReads } = await import('./group-read-receipts')

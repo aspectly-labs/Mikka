@@ -25,7 +25,7 @@ const TOKEN = /^orv_[A-Za-z0-9_-]{43}$/
 const ACTIONS = ['agents.pollDevices', 'agents.setDeviceEnabled', 'agents.removeDevice']
 const CODES = new Set(['configuration_invalid', 'deployment_mismatch', 'client_contract_unavailable',
   'request_rejected', 'transport_failed', 'response_invalid', 'sign_in_failed', 'session_identity',
-  'mobile_home_failed', 'manifest_unavailable', 'resource_baseline_invalid', 'credential_ambiguous',
+  'workspace_owner_failed', 'manifest_unavailable', 'resource_baseline_invalid', 'credential_ambiguous',
   'enrollment_failed', 'registration_failed', 'device_identity', 'device_disable_failed',
   'heartbeat_failed', 'token_revoke_failed', 'credential_still_admitted', 'offline_not_observed',
   'device_remove_failed', 'cleanup_failed', 'historical_cleanup_failed', 'session_close_failed', 'proof_failed'])
@@ -137,7 +137,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     runnerSha: SHA.test(env.GITHUB_SHA ?? '') ? env.GITHUB_SHA : null,
     teamAdminMembershipVerified: false,
     client: { version: null, protocolVersion: null, osInstallationExercised: false },
-    checks: { deployment: false, sessionOwner: false, mobileHomeOwner: false, publishedActions: false,
+    checks: { deployment: false, sessionOwner: false, workspaceOwner: false, publishedActions: false,
       enrollment: false, registration: false, deviceOwner: false, schedulingDisabled: false,
       heartbeat: false, finalDeployment: false },
     resources: { enrollmentAttempts: 0, issuedGrants: 0, credentialExchangeAttempts: 0, issuedCredentials: 0, registeredDevices: 0 },
@@ -221,7 +221,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
   }
   async function owner(path, method = 'GET', body, cookieOverride) {
     const known = new Set(['/api/auth/sign-in/email', '/api/auth/sign-out',
-      '/api/auth/get-session?disableCookieCache=true', '/api/auth/get-session', '/api/workspace', '/api/mobile/home',
+      '/api/auth/get-session?disableCookieCache=true', '/api/auth/get-session', '/api/workspace',
       '/api/device-tokens', '/api/devices/enrollment', '/api/rpc', '/renderer-manifest.json', '/renderer-actions.json'])
     check(known.has(path) || (core && method === 'GET' && body === undefined && (path === '/api/desktop/discovery'
       || ownerLiveWorkspaceId && path === '/api/live/ticket?workspace=' + ownerLiveWorkspaceId))
@@ -250,7 +250,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     return { status: response.status, body: await json(response, cleanupHttp) }
   }
   async function rpc(action, args = []) {
-    check(ACTIONS.includes(action) || core && CORE_RPC_ACTIONS.includes(action), 'request_rejected')
+    check(ACTIONS.includes(action) || action === 'desktop.bootstrap' || core && CORE_RPC_ACTIONS.includes(action), 'request_rejected')
     const response = await owner('/api/rpc', 'POST', { version: DESKTOP_RPC_VERSION, action, args: encode(args) })
     check(response.status === 200 && response.body?.version === DESKTOP_RPC_VERSION
       && response.body.ok === true && Object.hasOwn(response.body, 'result') && !response.body.error, 'response_invalid')
@@ -288,8 +288,9 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
       && typeof row.name === 'string' && typeof row.enabled === 'boolean'
       && typeof row.online === 'boolean' && Array.isArray(row.harnesses))
       && new Set(data.devices.map(row => row.id)).size === data.devices.length, 'resource_baseline_invalid')
+    check(data.live?.ownerId === ownerId && (data.live.workspaceId === null || isUuid(data.live.workspaceId)), 'resource_baseline_invalid')
     if (core) {
-      check(data.live?.ownerId === ownerId && isUuid(data.live.workspaceId)
+      check(isUuid(data.live.workspaceId)
         && (!ownerLiveWorkspaceId || ownerLiveWorkspaceId === data.live.workspaceId), 'resource_baseline_invalid')
       ownerLiveWorkspaceId = data.live.workspaceId
     }
@@ -390,22 +391,18 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
       if (path === BASE + '/api/workspace') { teamWorkspaceId = response.body?.workspace?.id; teamRole = response.body?.role }
       return response.body
     } }))
-    phase = 'mobile-home'
-    const home = await owner('/api/mobile/home')
-    check(home.status === 200 && home.body?.user?.id === ownerId
-      && home.body.user.email?.toLowerCase() === env.SMOKE_OWNER_EMAIL.toLowerCase()
-      && home.body.workspace?.id === teamWorkspaceId && home.body.workspace.kind === 'team'
-      && Array.isArray(home.body.workspaces) && Array.isArray(home.body.bots)
-      && Number.isSafeInteger(home.body.threads?.running) && Number.isSafeInteger(home.body.threads?.waiting)
-      && home.body.live?.ownerId === ownerId
-      && (home.body.live.workspaceId === null || isUuid(home.body.live.workspaceId)), 'mobile_home_failed')
-    report.checks.mobileHomeOwner = true
     if (core) {
       phase = 'core-capabilities'
       report.core = await readCoreCapabilities({ owner, rpc, ownerId, workspaceId: teamWorkspaceId, role: teamRole,
         applicationSha: report.applicationSha })
       report.checks.discoveryAndFlags = true
+    } else {
+      phase = 'workspace-owner'
+      const bootstrap = await rpc('desktop.bootstrap', [teamWorkspaceId])
+      check(bootstrap.user?.id === ownerId && bootstrap.cacheWorkspace?.workspaceId === teamWorkspaceId
+        && bootstrap.cacheWorkspace.role === teamRole, 'workspace_owner_failed')
     }
+    report.checks.workspaceOwner = true
     phase = 'resource-baseline'
     const manifest = await readRendererActions(owner)
     check(manifest.status === 200, 'manifest_unavailable')

@@ -248,7 +248,7 @@ const REPORT_PATHS = Object.freeze({
   mobileDaemon: 'production-transport-proof-report/mobile-daemon.json',
   mcp: 'production-transport-proof-report/mcp.json',
 })
-const MOBILE_CHECKS = ['deployment', 'sessionOwner', 'mobileHomeOwner', 'publishedActions',
+const MOBILE_CHECKS = ['deployment', 'sessionOwner', 'workspaceOwner', 'publishedActions',
   'enrollment', 'registration', 'deviceOwner', 'schedulingDisabled', 'heartbeat', 'finalDeployment']
 const MOBILE_CLEANUP = ['credentialRevoked', 'oldCredentialRejected', 'deviceRemoved',
   'originalDevicesPreserved', 'originalCredentialsPreserved', 'sessionClosed']
