@@ -37,7 +37,7 @@ import { DAEMON_VERSION } from "../paths"
 // agent. An explicitly approved, pushed submission can finish unverified;
 // its report keeps `not_run`, and the server may open only a draft PR.
 import { quotaStopApplies } from "./quota-exhausted"
-import { runApps, runMcp } from '../agents/run-apps'
+import { runMcpOptions } from '../agents/run-apps'
 import { startTaskSecretBridge, type TaskSecretBridge } from '../task-secret-bridge'
 import { taskExecutionEnv } from '@mikka/protocol/task-env'
 import { materializeChatFiles, type DownloadedChatFile } from '../agents/chat-files'
@@ -1412,8 +1412,7 @@ export class RunSupervisor {
         ? { ...assignment.github, runToken: assignment.mcp?.token, issueId: assignment.issueId } : undefined,
       githubEnvironment: run.github?.env,
       onCredential: (name: string, value: string) => this.addCredential(runId, name, value),
-      apps: runApps(assignment.mcp),
-      mcp: runMcp(assignment.mcp, traceContext),
+      ...runMcpOptions(assignment.mcp, traceContext),
       runId,
       ...(goal ? { codexGoal: { id: goal.id, objective: goal.objective, tokenBudget: goal.tokenBudget, priorUsage: goal.priorUsage } } : {}),
       requireSessionResume: assignment.requireSessionResume,

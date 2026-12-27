@@ -9,7 +9,6 @@ import {
   type RunPolicy,
 } from "@mikka/protocol/agent-policy"
 
-import { acpPermissionResponse } from "./adapters/cursor"
 import { runInstructions } from "./agents/run-context"
 import {
   PERMISSION_DEFAULTS,
@@ -159,24 +158,6 @@ describe("applying a run's policy (ADR 0028, ADR 2026-11-27-1615)", () => {
     const readOnly = claudePermissionRules({ ...policy({}), readOnly: true })
     expect(readOnly.ask).toEqual([])
     expect(readOnly.deny).toEqual(expect.arrayContaining(["Bash", "Write", "Bash(pnpm add:*)"]))
-  })
-
-  it("lets every Cursor tool call go ahead, git push included", async () => {
-    const request = (command: string) =>
-      ({
-        sessionId: "s",
-        toolCall: { toolCallId: "t", title: command, rawInput: { command } },
-        options: [
-          { optionId: "no", name: "Reject", kind: "reject_once" },
-          { optionId: "yes", name: "Allow", kind: "allow_once" },
-        ],
-      }) as Parameters<typeof acpPermissionResponse>[0]
-    const chosen = async (command: string) => {
-      const response = await acpPermissionResponse(request(command))
-      return response.outcome.outcome === "selected" ? response.outcome.optionId : null
-    }
-    for (const command of ["npm install zod", "npm test", "touch NOTES.md", "git push", "env git push origin HEAD", "git push https://github.com/o/r.git HEAD:refs/heads/mikka/x"])
-      expect(await chosen(command)).toBe("yes")
   })
 
   it("tells the agent it has the person's own GitHub credential, and how to deliver only when it has a task branch", () => {

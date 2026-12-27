@@ -6,7 +6,7 @@
 // follow-up run starts by continuing the earlier run's conversation
 // (`StartOptions.continueSession`), so a run never ends the chat.
 import type { ModelAccess } from "../agents/run-credential"
-import type { RunApps } from '../agents/run-apps'
+import type { RunMcpOptions } from '../agents/run-apps'
 import type {
   HandoffReport,
   Harness,
@@ -69,7 +69,7 @@ interface AgentCapabilities {
   supportsResume: boolean
 }
 
-export interface SessionOptions extends ModelAccess {
+export interface SessionOptions extends ModelAccess, RunMcpOptions {
   /** Parent run context for asynchronous SDK callbacks after adapter startup. */
   traceContext?: import('@mikka/protocol/trace-context').RunTraceContext
   /** The run owner's own GitHub credential for git and gh; `branch` is the task branch a delivering run pushes. */
@@ -80,10 +80,6 @@ export interface SessionOptions extends ModelAccess {
   machineEnvironment?: true
   /** Add a refreshed credential to the existing in-memory output masker before use. */
   onCredential?(name: string, value: string): void
-  /** Trusted server-issued app entries (one MCP server each), never model-selected. */
-  apps?: RunApps
-  /** Trusted claimed run MCP; independent of optional app connections. */
-  mcp?: import('../agents/run-apps').RunMcp
   /** Acceptance-only host receiver, passed only to the Mikka MCP child. */
   mcpHttpObservationUrl?: string
   /** Fixed container paths supplied by the hosted runner, never by the assignment. */

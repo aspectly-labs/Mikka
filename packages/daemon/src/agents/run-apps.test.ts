@@ -1,8 +1,8 @@
 import { expect, it } from 'vitest'
-import { runApps, runAppsHost, nativeMcpProcess, registeredRunAppServer, codexMcpServer } from './run-apps'
+import { runMcpOptions, runAppsHost, nativeMcpProcess, registeredRunAppServer, codexMcpServer } from './run-apps'
 import { claudeAppServers, claudeAppDeniedTools } from '../adapters/claude'
 import { codexAppArgs } from '../adapters/codex'
-import { cursorAppServers } from '../adapters/cursor'
+import { acpMcpServers } from '../adapters/acp'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -15,7 +15,8 @@ const token = `mkw_${'a'.repeat(43)}`
 const mcp = { url: 'https://mikka.example/mikka/api/mcp', token, apps: ['gmail', 'notion', 'gmail'] }
 
 it('derives one Mikka entry per app from the claimed run token, never a Composio URL', () => {
-  const apps = runApps(mcp)
+  const { mcp: authority, apps } = runMcpOptions(mcp)
+  expect(authority).toEqual({ url: mcp.url, token })
   expect(apps).toEqual({ token, apps: [
     { name: 'gmail', url: 'https://mikka.example/mikka/api/runs/mcp/gmail' },
     { name: 'notion', url: 'https://mikka.example/mikka/api/runs/mcp/notion' },
@@ -24,18 +25,27 @@ it('derives one Mikka entry per app from the claimed run token, never a Composio
 })
 
 it('registers nothing for an untrusted endpoint, token or app name', () => {
-  expect(runApps(undefined)).toBeUndefined()
-  expect(runApps({ ...mcp, apps: [] })).toBeUndefined()
-  expect(runApps({ ...mcp, url: 'http://mikka.example/api/mcp' })).toBeUndefined()
-  expect(runApps({ ...mcp, url: 'https://mikka.example/api/other' })).toBeUndefined()
-  expect(runApps({ ...mcp, url: 'https://user:pw@mikka.example/api/mcp' })).toBeUndefined()
-  expect(runApps({ ...mcp, token: 'oauth' })).toBeUndefined()
-  expect(runApps({ ...mcp, apps: ['mikka', 'mikka_computer', 'Gmail'] })).toBeUndefined()
-  expect(runApps({ ...mcp, url: 'http://127.0.0.1:3000/mikka/api/mcp', apps: ['figma'] })?.apps).toEqual([{ name: 'figma', url: 'http://127.0.0.1:3000/mikka/api/runs/mcp/figma' }])
+  for (const bad of [
+    undefined, { ...mcp, token: 'oauth' }, { ...mcp, url: 'not a URL' },
+    { ...mcp, url: 'http://mikka.example/api/mcp' },
+    { ...mcp, url: 'https://mikka.example/api/other' },
+    { ...mcp, url: 'https://user:pw@mikka.example/api/mcp' },
+  ]) expect(runMcpOptions(bad)).toEqual({})
+  for (const apps of [[], ['mikka', 'mikka_computer', 'Gmail']]) {
+    expect(runMcpOptions({ ...mcp, apps })).toEqual({ mcp: { url: mcp.url, token } })
+  }
+  const loopback = runMcpOptions({ ...mcp, url: 'http://127.0.0.1:3000/mikka/api/mcp/', apps: ['figma'] })
+  expect(loopback.apps?.apps).toEqual([{ name: 'figma', url: 'http://127.0.0.1:3000/mikka/api/runs/mcp/figma' }])
+})
+
+it('validates claimed server definitions before passing them to native clients', () => {
+  const server = { name: 'mcp_local', transport: 'stdio' as const, command: 'node', args: [], env: {} }
+  expect(() => runMcpOptions({ ...mcp, servers: [server, server] })).toThrow(/duplicate MCP server/)
+  expect(() => runMcpOptions({ ...mcp, servers: [{ ...server, command: '' }] })).toThrow()
 })
 
 it('injects Claude HTTP entries with the run bearer', () => {
-  expect(claudeAppServers(runApps(mcp))).toEqual({
+  expect(claudeAppServers(runMcpOptions(mcp).apps)).toEqual({
     gmail: { type: 'http', url: 'https://mikka.example/mikka/api/runs/mcp/gmail', headers: { Authorization: `Bearer ${token}` } },
     notion: { type: 'http', url: 'https://mikka.example/mikka/api/runs/mcp/notion', headers: { Authorization: `Bearer ${token}` } },
   })
@@ -43,7 +53,7 @@ it('injects Claude HTTP entries with the run bearer', () => {
 })
 
 it('injects Codex url and http_headers overrides next to the mikka entry', () => {
-  expect(codexAppArgs(runApps({ ...mcp, apps: ['gmail'] }))).toEqual([
+  expect(codexAppArgs(runMcpOptions({ ...mcp, apps: ['gmail'] }).apps)).toEqual([
     '-c', 'mcp_servers.gmail.url="https://mikka.example/mikka/api/runs/mcp/gmail"',
     '-c', `mcp_servers.gmail.http_headers={ Authorization = "Bearer ${token}" }`,
   ])
@@ -55,13 +65,15 @@ it('injects authorized user MCP endpoints and STDIO processes directly, without 
     { name: 'mcp_docs', transport: 'http' as const, url: 'https://docs.example/mcp', headers: { 'X-Api-Key': 'task-only-example' } },
     { name: 'mcp_local', transport: 'stdio' as const, command: 'node', args: ['server.js'], env: { SERVICE_TOKEN: 'task-only-example' } },
   ] }
-  const native = runApps(configured)
+  const native = runMcpOptions(configured).apps
   expect(claudeAppServers(native)).toMatchObject({
     mcp_docs: { type: 'http', url: 'https://docs.example/mcp', headers: { 'X-Api-Key': 'task-only-example' } },
     mcp_local: { type: 'stdio', command: 'node', args: ['server.js'], env: { SERVICE_TOKEN: 'task-only-example' } },
   })
   expect(codexAppArgs(native)).toContain('mcp_servers.mcp_local.command="node"')
-  expect(cursorAppServers(native)).toMatchObject([
+  const ctx = { mcpServer: () => ({ command: 'node', args: ['mikka.mjs'], env: {} }) }
+  expect(acpMcpServers(ctx, native)).toMatchObject([
+    { name: 'mikka', command: 'node', args: ['mikka.mjs'] },
     {type:'http',name:'gmail'},
     {type:'http',name:'mcp_docs',url:'https://docs.example/mcp'},
     {name:'mcp_local',command:'node',env:[{name:'SERVICE_TOKEN',value:'task-only-example'}]},
@@ -99,7 +111,7 @@ it('keeps native connection credentials in memory and strips them from restart j
 })
 
 it('native MCP-only tasks require a configured process and recognize only their assigned server names', () => {
-  const apps = runApps({...mcp,apps:[],servers:[{name:'mcp_local',transport:'stdio',command:'node',args:[],env:{}}]})
+  const apps = runMcpOptions({...mcp,apps:[],servers:[{name:'mcp_local',transport:'stdio',command:'node',args:[],env:{}}]}).apps
   expect(registeredRunAppServer(apps,'mcp_local')).toBe(true)
   expect(registeredRunAppServer(apps,'mcp_other')).toBe(false)
 })
@@ -114,7 +126,7 @@ it('Codex connects legacy SSE through a pinned native bridge with headers kept o
 
 it('hands owner-disabled tools to native Claude, Codex and Cursor filters, including the SSE bridge', () => {
   const servers = [{name:'mcp_docs',transport:'sse' as const,url:'https://docs.example/mcp',headers:{},disabledTools:['write_docs']}]
-  const native = runApps({...mcp,apps:[],servers})
+  const native = runMcpOptions({...mcp,apps:[],servers}).apps
   expect(codexAppArgs(native)).toContain('mcp_servers.mcp_docs.disabled_tools=["write_docs"]')
   expect(claudeAppDeniedTools(native)).toEqual(['mcp__mcp_docs__write_docs'])
   const directory = mkdtempSync(join(tmpdir(), 'mikka-cursor-mcp-'))
