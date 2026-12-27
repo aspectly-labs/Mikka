@@ -5,7 +5,8 @@ import type { LanguageModel } from 'ai'
 import { modelAdmission } from '@/lib/model-admission/runtime'
 import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { createLiteLLMModel, liteLLMBaseUrl, liteLLMCost, liteLLMGenerationId } from '@/lib/model-gateway/litellm-client'
-import { managedSearchRoute, nativeWebSearchBackendForTools } from '@/lib/model-gateway/provider-config'
+import { managedSearchBackend } from '../model-catalog-server'
+import { nativeWebSearchBackendForTools } from '@/lib/model-gateway/provider-config'
 import type { ModelRoutingEffort, ModelSpeedMode } from '../model-routing'
 import { hostedBillingScope } from './context'
 import { checkAbuseAlerts } from './alerts'
@@ -158,7 +159,7 @@ export async function hostedModel(
       throw new PaidResourceError('usage_cost_unavailable')
     const search = nativeWebSearchBackendForTools(args.tools)
     if (search) {
-      if (!scope.ownerId || search !== managedSearchRoute(modelId)?.backend) throw new Error('model_native_web_search_unavailable')
+      if (!scope.ownerId || search !== await managedSearchBackend(modelId)) throw new Error('model_native_web_search_unavailable')
       const [{ pool }, { admitWebRequest }] = await Promise.all([import('@/lib/db'), import('@/lib/search/rate-limit')])
       if (!await admitWebRequest(pool, scope.ownerId, args.abortSignal)) throw new Error('web_search_rate_limited')
     }

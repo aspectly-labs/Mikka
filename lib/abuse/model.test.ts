@@ -240,6 +240,23 @@ test('caller routing and credential overrides never reach LiteLLM', async () => 
     { workspaceId: 'workspace', ownerId: 'alice' }, 'fixture-model', 'https://litellm.fixture.invalid/v1',
   ]))
 })
+test('a withdrawn native search offer cannot reserve credits for the next step', async t => {
+  const id = 'openai/proxy-search'
+  t.mock.property(process, 'env', { ...process.env, MIKKA_LITELLM_URL: 'https://litellm.fixture.invalid',
+    MIKKA_LITELLM_MASTER_KEY: 'fixture', MIKKA_NATIVE_RESPONSES_MODEL: id })
+  let data = [{ id, type: 'language', tags: ['tool-use', 'web-search'], pricing: { input: '0.000002', output: '0.000004' } }]
+  t.mock.method(globalThis, 'fetch', async () => Response.json({ data }))
+  const { managedSearchBackend } = await import('../model-catalog-server')
+  assert.equal(await managedSearchBackend(id), 'openai')
+  const wrapped = await hostedModel('workspace', id, undefined, 'alice')
+  const tools = [{ type: 'provider' as const, name: 'web_search', id: 'openai.web_search' as const, args: {} }]
+  data = []
+  await assert.rejects(Promise.resolve(wrapped.doGenerate({ prompt: [], tools })), /model_native_web_search_unavailable/)
+  await assert.rejects(Promise.resolve(wrapped.doStream({ prompt: [], tools })), /model_native_web_search_unavailable/)
+  assert.equal(reservations.length, 0)
+  assert.equal(generated + streamed, 0)
+})
+
 test('managed refusal precedes budget reservation; revocation during reservation precedes provider I/O', async () => {
   const wrapped = await hostedModel('workspace', 'fixture-model', undefined, 'alice')
   denyAt = 'prepare'

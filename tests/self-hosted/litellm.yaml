@@ -15,5 +15,13 @@ model_list:
     litellm_params: *fixture
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
+  pass_through_endpoints:
+    - path: /v1/mikka/catalog
+      target: http://model:8080/v1/models
+      methods: ["GET"]
+      forward_headers: false
+      headers:
+        Authorization: Bearer synthetic-selfhost-only
+      auth: true
 litellm_settings:
   turn_off_message_logging: true
