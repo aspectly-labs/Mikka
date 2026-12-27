@@ -1259,7 +1259,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "e67ade510488fc235e4a9795196f2789903a7d2fd45cad0e3728e0cedadd3612"
+      "sourceHash": "f5f3f8c836c6e70b973b719b01687a162f6e7943c452d2e5011e8987743e632e"
     },
     {
       "path": "/mikka/api/factory/tasks/route",
@@ -1268,7 +1268,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "e362c5c3f380b60180a9444392427a86c43114e76d1fc1581d468477fb323c4e"
+      "sourceHash": "03ac69c366f6b2fd5244db195cae1e70dba941c315cfff098113b85adfe37a41"
     },
     {
       "path": "/mikka/api/factory/tasks/[taskId]",
@@ -1299,24 +1299,6 @@
         "POST"
       ],
       "sourceHash": "8b80497b9698900cc9051ed82a17c1f46d0c28ee647aef9d8ee7ff0f2104bc18"
-    },
-    {
-      "path": "/mikka/api/factory/tasks/[taskId]/dispatch",
-      "template": "/api/factory/tasks/[taskId]/dispatch",
-      "source": "app/api/factory/tasks/[taskId]/dispatch/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "70378b70437f23e0566723cf9d8b0f0227d60e922383226dd0130feeca293933"
-    },
-    {
-      "path": "/mikka/api/factory/tasks/[taskId]/dispatch/cloud",
-      "template": "/api/factory/tasks/[taskId]/dispatch/cloud",
-      "source": "app/api/factory/tasks/[taskId]/dispatch/cloud/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "bfe5c901f06f19e1170f716465f4a1bab85f0e0bfc1241a992109514203fd1af"
     },
     {
       "path": "/mikka/api/factory/tasks/[taskId]/evidence/[captureId]",
@@ -2297,7 +2279,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "8c483887d429da7d10c70ae76ff5109d25a5b5701a3d5547ef20ca499c6fccd8"
+      "sourceHash": "17540c2650268e4b4b6df358942aa6fc4c3c069b6a90f76950e9d879d37ee93d"
     },
     {
       "path": "/mikka/api/mobile/threads/[id]/artifacts",
@@ -4314,7 +4296,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "620654363272b02c3aa13849007d99f96317386eed54b65b711ffd64e84af84d"
+      "sourceHash": "064f60b09889a24a992b26ee445b5b4e79e01fa7637109c472dcae57a2dbd0fc"
     },
     {
       "path": "/mikka/v1/devices/[deviceId]/runs/[runId]/computer-authority",

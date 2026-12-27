@@ -6,7 +6,8 @@ import { join } from 'node:path'
 import { promisify } from 'node:util'
 import test from 'node:test'
 import sharp from 'sharp'
-import { capturePosterBinary, CAPTURE_POSTER_MAX_BYTES, renderCapturePoster } from './poster'
+import { CAPTURE_POSTER_MAX_BYTES, renderCapturePoster } from './poster'
+import { capturePosterBinary } from './poster-binary.mjs'
 
 const run = promisify(execFile)
 

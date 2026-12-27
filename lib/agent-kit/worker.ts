@@ -1,3 +1,4 @@
+import { intersectRunPolicy } from '../run-assignment-policy'
 import type { ProjectExecutionSnapshot } from '../project-resources/contracts'
 import type { ExecutionIdentity } from '../execution-identity'
 import type { RunTraceContext } from '@mikka/protocol/trace-context'
@@ -165,6 +166,38 @@ export function freezeWorkerDefinition(input: { harness: Harness; instructions: 
     ...(customMcp ? { customMcp } : {}),
     ...(input.readOnly ? { readOnly: true as const } : {}),
   }
+}
+
+/**
+ * Preserve the source's standing permissions. The replacement run supplies the
+ * admitted model, credential and placement, never a replacement task brief.
+ */
+export function providerContinuationDefinition(
+  source: WorkerDefinitionSnapshot, admitted: WorkerDefinitionSnapshot, prompt: string, policyCeiling?: RunPolicy,
+): WorkerDefinitionSnapshot {
+  const { apiKey: _key, subscription: _subscription, executionIdentity: _identity, repositoryAdmission: _admission,
+    allowLocalRecovery: _local, profileOriginRunId: _profileOrigin, taskCompute: _compute, taskMachine: _placement,
+    modelDispatch: previous, ...standing } = structuredClone(source)
+  const route = admitted.modelDispatch
+  if (!route?.entry) throw new Error('agentWorkerDispatchRequired')
+  const modelDispatch = workerModelDispatchFromTarget({ ...route, entry: route.entry }, {
+    mode: 'preference', location: previous?.location, followed: previous?.followed,
+  })
+  if (route.routing) modelDispatch.routing = structuredClone(route.routing)
+  const definition: WorkerDefinitionSnapshot = {
+    ...standing, harness: admitted.harness, model: admitted.model, modelSource: admitted.modelSource,
+    cliModelSelection: 'explicit', promptDigest: digest(prompt), modelDispatch,
+    ...(admitted.apiKey ? { apiKey: admitted.apiKey } : {}),
+    ...(admitted.subscription ? { subscription: admitted.subscription } : {}),
+    ...(admitted.repositoryAdmission ? { repositoryAdmission: admitted.repositoryAdmission } : {}),
+    ...(admitted.taskCompute ? { taskCompute: admitted.taskCompute } : {}),
+    ...(admitted.taskMachine ? { taskMachine: admitted.taskMachine } : {}),
+    ...(source.allowLocalRecovery && admitted.allowLocalRecovery ? { allowLocalRecovery: true } : {}),
+  }
+  if (definition.agentProfile) definition.agentProfile.targetEntry = structuredClone(route.entry)
+  if (policyCeiling) definition.policyCeiling = intersectRunPolicy(policyCeiling, source.policyCeiling)
+  definition.definitionDigest = workerDefinitionDigest(definition)
+  return definition
 }
 
 /** A transport retry changes its task brief, never its standing definition or parent identity. */

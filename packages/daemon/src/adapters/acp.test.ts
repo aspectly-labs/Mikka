@@ -3,7 +3,6 @@ import { resolve } from "node:path"
 import { afterEach, describe, test } from "vitest"
 import type { SessionUpdate } from "@agentclientprotocol/sdk"
 import { cleanupTempDirs, makeRepo, tempDir } from "../../test/helpers"
-import { NoSandbox } from "../agents/sandbox"
 import type { RunChunk } from "../chunks"
 import { buildChildEnv } from "../env"
 import { createLogger } from "../log"
@@ -49,7 +48,7 @@ describe("cursorAcpArgv (Grok Build & legacy Cursor)", () => {
 
 async function exchange(script: { updates?: SessionUpdate[]; permissions?: { command: string; kinds: string[] }[] }) {
   const adapter = new CursorAdapter({
-    stateDir: tempDir(), sandbox: new NoSandbox(), binary: resolve(import.meta.dirname, "../../test/fakes/fake-acp.mjs"),
+    stateDir: tempDir(), binary: resolve(import.meta.dirname, "../../test/fakes/fake-acp.mjs"),
   })
   const session = await adapter.start({
     runId: 'cursor-contract', cwd: await makeRepo(), env: buildChildEnv(),

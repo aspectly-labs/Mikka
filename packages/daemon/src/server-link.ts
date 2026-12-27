@@ -1,4 +1,3 @@
-import type { NativeCoordinatorJob, NativeCoordinatorCommand, NativeCoordinatorToolResult } from "@mikka/protocol/coordinator"
 // The daemon's only view of the server. Everything the daemon needs from the
 // cloud goes through `ServerLink`, so tests use `MemoryServer` and the real
 // transport (`HttpServerLink`, apps/server routes) plugs in behind the same
@@ -10,7 +9,7 @@ import type { NativeCoordinatorJob, NativeCoordinatorCommand, NativeCoordinatorT
 //
 // The daemon never writes issue state. It reports how each run ended
 // (`completeRun`: stop reason + handoff report) and the server decides the
-// issue's next step (the orchestrator, later; `MemoryServer.nextOwner` now).
+// issue's next step.
 import { randomUUID } from "node:crypto"
 import { pathToFileURL } from "node:url"
 import type { SkillReceiptRevalidation } from '@mikka/protocol/skill'
@@ -23,14 +22,11 @@ import {
   type DeviceReport,
   type DeviceReportResult,
   type DeviceRepo,
-  type FsPendingRequest,
-  type FsResult,
   type RunAssignment,
   type RunCompletion,
   type RunCommand,
   type RunPatch,
   type RunState,
-  type StopReason,
   type RunCheckpoint,
   type RunCheckpointReceipt,
   type DaemonVersions,
@@ -77,8 +73,6 @@ export interface ServerLink {
   /** Authenticated policy validation before repository/setup effects, including resume. */
   verifyRunPolicy?(assignment: RunAssignment, signal: AbortSignal): Promise<unknown>
   prepareRunToolApproval?(assignment: RunAssignment, signal: AbortSignal, check: () => void, worktree?: string): Promise<ToolApprovalGate>
-  /** A gateway push or a reopened socket: every live run rechecks its current authority. */
-  invalidateRunControls?(): void
   /**
    * Called when any route answers 426 `daemonUpgradeRequired`, wherever the
    * request came from, so the daemon stops before its next request.
@@ -88,9 +82,6 @@ export interface ServerLink {
   prepareRunMailbox?(assignment: RunAssignment, signal: AbortSignal, check: () => void): Promise<RunMailbox | undefined>
   /** The run's shared Drive mirror over its MCP endpoint (decision 2026-11-19-2200). */
   prepareRunDrive?(assignment: RunAssignment, signal: AbortSignal): Promise<RunDrive | undefined>
-  claimCoordinator?(deviceId: string, signal: AbortSignal): Promise<NativeCoordinatorJob | null>
-  coordinatorCommand?(deviceId: string, turnId: string, command: NativeCoordinatorCommand, signal: AbortSignal): Promise<void>
-  coordinatorToolResult?(deviceId: string, turnId: string, callId: string, signal: AbortSignal): Promise<NativeCoordinatorToolResult>
 
   /**
    * `credential` is the session from `mikka daemon login` (Better Auth
@@ -165,20 +156,6 @@ export interface ServerLink {
   openDeviceGateway?(url: string, protocol: string): DeviceGatewaySocket
   /** Marks messages as handed to their agents. */
   ackCommands(deviceId: string, delivered: string[], refusedSteers?: string[]): Promise<void>
-  /**
-   * Folder requests from the app's repository picker (ADR 0037). Long-polls
-   * like `fetchCommands`. Optional: links without it never browse.
-   */
-  fetchFsRequests?(
-    deviceId: string,
-    waitSeconds: number,
-    options?: { signal?: AbortSignal }
-  ): Promise<FsPendingRequest[]>
-  answerFsRequest?(
-    deviceId: string,
-    requestId: string,
-    result: FsResult
-  ): Promise<void>
 }
 
 export interface FetchCommandsOptions {
@@ -196,18 +173,8 @@ export interface FetchCommandsOptions {
   onUpdates?: (updates: { daemonVersions?: DaemonVersions; deviceCommands: DeviceManagementCommand[] }) => void
 }
 
-/** Default caps until they become project settings. */
-export const MAX_CONTINUES = 3
-export const MAX_CRASH_RETRIES = 3
-export const MAX_FIX_ROUNDS = 3
 /** The memory server's lease bound; like the real one, it lasts as long as the session. */
 export const DEFAULT_LEASE_MS = SESSION_LEASE_MS
-
-/** Who has the issue after a run ended, and why. Never empty. */
-export interface IssueOwner {
-  owner: "agent" | "human" | "external"
-  reason: string
-}
 
 interface MemoryRun {
   assignment: Omit<RunAssignment, "deviceId">
@@ -282,7 +249,6 @@ export class MemoryServer {
   readonly runs = new Map<string, MemoryRun>()
   /** Durable stream per run; the offset is the chunk count. */
   readonly streams = new Map<string, RunChunk[]>()
-  readonly issueStatus = new Map<string, string>()
   /** Messages people sent a run, by message id (ADR 0018). */
   readonly inputs = new Map<
     string,
@@ -290,11 +256,6 @@ export class MemoryServer {
   >()
   /** Runs a person asked to stop. */
   readonly stopRequests = new Set<string>()
-  private wakeCommands: (() => void)[] = []
-  /** Next owner of each issue after its latest run ended. */
-  readonly issueOwner = new Map<string, IssueOwner>()
-  /** Per issue, how often each stop reason handed it back to an agent. */
-  private readonly retries = new Map<string, Map<StopReason, number>>()
   private readonly leaseMs: number
 
   /** `fixedDeviceId` is handed out on registration (tests, dev). */
@@ -305,68 +266,14 @@ export class MemoryServer {
     this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS
   }
 
-  /**
-   * Stand-in for the orchestrator's decision: who picks the issue up after a
-   * run stopped. Only a submission whose verify passed goes to review.
-   */
-  nextOwner(
-    issueId: string,
-    { stopReason, report }: RunCompletion
-  ): IssueOwner {
-    const counts = this.retries.get(issueId) ?? new Map<StopReason, number>()
-    this.retries.set(issueId, counts)
-    const retry = (reason: string, cap: number): IssueOwner => {
-      const n = (counts.get(stopReason) ?? 0) + 1
-      counts.set(stopReason, n)
-      return n > cap
-        ? { owner: "human", reason: "needs_human" }
-        : { owner: "agent", reason }
-    }
-    switch (stopReason) {
-      case "submitted":
-        // Only the daemon's own verify result counts. Unverified work never
-        // goes to review: a human decides how to check it.
-        if (report.verify.status === "passed")
-          return { owner: "human", reason: "review" }
-        return report.verify.status === "failed"
-          ? retry("fix_verify", MAX_FIX_ROUNDS)
-          : { owner: "human", reason: "unverified" }
-      case "goal_finished":
-      case "goal_stopped":
-        return { owner: "human", reason: stopReason }
-      case "turn_ended":
-        return retry("continue", MAX_CONTINUES)
-      case "plan_finished":
-        return { owner: "human", reason: "plan_finished" }
-      case "asked_human":
-        return { owner: "human", reason: "answer_question" }
-      case "blocked":
-        return { owner: "external", reason: report.blockedOn ?? "blocked" }
-      case "error":
-      case "timeout":
-        return retry("retry", MAX_CRASH_RETRIES)
-      case "device_lost":
-        return { owner: "external", reason: "device_offline" }
-      case "quota_exhausted":
-        return { owner: "external", reason: "quota_exhausted" }
-      case "provider_failure":
-        return { owner: "external", reason: "provider_failure" }
-      case "cancelled":
-        return { owner: "human", reason: "cancelled" }
-    }
-  }
-
-  /**
-   * Runs nobody is responsible for: active without a fresh lease, or ended
-   * without a completion and a next owner. Must be 0 (no-stall invariant).
-   */
+  /** Active runs without a fresh lease and terminal runs without a completion. */
   unownedRuns(now = Date.now()): string[] {
     return [...this.runs]
       .filter(([, run]) => {
         if (run.state === "queued") return false
         if (!isTerminalRunState(run.state))
           return (run.leaseExpiresAt ?? 0) < now
-        return !run.completion || (run.assignment.issueId !== null && !this.issueOwner.has(run.assignment.issueId))
+        return !run.completion
       })
       .map(([runId]) => runId)
   }
@@ -386,7 +293,6 @@ export class MemoryServer {
       state: "queued",
       patches: [],
     })
-    if (run.issueId !== null) this.issueStatus.set(run.issueId, "in_progress")
     this.pushWork(deviceId)
     return runId
   }
@@ -405,9 +311,6 @@ export class MemoryServer {
   }
 
   private notifyCommands() {
-    const wake = this.wakeCommands
-    this.wakeCommands = []
-    for (const fn of wake) fn()
     const devices = new Set([...this.stopRequests, ...[...this.inputs.values()].map(input => input.runId)]
       .flatMap(runId => this.runs.get(runId)?.deviceId ?? []))
     for (const deviceId of devices) this.pushWork(deviceId)
@@ -544,33 +447,10 @@ export class MemoryServer {
         const run = this.runs.get(runId)
         if (!run || run.completion) return // idempotent
         run.completion = completion
-        const { issueId } = run.assignment
-        if (issueId === null) return
-        const owner = this.nextOwner(issueId, completion)
-        this.issueOwner.set(issueId, owner)
-        // This stand-in only records the review wait. People and agents can
-        // both set Done (ADR 0063); that write does not happen here.
-        if (owner.reason === "review")
-          this.issueStatus.set(issueId, "in_review")
       },
-      fetchCommands: async (deviceId, waitSeconds, options = {}) => {
-        const { signal } = options
-        const skip = new Set(options.skipRuns)
+      fetchCommands: async (deviceId, _waitSeconds, options = {}) => {
         this.check()
-        let pending = this.pendingCommands(deviceId, skip)
-        if (pending.length === 0 && waitSeconds > 0 && !signal?.aborted) {
-          await new Promise<void>((resolve) => {
-            const timer = setTimeout(resolve, waitSeconds * 1000)
-            signal?.addEventListener("abort", () => resolve(), { once: true })
-            this.wakeCommands.push(() => {
-              clearTimeout(timer)
-              resolve()
-            })
-          })
-          this.check()
-          pending = this.pendingCommands(deviceId, skip)
-        }
-        return pending
+        return this.pendingCommands(deviceId, new Set(options.skipRuns))
       },
       ackCommands: async (_deviceId, delivered) => {
         this.check()

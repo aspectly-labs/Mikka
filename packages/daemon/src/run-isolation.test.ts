@@ -11,7 +11,7 @@ import { cleanupTempDirs, makeRepo, tempDir } from "../test/helpers"
 import { ClaudeAdapter } from "./adapters/claude"
 import { CodexAdapter } from "./adapters/codex"
 import { prepareCodexHome, sweepRunCredentials, wipeRunCredentials } from "./agents/harness-home"
-import { NoSandbox } from "./agents/sandbox"
+import { spawnCli } from "./agents/child"
 import { ToolApprovalGate } from "./agents/tool-approval"
 import { buildChildEnv } from "./env"
 import { createLogger } from "./log"
@@ -117,7 +117,7 @@ describe("run homes", () => {
     const runDir = join(stateDir, "runs", "codex-isolated")
     const record = join(tempDir(), "record")
     const binary = recordingCli("fake-codex.mjs", record, join(runDir, "codex-home", "auth.json"))
-    const adapter = new CodexAdapter({ stateDir, sandbox: new NoSandbox(), binary })
+    const adapter = new CodexAdapter({ stateDir, spawnCli, binary })
     const session = await adapter.start({ runId: "codex-isolated", cwd: await makeRepo(), prompt: "MODEL", env: buildChildEnv(),
       log: createLogger(), toolApproval: gate("codex-isolated"), modelCredential: { kind: "provider", protocol: "openai", baseUrl: "https://mikka.test/api/model-gateway/openai/v1", key: "run-key-codex" } })
     expect((await runToExit(session))?.outcome).toBe("succeeded")

@@ -2,6 +2,7 @@ import { isolateQuestionWakes } from '../../../tests/support/question-wake'
 import { seedFixtureWorkspace } from '../../../tests/helpers/task-workspace';
 import { addFactoryVisualEvidence } from '../../../tests/helpers/factory-visual-evidence';
 import { bindFixtureWorkspaceDatabase } from '../../../tests/helpers/workspace-database';
+import { checkProfileUnderRunLock } from '../../../tests/helpers/claim-profile';
 // Isolated PostgreSQL fixtures model immutable host receipts, not live model acceptance.
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -146,9 +147,9 @@ test('real PG: question receipts preserve one execution without opening a repair
 
     for (const kind of ['question_resume', 'question_recover'] as const) await t.test(`${kind}: the real cloud claim retains the original started Profile after edit without changing its digest`, async () => {
       const [{ AgentProfileStore, parseAgentProfile, agentProfileInstructions, assertProfileSelection, contentOnlyAgentProfile }, { resolveAgentProfileSkills },
-        { freezeWorkerDefinition }, { freezeExecutionIdentity }, { workspacePool }, { claimCloudRun }, { assertRunProfileClaim }] = await Promise.all([
+        { freezeWorkerDefinition }, { freezeExecutionIdentity }, { workspacePool }, { claimCloudRun }] = await Promise.all([
         import('../agent-profile'), import('../agent-profile-skills'), import('../../agent-kit/worker'), import('../../execution-identity'),
-        import('../../workspace-db'), import('../../computer/claim'), import('../profile-admission'),
+        import('../../workspace-db'), import('../../computer/claim'),
       ])
       const f = await fixture({ native: true, separateChat: true }), scope = { ownerId: 'owner', workspaceId: f.workspaceId }
       // The independent production Workspace pool reads this same isolated
@@ -227,7 +228,7 @@ test('real PG: question receipts preserve one execution without opening a repair
       await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [f.connectionId])
       assert.equal(await claim(),null,'frozen role cannot override credential revocation')
       await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [f.connectionId])
-      await assertRunProfileClaim(pool,child.runId)
+      await checkProfileUnderRunLock(pool, child.runId)
       await pool.query('UPDATE agent_runs SET "deletedAt"=now() WHERE id=$1', [child.runId])
       assert.equal(await claim(), null, 'a tombstoned unstarted run cannot acquire a cloud lease')
       await pool.query('UPDATE agent_runs SET "deletedAt"=NULL WHERE id=$1', [child.runId])

@@ -10,35 +10,28 @@ Mikka ships two clients over one UI:
 
 The local renderer decision is recorded in
 [`2026-11-05-1615-desktop-bundled-renderer.md`](decisions/2026-11-05-1615-desktop-bundled-renderer.md).
-The web entry is `apps/frontend/src/index.tsx`, which loads the shared
-renderer in `apps/desktop/src/renderer/`. Desktop sends validated operations through
-main; neither the application session nor live-push tickets enter its renderer.
-
-The shell owns native abilities; the UI asks for them through capabilities
-(`packages/protocol/src/platform.ts`, `lib/platform/`). It never infers the
-platform from the user agent or from a query parameter.
+Both builds use `apps/web/src/main.tsx` from Mikka-frontend. The Electron
+main process validates desktop operations and keeps the session credential
+and live-push tickets out of the renderer.
 
 ## Capability matrix
 
 | Capability | Web | Desktop |
 | --- | --- | --- |
-| Server selection (`server.select`) | no | yes, bundled renderer |
-| Local daemon identity (`device.localIdentity`) | no | yes, from the daemon on this computer |
-| System notifications (`notifications.system`) | no | yes |
-| Dock/taskbar badge (`notifications.badge`) | no | yes |
+| Server selection (`bundled.server.select`) | no | yes, bundled renderer |
+| Local daemon identity (`device.status`) | no | yes, from the daemon on this computer |
+| System notifications (`notifications.show`) | no | yes |
+| Dock/taskbar badge (`notifications.setBadge`) | no | yes |
 | Native folder picker (`device.pickRepo`) | no | yes, native dialog and Git repository validation |
-| Quota snapshot from the local daemon (`quota.snapshot`) | no | yes |
-| Stable preview scheme (`preview.scheme`) | no | yes, bounded in-memory opaque previews |
-| Local settings storage (`settings.local`) | no | no; application settings remain shared server data |
-
-A capability is on only when the bridge method behind it exists, so a shell can
-ship a smaller surface without the UI claiming a feature it cannot perform.
+| Quota snapshot from the local daemon (`quota.get`) | no | yes |
+| Stable preview scheme (`preview.html`) | no | yes, bounded in-memory opaque previews |
+| Native preferences (`appSettings.read`, `appSettings.write`) | no | yes, login on supported systems, tray visibility and sleep prevention |
 
 ## Rules
 
-- The platform provider starts from the web snapshot. A desktop renderer
-  selects the desktop snapshot after mount; do not infer native capability
-  from the user agent.
+- The preload exposes native methods to the app’s top-level page. Use the
+  methods available on `window.mikka`. Never infer native capabilities from
+  the user agent or a query parameter.
 - Settings are one surface shared by both clients (`docs/settings.md`, Figma
   `503:7105`): devices live in Settings › 设备, not on a standalone page. The
   desktop shell does not add a second settings surface.
@@ -53,9 +46,9 @@ ship a smaller surface without the UI claiming a feature it cannot perform.
   state with Electron's OS-backed `safeStorage`; unavailable or insecure storage
   fails closed. Google/GitHub authentication stays in the system browser and
   returns through the existing one-use PKCE loopback exchange. The renderer
-  receives only the safe user summary and public session id. Saved tabs and
-  general local settings remain deferred. Updates use `electron-updater`
-  against published GitHub Releases; draft releases are not offered.
+  receives only the safe user summary and public session id. Native preferences
+  stay on this computer. Updates use `electron-updater` with published GitHub
+  Releases and exclude drafts.
 - The bundled desktop connects to Mikka Cloud or a self-hosted server (#1557,
   [decision](decisions/2026-11-06-2300-desktop-connects-to-self-hosted-servers.md)).
   Each stored account names its server; main sends an account's bearer only to

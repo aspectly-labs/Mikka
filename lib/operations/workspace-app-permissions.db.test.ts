@@ -5,7 +5,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createWritePolicySettings } from './write-policy-settings'
-import { appPermissionValue, withAppPermission } from './app-permission-keys'
 import { dbUrl, seedBot, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 
 const settingsFor = async (pool: import('pg').Pool) => {
@@ -47,19 +46,17 @@ test('workspace app permissions', { skip: !dbUrl }, async t => {
     assert.deepEqual(await settings.readWorkspace(memberScope), { permissions: {}, version: '0' })
   })
 
-  await t.test('an admin saves an app on both the app and legacy write keys', async () => {
-    const saved = withAppPermission({}, 'slack', 'deny')
+  await t.test('an admin can persist both app and write tool keys', async () => {
+    const saved = { slack: 'deny', send_slack_message: 'deny' }
     assert.deepEqual(await settings.setWorkspace(workspaceScope, saved, '0'), { permissions: saved, version: '1' })
-    const read = await settings.readWorkspace(workspaceScope)
-    assert.equal(appPermissionValue(read.permissions, 'slack'), 'deny')
-    assert.equal(read.permissions.send_slack_message, 'deny')
+    assert.deepEqual(await settings.readWorkspace(workspaceScope), { permissions: saved, version: '1' })
   })
 
   await t.test('a save lands in the workspace the request names, not another one', async () => {
     assert.deepEqual(await settings.readWorkspace(otherScope), { permissions: {}, version: '0' })
     await settings.setWorkspace(otherScope, { slack: 'allow' }, '0')
-    assert.equal(appPermissionValue((await settings.readWorkspace(otherScope)).permissions, 'slack'), 'allow')
-    assert.equal(appPermissionValue((await settings.readWorkspace(workspaceScope)).permissions, 'slack'), 'deny')
+    assert.equal((await settings.readWorkspace(otherScope)).permissions.slack, 'allow')
+    assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'deny')
   })
 
   await t.test('the definition route rejects a member save and accepts an admin save', async () => {
@@ -85,13 +82,13 @@ test('workspace app permissions', { skip: !dbUrl }, async t => {
     const denied = await handler(command(member, memberBot, { slack: 'allow' }, before), memberBot)
     assert.equal(denied.status, 403)
     assert.deepEqual(await denied.json(), { error: 'workspaceAccessDenied' })
-    assert.equal(appPermissionValue((await settings.readWorkspace(workspaceScope)).permissions, 'slack'), 'deny')
+    assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'deny')
     // Allow or deny only (ADR 2026-11-27-1615): an ask is refused and changes nothing.
     assert.equal((await handler(command(admin, bot, { slack: 'ask' }, before), bot)).status, 400)
-    assert.equal(appPermissionValue((await settings.readWorkspace(workspaceScope)).permissions, 'slack'), 'deny')
+    assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'deny')
     const saved = await handler(command(admin, bot, { slack: 'allow' }, before), bot)
     assert.equal(saved.status, 200)
-    assert.equal(appPermissionValue((await settings.readWorkspace(workspaceScope)).permissions, 'slack'), 'allow')
+    assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'allow')
   })
 
 })

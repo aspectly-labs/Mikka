@@ -395,7 +395,10 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
   })
 
   await t.test('/api/v1/grants: only the owner creates; an admin lists and revokes; subjects stay in the tenant', async () => {
-    const { createPersonalAccessToken, revokePersonalAccessToken, rotatePersonalAccessToken } = await import('../tokens/store')
+    const { createPersonalAccessToken, revokePersonalAccessToken } = await import('../tokens/store')
+    const { generatePersonalAccessToken } = await import('../tokens/format')
+    const { accountApi } = await import('./http')
+    const { putAgentGrant } = await import('./grants')
     const collection = await import('../../app/api/v1/grants/[kind]/[resourceId]/route')
     const single = await import('../../app/api/v1/grants/[kind]/[resourceId]/[subjectKind]/[subjectId]/route')
     const admin = await seedUser(pool, 'interop-admin')
@@ -408,8 +411,9 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const readOnly = await token(owner, team.id, ['grants:read'])
     const outsiderToken = await token(outsider, other.id, ['grants:read', 'grants:write'])
     const params = { kind: 'thread', resourceId: thread }
-    const put = (bearer: string, body: unknown) => collection.PUT(new Request('http://localhost/mikka/api/v1/grants/thread/' + thread, {
-      method: 'PUT', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify(body) }), { params: Promise.resolve(params) })
+    const writeRequest = (bearer: string, body: unknown) => new Request('http://localhost/mikka/api/v1/grants/thread/' + thread, {
+      method: 'PUT', headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json' }, body: JSON.stringify(body) })
+    const put = (bearer: string, body: unknown) => collection.PUT(writeRequest(bearer, body), { params: Promise.resolve(params) })
     const list = (bearer: string) => collection.GET(new Request('http://localhost/mikka/api/v1/grants/thread/' + thread, { headers: { authorization: `Bearer ${bearer}` } }), { params: Promise.resolve(params) })
     const revoke = (bearer: string, subjectKind: string, subjectId: string) => single.DELETE(new Request('http://localhost/x', { method: 'DELETE', headers: { authorization: `Bearer ${bearer}` } }),
       { params: Promise.resolve({ ...params, subjectKind, subjectId }) })
@@ -452,12 +456,20 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const credential = await createPersonalAccessToken(owner, team.id, { name: 'grant lifecycle', scopes: ['grants:write'] })
     assert.equal((await put(credential.token, grant)).status, 200)
     assert.deepEqual(await readGrant(), grant.capabilities)
-    const rotated = await rotatePersonalAccessToken(owner, team.id, { id: credential.id })
+    const rotated = generatePersonalAccessToken()
+    const stale = await accountApi(writeRequest(credential.token, replace), 'grants:write', async manager => {
+      // Same ID and scopes, but the credential changed between authentication and the write lease.
+      await pool.query(`UPDATE personal_access_tokens SET "tokenHash"=$2, hint=$3 WHERE id=$1`,
+        [credential.id, rotated.tokenHash, rotated.hint])
+      return putAgentGrant(manager, params.kind, params.resourceId, replace)
+    })
+    assert.deepEqual([stale.status, await stale.json()], [404, notFound])
+    assert.deepEqual(await readGrant(), grant.capabilities)
     assert.equal((await put(credential.token, replace)).status, 401)
     assert.deepEqual(await readGrant(), grant.capabilities)
     assert.equal((await put(rotated.token, replace)).status, 200)
     assert.deepEqual(await readGrant(), replace.capabilities)
-    await revokePersonalAccessToken(owner, team.id, { id: rotated.id })
+    await revokePersonalAccessToken(owner, team.id, { id: credential.id })
     assert.equal((await revoke(rotated.token, 'bot', newBot)).status, 401)
     assert.deepEqual(await readGrant(), replace.capabilities)
 
