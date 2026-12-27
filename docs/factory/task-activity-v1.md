@@ -126,21 +126,11 @@ activity 错误响应为 `{ error: string }`：
 
 未知服务端故障走现有路由错误处理。媒体端点成功时返回字节；错误按状态码处理：`401` 未登录或凭证失效，`404` 工作区/权限不匹配或文件缺失，`503` 解码或存储不可用。拒绝响应可能无正文，也可能来自任务详情共用的工作区错误适配器；不要要求媒体错误一定能解析为 JSON。
 
-## 历史方案回填
+## 方案保存与读取
 
-正常 spec 完成事务保存方案 Artifact，并写入 `attempt.output.specArtifact`。历史记录使用显式命令行回填；GET 不写方案数据，也不会自动运行回填。命令的存在不表示生产回填已经执行，实际结果以发布 owner 的执行记录为准。
+spec 完成时，同一事务保存方案 Artifact，并将版本、来源运行和内容摘要写入 `attempt.output.specArtifact`。重复提交沿用原始版本和事件。所有者之后的编辑不会改变该次提交的方案。
 
-在已配置应用数据库、工作区数据库和 Artifact 存储的环境中检查一批：
-
-```bash
-node --conditions=react-server --import tsx \
-  scripts/ops/backfill-factory-spec-artifacts.ts \
-  --user-id OWNER_ID --limit 50
-```
-
-将 `OWNER_ID` 替换为要处理的任务所有者 ID。默认 dry-run；单批最多 100 条。输出含 `scanned`、`wouldCreate`、`created`、`existing`、`skipped`、本批 `cursor` 和下一批 `nextCursor`。使用相同 owner、limit，加 `--cursor BATCH_CURSOR --apply` 应用检查过的批次；将 `BATCH_CURSOR` 替换为本批输出的 `cursor`。继续下一批使用 `nextCursor`。
-
-回填先按任务的持久化工作区取得成员租约，再开始应用数据库事务并重新检查 owner、来源和 grants；跳过不再授权、租户未归属或来源失配的记录。重复执行不重复创建版本，历史模式不发送新的 Artifact 提交事件或启动模型 turn。执行后通过 activity 中对应 attempt 的 `plan` 和精确版本下载确认结果；权限已撤销的历史方案可以继续为 `null`。
+活动接口按已有引用读取方案。读取时会校验任务、运行、版本和内容摘要，不对缺少引用的旧记录补写数据。
 
 ## 合同来源
 

@@ -5,7 +5,7 @@ import { seedCoordinator } from './support/coordinator-bot'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 
 // Settings backend actions (docs/settings-backend/prefs.md) against a real,
-// disposable Postgres. Only the session and Composio are stubbed. Runs against a
+// disposable Postgres. The session is stubbed. Runs against a
 // loopback *_e2e database whose URL is also MIKKA_DATABASE_URL and DATABASE_URL.
 // Skipped otherwise; REQUIRE_DB=1 makes that fail.
 const target = process.env.E2E_DATABASE_URL
@@ -14,18 +14,17 @@ if (!databaseUrl && process.env.REQUIRE_DB === '1') throw new Error('REQUIRE_DB=
 const dbTest = databaseUrl ? test : test.skip
 
 let sessionUser: { id: string; name: string; email: string } | null = null
-let connected: string[] = []
 const people = { alex: `test-prefs-alex-${randomUUID()}`, dana: `test-prefs-dana-${randomUUID()}` }
 const as = (id: string | null) => { sessionUser = id ? { id, name: id, email: `${id}@example.com` } : null }
 
 type Modules = Awaited<ReturnType<typeof load>>
 let m: Modules
 async function load() {
-  const [preferences, memory, db, schema, drizzle, suggestionsStore, timeZone, sourceSettings, personal] = await Promise.all([
+  const [preferences, memory, db, schema, drizzle, suggestionsStore, timeZone, personal] = await Promise.all([
     import('@/app/actions/preferences'), import('@/app/actions/memory'), import('@/lib/db'), import('@/lib/db/schema'), import('drizzle-orm'),
-    import('@/lib/suggestions/store'), import('@/lib/suggestions/time-zone'), import('@/lib/suggestions/source-settings'), import('@/lib/coordinator/personal-instructions'),
+    import('@/lib/suggestions/store'), import('@/lib/suggestions/time-zone'), import('@/lib/coordinator/personal-instructions'),
   ])
-  return { preferences, memory, db: db.db, pool: db.pool, schema, drizzle, suggestionsStore, timeZone, sourceSettings, personal }
+  return { preferences, memory, db: db.db, pool: db.pool, schema, drizzle, suggestionsStore, timeZone, personal }
 }
 
 before(async () => {
@@ -43,7 +42,6 @@ before(async () => {
     apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) =>
       !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,
   } })
-  mock.module('@/lib/suggestions/sources', { namedExports: { connectedComposioApps: async () => connected } })
   m = await load()
   const { db, drizzle: { sql } } = m
   for (const id of Object.values(people)) await db.execute(sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values (${id}, ${id}, ${`${id}@example.com`}, false, now(), now())`)
@@ -69,10 +67,10 @@ dbTest('every action needs a session', async () => {
   const { preferences, memory } = m
   assert.deepEqual(await preferences.updatePreferences({ sendKey: 'modEnter' }), { error: 'authRequired', params: undefined })
   for (const result of [
-    await preferences.getTimeZoneSetting(), await preferences.setTimeZone('UTC'), await preferences.getAttentionToday(),
-    await preferences.reportTimeZone('UTC'),
-    await preferences.listSuggestionSources(), await preferences.setSuggestionSource('gmail', false), await memory.clearMemory(),
+    await preferences.getTimeZoneSetting(), await preferences.setTimeZone('UTC'),
+    await preferences.reportTimeZone('UTC'), await memory.clearMemory(),
   ]) assert.equal(result.error, 'authRequired')
+  await assert.rejects(preferences.getPreferences(), { code: 'authRequired' })
   await assert.rejects(memory.getMemory(), { code: 'authRequired' })
 })
 
@@ -299,10 +297,21 @@ dbTest('time zone: a picked zone survives browser and IP reports until 自动', 
   assert.deepEqual(await preferences.setTimeZone('auto'), { timeZone: null, source: 'auto', detected: null }, '自动 with nothing detected yet forgets the zone')
 })
 
-dbTest('提醒: notified counts the notify budget\'s spends in the last 24 hours', async () => {
+dbTest('attention API counts only the signed-in person’s rolling 24-hour spends by budget', async () => {
+  const { GET } = await import('@/app/api/coordinator/attention/route')
+  const { db, schema } = m
+  const request = (query = '') => GET(new Request('https://memory-rpc.example.invalid/api/coordinator/attention' + query))
+  const budgets = async () => {
+    const response = await request()
+    assert.equal(response.status, 200)
+    return response.json()
+  }
+  as(null)
+  assert.equal((await request()).status, 401)
   as(people.alex)
-  const { preferences, db, schema } = m
-  assert.deepEqual(await preferences.getAttentionToday(), { notified: 0, limit: 24 }) // the runaway cap; whether to interrupt is the Decisions API's answer
+  assert.equal((await request('?userId=' + people.dana)).status, 400)
+  const fresh = { open: true, remaining: 24 }
+  assert.deepEqual((await budgets()).notify, fresh)
   const matterId = randomUUID()
   await db.insert(schema.attentionMatters).values({ id: matterId, userId: people.alex, matterKey: `test:${matterId}`, source: 'gmail', title: 't', level: 'high', assessment: {}, evidence: {}, state: 'notified' })
   const now = Date.now()
@@ -313,9 +322,11 @@ dbTest('提醒: notified counts the notify budget\'s spends in the last 24 hours
     { id: randomUUID(), userId: people.alex, matterId, action: 'notify', spends: false, createdAt: new Date(now - 60_000) },
     { id: randomUUID(), userId: people.alex, matterId, action: 'handoff', spends: true, createdAt: new Date(now - 60_000) },
   ])
-  assert.deepEqual(await preferences.getAttentionToday(), { notified: 2, limit: 24 })
+  const current = await budgets()
+  assert.deepEqual(current.notify, { open: true, remaining: 22 })
+  assert.deepEqual(current.handoff, { open: true, remaining: 47 })
   as(people.dana)
-  assert.deepEqual(await preferences.getAttentionToday(), { notified: 0, limit: 24 }) // the runaway cap; whether to interrupt is the Decisions API's answer
+  assert.deepEqual((await budgets()).notify, fresh)
 })
 
 dbTest('删除全部记忆 removes only the person\'s facts and getMemory counts them', async () => {
@@ -395,45 +406,56 @@ dbTest('memory browser RPC reaches actual actions for manual facts, scope, revie
   }
 })
 
-dbTest('数据来源: connected apps are listed with their switch, and a turned-off app is not read', async () => {
-  as(people.alex)
-  const { preferences, sourceSettings: { keepEnabledSources } } = m
-  connected = ['gmail', 'slack']
-  const listed = await preferences.listSuggestionSources()
-  assert.ok(!listed.error)
-  assert.deepEqual(listed.sources, [
-    { app: 'gmail', connected: true, enabled: true }, { app: 'googlecalendar', connected: false, enabled: true },
-    { app: 'notion', connected: false, enabled: true }, { app: 'slack', connected: true, enabled: true },
-  ])
-  assert.deepEqual(await preferences.setSuggestionSource('gmail', false), { app: 'gmail', enabled: false })
-  assert.deepEqual(await preferences.setSuggestionSource('notion', false), { app: 'notion', enabled: false })
-  assert.deepEqual(await preferences.setSuggestionSource('notion', true), { app: 'notion', enabled: true })
-  assert.equal((await preferences.setSuggestionSource('github', false)).error, 'suggestionSourceInvalid')
-  assert.equal((await preferences.setSuggestionSource('gmail', 'no')).error, 'validationGeneric')
-  const after = await preferences.listSuggestionSources()
-  assert.ok(!after.error)
-  assert.deepEqual(after.sources.map(source => [source.app, source.enabled]), [['gmail', false], ['googlecalendar', true], ['notion', true], ['slack', true]])
-  assert.equal((await preferences.getPreferences()).sendKey, 'modEnter', 'the source switch leaves the other settings alone')
+dbTest('historical source opt-outs stay private, per recipient and read-only through current preferences', async () => {
+  const { withDatabaseClient } = await import('@/lib/db')
+  const { db, pool, schema, preferences, suggestionsStore: { keepEnabledSources } } = m
+  const { alex, dana } = people
+  as(alex)
+  const suggestionSources = { gmail: false, googlecalendar: false, notion: true, github: false, linear: false }
+  await db.insert(schema.userPreferences).values({ userId: alex, suggestionSources })
+    .onConflictDoUpdate({ target: schema.userPreferences.userId, set: { suggestionSources } })
+  assert.equal((await preferences.updatePreferences({ suggestionSources: { gmail: true } })).error, 'validationGeneric')
+  const saved = await preferences.updatePreferences({ sendKey: 'modEnter' })
+  assert.ok(!saved.error && saved.sendKey === 'modEnter')
+  assert.equal('suggestionSources' in saved, false)
+  assert.equal('suggestionSources' in await preferences.getPreferences(), false)
 
-  const items = [
-    { userId: people.alex, source: 'gmail', id: 1 }, { userId: people.alex, source: 'slack', id: 2 },
-    { userId: people.alex, source: 'github', id: 3 }, { userId: people.dana, source: 'gmail', id: 4 },
-  ]
-  assert.deepEqual((await keepEnabledSources(items)).map(item => item.id), [2, 3, 4])
+  const github = { userId: alex, source: 'github' }, linear = { userId: alex, source: 'linear' }
+  const notion = { userId: alex, source: 'notion' }, slack = { userId: alex, source: 'slack' }
+  const peer = { userId: dana, source: 'gmail' }
+  const items = [{ userId: alex, source: 'gmail' }, github, peer, { userId: alex, source: 'googlecalendar' }, notion, slack, linear]
+  const client = await pool.connect()
+  try {
+    await withDatabaseClient(client, async () => {
+      const observed = mock.method(client, 'query')
+      try {
+        assert.deepEqual(await keepEnabledSources([github, linear]), [github, linear])
+        assert.equal(observed.mock.callCount(), 0, 'independent connections skip source reads')
+        assert.deepEqual(await keepEnabledSources(items), [github, peer, notion, slack, linear])
+        assert.equal(observed.mock.callCount(), 1, 'one scoped read per batch across all recipients')
+      } finally { observed.mock.restore() }
+      const failure = new Error('synthetic_source_settings_failure')
+      const rejected = mock.method(client, 'query', async () => { throw failure })
+      try {
+        await assert.rejects(keepEnabledSources(items), error => error === failure || (error as { cause?: unknown }).cause === failure)
+      } finally { rejected.mock.restore() }
+    })
+  } finally { client.release() }
 })
 
-dbTest('每日建议 off: the briefings cron, the lazy read and the first briefing skip the person', async () => {
+dbTest('每日建议 off: the briefings cron, the lazy read and the first briefing skip the person', async t => {
   as(people.dana)
-  const { preferences, suggestionsStore: { dailySuggestionsOn, writeDueBriefings, writeFirstBriefing }, db, schema, drizzle: { and, eq } } = m
+  const { preferences, suggestionsStore: { todaysBriefing, writeDueBriefings, writeFirstBriefing }, db, schema, drizzle: { and, eq } } = m
   await preferences.setTimeZone('UTC')
   const now = new Date()
   now.setUTCHours(9, 0, 0, 0)
+  t.mock.timers.enable({ apis: ['Date'], now })
   const todays = async () => db.select().from(schema.briefings).where(and(eq(schema.briefings.userId, people.dana), eq(schema.briefings.localDate, now.toISOString().slice(0, 10))))
   await db.delete(schema.briefings).where(eq(schema.briefings.userId, people.dana))
 
-  assert.equal(await dailySuggestionsOn(people.dana), true, 'on by default')
+  assert.equal((await preferences.getPreferences()).dailySuggestions, true, 'on by default')
   await preferences.updatePreferences({ dailySuggestions: false })
-  assert.equal(await dailySuggestionsOn(people.dana), false)
+  assert.equal(await todaysBriefing(people.dana, 'UTC'), null)
   await writeDueBriefings({ now })
   assert.equal((await todays()).length, 0, 'the cron skips them')
   assert.equal(await writeFirstBriefing(people.dana, 'UTC'), false)
@@ -444,7 +466,7 @@ dbTest('每日建议 off: the briefings cron, the lazy read and the first briefi
 
   await db.delete(schema.briefings).where(eq(schema.briefings.userId, people.dana))
   await preferences.updatePreferences({ memoryEnabled: false })
-  assert.equal(await dailySuggestionsOn(people.dana), false, '记忆 off keeps it off')
+  assert.equal(await todaysBriefing(people.dana, 'UTC'), null, '记忆 off keeps it off')
   await writeDueBriefings({ now })
   assert.equal((await todays()).length, 0)
 })

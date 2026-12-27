@@ -40,16 +40,17 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
   const onConnectionError = () => { discard ??= cancelled(); controller.abort() }
   const cancel = () => {
     discard ??= cancelled()
-    if (raw && appQuerySent && !committed && !cancellation) cancellation = Promise.resolve().then(() => (options.cancel ?? cancelMailboxBackend)(raw!)).catch(() => undefined)
+    if (raw && appQuerySent && !committed && !cancellation) cancellation = Promise.allSettled([Promise.resolve().then(() => (options.cancel ?? cancelMailboxBackend)(raw!))])
   }
   controller.signal.addEventListener('abort', cancel, { once: true })
   const release = (client: PoolClient, error?: Error) => { if (!released) { released = true; client.release(error) } }
+  const safeRelease = () => { if (raw) { try { release(raw, discard) } catch (cause) { cleanupFailure(cause) } } }
   const closeLease = () => lease ? closingLease ??= Promise.resolve().then(() => lease!.close()) : Promise.resolve()
   // An abortable waiter can reject before PostgreSQL answers. Retain the
   // original promises: a cancellation control socket's EOF is not their ACK.
-  const queries = new Set<Promise<void>>()
+  const queries = new Set<Promise<unknown>>()
   const track = <V>(pending: Promise<V>): Promise<V> => {
-    const settled = pending.then(() => {}, () => {})
+    const settled = Promise.allSettled([pending])
     queries.add(settled)
     void settled.then(() => queries.delete(settled))
     return pending
@@ -125,7 +126,7 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
       // Bounded fallback is explicitly uncertain. Discard starts transport
       // teardown before releasing WS; it is not a database completion ACK.
       controller.signal.removeEventListener('abort', cancel)
-      if (raw) { try { release(raw, discard) } catch (cause) { cleanupFailure(cause) } }
+      safeRelease()
     }
     appCleanupFinished = true
     // COMMIT may have answered after its request waiter was cancelled. Preserve
@@ -142,11 +143,9 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
     try { await waitForMailboxGuard(closeLease(), cleanupSignal) }
     catch (error) { cleanupFailure(error) }
     if (controller.signal.aborted) discard ??= cancelled()
-    controller.signal.removeEventListener('abort', cancel)
     if (raw) {
       raw.removeListener?.('error', onConnectionError); raw.removeListener?.('end', onConnectionError)
-      try { release(raw, discard) }
-      catch (error) { cleanupFailure(error) }
+      safeRelease()
     }
   }
   if (failure) throw failure
