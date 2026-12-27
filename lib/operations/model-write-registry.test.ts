@@ -29,5 +29,5 @@ test('registered model tool binds host owner, bot, execution and native call sco
 test('the default text-only route is not given effectful model tools',async()=>{
  const { coordinatorTools }=await import('../../workflows/coordinator/tools')
  const execution={id:randomUUID(),status:'running' as const,snapshot:makeSnapshot(randomUUID(),1,{...DEFAULT_AGENT_DEFINITION,tools:['append_notion_paragraph']},'host',{harness:'ai_sdk',model:'nvidia/nemotron-3.5-lightning-free'})}
- assert.equal(coordinatorTools('owner', COORDINATOR_BOT, undefined, { coordinator: true, execution,writeEnabled:true}).append_notion_paragraph,undefined)
+ assert.equal(coordinatorTools('owner', COORDINATOR_BOT, undefined, { execution,writeEnabled:true}).append_notion_paragraph,undefined)
 })
