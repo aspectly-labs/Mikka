@@ -6,8 +6,7 @@ import { suggestionTriggerChecks } from '@/lib/db/schema'
 import { getComposio, runComposioAction } from '@/lib/composio'
 import { listComposioPages } from '@/lib/composio-pagination'
 import { githubCandidateIds, githubNotification, gmailNotification, type ExternalNotification } from './notification'
-import { disabledSuggestionSources } from './source-settings'
-import { ingestNotifications, recordTimeZone, writeFirstBriefing } from './store'
+import { ingestNotifications, keepEnabledSources, recordTimeZone, writeFirstBriefing } from './store'
 import { manualTimeZone } from './time-zone'
 import { missingTriggers, TRIGGER_CHECK_INTERVAL_MS, TRIGGER_PATTERNS, triggerSlugs } from './triggers'
 
@@ -117,9 +116,9 @@ export async function bootstrapSuggestions(userId: string, app: 'composio' | 'li
   try {
     // The callbacks only know the IP-derived zone; it fills a gap until the browser reports one.
     await recordTimeZone(userId, timeZone, { replace: false }).catch((error: unknown) => console.error('Time zone could not be saved', { causes: causeFields(error) }))
-    // A source the person turned off in Settings is not read (lib/suggestions/source-settings.ts).
-    const gmailOn = async () => !(await disabledSuggestionSources(userId)).has('gmail')
-    const notifications = (await read('Composio', () => ensureComposioTriggers(userId, { force: true }))).includes('gmail') && await gmailOn() ? await read('Gmail', () => currentGmail(userId)) : []
+    const apps = await read('Composio', () => ensureComposioTriggers(userId, { force: true }))
+    const [gmail] = apps.includes('gmail') ? await keepEnabledSources([{ userId, source: 'gmail' }]) : []
+    const notifications = gmail ? await read('Gmail', () => currentGmail(userId)) : []
     // What was already there goes into the first briefing, not to the Coordinator one by one.
     await ingestNotifications(notifications, { route: false })
     await writeFirstBriefing(userId, await manualTimeZone(userId) ?? timeZone)

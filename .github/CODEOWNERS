@@ -8,11 +8,8 @@
 /i18n/                    @alexj11324
 /public/                  @alexj11324
 # Design Lead（视觉规范）
-/ui-policy.json           @alexj11324
-/scripts/ui-policy.mjs    @alexj11324
 /scripts/lint-ui.mjs      @alexj11324
 /scripts/interaction-policy.mjs @alexj11324
-/scripts/settings-policy.mjs    @alexj11324
 # Backend & Infra
 /app/api/                 @alexj11324
 /app/actions/             @alexj11324

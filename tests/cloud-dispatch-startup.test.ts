@@ -12,12 +12,7 @@ import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base'
 import { InMemoryLogRecordExporter } from '@opentelemetry/sdk-logs'
 import { createTracerProvider, SafeExporter } from '../lib/tracing/node'
 import { createLogProvider } from '../lib/tracing/logs'
-import { PgDialect } from 'drizzle-orm/pg-core'
-import type { SQL } from 'drizzle-orm'
-import type { PoolClient } from 'pg'
 import { captureFixtureLiveEffects } from './support/live-runtime'
-import { observeCommitEffects } from '../lib/db/commit-effects'
-import { RUN_CHAIN_MAX_DEPTH } from '../lib/threads/history-sql'
 
 const scheduledAfter = captureFixtureLiveEffects()
 // This module loads live writers; install the response scheduler before them.
@@ -83,7 +78,16 @@ async function query(sql: string, values: unknown[] = []) {
     assert.deepEqual(values, [runId, owner, issueId])
     return { rows: [{ threadId: durableThreadId }], rowCount: 1 }
   }
-  if (sql.includes('FROM agent_runs')) return { rows: previous ? [{ ...previous, remoteUrl: null, harness: 'codex', cloudWorkspaceId: workspaceId, cloudBotId: botId }] : [], rowCount: Number(Boolean(previous)) }
+  if (sql.includes('AS provider FROM agent_runs')) {
+    assert.deepEqual(values, [runId, owner, workspaceId])
+    return { rows: [], rowCount: 0 }
+  }
+  if (sql.includes('r.thread_id AS "threadId"')) {
+    assert.match(sql, /b\."runId"=r\.id AND b\."ownerId"=r\."userId"/)
+    assert.match(sql, /WHERE r\."userId"=\$1 AND r\."issueId"=\$2/)
+    assert.deepEqual(values, [owner, issueId])
+    return { rows: previous ? [{ ...previous, threadId: durableThreadId, remoteUrl: null, harness: 'codex', cloudWorkspaceId: workspaceId, cloudBotId: botId }] : [], rowCount: Number(Boolean(previous)) }
+  }
   if (sql.includes('FROM factory_tasks')) { factoryReadCalls++; return { rows: pendingSpec ? [{ stage: 'spec', status: 'pending' }] : [], rowCount: Number(pendingSpec) } }
   // The dispatching chat saved no model, so the task keeps its own placement (decision 2026-11-15-1630).
   if (sql.includes('FROM bot_model_choices')) return { rows: [], rowCount: 0 }
@@ -91,18 +95,6 @@ async function query(sql: string, values: unknown[] = []) {
   throw new Error(`Unexpected query in startup fixture: ${sql}`)
 }
 const pool = { query, connect: async () => ({ query, release() {} }) }
-const writer = { async query(sql: string) {
-  assert.match(sql, /^\s*UPDATE agent_runs\s/)
-  return { command: 'UPDATE', rows: [], rowCount: 1 }
-} } as unknown as PoolClient
-observeCommitEffects(writer)
-const dialect = new PgDialect()
-// Linking the continuation uses APP, not the separate task-lock transaction.
-const database = { session: { client: writer }, async execute(statement: SQL) {
-  calls.push('link-continuation')
-  const query = dialect.sqlToQuery(statement)
-  return writer.query(query.sql, query.params)
-} }
 const applicationPool = { options: {}, end: async () => undefined }
 stub('../lib/db/request-scope.ts', { ...databaseScope, currentDatabasePool: () => applicationPool })
 class TaskLockPool extends EventEmitter {
@@ -116,7 +108,7 @@ mock.module('pg', {
 })
 stub('../lib/auth.ts', { auth: { api: {} } })
 stub('../lib/cloud-computer-flag.ts', { cloudComputerRunsEnabled: () => true, cloudComputerTasksEnabled: () => true, byosEnabled: () => true, byosEnrollmentEnabled: () => true })
-stub('../lib/db/index.ts', { db: database, pool, withDatabaseClient: unused, withDatabaseTransaction: unused })
+stub('../lib/db/index.ts', { db: { execute: unused }, pool, withDatabaseClient: unused, withDatabaseTransaction: unused })
 stub('../lib/agent-runs.ts', { queueRun: unused, queueFactoryRun: unused, addRunMessage: unused, readRun: unused, requestRunStop: unused, visibleRuns: unused })
 stub('../lib/factory/queue-local.ts', { queueTaskRun: async () => {
   calls.push('local-queue-refused')
@@ -135,9 +127,8 @@ stub('../lib/device-repositories.ts', {
   readRepositoryDaemonSettings: unused, readRepositorySettings: unused, saveRepositoryVerifyCommand: unused,
 })
 stub('../lib/subscription-runtime.ts', { authorizeSubscriptionWorkspace: async () => { if (!workspaceAllowed) throw new Error('Workspace access revoked') }, subscriptionRuntime: {} })
-stub('../lib/run-chain.ts', {
-  RUN_CHAIN_MAX_DEPTH, readRunChain: async () => ({ rootRunId: priorRunId }),
-  selectedChainSql: unused, runChainSql: unused, isRunChainRootSql: unused,
+stub('../lib/threads/read.ts', {
+  readRunChain: unused,
   listIssueRunChains: unused, listBotRunRoots: unused, readRunChainCheckpoint: unused, resolveStopTargets: unused,
 })
 stub('../lib/run-control.ts', { sendOwnedRunMessage: async () => { calls.push('message') } })
@@ -191,7 +182,8 @@ stub('../lib/computer/auto-runtime.ts', { ensureBotCloudRuntime: async (_pool: u
   return { botId, harness: selectedHarness, agentId: replaceAgent ? 'different-agent' : agentId }
 } })
 stub('../lib/computer/queue-run.ts', { queueCloudRun: unused })
-stub('../lib/factory/queue-cloud.ts', { queueFactoryCloudRun: async (_pool: unknown, _actor: unknown, input: Record<string, unknown>) => {
+stub('../lib/factory/queue-cloud.ts', { queueFactoryCloudRun: async (_pool: unknown, actor: unknown, input: Record<string, unknown>) => {
+  assert.deepEqual(actor, { userId: owner, workspaceId })
   calls.push('queue')
   if (!awake || !credentialAvailable) throw new ComputerError(409, 'Bot subscription unavailable')
   assert.equal(input.agentId, agentId)
@@ -216,8 +208,6 @@ stub('../lib/run-leases.ts', { failUnclaimedCloudStart: async (actor: unknown, i
 } })
 mock.module('workflow/api', { namedExports: { start: async () => { calls.push('lifecycle'); if (failure === 'lifecycle') throw new Error('Synthetic workflow launch failure'); return { runId: 'workflow' } } } })
 stub('../workflows/thread-machine/workflow.ts', { threadMachineLifecycle: async () => {} })
-let followedModel: { harness: 'codex' | 'claude_code'; model: string } | null = null
-stub('../lib/main-thread-model.ts', { mainThreadModel: async () => followedModel })
 let dispatch: typeof import('../workflows/coordinator/steps')['dispatchComputerTask']
 let dispatchThread: typeof import('../workflows/coordinator/steps')['dispatchComputerThread']
 let dispatchRun: typeof import('../workflows/coordinator/steps')['dispatchRun']
@@ -227,7 +217,7 @@ beforeEach(() => {
   calls.length = 0; failure = null; queueFailure = null; settledStartup = true; present = workspaceAllowed = issueAllowed = suggestionAllowed = true
   permission = undefined; awake = credentialAvailable = true; switchedCredential = moveDevice = replaceAgent = revokeDuringWake = revokeWorkspaceDuringWake = false
   selectedSource = 'subscription'; selectedHarness = 'codex'; selectedModel = model; deviceId = 'device'; repoId = 'repo'
-  previous = null; pendingSpec = false; requestSource = null; preferLocal = false; followedModel = null
+  previous = null; pendingSpec = false; requestSource = null; preferLocal = false
   selectedStages.length = selectedProfiles.length = selectedLocations.length = hostSourceQueries.length = profileSourceQueries.length = 0; modelResolutions = bindingSelections = credentialReads = factoryReadCalls = 0; queued.clear()
 })
 
@@ -289,7 +279,6 @@ test('ordinary existing-issue chat retains automatic placement and its selected 
 test('a new thread without an Agent is refused with agentRequired; the chat\'s own model is never a default', async () => {
   // Decision 2026-11-17-1800 (superseding 2026-11-15-1630's 「跟随主线程」): every dispatch names its Agent.
   requestSource = { ...cloudTaskSource(), issueId: null, payload: {} }
-  followedModel = { harness: 'codex', model }
   assert.deepEqual(await dispatchRun(owner, { issueId, repo: 'owner/repository', requestKey: 'cloud-form-call' }, undefined, botId, undefined, sourceEventId),
     { error: 'agentRequired', issueId })
   assert.equal(queued.size, 0)
@@ -518,6 +507,7 @@ test('a completed thread retains its model, binding, ancestry and read-only poli
   previous = { id: priorRunId, status: 'succeeded', stopRequestedAt: null, agentId, readOnly: true }
   const result = await dispatchThread(owner, { botId, issueId, harness: 'codex', note: 'Continue the delivery.' }, 'continued-call')
   assert.equal('thread' in result && result.thread, 'continued')
+  assert.equal('threadId' in result && result.threadId, durableThreadId)
   assert.equal('continuesRunId' in result && result.continuesRunId, priorRunId)
   assert.equal(modelResolutions, 0, 'a continuation uses its frozen source')
   const [input] = queued.values()
@@ -527,7 +517,7 @@ test('a completed thread retains its model, binding, ancestry and read-only poli
   assert.equal(input.apiKeyId, undefined)
   assert.equal(input.readOnly, true)
   assert.equal(input.idempotencyKey, `coordinator:thread:${priorRunId}:continued-call`)
-  assert.ok(scheduledAfter.length > 0, 'the autocommitted continuation registers live response work')
+  assert.equal(scheduledAfter.length, 0, 'dispatch must not repeat the queue’s continuation notification')
 })
 
 test('a working thread receives its message without waking or reselecting anything', async () => {
@@ -535,6 +525,7 @@ test('a working thread receives its message without waking or reselecting anythi
   previous = { id: priorRunId, status: 'running', stopRequestedAt: null, agentId, readOnly: false }
   const result = await dispatchThread(owner, { botId, issueId, harness: 'codex', note: 'Additional context.' }, 'working-call')
   assert.equal('thread' in result && result.thread, 'message')
+  assert.equal('threadId' in result && result.threadId, durableThreadId)
   assert.deepEqual(calls, ['message'])
   assert.equal(credentialReads, 0)
   assert.equal(modelResolutions, 0)

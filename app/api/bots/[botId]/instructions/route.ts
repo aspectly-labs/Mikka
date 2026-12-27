@@ -1,10 +1,17 @@
+import { z } from 'zod'
 import { getBotInstructions, updateBotInstructions } from '@/app/actions/instructions'
-import { settingsBody } from '@/lib/settings/http'
+import { botInstructionsSchema } from '@/lib/bot-settings'
+import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeError } from '@/lib/primitives/define-route'
+import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { runInstructionRoute } from '@/lib/settings/instructions-http'
-import { ActionFailureError } from '@/lib/action-error'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { workspaceIdQuery } from '@/lib/workspace-selection'
 
-const workspaceId = ({ request }: { request: Request }) => new URL(request.url).searchParams.get('workspaceId')
+const patchInstructionsBodySchema = z.strictObject({
+  instructions: botInstructionsSchema,
+  workspaceId: z.uuid().optional(),
+})
+
+type PatchInstructionsBody = z.infer<typeof patchInstructionsBodySchema>
 
 export const GET = defineRoute<'session', 'pat-scoped', { botId: string }>(
   {
@@ -12,41 +19,44 @@ export const GET = defineRoute<'session', 'pat-scoped', { botId: string }>(
     auth: 'session',
     origin: 'any',
     workspace: 'pat-scoped',
-    workspaceId,
+    workspaceId: workspaceIdQuery,
   },
-  ({ request, params }) => runInstructionRoute(request, async () =>
-    getBotInstructions(params.botId, new URL(request.url).searchParams.get('workspaceId') ?? undefined)),
+  async ({ request, params, requestId }) => {
+    const workspaceId = workspaceIdQuery({ request })
+    if (workspaceId === null) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
+    }
+    return runInstructionRoute(request, async () => getBotInstructions(params.botId, workspaceId))
+  },
 )
 
-export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }>(
+export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }, unknown, PatchInstructionsBody, 'optional'>(
   {
     route: '/api/bots/[botId]/instructions',
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    workspaceId,
+    workspaceId: workspaceIdQuery,
     freshSession: true,
     write: true,
+    idempotency: 'optional',
+    maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
+    bodySchema: patchInstructionsBodySchema,
   },
-  ({ request, params }) => runInstructionRoute(request, async () => {
-    const queryWorkspaceId = new URL(request.url).searchParams.get('workspaceId') ?? undefined
-    const body = await settingsBody(request)
-    if (!body || typeof body !== 'object' || Array.isArray(body)) {
-      throw new ActionFailureError('validationGeneric')
+  async ({ request, params, requestId, body, assertWorkspaceAllowed }) => {
+    const workspaceId = workspaceIdQuery({ request })
+    const bodyWorkspaceId = body.workspaceId?.toLowerCase()
+    if (workspaceId === null || (workspaceId && bodyWorkspaceId && workspaceId !== bodyWorkspaceId)) {
+      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
     }
-    const { instructions, workspaceId: bodyWorkspaceId, ...extra } = body as Record<string, unknown>
-    if (
-      Object.keys(extra).length > 0
-      || typeof instructions !== 'string'
-      || (bodyWorkspaceId !== undefined && typeof bodyWorkspaceId !== 'string')
-      || (queryWorkspaceId !== undefined && bodyWorkspaceId !== undefined && queryWorkspaceId !== bodyWorkspaceId)
-    ) {
-      throw new ActionFailureError('validationGeneric')
+    const effectiveWorkspaceId = bodyWorkspaceId ?? workspaceId
+    if (effectiveWorkspaceId) {
+      assertWorkspaceAllowed(effectiveWorkspaceId)
     }
-    return updateBotInstructions({
+    return runInstructionRoute(request, async () => updateBotInstructions({
       botId: params.botId,
-      instructions,
-      workspaceId: (bodyWorkspaceId as string | undefined) ?? queryWorkspaceId,
-    })
-  }),
+      instructions: body.instructions,
+      workspaceId: effectiveWorkspaceId,
+    }))
+  },
 )

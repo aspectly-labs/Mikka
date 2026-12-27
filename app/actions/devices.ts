@@ -25,20 +25,19 @@ import type {
   UpsertDeviceRepositoryInput,
 } from '@/lib/settings/device-policy-contract'
 
-async function currentDevicePolicyActor(): Promise<DevicePolicyActor> {
-  const user = await requireUser()
-  return {
-    userId: user.id,
-    tokenWorkspaceId: user[tokenWorkspace],
-    principal: user[enterprisePrincipal],
-  }
+function withDevicePolicyActor<T>(work: (actor: DevicePolicyActor) => Promise<T>): Promise<ActionResult<T>> {
+  return workspaceAction(async () => {
+    const user = await requireUser()
+    return work({
+      userId: user.id,
+      tokenWorkspaceId: user[tokenWorkspace],
+      principal: user[enterprisePrincipal],
+    })
+  })
 }
 
 export async function getPolicy(deviceId: string, workspaceId?: string): Promise<ActionResult<DevicePolicyView>> {
-  return workspaceAction(async () => {
-    const actor = await currentDevicePolicyActor()
-    return readDevicePolicy(actor, deviceId, workspaceId)
-  })
+  return withDevicePolicyActor(actor => readDevicePolicy(actor, deviceId, workspaceId))
 }
 
 async function updatePolicyBody(
@@ -46,47 +45,32 @@ async function updatePolicyBody(
   input: UpdateDevicePolicyInput,
   workspaceId?: string,
 ): Promise<ActionResult<DevicePolicyView>> {
-  return workspaceAction(async () => {
-    const actor = await currentDevicePolicyActor()
-    return writeDevicePolicy(actor, deviceId, input, workspaceId)
-  })
+  return withDevicePolicyActor(actor => writeDevicePolicy(actor, deviceId, input, workspaceId))
 }
 
 export async function listRepositories(deviceId: string): Promise<ActionResult<DeviceRepositoryListView>> {
-  return workspaceAction(async () => {
-    const actor = await currentDevicePolicyActor()
-    return listDeviceRepositories(actor, deviceId)
-  })
+  return withDevicePolicyActor(actor => listDeviceRepositories(actor, deviceId))
 }
 
 async function upsertRepositoryBody(
   deviceId: string,
   input: UpsertDeviceRepositoryInput,
 ): Promise<ActionResult<DeviceRepositoryItem>> {
-  return workspaceAction(async () => {
-    const actor = await currentDevicePolicyActor()
-    return upsertDeviceRepository(actor, deviceId, input)
-  })
+  return withDevicePolicyActor(actor => upsertDeviceRepository(actor, deviceId, input))
 }
 
 async function patchRepositoryBody(
   deviceId: string,
   input: PatchDeviceRepositoryInput,
 ): Promise<ActionResult<DeviceRepositoryItem>> {
-  return workspaceAction(async () => {
-    const actor = await currentDevicePolicyActor()
-    return patchDeviceRepository(actor, deviceId, input)
-  })
+  return withDevicePolicyActor(actor => patchDeviceRepository(actor, deviceId, input))
 }
 
 async function deleteRepositoryBody(
   deviceId: string,
   input: DeleteDeviceRepositoryInput,
 ): Promise<ActionResult<{ deleted: true; id: string; repoKey: string }>> {
-  return workspaceAction(async () => {
-    const actor = await currentDevicePolicyActor()
-    return deleteDeviceRepository(actor, deviceId, input)
-  })
+  return withDevicePolicyActor(actor => deleteDeviceRepository(actor, deviceId, input))
 }
 
 export async function updatePolicy(...args: Parameters<typeof updatePolicyBody>) {

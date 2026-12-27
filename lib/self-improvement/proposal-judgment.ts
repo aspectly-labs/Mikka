@@ -67,7 +67,7 @@ export const decisionProposalJudge: ProposalJudge = async (userId, input, questi
     const workspaceId = await executionWorkspace(userId, null)
     return await hostedBillingScope.run({ workspaceId, ownerId: userId }, () => decide('self-improvement-proposal', input, questions))
   } catch {
-    // decide() never throws; a budget or workspace lookup failure is also no answer.
+    // boundary-fallback: decide() never throws; billing-scope or workspace lookup failure degrades to no Decision API answer
     return null
   }
 }

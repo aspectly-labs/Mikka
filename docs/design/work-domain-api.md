@@ -381,7 +381,7 @@ mobile callers. The routes include:
   - `GET /api/mobile/profile` reads `{ user: { id, name, email, image } }`.
   - `PATCH /api/mobile/profile` (`{ name }`) and `POST /api/mobile/profile/avatar`
     (multipart `avatar` or raw `image/png|image/jpeg|image/webp` up to 200 KB)
-    require a fresh human session (`freshSessionRoute`; PATs receive
+    require a fresh human session (`freshSession: true`; PATs receive
     `403 sessionRequired`) and delegate to Better Auth `updateUser` plus
     `checkAvatarFile` / `saveAvatar`.
 - **Billing:**

@@ -157,35 +157,52 @@ export async function startExportAuthorization(
   return Object.freeze({ tenants, checkpoint, ...(read ? { read } : {}) })
 }
 
-function keysetText(spec: {
-  select: string; from: string; where: string; order: [string, string] | [string]
-}, cursor: Cursor | null, firstCursorParam: number): { text: string; cursorValues: unknown[] } {
+type KeysetSpec = { select: string; from: string; where: string; order: [string, string] | [string] }
+export type OwnedPaginator = (spec: KeysetSpec, cursorOf: (row: Row) => Cursor) => AsyncGenerator<Row>
+
+/** $1 is the account. Only tenant reads also bind the authorized workspace ids at $2. */
+function keysetText(spec: KeysetSpec, cursor: Cursor | null, firstCursorParam: 2 | 3) {
   let text = `SELECT ${spec.select} FROM ${spec.from} WHERE ${spec.where}`
-  const cursorValues: unknown[] = []
   if (cursor) {
     const [first, second] = spec.order
     text += second
       ? ` AND (${first},${second}) > (($${firstCursorParam}),($${firstCursorParam + 1}))`
       : ` AND ${first} > ($${firstCursorParam})`
-    cursorValues.push(...cursor)
   }
   text += ` ORDER BY ${spec.order.join(',')} LIMIT ${ACCOUNT_EXPORT_PAGE_SIZE}`
-  return { text, cursorValues }
+  return text
 }
 
-/**
- * The one approved dynamic keyset reader for tenant export SQL. Every page is
- * bracketed by tenant/epoch checkpoints; the tenant set is the export-start
- * snapshot, not a live filter that can silently shrink output.
- */
-async function* scopedRows<T extends Row, R = T>(scope: TenantScope, database: Pool, authorization: ExportAuthorization, spec: {
-  select: string; from: string; where: string; order: [string, string] | [string]
-}, cursorOf: (row: T) => Cursor, project?: (row: T) => R): AsyncGenerator<R> {
+/** Account-owned rows need the same export checkpoints, but no tenant parameter. */
+export function createOwnedPaginator(
+  userId: string,
+  read: (text: string, values: unknown[]) => Promise<Row[]>,
+  signal: AbortSignal,
+  checkpoint: () => Promise<void>,
+): OwnedPaginator {
+  return async function* (spec, cursorOf) {
+    let cursor: Cursor | null = null
+    for (;;) {
+      signal.throwIfAborted()
+      await checkpoint()
+      const rows = await read(keysetText(spec, cursor, 2), [userId, ...(cursor ?? [])])
+      await checkpoint()
+      yield* rows
+      if (rows.length < ACCOUNT_EXPORT_PAGE_SIZE) return
+      cursor = cursorOf(rows[rows.length - 1]!)
+    }
+  }
+}
+
+/** Tenant pages recheck the export-start snapshot and ACL epochs around every read. */
+async function* scopedRows<T extends Row, R = T>(
+  scope: TenantScope, database: Pool, authorization: ExportAuthorization, spec: KeysetSpec,
+  cursorOf: (row: T) => Cursor, project?: (row: T) => R,
+): AsyncGenerator<R> {
   let cursor: Cursor | null = null
   for (;;) {
     await authorization.checkpoint()
-    const query = keysetText(spec, cursor, 3)
-    const rows = await queryRows<T>(database, authorization, query.text, [scope.userId, authorization.tenants, ...query.cursorValues])
+    const rows = await queryRows<T>(database, authorization, keysetText(spec, cursor, 3), [scope.userId, authorization.tenants, ...(cursor ?? [])])
     await authorization.checkpoint()
     for (const row of rows) yield project ? project(row) : row as unknown as R
     if (rows.length < ACCOUNT_EXPORT_PAGE_SIZE) return

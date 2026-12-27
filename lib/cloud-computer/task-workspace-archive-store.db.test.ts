@@ -306,6 +306,21 @@ test('real PostgreSQL fences task workspace archives and retains the last verifi
       await expectArchive(sibling.runId, bArchive)
       assert.equal(await loadTaskWorkspaceArchive(pool, { ...scope, workspaceId: randomUUID() }, sibling.runId), null)
 
+      // Rolling retirement of the old pointer must not interrupt a durable
+      // restore. Rename only inside our disposable fixture transaction.
+      const cutover = await pool.connect()
+      try {
+        await cutover.query('BEGIN')
+        await cutover.query('ALTER TABLE task_workspace_archives RENAME TO task_workspace_archives_paused')
+        const restored = await loadTaskWorkspaceArchive(cutover, scope, sibling.runId)
+        assert.deepEqual(restored?.manifest, bArchive.manifest)
+        assert.deepEqual(new Uint8Array(await new Response(restored!.stream).arrayBuffer()), bArchive.bytes)
+        assert.equal(await loadTaskWorkspaceArchive(cutover, { ...scope, workspaceId: randomUUID() }, sibling.runId), null)
+      } finally {
+        try { await cutover.query('ROLLBACK') } finally { cutover.release() }
+      }
+      await expectArchive(old.runId, legacy)
+
       const aFirst = await machine('2026-01-02T00:00:00.000003Z', a)
       const aNext = await machine('2026-01-02T00:00:00.000005Z', a)
       const aFirstBytes = snapshot('first durable A files'), aNextBytes = snapshot('replacement A files')

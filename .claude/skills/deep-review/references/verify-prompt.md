@@ -36,11 +36,12 @@ Use the diff directly or run the fetch command(s):
 5. **Validate `severity` (impact only) and `likelihood` (real production path)**:
    - Override with `severity_override` or `likelihood_override` when inflated or understated.
    - `low` likelihood requires a concrete precondition chain; unsupported speculation is `false_positive` or `need_more_context`.
-6. **Apply calibration & lifespan** (unless `security` or a Mikka hard invariant):
+6. **Apply calibration & lifespan** (unless `security` or a Mikka hard invariant, including newly introduced speculative-defense / silent-catch / monolith-bloat regressions):
    - Widespread existing pattern not worsened by this diff, or permanent-code extensibility demanded of declared temporary code → `false_positive` with reason starting `over-scrutiny:`.
-7. **Reuse-architecture check**: confirm every cited `existing_implementations` entry is truly behaviorally equivalent and reachable across the public/hosted repo boundary.
-8. **Release-risk check**: confirm the named rollback/repair hazard actually holds against Drizzle/Postgres/worker/client deployment reality.
-9. Never guess a confirmation: if missing runtime/production facts prevent verification, return `need_more_context`.
+7. **Subtraction-First ("删减反证") check**: for flagged defensive branches, catches, fallbacks, retries, compat shims, or bloat (`docs/architecture/anti-bloat-and-boundaries.md`), verify whether upstream types/boundaries make the branch unreachable/untestable or silently turn an error into `null`/`[]`/`false` (confirm as `p1`) vs. whether it protects a genuine Hard Boundary or real external protocol failure mode with trigger evidence (`false_positive` with `over-scrutiny:`).
+8. **Reuse-architecture check**: confirm every cited `existing_implementations` entry is truly behaviorally equivalent and reachable across the public/hosted repo boundary.
+9. **Release-risk check**: confirm the named rollback/repair hazard actually holds against Drizzle/Postgres/worker/client deployment reality.
+10. Never guess a confirmation: if missing runtime/production facts prevent verification, return `need_more_context`.
 
 ## Decision Fields for `confirmed`
 

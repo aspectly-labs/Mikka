@@ -35,7 +35,7 @@ type MergeReceipt = { id: string; taskId: string; candidateId: string; userId: s
 
 /** The existing Factory merge receipt is the only completion fact. In
  * particular an external merge of another HEAD is not this review's approval. */
-export function taskMergeReceipt(row: MergeReceipt, expected: { taskId: string; candidateId: string; headSha: string }) {
+function taskMergeReceipt(row: MergeReceipt, expected: { taskId: string; candidateId: string; headSha: string }) {
   if (row.taskId !== expected.taskId || row.candidateId !== expected.candidateId || row.sha !== expected.headSha) throw outdated()
   const reviewedHeadMerged = row.status === 'merged' && row.headSha === expected.headSha
   return { mergeId: row.id, state: row.status === 'merged' ? reviewedHeadMerged ? 'merged' : 'merged_elsewhere'

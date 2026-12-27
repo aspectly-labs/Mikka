@@ -1,6 +1,6 @@
 // This repository is Mikka's engine, API and runtime; it carries no product
 // interface (decisions 2026-11-22-2205 and 2026-11-24-1000). The official build
-// compiles the private UI checkout instead (lib/ui-overlay.mjs). A build without
+// compiles Mikka-frontend instead (lib/ui-overlay.mjs). A build without
 // it serves this page, so a server built from this repository alone answers a
 // browser plainly. A desktop test build without it (apps/desktop/scripts/build.mjs
 // refuses a production one) shows the same page in the window, and the native
