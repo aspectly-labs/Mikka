@@ -51,7 +51,6 @@ export async function selectTaskProvider(
   return { provider: fallback === 'cloudflare' ? fallback : 'e2b', source: 'default' }
 }
 
-const e2bSizes: E2BMachineSize[] = E2B_MACHINE_SIZES
 const cloudflareSizes = Object.keys(MACHINE_SIZES) as MachineSize[]
 
 const hardwareLimit = z.strictObject({ vcpu: z.number().positive(), ramGib: z.number().positive() })
@@ -118,7 +117,7 @@ export function taskComputeSku(provider: MachineProvider, requested: { cloudflar
   const e2b = requested.e2b ? { provider: 'e2b' as const, size: requested.e2b } : undefined
   const catalog: MachineSku[] = provider === 'cloudflare'
     ? cloudflareSizes.filter(size => provisionableMachineSize(size, verifiedQuota).size === size).map(size => ({ provider, size }))
-    : e2bSizes.map(size => ({ provider, size }))
+    : E2B_MACHINE_SIZES.map(size => ({ provider, size }))
   const intended = provider === 'cloudflare'
     ? cloudflare ? { provider, size: provisionableMachineSize(cloudflare.size, verifiedQuota).size }
       : chooseSku(catalog, e2b, { provider, size: DEFAULT_MACHINE_SIZE })

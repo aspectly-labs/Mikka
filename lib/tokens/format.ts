@@ -37,12 +37,6 @@ export function audienceAllows(scopes: readonly string[], audience: ApiAudience)
   return audience === 'legacy' ? legacy : !legacy && scopes.some(isApiScope)
 }
 
-/** Whether a token carries every scope a route requires. */
-export function hasApiScope(scopes: readonly string[], required: ApiScope | readonly ApiScope[]): boolean {
-  const requiredScopes = typeof required === 'string' ? [required] : required
-  return requiredScopes.every(scope => scopes.includes(scope))
-}
-
 export const hashPersonalAccessToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
 export function generatePersonalAccessToken(): { token: string; tokenHash: string; hint: string } {
