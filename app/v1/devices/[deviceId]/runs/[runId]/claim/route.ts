@@ -236,7 +236,7 @@ async function prepareAssignment(ctx: LeasedClaim) {
   try {
     assignmentPolicy = constrainedAssignmentPolicy(intersectRunPolicy(livePolicy, run.agentDefinition?.policyCeiling), benchmarkAssignment?.policy ?? factoryClaim.policy)
   } catch {
-    await completeRejectedClaim(ctx, 'error', 'Frozen execution policy no longer fits the current owner policy.', { scopeDevice: true })
+    await completeRejectedClaim(ctx, 'error', 'Frozen execution policy no longer fits the current owner policy.')
     return conflict('Frozen execution policy is no longer permitted.')
   }
   timings.next('credentials_wait')

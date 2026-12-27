@@ -51,6 +51,11 @@ test('run result publication commits one owner-scoped result through retries and
   const { prepareRunPublication, persistRunCompletion, publishRunResult } = await import('../lib/run-publications')
   const { PublicationError } = await import('../lib/run-publication-result')
   const { readIssueMetadata, withIssueMetadata } = await import('../lib/issue-metadata')
+  const refuseClaim = async ({ userId, deviceId, runId, workspaceId }: Fixture, leaseExpiresAt?: string) => {
+    const { completeRejectedClaim } = await import('../lib/computer/claim-admission')
+    await completeRejectedClaim({ caller: { userId, tokenId: randomUUID() }, runId, deviceId,
+      run: { workspaceId, attempt: 1, claimRequeues: 0 }, leaseExpiresAt }, 'error', 'Synthetic claim refusal.')
+  }
   const fixtures: Fixture[] = []
   let githubId = 800_000
 
@@ -367,14 +372,21 @@ test('run result publication commits one owner-scoped result through retries and
       }
     })
 
-    await t.test('a delayed policy refusal cannot finish a replacement claim', async () => {
-      const { completeRejectedClaim } = await import('../lib/computer/claim-admission')
-      const { runId, userId, deviceId } = await fixture()
-      const oldClaim = { caller: { userId, tokenId: randomUUID() }, runId, deviceId,
-        run: { attempt: 1, claimRequeues: 0 }, leaseExpiresAt: new Date(Date.now() + 60_000).toISOString() }
-      await pool.query(`UPDATE agent_runs SET status='preparing',"leaseExpiresAt"=now()+interval '2 minutes' WHERE id=$1`, [runId])
-      await completeRejectedClaim(oldClaim, 'error', 'Frozen execution policy no longer fits the current owner policy.')
-      assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [runId])).rows[0].status, 'preparing')
+    await t.test('a delayed refusal cannot finish a replacement claim or requeue', async () => {
+      const f = await fixture(), lease = new Date(Date.now() + 120_000).toISOString()
+      await pool.query(`UPDATE agent_runs SET status='preparing',"leaseExpiresAt"=$2 WHERE id=$1`, [f.runId, lease])
+      await refuseClaim(f)
+      await refuseClaim({ ...f, workspaceId: randomUUID() }, lease)
+      await refuseClaim(f, new Date(Date.parse(lease) - 60_000).toISOString())
+      assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [f.runId])).rows[0].status, 'preparing')
+      assert.deepEqual(await counts(f), { versions: 0, events: 0 })
+      await refuseClaim(f, lease)
+      assert.equal((await counts(f)).events, 1, 'the exact lease can still report its refusal')
+      const queued = await fixture()
+      await pool.query(`UPDATE agent_runs SET status='queued',"claimRequeues"=1 WHERE id=$1`, [queued.runId])
+      await refuseClaim(queued)
+      assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [queued.runId])).rows[0].status, 'queued')
+      assert.deepEqual(await counts(queued), { versions: 0, events: 0 })
     })
 
     await t.test('device completion and server terminal transitions persist diagnostics under their existing fences', async () => {
@@ -608,6 +620,7 @@ test('run result publication commits one owner-scoped result through retries and
       const originalStop = screenCaptures.stopRunRecordings
       let stops = 0, pending: ReturnType<typeof persistRunCompletion> | undefined
       screenCaptures.stopRunRecordings = async runIds => {
+        assert.ok(pending, 'a stale refusal must never stop the delivered recording')
         assert.deepEqual(runIds, [f.runId])
         stops++
         const recording = await captures.currentRecording(f.runId)
@@ -623,7 +636,8 @@ test('run result publication commits one owner-scoped result through retries and
       try {
         assert.equal(await persistRunCompletion(stranger.userId, f.runId, completion(f)), null)
         assert.equal(await persistRunCompletion(f.userId, f.runId, completion(f), stranger.deviceId), null)
-        assert.equal(stops, 0, 'wrong owner or device cannot stop the recording')
+        await refuseClaim(f, new Date(Date.now() + 60_000).toISOString())
+        assert.equal(stops, 0, 'wrong owner, wrong device and stale claim cannot stop the recording')
         pending = persistRunCompletion(f.userId, f.runId, completion(f), f.deviceId)
         await Promise.race([entered.promise, pending.then(() => { throw new Error('Completion escaped before recording finalization') })])
         assert.deepEqual((await pool.query('SELECT status,report,"finishedAt" FROM agent_runs WHERE id=$1', [f.runId])).rows[0],

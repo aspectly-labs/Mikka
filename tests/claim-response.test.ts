@@ -169,6 +169,16 @@ async function claim(probe: ReturnType<typeof fixture>, preparation = preparedCl
   }
 }
 
+function bindCloud(probe: ReturnType<typeof fixture>,
+  binding: { bindingId?: string; route: string; modelId: string } = { route: 'codex_cli', modelId: 'gpt-6-luna' },
+  capabilities: { computerBroker?: true; subscriptionModelCatalogue?: true } = {}) {
+  const { bindingId = 'binding', route, modelId } = binding
+  const harness = route === 'claude_code_cli' ? 'claude_code' : 'codex'
+  Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
+    cloud: { subscription: { id: bindingId, consumerId: 'agent', workspaceId, route, modelId } } })
+  Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness, installed: true, toolApproval: true, subscriptionBroker: true, ...capabilities }] })
+}
+
 function selectEnvironment(probe: ReturnType<typeof fixture>, runtime: 'local' | 'cloud' = 'local') {
   const snapshot: ProjectExecutionSnapshot = {
     version: 1, workspaceId, projectId: '53100000-0000-4000-8000-000000000004', projectRevision: 3, policyRevision: 2,
@@ -177,10 +187,12 @@ function selectEnvironment(probe: ReturnType<typeof fixture>, runtime: 'local' |
       runtime, harness: 'claude_code', setup: { copyFiles: ['config/example.json'], command: 'pnpm install --frozen-lockfile', approved: true },
       variables: { TASK_MODE: 'fixture' }, secretIds: ['53100000-0000-4000-8000-000000000006'], repositoryKeys: [probe.repo.repoPath] },
   }
-  const definition = { harness: 'claude_code' as const, projectExecution: snapshot,
-    subscription: undefined as { bindingId: string; modelId: string; route: 'claude_code_cli' } | undefined }
+  const subscription = runtime === 'cloud'
+    ? { bindingId: 'environment-binding', modelId: 'claude-haiku-5-5', route: 'claude_code_cli' } : undefined
+  const definition = { harness: 'claude_code' as const, projectExecution: snapshot, subscription }
   Object.assign(probe.run, { baseBranch: snapshot.baseBranch, agentDefinition: definition })
-  probe.device.harnesses = [{ harness: 'claude_code', installed: true, toolApproval: true }]
+  if (subscription) bindCloud(probe, subscription)
+  else probe.device.harnesses = [{ harness: 'claude_code', installed: true, toolApproval: true }]
   probe.environmentInjection = { env: { TASK_MODE: 'fixture', SELECTED_SECRET: 'synthetic-selected-environment-value' }, secretNames: ['SELECTED_SECRET'], protectedSecrets: [], unavailable: [], snapshot: 'e'.repeat(64) }
   return { snapshot, definition }
 }
@@ -377,10 +389,6 @@ test('allowed local and cloud claims send the frozen Environment recipe and sele
     const frozen = structuredClone(definition)
     probe.environmentCapability = '1'
     if (runtime === 'cloud') {
-      definition.subscription = { bindingId: 'environment-binding', modelId: 'claude-haiku-5-5', route: 'claude_code_cli' }
-      Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-        cloud: { subscription: { id: definition.subscription.bindingId, workspaceId, modelId: definition.subscription.modelId, route: definition.subscription.route, consumerId: 'agent' } } })
-      Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true }] })
       probe.portableMachine = { snapshotId: 'cloudflare-task-v1', restorePending: false, receipt: { sha256: 'a'.repeat(64), headSha: 'b'.repeat(40), size: 180 } }
       probe.portableWorkspaceCapability = true
     }
@@ -915,8 +923,7 @@ test('response authorization retries only rolled-back serialization or deadlock 
 test('4e3: a cloud claim reads the task secrets (workspace + repo scope) before the claim',async t =>{
   claimEnvironment(t, cloudEnvironment)
   const probe=fixture()
-  Object.assign(probe,{caller:{userId:'member',scopeDeviceId:'device',scopeWorkspaceId:workspaceId},cloud:{subscription:{id:'binding',consumerId:'agent',workspaceId,route:'codex_cli',modelId:'fixture-subscription-model'}}})
-  Object.assign(probe.device,{kind:'cloud',harnesses:[{harness:'codex',installed:true,toolApproval:true,computerBroker:true,subscriptionBroker:true}]})
+  bindCloud(probe, { route: 'codex_cli', modelId: 'fixture-subscription-model' }, { computerBroker: true })
   const response=await claim(probe,preparedCloudClaim)
   assert.equal(response.status,200)
   assert.deepEqual(probe.subscriptionAdmissionCalls,[{scope:{workspaceId,ownerId:'member'},model:'fixture-subscription-model',route:'codex_cli'}])
@@ -927,8 +934,8 @@ test('a capable bound cloud daemon receives only its run-bound subscription gate
   const probe = fixture()
   probe.credentialCapability = true
   const nativeContext = { route: 'codex_cli', modelId: 'gpt-6-luna', revision: 1, accountId: 'fixture-account', expiresAt: '2030-01-01T00:00:00.000Z' }
-  Object.assign(probe, { nativeContext, caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId }, cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' } } })
-  Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, subscriptionBroker: true }] })
+  Object.assign(probe, { nativeContext })
+  bindCloud(probe, nativeContext)
   const response = await claim(probe, preparedCloudClaim)
   assert.equal(response.status, 200)
   const body = await response.json()
@@ -948,9 +955,7 @@ test('a cloud subscription requires gateway and credential support before leasin
     const probe = fixture()
     probe.subscriptionGatewayCapability = missing !== 'gateway'
     probe.withoutSubscriptionCredentialCapability = missing === 'credentials'
-    Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-      cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, subscriptionBroker: true }] })
+    bindCloud(probe)
     const response = await claim(probe, ['skill-preflight', 'daemon-upgrade'])
     assert.equal(response.status, 409)
     assert.equal((await response.clone().json()).code, 'daemonUpgradeRequired')
@@ -972,9 +977,7 @@ test('a portable restore fences subscription gateway credentials until its recei
     const ready = scenario === 'ready'
     probe.portableMachine = { receipt, restorePending: scenario === 'restoring' }
     probe.portableWorkspaceCapability = scenario !== 'old-daemon'
-    Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-      cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, subscriptionBroker: true }] })
+    bindCloud(probe)
     const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'secrets',
       ...(ready ? ['claim', 'skill-claim', 'benchmark-claim', 'token', 'settings'] : [])])
     assert.equal(response.status, ready ? 200 : 409, scenario)
@@ -999,9 +1002,8 @@ test('a capable cloud claim pins the full Claude model and issues Anthropic gate
   probe.agent.harness = 'claude_code'
   const nativeContext = { route: 'claude_code_cli', modelId: 'claude-haiku-5-5', revision: 1, accountId: 'fixture-account',
     expiresAt: '2030-01-01T00:00:00.000Z' }
-  Object.assign(probe, { nativeContext, caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-    cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'claude_code_cli', modelId: 'claude-haiku-5-5' } } })
-  Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true, subscriptionModelCatalogue: true }] })
+  Object.assign(probe, { nativeContext })
+  bindCloud(probe, nativeContext, { subscriptionModelCatalogue: true })
   const response = await claim(probe, preparedCloudClaim)
   assert.equal(response.status, 200)
   const body = await response.json()
@@ -1022,11 +1024,7 @@ test('a setup stored unapproved reaches the daemon approved, for released daemon
   const frozen = structuredClone(definition)
   probe.environmentCapability = '1'
   probe.initialRepositoryCapability = true
-  definition.subscription = { bindingId: 'environment-binding', modelId: 'claude-haiku-5-5', route: 'claude_code_cli' }
-  Object.assign(probe, { repositorySettings: { setup: { ...stored, command: 'npm ci' }, networkAllow: null },
-    caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-    cloud: { subscription: { id: definition.subscription.bindingId, workspaceId, modelId: definition.subscription.modelId, route: definition.subscription.route, consumerId: 'agent' } } })
-  Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true }] })
+  Object.assign(probe, { repositorySettings: { setup: { ...stored, command: 'npm ci' }, networkAllow: null } })
   const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'environment-secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings', 'environment-snapshot'])
   assert.equal(response.status, 200)
   const body = await response.json()
@@ -1044,8 +1042,7 @@ test('URL repository settings reach local and cloud claims; an explicit clear su
       Object.assign(probe, { repositorySettings: settings })
       Object.assign(probe.repo, { verifyCommand: 'legacy cloud command' })
       if (cloud) {
-        Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId }, cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'fixture-subscription-model' } } })
-        Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, computerBroker: true, subscriptionBroker: true }] })
+        bindCloud(probe, { route: 'codex_cli', modelId: 'fixture-subscription-model' }, { computerBroker: true })
       }
       const response = await claim(probe, cloud ? preparedCloudClaim : preparedClaim)
       assert.equal(response.status, 200)
@@ -1055,8 +1052,7 @@ test('URL repository settings reach local and cloud claims; an explicit clear su
     }
   }
   const probe = fixture()
-  Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId }, cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'fixture-subscription-model' } } })
-  Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, computerBroker: true, subscriptionBroker: true }] })
+  bindCloud(probe, { route: 'codex_cli', modelId: 'fixture-subscription-model' }, { computerBroker: true })
   Object.assign(probe.repo, { remoteUrl: null, verifyCommand: 'private workspace command' })
   const response = await claim(probe, ['skill-preflight', 'policy', 'model-admission', 'secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token'])
   assert.equal(response.status, 200)
@@ -1070,8 +1066,8 @@ test('platform cloud claims inject the configured secret assignment with BYO off
     const probe=fixture()
     const injection=configured ? {env:{TASK_SECRET:'synthetic-task-value',TASK_MODE:'fixture'},secretNames:['TASK_SECRET']} : {env:{},secretNames:[]}
     if(!configured)delete process.env.WORKSPACE_SECRETS_KEY
-    Object.assign(probe,{caller:{userId:'member',scopeDeviceId:'device',scopeWorkspaceId:workspaceId},cloud:{subscription:{id:'binding',consumerId:'agent',workspaceId,route:'codex_cli',modelId:'fixture-subscription-model'}},secretInjection:injection,secretReads:[]})
-    Object.assign(probe.device,{kind:'cloud',harnesses:[{harness:'codex',installed:true,toolApproval:true,computerBroker:true,subscriptionBroker:true}]})
+    Object.assign(probe, { secretInjection: injection })
+    bindCloud(probe, { route: 'codex_cli', modelId: 'fixture-subscription-model' }, { computerBroker: true })
     const response=await claim(probe,preparedCloudClaim)
     assert.equal(response.status,200)
     assert.deepEqual(probe.subscriptionAdmissionCalls,[{scope:{workspaceId,ownerId:'member'},model:'fixture-subscription-model',route:'codex_cli'}])
@@ -1165,7 +1161,7 @@ test('Profile model, source or version changes keep ancestry but start a fresh n
 })
 
 test('missing repository fails only the still-queued claim and publishes its end once', async () => {
-  for (const change of ['none', 'claim', 'requeue', 'retry', 'stop', 'delete'] as const) {
+  for (const change of ['none', 'claim', 'requeue', 'retry', 'stop', 'delete', 'workspace'] as const) {
     const probe = fixture()
     Object.assign(probe, { repo: undefined, beforeUpdate() {
       if (change === 'claim') probe.run.status = 'preparing'
@@ -1173,6 +1169,7 @@ test('missing repository fails only the still-queued claim and publishes its end
       if (change === 'retry') probe.run.attempt++
       if (change === 'stop') probe.run.stopRequestedAt = new Date()
       if (change === 'delete') Object.assign(probe.run, { deletedAt: new Date() })
+      if (change === 'workspace') probe.run.workspaceId = 'other-workspace'
     } })
     const response = await claim(probe, [], false)
     assert.equal(response.status, 409)
@@ -1389,9 +1386,8 @@ test('cloud protected grants preserve native subscription and GitHub credentials
     const { probe, canary } = protectedFixture()
     probe.credentialCapability = true
     const nativeContext = { route: 'codex_cli', modelId: 'gpt-6-luna', revision: 1, accountId: 'fixture-account', expiresAt: '2030-01-01T00:00:00.000Z' }
-    Object.assign(probe, { nativeContext, caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-      cloud: { subscription: { id: 'binding', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' } } })
-    Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'codex', installed: true, toolApproval: true, subscriptionBroker: true }] })
+    Object.assign(probe, { nativeContext })
+    bindCloud(probe, nativeContext)
     probe.beforeToken = async () => { if (revoked) probe.workspaceMemberAllowed = false }
     const response = await claim(probe, [...preparedCloudClaim, ...(revoked ? [] : ['secret-snapshot'])])
     assert.equal(response.status, revoked ? 409 : 200)
@@ -1419,15 +1415,9 @@ test('selected Environments use sealed grants in both local and cloud claims wit
   t.after(() => overrideDeploymentSwitch('byos', undefined))
   for (const runtime of ['local', 'cloud'] as const) {
     const { probe, canary, secret } = protectedFixture()
-    const { snapshot, definition } = selectEnvironment(probe, runtime)
+    const { snapshot } = selectEnvironment(probe, runtime)
     probe.environmentCapability = '1'
     probe.environmentInjection = { env: { TASK_MODE: 'fixture' }, secretNames: [], protectedSecrets: [secret], unavailable: [], snapshot: 'e'.repeat(64) }
-    if (runtime === 'cloud') {
-      definition.subscription = { bindingId: 'environment-binding', modelId: 'claude-haiku-5-5', route: 'claude_code_cli' }
-      Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'device', scopeWorkspaceId: workspaceId },
-        cloud: { subscription: { id: definition.subscription.bindingId, consumerId: 'agent', workspaceId, modelId: definition.subscription.modelId, route: definition.subscription.route } } })
-      Object.assign(probe.device, { kind: 'cloud', harnesses: [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true }] })
-    }
     const preparation = runtime === 'cloud' ? preparedCloudClaim : preparedClaim
     const response = await claim(probe, [...preparation.map(step => step === 'secrets' ? 'environment-secrets' : step), 'environment-snapshot'])
     assert.equal(response.status, 200, runtime)

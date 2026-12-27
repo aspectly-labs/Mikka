@@ -61,6 +61,7 @@ import { daemonTooOld, daemonVersions } from '@/lib/daemon-release'
 import { runtimeEnv } from '@/lib/env/server'
 
 type ClaimTarget = { caller: DeviceCaller; deviceId: string; runId: string }
+type ClaimSnapshot = ClaimTarget & { run: Pick<typeof agentRuns.$inferSelect, 'attempt' | 'claimRequeues' | 'workspaceId'> }
 type QueuedClaim = Exclude<Awaited<ReturnType<typeof admitQueuedRun>>, Response>
 export type AdmittedClaim = Exclude<Awaited<ReturnType<typeof admitProjectRun>>, Response>
 
@@ -81,7 +82,7 @@ function claimWhere({ caller, deviceId, runId }: ClaimTarget, leaseExpiresAt?: s
 }
 
 /** A queued read cannot end a later retry or requeue. Once preparing, the lease identifies the claim. */
-export async function failClaim(target: ClaimTarget & { run: { attempt: number; claimRequeues: number } }, failure: {
+export async function failClaim(target: ClaimSnapshot, failure: {
   stopReason: 'error' | 'blocked'; error: string; diagnostic?: CodedError; leaseExpiresAt?: string; report?: boolean
 }) {
   const { runId, caller, run } = target
@@ -90,8 +91,10 @@ export async function failClaim(target: ClaimTarget & { run: { attempt: number; 
   const [changed] = await db.update(agentRuns).set({
     status: 'failed', stopReason, error, failureDetails: serverRunFailure(runId, now, failure.diagnostic),
     ...(failure.report && { report: rejectionReport(error) }), finishedAt: now, updatedAt: now,
-  }).where(and(claimWhere(target, leaseExpiresAt), leaseExpiresAt ? undefined : and(
-    eq(agentRuns.attempt, run.attempt), eq(agentRuns.claimRequeues, run.claimRequeues)))).returning({ id: agentRuns.id })
+  }).where(and(claimWhere(target, leaseExpiresAt),
+    run.workspaceId ? eq(agentRuns.workspaceId, run.workspaceId) : isNull(agentRuns.workspaceId),
+    leaseExpiresAt ? undefined : and(eq(agentRuns.attempt, run.attempt), eq(agentRuns.claimRequeues, run.claimRequeues))
+  )).returning({ id: agentRuns.id })
   if (!changed) return
   await runListChanged(db, runId)
   await runChanged(db, runId)
@@ -113,14 +116,17 @@ async function rejectClaudeGoal(target: QueuedClaim) {
   return conflict(error, 'runInvalid')
 }
 
-export async function completeRejectedClaim({ caller, runId }: ClaimTarget, stopReason: 'error' | 'blocked', summary: string, opts: { scopeDevice?: boolean; wake?: boolean } = {}) {
+export async function completeRejectedClaim(target: ClaimSnapshot & { leaseExpiresAt?: string }, stopReason: 'error' | 'blocked', summary: string) {
+  const { caller, runId, deviceId, run, leaseExpiresAt } = target
   const { persistRunCompletion } = await import('@/lib/run-publications')
-  await persistRunCompletion(caller.userId, runId, { stopReason, report: rejectionReport(summary) }, opts.scopeDevice ? caller.scopeDeviceId : undefined)
-  if (opts.wake) afterJob('after:coordinator-wake', async () => { const { wakeCoordinator } = await import('@/lib/coordinator/wake'); await wakeCoordinator(caller.userId) })
+  await persistRunCompletion(caller.userId, runId, { stopReason, report: rejectionReport(summary) },
+    { deviceId, workspaceId: run.workspaceId, attempt: run.attempt, claimRequeues: run.claimRequeues, leaseExpiresAt })
+  // A detached task can reject completion itself. The owner must still revisit its queue.
+  if (!leaseExpiresAt) afterJob('after:coordinator-wake', async () => { const { wakeCoordinator } = await import('@/lib/coordinator/wake'); await wakeCoordinator(caller.userId) })
 }
 
-async function rejectPublication(target: ClaimTarget, error: PublicationError) {
-  await completeRejectedClaim(target, 'error', error.message, { wake: true })
+async function rejectPublication(target: ClaimSnapshot, error: PublicationError) {
+  await completeRejectedClaim(target, 'error', error.message)
   return conflict(error.message, error.code)
 }
 
@@ -260,7 +266,7 @@ async function openRunModelCredential(ctx: QueuedClaim, gateway: Omit<RunModelCr
   if (!frozenKey && !frozenCredits) return {}
   const [{ validateRunApiKey }, { WorkspaceError }] = await Promise.all([import('@/lib/model-api-keys'), import('@/lib/workspace-error')])
   const refuse = async (health?: import('@/lib/model-route-rejection').ModelRouteHealth) => {
-    await completeRejectedClaim(ctx, 'blocked', 'API key unavailable.', { scopeDevice: true, wake: true })
+    await completeRejectedClaim(ctx, 'blocked', 'API key unavailable.')
     return RouteResponse.json({ error: 'API key unavailable.', code: 'apiKeyUnavailable', health }, { status: 409 })
   }
   if (!gateway || (harness !== 'claude_code' && harness !== 'codex')) return refuse()
@@ -317,7 +323,7 @@ async function admitProjectRun(ctx: QueuedClaim) {
   const { recoveryError, sameWorkspace } = recovery
   const requireWorktreeContinuation = Boolean(recoveryError && sameWorkspace && request.headers.get(RECOVERY_WORKTREE_HEADER) === '1')
   if (recoveryError && !requireWorktreeContinuation) {
-    await completeRejectedClaim(ctx, 'blocked', recoveryError, { scopeDevice: true, wake: true })
+    await completeRejectedClaim(ctx, 'blocked', recoveryError)
     return conflict(recoveryError, 'checkpointRecoveryUnavailable')
   }
   const policy = await resolveSubscriptionAndPolicy(ctx)
