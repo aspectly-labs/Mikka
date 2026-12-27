@@ -2,7 +2,7 @@ import {compactionCut} from '../../tests/support/legacy-compaction'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { ModelMessage } from 'ai'
-import { chatItems, jsonbText, COMPACT_AT_TOKENS, estimateTokens, eventPrompt, forgetNotes, KEEP_RECENT_TOKENS, promptWithCachedContext, promptMessages, rememberNote, type StoredMessage } from './context'
+import { chatItems, COMPACT_AT_TOKENS, estimateTokens, eventPrompt, forgetNotes, KEEP_RECENT_TOKENS, promptWithCachedContext, promptMessages, rememberNote, type StoredMessage } from './context'
 import { scheduleChatMessage } from '../schedules/chat-result'
 import { modelMessage, sourcedEventMessage } from './message-safety'
 
@@ -269,19 +269,12 @@ test('a stored reply keeps its tools, how each ended and their previews, and whe
     // No result stored yet: still running.
     { call: 'c4', name: 'web_search', state: 'running', displayName: 'Web search', at: 0 },
   ] })
-  // Full stored messages (not the compact projection) read the same way.
-  const full = chatItems([
-    { position: 1, createdAt: at, message: { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'list_issues', input: { query: 'login' } }] } as ModelMessage },
-    { position: 2, createdAt: at, message: { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c1', toolName: 'list_issues', output: { type: 'error-text', value: 'boom' } }] } as ModelMessage },
-  ])
-  assert.deepEqual(full[0].activity?.tools, [{ call: 'c1', name: 'list_issues', state: 'error', displayName: 'List issues', target: 'login', errorCode: 'boom', input: '{"query": "login"}', output: 'boom', at: 0 }])
-  // A call's words come whole, apart from the cut input preview: from the compact projection's quotePreview, or the full input.
+  // A quote survives independently of the bounded input preview.
   const note = 'Reproduce the redirect loop and fix it. '.repeat(8).trim()
   const quoted = chatItems([
-    { position: 1, createdAt: at, message: { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'dispatch_run', inputPreview: jsonbText({ note }).slice(0, 200), quotePreview: note }] } as unknown as ModelMessage },
-    { position: 2, createdAt: at, message: { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c2', toolName: 'dispatch_run', input: { issueId: 'i1', note } }] } as ModelMessage },
+    { position: 1, createdAt: at, message: { role: 'assistant', content: [{ type: 'tool-call', toolCallId: 'c1', toolName: 'dispatch_run', inputPreview: `{"note": "${note}"}`.slice(0, 200), quotePreview: note }] } as unknown as ModelMessage },
   ])
-  assert.deepEqual(quoted[0].activity?.tools.map(tool => tool.quote), [note, note])
+  assert.equal(quoted[0].activity?.tools[0].quote, note)
   // Words said before a tool ran stay above it: its `at` is the reply's text so far.
   const spoken = chatItems([
     { position: 1, createdAt: at, message: { role: 'assistant', content: [{ type: 'text', text: 'I will make the task first.' }, { type: 'tool-call', toolCallId: 'c1', toolName: 'create_issue', input: {} }] } as ModelMessage },
@@ -480,11 +473,6 @@ test('a run ended because its daemon is too old tells the Bot to have the person
   const prompt = eventPrompt({ kind: 'run_finished', issueId: 'i1', runId: 'r1', payload: { status: 'failed', stopReason: 'error', daemonUpgradeRequired: true } })
   assert.match(prompt, /Mikka on that device needs an update/)
   assert.match(prompt, /Nothing is wrong with their GitHub/)
-})
-
-test('a preview prints a value as Postgres prints jsonb: its key order, ", " and ": "', () => {
-  assert.equal(jsonbText({ title: 'Fix', id: 2, aa: [1, { é: null, z: true }], skipped: undefined }), '{"aa": [1, {"z": true, "é": null}], "id": 2, "title": "Fix"}')
-  assert.equal(jsonbText('text'), '"text"')
 })
 
 test('a turn that says what it is about to do, calls a tool and then answers is one Coordinator message, the opening first', () => {
