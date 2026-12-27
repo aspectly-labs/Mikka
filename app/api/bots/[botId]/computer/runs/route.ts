@@ -14,6 +14,7 @@ import { WorkspaceError } from '@/lib/workspace-error'
 import { sameOriginMutationAllowed, workspaceErrorStatus } from '@/lib/http-security'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { FactoryError } from '@/lib/factory/contract'
+import { admitEveFactoryProvider } from '@/lib/eve/factory/providers'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
 import { TaskProviderAdmissionUnavailable } from '@/lib/cloud-computer/task-provider-admission'
 import { latestThreadRunModel } from '@/lib/computer/run-model'
@@ -50,6 +51,8 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
     if (!parsed.success) return Response.json({ error: 'Invalid request' }, { status: 400, headers })
     const body = parsed.data
   try {
+    // An active thread delivers the note without ever calling start.
+    const selection = body.provider ? admitEveFactoryProvider({ provider: body.provider, model: body.model, effort: body.effort }) : null
     const [issue, context] = await Promise.all([issueForUser(session.user, body.issueId), loadWorkspaceContext(undefined, session.user)])
     if (!issue) return Response.json({ error: 'Task unavailable' }, { status: 404, headers })
     // One task, one thread (lib/thread-dispatch.ts): a task with a thread gets this as that thread's work.
@@ -61,11 +64,7 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
       note: body.note, sourceEventId,
       // A new thread takes 优先使用的模型's first cloud entry for the Agent it names; the thread's next run keeps its own Agent and model.
       start: async (previous, note) => {
-        if (body.provider) {
-          // #3082: the explicit third-party route. Placement still reuses the
-          // Bot's cloud runtime agent/device for the sponsored task machine;
-          // the role model/provider is admitted by the adapter, never by the
-          // Agent-Profile selection the native path uses.
+        if (selection) {
           const { queueFactoryEveRun } = await import('@/lib/eve/factory/adapter')
           const { rows: [runtime] } = await pool.query('SELECT r."agentId",r."repoId",a."deviceId" FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" WHERE r."botId"=$1 AND r."ownerId"=$2 AND r."workspaceId"=$3 ORDER BY r."createdAt" LIMIT 1', [botId, session.user.id, context.workspace.id])
           if (!runtime) throw new ComputerError(409, 'Bot computer task is unavailable')
@@ -74,9 +73,8 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
             ownerRequested: session.user.id === issue.userId, issueId: body.issueId, note, botId, sourceEventId,
             ...(body.needsSpec !== undefined ? { needsSpec: body.needsSpec } : {}),
             agentId: runtime.agentId, deviceRepoId,
-            ...(previous ? { key: `thread:${previous.id}:${sourceEventId ?? crypto.randomUUID()}` } : {}),
-            ...(previous ? { previousRunId: previous.id } : {}),
-            provider: body.provider, ...(body.model ? { model: body.model } : {}), ...(body.effort ? { effort: body.effort } : {}),
+            ...(previous ? { key: `thread:${previous.id}:${sourceEventId ?? crypto.randomUUID()}`, previousRunId: previous.id } : {}),
+            selection,
           })
           eveDrive = eve.drive
           return { runId: eve.runId }
