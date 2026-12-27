@@ -2,6 +2,7 @@ import 'server-only'
 import { WorkspaceStorageError } from '@/lib/workspace-storage/error'
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
+import { MCP_DRIVE_LIMITS } from '@mikka/protocol/task-mcp'
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
@@ -22,9 +23,6 @@ import { authorizedThread } from './threads'
 const INTEROP_DRIVE_SCOPES = ['bot', 'thread', 'environment', 'workspace'] as const
 export type InteropDriveScope = typeof INTEROP_DRIVE_SCOPES[number]
 
-/** Read and write bounds for a tool or API call; larger files stay a human Drive surface. */
-const INTEROP_DRIVE_READ_LIMIT = 1024 * 1024
-const INTEROP_DRIVE_WRITE_LIMIT = 4 * 1024 * 1024
 /** The volume a scope's first write creates when it has none. */
 const DEFAULT_SCOPE_VOLUME = 'Shared'
 
@@ -128,7 +126,7 @@ export async function listInteropDrive(principal: InteropPrincipal, input: { sco
     const version = await readDriveVersion(pool, { ownerId: target.storageOwner }, selected.id, selected.headVersionId)
     const prefix = input.prefix ?? ''
     volume = { id: selected.id, name: selected.name, headVersionId: version.id, headDigest: version.digest,
-      entries: version.manifest.filter(entry => entry.path.startsWith(prefix)).slice(0, 1000)
+      entries: version.manifest.filter(entry => entry.path.startsWith(prefix)).slice(0, MCP_DRIVE_LIMITS.entries)
         .map(entry => ({ path: entry.path, sizeBytes: entry.sizeBytes, sha256: entry.sha256 })) }
   }
   return {
@@ -159,10 +157,10 @@ export async function readInteropDriveFile(principal: InteropPrincipal, input: {
   const version = await readDriveVersion(pool, { ownerId: target.storageOwner }, volume.id, volume.headVersionId)
   const entry = version.manifest.find(item => item.path === input.path)
   if (!entry) denied()
-  if (entry.sizeBytes > INTEROP_DRIVE_READ_LIMIT) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
+  if (entry.sizeBytes > MCP_DRIVE_LIMITS.readBytes) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
   const { rows: [blob] } = await pool.query<{ inlineContent: Buffer | null }>('SELECT "inlineContent" FROM drive_blobs WHERE "ownerId"=$1 AND sha256=$2', [target.storageOwner, entry.sha256])
   if (!blob) denied()
-  const bytes = blob.inlineContent ?? await readAll(await readDriveBlobObject(target.storageOwner, entry.sha256, signal ?? new AbortController().signal), INTEROP_DRIVE_READ_LIMIT)
+  const bytes = blob.inlineContent ?? await readAll(await readDriveBlobObject(target.storageOwner, entry.sha256, signal ?? new AbortController().signal), MCP_DRIVE_LIMITS.readBytes)
   const encoding = input.encoding ?? 'utf8'
   return { scope: target.scope, scopeId: target.scopeId, volumeId: volume.id, path: entry.path, sha256: entry.sha256, sizeBytes: entry.sizeBytes,
     headDigest: version.digest, encoding, content: Buffer.from(bytes).toString(encoding) }
@@ -174,7 +172,7 @@ const interopDriveWriteInput = z.object({
   volumeId: z.string().refine(isVolumeId).optional(),
   path: z.string().refine(isDrivePath),
   /** Omit to delete the path. */
-  content: z.string().max(Math.ceil(INTEROP_DRIVE_WRITE_LIMIT * 4 / 3) + 4).optional(),
+  content: z.string().max(Math.ceil(MCP_DRIVE_LIMITS.writeBytes * 4 / 3) + 4).optional(),
   encoding: z.enum(['utf8', 'base64']).optional(),
   expectedDigest: z.string().regex(/^[a-f0-9]{64}$/),
   mutationId: z.string().regex(/^[A-Za-z0-9._:-]{8,128}$/),
@@ -217,7 +215,7 @@ export async function writeInteropDriveFile(principal: InteropPrincipal, raw: un
     if (input.content === undefined) changes.push({ op: 'delete' as const, path: input.path })
     else {
       const bytes = driveBytes(Buffer.from(input.content, input.encoding ?? 'utf8'))
-      if (bytes.byteLength > Math.min(INTEROP_DRIVE_WRITE_LIMIT, DRIVE_MAX_FILE_BYTES)) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
+      if (bytes.byteLength > Math.min(MCP_DRIVE_LIMITS.writeBytes, DRIVE_MAX_FILE_BYTES)) throw new InteropError('interop_drive_unavailable', { detail: 'file_too_large' })
       const blob = await uploadDriveBlob(pool, { ownerId: target.storageOwner,
         workspaceId: target.workspaceId, bytes, shared: { workspaceId: target.workspaceId } })
       changes.push({ op: 'put' as const, path: input.path, mode: 0o644 as const, sha256: blob.sha256, sizeBytes: blob.sizeBytes })

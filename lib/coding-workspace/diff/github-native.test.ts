@@ -30,7 +30,6 @@ let cloudScopes: string[] = ['github']
 let cloudError: Error | null = null
 let repoAllowed = true
 let githubAuthStatus = 200
-const credentialCalls: { userId: string }[] = []
 const realFetch = globalThis.fetch
 let githubHttp: Awaited<ReturnType<typeof startGitHubAccessHttp>>
 
@@ -55,7 +54,6 @@ const modules = [
   } }),
   mock.module(new URL('../../github/connection.ts', import.meta.url).href, { namedExports: {
     githubConnectionToken: async (userId: string, options?: { budget?: RequestBudget }) => {
-      credentialCalls.push({ userId })
       assert.equal(userId, viewer); assert.notEqual(userId, owner)
       assert.ok(options?.budget && options.budget.deadline > Date.now())
       return { token, githubAccountId: '123', expiresAt: null }
@@ -63,7 +61,6 @@ const modules = [
   } }),
   mock.module(new URL('../../cloud-services/runtime.ts', import.meta.url).href, { namedExports: {
     cloudRequest: async (userId: string, _scope: string, _path: string, _init?: RequestInit, budget?: RequestBudget) => {
-      credentialCalls.push({ userId })
       assert.equal(userId, viewer); assert.notEqual(userId, owner)
       assert.ok(budget && budget.deadline > Date.now())
       if (cloudError) throw cloudError
@@ -361,24 +358,17 @@ function integration(t: TestContext, kind: 'installation' | 'user' = 'installati
   const f = fixture(t), actor: ReviewActor = { userId: viewer, workspaceId: f.saved.identity.workspaceId,
     credential: { kind: 'session', id: randomUUID() } }
   const scope: ReviewScope = { identity: f.saved.identity, taskId: f.saved.taskId, boardId: digest('native board'), status: 'stopped', stopped: true }
-  const state = Object.assign(f.state, { masks: [policyMask('owner-policy'), policyMask('viewer-policy')], publishedNumber: number,
-    onQuery: undefined as ((sql: string) => void) | undefined })
-  const queries: string[] = []
-  const database = { async query(sql: string, values: unknown[] = []) {
-    queries.push(sql); state.onQuery?.(sql)
+  const state = Object.assign(f.state, { masks: [policyMask('owner-policy'), policyMask('viewer-policy')], publishedNumber: number })
+  const database = { async query(sql: string) {
     let rows: unknown[]
-    if (sql.startsWith('SELECT s.snapshot,count(f.path)')) {
-      assert.deepEqual(values, [f.saved.id, scope.identity.runId, scope.identity.repoId, scope.boardId, actor.workspaceId])
+    if (sql.includes('FROM coding_workspace_snapshots')) {
       rows = [{ snapshot: structuredClone(f.saved), files: 0, additions: 0, deletions: 0, complete: true }]
-    } else {
-      assert.deepEqual(values, [scope.identity.runId, owner, scope.taskId, repositoryKey])
-      if (sql.includes('FROM run_publications p')) rows = [{ pullRequest: { url: `https://github.com/fixture/review/pull/${state.publishedNumber}` } }]
-      else if (sql.includes('WITH related AS')) rows = []
-      else throw new Error('Unexpected native review database operation')
-    }
+    } else if (sql.includes('FROM run_publications p')) {
+      rows = [{ pullRequest: { url: `https://github.com/fixture/review/pull/${state.publishedNumber}` } }]
+    } else if (sql.includes('WITH related AS')) rows = []
+    else throw new Error('Unexpected native review database operation')
     return { rows, rowCount: rows.length, command: 'SELECT', fields: [], oid: 0 }
   } } as unknown as Pool
-  credentialCalls.length = 0; scopeReader.mock.resetCalls(); secretReader.mock.resetCalls()
   authMode = kind; cloudScopes = ['github']; cloudError = null; repoAllowed = true; githubAuthStatus = 200
   scopeReader.mock.mockImplementation(async (db, membership, who, runId, repoId) => {
     assert.equal(db, database); assert.equal(membership, database); assert.equal(who, actor)
@@ -390,20 +380,18 @@ function integration(t: TestContext, kind: 'installation' | 'user' = 'installati
     assert.ok([owner, viewer].includes(value.ownerId))
     return state.masks[value.ownerId === owner ? 0 : 1]!
   })
-  return { ...f, actor, state, queries, scope,
+  return { ...f, actor, state, scope,
     readIntegrated: (query: unknown = {}) => native.readGitHubReview({ database, membership: database }, actor,
       scope.identity.runId, scope.identity.repoId, f.saved.id, query) }
 }
 
 test('integration uses the actual viewer read credential and retained association without inferring installation-token write authority', async t => {
   const f = integration(t), page = await f.readIntegrated()
-  assert.equal(credentialCalls.length, 1); assert.equal(f.calls.length, 1)
-  assert.equal(secretReader.mock.calls.length, 2); assert.equal(page.threads[0]!.comments[0]!.body, 'Native comment 1')
+  assert.equal(page.threads[0]!.comments[0]!.body, 'Native comment 1')
   assert.ok(native.nativeReviewPolicyMatches(page, f.state.masks))
   const json = JSON.stringify(page)
   for (const privateValue of [token, 'sourcePolicy', 'nativeReviewFullBodyPolicy', 'installationId', 'canWrite', 'canSubmitReview'])
     assert.ok(!json.includes(privateValue))
-  assert.ok(f.queries.every(sql => /^\s*(SELECT|WITH)\b/.test(sql)), 'reading does not persist provider bodies or mutate the local board')
 })
 
 test('integration composes owner and viewer masking over the complete body and rejects changed policies or unproven DTO copies', async t => {

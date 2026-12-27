@@ -138,3 +138,13 @@ test("a merge whose answer is lost is read again: merged at this head is success
   } });
   await assert.rejects(mergePullRequest("owner", input, elsewhere.deps), { message: "timeout" }, "a different head merged is not this merge");
 });
+
+test("a deferred merge never overrides a draft or incomplete checks, or credits another head", async () => {
+  const deferred = async (patch: Partial<PullDetail>) =>
+    mergePullRequest("owner", { ...input, confirmFailedChecks: true }, harness({ detail: detail(patch) }).deps, submit => submit());
+  const blocked = { kind: "refused", code: "githubMergeBlocked" };
+  assert.deepEqual(await deferred({ state: "draft" }), blocked);
+  assert.deepEqual(await deferred({ checks: "PENDING" }), blocked);
+  assert.deepEqual(await deferred({ checkRuns: [{ name: "unit", state: "failure", url: null }] }), blocked);
+  assert.deepEqual(await deferred({ state: "merged", headSha: "c".repeat(40) }), { kind: "refused", code: "githubMergeHeadMoved" });
+});
