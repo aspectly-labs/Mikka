@@ -150,53 +150,70 @@ function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSy
   let baseline: ScopeState | undefined
   let complete = false
 
-  async function pull() {
-    baseline = undefined
-    await mkdir(folder, { recursive: true, mode: 0o700 })
-    let previous: ScopeState
-    try { previous = stateSchema.parse(JSON.parse(await readFile(file, 'utf8'))) }
+  // Keep confirmed file versions in memory until their atomic write succeeds.
+  let unsaved: ScopeState | undefined
+  function persist(state: ScopeState) {
+    unsaved = state
+    writeJsonAtomic(file, state)
+    unsaved = undefined
+  }
+
+  async function savedState(): Promise<ScopeState> {
+    if (unsaved) return unsaved
+    try { return stateSchema.parse(JSON.parse(await readFile(file, 'utf8'))) }
     catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      previous = { volumeId: null, headDigest: null, files: {} }
+      return { volumeId: null, headDigest: null, files: {} }
     }
-    const { id, headDigest, entries } = await listVolume(call, grant, previous.volumeId)
-    const files = previous.files
+  }
+
+  async function download({ id, entries }: Awaited<ReturnType<typeof listVolume>>, files: ScopeState['files']) {
     const absent = new Set(Object.keys(files))
-    complete = true
+    let synced = true
     for (const entry of entries) {
       const { path, sizeBytes, sha256 } = entry
       absent.delete(path)
       const target = localDrivePath(folder, path)
-      if (!target || sizeBytes > MCP_DRIVE_LIMITS.readBytes) { complete = false; continue }
+      if (!target) { synced = false; continue }
       const local = await localHash(folder, path)
       if (local === sha256) { files[path] = sha256; continue }
-      if (local !== null && (local === undefined || local !== files[path])) { complete = false; continue }
+      if (sizeBytes > MCP_DRIVE_LIMITS.readBytes || (local !== null && (local === undefined || local !== files[path]))) { synced = false; continue }
       const result = await call('drive_read', { scope, scopeId, volumeId: id, path, encoding: 'base64' })
       if (result.isError || typeof result.value.content !== 'string') throw new Error('drive_read failed')
       const bytes = Buffer.from(result.value.content, 'base64')
       if (sha(bytes) !== sha256) throw new Error('drive_read digest mismatch')
       await mkdir(dirname(target), { recursive: true })
       // The agent keeps working while Drive is downloading a remote winner.
-      if (await localHash(folder, path) !== local) { complete = false; continue }
+      if (await localHash(folder, path) !== local) { synced = false; continue }
       await writeFile(target, bytes, { flag: local === null ? 'wx' : 'w' })
       files[path] = sha256
     }
     for (const path of absent) {
       const target = localDrivePath(folder, path)
-      if (!target) { complete = false; continue }
+      if (!target) { synced = false; continue }
       const local = await localHash(folder, path)
-      if (local !== null && local !== files[path]) { complete = false; continue }
+      if (local !== null && local !== files[path]) { synced = false; continue }
       if (local !== null) await rm(target)
       delete files[path]
     }
-    const state = { volumeId: id, headDigest, files }
-    writeJsonAtomic(file, state)
+    return synced
+  }
+
+  async function pull() {
+    baseline = undefined
+    await mkdir(folder, { recursive: true, mode: 0o700 })
+    const previous = await savedState()
+    const volume = await listVolume(call, grant, previous.volumeId)
+    const state = { volumeId: volume.id, headDigest: volume.headDigest, files: previous.files }
+    // If a later read fails, a local edit to an earlier file must still win on retry.
+    try { complete = await download(volume, state.files) }
+    finally { persist(state) }
     baseline = state
     return state
   }
 
   async function push() {
-    const state = baseline ?? await pull()
+    const state = baseline && !unsaved ? baseline : await pull()
     if (!grant.write) return complete
     const paths = await walk(folder)
     const { files } = state
@@ -226,7 +243,7 @@ function mirrorFolder({ root, call, runId, warn }: MirrorOptions, grant: DriveSy
       }
     } finally {
       // A later failed write must not forget earlier receipts, even if the user reverts a file.
-      if (changed) writeJsonAtomic(file, state)
+      if (changed) persist(state)
       if (refresh || (!complete && changed)) await pull()
     }
     return synced && complete
