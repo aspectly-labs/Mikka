@@ -1,15 +1,20 @@
 import 'server-only'
-import { createHash } from 'node:crypto'
 import type { Pool } from 'pg'
 import { CodingWorkspaceError, type RunWorktreeIdentity, type WorkspaceReadRequest } from '@mikka/protocol/coding-workspace'
 import { diffSnapshot } from '@mikka/protocol/coding-workspace-review'
-import { gitCheckpointList, gitTurnList, type GitCheckpointList, type GitFrozen, type GitHistory, type GitStatus, type GitTurnList } from '@mikka/protocol/coding-workspace-git'
+import {
+  gitCheckpointList, gitTurnList, WorkspaceGitError, WORKSPACE_GIT_UNDO_TTL_MS,
+  type GitCheckpointList, type GitCheckpointRestored, type GitFrozen, type GitHistory, type GitRevertApplied,
+  type GitStatus, type GitTurnList, type WorkspaceGitCheckpointRestoreRequest, type WorkspaceGitRevertApplyRequest,
+} from '@mikka/protocol/coding-workspace-git'
+import { runChanged } from '../../live/panels'
+import { claimOperation, finishOperation, releaseOperation, type GitOperationRow } from './ops'
 import { requestWorkspaceRead } from '../requests'
-import { readRunChain } from '../../run-chain'
+import { readRunChain } from '../../threads/read'
 import { withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
+import { diffDigest as digest } from '../diff/patch'
 import type { WorkspaceQuery } from '../identity'
 
-const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 export type GitDependencies = { database: Pool; membership: Pool }
 type Live<T> = { value: T; live: RunWorktreeIdentity | null }
 
@@ -63,23 +68,25 @@ function parsePublication(value: unknown): GitFrozen['pullRequest'] {
   return { number: Number(number), url: row.url, headSha, state }
 }
 
-export async function getRunGitStatus(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string, signal?: AbortSignal) {
-  try { return await liveRead<GitStatus>(dependencies, actor, runId, repoId, { kind: 'git_status' }, signal) }
+async function liveOrFrozenRead<T extends GitStatus | GitHistory>(
+  dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string,
+  kind: 'git_status' | 'git_history', request: WorkspaceReadRequest, signal?: AbortSignal,
+): Promise<Live<T | GitFrozen>> {
+  try { return await liveRead<T>(dependencies, actor, runId, repoId, request, signal) }
   catch (error) {
     if (!(error instanceof CodingWorkspaceError) || !frozenCodes.has(error.code)) throw error
-    return frozenRead(dependencies, actor, runId, repoId, 'git_status', error.code, signal)
+    return frozenRead(dependencies, actor, runId, repoId, kind, error.code, signal)
   }
 }
 
-export async function listRunGitHistory(dependencies: GitDependencies, actor: ReviewActor, runId: string,
+export function getRunGitStatus(dependencies: GitDependencies, actor: ReviewActor, runId: string, repoId: string, signal?: AbortSignal) {
+  return liveOrFrozenRead<GitStatus>(dependencies, actor, runId, repoId, 'git_status', { kind: 'git_status' }, signal)
+}
+
+export function listRunGitHistory(dependencies: GitDependencies, actor: ReviewActor, runId: string,
   repoId: string, input: { cursor?: string; limit: number }, signal?: AbortSignal) {
-  try {
-    return await liveRead<GitHistory>(dependencies, actor, runId, repoId,
-      { kind: 'git_history', ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit }, signal)
-  } catch (error) {
-    if (!(error instanceof CodingWorkspaceError) || !frozenCodes.has(error.code)) throw error
-    return frozenRead(dependencies, actor, runId, repoId, 'git_history', error.code, signal)
-  }
+  return liveOrFrozenRead<GitHistory>(dependencies, actor, runId, repoId, 'git_history',
+    { kind: 'git_history', ...(input.cursor ? { cursor: input.cursor } : {}), limit: input.limit }, signal)
 }
 
 type CheckpointRow = { snapshotId: string | null; baseSha: string; headSha: string | null; treeSha: string | null
@@ -149,5 +156,48 @@ export async function listRunGitTurns(dependencies: GitDependencies, actor: Revi
       baseSha: byRun.get(attempt.runId)?.baseSha ?? null, headSha: byRun.get(attempt.runId)?.headSha ?? null,
       finishedAt: attempt.finishedAt?.toISOString() ?? null }))
     return gitTurnList.parse({ ok: true, identity: scope.identity, turns })
+  }, { historical: true, signal })
+}
+
+type GitWrite = {
+  revert: { request: WorkspaceGitRevertApplyRequest; receipt: GitRevertApplied }
+  restore: { request: WorkspaceGitCheckpointRestoreRequest; receipt: GitCheckpointRestored }
+}
+
+/** A confirmation is claimed before device I/O. Only the matching applied operation can be replayed. */
+export async function applyGitPreview<K extends keyof GitWrite>(
+  { database, membership }: GitDependencies, actor: ReviewActor, runId: string, repoId: string,
+  operationId: string, kind: K, signal: AbortSignal | undefined,
+  prepare: (row: GitOperationRow, previewVersion: string) => Promise<GitWrite[K]['request']>,
+): Promise<GitWrite[K]['receipt']> {
+  const claimed = await withReviewTransaction(database, membership, actor, runId, repoId,
+    client => claimOperation(client, actor.userId, operationId), { historical: true, signal })
+  const { row } = claimed
+  if (claimed.kind === 'finished') {
+    if (row.kind !== kind || row.state !== 'applied' || !row.receipt || typeof row.receipt !== 'object')
+      throw new WorkspaceGitError('workspace_git_operation_conflict')
+    return { ...(row.receipt as GitWrite[K]['receipt']), undoAvailable: row.undoAvailable }
+  }
+  if (row.kind !== kind || !row.payload || !row.previewVersion) {
+    await releaseOperation(database, actor.userId, operationId, false)
+    throw new WorkspaceGitError('workspace_git_operation_conflict')
+  }
+  const request = await prepare(row, row.previewVersion)
+  let applied: GitWrite[K]['receipt']
+  try {
+    const result = await requestWorkspaceRead(database, membership, actor, runId, repoId, request, signal, { ttlMs: 60_000 })
+    if (!result.ok) throw new CodingWorkspaceError(result.code)
+    applied = result as GitWrite[K]['receipt']
+  } catch (error) {
+    const retryable = error instanceof CodingWorkspaceError &&
+      ['workspace_machine_unavailable', 'workspace_checkout_unavailable', 'workspace_request_expired'].includes(error.code)
+    await releaseOperation(database, actor.userId, operationId, retryable)
+    throw error
+  }
+  // The device already wrote. Recording failures must leave the row delivering for fenced recovery.
+  return withReviewTransaction(database, membership, actor, runId, repoId, async client => {
+    const saved = await finishOperation(client, actor.userId, operationId, applied, new Date(Date.now() + WORKSPACE_GIT_UNDO_TTL_MS))
+    await runChanged(client, runId)
+    return { ...applied, undoAvailable: saved.undoAvailable }
   }, { historical: true, signal })
 }

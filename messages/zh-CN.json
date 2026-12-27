@@ -4746,7 +4746,6 @@
     "secretsUnavailable": "密钥存储暂时不可用，请稍后重试。",
     "workspaceSlugTaken": "这个链接地址已被使用，换一个。",
     "projectDependencyReaderUnavailable": "请连接 GitHub 账号并允许 Mikka 应用读取仓库列表，然后重试。",
-    "suggestionSourceInvalid": "不支持该数据来源。",
     "runNotActive": "此运行已结束，且没有可回答的问题。",
     "scheduleRunAsUnavailable": "它运行时使用的成员已不在这个工作区。",
     "projectSaveFailed": "项目保存失败，输入已保留，请稍后重试。",

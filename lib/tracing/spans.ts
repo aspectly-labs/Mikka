@@ -64,9 +64,10 @@ export class RouteAttributesProcessor implements SpanProcessor {
   // Later auth updates reach its entry span even while an auth child is active;
   // future descendants see those updates without a trace-global identity map.
   private readonly requestAttribution = new WeakMap<object, RequestAttribution>()
-  private readonly requestMetadataChannel = channel('mikka.request.metadata')
-  private readonly stampRequestMetadata = (metadata: unknown) => {
-    try {
+  private readonly subscriptions: { name: string; receive: (message: unknown) => void }[] = []
+
+  constructor() {
+    this.subscribe('mikka.request.metadata', metadata => {
       const attributes = requestAttributes(metadata)
       if (!attributes) return
       const prior = this.requestAttribution.get(metadata as object)
@@ -77,27 +78,25 @@ export class RouteAttributesProcessor implements SpanProcessor {
       this.requestAttribution.set(metadata as object, scope)
       this.requestAttribution.set(root, scope)
       root.setAttributes(attributes)
-    } catch { /* attribution never changes the request */ }
-  }
-
-  private readonly requestClientChannel = channel('mikka.request.client')
-  private readonly stampRequestClient = (attributes: unknown) => {
-    try { trace.getActiveSpan()?.setAttributes(attributes as Attributes) } catch { /* tracing never breaks a request */ }
-  }
-
-  private readonly requestErrorChannel = channel('mikka.request.error')
-  private readonly stampRequestError = (error: unknown) => {
-    try {
+    })
+    this.subscribe('mikka.request.client', attributes => {
+      if (attributes && typeof attributes === 'object' && !Array.isArray(attributes)) {
+        trace.getActiveSpan()?.setAttributes(attributes as Attributes)
+      }
+    })
+    this.subscribe('mikka.request.error', error => {
       const span = trace.getActiveSpan()
       span?.setAttributes(safeErrorAttributes(error))
       span?.setStatus({ code: SpanStatusCode.ERROR })
-    } catch { /* tracing never changes a thrown error */ }
+    })
   }
 
-  constructor() {
-    this.requestMetadataChannel.subscribe(this.stampRequestMetadata)
-    this.requestClientChannel.subscribe(this.stampRequestClient)
-    this.requestErrorChannel.subscribe(this.stampRequestError)
+  private subscribe(name: string, work: (message: unknown) => void): void {
+    const receive = (message: unknown) => {
+      try { work(message) } catch { /* tracing diagnostics never change or break the request */ }
+    }
+    channel(name).subscribe(receive)
+    this.subscriptions.push({ name, receive })
   }
   onStart(span: Span, parentContext: Context): void {
     try {
@@ -132,9 +131,8 @@ export class RouteAttributesProcessor implements SpanProcessor {
   onEnd(_span: ReadableSpan): void {}
   forceFlush(): Promise<void> { return Promise.resolve() }
   shutdown(): Promise<void> {
-    this.requestMetadataChannel.unsubscribe(this.stampRequestMetadata)
-    this.requestClientChannel.unsubscribe(this.stampRequestClient)
-    this.requestErrorChannel.unsubscribe(this.stampRequestError)
+    for (const { name, receive } of this.subscriptions) channel(name).unsubscribe(receive)
+    this.subscriptions.length = 0
     return Promise.resolve()
   }
 }
@@ -142,7 +140,7 @@ export class RouteAttributesProcessor implements SpanProcessor {
 /** Sizes larger results from their first rows, so a big read costs no more than a small one. */
 const SIZE_SAMPLE_ROWS = 50
 
-export function approximateBytes(rows: unknown[] | undefined): number {
+function approximateBytes(rows: unknown[] | undefined): number {
   if (!rows?.length) return 0
   const sample = rows.length > SIZE_SAMPLE_ROWS ? rows.slice(0, SIZE_SAMPLE_ROWS) : rows
   return Math.round(Buffer.byteLength(JSON.stringify(sample)) * rows.length / sample.length)

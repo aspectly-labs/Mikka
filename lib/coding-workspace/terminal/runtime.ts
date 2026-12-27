@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { Sandbox, SandboxNotFoundError } from 'e2b'
 import { TerminalError } from '@mikka/protocol/coding-terminal'
 import { withE2BErrors } from '@/lib/secrets/e2b-runtime'
-import { cloudflareReview, reviewReply, reviewRequest } from '../cloudflare-review'
+import { cloudflareReview, isValidIngressReceipt, reviewReply, reviewRequest } from '../cloudflare-review'
 import type { ReviewSessionLease } from '../review-sessions'
 import type { TaskReviewAuthority } from '../review-authority'
 import { terminalKey, signTerminalTicket, terminalResponseError, type TerminalPrepared, type TerminalTarget } from './wire'
@@ -81,39 +81,33 @@ async function verifyRuntime(sandbox: Sandbox, signal?: AbortSignal) {
   // never install or repair network rules after user processes have started.
   const checked = await sandbox.commands.run(`if test -f /run/mikka-review-control/version && test ! -L /run/mikka-review-control/version && test "$(cat /run/mikka-review-control/version)" = 1 && test -f ${INGRESS} && test ! -L ${INGRESS}; then python3 ${INGRESS} verify || :; fi`,
     { user: 'root', timeoutMs: 30_000, signal })
-  let value: Record<string, unknown>
+  let value: unknown
   try {
     if (checked.exitCode !== 0 || checked.stdout.length > 4096) throw new TerminalError('terminal_unsupported', { detail: 'runtime_version' })
-    value = JSON.parse(checked.stdout) as Record<string, unknown>
+    value = JSON.parse(checked.stdout)
   } catch (cause) {
     if (cause instanceof TerminalError) throw cause
     throw new TerminalError('terminal_unsupported', { detail: 'runtime_version', cause })
   }
-  if (!value || typeof value !== 'object' || Array.isArray(value) || value.ok !== true || value.version !== 1
-    || value.preparedBeforeWorker !== true || typeof value.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sourceSha256)
-    || typeof value.bootId !== 'string' || !/^[a-f0-9-]{36}$/.test(value.bootId)
-    || !Number.isSafeInteger(value.installedTicks) || Number(value.installedTicks) < 0
-    || !['[49983]', '[49983,50005]'].includes(JSON.stringify(value.providerPorts))
-    || JSON.stringify(value.rulesVerified) !== '{"ipv4":true,"ipv6":true}')
-    throw new TerminalError('terminal_unsupported', { detail: 'runtime_version' })
+  if (!isValidIngressReceipt(value)) throw new TerminalError('terminal_unsupported', { detail: 'runtime_version' })
 }
 
-async function sponsoredTerminal(scope:TaskReviewAuthority & {sandboxId:string}, lease:ReviewSessionLease | null | undefined,
-  action:'terminal-prepare'|'terminal-existing', signal?:AbortSignal):Promise<TerminalPrepared> {
-  const review = cloudflareReview(scope,lease,'terminal')
+async function sponsoredTerminal(scope: TaskReviewAuthority & { sandboxId: string }, lease: ReviewSessionLease | null | undefined,
+  action: 'terminal-prepare' | 'terminal-existing', signal?: AbortSignal): Promise<TerminalPrepared> {
+  const review = cloudflareReview(scope, lease, 'terminal')
   const key = terminalKey(scope, readEnv('BETTER_AUTH_SECRET'))
-  const current = await reviewReply(review,action,{key:key.toString('base64')},signal)
+  const current = await reviewReply(review, action, { key: key.toString('base64') }, signal)
   if (typeof current.boot !== 'string' || !/^[a-f0-9-]{36}$/.test(current.boot) ||
       typeof current.version !== 'string' || !/^[a-f0-9]{64}$/.test(current.version))
-    throw new TerminalError('terminal_unsupported',{detail:'runtime_version'})
-  return {cloudflare:review,origin:'http://task-machine.internal',boot:current.boot,key,bindingId:scope.bindingId}
+    throw new TerminalError('terminal_unsupported', { detail: 'runtime_version' })
+  return { cloudflare: review, origin: 'http://task-machine.internal', boot: current.boot, key, bindingId: scope.bindingId }
 }
 
 /** Prepare before the final database fence. No shell or task is started. */
-export async function prepareTerminal(scope: TaskReviewAuthority, signal?: AbortSignal, lease?:ReviewSessionLease): Promise<TerminalPrepared> {
+export async function prepareTerminal(scope: TaskReviewAuthority, signal?: AbortSignal, lease?: ReviewSessionLease): Promise<TerminalPrepared> {
   cloud(scope)
   try {
-    if (scope.sponsoredPlacement) return await sponsoredTerminal(scope,lease,'terminal-prepare',signal)
+    if (scope.sponsoredPlacement) return await sponsoredTerminal(scope, lease, 'terminal-prepare', signal)
     const target = { runId: scope.runId, ownerId: scope.ownerId, workspaceId: scope.workspaceId, sandboxId: scope.sandboxId }
     const { origin } = await endpoint(target, signal)
     const source = await readFile(join(process.cwd(), 'scripts/e2b/terminal-gateway.py'), 'utf8')
@@ -130,7 +124,7 @@ export async function prepareTerminal(scope: TaskReviewAuthority, signal?: Abort
       // A gateway from an older source hash keeps the socket and the service
       // lock for the VM's life; ending it frees both so the install below
       // takes over instead of refusing the terminal for good.
-      await sandbox.commands.run(`pkill -f '${INSTALL}/gateway-' ; sleep 1`, { user: 'root', timeoutMs: 10_000, signal }).catch(() => undefined)
+      await sandbox.commands.run(`pkill -f '${INSTALL}/gateway-' ; sleep 1`, { user: 'root', timeoutMs: 10_000, signal })
       current = null
     }
     if (!current) {
@@ -142,9 +136,10 @@ export async function prepareTerminal(scope: TaskReviewAuthority, signal?: Abort
       await sandbox.commands.run(`chmod 600 ${ROOT}/key && chmod 444 ${path}`, { user: 'root', timeoutMs: 5_000, signal })
       // A single readiness pipe, with a deadline; no HTTP or database poll.
       // The detached process writes one fixed readiness line and no content.
-      const start = `import os,select,subprocess,sys\np=subprocess.Popen([sys.executable,'-I','-u',${JSON.stringify(path)}],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)\nready=select.select([p.stdout],[],[],10)[0]\nline=p.stdout.readline() if ready else b''\np.stdout.close()\nif line!=b'terminal-ready\\n':\n if p.poll() is None:p.terminate()\n raise SystemExit(1)\n`
-      // A concurrent authorized preparation may own the listener already.
-      await sandbox.commands.run(`python3 -I -c ${quote(start)}`, { user: 'root', timeoutMs: 15_000, signal }).catch(() => undefined)
+      // If a concurrent authorized preparation already owns the listener,
+      // terminate the duplicate cleanly and let the health probe below verify it.
+      const start = `import os,select,subprocess,sys\np=subprocess.Popen([sys.executable,'-I','-u',${JSON.stringify(path)}],stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,start_new_session=True)\nready=select.select([p.stdout],[],[],10)[0]\nline=p.stdout.readline() if ready else b''\np.stdout.close()\nif line!=b'terminal-ready\\n' and p.poll() is None:p.terminate()\n`
+      await sandbox.commands.run(`python3 -I -c ${quote(start)}`, { user: 'root', timeoutMs: 15_000, signal })
       current = await health(origin, key, signal)
     }
     if (!current || current.version !== version) throw new TerminalError('terminal_unsupported', { detail: 'runtime_version' })

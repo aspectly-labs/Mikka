@@ -8,35 +8,50 @@ import type { ReadableSpan, Span, SpanProcessor } from '@opentelemetry/sdk-trace
 import { SERVICE_NAME, type TraceEnvironment } from './config'
 import { sanitizeAttributes, sanitizeSpanName } from './sanitize'
 
-/** Only fixed stage names and allowlisted span metadata enter PostHog Logs. */
-export class SafeLogExporter implements LogRecordExporter {
+/** After a failed export, spans and logs are dropped for this long instead of retried. */
+const EXPORT_PAUSE_MS = 60_000
+
+/** Sanitizes items before export and pauses exporting after collector failures. */
+export class PausedExporter<T> {
   private pausedUntil = 0
-  constructor(private readonly inner: LogRecordExporter, private readonly now: () => number = Date.now) {}
-  export(records: ReadableLogRecord[], done: (result: ExportResult) => void): void {
+  constructor(
+    private readonly inner: { export(items: T[], done: (result: ExportResult) => void): void; shutdown(): Promise<void>; forceFlush?(): Promise<void> },
+    private readonly clean: (item: T) => T,
+    private readonly now: () => number = Date.now,
+  ) {}
+  export(items: T[], done: (result: ExportResult) => void): void {
     if (this.now() < this.pausedUntil) return done({ code: ExportResultCode.SUCCESS })
+    let sanitized: T[]
+    try { sanitized = items.map(this.clean) } catch { return done({ code: ExportResultCode.SUCCESS }) }
     try {
-      const clean = records.map(record => Object.create(record, {
-        body: { value: record.severityNumber === SeverityNumber.ERROR ? 'mikka.stage.failed' : 'mikka.stage.completed', enumerable: true },
-        attributes: { value: sanitizeAttributes(record.attributes as Parameters<typeof sanitizeAttributes>[0]), enumerable: true },
-      }) as ReadableLogRecord)
-      this.inner.export(clean, result => {
-        if (result.code !== ExportResultCode.SUCCESS) this.pausedUntil = this.now() + 60_000
+      this.inner.export(sanitized, result => {
+        if (result.code !== ExportResultCode.SUCCESS) this.pausedUntil = this.now() + EXPORT_PAUSE_MS
         done({ code: ExportResultCode.SUCCESS })
       })
     } catch {
-      this.pausedUntil = this.now() + 60_000
+      this.pausedUntil = this.now() + EXPORT_PAUSE_MS
       done({ code: ExportResultCode.SUCCESS })
     }
   }
-  shutdown(): Promise<void> { return this.inner.shutdown().catch(() => {}) }
-  forceFlush(): Promise<void> { return this.inner.forceFlush().catch(() => {}) }
+  async forceFlush(): Promise<void> {
+    try { await this.inner.forceFlush?.() } catch { this.pausedUntil = this.now() + EXPORT_PAUSE_MS }
+  }
+  async shutdown(): Promise<void> {
+    try { await this.inner.shutdown() } catch { /* telemetry shutdown is best effort */ }
+  }
 }
+
+/** Only fixed stage names and allowlisted span metadata enter PostHog Logs. */
+const sanitizeLogRecord = (record: ReadableLogRecord) => Object.create(record, {
+  body: { value: record.severityNumber === SeverityNumber.ERROR ? 'mikka.stage.failed' : 'mikka.stage.completed', enumerable: true },
+  attributes: { value: sanitizeAttributes(record.attributes as Parameters<typeof sanitizeAttributes>[0]), enumerable: true },
+}) as ReadableLogRecord
 
 export function createLogProvider(options: { endpoint: string; token: string; environment: TraceEnvironment; version?: string; exporter?: LogRecordExporter }): LoggerProvider {
   const exporter = options.exporter ?? new OTLPLogExporter({ url: options.endpoint.replace(/\/traces$/, '/logs'), headers: { Authorization: `Bearer ${options.token}` }, timeoutMillis: 5_000 })
   return new LoggerProvider({
     resource: resourceFromAttributes({ 'service.name': SERVICE_NAME, 'deployment.environment.name': options.environment, ...(options.version ? { 'service.version': options.version } : {}) }),
-    processors: [new BatchLogRecordProcessor({ exporter: new SafeLogExporter(exporter), maxQueueSize: 2048, maxExportBatchSize: 512, scheduledDelayMillis: 5_000, exportTimeoutMillis: 10_000 })],
+    processors: [new BatchLogRecordProcessor({ exporter: new PausedExporter(exporter, sanitizeLogRecord), maxQueueSize: 2048, maxExportBatchSize: 512, scheduledDelayMillis: 5_000, exportTimeoutMillis: 10_000 })],
     logRecordLimits: { attributeCountLimit: 64, attributeValueLengthLimit: 256 },
   })
 }

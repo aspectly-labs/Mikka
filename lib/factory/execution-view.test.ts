@@ -17,20 +17,19 @@ const baseRow = {
   attemptId, stage: 'execute', stageStatus: 'running', position: 1,
   attemptCreatedAt: new Date('2026-11-21T00:00:00Z'), attemptFinishedAt: null,
   candidateId: null, boundRunId: runId, recordedRoute: null, evidence: [],
+  rootRunId: null, persistentThreadId: null,
   runId, runStatus: 'running', runCreatedAt: new Date('2026-11-21T00:01:00Z'), runStartedAt: new Date('2026-11-21T00:02:00Z'), runFinishedAt: null,
   agentId, agentName: 'Codex agent', harness: 'codex', model: 'gpt-5.6',
   deviceId, deviceName: 'Build server', deviceKind: 'local',
   candidateSha: null, hasMachine: false, computeSeconds: null,
 }
 
-function fakeTx(rows: unknown[], roots: unknown[] = [], publications: unknown[] = []) {
+function fakeTx(rows: unknown[]) {
   const calls: string[] = []
   const tx = {
     async query(text: string) {
       calls.push(text)
       if (text.includes('FROM factory_attempts a')) return { rows }
-      if (text.includes('WITH RECURSIVE')) return { rows: roots }
-      if (text.includes('FROM run_publications')) return { rows: publications }
       throw new Error(`unexpected query: ${text.slice(0, 80)}`)
     },
   }
@@ -41,8 +40,10 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   const recorded = { version: EXECUTION_ROUTE_VERSION, routeId: 'device.codex', place: 'device', executor: 'local_daemon', harness: 'codex', provider: null, declared: true }
   const row = { ...baseRow, recordedRoute: recorded, candidateSha: 'a'.repeat(40), hasMachine: true, computeSeconds: '120',
     evidence: [{ artifact: 'artifact-1', kind: 'log' }, { artifact: 'artifact-2', kind: 'report' }] }
-  const { tx } = fakeTx([row], [{ runId, threadId: rootRunId, depthExceeded: false }], [{ runId, url: 'https://github.com/o/r/pull/7' }])
+  const persistentThreadId = randomUUID()
+  const { tx, calls } = fakeTx([{ ...row, rootRunId, persistentThreadId, pullUrl: 'https://github.com/o/r/pull/7' }])
   const view = await projectFactoryExecution(tx, task)
+  assert.equal(calls.length, 1)
   assert.equal(view.version, FACTORY_EXECUTION_VIEW_VERSION)
   assert.equal(view.task.id, task.id)
   assert.equal(view.task.stage, 'execute')
@@ -51,6 +52,7 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
   assert.equal(execution.attemptId, attemptId)
   assert.equal(execution.runId, runId)
   assert.equal(execution.threadId, rootRunId)
+  assert.equal(execution.persistentThreadId, persistentThreadId)
   assert.equal(execution.routeSource, 'recorded')
   assert.deepEqual(execution.route, recorded)
   assert.equal(execution.executor, 'local_daemon')
@@ -67,8 +69,7 @@ test('#3087 envelope: task + attempt + run + route + cost assemble into one shap
 })
 
 test('older attempts derive their route from the persisted run when no receipt exists', async () => {
-  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5 }],
-    [{ runId, threadId: runId, depthExceeded: false }])
+  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'claude_code', hasMachine: true, computeSeconds: 5 }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.routeSource, 'derived')
   assert.equal(execution.route?.routeId, 'cloud.claude_code')
@@ -77,7 +78,7 @@ test('older attempts derive their route from the persisted run when no receipt e
 })
 
 test('unmatched persisted combinations surface as an explicit null route, never a guess', async () => {
-  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }], [{ runId, threadId: runId, depthExceeded: false }])
+  const { tx } = fakeTx([{ ...baseRow, deviceKind: 'cloud', harness: 'mock' }])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.route, null)
   assert.equal(execution.routeSource, null)
@@ -89,12 +90,13 @@ test('unmatched persisted combinations surface as an explicit null route, never 
 
 test('an unbound or other-owner run is hidden and cost is marked unavailable', async () => {
   const { tx } = fakeTx([
-    { ...baseRow, runId: null },                       // bound run failed the owner join
+    { ...baseRow, runId: null, pullUrl: 'https://github.com/o/r/pull/8' },                       // bound run failed the owner join
     { ...baseRow, attemptId: randomUUID(), position: 2, boundRunId: null, runId: null, hasMachine: false },
   ])
   const view = await projectFactoryExecution(tx, task)
   assert.equal(view.executions[0].runId, null)
   assert.equal(view.executions[0].runUnavailable, true)
+  assert.deepEqual(view.executions[0].artifacts, [])
   assert.equal(view.executions[0].device, null)
   assert.equal(view.executions[0].agent, null)
   assert.equal(view.executions[1].runId, null)
@@ -103,9 +105,10 @@ test('an unbound or other-owner run is hidden and cost is marked unavailable', a
   assert.deepEqual(view.executions[1].cost, { source: 'unavailable', computeSeconds: null })
 })
 
-test('depth-exceeded chains mark threadId unavailable instead of guessing a root', async () => {
-  const { tx } = fakeTx([baseRow], [{ runId, threadId: rootRunId, depthExceeded: true }])
+test('a run without an assigned thread keeps its execution ID without guessing a root', async () => {
+  const { tx } = fakeTx([baseRow])
   const [execution] = (await projectFactoryExecution(tx, task)).executions
   assert.equal(execution.threadId, null)
+  assert.equal(execution.persistentThreadId, null)
   assert.equal(execution.runId, runId)
 })

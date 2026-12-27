@@ -18,10 +18,10 @@ export type ApiKeyHarness = 'claude_code' | 'codex'
 export const MAX_CUSTOM_HEADERS = 20
 export const MAX_CUSTOM_HEADER_NAME_BYTES = 128
 export const MAX_CUSTOM_HEADER_VALUE_BYTES = 2048
-export const MAX_CUSTOM_HEADERS_TOTAL_BYTES = 16 * 1024
+const MAX_CUSTOM_HEADERS_TOTAL_BYTES = 16 * 1024
 
 /** Hop-by-hop and security/auth/proxy headers that custom providers may never set. */
-export const BLOCKED_CUSTOM_HEADERS: ReadonlySet<string> = new Set([
+const BLOCKED_CUSTOM_HEADERS: ReadonlySet<string> = new Set([
   'connection', 'keep-alive', 'proxy-authenticate', 'proxy-authorization', 'proxy-connection',
   'te', 'trailer', 'transfer-encoding', 'upgrade', 'content-length', 'host',
   'cookie', 'set-cookie', 'authorization', 'x-api-key', 'x-goog-api-key',
@@ -112,15 +112,6 @@ export function parseCustomHeaders(raw: unknown): Record<string, string> | undef
 import { API_KEY_PRESET_ENDPOINTS } from './model-gateway/provider-config'
 export { API_KEY_PRESET_ENDPOINTS } from './model-gateway/provider-config'
 
-/**
- * Effective protocol for display/routing when reading legacy stored rows:
- * `protocol: 'openai'` with `responsesApi: true` maps cleanly to `'openai_responses'`.
- */
-export function effectiveApiKeyProtocol(key: Pick<ApiKeyView, 'protocol' | 'responsesApi'>): ApiKeyProtocol {
-  if (key.protocol === 'openai' && key.responsesApi) return 'openai_responses'
-  return key.protocol
-}
-
 /** The models list a custom provider is checked against, by its protocol. */
 export function customModelsUrl(baseUrl: string, protocol: ApiKeyProtocol): string {
   const base = baseUrl.replace(/\/+$/, '')
@@ -141,7 +132,7 @@ export function apiKeyChatBaseUrl(key: Pick<ApiKeyView, 'provider' | 'baseUrl' |
 }
 
 /** The Agent that speaks a protocol: Codex the OpenAI ones, Claude Code the Anthropic one (§ 3). */
-export const protocolHarness = (protocol: ApiKeyProtocol): ApiKeyHarness =>
+const protocolHarness = (protocol: ApiKeyProtocol): ApiKeyHarness =>
   protocol === 'openai' || protocol === 'openai_responses' ? 'codex' : 'claude_code'
 
 /** The protocols a key serves: every one its preset's API speaks, or the custom provider's one. Anthropic first. */
@@ -161,9 +152,6 @@ export type ApiKeyAgentFields = Pick<ApiKeyView, 'provider' | 'protocol' | 'resp
  */
 const agentProtocols = (key: ApiKeyAgentFields) => apiKeyProtocols(key).filter(protocol =>
   protocol !== 'gemini' && (protocol !== 'openai' || key.responsesApi))
-
-/** The Agents that can run a key's models natively (Claude Code first). */
-export const apiKeyHarnesses = (key: ApiKeyAgentFields): ApiKeyHarness[] => agentProtocols(key).map(protocolHarness)
 
 /**
  * The Agents that can run a key's models through Mikka's unified LiteLLM model

@@ -4,9 +4,6 @@ import { db } from '@/lib/db'
 import { bots } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { withTaskWorkspace } from '@/lib/task-workspace'
-import { instructionsWithBot } from './prompt-parts'
-
-export { instructionsWithBot }
 
 /**
  * The prompt for one chat. The Coordinator is the person's built-in bot; any
@@ -33,9 +30,4 @@ export async function readBotCustomInstructions(userId: string, botId: string): 
   }).from(bots).where(and(eq(bots.id, botId), eq(bots.ownerId, userId))).limit(1)
   if (!bot) throw new ActionFailureError('botNotFound')
   return withTaskWorkspace(userId, bot.workspaceId, async () => bot.archivedAt ? '' : bot.instructions ?? '')
-}
-
-/** Appends `<bot_instructions>` for the owned Bot under active workspace membership. */
-export async function withBotCustomInstructions(userId: string, botId: string, instructions: string): Promise<string> {
-  return instructionsWithBot(instructions, await readBotCustomInstructions(userId, botId))
 }

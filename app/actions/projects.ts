@@ -1,4 +1,10 @@
 'use server'
+/**
+ * @deprecated Legacy Project server actions (ADR 2026-12-06-1325; sunset 2027-03-01).
+ * Retained solely as a compatibility bridge for existing callers until full cutover
+ * to Environment (`app/actions/environments.ts` / `workspace_environments`).
+ * Do not add new callers or actions (`mikka/no-retired-module-import`).
+ */
 import { getTranslations } from '@/lib/intl/i18n-server'
 import { and, asc, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
@@ -64,7 +70,7 @@ async function projectsInContext(workspaceId?: string) {
     for (let offset = 0; offset < taskIds.length; offset += batchSize) {
       const visible = await db.select({ id: issues.id, status: issues.status }).from(issues)
         .where(and(inArray(issues.id, taskIds.slice(offset, offset + batchSize)),
-          issueVisibilityPredicate(context.user.id, { allowedIds: [], workspaceIds: [context.workspaceId] })))
+          issueVisibilityPredicate(context.user.id, [context.workspaceId])))
       for (const task of visible) statuses.set(task.id, task.status)
     }
     return rows.map(project => {
@@ -198,7 +204,7 @@ export async function moveIssueToProject(input: { issueId: string; revision: num
           ...projectReferences.map(reference => ({ reference: reference!, action: 'canSteer' as const })),
           { reference: { kind: 'task' as const, id: parsed.data.issueId, workspaceId: context.workspaceId }, action: 'canSteer' as const },
         ], true)
-        const [task] = await application.select().from(issues).where(and(eq(issues.id, parsed.data.issueId), issueVisibilityPredicate(context.user.id, { allowedIds: [], workspaceIds: [context.workspaceId] }))).for('update')
+        const [task] = await application.select().from(issues).where(and(eq(issues.id, parsed.data.issueId), issueVisibilityPredicate(context.user.id, [context.workspaceId]))).for('update')
         if (!task) throw new ActionFailureError('issueNotFound')
         if (task.revision !== parsed.data.revision) throw new ActionFailureError('issueOutdated')
         if ((previous?.projectId ?? null) === parsed.data.projectId) return task

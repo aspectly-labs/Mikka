@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { factInput, parseFacts } from './facts'
 import { memoryTargetUrl, notificationMemorySource, notificationSourceUrl, suggestionSourceId } from './provenance'
-import { readLocation } from '@/lib/workspace-navigation'
 import { BASE_PATH } from '@/lib/base-path'
 
 const id = '10000000-0000-4000-8000-000000000001'
@@ -48,9 +47,8 @@ test('sources without a verifiable provider locator retain only their notice ID'
   for (const kind of ['thread', 'task'] as const) {
     const url = new URL(memoryTargetUrl(kind, id), 'https://mikka.invalid')
     assert.equal(url.pathname, BASE_PATH || '/')
-    const location = readLocation(url.searchParams)
-    assert.equal(location.section, 'coordinator')
-    assert.equal(kind === 'thread' ? location.bot : location.issue, id, 'the canonical navigation parser opens this actual target')
-    assert.equal(kind === 'thread' ? location.issue : location.bot, null)
+    assert.equal(url.origin, 'https://mikka.invalid')
+    assert.deepEqual([...url.searchParams], [[kind === 'thread' ? 'bot' : 'issue', id]])
+    assert.equal(url.hash, '')
   }
 })

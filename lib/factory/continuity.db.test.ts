@@ -5,6 +5,7 @@ import { Pool, type PoolClient } from 'pg'
 import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedRun, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { threadPromptView } from '../thread-prompt'
 import { cleanAllowedModels, seedAllowedModel } from '../../tests/support/allowed-model'
+import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { createFactoryStore, type FactoryTask } from './store'
 import { factoryBinding } from './dispatch'
 import { FactoryError } from './contract'
@@ -111,6 +112,7 @@ test('handoff rejects malformed native result sets before recording evidence', a
 })
 
 test('PG: request epochs, stale completion fences and unattended handoff are durable', { skip: !dbUrl, timeout: 120000 }, async t => {
+  await ownLiveRuntime(t)
   const pool = new Pool({ connectionString: dbUrl, max: 8 })
   const [{ pool: appPool }, { workspacePool }] = await Promise.all([import('../db'), import('../workspace-db')])
   const owner = await seedUser(pool, 'factory-continuity')

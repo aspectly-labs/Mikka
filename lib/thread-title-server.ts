@@ -4,8 +4,8 @@ import { causeFields } from '@mikka/protocol/coded-error'
 import { pool } from '@/lib/db'
 import { defaultModelAvailable } from '@/lib/default-model'
 import { runListChanged } from '@/lib/live/lists'
-import { readRuntimeSetting } from '@/lib/settings/runtime'
-import { readRunChain } from '@/lib/run-chain'
+import { readRuntimeSettings } from '@/lib/settings/runtime'
+import { readThreadRunIds } from '@/lib/threads/read'
 import { threadTitlePlan, effectiveTitleSettings, manualThreadTitle, READ_CHAIN_TITLE, READ_TITLE_SETTINGS, titleTriggerAllows, WRITE_THREAD_TITLE, type ThreadTitleSettingRow, type ThreadTitleSource, type ThreadTitleTrigger } from './thread-title'
 
 type Query = { query: (text: string, values?: unknown[]) => Promise<{ rows: Record<string, unknown>[] }> }
@@ -21,11 +21,6 @@ const READ_RUN = `SELECT r."userId", r."workspaceId", r.title, r."titleSource",
   FROM agent_runs r WHERE r.id=$1 AND r."userId"=$2
     AND r."workspaceId"=$3`
 const READ_PULL_REQUEST = `SELECT p."pullRequest"->>'title' AS title FROM run_publications p WHERE p."runId"=ANY($1::uuid[]) AND p."pullRequest"->>'title' IS NOT NULL ORDER BY p."updatedAt" DESC LIMIT 1`
-
-async function chainOf(database: Query, ownerId: string, runId: string) {
-  const chain = await readRunChain(database, ownerId, runId)
-  return chain ? chain.attempts.map(attempt => attempt.runId) : [runId]
-}
 
 async function write(database: Query, ownerId: string, workspaceId: string, runIds: string[], title: string, source: ThreadTitleSource, overManual: boolean, observedManual?: string | null) {
   const { rows } = await database.query(WRITE_THREAD_TITLE, [title, source, runIds, ownerId, overManual, observedManual !== undefined, observedManual ?? null, workspaceId])
@@ -47,11 +42,12 @@ export async function nameThread(database: Query, runId: string, ownerId: string
     // Capy's "Thread titles" settings: the workspace's and the member's instructions, and when a title is written again.
     const settings = effectiveTitleSettings((await database.query(READ_TITLE_SETTINGS, [tenant, ownerId])).rows as ThreadTitleSettingRow[], ownerId)
     if (!titleTriggerAllows(trigger, settings.triggers)) return null
-    const runIds = await chainOf(database, ownerId, runId)
+    const runIds = (await readThreadRunIds(database, ownerId, runId))?.runIds
+    if (!runIds) return null
     const chain = ((await database.query(READ_CHAIN_TITLE, [runIds, ownerId])).rows[0] ?? { title: null, titleSource: null }) as { title: string | null; titleSource: ThreadTitleSource | null }
     // Protection as it stands before the model runs; the write re-reads it and both must allow
     // the replacement, so a change either way during generation keeps a manual title.
-    const protection = await readRuntimeSetting(database, 'protectManualThreadTitles', { userId: ownerId, workspaceId: tenant })
+    const { protectManualThreadTitles: protection } = await readRuntimeSettings(database, ['protectManualThreadTitles'], { userId: ownerId, workspaceId: tenant })
     const plan = threadTitlePlan(trigger, run, chain, runIds.length, protection.value)
     if (plan.do === 'keep') return null
     if (plan.do === 'copy') {
@@ -70,7 +66,7 @@ export async function nameThread(database: Query, runId: string, ownerId: string
   const title = await generate(ownerId, { title: input.first, body: input.body }, tenant, input.naming)
   if (!title) return null
   const changed = await withConversationWorkspace(ownerId, tenant, async () => {
-    const protection = await readRuntimeSetting(database, 'protectManualThreadTitles', { userId: ownerId, workspaceId: tenant })
+    const { protectManualThreadTitles: protection } = await readRuntimeSettings(database, ['protectManualThreadTitles'], { userId: ownerId, workspaceId: tenant })
     // A protection change during generation must not authorize overwriting a manual title.
     const mayReplaceManual = trigger === 'regenerate' || (!input.protectManual && !protection.value)
     return write(database, ownerId, tenant, input.runIds, title, 'generated', mayReplaceManual,
@@ -99,7 +95,8 @@ export async function renameThreadTitle(database: Query, runId: string, ownerId:
     const keys = [runId, ownerId, workspaceId]
     const authorized = 'SELECT title,"titleSource" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3'
     if (!(await database.query(authorized, keys)).rows.length) return null
-    const runIds = await chainOf(database, ownerId, runId)
+    const runIds = (await readThreadRunIds(database, ownerId, runId))?.runIds
+    if (!runIds) return null
     if (await write(database, ownerId, workspaceId, runIds, title, 'manual', true)) return title
     const current = (await database.query(authorized, keys)).rows[0]
     return current?.title === title && current.titleSource === 'manual' ? title : null

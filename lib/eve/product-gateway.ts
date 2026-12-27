@@ -1,4 +1,5 @@
 import 'server-only'
+import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { asSchema } from 'ai'
 import { z } from 'zod'
 import type { EveScope } from './scope'
@@ -34,21 +35,11 @@ export interface EveProductGatewayServices {
 }
 
 async function boundedBody(request: Request) {
-  const reader = request.body?.getReader()
-  if (!reader) return null
-  const chunks: Uint8Array[] = []
-  let size = 0
-  try {
-    for (;;) {
-      const chunk = await reader.read()
-      if (chunk.done) break
-      size += chunk.value.length
-      if (size > 512 * 1024) throw new Error('validationGeneric')
-      chunks.push(chunk.value)
-    }
-    try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
-    catch (error) { throw new Error('validationGeneric', { cause: error }) }
-  } finally { await reader.cancel().catch(() => undefined); reader.releaseLock() }
+  if (!request.body) return null
+  const bytes = await boundedBytes(request.body, 512 * 1024)
+  if (!bytes) throw new Error('validationGeneric')
+  try { return JSON.parse(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8')) as unknown }
+  catch (error) { throw new Error('validationGeneric', { cause: error }) }
 }
 
 /** Product tools must run in the Mikka host's Workflow world, not eve's independent world. */

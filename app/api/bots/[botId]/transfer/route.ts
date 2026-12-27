@@ -10,7 +10,7 @@ export const POST = defineRoute<'session', 'pat-scoped', { botId: string }>(
     workspace: 'pat-scoped',
     write: true,
   },
-  ({ request, params }) => botRoute(request, Promise.resolve(params), async ({ userId, workspaceId, botId }) => {
+  ({ request, params }) => botRoute(request, params, async ({ userId, workspaceId, botId }) => {
     const { ownerId } = await botBody(request, z.object({ ownerId: z.string().min(1).max(128) }).strict())
     return (await import('@/lib/bot-access')).transferBotOwnership({ userId, workspaceId }, botId, ownerId)
   }),

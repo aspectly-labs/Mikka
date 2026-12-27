@@ -1,3 +1,4 @@
+import { seedWorkRun } from '../../tests/support/workspace-admin-db'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { after, before, mock, test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -69,7 +70,8 @@ before(async () => {
   // The workspace row is the only policy source (per-Bot and per-worker layers
   // are retired), so the choice is written there, not on a head.
   await pool.query(`INSERT INTO workspace_computer_policies ("workspaceId",permission,cli_run_policy) VALUES ($1,'allow','{"permissions":{"install_dependency":"allow","network":"ask"}}'::jsonb)`, [workspaceId])
-  await pool.query(`INSERT INTO agent_runs (id,"userId","deviceId","issueId","deviceRepoId",status,"agentId",kind,prompt) VALUES ($1,$2,$3,$4,$5,'queued',$6,'implement','APPROVAL_TEST')`, [runId,owner,deviceId,issueId,repoId,agentId])
+  await seedWorkRun(pool, { id: runId, userId: owner, deviceId, issueId, deviceRepoId: repoId, status: 'queued',
+    agentId, workspaceId, kind: 'implement', prompt: 'APPROVAL_TEST' })
   const device = await import('../../app/v1/runs/[runId]/tool-approval/route')
   const policy = await import('../../app/v1/runs/[runId]/policy-snapshot/route')
   const claim = await import('../../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
