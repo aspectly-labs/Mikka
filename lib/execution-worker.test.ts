@@ -57,3 +57,23 @@ test("a fallback uses the newly admitted route's Pro and Daybreak settings", asy
   assert.equal(providerContinuationDefinition(next, source, base.prompt).modelDispatch?.pro, true);
   assert.equal(providerContinuationDefinition(next, source, base.prompt).modelDispatch?.cyberAccessProgram, "daybreak_blue");
 });
+
+test("quota retries preserve frozen routing and reject a different model", () => {
+  const model = "reported-model";
+  const key = { keyId: "10000000-0000-4000-8000-000000000002", model };
+  const subscription = { id: "10000000-0000-4000-8000-000000000001", modelId: model, route: "codex_cli" };
+  const entry = { id: "bound", model, harness: base.harness, source: { kind: "subscription" as const, connectionId: "connection" } };
+  for (const shape of [{ version: 1, difficulty: "hard" }, { version: 2, required: "strongest" }] as const) {
+    const routing = { ...shape, model, harness: base.harness, tier: "strongest", effort: "xhigh", reason: "difficulty_fit" } as const;
+    const source = freezeWorkerDefinition({ ...base, model, subscription, modelDispatch: { mode: "preference", entry, routing } });
+    const before = structuredClone(source);
+    const next = apiKeyWorkerDefinition(source, "resume", key);
+    assert.deepEqual(next.modelDispatch?.routing, routing);
+    assert.equal(next.modelDispatch?.entry?.source.kind, "api_key");
+    assert.equal(apiKeyWorkerDefinition(source, "replay", key).definitionDigest, next.definitionDigest);
+    const other = { ...key, model: "other-model" };
+    assert.throws(() => apiKeyWorkerDefinition(source, "resume", other), /agentWorkerApiKeyMismatch/);
+    assert.throws(() => freezeWorkerDefinition({ ...base, apiKey: other, modelDispatch: { mode: "preference", routing } }), /agentWorkerApiKeyMismatch/);
+    assert.deepEqual(source, before);
+  }
+});

@@ -11,7 +11,7 @@ import type { RepositoryAdmission } from '../repository-admission'
 import { mcpAuthoritySchema, type McpAuthority } from '../plugins/contracts'
 import type { OrderEntry, RunLocation } from '../model-order-plan'
 import { runPolicySchema, type RunPolicy } from '@mikka/protocol/agent-policy'
-import { modelTier, supportedModelEfforts, type FrozenModelRoutingSnapshot } from '../model-routing'
+import type { FrozenModelRoutingSnapshot } from '../model-routing'
 
 /** Host-recorded model choice, distinct from the CLI's explicit model argument. */
 export interface WorkerModelDispatch {
@@ -190,17 +190,13 @@ export function apiKeyWorkerDefinition(snapshot: WorkerDefinitionSnapshot, promp
 /** A quota switch retains the person's choice policy, but names the key actually used. */
 function apiKeyModelDispatch(dispatch: WorkerModelDispatch | undefined, key: { keyId: string; model: string }): WorkerModelDispatch | undefined {
   if (!dispatch) return undefined
+  if (dispatch.routing && dispatch.routing.model !== key.model) throw new Error('agentWorkerApiKeyMismatch')
   const frozen = structuredClone(dispatch)
   const entry = frozen.entry
   if (entry && (entry.source.kind !== 'api_key' || entry.source.keyId !== key.keyId || entry.model !== key.model)) {
     delete frozen.pro
     delete frozen.cyberAccessProgram
     frozen.entry = { ...entry, id: `api_key:${entry.harness}:${key.model}:${key.keyId}`, model: key.model, source: { kind: 'api_key', keyId: key.keyId } }
-    if (frozen.routing && frozen.routing.model !== key.model) {
-      const { effort, ...previous } = frozen.routing
-      frozen.routing = { ...previous, model: key.model, harness: entry.harness, tier: modelTier(key.model), reason: 'list_order', previousModel: previous.model,
-        ...(effort && supportedModelEfforts(key.model, entry.harness).includes(effort) ? { effort } : {}) }
-    }
   }
   return frozen
 }

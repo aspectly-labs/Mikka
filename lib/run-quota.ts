@@ -114,8 +114,10 @@ async function quotaScope(query: Query, run: Run): Promise<QuotaScope | null> {
 }
 
 async function quotaKey(query: Query, run: Run, scope: QuotaScope): Promise<QuotaApiKey | undefined> {
-  const { quotaFallbackApiKey } = await import('@/lib/run-credential-source')
   const model = run.agentDefinition?.cliModelSelection === 'explicit' ? run.agentDefinition.model : run.agentDefinition?.subscription?.modelId
+  const routing = run.agentDefinition?.modelDispatch?.routing
+  if (routing && routing.model !== model) return undefined
+  const { quotaFallbackApiKey } = await import('@/lib/run-credential-source')
   const key = await quotaFallbackApiKey(query, { ownerId: run.userId, botId: run.botId, harness: scope.harness, model,
     botWorkspaceId: scope.botWorkspaceId, choiceWorkspaceId: scope.choiceWorkspaceId })
   if (!key) return undefined

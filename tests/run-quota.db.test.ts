@@ -51,6 +51,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
   const { withTaskWorkspace } = await import('../lib/task-workspace')
   const keys = await import('../lib/model-api-keys')
   const { queueRun } = await import('../lib/agent-runs')
+  const { workerDefinitionDigest } = await import('../lib/agent-kit/worker-digest')
   const { persistRunCompletion } = await import('../lib/run-publications')
   const { reclaimLostRuns } = await import('../lib/run-leases')
   const quota = await import('../lib/run-quota')
@@ -185,7 +186,6 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     await quotaEnd(p, runId, resetsAt)
     const legacy = await row(runId)
     delete legacy.agentDefinition.projectExecution
-    const { workerDefinitionDigest } = await import('../lib/agent-kit/worker-digest')
     legacy.agentDefinition.definitionDigest = workerDefinitionDigest(legacy.agentDefinition)
     await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [runId, JSON.stringify(legacy.agentDefinition)])
     const resources = await seedRunProjectResources(pool, { ownerId: p.id, workspaceId: p.workspaceId, issueId: legacy.issueId,
@@ -320,6 +320,25 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
       retryRunId, resetsAt,
     })
     await failsWith(quota.retryQuotaPausedRun(p.id, retryRunId), 'runNotActive')
+  })
+
+  await t.test('conflicting frozen routing pauses automatic fallback and refuses manual key continuation', async () => {
+    const p = await person('quota-frozen-routing')
+    await subscribe(p)
+    const runId = await running(p, 'claude_code')
+    await addKey(p.id, 'anthropic', ['subscription-model'])
+    const { agentDefinition } = await row(runId)
+    agentDefinition.modelDispatch = { mode: 'preference', ...agentDefinition.modelDispatch, routing: { version: 2, model: 'other-model', harness: 'claude_code', tier: 'light', required: 'light', reason: 'difficulty_fit' } }
+    agentDefinition.definitionDigest = workerDefinitionDigest(agentDefinition)
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [runId, JSON.stringify(agentDefinition)])
+    await quotaEnd(p, runId, resetsAt)
+    const paused = await row(runId)
+    assert.equal(paused.status, 'paused')
+    assert.equal((await events(runId))[0].payload.why, 'noApiKey')
+    assert.equal(await quota.quotaKeyReady(pool, paused), false)
+    await failsWith(quota.resumeQuotaPausedRunOnApiKey(p.id, runId), 'apiKeyNotFound')
+    assert.deepEqual(await row(runId), paused)
+    assert.deepEqual(await continuations(runId), [])
   })
 
   await t.test('automatic subscription quota fallback requires the same frozen model, regardless of the chat Key', async () => {

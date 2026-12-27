@@ -1,7 +1,7 @@
 /**
  * Single static model-metadata boundary (Issue #3342, G4).
  *
- * Centralizes every frozen historical model identifier, native CLI tier/effort
+ * Centralizes every frozen historical model identifier, native CLI effort
  * table, and gateway provider default alias in one pure, client-safe catalog
  * metadata module so runtime routing, governance, coordinator, and factory
  * modules never hardcode upstream model IDs directly.
@@ -10,12 +10,11 @@
  * native CLI lookup tables derive the bare runtime identifier from the canonical key.
  */
 import type { OrderHarness } from './model-order-plan'
-import type { ModelRoutingEffort, ModelRoutingTier } from './model-routing'
+import type { ModelRoutingEffort } from './model-routing'
 
 interface NativeModelMetadataEntry {
-  readonly tier: ModelRoutingTier
-  readonly harness?: OrderHarness
-  readonly efforts?: readonly ModelRoutingEffort[]
+  readonly harness: OrderHarness
+  readonly efforts: readonly ModelRoutingEffort[]
 }
 
 // Native CLI capability tables retained in packages/daemon/test/fixtures:
@@ -27,19 +26,18 @@ const EXTENDED_REASONING_EFFORTS = Object.freeze<ModelRoutingEffort[]>(['low', '
 const NO_EFFORTS = Object.freeze<ModelRoutingEffort[]>([])
 
 const NATIVE_MODEL_METADATA: Readonly<Record<string, NativeModelMetadataEntry>> = Object.freeze({
-  'anthropic/claude-haiku-5-5': { tier: 'light', harness: 'claude_code', efforts: ALL_NATIVE_EFFORTS },
-  'openai/gpt-6-luna': { tier: 'light', harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
-  'openai/gpt-5.6-luna': { tier: 'light', harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
-  'deepseek/deepseek-flash': { tier: 'light' },
-  'anthropic/claude-sonnet-5-5': { tier: 'standard', harness: 'claude_code', efforts: ALL_NATIVE_EFFORTS },
-  'openai/gpt-6-sol': { tier: 'standard', harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
-  'openai/gpt-5.6-sol': { tier: 'standard', harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
-  'openai/gpt-5.6-terra': { tier: 'standard', harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
-  'openai/gpt-5.5': { tier: 'standard', harness: 'codex', efforts: EXTENDED_REASONING_EFFORTS },
-  'anthropic/claude-opus-5-5': { tier: 'strongest', harness: 'claude_code', efforts: ALL_NATIVE_EFFORTS },
-  'anthropic/claude-fable-5-1': { tier: 'strongest', harness: 'claude_code', efforts: ALL_NATIVE_EFFORTS },
-  'openai/gpt-6.1-sol': { tier: 'strongest', harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
-  'openai/gpt-6-astra': { tier: 'strongest', harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
+  'anthropic/claude-haiku-5-5': { harness: 'claude_code', efforts: ALL_NATIVE_EFFORTS },
+  'openai/gpt-6-luna': { harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
+  'openai/gpt-5.6-luna': { harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
+  'anthropic/claude-sonnet-5-5': { harness: 'claude_code', efforts: ALL_NATIVE_EFFORTS },
+  'openai/gpt-6-sol': { harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
+  'openai/gpt-5.6-sol': { harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
+  'openai/gpt-5.6-terra': { harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
+  'openai/gpt-5.5': { harness: 'codex', efforts: EXTENDED_REASONING_EFFORTS },
+  'anthropic/claude-opus-5-5': { harness: 'claude_code', efforts: ALL_NATIVE_EFFORTS },
+  'anthropic/claude-fable-5-1': { harness: 'claude_code', efforts: ALL_NATIVE_EFFORTS },
+  'openai/gpt-6.1-sol': { harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
+  'openai/gpt-6-astra': { harness: 'codex', efforts: ALL_NATIVE_EFFORTS },
 })
 
 function nativeModelId(canonicalId: string): string {
@@ -47,32 +45,20 @@ function nativeModelId(canonicalId: string): string {
   return slash >= 0 ? canonicalId.slice(slash + 1) : canonicalId
 }
 
-const builtTiers: Record<string, ModelRoutingTier> = {}
 const builtEfforts: Record<OrderHarness, Record<string, readonly ModelRoutingEffort[]>> = {
   claude_code: {},
   codex: {},
 }
 
 for (const [canonicalId, entry] of Object.entries(NATIVE_MODEL_METADATA)) {
-  const runtimeId = nativeModelId(canonicalId)
-  builtTiers[runtimeId] = entry.tier
-  if (entry.harness && entry.efforts) {
-    builtEfforts[entry.harness][runtimeId] = entry.efforts
-  }
+  builtEfforts[entry.harness][nativeModelId(canonicalId)] = entry.efforts
 }
-
-/** Exact tier metadata for reported native CLI models. Unlisted models remain `standard`. */
-const CATALOG_MODEL_TIERS: Readonly<Record<string, ModelRoutingTier>> = Object.freeze(builtTiers)
 
 /** Exact supported reasoning efforts per native CLI harness and reported model ID. */
 const CATALOG_EFFORT_MODELS: Readonly<Record<OrderHarness, Readonly<Record<string, readonly ModelRoutingEffort[]>>>> = Object.freeze({
   claude_code: Object.freeze(builtEfforts.claude_code),
   codex: Object.freeze(builtEfforts.codex),
 })
-
-export function catalogModelTier(model: string): ModelRoutingTier {
-  return Object.hasOwn(CATALOG_MODEL_TIERS, model) ? CATALOG_MODEL_TIERS[model] : 'standard'
-}
 
 export function catalogSupportedModelEfforts(model: string, harness: OrderHarness): readonly ModelRoutingEffort[] {
   const models = CATALOG_EFFORT_MODELS[harness]

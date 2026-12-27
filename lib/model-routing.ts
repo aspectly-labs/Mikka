@@ -2,7 +2,7 @@
  * takes the model someone names or the dispatching chat's own. What remains
  * is read by runs frozen before then, and the model effort catalogue. */
 import type { OrderHarness } from './model-order-plan'
-import { catalogModelTier, catalogSupportedModelEfforts } from './model-catalog-metadata'
+import { catalogSupportedModelEfforts } from './model-catalog-metadata'
 
 export const MODEL_ROUTING_TIERS = ['light', 'standard', 'strongest'] as const
 /** Version-1 snapshots only: frozen runs from before the tier judgement. */
@@ -33,11 +33,6 @@ interface ModelRoutingSnapshotV1 extends FrozenRoutingFields { version: 1; diffi
  * or uncertain Decision records 'unknown', never an invented tier. */
 export interface ModelRoutingSnapshot extends FrozenRoutingFields { version: 2; required: ModelRoutingTier | 'unknown' }
 export type FrozenModelRoutingSnapshot = ModelRoutingSnapshotV1 | ModelRoutingSnapshot
-
-/** Update exact IDs in `lib/model-catalog-metadata.ts` when models change. Unlisted models stay standard. */
-export function modelTier(model: string): ModelRoutingTier {
-  return catalogModelTier(model)
-}
 
 // The native catalogues are retained in packages/daemon/test/fixtures:
 // claude-code-2.1.309-initialize.json and codex-0.163.0-model-list.json.

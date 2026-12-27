@@ -1,13 +1,7 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { MODEL_ROUTING_EFFORTS, modelTier, supportedModelEfforts } from './model-routing'
-
-test('exact model tiers leave unknown versions and aliases at standard', () => {
-  for (const model of ['claude-haiku-5-5', 'gpt-6-luna', 'deepseek-flash']) assert.equal(modelTier(model), 'light')
-  for (const model of ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6-astra']) assert.equal(modelTier(model), 'strongest')
-  for (const model of ['claude-sonnet-5-5', 'unreported-opus', 'gpt-99-luna', 'constructor', '__proto__']) assert.equal(modelTier(model), 'standard')
-})
+import { MODEL_ROUTING_EFFORTS, supportedModelEfforts } from './model-routing'
 
 test('offered efforts exist in the retained native capability reports and run protocol', () => {
   const claude = JSON.parse(readFileSync(new URL('../packages/daemon/test/fixtures/claude-code-2.1.309-initialize.json', import.meta.url), 'utf8'))

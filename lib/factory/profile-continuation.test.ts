@@ -23,7 +23,6 @@ mock.module('../model-order.ts', { namedExports: {
   credentialStates: async () => new Map(), orderCandidates: async () => [],
   selectedOrderCandidates: async () => assert.fail('continuation admission cannot read quota candidates'),
 } })
-mock.module('../model-routing.ts', { namedExports: { MODEL_ROUTING_TIERS: ['light'], modelTier: () => 'light' } })
 mock.module('../execution-identity.ts', { namedExports: { executionIdentityForRun: async () => undefined, ExecutionIdentityError: class extends Error {} } })
 const admission = import('./profile-admission')
 const assertRunProfileClaim = async (...args: Parameters<typeof import('./profile-admission').assertRunProfileClaim>) =>
@@ -45,7 +44,7 @@ function fixture() {
   let bindingAvailable = true
   const query = { async query(sql: string, values: unknown[] = []) {
     if (sql === 'SELECT * FROM agent_runs WHERE id=$1') return { rows: [run] }
-    if (sql.includes('FROM factory_tasks t')) return { rows: [{ id: 'task', userId: 'owner', issueId: 'issue', stage: 'spec', attemptId: 'attempt' }] }
+    if (sql.includes('FROM factory_tasks t')) return { rows: [{ id: 'task', userId: 'owner', issueId: 'issue', stage: 'spec', attemptId: 'attempt' }], rowCount: 1 }
     if (sql.startsWith('SELECT 1 FROM byos_bindings')) return { rows: bindingAvailable ? [{}] : [], rowCount: bindingAvailable ? 1 : 0 }
     if (sql.startsWith('SELECT "agentDefinition","startedAt"')) {
       assert.equal(values[0], 'origin', 'only the receipt-bound original run grants the native role')
@@ -92,4 +91,23 @@ test('a receipt never grants a different model, Profile snapshot or missing subs
 test('a source that never established a native session cannot grant a plan continuation', async () => {
   const f = fixture(); f.origin.sessionId = null as never
   await assert.rejects(assertRunProfileClaim(f.query, f.run.id), { code: 'agentProfileUnavailable' })
+})
+
+test('a previous routing tier cannot authorize a new model on a Factory retry', async () => {
+  const { origin, query } = fixture()
+  const source = origin.agentDefinition
+  source.agentProfile.contentOnly = true
+  Object.assign(source, { modelDispatch: { mode: 'preference', routing: {
+    version: 2, required: 'light', tier: 'light', model: source.model, harness: source.harness, reason: 'difficulty_fit',
+  } } })
+  const selection = structuredClone(source.agentProfile)
+  const { admitProfileSelection } = await admission
+  const input = {
+    ownerId: 'owner', workspaceId: 'workspace', issueId: 'issue', harness: source.harness, selection,
+    model: source.model, subscriptionBindingId: 'binding', sourceRunId: 'origin',
+    factoryContext: { attemptId: 'attempt', sourceEventId: 'event' },
+  }
+  assert.equal(await admitProfileSelection(query, input), 'origin')
+  input.model = selection.targetEntry.model = 'another-model'
+  await assert.rejects(admitProfileSelection(query, input), { code: 'agentProfileUnavailable', detail: 'continuation_mismatch' })
 })
