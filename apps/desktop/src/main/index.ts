@@ -205,8 +205,8 @@ const notifications = new NotificationCenter(
       notification.on('click', onClick)
       // The OS answers each one: shown, or refused (macOS and Windows), which is how main learns that
       // notifications for Mikka are switched off in System Settings (Capy's "Notifications … are off" banner).
-      notification.on('show', () => outcome?.shown())
-      notification.on('failed', (_event, error) => outcome?.failed(String(error)))
+      notification.on('show', outcome.shown)
+      notification.on('failed', (_event, error) => outcome.failed(String(error)))
       notification.show()
     },
     setBadge: count => {

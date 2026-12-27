@@ -1,14 +1,11 @@
 #!/usr/bin/env node
 // Offline SDK wire fixture. No provider request, real credential or external sink.
-import { closeSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { randomUUID } from 'node:crypto'
 
-if (process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR !== '3') process.exit(2)
-const token = readFileSync(3, 'utf8')
-closeSync(3)
-if (token !== 'fixture-access') process.exit(2)
+if (!process.env.ANTHROPIC_API_KEY?.startsWith('mkg_') || process.env.CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR) process.exit(2)
 const args = process.argv.slice(2)
 const sessionId = args[args.indexOf('--session-id') + 1]
 const config = process.env.CLAUDE_CONFIG_DIR
@@ -20,7 +17,7 @@ lines.on('line', line => {
   const frame = JSON.parse(line)
   if (frame.type === 'control_request') {
     out({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id,
-      response: { commands: [], agents: [], models: [], account: { apiProvider: 'firstParty', tokenSource: 'CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR' } } } })
+      response: { commands: [], agents: [], models: [], account: { apiProvider: 'firstParty', apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'none' } } } })
     return
   }
   if (frame.type !== 'user') return

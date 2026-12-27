@@ -67,18 +67,14 @@ function sanitizeMediaType(raw: string): string {
 
 function isSafeDownloadRedirectUrl(raw: string): boolean {
   if (/[\r\n\0]/.test(raw)) return false
-  try {
-    const parsed = new URL(raw)
-    if (parsed.username || parsed.password) return false
-    if (parsed.protocol === 'https:') return true
-    return !isProductionEnv() && parsed.protocol === 'http:' && (
-      parsed.hostname === LOCALHOST_HOSTNAME
-      || parsed.hostname === LOOPBACK_IPV4
-      || parsed.hostname === LOOPBACK_IPV6_BRACKETED
-    )
-  } catch {
-    return false
-  }
+  const parsed = URL.parse(raw)
+  if (!parsed || parsed.username || parsed.password) return false
+  if (parsed.protocol === 'https:') return true
+  return !isProductionEnv() && parsed.protocol === 'http:' && (
+    parsed.hostname === LOCALHOST_HOSTNAME
+    || parsed.hostname === LOOPBACK_IPV4
+    || parsed.hostname === LOOPBACK_IPV6_BRACKETED
+  )
 }
 
 type P = { id: string }
