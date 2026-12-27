@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../db/pool-transaction'
 import { seedBoundBot } from '../../tests/support/workspace-admin-db'
 import { admitWorkThread } from '../threads/store'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
@@ -1640,24 +1641,18 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.equal((await pool.query('SELECT "removedAt" FROM devices WHERE id=$1', [device])).rows[0].removedAt, null);
     });
 
-    await t.test("parking inside an unobserved existing PoolClient commits without throwing on commit effects", async () => {
+    await t.test("a parked machine becomes visible when the owning transaction commits", async () => {
       const issueId = await task();
       const runId = await run(issueId, { status: "succeeded" });
       const device = randomUUID();
       await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,'Thread computer','cloud',true)`, [device, owner]);
-      await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","runningSince") VALUES ($1,$2,$3,$4,$5,'sandbox-unobserved-existing','snapshot-fixture',$6,'running',$7,now())`, [runId, workspaceId, owner, botId, issueId, randomUUID(), device]);
-      const unobservedPool = new Pool({ connectionString: target.toString(), max: 1 });
-      const existing = await unobservedPool.connect();
+      await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","runningSince") VALUES ($1,$2,$3,$4,$5,'sandbox-existing','snapshot-fixture',$6,'running',$7,now())`, [runId, workspaceId, owner, botId, issueId, randomUUID(), device]);
       const paused: string[] = [];
-      try {
-        await existing.query('BEGIN');
+      await withPoolTransaction(db.pool, async existing => {
         await parkThreadMachine(pool, actor, runId, async id => { paused.push(id); }, async () => null, existing);
-        await existing.query('COMMIT');
-      } finally {
-        existing.release();
-        await unobservedPool.end();
-      }
-      assert.deepEqual(paused, ['sandbox-unobserved-existing']);
+        assert.equal((await machine(runId)).state, 'running');
+      });
+      assert.deepEqual(paused, ['sandbox-existing']);
       assert.equal((await machine(runId)).state, 'paused');
     });
 
