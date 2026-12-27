@@ -29,7 +29,7 @@ import { startTaskSecretBridge, type TaskSecretBridge } from '@mikka/daemon/task
 import { executeEgressRequest, pinnedEgressRequestOptions, type EgressHttpTarget, type EgressUpstreamResponse } from '../lib/secrets/egress-http'
 import { taskSecretEgressResponse } from '../lib/secrets/egress-route'
 import { egressBindingActive } from '../lib/secrets/egress-binding'
-import { dbUrl, seedBot, seedIssue, seedPersonalWorkspace, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBoundBot, seedIssue, seedPersonalWorkspace, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { connectGitHub, githubAppStub, recordPushGrant } from './support/github-app-stub'
 
 // The daemon has its own TypeScript build. Import its current implementation at
@@ -229,7 +229,7 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
   owners.push(owner, outsider)
   const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
   ownedWorkspaces.push(workspace.id)
-  const botId = await seedBot(pool, workspace.id, owner), issueId = await seedIssue(pool, owner, workspace.id)
+  const botId = await seedBoundBot(pool, workspace.id, owner), issueId = await seedIssue(pool, owner, workspace.id)
   await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [issueId, JSON.stringify({ type: 'doc', attrs: { mikka: { number: 1 } } })])
   const repository = `mikka-ci/secret-local-${randomUUID()}`
   const remote = `https://github.com/${repository}.git`
@@ -612,13 +612,25 @@ test('local task Secret claim, child egress, recovery and withdrawal use the rea
     const scopedName = 'SCOPED_PROTECTED_TOKEN'
     const delivery = { mode: 'protected', http: { origin: providerOrigin, header: 'authorization', prefix: 'Bearer ', rules: [{ method: 'GET', path: '/v1/scope', match: 'exact' }] } }
     const values = Array.from({ length: 3 }, () => 'synthetic-protected-' + randomBytes(24).toString('hex'))
-    await shared.createWorkspaceSecret(owner, workspace.id, { name: scopedName, kind: 'secret', value: values[0], delivery })
+    const selected = [await shared.createWorkspaceSecret(owner, workspace.id, { name: scopedName, kind: 'secret', value: values[0], delivery })]
+    const { rows: [environment] } = await pool.query('SELECT e.id,e.name,e.revision FROM workspace_environments e JOIN bots b ON b."environmentId"=e.id WHERE b.id=$1 AND e."workspaceId"=$2', [botId, workspace.id])
+    const { saveEnvironment } = await import('../lib/project-resources/store')
+    let revision = environment.revision as number
+    const selectCredentials = async () => {
+      const saved = await saveEnvironment(owner, { id: environment.id, workspaceId: workspace.id, name: environment.name, revision,
+        configuration: { secretIds: selected.map(secret => secret.id) } })
+      revision = saved.revision
+    }
+    await selectCredentials()
     await shared.createWorkspaceSecret(owner, workspace.id, { name: 'OTHER_REPOSITORY_ONLY', kind: 'secret',
       value: 'synthetic-protected-' + randomBytes(24).toString('hex'), scope: { type: 'repository', repository: repository + '-other' }, delivery })
     for (const [index, label] of ['workspace', 'matching repository', 'personal override'].entries()) {
       await t.test(label, async () => {
-        if (index === 1) await shared.createWorkspaceSecret(owner, workspace.id, { name: scopedName, kind: 'secret', value: values[index],
-          scope: { type: 'repository', repository }, delivery })
+        if (index === 1) {
+          selected.push(await shared.createWorkspaceSecret(owner, workspace.id, { name: scopedName, kind: 'secret', value: values[index],
+            scope: { type: 'repository', repository }, delivery }))
+          await selectCredentials()
+        }
         if (index === 2) await personal.createUserSecret(owner, { name: scopedName, kind: 'secret', value: values[index],
           overrideWorkspace: true, delivery }, { workspaceId: workspace.id })
         expectedScopedValue = values[index]

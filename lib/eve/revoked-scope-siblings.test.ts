@@ -10,6 +10,8 @@ const evaluationId = '33333333-3333-4333-8333-333333333333'
 const scope = { ownerId: 'alice', botId, workspaceId, surface: 'web' as const }
 
 let assertScopeError: Error | undefined
+let defaultLookupError: Error | undefined
+let workspaceAccessError: Error | undefined
 let loadWorkspaceError: Error | undefined
 let bindingLoads = 0
 
@@ -36,10 +38,27 @@ mock.module(new URL('../api-auth.ts', import.meta.url).href, {
     apiWorkspaceAllowed: () => true,
   },
 })
-mock.module(new URL('../coordinator/coordinator-bot.ts', import.meta.url).href, {
+mock.module(new URL('../task-workspace.ts', import.meta.url).href, {
   namedExports: {
-    chatBotId: async () => botId,
+    ...(await import('../task-workspace')),
+    async requireTaskWorkspace(user: { id: string }, id: string) {
+      assert.deepEqual([user.id, id], [scope.ownerId, workspaceId])
+      if (workspaceAccessError) throw workspaceAccessError
+      return { id, kind: 'team' }
+    },
   },
+})
+mock.module(new URL('../computer/auto-runtime.ts', import.meta.url).href, {
+  namedExports: {
+    async ensureCoordinatorBot(_pool: unknown, actor: {userId: string; workspaceId: string}) {
+      assert.deepEqual(actor, {userId: scope.ownerId, workspaceId})
+      if (defaultLookupError) throw defaultLookupError
+      return botId
+    },
+  },
+})
+mock.module(new URL('../coordinator/coordinator-bot.ts', import.meta.url).href, {
+  namedExports: { backfillPersonalChatIfDue: async () => {} },
 })
 mock.module(new URL('../db/index.ts', import.meta.url).href, {
   namedExports: {
@@ -77,30 +96,34 @@ beforeEach(() => {
     BETTER_AUTH_SECRET: 'synthetic-eve-sibling-scope-fixture-key',
   })
   assertScopeError = undefined
+  defaultLookupError = undefined
+  workspaceAccessError = undefined
   loadWorkspaceError = undefined
   bindingLoads = 0
 })
 
-test('resolveEveRequestBot maps revoked ActionFailureError and botNotFound to null while preserving DB failures', async () => {
-  const req = () => new Request('https://app.test/eve/v1/session')
+for (const [label, query] of [['explicit', '?botId=' + botId], ['default', '']]) {
+  test(`resolveEveRequestBot (${label}) maps revoked access and missing Bots to null without swallowing database failures`, async () => {
+    const resolve = () => resolveEveRequestBot(new Request('https://app.test/eve/v1/session' + query), session)
+    assert.deepEqual(await resolve(), { botId, workspaceId })
 
-  assert.deepEqual(await resolveEveRequestBot(req(), session), { botId, workspaceId })
+    assertScopeError = workspaceAccessError = new ActionFailureError('workspaceAccessDenied')
+    assert.equal(await resolve(), null)
+    workspaceAccessError = undefined
 
-  assertScopeError = new ActionFailureError('workspaceAccessDenied')
-  assert.equal(await resolveEveRequestBot(req(), session), null)
+    assertScopeError = defaultLookupError = new Error('botNotFound')
+    assert.equal(await resolve(), null)
+    assertScopeError = defaultLookupError = undefined
 
-  assertScopeError = new Error('botNotFound')
-  assert.equal(await resolveEveRequestBot(req(), session), null)
+    loadWorkspaceError = new WorkspaceError('workspaceNotFound')
+    assert.equal(await resolve(), null)
+    loadWorkspaceError = undefined
 
-  assertScopeError = undefined
-  loadWorkspaceError = new WorkspaceError('workspaceNotFound')
-  assert.equal(await resolveEveRequestBot(req(), session), null)
-
-  loadWorkspaceError = undefined
-  const outage = Object.assign(new Error('relation "mikka_workspace_members" does not exist'), { code: '42P01' })
-  assertScopeError = outage
-  await assert.rejects(() => resolveEveRequestBot(req(), session), error => error === outage)
-})
+    const outage = Object.assign(new Error('relation "mikka_workspace_members" does not exist'), { code: '42P01' })
+    workspaceAccessError = assertScopeError = outage
+    await assert.rejects(resolve, error => error === outage)
+  })
+}
 
 test('mikkaEvaluationChannel returns 401 on revoked internal scope without loading bindings and preserves DB failures', async () => {
   const makeRequest = () => new Request('https://app.test/mikka/evaluations/eve/v1/session', {

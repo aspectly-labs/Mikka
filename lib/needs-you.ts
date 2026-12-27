@@ -1,6 +1,10 @@
 import 'server-only'
-import { pool } from './db'
+import { sql } from 'drizzle-orm'
+import { db, pool } from './db'
+import { agentRuns } from './db/schema'
+import type { FactoryTask } from './factory/store'
 import { namedOutsideToken } from './tokens/scope'
+import { tokenWorkspace } from './tokens/principal'
 import { readFactoryFlowStates } from './factory/public-flow'
 
 /**
@@ -11,14 +15,15 @@ import { readFactoryFlowStates } from './factory/public-flow'
  */
 export interface NeedsYouItem {
   kind: 'question' | 'limit'
-  /** The thread (task) it waits on. */
+  /** A question can precede the first execution of its task. */
+  issueId: string | null
   threadId: string | null
   createdAt: string
   /** The source's own kind: the factory needsYou kind, or the pause reason. */
   detail: string | null
 }
 
-interface NeedsYouUser { id: string }
+interface NeedsYouUser { id: string; [tokenWorkspace]?: string }
 
 export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> {
   const items: NeedsYouItem[] = []
@@ -26,40 +31,32 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
   // clarification and specification-review tasks waiting before a candidate.
   // readFactoryFlowStates owns the per-stage rules (questionSince, failed,
   // blocked, clarify/spec/handoff) and drops completed or cancelled work itself.
-  const { rows } = await pool.query<{ id: string; issueId: string; workspaceId: string | null; stage: string; status: string }>(
-    `SELECT t.id, t."issueId", t."workspaceId", t.stage, t.status FROM factory_tasks t
-      WHERE t."userId" = $1 AND t.status NOT IN ('cancelled', 'revoked')`, [user.id])
-  const states = await readFactoryFlowStates(pool, rows.map(row => ({ id: row.id, stage: row.stage, status: row.status })) as never)
+  const workspace = user[tokenWorkspace]
+  const includeUnlinked = !workspace || !await namedOutsideToken(user, [null])
+  const inScope = (column: 't' | 'p') => workspace
+    ? sql`AND (${sql.identifier(column)}."workspaceId"=${workspace}
+        OR (${includeUnlinked} AND ${sql.identifier(column)}."workspaceId" IS NULL))`
+    : sql.empty()
+  const { rows } = await db.execute<Pick<FactoryTask, 'id' | 'stage' | 'status'> & { issueId: string; threadId: string | null }>(
+    sql`SELECT t.id, t."issueId", t.stage, t.status, r.thread_id AS "threadId"
+     FROM factory_tasks t
+     LEFT JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
+     LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r.kind<>'group_chat' AND r."userId"=t."userId"
+       AND r."workspaceId"=t."workspaceId" AND r."issueId"=t."issueId"
+     WHERE t."userId" = ${user.id} ${inScope('t')} AND t.status NOT IN ('cancelled', 'revoked')`)
+  const states = await readFactoryFlowStates(pool, rows)
   for (const row of rows) {
-    const state = states.get(row.id)
-    if (!state?.needsYou || await namedOutsideToken(user, [row.workspaceId])) continue
-    items.push({ kind: 'question', threadId: row.issueId, createdAt: state.needsYou.since, detail: state.needsYou.kind })
+    const need = states.get(row.id)?.needsYou
+    if (need) items.push({ kind: 'question', issueId: row.issueId, threadId: row.threadId, createdAt: need.since, detail: need.kind })
   }
-  // Limits: threads paused on an exhausted subscription quota (lib/run-quota.ts)
-  // wait on the person — retry once the window resets or they switch to credits.
-  // A thread is named by its chain's root run, the same id the quota cards use.
-  const paused = await pool.query<{ id: string; workspaceId: string | null; updatedAt: Date }>(
-    `SELECT DISTINCT root.id::text AS id, p."workspaceId", p."updatedAt" FROM agent_runs p
-    JOIN LATERAL (
-      WITH RECURSIVE up AS (
-        SELECT * FROM (SELECT r.id,r."retryOf",r."continuesRunId",r."issueId",r."workspaceId",r."userId",
-          CASE WHEN r."questionContinuation"->>'originRunId' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-            THEN (r."questionContinuation"->>'originRunId')::uuid END AS origin
-          FROM agent_runs r WHERE r.id=p.id) seed
-        UNION ALL
-        SELECT r.id,r."retryOf",r."continuesRunId",r."issueId",r."workspaceId",r."userId",
-          CASE WHEN r."questionContinuation"->>'originRunId' ~ '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
-            THEN (r."questionContinuation"->>'originRunId')::uuid END
-          FROM agent_runs r JOIN up ON (up."retryOf"=r.id OR up."continuesRunId"=r.id OR up.origin=r.id)
-            AND r."userId"=up."userId" AND r."issueId" IS NOT DISTINCT FROM up."issueId"
-            AND r."workspaceId"=up."workspaceId")
-      SELECT id FROM up WHERE NOT EXISTS (SELECT 1 FROM agent_runs parent
-        WHERE parent.id IN (up.origin,up."retryOf",up."continuesRunId") AND parent."userId"=up."userId"
-          AND parent."issueId" IS NOT DISTINCT FROM up."issueId" AND parent."workspaceId"=up."workspaceId") LIMIT 1) root ON true
-    WHERE p."userId" = $1 AND p.status = 'paused' AND p."pauseReason" = 'quota_exhausted'`, [user.id])
-  for (const run of paused.rows) {
-    if (await namedOutsideToken(user, [run.workspaceId])) continue
-    items.push({ kind: 'limit', threadId: run.id, createdAt: run.updatedAt.toISOString(), detail: 'quota_exhausted' })
+  const { rows: paused } = await db.execute<{ threadId: string; issueId: string | null; updatedAt: string | Date }>(
+    sql`SELECT DISTINCT ON (p.thread_id) p.thread_id AS "threadId", p."issueId", p."updatedAt"
+      FROM ${agentRuns} p
+      WHERE p."userId"=${user.id} ${inScope('p')} AND p.thread_id IS NOT NULL AND p.kind<>'group_chat'
+        AND p.status='paused' AND p."pauseReason"='quota_exhausted'
+      ORDER BY p.thread_id, p."updatedAt" DESC, p.id`)
+  for (const { issueId, threadId, updatedAt } of paused) {
+    items.push({ kind: 'limit', issueId, threadId, createdAt: new Date(updatedAt).toISOString(), detail: 'quota_exhausted' })
   }
   return items.sort((a, b) => a.createdAt.localeCompare(b.createdAt))
 }

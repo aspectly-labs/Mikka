@@ -1,9 +1,11 @@
-import { readRunChain, type RunChain, type RunChainQueryable } from './run-chain'
+import { z } from 'zod'
+import { executionBinding, threadAnchor, uniqueThreadBinding } from './tenant-data/thread-bindings'
+import { readRunChain, type RunChain, type ThreadQueryable } from './threads/read'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 
 /**
  * A thread's lifecycle (#2936, Figma 1318:2 section 13): delete and restore, tags, and the seed of an automation made
- * from it. A thread is its root run and the runs that continue it (lib/run-chain.ts). Only its owner, in the Workspace
+ * from it. The execution history follows the root run and its continuations. Only its owner, in the Workspace
  * the thread belongs to, acts on it: any other reader (a teammate, the owner in another Workspace, an unknown run)
  * gets null, which the action reports as runNotFound.
  */
@@ -15,13 +17,29 @@ export const THREAD_TAG_LENGTH = 60
 
 type Actor = { ownerId: string; workspaceId: string; runId: string }
 
-/** The owner's chain, when every run of it is in `workspaceId`. */
-export async function ownedThreadChain(q: RunChainQueryable, { ownerId, workspaceId, runId }: Actor): Promise<RunChain | null> {
-  const chain = await readRunChain(q, ownerId, runId)
+export type OwnedThread = RunChain & { threadId: string }
+
+/** A charge needs an exact execution bound to a work thread. */
+export async function readExecutionThreadId(q: ThreadQueryable, actor: Actor): Promise<string | null> {
+  const run = await executionBinding(q, actor, actor.runId)
+  return typeof run?.thread_id === 'string' ? run.thread_id : null
+}
+
+/** Resolve a persisted Thread or an execution ID for owner-scoped operations.
+ * Keep run-specific commands (e.g. forking from a particular turn) on exact run IDs. */
+export async function readOwnedThread(q: ThreadQueryable, actor: Actor | { ownerId: string; workspaceId: string; threadId: string }): Promise<OwnedThread | null> {
+  const id = 'threadId' in actor ? actor.threadId : actor.runId
+  if (!z.guid().safeParse(id).success) return null
+  const reference = id.toLowerCase()
+  const anchor = await threadAnchor(q, actor, reference)
+  if (typeof anchor !== 'string') return null
+  const chain = await readRunChain(q, actor.ownerId, anchor)
   if (!chain) return null
   const ids = chain.attempts.map(attempt => attempt.runId)
-  const { rows: [row] } = await q.query('SELECT count(*)::int AS n FROM agent_runs WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3', [ids, ownerId, workspaceId])
-  return Number(row?.n) === ids.length ? chain : null
+  const row = await uniqueThreadBinding(q, actor, ids, reference)
+  if (!row) return null
+  if (('threadId' in actor || anchor !== reference) && row.id !== reference) return null
+  return { ...chain, threadId: row.id as string }
 }
 
 export type ThreadDeletion = { threadId: string; deletedAt: Date | null; restorableUntil: Date | null }
@@ -34,30 +52,30 @@ function deletion(threadId: string, deletedAt: Date | null): ThreadDeletion {
  * Deletes a thread: every run of its chain is marked, so it leaves every list at once; nothing is removed. A thread
  * that is still working is not deleted (stop it first). Deleting it again keeps the first date.
  */
-export async function deleteThread(q: RunChainQueryable, actor: Actor): Promise<ThreadDeletion | 'working' | null> {
-  const chain = await ownedThreadChain(q, actor)
+export async function deleteThread(q: ThreadQueryable, actor: Actor): Promise<ThreadDeletion | 'working' | null> {
+  const chain = await readOwnedThread(q, actor)
   if (!chain) return null
   if (chain.attempts.some(attempt => (UNFINISHED_RUN_STATUSES as readonly string[]).includes(attempt.status))) return 'working'
   const { rows } = await q.query(`UPDATE agent_runs SET "deletedAt"=coalesce("deletedAt",now()),"deletedBy"=coalesce("deletedBy",$2),"updatedAt"=now()
     WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3 RETURNING id::text,"deletedAt"`,
   [chain.attempts.map(attempt => attempt.runId), actor.ownerId, actor.workspaceId])
   const root = rows.find(row => row.id === chain.rootRunId)
-  return root ? deletion(chain.rootRunId, root.deletedAt as Date) : null
+  return root ? deletion(chain.threadId, root.deletedAt as Date) : null
 }
 
 /** Brings a deleted thread back within THREAD_RESTORE_DAYS. A thread that was never deleted is answered as it is. */
-export async function restoreThread(q: RunChainQueryable, actor: Actor): Promise<ThreadDeletion | null> {
-  const chain = await ownedThreadChain(q, actor)
+export async function restoreThread(q: ThreadQueryable, actor: Actor): Promise<ThreadDeletion | null> {
+  const chain = await readOwnedThread(q, actor)
   if (!chain) return null
   const ids = chain.attempts.map(attempt => attempt.runId)
   const { rows: [root] } = await q.query('SELECT "deletedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2', [chain.rootRunId, actor.ownerId])
   if (!root) return null
-  if (!root.deletedAt) return deletion(chain.rootRunId, null)
+  if (!root.deletedAt) return deletion(chain.threadId, null)
   const { rowCount } = await q.query(`UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL,"updatedAt"=now()
     WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3
       AND (SELECT "deletedAt" FROM agent_runs WHERE id=$4) > now()-make_interval(days => $5)`,
   [ids, actor.ownerId, actor.workspaceId, chain.rootRunId, THREAD_RESTORE_DAYS]) as unknown as { rowCount: number }
-  return rowCount ? deletion(chain.rootRunId, null) : null
+  return rowCount ? deletion(chain.threadId, null) : null
 }
 
 /**
@@ -77,7 +95,7 @@ export function normalizeThreadTags(value: unknown): string[] | null {
   return tags.length > THREAD_TAG_MAX ? null : tags
 }
 
-export const THREAD_FOLDER_LENGTH = 60
+const THREAD_FOLDER_LENGTH = 60
 
 /** Folder name as typed by the owner: trimmed, NFC-normalized, at most 60 chars; empty/null clears it; invalid returns undefined. */
 export function normalizeThreadFolder(value: unknown): string | null | undefined {
@@ -89,27 +107,27 @@ export function normalizeThreadFolder(value: unknown): string | null | undefined
 }
 
 /** The thread's tags; with `tags`, replaces them first. */
-export async function threadTags(q: RunChainQueryable, actor: Actor, tags?: string[]): Promise<{ threadId: string; tags: string[] } | null> {
-  const chain = await ownedThreadChain(q, actor)
+export async function threadTags(q: ThreadQueryable, actor: Actor, tags?: string[]): Promise<{ threadId: string; tags: string[] } | null> {
+  const chain = await readOwnedThread(q, actor)
   if (!chain) return null
   const { rows: [row] } = tags
     ? await q.query('UPDATE agent_runs SET tags=$4::jsonb,"updatedAt"=now() WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL RETURNING tags', [chain.rootRunId, actor.ownerId, actor.workspaceId, JSON.stringify(tags)])
     : await q.query('SELECT tags FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL', [chain.rootRunId, actor.ownerId, actor.workspaceId])
-  return row ? { threadId: chain.rootRunId, tags: (row.tags as string[] | null) ?? [] } : null
+  return row ? { threadId: chain.threadId, tags: (row.tags as string[] | null) ?? [] } : null
 }
 
 /** The thread's folder (#3333); with `folder !== undefined`, replaces or clears it on the chain's root run. */
-export async function threadFolder(q: RunChainQueryable, actor: Actor, folder?: string | null): Promise<{ threadId: string; folder: string | null } | null> {
-  const chain = await ownedThreadChain(q, actor)
+export async function threadFolder(q: ThreadQueryable, actor: Actor, folder?: string | null): Promise<{ threadId: string; folder: string | null } | null> {
+  const chain = await readOwnedThread(q, actor)
   if (!chain) return null
   const { rows: [row] } = folder !== undefined
     ? await q.query('UPDATE agent_runs SET folder=$4,"updatedAt"=now() WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL RETURNING folder', [chain.rootRunId, actor.ownerId, actor.workspaceId, folder])
     : await q.query('SELECT folder FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL', [chain.rootRunId, actor.ownerId, actor.workspaceId])
-  return row ? { threadId: chain.rootRunId, folder: (row.folder as string | null) ?? null } : null
+  return row ? { threadId: chain.threadId, folder: (row.folder as string | null) ?? null } : null
 }
 
 /** Distinct non-empty thread folders for the owner in this workspace. */
-export async function listWorkspaceThreadFolders(q: RunChainQueryable, ownerId: string, workspaceId: string): Promise<string[]> {
+export async function listWorkspaceThreadFolders(q: ThreadQueryable, ownerId: string, workspaceId: string): Promise<string[]> {
   const { rows } = await q.query(
     `SELECT DISTINCT folder FROM agent_runs
      WHERE "userId"=$1 AND "workspaceId"=$2 AND "deletedAt" IS NULL AND folder IS NOT NULL AND btrim(folder) <> ''
@@ -124,8 +142,8 @@ export async function listWorkspaceThreadFolders(q: RunChainQueryable, ownerId: 
  * thread's root as singleThreadId), titled as the thread is and asking what the thread was first asked. The editor saves
  * it through createAutomation, which checks the thread again. A thread with no task cannot run again, so it has none.
  */
-export async function threadAutomationSeed(q: RunChainQueryable, actor: Actor): Promise<{ singleThreadId: string; title: string; prompt: string } | 'noTask' | null> {
-  const chain = await ownedThreadChain(q, actor)
+export async function threadAutomationSeed(q: ThreadQueryable, actor: Actor): Promise<{ singleThreadId: string; title: string; prompt: string } | 'noTask' | null> {
+  const chain = await readOwnedThread(q, actor)
   if (!chain) return null
   const { rows: [root] } = await q.query(`SELECT r."issueId",coalesce(r.title,i.title,'') AS title,
       CASE WHEN r."promptTaskStart">=0 AND r."promptTaskLength" BETWEEN 0 AND length(r.prompt)-r."promptTaskStart"::bigint

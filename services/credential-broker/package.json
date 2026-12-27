@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "test": "npm run build && node --test server.test.mjs"
+    "test": "npm run build && node --test server.test.mjs src/app-oidc.test.mjs"
   },
   "dependencies": {
     "@vercel/oidc": "4.0.2",
@@ -14,6 +14,9 @@
     "zod": "4.6.7"
   },
   "devDependencies": {
+    "@mikka/credential-security": "file:../../packages/credential-security",
+    "@mikka/subagent-events": "file:../../packages/subagent-events",
+    "@mikka/protocol": "file:../../packages/protocol",
     "esbuild": "0.28.2"
   }
 }

@@ -2,7 +2,6 @@ import { z } from "zod";
 import { runQuestion, RUN_QUESTION_KINDS } from "@mikka/protocol/run";
 import { bindingSchema } from "../contract";
 
-export const FACTORY_QUESTION_VERSION = 1 as const;
 export const QUESTION_KINDS = RUN_QUESTION_KINDS;
 export const QUESTION_STATUSES = [
   "open",
@@ -35,7 +34,7 @@ export const questionReferenceSchema = z
   .strict();
 export type QuestionReference = z.infer<typeof questionReferenceSchema>;
 
-export const questionFactSchema = z.discriminatedUnion("kind", [
+const questionFactSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("issue"), quote: text }).strict(),
   z
     .object({
@@ -45,7 +44,6 @@ export const questionFactSchema = z.discriminatedUnion("kind", [
     })
     .strict(),
 ]);
-export type QuestionFact = z.infer<typeof questionFactSchema>;
 
 // Separate adapters select these schemas. A model cannot supply an actor/source flag.
 export const humanQuestionAnswerSchema = z
@@ -63,7 +61,6 @@ export const contextQuestionAnswerSchema = z
     facts: z.array(questionFactSchema).min(1).max(10),
   })
   .strict();
-export type HumanQuestionAnswer = z.infer<typeof humanQuestionAnswerSchema>;
 export type ContextQuestionAnswer = z.infer<typeof contextQuestionAnswerSchema>;
 
 export const questionEscalationSchema = z

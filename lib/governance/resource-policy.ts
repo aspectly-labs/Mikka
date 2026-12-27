@@ -14,7 +14,7 @@ import { ORGANIZATION_MODEL_PROVIDERS, resolveEntitlements } from './policy'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
 import { getRuntimeConfig } from '@/lib/runtime-config'
 
-export const organizationResourcePolicyInput = z.object({
+const organizationResourcePolicyInput = z.object({
   modelCredentialSharing: z.enum(['allow', 'approval_required', 'deny']), mcpSharing: z.enum(['allow', 'approval_required', 'deny']),
   allowedModelProviders: z.array(z.enum(ORGANIZATION_MODEL_PROVIDERS)).max(ORGANIZATION_MODEL_PROVIDERS.length).nullable(),
   auditRetentionDays: z.number().int().min(1).max(36500).nullable(), legalHold: z.boolean(),

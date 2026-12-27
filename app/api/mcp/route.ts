@@ -145,13 +145,6 @@ const handler = createMcpHandler(instance => {
     annotations: { readOnlyHint: true },
   }, async (input, ctx) => json(await withMcpWorkspace(ctx.http?.authInfo, input.workspaceId, userId => actions.searchIssues(userId, input))))
 
-  server.registerTool('list_projects', {
-    title: 'List projects',
-    description: 'List the person\'s projects with their status, dates and issue ids.',
-    inputSchema: z.object({ workspaceId: id.optional() }),
-    annotations: { readOnlyHint: true },
-  }, async (input, ctx) => json(await withMcpWorkspace(ctx.http?.authInfo, input.workspaceId, userId => actions.listProjects(userId))))
-
   server.registerTool('list_labels', {
     title: 'List labels',
     description: 'List the labels on the person\'s issues, most used first.',
@@ -196,10 +189,8 @@ const handler = createMcpHandler(instance => {
 
   const issueChanges = {
     workspaceId: id.optional().describe('Workspace selected for this request; must match any token workspace.'),
-    confirmAccess: z.boolean().optional().describe('Only to replay a call that returned error accessChangeConfirmationRequired: the call would change who can read the task, and this confirms it. Nothing is written without it.'),
     status: z.enum(ISSUE_STATUS_CODES).optional(),
     priority: z.enum(ISSUE_PRIORITY_CODES).optional(),
-    projectId: id.nullable().optional().describe('A project id from list_projects; null takes the issue out of its project.'),
     labels: z.array(z.string().trim().min(1).max(40)).max(12).optional().describe('The full set of label names; a known name keeps its color.'),
     assigneeAgentId: id.nullable().optional().describe('Legacy field for the Agent Delegate only: use an agent id from list_agents. Null clears the delegate and preserves the human assignee.'),
   }
@@ -212,7 +203,7 @@ const handler = createMcpHandler(instance => {
 
   server.registerTool('update_issue', {
     title: 'Update an issue',
-    description: 'Change an issue\'s title, status, priority, project, labels or assignee. Only the fields given change. The text is edited in the app, not here.',
+    description: 'Change an issue\'s title, status, priority, labels or Agent Delegate. Only the fields given change. The text is edited in the app, not here.',
     inputSchema: z.object({ issueId: id, title: z.string().trim().min(1).max(200).optional(), ...issueChanges }).strict(),
     annotations: { idempotentHint: true },
   }, async (input, ctx) => outcome(await withMcpWorkspace(ctx.http?.authInfo, input.workspaceId, userId => actions.updateIssue(userId, input, mcpActor(ctx.http?.authInfo)))))
@@ -244,8 +235,8 @@ const handler = createMcpHandler(instance => {
   }, async (input, ctx) => outcome(await withMcpWorkspace(ctx.http?.authInfo, input.workspaceId, userId => actions.sendToRun(userId, input))))
 
   server.registerTool('stop_run', {
-    title: 'Stop unfinished attempts from this run onward',
-    description: 'Request a stop for this attempt if unfinished and all later unfinished attempts in the same run chain, including attempts on sibling branches. This can also stop PR monitoring for the whole chain. A stop request does not confirm that a running agent has ended.',
+    title: 'Stop this and later attempts',
+    description: 'Request a stop for all unfinished attempts in this thread from the selected run onward, including sibling branches. This may also stop pull request monitoring for the thread. Check status to confirm the agent has stopped.',
     inputSchema: z.object({ workspaceId: id.optional(), runId: id }),
     annotations: { destructiveHint: true, idempotentHint: true },
   }, async ({ runId, workspaceId }, ctx) => outcome(await withMcpWorkspace(ctx.http?.authInfo, workspaceId, userId => actions.stopRun(userId, runId))))

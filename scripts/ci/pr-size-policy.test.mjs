@@ -3,8 +3,6 @@ import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import {
   classifyPrSize,
-  DEFAULT_MAX_READY_WIP,
-  evaluateReadyWipLimit,
   isIgnoredForPrSize,
   sizeLabelForLines,
 } from './pr-size-policy.mjs'
@@ -60,25 +58,6 @@ test('classifyPrSize warns on small unwired single-file fragment PRs', () => {
   assert.equal(fragment.isUnwiredFragment, true)
   assert.match(fragment.fragmentWarning ?? '', /200-600/)
   assert.match(fragment.fragmentWarning ?? '', /knip/)
-})
-
-test('evaluateReadyWipLimit enforces <= 10 concurrent Ready PRs and routes overflow to --draft', () => {
-  assert.equal(DEFAULT_MAX_READY_WIP, 10)
-  assert.deepEqual(evaluateReadyWipLimit({ openReadyPrCount: 10 }), {
-    openReadyPrCount: 10,
-    maxReadyWip: 10,
-    withinLimit: true,
-    requireDraft: false,
-    excess: 0,
-  })
-  assert.deepEqual(evaluateReadyWipLimit({ openReadyPrCount: 13 }), {
-    openReadyPrCount: 13,
-    maxReadyWip: 10,
-    withinLimit: false,
-    requireDraft: true,
-    excess: 3,
-  })
-  assert.throws(() => evaluateReadyWipLimit({ openReadyPrCount: -1 }), /PR_WIP_OPEN_COUNT_INVALID/)
 })
 
 test('cancel-on-pr-close.yml is pinned to a 40-char SHA, bounded to 5m, and protects main/fork branches', () => {

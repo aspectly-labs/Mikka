@@ -1,6 +1,12 @@
 'use server'
+/**
+ * @deprecated Legacy Project server actions (ADR 2026-12-06-1325; sunset 2027-03-01).
+ * Retained solely as a compatibility bridge for existing callers until full cutover
+ * to Environment (`app/actions/environments.ts` / `workspace_environments`).
+ * Do not add new callers or actions (`mikka/no-retired-module-import`).
+ */
 import { getTranslations } from '@/lib/intl/i18n-server'
-import { and, asc, desc, eq, getTableColumns, inArray, ne, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, getTableColumns, inArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
@@ -64,7 +70,7 @@ async function projectsInContext(workspaceId?: string) {
     for (let offset = 0; offset < taskIds.length; offset += batchSize) {
       const visible = await db.select({ id: issues.id, status: issues.status }).from(issues)
         .where(and(inArray(issues.id, taskIds.slice(offset, offset + batchSize)),
-          issueVisibilityPredicate(context.user.id, { allowedIds: [], workspaceIds: [context.workspaceId] })))
+          issueVisibilityPredicate(context.user.id, [context.workspaceId])))
       for (const task of visible) statuses.set(task.id, task.status)
     }
     return rows.map(project => {
@@ -198,7 +204,7 @@ export async function moveIssueToProject(input: { issueId: string; revision: num
           ...projectReferences.map(reference => ({ reference: reference!, action: 'canSteer' as const })),
           { reference: { kind: 'task' as const, id: parsed.data.issueId, workspaceId: context.workspaceId }, action: 'canSteer' as const },
         ], true)
-        const [task] = await application.select().from(issues).where(and(eq(issues.id, parsed.data.issueId), issueVisibilityPredicate(context.user.id, { allowedIds: [], workspaceIds: [context.workspaceId] }))).for('update')
+        const [task] = await application.select().from(issues).where(and(eq(issues.id, parsed.data.issueId), issueVisibilityPredicate(context.user.id, [context.workspaceId]))).for('update')
         if (!task) throw new ActionFailureError('issueNotFound')
         if (task.revision !== parsed.data.revision) throw new ActionFailureError('issueOutdated')
         if ((previous?.projectId ?? null) === parsed.data.projectId) return task
@@ -258,62 +264,6 @@ export async function listProjectEvents(id: string, workspaceId?: string) {
       .leftJoin(workspaceMembers, and(eq(workspaceMembers.workspaceId, context.workspaceId), eq(workspaceMembers.userId, projectEvents.userId), eq(workspaceMembers.status, 'active')))
       .where(eq(projectEvents.projectId, id)).orderBy(desc(projectEvents.createdAt)).limit(100)
   })
-}
-
-export async function setProjectIssues(input: { id: string; revision: number; issueIds: string[]; workspaceId?: string; confirmAccess?: boolean }) {
-  const i18nText = await getTranslations()
-  const parsed = z.object({ id: z.uuid(), revision: z.number().int().positive(), issueIds: z.array(z.uuid()), workspaceId: z.uuid().optional(), confirmAccess: z.boolean().optional() }).safeParse(input)
-  if (!parsed.success) return { error: i18nText('Errors.projectIssuesInvalid') }
-  const context = await projectContext(parsed.data.workspaceId)
-  const reference = (await accessibleProjectReferences(context.user, context.workspaceId)).find(item => item.id === parsed.data.id)
-  if (!reference) return { error: i18nText('Errors.projectNotFound') }
-  const ids = [...new Set(parsed.data.issueIds)].sort()
-  try {
-    return await withTaskWorkspace(context.user, context.workspaceId, async (_workspace, tx) => {
-      await lockTeamRelations(tx)
-      const current = await requireProjectWrite(tx, context.user, parsed.data.id, context.workspaceId)
-      if (current.revision !== parsed.data.revision) throw new ActionFailureError('projectSaveConflict')
-      const prior = await tx.select({ id: projectTasks.issueId }).from(projectTasks).where(eq(projectTasks.projectId, current.id))
-      const before = new Set(prior.map(row => row.id)), after = new Set(ids)
-      const changed = [...new Set([...before, ...after])].filter(id => before.has(id) !== after.has(id))
-      return withResourceAccess(context.user, reference, 'canSteer', () => db.transaction(async application => {
-        for (let offset = 0; offset < ids.length; offset += batchSize) {
-          const batch = ids.slice(offset, offset + batchSize)
-          const found = await application.select({ id: issues.id }).from(issues)
-            .where(and(inArray(issues.id, batch), issueVisibilityPredicate(context.user.id, { allowedIds: [], workspaceIds: [context.workspaceId] }))).orderBy(asc(issues.id)).for('share')
-          if (found.length !== batch.length) throw new ActionFailureError('issueNotFound')
-          const conflicts = await tx.select({ id: projectTasks.issueId }).from(projectTasks)
-            .where(and(inArray(projectTasks.issueId, batch), ne(projectTasks.projectId, current.id))).limit(1)
-          if (conflicts.length) throw new ActionFailureError('projectIssueAlreadyLinked')
-        }
-        await lockResourcesAccess(application, context.user.id, changed.map(id => ({
-          reference: { kind: 'task' as const, id, workspaceId: context.workspaceId }, action: 'canSteer' as const,
-        })))
-        await assertAccessConfirmation(application, context.workspaceId, changed.map(id => ({
-          reference: { kind: 'task' as const, id },
-          parent: after.has(id) ? { kind: 'project', id: current.id } : null,
-        })), parsed.data.confirmAccess === true)
-        if (changed.length) {
-          const stopped = await application.execute<StoppedPolicyRun>(runPolicyStopSQL({ kind: 'tasks', issueIds: changed }))
-          notifyStoppedPolicyRuns(application, stopped.rows)
-        }
-        await bindProjectTasks(application, context.user, reference, [...before].sort(), ids, { confirmAccess: parsed.data.confirmAccess })
-        await tx.delete(projectTasks).where(eq(projectTasks.projectId, current.id))
-        for (let offset = 0; offset < ids.length; offset += batchSize) {
-          await tx.insert(projectTasks).values(ids.slice(offset, offset + batchSize).map(issueId => ({ issueId, projectId: current.id, workspaceId: context.workspaceId })))
-        }
-        await tx.update(projects).set({ revision: current.revision + 1, updatedAt: new Date() }).where(eq(projects.id, current.id))
-        await emitProjectChange(tx, current.id, context.user.id, i18nText('FeatureCopy.c_310e5541', { value0: ids.length }))
-        for (let offset = 0; offset < changed.length; offset += batchSize) {
-          await recordProjectTaskChanges(application, changed.slice(offset, offset + batchSize), context.user.id)
-        }
-        return { project: await readProject(tx, context.user, context.workspaceId, current.id), error: undefined }
-      }))
-    })
-  } catch (error) {
-    if (error instanceof ActionFailureError && error.confirmable) return { error: error.code, params: error.params, confirmable: error.confirmable }
-    return { error: error instanceof ActionFailureError ? i18nText(`Errors.${error.code}`) : i18nText('Errors.projectIssuesSaveFailed') }
-  }
 }
 
 const lifecycleInput = z.object({ id: z.uuid(), workspaceId: z.uuid().optional(), revision: z.number().int().positive().optional() })

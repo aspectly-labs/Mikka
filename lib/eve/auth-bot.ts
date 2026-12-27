@@ -15,14 +15,24 @@ export async function resolveEveRequestBot(request:Request,session:ApiSession,ex
   return runRequestScope(context,async()=>{
     const {loadWorkspaceContext,WorkspaceError}=await import('../workspace-access')
     try {
-      const { chatBotId } = await import('../coordinator/coordinator-bot')
       const workspace = (await loadWorkspaceContext(undefined, session.user)).workspace.id
       const { apiWorkspaceAllowed } = await import('../api-auth')
       if ((expectedWorkspaceId !== undefined && expectedWorkspaceId !== workspace) || !apiWorkspaceAllowed(session, workspace)) return null
-      const botId = await chatBotId(session.user.id, parsed?.data?.toLowerCase(), workspace)
-      const { assertEveScope } = await import('./scope')
-      await assertEveScope({ ownerId: session.user.id, botId, workspaceId: workspace, surface: 'web' })
-      return {botId,workspaceId:workspace}
+      if (parsed) {
+        const botId = parsed.data.toLowerCase()
+        const { assertEveScope } = await import('./scope')
+        await assertEveScope({ ownerId: session.user.id, botId, workspaceId: workspace, surface: 'web' })
+        return { botId, workspaceId: workspace }
+      }
+      // Default selection itself reads the Bot with this exact owner and workspace.
+      // Check the same Task access as explicit selection, without resolving either twice.
+      const [{ requireTaskWorkspace }, { ensureCoordinatorBot }, { pool }, { backfillPersonalChatIfDue }] = await Promise.all([
+        import('../task-workspace'), import('../computer/auto-runtime'), import('../db'), import('../coordinator/coordinator-bot'),
+      ])
+      await requireTaskWorkspace(session.user, workspace)
+      const botId = await ensureCoordinatorBot(pool, { userId: session.user.id, workspaceId: workspace })
+      await backfillPersonalChatIfDue(session.user.id)
+      return { botId, workspaceId: workspace }
     } catch (error) {
       if (error instanceof WorkspaceError || isRevokedEveScopeError(error)) return null
       throw error

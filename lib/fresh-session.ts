@@ -17,11 +17,6 @@ export function withFreshSession<T>(work: () => T): T {
   return fresh.run(true, work)
 }
 
-/** For a route handler: each request reads its session from the database. */
-export function freshSessionRoute<Args extends unknown[], R>(handler: (...args: Args) => Promise<R>): (...args: Args) => Promise<R> {
-  return (...args: Args) => fresh.run(true, () => handler(...args))
-}
-
 export function sessionMustBeFresh(): boolean {
   return fresh.getStore() === true
 }
@@ -72,7 +67,7 @@ export function readFreshSessionsInScope(api: { getSession: (context: any) => Pr
  * A Mikka API read from the app therefore never renews: the app's own
  * get-session (on launch and on every return to the foreground) does, and stores it.
  */
-export function keepMobileRenewalForAuthClient<T extends { headers?: Headers; query?: Record<string, unknown> } | undefined>(context: T): T {
+function keepMobileRenewalForAuthClient<T extends { headers?: Headers; query?: Record<string, unknown> } | undefined>(context: T): T {
   if (context?.headers?.get(CLIENT_KIND_HEADER) !== 'mobile') return context
   return { ...context, query: { ...context.query, disableRefresh: true } }
 }

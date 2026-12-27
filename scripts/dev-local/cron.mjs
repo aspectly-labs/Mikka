@@ -1,7 +1,7 @@
 // The production scheduled Worker (cloudflare/suggestions-cron) for development:
 // pnpm dev:local (scripts/dev-local.mjs) calls the same endpoints on the same
 // schedule against the local server, with a local CRON_SECRET (docs/local-runtime.md).
-import { QUARTER_HOUR, runSchedule } from '../../cloudflare/suggestions-cron/src/schedule.mjs'
+import { QUARTER_HOUR, runSchedule } from '@mikka/protocol/cron-schedule'
 
 const interval = 15 * 60_000
 

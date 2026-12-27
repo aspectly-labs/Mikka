@@ -3,7 +3,7 @@ import type { WorkerDefinitionSnapshot } from '../agent-kit/worker'
 import type { SendKey } from '../send-key'
 import { pgTable, text, uuid, smallint, varchar, jsonb, bigint, integer, real, date, timestamp, primaryKey, index, unique, uniqueIndex, boolean, customType, check, foreignKey, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
-import type { JSONContent } from '@tiptap/react'
+import type { JSONContent } from '@tiptap/core'
 import type { HarnessInfo } from '@mikka/protocol/harness'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 import type { DaemonUpdateFailure, SetupRecipe } from '@mikka/protocol/device'
@@ -274,7 +274,7 @@ export const slackThreadBots = pgTable('slack_thread_bots', {
 export const coordinatorBots = pgTable('coordinator_bots', {
   ownerId: text('ownerId').notNull().references(() => users.id, { onDelete: 'cascade' }),
   workspaceId: uuid('workspaceId').notNull(),
-  botId: uuid('botId').notNull().unique().references(() => bots.id, { onDelete: 'cascade' }),
+  botId: uuid('botId').unique().references(() => bots.id, { onDelete: 'set null' }),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [primaryKey({ columns: [table.ownerId, table.workspaceId] })])
 

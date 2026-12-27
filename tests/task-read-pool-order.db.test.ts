@@ -69,10 +69,13 @@ test('task reads and writes acquire separate Workspace and APP pools in one orde
     const owner = `task-pool-${suffix}`
     await app.query('INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$1||\'@example.invalid\',true,now(),now())', [owner])
     const workspaceId = await seedFixtureWorkspace(workspace, owner, 'team')
-    const invoke = async <T>(work: () => Promise<T>): Promise<T> => {
+    const peer = `task-reader-${suffix}`
+    await app.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES($1,$1,$1||'@example.invalid',true,now(),now())`, [peer])
+    await workspace.query(`INSERT INTO mikka_workspace_members("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$2||'@example.invalid','member','active')`, [workspaceId, peer])
+    const invoke = async <T>(work: () => Promise<T>, viewer = owner): Promise<T> => {
       const scope = createRequestScope(new RouteRequest('http://127.0.0.1/mikka'))
       return runRequestScope(scope, async () => {
-        try { return await actAs({ id: owner, [tokenWorkspace]: workspaceId,
+        try { return await actAs({ id: viewer, [tokenWorkspace]: workspaceId,
           [enterprisePrincipal]: sessionId ? { kind: 'session', sessionId } : undefined }, work) }
         finally { await scope.after.finish() }
       })
@@ -96,7 +99,9 @@ test('task reads and writes acquire separate Workspace and APP pools in one orde
     await lock.query('SELECT id FROM issues WHERE id=ANY($1::uuid[]) FOR UPDATE', [rows.slice(0, 5).map(row => row.id)])
     const blocker = Number((await lock.query('SELECT pg_backend_pid() pid')).rows[0].pid)
     armed = true
-    for (const row of rows.slice(0, 5)) requests.push(invoke(() => actions.getIssue(row.id)))
+    const peerRead = invoke(() => actions.getIssue(rows[0].id), peer)
+    requests.push(peerRead)
+    for (const row of rows.slice(1, 5)) requests.push(invoke(() => actions.getIssue(row.id)))
     for (const row of rows.slice(5)) requests.push(invoke(() => actions.saveIssue({ id: row.id, revision: row.revision, title: 'Saved once', content: row.content, status: 'todo', priority: 'normal' })))
     // Attach handlers before deliberately exposing a checkout timeout.
     const settled = Promise.allSettled(requests)
@@ -113,6 +118,10 @@ test('task reads and writes acquire separate Workspace and APP pools in one orde
         WHERE datname=ANY($2::text[]) AND pid<>$3 GROUP BY 1,2,3,4 ORDER BY 1,2,3,4`, [names[0], names, blocker])).rows,
     })
     const beforeUnlock = await snapshot()
+    // The shared task is still readable, but the waiting peer has lost steering.
+    await lock.query(`UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1`, [rows[0].id])
+    await lock.query(`INSERT INTO resource_access_grants("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+      VALUES('task',$1,'account',$2,ARRAY['canReadContent'])`, [rows[0].id, peer])
     await lock.query('COMMIT')
     lock.release(); lock = undefined
     let completed = false
@@ -128,6 +137,9 @@ test('task reads and writes acquire separate Workspace and APP pools in one orde
         : { status: 'fulfilled', error: (outcome.value as { error?: string }).error ?? null }) }))
     assert.equal(timely, true, 'reads and writes must finish without a cross-pool checkout timeout after releasing the only SQL blocker')
     assert.equal(successes, 10)
+    const peerResult = await peerRead
+    assert.ok('issue' in peerResult && peerResult.issue)
+    assert.equal(peerResult.issue.canSteer, false)
     assert.deepEqual((await app.query('SELECT revision,count(*)::int n FROM issues WHERE id=ANY($1::uuid[]) GROUP BY revision ORDER BY revision', [rows.map(row => row.id)])).rows,
       [{ revision: 1, n: 5 }, { revision: 2, n: 5 }])
 

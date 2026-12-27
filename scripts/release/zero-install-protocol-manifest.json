@@ -15,6 +15,12 @@
     },
     {
       "package": "@mikka/protocol",
+      "export": "./engineering-sandbox",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
       "export": "./renderer-actions",
       "source": "packages/protocol",
       "link": "node_modules/@mikka/protocol"
@@ -22,6 +28,24 @@
     {
       "package": "@mikka/protocol",
       "export": "./release-artifact-hygiene",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
+      "export": "./route-path",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
+      "export": "./subscription-chat-route",
+      "source": "packages/protocol",
+      "link": "node_modules/@mikka/protocol"
+    },
+    {
+      "package": "@mikka/protocol",
+      "export": "./internal-api-routes",
       "source": "packages/protocol",
       "link": "node_modules/@mikka/protocol"
     }

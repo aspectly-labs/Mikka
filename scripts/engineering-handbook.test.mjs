@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import test from 'node:test'
 import { validateCompatLifecycleLedger } from './compat-lifecycle-ledger.mjs'
+import { CROSS_REPO_PREFIXES } from './rule-as-code-audit.mjs'
 
 const REPO_ROOT = resolve(import.meta.dirname, '..')
 const HANDBOOK_PATH = 'docs/engineering/HANDBOOK.md'
@@ -16,7 +17,6 @@ const REQUIRED_TEMPLATES = [
   'docs/engineering/templates/coe-postmortem.md',
 ]
 
-const CROSS_REPO_PREFIXES = ['mikka-hosted-ui/', 'mikka-cloud/']
 const LOCAL_DIR_PREFIXES = new Set([
   '.agents',
   '.claude',
@@ -35,10 +35,10 @@ const LOCAL_DIR_PREFIXES = new Set([
   'scripts',
   'tests',
 ])
-const LOCAL_ROOT_FILES = new Set(['AGENTS.md', 'CONTRIBUTING.md', 'package.json', 'ui-policy.json'])
+const LOCAL_ROOT_FILES = new Set(['AGENTS.md', 'CONTRIBUTING.md', 'package.json'])
 
-// A successor is a record in this folder, or a UI-only record in the private hosted repository
-// (UI decisions moved there on 2026-11-27; only the link's shape can be checked here).
+// Historical ADRs preserve their original UI-only successor URLs.
+// Check the archived link format without requiring a live repository.
 const HOSTED_DECISIONS_URL = 'https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/'
 const CANONICAL_ADR_STATUS_RE =
   /^(?:-\s+)?(?:\*\*Status:\*\*|Status:)\s*(Accepted\b|Superseded(?:\s+in\s+part)?\s+by\s+\[[^\]]+\]\(((?:https:\/\/github\.com\/aspectly-labs\/mikka-hosted-ui\/blob\/main\/docs\/design\/decisions\/)?[0-9]{4}-[0-9]{2}-[0-9]{2}-[a-z0-9-]+\.md)\))/
@@ -549,23 +549,22 @@ test('Architecture evolution policy (R1–R8), graded compatibility matrix, and 
   )
 })
 
-test('PR sizing, WIP limit (<= 10 Ready PRs), and CI auto-cancel discipline stay documented and wired', () => {
+test('PR sizing and CI auto-cancel discipline stay documented and wired', () => {
   const handbook = readFileSync(resolve(REPO_ROOT, HANDBOOK_PATH), 'utf8')
   const agents = readFileSync(resolve(REPO_ROOT, 'AGENTS.md'), 'utf8')
   const prTemplate = readFileSync(resolve(REPO_ROOT, '.github/pull_request_template.md'), 'utf8')
 
-  assert.match(handbook, /^### PR sizing, WIP limit, and CI auto-cancel discipline$/m)
+  assert.match(handbook, /^### PR sizing and CI auto-cancel discipline$/m)
   assert.ok(handbook.includes('200–600'), 'HANDBOOK.md must specify the 200–600 line vertical-slice sweet spot')
-  assert.ok(handbook.includes('<= 10'), 'HANDBOOK.md must specify the <= 10 concurrent Ready PR WIP ceiling')
   assert.ok(handbook.includes('.github/workflows/cancel-on-pr-close.yml'), 'HANDBOOK.md must reference cancel-on-pr-close.yml')
   assert.ok(handbook.includes('scripts/ci/pr-size-policy.mjs'), 'HANDBOOK.md must reference pr-size-policy.mjs')
   assert.ok(
-    agents.includes('docs/engineering/HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline'),
-    'AGENTS.md must link to HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline',
+    agents.includes('docs/engineering/HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline'),
+    'AGENTS.md must link to HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline',
   )
   assert.ok(
-    prTemplate.includes('docs/engineering/HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline'),
-    '.github/pull_request_template.md must reference HANDBOOK.md#pr-sizing-wip-limit-and-ci-auto-cancel-discipline',
+    prTemplate.includes('docs/engineering/HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline'),
+    '.github/pull_request_template.md must reference HANDBOOK.md#pr-sizing-and-ci-auto-cancel-discipline',
   )
 })
 
