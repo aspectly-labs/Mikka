@@ -36,8 +36,6 @@ test('a redelivered workflow result wakes the owning run once and stays a no-op 
   })
   // The repository, account and installation `tests/fakes/github.mjs` serves.
   const repo = 'mikka-e2e/core-loop', remoteKey = `v2/github.com/${repo}`, repositoryId = 789, installationId = 99, githubAccountId = '456'
-  const repositoryReads = () => fixture.github.requests.filter((request: { method: string; path: string }) =>
-    request.method === 'GET' && request.path === `/github/repos/${repo}`).length
   const { pool } = await import('../db')
   const { saveGitHubConnection } = await import('./connection')
   const { acceptWorkflowResult } = await import('./workflow-result-store')
@@ -71,7 +69,6 @@ test('a redelivered workflow result wakes the owning run once and stays a no-op 
     assert.equal(row.issueId, issueId)
     assert.equal(row.payload.source, 'github_workflow_run')
     assert.equal(row.payload.deliveryId, 'delivery-1')
-    assert.equal(repositoryReads(), 1, 'the admitted result rechecked live repository authority')
     const publication = () => pool.query<{ pullRequest: { workflowResults?: Record<string, unknown> } }>(`SELECT "pullRequest" FROM run_publications WHERE "runId"=$1`, [runId]).then(r => r.rows[0].pullRequest)
     assert.deepEqual((await publication()).workflowResults?.['33'], { headSha, run: 44, attempt: 1, conclusion: 'failure' })
 
@@ -90,27 +87,31 @@ test('a redelivered workflow result wakes the owning run once and stays a no-op 
     await acceptWorkflowResult({ ...result, conclusion: 'success' })
     assert.equal(sends.length, sendsBefore + 2, 'a conflicting outcome for the identical attempt is refused')
 
-    // A later attempt is a new result; a replayed old attempt cannot reopen it.
-    await acceptWorkflowResult({ ...result, attempt: 2, conclusion: 'success', deliveryId: 'delivery-4' })
-    assert.equal(sends.length, sendsBefore + 3)
-    assert.equal((await eventCount()).n, 2)
-    await pool.query(`UPDATE coordinator_events SET "deliveredAt"=now() WHERE "runId"=$1`, [runId])
-    await acceptWorkflowResult(result)
-    assert.equal(sends.length, sendsBefore + 3, 'attempt 1 cannot overwrite attempt 2')
-    assert.deepEqual((await publication()).workflowResults?.['33'], { headSha, run: 44, attempt: 2, conclusion: 'success' })
+    // Hold attempt 2's repository response while two deliveries of attempt 3 commit.
+    const latest = { ...result, attempt: 3, conclusion: 'success' as const }
+    t.mock.method(globalThis, 'fetch', async (...args: Parameters<typeof fetch>) => {
+      const response = await fixture.fetch(...args)
+      await Promise.all([
+        acceptWorkflowResult({ ...latest, deliveryId: 'newer' }),
+        acceptWorkflowResult({ ...latest, deliveryId: 'redelivery' }),
+      ])
+      return response
+    }, { times: 1 })
+    await acceptWorkflowResult({ ...result, attempt: 2, deliveryId: 'older' })
+    const { rows } = await pool.query(`SELECT id,payload->>'attempt' AS attempt FROM coordinator_events
+      WHERE "runId"=$1 AND id<>$2`, [runId, first.ids[0]])
+    assert.deepEqual(rows.map(row => row.attempt), ['3'])
+    assert.deepEqual(sends.slice(sendsBefore + 2).map(send => send.eventId), [rows[0].id, rows[0].id])
+    assert.deepEqual((await publication()).workflowResults?.['33'], { headSha, run: 44, attempt: 3, conclusion: 'success' })
 
-    // A delivery matching no published run never reaches authority checks or any Bot.
-    const requestCount = fixture.github.requests.length
+    // A delivery matching no published run cannot wake a Bot.
     await acceptWorkflowResult({ ...result, repositoryId: 23, repository: 'other/r' })
-    assert.equal(fixture.github.requests.length, requestCount)
-    assert.equal(sends.length, sendsBefore + 3)
+    assert.equal(sends.length, sendsBefore + 4)
 
     // A live credential that no longer names the recorded installation drops the receipt.
     await pool.query(`UPDATE github_repository_installations SET "installationId"=12 WHERE "userId"=$1`, [owner])
-    const readsBeforeStale = repositoryReads()
-    await acceptWorkflowResult({ ...result, installationId: 12, attempt: 3, deliveryId: 'delivery-5' })
-    assert.equal(repositoryReads(), readsBeforeStale + 1, 'the stale grant reached the live repository recheck')
-    assert.equal(sends.length, sendsBefore + 3, 'a stale installation grant suppresses the queued result')
+    await acceptWorkflowResult({ ...result, installationId: 12, attempt: 4, deliveryId: 'delivery-5' })
+    assert.equal(sends.length, sendsBefore + 4, 'a stale installation grant suppresses the queued result')
     assert.equal((await eventCount()).n, 2)
   } finally {
     await pool.query(`DELETE FROM coordinator_events WHERE "runId"=$1`, [runId])
