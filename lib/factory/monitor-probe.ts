@@ -6,6 +6,7 @@ import {
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Pool, PoolClient } from "pg";
+import { withPoolTransaction } from "../db/pool-transaction";
 import { z } from "zod";
 import { factoryBinding, bindingSchema, FactoryError, type FactoryBinding } from "./contract";
 import type { FactoryAuthorize, FactoryTask, FactoryAttempt } from "./store";
@@ -286,23 +287,18 @@ export function createMonitorProbeRecorder(
   authorize: FactoryAuthorize,
   adapters: MonitorProbeAdapter[],
 ) {
-  return async (
+  return (
     userId: string,
     runId: string,
     existing?: PoolClient,
     completionReport?: unknown,
   ) => {
-    const tx = existing ?? (await pool.connect());
-    try {
-      if (!existing) await tx.query("BEGIN");
+    const run = async (tx: PoolClient) => {
       const { rows: [task] } = await tx.query<FactoryTask>(
         `SELECT t.* FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE a."runId"=$1 AND t."userId"=$2 AND t.stage='monitor' FOR UPDATE OF t`,
         [runId, userId],
       );
-      if (!task) {
-        if (!existing) await tx.query("COMMIT");
-        return;
-      }
+      if (!task) return;
       if (!(await authorize(userId, task.issueId, tx)) || task.status !== "running" || !task.candidateId)
         throw new FactoryError("factoryMonitorProbeStopped");
       const receipt = await readFactoryPublicationReceiptV2(tx, userId, task.id, task.candidateId);
@@ -322,7 +318,6 @@ export function createMonitorProbeRecorder(
         const prior = proofSchema.parse(attempt.output.monitorProof);
         if (prior.eventId !== eventId || digest(prior.binding) !== digest(binding) || prior.audit.publicationId !== receipt.publicationId)
           throw new FactoryError("factoryReplayMismatch");
-        if (!existing) await tx.query("COMMIT");
         return prior.audit;
       }
       const adapter = adapters.find(
@@ -349,14 +344,9 @@ export function createMonitorProbeRecorder(
       await tx.query("UPDATE factory_attempts SET output=output || $2::jsonb WHERE id=$1", [
         task.attemptId, JSON.stringify({ monitorProof: proof }),
       ]);
-      if (!existing) await tx.query("COMMIT");
       return audit;
-    } catch (error) {
-      if (!existing) await tx.query("ROLLBACK");
-      throw error;
-    } finally {
-      if (!existing) tx.release();
-    }
+    };
+    return existing ? run(existing) : withPoolTransaction(pool, run);
   };
 }
 
