@@ -1496,8 +1496,7 @@
   },
   "lib/factory/monitor-incidents.ts": {
     "fingerprints": {
-      "41b93d13589169bc958c838e": 1,
-      "687db979368157fabbcd0237": 1
+      "41b93d13589169bc958c838e": 1
     }
   },
   "lib/factory/monitor-issue-links.ts": {
@@ -1515,7 +1514,6 @@
   "lib/factory/monitor.ts": {
     "fingerprints": {
       "074622cf1c4b78042cd193ca": 1,
-      "1c18e4fe11e4377931b60d71": 1,
       "5ebe29542a1b626c894e19b5": 1,
       "8985f1f267018ec50f5a4391": 1,
       "fa45457cb807dcdcd776d578": 1
