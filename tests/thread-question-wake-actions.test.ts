@@ -13,7 +13,6 @@ import { desktopActionOutputSchemas } from '../lib/desktop-rpc/output-schemas'
 import { withDesktopSession } from '../lib/desktop-rpc/session'
 import { createBrowserRpc } from '../lib/browser-rpc/handler'
 import { FactoryError } from '../lib/factory/contract'
-import { threadQuestionView } from '../lib/issue-threads'
 
 // Exercise the normal server action, including its cookie/session/owner fence.
 // Only persistence and provider boundaries are replaced; no database or VM runs.
@@ -316,9 +315,9 @@ test('claimed children and a foreign thread do not read or expose wake recovery 
 test('the task list and open detail show the same failed wake for the same queued child', async () => {
   selectedRun = ORIGIN
   const [listed] = await actions.listIssueThreads(ISSUE)
-  assert.equal(threadQuestionView(listed).status, 'failed', 'the list must not say Running beside a blocked detail')
   const detail = await actions.getIssueThread(ISSUE, ORIGIN)
-  assert.deepEqual(threadQuestionView(listed), threadQuestionView(detail.thread))
+  assert.deepEqual(listed.questionWake, detail.thread.questionWake)
+  assert.equal(listed.latestRunId, detail.thread.latestRunId)
   assert.deepEqual(listed.questionWake, failure)
   assert.equal(listed.question, 'resuming')
   assert.equal(listed.latestRunId, CHILD)
@@ -331,7 +330,8 @@ test('the task list and open detail show the same failed wake for the same queue
 test('an owner list keeps a queued question running when the host has no failed wake', async () => {
   selectedRun = ORIGIN; wakeFailure = null
   const [listed] = await actions.listIssueThreads(ISSUE)
-  assert.equal(threadQuestionView(listed).status, 'running')
+  assert.equal(listed.question, 'resuming')
+  assert.equal(listed.continuation?.status, 'queued')
   assert.equal(listed.questionWake ?? null, null)
   assert.deepEqual(reads, [[pool, OWNER, CHILD]])
 })

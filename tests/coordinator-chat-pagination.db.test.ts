@@ -7,12 +7,12 @@ import { disposableDatabase } from './helpers/e2e-target.mjs'
 // Only a disposable loopback *_e2e database is admissible; required in CI.
 const required = process.env.REQUIRE_DB === '1'
 const enabled = disposableDatabase()
-if (required && !enabled) throw new Error('Mobile chat page test requires a loopback *_e2e database')
+if (required && !enabled) throw new Error('Coordinator chat page test requires a loopback *_e2e database')
 
 /** The bytes of a JSON response body, as /api/mobile/chat sends it. */
 const bodyBytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value))
 
-test('the app reads a chat a page at a time: 50 first, older pages by `through`, only what is new on a push (#1408)', { skip: !enabled, timeout: 120_000 }, async t => {
+test('the app reads a chat a page at a time: 50 first, older pages by `through`, only what is new on a push (#1408)', { skip: !enabled }, async t => {
   const { pool } = await import('../lib/db')
   const store = await import('../lib/coordinator/store')
   const owner = `mobile-pages-${randomUUID()}`, botId = randomUUID()
@@ -28,13 +28,13 @@ test('the app reads a chat a page at a time: 50 first, older pages by `through`,
     for (let position = 1; position <= 200; position++) await add(position)
     const before = await store.chatView(owner, 200, botId)
     const first = await store.chatUpdate(owner, botId)
-    assert.equal(first.items.length, store.CHAT_FIRST_PAGE)
+    assert.equal(first.items.length, 50)
     assert.ok(first.continuation && first.historyBefore, 'the first page says where to continue and that older messages exist')
 
     // Scrolling to the top: the page before, overlapping the first shown item as the app asks.
     const through = first.items[1]!.position - 1
-    const older = await store.chatView(owner, store.CHAT_FIRST_PAGE, botId, { through })
-    assert.equal(older.items.length, store.CHAT_FIRST_PAGE)
+    const older = await store.chatView(owner, 50, botId, { through })
+    assert.equal(older.items.length, 50)
     assert.equal(older.items.at(-1)!.position, through)
 
     // A push after one new message: the read continues from the first page's continuation.

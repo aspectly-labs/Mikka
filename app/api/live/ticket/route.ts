@@ -5,7 +5,6 @@ import { LIVE_ID } from '@mikka/protocol/live'
 import { liveGatewayConfig } from '@/lib/live/scope'
 import { workspaceLiveTicket } from '@/lib/enterprise/live-authority'
 import { desktopBearerHeaders } from '@/lib/desktop-rpc/handler'
-import { homeScopeProof } from '@/lib/live/home-scope-proof'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { runtimeEnv } from '@/lib/env/server'
 
@@ -29,9 +28,7 @@ async function ticket(request: Request) {
   const result = await workspaceLiveTicket(scope, session.session?.id ?? '', config)
   if (result.status === 'denied') return RouteResponse.json({ error: 'workspaceAccessDenied' }, { status: 403, headers })
   if (result.status === 'pending') return RouteResponse.json({ url: null, protocol: null, expiresAt: null }, { headers })
-  const issued = result.ticket
-  const homeScope = workspace.kind === 'personal' ? homeScopeProof(scope, issued.expiresAt, config.secret) : null
-  return RouteResponse.json({ ...issued, ...(homeScope ? { homeScope } : {}) }, { headers })
+  return RouteResponse.json(result.ticket, { headers })
 }
 
 export const GET = defineRoute<'public', 'none'>(

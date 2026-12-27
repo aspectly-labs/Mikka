@@ -53,7 +53,7 @@ test('scripted acceptance refuses all live inference, preserving model-selection
       ['https://api.deepseek.com/v1/chat/completions', 'POST', { model: 'deepseek-v4-pro' }],
       ['https://api.deepseek.com/anthropic/v1/messages', 'POST', { model: 'deepseek-v4-pro' }],
       ['https://ai-gateway.vercel.sh/v1/responses', 'POST', { model: 'deepseek/deepseek-v4-pro' }],
-      ['http://127.0.0.1:3000/mikka/api/mobile/model', 'PUT', { bot: null, id: 'apikey:fixture:deepseek-v4-pro' }],
+      ['http://127.0.0.1:3000/mikka/api/rpc', 'POST', { version: 1, action: 'execution-settings.chooseBotModel', args: [null, 'apikey:fixture:deepseek-v4-pro'] }],
     ]) await assert.rejects(() => fetch(url, { method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), /Flash-only test policy/)
     assert.deepEqual(seen, [], 'A rejected Pro request must never reach upstream fetch')
     await assert.rejects(() => fetch('https://api.deepseek.com/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'deepseek-flash' }) }), /unstubbed external request/)

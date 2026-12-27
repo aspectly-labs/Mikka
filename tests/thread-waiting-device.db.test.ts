@@ -57,7 +57,7 @@ test('thread waiting device uses the same private queue projection as visibleRun
     assert.equal(await waitFor(), undefined)
   })
   await t.test('a cloud run never waits on its sandbox device, and that device is not one of the machines', async () => {
-    const { mobileThreads } = await import('../lib/mobile-threads')
+    const { listDevices } = await import('../app/actions/agents')
     const sandboxDevice = randomUUID(), cloudRun = await seedRun(fixtures, { userId: owner, agentId, status: 'queued' })
     await fixtures.query(`INSERT INTO devices (id,"ownerId",name,kind,"nameLocked",enabled,"lastSeenAt") VALUES ($1,$2,'Thread computer','cloud',true,true,now()-interval '1 hour')`, [sandboxDevice, owner])
     await fixtures.query(`UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1`, [cloudRun, sandboxDevice])
@@ -65,10 +65,9 @@ test('thread waiting device uses the same private queue projection as visibleRun
     const row = (await listThreads()).find(thread => thread.id === cloudRun)
     assert.ok(row, 'the cloud run is listed')
     assert.equal(Object.hasOwn(row!, 'waitingFor'), false, 'no 「等待 … 上线」 for a cloud sandbox')
-    const mobile = await mobileThreads(owner)
-    assert.equal(mobile.devices.some(device => device.id === sandboxDevice), false, 'the sandbox is not listed as a machine')
-    assert.ok(mobile.devices.some(device => device.id === deviceId), 'the person\'s own machine still is')
-    assert.equal(mobile.threads.find(thread => thread.id === cloudRun)?.device?.kind, 'cloud')
+    const devices = await listDevices()
+    assert.equal(devices.some(device => device.id === sandboxDevice), false, 'the sandbox is not listed as a machine')
+    assert.ok(devices.some(device => device.id === deviceId), 'the person\'s own machine still is')
   })
   await t.test('another caller receives no thread or waiting metadata', async () => {
     await fixtures.query(`UPDATE agent_runs SET status='queued' WHERE id=$1`, [runId])

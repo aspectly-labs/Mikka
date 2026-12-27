@@ -7,7 +7,7 @@ module.exports = Object.freeze([
   '/api/conversations',
   '/api/conversations/[id]/read',
   '/api/approved-writes',
-  '/api/mobile/reactions',
+  '/api/mobile/chat/image',
   '/api/pending-actions',
   '/api/settings/preferences',
   '/api/settings/model-order',

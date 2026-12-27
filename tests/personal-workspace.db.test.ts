@@ -341,7 +341,6 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     const { defaultModelConfigured } = await import('../lib/default-model-config')
     const { defaultModelAvailable } = await import('../lib/default-model')
     const { ExecutionSettings } = await import('../lib/execution-settings')
-    const { HOSTED_CHOICE } = await import('../lib/bot-model-menu-view')
     const { seedBot } = await import('./support/workspace-admin-db')
     const owner = await seedUser(pool, 'community-chat'), other = await seedUser(pool, 'community-other')
     const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
@@ -386,7 +385,7 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [connection, JSON.stringify(quota(0.2, 120_000))])
     assert.equal(await coordinatorEnabled(owner, bot), true, 'a stale official allowance can queue its normal authoritative execution check')
     // 「Mikka 默认」 is gone (decision 2026-11-15-1900), and with no server model Mikka 额度 offers nothing here.
-    await assert.rejects(settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, HOSTED_CHOICE), { code: 'executionModelUnknown' })
+    await assert.rejects(settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, '00000000-0000-0000-0000-000000000000'), { code: 'executionModelUnknown' })
     await assert.rejects(settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, 'credits:deepseek/deepseek-v4.1-flash'), { code: 'executionModelUnknown' })
     assert.equal(await coordinatorEnabled(owner, bot), true, 'the chosen subscription stays chosen')
     await settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, binding)

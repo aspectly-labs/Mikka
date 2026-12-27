@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { workspaceLink, workspaceSectionLink } from './workspace-navigation'
+import { workspaceLink } from './workspace-navigation'
 
 const BOT = '3f0c9d2e-5b1a-4c7e-9f00-1a2b3c4d5e6f'
 const ISSUE = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d'
@@ -16,7 +16,7 @@ test('links built from nothing and explicit workspace section links', () => {
   assert.equal(workspaceLink({ bot: BOT }), `/?bot=${BOT}`)
   assert.equal(workspaceLink({ section: 'coordinator' }), '/')
   assert.equal(workspaceLink({ section: 'all-issues' }), '/?section=all-issues')
-  assert.equal(workspaceSectionLink('artifacts', WORKSPACE), `/?section=artifacts&workspace=${WORKSPACE}`)
+  assert.equal(workspaceLink({ section: 'artifacts' }, WORKSPACE), `/?section=artifacts&workspace=${WORKSPACE}`)
 })
 
 test('task, artifact and integration links retain the server target and query order', () => {

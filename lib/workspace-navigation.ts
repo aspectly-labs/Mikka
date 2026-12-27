@@ -24,6 +24,7 @@ export function workspaceLink(place: WorkspaceTarget, workspaceId?: string): str
   return params.size ? `/?${params}` : '/'
 }
 
-export function workspaceSectionLink(section: WorkspaceSection, workspaceId: string): string {
-  return workspaceLink({ section }, workspaceId)
+/** Base API path for a validated artifact ID or the router's parameter template. */
+export function artifactPath(artifactId: string): string {
+  return `/api/artifacts/${artifactId}`
 }
