@@ -93,16 +93,17 @@ Rules that hold everywhere:
   API key. Model-specific windows affect only the requested model.
 - Conversation compaction uses the same frozen model and credential as the
   turn.
-- This order serves bot chats. A thread uses the person's 优先使用的模型,
-  with task-difficulty routing when enabled (§4,
-  [1400](decisions/2026-11-02-1400-model-order-dispatch.md)). The bot itself
-  runs on Mikka's own AI SDK on Vercel; a thread goes through the daemon to
-  the entry's Agent (§3).
+- This order serves bot chats. A thread uses the person's **优先使用的模型**
+  (Preferred models). The bot itself runs on Mikka's own AI SDK on Vercel.
+  A thread goes through the daemon to the entry's Agent (§3).
 
-The current label is **优先使用的模型** (Preferred models). This is a
-priority list, not an authorization whitelist: an explicitly requested model
-may still use its authorized credential under decision 1400. The selected
-thread model and credential take precedence over the bot's chat preference.
+Before the person edits the list, each Agent takes the first eligible model
+in the subscription catalogue's order. If no subscription offers an eligible
+model, it takes the first eligible API key offer. Model names carry no priority.
+
+An explicit thread choice takes precedence over the bot's chat preference
+and still requires an authorized credential
+([1400](decisions/2026-11-02-1400-model-order-dispatch.md)).
 The chooser and dispatch use the same credential and machine availability.
 
 Settings keeps account credentials and the person's defaults in the current

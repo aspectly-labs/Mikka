@@ -270,15 +270,6 @@ export function planDispatch(input: {
   return { kind: 'none', reason: runnable.length ? 'noDevice' : 'unavailable', skipped }
 }
 
-/**
- * The only model word written in code (decision 2026-11-02-1400, Alex): how an
- * untouched list puts Claude Code's opus first. It matches reported model ids
- * and names; a model nothing reported is never added.
- */
-const DEFAULT_ORDER_PREFERENCE: readonly { harness: OrderHarness; words: readonly string[] }[] = [
-  { harness: 'claude_code', words: ['opus'] },
-]
-
 export interface OrderCandidate { harness: OrderHarness; model: string; name: string; source: CredentialSource }
 
 /** A catalogue may include historical releases. Only untouched defaults collapse
@@ -316,40 +307,17 @@ export function latestDefaultCandidates<T extends OrderCandidate>(candidates: re
 }
 
 /**
- * Single-Agent default selection for an untouched list (decision 2026-11-02-1400,
- * narrowed to one Agent per decision 2026-11-17-1800 / #4074):
- * - Claude Code: opus first (subscription before API key), else first reported model.
- * - Codex: first reported model (subscription before API key).
- * Never mixes another Agent's models into this Agent's default list.
- */
-function defaultOrderForAgent(all: readonly OrderCandidate[], harness: OrderHarness): OrderCandidate[] {
-  const candidates = all.filter(candidate => candidate.harness === harness)
-  const bySource = (items: readonly OrderCandidate[]) => [
-    ...items.filter(item => item.source.kind === 'subscription'),
-    ...items.filter(item => item.source.kind !== 'subscription'),
-  ]
-  const ordered = bySource(candidates)
-  for (const preference of DEFAULT_ORDER_PREFERENCE) {
-    if (preference.harness !== harness) continue
-    const match = ordered.find(candidate =>
-      preference.words.some(word => `${candidate.model} ${candidate.name}`.toLowerCase().includes(word)),
-    )
-    if (match) return [match]
-  }
-  return ordered[0] ? [ordered[0]] : []
-}
-
-/**
- * The untouched list: a default for each Agent, kept apart (decision 2026-11-05-0400,
- * decision 2026-11-17-1800). Each Agent has its own independent default; switching
- * `preferred` only decides which Agent owns multi-Agent API-key offers.
+ * Each Agent starts with its first eligible subscription offer, then its first
+ * key offer if no subscription is available. Preserve catalogue order within
+ * each source. The preferred Agent owns offers shared across Agents.
  */
 export function defaultOrderByAgent(all: readonly OrderCandidate[], preferred: OrderHarness = 'claude_code'): OrderCandidate[] {
-  const seen = new Set<string>()
   const scoped = onPreferredAgent(all, preferred)
-  return (['claude_code', 'codex'] as const)
-    .flatMap(harness => defaultOrderForAgent(scoped, harness))
-    .filter(candidate => { const key = entryKey(candidate); if (seen.has(key)) return false; seen.add(key); return true })
+  return (['claude_code', 'codex'] as const).flatMap(harness => {
+    const offers = scoped.filter(candidate => candidate.harness === harness)
+    const first = offers.find(candidate => candidate.source.kind === 'subscription') ?? offers[0]
+    return first ? [first] : []
+  })
 }
 
 /** The model and credential, whatever the Agent. */
