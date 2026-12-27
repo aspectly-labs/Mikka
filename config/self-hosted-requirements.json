@@ -3134,13 +3134,6 @@
     "test": "tests/model-api-keys.db.test.ts",
     "suite": "test:workspace-admin-db"
   },
-  "app/actions/onboarding.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The signed-in person reads and saves their own first-run step and setup-checklist dismissal in the installation PostgreSQL database.",
-    "test": "lib/onboarding.db.test.ts",
-    "suite": "test:onboarding-db"
-  },
   "app/api/model-gateway/anthropic/v1/messages/count_tokens/route.ts": {
     "mode": "operator-configured",
     "environment": [],
@@ -3284,17 +3277,10 @@
     "test": "lib/model-order-plan.test.ts",
     "suite": "test:execution-rules"
   },
-  "lib/onboarding-steps.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Pure first-run step order and stored-progress cleanup.",
-    "test": "lib/onboarding-steps.test.ts",
-    "suite": "test:onboarding"
-  },
   "lib/onboarding.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Reads and saves first-run progress and checklist dismissal in the installation database.",
+    "behavior": "Desktop bootstrap reads the completion marker. Only the signed-in person can set or reset it.",
     "test": "lib/onboarding.db.test.ts",
     "suite": "test:onboarding-db"
   },

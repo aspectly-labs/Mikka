@@ -36,11 +36,6 @@
       "dcd2f35b955962443d22770d": 1
     }
   },
-  "app/actions/onboarding.ts": {
-    "fingerprints": {
-      "f90187d68f4491d90df4b722": 1
-    }
-  },
   "app/actions/task-runs.ts": {
     "fingerprints": {
       "0bedaf0a9037ab3d0616a608": 1

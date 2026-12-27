@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 354,
+  "unfrozenCount": 349,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -293,12 +293,7 @@
     "model-order.getModelOrder",
     "model-order.refreshSubscriptionModels",
     "onboarding.completeOnboarding",
-    "onboarding.dismissSetupChecklist",
-    "onboarding.onboardingStart",
     "onboarding.resetOnboarding",
-    "onboarding.restoreSetupChecklist",
-    "onboarding.saveOnboardingStep",
-    "onboarding.setupChecklist",
     "passkeys.deletePasskey",
     "passkeys.renamePasskey",
     "personal-policy.updateCreditShare",
