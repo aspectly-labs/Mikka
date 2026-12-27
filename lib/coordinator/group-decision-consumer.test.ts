@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { hostedBillingScope } from '../abuse/context'
 import test, { mock } from 'node:test'
 import { createHash } from 'node:crypto'
 import { DECISION_MODEL } from './decision'
@@ -9,7 +10,7 @@ import { MockLanguageModelV3 } from 'ai/test'
 import { replayGroupDecision, summarizeGroupDecisionReplay } from './group-decision-replay'
 // Explicit server/billing fixtures; the REST payload remains synthetic.
 let billingScope = { workspaceId: 'fixture-workspace', ownerId: 'fixture-owner' }
-mock.module(new URL('../abuse/context.ts',import.meta.url).href,{namedExports:{hostedBillingScope:{getStore:()=>billingScope}}})
+mock.method(hostedBillingScope, 'getStore', () => billingScope)
 mock.module(new URL('../abuse/runtime.ts',import.meta.url).href,{namedExports:{canUseMikkaPaid:async()=>{},hostedUsage:{reserve:async()=>{},settle:async()=>{}}}})
 mock.module(new URL('../abuse/alerts.ts',import.meta.url).href,{namedExports:{checkAbuseAlerts:async()=>{}}})
 mock.module(new URL('../credit-shares.ts',import.meta.url).href,{namedExports:{withSharedCredits:async(workspaceId:string,attempt:(payer:string)=>unknown)=>attempt(workspaceId)}})

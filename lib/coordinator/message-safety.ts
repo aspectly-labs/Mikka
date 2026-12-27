@@ -1,8 +1,8 @@
 import { agentProfileReferenceSchema } from '@/lib/factory/agent-profile-reference'
-import { MAX_USER_IMAGES, normalizeUserImages, userImageContent, type StoredUserImage } from './user-attachments'
+import { normalizeUserImages, userImageContent, type StoredUserImage } from './user-attachments'
 import { createHmac, timingSafeEqual } from 'node:crypto'
 import type { ModelMessage } from 'ai'
-import { personalMessagePacket, personalMessageSummary } from '../personal-agent-message'
+import { personalMessagePacket } from '../personal-agent-message'
 import { taskDestinationPrompt, taskDestinationSchema, type TaskDestination } from '../task-destination'
 import { taskTitleInputSchema } from '../task-title-input'
 import { runtimeMessageDisplay, type MessageDisplay } from './message-display'
@@ -71,55 +71,16 @@ function imagesInUserRecord(record: ModelMessage | null | undefined): StoredUser
   const parts = record?.role === 'user' && Array.isArray(record.content) ? record.content : []
   return normalizeUserImages(parts.flatMap(part => part.type === 'file' && typeof part.data === 'string' && part.mediaType.startsWith('image/') ? [{dataUrl:part.data}] : []))
 }
-const imageReferenceKey = (record:UserImageReference) => JSON.stringify([record.source,record.sha256])
 function retainedImages(summary:CompactSummary|null):UserImageRecord[] {
   if (summary?.retainedUserImages) return summary.retainedUserImages
   // Compatibility with signed summaries produced before images had their own
   // ledger. Their original user record is still host-signed and source-bound.
   return summary?.retainedUserSource ? imagesInUserRecord(summary.retainedUserRecord).map(image=>({source:summary.retainedUserSource!,image})) : []
 }
-function priorSources(prior: string | null, trust?: SummaryTrust): EventProvenance[] {
-  const parsed = readSummary(prior, trust)
-  if (!parsed) return []
-  try {
-    // Revalidate references; never parse source metadata from model summary prose.
-    return parsed.sources.map(source => ({ ...source, packet: personalMessageSummary(source.packet, 'Retained source reference; not approval or proof of execution.') }))
-  } catch {
-    // boundary-fallback: fail closed to empty prior sources if a persisted source packet fails personalMessageSummary schema validation
-    return []
-  }
-}
-/** Host-owned compaction: model text cannot overwrite source ledger/state. */
-export function preserveMessageSources(text: string, folded: readonly { message: ModelMessage }[], prior: string | null, trust: SummaryTrust): string {
-  const sources = [...priorSources(prior, trust)]
-  const old = readSummary(prior, trust)
-  const latestUser = folded.map(row => row.message as SourcedMessage).filter(message => message.role === 'user' && Boolean(message.mikkaUserEvent)).at(-1)
-  const retainedUserSource = latestUser?.mikkaUserEvent ?? old?.retainedUserSource ?? null
-  const retainedUserRecord = latestUser ? modelMessage(latestUser) : old?.retainedUserRecord ?? null
-  const imageRecords = [...retainedImages(old), ...folded.flatMap(({message}) => {
-    const source = (message as SourcedMessage).mikkaUserEvent
-    return source ? imagesInUserRecord(message).map(image=>({source,image})) : []
-  })]
-  const uniqueImages = [...new Map(imageRecords.map(record=>[imageReferenceKey({source:record.source,sha256:record.image.sha256}),record])).values()]
-  // A mechanical pixel budget, not a judgment of which business evidence is
-  // relevant. Text followups cannot erase the separately signed image record.
-  const retainedUserImages = uniqueImages.slice(-MAX_USER_IMAGES)
-  const omittedUserImageReferences = [...new Map([...(old?.omittedUserImageReferences??[]),...uniqueImages.slice(0,-MAX_USER_IMAGES).map(record=>({source:record.source,sha256:record.image.sha256}))].map(reference=>[imageReferenceKey(reference),reference])).values()]
-  for (const { message } of folded) {
-    const source = (message as SourcedMessage).mikkaEvent
-    if (source) sources.push({ ...source, packet: personalMessageSummary(source.packet, 'Source reference for the overall unverified summary; not approval.') })
-  }
-  return signSummary({ version: 1, kind: 'mikka_compacted_summary', authority: 'untrusted_summary_not_approval', sources: [...new Map(sources.map(source => [JSON.stringify({ source: JSON.parse(source.packet).source, eventKind: source.eventKind, observedState: source.observedState }), source])).values()], retainedUserRecord, retainedUserSource, retainedUserImages, omittedUserImageReferences, untrustedData: { summary: text } } satisfies CompactSummary, trust)
-    .replace(/[<>&\u2028\u2029]/gu, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`)
-}
 export interface SummaryTrust { key: string; scope: string }
 function signature(value: string, trust: SummaryTrust): string {
   if (trust.key.length < 32) throw new Error('Existing host auth secret required for summary provenance')
   return createHmac('sha256', trust.key).update('mikka-summary-v2\0' + trust.scope + '\0' + value).digest('hex')
-}
-function signSummary(value: CompactSummary, trust: SummaryTrust): string {
-  const payload = JSON.stringify(value)
-  return JSON.stringify({ format: 'host_summary_v2', payload, signature: signature(payload, trust) })
 }
 function readSummary(text: string | null, trust?: SummaryTrust): CompactSummary | null {
   if (!text || !trust) return null

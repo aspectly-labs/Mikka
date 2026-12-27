@@ -19,9 +19,10 @@ async function seed(page: Page) {
   const { rows: [member] } = await db().query<{ workspaceId: string }>(`SELECT m."workspaceId" FROM mikka_workspace_members m JOIN mikka_workspaces w ON w.id = m."workspaceId"
     WHERE m."userId" = $1 AND m.status = 'active' AND w.kind = 'team' LIMIT 1`, [session.userId])
   const connection = randomUUID()
-  await db().query(`INSERT INTO byos_connections (id, "ownerId", "workspaceId", provider, state, epoch, "secretName", "secretDigest", "providerSubject")
-    VALUES ($1, $2, $3, 'claude', 'connected', 1, $4, $5, 'e2e-subject')`, [connection, session.userId, member.workspaceId, `e2e-fixture-${connection}`, 'a'.repeat(64)])
-  for (const model of ['e2e-opus-reported', 'e2e-sonnet-reported']) await db().query(`INSERT INTO byos_bindings (id, "ownerId", "workspaceId", "consumerId", "connectionId", "connectionRevision", route, "modelId")
+  const models = ['e2e-opus-reported', 'e2e-sonnet-reported']
+  await db().query(`INSERT INTO byos_connections (id, "ownerId", "workspaceId", provider, state, epoch, "secretName", "secretDigest", "providerSubject", "modelCatalog")
+    VALUES ($1, $2, $3, 'claude', 'connected', 1, $4, $5, 'e2e-subject', $6)`, [connection, session.userId, member.workspaceId, `e2e-fixture-${connection}`, 'a'.repeat(64), JSON.stringify({ revision: '1', models })])
+  for (const model of models) await db().query(`INSERT INTO byos_bindings (id, "ownerId", "workspaceId", "consumerId", "connectionId", "connectionRevision", route, "modelId")
     VALUES ($1, $2, $3, 'e2e-catalogue', $4, 1, 'claude_cpa', $5)`, [randomUUID(), session.userId, member.workspaceId, connection, model])
   // A computer that takes part, Claude Code installed and no models reported (as in production 2026-11-02), its Mikka
   // too old to take a subscription run (no subscriptionBroker) until `brokerReady` below.
@@ -53,7 +54,7 @@ test('模型与订阅：默认顺序来自已有订阅，添加、键盘与菜�
   await page.reload()
 
   const list = page.getByRole('list', { name: '优先使用的模型' })
-  // Untouched: Claude Code's opus from the connected account. The only computer cannot take a subscription run: the row names it and why.
+  // Untouched lists start with the first model the account reported. The only computer cannot take a subscription run: the row names it and why.
   await expect(list.getByRole('listitem')).toHaveCount(1)
   const opus = list.getByRole('listitem').filter({ hasText: 'e2e-opus-reported' })
   await expect(opus).toContainText('Claude 订阅 · 只能用 Claude Code')

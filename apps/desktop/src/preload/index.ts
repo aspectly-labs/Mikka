@@ -3,7 +3,10 @@
 
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
-import type { MikkaBridge, SshInstallState, BundledBridge, BundledLiveEvent, BundledViewerEvent } from '@mikka/protocol/bridge'
+import type {
+  MikkaBridge, DesktopMenuCommand, DesktopNotificationAccess, SshInstallState,
+  BundledBridge, BundledLiveEvent, BundledViewerEvent,
+} from '@mikka/protocol/bridge'
 import { IPC, BUNDLED_IPC } from '@mikka/protocol/ipc'
 import { windowKindFromArgv, trayBridge } from '../window-kind'
 
@@ -33,9 +36,9 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
   else window.addEventListener('DOMContentLoaded', markPlatform, { once: true })
 
   // The first command can arrive between navigation and React mounting its listener.
-  const menuListeners = new Set<(command: unknown) => void>()
-  let pendingMenuCommand: unknown
-  ipcRenderer.on(IPC.appMenuCommand, (_event: IpcRendererEvent, command: unknown) => {
+  const menuListeners = new Set<(command: DesktopMenuCommand) => void>()
+  let pendingMenuCommand: DesktopMenuCommand | undefined
+  ipcRenderer.on(IPC.appMenuCommand, (_event: IpcRendererEvent, command: DesktopMenuCommand) => {
     if (!menuListeners.size) pendingMenuCommand = command
     else for (const listener of menuListeners) listener(command)
   })
@@ -66,7 +69,7 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       installUpdate: () => ipcRenderer.invoke(IPC.appInstallUpdate),
       requireUpdate: () => ipcRenderer.invoke(IPC.appRequireUpdate),
       // Native menu commands (⌘W, ⌘T, ⌘1–9 …), sent by main to this window; the page validates each one.
-      onMenuCommand: (listener: (command: unknown) => void) => {
+      onMenuCommand: listener => {
         menuListeners.add(listener)
         if (pendingMenuCommand !== undefined) {
           const command = pendingMenuCommand
@@ -82,8 +85,8 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       onClick: onNotificationClick,
       consumePendingClick: () => ipcRenderer.invoke(IPC.notificationsConsumePendingClick),
       access: () => ipcRenderer.invoke(IPC.notificationsAccess),
-      onAccessChange: (listener: (access: unknown) => void) => {
-        const handler = (_event: IpcRendererEvent, access: unknown) => listener(access)
+      onAccessChange: listener => {
+        const handler = (_event: IpcRendererEvent, access: DesktopNotificationAccess) => listener(access)
         ipcRenderer.on(IPC.notificationsAccessChanged, handler)
         return () => { ipcRenderer.removeListener(IPC.notificationsAccessChanged, handler) }
       },
@@ -120,7 +123,7 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       write: (patch: unknown) => ipcRenderer.invoke(IPC.appSettingsWrite, patch),
     },
     tray: trayBridge(windowKindFromArgv(process.argv), state => ipcRenderer.invoke(IPC.trayUpdate, state)),
-  }
+  } satisfies MikkaBridge
   const bundledBridge: BundledBridge = {
     session: () => ipcRenderer.invoke(BUNDLED_IPC.session),
     signIn: input => ipcRenderer.invoke(BUNDLED_IPC.signIn, input),
@@ -167,5 +170,5 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       },
     },
   }
-  contextBridge.exposeInMainWorld('mikka', { ...bridge, ...(bundled ? { bundled: bundledBridge } : {}) } as unknown as MikkaBridge)
+  contextBridge.exposeInMainWorld('mikka', { ...bridge, ...(bundled ? { bundled: bundledBridge } : {}) })
 }

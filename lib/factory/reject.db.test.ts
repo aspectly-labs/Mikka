@@ -5,7 +5,6 @@ import { factory194Fixture } from "../../tests/helpers/factory194";
 import { factory194Target } from "../../tests/helpers/factory194-target";
 import { FactoryError } from "./approval-contract";
 import { handleFactoryApproval } from "./approval-http";
-import { orchestratorSettings } from "@mikka/protocol/orchestrator";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const ci = process.env.CI === "true" && process.env.GITHUB_ACTIONS === "true";
@@ -131,8 +130,8 @@ test("human reject sends the candidate back to execute", { skip: !db, timeout: 1
     await t.test("reject uses the check-recovery repair cap; past it the task ends failed", async () => {
       const x = await f.prepare();
       const binding = x.approval.binding;
-      const max = orchestratorSettings({}).maxFixAttempts;
-      for (let i = 0; i <= max; i++)
+      // The fixture already includes the initial execution.
+      for (let i = 0; i < 3; i++)
         await pool.query(`INSERT INTO factory_attempts (id,"taskId","candidateId",stage,position,status,evidence,output) VALUES ($1,$2,NULL,'execute',$3,'failed','[]','{}')`, [randomUUID(), binding.taskId, 100 + i]);
       const out = await service.reject(actor, { binding, eventId: randomUUID(), candidateId: binding.candidateId! });
       assert.equal((out as { repairBudgetExhausted?: boolean }).repairBudgetExhausted, true);

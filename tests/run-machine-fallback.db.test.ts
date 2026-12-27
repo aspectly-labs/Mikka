@@ -194,7 +194,7 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     const lease = new Date(now.getTime() + 90_000)
     const result = await factoryResourceWorkspace(pool)(who.id, current.id, () =>
       claimLocalRun(pool, child.id, deviceB, lease, undefined, async tx => {
-        await guardFactoryClaim(tx, who.id, deviceB, child.id, lease.toISOString())
+        await guardFactoryClaim(tx, who.id, deviceB, child.id)
       }))
     assert.equal(result, 'claimed')
     await reclaim()

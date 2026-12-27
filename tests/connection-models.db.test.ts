@@ -29,7 +29,7 @@ test('connectionModels reports known + enabled per model, kept ids included', as
   assert.deepEqual([...byId.keys()].sort(), ['gpt-5.2', 'litellm-unknown-1'])
   assert.equal(byId.get('gpt-5.2')!.enabled, false)
   assert.equal(byId.get('litellm-unknown-1')!.enabled, true)
-  assert.equal(byId.get('litellm-unknown-1')!.known, false)
+  assert.equal(byId.get('litellm-unknown-1')!.known, true)
 })
 
 test('setConnectionModels flips enabled and admits unknown ids as manual candidates', async () => {

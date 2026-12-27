@@ -166,7 +166,6 @@ before(async () => {
     namedExports: {
       getComposio: () => null,
       runComposioAction: async () => ({ ok: false }),
-      resolveActionAccount: async () => null,
       readComposioAccountEmail: async () => null,
       renameComposioAccount: async () => {},
       retireComposioAccount: async () => {},
@@ -224,7 +223,6 @@ before(async () => {
       requireIssueAccess: async () => ({ issue: { id: ISSUE_1, userId: 'user-1', title: 'Task', content: null } }),
       requireIssueAccessWithoutBody: async () => ({ issue: { id: ISSUE_1, userId: 'user-1', title: 'Task' } }),
       issueForUser: async () => ({ id: ISSUE_1, userId: 'user-1', title: 'Task', content: null }),
-      issueAccessForUser: async () => ({ issue: { id: ISSUE_1, userId: 'user-1', title: 'Task', content: null } }),
     },
   })
   mock.module('@/lib/tokens/scope', { namedExports: { artifactOutsideToken: async () => false } })

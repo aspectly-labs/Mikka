@@ -9,7 +9,7 @@ import { verifiedMachineQuota, type TaskMachineActor } from './sponsored-task'
 import { admittedTaskCompute, allocatedTaskProvider, previousTaskComputeSource } from './task-compute-provider'
 import { portableTaskArchiveEnabled, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
 import { settleCloudflareCompute } from './cloudflare-compute-billing'
-import { DEFAULT_MACHINE_SIZE, isMachineSize, machineSkuListPrice, MACHINE_GRACE_MS, MACHINE_RENEW_BEFORE_MS, provisionableMachineSize, type MachineSize } from './machine-pricing'
+import { machineSkuListPrice, MACHINE_GRACE_MS, MACHINE_RENEW_BEFORE_MS, provisionableMachineSize, type MachineSize } from './machine-pricing'
 import { isTerminalRunStatus, isTimestampLive, parseSponsoredLifecycleState, timestampMs, type InstantValue, type SponsoredLifecycleState, type ThreadMachineLifecycleMetadata } from './machine-types'
 
 export const sponsoredUnavailable = () => new ComputerError(409, 'Cloudflare task machine unavailable')
@@ -49,21 +49,15 @@ export async function resolveSponsoredComputeAndArchive(
   run: { issueId: string; repoPath: string; retryOf: string | null; questionContinuation: unknown; threadRelation: string | null; agentDefinition: any },
 ): Promise<{
   size: MachineSize
-  provision: ReturnType<typeof provisionableMachineSize>
-  metered: boolean
   portableSource?: { scope: TaskWorkspaceArchiveScope; runId: string; required: boolean }
 }> {
   const compute = admittedTaskCompute(run.agentDefinition)
-  if (!compute || compute.provider !== 'cloudflare') throw unavailable()
-  const frozenSize = compute.sku?.provider === 'cloudflare' ? compute.sku.size : run.agentDefinition.taskMachine.size
-  // The quota gate (#3080): an over-limit request is billed and started at the
-  // largest default-quota size, with the request and reason kept in the record.
-  const provision = provisionableMachineSize(isMachineSize(frozenSize) ? frozenSize : DEFAULT_MACHINE_SIZE, verifiedMachineQuota())
-  if (compute.sku && (provision.adjusted || !machineSkuListPrice(compute.sku)))
+  if (compute?.sku?.provider !== 'cloudflare') throw unavailable()
+  const { size } = compute.sku
+  if (provisionableMachineSize(size, verifiedMachineQuota()).adjusted || !machineSkuListPrice(compute.sku))
     throw new ComputerError(503, 'Cloudflare task machine size is unavailable')
-  const size: MachineSize = provision.size
   const scope = { ownerId: actor.userId, workspaceId: actor.workspaceId, issueId: run.issueId, repositoryKey: run.repoPath }
-  const source = compute.sku && !run.retryOf && !run.questionContinuation
+  const source = !run.retryOf && !run.questionContinuation
     ? await previousTaskComputeSource(tx, { ...scope, runId }) : null
   const needsSource = source && (allocatedTaskProvider(source) !== 'cloudflare' || (source.size !== null && source.size !== size) || source.capture === 'ready')
   if (needsSource && (source.capture !== 'ready' || !portableTaskArchiveEnabled()))
@@ -71,7 +65,7 @@ export async function resolveSponsoredComputeAndArchive(
   // A new conversation Fork may use its selected attempt's archive, but
   // it does not require historical files once that archive was superseded.
   const portableSource = needsSource ? { scope, runId: source.runId, required: run.threadRelation !== 'fork' } : undefined
-  return { size, provision, metered: Boolean(compute.sku), portableSource }
+  return { size, portableSource }
 }
 
 // A stdout frame is only a readiness notification. The final transaction

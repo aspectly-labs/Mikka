@@ -16,7 +16,7 @@ const configSchema = z
     candidateEnvironment: z.string().min(1).max(4000),
   })
   .strict();
-export type LocalPublicationConfig = z.infer<typeof configSchema>;
+type LocalPublicationConfig = z.infer<typeof configSchema>;
 const payloadSchema = z
   .object({ idempotencyKey: z.uuid(), candidate: candidateSchema })
   .strict();

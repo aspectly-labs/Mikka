@@ -347,33 +347,3 @@ export async function recordDecision(userId: string, input: AttentionDecision, n
   if ('ok' in result) await releaseAttention(userId, now, call)
   return result
 }
-
-/**
- * After a turn: a matter it was handed but did not decide on is settled. A
- * visible reply to a turn that held only handoffs told the person, so it
- * counts as notify. Otherwise the Decisions API decides quiet or snooze (and
- * until when); no answer snoozes it to be asked again.
- */
-export async function settleTurn(userId: string, matterIds: readonly string[], toldPerson: boolean, now = new Date(), call: AttentionDecide = decisionsCall): Promise<void> {
-  if (!matterIds.length) return
-  const open = await db.select().from(attentionMatters).where(and(eq(attentionMatters.userId, userId), inArray(attentionMatters.id, [...matterIds]), eq(attentionMatters.state, 'handed')))
-  if (!open.length) return
-  const settled = toldPerson ? [] : await settlements(userId, open, now, call)
-  await db.transaction(async tx => {
-    await lock(tx, userId)
-    if (toldPerson) {
-      const openById = new Map(open.map(matter => [matter.id, matter]))
-      const rows = await tx.update(attentionMatters)
-        .set({ state: 'notified', reason: 'told without recording', personAsked: false, updatedAt: now })
-        .where(and(eq(attentionMatters.userId, userId), inArray(attentionMatters.id, open.map(matter => matter.id)), eq(attentionMatters.state, 'handed')))
-        .returning({ id: attentionMatters.id })
-      if (rows.length) {
-        await tx.insert(attentionLog).values(rows.map(row => {
-          const matter = openById.get(row.id)!
-          return { id: randomUUID(), userId: matter.userId, matterId: matter.id, action: 'notify' as const, spends: !matter.personAsked, reason: 'told without recording', runAt: null }
-        }))
-      }
-    } else await applySettlements(tx, settled, now)
-  })
-  await releaseAttention(userId, now, call)
-}

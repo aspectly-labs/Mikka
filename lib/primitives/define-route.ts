@@ -67,7 +67,7 @@ type RouteErrorOptions = {
   headers?: HeadersInit
 }
 
-export type RouteHandlerParams = Record<string, string | string[] | undefined>
+type RouteHandlerParams = Record<string, string | string[] | undefined>
 type RouteAuthFailureReason = 'unauthenticated' | 'patNotAllowed' | 'humanSessionRequired'
 type RouteHandlerContext<P extends RouteHandlerParams = RouteHandlerParams> = {
   params: Promise<P>

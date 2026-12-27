@@ -10,6 +10,3 @@ export const appOrigin = resolveAppOrigin(runtimeEnv())
 
 /** The MCP server's URL. Clients name it as the OAuth `resource` (RFC 8707). */
 export const mcpResourceURL = appOrigin ? `${appOrigin}${withBasePath('/api/mcp')}` : undefined
-
-/** The OAuth issuer: better-auth's base URL plus its base path. */
-export const authIssuerURL = appOrigin ? `${appOrigin}${withBasePath('/api/auth')}` : undefined
