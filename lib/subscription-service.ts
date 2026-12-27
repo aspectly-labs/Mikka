@@ -1,5 +1,4 @@
-import { captureRunFailure, type RunFailureContext } from '@mikka/protocol/run-failure'
-import { WorkflowRunFailureError } from './workflow-run-failure'
+import { wrapLanguageModel } from 'ai'
 import { APP_BUILD } from './app-build'
 import { createSubscriptionChatModel, createSubscriptionSearchModel } from './model-gateway/litellm-client'
 import { nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './model-gateway/provider-config'
@@ -12,10 +11,10 @@ import { WorkerRefusal, type SubscriptionWorkerClient, type WorkerMetadata } fro
 import { readSubscriptionQuota } from '@mikka/protocol/quota-decode'
 import { SubscriptionRepository } from './subscription-repository'
 import { runMayUseCredentialSql } from './personal-policy'
-import { resolveSubscriptionModel } from './subscription-model'
+import { subscriptionStream } from './subscription-model'
 import { nativeBrokerContextSchema, type NativeBrokerRequest } from '@mikka/protocol/subscription'
 import { accountLabel, failedUsage, parseSubscriptionUsage, type SubscriptionUsage, type WorkerUsage } from './subscription-usage'
-import { BACKEND_FAILURES, GENERATION_FAILURES, PRIVATE_FAILURES, generationFailureDetails } from './subscription-generation-diagnostics'
+import { knownSubscriptionFailure, generationFailureDetails } from './subscription-generation-diagnostics'
 import { stepIdentity } from './model-call-timing'
 import { CLEANUP_DUE_SQL, expireSubscriptionAcquisitions } from './subscription-acquire-expiry'
 import { ownerSettingsChanged } from './live/lists'
@@ -27,8 +26,6 @@ import { daybreakTierFromProgram } from './model-capabilities'
 // Matches modelRequestMaxBytes in the Go worker. The conversation's 100k
 // compaction estimate excludes the system prompt and tool schemas.
 const MODEL_REQUEST_MAX_BYTES = SUBSCRIPTION_CHAT_MAX_BYTES
-// Used only to preserve the public refusal of inputs still over budget.
-const LEGACY_HOST_CODE_UNIT_LIMIT = 262144
 // Allowlisted upstream OpenAI ChatGPT/Codex quota tier strings (`plan_type`),
 // distinct from Mikka workspace entitlement plans.
 const UPSTREAM_CODEX_QUOTA_TIERS: ReadonlySet<string> = new Set(['plus', 'pro', 'free', 'team', 'business', 'enterprise', 'go'])
@@ -46,15 +43,6 @@ export interface SubscriptionCapabilities {
 }
 
 export type SubscriptionChatTransport = (use: SubscriptionUse, modelId: string, payload: string, signal?: AbortSignal) => Promise<Response>
-
-function subscriptionWireError(error: unknown) {
-  if (!error || typeof error !== 'object' || !('type' in error) || error.type !== 'mikka_subscription_failure') {
-    return error
-  }
-  if (!('code' in error) || typeof error.code !== 'string') return error
-  const known = GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code)
-  return known ? new WorkerRefusal(error.code) : error
-}
 
 export class SubscriptionService {
   private readonly modelRequestPolicy?: SubscriptionModelRequestPolicy
@@ -116,100 +104,65 @@ export class SubscriptionService {
       await this.admitModel({ workspaceId: binding.workspaceId, ownerId: use.ownerId, runId: use.runId }, binding.modelId, binding.route, callSignal, false)
     }
     await admit()
-    return resolveSubscriptionModel(use, binding.modelId, {
-      access: () => this.access(use, signal),
-      model: async (modelId, { connection }) => {
-        const model = createSubscriptionChatModel(modelId, async init => {
-          if (typeof init?.body !== 'string') {
-            await logRequestFailure('body_invalid', null)
-            throw new SubscriptionRefusal('backend_unavailable', { detail: 'request_body_not_string' })
-          }
-          const bytes = Buffer.byteLength(init.body, 'utf8')
-          if (bytes > MODEL_REQUEST_MAX_BYTES) {
-            await logRequestFailure('payload_too_large', bytes)
-            // Keep the old public mapping; the UTF-16 threshold is not the
-            // new transport budget and does not decide whether to admit it.
-            throw init.body.length > LEGACY_HOST_CODE_UNIT_LIMIT
-              ? new SubscriptionRefusal('backend_unavailable', { detail: 'payload_over_transport_limit' })
-              : new Error('subscription_generation_failed (payload_over_legacy_limit)')
-          }
-          const payload = JSON.parse(init.body)
-          if (payload.model !== binding.modelId || payload.stream !== true) throw new SubscriptionRefusal('binding_mismatch', { detail: 'stream_request_mismatch' })
-          const codexTierIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexServiceTier : undefined
-          const codexCyberIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexCyberAccessProgram : undefined
-          const claudeFastIntent = binding.route === 'claude_cpa' && this.modelRequestPolicy?.claudeSpeed === 'fast'
-          const authorized = await this.check(use, signal, undefined, Boolean(codexTierIntent || claudeFastIntent || codexCyberIntent))
-          await admit(init.signal ?? signal ?? undefined)
-          // Provider options are not an opt-in to a paid service tier or access program. Only
-          // the internal server policy and this fresh epoch's catalogue can request them.
-          delete payload.access_programs
-          if (binding.route === 'codex_cpa') {
-            delete payload.service_tier
-            Object.assign(payload, approvedSubscriptionPolicyFields(this.modelRequestPolicy, 'openai', authorized))
-            if (codexTierIntent) {
-              const capability = codexTierIntent === 'ultrafast' ? (authorized.codexUltrafastSupport ?? 'unknown') : (authorized.codexPrioritySupport ?? 'unknown')
-              await writeSubscriptionLog('info', identity => ({ msg: 'subscription_service_tier_policy', intent: codexTierIntent, capability, requested: payload.service_tier === 'priority' || payload.service_tier === 'ultrafast' ? payload.service_tier : 'omitted', ...identity }))
-            }
-          } else if (binding.route === 'claude_cpa') {
-            delete payload.speed
-            Object.assign(payload, approvedSubscriptionPolicyFields(this.modelRequestPolicy, 'anthropic', authorized))
-          }
-          const prepared = JSON.stringify(payload)
-          if (Buffer.byteLength(prepared, 'utf8') > MODEL_REQUEST_MAX_BYTES)
-            throw new SubscriptionRefusal('backend_unavailable', { detail: 'payload_over_transport_limit' })
-          const callSignal = init.signal ?? signal ?? undefined
-          if (this.chatTransport) return this.chatTransport(use, modelId, prepared, callSignal)
-          const { streamSubscriptionChat } = await import('./subscription-chat-bridge')
-          return streamSubscriptionChat(use, modelId, callSignal, () => this.openLiteLLMChat(use, modelId, payload, callSignal))
-        })
-        const doStream = model.doStream.bind(model)
-        model.doStream = async options => {
-          const failureContext: RunFailureContext = { credential: 'subscription', provider: connection.provider === 'openai' ? 'codex' : 'claude_code', appVersion: APP_BUILD, requestBodyValues: { prompt: options.prompt, tools: options.tools, providerOptions: options.providerOptions, headers: options.headers } }
-          try {
-            const search = nativeWebSearchBackendForTools(options.tools)
-            const result = search ? await this.nativeSearchModel(use, modelId, search, options.abortSignal ?? signal).doStream(options)
-              : await doStream(options)
-            const reader = result.stream.getReader()
-            let closed = false
-            const stream: typeof result.stream = new ReadableStream({
-              async pull(controller) {
-                try {
-                  const { value, done } = await reader.read()
-                  if (closed) return
-                  if (done) { closed = true; reader.releaseLock(); controller.close(); return }
-                  if (value.type === 'error') {
-                    const error = subscriptionWireError(value.error)
-                    const cancelled = requestedCancellation(error, options.abortSignal, signal)
-                    if (cancelled) {
-                      closed = true; controller.error(cancelled)
-                      try { await reader.cancel(cancelled) } finally { reader.releaseLock() }
-                      return
-                    }
-                    await logGenerationFailure('stream_part', error)
-                    controller.enqueue({ type: 'error', error: subscriptionGenerationError(error, failureContext) })
-                  } else {
-                    controller.enqueue(value)
-                  }
-                } catch (error) {
-                  if (closed) return
-                  const cancelled = requestedCancellation(error, options.abortSignal, signal)
-                  if (cancelled) { closed = true; reader.releaseLock(); controller.error(cancelled); return }
-                  await logGenerationFailure('stream', error)
-                  closed = true; reader.releaseLock()
-                  controller.enqueue({ type: 'error', error: subscriptionGenerationError(error, failureContext) }); controller.close()
-                }
-              },
-              async cancel(reason) { closed = true; await reader.cancel(reason); reader.releaseLock() }
-            })
-            return { ...result, stream }
-          } catch (error) {
-            const cancelled = requestedCancellation(error, options.abortSignal, signal)
-            if (cancelled) throw cancelled
-            await logGenerationFailure('start', error); throw subscriptionGenerationError(error, failureContext)
-          }
-        }
-        return model
+    const check = async () => authorizeSubscriptionUse({ ...use, execution: 'model' }, await this.access(use, signal))
+    const { connection } = await check()
+    const modelId = binding.modelId
+    const model = createSubscriptionChatModel(modelId, async init => {
+      if (typeof init?.body !== 'string') {
+        await logRequestFailure('body_invalid', null)
+        throw new SubscriptionRefusal('backend_unavailable', { detail: 'request_body_not_string' })
       }
+      const bytes = Buffer.byteLength(init.body, 'utf8')
+      if (bytes > MODEL_REQUEST_MAX_BYTES) {
+        await logRequestFailure('payload_too_large', bytes)
+        throw new SubscriptionRefusal('backend_unavailable', { detail: 'payload_over_transport_limit' })
+      }
+      const payload = JSON.parse(init.body)
+      if (payload.model !== binding.modelId || payload.stream !== true) throw new SubscriptionRefusal('binding_mismatch', { detail: 'stream_request_mismatch' })
+      const codexTierIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexServiceTier : undefined
+      const codexCyberIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexCyberAccessProgram : undefined
+      const claudeFastIntent = binding.route === 'claude_cpa' && this.modelRequestPolicy?.claudeSpeed === 'fast'
+      const authorized = await this.check(use, signal, undefined, Boolean(codexTierIntent || claudeFastIntent || codexCyberIntent))
+      const callSignal = init.signal ?? signal
+      await admit(callSignal)
+      // Only server policy and this fresh catalogue authorize a paid tier or access program.
+      delete payload.access_programs
+      if (binding.route === 'codex_cpa') {
+        delete payload.service_tier
+        Object.assign(payload, approvedSubscriptionPolicyFields(this.modelRequestPolicy, 'openai', authorized))
+        if (codexTierIntent) {
+          const capability = codexTierIntent === 'ultrafast' ? (authorized.codexUltrafastSupport ?? 'unknown') : (authorized.codexPrioritySupport ?? 'unknown')
+          await writeSubscriptionLog('info', identity => ({ msg: 'subscription_service_tier_policy', intent: codexTierIntent, capability, requested: payload.service_tier === 'priority' || payload.service_tier === 'ultrafast' ? payload.service_tier : 'omitted', ...identity }))
+        }
+      } else if (binding.route === 'claude_cpa') {
+        delete payload.speed
+        Object.assign(payload, approvedSubscriptionPolicyFields(this.modelRequestPolicy, 'anthropic', authorized))
+      }
+      const prepared = JSON.stringify(payload)
+      if (Buffer.byteLength(prepared, 'utf8') > MODEL_REQUEST_MAX_BYTES)
+        throw new SubscriptionRefusal('backend_unavailable', { detail: 'prepared_payload_over_transport_limit' })
+      if (this.chatTransport) return this.chatTransport(use, modelId, prepared, callSignal)
+      const { streamSubscriptionChat } = await import('./subscription-chat-bridge')
+      return streamSubscriptionChat(use, modelId, callSignal, () => this.openLiteLLMChat(use, modelId, payload, callSignal))
+    })
+    return wrapLanguageModel({
+      model,
+      middleware: {
+        specificationVersion: 'v4',
+        // Each SDK step rechecks the binding, including repeated tool calls.
+        async transformParams({ params }) { await check(); return params },
+        wrapStream: async ({ doStream, params }) => {
+          const { prompt, tools, providerOptions, headers, abortSignal } = params
+          return subscriptionStream(() => {
+            const search = nativeWebSearchBackendForTools(tools)
+            return search ? this.nativeSearchModel(use, modelId, search, abortSignal ?? signal).doStream(params) : doStream()
+          }, {
+            credential: 'subscription', appVersion: APP_BUILD,
+            provider: connection.provider === 'openai' ? 'codex' : 'claude_code',
+            requestBodyValues: { prompt, tools, providerOptions, headers },
+          }, logGenerationFailure, abortSignal, signal)
+        },
+      },
     })
   }
 
@@ -236,7 +189,7 @@ export class SubscriptionService {
     return createSubscriptionSearchModel(modelId, protocol, async init => {
       const callSignal = init?.signal ?? signal
       if (typeof init?.body !== 'string' || Buffer.byteLength(init.body, 'utf8') > MODEL_REQUEST_MAX_BYTES)
-        throw new SubscriptionRefusal('backend_unavailable', { detail: 'payload_over_transport_limit' })
+        throw new SubscriptionRefusal('backend_unavailable', { detail: 'search_payload_invalid' })
       const payload = JSON.parse(init.body)
       if (payload.model !== modelId || payload.stream !== true || await this.modelSearchBackend(use) !== protocol)
         throw new SubscriptionRefusal('binding_mismatch', { detail: 'native_search_unavailable' })
@@ -271,7 +224,7 @@ export class SubscriptionService {
   /** Revalidate live custody before starting a CPA stream. */
   async openLiteLLMChat(use: SubscriptionUse, modelId: string, payload: unknown, signal?: AbortSignal) {
     const binding = await this.repository.binding(use.ownerId, use.bindingId)
-    if (use.execution !== 'model' || binding.modelId !== modelId) throw new SubscriptionRefusal('binding_mismatch')
+    if (use.execution !== 'model' || binding.modelId !== modelId) throw new SubscriptionRefusal('binding_mismatch', { detail: 'chat_model_mismatch' })
     const { connection } = await this.check(use, signal)
     await this.admitModel({ workspaceId: binding.workspaceId, ownerId: use.ownerId, runId: use.runId }, modelId, binding.route, signal)
     const client = this.worker({ ownerId: connection.ownerId, workspaceId: connection.workspaceId,
@@ -433,7 +386,7 @@ export class SubscriptionService {
       if ([item.prioritySupported, item.ultrafastSupported, item.fastSupported].some(flag => flag !== undefined && typeof flag !== 'boolean')) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
       if (item.webSearchSupported !== undefined && typeof item.webSearchSupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_web_search_flag_invalid' })
       if (item.efforts !== undefined && (!Array.isArray(item.efforts) || item.efforts.length > 12 || item.efforts.some((level: unknown) => typeof level !== 'string' || !EFFORT_NAME.test(level)))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_effort_invalid' })
-      if (item.defaultEffort !== undefined && (typeof item.defaultEffort !== 'string' || !item.efforts?.includes(item.defaultEffort))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_effort_invalid' })
+      if (item.defaultEffort !== undefined && (typeof item.defaultEffort !== 'string' || !item.efforts?.includes(item.defaultEffort))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_default_effort_invalid' })
       if (item.daybreak !== undefined && (!Array.isArray(item.daybreak) || item.daybreak.length > 2 || item.daybreak.some((tier: unknown) => tier !== 'blue' && tier !== 'red'))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_daybreak_invalid' })
       if (!options.has(item.id)) options.set(item.id, {
         id: item.id, name: item.name,
@@ -468,48 +421,6 @@ export class SubscriptionService {
   }
 }
 
-/** The SDK recognizes a requested cancellation by AbortError, not an error
- * part. Preserve that control flow through its HTTP wrapper; an ordinary
- * provider error, unrequested cancellation, or deadline is still a failure. */
-function requestedCancellation(error: unknown, ...signals: (AbortSignal | undefined)[]): Error | undefined {
-  if (!signals.some(signal => signal?.aborted && !(signal.reason instanceof Error && signal.reason.name === 'TimeoutError'))) return
-  let cause = error
-  for (let depth = 0; depth < 4; depth++) {
-    if ((cause instanceof WorkerRefusal && cause.code === 'subscription_cancelled') || (cause instanceof Error && cause.name === 'AbortError')) {
-      return Object.assign(new Error('subscription_cancelled', { cause: error }), { name: 'AbortError' })
-    }
-    if (!(cause instanceof Error)) break
-    cause = cause.cause
-  }
-}
-
-/** Only fixed, typed refusal codes cross into persisted chat errors. SDK
- * wrappers may carry the original error in cause; raw provider text cannot. */
-export function subscriptionGenerationError(error: unknown, context: RunFailureContext = {}): Error {
-  const original = error
-  let code = 'subscription_generation_failed'
-  for (let depth = 0; depth < 4; depth++) {
-    if (error instanceof SubscriptionRefusal || error instanceof WorkerRefusal) {
-      if (GENERATION_FAILURES.has(error.code)) { code = error.code; break }
-      if (error.code === 'invalid_credential_bundle') { code = 'reconnect_required'; break }
-      if (BACKEND_FAILURES.has(error.code)) { code = 'backend_unavailable'; break }
-    }
-    if (!(error instanceof Error)) break
-    error = error.cause
-  }
-  return new WorkflowRunFailureError(captureRunFailure(original, { credential: 'subscription', ...context }), { cause: original }, code)
-}
-
-/**
- * Why a subscription turn produced no answer, for the logs: the stage and the
- * fixed refusal code (SubscriptionRefusal, WorkerRefusal) or the error's class
- * name. Never a message, which can carry provider text.
- */
-export function generationFailureCode(error: unknown): string {
-  if ((error instanceof SubscriptionRefusal || error instanceof WorkerRefusal) && (GENERATION_FAILURES.has(error.code) || BACKEND_FAILURES.has(error.code) || PRIVATE_FAILURES.has(error.code))) return error.code
-  return generationFailureDetails(error).errorClass
-}
-
 async function writeSubscriptionLog(level: 'info' | 'warn', build: (identity: Awaited<ReturnType<typeof stepIdentity>>) => Record<string, unknown>) {
   try {
     const line = JSON.stringify({ level, ...build(await stepIdentity()) })
@@ -519,9 +430,13 @@ async function writeSubscriptionLog(level: 'info' | 'warn', build: (identity: Aw
 
 const nullableIdentity = (identity: Awaited<ReturnType<typeof stepIdentity>>) =>
   ({ workflowRunId: identity.workflowRunId ?? null, stepId: identity.stepId ?? null, attempt: identity.attempt ?? null })
-const logWarning = (msg: string, error: unknown) =>
-  writeSubscriptionLog('warn', identity => ({ msg, code: generationFailureCode(error), ...nullableIdentity(identity) }))
-const logGenerationFailure = (stage: 'start' | 'stream' | 'stream_part', error: unknown) =>
-  writeSubscriptionLog('warn', identity => ({ msg: 'subscription_generation_failed', stage, code: generationFailureCode(error), ...generationFailureDetails(error), ...nullableIdentity(identity) }))
+const logWarning = (msg: string, error: unknown, stage?: string) =>
+  writeSubscriptionLog('warn', identity => {
+    const details = generationFailureDetails(error)
+    const code = (error instanceof SubscriptionRefusal || error instanceof WorkerRefusal) && knownSubscriptionFailure(error.code)
+      ? error.code : details.errorClass
+    return { msg, code, ...(stage ? { stage, ...details } : {}), ...nullableIdentity(identity) }
+  })
+const logGenerationFailure = (stage: string, error: unknown) => logWarning('subscription_generation_failed', error, stage)
 const logRequestFailure = (reason: 'body_invalid' | 'payload_too_large', bytes: number | null) =>
   writeSubscriptionLog('warn', identity => ({ msg: 'subscription_request_failure', phase: 'host_input', reason, bytes, limit: MODEL_REQUEST_MAX_BYTES, ...nullableIdentity(identity) }))
