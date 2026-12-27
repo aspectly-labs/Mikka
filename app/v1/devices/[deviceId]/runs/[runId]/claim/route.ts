@@ -257,7 +257,7 @@ async function admitTaskAndRetryRecovery(request: Request, caller: ClaimCaller, 
   const threadScopeRunId = run.threadId && await readThreadRootRunId(pool, caller.userId, runId)
   if (!threadScopeRunId || (claimIssue && (claimIssue.ownershipState !== 'bound' || claimIssue.workspaceId !== run.workspaceId))
     || caller.scopeWorkspaceId && caller.scopeWorkspaceId !== run.workspaceId
-    || run.agentDefinition?.executionIdentity !== undefined && run.agentDefinition.executionIdentity.workspaceId !== run.workspaceId)
+    || run.agentDefinition?.executionIdentity !== undefined && run.agentDefinition.executionIdentity?.workspaceId !== run.workspaceId)
     return { ok: false as const, response: RouteResponse.json({ error: 'Run ownership unavailable.' }, { status: 409 }) }
   // Historical generic retries cannot turn an original-session answer into a fresh execution.
   if (run.retryOf && issueId && await blockQuestionRetry(pool, caller.userId, issueId, runId) && (await afterRunEnded(caller.userId, runId), true)) return { ok: false as const, response: RouteResponse.json({ error: 'Generic retry cannot replay an original-session question answer; explicit recovery required.' }, { status: 409 }) }
@@ -638,7 +638,7 @@ async function verifyClaimFence(current: ClaimCurrent, tx: ClaimFenceTx, refuse:
   const currentEnvironment = current.agentDefinition?.projectExecution?.environment, workspaceId = current.workspaceId
   if (!workspaceId || workspaceId !== taskWorkspaceId || current.deviceTokenId !== caller.tokenId || current.attempt !== run.attempt
     || current.agentDefinition?.executionIdentity?.workspaceId !== run.agentDefinition?.executionIdentity?.workspaceId
-    || current.agentDefinition?.executionIdentity !== undefined && current.agentDefinition.executionIdentity.workspaceId !== workspaceId
+    || current.agentDefinition?.executionIdentity !== undefined && current.agentDefinition.executionIdentity?.workspaceId !== workspaceId
     || caller.scopeWorkspaceId && caller.scopeWorkspaceId !== workspaceId) return refuse('revoked')
   if (Boolean(currentEnvironment) !== Boolean(projectEnvironment) || currentEnvironment && (currentEnvironment.id !== projectEnvironment?.id || currentEnvironment.revision !== projectEnvironment?.revision || current.agentDefinition?.projectExecution?.workspaceId !== workspaceId)) return refuse('requeue')
   if (mcpAuthority?.servers.length) {
