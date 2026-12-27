@@ -20,7 +20,7 @@ import { requestBudgetSignal, type RequestBudget } from '../request-budget';
 // GitHub's branch protection, required checks and repository permissions
 // decide; Mikka never merges with an app, installation or agent identity.
 
-export const MERGE_REFUSALS = [
+const MERGE_REFUSALS = [
   "githubMergeAuthorizationRequired", "githubMergeForbidden", "githubMergeBlocked",
   "githubMergeConflict", "githubMergeHeadMoved", "githubMergeClosed", "githubUnavailable",
 ] as const;
@@ -31,7 +31,7 @@ export class FactoryMergeRefused extends Error {
   constructor(readonly code: MergeRefusal, readonly pullRequestUrl: string | null, options?: ErrorOptions) { super(code, options); }
 }
 
-export type MergeMethod = "merge" | "squash" | "rebase";
+type MergeMethod = "merge" | "squash" | "rebase";
 export interface GitHubPullRequestView {
   state: "open" | "closed"; merged: boolean; headSha: string; mergeableState: string | null; mergeCommitSha: string | null;
 }

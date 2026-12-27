@@ -1,4 +1,3 @@
-export type RouteModule = Record<string, unknown>
 export type ApiRoute = {
   path: string
   template: string
@@ -6,7 +5,7 @@ export type ApiRoute = {
   methods: string[]
   maxDuration?: number
   sourceHash?: string
-  load: () => Promise<RouteModule>
+  load: () => Promise<Record<string, unknown>>
 }
 export type RouteMatch = { route: ApiRoute; params: Record<string, string | string[]> }
 const escape = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')

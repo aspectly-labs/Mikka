@@ -33,12 +33,7 @@ export async function observeReplySignals(
   signal.addEventListener("abort", close, { once: true });
   if (signal.aborted) close();
   const connect = async () => {
-    let values: (SharedSubscription | null)[];
-    try {
-      values = await open(lifetime.signal);
-    } catch {
-      return false;
-    }
+    const values = await open(lifetime.signal);
     if (
       closed ||
       !values.length ||
@@ -46,7 +41,7 @@ export async function observeReplySignals(
     ) {
       for (const value of values) value?.close();
       return false;
-  }
+    }
     subscriptions = values as SharedSubscription[];
     lost = false;
     return true;
@@ -72,12 +67,10 @@ export async function observeReplySignals(
         const generation = new AbortController();
         const abort = () => generation.abort();
         lifetime.signal.addEventListener("abort", abort, { once: true });
-  try {
+        try {
           await Promise.race(
             subscriptions.map((value) => watch(value, generation.signal)),
           );
-        } catch {
-          /* Socket/read errors have the same recovery path as EOF. */
         } finally {
           generation.abort();
           lifetime.signal.removeEventListener("abort", abort);

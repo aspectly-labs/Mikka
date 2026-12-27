@@ -25,14 +25,16 @@ updateWorkspace(input: { name?: string; slug?: string; icon?: string | null }): 
 
 - 权限：当前工作区的管理员。
 - `name`：去掉首尾空白后 1–120 个字符。
-- `slug`：3–64 位小写字母、数字或 `-`，首尾不能是 `-`。改 slug 时，旧 slug 写进 `mikka_workspace_slug_redirects`；以后打开 `/w/<旧 slug>` 会 308 跳到 `/w/<新 slug>`（只对该工作区的启用成员生效，非成员仍然得到 404，不会泄露新地址）。改回自己以前用过的 slug 时，那条重定向记录会被删掉。所有 slug 修改共用一把 advisory lock。`createWorkspace` 也不能占用别的工作区保留的旧 slug。
+- `slug`：3–64 位小写字母、数字或 `-`，首尾不能是 `-`。改名时将旧 slug 保留在 `mikka_workspace_slug_redirects` 中，只有启用中的工作区成员能用它查到新地址。改回自己以前用过的 slug 时，那条重定向记录会被删掉。所有 slug 修改共用一把 advisory lock。`createWorkspace` 也不能占用别的工作区保留的旧 slug。
 - `icon`：`null` 或 `''` 表示清除。只接受 `data:image/(png|jpeg|webp|gif);base64,...`，解码后不超过 200 KB，并且会核对文件头（magic bytes）。不接受 SVG，因为 SVG 里可以带脚本。
 - 存储方式：data URL 直接存在 `mikka_workspaces.icon`。该工作区图标接口直接校验并保存内联位图。账户头像另走 `user_avatars` 与现有 S3/R2 存储，见 [账户接口](account.md)。
 - 错误码：`workspaceAccessDenied`、`workspaceSlugTaken`、`workspaceIconInvalid`、`validationGeneric`。
 
-### `/w/[slug]` 回退 — `app/w/[slug]/route.ts`
+### 工作区旧链接
 
-按 slug 找不到工作区时，会调用 `resolveSlugRedirect(slug, userId)`（`lib/workspace-admin/general.ts`）查重定向表，找到就 308 跳到当前 slug。
+`app/w/[slug]/route.ts` 校验 slug 格式。格式错误返回 404，合法的 `/w/<slug>` 以 308 跳转到 `/<slug>`，保留原 slug。
+
+`desktop.workspaceLink` 调用 `lib/workspace-admin/links.ts` 的 `readWorkspaceLink`，在同一次查询中按当前或历史 slug 检查启用中的成员资格。成功时返回当前的 `{ workspaceId, slug }`，否则返回 `null`。切换工作区时还会重新校验成员资格。
 
 ### `deleteWorkspace(id, confirmName)`
 
