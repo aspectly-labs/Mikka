@@ -1,7 +1,7 @@
 import { parts, calls, turn, failure as eveFailure, type SessionView, type TurnOutcome } from 'eve/events'
 import type { sessions } from 'eve/server'
 import type { EveScope } from './scope'
-import { subscriptionRefusal } from '../subscription-refusal'
+import { subscriptionRefusal } from '../primitives/error-input'
 
 export const eveStreamId = (sessionId: string, turnId: string) => `eve:${sessionId}:${turnId}`
 
