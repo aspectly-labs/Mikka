@@ -1,16 +1,7 @@
 import { z } from 'zod'
 import { executionBinding, threadAnchor, uniqueThreadBinding } from './tenant-data/thread-bindings'
 import { readRunChain, type RunChain, type ThreadQueryable } from './threads/read'
-import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 
-/**
- * A thread's lifecycle (#2936, Figma 1318:2 section 13): delete and restore, tags, and the seed of an automation made
- * from it. The execution history follows the root run and its continuations. Only its owner, in the Workspace
- * the thread belongs to, acts on it: any other reader (a teammate, the owner in another Workspace, an unknown run)
- * gets null, which the action reports as runNotFound.
- */
-
-/** How long a deleted thread can be restored. After that it stays hidden and restore answers runNotFound. */
 export const THREAD_RESTORE_DAYS = 30
 const THREAD_TAG_MAX = 20
 const THREAD_TAG_LENGTH = 60
@@ -40,42 +31,6 @@ export async function readOwnedThread(q: ThreadQueryable, actor: Actor | { owner
   if (!row) return null
   if (('threadId' in actor || anchor !== reference) && row.id !== reference) return null
   return { ...chain, threadId: row.id as string }
-}
-
-export type ThreadDeletion = { threadId: string; deletedAt: Date | null; restorableUntil: Date | null }
-
-function deletion(threadId: string, deletedAt: Date | null): ThreadDeletion {
-  return { threadId, deletedAt, restorableUntil: deletedAt ? new Date(deletedAt.getTime() + THREAD_RESTORE_DAYS * 86_400_000) : null }
-}
-
-/**
- * Deletes a thread: every run of its chain is marked, so it leaves every list at once; nothing is removed. A thread
- * that is still working is not deleted (stop it first). Deleting it again keeps the first date.
- */
-export async function deleteThread(q: ThreadQueryable, actor: Actor): Promise<ThreadDeletion | 'working' | null> {
-  const chain = await readOwnedThread(q, actor)
-  if (!chain) return null
-  if (chain.attempts.some(attempt => (UNFINISHED_RUN_STATUSES as readonly string[]).includes(attempt.status))) return 'working'
-  const { rows } = await q.query(`UPDATE agent_runs SET "deletedAt"=coalesce("deletedAt",now()),"deletedBy"=coalesce("deletedBy",$2),"updatedAt"=now()
-    WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3 RETURNING id::text,"deletedAt"`,
-  [chain.attempts.map(attempt => attempt.runId), actor.ownerId, actor.workspaceId])
-  const root = rows.find(row => row.id === chain.rootRunId)
-  return root ? deletion(chain.threadId, root.deletedAt as Date) : null
-}
-
-/** Brings a deleted thread back within THREAD_RESTORE_DAYS. A thread that was never deleted is answered as it is. */
-export async function restoreThread(q: ThreadQueryable, actor: Actor): Promise<ThreadDeletion | null> {
-  const chain = await readOwnedThread(q, actor)
-  if (!chain) return null
-  const ids = chain.attempts.map(attempt => attempt.runId)
-  const { rows: [root] } = await q.query('SELECT "deletedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2', [chain.rootRunId, actor.ownerId])
-  if (!root) return null
-  if (!root.deletedAt) return deletion(chain.threadId, null)
-  const { rowCount } = await q.query(`UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL,"updatedAt"=now()
-    WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3
-      AND (SELECT "deletedAt" FROM agent_runs WHERE id=$4) > now()-make_interval(days => $5)`,
-  [ids, actor.ownerId, actor.workspaceId, chain.rootRunId, THREAD_RESTORE_DAYS]) as unknown as { rowCount: number }
-  return rowCount ? deletion(chain.threadId, null) : null
 }
 
 /**

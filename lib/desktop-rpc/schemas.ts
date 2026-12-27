@@ -319,8 +319,6 @@ export const desktopActionSchemas = {
   'task-runs.renameConversation': s.tuple(s.conversationTargetInput, s.text(400)),
   'task-runs.regenerateConversationTitle': s.tuple(s.conversationTargetInput),
   'task-runs.deleteAllThreads': s.tuple(s.object({ workspaceId: s.uuid, confirm: z.literal(true) })),
-  'task-runs.removeThread': s.tuple(s.uuid),
-  'task-runs.undoRemoveThread': s.tuple(s.uuid),
   'task-runs.threadTags': z.union([s.tuple(s.uuid), s.tuple(s.uuid, z.array(s.text(64)).max(20))]),
   'task-runs.threadFolder': z.union([s.tuple(s.uuid), s.tuple(s.uuid, s.text(64).nullable())]),
   'task-runs.listThreadFolders': s.none,

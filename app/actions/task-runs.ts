@@ -173,30 +173,6 @@ export async function readSubagentRuns(runId: string): Promise<ActionResult<impo
   return runs ?? { error: 'runNotFound' }
 }
 
-/**
- * Deletes a thread (#2936, ⋯ 删除): it leaves every list at once and can be restored for 30 days
- * (lib/thread-lifecycle.ts). A thread that is still working is not deleted. Only its owner, in its Workspace.
- */
-export async function removeThread(runId: string): Promise<ActionResult<import('@/lib/thread-lifecycle-owner').ThreadDeletion, 'runNotFound' | 'threadWorking'>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const { pool } = await import('@/lib/db')
-  const result = await (await import('@/lib/thread-lifecycle-owner')).deleteThread(pool, { ownerId, workspaceId, runId })
-  if (result === 'working') return { error: 'threadWorking' }
-  if (!result) return { error: 'runNotFound' }
-  await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
-  return result
-}
-
-/** Restores a thread deleted less than 30 days ago (#2936). Only its owner, in its Workspace. */
-export async function undoRemoveThread(runId: string): Promise<ActionResult<import('@/lib/thread-lifecycle-owner').ThreadDeletion, 'runNotFound'>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const { pool } = await import('@/lib/db')
-  const result = await (await import('@/lib/thread-lifecycle-owner')).restoreThread(pool, { ownerId, workspaceId, runId })
-  if (!result) return { error: 'runNotFound' }
-  await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
-  return result
-}
-
 /** A thread's tags (#2936, ⋯ 标签); with `tags`, replaces them (lib/thread-lifecycle.ts normalizeThreadTags). Owner only. */
 export async function threadTags(runId: string, tags?: string[]): Promise<ActionResult<{ threadId: string; tags: string[] }, 'runNotFound' | 'validationGeneric'>> {
   const { ownerId, workspaceId } = await conversationActor()

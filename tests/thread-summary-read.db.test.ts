@@ -89,7 +89,7 @@ test('thread summary read', { skip: !dbUrl }, async t => {
     const { conversationDirectory } = await import('../lib/conversation-directory')
     const directory = async () => (await conversationDirectory(pool, owner, workspace.id, { archived: 'any' })).items
     const { readThreadCost } = await import('../lib/thread-cost')
-    const { threadTags, threadFolder, deleteThread, readExecutionThreadId } = await import('../lib/thread-lifecycle-owner')
+    const { threadTags, threadFolder, readExecutionThreadId } = await import('../lib/thread-lifecycle-owner')
     const actor = (runId: string) => ({ ownerId: owner, workspaceId: workspace.id, runId })
     const listed = await directory()
     assert.deepEqual(listed.filter(item => item.threadId === threadId).map(item => item.id), [root])
@@ -111,7 +111,6 @@ test('thread summary read', { skip: !dbUrl }, async t => {
       assert.deepEqual(await readThreadSummary(pool, { ...actor(id) }), summary)
       assert.equal((await readThreadCost(pool, { ...actor(id), groupBy: 'thread' }))?.threadId, threadId)
       assert.deepEqual(await threadTags(pool, actor(id)), { threadId, tags: ['test'] })
-      assert.equal(await deleteThread(pool, actor(id)), 'working')
     }
     assert.equal(await threadFolder(pool, { ...actor(threadId), ownerId: teammate }, 'denied'), null)
     await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [second, root])

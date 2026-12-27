@@ -36,52 +36,15 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const { id: threadId } = await createThread(drizzle(pool), { ownerId: owner, workspaceId: workspace.id, issueId })
     return { userId: owner, agentId: agent, workspaceId: workspace.id, issueId, threadId }
   }
-  const thread = async (status = 'succeeded') => {
+  const thread = async () => {
     const input = await work(issueId)
     const root = await seedRun(pool, input)
-    const next = await seedRun(pool, { ...input, status })
+    const next = await seedRun(pool, input)
     await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,"createdAt"=now()+interval \'1 second\' WHERE id=$1', [next, root])
     return { root, next, threadId: input.threadId }
   }
   const actor = (runId: string, ownerId = owner, workspaceId = workspace.id) => ({ ownerId, workspaceId, runId })
   const deletedAt = async (ids: string[]) => (await pool.query('SELECT id::text,"deletedAt" FROM agent_runs WHERE id=ANY($1::uuid[])', [ids])).rows
-
-  await t.test('the owner deletes every run of the thread; a teammate, an outsider, another workspace and a foreign run cannot', async () => {
-    const { root, next, threadId } = await thread()
-    assert.equal(await lifecycle.deleteThread(pool, actor(next, teammate)), null)
-    assert.equal(await lifecycle.deleteThread(pool, actor(next, outsider)), null)
-    assert.equal(await lifecycle.deleteThread(pool, actor(next, owner, elsewhere.id)), null)
-    assert.equal(await lifecycle.deleteThread(pool, actor(randomUUID())), null)
-    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
-    const deleted = await lifecycle.deleteThread(pool, actor(next))
-    assert.ok(deleted && deleted !== 'working')
-    assert.equal(deleted.threadId, threadId)
-    assert.equal(deleted.restorableUntil!.getTime() - deleted.deletedAt!.getTime(), lifecycle.THREAD_RESTORE_DAYS * 86_400_000)
-    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
-    // Deleting again keeps the first date.
-    const again = await lifecycle.deleteThread(pool, actor(root))
-    assert.ok(again && again !== 'working')
-    assert.equal(again.deletedAt!.getTime(), deleted.deletedAt!.getTime())
-  })
-
-  await t.test('a working thread is not deleted', async () => {
-    const { root, next } = await thread('running')
-    assert.equal(await lifecycle.deleteThread(pool, actor(root)), 'working')
-    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
-  })
-
-  await t.test('only the owner restores, and only within 30 days', async () => {
-    const { root, next, threadId } = await thread()
-    await lifecycle.deleteThread(pool, actor(root))
-    assert.equal(await lifecycle.restoreThread(pool, actor(root, teammate)), null)
-    assert.equal(await lifecycle.restoreThread(pool, actor(root, owner, elsewhere.id)), null)
-    assert.deepEqual(await lifecycle.restoreThread(pool, actor(next)), { threadId, deletedAt: null, restorableUntil: null })
-    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
-    await lifecycle.deleteThread(pool, actor(root))
-    await pool.query(`UPDATE agent_runs SET "deletedAt"=now()-interval '31 days' WHERE id=ANY($1::uuid[])`, [[root, next]])
-    assert.equal(await lifecycle.restoreThread(pool, actor(root)), null)
-    assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
-  })
 
   await t.test('HTTP lifecycle includes cloud question continuations and preserves legacy responses', async t => {
     const { DELETE, PATCH } = await import('../app/api/threads/[runId]/route')
@@ -103,13 +66,11 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
       finally { await scope.after.finish() }
     }
     const restore = (runId: string, token?: string, workspaceId?: string) => call('POST', runId, token, workspaceId)
-    const { root, next, threadId } = await thread()
+    const { root, next } = await thread()
     await pool.query('UPDATE agent_runs SET "continuesRunId"=NULL,"questionContinuation"=$2 WHERE id=$1', [next, {
       questionId: randomUUID(), originRunId: root, originSessionId: randomUUID(), followUp: 'Continue after the answer', requireSessionResume: true,
     }])
-    const deleted = await lifecycle.deleteThread(pool, actor(root))
-    assert.ok(deleted && deleted !== 'working')
-    assert.equal(deleted.threadId, threadId)
+    assert.equal((await call('DELETE', next)).status, 200)
     assert.ok((await deletedAt([root, next])).every(row => row.deletedAt !== null))
     assert.equal((await restore(root, teammateSession.token)).status, 404)
     assert.equal((await restore(root, ownerToken, elsewhere.id)).status, 404)
@@ -121,7 +82,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const repeated = await restore(root)
     assert.equal(repeated.status, 200)
     assert.deepEqual(await repeated.json(), { restored: false })
-    await lifecycle.deleteThread(pool, actor(root))
+    assert.equal((await call('DELETE', root)).status, 200)
     await pool.query('UPDATE agent_runs SET "deletedAt"=now()-interval \'31 days\' WHERE id=ANY($1::uuid[])', [[root, next]])
     const expired = await restore(root)
     assert.equal(expired.status, 200)
@@ -230,12 +191,17 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
 
   await t.test('a deleted thread leaves the thread directory and comes back when restored', async () => {
     const { conversationDirectory } = await import('../lib/conversation-directory')
-    const { root } = await thread()
-    const listed = async () => (await conversationDirectory(pool, owner, workspace.id, {})).items.some((item: { id: string }) => item.id === root)
+    const { deleteThread, restoreThread } = await import('../lib/thread-lifecycle')
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const user = { id: owner, [tokenWorkspace]: workspace.id }
+    const { root, next, threadId } = await thread()
+    const listed = async () => (await conversationDirectory(pool, owner, workspace.id, {})).items.some(item => item.id === root)
+    assert.equal(await deleteThread({ ...user, id: outsider }, next), null)
+    assert.equal(await deleteThread(user, randomUUID()), null)
     assert.equal(await listed(), true)
-    await lifecycle.deleteThread(pool, actor(root))
+    assert.equal(await deleteThread(user, threadId), true)
     assert.equal(await listed(), false)
-    await lifecycle.restoreThread(pool, actor(root))
+    assert.equal(await restoreThread(user, next), true)
     assert.equal(await listed(), true)
   })
 
