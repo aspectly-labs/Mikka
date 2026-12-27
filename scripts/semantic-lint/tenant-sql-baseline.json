@@ -496,11 +496,6 @@
       "d698b78b4f5320f6ac316195": 1
     }
   },
-  "lib/captures/bootstrap-evidence.ts": {
-    "fingerprints": {
-      "3daed0dfd0acee74be849c99": 1
-    }
-  },
   "lib/captures/poster-store.ts": {
     "fingerprints": {
       "9d1f3265ee3a61a7fbbd5cfb": 1,
@@ -2555,11 +2550,6 @@
       "ea4fee7231a56c682a9d6104": 1
     }
   },
-  "packages/daemon/src/adapters/codex.ts": {
-    "fingerprints": {
-      "e3b0c44298fc1c149afbf4c8": 1
-    }
-  },
   "packages/daemon/src/agents/mikka-mcp-backend.mjs": {
     "fingerprints": {
       "02e3fe5aad80ca85ace4db35": 1,
@@ -2573,8 +2563,7 @@
   },
   "packages/daemon/src/agents/run-context.ts": {
     "fingerprints": {
-      "b83fe1fc7fea9bdd266b9cf9": 1,
-      "e3b0c44298fc1c149afbf4c8": 1
+      "b83fe1fc7fea9bdd266b9cf9": 1
     }
   },
   "packages/daemon/src/rpc/server.ts": {
