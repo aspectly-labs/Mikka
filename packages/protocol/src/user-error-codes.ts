@@ -125,7 +125,7 @@ export const USER_ERROR_CODES = {
   map_unavailable: ["database", "signing_key"],
   map_auth_required: [],
 
-  /** A subscription run on the bot owner's own device (subscription-local-runner.ts). */
+  /** A subscription run on the bot owner's own device (local-adapters.ts). */
   subscription_local_runtime_unavailable: [
     "assignment_invalid",
     "run_closed",

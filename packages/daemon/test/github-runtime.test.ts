@@ -275,8 +275,8 @@ it('real tool progress keeps a CI wait alive without disabling the watchdog or s
 it.each(['codex', 'claude_code'] as const)('only current %s tool activity produces internal progress', async harness => {
   const root = tempDir(), worktree = await makeRepo()
   const binary = join(import.meta.dirname, 'fakes', harness === 'codex' ? 'fake-codex.mjs' : 'fake-claude.mjs')
-  const common = { stateDir: join(root, 'adapters'), sandbox: new NoSandbox(), binary }
-  const adapter = harness === 'codex' ? new CodexAdapter(common) : new ClaudeAdapter({ ...common, configDir: tempDir() })
+  const common = { stateDir: join(root, 'adapters'), binary }
+  const adapter = harness === 'codex' ? new CodexAdapter({ ...common, sandbox: new NoSandbox() }) : new ClaudeAdapter(common)
   const session = await adapter.start({ runId: 'progress-test', cwd: worktree, prompt: 'TOOL_PROGRESS_TEST', env: buildChildEnv(),
     log: createLogger({ level: 'silent' }), toolApproval: new ToolApprovalGate('progress-test', { isLive: () => true }) })
   const events = []
