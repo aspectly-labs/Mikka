@@ -79,10 +79,6 @@ export const pollingAllowlist = {
     "release utility waits for a Cloudflare worker operation; audit event or bounded completion in #2820",
     1,
   ),
-  "scripts/e2b/mock-device-server.py": local(
-    "explicit fixture simulates paced output, not product state polling",
-    2,
-  ),
   "scripts/e2b/subagent-gateway.py": local(
     "broker/socket readiness and file-backed child state waits plus real grant expiry; replace local state reads with lifecycle events in #2820",
     5,
@@ -94,10 +90,6 @@ export const pollingAllowlist = {
   "scripts/e2b/subagent-live-acceptance.py": local(
     "explicit live acceptance pacing and bounded ready waits, not idle product reads",
     4,
-  ),
-  "scripts/e2b/viewer-probe.py": local(
-    "explicit visual probe paces pointer and capture actions; no product state polling",
-    3,
   ),
   "scripts/eve-parent-watch-source.mjs": local(
     "watches the eve preload's own parent pid for reparenting; the kernel exposes no reparent event to subscribe to",
@@ -291,10 +283,6 @@ export const pollingAllowlist = {
   "scripts/e2b/cloud-local-acceptance.mjs": local(
     "acceptance-only bounded ready wait and output heartbeat; not shipped product runtime",
     2,
-  ),
-  "scripts/e2b/worker-live.ts": local(
-    "acceptance-only bounded machine and run waits; not shipped product runtime",
-    3,
   ),
   "scripts/ci/pr-acceptance-github.mjs": external(
     "bounded GitHub API rate-limit retry (up to 4 attempts on 429 or 403 rate-limit headers); not idle polling",
