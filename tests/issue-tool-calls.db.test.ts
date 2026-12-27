@@ -39,7 +39,7 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
   const { createIssue: createIssueAction, updateIssue: updateIssueAction } = await import('../lib/mcp/actions')
   const { actAs } = await import('../lib/acting-user')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
-  const { createCoordinatorRegistry } = await import('../workflows/coordinator/tools')
+  const { coordinatorTools } = await import('../workflows/coordinator/tools')
   const { systemActor, agentActor } = await import('../lib/activity-actor')
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
   const { promoteIssueToTeam } = await import('../app/actions/issues')
@@ -102,7 +102,7 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
     assert.deepEqual(await legacyState(), beforeInvalidContract)
     // The actual registered Workflow tool invokes its scoped step and shared
     // actions. No test-only issue writer stands in for the Coordinator.
-    const tools = createCoordinatorRegistry(owner, coordinator, undefined, { coordinator: true })
+    const tools = coordinatorTools(owner, coordinator)
     const create = () => tools.create_issue!.execute!(input, { toolCallId: callId, messages: [], context: {} })
     const results = await settledValues([create(), create()])
     assert.ok('id' in results[0], JSON.stringify(results[0]))
@@ -219,7 +219,7 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
     process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'
     const sourceId=randomUUID()
     await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload) VALUES($1,$2,$4,'user_message',$3,'{"text":"Create a task to keep the API compatible"}')`,[sourceId,owner,sourceId,coordinator])
-    const factoryTools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true})
+    const factoryTools=coordinatorTools(owner,coordinator)
     const request={sourceEventId:sourceId,title:'Factory intake fixture',body:'Keep the API compatible',rationale:'Actual personal source fixture',missingInformation:[],missingPermissions:[],needsSpec:false}
     type Receipt=import('../lib/factory/public-receipt').FactoryActionReceipt
     const invoke=factoryTools.intake_factory_request!.execute! as unknown as (input:unknown,options:{toolCallId:string;messages:never[];context:object})=>Promise<Receipt|{error:string}>
@@ -250,7 +250,7 @@ test('actual issue actions commit one issue per tool call, roll back partial wri
     process.env.MIKKA_BYOS_ENABLED = '1'
     const botWorkspace = (await pool.query('SELECT "workspaceId" FROM bots WHERE id=$1', [coordinator])).rows[0].workspaceId
     await seedAllowedModel(pool, owner, { workspaceId: botWorkspace, deviceIds: [device] })
-    const lifecycleTools=createCoordinatorRegistry(owner,coordinator,undefined,{coordinator:true})
+    const lifecycleTools=coordinatorTools(owner,coordinator)
     const first=routed[0];assert.ok('binding' in first)
     const dispatch=lifecycleTools.dispatch_factory_task!.execute! as unknown as (input:unknown,options:{toolCallId:string;messages:never[];context:object})=>Promise<Receipt|{error:string}>
     const dispatchInput={binding:first.binding,agentId:worker,deviceRepoId:repo}
