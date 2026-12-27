@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { forwardableApiPath, normalizedRendererPath, RENDERER_CSP, RENDERER_URL, rendererAssetPath, safeAppNext } from './bundled-policy'
-import { isTrustedFrame, navigationDecision, originOf, trustedIpcSender } from './security'
+import { isTrustedFrame, navigationDecision, trustedIpcSender } from './security'
 import { bundledProtocol, PROXIED_CSP, PROXIED_HTML_CSP } from './bundled-protocol'
 import { SessionVault, type EncryptedStorage, type StoredSession } from './session-vault'
 import { BundledAuth, sameUrlPath } from './bundled-auth'
@@ -36,7 +36,7 @@ async function fixture(t: TestContext) {
 }
 
 test('custom origin is explicit; opaque, lookalike, embedded and resource frames are unprivileged', () => {
-  assert.equal(originOf(RENDERER_URL), 'mikka://app')
+  assert.equal(isTrustedFrame('mikka://app/mikka', RENDERER_URL), true)
   for (const url of ['mikka://app.evil/mikka', 'mikka://user@app/mikka', 'mikka://app:80/mikka', 'file:///mikka', 'data:text/html,x', 'mikka://app/mikka/api/artifacts/a/versions/1/frame', 'mikka://app/mikka/%61pi/artifacts/a/versions/1/frame', 'mikka://app/mikka/assets/app.js']) assert.equal(isTrustedFrame(url, RENDERER_URL), false, url)
   assert.equal(isTrustedFrame('mikka://app/mikka/en?issue=a', RENDERER_URL), true)
   assert.equal(trustedIpcSender({ url: RENDERER_URL, parent: {} }, RENDERER_URL), false)
@@ -50,6 +50,11 @@ test('custom origin is explicit; opaque, lookalike, embedded and resource frames
   assert.equal(navigationDecision('javascript:alert(1)', RENDERER_URL), 'deny')
   assert.equal(navigationDecision('mikka://app/', RENDERER_URL), 'allow')
   assert.equal(isTrustedFrame('mikka://app/', RENDERER_URL), false)
+  for (const path of ['/%zz', '/foo%2Fbar', '/a%00b', '/%61ssets/icon.png']) {
+    const url = RENDERER_URL + path
+    assert.equal(trustedIpcSender({ url, parent: null }, RENDERER_URL), false, path)
+    assert.equal(navigationDecision(url, RENDERER_URL), 'deny', path)
+  }
 })
 
 test('only the preview shell is a local page and its child window has no tray authority', () => {

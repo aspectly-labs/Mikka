@@ -9,7 +9,6 @@ const lines = createInterface({ input: process.stdin })
 const threadId = 'fixture-generation-thread', turnId = 'fixture-generation-turn'
 const usage = { inputTokens: 50, outputTokens: 20, cachedInputTokens: 30, cacheWriteInputTokens: 4, reasoningOutputTokens: 0, totalTokens: 70 }
 const receipt = { pid: process.pid, rawCompleted: 0, usageNotifications: 0 }
-let authenticated = false
 const endpoint = /endpoint="([^"]+)"/.exec(process.argv.find(value => value.startsWith('otel.trace_exporter={otlp-http=')) ?? '')?.[1]
 if (!endpoint || !/^http:\/\/127\.0\.0\.1:\d+\/v1\/traces\/[a-f0-9]+$/.test(endpoint)) process.exit(2)
 
@@ -47,13 +46,9 @@ lines.on('line', async line => {
   const { id, method, params } = JSON.parse(line)
   if (id === undefined) return
   if (method === 'initialize') return send({ id, result: { userAgent: 'codex_cli_rs/0.163.0 synthetic-fixture' } })
-  if (method === 'account/login/start') {
-    if (params.type !== 'chatgptAuthTokens' || params.accessToken !== 'fixture-access') process.exit(2)
-    authenticated = true
-    return send({ id, result: { type: 'chatgptAuthTokens' } })
-  }
+  if (method === 'account/login/start') process.exit(2)
   if (method === 'thread/start') {
-    if (!authenticated) process.exit(2)
+    if (!process.env.MIKKA_MODEL_API_KEY?.startsWith('mkg_')) process.exit(2)
     return send({ id, result: { thread: { id: threadId }, model: 'gpt-6-luna' } })
   }
   if (method === 'turn/start') {
