@@ -14,7 +14,7 @@ import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, SESSION_LEASE_MS, STANDALONE_PRELAUNCH_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { apiKeyHarnesses } from '../lib/model-api-key-providers'
+import { apiKeyEndpoint } from '../lib/model-api-key-providers'
 import { dbUrl, seedBoundBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
 import { assignTaskEnvironment } from './helpers/run-project-resources'
@@ -784,7 +784,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const other = await addKey(p.id, 'deepseek', `sk-${randomBytes(16).toString('hex')}`, ['key-model-a'])
     assert.notEqual(selected.id, other.id)
     for (const key of [selected, other]) {
-      assert.ok(apiKeyHarnesses(key).includes('claude_code'))
+      assert.ok(apiKeyEndpoint(key, 'claude_code'))
       assert.ok(key.models.includes('key-model-a'))
     }
     const { agentId, repoId } = await botComputer(p)

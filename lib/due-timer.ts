@@ -12,7 +12,7 @@ import { readEnv } from '@/lib/env/server'
  * that only recovers a start lost between COMMIT and here.
  */
 export type DueKind = 'schedules' | 'run-recovery' | 'account-deletions' | 'audit-retention' | 'official-github-relay' | 'billing-entitlements'
-export type DueJob = { run(): Promise<number | null>; next(): Promise<number | null> }
+type DueJob = { run(): Promise<number | null>; next(): Promise<number | null> }
 
 export const dueJobs: Record<DueKind, DueJob> = {
   'official-github-relay': {
@@ -146,7 +146,7 @@ const current = new Set<DueKind>()
  * The successor's first pass does whatever came due meanwhile. True when it
  * replaced one. Workflow API calls only, no database.
  */
-export async function replaceStaleDueTimer(kind: DueKind): Promise<boolean> {
+async function replaceStaleDueTimer(kind: DueKind): Promise<boolean> {
   const deploymentId = configuredDeploymentId()
   if (!deploymentId || current.has(kind) || !workflowWakesEnabled() || ownsItsDeployment(kind)) return false
   const holder = await timerHolder(wakeTokens.dueTimer(kind))
