@@ -205,24 +205,22 @@ export const eveFactoryDispatchAdapters: FactoryDispatchAdapters = {
 export async function queueFactoryEveRun(pool: Pool, userId: string, input: {
   issueId: string; botId: string; agentId: string; deviceRepoId: string; note?: string
   key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
-  provider: string; model?: string; effort?: string
+  selection: ReturnType<typeof admitEveFactoryProvider>
 }) {
-  const { descriptor, model, effort } = admitEveFactoryProvider({
-    provider: input.provider, model: input.model, effort: input.effort,
-  })
+  const { selection: { descriptor, model, effort }, ...taskInput } = input
   if (!descriptor.workspaceWrite) eveFactoryRefusal('eveFactoryComputeUnavailable')
+  const eveFactory = { provider: descriptor.id, model, effort }
   const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../../factory/transaction')
   const tx = await pool.connect()
   try {
     await beginFactoryTransaction(tx)
-    const { provider: _p, model: _m, effort: _e, ...rest } = input
     const result = await queueFactoryTask(pool, userId, {
-      ...rest, selection: { provider: descriptor.id, model, effort, executor: EVE_FACTORY_EXECUTOR }, queue: queueEveFactoryStageRun,
+      ...taskInput, selection: { ...eveFactory, executor: EVE_FACTORY_EXECUTOR }, queue: queueEveFactoryStageRun,
     }, {
       client: tx,
       prepareAttempt: async (client, task) => {
         await client.query(`UPDATE factory_tasks SET route = COALESCE(route,'{}'::jsonb) || $2::jsonb WHERE id=$1`,
-          [task.id, JSON.stringify({ eveFactory: { provider: descriptor.id, model, effort } })])
+          [task.id, JSON.stringify({ eveFactory })])
       },
     })
     await commitFactoryTransaction(tx)
