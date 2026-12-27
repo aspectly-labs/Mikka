@@ -103,7 +103,7 @@ export default defineHook({events:{
         const { subscriptionRuntime } = await import('../../../../lib/subscription-runtime')
         nativeSearch = await subscriptionRuntime().modelSearchBackend({ ...selected, execution: 'model' }, true)
       } else if (canSearch && !selected && runtime.model) {
-        const { managedSearchBackend } = await import('../../../../lib/model-catalog-server')
+        const { managedSearchBackend } = await import('../../../../lib/credits-models')
         nativeSearch = await managedSearchBackend(runtime.model)
       }
       turnModel.update(() => nativeSearch ? { ...runtime, nativeWebSearchBackend: nativeSearch } : runtime)

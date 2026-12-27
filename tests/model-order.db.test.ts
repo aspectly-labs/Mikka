@@ -4,6 +4,7 @@
 // candidates, and dispatch takes the first model that can run now, on a
 // device that takes part (参与调度) and supports credential injection, or says why nothing can.
 // Model ids are fixtures standing for what an account or CLI reported.
+import { gatewayCatalog } from './support/gateway-catalog'
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { test } from 'node:test'
@@ -745,21 +746,9 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
   await t.test('native credits follow the current catalogue while a connected credential keeps its own offer', async t => {
     const scope = { ...await person('credits-dispatch'), botId: null }
     await device(scope.ownerId, [{ harness: 'claude_code', installed: true }, { harness: 'codex', installed: true }], true, { name: 'both' })
-    const env = { MIKKA_LITELLM_URL: process.env.MIKKA_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: process.env.MIKKA_LITELLM_MASTER_KEY }
-    t.after(() => {
-      for (const [name, value] of Object.entries(env)) {
-        if (value === undefined) delete process.env[name]
-        else process.env[name] = value
-      }
-    })
-    process.env.MIKKA_LITELLM_URL = 'https://models.example.test'
-    process.env.MIKKA_LITELLM_MASTER_KEY = 'synthetic-credits-dispatch'
     const asked = { harness: 'claude_code', model: 'deepseek/deepseek-v4-pro' } as const
-    const data = [{ id: asked.model, owned_by: 'deepseek', type: 'language', tags: ['tool-use'], pricing: { input: 0.000001, output: 0.000002 } }]
-    const catalogue = t.mock.method(globalThis, 'fetch', async (url: RequestInfo | URL) => {
-      assert.equal(url, 'https://models.example.test/v1/mikka/catalog')
-      return Response.json({ data })
-    })
+    const data: string[] = [asked.model]
+    const catalogue = gatewayCatalog(t, data)
     const { modelNotAllowed } = await import('../lib/model-dispatch')
     assert.equal(await modelNotAllowed(pool, scope, asked), null)
     const run = await resolveModelDispatch(pool, scope, asked, 'local')

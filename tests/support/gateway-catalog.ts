@@ -7,7 +7,7 @@ export function gatewayCatalog(t: TestContext, ids: string[] = []) {
     ...(ids.length ? { MIKKA_EDITION: 'cloud' } : {}),
   })
   const fetch = globalThis.fetch
-  t.mock.method(globalThis, 'fetch', (url: RequestInfo | URL, init?: RequestInit) =>
+  return t.mock.method(globalThis, 'fetch', (url: RequestInfo | URL, init?: RequestInit) =>
     url === 'https://models.example.test/v1/mikka/catalog' ? Promise.resolve(Response.json({
       data: ids.map(id => ({ id, type: 'language', tags: ['tool-use'], pricing: { input: 0.000001, output: 0.000002 } })),
     })) : fetch(url, init))
