@@ -6,7 +6,6 @@ import { modelAdmission } from '@/lib/model-admission/runtime'
 import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { createLiteLLMModel, liteLLMBaseUrl, liteLLMCost, liteLLMGenerationId } from '@/lib/model-gateway/litellm-client'
 import { managedSearchRoute, nativeWebSearchBackendForTools } from '@/lib/model-gateway/provider-config'
-import { withModelOptions } from '../model-effort'
 import type { ModelRoutingEffort } from '../model-routing'
 import { hostedBillingScope } from './context'
 import { checkAbuseAlerts } from './alerts'
@@ -163,17 +162,21 @@ export async function hostedModel(
       if (!await admitWebRequest(pool, scope.ownerId, args.abortSignal)) throw new Error('web_search_rate_limited')
     }
     await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, modelId, id, runtimeEnv()), billingPrincipal)
+    return search
   }
   async function execute<T>(id: string, args: CallArgs, send: (selected: Model, prepared: CallArgs) => Promise<T>) {
-    await reserve(id, args)
+    const search = await reserve(id, args)
     let requestStarted = false
     try {
       if (hostedUsage.metered !== false) await checkAbuseAlerts()
       await admitHostedModel(scope, modelId, { signal: args.abortSignal })
       const selected = await forCall(id)
       // Callers cannot replace LiteLLM's routing, credentials or attribution.
+      const reasoning = pro ? undefined : effort
       const prepared = {
-        ...args, headers: undefined, providerOptions: undefined,
+        ...args, headers: undefined, reasoning,
+        // The managed Responses alias carries no SDK model metadata.
+        providerOptions: reasoning && search === 'openai' ? { openai: { forceReasoning: true, reasoningSummary: null } } : undefined,
         maxOutputTokens: Math.min(args.maxOutputTokens ?? 4096, 4096),
         abortSignal: AbortSignal.any([
           AbortSignal.timeout(HOSTED_CALL_TIMEOUT_MS),
@@ -182,7 +185,7 @@ export async function hostedModel(
       }
       if (prepared.abortSignal.aborted) throw new DOMException('Model request cancelled', 'AbortError')
       requestStarted = true
-      return await send(withModelOptions(selected, { effort: pro ? undefined : effort }), prepared)
+      return await send(selected, prepared)
     } catch (error) {
       await hostedUsage.settle(id, requestStarted ? null : 0, 0, 0, requestStarted ? gatewayErrorGenerationId(error) : undefined)
       throw error
