@@ -111,7 +111,7 @@ export async function handoffFactoryCloudStage(pool: Pool, actor: Actor, previou
       }
       if (previousRunId && archiveSource) {
         const { parkThreadMachine } = await import('../cloud-computer/thread-machines')
-        const parked = await parkThreadMachine(pool, actor, previousRunId, undefined, undefined, undefined, archiveSource)
+        const parked = await parkThreadMachine(pool, actor, previousRunId, undefined, undefined, archiveSource)
         if (parked?.reviewHeldUntil) return retry(parked.reviewHeldUntil)
       }
       const started = await factoryAutomaticRuntime.start(actor, runId, planner)
