@@ -1,16 +1,28 @@
 import { z } from "zod";
 
-export const githubIsoDateSchema = z.string().datetime({ offset: true });
-export const githubUrlLinkSchema = z.string().url().max(2000).nullable();
+const githubIsoDateSchema = z.string().datetime({ offset: true });
+const githubUrlLinkSchema = z.string().url().max(2000).nullable();
 export const githubNumericIdSchema = z.union([
   z.number().int().positive().max(Number.MAX_SAFE_INTEGER).transform(String),
   z.string().regex(/^[1-9]\d{0,39}$/),
 ]);
 
+const nonNegativeInt = z.number().int().nonnegative();
+export const optionalIsoDateSchema = githubIsoDateSchema.nullable().optional().catch(null);
+export const optionalGitHubUrlSchema = githubUrlLinkSchema.optional().catch(null);
+export const optionalAvatarUrlSchema = z.string().url().nullable().optional().catch(null);
+const optionalNumericIdSchema = githubNumericIdSchema.nullable().optional().catch(null);
+
 const pageInfoSchema = z.object({
   hasNextPage: z.boolean().optional(),
   hasPreviousPage: z.boolean().optional(),
 });
+const connectionSchema = <T extends z.ZodTypeAny>(node: T, max: number) =>
+  z.object({
+    totalCount: nonNegativeInt.optional(),
+    pageInfo: pageInfoSchema.optional(),
+    nodes: z.array(node).max(max),
+  });
 const actorSchema = z
   .object({
     __typename: z.string().max(64).optional(),
@@ -21,12 +33,12 @@ const actorSchema = z
 
 const commentSchema = z.object({
   id: z.string().max(256),
-  fullDatabaseId: githubNumericIdSchema.nullable().optional().catch(null),
+  fullDatabaseId: optionalNumericIdSchema,
   body: z.string().optional(),
   bodyText: z.string().optional(),
-  createdAt: githubIsoDateSchema.nullable().optional().catch(null),
-  updatedAt: githubIsoDateSchema.nullable().optional().catch(null),
-  url: githubUrlLinkSchema.optional().catch(null),
+  createdAt: optionalIsoDateSchema,
+  updatedAt: optionalIsoDateSchema,
+  url: optionalGitHubUrlSchema,
   author: actorSchema.optional(),
 });
 
@@ -45,11 +57,11 @@ export type GitHubThreadComment = z.infer<typeof threadCommentSchema>;
 
 const commitActorSchema = z.object({
   name: z.string().nullable().optional(),
-  avatarUrl: z.string().url().nullable().optional().catch(null),
+  avatarUrl: optionalAvatarUrlSchema,
   user: z
     .object({
       login: z.string(),
-      avatarUrl: z.string().url().nullable().optional().catch(null),
+      avatarUrl: optionalAvatarUrlSchema,
     })
     .nullable()
     .optional(),
@@ -61,15 +73,15 @@ export const pullCheckContextSchema = z.union([
   z.object({
     __typename: z.literal("CheckRun"),
     id: z.string().max(256).optional(),
-    databaseId: githubNumericIdSchema.nullable().optional().catch(null),
+    databaseId: optionalNumericIdSchema,
     name: z.string().max(500),
     status: z.string(),
     conclusion: z.string().nullable(),
     detailsUrl: githubUrlLinkSchema,
     title: z.string().nullable().optional(),
     summary: z.string().nullable().optional(),
-    startedAt: githubIsoDateSchema.nullable().optional().catch(null),
-    completedAt: githubIsoDateSchema.nullable().optional().catch(null),
+    startedAt: optionalIsoDateSchema,
+    completedAt: optionalIsoDateSchema,
     checkSuite: z
       .object({
         app: z
@@ -90,18 +102,12 @@ export const pullCheckContextSchema = z.union([
     state: z.string(),
     targetUrl: githubUrlLinkSchema,
     description: z.string().nullable().optional(),
-    createdAt: githubIsoDateSchema.nullable().optional().catch(null),
+    createdAt: optionalIsoDateSchema,
   }),
 ]);
 
 export const rollupSchema = z.enum(["SUCCESS", "PENDING", "FAILURE", "ERROR", "EXPECTED"]);
-const reviewStateSchema = z.enum([
-  "APPROVED",
-  "CHANGES_REQUESTED",
-  "COMMENTED",
-  "DISMISSED",
-  "PENDING",
-]);
+const reviewStateSchema = z.enum(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED", "PENDING"]);
 const diffSideSchema = z.enum(["LEFT", "RIGHT"]);
 const graphqlMergeMethodSchema = z.enum(["MERGE", "SQUASH", "REBASE"]);
 
@@ -110,7 +116,7 @@ const requestedReviewerSchema = z.object({
   login: z.string().max(200).nullable().optional(),
   name: z.string().max(200).nullable().optional(),
   slug: z.string().max(200).nullable().optional(),
-  avatarUrl: z.string().url().nullable().optional().catch(null),
+  avatarUrl: optionalAvatarUrlSchema,
 });
 
 export const pullSummarySchema = z.object({
@@ -121,8 +127,8 @@ export const pullSummarySchema = z.object({
   isDraft: z.boolean(),
   createdAt: githubIsoDateSchema,
   updatedAt: githubIsoDateSchema,
-  additions: z.number().int().nonnegative(),
-  deletions: z.number().int().nonnegative(),
+  additions: nonNegativeInt,
+  deletions: nonNegativeInt,
   headRefName: z.string(),
   baseRefName: z.string(),
   headRefOid: z.string().regex(/^[0-9a-f]{40}$/),
@@ -138,23 +144,20 @@ export type GitHubPullSummary = z.infer<typeof pullSummarySchema>;
 const pullNodeSchema = pullSummarySchema.extend({
   id: z.string().max(256).optional(),
   body: z.string().max(200000).optional(),
-  changedFiles: z.number().int().nonnegative(),
+  changedFiles: nonNegativeInt,
   mergeable: z.enum(["MERGEABLE", "CONFLICTING", "UNKNOWN"]),
   viewerCanUpdateBranch: z.boolean().optional(),
   isInMergeQueue: z.boolean().optional(),
   isMergeQueueEnabled: z.boolean().optional(),
   mergeQueue: z
-    .object({
-      id: z.string().max(256),
-      url: githubUrlLinkSchema.optional().catch(null),
-    })
+    .object({ id: z.string().max(256), url: optionalGitHubUrlSchema })
     .nullable()
     .optional()
     .catch(undefined),
   mergeQueueEntry: z
     .object({
       id: z.string().max(256).nullable().optional(),
-      position: z.number().int().nonnegative().nullable().optional(),
+      position: nonNegativeInt.nullable().optional(),
       state: z.string().max(64).nullable().optional(),
       estimatedTimeToMerge: z.union([z.number(), z.string()]).nullable().optional(),
     })
@@ -163,7 +166,7 @@ const pullNodeSchema = pullSummarySchema.extend({
     .catch(undefined),
   autoMergeRequest: z
     .object({
-      enabledAt: githubIsoDateSchema.nullable().optional().catch(null),
+      enabledAt: optionalIsoDateSchema,
       mergeMethod: graphqlMergeMethodSchema.nullable().optional().catch(null),
       enabledBy: z.object({ login: z.string() }).nullable().optional(),
     })
@@ -171,7 +174,7 @@ const pullNodeSchema = pullSummarySchema.extend({
     .optional()
     .catch(undefined),
   labels: z.object({
-    totalCount: z.number().int().nonnegative().optional(),
+    totalCount: nonNegativeInt.optional(),
     nodes: z
       .array(
         z.object({
@@ -182,18 +185,10 @@ const pullNodeSchema = pullSummarySchema.extend({
       )
       .max(100),
   }),
-  reviewRequests: z
-    .object({
-      totalCount: z.number().int().nonnegative().optional(),
-      pageInfo: pageInfoSchema.optional(),
-      nodes: z
-        .array(
-          z.object({
-            requestedReviewer: requestedReviewerSchema.nullable().optional(),
-          }),
-        )
-        .max(50),
-    })
+  reviewRequests: connectionSchema(
+    z.object({ requestedReviewer: requestedReviewerSchema.nullable().optional() }),
+    50,
+  )
     .optional()
     .catch(undefined),
   commits: z.object({
@@ -219,7 +214,7 @@ const pullNodeSchema = pullSummarySchema.extend({
   }),
   commitList: z
     .object({
-      totalCount: z.number().int().nonnegative(),
+      totalCount: nonNegativeInt,
       pageInfo: pageInfoSchema.optional(),
       nodes: z
         .array(
@@ -230,19 +225,12 @@ const pullNodeSchema = pullSummarySchema.extend({
               messageHeadline: z.string(),
               committedDate: githubIsoDateSchema.nullable().optional(),
               url: githubUrlLinkSchema.optional().catch(undefined),
-              additions: z.number().int().nonnegative().optional(),
-              deletions: z.number().int().nonnegative().optional(),
-              changedFilesIfAvailable: z
-                .number()
-                .int()
-                .nonnegative()
-                .nullable()
-                .optional(),
+              additions: nonNegativeInt.optional(),
+              deletions: nonNegativeInt.optional(),
+              changedFilesIfAvailable: nonNegativeInt.nullable().optional(),
               author: commitActorSchema.nullable().optional(),
               authors: z
-                .object({
-                  nodes: z.array(commitActorSchema.nullable()).max(4),
-                })
+                .object({ nodes: z.array(commitActorSchema.nullable()).max(4) })
                 .nullable()
                 .optional()
                 .catch(undefined),
@@ -253,75 +241,47 @@ const pullNodeSchema = pullSummarySchema.extend({
     })
     .optional()
     .catch(undefined),
-  issueComments: z
-    .object({
-      totalCount: z.number().int().nonnegative().optional(),
-      pageInfo: pageInfoSchema.optional(),
-      nodes: z.array(issueCommentSchema).max(100),
-    })
+  issueComments: connectionSchema(issueCommentSchema, 100).optional().catch(undefined),
+  reviews: connectionSchema(
+    z.object({
+      id: z.string().max(256).optional(),
+      fullDatabaseId: optionalNumericIdSchema,
+      author: actorSchema,
+      state: reviewStateSchema,
+      body: z.string().optional().catch(undefined),
+      bodyText: z.string().optional().catch(undefined),
+      submittedAt: githubIsoDateSchema.nullable(),
+      url: optionalGitHubUrlSchema,
+    }),
+    50,
+  ),
+  reviewThreads: connectionSchema(
+    z.object({
+      id: z.string().max(256).optional(),
+      isResolved: z.boolean(),
+      isOutdated: z.boolean().optional(),
+      isCollapsed: z.boolean().optional(),
+      resolvedBy: z.object({ login: z.string() }).nullable().optional(),
+      path: z.string().max(4096).nullable().optional(),
+      line: z.number().int().nullable().optional(),
+      originalLine: z.number().int().nullable().optional(),
+      startLine: z.number().int().nullable().optional(),
+      originalStartLine: z.number().int().nullable().optional(),
+      diffSide: diffSideSchema.nullable().optional(),
+      startDiffSide: diffSideSchema.nullable().optional(),
+      comments: connectionSchema(threadCommentSchema, 50),
+    }),
+    50,
+  )
     .optional()
     .catch(undefined),
-  reviews: z.object({
-    totalCount: z.number().int().nonnegative().optional(),
-    pageInfo: pageInfoSchema.optional(),
-    nodes: z
-      .array(
-        z.object({
-          id: z.string().max(256).optional(),
-          fullDatabaseId: githubNumericIdSchema.nullable().optional().catch(null),
-          author: actorSchema,
-          state: reviewStateSchema,
-          body: z.string().optional().catch(undefined),
-          bodyText: z.string().optional().catch(undefined),
-          submittedAt: githubIsoDateSchema.nullable(),
-          url: githubUrlLinkSchema.optional().catch(null),
-        }),
-      )
-      .max(50),
-  }),
-  reviewThreads: z
-    .object({
-      totalCount: z.number().int().nonnegative().optional(),
-      pageInfo: pageInfoSchema.optional(),
-      nodes: z
-        .array(
-          z.object({
-            id: z.string().max(256).optional(),
-            isResolved: z.boolean(),
-            isOutdated: z.boolean().optional(),
-            isCollapsed: z.boolean().optional(),
-            resolvedBy: z.object({ login: z.string() }).nullable().optional(),
-            path: z.string().max(4096).nullable().optional(),
-            line: z.number().int().nullable().optional(),
-            originalLine: z.number().int().nullable().optional(),
-            startLine: z.number().int().nullable().optional(),
-            originalStartLine: z.number().int().nullable().optional(),
-            diffSide: diffSideSchema.nullable().optional(),
-            startDiffSide: diffSideSchema.nullable().optional(),
-            comments: z.object({
-              totalCount: z.number().int().nonnegative().optional(),
-              pageInfo: pageInfoSchema.optional(),
-              nodes: z.array(threadCommentSchema).max(50),
-            }),
-          }),
-        )
-        .max(50),
-    })
-    .optional()
-    .catch(undefined),
-  files: z
-    .object({
-      totalCount: z.number().int().nonnegative().optional(),
-      pageInfo: pageInfoSchema.optional(),
-      nodes: z
-        .array(
-          z.object({
-            path: z.string().max(4096),
-            viewerViewedState: z.enum(["VIEWED", "UNVIEWED", "DISMISSED"]),
-          }),
-        )
-        .max(100),
-    })
+  files: connectionSchema(
+    z.object({
+      path: z.string().max(4096),
+      viewerViewedState: z.enum(["VIEWED", "UNVIEWED", "DISMISSED"]),
+    }),
+    100,
+  )
     .optional()
     .catch(undefined),
 });
