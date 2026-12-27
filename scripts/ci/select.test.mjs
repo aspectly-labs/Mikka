@@ -374,14 +374,16 @@ test('desktop paths route CI to desktop.yml; web-only and docs-only changes do n
     try { emit(await select(plan, files.map(file => change(file)), { event, desktopInputs: { lockfile: false, manifest: false } }), { GITHUB_OUTPUT: output }) } finally { console.log = log }
     return Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]))
   }
-  const routed = async (files, event = 'pull_request', draft = false) => evaluate(job.if, {
-    needs: { changes: { result: 'success', outputs: await outputsFor(files, event) } },
-    github: { event_name: event, event: { pull_request: { draft } } },
+  const routed = async (files, event = 'pull_request', draft = false, { baseRef = 'dev', mergifyBatch = 'false' } = {}) => evaluate(job.if, {
+    needs: { changes: { result: 'success', outputs: { ...(await outputsFor(files, event)), mergify_batch: mergifyBatch } } },
+    github: { event_name: event, base_ref: event === 'pull_request' ? baseRef : '', event: { pull_request: { draft } } },
   })
   try {
     for (const file of ['apps/desktop/src/main/index.ts', 'apps/desktop/scripts/build.mjs']) {
       assert.equal((await outputsFor([file], 'pull_request')).desktop, 'true', file)
       for (const event of ['pull_request', 'merge_group', 'schedule', 'workflow_dispatch']) assert.equal(await routed([file], event), true, `${file} on ${event}`)
+      assert.equal(await routed([file], 'pull_request', false, { baseRef: 'main', mergifyBatch: 'false' }), false, 'ordinary PRs targeting main defer Desktop to the merge queue')
+      assert.equal(await routed([file], 'pull_request', true, { baseRef: 'main', mergifyBatch: 'true' }), true, 'Mergify batch PRs execute Desktop')
       assert.equal(await routed([file], 'pull_request', true), false, 'a draft defers Desktop like every runner-heavy lane')
       assert.equal(await routed([file], 'push'), false, 'main pushes rely on the merge-queue run of the same commit')
     }

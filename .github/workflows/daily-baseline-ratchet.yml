@@ -1,0 +1,142 @@
+name: Daily baseline ratchet
+
+on:
+  schedule:
+    - cron: '0 11 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: daily-baseline-ratchet
+  cancel-in-progress: false
+
+jobs:
+  ratchet:
+    name: Ratchet shared CI baselines
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: ./.github/actions/pnpm-install
+        with:
+          node-version: 24
+          skip-electron: 'true'
+
+      - name: Tighten shared baselines (shrink-only)
+        run: |
+          set -euo pipefail
+          node scripts/anti-bloat-policy.mjs --write-baseline
+          node scripts/check-knip.mjs --write-baseline
+          node scripts/route-guard-policy.mjs --write-baseline
+          node scripts/architecture-boundaries.mjs --write-baseline
+          node scripts/check-copy.mjs --write-baseline
+
+      - name: Verify strict shrink-only safety against origin/main
+        run: |
+          set -euo pipefail
+          node scripts/anti-bloat-policy.mjs --strict-ratchet --base origin/main
+          node scripts/check-knip.mjs --strict-ratchet --base origin/main
+          node scripts/route-guard-policy.mjs --strict-ratchet --base origin/main
+          node scripts/architecture-boundaries.mjs --strict-ratchet --base origin/main
+          node scripts/check-copy.mjs --strict-ratchet --base origin/main
+          node scripts/external-client-mock-policy.mjs --strict-ratchet
+
+      - name: Check for tightened baseline changes
+        id: changes
+        run: |
+          set -euo pipefail
+          BASELINE_FILES=(
+            scripts/anti-bloat-baseline.json
+            scripts/knip-baseline.json
+            scripts/knip-production-baseline.json
+            scripts/route-guard-baseline.json
+            scripts/architecture-boundary-baseline.json
+            scripts/check-copy-baseline.json
+          )
+          if git diff --quiet -- "${BASELINE_FILES[@]}"; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "All shared baselines are already at their tightest floor."
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+            git diff --stat -- "${BASELINE_FILES[@]}"
+          fi
+
+      - name: Open or update queued daily baseline ratchet PR
+        if: steps.changes.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          BRANCH='chore/daily-baseline-ratchet'
+          if [ "$BRANCH" = 'main' ]; then
+            echo '::error::Refusing to push directly to main'
+            exit 1
+          fi
+          BASELINE_FILES=(
+            scripts/anti-bloat-baseline.json
+            scripts/knip-baseline.json
+            scripts/knip-production-baseline.json
+            scripts/route-guard-baseline.json
+            scripts/architecture-boundary-baseline.json
+            scripts/check-copy-baseline.json
+          )
+          DIFF_STAT=$(git diff --stat -- "${BASELINE_FILES[@]}")
+          AUTH_HEADER="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')"
+
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+
+          git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+            fetch --no-tags origin "refs/heads/${BRANCH}:refs/remotes/origin/${BRANCH}" 2>/dev/null || true
+
+          git checkout -B "$BRANCH"
+          git add -- "${BASELINE_FILES[@]}"
+          git commit -m 'chore(ci): daily baseline ratchet'
+
+          if git show-ref --verify --quiet "refs/remotes/origin/${BRANCH}"; then
+            git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+              push --force-with-lease="refs/heads/${BRANCH}" origin "HEAD:refs/heads/${BRANCH}"
+          else
+            git -c "http.https://github.com/.extraheader=${AUTH_HEADER}" \
+              push origin "HEAD:refs/heads/${BRANCH}"
+          fi
+
+          OWNER="${GITHUB_REPOSITORY%%/*}"
+          EXISTING_PR=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head "${OWNER}:${BRANCH}" --state open --json number --jq '.[0].number // empty')
+          BODY=$(cat <<EOF
+          ## Summary
+          Automated daily shrink-only ratchet of shared CI baselines verified against \`origin/main\` with \`--strict-ratchet\`.
+
+          \`\`\`text
+          ${DIFF_STAT}
+          \`\`\`
+
+          ## Acceptance
+          Not needed: automated daily shrink-only baseline ratchet verified against \`origin/main\` with \`--strict-ratchet\`; no runtime, API, or UI behavior changes.
+
+          Screenshots: not needed: automated CI baseline JSON ratchet only
+          EOF
+          )
+
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --repo "$GITHUB_REPOSITORY" \
+              --title 'chore(ci): daily baseline ratchet' \
+              --body "$BODY" \
+              --add-label 'queue'
+            echo "Updated daily baseline ratchet PR #${EXISTING_PR}"
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$BRANCH" \
+              --title 'chore(ci): daily baseline ratchet' \
+              --body "$BODY" \
+              --label 'queue'
+          fi

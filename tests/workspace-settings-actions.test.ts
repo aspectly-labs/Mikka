@@ -114,7 +114,7 @@ before(async () => {
     transferWorkspaceOwnership: respond('transferWorkspaceOwnership', { owner: { userId: 'm-1', name: 'Mia', email: 'm@example.invalid' }, previousRole: 'member' }),
     deleteWorkspaceData: async (...args: unknown[]) => { calls.push(['deleteWorkspaceData', ...args]); if (failure) throw failure; return { deleted: { bots: 0, threads: 0, tasks: 0, projects: 0, teams: 0, invitations: 0, members: 1 }, nextWorkspaceId: args[2] === 'Last' ? null : '22222222-2222-4222-8222-222222222222' } },
   } })
-  mock.module('@/lib/workspace-admin/members', { namedExports: { removeMember: respond('removeMember', { removed: true, transferred: { bots: 2 }, label: 'Mia' }), transferOnSuspend: respond('transferOnSuspend', { bots: 0 }), releaseDepartingMember: respond('releaseDepartingMember', undefined), restoreReturningMember: respond('restoreReturningMember', undefined), archivedBots: respond('archivedBots', []), takeOverBot: respond('takeOverBot', { bots: 1 }) } })
+  mock.module('@/lib/workspace-admin/members', { namedExports: { transferOnSuspend: respond('transferOnSuspend', undefined), releaseDepartingMember: respond('releaseDepartingMember', undefined), restoreReturningMember: respond('restoreReturningMember', undefined), archivedBots: respond('archivedBots', []), takeOverBot: respond('takeOverBot', { bots: 1 }) } })
   mock.module('@/lib/workspace-admin/teams', { namedExports: {
     teamDeletionImpact: respond('teamDeletionImpact', emptyTeamImpact),
     deleteTeamData: respond('deleteTeamData', { deleted: { tasks: 0, projects: 0 }, auditId }),
@@ -218,15 +218,6 @@ test('deleteWorkspace moves the caller to their next workspace, or clears the co
   cookieJar.set('mikka-workspace', actor.workspaceId)
   assert.deepEqual(await actions.deleteWorkspace(actor.workspaceId, 'x'), { error: 'workspaceDeleteNameMismatch', params: undefined })
   assert.equal(cookieJar.get('mikka-workspace'), actor.workspaceId, 'a refused delete keeps the cookie')
-})
-
-test('removeWorkspaceMember passes the optional new owner', async () => {
-  reset()
-  assert.deepEqual(await actions.removeWorkspaceMember('member-9', { transferTo: 'heir-3' }), { removed: true, transferred: { bots: 2 } })
-  await actions.removeWorkspaceMember('member-9')
-  assert.deepEqual(relevant(), [['removeMember', actor.userId, actor.workspaceId, 'member-9', 'heir-3', auditContext], ['removeMember', actor.userId, actor.workspaceId, 'member-9', undefined, auditContext]])
-  failure = new WorkspaceError('workspaceCannotRemoveSelf')
-  assert.equal((await actions.removeWorkspaceMember(actor.userId)).error, 'workspaceCannotRemoveSelf')
 })
 
 test('getTeamDeletionImpact and deleteTeam resolve the canonical workspace before an empty-team deletion', async () => {
