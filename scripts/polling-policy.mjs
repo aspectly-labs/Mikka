@@ -303,11 +303,6 @@ export const pollingAllowlist = {
     1,
   ),
   // Daemon: loops that call our server, which reads the database.
-  "packages/daemon/src/agents/tool-approval.ts": db(
-    daemon,
-    "ToolApprovalGate fallback timer only: none while the device gateway pushes run control, every 20 s while it is down (always so for a cloud computer, whose server pushes), 1 s against a server older than run-control push; a watcher with timedFloorMs runs at most that often on timer ticks",
-    1,
-  ),
   "packages/daemon/src/login.ts": db(
     daemon,
     "device login polls the token endpoint at the server-given interval until approved (RFC 8628)",

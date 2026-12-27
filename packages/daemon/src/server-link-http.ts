@@ -164,13 +164,8 @@ export function serverUrl(base: string, path: string): URL {
 }
 
 export class HttpServerLink implements ServerLink {
-  private readonly runControls = new Set<ToolApprovalGate>()
   private readonly upgradeListeners = new Set<(latest?: string) => void>()
 
-  /** Wake local waiters; the same push drains authoritative stop commands. */
-  invalidateRunControls() {
-    for (const gate of this.runControls) gate.invalidate()
-  }
   onUpgradeRequired(listener: (latest?: string) => void) {
     this.upgradeListeners.add(listener)
   }
@@ -232,9 +227,8 @@ export class HttpServerLink implements ServerLink {
         try { check(); return true } catch { return false }
       },
     })
-    this.runControls.add(gate)
     const abort = () => gate.revoke()
-    gate.onRevoke(() => { this.runControls.delete(gate); signal.removeEventListener('abort', abort) })
+    gate.onRevoke(() => signal.removeEventListener('abort', abort))
     if (signal.aborted) gate.revoke()
     else signal.addEventListener('abort', abort, { once: true })
     return gate

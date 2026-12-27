@@ -67,7 +67,7 @@ function sessionDaemon(overrides: Partial<ServerLink> = {}, options: { cloudComp
   const link = new Proxy(base, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver)
-      if (typeof value !== 'function' || key === 'openDeviceGateway' || key === 'invalidateRunControls' || key === 'onUpgradeRequired') return value
+      if (typeof value !== 'function' || key === 'openDeviceGateway' || key === 'onUpgradeRequired') return value
       return (...args: unknown[]) => { calls.push({ name: String(key), at: Date.now(), args }); return value.apply(target, args) }
     },
   }) as ServerLink
@@ -219,26 +219,6 @@ it('coalesces a work burst into one additional serial read and closes the socket
   expect(vi.getTimerCount()).toBe(0)
 })
 
-it('invalidates run authority at once on a push even while the read is pending; a pong is not a push', async () => {
-  const socket = new Socket()
-  const abort = new AbortController()
-  let release = () => {}
-  const onWork = vi.fn().mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve })).mockResolvedValue(undefined)
-  const onWorkAvailable = vi.fn()
-  const done = runDeviceGateway(socket, { signal: abort.signal, onWork, onWorkAvailable })
-  await vi.advanceTimersByTimeAsync(0)
-  expect(onWorkAvailable).toHaveBeenCalledTimes(1)
-  socket.emit('message', { data: 'work' })
-  expect(onWorkAvailable).toHaveBeenCalledTimes(2)
-  socket.emit('message', { data: 'pong' })
-  expect(onWorkAvailable).toHaveBeenCalledTimes(2)
-  release()
-  await vi.advanceTimersByTimeAsync(0)
-  expect(onWork).toHaveBeenCalledTimes(2)
-  abort.abort()
-  await done
-})
-
 it('an open, idle session makes no request for an hour: one ticket, one read, one report, then only pings', async () => {
   const { start, calls, supervisor, named } = sessionDaemon()
   start()
@@ -254,14 +234,14 @@ it('an open, idle session makes no request for an hour: one ticket, one read, on
   expect(supervisor.check.mock.calls.length).toBeGreaterThanOrEqual(700)
 })
 
-it('a push reads again; the report goes out once per open and then only when something changed', async () => {
-  const invalidateRunControls = vi.fn()
-  const { start, daemon, named } = sessionDaemon({ invalidateRunControls })
+it('only work triggers a new read, and reports go out on open and on changes', async () => {
+  const { start, daemon, named } = sessionDaemon()
   start()
   await vi.advanceTimersByTimeAsync(0)
-  invalidateRunControls.mockClear()
+  last().emit('message', { data: 'pong' })
+  await vi.advanceTimersByTimeAsync(0)
+  expect(named('fetchCommands')).toHaveLength(1)
   last().emit('message', { data: 'work' })
-  expect(invalidateRunControls).toHaveBeenCalledOnce()
   await vi.advanceTimersByTimeAsync(0)
   expect(named('fetchCommands').length).toBe(2)
   expect(named('report').length).toBe(1)
@@ -272,6 +252,7 @@ it('a push reads again; the report goes out once per open and then only when som
   expect(named('report')[1]!.args[1]).toMatchObject({ harnesses: [{ harness: 'codex' }] })
   last().emit('close')
   await vi.advanceTimersByTimeAsync(500)
+  expect(named('fetchCommands')).toHaveLength(4)
   expect(named('report').length).toBe(3) // once after the new socket opened
 })
 

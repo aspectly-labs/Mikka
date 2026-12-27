@@ -682,7 +682,6 @@ export class Daemon {
       open: this.options.link.openDeviceGateway?.bind(this.options.link),
       onOpen: () => this.onSessionOpen(),
       onClose: (error, opened) => this.onSessionClose(error, opened),
-      onWorkAvailable: () => this.options.link.invalidateRunControls?.(),
       onWork: () => this.sessionPass(),
       verdict: error => this.sessionVerdict(error),
       random: this.options.random,
@@ -728,8 +727,6 @@ export class Daemon {
       this.log.info("the server has a device gateway again")
     }
     this.supervisor.sessionOpened()
-    // A push may have been lost while the socket was down: every live run checks again.
-    this.options.link.invalidateRunControls?.()
     this.log.info({ device_id: this.device.deviceId }, "device session open")
   }
 

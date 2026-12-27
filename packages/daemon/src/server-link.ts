@@ -73,8 +73,6 @@ export interface ServerLink {
   /** Authenticated policy validation before repository/setup effects, including resume. */
   verifyRunPolicy?(assignment: RunAssignment, signal: AbortSignal): Promise<unknown>
   prepareRunToolApproval?(assignment: RunAssignment, signal: AbortSignal, check: () => void, worktree?: string): Promise<ToolApprovalGate>
-  /** A gateway push or a reopened socket: every live run rechecks its current authority. */
-  invalidateRunControls?(): void
   /**
    * Called when any route answers 426 `daemonUpgradeRequired`, wherever the
    * request came from, so the daemon stops before its next request.
