@@ -19,13 +19,12 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
   const { actAs } = await import('../lib/acting-user')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
   const { exchangeDocument } = await import('../app/actions/collaboration')
-  const { issueDocumentSeed } = await import('../lib/issue-document-seed')
-  const { serverIssueSchema } = await import('../lib/issue-editor-schema-snapshot')
+  const { issueDocumentBytes } = await import('./support/issue-document')
   const actions = await import('../app/actions/task-comments')
   const files = await import('../lib/task-attachments/store')
   const { replyToThread, addThread } = await import('../lib/rich-text/comments-model')
   const { readDocumentThreads } = await import('../lib/task-activity-wake')
-  const { taskDiscussionEvents } = await import('../lib/task-activity-timeline')
+  const { liveMessageIds } = await import('../lib/task-comments/document')
 
   const owner = await seedUser(pool, 'owner'), member = await seedUser(pool, 'member'), reader = await seedUser(pool, 'reader'), outsider = await seedUser(pool, 'outsider')
   const users = [owner, member, reader, outsider]
@@ -58,7 +57,7 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
     const doc = new Y.Doc()
     try {
       const saved = await state()
-      const initial = saved ? Buffer.from(saved, 'base64') : issueDocumentSeed(serverIssueSchema(), description, task)
+      const initial = saved ? Buffer.from(saved, 'base64') : issueDocumentBytes(description)
       assert.ok(initial)
       Y.applyUpdate(doc, initial)
       const seed = saved ? undefined : Buffer.from(initial).toString('base64')
@@ -91,8 +90,6 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
     assert.ok(edited.comment.editedAt && Date.parse(edited.comment.editedAt) > 0)
     const [saved] = (await threads())[0].messages
     assert.deepEqual([saved.body, saved.editedAt, saved.authorUserId], ['Owner comment, edited', edited.comment.editedAt, owner])
-    const [event] = taskDiscussionEvents(await threads())
-    assert.equal(event.editedAt, edited.comment.editedAt, 'the activity carries 「已编辑」')
     // The document's own path still refuses someone else's edit.
     await assert.rejects(write(member, doc => {
       const messages = doc.getMap<Y.Map<unknown>>('threads').get('discussion-a')!.get('messages') as Y.Array<{ id: string; body: string }>
@@ -215,7 +212,7 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
     assert.deepEqual(await as(member, () => actions.deleteTaskComment(memberRoot)), { deleted: 'tombstone', threadRemoved: false })
     const thread = (await threads()).find(item => item.id === 'discussion-b')!
     assert.deepEqual(thread.messages.map(message => [message.id, message.body, message.deletedBy ?? null]), [['discussion-b-1', '', member], ['reply-b1', 'Owner answer', null]])
-    assert.deepEqual(taskDiscussionEvents([thread]).map(event => [event.kind, event.deleted ?? false]), [['comment', true], ['reply', false]])
+    assert.deepEqual(thread.messages.map(message => Boolean(message.deletedAt)), [true, false])
     assert.ok(!(await reactionRows()).some(row => row.messageId === 'discussion-b-1'), 'a deleted comment loses its reactions')
     assert.equal(errorOf(await as(member, () => actions.editTaskComment({ ...memberRoot, body: 'Back' }))), 'taskCommentDeleted')
     assert.equal(errorOf(await as(member, () => actions.setTaskCommentReaction({ ...memberRoot, emoji: '👍', reacted: true }))), 'taskCommentNotFound')
@@ -234,9 +231,9 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
     assert.deepEqual(audit, [{ action: 'task.comment_deleted', actorId: owner, targetType: 'task', targetId: task, category: 'member' }])
     // The last live message takes its whole thread.
     assert.deepEqual(await as(owner, () => actions.deleteTaskComment({ taskId: task, threadId: 'discussion-b', messageId: 'reply-b1' })), { deleted: 'removed', threadRemoved: true })
-    assert.deepEqual(taskDiscussionEvents((await threads()).filter(item => item.id === 'discussion-b')), [])
+    assert.equal(liveMessageIds((await threads()).filter(item => item.id === 'discussion-b')).size, 0)
     assert.deepEqual(await as(owner, () => actions.deleteTaskComment(ownerComment)), { deleted: 'removed', threadRemoved: true })
-    assert.deepEqual(taskDiscussionEvents(await threads()), [])
+    assert.equal(liveMessageIds((await threads())).size, 0)
     assert.deepEqual(await reactionRows(), [])
   })
 
@@ -320,11 +317,12 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
     } finally { offline.destroy() }
     assert.deepEqual(await as(owner, () => actions.deleteTaskComment({ taskId: task, threadId, messageId: threadId + '-1' })),
       { deleted: 'removed', threadRemoved: true })
-    assert.deepEqual(taskDiscussionEvents((await threads()).filter(thread => thread.id === threadId)), [])
+    assert.equal(liveMessageIds((await threads()).filter(thread => thread.id === threadId)).size, 0)
     await as(member, () => exchangeDocument({ id: task, update }))
     const saved = (await threads()).find(thread => thread.id === threadId)
     assert.deepEqual(saved?.messages.map(message => [message.body, message.authorUserId]), [['', owner], ['Offline reply', member]])
-    assert.deepEqual(taskDiscussionEvents(saved ? [saved] : []).map(event => [event.kind, event.deleted ?? false]), [['comment', true], ['reply', false]])
+    assert.ok(saved)
+    assert.deepEqual(saved.messages.map(message => Boolean(message.deletedAt)), [true, false])
   })
 
   await t.test('a workspace admin with read-only task access can delete their own comment', async () => {

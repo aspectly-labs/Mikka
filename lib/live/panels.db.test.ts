@@ -259,10 +259,9 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       const { actAs } = await import('../acting-user')
       const { tokenWorkspace } = await import('../tokens/principal')
       const { exchangeDocument } = await import('../../app/actions/collaboration')
-      const { issueDocumentSeed } = await import('../issue-document-seed')
-      const { serverIssueSchema } = await import('../issue-editor-schema-snapshot')
+      const { issueDocumentBytes } = await import('../../tests/support/issue-document')
       const docId = await issue()
-      const seed = issueDocumentSeed(serverIssueSchema(), { type: 'doc', content: [] }, docId)!
+      const seed = issueDocumentBytes({ type: 'doc', content: [] })
       await scope.run(async () => {
         await assert.rejects(db.transaction(outer => withDatabaseTransaction(outer, async () => {
           await actAs({ id: 'owner', [tokenWorkspace]: personal }, () => exchangeDocument({ id: docId, seed: Buffer.from(seed).toString('base64') }))
@@ -313,12 +312,11 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       const { actAs } = await import('../acting-user')
       const { tokenWorkspace } = await import('../tokens/principal')
       const { exchangeDocument } = await import('../../app/actions/collaboration')
-      const { issueDocumentSeed } = await import('../issue-document-seed')
-      const { serverIssueSchema } = await import('../issue-editor-schema-snapshot')
+      const { issueDocumentBytes } = await import('../../tests/support/issue-document')
       const id = await issue('owner', a)
       await databasePool.query(`UPDATE issues SET "linearSyncPolicy"='explicit',"linearSyncBlocked"=false WHERE id=$1`, [id])
       const before = (await databasePool.query('SELECT revision FROM issues WHERE id=$1', [id])).rows[0].revision
-      const seed = issueDocumentSeed(serverIssueSchema(), { type: 'doc', content: [] }, id)!
+      const seed = issueDocumentBytes({ type: 'doc', content: [] })
       await scope.run(async () => {
         await db.transaction(outer => withDatabaseTransaction(outer, async () => {
           const result = await changeIssueScopeLocally('owner', { id, revision: before, scope: 'personal' }, { allowLinkedPersonal: true })

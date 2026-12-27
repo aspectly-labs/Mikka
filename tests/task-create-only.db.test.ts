@@ -269,8 +269,7 @@ test('a comment on a task wakes its assigned Bot, an @-mention wakes the writerâ
   const { pool } = await import('../lib/db')
   const { createTaskOnly } = await import('../app/actions/issues')
   const { exchangeDocument } = await import('../app/actions/collaboration')
-  const { issueDocumentSeed } = await import('../lib/issue-document-seed')
-  const { serverIssueSchema } = await import('../lib/issue-editor-schema-snapshot')
+  const { issueDocumentBytes } = await import('./support/issue-document')
   const { addThread } = await import('../lib/rich-text/comments-model')
   const { seedUser, seedWorkspace, seedBot } = await import('./support/workspace-admin-db')
   const encode = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
@@ -284,7 +283,7 @@ test('a comment on a task wakes its assigned Bot, an @-mention wakes the writerâ
       content, status: 'todo', priority: 'normal', assignee: { kind: 'bot', id: captain } }))
     assert.ok('taskId' in created && created.taskId, JSON.stringify(created))
     const id = created.taskId
-    const seed = issueDocumentSeed(serverIssueSchema(), content, id)
+    const seed = issueDocumentBytes(content)
     assert.ok(seed)
     const client = new Y.Doc()
     const first = await as(() => exchangeDocument({ id, seed: encode(seed), vector: encode(Y.encodeStateVector(client)) }))

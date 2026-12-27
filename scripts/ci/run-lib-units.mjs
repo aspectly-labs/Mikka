@@ -74,7 +74,6 @@ export const MODULE_MOCK_TEST_FILES = [
   'lib/action-error-confirm.test.ts',
   'lib/batch-outcome.test.ts',
   'lib/issue-member-role.test.ts',
-  'lib/task-activity-timeline.test.ts',
   'lib/cloud-template-models.test.ts',
   'lib/coordinator/event-line.test.ts',
   'lib/coordinator/personal-skill-grant.test.ts',

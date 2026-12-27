@@ -1591,13 +1591,6 @@
     "test": "lib/conversation-reads-store.test.ts",
     "suite": "test:conversation-reads"
   },
-  "lib/issue-activity.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Derive a task's activity events (status, priority, description, assignee, parent, relations and pull requests) from its local history.",
-    "test": "lib/issue-activity.test.ts",
-    "suite": "test:issues"
-  },
   "lib/project-access.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2522,13 +2515,6 @@
     "behavior": "Derive installation read-cache scope from the authorized workspace membership.",
     "test": "tests/read-cache-scope.db.test.ts",
     "suite": "test:activity-actor-db"
-  },
-  "lib/task-activity-timeline.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Web and native clients use the same chronological task history, discussion and run facts.",
-    "test": "lib/task-activity-timeline.test.ts",
-    "suite": "test:lib-units"
   },
   "lib/task-activity-versions.ts": {
     "mode": "built-in",

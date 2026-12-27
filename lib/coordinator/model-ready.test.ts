@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict'
 import { before, beforeEach, mock, test } from 'node:test'
-import { HOSTED_CHOICE } from '../bot-model-menu-view'
 import { ActionFailureError } from '../action-error'
 import type { BotSubscriptionChoice } from '../bot-model-choice'
 import type { UsableApiKey } from '../model-api-keys'
@@ -67,7 +66,7 @@ test('Claude and ChatGPT choices enable only their authorized bot without a serv
 
 test('a former 「Mikka 默认」 row is no choice and follows the connected subscription; a withdrawn one with nothing left is not ready', async () => {
   // 「Mikka 默认」 is gone (decision 2026-11-15-1900): its saved rows read as no choice, and no choice uses the person's own connection.
-  rows = [subscription()]; selected = HOSTED_CHOICE
+  rows = [subscription()]; selected = '00000000-0000-0000-0000-000000000000'
   assert.equal(await botModelReady('alice', botId), true)
   selected = null
   assert.equal(await botModelReady('alice', botId), true)
