@@ -1,34 +1,33 @@
-import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { mock } from 'node:test'
-import { runInNewContext } from 'node:vm'
 import type { MikkaBridge } from '@mikka/protocol/bridge'
 import type { SshInstaller } from '../src/main/ssh-install'
 
 export async function createSshBridge(installer: SshInstaller) {
   const handlers = new Map<string, (event: unknown, ...args: unknown[]) => unknown>()
-  mock.module(createRequire(import.meta.url).resolve('electron'), { namedExports: {
+  const require = createRequire(import.meta.url)
+  const location = new URL('https://app.example.test/mikka')
+  let bridge!: MikkaBridge
+  mock.module(require.resolve('electron'), { exports: {
+    contextBridge: { exposeInMainWorld: (_name: string, value: MikkaBridge) => { bridge = value } },
+    ipcRenderer: {
+      invoke: async (channel: string, ...args: unknown[]) => handlers.get(channel)!({ senderFrame: { parent: null, url: location.href } }, ...args),
+      on: () => {}, removeListener: () => {},
+    },
     ipcMain: { handle: (channel: string, handler: (event: unknown, ...args: unknown[]) => unknown) => handlers.set(channel, handler) },
     webContents: { getAllWebContents: () => [] },
   } })
   const { registerBridge } = await import('../src/main/bridge')
-  const appUrl = 'https://app.example.test/mikka'
-  registerBridge({ appUrl, mintEnrollment: async () => '', openExternal: async () => {}, localDevice: async () => ({}), quota: async () => ({}), notifications: {}, consumePendingClick: () => null } as unknown as Parameters<typeof registerBridge>[0], installer)
-  let bridge!: MikkaBridge
-  // The hardened preload checks the complete URL and top-frame identity.
-  const preloadWindow: { location: URL; top?: unknown } = { location: new URL(appUrl) }
-  preloadWindow.top = preloadWindow
-  runInNewContext(await readFile(new URL('../dist/preload.cjs', import.meta.url), 'utf8'), {
-    window: preloadWindow,
-    document: { documentElement: { dataset: {} } },
-    process: { platform: 'linux', argv: [`--mikka-app-origin=${preloadWindow.location.origin}`] },
-    require: () => ({
-      contextBridge: { exposeInMainWorld: (_name: string, value: MikkaBridge) => { bridge = value } },
-      ipcRenderer: {
-        invoke: async (channel: string, ...args: unknown[]) => handlers.get(channel)!({ senderFrame: { parent: null, url: appUrl } }, ...args),
-        on: () => {}, removeListener: () => {},
-      },
-    }),
-  })
+  registerBridge({ appUrl: location.href, mintEnrollment: async () => '', openExternal: async () => {}, localDevice: async () => ({}), quota: async () => ({}), notifications: {}, consumePendingClick: () => null } as unknown as Parameters<typeof registerBridge>[0], installer)
+  const window = { location, get top() { return this } }
+  const argv = mock.property(process, 'argv', [...process.argv, `--mikka-app-origin=${location.origin}`])
+  Object.assign(globalThis, { window, document: { documentElement: { dataset: {} } } })
+  try {
+    require('../dist/preload.cjs')
+  } finally {
+    argv.mock.restore()
+    Reflect.deleteProperty(globalThis, 'window')
+    Reflect.deleteProperty(globalThis, 'document')
+  }
   return { bridge, handlers }
 }

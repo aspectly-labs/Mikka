@@ -140,7 +140,7 @@ export class RouteAttributesProcessor implements SpanProcessor {
 /** Sizes larger results from their first rows, so a big read costs no more than a small one. */
 const SIZE_SAMPLE_ROWS = 50
 
-export function approximateBytes(rows: unknown[] | undefined): number {
+function approximateBytes(rows: unknown[] | undefined): number {
   if (!rows?.length) return 0
   const sample = rows.length > SIZE_SAMPLE_ROWS ? rows.slice(0, SIZE_SAMPLE_ROWS) : rows
   return Math.round(Buffer.byteLength(JSON.stringify(sample)) * rows.length / sample.length)
