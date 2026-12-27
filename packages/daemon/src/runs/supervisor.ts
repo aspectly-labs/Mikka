@@ -1743,34 +1743,30 @@ export class RunSupervisor {
     // subscription starts which can spawn and then reject without a session.
     run.prelaunch = undefined
     try {
-      session = await this.stage(runId, "agent_start", async () => preparedSession
-      ? await preparedSession.start({ ...options, prompt })
-      : assignment.subscriptionBinding
-      ? this.deps.startSubscription
-        ? await (async () => {
-            if (assignment.requireSessionResume && !resuming)
-              this.deps.journal.update(runId, { questionResumeState: "starting" })
-            return this.deps.startSubscription!(assignment, { ...options, prompt,
-              ...((assignment.requireSessionResume || assignment.issueId === null) && continueSession ? { continueSession } : {}) })
-          })()
-        : (()=>{throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'runner_missing' })})()
-      : assignment.modelCredential && this.deps.startCredential
-      ? await this.deps.startCredential(assignment, { ...options, prompt,
-          ...(assignment.issueId === null && continueSession ? { continueSession } : {}) })
-      : resuming
-      ? await adapter.resume(entry.sessionId as string, options)
-      : await (async () => {
-          if (assignment.requireSessionResume)
-            this.deps.journal.update(runId, {
-              questionResumeState: "starting",
-            })
-          return adapter.start({
-            ...options,
-            prompt,
-            continueSession,
-            requireSessionResume: assignment.issueId === null && continueSession ? true : assignment.requireSessionResume,
-          })
-        })(), undefined, preparedSession)
+      session = await this.stage(runId, "agent_start", async () => {
+        const start = { ...options, prompt }
+        if (preparedSession) return preparedSession.start(start)
+        if (assignment.subscriptionBinding) {
+          if (!this.deps.startSubscription)
+            throw new CodedError('subscription_hosted_runtime_unavailable', { detail: 'runner_missing' })
+          if (assignment.requireSessionResume && !resuming)
+            this.deps.journal.update(runId, { questionResumeState: "starting" })
+          const resume = assignment.requireSessionResume || assignment.issueId === null
+          return this.deps.startSubscription(assignment, resume && continueSession ? { ...start, continueSession } : start)
+        }
+        if (assignment.modelCredential && this.deps.startCredential) {
+          return this.deps.startCredential(assignment,
+            assignment.issueId === null && continueSession ? { ...start, continueSession } : start)
+        }
+        if (resuming) return adapter.resume(entry.sessionId as string, options)
+        if (assignment.requireSessionResume)
+          this.deps.journal.update(runId, { questionResumeState: "starting" })
+        return adapter.start({
+          ...start,
+          continueSession,
+          requireSessionResume: assignment.issueId === null && continueSession ? true : assignment.requireSessionResume,
+        })
+      }, undefined, preparedSession)
     } catch (error) {
       if (assignment.skillReceipt) this.deps.journal.update(runId, { skillMount: undefined, execution: undefined, runtime: undefined })
       if (assignment.followUpControl?.kind === "compact") {
