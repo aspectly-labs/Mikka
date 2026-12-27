@@ -173,6 +173,15 @@
       "sourceHash": "f66f781115c9012493341acbc0b4ff2a3236c50b5239cc00c577224333a3a466"
     },
     {
+      "path": "/mikka/api/artifacts/[artifactId]",
+      "template": "/api/artifacts/[artifactId]",
+      "source": "app/api/artifacts/[artifactId]/route.ts",
+      "methods": [
+        "DELETE"
+      ],
+      "sourceHash": "e4649f99bc134feb8ee49c343b7326381c8c55f49fc3911c8299a8a04e43c039"
+    },
+    {
       "path": "/mikka/api/artifacts/[artifactId]/versions",
       "template": "/api/artifacts/[artifactId]/versions",
       "source": "app/api/artifacts/[artifactId]/versions/route.ts",
@@ -1994,15 +2003,6 @@
       ],
       "maxDuration": 30,
       "sourceHash": "6d21882b19134d6131b5469007ce593b8592f77fcae7feb18081970f8d4dd8fa"
-    },
-    {
-      "path": "/mikka/api/mobile/artifacts/[id]",
-      "template": "/api/mobile/artifacts/[id]",
-      "source": "app/api/mobile/artifacts/[id]/route.ts",
-      "methods": [
-        "DELETE"
-      ],
-      "sourceHash": "362931fb5ac04e20d6149ca7700961dbeac10c80f0b34227db4d301921501cd7"
     },
     {
       "path": "/mikka/api/mobile/attachments",

@@ -131,12 +131,6 @@
       "a945e5594acafa06f34aeba5": 1
     }
   },
-  "app/api/mobile/artifacts/[id]/route.ts": {
-    "fingerprints": {
-      "1f5d040de3476c2e5b6ed6c5": 1,
-      "df665dfb5a8c5c74fa5cdd6e": 1
-    }
-  },
   "app/api/mobile/bots/[id]/route.ts": {
     "fingerprints": {
       "79e23f6dcb8d468453308a5e": 2

@@ -1,5 +1,5 @@
 import { readTaskEvidenceTarget, taskEvidenceHref } from './task-factory-events'
-import { workspaceSectionLink } from './workspace-navigation'
+import { artifactPath, workspaceSectionLink } from './workspace-navigation'
 import { desktopWebTarget } from './desktop-web-target'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -37,7 +37,7 @@ export function mobileWebTarget(value: string | null): string {
   if (url.origin === 'https://mikka.invalid' && url.pathname === '/settings' && !url.hash && settingsKeys.every(key => key === 'section' || key === 'workspace') && settingsKeys.length === (settingsWorkspace ? 2 : 1) && (!settingsWorkspace || UUID.test(settingsWorkspace)) && (settingsSection === 'computers' || settingsSection === 'models' || settingsSection === 'billing')) return `/settings?section=${settingsSection}${settingsWorkspace ? `&workspace=${settingsWorkspace.toLowerCase()}` : ''}`
   // An HTML artifact's page (资料库 on a bot's page): the viewer's sandboxed frame.
   const frame = /^\/api\/artifacts\/([0-9a-f-]{36})\/versions\/([1-9][0-9]{0,5})\/frame$/i.exec(url.pathname)
-  if (url.origin === 'https://mikka.invalid' && frame && UUID.test(frame[1]) && !url.search && !url.hash) return `/api/artifacts/${frame[1].toLowerCase()}/versions/${frame[2]}/frame`
+  if (url.origin === 'https://mikka.invalid' && frame && UUID.test(frame[1]) && !url.search && !url.hash) return `${artifactPath(frame[1].toLowerCase())}/versions/${frame[2]}/frame`
   if (url.origin !== 'https://mikka.invalid' || url.pathname !== '/' || url.hash) return '/'
   const keys = [...url.searchParams.keys()]
   const section = url.searchParams.get('section')

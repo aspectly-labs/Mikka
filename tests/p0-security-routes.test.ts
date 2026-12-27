@@ -453,7 +453,7 @@ test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-po
   const mobileHome = await import('../app/api/mobile/home/route')
   const mobileSettings = await import('../app/api/mobile/settings/route')
   const mobileBots = await import('../app/api/mobile/bots/route')
-  const mobileArtifacts = await import('../app/api/mobile/artifacts/[id]/route')
+  const artifacts = await import('../app/api/artifacts/[artifactId]/route')
   const computerRuns = await import('../app/api/bots/[botId]/computer/runs/route')
   const computerRuntimes = await import('../app/api/bots/[botId]/computer/runtimes/route')
   const computerSub = await import('../app/api/bots/[botId]/computer/subscription/route')
@@ -470,9 +470,9 @@ test('P0 #3: WorkspaceError returns 403/409 across all 10 routes and computer-po
     ['POST /api/mobile/bots', mobileBots.POST(new Request(`${ORIGIN}/api/mobile/bots`, {
       method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Bot' }),
     }))],
-    ['DELETE /api/mobile/artifacts/[id]', mobileArtifacts.DELETE(
-      new Request(`${ORIGIN}/api/mobile/artifacts/${ART_1}`, { method: 'DELETE' }),
-      { params: Promise.resolve({ id: ART_1 }) },
+    ['DELETE /api/artifacts/[artifactId]', artifacts.DELETE(
+      new Request(`${ORIGIN}/api/artifacts/${ART_1}`, { method: 'DELETE', headers: { origin: ORIGIN } }),
+      { params: Promise.resolve({ artifactId: ART_1 }) },
     )],
     ['POST /api/bots/[botId]/computer/runs', computerRuns.POST(
       new Request(`${ORIGIN}/api/bots/${BOT_1}/computer/runs`, {
