@@ -319,7 +319,6 @@ export const desktopActionSchemas = {
   'onboarding.setupChecklist': s.tuple(s.uuid),
   'onboarding.dismissSetupChecklist': s.tuple(s.uuid),
   'onboarding.restoreSetupChecklist': s.tuple(s.uuid),
-  'pending-actions.decidePendingAction': s.tuple(s.uuid, s.bool),
   'personal-policy.getSharePolicy': s.inWorkspace,
   'personal-policy.updateSharePolicy': s.tuple(s.bool, s.workspace),
   'personal-policy.getCreditShare': s.inWorkspace,

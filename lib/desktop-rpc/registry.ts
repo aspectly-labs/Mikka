@@ -29,7 +29,6 @@ import * as modelOrder from '@/app/actions/model-order'
 import * as onboarding from '@/app/actions/onboarding'
 import * as opsMetrics from '@/app/actions/ops-metrics'
 import * as passkeys from '@/app/actions/passkeys'
-import * as pendingActions from '@/app/actions/pending-actions'
 import * as personalPolicy from '@/app/actions/personal-policy'
 import * as preferences from '@/app/actions/preferences'
 import * as projectResources from '@/app/actions/project-resources'
@@ -37,7 +36,6 @@ import * as projects from '@/app/actions/projects'
 import * as reviewSettings from '@/app/actions/review-settings'
 import * as settings from '@/app/actions/settings'
 import * as settingsActivity from '@/app/actions/settings-activity'
-import * as taskComments from '@/app/actions/task-comments'
 import * as taskDomain from '@/app/actions/task-domain'
 import * as taskList from '@/app/actions/task-list'
 import * as taskRuns from '@/app/actions/task-runs'
@@ -52,6 +50,7 @@ import * as workspace from '@/app/actions/workspace'
 import * as workspaceSecrets from '@/app/actions/workspace-secrets'
 import * as workspaceSettings from '@/app/actions/workspace-settings'
 
+import * as taskComments from '@/lib/task-comments/store'
 import { desktopAccounts, desktopBootstrap, desktopSession, desktopWorkspaceLink } from './bootstrap'
 import type { DesktopActions } from './handler'
 import { desktopActionOutputSchemas } from './output-schemas'
@@ -111,7 +110,6 @@ const modules: Record<string, Record<string, Handler>> = {
   onboarding,
   'ops-metrics': opsMetrics,
   passkeys,
-  'pending-actions': pendingActions,
   'personal-policy': personalPolicy,
   preferences,
   'project-resources': {

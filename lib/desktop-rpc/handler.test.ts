@@ -246,13 +246,13 @@ test('the live RPC surface matches the input schemas and the released output led
   }
 })
 
-test('the server never exposes other module exports or inherited properties', async () => {
+test('the server rejects retired methods, other module exports and inherited properties', async () => {
   const handle = createDesktopRpc({
     authenticate: async () => sessions.get(tokenA)!,
     scope: withDesktopSession,
     actions: desktopActions,
   })
-  for (const name of ['settings-activity.listActivity', 'desktop.desktopConfig', 'account.constructor', 'toString']) {
+  for (const name of ['pending-actions.decidePendingAction', 'settings-activity.listActivity', 'desktop.desktopConfig', 'account.constructor', 'toString']) {
     const response = await handle(request(name))
     assert.equal(response.status, 404, name)
     assert.equal(response.headers.get('x-mikka-action-not-found'), '1', name)

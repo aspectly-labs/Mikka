@@ -20,7 +20,7 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
   const { tokenWorkspace } = await import('../lib/tokens/principal')
   const { exchangeDocument } = await import('../app/actions/collaboration')
   const { mobileCommentExchange } = await import('../lib/mobile-task-edit')
-  const actions = await import('../app/actions/task-comments')
+  const actions = await import('../lib/task-comments/store')
   const files = await import('../lib/task-attachments/store')
   const { replyToThread, addThread } = await import('../lib/rich-text/comments-model')
   const { readDocumentThreads } = await import('../lib/task-activity-wake')

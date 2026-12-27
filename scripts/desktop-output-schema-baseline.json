@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 366,
+  "unfrozenCount": 365,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -312,7 +312,6 @@
     "ops-metrics.getWorkspaceOpsMetrics",
     "passkeys.deletePasskey",
     "passkeys.renamePasskey",
-    "pending-actions.decidePendingAction",
     "personal-policy.updateCreditShare",
     "personal-policy.updatePaymentDesignation",
     "personal-policy.updateSharePolicy",
