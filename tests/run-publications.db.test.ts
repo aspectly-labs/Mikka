@@ -367,6 +367,16 @@ test('run result publication commits one owner-scoped result through retries and
       }
     })
 
+    await t.test('a delayed policy refusal cannot finish a replacement claim', async () => {
+      const { completeRejectedClaim } = await import('../lib/computer/claim-admission')
+      const { runId, userId, deviceId } = await fixture()
+      const oldClaim = { caller: { userId, tokenId: randomUUID() }, runId, deviceId,
+        run: { attempt: 1, claimRequeues: 0 }, leaseExpiresAt: new Date(Date.now() + 60_000).toISOString() }
+      await pool.query(`UPDATE agent_runs SET status='preparing',"leaseExpiresAt"=now()+interval '2 minutes' WHERE id=$1`, [runId])
+      await completeRejectedClaim(oldClaim, 'error', 'Frozen execution policy no longer fits the current owner policy.')
+      assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1', [runId])).rows[0].status, 'preparing')
+    })
+
     await t.test('device completion and server terminal transitions persist diagnostics under their existing fences', async () => {
       const { failRunForDaemonUpgrade } = await import('../lib/run-leases')
       const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
