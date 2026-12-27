@@ -325,7 +325,7 @@ export async function chatView(userId: string, limit = 200, botId: string, windo
 
 /** The web chat's first screen: the latest messages, older ones a page at a time
  * (`historyBefore`). Each full read transfers every message body on it. */
-export const CHAT_FIRST_PAGE = 50
+const CHAT_FIRST_PAGE = 50
 
 /** Replay the last rendered item too, so tool results and multi-step replies merge exactly as a full read. */
 export async function chatUpdate(userId: string, botId: string, continuation?: ChatView['continuation']) {
@@ -359,12 +359,7 @@ interface BotChatSummary {
   working: boolean
 }
 
-/** Each of the person's own bots' latest line and state, for the bot list (the Coordinator's comes with its chat). */
-export async function botChats(reader: IssueReader): Promise<Record<string, BotChatSummary>> {
-  return (await botChatSnapshot(reader)).items
-}
-
-/** The same summaries plus actual lease expiries that can change working
+/** Each Bot’s latest line and state plus actual lease expiries that can change working
  * without another persistent write. This never renews a turn or wake lease. */
 export async function botChatSnapshot(reader: IssueReader) {
   const userId = typeof reader === 'string' ? reader : reader.id

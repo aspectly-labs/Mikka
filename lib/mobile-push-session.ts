@@ -2,16 +2,15 @@ import 'server-only'
 import { and, eq } from 'drizzle-orm'
 import { db, pool, withDatabaseClient } from '@/lib/db'
 import { mobilePushTokens } from '@/lib/db/schema'
-import { getApiSession } from '@/lib/api-auth'
+import type { ApiSession } from '@/lib/api-auth'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { json, unauthorized } from '@/lib/mobile-api'
 
 type PushSession = { userId: string; sessionId: string }
 
-export async function pushSession(request: Request): Promise<PushSession | null> {
-  const session = await getApiSession({ headers: request.headers, query: { disableCookieCache: true } })
-  const principal = session?.user[enterprisePrincipal]
-  if (!session || principal?.kind !== 'session' || principal.sessionId !== session.session.id) return null
+export function pushSession(session: ApiSession): PushSession | null {
+  const principal = session.user[enterprisePrincipal]
+  if (principal?.kind !== 'session' || principal.sessionId !== session.session.id) return null
   return { userId: session.user.id, sessionId: principal.sessionId }
 }
 

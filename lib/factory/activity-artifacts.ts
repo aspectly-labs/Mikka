@@ -1,5 +1,5 @@
 import type { PoolClient } from 'pg'
-import { workspaceLink } from '../workspace-navigation'
+import { artifactPath, workspaceLink } from '../workspace-navigation'
 import { withBasePath } from '../base-path'
 import type { ArtifactKind } from '../db/schema'
 import { taskReaderScope } from '../task-workspace'
@@ -101,7 +101,7 @@ export async function readFactoryActivityDocuments(
       title: maskFactoryNote(document.title).slice(0,200),
       createdAt: new Date(document.createdAt).toISOString(),
       url: withBasePath(workspaceLink({ artifact: document.artifactId }, task.workspaceId ?? undefined)),
-      downloadUrl: withBasePath(`/api/artifacts/${document.artifactId}/versions/${document.version}/download`),
+      downloadUrl: withBasePath(`${artifactPath(document.artifactId)}/versions/${document.version}/download`),
     }
   })
 }

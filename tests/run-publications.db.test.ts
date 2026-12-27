@@ -293,7 +293,6 @@ test('run result publication commits one owner-scoped result through retries and
     await t.test('runtime failure details survive an independent connection and first-completion replay', async () => {
       const { Client } = await import('pg')
       const { visibleRuns } = await import('../lib/agent-runs')
-      const { newestTaskRuns } = await import('../lib/task-block-runs')
       const f = await fixture()
       const before = await visibleRuns(f.userId, { issueId: f.issueId })
       assert.equal(before[0]?.failureDetails, null, 'old rows have no invented diagnostic')
@@ -320,9 +319,7 @@ test('run result publication commits one owner-scoped result through retries and
       assert.equal(Object.hasOwn(brief.value[0].failureDetails!, 'causes'), false)
       assert.equal(brief.statements, full.statements, 'brief reads use the existing query budget')
       assert.ok(brief.resultBytes < full.resultBytes)
-      const blocks = await newestTaskRuns(f.userId, [f.issueId])
-      assert.equal(blocks[0]?.failureDetails?.code, 'run_api_key_invalid')
-      assert.doesNotMatch(JSON.stringify(blocks), /Provider fixture|APIError/)
+      assert.doesNotMatch(JSON.stringify(brief.value), /Provider fixture|APIError/)
       await Promise.all([
         persistRunCompletion(f.userId, f.runId, { stopReason: 'cancelled' }),
         persistRunCompletion(f.userId, f.runId, { stopReason: 'error', failureDetails: { ...failureDetails, code: 'run_quota_exceeded', category: 'quota' } }),

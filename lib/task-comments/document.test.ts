@@ -3,9 +3,8 @@ import { test } from 'node:test'
 import * as Y from 'yjs'
 import { addThread, replyToThread } from '@/lib/rich-text/comments-model'
 import { readDocumentThreads } from '@/lib/task-activity-wake'
-import { taskDiscussionEvents } from '@/lib/task-activity-timeline'
 import { sniffTaskFileMediaType, taskFileDisplayPath, taskFileDownloadPath, taskInlineFileUploadPath } from '@/lib/task-attachments/contract'
-import { editTaskCommentInput, setTaskCommentReactionInput, visibleThreadMessages } from './contract'
+import { editTaskCommentInput, isDeletedMessage, setTaskCommentReactionInput } from './contract'
 import { deleteThreadMessage, editThreadMessage, findThreadMessage, referencedTaskFileIds } from './document'
 
 const AT = '2026-11-25T10:00:00.000Z'
@@ -47,15 +46,13 @@ test('deleting a comment with replies leaves a tombstone; deleting the last live
   const [tombstone, reply] = thread(doc)!.messages
   assert.deepEqual([tombstone.body, tombstone.deletedAt, tombstone.deletedBy, tombstone.attachments, tombstone.editedAt], ['', LATER, 'ann', undefined, undefined])
   assert.equal(reply.body, 'Reply')
-  // The tombstone is shown (the thread has a reply), as an empty, deleted comment.
-  assert.deepEqual(visibleThreadMessages(thread(doc)!).map(message => message.id), ['discussion-1-1', 'reply-1'])
-  const events = taskDiscussionEvents(readDocumentThreads(doc))
-  assert.deepEqual(events.map(event => [event.kind, event.body, event.deleted ?? false]), [['comment', '', true], ['reply', 'Reply', false]])
+  assert.deepEqual(thread(doc)!.messages.map(message => message.id), ['discussion-1-1', 'reply-1'])
+  assert.deepEqual(thread(doc)!.messages.filter(message => !isDeletedMessage(message)).map(message => message.id), ['reply-1'])
   assert.deepEqual(referencedTaskFileIds(null, readDocumentThreads(doc)), [])
   // The last live message goes with its whole thread, tombstones included.
   const last = deleteThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'reply-1')!, 'bo', LATER)
   assert.deepEqual(last, { result: 'removed', threadRemoved: true, messageIds: ['discussion-1-1', 'reply-1'] })
-  assert.deepEqual(visibleThreadMessages(thread(doc)!), [])
+  assert.ok(thread(doc)!.messages.every(isDeletedMessage))
   doc.destroy()
 })
 
@@ -66,11 +63,11 @@ test('a reply written offline survives concurrent deletion of the only saved com
   const before = Y.encodeStateVector(offline)
   replyToThread(offline, 'discussion-1', { id: 'reply', author: 'Bo', body: 'Reply', at: LATER })
   deleteThreadMessage(server, findThreadMessage(server, 'discussion-1', 'discussion-1-1')!, 'ann', LATER)
-  assert.deepEqual(visibleThreadMessages(thread(server)!), [])
+  assert.ok(thread(server)!.messages.every(isDeletedMessage))
   Y.applyUpdate(server, Y.encodeStateAsUpdate(offline, before))
   Y.applyUpdate(offline, Y.encodeStateAsUpdate(server, Y.encodeStateVector(offline)))
   for (const peer of [server, offline]) {
-    assert.deepEqual(visibleThreadMessages(thread(peer)!).map(message => [message.id, message.body]),
+    assert.deepEqual(thread(peer)!.messages.map(message => [message.id, message.body]),
       [['discussion-1-1', ''], ['reply', 'Reply']])
   }
   assert.equal(thread(server)!.resolved, false)
@@ -78,7 +75,7 @@ test('a reply written offline survives concurrent deletion of the only saved com
   offline.destroy()
 })
 
-test('a deleted reply keeps its index (wake keys stay stable) but is hidden unless a live reply answers it', () => {
+test('a deleted reply keeps its index and references from live messages', () => {
   const doc = discussion()
   replyToThread(doc, 'discussion-1', { id: 'reply-1', author: 'Bo', authorUserId: 'bo', body: 'Question', at: AT })
   replyToThread(doc, 'discussion-1', { id: 'reply-2', author: 'Cy', authorUserId: 'cy', body: 'Answer', at: AT, replyToMessageId: 'reply-1' })
@@ -86,16 +83,15 @@ test('a deleted reply keeps its index (wake keys stay stable) but is hidden unle
   deleteThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'reply-1')!, 'bo', LATER)
   deleteThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'reply-3')!, 'bo', LATER)
   assert.deepEqual(thread(doc)!.messages.map(message => message.id), ['discussion-1-1', 'reply-1', 'reply-2', 'reply-3'])
-  assert.deepEqual(visibleThreadMessages(thread(doc)!).map(message => message.id), ['discussion-1-1', 'reply-1', 'reply-2'])
-  assert.deepEqual(taskDiscussionEvents(readDocumentThreads(doc)).map(event => event.messageId), ['discussion-1-1', 'reply-1', 'reply-2'])
+  assert.deepEqual(thread(doc)!.messages[2].replyToMessageId, 'reply-1')
   doc.destroy()
 })
 
-test('edited comments carry editedAt and their files into the activity events', () => {
+test('a persisted edit keeps the edit time and attachments', () => {
   const doc = discussion()
   editThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'discussion-1-1')!, { body: 'Now', attachments: [{ id: FILE, name: 'a.txt', size: 1, mediaType: null }] }, LATER)
-  const [event] = taskDiscussionEvents(readDocumentThreads(doc))
-  assert.deepEqual([event.body, event.editedAt, event.attachments?.map(file => file.id)], ['Now', LATER, [FILE]])
+  const [message] = thread(doc)!.messages
+  assert.deepEqual([message.body, message.editedAt, message.attachments?.map(file => file.id)], ['Now', LATER, [FILE]])
   doc.destroy()
 })
 

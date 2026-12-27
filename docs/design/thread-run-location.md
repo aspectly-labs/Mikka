@@ -76,8 +76,7 @@ Screenshots of the key frames are in [`thread-run-location/`](https://github.com
 
 ### Data
 
-`getThreadMachine` in `app/actions/agents.ts` and
-`GET /api/mobile/threads/:id/machine` use `lib/thread-machine-view.ts`.
+The `agents.getThreadMachine` RPC uses `lib/thread-machine-view.ts`.
 The owner-only reader joins `agent_runs.deviceId` to `devices` and
 `thread_machines` in a separate indexed read. It selects the newest run with
 machine information, falling back to an earlier run while the newest has none.
