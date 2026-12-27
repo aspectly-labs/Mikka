@@ -35,20 +35,16 @@ export type HostedQuotaLease = {
 export class HostedUsageStore {
   readonly metered: boolean
   private readonly quota?: (workspaceId: string) => Promise<HostedQuotaLease>
-  private readonly workspaceDatabase: Pick<Pool, 'query'>
   private readonly onSettled?: (receipt: SettledUsageReceipt) => void | Promise<void>
 
   constructor(readonly pool: Pool, options: {
     metered?: boolean
     quota?: (workspaceId: string) => Promise<HostedQuotaLease>
-    /** Workspace identity lives in WS DB; APP-only deployments must supply it. */
-    workspaceDatabase?: Pick<Pool, 'query'>
     /** Non-blocking post-COMMIT hook invoked only after a paid settlement commits. */
     onSettled?: (receipt: SettledUsageReceipt) => void | Promise<void>
   } = {}) {
     this.metered = options.metered ?? true
     this.quota = options.quota
-    this.workspaceDatabase = options.workspaceDatabase ?? pool
     this.onSettled = options.onSettled
   }
 
