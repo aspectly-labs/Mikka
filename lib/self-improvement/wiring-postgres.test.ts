@@ -1,5 +1,6 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
-import { bindFixtureAppDatabase, bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database'
+import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database'
 import { isolatedPostgresURL } from '../../tests/helpers/isolated-postgres.mjs'
 import { factoryTestLifecycle } from '../../tests/helpers/factory-test-authority'
 import assert from 'node:assert/strict'
@@ -44,11 +45,12 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
   await admin.query(`CREATE SCHEMA "${schema}"`);target.searchParams.set('options',`-c search_path=${schema}`)
   const pool=new Pool({connectionString:target.toString(),max:12})
   const closeWorkspace=await bindFixtureWorkspaceDatabase(pool)
-  const closeApp=await bindFixtureAppDatabase(pool)
   overrideDeploymentSwitch('byos',true)
   t.after(()=>overrideDeploymentSwitch('byos',undefined))
   t.after(async () => (await import('../builtin-gateway/runtime')).builtinGateway()?.stop())
-  t.after(async()=>{await closeApp();await closeWorkspace();await pool.end();await admin.end()})
+  t.after(async()=>{await closeWorkspace();await pool.end();await admin.end()})
+  await withFixtureAppDatabase(pool, async () => {
+  const runInAppDatabase=AsyncLocalStorage.snapshot()
   const dir=new URL('../../drizzle/',import.meta.url)
   for(const name of orderMigrations((await readdir(dir)).filter(n=>n.endsWith('.sql')))) await pool.query(await readFile(new URL(name,dir),'utf8'))
   await pool.query(await readFile(new URL('20261029044008_improvement_skill_assignments.sql',dir),'utf8'))
@@ -72,7 +74,7 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
     await pool.query(`INSERT INTO coordinator_events(id,"userId",kind,"dedupeKey",payload) VALUES($1,$2,'user_message',$3,'{}')`,[sourceEventId,userId,sourceEventId])
     return (await factory.route(userId,{issueId,sourceEventId,eventId:randomUUID(),rationale:'Explicit synthetic authorized request'})).task
   }
-  const server=createServer(async(req,res)=>{
+  const server=createServer((req,res)=>runInAppDatabase(async()=>{
     try {
       const origin=`http://${req.headers.host}`,chunks:Buffer[]=[]
       for await(const chunk of req) chunks.push(Buffer.from(chunk))
@@ -80,7 +82,7 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
       const result=await handleImprovement(scores,request,req.headers['x-test-user']==='owner'?userId:null,assignments,bridge)
       res.writeHead(result.status,Object.fromEntries(result.headers));res.end(await result.text())
     }catch{res.writeHead(500);res.end('unexpected')}
-  })
+  }))
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
   t.after(()=>new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve())))
   const address=server.address();assert.ok(address&&typeof address!=='string');const origin=`http://127.0.0.1:${address.port}`
@@ -266,4 +268,5 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
     await assignments.preflight(userId,retry,true)
   })
   console.log(JSON.stringify({layer:'actual-PG17-HTTP-wiring',runReportsAndIdentity:'synthetic',modelCalls:0,activation:false,retainedSchema:schema}))
+  })
 })
