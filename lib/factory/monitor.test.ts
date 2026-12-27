@@ -1263,6 +1263,68 @@ test(
           );
         },
       );
+      await t.test("a completed source sends notice and evidence to one follow-up only after commit", { timeout: 30000 }, async () => {
+        const owner = "monitor-closed-owner";
+        const key = "workspace:completed";
+        await ensureOwner(owner);
+        const original = await issue(owner, key);
+        const sample = await toMonitor(owner, original);
+        const { withTaskWorkspace } = await import("../task-workspace");
+        const workspaceId = workspaceFixtures.get(JSON.stringify([owner, key]))!;
+        await pool.query("UPDATE issues SET status='done' WHERE id=$1", [original]);
+        const consume = () => withTaskWorkspace(owner, workspaceId, () => monitor.consume(owner, sample.input));
+        const notices = () => pool.query(
+          `SELECT "issueId",kind,tier,payload FROM coordinator_events
+           WHERE "runId"=$1 AND "userId"=$2 AND "dedupeKey" LIKE 'factory-monitor:%'`, [sample.runId, owner],
+        );
+        const previous = coordinatorWakeTransport.wake;
+        let wakes = 0;
+        const wake = Promise.withResolvers<void>();
+        coordinatorWakeTransport.wake = async userId => {
+          if (userId !== owner) return;
+          wakes++;
+          wake.resolve();
+        };
+        try {
+          failAppend = true;
+          await assert.rejects(consume, /injected rollback/);
+          failAppend = false;
+          assert.equal((await notices()).rowCount, 0);
+          const incidents = await pool.query(
+            'SELECT id FROM factory_monitor_incidents WHERE "issueId"=$1', [original],
+          );
+          assert.equal(incidents.rowCount, 0);
+          assert.equal(wakes, 0);
+          const report = await consume();
+          assert.equal(report.outcome, "failed");
+          assert.notEqual(report.issueId, original);
+          assert.equal((await consume()).replayed, true);
+          const { rows } = await notices();
+          assert.equal(rows.length, 1);
+          const [event] = rows;
+          assert.equal(event.issueId, report.issueId);
+          assert.equal(event.payload.observationId, report.observationId);
+          assert.equal(event.kind, "run_blocked");
+          assert.equal(event.tier, "attention");
+          const { rows: [record] } = await pool.query(
+            `SELECT i."followupIssueId",d.state FROM factory_monitor_incidents i
+             JOIN issue_documents d ON d."issueId"=i."followupIssueId"
+             WHERE i.id=$1 AND i."issueId"=$2`, [report.incidentId, original],
+          );
+          assert.equal(record.followupIssueId, event.issueId);
+          const doc = loadIssueDocument(record.state, { type: "doc" });
+          try {
+            const [thread] = readIssueThreads(doc);
+            assert.equal(thread.messages.length, 1);
+            assert.ok(thread.messages[0].body.includes(report.observationId));
+          } finally { doc.destroy(); }
+          await wake.promise;
+          assert.equal(wakes, 1);
+        } finally {
+          failAppend = false;
+          coordinatorWakeTransport.wake = previous;
+        }
+      });
       await t.test(
         "reuse across issues preserves the original mapping and existing issue deletion cascade",
         async () => {
