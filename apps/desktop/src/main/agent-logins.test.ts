@@ -65,6 +65,9 @@ test('version probes distinguish Grok CLI from Grok Build and prefer agent over 
   const missing = (await agentLogins()).localAgents!
   assert.deepEqual(missing.find(p => p.id === 'antigravity'), { id: 'antigravity', status: 'missing', transport: 'stream-json', command: null, plan: null })
   assert.deepEqual(missing.find(p => p.id === 'grok_build'), { id: 'grok_build', status: 'installed', transport: 'acp', command: 'cursor-agent', plan: null })
+  outputs['cursor-agent'] = undefined
+  const cliOnly = (await agentLogins()).localAgents!
+  assert.deepEqual(cliOnly.find(p => p.id === 'grok_build'), { id: 'grok_build', status: 'missing', transport: 'acp', command: null, plan: null })
 })
 
 const home = homedir()
