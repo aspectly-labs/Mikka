@@ -229,9 +229,14 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(completedDispatches, 1);
       assert.deepEqual(await handleFactory(human, f.request), response, 'refused completion recovery replays without another dispatch');
       assert.equal(completedDispatches, 1);
-      const retry = await handleFactory(human, { ...f.request, body: { ...f.request.body,
-        binding: { taskId: blocked.task.id, revision: blocked.task.revision }, eventId: randomUUID(), reason: 'Record and submit the missing visual evidence' } });
+      const request = { ...f.request, body: { ...f.request.body,
+        binding: { taskId: blocked.task.id, revision: blocked.task.revision }, eventId: randomUUID(), reason: 'Record and submit the missing visual evidence' } };
+      const [retry, ...duplicates] = await Promise.all(Array.from({ length: 8 }, () => handleFactory(human, request)));
       assert.equal(retry.status, 200);
+      for (const duplicate of duplicates) assert.deepEqual(duplicate, retry);
+      const mismatch = await handleFactory(human, { ...request, body: { ...request.body, reason: 'A different retry' } });
+      assert.equal(mismatch.status, 409);
+      assert.equal(completedDispatches, 1, 'ordinary retry must not repeat the completion dispatch');
       const pending = (await store.read('owner', f.task.id)).task;
       assert.equal(pending.stage, 'execute');
       assert.equal(pending.status, 'pending');
