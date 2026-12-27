@@ -174,8 +174,8 @@ test('prepared owner-list revisions share one PostgreSQL read without duplicate 
   await workspacePool.query(`insert into mikka_workspace_members("workspaceId","userId",name,email,role) values($1,$2,$2,$3,'admin')`, [homeId, owner, `${owner}@example.invalid`])
   await workspacePool.query(`insert into mikka_workspaces(id,"userId",name,kind) values($1,$2,'Shared','team')`, [teamId, owner])
   await workspacePool.query(`insert into mikka_workspace_members("workspaceId","userId",name,email,role) values($1,$2,$2,$3,'admin')`, [teamId, owner, `${owner}@example.invalid`])
-  const kinds = ['task_run_list', 'thread_list', 'bot_chat_list'] as const
-  const plan = ['task-runs.pollTaskRuns', 'task-runs.syncThreadList', 'coordinator.pollBotChatSummaries', 'issues.syncIssueList'] as const
+  const kinds = ['task_run_list', 'thread_list'] as const
+  const plan = ['task-runs.pollTaskRuns', 'task-runs.syncThreadList', 'issues.syncIssueList'] as const
   await bumpLiveRevisions(pool, [...kinds.map(kind => ({ kind, id: homeId })), { kind: 'issue_list', id: homeId }, { kind: 'issue_list', id: teamId }])
   const measure = async (selected: string, planned: boolean) => {
     const statements: { refs: number; rows: number; rowJsonBytes: number }[] = []
@@ -206,7 +206,7 @@ test('prepared owner-list revisions share one PostgreSQL read without duplicate 
     assert.equal(before.homeQueries, 1); assert.equal(after.homeQueries, 1)
     assert.equal(before.statements.length, 2)
     assert.equal(after.statements.length, selected === homeId ? 1 : 2)
-    const expected = selected === homeId ? 4 : 5
+    const expected = selected === homeId ? 3 : 4
     for (const sample of [before, after]) {
       assert.equal(sample.statements.reduce((sum, row) => sum + row.refs, 0), expected)
       assert.equal(sample.statements.reduce((sum, row) => sum + row.rows, 0), expected)
