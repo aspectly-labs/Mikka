@@ -59,8 +59,6 @@ export interface BundledBridge {
   signIn(input: BundledSignIn): Promise<void>
   signInEmail(input: { email: string; password: string }): Promise<{ code?: string; status?: number } | null>
   signOut(): Promise<void>
-  accounts(): Promise<{ providerId: string }[]>
-  linkAccount(provider: 'google' | 'github'): Promise<void>
   onSessionChanged(listener: () => void): () => void
   /** Absent on desktops from before #1557. */
   server?: {
@@ -95,7 +93,7 @@ export interface BundledBridge {
 
 export const BUNDLED_IPC = {
   session: 'bundled:session', signIn: 'bundled:sign-in', signInEmail: 'bundled:sign-in-email',
-  signOut: 'bundled:sign-out', accounts: 'bundled:accounts', linkAccount: 'bundled:link-account',
+  signOut: 'bundled:sign-out',
   sessionChanged: 'bundled:session-changed', livePrepare: 'bundled:live-prepare',
   liveConnect: 'bundled:live-connect', liveSend: 'bundled:live-send', liveClose: 'bundled:live-close',
   liveEvent: 'bundled:live-event',
