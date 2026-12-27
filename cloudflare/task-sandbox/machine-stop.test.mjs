@@ -2,19 +2,24 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { registerHooks } from 'node:module'
 import test from 'node:test'
-import { machineGrant } from '@mikka/protocol/task-machine-grant'
+import { machineGrant, WORKSPACE_MACHINES } from '@mikka/protocol/task-machine-grant'
+
+const ports = {
+  'cloudflare:workers': 'export class DurableObject {} export class WorkerEntrypoint {} export class RpcTarget {}',
+  '@cloudflare/sandbox': 'export class DirectoryBackup {} export class DirectoryBackupGateway {} export class Files {} export class SandboxFileError {}',
+}
+const hooks = registerHooks({ resolve(specifier, context, next) {
+  return specifier in ports ? { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(ports[specifier]) } : next(specifier, context)
+} })
+let TaskMachine, TaskCapacity, TaskWorkspace
+try {
+  ;({ TaskMachine, TaskCapacity } = await import('./machine.mjs'))
+  ;({ TaskWorkspace } = await import('./workspace.mjs'))
+} finally {
+  hooks.deregister()
+}
 
 test('parking a native writer prunes archives once, after persisting its stop and releasing compute', async () => {
-  const ports = {
-    'cloudflare:workers': 'export class DurableObject {} export class WorkerEntrypoint {} export class RpcTarget {}',
-    '@cloudflare/sandbox': 'export class DirectoryBackup {} export class DirectoryBackupGateway {} export class Files {} export class SandboxFileError {}',
-  }
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    return specifier in ports ? { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(ports[specifier]) } : next(specifier, context)
-  } })
-  let TaskMachine
-  try { ({ TaskMachine } = await import('./machine.mjs')) } finally { hooks.deregister() }
-
   const grant = machineGrant({ ownerId: 'owner', workspaceId: randomUUID(), taskId: randomUUID(), runId: randomUUID(),
     operationId: randomUUID(), repositoryKey: 'v2/github.com/owner/repo', expiresAt: Date.now() + 60_000, metered: true })
   const data = new Map([['nativeWriter', 'writer'], ['run', { grant, expiresAt: grant.expiresAt, admittedAt: Date.now(), state: 'running' }]])
@@ -56,16 +61,6 @@ test('parking a native writer prunes archives once, after persisting its stop an
 })
 
 test('the machine starts the billed instance type its grant carries, defaulting to standard-3', async () => {
-  const ports = {
-    'cloudflare:workers': 'export class DurableObject {} export class WorkerEntrypoint {} export class RpcTarget {}',
-    '@cloudflare/sandbox': 'export class DirectoryBackup {} export class DirectoryBackupGateway {} export class Files {} export class SandboxFileError {}',
-  }
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    return specifier in ports ? { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(ports[specifier]) } : next(specifier, context)
-  } })
-  let TaskMachine
-  try { ({ TaskMachine } = await import('./machine.mjs')) } finally { hooks.deregister() }
-
   const started = []
   const container = {
     running: true,
@@ -85,16 +80,6 @@ test('the machine starts the billed instance type its grant carries, defaulting 
 })
 
 test('an expired lease stops the machine: checkpoint, destroy, capacity release, alarm cleared', async () => {
-  const ports = {
-    'cloudflare:workers': 'export class DurableObject {} export class WorkerEntrypoint {} export class RpcTarget {}',
-    '@cloudflare/sandbox': 'export class DirectoryBackup {} export class DirectoryBackupGateway {} export class Files {} export class SandboxFileError {}',
-  }
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    return specifier in ports ? { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(ports[specifier]) } : next(specifier, context)
-  } })
-  let TaskMachine
-  try { ({ TaskMachine } = await import('./machine.mjs')) } finally { hooks.deregister() }
-
   const grant = machineGrant({ ownerId: 'owner', workspaceId: randomUUID(), taskId: randomUUID(), runId: randomUUID(),
     operationId: randomUUID(), repositoryKey: 'v2/github.com/owner/repo', expiresAt: Date.now() - 1 })
   const data = new Map([['run', { grant, admittedAt: Date.now() - 300_000, state: 'running', expiresAt: grant.expiresAt }]])
@@ -124,16 +109,6 @@ test('an expired lease stops the machine: checkpoint, destroy, capacity release,
 })
 
 test('a live lease only re-arms its alarm; a settled lease still stops through the alarm', async () => {
-  const ports = {
-    'cloudflare:workers': 'export class DurableObject {} export class WorkerEntrypoint {} export class RpcTarget {}',
-    '@cloudflare/sandbox': 'export class DirectoryBackup {} export class DirectoryBackupGateway {} export class Files {} export class SandboxFileError {}',
-  }
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    return specifier in ports ? { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(ports[specifier]) } : next(specifier, context)
-  } })
-  let TaskMachine
-  try { ({ TaskMachine } = await import('./machine.mjs')) } finally { hooks.deregister() }
-
   const grant = machineGrant({ ownerId: 'owner', workspaceId: randomUUID(), taskId: randomUUID(), runId: randomUUID(),
     operationId: randomUUID(), repositoryKey: 'v2/github.com/owner/repo', expiresAt: Date.now() + 300_000 })
   const fixture = run => {
@@ -177,18 +152,20 @@ test('a live lease only re-arms its alarm; a settled lease still stops through t
   assert.equal(stopped.outcome, 'interrupted')
   assert.deepEqual(stopped.checkpoint, { id: saved.id, bytes: saved.size, sha256: saved.sha256 })
   assert.deepEqual(stuck.events, ['destroy', 'release', 'prune', 'dealarm'])
+
+  const portable = { ...grant, portableWorkspace: { size: saved.size, sha256: saved.sha256, headSha: 'b'.repeat(40) } }
+  const pending = fixture({ grant: portable, state: 'running', expiresAt: grant.expiresAt })
+  pending.data.set('checkpoint', saved)
+  await assert.rejects(pending.machine.writeFile(portable, '/workspace/file', new Uint8Array()), /not staged/)
+  const receipt = await pending.machine.park(portable)
+  assert.equal(receipt.checkpoint, undefined)
+  assert.deepEqual(pending.events, ['destroy', 'release', 'prune', 'dealarm'])
+
+  const staged = fixture({ grant: portable, portableStaged: true, state: 'running', expiresAt: grant.expiresAt })
+  assert.ok((await staged.machine.park(portable)).checkpoint)
 })
 
 test('an uncommitted first checkpoint is reclaimed without removing a committed checkpoint or other files', async () => {
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    if (specifier === '@cloudflare/sandbox') return {
-      shortCircuit: true, url: 'data:text/javascript,export class DirectoryBackup {}',
-    }
-    return next(specifier, context)
-  } })
-  let TaskWorkspace
-  try { ({ TaskWorkspace } = await import('./workspace.mjs')) } finally { hooks.deregister() }
-
   const prefix = 'task-workspaces/v1/this-task/'
   const id = randomUUID()
   const orphan = prefix + id + '.tar.zst'
@@ -228,15 +205,6 @@ test('an uncommitted first checkpoint is reclaimed without removing a committed 
 })
 
 test('each workspace runs up to WORKSPACE_MACHINES machines at once, with no platform-wide cap', async () => {
-  const ports = {
-    'cloudflare:workers': 'export class DurableObject {} export class WorkerEntrypoint {} export class RpcTarget {}',
-    '@cloudflare/sandbox': 'export class DirectoryBackup {} export class DirectoryBackupGateway {} export class Files {} export class SandboxFileError {}',
-  }
-  const hooks = registerHooks({ resolve(specifier, context, next) {
-    return specifier in ports ? { shortCircuit: true, url: 'data:text/javascript,' + encodeURIComponent(ports[specifier]) } : next(specifier, context)
-  } })
-  let TaskCapacity, TaskMachine, WORKSPACE_MACHINES
-  try { ({ TaskCapacity, TaskMachine } = await import('./machine.mjs')); ({ WORKSPACE_MACHINES } = await import('@mikka/protocol/task-machine-grant')) } finally { hooks.deregister() }
   assert.equal(WORKSPACE_MACHINES, 25)
   const objects = new Map()
   const capacity = name => {
