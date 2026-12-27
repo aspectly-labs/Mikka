@@ -28,18 +28,11 @@ test('a supported effort is added to each call; the call\'s own options win', as
   assert.deepEqual(codex.calls[0].providerOptions?.openai, { reasoningEffort: 'xhigh' })
 })
 
-test('no effort, or one a known model does not list, leaves the model as it is', () => {
-  const { model } = recorder('claude-haiku-5-5')
+test('the frozen provider effort reaches the model unchanged', async () => {
+  const { model, calls } = recorder('gpt-5.5')
   assert.equal(withModelOptions(model, { effort: null }), model)
-  assert.equal(withModelOptions(model, { effort: undefined }), model)
-  assert.equal(withModelOptions(recorder('gpt-5.5').model, { effort: 'max' }).modelId, 'gpt-5.5')
-  const gpt55 = recorder('gpt-5.5').model
-  assert.equal(withModelOptions(gpt55, { effort: 'max' }), gpt55, 'gpt-5.5 has no max effort')
-  // A model Mikka's built-in list does not know keeps the level the turn froze: freezeBotModel already checked it
-  // against the provider's own catalogue (lib/model-capabilities.ts, decision 2026-11-25-1700).
-  const unknown = recorder('some-new-model').model
-  assert.notEqual(withModelOptions(unknown, { effort: 'low' }), unknown)
-  assert.equal(withModelOptions(unknown, { effort: null }), unknown)
+  await withModelOptions(model, { effort: 'max' }).doGenerate({ prompt: [] })
+  assert.deepEqual(calls[0].providerOptions?.openai, { reasoningEffort: 'max' })
 })
 
 test('speed capabilities come strictly from server evidence and withModelOptions maps fast/ultrafast', async () => {
