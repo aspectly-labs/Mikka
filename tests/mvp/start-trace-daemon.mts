@@ -5,7 +5,6 @@ import { delimiter, dirname, join } from 'node:path'
 import { runCli } from '@mikka/daemon/cli'
 import { startDaemon, DAEMON_VERSION } from '@mikka/daemon'
 import { HttpServerLink } from '@mikka/daemon/http-link'
-import { NoSandbox } from '@mikka/daemon/sandbox'
 import { daemonTracer } from '@mikka/daemon/tracing'
 import { localGitOrigin } from '@mikka/daemon/local-git-origin'
 import { sanitizeTraceContext } from '@mikka/protocol/trace-context'
@@ -31,7 +30,7 @@ await daemonTracer.withContext(traceContext, async () => {
   const binary = createTraceCodexBinary(directory, join(fixtures, 'mvp-core-loop.jsonl'), barePath)
   const daemon = await startDaemon({
     dataDir: directory, flavor: 'dev', link: new HttpServerLink(`${MVP_ORIGIN}/mikka`, observeTraceMcpFetch(fetch), DAEMON_VERSION),
-    agentSandbox: new NoSandbox(), harnessBinaries: { codex: binary },
+    harnessBinaries: { codex: binary },
     harnesses: [{ harness: 'codex', installed: true, version: 'synthetic' }], modelProbe: true,
     retainResources: true, onDrained: () => process.exit(0), onLockLost: () => process.exit(1),
   })

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { copyFile, mkdir, readFile, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -15,6 +16,14 @@ assert.equal(process.env.NODE_PATH, undefined)
 assert.equal(process.env.NODE_ENV, 'test')
 assert.equal(process.env.MIKKA_TEST_MODE, '1')
 const { Daemon, MemoryServer } = await import(pathToFileURL(join(installed, 'main.js')).href)
+const httpEntry = createRequire(join(installed, 'package.json')).resolve('@aspectlylabs/mikka/http-link')
+const { HttpServerLink } = await import(pathToFileURL(httpEntry).href)
+const http = new HttpServerLink('https://mikka.example.test', async (url, init) => {
+  assert.equal(init.method, 'POST')
+  assert.equal(new URL(url).pathname, '/v1/devices/package-device/runs/package-run/claim')
+  return Response.json({ error: 'deviceSessionRequired' }, { status: 409 })
+})
+await assert.rejects(http.claimRun('package-device', 'package-run'), { cause: 'deviceSessionRequired' })
 const personal = join(temporary, 'personal-checkout'), bare = join(temporary, 'origin.git')
 await mkdir(personal)
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', '-c', 'user.name=Mikka Package Test', '-c', 'user.email=package@example.invalid', ...args], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim()
@@ -41,6 +50,11 @@ link.report = async (id, fields) => {
   mcpReceipts.push(...(fields.mcpChecks ?? []))
   return reportCommands(id, fields)
 }
+// A caller requiring a custom launcher must never get a direct CLI instead.
+const { createLocalAdapters } = await import(pathToFileURL(join(installed, 'local-adapters.js')).href)
+const sandbox = { kind: 'none', async wrap() { throw new Error('launch denied') } }
+assert.throws(() => new Daemon({ dataDir: temporary, flavor: 'dev', link, agentSandbox: sandbox }), /Custom agent launchers/)
+assert.throws(() => createLocalAdapters({ stateDir: temporary, store: { root: temporary }, sandbox }), /Custom agent launchers/)
 const daemon = new Daemon({
   dataDir: join(temporary, 'data'), flavor: 'dev', link,
   harnesses: [{ harness: 'mock', installed: true, version: 'package-test' }],

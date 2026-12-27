@@ -25,8 +25,7 @@ mock.module('../model-order.ts', { namedExports: {
 } })
 mock.module('../execution-identity.ts', { namedExports: { executionIdentityForRun: async () => undefined, ExecutionIdentityError: class extends Error {} } })
 const admission = import('./profile-admission')
-const assertRunProfileClaim = async (...args: Parameters<typeof import('./profile-admission').assertRunProfileClaim>) =>
-  (await admission).assertRunProfileClaim(...args)
+type Claim = Parameters<typeof import('./profile-admission').assertLockedRunProfileClaim>
 
 function fixture() {
   receipt = { questionOriginRunId: 'origin' }
@@ -43,54 +42,54 @@ function fixture() {
     status: 'stopped', stopReason: 'blocked', stopRequestedAt: null }
   let bindingAvailable = true
   const query = { async query(sql: string, values: unknown[] = []) {
-    if (sql === 'SELECT * FROM agent_runs WHERE id=$1') return { rows: [run] }
-    if (sql.includes('FROM factory_tasks t')) return { rows: [{ id: 'task', userId: 'owner', issueId: 'issue', stage: 'spec', attemptId: 'attempt' }], rowCount: 1 }
+    if (sql.includes('FROM factory_tasks t')) return { rows: [{ id: 'task', userId: 'owner', issueId: 'issue', stage: 'spec', attemptId: 'attempt' }] }
     if (sql.startsWith('SELECT 1 FROM byos_bindings')) return { rows: bindingAvailable ? [{}] : [], rowCount: bindingAvailable ? 1 : 0 }
     if (sql.startsWith('SELECT "agentDefinition","startedAt"')) {
       assert.equal(values[0], 'origin', 'only the receipt-bound original run grants the native role')
       return { rows: [origin] }
     }
     return { rows: [] }
-  } }
-  return { run, origin, query: query as Parameters<typeof assertRunProfileClaim>[0], revokeBinding: () => { bindingAvailable = false } }
+  } } as Claim[0]
+  const check = async () => (await admission).assertLockedRunProfileClaim(query, run as unknown as Claim[1])
+  return { run, origin, query, check, revokeBinding: () => { bindingAvailable = false } }
 }
 
 test('a receipt-bound spec question keeps its frozen Profile when the live quota snapshot is checking', async () => {
   const f = fixture()
-  await assertRunProfileClaim(f.query, f.run.id)
+  await f.check()
   assert.equal(f.run.agentDefinition.subscription.bindingId, 'binding')
   assert.equal(f.run.questionContinuation && (f.run.questionContinuation as { originSessionId: string }).originSessionId, 'native-session')
 })
 
 test('a fresh plan still rejects a checking quota snapshot', async () => {
   const f = fixture(); f.run.questionContinuation = null
-  await assert.rejects(assertRunProfileClaim(f.query, f.run.id), error =>
+  await assert.rejects(f.check(), error =>
     (error as { code?: string; detail?: string; cause?: unknown }).code === 'agentProfileUnavailable' &&
     (error as { detail?: string }).detail === 'current_profile' && (error as Error).cause === checking)
 })
 
 test('question JSON without a host receipt cannot authorize a frozen plan Profile', async () => {
   const f = fixture(); receipt = null
-  await assert.rejects(assertRunProfileClaim(f.query, f.run.id), { code: 'agentProfileUnavailable', detail: 'question_receipt' })
+  await assert.rejects(f.check(), { code: 'agentProfileUnavailable', detail: 'question_receipt' })
 })
 
 test('a stopped plan child cannot claim the old native Profile', async () => {
   const f = fixture(); f.run.stopRequestedAt = new Date() as never
-  await assert.rejects(assertRunProfileClaim(f.query, f.run.id), { code: 'agentProfileUnavailable', detail: 'question_receipt' })
+  await assert.rejects(f.check(), { code: 'agentProfileUnavailable', detail: 'question_receipt' })
 })
 
 test('a receipt never grants a different model, Profile snapshot or missing subscription binding', async () => {
   const changedModel = fixture(); changedModel.run.agentDefinition.model = 'another-model'
-  await assert.rejects(assertRunProfileClaim(changedModel.query, changedModel.run.id), { detail: 'target_mismatch' })
+  await assert.rejects(changedModel.check(), { detail: 'target_mismatch' })
   const changedProfile = fixture(); changedProfile.run.agentDefinition.agentProfile.digest = 'different-role'
-  await assert.rejects(assertRunProfileClaim(changedProfile.query, changedProfile.run.id), { detail: 'continuation_mismatch' })
+  await assert.rejects(changedProfile.check(), { detail: 'continuation_mismatch' })
   const revoked = fixture(); revoked.revokeBinding()
-  await assert.rejects(assertRunProfileClaim(revoked.query, revoked.run.id), { detail: 'binding_unavailable' })
+  await assert.rejects(revoked.check(), { detail: 'binding_unavailable' })
 })
 
 test('a source that never established a native session cannot grant a plan continuation', async () => {
   const f = fixture(); f.origin.sessionId = null as never
-  await assert.rejects(assertRunProfileClaim(f.query, f.run.id), { code: 'agentProfileUnavailable' })
+  await assert.rejects(f.check(), { code: 'agentProfileUnavailable' })
 })
 
 test('a previous routing tier cannot authorize a new model on a Factory retry', async () => {

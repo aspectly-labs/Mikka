@@ -2,6 +2,12 @@
   "name": "@mikka/cloudflare-api-ingress",
   "private": true,
   "type": "module",
+  "exports": {
+    "./config": "./config.mjs",
+    "./environment": "./environment.mjs",
+    "./services": "./services.mjs",
+    "./worker": "./worker.mjs"
+  },
   "dependencies": {
     "@cloudflare/containers": "0.3.7",
     "capnweb": "0.12.0"

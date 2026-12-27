@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {
   apiKeyWorkerDefinition,
   freezeWorkerDefinition,
+  providerContinuationDefinition,
   retryWorkerDefinition,
 } from "./agent-kit/worker";
 const base = {
@@ -44,8 +45,7 @@ test("explicit model and device stay frozen through retries", () => {
   );
 });
 
-test("a fallback uses the newly admitted route's Pro and Daybreak settings", async () => {
-  const { providerContinuationDefinition } = await import("./run-provider-fallback");
+test("a fallback uses the newly admitted route's Pro and Daybreak settings", () => {
   const apiKey = { keyId: "10000000-0000-4000-8000-000000000002", model: "gpt-6.2-astra" };
   const entry = { id: "initial", model: apiKey.model, harness: "codex" as const, source: { kind: "api_key" as const, keyId: apiKey.keyId } };
   const source = freezeWorkerDefinition({ ...base, apiKey, modelDispatch: { mode: "preference", entry, pro: true, cyberAccessProgram: "daybreak_blue" } });

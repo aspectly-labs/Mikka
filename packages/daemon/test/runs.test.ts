@@ -16,7 +16,6 @@ import { Daemon } from "../src/main"
 import { RunJournal } from "../src/runs/journal"
 import { connectDaemonInDataDir } from "../src/rpc/client"
 import {
-  MAX_CONTINUES,
   MemoryServer,
   type SetupRecipe,
 } from "../src/server-link"
@@ -323,7 +322,7 @@ describe("mock runs", () => {
       await daemon.stop()
     }
   })
-  it("runs a fixture in its own worktree, writes the file change and ends in review", async () => {
+  it("runs a fixture in its own worktree and reports the verified change", async () => {
     const { server, dataDir, repo } = await setup()
     const daemon = await boot(server, dataDir)
     const runId = queue(server, "success-edit")
@@ -363,7 +362,6 @@ describe("mock runs", () => {
     const finalMessage = chunks.findLast(c => c.type === "finish")
     expect(finalMessage).toEqual({ type: 'finish' })
     expect(chunks.some((c) => c.type === "data-file-change")).toBe(true)
-    expect(server.issueStatus.get("issue-success-edit")).toBe("in_review")
     expect(server.runs.get(runId)?.state).toBe("succeeded")
     expect(run.stopReason).toBe("submitted")
     expect(server.runs.get(runId)?.completion).toMatchObject({
@@ -373,10 +371,6 @@ describe("mock runs", () => {
         filesChanged: ["MIKKA_MOCK.md"],
         verify: { status: "passed", command: VERIFY },
       },
-    })
-    expect(server.issueOwner.get("issue-success-edit")).toEqual({
-      owner: "human",
-      reason: "review",
     })
     expect(server.unownedRuns()).toEqual([])
     client.close()
@@ -631,7 +625,7 @@ describe("mock runs", () => {
     expect(run.state).toBe("cancelled")
     expect(run.stopReason).toBe("cancelled")
     await waitFor(() => daemon.status().pendingUploads === 0)
-    expect(server.issueOwner.get("issue-long-running")?.owner).toBe("human")
+    expect(server.runs.get(runId)?.completion?.stopReason).toBe("cancelled")
     expect(server.unownedRuns()).toEqual([])
   })
 
@@ -986,9 +980,7 @@ describe("follow-up runs", () => {
   })
 })
 
-// No-stall invariant: every way a run can stop ends with an explicit stop
-// reason, and the issue gets a next owner or a named wait reason. Only a
-// submission whose verify passed goes to review.
+// Every terminal run must deliver its stop reason and handoff report to the server.
 describe("run stops", () => {
   it("publishes the local supervisor activity snapshot and final idle edge", async () => {
     const { server, dataDir } = await setup()
@@ -1060,46 +1052,23 @@ describe("run stops", () => {
   })
 
   it.each([
-    [
-      "turn-ended",
-      "stopped",
-      "turn_ended",
-      { owner: "agent", reason: "continue" },
-    ],
-    ["crash", "failed", "error", { owner: "agent", reason: "retry" }],
-    ["failure", "failed", "error", { owner: "agent", reason: "retry" }],
-    [
-      "quota",
-      "stopped",
-      "blocked",
-      { owner: "external", reason: "quota_exhausted" },
-    ],
-    [
-      "ask",
-      "stopped",
-      "asked_human",
-      { owner: "human", reason: "answer_question" },
-    ],
-    [
-      "verify-fails",
-      "failed",
-      "submitted",
-      { owner: "agent", reason: "fix_verify" },
-    ],
+    ["turn-ended", "stopped", "turn_ended"],
+    ["crash", "failed", "error"],
+    ["failure", "failed", "error"],
+    ["quota", "stopped", "blocked"],
   ] as const)(
-    "%s ends %s with stop reason %s and a next owner",
-    async (fixture, state, stopReason, owner) => {
+    "%s ends %s and reports %s",
+    async (fixture, state, stopReason) => {
       const { server, dataDir } = await setup()
       const daemon = await boot(server, dataDir)
       const runId = queue(server, fixture)
       const run = await runToEnd(daemon, server, runId)
 
-      expect(run.stopReason).toBe(stopReason)
-      expect(server.runs.get(runId)?.completion?.stopReason).toBe(stopReason)
-      expect(server.issueOwner.get(`issue-${fixture}`)).toEqual(owner)
-      expect(server.issueStatus.get(`issue-${fixture}`)).toBe("in_progress")
+      expect(run).toMatchObject({ state, stopReason })
+      const completion = server.runs.get(runId)?.completion
+      expect(completion?.stopReason).toBe(stopReason)
+      if (fixture === "quota") expect(completion?.report.blockedOn).toBe("quota_exhausted")
       expect(server.unownedRuns()).toEqual([])
-      expect(run.state).toBe(state)
     }
   )
 
@@ -1113,20 +1082,24 @@ describe("run stops", () => {
     expect(run.error).toBe(
       `Submitted, but the verify command failed: \`${VERIFY}\` exited with code 1`
     )
-    expect(server.runs.get(runId)?.completion?.report).toMatchObject({
-      filesChanged: ["BROKEN.md"],
-      verify: { status: "failed" },
+    expect(server.runs.get(runId)?.completion).toMatchObject({
+      stopReason: "submitted",
+      report: { filesChanged: ["BROKEN.md"], verify: { status: "failed" } },
     })
+    expect(server.unownedRuns()).toEqual([])
   })
 
   it("asks: the question reaches the server in the report", async () => {
     const { server, dataDir } = await setup()
     const daemon = await boot(server, dataDir)
     const runId = queue(server, "ask")
-    await runToEnd(daemon, server, runId)
-    expect(server.runs.get(runId)?.completion?.report.openQuestions).toEqual([
-      "Keep YAML config support, or move everything to JSON?",
-    ])
+    const run = await runToEnd(daemon, server, runId)
+    expect(run).toMatchObject({ state: "stopped", stopReason: "asked_human" })
+    expect(server.runs.get(runId)?.completion).toMatchObject({
+      stopReason: "asked_human",
+      report: { openQuestions: ["Keep YAML config support, or move everything to JSON?"] },
+    })
+    expect(server.unownedRuns()).toEqual([])
   })
 
   it("stall: the watchdog stops a run with no progress as timeout", async () => {
@@ -1136,10 +1109,7 @@ describe("run stops", () => {
     const run = await runToEnd(daemon, server, runId)
     expect(run.state).toBe("failed")
     expect(run.stopReason).toBe("timeout")
-    expect(server.issueOwner.get("issue-stall")).toEqual({
-      owner: "agent",
-      reason: "retry",
-    })
+    expect(server.runs.get(runId)?.completion?.stopReason).toBe("timeout")
     expect(server.unownedRuns()).toEqual([])
   })
 
@@ -1178,10 +1148,7 @@ describe("run stops", () => {
 
       server.online = true
       await waitFor(() => daemon.status().pendingUploads === 0)
-      expect(server.issueOwner.get("issue-stall")).toEqual({
-        owner: "external",
-        reason: "device_offline",
-      })
+      expect(server.runs.get(runId)?.completion?.stopReason).toBe("device_lost")
       expect(server.unownedRuns()).toEqual([])
     } finally {
       clock.mockRestore()
@@ -1303,20 +1270,6 @@ describe("run stops", () => {
     const moved = run.worktree as string
     expect(readFileSync(join(moved, "PARTIAL.md"), "utf8")).toBe("half done\n")
     expect([...readFileSync(join(moved, "blob.bin"))]).toEqual([0, 1, 2, 255, 0])
-  })
-
-  it("hands an issue to a human after the retry cap", async () => {
-    const { server, dataDir } = await setup()
-    const daemon = await boot(server, dataDir)
-    for (let i = 0; i < MAX_CONTINUES + 1; i++) {
-      const runId = queue(server, "turn-ended")
-      await runToEnd(daemon, server, runId)
-    }
-    expect(server.issueOwner.get("issue-turn-ended")).toEqual({
-      owner: "human",
-      reason: "needs_human",
-    })
-    expect(server.unownedRuns()).toEqual([])
   })
 
   it.each(['missing-base', 'conflict', 'stale', 'unavailable'])('checkpoint: %s blocks before any agent starts', async failure => {

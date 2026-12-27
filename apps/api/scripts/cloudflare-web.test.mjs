@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
-import gateway from '../../../cloudflare/web/gateway.mjs'
+import gateway from '@mikka/cloudflare-web/gateway'
 import { runRouteProbe } from '../../../scripts/ops/route-probe.mjs'
 
 const request = (path, init) => new Request(new URL(path, 'https://app.example'), init)
