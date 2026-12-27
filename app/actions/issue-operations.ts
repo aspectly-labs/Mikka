@@ -6,9 +6,10 @@ import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { db } from '@/lib/db'
+import { captureDatabaseQuery } from '@/lib/db/commit-effects'
 import { issueListChanged } from '@/lib/live/lists'
 import { reviewTaskChanged } from '@/lib/coding-workspace/review-sessions'
-import { issueRelationsChanged, relationIds } from '@/lib/live/issue-detail'
+import { issueDeletionChanged, issueRelationsChanged, relationIds } from '@/lib/live/issue-detail'
 import { issues, issueMembers, issueVersions } from '@/lib/db/schema'
 import { requireIssueAccess, requireIssueAccessWithoutBody } from '@/lib/issue-access'
 import { issueAttrsContent } from '@/lib/issue-summary-columns'
@@ -38,9 +39,9 @@ export async function listIssueConnections(id: string) {
  * owner, for copying a whole subtask tree.
  */
 type ConnectionAccess = { issue: Pick<typeof issues.$inferSelect, 'id' | 'userId' | 'workspaceId' | 'ownershipState' | 'scopeVersion' | 'content'>;
-  user: Awaited<ReturnType<typeof requireIssueAccess>>['user']; teamId: string | null }
+  user: Awaited<ReturnType<typeof requireIssueAccess>>['user'] }
 async function issueConnections(id: string, reach: 'linked' | 'all', known?: ConnectionAccess) {
-  const { issue, user, teamId } = known ?? await requireIssueAccessWithoutBody(id, { projection: 'lock' })
+  const { issue, user } = known ?? await requireIssueAccessWithoutBody(id, { projection: 'lock' })
   return withIssueReadTransaction(async tx => {
   const [locked] = await tx.select({ workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, content: issueAttrsContent }).from(issues).where(eq(issues.id, id)).for('share')
   requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
@@ -59,16 +60,11 @@ async function issueConnections(id: string, reach: 'linked' | 'all', known?: Con
   // Only each row's metadata is used: read the body's attrs, never every task's whole body.
   // Reuse the locked task's freshly checked tenant; team links only name rows.
   const rows = await tx.select({ id: issues.id, ownerId: issues.userId, issuedIdentifier: issues.issuedIdentifier, title: issues.title, status: issues.status, priority: issues.priority, scope: issues.scope, workspaceId: issues.workspaceId, scopeVersion: issues.scopeVersion, revision: issues.revision, content: issueAttrsContent, createdAt: issues.createdAt }).from(issues)
-    .where(and(eq(issues.userId, issue.userId), related, issueVisibilityPredicate(user.id, { allowedIds: [], workspaceIds: [issue.workspaceId!] }))).orderBy(desc(issues.updatedAt))
+    .where(and(eq(issues.userId, issue.userId), related, issueVisibilityPredicate(user.id, [issue.workspaceId!]))).orderBy(desc(issues.updatedAt))
   const live = rows.filter(row => !readIssueMetadata(row.content).deletedAt)
-  // The entry lookup is complete for this one task. Its missing link is only
-  // a same-operation naming fact; larger relation sets need their full read.
-  const knownTeams = reach === 'linked' && !teamId && live.length === 1 && live[0].id === id
-    ? new Map<string, { key: string; number: number }>() : undefined
   // The private whole-owner copy consumes structure only; labels belong to the public linked view.
   const identifiers = reach === 'linked'
-    ? await taskIdentifiers(live.map(row => ({ id: row.id, ownerId: row.ownerId, scope: row.scope,
-      number: readIssueMetadata(row.content).number, issuedIdentifier: row.issuedIdentifier })), tx, knownTeams)
+    ? await taskIdentifiers(live, tx)
     : new Map<string, string | null>()
   return live.map(({ content, issuedIdentifier: _issuedIdentifier, ...row }) => ({ ...row, identifier: identifiers.get(row.id) ?? null, metadata: readIssueMetadata(content) }))
   })
@@ -335,17 +331,16 @@ export async function setIssueDeleted(input: { id: string; revision?: number; re
         if (!latest || (!input.restore && latest.revision !== input.revision)) return { error: 'issueOutdated' }
         const metadata = readIssueMetadata(latest.content)
         if (input.restore && metadata.deletedAt && Date.now() > issueRestoreDeadline(metadata.deletedAt)) return { error: 'issueRestoreWindow' }
+        if (!input.restore || metadata.deletedAt) {
+          await issueDeletionChanged(captureDatabaseQuery(tx), latest, Boolean(input.restore))
+          // Restoring a task does not grant permission to merge a previously armed pull.
+          await tx.execute(sql`UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
+            WHERE "taskId"=${latest.id} AND "workspaceId"=${latest.workspaceId} AND state='armed'`)
+        }
         const content = withIssueDeletion(latest.content, input.restore ? null : new Date().toISOString())
         const [saved] = await tx.update(issues).set({ content, revision: latest.revision + 1, updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).returning()
         reviewTaskChanged(tx, latest, saved)
-        // Imported tombstones can predate cancellation on delete. Restoring
-        // one must not reactivate an earlier decision to merge.
-        if (!input.restore || metadata.deletedAt) {
-          await tx.execute(sql`UPDATE thread_pull_merge_intents SET state='cancelled',"updatedAt"=now()
-            WHERE "taskId"=${saved.id} AND "workspaceId"=${saved.workspaceId} AND state='armed'`)
-        }
         await issueListChanged(tx, saved.id, true)
-        await issueRelationsChanged(tx, [saved.id])
         return { issue: await issueView(saved, tx) }
       }))
       // A deleted task's running work stops now; nothing rechecks it later (decision 2026-11-17-2215).

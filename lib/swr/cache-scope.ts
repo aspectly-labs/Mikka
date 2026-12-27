@@ -8,25 +8,10 @@ import { workspaceSelection } from '@/lib/workspace-selection'
 import { enterpriseWorkspaceAllowed } from '@/lib/enterprise/access'
 import { enterprisePrincipal, type EnterprisePrincipal, type EnterpriseReader } from '@/lib/enterprise/principal'
 
-export type AuthorizedCacheWorkspace = { workspaceId: string; role: 'admin' | 'member' }
-
-type ActiveWorkspaceProjection = { workspaceId: string; ownerId: string; kind: 'personal' | 'team' }
-export type BootstrapWorkspaceScopes = {
-  cacheWorkspace: AuthorizedCacheWorkspace | null
-  liveHomeWorkspaceId: string | null
-}
-
-/** Input is the same membership SELECT's active projection. This is only a
- * routing hint: neither cached data nor a Live ticket is authorized by it. */
-export function liveHomeWorkspaceHint(userId: string, activeMemberships: readonly ActiveWorkspaceProjection[]): string | null {
-  const homes = activeMemberships.filter(item => item.kind === 'personal' && item.ownerId === userId)
-  return homes.length === 1 ? homes[0].workspaceId : null
-}
-
 /** Keep the selected cache gate and owner Live route on one fresh membership
  * read. The Live ticket endpoint independently authorizes the hinted scope. */
-export async function authorizedBootstrapScopes(reader: EnterpriseReader & { [enterprisePrincipal]: EnterprisePrincipal }, requestedId?: string): Promise<BootstrapWorkspaceScopes> {
-  const unavailable: BootstrapWorkspaceScopes = { cacheWorkspace: null, liveHomeWorkspaceId: null }
+export async function authorizedBootstrapScopes(reader: EnterpriseReader & { [enterprisePrincipal]: EnterprisePrincipal }, requestedId?: string) {
+  const unavailable = { cacheWorkspace: null, liveHomeWorkspaceId: null }
   const userId = reader.id
   const selection = workspaceSelection(currentRequestScope()?.headers)
   if (selection.present && !selection.workspaceId) return unavailable
@@ -44,15 +29,10 @@ export async function authorizedBootstrapScopes(reader: EnterpriseReader & { [en
   const match = memberships.find(item => item.workspaceId === selected)
   const workspace = match ?? (requestedId || selection.present ? null : memberships[0] ?? null)
   if (!workspace || !await enterpriseWorkspaceAllowed(userId, workspace.workspaceId, reader[enterprisePrincipal])) return unavailable
+  // A routing hint never grants a ticket. Fail closed on ambiguous ownership.
+  const homes = memberships.filter(item => item.kind === 'personal' && item.ownerId === userId)
   return {
     cacheWorkspace: { workspaceId: workspace.workspaceId, role: workspace.role },
-    liveHomeWorkspaceId: liveHomeWorkspaceHint(userId, memberships),
+    liveHomeWorkspaceId: homes.length === 1 ? homes[0].workspaceId : null,
   }
-}
-
-/** A small, read-only authorization check before any disk data is shown. It
- * deliberately does not load members, invitations, task bodies or credentials.
- * A removed membership or downgraded role cannot hydrate its previous namespace. */
-export async function authorizedCacheWorkspace(reader: EnterpriseReader & { [enterprisePrincipal]: EnterprisePrincipal }, requestedId?: string): Promise<AuthorizedCacheWorkspace | null> {
-  return (await authorizedBootstrapScopes(reader, requestedId)).cacheWorkspace
 }

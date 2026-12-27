@@ -5,7 +5,8 @@
 // a replaced one must leave the list.
 import { execFileSync } from "node:child_process";
 import ts from "typescript";
-import { officialCoreFiles, readUi, uiExists, unverifiable } from './official-ui-tree.mjs'
+import { existsSync, readFileSync } from 'node:fs'
+import { officialRendererFiles, rendererRoot } from './official-ui-tree.mjs'
 
 export const pollingMessage =
   "不要新增轮询；数据变化用 live push（`hooks/use-live-key.tsx` / `lib/live/*`），见 #1212；确实只是界面计时器或外部 API 才加入 allowlist 并写明原因。";
@@ -24,7 +25,6 @@ export const pollingRoots = [
   "deploy/",
 ];
 
-const web = "hooks/use-live-key.tsx";
 const daemon = "lib/device-gateway-notify.ts";
 const server = "lib/live/notify.ts";
 const db = (replaceWith, reason, hits) => ({
@@ -50,6 +50,17 @@ const retry = (reason, hits) => ({ kind: "retry", reason, hits });
  * - tracking '#1212': a database poll still waiting to be replaced by push, through `replaceWith`.
  */
 export const pollingAllowlist = {
+  ...(rendererRoot && {
+    [rendererRoot + "/packages/client/src/live.ts"]: {
+      kind: "keepalive",
+      reason: "Workspace WebSocket reconnect backoff and ping scheduling keep push delivery alive.",
+      hits: 3,
+    },
+    [rendererRoot + "/packages/patterns/src/settings/ModelsPanel.tsx"]: external(
+      "Device authorization polls the provider at its specified interval until expiry or completion.",
+      1,
+    ),
+  }),
   "apps/desktop/src/main/index.ts": external(
     "installed desktop checks the external release feed every four hours for C7 background updates",
     1,
@@ -68,10 +79,6 @@ export const pollingAllowlist = {
     "release utility waits for a Cloudflare worker operation; audit event or bounded completion in #2820",
     1,
   ),
-  "scripts/e2b/mock-device-server.py": local(
-    "explicit fixture simulates paced output, not product state polling",
-    2,
-  ),
   "scripts/e2b/subagent-gateway.py": local(
     "broker/socket readiness and file-backed child state waits plus real grant expiry; replace local state reads with lifecycle events in #2820",
     5,
@@ -83,10 +90,6 @@ export const pollingAllowlist = {
   "scripts/e2b/subagent-live-acceptance.py": local(
     "explicit live acceptance pacing and bounded ready waits, not idle product reads",
     4,
-  ),
-  "scripts/e2b/viewer-probe.py": local(
-    "explicit visual probe paces pointer and capture actions; no product state polling",
-    3,
   ),
   "scripts/eve-parent-watch-source.mjs": local(
     "watches the eve preload's own parent pid for reparenting; the kernel exposes no reparent event to subscribe to",
@@ -204,10 +207,6 @@ export const pollingAllowlist = {
     "bounded local server startup readiness check immediately after process start",
     1,
   ),
-  "scripts/suggestions-cron/deploy.mjs": external(
-    "bounded deploy-time release-status checks for an explicit suggestions-cron deployment",
-    1,
-  ),
   "scripts/test-accounts/run-http.mjs": local(
     "bounded readiness wait for the owned local HTTP test server after spawn",
     1,
@@ -285,10 +284,6 @@ export const pollingAllowlist = {
     "acceptance-only bounded ready wait and output heartbeat; not shipped product runtime",
     2,
   ),
-  "scripts/e2b/worker-live.ts": local(
-    "acceptance-only bounded machine and run waits; not shipped product runtime",
-    3,
-  ),
   "scripts/ci/pr-acceptance-github.mjs": external(
     "bounded GitHub API rate-limit retry (up to 4 attempts on 429 or 403 rate-limit headers); not idle polling",
     1,
@@ -301,8 +296,6 @@ export const pollingAllowlist = {
     "自托管 cron 调度器替代 Cloudflare cron，不是数据轮询；复用已有 due-timer 和 15 分钟 safety sweep",
     1,
   ),
-  // Web: SWR polling that reads our database.
-  "lib/working-status.ts": db(web, "WORKING_POLL_MS backs the strip above: the account-wide activity feed cannot be driven by this group's live channel alone, so it polls only while someone works (0 when the feed is empty)", 1),
   // Server: loops that re-query our database.
   "lib/coordinator/group-turns.ts": db(
     server,
@@ -635,7 +628,6 @@ export function pollingPolicyFiles() {
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   )
     .split("\0")
-    .concat(officialCoreFiles())
     .filter(
       (file) =>
         pollingRoots.some((root) => file.startsWith(root)) &&
@@ -647,8 +639,8 @@ export function pollingPolicyFiles() {
         !file.endsWith("_test.go") &&
         !/\.(?:test|spec|fixture)\.py$/.test(file) &&
         !file.endsWith(".d.ts") &&
-        uiExists(file),
-    );
+        existsSync(file),
+    ).concat(officialRendererFiles);
 }
 
 /** Tests are not shipped code: test files by name, and files that import a test runner. */
@@ -659,7 +651,7 @@ export const isTestSource = (source) =>
 
 export function auditRepository() {
   return pollingPolicyFiles().flatMap((file) => {
-    const source = readUi(file);
+    const source = readFileSync(file, 'utf8');
     return isTestSource(source) ? [] : auditPolling(file, source);
   });
 }
@@ -667,12 +659,11 @@ export function auditRepository() {
 /** Allowlist entries that no longer match the code: a replaced poller, or a count to lower. */
 export function staleAllowlistEntries(allowlist = pollingAllowlist) {
   return Object.entries(allowlist).flatMap(([file, entry]) => {
-    if (unverifiable(file)) return [];
-    if (!uiExists(file))
+    if (!existsSync(file))
       return [
         `${file}: file no longer exists; delete its pollingAllowlist entry`,
       ];
-    const hits = findPolling(file, readUi(file)).length;
+    const hits = findPolling(file, readFileSync(file, 'utf8')).length;
     if (hits === 0)
       return [`${file}: no polling left; delete its pollingAllowlist entry`];
     if (hits < entry.hits)

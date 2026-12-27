@@ -37,19 +37,6 @@ function fixture() {
   return { handle, calls: () => calls }
 }
 
-test('thread pull RPCs accept a thread alone and only require a mergeable SHA when enabling', () => {
-  const thread = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
-  const pull = { repo: 'example/one', number: 42 }
-  const set = desktopActionSchemas['agents.setThreadPullMergeWhenReady']
-  for (const key of ['agents.listThreadPulls', 'agents.syncThreadPullMerges'] as const)
-    assert.ok(desktopActionSchemas[key].safeParse([null, thread]).success)
-  for (const sha of [{}, { headSha: null }, { headSha: 'z'.repeat(40) }, { headSha: 'a'.repeat(64) }])
-    assert.equal(set.safeParse([null, thread, { ...pull, enabled: true, ...sha }]).success, false)
-  assert.ok(set.safeParse([null, thread, { ...pull, enabled: true, headSha: 'a'.repeat(40) }]).success)
-  for (const sha of [{}, { headSha: null }, { headSha: 'a'.repeat(40) }])
-    assert.ok(set.safeParse([null, thread, { ...pull, enabled: false, ...sha }]).success)
-})
-
 test('RPC never authenticates a cookie-only, revoked, invalid or delegated token', async () => {
   const f = fixture()
   for (const authorization of ['', 'Basic invalid', 'Bearer missing_12345678901234567890', `Bearer mkp_${'a'.repeat(43)}`, `Bearer mka_${'a'.repeat(43)}`, `Bearer mkr_${'a'.repeat(43)}`, `Bearer mkmr_${'a'.repeat(43)}`]) {
@@ -341,13 +328,17 @@ test('cached list cursors retain each reader limit, old calls and unique bounded
   }
 })
 
-test('cached chat metadata repair is literal, bounded and cannot authorize another reader', () => {
+test('chat continuations bound citation IDs and reject obsolete disk hints or forged authority', () => {
   for (const name of ['coordinator.pollCoordinatorChat', 'coordinator.syncCoordinatorChat'] as const) {
     const schema = desktopActionSchemas[name]
-    const continuation = { after: 2, cursor: 1, prefix: 'a'.repeat(32), restoreToolMetadata: true, sourceIds: [owner], artifactIds: [peer] }
+    const continuation = { after: 2, cursor: 1, prefix: 'a'.repeat(32), sourceIds: [owner], artifactIds: [peer] }
     assert.equal(schema.safeParse([]).success, true)
     assert.equal(schema.safeParse([null, undefined, continuation]).success, true)
-    for (const change of [{ restoreToolMetadata: false }, { restoreToolMetadata: 'true' }, { sourceIds: Array(401).fill(owner) }, { artifactIds: Array(401).fill(peer) }, { ownerId: peer }]) {
+    assert.equal(schema.safeParse([null, 'not-a-version', continuation]).success, false)
+    for (const change of [
+      { after: -1 }, { cursor: Number.MAX_SAFE_INTEGER + 1 }, { prefix: 'invalid' },
+      { restoreToolMetadata: true }, { sourceIds: Array(401).fill(owner) }, { artifactIds: Array(401).fill(peer) }, { ownerId: peer },
+    ]) {
       assert.equal(schema.safeParse([null, undefined, { ...continuation, ...change }]).success, false)
     }
   }

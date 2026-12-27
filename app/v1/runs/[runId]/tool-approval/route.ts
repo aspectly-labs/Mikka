@@ -26,11 +26,12 @@ const unavailableReason = (error: unknown): Reason =>
     : error instanceof Error && error.message === 'agentPolicyChanged' ? 'policy_changed'
       : error instanceof Error && error.message === 'agentPolicyUnavailable' ? 'policy_unavailable' : 'error'
 
-async function handlePOST(request: Request, { params }: { params: Promise<{ runId: string }> }, note: Note) {
+async function handlePOST(request: Request, runId: string, note: Note) {
   const caller = await authenticateDevice(request)
   if (!caller) { note.reason = 'unauthorized'; return Response.json({ error: 'unauthorized' }, { status: 401 }) }
-  const { runId } = await params
-  const parsed = payload.safeParse(await request.json().catch(() => null))
+  let raw: unknown
+  try { raw = await request.json() } catch { note.reason = 'invalid_request'; return Response.json({ error: 'invalidRequest' }, { status: 400 }) }
+  const parsed = payload.safeParse(raw)
   if (!z.uuid().safeParse(runId).success || !parsed.success || (caller.scopeDeviceId && caller.scopeDeviceId !== parsed.data.deviceId)) { note.reason = 'invalid_request'; return Response.json({ error: 'invalidRequest' }, { status: 400 }) }
   const input = parsed.data; const actor = { userId: caller.userId, deviceId: input.deviceId }; const store = new AgentToolApprovalStore(pool)
   try {
@@ -62,25 +63,25 @@ async function handlePOST(request: Request, { params }: { params: Promise<{ runI
   }
 }
 
-const route = (request: Request, context: { params: Promise<{ runId: string }> }, note: Note) =>
-  withDeviceRoute((req: Request, ctx: typeof context) => handlePOST(req, ctx, note))(request, context)
+const route = (request: Request, runId: string, note: Note) =>
+  withDeviceRoute((req: Request) => handlePOST(req, runId, note))(request)
 
 /** One line per liveness check: a daemon cancels its run on any answer but live. */
 export async function POST(request: Request, context: { params: Promise<{ runId: string }> }) {
   const started = performance.now(), note: Note = {}
+  const { runId } = await context.params
   let status = 500
   try {
-    const response = await route(request, context, note)
+    const response = await route(request, runId, note)
     status = response.status
     return response
   } finally {
-    const runId = await context.params.then(p => p.runId, () => null)
     const entry = {
       level: status === 200 ? 'info' : status >= 500 ? 'error' : 'warn', msg: 'tool_approval_check', timestamp: new Date().toISOString(),
-      runId: runId && z.uuid().safeParse(runId).success ? runId : null, live: note.live ?? false,
+      runId: z.uuid().safeParse(runId).success ? runId : null, live: note.live ?? false,
       reason: note.reason ?? (status === 401 ? 'unauthorized' : 'error'), status, durationMs: Math.round(performance.now() - started),
       ...(note.databaseCode ? { databaseCode: note.databaseCode } : {}),
     }
-    try { (entry.level === 'info' ? console.log : entry.level === 'warn' ? console.warn : console.error)(JSON.stringify(entry)) } catch { /* logging never breaks a check */ }
+    ;(entry.level === 'info' ? console.log : entry.level === 'warn' ? console.warn : console.error)(JSON.stringify(entry))
   }
 }

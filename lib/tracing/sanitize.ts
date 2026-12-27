@@ -6,7 +6,6 @@ import { telemetryId } from '@mikka/protocol/trace-context'
 import { DECISION_BILLING_FAILURE_CODES, DECISION_FAILURE_REASONS } from '../coordinator/decision-failure'
 import { shortName } from './labels'
 
-export { scrubString }
 
 // The last step before a span leaves the process (docs/operations/tracing.md,
 // "Privacy"). Only allowlisted attribute keys survive; SQL keeps its
@@ -15,7 +14,7 @@ export { scrubString }
 // status messages (which can echo user input or SQL values) are dropped.
 
 /** Longest SQL text kept on a span. */
-export const STATEMENT_TEXT_LIMIT = 200
+const STATEMENT_TEXT_LIMIT = 200
 
 /** Same hash as the `statement` field of the db_sample log line (lib/db/egress-sample.ts). */
 export function statementId(text: string): string {
@@ -23,7 +22,7 @@ export function statementId(text: string): string {
 }
 
 /** SQL text with string and number literals replaced by `?`, whitespace collapsed, cut to the limit. Placeholders ($1) stay. */
-export function normalizeStatement(text: string): string {
+function normalizeStatement(text: string): string {
   const normalized = text
     .replace(/(?:\b[eE])?'(?:[^']|'')*'/g, '?')
     .replace(/\$([A-Za-z_][\w]*)?\$[\s\S]*?\$\1\$/g, '?')
@@ -96,7 +95,7 @@ export function sanitizeAttributes(attributes: Attributes): Attributes {
     // This business result also validates the value for each exact key.
     if (key === RECONCILE_PREFIX.slice(0, -1) || key.startsWith(RECONCILE_PREFIX)) {
       const field = key.slice(RECONCILE_PREFIX.length)
-      if (field === 'result' && (value === 'ok' || value === 'failed' || value === 'unconfigured')
+      if (field === 'result' && (value === 'ok' || value === 'deferred' || value === 'failed' || value === 'unconfigured')
         || RECONCILE_SETTLEMENTS.has(field) && (value === 'fulfilled' || value === 'rejected')
         || RECONCILE_FLAGS.has(field) && typeof value === 'boolean'
         || GMAIL_INGEST_FLAGS.has(field) && value === true

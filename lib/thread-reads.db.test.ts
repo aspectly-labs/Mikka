@@ -5,11 +5,13 @@ import { tokenWorkspace } from './tokens/principal'
 import { MOBILE_APP_ORIGIN } from './auth-config'
 import { disposableDatabase } from '../tests/helpers/e2e-target.mjs'
 import { seedFixtureWorkspace } from '../tests/helpers/task-workspace'
+import { ownLiveRuntime } from '../tests/support/live-runtime'
 
 const enabled = disposableDatabase()
 if (!enabled && process.env.REQUIRE_DB === '1') throw new Error('Thread reads require an isolated _e2e database')
 
 test('run read receipts preserve new replies and explicit unread marks across clients and tenants', { skip: !enabled }, async t => {
+  await ownLiveRuntime(t)
   const { pool } = await import('./db')
   const { changeThreadRead, threadReadReceipts } = await import('./thread-reads')
   const owner = randomUUID(), peer = randomUUID(), agent = randomUUID(), run = randomUUID(), other = randomUUID()
@@ -46,6 +48,7 @@ test('run read receipts preserve new replies and explicit unread marks across cl
 })
 
 test('unified directory marks named chats unread and bulk-reads only the owner’s admitted chat snapshots', { skip: !enabled }, async t => {
+  await ownLiveRuntime(t)
   const { pool } = await import('./db')
   const { changeThreadRead } = await import('./thread-reads')
   const { conversationDirectory } = await import('./conversation-directory')

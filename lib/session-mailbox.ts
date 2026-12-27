@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { isThreadRootSql, rootMembersSql } from './threads/history-sql'
+import { readThreadRootRunId } from './threads/read'
 import { MailboxError } from './mailbox-error'
 export { MailboxError } from './mailbox-error'
 import { personalPeerText, presentPersonalInboxRow } from './personal-mailbox-presentation'
@@ -24,10 +26,6 @@ function liveLease(value: Date | string | null | undefined): boolean {
 }
 
 const TERMINAL = ['succeeded', 'failed', 'stopped', 'cancelled']
-/** The thread a run belongs to: its root run, owned by the same person (decision 2026-11-19-2200). */
-const ROOT_RUN = `with recursive up as (select id,"continuesRunId","retryOf","userId",0 as depth from agent_runs where id=$1
-  union all select r.id,r."continuesRunId",r."retryOf",r."userId",up.depth+1 from agent_runs r join up on r.id=coalesce(up."continuesRunId",up."retryOf") and r."userId"=up."userId" where up.depth<64)
-  select id from up where "continuesRunId" is null and "retryOf" is null limit 1`
 /** A sender's own ACL subject: its run, or its Bot. A Coordinator has none. */
 function senderSubject(box: Mailbox, actor: MailboxActor): { kind: 'run' | 'bot'; id: string } | null {
   if (box.kind === 'run' && actor.runId) return { kind: 'run', id: actor.runId }
@@ -204,14 +202,7 @@ export class SessionMailbox {
       const box = await this.authorize(client, actor)
       // No transcripts, role configuration or repository paths are disclosed.
       const { rows } = await client.query(`select id,kind,"sessionKey","latestRunId",disabled,"wakeBudget" from session_mailboxes where "userId"=$1 and "workspaceId"=$2 and kind in ('run','coordinator','bot') order by "createdAt",id limit 100`, [actor.userId, this.workspaceId])
-      // A teammate's run or Bot mailbox appears only when this sender may steer it (decision 2026-11-19-2200).
-      const subject = senderSubject(box, actor)
-      const { rows: shared } = await client.query(`select m.id,m.kind,m."sessionKey","latestRunId",m.disabled,m."wakeBudget" from session_mailboxes m
-        left join lateral (${ROOT_RUN.replace('$1', 'm."sessionKey"::uuid')}) root on m.kind='run'
-        where m."workspaceId"=$2 and m."userId"<>$1 and m.kind in ('run','bot') and not m.disabled
-          and (mikka_resource_acl_allowed('account',$1,$2::uuid,case when m.kind='run' then 'thread' else 'bot' end,case when m.kind='run' then root.id else m."sessionKey"::uuid end,'canSteer')
-            or ($3::text is not null and mikka_resource_acl_allowed($3,$4,$2::uuid,case when m.kind='run' then 'thread' else 'bot' end,case when m.kind='run' then root.id else m."sessionKey"::uuid end,'canSteer')))
-        order by m."createdAt",m.id limit 50`, [actor.userId, this.workspaceId, subject?.kind ?? null, subject?.id ?? null])
+      const shared = await this.reachablePeers(client, box, actor)
       return { self: actor.mailboxId, recipients: [...rows, ...shared] }
     }, client => this.authorize(client, actor))
   }
@@ -287,7 +278,7 @@ export class SessionMailbox {
       const { rows: [target] } = await client.query<Mailbox>('select * from session_mailboxes where id=$1 and "workspaceId"=$2 for no key update' , [input.to, this.workspaceId])
       if (!target || target.workspaceId !== this.workspaceId || !['run', 'coordinator', 'bot'].includes(target.kind)) throw new MailboxError('Recipient unavailable')
       // Another member's run or Bot (never a Coordinator, never as the owner's own words) needs canSteer under this Workspace's ACL.
-      if (target.userId !== actor.userId && (owner || target.kind === 'coordinator' || !await this.mayReach(client, box, actor, target))) throw new MailboxError('Recipient unavailable')
+      if (target.userId !== actor.userId && (owner || target.kind === 'coordinator' || !(await this.reachablePeers(client, box, actor, target)).length)) throw new MailboxError('Recipient unavailable')
       await this.authorize(client, actor)
       const refreshed = await this.sendScope(client, actor, box)
       if (refreshed.lock !== scope.lock) throw new MailboxError('Retry identity changed', 409)
@@ -314,7 +305,7 @@ export class SessionMailbox {
           // Continuing spends the owner's subscription, quota and machine: another member needs the owner's
           // explicit canSteer grant on the thread, not one implied by shared visibility (decision 2026-11-19-2200 §3).
           if (target.userId !== actor.userId) {
-            const root = (await client.query<{ id: string }>(ROOT_RUN, [target.sessionKey])).rows[0]?.id
+            const root = await readThreadRootRunId(client, target.userId, target.sessionKey)
             const subject = senderSubject(box, actor)
             const { hasExplicitContinuationGrant } = await import('./interop/continuation-grant')
             if (!root || !await hasExplicitContinuationGrant(client, root, [{ kind: 'account', id: actor.userId }, ...(subject ? [subject] : [])]))
@@ -348,21 +339,32 @@ export class SessionMailbox {
     }
     return receipt
   }
-  /** canSteer on the target's thread (its root run) or Bot, as the sender's account or its own run/Bot grant. */
-  private async mayReach(client: PoolClient, box: Mailbox, actor: MailboxActor, target: Mailbox): Promise<boolean> {
-    const { workspacePool } = await import('./workspace-db')
-    const member = await workspacePool.query(`select 1 from mikka_workspace_members where "workspaceId"::text=$1 and "userId"=$2 and status='active'`, [this.workspaceId, target.userId])
-    if (!member.rowCount) return false
-    let resource: string | undefined
-    if (target.kind === 'run') resource = (await client.query<{ id: string }>(ROOT_RUN, [target.sessionKey])).rows[0]?.id
-    else if (target.kind === 'bot') resource = target.sessionKey
-    if (!resource) return false
-    const kind = target.kind === 'run' ? 'thread' : 'bot'
+  /** Peer addresses require canSteer on the bound thread root or Bot (decision 2026-11-19-2200).
+   * Delivery locks one address and rechecks membership, including for a disabled recipient receipt. */
+  private async reachablePeers(client: PoolClient, box: Mailbox, actor: MailboxActor, target?: Mailbox) {
+    if (target) {
+      const { workspacePool } = await import('./workspace-db')
+      const member = await workspacePool.query(`select 1 from mikka_workspace_members where "workspaceId"::text=$1 and "userId"=$2 and status='active'`, [this.workspaceId, target.userId])
+      if (!member.rowCount) return []
+    }
     const subject = senderSubject(box, actor)
-    const { rows: [row] } = await client.query<{ allowed: boolean }>(`select mikka_resource_acl_allowed('account',$1,$2::uuid,$3,$4::uuid,'canSteer')
-      or ($5::text is not null and mikka_resource_acl_allowed($5,$6,$2::uuid,$3,$4::uuid,'canSteer')) as allowed`,
-    [actor.userId, this.workspaceId, kind, resource, subject?.kind ?? null, subject?.id ?? null])
-    return row?.allowed === true
+    const { rows } = await client.query(`WITH peers AS (
+        SELECT m.id,m.kind,m."sessionKey",m."latestRunId",m.disabled,m."wakeBudget",m."createdAt",r.thread_id,r.id AS attempt
+        FROM session_mailboxes m LEFT JOIN agent_runs r ON r.id=CASE WHEN m.kind='run' THEN m."sessionKey"::uuid END
+          AND r."userId"=m."userId" AND r."workspaceId"::text=m."workspaceId"
+        WHERE m."workspaceId"=$2 AND m."userId"<>$1 AND m.kind IN ('run','bot') AND ${target ? 'm.id=$5' : 'NOT m.disabled'}
+      ), bindings AS MATERIALIZED (
+        ${rootMembersSql} WHERE root."workspaceId"=$2::uuid AND root.thread_id IN (SELECT thread_id FROM peers)
+          AND root.kind<>'group_chat' AND ${isThreadRootSql('root')}
+      )
+      SELECT m.id,m.kind,m."sessionKey",m."latestRunId",m.disabled,m."wakeBudget" FROM peers m
+      LEFT JOIN bindings b ON b.id=m.attempt
+      CROSS JOIN LATERAL (VALUES (CASE WHEN m.kind='run' THEN 'thread' ELSE 'bot' END,
+        CASE WHEN m.kind='run' THEN b.root ELSE m."sessionKey"::uuid END)) resource(kind,id)
+      WHERE mikka_resource_acl_allowed('account',$1,$2::uuid,resource.kind,resource.id,'canSteer')
+        OR ($3::text IS NOT NULL AND mikka_resource_acl_allowed($3,$4,$2::uuid,resource.kind,resource.id,'canSteer'))
+      ORDER BY m."createdAt",m.id LIMIT 50`, [actor.userId, this.workspaceId, subject?.kind ?? null, subject?.id ?? null, ...(target ? [target.id] : [])])
+    return rows
   }
   /** Continue an ended run's thread with a peer message (sendThreadMessage, source peer). A refusal is recorded on the envelope. */
   private async resumeEnded(resume: { ownerId: string; runId: string; messageId: string }, text: string): Promise<string | undefined> {

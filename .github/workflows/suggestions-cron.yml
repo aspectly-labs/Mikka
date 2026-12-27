@@ -14,6 +14,18 @@ on:
       - 'scripts/release/cloudflare-promoted-web.test.mjs'
       - '.github/workflows/suggestions-cron.yml'
   workflow_dispatch:
+    inputs:
+      cloudflare_receipt:
+        description: Owner promotion receipt (pipeline:run:attempt) for the serving Web and API
+        required: true
+        type: string
+      worker_version:
+        description: Current active minute Worker version UUID
+        required: true
+        type: string
+env:
+  CLOUDFLARE_RECEIPT: ${{ inputs.cloudflare_receipt }}
+  EXPECTED_WORKER_VERSION: ${{ inputs.worker_version }}
 permissions:
   contents: read
 concurrency:
@@ -37,16 +49,13 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node --test scripts/device-gateway/deploy.test.mjs scripts/suggestions-cron/{deploy,promotion,select-release}.test.mjs cloudflare/suggestions-cron/src/index.test.mjs packages/protocol/src/cron-schedule.test.mjs
-      - name: Select changed Worker and confirm Cloudflare production
+      - run: node --test scripts/device-gateway/deploy.test.mjs scripts/release/cloudflare-promoted-web.test.mjs scripts/suggestions-cron/{deploy,promotion,select-release}.test.mjs cloudflare/suggestions-cron/src/index.test.mjs packages/protocol/src/cron-schedule.test.mjs
+      - name: Confirm an owner dispatch on Cloudflare production
         id: select
-        if: github.event_name != 'pull_request'
-        env:
-          RELEASE_BEFORE: ${{ github.event.before }}
         run: node scripts/suggestions-cron/select-release.mjs
   deploy:
     needs: test
-    if: (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) && github.ref == 'refs/heads/main' && needs.test.outputs.publish == 'true'
+    if: (github.repository_id == '1427517699' && ((github.repository == 'alexj11324/Mikka' && github.repository_owner_id == '183887963') || (github.repository == 'aspectly-labs/Mikka' && github.repository_owner_id == '359279274'))) && github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.actor_id == '183887963' && github.actor == 'alexj11324' && github.triggering_actor == 'alexj11324' && needs.test.outputs.publish == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -66,6 +75,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Require successful main CI for this exact source commit
         run: node scripts/release/ci-gate.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Check the served source CI and match both Worker bundles before reading deployment credentials
+        id: prepare
+        run: node scripts/suggestions-cron/prepare.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Read the existing Cloudflare deployment token
@@ -90,7 +104,8 @@ jobs:
           secret-path: /platform
           secret-name: CLOUDFLARE_ACCOUNT_ID
           include-imports: false
-      - name: Wait for the matching public build, then update the existing minute Worker
+      - name: Recheck production and publish the verified minute Worker once
         run: node scripts/suggestions-cron/deploy.mjs
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CRON_CANDIDATE: ${{ steps.prepare.outputs.candidate }}

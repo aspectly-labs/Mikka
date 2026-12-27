@@ -106,7 +106,7 @@ test('L5 no-handrolled-primitive-or-shim: flags hand-rolled canonical primitives
       'lib/bad-handroll.ts': [
         'export function defineRoute() { return null }',
         'function jsonbSafeInt() { return null }',
-        'export const parseConversationId = () => null',
+        'export const workspaceErrorResponse = () => null',
         'export function legacyUnregisteredHelper() { return null }',
         'export const routeCompatShim = () => null',
         'export const keep = jsonbSafeInt',

@@ -61,35 +61,6 @@ function harness(options: {
 }
 const input = { repo: "Owner/Repo", number: 7, expectedHeadSha: sha };
 
-test("deferred merges wait for a live ready verdict and recheck the intent immediately before writing", async () => {
-  for (const state of [
-    { state: "draft" }, { checks: "PENDING" }, { checks: "FAILURE" },
-    { mergeState: "UNKNOWN" }, { reviewDecision: "CHANGES_REQUESTED" },
-    { mergeable: "UNKNOWN" }, { isInMergeQueue: true },
-  ] as const) {
-    const { deps, merges } = harness({ detail: detail(state) });
-    const result = await mergePullRequest("owner", input, deps, async () => assert.fail("claimed before ready"));
-    assert.equal(result.kind, "refused");
-    assert.equal(merges.length, 0);
-  }
-  const { deps, merges } = harness();
-  const cancelled = await mergePullRequest("owner", input, deps, async () => ({ kind: "refused", code: "githubMergeBlocked" }));
-  assert.equal(cancelled.kind, "refused");
-  assert.equal(merges.length, 0);
-  const ready = await mergePullRequest("owner", input, deps, async submit => submit());
-  assert.equal(ready.kind, "merged");
-  assert.equal(merges.length, 1);
-});
-
-test("a newer blocked verdict prevents a deferred merge after a clean directory read", async () => {
-  const { deps, merges } = harness({ github: {
-    pullRequest: async () => ({ state: "open", merged: false, headSha: sha, mergeableState: "blocked", mergeCommitSha: null }),
-  } });
-  const result = await mergePullRequest("owner", input, deps, async () => assert.fail("blocked"));
-  assert.deepEqual(result, { kind: "refused", code: "githubMergeBlocked" });
-  assert.equal(merges.length, 0);
-});
-
 test("merges as the person, bound to the head they looked at, with the method they asked for when the repository allows it", async () => {
   const { deps, merges } = harness();
   assert.deepEqual(await mergePullRequest("owner", { ...input, method: "merge" }, deps), { kind: "merged", mergeCommitSha: "b".repeat(40) });
@@ -166,4 +137,14 @@ test("a merge whose answer is lost is read again: merged at this head is success
       : { state: "closed", merged: true, headSha: "e".repeat(40), mergeableState: null, mergeCommitSha: "f".repeat(40) }),
   } });
   await assert.rejects(mergePullRequest("owner", input, elsewhere.deps), { message: "timeout" }, "a different head merged is not this merge");
+});
+
+test("a deferred merge never overrides a draft or incomplete checks, or credits another head", async () => {
+  const deferred = async (patch: Partial<PullDetail>) =>
+    mergePullRequest("owner", { ...input, confirmFailedChecks: true }, harness({ detail: detail(patch) }).deps, submit => submit());
+  const blocked = { kind: "refused", code: "githubMergeBlocked" };
+  assert.deepEqual(await deferred({ state: "draft" }), blocked);
+  assert.deepEqual(await deferred({ checks: "PENDING" }), blocked);
+  assert.deepEqual(await deferred({ checkRuns: [{ name: "unit", state: "failure", url: null }] }), blocked);
+  assert.deepEqual(await deferred({ state: "merged", headSha: "c".repeat(40) }), { kind: "refused", code: "githubMergeHeadMoved" });
 });
