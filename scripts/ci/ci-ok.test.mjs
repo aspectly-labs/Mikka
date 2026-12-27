@@ -82,17 +82,36 @@ for (const event of ['pull_request', 'merge_group', 'push', 'schedule']) test(`$
   assert.deepEqual(problems(needs, env), [])
 })
 
-test('a Mergify batch draft requires combined-candidate proof and rejects each missing lane', () => {
+test('a Mergify batch draft requires full heavy combined-candidate proof and rejects each missing lane', () => {
   const ctx = context('pull_request', { mergify_batch: 'true' })
   ctx.github.event.pull_request.draft = true
   const { needs, env } = simulate(ctx)
   assert.deepEqual(problems(needs, env), [])
   assert.equal(needs['frontend-screenshots'].result, 'skipped')
-  for (const job of ['browser-tests-full', 'workspace-governance-checks', 'candidate-checks', 'analytics-checks', 'runtime-compatibility-checks']) {
+  for (const job of [
+    'source-checks', 'ui-policy-full', 'ui-policy-integrations', 'daemon-checks', 'desktop-checks',
+    'browser-tests-full', 'workspace-governance-checks', 'candidate-checks', 'analytics-checks', 'runtime-compatibility-checks',
+  ]) {
     assert.equal(needs[job].result, 'success', job)
     for (const result of ['failure', 'cancelled', 'skipped']) {
       assert.match(problems({ ...needs, [job]: { result } }, env).join('\n'), new RegExp(`^${job}: ${result}`, 'm'))
     }
+  }
+})
+
+test('ordinary ready PRs to main run only fast PR-tier gates and defer heavy duplicate lanes to the merge queue', () => {
+  const ctx = context('pull_request', { mergify_batch: 'false' })
+  const { needs, env } = simulate(ctx)
+  assert.deepEqual(problems(needs, env), [])
+  for (const job of ['changes', 'source-checks', 'frontend-screenshots', 'ui-policy', 'browser-tests']) {
+    assert.equal(needs[job].result, 'success', job)
+  }
+  for (const job of [
+    'ui-policy-full', 'ui-policy-integrations', 'daemon-checks', 'desktop-checks',
+    'analytics-checks', 'workspace-governance-checks', 'candidate-checks', 'runtime-compatibility-checks', 'browser-tests-full',
+  ]) {
+    assert.equal(needs[job].result, 'skipped', job)
+    assert.deepEqual(problems({ ...needs, [job]: { result: 'success' } }, env), [`${job}: success (not selected, must be skipped)`])
   }
 })
 
@@ -109,17 +128,21 @@ test('only a positive trusted docs-only decision skips Node runtime in a Mergify
 })
 
 test('a job the selector left out passes only as a skip', () => {
-  const ctx = context('pull_request', { desktop: 'false', daemon: 'false' })
+  const ctx = context('merge_group', { desktop: 'false', daemon: 'false' })
   const { needs, env } = simulate(ctx)
   assert.equal(needs['desktop-checks'].result, 'skipped')
+  assert.equal(needs['daemon-checks'].result, 'skipped')
   assert.deepEqual(problems(needs, env), [])
   // A job that ran although the selection left it out means the aggregate's view and the job disagree.
   assert.deepEqual(problems({ ...needs, 'desktop-checks': { result: 'success' } }, env), ['desktop-checks: success (not selected, must be skipped)'])
 })
 
 test('failure, cancellation and an unexpected skip of a selected job each fail CI', () => {
-  for (const event of ['pull_request', 'merge_group']) {
-    for (const job of ['changes', 'source-checks', 'desktop-checks', 'ui-policy', 'browser-tests']) {
+  for (const [event, jobs] of [
+    ['pull_request', ['changes', 'source-checks', 'frontend-screenshots', 'ui-policy', 'browser-tests']],
+    ['merge_group', ['changes', 'source-checks', 'ui-policy-full', 'ui-policy-integrations', 'daemon-checks', 'desktop-checks', 'browser-tests-full', 'ui-policy', 'browser-tests']],
+  ]) {
+    for (const job of jobs) {
       for (const result of ['failure', 'cancelled', 'skipped']) {
         const { needs, env } = simulate(context(event), { [job]: result })
         assert.match(problems(needs, env).join('\n'), new RegExp(`^${job}: ${result} \\(selected, must succeed\\)`, 'm'), `${event}/${job}/${result}`)

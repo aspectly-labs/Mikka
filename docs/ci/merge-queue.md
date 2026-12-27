@@ -59,9 +59,9 @@ The `default` queue rule separates admission from merge verification:
 | Check | Queue admission | Combined candidate |
 | --- | --- | --- |
 | `UI policy (strict)` | Success | Success |
-| `Production build and browser interactions` | Success | Success |
-| `Browser tests (before merge)` | Success | Success |
-| `CI OK` | Not explicitly listed | Success |
+| `Production build and browser interactions` | Not required for entry (fast PR gate still reports for branch protection) | Success |
+| `Browser tests (before merge)` | Not required for entry (fast stub still reports for branch protection) | Success |
+| `CI OK` | Not required for entry | Success |
 
 These conditions select checks from the GitHub Actions App through the
 `@github-actions/` qualifier. GitHub branch protections and rulesets remain
@@ -69,9 +69,12 @@ additional constraints; this table is the committed queue policy, not a live
 inventory of repository requirements. Never remove an effective required check
 to make a candidate pass.
 
-Ordinary PRs targeting `main` defer selected PostgreSQL work to the queue. An
-authenticated Mergify batch runs that selected database coverage, candidate
-acceptance, and the App/Eve build, HTTP smoke, and daemon compatibility gate.
+Ordinary PRs targeting `main` run the fast PR-tier gates (`Source checks` and
+PR screenshot declaration) and defer heavy duplicate lanes (Core unit shards,
+Integration, Daemon, Desktop, Analytics, Workspace governance, PostgreSQL
+database shards, candidate acceptance, and Node runtime compatibility) to the
+queue. An authenticated Mergify batch runs 100% of that selected coverage on the
+combined commit before merging.
 The aggregate `CI OK` verifies the selected jobs' actual conclusions. A skipped
 job is valid only when trusted selection and its event condition exclude it.
 The legacy browser check name remains a compatibility gate, not browser proof.
@@ -91,13 +94,13 @@ The committed configuration sets the following queue behavior:
 - `优先级: High` assigns high priority; `优先级: Low` assigns low priority.
   A PR with neither label receives Mergify's medium priority. If both match,
   the first rule, High, wins. Use one priority label to make intent clear.
-- `max_parallel_checks: 2` permits two speculative checks at a time. It does
-  not add GitHub runners or guarantee simultaneous runner allocation.
-- `batch_size: {min: 1, max: 5}` adapts candidate batches to the backlog.
-  Mergify uses one PR when parallel-check slots are plentiful and grows batches
-  toward five PRs as the backlog increases. `batch_max_wait_time: 1 min` limits
-  the wait to fill an incomplete batch; it is not a CI timeout or promised
-  merge latency.
+- `max_parallel_checks: 1` runs one active candidate batch at a time so it gets
+  the full public-repo GitHub Actions 20-runner concurrency budget instead of
+  multiple speculative batches competing for the same runners.
+- `batch_size: {min: 1, max: 8}` adapts candidate batches to the backlog.
+  `batch_max_wait_time: 3 min` allows concurrent ready PRs to coalesce into a
+  single batch of up to eight PRs before testing; it is not a CI timeout or
+  promised merge latency.
 - `merge_method: merge` preserves normal merge commits for the original PRs.
   A queue-generated candidate does not authorize owner-created batch or
   integration PRs. Each original PR retains its issue, review, and acceptance.
