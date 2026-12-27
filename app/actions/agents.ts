@@ -10,7 +10,6 @@ import type { ActionResult } from '@/lib/action-result'
 import { requestRunStop } from '@/lib/agent-runs'
 import { cacheReadAction } from '@/lib/cache-read-action'
 import { db, pool } from '@/lib/db'
-import { readHumanControlTarget } from '@/lib/tenant-data/thread-bindings'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
 import { agents, agentRuns, users } from '@/lib/db/schema'
 import { issueDeviceToken } from '@/lib/device-link'
@@ -20,59 +19,29 @@ import { runtimeEnv } from '@/lib/env/server'
 import { factoryEventId } from '@/lib/factory/event-id'
 import { withFreshSession } from '@/lib/fresh-session'
 import { issueThreadListText } from '@/lib/issue-thread-list-projection'
-import { ISSUE_THREAD_LIMIT, isReadOnlyForHuman, projectIssueThreads, withRunChain, type IssueThread } from '@/lib/issue-threads'
+import { ISSUE_THREAD_LIMIT, projectIssueThreads, withRunChain, type IssueThread } from '@/lib/issue-threads'
 import { withDevicePresence } from '@/lib/live/presence-read'
-import { listIssueRunChains, readRunChain, readRunChainCheckpoint, readThreadRunIds } from '@/lib/threads/read'
+import { listIssueRunChains, readRunChainCheckpoint, readThreadRunIds } from '@/lib/threads/read'
 import type { ThreadChangesResult } from '@/lib/thread-changes'
 import type { ThreadChunkCursor } from '@/lib/thread-chunks'
 import type { ThreadHistoryInput, ThreadHistoryPosition } from '@/lib/thread-history'
 import {
-  getUserId, getWorkspaceReader, linkedThread, requireThreadHumanSession, issueThreadAccess, readAgents, readDevices,
+  assertHumanWritableThread, getUserId, getWorkspaceReader, linkedThread, requireThreadHumanSession, issueThreadAccess, readAgents, readDevices,
   readableThread, requireThreadMembers, threadColumns, threadIdentityColumns, threadListColumns,
   threadReviewActor, withOwnWorkspaceRun,
-  type AgentView, type DeviceRepoView, type DeviceView, type GoalActionTarget, type IssueThreadDetail,
+  type AgentView, type DeviceView, type IssueThreadDetail,
   type SendIssueThreadMessageInput, type SendIssueThreadMessageResult,
 } from './_internal/agents-auth'
 import {
   decodeCheckpointDiff, readContextUsage, readIssueThreadImpl, readOlderIssueThreadImpl,
   readThreadIssueImpl, readThreadSummaryImpl, threadQuestions,
 } from './_internal/agents-thread-read'
+import { executeSendIssueThreadMessage, type OriginalSessionQuestion } from './_internal/agents-thread-write'
 import {
-  executeBtwThreadMessage, executeChangeQueuedThreadReply, executeClearThreadGoal, executeCompactThread,
-  executeCreateThreadReplyVersion, executePauseThreadGoal, executeResumeThreadGoal,
-  executeSendIssueThreadMessage, executeSetThreadCodexPlan, type OriginalSessionQuestion,
-} from './_internal/agents-thread-write'
-import {
-  closeThreadReviewSession, deleteThreadEnvVarImpl, getReferencePreviewImpl,
-  getThreadCommandsImpl, getThreadContinuationModelsImpl, getThreadGitHistoryImpl, getThreadGitStatusImpl,
-  getThreadGitTurnDiffImpl, getThreadGitTurnsImpl, getThreadNameImpl, getThreadReplyVersionsImpl,
-  listThreadEnvVarsImpl, listThreadGitCheckpointsImpl, listThreadReviewSessionsImpl, openThreadBrowserImpl,
-  openThreadTerminalImpl, retryAllQuotaPausedRunsImpl, setThreadEnvVarImpl, withOwnerThreadMachine,
+  closeThreadReviewSession, getThreadGitHistoryImpl, getThreadGitStatusImpl, getThreadGitTurnDiffImpl,
+  getThreadGitTurnsImpl, listThreadGitCheckpointsImpl, listThreadReviewSessionsImpl,
+  openThreadBrowserImpl, openThreadTerminalImpl, withOwnerThreadMachine,
 } from './_internal/agents-workspace'
-
-export type { AgentView, DeviceRepoView, DeviceView, IssueThreadDetail }
-
-async function requireRunChain(userId: string, runId: string) {
-  const chain = await readRunChain(pool, userId, runId)
-  if (!chain) throw new ActionFailureError('runNotFound')
-  return chain
-}
-
-async function readRootOrg(rootRunId: string, userId: string) {
-  const { rows: [rootOrg] } = await pool.query<{ tags: string[] | null; folder: string | null }>(
-    `SELECT tags, folder FROM agent_runs WHERE id=$1 AND "userId"=$2`,
-    [rootRunId, userId],
-  )
-  return rootOrg
-}
-
-async function assertHumanWritableThread(userId: string, row: { id: string; issueId: string | null; kind?: string | null; threadRelation?: string | null }) {
-  if (isReadOnlyForHuman(row)) throw new ActionFailureError('threadCannotContinue')
-  const chain = await requireRunChain(userId, row.id)
-  const target = await readHumanControlTarget(db, userId, chain.latestRunId, chain.rootRunId, row.issueId)
-  if (!target || isReadOnlyForHuman(target)) throw new ActionFailureError('threadCannotContinue')
-  return chain
-}
 
 async function originalSessionRetry(userId: string, runId: string, issueId: string) {
   const requestId = factoryEventId('question-owner-retry', runId)
@@ -158,7 +127,6 @@ export async function renameDevice(id: string, name: string): Promise<ActionResu
 export async function setDeviceDescription(id: string, description: string): Promise<ActionResult<{ id: string; description: string | null }>> { return runAction(async () => setOwnedDeviceDescription(await getUserId(), id, description)) }
 export async function removeDevice(id: string): Promise<ActionResult<{ id: string; revokedTokens: number; uninstall: 'queued' | 'not_possible' }>> { return runAction(async () => removeOwnedDevice(await getUserId(), id)) }
 export async function listAgents(): Promise<AgentView[]> { return readAgents(await getUserId()) }
-export async function listIssueThreads(issueId: string): Promise<IssueThread[]> { return withDatabaseOperation('/actions/threads/issue-list', async () => (await readIssueThreads(issueId)).threads) }
 
 export async function pollIssueThreads(issueId: string, includeTaskWork = false, activityCursor?: { version?: string; positions?: import('@/lib/list-poll').ListPosition[]; paged?: boolean }) {
   return withDatabaseOperation('/actions/threads/issue-list', async () => {
@@ -177,7 +145,6 @@ export async function pollIssueThreads(issueId: string, includeTaskWork = false,
     return { ...snapshot, teamId, connections, activity: activity.snapshot, viewerId: user.id }
   })
 }
-export type IssueWorkSnapshot = Extract<Awaited<ReturnType<typeof pollIssueThreads>>, { viewerId: string }>
 
 export async function pollTaskDetail(issueId: string, known?: string, activityCursor?: { version?: string; positions?: import('@/lib/list-poll').ListPosition[]; paged?: boolean }) {
   return cacheReadAction(async () => {
@@ -205,9 +172,9 @@ export async function getIssueThreadContext(issueId: string | null, runId: strin
     return readContextUsage(runIds, row.id, latestRunId)
   })
 }
-export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition) { return withDatabaseOperation('/actions/threads/history', () => readOlderIssueThreadImpl(issueId, runId, before, requireRunChain)) }
+export async function getOlderIssueThread(issueId: string | null, runId: string, before: ThreadHistoryPosition) { return withDatabaseOperation('/actions/threads/history', () => readOlderIssueThreadImpl(issueId, runId, before)) }
 export async function getIssueThread(issueId: string | null, runId: string, after?: ThreadChunkCursor | ThreadHistoryInput | null): Promise<IssueThreadDetail> {
-  return withDatabaseOperation('/actions/threads/detail', () => readIssueThreadImpl({ readHistory: requireRunChain, readRootOrg }, issueId, runId, after))
+  return withDatabaseOperation('/actions/threads/detail', () => readIssueThreadImpl(issueId, runId, after))
 }
 export async function getThreadInstructions(issueId: string | null, runId: string): Promise<string> {
   return withDatabaseOperation('/actions/threads/instructions', async () => {
@@ -235,18 +202,14 @@ export async function getThreadTurnChanges(issueId: string | null, runId: string
   })
 }
 
-export async function sendIssueThreadMessage(input: SendIssueThreadMessageInput): Promise<SendIssueThreadMessageResult> {
-  return executeSendIssueThreadMessage({ assertWritable: assertHumanWritableThread, readOriginalSessionRetry: originalSessionRetry, refuseUnavailableReferences }, input)
+async function sendIssueThreadMessage(input: SendIssueThreadMessageInput): Promise<SendIssueThreadMessageResult> {
+  return executeSendIssueThreadMessage({ readOriginalSessionRetry: originalSessionRetry, refuseUnavailableReferences }, input)
 }
-export async function getReferencePreview(input: { issueId: string | null; runId: string; references: import('@/lib/thread-references-server').ThreadReference[] }) { return getReferencePreviewImpl(input) }
-export async function btwIssueThreadMessage(input: { issueId: string | null; runId: string; text: string; fromMessageId?: string | null }) { return executeBtwThreadMessage(assertHumanWritableThread, input) }
 export async function getThreadContextStats(input: { issueId: string | null; runId: string }) {
   const owned = await readOwnerChainRunIds(input.issueId, input.runId)
   if (!owned) throw new ActionFailureError('runNotFound')
   return { usage: await readContextUsage(owned.runIds, owned.rootRunId, owned.runIds.at(-1)!) }
 }
-export async function compactThread(input: { issueId: string | null; runId: string; instructions?: string }) { return executeCompactThread(assertHumanWritableThread, input) }
-export async function getThreadCommands(input: { issueId: string | null; runId: string }) { return getThreadCommandsImpl(input) }
 export async function getThreadMachineOptions(input: { issueId: string | null; runId: string }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadColumns)
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
@@ -279,10 +242,6 @@ export async function setThreadMachineSize(input: { issueId: string | null; runI
   if (latestId !== rootId) await runChanged(pool, latestId)
   return { machineSize: input.machineSize }
 }
-export async function setThreadCodexPlan(input: { issueId: string | null; runId: string; enabled: boolean }) { return executeSetThreadCodexPlan(assertHumanWritableThread, input) }
-export async function listThreadEnvVars(input: { issueId: string | null; runId: string }) { return listThreadEnvVarsImpl(input) }
-export async function setThreadEnvVar(input: { issueId: string | null; runId: string; name: string; value: string }) { return setThreadEnvVarImpl(input) }
-export async function deleteThreadEnvVar(input: { issueId: string | null; runId: string; name: string }) { return deleteThreadEnvVarImpl(input) }
 export async function mentionThreadBot(input: { issueId: string | null; runId: string; botId: string; text: string }) {
   const text = z.string().trim().min(1).max(10_000).safeParse(input.text), botId = z.uuid().safeParse(input.botId)
   if (!text.success || !botId.success) throw new ActionFailureError('validationGeneric')
@@ -300,20 +259,10 @@ export async function mentionThreadBot(input: { issueId: string | null; runId: s
   return { dispatched: true, eventId: inserted?.id ?? null }
 }
 
-export async function pauseThreadGoal(input: GoalActionTarget) { return executePauseThreadGoal(assertHumanWritableThread, input) }
-export async function resumeThreadGoal(input: GoalActionTarget & { requestId: string }) { return executeResumeThreadGoal(assertHumanWritableThread, input) }
-export async function clearThreadGoal(input: GoalActionTarget) { return executeClearThreadGoal(assertHumanWritableThread, input) }
 export async function sendIssueThreadReply(input: SendIssueThreadMessageInput): Promise<ActionResult<{ sent: true } & SendIssueThreadMessageResult>> {
   return runAction(async () => ({ sent: true as const, ...await sendIssueThreadMessage(input) }))
 }
-export async function createThreadReplyVersion(input: { issueId: string | null; runId: string; change: import('@/lib/thread-reply-versions').ReplyVersionInput }) {
-  return executeCreateThreadReplyVersion(assertHumanWritableThread, input)
-}
-export async function getThreadReplyVersions(issueId: string | null, runId: string) { return getThreadReplyVersionsImpl(issueId, runId) }
-export async function changeQueuedThreadReply(input: { issueId: string | null; runId: string; messageId: string; action: 'cancel' | 'sendNow' | 'edit'; text?: string }) { return executeChangeQueuedThreadReply(input) }
-export async function getThreadContinuationModels(issueId: string, runId: string) { return getThreadContinuationModelsImpl(issueId, runId) }
 export async function listSubagentRuns(runId: string) { return (await import('@/lib/subagent-runs')).listSubagentRuns(await getWorkspaceReader(), runId) }
-export async function getThreadName(runId: string): Promise<string | null> { return getThreadNameImpl(runId) }
 
 export async function listThreadReviewSessions(issueId: string | null, runId: string) { return withDatabaseOperation('/actions/threads/review-sessions', () => listThreadReviewSessionsImpl(issueId, runId)) }
 export async function openThreadTerminal(issueId: string | null, runId: string, input?: { name?: string }) { return withDatabaseOperation('/actions/threads/terminal/open', () => openThreadTerminalImpl(issueId, runId, input)) }
@@ -345,7 +294,6 @@ export async function setThreadMachineKeepAwake(issueId: string | null, runId: s
 export async function moveThreadToTarget(issueId: string | null, runId: string, target: { deviceId: string | 'cloud' }) {
   return withDatabaseOperation('/actions/threads/move', () => withOwnerThreadMachine(issueId, runId, async (user, row) => (await import('@/lib/thread-lifecycle')).moveThread(user, row.id, target)))
 }
-export async function retryAllQuotaPausedRuns(): Promise<{ runId: string; retried: boolean }[]> { return retryAllQuotaPausedRunsImpl() }
 export async function listThreadPulls(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/pulls', async () => {
     const owned = await readOwnerChainRunIds(issueId, runId)

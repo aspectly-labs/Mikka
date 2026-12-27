@@ -85,8 +85,8 @@ export async function mobileTask(user: Exclude<IssueReader, string>, id: string,
       const kinds = current ? taskRelationKinds(current, row) : []
       return kinds.length ? [{ id: row.id, identifier: row.identifier, title: row.title, kinds }] : []
     })
-    const { listIssueThreads } = await import('@/app/actions/agents')
-    const threads = await actAs(reader, () => listIssueThreads(id))
+    const { pollIssueThreads } = await import('@/app/actions/agents')
+    const { threads } = await actAs(reader, () => pollIssueThreads(id))
     const conversations = threads.filter(isThreadRun).map(thread => {
       const view = threadQuestionView(thread)
       const outcome = RUN_OUTCOMES.find(outcome => outcome === view.outcome) ?? null

@@ -165,8 +165,8 @@ beforeEach(() => {
   gitHistoryFailure = null; gitTurnDiffEnabled = false; selectedWorkspace = null; gitTurnDiffCalls.length = 0
   wakes.length = reads.length = ordinary.length = 0
 })
-const retry = (extra: Record<string, unknown> = {}) => actions.sendIssueThreadMessage({ issueId: ISSUE, runId: CHILD,
-  text: 'Retry', retryOriginalSession: true, questionWakeGeneration: GENERATION, ...extra } as Parameters<typeof actions.sendIssueThreadMessage>[0])
+const retry = (extra: Record<string, unknown> = {}) => actions.sendIssueThreadReply({ issueId: ISSUE, runId: CHILD,
+  text: 'Retry', retryOriginalSession: true, questionWakeGeneration: GENERATION, ...extra } as Parameters<typeof actions.sendIssueThreadReply>[0])
 const refused = (code: string) => (error: unknown) => error instanceof ActionFailureError && error.code === code
 
 test('thread Git history exposes only an older cursor conflict as a typed action response', async () => {
@@ -220,7 +220,7 @@ test('browser and desktop RPC answer the scoped Git history conflict with 409 an
 })
 
 test('Owner Retry sends the observed generation to the same-child wake service without replaying a message', async () => {
-  assert.deepEqual(await retry(), { runId: CHILD, continued: false })
+  assert.deepEqual(await retry(), { sent: true, runId: CHILD, continued: false })
   assert.deepEqual(wakes, [[pool, { userId: OWNER, sessionId: 'fixture-human-session' }, CHILD, GENERATION]])
   assert.deepEqual(ordinary, [])
 })
@@ -268,24 +268,24 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
 test('a wake generation cannot grant an ordinary Send or carry an unvalidated identifier', async () => {
   for (const extra of [{ retryOriginalSession: undefined }, { questionWakeGeneration: 'invalid' },
     { questionWakeGeneration: null }, { requestId: GENERATION }]) {
-    await assert.rejects(retry(extra), refused('validationGeneric'))
+    assert.equal((await retry(extra)).error, 'validationGeneric')
   }
   assert.deepEqual(wakes, []); assert.deepEqual(ordinary, [])
 })
 
 test('foreign readers and bearer-only callers cannot request the original-machine wake', async () => {
   viewer = 'someone-else'
-  await assert.rejects(retry(), refused('runNotFound'))
+  assert.equal((await retry()).error, 'runNotFound')
   viewer = OWNER; requestHeaders = new Headers({ authorization: 'Bearer fixture', cookie: 'fixture-session' })
-  await assert.rejects(retry(), refused('authRequired'))
+  assert.equal((await retry()).error, 'authRequired')
   requestHeaders = new Headers()
-  await assert.rejects(retry(), refused('authRequired'))
+  assert.equal((await retry()).error, 'authRequired')
   assert.deepEqual(wakes, []); assert.deepEqual(ordinary, [])
 })
 
 test('a stale generation refused by the host never falls through to ordinary dispatch or answer recovery', async () => {
   hostError = new FactoryError('factoryQuestionStale')
-  await assert.rejects(retry(), refused('threadRecoveryUnavailable'))
+  assert.equal((await retry()).error, 'threadRecoveryUnavailable')
   assert.equal(wakes.length, 1); assert.deepEqual(ordinary, [])
 })
 
@@ -315,7 +315,7 @@ test('claimed children and a foreign thread do not read or expose wake recovery 
 
 test('the task list and open detail show the same failed wake for the same queued child', async () => {
   selectedRun = ORIGIN
-  const [listed] = await actions.listIssueThreads(ISSUE)
+  const [listed] = (await actions.pollIssueThreads(ISSUE)).threads
   assert.equal(threadQuestionView(listed).status, 'failed', 'the list must not say Running beside a blocked detail')
   const detail = await actions.getIssueThread(ISSUE, ORIGIN)
   assert.deepEqual(threadQuestionView(listed), threadQuestionView(detail.thread))
@@ -330,7 +330,7 @@ test('the task list and open detail show the same failed wake for the same queue
 
 test('an owner list keeps a queued question running when the host has no failed wake', async () => {
   selectedRun = ORIGIN; wakeFailure = null
-  const [listed] = await actions.listIssueThreads(ISSUE)
+  const [listed] = (await actions.pollIssueThreads(ISSUE)).threads
   assert.equal(threadQuestionView(listed).status, 'running')
   assert.equal(listed.questionWake ?? null, null)
   assert.deepEqual(reads, [[pool, OWNER, CHILD]])
@@ -340,21 +340,21 @@ test('the list never reads a wake receipt for waiting, ordinary, claimed or disa
   selectedRun = ORIGIN
   for (const state of ['waiting', null] as const) {
     questionState = state
-    const [listed] = await actions.listIssueThreads(ISSUE)
+    const [listed] = (await actions.pollIssueThreads(ISSUE)).threads
     assert.equal(listed.questionWake ?? null, null)
     assert.deepEqual(reads, [])
   }
   questionState = 'resuming'; currentStatus = 'running'
-  assert.equal((await actions.listIssueThreads(ISSUE))[0].questionWake ?? null, null)
+  assert.equal((await actions.pollIssueThreads(ISSUE)).threads[0].questionWake ?? null, null)
   assert.deepEqual(reads, [])
   currentStatus = 'queued'; factoryEnabled = false
-  assert.equal((await actions.listIssueThreads(ISSUE))[0].questionWake ?? null, null)
+  assert.equal((await actions.pollIssueThreads(ISSUE)).threads[0].questionWake ?? null, null)
   assert.deepEqual(reads, [])
 })
 
 test('a collaborator may see the list row without receiving the owner wake receipt', async () => {
   selectedRun = ORIGIN; viewer = 'collaborator'; memberIds = [viewer]
-  const [listed] = await actions.listIssueThreads(ISSUE)
+  const [listed] = (await actions.pollIssueThreads(ISSUE)).threads
   assert.equal(listed.ownedByCurrentUser, false)
   assert.equal(listed.detail, null)
   assert.equal(listed.question, null)

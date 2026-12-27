@@ -105,7 +105,7 @@ export async function openThreadBrowserImpl(issueId: string | null, runId: strin
   }
 }
 
-export async function retryAllQuotaPausedRunsImpl(): Promise<{ runId: string; retried: boolean }[]> {
+export async function retryAllQuotaPausedRuns(): Promise<{ runId: string; retried: boolean }[]> {
   const userId = await getUserId()
   const { pausedQuotaRuns, retryQuotaPausedRun } = await import('@/lib/run-quota')
   const results: { runId: string; retried: boolean }[] = []
@@ -178,14 +178,14 @@ async function threadEnvScope(input: { issueId: string | null; runId: string }) 
   return { userId: user.id, workspaceId: row.workspaceId, scopeRef }
 }
 
-export async function listThreadEnvVarsImpl(input: { issueId: string | null; runId: string }) {
+export async function listThreadEnvVars(input: { issueId: string | null; runId: string }) {
   const { workspaceId, scopeRef } = await threadEnvScope(input)
   const { rows } = await pool.query<{ id: string; name: string; note: string; updatedAt: Date }>(
     `SELECT id,name,note,"updatedAt" FROM workspace_secrets WHERE "workspaceId"=$1 AND "scopeType"='thread' AND "scopeRef"=$2 ORDER BY name`, [workspaceId, scopeRef])
   return { env: rows.map(r => ({ id: r.id, name: r.name, note: r.note, updatedAt: r.updatedAt })) }
 }
 
-export async function setThreadEnvVarImpl(input: { issueId: string | null; runId: string; name: string; value: string }) {
+export async function setThreadEnvVar(input: { issueId: string | null; runId: string; name: string; value: string }) {
   const name = z.string().trim().regex(/^[A-Za-z_][A-Za-z0-9_]*$/).max(256).safeParse(input.name)
   const value = z.string().min(1).max(8192).safeParse(input.value)
   if (!name.success || !value.success) throw new ActionFailureError('validationGeneric')
@@ -193,13 +193,13 @@ export async function setThreadEnvVarImpl(input: { issueId: string | null; runId
   return { env: await (await import('@/lib/secrets/thread-scope')).setThreadScopeSecret(userId, workspaceId, scopeRef, { name: name.data, value: value.data }) }
 }
 
-export async function deleteThreadEnvVarImpl(input: { issueId: string | null; runId: string; name: string }) {
+export async function deleteThreadEnvVar(input: { issueId: string | null; runId: string; name: string }) {
   const { userId, workspaceId, scopeRef } = await threadEnvScope(input)
   await (await import('@/lib/secrets/thread-scope')).deleteThreadScopeSecret(userId, workspaceId, scopeRef, input.name)
   return { deleted: true }
 }
 
-export async function getReferencePreviewImpl(input: { issueId: string | null; runId: string; references: import('@/lib/thread-references-server').ThreadReference[] }) {
+export async function getReferencePreview(input: { issueId: string | null; runId: string; references: import('@/lib/thread-references-server').ThreadReference[] }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
   const refsMod = await import('@/lib/thread-references-server')
   const refs = z.array(refsMod.threadReference).max(20).safeParse(input.references)
@@ -207,7 +207,7 @@ export async function getReferencePreviewImpl(input: { issueId: string | null; r
   return { references: await refsMod.resolveThreadReferences(pool, user.id, row.workspaceId ?? null, refs.data) }
 }
 
-export async function getThreadCommandsImpl(input: { issueId: string | null; runId: string }) {
+export async function getThreadCommands(input: { issueId: string | null; runId: string }) {
   const { row, user } = await readableThread(input.issueId, input.runId, threadIdentityColumns)
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   const result = await (await import('@/lib/thread-commands')).readThreadAvailableCommands(pool, user.id, row.id)
@@ -215,20 +215,20 @@ export async function getThreadCommandsImpl(input: { issueId: string | null; run
   return result
 }
 
-export async function getThreadReplyVersionsImpl(issueId: string | null, runId: string) {
+export async function getThreadReplyVersions(issueId: string | null, runId: string) {
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
   if (row.userId !== user.id) throw new ActionFailureError('runNotFound')
   return (await import('@/lib/thread-reply-versions')).readReplyVersions(pool, user.id, row.id)
 }
 
-export async function getThreadContinuationModelsImpl(issueId: string, runId: string) {
+export async function getThreadContinuationModels(issueId: string, runId: string) {
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
   const reader = await getWorkspaceReader()
   if (row.userId !== user.id || reader.id !== user.id) throw new ActionFailureError('runNotFound')
   return (await import('@/lib/thread-model-menu')).threadModelMenu(reader, reader[tokenWorkspace], issueId, row.id)
 }
 
-export async function getThreadNameImpl(runId: string): Promise<string | null> {
+export async function getThreadName(runId: string): Promise<string | null> {
   const reader = await getWorkspaceReader()
   const parsed = z.uuid().safeParse(runId)
   if (!parsed.success) return null

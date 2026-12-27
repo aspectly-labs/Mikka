@@ -1,6 +1,8 @@
 import 'server-only'
 import * as account from '@/app/actions/account'
 import * as agents from '@/app/actions/agents'
+import * as threadWrites from '@/app/actions/_internal/agents-thread-write'
+import * as threadWorkspace from '@/app/actions/_internal/agents-workspace'
 import * as appPolicy from '@/app/actions/app-policy'
 import * as artifacts from '@/app/actions/artifacts'
 import * as auditLog from '@/app/actions/audit-log'
@@ -67,7 +69,7 @@ type Implementations = {
 // Check coverage at compile time, including methods whose wire names differ from the implementation.
 const modules: Record<string, Record<string, Handler>> = {
   account,
-  agents,
+  agents: { ...agents, ...threadWrites, ...threadWorkspace },
   'app-policy': appPolicy,
   artifacts,
   'audit-log': auditLog,
