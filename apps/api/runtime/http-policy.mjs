@@ -5,7 +5,7 @@ import { envValue } from '../../../lib/env/runtime.mjs'
 
 const negotiator = headers => new Negotiator({ headers })
 
-const policy = createHttpPolicy({
+export const { prefersServerHtml, pageRedirect, pageResponse } = createHttpPolicy({
   parseMediaType: (accept, supported) => negotiator({ accept }).mediaType(supported),
   parseLanguages: acceptLanguage => negotiator({ 'accept-language': acceptLanguage }).languages(),
   matchLocales: match,
@@ -16,19 +16,3 @@ const policy = createHttpPolicy({
     edition: envValue('MIKKA_EDITION'),
   }),
 })
-
-export {
-  applySecurityHeaders,
-  baseSecurityHeaders,
-  isMachinePath,
-  isPagePath,
-  securityHeaders,
-  trailingSlashRedirect,
-} from '@mikka/protocol/http-policy'
-
-export const {
-  prefersServerHtml,
-  pageRedirect,
-  localizePage,
-  pageResponse,
-} = policy
