@@ -1,10 +1,4 @@
-/*
- * What one forwarded model request used, read from the provider's own answer
- * as it streams back through the Mikka model gateway (decision 2026-11-15-2000),
- * and what it costs at the catalogue's list price. Pure: no server imports.
- */
-import type { CatalogModel } from '@/lib/model-catalog'
-
+/** Quantities in the provider receipt. Metered pricing is owned by Metronome. */
 export type GatewayProtocol = 'anthropic' | 'openai'
 
 export interface GatewayUsage {
@@ -16,7 +10,7 @@ export interface GatewayUsage {
   cacheWriteTokens: number
 }
 
-const count = (value: unknown) => typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.floor(value) : 0
+const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
 /**
  * Reads usage from a whole response body: an SSE stream (`data:` lines) or one
@@ -52,7 +46,8 @@ export function toMicros(dollars: unknown): number | null {
 export function readGatewayReceipt(protocol: GatewayProtocol, body: string) {
   let messageId: string | null = null
   let cost: number | null = null
-  let usage: GatewayUsage | null = null
+  let input: number | undefined, output: number | undefined
+  let cacheReadTokens = 0, cacheWriteTokens = 0
   for (const event of gatewayEvents(body)) {
     const result = protocol === 'anthropic' ? (event.type === 'message_start' ? event.message : event.type === 'message' ? event : null)
       : event.object === 'response' ? event : event.response
@@ -63,34 +58,23 @@ export function readGatewayReceipt(protocol: GatewayProtocol, body: string) {
     if (protocol === 'anthropic') {
       const reported = event.type === 'message_delta' ? event.usage : result?.usage
       if (!reported || typeof reported !== 'object') continue
-      usage ??= { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
-      const read = count(reported.cache_read_input_tokens), write = count(reported.cache_creation_input_tokens)
-      const input = count(reported.input_tokens) + read + write
-      if ('input_tokens' in reported && input) usage.inputTokens = input
-      if (read) usage.cacheReadTokens = read
-      if (write) usage.cacheWriteTokens = write
-      usage.outputTokens = count(reported.output_tokens) || usage.outputTokens
+      if ('input_tokens' in reported) input = reported.input_tokens
+      if ('output_tokens' in reported) output = reported.output_tokens
+      if ('cache_read_input_tokens' in reported) cacheReadTokens = reported.cache_read_input_tokens
+      if ('cache_creation_input_tokens' in reported) cacheWriteTokens = reported.cache_creation_input_tokens
     } else {
       const reported = event.type === 'response.completed' || event.type === 'response.incomplete' ? event.response?.usage : event.object === 'response' ? event.usage : undefined
       if (!reported || typeof reported !== 'object') continue
-      usage = {
-        inputTokens: count(reported.input_tokens),
-        outputTokens: count(reported.output_tokens),
-        cacheReadTokens: count(reported.input_tokens_details?.cached_tokens),
-        cacheWriteTokens: 0,
-      }
+      input = reported.input_tokens
+      output = reported.output_tokens
+      cacheReadTokens = reported.input_tokens_details?.cached_tokens ?? 0
     }
   }
+  let usage: GatewayUsage | null = null
+  if (count(input) && count(output) && count(cacheReadTokens) && count(cacheWriteTokens)) {
+    const inputTokens = protocol === 'anthropic' ? input + cacheReadTokens + cacheWriteTokens : input
+    if (cacheReadTokens + cacheWriteTokens <= inputTokens)
+      usage = { inputTokens, outputTokens: output, cacheReadTokens, cacheWriteTokens }
+  }
   return { messageId, cost, usage }
-}
-
-// The list price comes from this request's Gateway response. Missing rates require reconciliation.
-export function gatewayCostMicroUsd(model: Pick<CatalogModel, 'pricing'> | undefined, usage: GatewayUsage): number | null {
-  const price = model?.pricing
-  if (!price) return null
-  const { inputTokens, outputTokens, cacheReadTokens: read, cacheWriteTokens: write } = usage
-  const plain = inputTokens - read - write
-  if (plain < 0 || (read && price.cacheRead === undefined) || (write && price.cacheWrite === undefined)) return null
-  return Math.ceil(plain * price.input + (read ? read * price.cacheRead! : 0)
-    + (write ? write * price.cacheWrite! : 0) + outputTokens * price.output)
 }
