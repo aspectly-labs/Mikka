@@ -950,11 +950,6 @@
       "0f50505ce224077f07404b3e": 5
     }
   },
-  "lib/coordinator/context.ts": {
-    "fingerprints": {
-      "506b969230d37fe72f8f364d": 1
-    }
-  },
   "lib/coordinator/coordinator-bot.ts": {
     "fingerprints": {
       "54b3ce664532d7e33a9eba02": 1,
