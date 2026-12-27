@@ -32,6 +32,7 @@
         "scripts/**/*.{ts,mts,js,mjs,cjs}",
         "tests/**/*.{ts,mts,js,mjs}",
         "cloudflare/**/*.{ts,mts,js,mjs}!",
+        "workflows/**/workflow.ts!",
         "lib/live/events.ts!",
         "lib/public-env.mjs!",
         "cloudflare/**/*.test.*",
@@ -39,6 +40,9 @@
       ],
       "project": [
         "app/**/*.{ts,tsx,js,mjs}!",
+        "workflows/**/*.{ts,mjs}!",
+        "!workflows/**/*.test.*",
+        "workflows/**/*.test.*",
         "lib/**/*.{ts,tsx,js,mjs}!",
         "!app/**/*.test.*",
         "!app/**/*.spec.*",
