@@ -47,7 +47,6 @@ const PRESERVED_WORKSPACE_ERROR_CODES = new Set([
   'workspaceTransferTargetInvalid',
   'botTransferBusy',
   'botTransferNameConflict',
-  'workspaceCannotRemoveSelf',
   'inviteInvalid',
   'inviteExpired',
   'workspaceMembershipSuspended',

@@ -9,7 +9,7 @@ import type { PoolClient } from 'pg'
 import type { ModelMessage } from 'ai'
 import { measured } from './helpers/read-metrics'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 import { ALLOWED_MODEL, seedAllowedModel } from './support/allowed-model'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
@@ -1187,7 +1187,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     assert.match((await asPersonal(() => mcp.readMemory(id))).memory, /ships on Fridays/)
   })
 
-  await t.test('a leaving member transfers the first Bot and its peers on the same terms', async () => {
+  await t.test('suspending a member transfers the first Bot and its peers on the same terms', async () => {
     const adminId = await seedUser(pool, 'transfer-admin')
     users.push(adminId)
     const admin = { id: adminId, workspaceId: (await seedWorkspace(pool, adminId, [{ userId: adminId, role: 'admin' }])).id }
@@ -1197,9 +1197,8 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const coordinator = await bots.coordinatorBot(leaving, admin.workspaceId)
     const helper = await seedBot(pool, admin.workspaceId, leaving, 'Helper')
     assert.equal(coordinator.workspaceId, admin.workspaceId, 'the team workspace holds their Coordinator there')
-    const members = await import('../lib/workspace-admin/members')
-    const removed = await members.removeMember(admin.id, admin.workspaceId, leaving, admin.id)
-    assert.deepEqual(removed.transferred, { bots: 2 }, 'both owned Bots are handed over')
+    const result = await updateMemberAs(admin.id, { workspaceId: admin.workspaceId, userId: leaving, role: 'member', status: 'suspended', transferTo: admin.id })
+    assert.equal(result.ok, true)
     const rows = Object.fromEntries((await pool.query<{ id: string; ownerId: string; archived: boolean }>('SELECT id,"ownerId","archivedAt" IS NOT NULL AS archived FROM bots WHERE id = ANY($1)', [[helper, coordinator.botId]])).rows.map(row => [row.id, row]))
     assert.deepEqual([rows[helper].ownerId, rows[helper].archived], [admin.id, false])
     assert.deepEqual([rows[coordinator.botId].ownerId, rows[coordinator.botId].archived], [admin.id, false], 'the first Bot is transferred too')
