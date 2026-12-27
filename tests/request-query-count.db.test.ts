@@ -23,13 +23,13 @@ async function counted<T>(work: () => Promise<T>) {
   finally { statements = null }
 }
 
-test('the polled routes read with a fixed number of queries, whatever the number of bots, tasks or Profiles', { skip: !enabled, timeout: 180_000 }, async t => {
+test('the list routes read with a fixed number of queries, whatever the number of bots, tasks or Profiles', { skip: !enabled, timeout: 180_000 }, async t => {
   const prior = process.env.MIKKA_BYOS_ENABLED
   process.env.MIKKA_BYOS_ENABLED = '1'
   const { pool } = await import('../lib/db')
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
   const { loadWorkspaceContext } = await import('../lib/workspace-access')
-  const { pollBotChatSummaries } = await import('../app/actions/coordinator')
+  const { listBotsForWorkspace } = await import('../app/actions/bots')
   const { pollIssues } = await import('../app/actions/issues')
   const { getModelOrder } = await import('../app/actions/model-order')
   const profilesRoute = await import('../app/api/factory/agent-profiles/route')
@@ -44,7 +44,7 @@ test('the polled routes read with a fixed number of queries, whatever the number
     const agent = randomUUID()
     await pool.query('insert into agents(id,"userId",name,harness) values($1,$2,$3,$4)', [agent, owner, 'Fixture agent', 'codex'])
     const bots: string[] = [], tasks: string[] = []
-    // A bot whose last reply cites a thread (run) on a task and the task itself, as the bot list shows them.
+    // Newer replies with task and thread citations must stay outside the Bot list read.
     const addBot = async () => {
       const bot = randomUUID(), issue = randomUUID(), run = randomUUID(), index = bots.length
       bots.push(bot); tasks.push(issue)
@@ -54,14 +54,17 @@ test('the polled routes read with a fixed number of queries, whatever the number
       await pool.query('insert into coordinator_messages(id,"userId","botId",position,message) values($1,$2,$3,1,$4)', [randomUUID(), owner, bot, JSON.stringify({ role: 'assistant', content: [{ type: 'text', text: `Started [[run:${run}]] for [[issue:${issue}]]` }] })])
     }
     for (let index = 0; index < 2; index++) await addBot()
-    await as(() => pollBotChatSummaries())
-    const twoBots = await counted(() => as(() => pollBotChatSummaries()))
+    const listBots = () => as(() => listBotsForWorkspace(workspaceId))
+    await listBots()
+    const twoBots = await counted(listBots)
+    assert.equal(twoBots.value.length, 2)
     for (let index = 0; index < 6; index++) await addBot()
-    const eightBots = await counted(() => as(() => pollBotChatSummaries()))
-    assert.equal(Object.keys(eightBots.value.items).length, 8)
-    for (const [index, bot] of bots.entries()) assert.match(eightBots.value.items[bot].line ?? '', new RegExp(`Fix thing ${index}.*Task ${index}`), 'each cited thread and task is named')
-    assert.equal(eightBots.queries, twoBots.queries, 'summaries: the same queries for 2 and 8 bots')
-    assert.ok(eightBots.queries <= 14, `summaries: ${eightBots.queries} queries`)
+    const eightBots = await counted(listBots)
+    assert.deepEqual(eightBots.value.map(bot => bot.id).sort(), [...bots].sort())
+    assert.doesNotMatch(JSON.stringify(eightBots.value), /Started|Fix thing|Task [0-9]/)
+    assert.doesNotMatch(JSON.stringify(eightBots.queryShapes), /coordinator_messages|coordinator_sessions|coordinator_events|conversation_reads|chat_preferences/)
+    assert.equal(eightBots.queries, twoBots.queries, 'the same queries for 2 and 8 bots')
+    assert.ok(eightBots.queries <= 14, `Bot list: ${eightBots.queries} queries`)
 
     // Two subscriptions, an API key and a computer: what 模型与订阅 and Agent Profiles read.
     const allowance = (provider: string) => JSON.stringify({ vendor: provider === 'claude' ? 'claude_code' : 'codex', source: 'official', status: 'ok', plan: null, observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .2, resetsAt: new Date(Date.now() + 3_600_000).toISOString() }] })
@@ -149,7 +152,7 @@ test('the polled routes read with a fixed number of queries, whatever the number
     assert.equal(issues.value.items?.length, tasks.length)
     assert.ok(issues.queries <= 10, `issues poll: ${issues.queries} queries`)
     t.diagnostic(JSON.stringify({
-      summaries: { bots: 8, queries: eightBots.queries, bytes: eightBots.bytes },
+      botList: { bots: 8, queries: eightBots.queries, bytes: eightBots.bytes },
       modelOrder: { queries: order.queries, bytes: order.bytes },
       agentProfiles: { profiles: 4, queries: fourProfiles.queries, bytes: fourProfiles.bytes },
       factoryTasks: { tasks: listed.length, queries: fourScopes.queries, bytes: fourScopes.bytes },

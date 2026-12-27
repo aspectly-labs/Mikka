@@ -5,7 +5,7 @@ import { currentRoute } from '../tracing/labels'
 import { isLiveRevisionKind, LIVE_ID } from '@mikka/protocol/live'
 import type { LiveScope } from '../live/scope'
 import { liveRevisionKey, readLiveRevisions, type LiveRef, type LiveRevisions } from '../live/revisions'
-import { readBatchOwnerRevisionKinds, readBatchWorkspaceRevisionKinds, type BatchReadAction } from './read-batch-contract'
+import { readBatchRevisionKinds, type BatchReadAction } from './read-batch-contract'
 
 type Database = Parameters<typeof readLiveRevisions>[0]
 type RevisionRead = { ref: LiveRef; resolve: (revision: number | undefined) => void; reject: (error: unknown) => void }
@@ -15,8 +15,7 @@ type BatchContext = {
   owners: Map<object, Map<string, Promise<LiveScope | null>>>
   revisions: Map<object, RevisionQueue>
   subscriptionPolicies: Map<object, Map<string, Promise<boolean>>>
-  ownerRevisionKinds: ReturnType<typeof readBatchOwnerRevisionKinds>
-  workspaceRevisionKinds: ReturnType<typeof readBatchWorkspaceRevisionKinds>
+  revisionKinds: ReturnType<typeof readBatchRevisionKinds>
 }
 const batches = new AsyncLocalStorage<BatchContext>()
 type PolicyObservation = Pick<BatchContext, 'active' | 'subscriptionPolicies'>
@@ -34,7 +33,7 @@ export async function withReadOnlyPolicyObservation<T>(read: () => Promise<T>): 
 /** Installed only by the bounded read action. Detached after-work cannot keep
  * using the batch's authority/revision observations once its items settle. */
 export async function withReadBatchContext<T>(work: () => Promise<T>, actions: readonly BatchReadAction[] = []): Promise<T> {
-  const scope: BatchContext = { active: true, owners: new Map(), revisions: new Map(), subscriptionPolicies: new Map(), ownerRevisionKinds: readBatchOwnerRevisionKinds(actions), workspaceRevisionKinds: readBatchWorkspaceRevisionKinds(actions) }
+  const scope: BatchContext = { active: true, owners: new Map(), revisions: new Map(), subscriptionPolicies: new Map(), revisionKinds: readBatchRevisionKinds(actions) }
   try { return await withPendingWorkspaceChoices(() => batches.run(scope, work)) }
   finally { scope.active = false; scope.owners.clear(); scope.revisions.clear(); scope.subscriptionPolicies.clear() }
 }
@@ -71,13 +70,13 @@ export function readBatchOwnerScope(database: object, ownerId: string, read: () 
  * original refs leave the helper. Missing/failed counters remain no proof. */
 export async function readBatchOwnerRevisions(database: Database, refs: readonly LiveRef[], home?: LiveScope | null): Promise<LiveRevisions> {
   const scope = batches.getStore()
-  if (!scope?.active || !home || !scope.ownerRevisionKinds.length) return readBatchRevisions(database, refs)
+  if (!scope?.active || !home || !scope.revisionKinds.length) return readBatchRevisions(database, refs)
   const requested = new Set(refs.filter(ref => isLiveRevisionKind(ref.kind) && LIVE_ID.test(ref.id))
     .map(ref => liveRevisionKey(ref.kind, ref.id.toLowerCase())))
   // An entity read or another home cannot start this owner's list prefetch.
-  if (!scope.ownerRevisionKinds.some(kind => requested.has(liveRevisionKey(kind, home.workspaceId.toLowerCase()))))
+  if (!scope.revisionKinds.some(kind => requested.has(liveRevisionKey(kind, home.workspaceId.toLowerCase()))))
     return readBatchRevisions(database, refs)
-  const values = await readBatchRevisions(database, [...refs, ...scope.ownerRevisionKinds.map(kind => ({ kind, id: home.workspaceId }))])
+  const values = await readBatchRevisions(database, [...refs, ...scope.revisionKinds.map(kind => ({ kind, id: home.workspaceId }))])
   return Object.fromEntries(Object.entries(values).filter(([key]) => requested.has(key)))
 }
 
@@ -87,12 +86,12 @@ export async function readBatchOwnerRevisions(database: Database, refs: readonly
 export async function readBatchWorkspaceRevisions(database: Database, refs: readonly LiveRef[], workspace: LiveScope | null): Promise<LiveRevisions> {
   const scope = batches.getStore()
   if (!scope?.active || /^(?:after|cron|workflow):/.test(currentRoute() ?? '')) return readLiveRevisions(database, refs)
-  if (!workspace || !LIVE_ID.test(workspace.workspaceId) || !scope.workspaceRevisionKinds.length) return readBatchRevisions(database, refs)
+  if (!workspace || !LIVE_ID.test(workspace.workspaceId) || !scope.revisionKinds.length) return readBatchRevisions(database, refs)
   const requested = new Set(refs.filter(ref => isLiveRevisionKind(ref.kind) && LIVE_ID.test(ref.id))
     .map(ref => liveRevisionKey(ref.kind, ref.id.toLowerCase())))
-  if (!scope.workspaceRevisionKinds.some(kind => requested.has(liveRevisionKey(kind, workspace.workspaceId.toLowerCase()))))
+  if (!scope.revisionKinds.some(kind => requested.has(liveRevisionKey(kind, workspace.workspaceId.toLowerCase()))))
     return readBatchRevisions(database, refs)
-  const values = await readBatchRevisions(database, [...refs, ...scope.workspaceRevisionKinds.map(kind => ({ kind, id: workspace.workspaceId }))])
+  const values = await readBatchRevisions(database, [...refs, ...scope.revisionKinds.map(kind => ({ kind, id: workspace.workspaceId }))])
   return Object.fromEntries(Object.entries(values).filter(([key]) => requested.has(key)))
 }
 

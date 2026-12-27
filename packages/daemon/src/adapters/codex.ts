@@ -70,12 +70,13 @@ import type {
   TurnStartParams,
   UserInput,
 } from "./codex-protocol"
-import { codexPlanQuestion } from './codex-protocol'
+import { codexPlanQuestion, planQuestionExit } from './plan-question'
 import {
   normalizeSendOptions,
   sessionRunContext,
   type AgentAdapter,
   type AgentSession,
+  type SendOptions,
   type SessionOptions,
   type StartOptions,
 } from "./types"
@@ -461,20 +462,8 @@ export class CodexAdapter implements AgentAdapter {
     const childPath = isAbsolute(binary) ? dirname(binary) + delimiter + (options.env.PATH ?? '') : options.env.PATH
     const credential = codexCredential(options.modelCredential)
     const ctx = new RunContext({
-      github: options.github,
-      githubEnvironment: options.githubEnvironment,
-      mcp: options.mcp,
-      mcpHttpObservationUrl: options.mcpHttpObservationUrl,
-      apps: options.apps,
-      githubRuntime: options.githubRuntime,
-      machineEnvironment: options.machineEnvironment,
+      ...sessionRunContext(options, this.harness),
       childPath,
-      mailboxEnabled: Boolean(options.mailbox),
-      harness: "codex",
-      ...sessionRunContext(options),
-      standaloneThread: options.standaloneThread,
-      factoryCheck: options.factoryCheck,
-      verifyCommand: options.verifyCommand,
       runDir,
       privateDir: paths.privateDir,
     })
@@ -653,19 +642,7 @@ export class CodexAdapter implements AgentAdapter {
         const turnId = activeTurn
         const question = !ending && turnId ? codexPlanQuestion(params, sessionId, turnId) : null
         if (question && await approval.checkLive() && !ending && !approval.revoked && activeTurn === turnId) {
-          if (options.canAskPlanQuestion) {
-            void finish({ outcome: 'succeeded', stopReason: 'asked_human', report: { question, openQuestions: [question.question] } })
-          } else {
-            // This runner cannot resume a durable question. Present the native
-            // question in chat with the command for a read-only follow-up.
-            const clarification = {
-              type: 'agentMessage' as const,
-              id: question.questionId,
-              text: [question.question, question.context, '`/plan …`'].filter(Boolean).join('\n\n'),
-            }
-            for (const chunk of codexItemChunks('completed', clarification, streamed, ctx.worktree)) queue.chunk(chunk)
-            void finish({ outcome: 'succeeded', stopReason: 'plan_finished' })
-          }
+          void finish(planQuestionExit(question, options.canAskPlanQuestion, queue))
         }
         return { answers: {} }
       }
@@ -959,9 +936,15 @@ export class CodexAdapter implements AgentAdapter {
       runRuntimeTimings.agentAccepted(options.runId, 'codex_turn_start_ack')
     }
 
-    const startControlRpc = async (method: string, params: Record<string, unknown>, onError?: (error: unknown) => void) => {
+    const startControl = async (method: "thread/compact/start" | "review/start", instructions?: string) => {
       if (ending) throw new Error("The Codex session already ended")
-      const request = rpc.sendRequest<{ turn?: { id?: string } } | null>(method, params)
+      const compact = method === "thread/compact/start"
+      if (compact) queue.chunk({ type: "data-system-event", data: { kind: "status", status: "compacting" } })
+      const trimmed = instructions?.trim()
+      const request = rpc.sendRequest<{ turn?: { id?: string } } | null>(method, {
+        threadId: sessionId,
+        ...(!compact && { target: trimmed ? { type: "custom", instructions: trimmed } : { type: "uncommittedChanges" } }),
+      })
       const tracked = request.then(result => {
         if (ending) return
         const turnId = result && typeof result === "object" && typeof result.turn?.id === "string" && result.turn.id ? result.turn.id : null
@@ -975,42 +958,19 @@ export class CodexAdapter implements AgentAdapter {
       if (options.mailbox) {
         pendingControlTurn = true
         pendingTurnStart = tracked
-        try {
-          await pendingTurnStart
-        } catch (error) {
-          pendingControlTurn = false
-          onError?.(error)
-          throw error
-        } finally {
-          if (pendingTurnStart === tracked) pendingTurnStart = null
-        }
-      } else {
-        try {
-          await tracked
-        } catch (error) {
-          onError?.(error)
-          throw error
-        }
       }
-    }
-
-    const runCompact = async () => {
-      if (ending) throw new Error("The Codex session already ended")
-      queue.chunk({ type: "data-system-event", data: { kind: "status", status: "compacting" } })
-      await startControlRpc("thread/compact/start", { threadId: sessionId }, error => {
-        queue.chunk({
+      try {
+        await tracked
+      } catch (error) {
+        if (options.mailbox) pendingControlTurn = false
+        if (compact) queue.chunk({
           type: "data-system-event",
           data: { kind: "status", status: "idle", compactResult: "failed", compactError: errorMessage(error) },
         })
-      })
-    }
-
-    const startReview = async (instructions?: string) => {
-      const trimmed = instructions?.trim()
-      await startControlRpc("review/start", {
-        threadId: sessionId,
-        target: trimmed ? { type: "custom", instructions: trimmed } : { type: "uncommittedChanges" },
-      })
+        throw error
+      } finally {
+        if (pendingTurnStart === tracked) pendingTurnStart = null
+      }
     }
 
     void child.exited.then(({ code, signal }) => {
@@ -1043,6 +1003,43 @@ export class CodexAdapter implements AgentAdapter {
       } finally {
         if (timer !== undefined) clearTimeout(timer)
       }
+    }
+    const dispatch = async (message: string, { slashCommand, mode }: SendOptions, first = false) => {
+      if (slashCommand) {
+        const command = normalizeCommandName(slashCommand.name).toLowerCase()
+        if (command === "compact" || command === "review") {
+          const method = command === "compact" ? "thread/compact/start" : "review/start"
+          const started = startControl(method, slashCommand.args)
+          return first ? ready(started, method) : started
+        }
+        if (command === "init") {
+          const started = startTurn(CODEX_INIT_PROMPT)
+          return first ? ready(started, "turn/start") : started
+        }
+        await waitForSkillsDiscovery()
+        if (ending) throw new Error("The Codex session already ended")
+        message = rewriteCodexSkillSlash(message, slashCommand, discoveredSkills)
+      }
+      if (first) return ready(startTurn(message), "turn/start")
+      if (activeTurn) {
+        try {
+          await rpc.sendRequest("turn/steer", {
+            threadId: sessionId,
+            input: text(message),
+            expectedTurnId: activeTurn,
+          })
+          return
+        } catch (error) {
+          // The request was for this turn only. A refusal (or a lost reply)
+          // is never permission to execute the same input on a later turn.
+          const failure = codexFailureInfo(error)
+          const { category, rpcCode } = failure
+          const code = rpcCode === undefined ? "" : `, RPC ${rpcCode}`
+          throw new Error(`Codex could not steer the active turn (${category}${code})`, { cause: failure })
+        }
+      }
+      if (mode === "steer") throw new Error("The Codex turn is no longer active")
+      await startTurn(message)
     }
     try {
       const traceAttributes = { "mikka.harness": "codex", "mikka.run.id_hash": runIdHash(options.runId) }
@@ -1181,19 +1178,10 @@ export class CodexAdapter implements AgentAdapter {
         observeGoal(receipt.goal)
       } else if (planTask) {
         await ready(startTurn(firstMessage, true), 'turn/start')
-      } else if (followUpControl?.kind === "compact") {
-        await ready(runCompact(), "thread/compact/start")
-      } else if (followUpControl?.kind === "slash") {
-        const cmd = normalizeCommandName(followUpControl.name).toLowerCase()
-        if (cmd === "compact") await ready(runCompact(), "thread/compact/start")
-        else if (cmd === "review") await ready(startReview(followUpControl.args), "review/start")
-        else if (cmd === "init") await ready(startTurn(CODEX_INIT_PROMPT), "turn/start")
-        else {
-          await waitForSkillsDiscovery()
-          await ready(startTurn(rewriteCodexSkillSlash(firstMessage, followUpControl, discoveredSkills)), "turn/start")
-        }
       } else {
-        await ready(startTurn(firstMessage), "turn/start")
+        const slashCommand = followUpControl?.kind === "compact" ? { name: "compact" }
+          : followUpControl?.kind === "slash" ? followUpControl : undefined
+        await dispatch(firstMessage, { slashCommand }, true)
       }
     } catch (error) {
       if (goal && priorUsage && goalRestoredPaused && !goalStarted && !ending && sessionId === threadId && await approval.checkLive()) {
@@ -1228,48 +1216,11 @@ export class CodexAdapter implements AgentAdapter {
         if (ending) throw new Error("The Codex session already ended")
         if (goal && (sendOpts.slashCommand || !activeTurn || (goalProgress && goalProgress.status !== 'active')))
           throw new Error('Codex goal can only be steered during its active turn')
-        if (sendOpts.slashCommand) {
-          const cmd = normalizeCommandName(sendOpts.slashCommand.name).toLowerCase()
-          if (cmd === "compact") {
-            await runCompact()
-            return
-          }
-          if (cmd === "review") {
-            await startReview(sendOpts.slashCommand.args)
-            return
-          }
-          if (cmd === "init") {
-            await startTurn(CODEX_INIT_PROMPT)
-            return
-          }
-          await waitForSkillsDiscovery()
-          if (ending) throw new Error("The Codex session already ended")
-          message = rewriteCodexSkillSlash(message, sendOpts.slashCommand, discoveredSkills)
-        }
-        if (activeTurn) {
-          try {
-            await rpc.sendRequest("turn/steer", {
-              threadId: sessionId,
-              input: text(message),
-              expectedTurnId: activeTurn,
-            })
-            return
-          } catch (error) {
-            // The request was for this turn only. A refusal (or a lost reply)
-            // is never permission to execute the same input on a later turn.
-            const failure = codexFailureInfo(error)
-            const { category, rpcCode } = failure
-            const code = rpcCode === undefined ? "" : `, RPC ${rpcCode}`
-            throw new Error(`Codex could not steer the active turn (${category}${code})`, { cause: failure })
-          }
-        }
-        if (ending) throw new Error("The Codex session already ended")
-        if (sendOpts.mode === "steer") throw new Error("The Codex turn is no longer active")
-        await startTurn(message)
+        await dispatch(message, sendOpts)
       },
       async compact() {
         if (goal) throw new Error('Codex goal is active')
-        await runCompact()
+        await startControl("thread/compact/start")
       },
       ...(goal ? { async pauseGoal(goalId: string) {
         if (goalId !== goal.id || !goalStarted || ending || cancelling || !await approval.checkLive())
