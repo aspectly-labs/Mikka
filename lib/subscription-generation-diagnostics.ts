@@ -7,7 +7,11 @@ export const GENERATION_FAILURES = new Set([
   'provider_temporarily_unavailable', 'provider_route_unavailable',
 ])
 export const BACKEND_FAILURES = new Set(['subscription_timeout', 'subscription_worker_unavailable', 'metadata_unavailable', 'secret_store_unavailable', 'operation_failed'])
-export const PRIVATE_FAILURES = new Set(['provider_operation_failed', 'invalid_credential_bundle', 'stale_operation', 'credential_busy', 'secret_create_outcome_unknown', 'secret_not_found', 'credential_integrity_failed', 'subscription_cancelled'])
+const PRIVATE_FAILURES = new Set(['provider_operation_failed', 'invalid_credential_bundle', 'stale_operation', 'credential_busy', 'secret_create_outcome_unknown', 'secret_not_found', 'credential_integrity_failed', 'subscription_cancelled'])
+
+export function knownSubscriptionFailure(code: unknown): code is string {
+  return typeof code === 'string' && (GENERATION_FAILURES.has(code) || BACKEND_FAILURES.has(code) || PRIVATE_FAILURES.has(code))
+}
 
 // AI SDK names contain an underscore: an alphabetic-only check hides them as
 // "unknown". An explicit list also prevents arbitrary error names leaking text.
