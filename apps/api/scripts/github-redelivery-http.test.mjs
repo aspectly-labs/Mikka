@@ -7,7 +7,7 @@ import { request as httpRequest } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { ingressConfig } from '../../../cloudflare/api/ingress/config.mjs'
+import { ingressConfig } from '@mikka/cloudflare-api-ingress/config'
 
 /** The transport must create the Request. An in-memory bodyless Request
  * misses the non-null zero-byte stream delivered by the real runtime. */
@@ -19,7 +19,7 @@ test('the production redelivery handler accepts zero-byte HTTP POSTs through wor
   const directory = await mkdtemp(join(tmpdir(), 'github-redelivery-http-'))
   const root = fileURLToPath(new URL('../../../', import.meta.url))
   const production = ingressConfig({ release: 'fixture', origin: 'https://app.example', image: 'registry.example.test/api:fixture' })
-  const source = `import {githubRedeliveryRequest} from './cloudflare/api/ingress/services.mjs';
+  const source = `import {githubRedeliveryRequest} from '@mikka/cloudflare-api-ingress/services';
 export default {async fetch(incoming) {
   const url=new URL(incoming.url);
   const request=new Request('https://github-redelivery.internal'+url.pathname+url.search,incoming);

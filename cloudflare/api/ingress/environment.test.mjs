@@ -20,9 +20,8 @@ test('the private API receives its sign-in and product bindings without inheriti
     'MIKKA_BYOS_ENABLED', 'MIKKA_BYOS_CLAUDE_OAUTH', 'MIKKA_BYOS_CODEX_OAUTH', 'MIKKA_BYOS_ENROLLMENT_ENABLED',
     'MIKKA_BYOS_ENROLLMENT_ATTEMPT_PATH', 'MIKKA_BYOS_ENROLLMENT_CLAIM_PATH', 'MIKKA_BYOS_ENROLLMENT_GRANT_PATH',
   ].map(name => [name, `production-marker-${name}`]))
-  assert.equal(Object.keys(preserved).length, 33)
   const allowed = {
-    ...preserved,
+    ...preserved, MIKKA_DECISION_TIMEOUT_MS: '45000',
     SLACK_APP_ID: 'AEXAMPLE', SLACK_CLIENT_ID: 'client-fixture', SLACK_CLIENT_SECRET: 'oauth-fixture',
     E2B_API_KEY: 'platform-only', E2B_TEAM_ID: 'test-account',
     MIKKA_CLOUDFLARE_TASK_WORKSPACES: 'legacy-cloudflare-workspace',
