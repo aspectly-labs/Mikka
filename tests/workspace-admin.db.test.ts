@@ -12,7 +12,6 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
   const { WorkspaceError } = await import('../lib/workspace-access')
   const general = await import('../lib/workspace-admin/general')
-  const { readWorkspaceLink } = await import('../lib/workspace-admin/links')
   const members = await import('../lib/workspace-admin/members')
   const teamAdmin = await import('../lib/workspace-admin/teams')
   const botAdmin = await import('../lib/workspace-admin/bots')
@@ -38,6 +37,7 @@ test('workspace settings backend', { skip: !dbUrl }, async t => {
     assert.equal(await storedVersion(), version, 'replaying the same profile keeps the existing Workspace row')
     await rejects(general.updateWorkspaceGeneral(admin, ws.id, { icon: 'data:image/svg+xml;base64,PHN2Zz4=' }), 'workspaceIconInvalid')
     await rejects(general.updateWorkspaceGeneral(admin, ws.id, { slug: other.slug }), 'workspaceSlugTaken')
+    const { readWorkspaceLink } = await import('../lib/workspace-admin/links')
     const newSlug = `moved-${randomUUID().slice(0, 8)}`
     const moved = await general.updateWorkspaceGeneral(admin, ws.id, { slug: newSlug })
     assert.equal(moved.slug, newSlug)
