@@ -1040,7 +1040,6 @@
     "type::lib/usage/read.ts::UsageRow",
     "type::lib/workspace-access.ts::WorkspaceSettings",
     "type::lib/workspace-switcher.ts::WorkspaceSwitcher",
-    "type::packages/daemon/src/computer/credential-executor.ts::CredentialIntent",
-    "type::packages/daemon/src/run-drive.ts::DriveCall"
+    "type::packages/daemon/src/computer/credential-executor.ts::CredentialIntent"
   ]
 }
