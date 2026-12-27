@@ -89,8 +89,7 @@ test('thread summary read', { skip: !dbUrl }, async t => {
     assert.doesNotMatch(JSON.stringify(summary), /private-checkout/)
   })
 
-  await t.test('one persisted thread identifies its summary, workspace, receipts and lifecycle through execution and thread links', async () => {
-    const { readThreadWorkspace } = await import('../lib/thread-workspace-read')
+  await t.test('one persisted thread identifies its summary, receipts and lifecycle through execution and thread links', async () => {
     const { conversationDirectory } = await import('../lib/conversation-directory')
     const directory = async () => (await conversationDirectory(pool, owner, workspace.id, { archived: 'any' })).items
     const { readThreadCost } = await import('../lib/thread-cost')
@@ -115,12 +114,10 @@ test('thread summary read', { skip: !dbUrl }, async t => {
     for (const id of [root, next, threadId]) {
       assert.deepEqual(await readThreadSummary(pool, { ...actor(id), catalogue }), summary)
       assert.equal((await readThreadCost(pool, { ...actor(id), groupBy: 'thread' }))?.threadId, threadId)
-      assert.equal((await readThreadWorkspace(pool, actor(id)))?.threadId, threadId)
       assert.deepEqual(await threadTags(pool, actor(id)), { threadId, tags: ['test'] })
       assert.equal(await deleteThread(pool, actor(id)), 'working')
     }
     assert.equal(await threadFolder(pool, { ...actor(threadId), ownerId: teammate }, 'denied'), null)
-    assert.equal(await readThreadWorkspace(pool, { ...actor(threadId), workspaceId: other.id }), null)
     await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [second, root])
     assert.equal((await directory()).some(item => item.id === root), false)
     assert.equal(await readThreadSummary(pool, { ...actor(threadId), catalogue }), null)

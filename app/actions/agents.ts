@@ -272,20 +272,8 @@ export async function sendIssueThreadReply(input: SendIssueThreadMessageInput): 
   return runAction(async () => ({ sent: true as const, ...await sendIssueThreadMessage(input) }))
 }
 
-export async function listThreadUploads(issueId: string | null, runId: string) {
-  return withDatabaseOperation('/actions/threads/uploads', async () => { const owned = await readOwnerChainRunIds(issueId, runId); return owned ? (await import('@/lib/thread-workspace')).listThreadUploads(pool, owned.user.id, owned.runIds.slice(-THREAD_PULL_PAGE_SIZE)) : null })
-}
-export async function getThreadUploadDownloadUrl(issueId: string | null, runId: string, fileId: string) {
-  return withDatabaseOperation('/actions/threads/uploads/download', async () => { const owned = await readOwnerChainRunIds(issueId, runId); return owned ? (await import('@/lib/thread-workspace')).threadUploadDownloadUrl(pool, owned.user.id, owned.runIds, fileId) : null })
-}
-export async function listThreadChangedFiles(issueId: string | null, runId: string) {
-  return withDatabaseOperation('/actions/threads/changed-files', async () => { const owned = await readOwnerChainRunIds(issueId, runId); return owned ? (await import('@/lib/thread-workspace')).listThreadChangedFiles(pool, owned.user.id, owned.row.workspaceId ?? null, owned.runIds) : null })
-}
 export async function getThreadMachineDetail(issueId: string | null, runId: string) {
   return withDatabaseOperation('/actions/threads/machine-detail', () => withOwnerThreadMachine(issueId, runId, async (user, row) => (await import('@/lib/thread-workspace')).getThreadMachineDetail(pool, user.id, row.workspaceId ?? null, row.id)))
-}
-export async function rerunThreadMachineSetup(issueId: string | null, runId: string) {
-  return withDatabaseOperation('/actions/threads/machine-setup', () => withOwnerThreadMachine(issueId, runId, async (user, row) => (await import('@/lib/thread-workspace')).rerunThreadMachineSetup(pool, user.id, row.workspaceId ?? null, row.id)))
 }
 export async function pauseOrResumeThreadMachine(issueId: string | null, runId: string, action: 'pause' | 'resume') {
   return withDatabaseOperation('/actions/threads/machine-state', () => withOwnerThreadMachine(issueId, runId, async (user, row) => (await import('@/lib/cloud-computer/thread-machines')).threadMachineAction(pool, { userId: user.id, workspaceId: row.workspaceId ?? '' } as never, row.id, action)))

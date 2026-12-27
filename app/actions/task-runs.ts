@@ -139,17 +139,6 @@ export async function readThreadSummary(runId: string): Promise<ActionResult<imp
 }
 
 /**
- * A thread's machine workspace for the right column's Files and Setup tabs (#2928, #2940): its checkout, machine,
- * frozen Environment and uploads (lib/thread-workspace.ts). Only the thread's owner reads it; anyone else gets runNotFound.
- */
-export async function readThreadWorkspace(runId: string): Promise<ActionResult<import('@/lib/thread-workspace-read').ThreadWorkspace, 'runNotFound'>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const { pool } = await import('@/lib/db')
-  const read = await (await import('@/lib/thread-workspace-read')).readThreadWorkspace(pool, { ownerId, workspaceId, runId })
-  return read ?? { error: 'runNotFound' }
-}
-
-/**
  * The live sandbox's latest recorded load (CPU, memory, disk) for the Setup tab, read from the provider without waking
  * it; null for a thread that runs elsewhere or is not running. Only the thread's owner reads it.
  */
@@ -168,7 +157,7 @@ export async function readThreadMachineMetrics(runId: string): Promise<import('@
 }
 
 /** The files the person sent in their chat with a Bot, for the Files tab's Uploads view; null when the Bot is not in this workspace. */
-export async function readBotChatUploads(botId: string): Promise<ActionResult<import('@/lib/thread-workspace-read').ThreadWorkspace['uploads'], 'botNotFound'>> {
+export async function readBotChatUploads(botId: string): Promise<ActionResult<import('@/lib/thread-workspace-read').BotChatUpload[], 'botNotFound'>> {
   const { ownerId, workspaceId } = await conversationActor()
   const { pool } = await import('@/lib/db')
   const uploads = await (await import('@/lib/thread-workspace-read')).readBotChatUploads(pool, { ownerId, workspaceId, botId })

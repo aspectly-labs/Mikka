@@ -2409,17 +2409,12 @@
   "lib/thread-workspace-read.ts": {
     "fingerprints": {
       "0514611472431b83375588c0": 1,
-      "07673b029502b92521c9cd91": 2,
-      "4ac3f477e4689d86126debfb": 1,
-      "6f21b58d5ba9b633cee95378": 1,
-      "a13a93aad7b57d7e96d4b53e": 1
+      "4ac3f477e4689d86126debfb": 1
     }
   },
   "lib/thread-workspace.ts": {
     "fingerprints": {
-      "7f1a35a2cb147052a3330f4b": 1,
-      "bcac5d9113fd876160e33ba2": 1,
-      "dfd9e251fc1c9d70d30bddb4": 1
+      "bcac5d9113fd876160e33ba2": 1
     }
   },
   "lib/tokens/format.ts": {
