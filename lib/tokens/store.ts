@@ -5,7 +5,7 @@ import { personalAccessTokens } from '@/lib/db/token-schema'
 import { recordAudit } from '@/lib/audit/record'
 import { requireWorkspace, WorkspaceError } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
-import { checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, isLegacyToken, LEGACY_SCOPE, legacyTokenInput, PAT_ACTIVE_LIMIT, PAT_SHAPE, publicTokenScopes, revokeTokenInput, rotateTokenInput, type ApiScope, type TokenScope } from './format'
+import { checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, isLegacyToken, LEGACY_SCOPE, legacyTokenInput, PAT_ACTIVE_LIMIT, PAT_SHAPE, publicTokenScopes, revokeTokenInput, type ApiScope, type TokenScope } from './format'
 import { reviewSessionsRevoked } from '../coding-workspace/review-sessions'
 import { tokenRevision } from './principal'
 
@@ -142,34 +142,6 @@ export async function revokePersonalAccessToken(userId: string, workspaceId: str
     }
     return { id: revoked.id }
   }))
-}
-
-/**
- * Replaces a token's secret in place, keeping its id, scopes and expiry. The old
- * secret stops working immediately; the new plaintext is returned once. An
- * unknown, revoked or expired token is tokenNotFound.
- *
- * Two concurrent rotations both succeed and the last commit wins; the earlier
- * caller's plaintext is invalid by then. A caller should disable its control
- * while the action is pending, so this only matters for a deliberate race.
- */
-export async function rotatePersonalAccessToken(userId: string, workspaceId: string, input: unknown, now = new Date(), audit?: TokenAuditContext): Promise<CreatedPersonalAccessToken> {
-  const { id } = rotateTokenInput.parse(input)
-  await requireMember(userId, workspaceId)
-  const { token, tokenHash, hint } = generatePersonalAccessToken()
-  const row = await guardTokenDb(() => db.transaction(async tx => {
-    const [rotated] = await tx.update(personalAccessTokens).set({ tokenHash, hint, lastUsedAt: null, rotatedAt: now })
-      .where(and(eq(personalAccessTokens.id, id), eq(personalAccessTokens.userId, userId), eq(personalAccessTokens.workspaceId, workspaceId),
-        isNull(personalAccessTokens.revokedAt), sql`(${personalAccessTokens.expiresAt} is null or ${personalAccessTokens.expiresAt} > ${now})`))
-      .returning()
-    if (!rotated) throw new WorkspaceError('tokenNotFound')
-    if (audit) {
-      const { actorName, ...request } = audit
-      await recordAudit(tx, { workspaceId, actor: { type: 'user', id: userId, name: actorName }, action: 'token.rotated', target: { type: 'token', id, label: rotated.name }, ...request })
-    }
-    return rotated
-  }))
-  return { ...view(row, now), token }
 }
 
 export interface TokenPrincipal {

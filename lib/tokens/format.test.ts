@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import test from 'node:test'
-import { API_SCOPES, audienceAllows, bearerToken, checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, LEGACY_SCOPE, legacyTokenInput, PAT_SHAPE, publicTokenScopes, READ_ONLY_API_SCOPES, revokeTokenInput, rotateTokenInput } from './format'
+import { API_SCOPES, audienceAllows, bearerToken, checkExpiry, createTokenInput, DEFAULT_API_SCOPES, generatePersonalAccessToken, hashPersonalAccessToken, LEGACY_SCOPE, legacyTokenInput, PAT_SHAPE, publicTokenScopes, READ_ONLY_API_SCOPES, revokeTokenInput } from './format'
 
 test('generated tokens: mkp_ shape, sha256 hash, 4-char hint, all distinct', () => {
   const seen = new Set<string>()
@@ -33,7 +33,6 @@ test('scopes: public-only input, unique and non-empty; legacy and v1 audiences n
     assert.equal(createTokenInput.safeParse({ name: 'x', scopes }).success, false, JSON.stringify(scopes))
   assert.equal(legacyTokenInput.safeParse({ name: 'x', scopes: ['tasks:read'] }).success, false)
   assert.deepEqual(legacyTokenInput.parse({ name: ' old ', expiresAt: null }), { name: 'old', expiresAt: null })
-  assert.equal(rotateTokenInput.safeParse({ id: 'nope' }).success, false)
   assert.deepEqual(API_SCOPES, ['tasks:read', 'tasks:write', 'runs:read', 'runs:write',
     'threads:read', 'threads:write', 'artifacts:read', 'drive:read', 'drive:write', 'bots:read', 'bots:write', 'grants:read', 'grants:write'])
   assert.deepEqual(publicTokenScopes([LEGACY_SCOPE]), [])
