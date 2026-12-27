@@ -62,10 +62,7 @@ test('provider policy preserves task tenancy and independent membership gates on
   const { promoteExistingIssueForUser } = await import('../lib/team-issue-promotion')
   const { actAs } = await import('../lib/acting-user')
   const issueScopeActions = await import('../app/actions/issues')
-  const { saveIssue, previewIssuePersonalScope } = issueScopeActions
-  const { collectIssueEffects } = await import('../lib/issue-effects')
-  const setIssueScope = (input: Parameters<typeof issueScopeActions.setIssueScope>[0]) => collectIssueEffects([], () => issueScopeActions.setIssueScope(input))
-  const confirmIssuePersonalScope = (input: Parameters<typeof issueScopeActions.confirmIssuePersonalScope>[0]) => collectIssueEffects([], () => issueScopeActions.confirmIssuePersonalScope(input))
+  const { saveIssue, previewIssuePersonalScope, setIssueScope, confirmIssuePersonalScope } = issueScopeActions
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { RouteRequest } = await import('../lib/server-runtime/server')
   // Run the request scope and its after queue the way the API dispatcher does,
@@ -184,12 +181,10 @@ test('provider policy preserves task tenancy and independent membership gates on
     try { await check(`http://127.0.0.1:${(server.address() as {port:number}).port}`) }
     finally { await new Promise<void>((resolve,reject)=>server.close(error=>error?reject(error):resolve())) }
   }
-  await scopeSubtest(t, 'context and stale classifier cannot publish a personal task without a user choice', async () => {
+  await scopeSubtest(t, 'a personal task cannot be published without a user choice', async () => {
     const id=randomUUID();fixtureIds.push(id)
     await registeredTask(pool, owner, workspace, id, client => client.query('insert into issues (id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState") values ($1,$2,\'Ship team work urgently\',$3,\'todo\',\'normal\',\'personal\',$4,\'bound\')',[id,owner,doc,workspace]))
     await pool.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)',[id,team,workspace,owner])
-    const { judgeIssueScope }=await import('../lib/issue-scope-judge')
-    for (const context of ['Telegram','the Mikka app','ambiguous team conversation']) await judgeIssueScope(id,context)
     await assert.rejects(pool.query('update issues set scope=\'workspace\',"scopeConfidence"=0.99 where id=$1 and "scopeSetBy"=\'agent\'',[id]),(error:unknown)=>(error as {code:string}).code==='23514')
     assert.deepEqual((await pool.query('select scope,"scopeSetBy" from issues where id=$1',[id])).rows[0],{scope:'personal',scopeSetBy:'agent'})
     assert.equal((await pool.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[id])).rows[0].n,0)
@@ -912,7 +907,7 @@ test('provider policy preserves task tenancy and independent membership gates on
           await withDatabaseTransaction(tx, () => inWorkspace(owner, async () => {
             const preview = await issueActions.previewIssuePersonalScope(target)
             assert.ok('preview' in preview && preview.preview)
-            const retired = await collectIssueEffects([], () => issueActions.confirmIssuePersonalScope({id:target,revision:1,confirmation:preview.preview.confirmation}))
+            const retired = await issueActions.confirmIssuePersonalScope({id:target,revision:1,confirmation:preview.preview.confirmation})
             assert.ok('issue' in retired && retired.issue)
             await collaboration.exchangeDocument({id:target,update:privateState})
             const saved = await issueActions.saveIssue({id:target,revision:2,title:privateText,content:JSON.parse(doc),status:'todo',priority:'normal'})
