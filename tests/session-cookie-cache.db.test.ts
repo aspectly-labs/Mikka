@@ -121,7 +121,7 @@ test('a session read uses the 5-minute cookie cache; money, permission and crede
     for (const client of ['browser', 'desktop']) {
       const before = statements
       const options = { fresh: false, refresh: () => readSession({ headers, query: { disableCookieCache: true } }) }
-      const result = await runRequestScope(createRequestScope(request), () => client === 'browser'
+      const result: unknown = await runRequestScope(createRequestScope(request), () => client === 'browser'
         ? withBrowserSession(headers.get('cookie')!, cachedIdentity, options, invoke)
         : withDesktopReadSession(cachedIdentity, options, invoke))
       assert.equal(statements - before, revoked.statements, client + ' ' + name)
