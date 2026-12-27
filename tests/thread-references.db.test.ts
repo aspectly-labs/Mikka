@@ -3,25 +3,15 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { seedFixtureWorkspace } from './helpers/task-workspace'
-import { mentionAt, personReferenceParts, referenceMarker, sourceMentionAt } from '../lib/thread-references'
+import { personReferenceParts } from '../lib/thread-references'
 
-test('an inline mention replaces only the active word at the caret and keeps unrelated human text literal', () => {
-  const text = 'Please see @thread:checkout and the log'
-  assert.deepEqual(mentionAt(text, text.indexOf(' and')), { from: 11, end: 27, kind: 'thread', query: 'checkout' })
-  assert.equal(mentionAt('mail@example', 12), null)
-  for (const query of ['@file', 'See @folder:', 'See @FILE:src/index.ts']) {
-    assert.equal(sourceMentionAt(query, query.length), true)
-    assert.equal(mentionAt(query, query.length), null)
-  }
-  assert.equal(sourceMentionAt('See @file:src/a.ts later', 24), false)
-  assert.equal(mentionAt('@filename', 9)?.query, 'filename')
+test('stored reference markers distinguish threads and chats and keep unrelated text literal', () => {
   const id = randomUUID()
-  const marker = referenceMarker({ kind: 'thread', id, title: 'Checkout' })
+  const marker = `[[run:${id}]]`
   assert.deepEqual(personReferenceParts(`ref ${marker} ${id}`), [
     { kind: 'text', text: 'ref ' }, { kind: 'thread', id }, { kind: 'text', text: ' ' }, { kind: 'text', text: id },
   ])
-  const chat = referenceMarker({ kind: 'thread', conversationKind: 'chat', id, title: 'Independent chat' })
-  assert.equal(chat, `[[chat:${id}]]`)
+  const chat = `[[chat:${id}]]`
   assert.deepEqual(personReferenceParts(`${chat} ${marker}`), [{ kind: 'chat', id }, { kind: 'text', text: ' ' }, { kind: 'thread', id }])
   assert.deepEqual(personReferenceParts('https://github.com/org/repo/pull/2'), [{ kind: 'pr', id: 'https://github.com/org/repo/pull/2' }])
   assert.equal(personReferenceParts('https://github.com.example/org/repo/pull/2')[0].kind, 'text')
@@ -45,11 +35,19 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
     await pool.query(`INSERT INTO conversations(id,"workspaceId",kind,title,"createdBy","creationPurpose") VALUES($1,$2,'group','Named citation',$3,'conversation')`, [chat,workspace,owner])
     await pool.query(`INSERT INTO conversation_members("conversationId","memberId","memberType",role) VALUES($1,$2,'user','owner')`, [chat,owner])
     assert.deepEqual(await searchThreadReferences(owner, workspace, 'Named citation', 'thread'), [{ kind: 'thread', conversationKind: 'chat', id: chat, title: 'Named citation' }])
-    const legacy = await searchThreadReferences(owner, workspace, 'checkout')
-    assert.deepEqual(legacy.map(item => [item.kind, item.id]), [['task', issue], ['thread', run], ['pr', url]])
+    const unbound = await searchThreadReferences(owner, workspace, 'checkout')
+    assert.deepEqual(unbound.map(item => [item.kind, item.id]), [['task', issue], ['pr', url]])
+    const { seedWorkRun } = await import('./support/workspace-admin-db')
+    const { linkSubagentRun } = await import('../lib/subagent-run-read')
+    const child = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace })
+    await linkSubagentRun(pool, owner, { parentRunId: run, childRunId: child, brief: 'Research' })
+    const children = (runId?: string) => searchThreadReferences(owner, workspace, '', 'subagent', { runId })
+    assert.deepEqual((await children()).map(item => item.id), [child])
+    assert.deepEqual(await children(run), [])
     const threadId = randomUUID()
     await pool.query('INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,$3,$4)', [threadId, workspace, owner, issue])
     await pool.query('UPDATE agent_runs SET thread_id=$1 WHERE id=$2', [threadId, run])
+    assert.deepEqual((await children(run)).map(item => item.id), [child])
     const items = await searchThreadReferences(owner, workspace, 'checkout')
     assert.deepEqual(items.map(item => [item.kind, item.id]), [['task', issue], ['thread', threadId], ['pr', url]])
     const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
@@ -68,7 +66,7 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
     const membership = async (workspaceId: string, userId: string) => Boolean((await pool.query(
       `SELECT 1 FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2 AND status='active'`, [workspaceId, userId],
     )).rowCount)
-    const body = items.map(referenceMarker).join(' ')
+    const body = `[[issue:${issue}]] [[run:${threadId}]] ${url}`
     const posted = await handleGroup(pool, membership, { ...request, userId: owner, method: 'POST',
       body: JSON.stringify({ body, mentions: [], expectedWorkspaceId: workspace, expectedOwnerId: owner }) })
     assert.equal(posted.status, 201)
@@ -99,7 +97,7 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
   } finally {
     await pool.query('DELETE FROM bots WHERE "workspaceId"=$1', [workspace])
     await pool.query('DELETE FROM conversations WHERE id=$1', [chat])
-    await pool.query('DELETE FROM agent_runs WHERE id=$1', [run])
+    await pool.query('DELETE FROM agent_runs WHERE id=$1 OR "parentRunId"=$1', [run])
     await pool.query('DELETE FROM threads WHERE workspace_id=$1 AND owner_id=$2', [workspace, owner])
     await pool.query('DELETE FROM issues WHERE id=$1', [issue])
     await pool.query('DELETE FROM agents WHERE id=$1', [agent])

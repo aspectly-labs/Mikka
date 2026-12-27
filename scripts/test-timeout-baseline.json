@@ -99,7 +99,6 @@
     "lib/plugins/workspace-mcp.db.test.ts": 1,
     "lib/profile/memory-authority.db.test.ts": 1,
     "lib/profile/memory-provenance.db.test.ts": 1,
-    "lib/project-map/read.db.test.ts": 1,
     "lib/schedules/dispatch.db.test.ts": 1,
     "lib/self-improvement/activation-postgres.test.ts": 1,
     "lib/self-improvement/evaluations-postgres.test.ts": 1,

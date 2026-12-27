@@ -67,9 +67,11 @@ The isolated pack test exercises the compiled CLI outside the workspace with
 only its declared external dependencies, including manual `--token` login.
 
 The configured public package is `@aspectlylabs/mikka`.
-`.github/workflows/publish-daemon.yml` publishes on relevant `main` pushes and
-supports manual dispatch, using npm trusted publishing and provenance. It
-requires checks for the exact source commit and verifies the sealed package
+`.github/workflows/publish-daemon.yml` runs only on explicit promoter
+dispatches from `main`. First publish `next`, then supply that successful run
+ID to promote unchanged package inputs to `latest`. Both channels use npm
+trusted publishing and provenance. The workflow requires checks for the
+exact source commit and verifies the sealed package
 again after its installed-package test. Release results belong to that run's
 evidence. `MIKKA_DAEMON_PACKAGE_NAME` selects the release package name, and
 the web build reads the same variable for the matching web name (the old

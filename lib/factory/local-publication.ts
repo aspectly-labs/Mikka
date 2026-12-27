@@ -107,13 +107,9 @@ export function configuredLocalPublicationAdapters(
 ): PublicationAdapter[] {
   if (!env.FACTORY_PUBLICATION_MODE && !env.FACTORY_LOCAL_PUBLICATION_ROOT)
     return [];
-  let origin: URL;
-  try {
-    origin = new URL(env.BETTER_AUTH_URL ?? "");
-  } catch (error) {
-    throw Object.assign(new FactoryError("factoryLocalTargetInvalid"), { cause: error });
-  }
+  const origin = URL.parse(env.BETTER_AUTH_URL ?? "");
   if (
+    !origin ||
     env.FACTORY_PUBLICATION_MODE !== "local-artifact" ||
     env.NODE_ENV === "production" ||
     env.VERCEL ||

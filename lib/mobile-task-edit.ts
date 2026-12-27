@@ -8,7 +8,7 @@ import type { ActionErrorCode, ActionResult } from '@/lib/action-result'
 import { ISSUE_PRIORITY_CODES } from '@/lib/issue-meta'
 import type { IssueReader } from '@/lib/issue-visibility'
 import { resourceAccessPredicate } from '@/lib/resource-access/predicate'
-import { addThread, THREADS_FIELD } from '@/lib/rich-text/comments-model'
+import { addThread, threadMap } from '@/lib/rich-text/comments-model'
 import { mobileTask, mobileTaskReader } from '@/lib/mobile-tasks'
 import { withTaskAssigneeChoices } from '@/lib/task-assignee-choices'
 import { issueDocumentSeed } from '@/lib/issue-document-seed'
@@ -134,7 +134,7 @@ export async function postMobileTaskComment(user: Reader, id: string, input: Mob
       const doc = new Y.Doc()
       try {
         Y.applyUpdate(doc, Buffer.from(row.state, 'base64'))
-        const existing = doc.getMap<Y.Map<unknown>>(THREADS_FIELD).get(threadId)
+        const existing = threadMap(doc).get(threadId)
         // A retry of a post that already landed: nothing to write.
         if (existing) return existing.get('authorUserId') === user.id ? null : { error: 'validationGeneric' }
       } finally { doc.destroy() }
