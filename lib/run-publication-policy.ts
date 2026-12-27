@@ -1,4 +1,3 @@
-import { issueBranch } from '@mikka/protocol/orchestrator'
 import type { RunReport } from '@mikka/protocol/run'
 import type { PublicationErrorCode } from '@/lib/github/run-pull-request'
 import { pullRequestBranchPrefix } from '@/lib/code-review/settings-contract'
@@ -13,10 +12,10 @@ export interface RepositoryPushApproval {
 
 /** The task's own identifier as its branch (`mikka/al-12`); every task has one from creation. */
 export function publicationBranch(identifier: string | null | undefined, prefix = 'mikka'): string | null {
-  const match = identifier?.match(/^([a-z0-9]+(?:-[a-z0-9]+)*)-([1-9][0-9]*)$/i)
+  const match = identifier?.match(/^[a-z0-9]+(?:-[a-z0-9]+)*-([1-9][0-9]*)$/i)
   const parsed = pullRequestBranchPrefix.safeParse(prefix)
-  if (!match || !Number.isSafeInteger(Number(match[2])) || !parsed.success) return null
-  const name = issueBranch(match[1], Number(match[2])).slice('mikka/'.length)
+  if (!match || !Number.isSafeInteger(Number(match[1])) || !parsed.success) return null
+  const name = match[0].toLowerCase()
   return parsed.data ? `${parsed.data}/${name}` : name
 }
 

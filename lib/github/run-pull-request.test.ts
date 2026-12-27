@@ -222,7 +222,23 @@ test('opens one issue-marked PR on the default branch with the person\'s own tok
   assert.equal(create.body?.base, 'trunk')
   assert.equal(create.body?.head, input.branch)
   assert.equal(create.body?.title, 'MIK-42: Fix redirect')
-  assert.ok(String(create.body?.body).endsWith(marker))
+  assert.equal(create.body?.body,
+    `Fixed and verified.\n\n---\n\nOpened by Mikka for MIK-42. Later fix rounds push to this branch.\n\n${marker}`)
+})
+
+test('PR prose trims and masks the summary and keeps draft notes and the task marker outside the limit', async () => {
+  const footer = 'Opened by Mikka for MIK-42. Later fix rounds push to this branch.'
+  const note = 'Verification failed. This draft needs human review.'
+  for (const [summary, expected] of [
+    ['   ', footer],
+    [`  Fixed ghp_${'x'.repeat(30)}  `, `Fixed [secret:github-token]\n\n---\n\n${footer}`],
+    ['x'.repeat(60_001), 'x'.repeat(60_000)],
+  ]) {
+    const { calls, fetcher } = stub()
+    await openRunPullRequest({ ...input, summary, draft: true, verificationStatus: 'failed', fetcher })
+    const create = calls.find(call => call.path.endsWith('/pulls') && call.method === 'POST')
+    assert.equal(create?.body?.body, `${expected}\n\n${note}\n\n${marker}`)
+  }
 })
 
 test('a host-issued cloud installation token verifies its repository membership without pretending to be a user', async () => {
@@ -542,6 +558,7 @@ test('a new Factory PR uses host prose without disclosing the private task title
   assert.equal(created.body?.title,`Factory implementation (${issueId})`)
   const publicBody=String(created.body?.body)
   assert.ok(publicBody.includes('Implementation prepared for human review'))
+  assert.ok(publicBody.includes(`Opened by Mikka for ${issueId}. Later fix rounds push to this branch.`))
   for (const value of privateValues) assert.ok(!JSON.stringify(created.body).includes(value))
   assert.ok(publicBody.endsWith(marker))
 })

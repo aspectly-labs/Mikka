@@ -214,16 +214,34 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       'the previous worker credential cannot operate after handoff')
   })
 
-  await t.test('the public computer API continues a repository thread on its original repository and starts its task machine', async () => {
+  await t.test('the public computer API rejects incomplete Eve selections before delivery and continues native work on its repository', async () => {
     const a = await person('public-composer');
     const issueId = await anotherTask(a.id,39);
     const first = await steps.dispatchRun(a.id,{ model: { harness: 'codex' as const },issueId,repo:'octo/repo',readOnly:true,requestKey:`dispatch:${randomUUID()}`},undefined,a.botId) as unknown as {runId:string};
-    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`,[first.runId]);
-    await recordNativeExit(first.runId);
     const {POST} = await import('../app/api/bots/[botId]/computer/runs/route');
+    const post = (input: object) => POST(new Request(`https://mikka.example/mikka/api/bots/${a.botId}/computer/runs`, {
+      method: 'POST', headers: { origin: 'https://mikka.example', 'content-type': 'application/json' }, body: JSON.stringify({ issueId, ...input }),
+    }), { params: Promise.resolve({ botId: a.botId }) })
+    const rejectMissingModel = async () => {
+      const note = `Rejected continuation ${randomUUID()}`
+      const state = async () => (await pool.query(`SELECT t."attemptId",t."sourceEventId",
+        (SELECT count(*) FROM coordinator_events WHERE "userId"=$2 AND "issueId"=$3 AND payload->>'text'=$4) AS events,
+        (SELECT count(*) FROM run_messages WHERE "runId"=$1 AND "userId"=$2 AND text=$4) AS messages
+        FROM factory_tasks t JOIN factory_attempts a ON a."taskId"=t.id WHERE a."runId"=$1 AND t."userId"=$2`, [first.runId, a.id, issueId, note])).rows[0]
+      const before = await state()
+      assert.ok(before)
+      const refused = await post({ provider: 'openrouter', note })
+      assert.equal(refused.status, 409)
+      assert.deepEqual(await refused.json(), { error: 'eveFactoryProviderUnavailable' })
+      assert.deepEqual(await state(), before)
+    }
     httpOwner = a.id;
     try {
-      const response = await POST(new Request(`https://mikka.example/mikka/api/bots/${a.botId}/computer/runs`,{method:'POST',headers:{origin:'https://mikka.example','content-type':'application/json'},body:JSON.stringify({issueId,harness:'codex',note:'Check the next edge case.'})}),{params:Promise.resolve({botId:a.botId})});
+      await rejectMissingModel()
+      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`,[first.runId]);
+      await recordNativeExit(first.runId);
+      await rejectMissingModel()
+      const response = await post({ harness: 'codex', note: 'Check the next edge case.' })
       const result = await response.json();assert.equal(response.status,202,JSON.stringify(result));
       const {rows:[run]} = await pool.query(`SELECT r."continuesRunId",r."agentDefinition",repo."remoteUrl",m.state FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" JOIN thread_machines m ON m."runId"=r.id WHERE r.id=$1`,[result.runId]);
       assert.equal(run.continuesRunId,first.runId);assert.equal(run.remoteUrl,'https://github.com/octo/repo.git');assert.equal(run.agentDefinition.readOnly,true);assert.equal(run.state,'running');
