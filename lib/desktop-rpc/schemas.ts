@@ -49,8 +49,6 @@ export const desktopActionSchemas = {
   'account.requestDataExport': s.none,
   'account.deleteAccount': s.tuple(s.object({ email: z.email().max(254) })),
   'passkeys.listPasskeys': s.none,
-  'passkeys.renamePasskey': s.tuple(s.renamePasskeyInputSchema),
-  'passkeys.deletePasskey': s.tuple(s.deletePasskeyInputSchema),
   'agents.listDevices': s.none,
   'agents.pollDevices': s.none,
   'agents.createDeviceToken': s.tuple(s.object({ name: s.text(s.DEVICE_NAME_MAX).trim().min(1) })),

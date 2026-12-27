@@ -2,7 +2,6 @@ import { z } from 'zod'
 import { snapshotInput } from '@/lib/project-resources/environment-snapshot-contract'
 import { candidatesSchema } from '@/lib/platform/desktop-notification-input'
 import { AVATAR_MAX_BYTES, isAvatarContentType } from '../account/avatar-file'
-import { deletePasskeyInputSchema, renamePasskeyInputSchema } from '@/lib/account/passkeys-contract'
 import { threadModelChoice } from '@/lib/thread-model-choice'
 import { archiveIdleDays, conversationTargetInput, directoryInput } from '@/lib/conversation-directory-input'
 import {
@@ -173,8 +172,7 @@ export const rpcSchemaHelpers = {
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
   coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
   reviseCoordinatorTurnInput, findThreadReferencesInput,
-  snapshotInput, candidatesSchema,
-  deletePasskeyInputSchema, renamePasskeyInputSchema, threadModelChoice,
+  snapshotInput, candidatesSchema, threadModelChoice,
   conversationTargetInput, directoryInput, projectPullAuthorInput,
   listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput,
   environmentShareInput, taskEnvironmentInput, taskEnvironmentsInput,

@@ -396,7 +396,7 @@ test('passkey registration, authentication, audit, REST + Desktop RPC, 2FA guard
     }
   })
 
-  await t.test('cross-user and cross-origin mutations are rejected while owner REST + Desktop RPC rename works', async () => {
+  await t.test('cross-user and cross-origin writes fail while owner REST renames are visible in Desktop RPC', async () => {
     // Missing or cross-site Origin rejected on REST mutations
     assert.equal((await restPatch(alicePasskeyId, { name: 'CSRF' }, aliceBrowser, undefined, null)).status, 403)
     assert.equal((await restPatch(alicePasskeyId, { name: 'CSRF' }, aliceBrowser, undefined, 'https://evil.example')).status, 403)
@@ -405,31 +405,34 @@ test('passkey registration, authentication, audit, REST + Desktop RPC, 2FA guard
     // User B (Bob) attempting to rename or delete User A's (Alice's) passkey is rejected across ALL surfaces
     assert.equal((await authCall('POST', '/passkey/update-passkey', bobBrowser, { id: alicePasskeyId, name: 'Hijacked' })).status, 401)
     assert.equal((await authCall('POST', '/passkey/delete-passkey', bobBrowser, { id: alicePasskeyId })).status, 401)
-    assert.equal((await restPatch(alicePasskeyId, { name: 'Hijacked' }, bobBrowser)).status, 404)
-    assert.equal((await restDelete(alicePasskeyId, bobBrowser)).status, 404)
-
-    const bobRpcRename = await rpcCall<{ error?: string }>('passkeys.renamePasskey', [{ id: alicePasskeyId, name: 'Hijacked' }], bobBearerToken)
-    assert.equal(bobRpcRename.status, 200)
-    assert.deepEqual(bobRpcRename.result, { error: 'passkeyNotFound' })
-
-    const bobRpcDelete = await rpcCall<{ error?: string }>('passkeys.deletePasskey', [{ id: alicePasskeyId }], bobBearerToken)
-    assert.equal(bobRpcDelete.status, 200)
-    assert.deepEqual(bobRpcDelete.result, { error: 'passkeyNotFound' })
+    assert.ok(bobBearerToken)
+    for (const token of [undefined, bobBearerToken]) {
+      const renamed = await restPatch(alicePasskeyId, { name: 'Hijacked' }, bobBrowser, token)
+      const deleted = await restDelete(alicePasskeyId, bobBrowser, token)
+      for (const response of [renamed, deleted]) {
+        assert.equal(response.status, 404)
+        assert.deepEqual(await response.json(), { error: { code: 'governance_denied', detail: 'not_found' } })
+      }
+    }
 
     // Owner rename via REST PATCH
     assert.equal((await restPatch(alicePasskeyId, { name: '   ' }, aliceBrowser)).status, 400)
+    assert.equal((await restPatch(alicePasskeyId, { name: 'Forged', userId: bob.id }, aliceBrowser)).status, 400)
+    const unchanged = await restList(aliceBrowser)
+    assert.equal(((await unchanged.json()) as { passkeys: { name: string }[] }).passkeys[0].name, '1Password')
     const patched = await restPatch(alicePasskeyId, { name: 'Alice MacBook Pro' }, aliceBrowser)
     assert.equal(patched.status, 200)
     assert.equal(((await patched.json()) as { passkey: { name: string } }).passkey.name, 'Alice MacBook Pro')
 
-    // Owner list & rename via Desktop RPC
+    // The frozen Desktop list reads the same passkey.
     const rpcListed = await rpcCall<{ passkeys: Array<{ id: string; name: string }> }>('passkeys.listPasskeys', [], aliceBearerToken)
     assert.equal(rpcListed.status, 200)
+    assert.equal(rpcListed.result?.passkeys[0]?.id, alicePasskeyId)
     assert.equal(rpcListed.result?.passkeys[0]?.name, 'Alice MacBook Pro')
 
-    const rpcRenamed = await rpcCall<{ passkey: { name: string } }>('passkeys.renamePasskey', [{ id: alicePasskeyId, name: 'Alice Studio Key' }], aliceBearerToken)
-    assert.equal(rpcRenamed.status, 200)
-    assert.equal(rpcRenamed.result?.passkey.name, 'Alice Studio Key')
+    const renamed = await restPatch(alicePasskeyId, { name: 'Alice Studio Key' }, aliceBrowser, aliceBearerToken)
+    assert.equal(renamed.status, 200)
+    assert.equal(((await renamed.json()) as { passkey: { name: string } }).passkey.name, 'Alice Studio Key')
   })
 
   await t.test('2FA-enabled account rejects passkey registration, rename and deletion from an unverified session until TOTP verified', async () => {
@@ -444,6 +447,7 @@ test('passkey registration, authentication, audit, REST + Desktop RPC, 2FA guard
     const verifiedSession = await auth.api.getSession({ headers: aliceBrowser.headers(origin), query: { disableCookieCache: true } })
     assert.ok(verifiedSession)
     const aliceVerifiedToken = verifiedBearer || verifiedSession.session.token
+    assert.ok(aliceVerifiedToken)
 
     // Create an unverified human session for Alice (e.g. OAuth / pre-step-up session)
     const unverified = await context.internalAdapter.createSession(alice.id)
@@ -463,19 +467,15 @@ test('passkey registration, authentication, audit, REST + Desktop RPC, 2FA guard
     }
 
     // REST management endpoints MUST reject unverified 2FA session with 403 TWO_FACTOR_REQUIRED
-    const unverifiedPatch = await restPatch(alicePasskeyId, { name: 'Bypass 2FA' }, unverifiedBrowser, unverified.token)
-    assert.equal(unverifiedPatch.status, 403)
-    assert.equal(((await unverifiedPatch.json()) as { error: { code: string } }).error.code, 'TWO_FACTOR_REQUIRED')
-
-    const unverifiedDelete = await restDelete(alicePasskeyId, unverifiedBrowser, unverified.token)
-    assert.equal(unverifiedDelete.status, 403)
-    assert.equal(((await unverifiedDelete.json()) as { error: { code: string } }).error.code, 'TWO_FACTOR_REQUIRED')
-
-    // Desktop RPC mutations MUST reject unverified 2FA session with error: 'twoFactorRequired'
-    const rpcDeniedRename = await rpcCall<{ error?: string }>('passkeys.renamePasskey', [{ id: alicePasskeyId, name: 'Bypass 2FA' }], unverified.token)
-    assert.deepEqual(rpcDeniedRename.result, { error: 'twoFactorRequired' })
-    const rpcDeniedDelete = await rpcCall<{ error?: string }>('passkeys.deletePasskey', [{ id: alicePasskeyId }], unverified.token)
-    assert.deepEqual(rpcDeniedDelete.result, { error: 'twoFactorRequired' })
+    for (const response of [
+      await restPatch(alicePasskeyId, { name: 'Bypass 2FA' }, unverifiedBrowser, unverified.token),
+      await restDelete(alicePasskeyId, unverifiedBrowser, unverified.token),
+    ]) {
+      assert.equal(response.status, 403)
+      assert.deepEqual(await response.json(), { error: { code: 'TWO_FACTOR_REQUIRED', detail: 'two_factor_required' } })
+    }
+    const unchanged = await restList(aliceBrowser)
+    assert.equal(((await unchanged.json()) as { passkeys: { name: string }[] }).passkeys[0].name, 'Alice Studio Key')
 
     // Verified 2FA session CAN register a second passkey and delete passkeys
     const secondKey = new SoftwareAuthenticator('ea9b8d664d011d213ce4b6b48cb575d4') // Google Password Manager
@@ -487,9 +487,13 @@ test('passkey registration, authentication, audit, REST + Desktop RPC, 2FA guard
     assert.equal(regVerify2.status, 200)
     const secondPasskeyId = ((await regVerify2.json()) as { id: string }).id
 
-    // Delete second passkey via Desktop RPC using verified 2FA session
-    const rpcDeleted = await rpcCall<{ deleted: boolean }>('passkeys.deletePasskey', [{ id: secondPasskeyId }], aliceVerifiedToken)
-    assert.deepEqual(rpcDeleted.result, { deleted: true })
+    // A verified bearer session can manage the second key via REST.
+    const verifiedPatch = await restPatch(secondPasskeyId, { name: 'Verified Phone' }, aliceBrowser, aliceVerifiedToken)
+    assert.equal(verifiedPatch.status, 200)
+    assert.equal(((await verifiedPatch.json()) as { passkey: { name: string } }).passkey.name, 'Verified Phone')
+    const verifiedDelete = await restDelete(secondPasskeyId, aliceBrowser, aliceVerifiedToken)
+    assert.equal(verifiedDelete.status, 200)
+    assert.deepEqual(await verifiedDelete.json(), { deleted: true })
 
     // Delete first passkey via REST DELETE using verified 2FA session
     const restDeleted = await restDelete(alicePasskeyId, aliceBrowser)
