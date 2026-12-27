@@ -97,14 +97,16 @@ An OIDC `configure-provider` response includes both `callbackURL` and `postLogou
 
 ## Operator entitlement provisioning
 
-`scripts/organization-plan.mjs` uses existing Workspace-database operator authority; no HTTP route grants a license. Its strict JSON input contains `organizationId`, `expectedPlan`, `plan` (`free` or `enterprise`), `source` (`cloud` or `license`, matching the deployment), `seatLimit`, `expiresAt`, `reason` (`evaluation`, `licensed`, `downgrade`, `correction`) and a non-secret `operator` label. Enterprise requires a finite seat limit; Free has no stored seat override or expiry. An expired or mismatched source cannot grant paid features.
+`scripts/cli/plan-grant.mjs organization` uses existing Workspace-database operator authority; no HTTP route grants a license. Its strict JSON input contains `organizationId`, `expectedPlan`, `plan` (`free` or `enterprise`), `source` (`cloud` or `license`, matching the deployment), `seatLimit`, `expiresAt`, `reason` (`evaluation`, `licensed`, `downgrade`, `correction`) and a non-secret `operator` label. The seat limit is historical metadata. Free has no stored seat override or expiry. An expired or mismatched source cannot grant paid features.
 
 ```sh
-node --conditions=react-server --import tsx scripts/organization-plan.mjs < grant.json
-node --conditions=react-server --import tsx scripts/organization-plan.mjs --apply < grant.json
+node --conditions=react-server --import tsx scripts/cli/plan-grant.mjs organization < grant.json
+node --conditions=react-server --import tsx scripts/cli/plan-grant.mjs organization --apply < grant.json
 ```
 
 The default command previews before/after capabilities and the union of active human Workspace members. The explicit apply takes the same Organization lock used by admission and binding, rechecks the expected effective plan, and commits the grant with its audit event. Identical replays do not duplicate events. Reducing a limit preserves existing members and reports over-limit state; existing admission controls reject new seat consumption. It creates no Stripe object or charge. Expired licenses retain authority to disable providers, revoke provisioning credentials, disable SSO/machine policy, or use the bounded owner break-glass/retry paths; they cannot enable new enterprise authority.
+
+Use `node --import tsx scripts/cli/plan-grant.mjs workspace` for a Team grant with `workspaceId` and plan `free` or `pro`. Both scopes require an explicit target. Preview is the default. Add `--apply` after the target to commit.
 
 The Team operator command rejects a Workspace that is currently bound to an Organization, in both preview and apply. It checks the binding while holding the same Workspace lock used by attach/detach. This prevents a dormant local grant from reporting an upgrade that cannot affect the effective Organization plan. Unbound Team Workspaces retain their existing operator flow.
 
