@@ -4,7 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { db } from '@/lib/db'
 import { attentionLog, attentionMatters, attentionSettings, coordinatorEvents, type AttentionMatterState } from '@/lib/db/schema'
 import type { ExternalNotification } from '@/lib/suggestions/notification'
-import { BUDGET_WINDOW_MS, BUDGETS, budgetState, type BudgetKind } from './budget'
+import { BUDGET_WINDOW_MS, budgetState, type BudgetKind } from './budget'
 import { mergeEvidence, notice, stateAfterNotice, type BudgetView, type HandoffPayload, type ItemEvidence } from './handoff'
 import { interruptInput, interruptQuestions, nextHandoffInput, nextHandoffQuestions, readInterrupt, readNextHandoff, readSettle, settleInput, settleQuestions, UNDECIDED_RETRY_MS, type MatterBrief, type NotifyHistory } from './interrupt'
 import type { DecisionAnswer, DecisionQuestion } from '@/lib/coordinator/decision'
@@ -33,7 +33,7 @@ async function lock(tx: Tx, userId: string) {
 }
 
 /** The person's switch; on unless they turned it off. */
-export async function attentionEnabled(userId: string, executor: Pick<typeof db, 'select'> = db): Promise<boolean> {
+async function attentionEnabled(userId: string, executor: Pick<typeof db, 'select'> = db): Promise<boolean> {
   const [row] = await executor.select({ enabled: attentionSettings.enabled }).from(attentionSettings).where(eq(attentionSettings.userId, userId)).limit(1)
   return row?.enabled ?? true
 }
@@ -131,15 +131,6 @@ export async function attentionBudgets(userId: string, now = new Date()) {
     handoff: view(budgetState('handoff', await spends(db, userId, 'handoff', now), now)),
     notify: view(budgetState('notify', await spends(db, userId, 'notify', now), now)),
   }
-}
-
-/**
- * How many times the Coordinator told the person about a matter in the notify
- * budget's window (the last 24 hours), and the cap: the same count the budget
- * checks, for 提醒 in Settings.
- */
-export async function notifiedToday(userId: string, now = new Date()): Promise<{ notified: number; limit: number }> {
-  return { notified: (await spends(db, userId, 'notify', now)).length, limit: BUDGETS.notify.limit }
 }
 
 function log(tx: Tx, matter: Pick<Matter, 'id' | 'userId'>, action: (typeof attentionLog.$inferInsert)['action'], spendsBudget: boolean, extra: { reason?: string | null; runAt?: Date | null } = {}) {
