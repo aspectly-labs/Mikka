@@ -8,7 +8,7 @@ import { nativeRunBinding } from '../computer/native-run-binding'
 import { db, pool } from '../db'
 import { agents, devices } from '../db/schema'
 import { localExecutionHarnesses } from '../device-agents'
-import { ExecutionIdentityError, revalidateExecutionIdentity } from '../execution-identity'
+import { rethrowIdentityFailure, revalidateExecutionIdentity } from '../execution-identity'
 import { resolveModelDispatch } from '../model-dispatch'
 import { runCredentialSource } from '../run-credential-source'
 import { withRequestedEffort } from '../task-run-settings'
@@ -93,8 +93,5 @@ export async function queueStandaloneDevice(client: PoolClient, input: Standalon
       isContinuation: Boolean(source), freezeIdentity: !source,
     })
     return { runId }
-  }).catch(error => {
-    if (error instanceof ExecutionIdentityError) throw new ActionFailureError('executionAccountUnavailable', undefined, undefined, { cause: error })
-    throw error
-  })
+  }).catch(rethrowIdentityFailure)
 }

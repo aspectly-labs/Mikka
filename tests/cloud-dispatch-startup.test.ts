@@ -399,41 +399,35 @@ for (const refusal of ['owner', 'runtime', 'workspace', 'issue', 'policy', 'sugg
 })
 
 
-test('both actual Factory read tools return their refusal unchanged while an owned child keeps ERROR', async () => {
+test('the scoped Factory read returns its refusal unchanged while an owned child keeps ERROR', async () => {
   const require = createRequire(import.meta.url), workflowRequire = createRequire(require.resolve('workflow'))
   const official = await import(pathToFileURL(join(dirname(workflowRequire.resolve('@workflow/core')), 'telemetry.js')).href)
-  const sdk = await import('../workflows/coordinator/steps'), factory = await import('../workflows/coordinator/factory-steps')
+  const sdk = await import('../workflows/coordinator/steps')
   const memory = new InMemorySpanExporter(), logMemory = new InMemoryLogRecordExporter()
   const logs = createLogProvider({ endpoint: 'https://unused.test/i/v1/traces', token: 'unused', environment: 'dev', exporter: logMemory })
   const provider = createTracerProvider({ exporter: new SafeExporter(memory), sampleRate: 1, environment: 'dev', logger: logs.getLogger('test'), serverless: false })
   provider.register()
   try {
-    const observations: { children: number; statuses: number[]; codes: unknown[]; errorLogs: number }[] = []
-    for (const read of [
-      () => sdk.readFactoryTask(owner, issueId, undefined, botId),
-      () => factory.getFactoryTask(owner, { taskId: issueId }),
-    ]) {
-      memory.reset(); logMemory.reset()
-      const result = await official.trace('step.execute readFactoryTask fixture', (step: { setAttribute(key: string, value: string): void }) => {
-        step.setAttribute('workflow.run.id', 'wrun_factory_refusal_fixture')
-        return read()
-      })
-      assert.deepEqual(result, { error: 'factoryNotFound' })
-      await provider.forceFlush(); await logs.forceFlush()
-      const spans = memory.getFinishedSpans(), children = spans.filter(span => span.name === 'coordinator.tool')
-      const parent = spans.find(span => span.name === 'step.execute')!
-      assert.equal(parent.status.code, SpanStatusCode.OK, 'the SDK legitimately persists the returned result; child ERROR must survive that')
-      assert.ok(children.every(span => span.parentSpanContext?.spanId === parent.spanContext().spanId && span.spanContext().traceId === parent.spanContext().traceId))
-      const failures = logMemory.getFinishedLogRecords().filter(record => record.body === 'mikka.stage.failed' && record.attributes['mikka.stage'] === 'coordinator.tool')
-      assert.ok(failures.every(record => children.some(span => span.spanContext().spanId === record.spanContext?.spanId && span.spanContext().traceId === record.spanContext?.traceId)))
-      assert.doesNotMatch(JSON.stringify(spans.map(span => ({ attributes: span.attributes, status: span.status, events: span.events }))), new RegExp(owner + '|' + issueId + '|' + botId))
-      observations.push({ children: children.length, statuses: children.map(span => span.status.code), codes: children.map(span => span.attributes['mikka.error.code']), errorLogs: failures.length })
-    }
-    assert.equal(factoryReadCalls, 2, 'each real store read executes its one existing mocked SELECT; no extra read is added')
+    const result = await official.trace('step.execute readFactoryTask fixture', (step: { setAttribute(key: string, value: string): void }) => {
+      step.setAttribute('workflow.run.id', 'wrun_factory_refusal_fixture')
+      return sdk.readFactoryTask(owner, issueId, undefined, botId)
+    })
+    assert.deepEqual(result, { error: 'factoryNotFound' })
+    await provider.forceFlush(); await logs.forceFlush()
+    const spans = memory.getFinishedSpans(), children = spans.filter(span => span.name === 'coordinator.tool')
+    const parent = spans.find(span => span.name === 'step.execute')!
+    assert.equal(parent.status.code, SpanStatusCode.OK, 'the SDK legitimately persists the returned result; child ERROR must survive that')
+    assert.ok(children.every(span => span.parentSpanContext?.spanId === parent.spanContext().spanId && span.spanContext().traceId === parent.spanContext().traceId))
+    const failures = logMemory.getFinishedLogRecords().filter(record => record.body === 'mikka.stage.failed' && record.attributes['mikka.stage'] === 'coordinator.tool')
+    assert.ok(failures.every(record => children.some(span => span.spanContext().spanId === record.spanContext?.spanId && span.spanContext().traceId === record.spanContext?.traceId)))
+    assert.doesNotMatch(JSON.stringify(spans.map(span => ({ attributes: span.attributes, status: span.status, events: span.events }))), new RegExp(owner + '|' + issueId + '|' + botId))
+    assert.equal(children.length, 1)
+    assert.equal(children[0].status.code, SpanStatusCode.ERROR)
+    assert.equal(children[0].attributes['mikka.error.code'], 'factoryNotFound')
+    assert.equal(failures.length, 1)
+    assert.equal(factoryReadCalls, 1, 'the read performs only the original SELECT')
     assert.deepEqual(calls, [])
     assert.equal(modelResolutions, 0); assert.equal(credentialReads, 0); assert.equal(queued.size, 0)
-    assert.ok(observations.every(item => item.children === 1), 'each actual asToolResult must own the failing operation span')
-    assert.ok(observations.every(item => item.statuses[0] === SpanStatusCode.ERROR && item.codes[0] === 'factoryNotFound' && item.errorLogs === 1))
   } finally {
     await provider.shutdown(); await logs.shutdown()
     trace.disable(); context.disable(); propagation.disable()

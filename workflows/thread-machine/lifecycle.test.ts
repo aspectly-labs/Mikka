@@ -16,12 +16,12 @@ const passes: number[] = []
 const maintainThreadMachine = mock.fn(async () => { passes.push(fake.now()); return ended ? false as const : next(fake.now()) })
 const pauseAtCap = mock.fn(async () => {})
 const handOffThreadMachine = mock.fn(async (_actor: unknown, _runId: string, _next: number) => {})
-mock.module(new URL('./steps.ts', import.meta.url).href, { namedExports: { maintainThreadMachine, pauseAtCap, handOffThreadMachine, MAINTENANCE_FALLBACK_MS: FALLBACK } })
+mock.module(new URL('./steps.ts', import.meta.url).href, { namedExports: { maintainThreadMachine, pauseAtCap, handOffThreadMachine } })
 
 import { wakeTokens } from '../../lib/workflow-wake-tokens'
 let maintainUntilCap: typeof import('./lifecycle')['maintainUntilCap']
-let THREAD_MACHINE_LIFETIME_MS: number
-before(async () => ({ maintainUntilCap, THREAD_MACHINE_LIFETIME_MS } = await import('./lifecycle')))
+const THREAD_MACHINE_LIFETIME_MS = 12 * 60 * 60_000
+before(async () => ({ maintainUntilCap } = await import('./lifecycle')))
 const actor = { userId: 'owner', workspaceId: 'workspace' }
 
 beforeEach(() => {
