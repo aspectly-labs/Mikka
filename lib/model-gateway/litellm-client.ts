@@ -184,9 +184,8 @@ function providerFields(credential: Credential) {
   }
 }
 
-export function createLiteLLMModel(modelId: string, options: { user?: string; credential?: Credential; callId?: string; serviceTier?: ModelSpeedMode; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram } = {}) {
+export function createLiteLLMModel(modelId: string, options: { user?: string; credential?: Credential; callId?: string; serviceTier?: ModelSpeedMode; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram } = {}) {
   if (options.callId !== undefined && !decodeHostedCallId(options.callId)) throw new Error('hosted_call_identity_invalid')
-  if (options.pro) throw new Error('model_pro_unavailable')
   const config = connection()
   if (options.cyberAccessProgram && options.credential?.provider !== 'openai') throw new Error('model_daybreak_unavailable')
   const transport: typeof fetch = async (input, init) => {

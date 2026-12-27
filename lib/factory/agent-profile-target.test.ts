@@ -114,6 +114,11 @@ function fixture(settings: { defaultEffort?: string; defaultServiceTier?: string
       kind = 'usable_keys'; rows = keys.filter(row => (row.ownerId === params[0] || (row.workspaceId !== null && row.workspaceId === params[1])) && (params.length === 2 || row.id === params[2]))
     } else if (sql.includes('FROM bot_model_choices c')) {
       kind = 'daybreak_choice'; rows = []
+    } else if (sql.includes('FROM devices d WHERE d."ownerId"=$1')) {
+      kind = 'device'; rows = [{ id: 'local', enabled: true, sessionOpenedAt: new Date(), createdAt: new Date(), harnesses: [{ harness: 'codex', installed: true }] }]
+    } else if (sql.startsWith('SELECT id FROM agents WHERE "userId"=$1')) {
+      assert.deepEqual(params, [scope.ownerId, 'local', 'codex', null])
+      kind = 'agent'; rows = [{ id: 'agent' }]
     } else assert.fail(`Unrecognized query: ${sql}`)
     calls.push({ kind, params: structuredClone(params), rows: rows.length })
     return { rows, rowCount: rows.length }
@@ -255,15 +260,25 @@ test('an unscoped run cannot use a workspace key or a disabled personal model', 
   assert.equal((await resolve(null)).apiKey, undefined)
 })
 
-test('a verified preset match keeps the requested effort when the remote offer supports it', async () => {
-  const f = fixture(), key = f.keys[0]
+for (const [effort, defaultEffort, expected] of [['high', 'medium', 'high'], ['low', 'high', undefined]] as const) test(`a qualified preset rechecks its key and ${effort} effort on device recovery`, async () => {
+  const f = fixture({ defaultEffort }), key = f.keys[0]
   key.provider = 'openai'
   key.models = ['future']
   const model = 'openai/future'
   const target = await resolveModelDispatch(f.query as Pool, { ...scope, botId: null }, { harness: 'codex', model }, 'cloud', undefined,
-    { requestedModel: { id: model, effort: 'high' }, skipCatalogueRefresh: true, probeQuota: false })
+    { requestedModel: { id: model, effort }, skipCatalogueRefresh: true, probeQuota: false })
   assert.equal(target.kind, 'cloud')
-  assert.deepEqual([target.model, target.entry.source, target.effort], ['future', { kind: 'api_key', keyId: key.id }, 'high'])
+  assert.deepEqual([target.model, target.entry.source, target.effort], ['future', { kind: 'api_key', keyId: key.id }, expected])
+  const retry = () => resolveModelDispatch(f.query as Pool, { ...scope, botId: null }, target.entry, undefined, undefined, {
+    withoutCloud: true, harness: target.harness, exactEntry: target.entry, skipCatalogueRefresh: true,
+    requestedModel: { id: target.model, effort },
+  })
+  const local = await retry()
+  assert.equal(local.kind, 'device')
+  assert.deepEqual([local.entry, local.effort], [target.entry, expected])
+  f.keys[1].models = key.models
+  key.models = []
+  assert.equal((await retry()).kind, 'none', 'another key cannot replace the withdrawn selection')
 })
 
 test('credits require an enabled, priced Cloud offer or the configured self-hosted alias', async t => {

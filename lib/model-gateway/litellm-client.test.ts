@@ -272,12 +272,6 @@ test('proxy cost is rounded up to microdollars and malformed receipts are unknow
   assert.equal(liteLLMResponseCost(undefined), null)
 })
 
-test('a frozen Pro chat is refused before ordinary or native search routing', async t => {
-  await atProxy(t, async () => assert.fail('provider called'), async () => {
-    assert.throws(() => createLiteLLMModel('openai/gpt-6-luna', { pro: true }), /model_pro_unavailable/)
-  })
-})
-
 test('Daybreak chat calls OpenAI Responses with access_programs.cyber on OpenAI BYOK only', async t => {
   const seen: Record<string, unknown>[] = []
   await atProxy(t, async (input, init) => {

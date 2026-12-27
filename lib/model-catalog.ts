@@ -44,10 +44,8 @@ export function vendorOf(id: string): ModelVendor {
 
 const ANTHROPIC = /^claude-(fable|opus|sonnet|haiku)-(\d+)(?:-(\d+))?$/
 /**
- * The catalogue id a subscription or API-key model corresponds to, or null
- * when it has none: `claude-opus-5-5` → `anthropic/claude-opus-5.5`,
- * `gpt-6-luna` → `openai/gpt-6-luna`, `deepseek-v4-pro` → `deepseek/deepseek-v4-pro`.
- * The caller checks the result against the catalogue it holds.
+ * A display hint for grouping related names. Dates and punctuation may be
+ * lost here. Pricing and capabilities require gatewayEntryFor.
  */
 export function catalogIdFor(modelId: string): string | null {
   const trimmed = modelId.trim().toLowerCase()
@@ -61,13 +59,14 @@ export function catalogIdFor(modelId: string): string | null {
   return vendor && clean ? `${vendor}/${clean}` : null
 }
 
-/** Metadata follows the connection's own provider, even when a model has a new name. */
+/** Presets can qualify a native ID. A custom route must list the literal Gateway ID. */
 export function gatewayEntryFor(catalog: ReadonlyMap<string, CatalogModel>, model: string, provider: string) {
-  if (provider === 'custom') return isCatalogId(model) ? catalog.get(model) : undefined
   const preset = catalogProviderLab(provider) ?? provider
-  const exact = presetCatalogId(preset, model)
-  const entry = (exact ? catalog.get(exact) : undefined) ?? catalog.get(catalogIdFor(model) ?? model)
-  return entry?.vendor === PRESET_VENDOR[preset] ? entry : undefined
+  const id = isCatalogId(model) ? model : presetCatalogId(preset, model)
+  if (!id) return
+  const entry = catalog.get(id)
+  if (!entry || !id.startsWith(`${entry.vendor}/`)) return
+  return provider === 'custom' || entry.vendor === PRESET_VENDOR[preset] ? entry : undefined
 }
 
 /** A catalogue entry by id in the supplied Gateway response. */

@@ -90,7 +90,21 @@ export function gatewayCostMicroUsd(model: Pick<CatalogModel, 'pricing'> | undef
   if (!price) return null
   const { inputTokens, outputTokens, cacheReadTokens: read, cacheWriteTokens: write } = usage
   const plain = inputTokens - read - write
-  if (plain < 0 || (read && price.cacheRead === undefined) || (write && price.cacheWrite === undefined)) return null
-  return Math.ceil(plain * price.input + (read ? read * price.cacheRead! : 0)
-    + (write ? write * price.cacheWrite! : 0) + outputTokens * price.output)
+  if (plain < 0) return null
+  // Sum decimal quotes using a common scale. 1300 * 0.55 in binary is just over 715.
+  const charges = [[plain, price.input], [read, price.cacheRead], [write, price.cacheWrite], [outputTokens, price.output]] as const
+  let total = 0n, scale = 0
+  for (const [tokens, rate] of charges) {
+    if (!tokens) continue
+    if (rate === undefined) return null
+    const [mantissa, exponent] = rate.toExponential().split('e')
+    const digits = mantissa.replace('.', '')
+    const places = digits.length - 1 - Number(exponent)
+    const next = Math.max(scale, places)
+    total = total * 10n ** BigInt(next - scale) + BigInt(tokens) * BigInt(digits) * 10n ** BigInt(next - places)
+    scale = next
+  }
+  const unit = 10n ** BigInt(scale)
+  const micros = Number((total + unit - 1n) / unit)
+  return Number.isSafeInteger(micros) ? micros : null
 }

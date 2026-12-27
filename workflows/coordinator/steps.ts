@@ -590,14 +590,14 @@ async function dispatchByRules(userId: string, { followed, sponsoredDefault, rec
     // 云端 could not start it (the key refused, a limit, the template, E2B down, the worker never came up;
     // the queued cloud run is already ended): a server, else a computer, unless the person asked for the cloud.
     if (place !== 'cloud' && !('recoveryBlocked' in cloud && cloud.recoveryBlocked)) {
-      // A computer instead of the cloud, never another Agent: the thread keeps the one it was given (decision 2026-11-17-1800).
-      const exact = selectionMode === 'picked' || profileFixedModel(agentProfile) !== undefined
-      const fallback = await resolveModelDispatch(pool, { ownerId: userId, workspaceId, botId }, input.model ?? null, undefined, undefined, {
-        withoutCloud: true, agentId: input.agentId, harness: target.entry.harness,
-        requestedModel: 'failedRunId' in cloud ? undefined : requestedModel, ...(exact ? { exactEntry: target.entry } : {}),
+      // Retry a pick under its admitted provider ID, even when the request used a qualified catalogue ID.
+      const exactEntry = selectionMode === 'picked' || profileFixedModel(agentProfile) ? target.entry : undefined
+      const effort = requestedModel?.id === (target.matchedCatalogId ?? target.model) ? requestedModel.effort : target.effort
+      const fallback = await resolveModelDispatch(pool, { ownerId: userId, workspaceId, botId }, exactEntry ?? input.model, undefined, undefined, {
+        withoutCloud: true, agentId: input.agentId, harness: target.harness, exactEntry,
+        requestedModel: exactEntry ? { id: target.model, effort } : 'failedRunId' in cloud ? undefined : requestedModel,
       })
-      // An admitted but unclaimed startup failure is the same Factory intent.
-      // Its server-confirmed failed run supplies ancestry for the normal retry.
+      // An unclaimed startup failure keeps its server-confirmed Factory ancestry.
       if (fallback.kind === 'device') return { ...await onDevice(fallback, 'failedRunId' in cloud ? cloud.failedRunId : input.threadRunId), fallback: 'cloudUnavailable' as const }
     }
     if ('billingRefusal' in cloud && cloud.billingRefusal)

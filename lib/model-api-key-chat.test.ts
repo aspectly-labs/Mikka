@@ -122,9 +122,10 @@ test('native search follows the actual key, endpoint protocol and advertised mod
   assert.equal(await apiKeyNativeSearchBackend(selection), undefined)
   keyProvider = 'anthropic'
   responsesApi = false
-  advertisedModels = ['claude-haiku-5-5', 'gpt-5.5']
+  advertisedModels = ['claude-haiku-5.5', 'claude-haiku-5-5', 'gpt-5.5']
   assert.equal(await apiKeyNativeSearchBackend(selection), undefined)
-  assert.equal(await apiKeyNativeSearchBackend({ ...selection, modelId: 'claude-haiku-5-5' }), 'anthropic')
+  assert.equal(await apiKeyNativeSearchBackend({ ...selection, modelId: 'claude-haiku-5.5' }), 'anthropic')
+  assert.equal(await apiKeyNativeSearchBackend({ ...selection, modelId: 'claude-haiku-5-5' }), undefined)
 })
 
 test('native search refreshes capability and shares the web limit before provider work', async () => {

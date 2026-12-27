@@ -59,9 +59,8 @@ async function frozenCapabilities(snapshot: HostedRuntimeSnapshot, offer?: Catal
     import("./model-capabilities-server"),
     import("./model-capabilities"),
   ]);
-  const selection = snapshot.modelSelection;
   if (offer) return (await modelCapabilityReader(pool, [], new Map([[offer.id, offer]])))({ source: "credits", modelId: offer.id });
-  if (!selection) return null;
+  const selection = snapshot.modelSelection!;
   if (selection.type === "subscription") {
     return (await modelCapabilityReader(pool, [selection.connectionId]))({ source: "subscription", connectionId: selection.connectionId,
       provider: selection.route === "claude_cpa" ? "claude" : "codex", modelId: selection.modelId });

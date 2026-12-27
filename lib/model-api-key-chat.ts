@@ -3,6 +3,7 @@ import { createLiteLLMModel } from './model-gateway/litellm-client'
 import type { LanguageModel } from 'ai'
 import { pool } from './db'
 import { openApiKeyForChat, usableApiKeys } from './model-api-keys'
+import { gatewayEntryFor } from './model-catalog'
 import { cyberAccessProgram as wireCyberProgram, daybreakTierFor, type CyberAccessProgram } from './model-capabilities'
 import type { HostedApiKeySnapshot } from './subscription-model-snapshot'
 import type { ModelSpeedMode } from './model-routing'
@@ -16,10 +17,9 @@ export async function apiKeyNativeSearchBackend(frozen: HostedApiKeySnapshot): P
   if (!key || key.provider === 'custom' || !key.models.includes(frozen.modelId)) return undefined
   const backend = API_KEY_PRESET_ENDPOINTS[key.provider].nativeWebSearch
   if (!backend || (backend === 'openai' && !key.responsesApi)) return undefined
-  const [{ catalogIdFor }, { modelCatalog }] = await Promise.all([import('./model-catalog'), import('./model-catalog-server')])
-  const id = catalogIdFor(frozen.modelId)
-  const model = (await modelCatalog()).find(entry => entry.id === id && entry.vendor === backend)
-  return model?.tags.includes('web-search') ? backend : undefined
+  const { liveCatalogIndex } = await import('./model-order-candidates')
+  const model = gatewayEntryFor(await liveCatalogIndex(), frozen.modelId, key.provider)
+  return model?.vendor === backend && model.tags.includes('web-search') ? backend : undefined
 }
 
 async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, cyberAccessProgram?: CyberAccessProgram): Promise<V4Model> {

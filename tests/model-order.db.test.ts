@@ -150,10 +150,11 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       assert.equal(requests, 0, 'the authenticated credential projection has no model to enrich')
 
       serveCatalogue = true
-      await subscribe(scope, 'claude', ['claude-haiku-5-5'])
+      await subscribe(scope, 'claude', ['claude-haiku-5.5', 'claude-haiku-5-5'])
       const connected = await order.orderView(pool, scope, async () => [])
       assert.equal(connected.credentials, 1)
-      assert.equal(connected.candidates[0]?.capabilities?.contextWindow, 85_000)
+      assert.deepEqual(connected.candidates.map(candidate => [candidate.model, candidate.capabilities?.contextWindow]),
+        [['claude-haiku-5.5', 85_000], ['claude-haiku-5-5', undefined]])
       assert.equal(requests, 1, 'the usable candidate shares the existing catalogue read')
     } finally {
       for (const [name, value] of Object.entries(env)) {

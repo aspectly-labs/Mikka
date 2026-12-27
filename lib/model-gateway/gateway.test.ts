@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { parseGatewayModel } from '../model-catalog'
 import { gatewayCostMicroUsd, readGatewayUsage } from './usage'
 import { upstreamRequest } from './upstream'
 import { parseGatewayFeatures, withoutDisabledFeatures } from './features'
@@ -35,6 +36,17 @@ test('cost is the list price with no markup, cached input at the cache price', (
   assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 1000 }), 4200)
   assert.equal(gatewayCostMicroUsd({ pricing: { input: 3, output: 15 } }, { inputTokens: 1, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 1 }), null)
   assert.equal(gatewayCostMicroUsd({ pricing: null }, { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }), null)
+})
+
+test('cache writes use the quoted decimal rate and only the total rounds up', () => {
+  const model = parseGatewayModel({ id: 'anthropic/fixture', type: 'language', tags: ['tool-use'],
+    pricing: { input: '0.00000044', output: '0.000002', input_cache_write: '0.00000055' } })
+  assert.ok(model)
+  const usage = readGatewayUsage('anthropic', JSON.stringify({ type: 'message',
+    usage: { input_tokens: 25, cache_creation_input_tokens: 1300, output_tokens: 10 } }))
+  assert.ok(usage)
+  assert.equal(gatewayCostMicroUsd(model, usage), 746)
+  assert.equal(gatewayCostMicroUsd(model, { ...usage, inputTokens: usage.inputTokens + 1 }), 747)
 })
 
 test('credits and BYOK reach only LiteLLM; credentials and routing come from the server', () => {

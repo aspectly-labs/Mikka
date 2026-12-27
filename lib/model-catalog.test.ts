@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { catalogIdFor, parseGatewayModel, vendorOf } from './model-catalog'
+import { catalogIdFor, gatewayEntryFor, parseGatewayModel, vendorOf } from './model-catalog'
 import { creditsOptionId, parseCreditsOption } from './bot-model-menu-view'
 
 test('a Gateway entry becomes a catalogue model with prices per million tokens; non-chat models are left out', () => {
@@ -32,7 +32,7 @@ test('a model\'s vendor comes from its id, so DeepSeek is DeepSeek on any source
   assert.equal(vendorOf('acme/some-model'), 'other')
 })
 
-test('subscription and API-key model ids map onto catalogue ids', () => {
+test('display grouping can normalize model names', () => {
   assert.equal(catalogIdFor('claude-opus-5-5'), 'anthropic/claude-opus-5.5')
   assert.equal(catalogIdFor('claude-haiku-5-5-20261015'), 'anthropic/claude-haiku-5.5')
   assert.equal(catalogIdFor('claude-opus-5'), 'anthropic/claude-opus-5')
@@ -41,6 +41,28 @@ test('subscription and API-key model ids map onto catalogue ids', () => {
   assert.equal(catalogIdFor('kimi-k3'), 'moonshotai/kimi-k3')
   assert.equal(catalogIdFor('anthropic/claude-sonnet-5.5'), 'anthropic/claude-sonnet-5.5')
   assert.equal(catalogIdFor('my-private-model'), null)
+})
+
+test('Gateway prices, effort and speed require an exact model ID from the route’s vendor', () => {
+  for (const [provider, native, seat] of [['deepseek', 'deepseek-v4-pro', 'deepseek'], ['openai', 'gpt-future', 'codex']]) {
+    const id = `${provider}/${native}`
+    const entry = parseGatewayModel({ id, type: 'language', tags: ['tool-use'], owned_by: provider,
+      pricing: { input: '0.000001', output: '0.000002' }, reasoning_options: [{ values: ['high'] }], service_tiers: ['priority'] })
+    assert.ok(entry)
+    const catalog = new Map([[id, entry]])
+    const exact = gatewayEntryFor(catalog, native, provider)
+    assert.deepEqual([exact?.pricing, exact?.reasoning, exact?.speedModes], [{ input: 1, output: 2 }, ['high'], ['fast']])
+    assert.equal(gatewayEntryFor(catalog, id, seat), entry)
+    assert.equal(gatewayEntryFor(catalog, id, 'custom'), entry)
+    assert.equal(gatewayEntryFor(catalog, native, 'custom'), undefined)
+    assert.equal(gatewayEntryFor(catalog, id, 'anthropic'), undefined)
+    for (const variant of [`${native}-20261015`, `${native}-2026-10-15`, native.toUpperCase(), `proxy/${id}`]) {
+      assert.equal(gatewayEntryFor(catalog, variant, provider), undefined, variant)
+    }
+    catalog.set(id, { ...entry, vendor: 'anthropic' })
+    assert.equal(gatewayEntryFor(catalog, native, provider), undefined)
+    assert.equal(gatewayEntryFor(catalog, id, 'anthropic'), undefined)
+  }
 })
 
 test('a Mikka 额度 menu id carries exactly one catalogue id', () => {
