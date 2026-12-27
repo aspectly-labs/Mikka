@@ -1,3 +1,4 @@
+-- migrate: reviewed-data #4695 Add nullable metering fields and a partial delivery index. Existing payers and usage rows remain unbound and unchanged.
 -- target: MIKKA_DATABASE_URL
 -- Bind a payer only after verifying its customer and non-collecting usage contract.
 ALTER TABLE workspace_billing ADD COLUMN "metronomeCustomerId" uuid UNIQUE,
