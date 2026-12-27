@@ -50,6 +50,21 @@ export type WatchdogDependencies = { runtime(botId: string | null): Runtime; dis
   recoverQuestion?(userId: string, runId: string, now: Date): Promise<{ handled: boolean; launched: boolean }>
 }
 
+async function stopWatchdogRuns(tx: PoolClient, task: FactoryTask, queuedRunId?: string, preservedRunId?: string) {
+  const { rows } = await fenceFactoryRuns(tx, task, preservedRunId)
+  runControlChanged(tx, { runIds: rows.map(run => run.id) })
+  await tx.query(`UPDATE run_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "userId"=$2
+    AND "runId" IN(SELECT "runId" FROM factory_attempts WHERE "taskId"=$1) AND "runId" IS DISTINCT FROM $3::uuid`,
+  [task.id, task.userId, preservedRunId ?? null])
+  // Before allocation there is no worker to acknowledge a stop.
+  if (!queuedRunId || !task.workspaceId) return
+  const { factoryDispatchDatabase } = await import('./transaction')
+  const { stopOwnedRun } = await import('../run-control')
+  const stopped = await stopOwnedRun(factoryDispatchDatabase(tx), task.userId, queuedRunId, false,
+    { taskId: task.id, workspaceId: task.workspaceId })
+  if (stopped) return queuedRunId
+}
+
 /** Bounded sweep called by the existing independent run-recovery cron. The
  * durable attempt receipt serializes overlapping sweeps and limits retries.
  * It only reuses host reconciliation/dispatch; semantic replanning remains
@@ -132,7 +147,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
       } catch { counts.failed++ }
       continue
     }
-    const { factoryAuthorizationCheckpoint, factoryDispatchDatabase, withFactoryTransaction } = await import('./transaction')
+    const { factoryAuthorizationCheckpoint, withFactoryTransaction } = await import('./transaction')
     let wake = false, recovered = false
     let start: (() => Promise<void>) | undefined
     let reconcileRun: string | undefined
@@ -214,17 +229,7 @@ export async function sweepFactoryWatchdog(pool: Pool, dependencies?: WatchdogDe
         } else await runtime.store.apply(task.userId, factoryBinding(task), factoryEventId('watchdog-block', eventId), {
           action: 'finish', status: 'blocked', reason, evidence: [], output,
         }, tx)
-        const { rows: stoppedRuns } = await fenceFactoryRuns(tx, task, preservedRunId)
-        runControlChanged(tx, { runIds: stoppedRuns.map(run => run.id) })
-        // The worker cannot acknowledge a stop before its first allocation.
-        if (queue && !preservedRunId && task.workspaceId) {
-          const { stopOwnedRun } = await import('../run-control')
-          if (await stopOwnedRun(factoryDispatchDatabase(tx), task.userId, state.runId, false, { taskId: task.id, workspaceId: task.workspaceId }))
-            stoppedBeforeStart = state.runId
-        }
-        await tx.query(`UPDATE run_tokens SET "revokedAt"=COALESCE("revokedAt",now()) WHERE "userId"=$2
-          AND "runId" IN(SELECT "runId" FROM factory_attempts WHERE "taskId"=$1) AND "runId" IS DISTINCT FROM $3::uuid`,
-        [task.id, task.userId, preservedRunId ?? null])
+        stoppedBeforeStart = await stopWatchdogRuns(tx, task, queue && !preservedRunId ? state.runId : undefined, preservedRunId)
         if (!recoverable) await tx.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
           VALUES($1,$2,$3,$4,'run_report',$5,$6) ON CONFLICT("dedupeKey") DO NOTHING`, [randomUUID(), task.userId, task.botId, task.issueId,
           `task-watchdog:${task.id}:${task.sourceEventId}`, JSON.stringify({ source: 'task_watchdog', taskId: task.id, requestEpoch: task.sourceEventId, reason, text: reason,
