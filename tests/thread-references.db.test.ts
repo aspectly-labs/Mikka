@@ -38,9 +38,8 @@ test('reference search scopes tasks, conversation roots, and PRs to the active v
     const unbound = await searchThreadReferences(owner, workspace, 'checkout')
     assert.deepEqual(unbound.map(item => [item.kind, item.id]), [['task', issue], ['pr', url]])
     const { seedWorkRun } = await import('./support/workspace-admin-db')
-    const { linkSubagentRun } = await import('../lib/subagent-run-read')
-    const child = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace })
-    await linkSubagentRun(pool, owner, { parentRunId: run, childRunId: child, brief: 'Research' })
+    const child = await seedWorkRun(pool, { userId: owner, agentId: agent, workspaceId: workspace,
+      parentRunId: run, threadRelation: 'subagent', brief: 'Research' })
     const children = (runId?: string) => searchThreadReferences(owner, workspace, '', 'subagent', { runId })
     assert.deepEqual((await children()).map(item => item.id), [child])
     assert.deepEqual(await children(run), [])
