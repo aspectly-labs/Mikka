@@ -57,9 +57,10 @@ export async function handleFactoryPost(
     return reply(403, { error: "originRejected" });
   try {
     requireFactoryWrites();
-    const body: unknown = await request.json().catch(() => { throw new FactoryError("factoryInvalid"); });
-    // The deployment can disable writes while the request body is in flight.
-    requireFactoryWrites();
+    // A deployment pause takes precedence even if the in-flight body was truncated.
+    const body: unknown = await request.json()
+      .catch((cause) => { throw new FactoryError("factoryInvalid", { cause }); })
+      .finally(requireFactoryWrites);
     if ("route" in operation) {
       const { task } = await operation.route(userId, maskRouteText(body));
       return reply(200, { taskId: task.id, stage: task.stage, status: task.status, binding: factoryBinding(task), task });
