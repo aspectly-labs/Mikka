@@ -149,12 +149,12 @@ test('root explicit mentions all receive direct delivery; autonomous followups s
   assert.deepEqual(revokedGenerated,[a],'membership removal still takes effect before direct generation')
 })
 test('failure clears generating status and does not synthesize a response', async () => {
-  const statuses: (string|null)[] = [], outcomes: (string|undefined)[] = []
+  const statuses: (string|null)[] = []
   await assert.rejects(runGroupRounds({ by: 'mention', responders: [a] }, message, {
-    async eligible() { return members }, async status(id,outcome) { statuses.push(id); outcomes.push(outcome) },
+    async eligible() { return members }, async status(id) { statuses.push(id) },
     async generate() { throw new Error('provider failed') }, async publish() { assert.fail('must not publish') },
   }), /provider failed/)
-  assert.deepEqual(statuses, [a,null]); assert.deepEqual(outcomes,[undefined,'failed'])
+  assert.deepEqual(statuses, [a,null])
 })
 
 test('private peer rounds stay bounded and never become another public responder context', async () => {

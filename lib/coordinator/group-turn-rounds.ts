@@ -140,7 +140,7 @@ type GroupRoundsIo = {
   delegate?(reporter: RoutingMember, delegation: GroupDelegation): Promise<GroupReply>
   publish(id: string, reply: GroupReply): Promise<boolean>
   publishPrivate?(senderId: string, recipientId: string, reply: GroupReply): Promise<boolean>
-  status(id: string | null, outcome?: 'succeeded' | 'failed'): Promise<void>
+  status(id: string | null): Promise<void>
 }
 
 async function runPrivateExchange(
@@ -167,15 +167,13 @@ async function runPrivateExchange(
     if (Date.now() > deadline) throw new Error('group_generation_budget_exceeded')
     if (await io.stopped?.()) return true
     await io.status(recipientId)
-    let privateOutcome: 'succeeded' | 'failed' = 'failed'
     try {
       privateReply = await io.generate(recipient, {
         message, earlier: [...privateEarlier],
         members: peers.map(({ id, name, description }) => ({ id, name, description })),
         followUp: followUpInstructions(privateEarlier), privatePeer: sender,
       })
-      privateOutcome = 'succeeded'
-    } finally { await io.status(null, privateOutcome) }
+    } finally { await io.status(null) }
     if (!privateReply.text.trim() || addsNothing(privateReply.text)) break
     recipientId = sender.id; sender = recipient
   }
@@ -217,15 +215,13 @@ export async function runGroupRounds(route: GroupRoute, message: GroupMessage, i
       if (earlier.length && !directTarget && io.contribution && !(await io.contribution(message, agent, earlier)).contribute) continue
       await io.status(id)
       let reply: GroupReply
-      let outcome: 'succeeded' | 'failed' = 'failed'
       try {
         reply = await io.generate(agent, {
           message, earlier: [...earlier], members: current,
           followUp: route.action === 'clarify' ? 'Ask only for the essential missing information. Never ask for permission. Do not claim execution has started.' : followUpInstructions(earlier),
           ask: route.by === 'lead' ? route.ask : undefined,
         })
-        outcome = 'succeeded'
-      } finally { await io.status(null, outcome) }
+      } finally { await io.status(null) }
       const known = new Set(current.map(a => a.id))
       if (reply.mentions.some(mention => !known.has(mention))) throw new UnknownMentionError(reply.mentions.filter(mention => !known.has(mention)))
       if (!reply.text.trim() || addsNothing(reply.text)) continue

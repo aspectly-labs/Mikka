@@ -113,3 +113,18 @@ test('401/403 revocation marks unavailable and triggers refresh([]) without open
   assert.deepEqual(calls, [['prepare', workspace], ['prepare', workspace]])
   assert.equal(listeners.size, 0)
 })
+
+test('transient prepare failure enters offline and retries with backoff', { skip: needsOfficialUi }, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { calls, start, status, refresh, listeners } = await fixture(t, async () => { throw new Error('desktop_request_failed') })
+  const stop = start(workspace)
+  await setImmediate()
+  assert.deepEqual(status, ['connecting', 'offline'])
+  assert.equal(refresh.mock.callCount(), 0)
+  t.mock.timers.tick(1_000)
+  await setImmediate()
+  stop()
+  assert.deepEqual(calls, [['prepare', workspace], ['prepare', workspace]])
+  assert.deepEqual(status, ['connecting', 'offline', 'connecting', 'offline'])
+  assert.equal(listeners.size, 0)
+})

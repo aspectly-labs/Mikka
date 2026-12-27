@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import type { BundledLiveEvent } from '@mikka/protocol/bridge'
+import type { BundledLiveEvent, LivePrepareResult } from '@mikka/protocol/bridge'
 import type { BundledAuth } from './bundled-auth'
 
 type Ticket = { url: string; protocol: string; expiresAt: number }
@@ -12,18 +12,19 @@ export class BundledLive {
   private generation = 0
   private readonly ownerGeneration = new Map<number, number>()
   constructor(private readonly auth: Pick<BundledAuth, 'request' | 'session'>, private readonly emit: (owner: number, event: BundledLiveEvent) => void) {}
-  async prepare(owner: number, workspace: unknown): Promise<{ id: string; expiresAt: number } | { status: 401 | 403 } | null> {
+  async prepare(owner: number, workspace: unknown): Promise<LivePrepareResult | null> {
     if (typeof workspace !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(workspace)) throw new Error('Invalid live workspace')
     if (!this.auth.session()) return null
     const generation = this.generation
     const ownerGeneration = this.ownerGeneration.get(owner) ?? 0
+    const stale = () => generation !== this.generation || ownerGeneration !== (this.ownerGeneration.get(owner) ?? 0)
     if ([...this.channels.values()].filter(channel => channel.owner === owner).length >= 4) throw new Error('Too many live channels')
-    const response = await this.auth.request(`/api/live/ticket?workspace=${encodeURIComponent(workspace)}`, { signal: AbortSignal.timeout(15_000) }).catch(() => null)
-    if (!response) return null
+    const response = await this.auth.request(`/api/live/ticket?workspace=${encodeURIComponent(workspace)}`, { signal: AbortSignal.timeout(15_000) })
+    if (stale()) return null
     if (response.status === 401 || response.status === 403) return { status: response.status }
-    if (!response.ok) return null
+    if (!response.ok) throw new Error(`Live ticket request failed (${response.status})`)
     const ticket = await response.json() as Partial<Ticket>
-    if (generation !== this.generation || ownerGeneration !== (this.ownerGeneration.get(owner) ?? 0)) return null
+    if (stale()) return null
     if (typeof ticket.url !== 'string' || typeof ticket.protocol !== 'string' || typeof ticket.expiresAt !== 'number') return null
     const target = new URL(ticket.url)
     if (target.username || target.password || target.hash || target.search || !/^(?:\/mikka)?\/v1\/live\/[a-f0-9]{64}\/socket$/.test(target.pathname) || (target.protocol !== 'wss:' && !(target.protocol === 'ws:' && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))) || ticket.protocol.length > 4096 || ticket.expiresAt <= Date.now() || ticket.expiresAt > Date.now() + 15 * 60_000) throw new Error('Invalid live ticket')
