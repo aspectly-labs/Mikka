@@ -10,7 +10,7 @@ export const QUOTE_SPACE = ' \\t\\n\\r\\f\\v'
 const EDGE_SPACE = /^[ \t\n\r\f\v]+|[ \t\n\r\f\v]+$/g
 
 /** A call's words trimmed of edge whitespace, whole; nothing when empty or not text. */
-export function quoteText(text: unknown): string | undefined {
+function quoteText(text: unknown): string | undefined {
   return typeof text === 'string' ? text.replace(EDGE_SPACE, '') || undefined : undefined
 }
 
