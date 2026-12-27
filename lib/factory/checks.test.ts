@@ -1,8 +1,9 @@
-import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database';
+import { bindFixtureWorkspaceDatabase, withFixtureAppDatabase } from '../../tests/helpers/workspace-database';
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit';
 import { builtinGateway } from '../builtin-gateway/runtime';
 import { claimFixtureFactoryCheck, createLegacyFactoryStore as createFactoryStore } from '../../tests/helpers/factory-legacy';
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence';
+import { codexWithModel } from '../../tests/support/allowed-model';
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { reconcileFactoryCheck } from "./reconcile-check";
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
@@ -13,9 +14,9 @@ import { join } from "node:path";
 import test from "node:test";
 import { Pool } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
-import { FactoryError, type FactoryBinding } from "./contract";
+import { FactoryError, factoryBinding as binding } from "./contract";
 import { type FactoryTask } from "./store";
-import { createFactoryDispatch } from "./dispatch";
+import { createFactoryDispatch as rawDispatch } from "./dispatch";
 import { observeFactoryCheckDispatch } from "./check-dispatch";
 import { createFactoryCheckRecovery } from "./check-recovery";
 import { createFactoryReconciler } from "./reconcile";
@@ -24,8 +25,8 @@ import {
   factoryCheckAssignment,
   factoryCheckGates,
 } from "./checks";
-import { factoryDispatchDatabase } from "./transaction";
-import { insertRunOnce } from "../run-dispatch";
+import { seedFactoryDevice, resourceBoundDispatchConstructor } from '../../tests/helpers/factory-resource-boundary';
+import { overrideDeploymentSwitch } from '../deployment-switches';
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const local = process.env.FACTORY_TEST_DATABASE_URL;
@@ -38,13 +39,6 @@ if (local) {
   assert.equal(url.pathname, "/factory193");
   assert.equal(url.port, "55493");
 }
-const binding = (t: FactoryTask): FactoryBinding => ({
-  taskId: t.id,
-  issueId: t.issueId,
-  attemptId: t.attemptId,
-  revision: t.revision,
-  candidateId: t.candidateId,
-});
 const rejects = (fn: () => Promise<unknown>, code: string) =>
   assert.rejects(
     fn,
@@ -58,6 +52,9 @@ test(
     const previousWake = coordinatorWakeTransport.wake;
     coordinatorWakeTransport.wake = async () => undefined;
     t.after(() => { coordinatorWakeTransport.wake = previousWake; });
+    overrideDeploymentSwitch('byos', true);
+    t.after(() => overrideDeploymentSwitch('byos', undefined));
+    const createFactoryDispatch = resourceBoundDispatchConstructor(rawDispatch);
     const fixtureURL = await isolatedPostgresURL(dbURL!);
     const schema = `factory_193_${randomUUID().replaceAll("-", "")}`;
     const admin = new Pool({ connectionString: fixtureURL, max: 1 });
@@ -68,43 +65,26 @@ test(
       options: `-c search_path=${schema}`,
     });
     const closeWorkspace = await bindFixtureWorkspaceDatabase(pool);
-    try {
+    const { queueFactoryRun } = await import("../agent-runs");
+    await withFixtureAppDatabase(pool, async () => {
       const dir = new URL("../../drizzle/", import.meta.url);
       for (const file of orderMigrations(
         (await readdir(dir)).filter((n) => n.endsWith(".sql")),
       ))
         await pool.query(await readFile(new URL(file, dir), "utf8"));
-      const issueId = randomUUID(),
-        agentId = randomUUID(),
-        deviceId = randomUUID(),
-        repoId = randomUUID();
+      await pool.query(`INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt")
+        VALUES ('owner','Fixture owner','checks@example.invalid',true,now(),now())`);
+      const workspaceId = await seedFixtureWorkspace(pool, 'owner');
+      const { agentId, deviceId, repoId } = await seedFactoryDevice(pool, 'owner', workspaceId);
+      const issueId = randomUUID();
       await pool.query(
         `INSERT INTO issues (id,"userId",title,content,status,priority,"workspaceId","ownershipState") VALUES ($1,'owner','Independent check fixture','{}','todo','normal',$2,'bound')`,
-        [issueId, await seedFixtureWorkspace(pool, 'owner')],
-      );
-      await pool.query(
-        `INSERT INTO devices (id,"ownerId",name,"lastSeenAt","sessionOpenedAt",harnesses) VALUES ($1,'owner','Isolated PG fixture',now(),now(),'[{"harness":"codex","installed":true,"version":"fixture"}]')`,
-        [deviceId],
-      );
-      await pool.query(
-        `INSERT INTO agents (id,"userId",name,harness,"deviceId") VALUES ($1,'owner','Fixture Codex','codex',$2)`,
-        [agentId, deviceId],
-      );
-      await pool.query(
-        `INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl","verifyCommand") VALUES ($1,$2,'owner','/fixture/repo','https://example.invalid/factory.git','node acceptance.mjs')`,
-        [repoId, deviceId],
+        [issueId, workspaceId],
       );
       const authorize = async (user: string, issue: string) =>
         user === "owner" && issue === issueId;
       const store = createFactoryStore(pool, authorize, factoryCheckGates);
-      const dispatcher = observeFactoryCheckDispatch(store, createFactoryDispatch(pool, store, (tx, user, input, botId, context) =>
-        insertRunOnce(factoryDispatchDatabase(tx), user, { ...input, requestKey: `factory:${context.attemptId}` }, {
-          deviceId,
-          baseBranch: "main",
-          botId,
-          prompt: "Fixture issue with explicit criterion",
-        }),
-      ));
+      const dispatcher = observeFactoryCheckDispatch(store, createFactoryDispatch(pool, store, queueFactoryRun));
       const reconcile = createFactoryReconciler(pool, store, undefined, { review: reconcileFactoryCheck, verify: reconcileFactoryCheck });
       let syntheticChoice: "repair_code" | "retry_check" = "repair_code";
       let syntheticModelCalls = 0;
@@ -577,22 +557,28 @@ test(
       await complete(harnessImpl.runId, sha1);
       await reconcile("owner");
       const noHarnessState = await store.read("owner", noHarness.task.id);
-      await pool.query(`UPDATE devices SET harnesses='[]' WHERE id=$1`, [
-        deviceId,
-      ]);
+      const removeHarness = "UPDATE devices SET harnesses='[]' WHERE id=$1";
+      await pool.query(removeHarness, [deviceId]);
+      await assert.rejects(() => dispatch(noHarnessState.task), { name: "ActionFailureError", code: "runModelMissing" });
+      await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [deviceId, JSON.stringify(codexWithModel)]);
+
+      // Lose the harness after admission so the independent check must reject and roll back the queue write.
+      const losingHarness = observeFactoryCheckDispatch(store, createFactoryDispatch(pool, store, async (...args) => {
+        const queued = await queueFactoryRun(...args);
+        await args[0].query(removeHarness, [deviceId]);
+        return queued;
+      }));
       await rejects(
-        () => dispatch(noHarnessState.task),
+        () => losingHarness("owner", { binding: binding(noHarnessState.task), agentId, deviceRepoId: repoId }),
         "factoryCheckHarnessUnavailable",
       );
+      assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "dispatchKey"=$1',
+        [`factory:${noHarnessState.task.attemptId}`])).rowCount, 0);
       const noHarnessBlocked = await store.read("owner", noHarness.task.id);
       assert.equal(noHarnessBlocked.task.status, "blocked");
       assert.match(
         noHarnessBlocked.task.reason,
         /factoryCheckHarnessUnavailable/,
-      );
-      await pool.query(
-        `UPDATE devices SET harnesses='[{"harness":"codex","installed":true,"version":"fixture"}]' WHERE id=$1`,
-        [deviceId],
       );
 
       const missing = await route(),
@@ -649,12 +635,12 @@ test(
           ),
         );
       }
-    } finally {
+    }).finally(async () => {
       await builtinGateway()?.stop();
       await closeWorkspace();
       await pool.end();
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
       await admin.end();
-    }
+    });
   },
 );

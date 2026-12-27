@@ -167,3 +167,14 @@ test('rejected factorySourceAllowed or mismatched DB row fails closed with null'
     assert.equal(result, null)
   }
 })
+
+test('side threads never inherit primary factoryTaskId and fork threads scope strictly to their own attempts', async () => {
+  const row = [{ id: TASK_ID, issueId: ISSUE_ID, userId: 'owner', workspaceId: WORKSPACE_ID, sourceAllowed: true }]
+  const base = { viewerId: 'owner', ownerId: 'owner', issueId: ISSUE_ID, workspaceId: WORKSPACE_ID, issue: boundIssue }
+  const { database: noopDb, calls: noopCalls } = makeDb(row), forkRuns = ['51000000-0000-4000-8000-000000000098']
+  assert.deepEqual([await readThreadFactoryTaskId(noopDb, { ...base, threadRelation: 'side', chainRunIds: [TASK_ID] }), await readThreadFactoryTaskId(noopDb, { ...base, threadRelation: 'fork', chainRunIds: [] }), noopCalls.length], [null, null, 0])
+  const { database: forkDb, calls: forkCalls } = makeDb(row)
+  assert.equal(await readThreadFactoryTaskId(forkDb, { ...base, threadRelation: 'fork', chainRunIds: forkRuns }), TASK_ID)
+  assert.deepEqual(forkCalls[0]?.params, [ISSUE_ID, 'owner', WORKSPACE_ID, forkRuns])
+  assert.match(forkCalls[0]?.sql ?? '', /EXISTS \(SELECT 1 FROM factory_attempts a WHERE a\."taskId"=t\.id AND a\."runId"=ANY\(\$4::uuid\[\]\)\)/)
+})
