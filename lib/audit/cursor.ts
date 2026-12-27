@@ -4,7 +4,6 @@ import { z } from 'zod'
 import { AUDIT_CATEGORIES } from './categories'
 
 const AUDIT_FILTERS = ['all', 'security'] as const
-export type AuditFilter = (typeof AUDIT_FILTERS)[number]
 export const AUDIT_PAGE_DEFAULT = 50
 export const AUDIT_PAGE_MAX = 100
 /** N6 shows the last 90 days. */
