@@ -6,7 +6,7 @@ import { agentRuns } from '../db/schema'
 import { pristineNativeThreadPlaceholderSql, reconcileUntilSql } from '../computer/queued-thread-placeholder'
 
 export const factoryProgressAtSql = `GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
-  (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type'='tool_output'))`
+  (SELECT max(ch."createdAt") FROM run_chunks ch WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')))`
 
 export function factoryProgressDeadline(stage: string, progressAt: Date) {
   return progressAt.getTime() + (stage === 'execute' ? 45 : 20) * 60_000
