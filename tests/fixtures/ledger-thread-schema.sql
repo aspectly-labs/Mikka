@@ -7,3 +7,7 @@ CREATE TABLE agent_runs (
   kind text NOT NULL DEFAULT 'implement', "createdAt" timestamptz NOT NULL DEFAULT now(), status text NOT NULL, thread_id uuid REFERENCES threads(id) ON DELETE SET NULL,
   "retryOf" uuid, "continuesRunId" uuid, "questionContinuation" jsonb
 );
+CREATE TABLE workspace_billing (
+  "workspaceId" uuid PRIMARY KEY, "billingModel" text, "billingExpiresAt" timestamptz,
+  "overageEnabled" boolean, "overageMonthlyCapPoints" integer
+);
