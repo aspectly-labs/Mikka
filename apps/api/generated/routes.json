@@ -1431,7 +1431,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "590982400a08560159e9e2e096cf1f81112a545dbca917ccdf3114f7b683d0db"
+      "sourceHash": "3bf95b9d5785b7c786f6441c821c03241500da31446808ab153ad0ffb1b9b0e9"
     },
     {
       "path": "/mikka/api/integrations/composio/catalog",

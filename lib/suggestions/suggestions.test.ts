@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHmac } from 'node:crypto'
 import { actionLocale, actionTitlePrompt, clampTitle, displayTitle, parseActionTitles } from './action-title'
-import { briefingCandidates, briefingContent, briefingHighlightInput, briefingHighlightQuestions, dueBriefingZones, readBriefingHighlights, localClock, safeTimeZone } from './briefing'
+import { briefingContent, briefingSchedule, localClock, safeTimeZone } from './briefing'
 import { verifyGitHubSignature } from './github-webhook'
 import { composioNotification, githubCandidateIds, githubNotification, gmailNotification, notionNotification, notionSearchNotification, slackNotification } from './notification'
 import { readableText } from './card'
@@ -112,28 +112,28 @@ test('notices about one thread share a matter', () => {
   assert.equal(comment.matterKey, 'github:a/b#9')
 })
 
-test('the briefing counts by source and names what the Decisions API picks, not the highest levels', () => {
+test('the briefing counts by source and names what the Decisions API picks, not the highest levels', async () => {
   const at = (minutes: number) => new Date(Date.UTC(2026, 9, 23, 8, minutes))
   const items = [
-    { id: 'a', source: 'gmail' as const, action: 'reply' as const, required: false, level: 'high' as const, probability: null, occurredAt: at(1), title: 'Invoice overdue' },
-    { id: 'b', source: 'github' as const, action: 'review' as const, required: true, level: 'normal' as const, probability: null, occurredAt: at(0), title: 'Add briefing' },
-    { id: 'c', source: 'gmail' as const, action: 'reply' as const, required: false, level: 'critical' as const, probability: null, occurredAt: at(5), title: 'Domain expires' },
-    { id: 'd', source: 'slack' as const, action: 'reply' as const, required: false, level: null, probability: 0.9, occurredAt: at(2), title: 'Lunch?' },
+    { id: 'a', source: 'gmail' as const, action: 'reply' as const, required: false, level: 'high' as const, actionTitle: null, occurredAt: at(1), title: 'Invoice overdue' },
+    { id: 'b', source: 'github' as const, action: 'review' as const, required: true, level: 'normal' as const, actionTitle: null, occurredAt: at(0), title: 'Add briefing' },
+    { id: 'c', source: 'gmail' as const, action: 'reply' as const, required: false, level: 'critical' as const, actionTitle: null, occurredAt: at(5), title: 'Domain expires' },
+    { id: 'd', source: 'slack' as const, action: 'reply' as const, required: false, level: null, actionTitle: null, occurredAt: at(2), title: 'Lunch?' },
   ]
-  const candidates = briefingCandidates(items)
-  assert.deepEqual(candidates.map(item => item.id), ['c', 'd', 'a', 'b'])
-  assert.match(briefingHighlightInput(candidates), /item0: gmail · reply · level critical · "Domain expires"/)
-  assert.equal(briefingHighlightQuestions(candidates).length, 4)
   const p = (name: string, probability: number) => [name, { type: 'predicate' as const, name, probability }] as const
-  // The model names a normal review over the critical mail; surest first, at most three.
-  const answers = new Map([p('item0', 0.6), p('item1', 0.1), p('item2', 0.7), p('item3', 0.95)])
-  const highlights = readBriefingHighlights(answers, candidates)
-  assert.deepEqual(highlights, ['b', 'a', 'c'])
-  assert.deepEqual(readBriefingHighlights(null, candidates), [])
-  const content = briefingContent(items, highlights)
-  assert.deepEqual(content.highlights, ['b', 'a', 'c'])
-  assert.deepEqual(content.counts, { gmail: 2, github: 1, slack: 1 })
-  assert.equal(content.total, 4)
+  const content = await briefingContent(items, async (input, questions) => {
+    assert.match(input, /item0: gmail · reply · level critical · "Domain expires"/)
+    assert.equal(questions.length, 4)
+    return new Map([p('item0', 0.6), p('item1', 0.1), p('item2', 0.7), p('item3', 0.95)])
+  })
+  assert.deepEqual(content, { highlights: ['b', 'a', 'c'], counts: { gmail: 2, github: 1, slack: 1 }, total: 4 })
+  const older = Array.from({ length: 40 }, (_, index) => ({ ...items[0], occurredAt: at(-index - 1) }))
+  const countsOnly = await briefingContent([...older, ...items], async (input, questions) => {
+    assert.equal(questions.length, 40)
+    assert.match(input, /^item0: gmail · reply · level critical · "Domain expires"/)
+    return null
+  })
+  assert.deepEqual(countsOnly, { highlights: [], counts: { gmail: 42, github: 1, slack: 1 }, total: 44 })
 })
 
 test('local dates follow the person\'s time zone', () => {
@@ -203,21 +203,21 @@ test('08:00 local is found across offsets and DST changes', () => {
     ['Asia/Kolkata', '2026-10-27T02:30:00.000Z'],
     ['not/a zone', '2026-10-27T08:00:00.000Z'],
   ]) {
-    assert.deepEqual(dueBriefingZones([zone], new Date(Date.parse(due) - 1)), [])
-    assert.equal(dueBriefingZones([zone], new Date(due))[0].dueAt.toISOString(), due)
+    assert.equal(briefingSchedule('daily', zone, new Date(Date.parse(due) - 1)), null)
+    const schedule = briefingSchedule('daily', zone, new Date(due))
+    assert.ok(schedule?.kind === 'daily')
+    assert.equal(schedule.dueAt.toISOString(), due)
   }
   assert.deepEqual(localClock('Asia/Shanghai', new Date('2026-10-26T23:59:00Z')), { date: '2026-10-27', hour: 7 })
   assert.deepEqual(localClock('UTC', new Date('2026-10-27T00:30:00Z')), { date: '2026-10-27', hour: 0 })
 })
 
-test('a time zone is due from 08:00 until its local midnight', () => {
-  const zones = ['Asia/Shanghai', 'Europe/Berlin', 'America/New_York']
-  // 00:10 UTC: 08:10 in Shanghai, 01:10 in Berlin, 20:10 the day before in New York.
-  const due = dueBriefingZones(zones, new Date('2026-10-27T00:10:00Z'))
-  assert.deepEqual(due.map(zone => [zone.timeZone, zone.localDate]), [['Asia/Shanghai', '2026-10-27'], ['America/New_York', '2026-10-26']])
-  assert.equal(due[0].dueAt.toISOString(), '2026-10-27T00:00:00.000Z')
-  // 07:59 in Shanghai is not due yet.
-  assert.deepEqual(dueBriefingZones(['Asia/Shanghai'], new Date('2026-10-26T23:59:00Z')), [])
+test('a first briefing uses the local day even before the daily cutoff', () => {
+  const now = new Date('2026-10-27T00:10:00Z')
+  assert.equal(briefingSchedule('daily', 'Europe/Berlin', now), null)
+  assert.equal(briefingSchedule('first', 'Europe/Berlin', now)?.localDate, '2026-10-27')
+  assert.equal(briefingSchedule('daily', 'America/New_York', now)?.localDate, '2026-10-26')
+  assert.equal(briefingSchedule('daily', 'Asia/Shanghai', now)?.dueAt?.toISOString(), '2026-10-27T00:00:00.000Z')
 })
 
 test('search results keep the external id their trigger event has', () => {

@@ -437,7 +437,7 @@ dbTest('historical source opt-outs stay private, per recipient and read-only thr
 
 dbTest('每日建议 off: the briefings cron, explicit refresh and the first briefing skip the person', async t => {
   as(people.dana)
-  const { preferences, suggestionsStore: { todaysBriefing, writeDueBriefings, writeFirstBriefing }, db, schema, drizzle: { and, eq } } = m
+  const { preferences, suggestionsStore: { todaysBriefing, writeDueBriefings }, db, schema, drizzle: { and, eq } } = m
   await preferences.setTimeZone('UTC')
   const now = new Date()
   now.setUTCHours(9, 0, 0, 0)
@@ -451,7 +451,7 @@ dbTest('每日建议 off: the briefings cron, explicit refresh and the first bri
   assert.equal((await todays()).length, 0, 'refresh skips them')
   await writeDueBriefings({ now })
   assert.equal((await todays()).length, 0, 'the cron skips them')
-  await writeFirstBriefing(people.dana, 'UTC')
+  await todaysBriefing(people.dana, 'UTC', 'first')
   assert.equal((await todays()).length, 0, 'connecting an app skips them')
 
   await preferences.updatePreferences({ dailySuggestions: true })

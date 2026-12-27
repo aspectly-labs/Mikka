@@ -15,7 +15,8 @@ const fixtureSchema = `suggestion_artifact_${randomUUID().replaceAll('-', '')}`
 let scope: ReturnType<typeof import('../lib/db/request-scope').createRequestDatabaseScope>
 const check = (name: string, run: () => Promise<void>) => test(name, () => scope.run(run))
 let owner = 'owner'
-const callbacks: Array<() => unknown> = []
+const jobs: string[] = []
+const wakes = () => jobs.filter(label => label === 'after:coordinator-wake').length
 let action: typeof import('../app/actions/coordinator').sendSuggestion
 let db: typeof import('../lib/db').db
 let pool: Pool
@@ -32,7 +33,11 @@ before(async () => {
   mock.module('@/lib/auth', { namedExports: { auth: { api: { getSession: async () => ({ user: { id: owner, name: 'Suggestion fixture', email: `${owner}@example.invalid` }, session: { id: 'suggestion-fixture-session' } }) } } } })
   mock.module('@/lib/intl/i18n-server', { namedExports: { getLocale: async () => 'en', getTranslations: async () => Object.assign((key: string) => key, { has: () => true }) } })
   mock.module('@/lib/coordinator/wake', { namedExports: { coordinatorEnabled: () => true, wakeCoordinator: () => { throw Error('must not invoke provider') } } })
-  mock.module('@/lib/server-runtime/server', { namedExports: { after: (fn: () => unknown) => callbacks.push(fn) } })
+  // An enabled live gateway schedules an inbox update alongside the Coordinator wake.
+  const background = await import('../lib/background')
+  mock.module('@/lib/background', { namedExports: { ...background,
+    afterJob: ((label, work, options) => background.afterJob(label, work, { ...options, schedule: () => jobs.push(label) })) satisfies typeof background.afterJob,
+  } })
   mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined }) } })
   ;({ db, pool } = await import('../lib/db'))
   for (const id of ['owner', 'foreign']) workspaces.set(id, await seedFixtureWorkspace(pool, id))
@@ -77,14 +82,14 @@ check('a concurrent dismiss wins before send: no event or wake', async () => {
   } finally { release() }
   await first
   assert.deepEqual(await second, { error: 'suggestionNotFound', params: undefined })
-  assert.equal((await db.select().from(coordinatorEvents)).length, 0); assert.equal(callbacks.length, 0)
+  assert.equal((await db.select().from(coordinatorEvents)).length, 0); assert.equal(jobs.length, 0)
 })
 
 check('failed insert rolls claim back; a successful send has an idempotent receipt', async () => {
   await seed(other, 'fail-fixture')
   await assert.rejects(action(other))
   assert.equal((await db.select().from(suggestions).where(eq(suggestions.id, other)))[0].dismissedAt, null)
-  assert.equal(callbacks.length, 0)
+  assert.equal(jobs.length, 0)
   await seed(retry)
   owner = 'foreign'; assert.deepEqual(await action(retry), { error: 'suggestionNotFound', params: undefined }); owner = 'owner'
   assert.deepEqual(await action(retry), { queued: true })
@@ -92,15 +97,15 @@ check('failed insert rolls claim back; a successful send has an idempotent recei
   await db.execute(sql`update coordinator_events set payload=payload-'submissionId' where payload ? 'submissionId'`)
   assert.deepEqual(await action(retry), { queued: true }, 'an existing pre-echo receipt still recovers the same send')
   assert.equal((await db.select().from(coordinatorEvents)).length, 1)
-  assert.equal(callbacks.length, 3)
+  assert.equal(wakes(), 3)
 })
 
 check('two concurrent sends commit one event and both receive a receipt', async () => {
-  await seed(concurrent); callbacks.length = 0
+  await seed(concurrent); jobs.length = 0
   const results = await Promise.all([action(concurrent), action(concurrent)])
   assert.deepEqual(results, [{ queued: true }, { queued: true }])
   assert.equal((await db.select().from(coordinatorEvents)).length, 2)
-  assert.equal(callbacks.length, 2)
+  assert.equal(wakes(), 2)
 })
 
 check('Artifact actions return only owned rows, latest author, run filter and real timestamps', async () => {
