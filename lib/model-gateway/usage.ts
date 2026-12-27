@@ -84,8 +84,13 @@ export function readGatewayReceipt(protocol: GatewayProtocol, body: string) {
   return { messageId, cost, usage }
 }
 
-/** Anthropic bills a 5-minute cache write at 1.25 times the input price. */
-const CACHE_WRITE_FACTOR = 1.25
+// Prices are USD per million tokens, i.e. micro-USD per token. Keep their
+// decimal coefficients intact: Math.ceil(75_000 * 0.00004) would charge 4, not 3.
+function charge(rate: number, quarterTokens: number) {
+  const [mantissa, exponent] = rate.toExponential().split('e')
+  const digits = mantissa.replace('.', '')
+  return { amount: BigInt(digits) * BigInt(quarterTokens), places: digits.length - 1 - Number(exponent) }
+}
 
 /**
  * The request's cost in micro-USD at the model's list price, with no markup
@@ -98,7 +103,14 @@ export function gatewayCostMicroUsd(model: Pick<CatalogModel, 'pricing'> | undef
   const read = Math.min(usage.cacheReadTokens, usage.inputTokens)
   const write = Math.min(usage.cacheWriteTokens, usage.inputTokens - read)
   const plain = usage.inputTokens - read - write
-  // Pricing is USD per million tokens, so one token costs `price` micro-USD.
-  const micro = plain * price.input + read * (price.cacheRead ?? price.input) + write * price.input * CACHE_WRITE_FACTOR + usage.outputTokens * price.output
-  return Math.ceil(micro)
+  // Four quarters per token, five for a 1.25× Anthropic cache write.
+  const charges = [
+    charge(price.input, plain * 4 + write * 5),
+    charge(price.cacheRead ?? price.input, read * 4),
+    charge(price.output, usage.outputTokens * 4),
+  ]
+  const places = Math.max(0, ...charges.map(term => term.places))
+  const total = charges.reduce((sum, term) => sum + term.amount * 10n ** BigInt(places - term.places), 0n)
+  const unit = 4n * 10n ** BigInt(places)
+  return Number((total + unit - 1n) / unit)
 }

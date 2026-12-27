@@ -43,6 +43,7 @@ test('Gateway prices round only when the full receipt settles', () => {
   })!
   const usage = { inputTokens: 1_000_000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 }
   assert.equal(gatewayCostMicroUsd(model('0.000000123456'), usage), 123456)
+  assert.equal(gatewayCostMicroUsd(model('4e-11'), { ...usage, inputTokens: 75_000 }), 3)
   assert.equal(gatewayCostMicroUsd(model('0'), { ...usage, cacheReadTokens: 1 }), 1)
   assert.equal(gatewayCostMicroUsd(model('0'), usage), 0)
   assert.equal(gatewayCostMicroUsd(model('  '), usage), null)
