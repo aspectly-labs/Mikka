@@ -23,7 +23,6 @@ async function result<T>(operation: () => Promise<T>) {
   catch (error) {
     if (error instanceof ActionFailureError) return { ok: false as const, code: error.code, error: t(`Errors.${error.code}`) }
     if (error instanceof WorkspaceError) return { ok: false as const, error: error.message }
-    if (error instanceof z.ZodError) return { ok: false as const, error: t('Errors.issueMetadataInvalid') }
     throw error
   }
 }
