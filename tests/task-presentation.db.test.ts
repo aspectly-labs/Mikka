@@ -328,10 +328,8 @@ test('Task presentation batches keep current tenant authority and one Factory pr
       assert.equal((await batch([legacy])).items[legacy].pullRequests, undefined)
     })
 
-    await t.test('Task Activity identifies only present authorized Bot stage comments and preserves cross-thread matches as ordinary discussion', async () => {
+    await t.test('Task presentation exposes only the reader’s own Factory identity and keeps stage discussion private', async () => {
       const { loadIssueDocument, encodedIssueDocument, upsertThreadMessage } = await import('../lib/task-comments/issue-document')
-      const { readTaskWork } = await import('../lib/task-work-read')
-      const { requireUser } = await import('../lib/issue-access')
       const task = await makeTask(shared), foreign = await makeTask(other)
       const a = await makeFactory(task), b = await makeFactory(foreign, { workspaceId: other })
       const stageId = randomUUID(), humanId = randomUUID()
@@ -350,16 +348,20 @@ test('Task presentation batches keep current tenant authority and one Factory pr
         await application.query('INSERT INTO issue_documents("issueId","userId",state) VALUES($1,$2,$3)', [task, owner, encodedIssueDocument(doc)])
       } finally { doc.destroy() }
       for (const reader of [owner, peer]) {
-        const presentation = await as(reader, shared, async () => (await readTaskWork(await requireUser(), shared, task)).presentation)
-        assert.deepEqual(presentation?.factoryStageComments, [{ threadId: a.id, messageId: stageId }])
-        const denied = await as(reader, shared, async () => readTaskWork(await requireUser(), shared, foreign))
-        assert.equal(denied.presentation, null)
+        const { items } = await as(reader, shared, () => getTaskPresentations({
+          workspaceId: shared, issueIds: [task, foreign], includeFactoryIdentity: true,
+        }))
+        assert.ok(items[task])
+        assert.equal(items[task].factoryTaskId, reader === owner ? a.id : undefined)
+        assert.equal(items[foreign], undefined)
+        assert.equal(Object.hasOwn(items[task], 'factoryStageComments'), false)
+        const serialized = JSON.stringify(items)
+        for (const privateId of [stageId, humanId, b.id]) assert.ok(!serialized.includes(privateId))
       }
-      assert.equal((await batch([task])).items[task].factoryStageComments, undefined)
       const { taskPresentationsInput } = await import('../lib/task-presentation-input')
       assert.equal(taskPresentationsInput.safeParse({
         workspaceId: shared, issueIds: [task], includeFactoryStageComments: true,
-      }).success, false, 'source identity lookup is internal to Task detail')
+      }).success, false, 'discussion identities cannot be requested on a task presentation')
     })
 
     await t.test('the action returns current-tenant business status without another actor private Run or Factory', async () => {

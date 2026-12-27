@@ -185,11 +185,11 @@ export async function readAgents(userId: string): Promise<AgentView[]> {
 
 /** Who currently collaborates on the issue (R-26): they see that its threads exist. */
 export async function issueThreadAccess(issueId: string) {
-  const { issue, user, teamId } = await requireIssueAccessWithoutBody(issueId)
+  const { issue, user } = await requireIssueAccessWithoutBody(issueId)
   if (!issue.workspaceId) throw new ActionFailureError('issueNotFound')
   const members = await workspaceDb.select({ id: workspaceMembers.userId }).from(workspaceMembers)
     .where(and(eq(workspaceMembers.workspaceId, issue.workspaceId), eq(workspaceMembers.status, 'active')))
-  return { issue, user, teamId, memberIds: new Set(members.map(member => member.id)) }
+  return { issue, user, memberIds: new Set(members.map(member => member.id)) }
 }
 
 export const threadColumns = {

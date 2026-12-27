@@ -245,11 +245,19 @@ test('the server rejects retired methods, other module exports and inherited pro
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
     'bots.setBotEffort', 'bots.setBotAccess', 'bots.followBot',
     'bots.transferBot', 'bots.saveBotInstructions',
-    'desktop.desktopConfig', 'account.constructor', 'toString',
+    'agents.pollTaskDetail', 'desktop.desktopConfig', 'account.constructor', 'toString',
   ]) {
     const response = await handle(request(name))
     assert.equal(response.status, 404, name)
     assert.equal(response.headers.get('x-mikka-action-not-found'), '1', name)
+  }
+})
+
+test('issue thread lists accept only a task ID and refuse the retired work and activity arguments', () => {
+  const schema = desktopActionSchemas['agents.pollIssueThreads']
+  assert.deepEqual(schema.parse([owner]), [owner])
+  for (const args of [[], ['invalid'], [owner, true], [owner, false], [owner, true, { version: 'a'.repeat(32) }]]) {
+    assert.equal(schema.safeParse(args).success, false)
   }
 })
 

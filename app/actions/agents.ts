@@ -8,7 +8,6 @@ import { THREAD_PULL_PAGE_SIZE } from '@/lib/thread-pull-limits'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
 import { requestRunStop } from '@/lib/agent-runs'
-import { cacheReadAction } from '@/lib/cache-read-action'
 import { db, pool } from '@/lib/db'
 import { readHumanControlTarget } from '@/lib/tenant-data/thread-bindings'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
@@ -88,8 +87,8 @@ async function readOwnerChainRunIds(issueId: string | null, runId: string) {
 }
 
 async function readIssueThreads(issueId: string) {
-  const { issue, user, teamId, memberIds } = await issueThreadAccess(issueId)
-  const result = (threads: IssueThread[]) => ({ threads, issue, user, teamId })
+  const { issue, user, memberIds } = await issueThreadAccess(issueId)
+  const result = (threads: IssueThread[]) => ({ threads, issue, user })
   if (!memberIds.has(user.id)) return result([])
   const chains = await listIssueRunChains(pool, issue.id, [...memberIds], ISSUE_THREAD_LIMIT)
   if (!chains.length) return result([])
@@ -130,32 +129,12 @@ export async function setDeviceDescription(id: string, description: string): Pro
 export async function removeDevice(id: string): Promise<ActionResult<{ id: string; revokedTokens: number; uninstall: 'queued' | 'not_possible' }>> { return runAction(async () => removeOwnedDevice(await getUserId(), id)) }
 export async function listAgents(): Promise<AgentView[]> { return readAgents(await getUserId()) }
 
-export async function pollIssueThreads(issueId: string, includeTaskWork = false, activityCursor?: { version?: string; positions?: import('@/lib/list-poll').ListPosition[]; paged?: boolean }) {
+export async function pollIssueThreads(issueId: string) {
   return withDatabaseOperation('/actions/threads/issue-list', async () => {
-    const { threads, issue, user, teamId } = await readIssueThreads(issueId)
+    const { threads, issue, user } = await readIssueThreads(issueId)
     const [{ documentLiveWorkspace }, { workspacePool }] = await Promise.all([import('@/lib/live/panels'), import('@/lib/workspace-db')])
     const workspaceId = await documentLiveWorkspace(pool, workspacePool, issue.id, user.id)
-    const work = includeTaskWork && issue.workspaceId ? await (await import('@/lib/task-work-read')).readTaskWork(user, issue.workspaceId, issue.id) : null
-    const snapshot = { threads, live: { workspaceId }, work }
-    if (!includeTaskWork) return snapshot
-    const { listIssueConnections } = await import('@/app/actions/issue-operations')
-    const connections = await listIssueConnections(issue.id)
-    const { pollIssueVersionSummaries, pollIssueActivityPage } = await import('@/app/actions/issues')
-    const activity = activityCursor?.paged ? await pollIssueActivityPage(issue.id, activityCursor.version) : await pollIssueVersionSummaries(issue.id, activityCursor?.version, activityCursor?.positions)
-    if (activity.error) throw new ActionFailureError(activity.error)
-    if (activity.viewerId !== user.id) throw new ActionFailureError('issueNotFound')
-    return { ...snapshot, teamId, connections, activity: activity.snapshot, viewerId: user.id }
-  })
-}
-
-export async function pollTaskDetail(issueId: string, known?: string, activityCursor?: { version?: string; positions?: import('@/lib/list-poll').ListPosition[]; paged?: boolean }) {
-  return cacheReadAction(async () => {
-    const { pollIssue } = await import('@/app/actions/issues')
-    const document = await pollIssue(issueId, known)
-    if (document.error) throw new ActionFailureError(document.error)
-    const work = await pollIssueThreads(issueId, true, activityCursor)
-    if (!('activity' in work) || work.viewerId !== document.viewerId) throw new ActionFailureError('issueNotFound')
-    return { ...document, taskWork: work }
+    return { threads, live: { workspaceId }, work: null }
   })
 }
 
