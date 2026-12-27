@@ -170,9 +170,8 @@ export async function moveToCloud(
       ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
       ...(followUpControl?.kind === 'plan' ? { followUpControl } : {}),
       executionNote: (followUpControl?.kind === 'plan' ? followUpControl.task : retryNote(attempt)) + handoff,
-      withoutBot: run.botId === null, idempotencyKey: `retry:${run.id}`, threadRunId: run.id, ...await cloudRetryModel(run, cloud),
+      withoutBot: run.botId === null, idempotencyKey: `retry:${run.id}`, threadRunId: run.id, retry: { attempt, updatedAt: now }, ...await cloudRetryModel(run, cloud),
     })
-    await db.update(agentRuns).set({ retryOf: run.id, attempt, updatedAt: now }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId)))
     await recordCoordinatorEvent(db, runRetriedEvent(run, { runId, attempt, maxAttempts: MAX_RUN_ATTEMPTS, movedTo: { kind: 'cloud' } }))
     await startMachine(actor, runId)
   } catch {

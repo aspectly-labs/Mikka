@@ -3,7 +3,7 @@ import { and, eq, inArray, sql } from 'drizzle-orm'
 import type { JSONContent } from '@tiptap/core'
 import { db } from '@/lib/db'
 import { linearIssueLinks, users } from '@/lib/db/schema'
-import { issueWithMetadata, type IssueMetadata } from '@/lib/issue-metadata'
+import { readIssueMetadata, type IssueMetadata } from '@/lib/issue-metadata'
 import type { TaskScope } from '@/lib/task-identifier'
 import { ensureTaskIdentifiers } from '@/lib/task-identity-store'
 import { projectViewsForTasks } from '@/lib/project-access'
@@ -97,14 +97,20 @@ export async function taskIdentifiers(tasks: TaskRef[], executor: Executor = db)
   return result
 }
 
-/** An issue row as the client sees it: metadata plus its display identifier. */
-export async function issueView<T extends { id: string; userId: string; workspaceId: string | null; scope: TaskScope; content: JSONContent; linearSyncPolicy?: string; issuedIdentifier?: string | null }>(issue: T, executor: Executor = db) {
-  const view = issueWithMetadata(issue)
-  view.metadata.assignee = (await taskAssignees([{ id: issue.id, workspaceId: issue.workspaceId, assignee: view.metadata.assignee }], executor)).get(issue.id) ?? null
-  const identifier = issue.issuedIdentifier ?? (await taskIdentifiers([{ id: issue.id, ownerId: issue.userId, scope: issue.scope, number: view.metadata.number }], executor)).get(issue.id) ?? null
+type IdentifiedTask = { id: string; userId: string; workspaceId: string | null; scope: TaskScope; content: JSONContent; issuedIdentifier?: string | null }
+
+export async function issueSummary(issue: IdentifiedTask, executor: Executor = db) {
+  const metadata = readIssueMetadata(issue.content)
+  metadata.assignee = (await taskAssignees([{ id: issue.id, workspaceId: issue.workspaceId, assignee: metadata.assignee }], executor)).get(issue.id) ?? null
+  const identifier = issue.issuedIdentifier ?? (await taskIdentifiers([{ id: issue.id, ownerId: issue.userId, scope: issue.scope, number: metadata.number }], executor)).get(issue.id) ?? null
+  return { metadata, identifier }
+}
+
+export async function issueView<T extends IdentifiedTask & { linearSyncPolicy?: string }>(issue: T, executor: Executor = db) {
+  const { metadata, identifier } = await issueSummary(issue, executor)
   const project = (await projectViewsForTasks([issue])).get(issue.id)
-  view.metadata.project = project?.project ?? null
+  metadata.project = project?.project ?? null
   const [verified] = issue.linearSyncPolicy === 'explicit' ? await executor.select({ id: linearIssueLinks.id }).from(linearIssueLinks)
     .where(and(eq(linearIssueLinks.issueId, issue.id), eq(linearIssueLinks.ownerId, issue.userId), eq(linearIssueLinks.externalTargetVerified, true))).limit(1) : []
-  return { ...view, issuedIdentifier: identifier, identifier, projectId: project?.projectId ?? null, ...(project?.environmentId ? { environmentId: project.environmentId } : {}), linearTargetVerified: Boolean(verified) }
+  return { ...issue, metadata, issuedIdentifier: identifier, identifier, projectId: project?.projectId ?? null, ...(project?.environmentId ? { environmentId: project.environmentId } : {}), linearTargetVerified: Boolean(verified) }
 }

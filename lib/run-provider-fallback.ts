@@ -2,10 +2,11 @@ import 'server-only'
 import { runListChanged } from './live/lists'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
+import { and, eq, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { providerFailureSchema, type ProviderFailure } from '@mikka/protocol/provider-failure'
 import { hasNativeThreadGoal, emptyRunReport, runReport, type RunCompleteRequest } from '@mikka/protocol/run'
-import type { agentRuns } from './db/schema'
+import { agentRuns } from './db/schema'
 import { withDatabaseClient } from './db'
 import { withPoolTransaction } from './db/pool-transaction'
 import { providerContinuationDefinition, workerModelDispatchFromTarget } from './agent-kit/worker'
@@ -112,16 +113,8 @@ export async function providerContinuationLaunchMatches(query: Query, prior: Run
   return Boolean(rowCount)
 }
 
-async function readSource(query: Query, userId: string, runId: string) {
-  return (await query.query<Run>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, userId])).rows[0]
-}
-
-async function fallbackScope(query: Query, run: Run): Promise<Scope> {
-  const { rows: [scope] } = await query.query<{ workspaceId: string; botId: string | null }>(`SELECT COALESCE(
-      $3::text, b."workspaceId"::text, cb."workspaceId"::text) AS "workspaceId",COALESCE(r."botId",cb."botId") AS "botId"
-    FROM agent_runs r LEFT JOIN bots b ON b.id=r."botId" LEFT JOIN computer_run_bindings cb ON cb."runId"=r.id AND cb."ownerId"=r."userId"
-    WHERE r.id=$1 AND r."userId"=$2`, [run.id, run.userId, run.agentDefinition?.executionIdentity?.workspaceId ?? null])
-  return { ownerId: run.userId, workspaceId: scope?.workspaceId ?? await (await import('./execution-settings')).executionWorkspace(run.userId, run.botId), botId: scope?.botId ?? run.botId }
+function ownedRun(query: Pool | PoolClient, userId: string, runId: string) {
+  return drizzle(query).select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId)))
 }
 
 async function attemptedEntries(query: Query, run: Run, entries: OrderEntry[]): Promise<Set<string>> {
@@ -185,7 +178,7 @@ async function createProviderContinuationRun(
       ...selection, botId: target.botId, issueId: source.issueId!, agentId: target.agentId, deviceRepoId: target.deviceRepoId,
       title: issue.title, body: tiptapToText(issue.content), readOnly: source.agentDefinition!.readOnly,
       withoutBot: source.botId === null, idempotencyKey: `provider:${source.id}`,
-      frozenSourceRunId: source.id, allowLocalRecovery: source.agentDefinition!.allowLocalRecovery,
+      frozenSourceRunId: source.id, retry: { attempt: source.attempt }, allowLocalRecovery: source.agentDefinition!.allowLocalRecovery,
       sourceEventId: source.agentDefinition!.repositoryAdmission?.requestEventId,
       // The fallback continues the failed source's entry; a legacy run
       // is recorded as the host's automatic recovery, never guessed as web.
@@ -196,8 +189,8 @@ async function createProviderContinuationRun(
     const queued = await (await import('./agent-runs')).queueProviderFallbackRun(client, source.userId, source, { ...selection, agentId: target.agentId, deviceRepoId: target.deviceRepoId })
     runId = queued.runId
   }
-  const queued = await readSource(client, source.userId, runId)
-  if (!queued?.agentDefinition) throw new ActionFailureError('runInvalid')
+  const [queued] = await ownedRun(client, source.userId, runId)
+  if (!queued?.agentDefinition || queued.retryOf !== source.id || queued.attempt !== source.attempt) throw new ActionFailureError('runInvalid')
   const { assertRunProjectExecution } = await import('./project-resources/run-lease')
   if (queued.agentDefinition.projectExecution) assertRunProjectExecution(source, source.agentDefinition!.projectExecution, queued.agentDefinition.projectExecution)
   else if (source.agentDefinition!.projectExecution) throw new ActionFailureError('projectEnvironmentUnavailable')
@@ -212,8 +205,9 @@ async function createProviderContinuationRun(
   const previous = executionIdentitySchema.parse(source.agentDefinition!.executionIdentity)
   if (!isDeepStrictEqual(standingIdentity(previous), standingIdentity(identity))) throw new ActionFailureError('executionAccountUnavailable')
   definition.executionIdentity = identity
-  await client.query(`UPDATE agent_runs SET "retryOf"=$2,attempt=$3,kind=$4,"baseBranch"=$5,prompt=$6,"agentDefinition"=$7,"source"=$8,"promptTaskStart"=$9,"promptTaskLength"=$10,"updatedAt"=now() WHERE id=$1`,
-    [runId, source.id, source.attempt, source.kind, source.baseBranch, copied.prompt, JSON.stringify(definition), source.source, copied.promptTaskStart, copied.promptTaskLength])
+  await drizzle(client).update(agentRuns).set({
+    kind: source.kind, baseBranch: source.baseBranch, ...copied, agentDefinition: definition, source: source.source, updatedAt: sql`now()`,
+  }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, source.userId), eq(agentRuns.workspaceId, target.workspaceId)))
   return { runId, definitionDigest: definition.definitionDigest }
 }
 
@@ -232,7 +226,7 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
       if (target?.kind === 'cloud') await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${target.workspaceId}`])
       await lockFactoryCompletionTasks(client, original.userId, original.id)
       const { rows: [issue] } = await client.query('SELECT * FROM issues WHERE id=$1 FOR UPDATE', [original.issueId])
-      const { rows: [source] } = await client.query<Run>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 FOR UPDATE', [original.id, original.userId])
+      const [source] = await ownedRun(client, original.userId, original.id).for('update')
       if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed') return null
       const prior = record(source)
       // Recheck a winning handoff after releasing the run lock, still under the
@@ -281,7 +275,7 @@ async function settle(pool: Pool, original: Run, receipt: ModelFallbackRecord, t
 }
 
 async function replayContinuation(pool: Pool, source: Run, receipt: ModelFallbackRecord): Promise<Continuation | null> {
-  const next = receipt.retryRunId ? await readSource(pool, source.userId, receipt.retryRunId) : null
+  const [next] = receipt.retryRunId ? await ownedRun(pool, source.userId, receipt.retryRunId) : []
   if (!source.workspaceId || !next?.deviceId || next.workspaceId !== source.workspaceId || next.stopRequestedAt ||
     next.status !== 'queued' || !await providerContinuationLaunchMatches(pool, source, next)) return null
   await assertRunProjectResources(pool, next)
@@ -291,7 +285,7 @@ async function replayContinuation(pool: Pool, source: Run, receipt: ModelFallbac
 /** The existing dispatcher retains all owner, workspace, location and device
  * constraints. Attempted entries cannot re-enter the same recovery chain. */
 export async function recoverProviderFailure(pool: Pool, userId: string, runId: string): Promise<Continuation | null> {
-  const source = await readSource(pool, userId, runId)
+  const [source] = await ownedRun(pool, userId, runId)
   if (!source || source.stopReason !== 'provider_failure' || source.status !== 'failed' || hasNativeThreadGoal(source.agentDefinition)) return null
   const initial = record(source)
   if (!initial) return null
@@ -306,7 +300,10 @@ export async function recoverProviderFailure(pool: Pool, userId: string, runId: 
       // Refuse an obsolete source before choosing credentials or preparing a
       // runtime. The same lease pins resources through the handoff's commit.
       await assertRunProjectResources(pool, source)
-      return recoverAuthorizedProviderFailure(pool, source, initial)
+      const botId = source.botId ?? (await pool.query<{ botId: string }>(
+        'SELECT "botId" FROM computer_run_bindings WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3',
+        [runId, userId, workspaceId])).rows[0]?.botId ?? null
+      return recoverAuthorizedProviderFailure(pool, source, initial, { ownerId: userId, workspaceId, botId })
     })
   } catch (error) {
     if (!isProjectExecutionRefusal(error)) throw error
@@ -353,7 +350,7 @@ async function prepareFallbackTarget(
   }
 }
 
-async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial: ModelFallbackRecord): Promise<Continuation | null> {
+async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial: ModelFallbackRecord, scope: Scope): Promise<Continuation | null> {
   const userId = source.userId
   // The host can pin an otherwise preference-driven check. Neither a pin nor
   // an explicit pick attempted any other model from the current settings.
@@ -364,7 +361,7 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
       : kind === 'auth' ? initial.from.source === 'subscription' ? 'expired' : 'keyRefused' : 'providerUnavailable'
     return settle(pool, source, unavailableRecord(initial, 'picked', [{ choice: initial.from, reason }]))
   }
-  const scope = await fallbackScope(pool, source), stored = await readOrder(pool, scope), harness = threadHarness(source)
+  const stored = await readOrder(pool, scope), harness = threadHarness(source)
   const attempted = await attemptedEntries(pool, source, stored.entries.filter(entry => entry.harness === harness))
   const skipped: SkippedEntry[] = []
   const blocked = async (remaining: SkippedEntry[] = []) => {
@@ -399,7 +396,7 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
     const skip = (reason: 'missing' | 'noDevice' = 'noDevice') => { skipped.push({ entry: selected.entry, block: { usable: false, reason } }) }
     try {
       // A compatible source does not authorize another runtime or harness; check each target before creating a repo, Bot or cloud preparation.
-      await withRunProjectExecution({ userId, botId: source.botId, workspaceId: source.workspaceId!, issueId: source.issueId!,
+      await withRunProjectExecution({ userId, botId: source.botId, workspaceId: scope.workspaceId, issueId: source.issueId!,
         repositoryKey: origin.remoteUrl ? origin.repoPath : null, baseBranch: source.baseBranch,
         runtime: selected.kind === 'device' ? 'local' : 'cloud', harness: selected.entry.harness }, source.agentDefinition.projectExecution, async () => undefined)
     } catch (error) {
@@ -429,8 +426,8 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
 export async function launchProviderContinuation(userId: string, continuation: Continuation | null) {
   if (!continuation) return
   const { pool } = await import('./db')
-  const source = await readSource(pool, userId, continuation.previousRunId)
-  const next = await readSource(pool, userId, continuation.runId)
+  const [source] = await ownedRun(pool, userId, continuation.previousRunId)
+  const [next] = await ownedRun(pool, userId, continuation.runId)
   if (!source || !next || next.workspaceId !== continuation.workspaceId || next.status !== 'queued' || next.stopRequestedAt ||
     next.deviceId !== continuation.deviceId || !await providerContinuationLaunchMatches(pool, source, next)) return
   try {

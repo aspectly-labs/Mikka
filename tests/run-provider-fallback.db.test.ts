@@ -530,6 +530,30 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.deepEqual(receipt.reasons.map((item: { choice: { model: string } }) => item.choice.model), ['fixture-claude-x'])
   })
 
+  for (const relation of ['fork', 'side'] as const) await t.test(`provider recovery stays in the ${relation} and leaves the primary Task unchanged`, async () => {
+    const { spawnThread } = await import('../lib/thread-lifecycle')
+    const { latestTaskRun } = await import('../lib/thread-dispatch')
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const { p } = await twoModels(`provider-${relation}`, true)
+    const primary = await running(p)
+    const branch = await spawnThread({ id: p.id, [tokenWorkspace]: p.workspaceId }, primary, { relation })
+    assert.ok(branch)
+    const source = await row(branch.id)
+    assert.ok(source.thread_id)
+    assert.notEqual(source.thread_id, (await row(primary)).thread_id)
+    assert.equal(source.parentRunId, primary)
+    assert.equal(source.threadRelation, relation)
+    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [branch.id])
+    await end(p, branch.id, balance)
+    const retries = await children(branch.id)
+    assert.equal(retries.length, 1)
+    const [retry] = retries
+    assert.equal(retry.thread_id, source.thread_id)
+    assert.equal(retry.parentRunId, null)
+    assert.equal((await latestTaskRun(pool, p.id, source.issueId))?.id, primary)
+    assert.equal(retry.threadRelation, relation)
+  })
+
   for (const status of [404, 429, 502]) await t.test(`terminal HTTP ${status} advances after native short retries, and the same harness resumes its session`, async () => {
     const { p, second } = await twoModels(`provider-transient-${status}`, true)
     const runId = await running(p)
