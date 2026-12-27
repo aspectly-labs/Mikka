@@ -7,6 +7,7 @@ import { agentProfileDigest, AgentProfileError, contentOnlyAgentProfile, parseAg
 import { resolveAgentProfileSkillsFor } from './agent-profile-skills'
 import { deriveProfileMark, profileMarkInputSchema, resolveProfileMark, type ProfileColor, type ProfileGlyph, type ProfileMarkInput } from './agent-profile-mark'
 import { borrowTaskWorkspaceMembership } from '@/lib/task-workspace'
+import { writeTransaction } from '@/lib/operations/write-transaction'
 
 export type ProfileQuery = Pick<Pool | PoolClient, 'query'>
 export interface ProfileRow {
@@ -63,20 +64,18 @@ export class AgentProfileStore {
   } = {}) {}
   private async transaction<T>(scope: AgentProfileScope, operation: (client: PoolClient) => Promise<T>): Promise<T> {
     validateProfileScope(scope)
-    const client = await this.pool.connect(); let member: ProfileMembership | undefined
-    try {
-      await client.query('BEGIN')
-      if (!(await client.query('SELECT id FROM "user" WHERE id=$1 FOR KEY SHARE', [scope.ownerId])).rowCount) throw new AgentProfileError('agentProfileScopeNotFound', 404)
-      member = await (this.deps.membership ?? acquireProfileMembership)(scope)
-      const result = await operation(client)
-      await member.check(client); await client.query('COMMIT'); return result
-    } catch (error) {
-      await client.query('ROLLBACK').catch(() => {
-        // boundary-fallback: preserve original transaction error if PostgreSQL ROLLBACK fails on a broken connection
-      })
-      throw error
-    }
-    finally { await member?.close(); client.release() }
+    return writeTransaction(
+      this.pool,
+      async client => {
+        if (!(await client.query('SELECT id FROM "user" WHERE id=$1 FOR KEY SHARE', [scope.ownerId])).rowCount)
+          throw new AgentProfileError('agentProfileScopeNotFound', 404)
+        return undefined as T
+      },
+      {
+        guard: () => (this.deps.membership ?? acquireProfileMembership)(scope),
+        guardedWork: client => operation(client),
+      },
+    )
   }
   async list(scope: AgentProfileScope) { return this.transaction(scope, async client => (await readProfileRows(client, scope)).map(profileView)) }
   async get(scope: AgentProfileScope, id: string) { return this.transaction(scope, async client => profileView(await readProfileRow(client, scope, id))) }
