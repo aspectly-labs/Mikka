@@ -38,7 +38,7 @@ test("concurrent failures and authorized recovery share the production incident 
     const second = await transact(tx => recordMonitorFailure(tx, { ...input, fingerprint: "a".repeat(64) }));
     await assert.rejects(transact(tx => recordMonitorFailure(tx, { ...input, checkKey: "d".repeat(64) })), /IncidentConflict/);
     const observationId = randomUUID();
-    const status = async () => (await f.pool.query('SELECT status, "recoveredObservationId" FROM factory_monitor_incidents WHERE id=$1', [second.id])).rows[0];
+    const status = async (id = second.id) => (await f.pool.query('SELECT status, "recoveredObservationId" FROM factory_monitor_incidents WHERE id=$1', [id])).rows[0];
     await assert.rejects(transact(tx => recoverMonitorIncidents(tx, async () => false, scope, observationId)), /factoryNotFound/);
     assert.deepEqual(await transact(tx => recoverMonitorIncidents(tx, async () => true, { ...scope, ownerId: "other" }, observationId)), []);
     assert.equal((await status()).status, "open");
@@ -48,6 +48,7 @@ test("concurrent failures and authorized recovery share the production incident 
     const regression = await fail();
     assert.equal(regression.id, failures[0].id);
     assert.equal(regression.occurrences, 11);
+    assert.deepEqual(await status(regression.id), { status: "open", recoveredObservationId: null });
     assert.equal((await status()).status, "recovered");
   } finally { await f.close(); }
 });
