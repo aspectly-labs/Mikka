@@ -1,9 +1,11 @@
 // Shared fixture for the workspace settings DB suites: a throwaway local
 // Postgres (both database targets on one URL) and seed helpers.
+import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { sql } from 'drizzle-orm'
+import { and, eq, sql } from 'drizzle-orm'
+import { workspaceMembers } from '../../lib/db/workspace-schema'
 import { agentRuns } from '../../lib/db/schema'
 import { registeredTask } from '../helpers/registered-task'
 
@@ -30,6 +32,22 @@ export async function seedWorkspace(pool: Pool, ownerId: string, members: Array<
     await pool.query('insert into mikka_workspace_members ("workspaceId","userId",name,email,role,status) values ($1,$2,$3,$4,$5,$6)', [id, member.userId, member.userId, `${member.userId}@example.invalid`, member.role, member.status ?? 'active'])
   }
   return { id, name, slug }
+}
+
+export async function updateMemberAs(actorId: string, input: Parameters<typeof import('../../app/actions/workspace').updateWorkspaceMember>[0]) {
+  const { createRequestScope, runRequestScope } = await import('../../apps/api/src/context')
+  const { actAs } = await import('../../lib/acting-user')
+  const { updateWorkspaceMember } = await import('../../app/actions/workspace')
+  const scope = createRequestScope(new Request('https://mikka.test/api/desktop/rpc'))
+  try { return await runRequestScope(scope, () => actAs(actorId, () => updateWorkspaceMember(input))) }
+  finally { await scope.after.finish() }
+}
+
+/** Historical row absence is distinct from suspension. Never run product side effects here. */
+export async function seedAbsentMembership(pool: Pool, workspaceId: string, userId: string) {
+  const deleted = await drizzle(pool).delete(workspaceMembers)
+    .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.userId, userId)))
+  assert.equal(deleted.rowCount, 1)
 }
 
 export async function seedBot(pool: Pool, workspaceId: string, ownerId: string, name = `Bot ${randomUUID().slice(0, 6)}`) {

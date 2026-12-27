@@ -13,7 +13,7 @@ if (enabled) overrideDeploymentSwitch('issueTools', true)
 
 test('Coordinator tools keep personal, grouped and teamless shared tasks in their host workspace', { skip: !enabled }, async () => {
   const { pool } = await import('../lib/db')
-  const { createCoordinatorRegistry } = await import('../workflows/coordinator/tools')
+  const { coordinatorTools } = await import('../workflows/coordinator/tools')
   const { coordinatorBot } = await import('../lib/coordinator/coordinator-bot')
   const owner = `issue-team-${randomUUID()}`
   const workspace = randomUUID(), teamlessWorkspace = randomUUID(), team = randomUUID(), other = randomUUID()
@@ -27,7 +27,7 @@ test('Coordinator tools keep personal, grouped and teamless shared tasks in thei
     await pool.query('INSERT INTO workspace_issue_labels(workspace_id,name,color) VALUES($1,\'bug\',\'gray\')', [workspace])
     await pool.query('INSERT INTO mikka_teams (id,"workspaceId","userId",name,identifier) VALUES ($1,$2,$3,$4,$5)', [team, workspace, owner, 'Acme', identifier])
     const acme = (await coordinatorBot(owner, workspace)).botId
-    const create = (botId: string, input: Record<string, unknown>) => createCoordinatorRegistry(owner, botId, undefined, { coordinator: true }).create_issue!.execute!(input, { toolCallId: `call-${randomUUID()}`, messages: [], context: {} })
+    const create = (botId: string, input: Record<string, unknown>) => coordinatorTools(owner, botId).create_issue!.execute!(input, { toolCallId: `call-${randomUUID()}`, messages: [], context: {} })
 
     const created = await create(acme, { title: 'Fix the Acme login', labels: ['bug'] })
     assert.ok('id' in created, JSON.stringify(created))
@@ -42,7 +42,7 @@ test('Coordinator tools keep personal, grouped and teamless shared tasks in thei
 
     // The same tool call retried returns the same task.
     const callId = `call-${randomUUID()}`
-    const tools = createCoordinatorRegistry(owner, acme, undefined, { coordinator: true })
+    const tools = coordinatorTools(owner, acme)
     const once = await tools.create_issue!.execute!({ title: 'Retried' }, { toolCallId: callId, messages: [], context: {} })
     assert.deepEqual(await tools.create_issue!.execute!({ title: 'Retried' }, { toolCallId: callId, messages: [], context: {} }), once)
 
@@ -78,7 +78,7 @@ test('Coordinator tools keep personal, grouped and teamless shared tasks in thei
     })
     const beforeDenied = await snapshot()
     assert.deepEqual(await create(teamless, { title: 'Cannot borrow another workspace team', teamId: team }), { error: 'issueTeamRequired', teams: [] })
-    const otherTools = createCoordinatorRegistry(owner, teamless, undefined, { coordinator: true })
+    const otherTools = coordinatorTools(owner, teamless)
     assert.deepEqual(await otherTools.update_issue!.execute!({ issueId: created.id, title: 'Cannot edit across workspaces' }, { toolCallId: `cross-${randomUUID()}`, messages: [], context: {} }), { error: 'issueNotFound' })
     assert.deepEqual(await snapshot(), beforeDenied, 'cross-workspace tool calls have no task, history, receipt, counter or Team-link side effects')
     await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspace, owner])

@@ -77,8 +77,6 @@
     ".": "node-only",
     "./bounded-json": "desktop-or-server-only",
     "./bridge": "desktop-or-server-only",
-    "./claude-startup": "node-only",
-    "./codex-startup": "node-only",
     "./coding-workspace": "node-only",
     "./coding-workspace-git": "node-only",
     "./credential-contracts": "node-only",

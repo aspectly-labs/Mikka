@@ -188,7 +188,7 @@ it('a real supervisor child uses its claimed opaque grant for the whole run whil
   }
   expect(egressCalls.map(call => call.capability)).toEqual([initialCapability, initialCapability])
   expect(providerCalls).toEqual(Array.from({ length: 2 }, () => ({ authorization: `Bearer ${canary}`, body: '{"source":"real-node-child"}' })))
-  expect(starts[0].credential).toEqual({ kind: 'api_key', key: nativeModel })
+  expect(starts[0].modelCredential).toEqual({ kind: 'api_key', key: nativeModel })
   expect(starts[0].github?.token).toBe(nativeGit)
   const persisted = beforeSecondCall + readFileSync(file, 'utf8') + readFileSync(join(outboxDir, `${runId}.jsonl`), 'utf8')
   for (const hidden of [canary, initialCapability, nativeModel, nativeGit])
