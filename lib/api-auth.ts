@@ -22,7 +22,7 @@ export type ApiSession = {
 export async function getApiSession(options: { headers: Headers; query?: { disableCookieCache?: boolean; disableRefresh?: boolean }; audience?: ApiAudience }): Promise<ApiSession | null> {
   const authorization = options.headers.get('authorization')
   // A service credential has its own API audience, including when sent with a valid human cookie.
-  // A mobile refresh token (lib/auth-mobile-refresh.ts) is never an access credential.
+  // A retired mobile refresh token is never an access credential.
   if (/^Bearer\s+(?:mksvc_|mkmr_)/i.test(authorization ?? '')) return null
   const audience = options.audience ?? 'legacy'
   // An explicitly supplied PAT wins over a cookie, including when invalid.
