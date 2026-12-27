@@ -79,6 +79,9 @@ importers:
       '@formatjs/intl-localematcher':
         specifier: 0.8.14
         version: 0.8.14
+      '@metronome/sdk':
+        specifier: 3.13.0
+        version: 3.13.0
       '@mikka/credential-security':
         specifier: workspace:*
         version: link:packages/credential-security
@@ -2278,6 +2281,10 @@ packages:
   '@malept/flatpak-bundler@0.4.0':
     resolution: {integrity: sha512-9QOtNffcOF/c1seMCDnjckb3R9WHcG34tky+FHpNKKCW0wc/scYLwMtO+ptyGUfMW0/b/n4qRiALlaFHc9Oj7Q==}
     engines: {node: '>= 10.0.0'}
+
+  '@metronome/sdk@3.13.0':
+    resolution: {integrity: sha512-lY53IU/yiO2O94PNBljEYdoncnjPSdoE8kyhTR4/mTmRnmOTmprfBhndKQ9TrcmT2M2nr1+R7i2a0VPtK5PlOg==}
+    hasBin: true
 
   '@mixmark-io/domino@2.2.0':
     resolution: {integrity: sha512-Y28PR25bHXUg88kCV7nivXrP2Nj2RueZ3/l/jdx6J9f8J4nsEGcgX0Qe6lt7Pa+J79+kPiJU3LguR6O/6zrLOw==}
@@ -11953,6 +11960,8 @@ snapshots:
       tmp-promise: 3.0.3
     transitivePeerDependencies:
       - supports-color
+
+  '@metronome/sdk@3.13.0': {}
 
   '@mixmark-io/domino@2.2.0': {}
 

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { hostedBillingScope } from '../abuse/context'
 import { before, beforeEach, after, mock, test } from 'node:test'
 import { decisionFailureScope, recordDecisionFailure, type DecisionFailureReason } from '../coordinator/decision-failure'
 let scope: { workspaceId: string; ownerId: string } | undefined
@@ -14,7 +15,7 @@ mock.module(new URL('../tracing/ai.ts',import.meta.url).href,{namedExports:{obse
   try { return await work(value=>receipts.push(value)) } catch(error) { errors.push(error);throw error }
 }}})
 const original = { fetch: globalThis.fetch, key: process.env.MIKKA_LITELLM_MASTER_KEY, url: process.env.MIKKA_LITELLM_URL, edition: process.env.MIKKA_EDITION, error: console.error }
-mock.module(new URL('../abuse/context.ts',import.meta.url).href,{namedExports:{hostedBillingScope:{getStore:()=>scope}}})
+mock.method(hostedBillingScope, 'getStore', () => scope)
 mock.module(new URL('../abuse/runtime.ts',import.meta.url).href,{namedExports:{
   canUseMikkaPaid:async()=>{if(!balance)throw new Error('points_exhausted')},
   hostedUsage:{reserve:async(payer:string)=>{reservations++;reservedPayers.push(payer);if(reserveFails.delete(payer))throw new Error('EMPTY_BALANCE')},settle:async(_id:string,cost:number|null)=>{settlements.push(cost)}},

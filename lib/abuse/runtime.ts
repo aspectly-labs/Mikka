@@ -4,11 +4,11 @@ import { workspacePool } from '@/lib/workspace-db'
 import { isCloudEdition } from '@/lib/edition'
 import { HostedUsageStore } from './store'
 import { acquireHostedQuota } from '@/lib/governance/hosted-quota'
-import { createProductionStripeMeterSettler } from '@/lib/billing/stripe-meter-settlement'
+import { authorizeUsage } from '@/lib/billing/metronome'
 export const hostedUsage = new HostedUsageStore(pool, {
   metered: isCloudEdition(),
   quota: acquireHostedQuota,
-  onSettled: createProductionStripeMeterSettler(pool),
+  authorizeUsage,
 })
 async function hasVerification(ids: string[]) {
   const result = await pool.query('SELECT 1 FROM hosted_verifications WHERE "workspaceId"=ANY($1::uuid[]) LIMIT 1', [ids])
