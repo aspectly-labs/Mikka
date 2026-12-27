@@ -9,8 +9,6 @@ import { capturePosterBinary } from './poster-binary.mjs'
 const execute = promisify(execFile)
 export const CAPTURE_POSTER_MAX_BYTES = 256_000
 
-export { capturePosterBinary }
-
 /** Decode the first real frame of an immutable MP4/WebM. The decoder gets only
  * a private local file, a video-only demuxer and no network protocols. */
 export async function renderCapturePoster(bytes: Uint8Array, signal?: AbortSignal): Promise<Uint8Array<ArrayBuffer>> {
