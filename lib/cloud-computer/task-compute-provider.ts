@@ -55,6 +55,9 @@ export function taskWorkspaceArchiveSource(continuesRunId: SQL, threadId: SQL, f
     ELSE ${taskMachineContinuationSource(continuesRunId, threadId)} END)`
 }
 
+export const recordedMachineSize = sql`COALESCE(m.lifecycle->>'sponsoredSize', l.size, r."agentDefinition"#>>'{taskCompute,size}')`
+export const machineLeaseJoin = sql`LEFT JOIN e2b_compute_leases l ON l."sandboxId"=m."sandboxId" AND l."ownerId"=m."ownerId"`
+
 /** Read the last incarnation that may contain task files. A never-started
  * admission has no workspace authority and must not obscure an older VM. */
 export async function previousTaskComputeSource(query: Pool | PoolClient, scope: {
@@ -66,13 +69,13 @@ export async function previousTaskComputeSource(query: Pool | PoolClient, scope:
 }): Promise<PreviousTaskSource | null> {
   const { rows: [source] } = await drizzle(query).execute<PreviousTaskSource>(sql`
     SELECT m."runId",m.state,m."snapshotId",m.lifecycle->>'portableWorkspaceCapture' AS capture,
-      COALESCE(m.lifecycle->>'sponsoredSize', l.size, r."agentDefinition"#>>'{taskCompute,size}') AS size,
+      ${recordedMachineSize} AS size,
       (l."operationId" IS NOT NULL OR COALESCE(r."agentDefinition"#>'{taskCompute,requireVerifiedHardware}'='true'::jsonb,false)) AS "hardwareVerified"
     FROM thread_machines m
     JOIN ${agentRuns} r ON r.id=m."runId" AND r."userId"=m."ownerId"
     JOIN ${agentRuns} target ON target.id=${scope.runId} AND target."userId"=m."ownerId"
     JOIN device_repos repo ON repo.id=m."repoId" AND repo."userId"=m."ownerId"
-    LEFT JOIN e2b_compute_leases l ON l."sandboxId"=m."sandboxId" AND l."ownerId"=m."ownerId"
+    ${machineLeaseJoin}
     WHERE m."ownerId"=${scope.ownerId} AND m."workspaceId"=${scope.workspaceId} AND m."issueId"=${scope.issueId}
       AND r."workspaceId"=${scope.workspaceId} AND repo."repoPath"=${scope.repositoryKey}
       AND ${taskWorkspaceArchiveSource(sql`target."continuesRunId"`, sql`target.thread_id`,

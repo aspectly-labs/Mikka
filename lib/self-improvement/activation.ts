@@ -7,7 +7,10 @@ import {
   publicationBindingHash,
   type PublicationInput,
 } from "../factory/publication-operation";
-import type { PublicationAdapterReceipt } from "../factory/publication-receipt";
+import type {
+  FactoryPublicationReceiptV2,
+  PublicationAdapterReceipt,
+} from "../factory/publication-receipt";
 import { digest } from "./contract";
 import { isModelEvaluationResult } from "./evaluation-comparison";
 import { lockSkillScope, resolveSkillVersion } from "./registry";
@@ -278,11 +281,7 @@ export async function lockSkillPublication(
 /** Host receipt and persisted mount establish adoption; the model's summary cannot. */
 export async function probeSkillActivation(
   tx: PoolClient,
-  receipt: Awaited<
-    ReturnType<
-      typeof import("../factory/publication-receipt").readFactoryPublicationReceiptV2
-    >
-  >,
+  receipt: FactoryPublicationReceiptV2,
   runId: string,
   userId: string,
   completionReport?: unknown,

@@ -114,42 +114,31 @@ test('same-candidate recheck is an explicit Owner operation and never a runtime 
   assert.deepEqual({ rechecks, retries, started }, { rechecks: 1, retries: 0, started: 1 });
   assert.equal(changeSchema.safeParse({ action: 'recheck', reason: 'Inspect all criteria again' }).success, false);
 });
-test("Owner Retry consumes an admitted completed run before ordinary execution retry", async () => {
-  let retried = 0, recovered = 0, started = 0;
-  const result = { task: { id: req.taskId, stage: "review", status: "running" } };
-  const store = { retryCheckStart: async () => null, apply: async () => { retried++; return {}; }, retryCompletion: async () => {
-    recovered++; return { result, start: async () => { started++; } };
-  } } as unknown as FactoryStore;
-  const pool = { query: async () => ({ rows: [{ botId: null }] }) };
-  const human = createFactoryHumanStore(pool as never, () => store);
-  const response = await handleFactory(human, { ...req, body: {
-    binding: { taskId: req.taskId, revision: 16 }, eventId: randomUUID(), action: "retry", reason: "Retry",
-  } });
-  assert.equal(response.status, 200);
-  assert.deepEqual(response.body, result);
-  assert.deepEqual({ recovered, retried, started }, { recovered: 1, retried: 0, started: 1 });
-});
-test("an unavailable completion recovery cannot fall through to ordinary Retry", async () => {
-  let retries = 0;
-  const store = { retryCheckStart: async () => null, apply: async () => { retries++; }, retryCompletion: async () => { throw new FactoryError('factoryCompletionRecoveryUnavailable'); } } as unknown as FactoryStore;
-  const human = createFactoryHumanStore({ query: async () => ({ rows: [{ botId: null }] }) } as never, () => store);
-  const response = await handleFactory(human, { ...req, body: {
-    binding: { taskId: req.taskId, revision: 16 }, eventId: randomUUID(), action: 'retry', reason: 'Retry',
-  } });
-  assert.equal(response.status, 409);
-  assert.equal(retries, 0);
-});
-test("ordinary failed-run Retry keeps its existing store path", async () => {
-  let retries = 0;
-  const store = { retryCheckStart: async () => null, apply: async () => { retries++; return { normalRetry: true }; }, retryCompletion: async () => null } as unknown as FactoryStore;
-  const human = createFactoryHumanStore({ query: async () => ({ rows: [{ botId: null }] }) } as never, () => store);
-  const response = await handleFactory(human, { ...req, body: {
-    binding: { taskId: req.taskId, revision: 16 }, eventId: randomUUID(), action: 'retry', reason: 'Retry',
-  } });
-  assert.equal(response.status, 200);
-  assert.deepEqual(response.body, { normalRetry: true });
-  assert.equal(retries, 1);
-});
+for (const outcome of ['recovered', 'unavailable', 'ordinary'] as const) {
+  test(`Owner Retry uses the persisted Bot once and forwards the ${outcome} result`, async () => {
+    const botId = randomUUID();
+    const body = { binding: { taskId: req.taskId, revision: 16 }, eventId: randomUUID(), action: 'retry', reason: 'Retry' };
+    const result = outcome === 'recovered' ? { task: { id: req.taskId, stage: 'review', status: 'running' } } : { normalRetry: true };
+    let retries = 0, started = 0;
+    const pool = { query: async () => ({ rows: [{ botId }] }) };
+    const human = createFactoryHumanStore(pool as never, selected => ({
+      retry: async (...[userId, binding, eventId, reason]: Parameters<FactoryStore['retry']>) => {
+        assert.deepEqual([selected, userId, binding, eventId, reason], [botId, req.userId, body.binding, body.eventId, body.reason]);
+        retries++;
+        if (outcome === 'unavailable') throw new FactoryError('factoryCompletionRecoveryUnavailable');
+        if (outcome === 'recovered') return { result, start: async () => { started++; } };
+        return { result };
+      },
+      apply: async () => assert.fail('owner retry cannot fall through to a second transition'),
+    } as unknown as FactoryStore));
+    const response = await handleFactory(human, { ...req, body });
+    assert.deepEqual(response, outcome === 'unavailable'
+      ? { status: 409, body: { error: 'factoryCompletionRecoveryUnavailable' } }
+      : { status: 200, body: result });
+    assert.equal(retries, 1);
+    assert.equal(started, outcome === 'recovered' ? 1 : 0);
+  });
+}
 test("API rejects missing session, invalid ids, cross origin, missing origin and unsupported methods before DB", async () => {
   assert.equal(
     (await handleFactory(noDatabase, { ...req, userId: null })).status,

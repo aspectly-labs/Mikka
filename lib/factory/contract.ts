@@ -93,7 +93,7 @@ export const candidateSchema = z
   })
   .strict();
 /** Report/deliverable candidates never acquire repository publication authority. */
-export const factoryCandidateSchema = z.union([
+const factoryCandidateSchema = z.union([
   candidateSchema,
   candidateSchema.extend({ kind: z.literal('report') }),
   candidateSchema.extend({ kind: z.literal('deliverable'), sha: z.null() }),
@@ -115,6 +115,7 @@ export const evidenceSchema = z
   })
   .strict();
 export type FactoryEvidence = z.infer<typeof evidenceSchema>;
+export const factoryRetrySchema = z.object({ action: z.literal("retry"), reason }).strict();
 export const changeSchema = z.discriminatedUnion("action", [
   z
     .object({ action: z.literal("adopt_retry"), runId: canonicalUuid, reason })
@@ -153,7 +154,7 @@ export const changeSchema = z.discriminatedUnion("action", [
       reason,
     })
     .strict(),
-  z.object({ action: z.literal("retry"), reason }).strict(),
+  factoryRetrySchema,
   z.object({ action: z.literal("retry_publication"), publicationId: canonicalUuid, reason }).strict(),
   z.object({ action: z.literal("repair"), reason }).strict(),
   z.object({ action: z.literal("cancel"), reason, internal: z.boolean().optional() }).strict(),
