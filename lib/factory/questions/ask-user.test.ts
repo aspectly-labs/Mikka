@@ -1,19 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { handleFactoryQuestionList, toAskUserQuestion } from "./ask-user";
+import { handleFactoryQuestionList } from "./ask-user";
 
 const base = { id: "q1", taskId: "t1", originRunId: "r1", status: "open", question: "Pick one", options: ["A"], reference: { questionId: "q1" } };
 
-test("headers are short chips for every question kind; options carry an empty description and value = label", () => {
-  for (const [kind, header] of [["context", "Context"], ["decision", "Decision"], ["external", "External"], ["somethingverylong", "somethingver"]]) {
-    const q = toAskUserQuestion({ ...base, kind });
-    assert.equal(q.header, header);
-    assert.ok(q.header.length <= 12);
-    assert.equal(q.type, kind);
-  }
-  assert.deepEqual(toAskUserQuestion({ ...base, kind: "decision", options: null }).options, []);
-  assert.deepEqual(toAskUserQuestion({ ...base, kind: "decision" }).options, [{ label: "A", description: "", value: "A" }]);
-  assert.equal(toAskUserQuestion({ ...base, kind: "decision" }).multiSelect, false);
+async function pending(...rows: Awaited<ReturnType<Parameters<typeof handleFactoryQuestionList>[0]["pending"]>>) {
+  const { body } = await handleFactoryQuestionList({ pending: async () => rows, list: async () => assert.fail() },
+    { actor: { userId: "u" }, authorization: null, method: "GET", url: "https://x.test/" });
+  assert.ok(body.questions);
+  return body.questions;
+}
+
+test("headers are short chips for every question kind; options carry an empty description and value = label", async () => {
+  const kinds = ["context", "decision", "external", "somethingverylong"];
+  const rows = await pending(...kinds.map(kind => ({ ...base, kind })), { ...base, kind: "decision", options: null });
+  assert.deepEqual(rows.map(q => q.header), ["Context", "Decision", "External", "somethingver", "Decision"]);
+  assert.deepEqual(rows.slice(0, 4).map(q => q.type), kinds);
+  assert.deepEqual(rows[4].options, []);
+  assert.deepEqual(rows[1].options, [{ label: "A", description: "", value: "A" }]);
+  assert.equal(rows[1].multiSelect, false);
 });
 
 test("only pending statuses are listed and runId is passed to the SQL filter", async () => {
@@ -56,7 +61,7 @@ test("Bot pending selection reaches SQL before the cap and requires an admitted 
   const botId = "00000000-0000-4000-8000-00000000000b";
   const calls: { sql: string; values: unknown[] }[] = [];
   const pool = { query: async (sql: string, values: unknown[]) => { calls.push({ sql, values }); return { rows: [] }; } };
-  const questions = createFactoryQuestions(pool as never, async () => false, {} as never, async () => { throw new Error("read-only fixture"); });
+  const questions = createFactoryQuestions(pool as never, {} as never, async () => { throw new Error("read-only fixture"); });
   await assert.rejects(questions.pending("owner", undefined, "user", botId), { code: "factoryNotFound" });
   await assert.rejects(actingContext.run({ userId: "other", tokenWorkspaceId: workspaceId }, () => questions.pending("owner", undefined, "user", botId)), { code: "factoryNotFound" });
   assert.equal(calls.length, 0);
@@ -83,13 +88,13 @@ test("POST uses the same text contract for typed answers and long option labels"
   assert.deepEqual(seen, [body]);
 });
 
-test("a confirmed human answer survives a collection reload, exposing only its masked text", () => {
+test("a confirmed human answer survives a collection reload, exposing only its masked text", async () => {
   const answer = { source: "human", userId: "private-actor", input: { answerId: "ack", text: "Keep ENV_TOKEN=sample-value", internal: "unpublished" } };
   const row = { ...base, kind: "decision", status: "resuming", answerId: "ack", continuationRunId: "resume", answerSource: "human", answer };
-  assert.equal(toAskUserQuestion(row).recordedAnswer, "Keep ENV_TOKEN=[REDACTED]");
-  for (const override of [
-    { answerId: "different" }, { continuationRunId: null }, { answerSource: "orchestrator" },
-    { answer: { ...answer, source: "human_event" } }, { answer: null },
-  ]) assert.equal(toAskUserQuestion({ ...row, ...override }).recordedAnswer, undefined);
-  assert.doesNotMatch(JSON.stringify(toAskUserQuestion(row)), /private-actor|unpublished|sample-value/);
+  const rows = await pending(row, { ...row, answerId: "different" }, { ...row, continuationRunId: null },
+    { ...row, answerSource: "orchestrator" }, { ...row, answer: { ...answer, source: "human_event" } }, { ...row, answer: null });
+  assert.equal(rows[0].recordedAnswer, "Keep ENV_TOKEN=[REDACTED]");
+  assert.equal(rows.length, 6);
+  for (const other of rows.slice(1)) assert.equal(other.recordedAnswer, undefined);
+  assert.doesNotMatch(JSON.stringify(rows), /private-actor|unpublished|sample-value/);
 });

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import type { UserModelMessage } from 'ai'
 
-export const MAX_USER_IMAGES = 2
+const MAX_USER_IMAGES = 2
 const MAX_USER_IMAGE_BYTES = 1024 * 1024
 export const MAX_PERSONAL_SUBMISSION_BYTES = 3 * 1024 * 1024
 const userImageInputSchema = z.strictObject({ dataUrl: z.string().max(Math.ceil(MAX_USER_IMAGE_BYTES / 3) * 4 + 64) })

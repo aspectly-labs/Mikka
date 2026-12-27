@@ -6,7 +6,7 @@ import { FACTORY_STATUSES, type FactoryStatus } from "./contract";
 import { citedQuestionCommandSources, type QuestionCommandOrigin } from "./question-command-sources";
 
 /** B8/B9 (Figma 357:4750): one row per review/verify/monitor attempt. Read-only. */
-export interface FactoryCheckCriterion {
+interface FactoryCheckCriterion {
   criterionId: string | null;
   text: string | null;
   passed: boolean;

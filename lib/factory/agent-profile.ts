@@ -118,7 +118,7 @@ export async function agentProfileDispatchAvailability(pool: Pool, scope: Dispat
 }
 
 /** Settings projection: no provider probes, secret reads, or subscription binding writes. */
-export async function agentProfileCatalog(pool: Pool, scope: AgentProfileScope) {
+async function agentProfileCatalog(pool: Pool, scope: AgentProfileScope) {
   const candidates = await orderCandidates(pool, scope)
   const order = await readOrder(pool, scope, candidates)
   const entries: OrderEntry[] = candidates.map(candidate => ({ id: `profile-catalog:${encodeURIComponent(entryKey(candidate))}`, harness: candidate.harness, model: candidate.model, source: candidate.source }))
