@@ -1,16 +1,6 @@
-/**
- * What one model can be asked for, wherever it is picked (the chat's model menu, 新建 Bot, Settings › Models,
- * the iOS app): its reasoning levels, the provider's default level and its serving speeds. One resolver, so
- * every picker adapts to the model the same way (public decision 2026-11-25-1700).
- *
- * Levels come from the provider through a subscription's own account catalogue (Codex `/backend-api/codex/models`
- * `supported_reasoning_levels`, Anthropic `/v1/models` `capabilities.effort`, read by
- * packages/subscription-worker/models.go) and the Gateway catalogue (`reasoning_options`) for Mikka 额度 and API
- * keys. A level the provider lists but a Mikka run cannot carry yet (Codex's `ultra`) is kept
- * apart as `providerOnly`, never offered.
- *
- * Pure and client-safe; lib/model-capabilities-server.ts reads the catalogues.
- */
+/** Shared picker capabilities from each route's own catalogue. The server reads the
+ * subscription account, API key or Gateway offer for Mikka 额度. Unsupported reasoning
+ * levels remain in `providerOnly` for diagnostics (decision 2026-11-25-1700). */
 import { MODEL_ROUTING_EFFORTS, type ModelRoutingEffort, type ModelServiceTier, type ModelSpeedMode } from './model-routing'
 
 /** OpenAI's Trusted Access for Cyber tiers (「Daybreak」); a route carries at most one. */
