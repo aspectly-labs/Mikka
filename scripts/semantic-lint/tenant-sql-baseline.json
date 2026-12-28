@@ -1852,12 +1852,6 @@
       "7c6ffbdd586d3be29aeceb16": 1
     }
   },
-  "lib/self-improvement/activation.ts": {
-    "fingerprints": {
-      "b00ed3ec7b01f7afe3cd791e": 1,
-      "e942096140c825341e0cd6ae": 2
-    }
-  },
   "lib/self-improvement/assignments.ts": {
     "fingerprints": {
       "8e64f0154ec0daa7c20c339b": 1,
@@ -1866,17 +1860,9 @@
       "fa499485c4273b6ed2a29f5f": 1
     }
   },
-  "lib/self-improvement/comparison-collector.ts": {
-    "fingerprints": {
-      "0b51136c99d5c208f122504d": 1,
-      "1597e0e9fdd1730df9b1ed85": 1,
-      "b1c6e394827c8a25120fbb6d": 1
-    }
-  },
   "lib/self-improvement/evaluations.ts": {
     "fingerprints": {
       "0b51136c99d5c208f122504d": 1,
-      "1dbc2c6f2ca5aa12928ec6a2": 1,
       "3edba0c75b71ef245e13d69c": 1,
       "4e0cda083b0d68287ada4680": 1,
       "4e424689a6cc201a8b8570bd": 1,
@@ -1899,8 +1885,7 @@
   "lib/self-improvement/server.ts": {
     "fingerprints": {
       "93c284d540528f27f588dfac": 1,
-      "d7427181b8ec10bdb5a9e406": 1,
-      "ead1dcf5ecd7a2d4b57b9537": 1
+      "d7427181b8ec10bdb5a9e406": 1
     }
   },
   "lib/self-improvement/skill-mounts.ts": {
