@@ -109,11 +109,6 @@ export const pollingAllowlist = {
     "bounded test waits while an explicitly created factory task runs; not background product polling",
     1,
   ),
-  "scripts/acceptance/inbox-production.mjs": {
-    kind: "keepalive",
-    reason: "heartbeat keeps the explicit live-inbox acceptance WebSocket open; no business state reads",
-    hits: 1,
-  },
   "scripts/acceptance/project-decisions.mjs": harness(
     "bounded integration acceptance observes its owned test request and protects its test order from mutation",
     1,

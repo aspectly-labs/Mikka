@@ -1,5 +1,7 @@
 # Organization owner 与审计生产补验
 
+> **已归档。** 本文保留 PR #1856 的补验方案。原 Core 工作流已停用，以下内容仅供查阅。
+
 > **接线状态（2026-11-11 补记，必须读）：本文件描述的 workflow 接线尚未落地。**
 >
 > 原 PR #1856 计划把治理阶段接入 `self-hosted-production.yml`。现有
@@ -30,7 +32,7 @@ Alex 明确要求使用测试账号验收生产接口。原 Team owner 撤回了
 
 ## 执行入口
 
-[Core 工作流](../../.github/workflows/self-hosted-production.yml) 复用成功 Web 发布的 `workflow_run` 入口和现有 `production-smoke-owner-acceptance` 队列，保留 `queue: max` 与 `cancel-in-progress: false`。治理阶段有独立 selector、步骤和登录会话，排在 Inbox 业务之前。原 Inbox inventory、fixture、步骤名称与恢复验证保持自己的范围。
+[原 Core 工作流](https://github.com/aspectly-labs/Mikka/blob/1494d3115150dd618a731f7aa759ad7fd90b40ae/.github/workflows/self-hosted-production.yml) 复用成功 Web 发布的 `workflow_run` 入口和现有 `production-smoke-owner-acceptance` 队列，保留 `queue: max` 与 `cancel-in-progress: false`。治理阶段有独立 selector、步骤和登录会话，排在 Inbox 业务之前。原 Inbox inventory、fixture、步骤名称与恢复验证保持自己的范围。
 
 治理 selector 在秘密读取前执行。仅它选中时，现有两项 Infisical 读取条件才为治理步骤成立。Core 和 Inbox 的原选择条件继续独立计算；关闭这些 issue 不会被伪装成可读的 Core attestation。工作流不增加身份、凭据种类、写权限或手动 dispatch。
 

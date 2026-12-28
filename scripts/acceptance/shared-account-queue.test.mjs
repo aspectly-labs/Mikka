@@ -21,7 +21,7 @@ test('all shared-account workflows retain pending requests, including expression
     }
   }
   assert.ok(count >= 12, 'cover workflow and job declarations across every production acceptance entry')
-  for (const file of ['production-readiness.yml', 'read-cache-production.yml', 'self-hosted-production.yml']) {
+  for (const file of ['production-readiness.yml', 'read-cache-production.yml']) {
     assert.ok(expressionFiles.has(file), file + ': preserve the PR-specific and shared production group branches')
   }
 })
