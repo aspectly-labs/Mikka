@@ -213,9 +213,9 @@ test('workspace mutations retain and idempotently deliver audit intent across tw
     const ws = await seed(), emails = ['a@example.invalid', 'b@example.invalid']
     const invite = (emails: string[], role: string) => actions.createWorkspaceInvitation({ workspaceId: ws.id, emails, role })
     const stored = async () => (await workspace.query('SELECT * FROM mikka_workspace_invitations WHERE "workspaceId"=$1 ORDER BY email', [ws.id])).rows
-    await workspace.query(`UPDATE mikka_workspace_members SET email=upper(email),status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [ws.id, ws.peer])
-    const skipped = await invite([' Peer@Example.Invalid ', actor.email], 'member')
-    assert.deepEqual(skipped, { ok: true, data: [], outcomes: ['peer@example.invalid', actor.email].map(email => ({ email, created: false, reason: 'alreadyMember' })) })
+    await workspace.query(`UPDATE mikka_workspace_members SET email='IRIS@Example.Invalid',status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [ws.id, ws.peer])
+    const skipped = await invite([' iRis@Example.Invalid ', actor.email], 'member')
+    assert.deepEqual(skipped, { ok: true, data: [], outcomes: ['iris@example.invalid', actor.email].map(email => ({ email, created: false, reason: 'alreadyMember' })) })
     assert.deepEqual(await pending(ws.id), [])
     assert.ok((await invite(emails, 'member')).ok)
     const before = await stored()

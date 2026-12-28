@@ -153,7 +153,7 @@ export async function createWorkspaceInvitation(input: { workspaceId: string; em
       // A personal workspace has exactly one member (decision 2026-10-31-2130).
       if (workspace.kind === 'personal') throw new WorkspaceError('workspacePersonal')
       const workspaceId = workspace.id
-      const memberEmail = sql<string>`lower(${workspaceMembers.email})`
+      const memberEmail = sql<string>`lower(${workspaceMembers.email} COLLATE "C")`
       const members = await tx.selectDistinct({ email: memberEmail }).from(workspaceMembers)
         .where(and(eq(workspaceMembers.workspaceId, workspaceId), inArray(memberEmail, emails)))
       const { hashes, response } = planInvitations(emails, new Set(members.map(member => member.email)))
