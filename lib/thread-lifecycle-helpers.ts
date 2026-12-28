@@ -1,12 +1,10 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { PgDialect } from 'drizzle-orm/pg-core'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
-import { agentRuns, issues, threads } from './db/schema'
-import { rootMembersSql } from './threads/history-sql'
+import { agentRuns } from './db/schema'
 import { admitWorkThread } from './threads/store'
 import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
@@ -18,9 +16,6 @@ import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-a
 import { workerDefinitionDigest } from './agent-kit/worker-digest'
 import { factoryEventId } from './factory/event-id'
 import type { FactoryExecutionEnvelope } from './factory/execution-envelope'
-
-export const SHARE_PREFIX = 'mkt_'
-export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
 type Run = Record<string, any>
 
@@ -186,73 +181,6 @@ export async function wakeSpawnedChild(
   await runListChanged(pool, String(run.id))
   await runChanged(pool, String(run.id))
   return run
-}
-
-export async function retargetThreadTaskChain(args: {
-  root: string
-  taskId: string | null
-  userId: string
-  workspaceId: string | null
-  previousIssueId: string | null
-}): Promise<true | null | 'forbidden'> {
-  // Authorize both ends and check the current Factory lock in the statement that moves the chain.
-  const taskCount = new Set([args.previousIssueId, args.taskId?.toLowerCase()].filter(Boolean)).size
-  const moveQuery = new PgDialect().sqlToQuery(sql`WITH access AS (
-       SELECT count(*)=$7 AS allowed FROM ${issues}
-       WHERE id IN ($6::uuid,$2::uuid) AND "workspaceId"=$4 AND "ownershipState"='bound'
-         AND coalesce(content #>> '{attrs,mikka,deletedAt}', content #>> '{attrs,orvilo,deletedAt}') IS NULL
-         AND mikka_resource_acl_allowed('account',$3,"workspaceId",'task',id,'canSteer')
-     ), chain AS (
-       ${sql.raw(rootMembersSql)}
-       WHERE root.id=$1 AND root."userId"=$3 AND root."workspaceId"=$4
-         AND root."issueId" IS NOT DISTINCT FROM $6::uuid AND root."deletedAt" IS NULL
-     ), eligible AS (
-       SELECT id FROM chain
-       WHERE (SELECT allowed FROM access) AND NOT EXISTS (
-         SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks t ON t.id=a."taskId"
-         WHERE a."runId" IN (SELECT id FROM chain) AND (
-           a.stage IN ('review','verify','monitor') OR (t."attemptId"=a.id AND
-             (a.status IN ('pending','running','waiting') OR t.status IN ('pending','running','waiting')))
-         )
-       )
-     ), moved AS (
-       UPDATE ${agentRuns} SET "issueId"=$2
-       WHERE id IN (SELECT id FROM eligible) AND "userId"=$3 AND "workspaceId"=$4 AND "deletedAt" IS NULL
-       RETURNING id, thread_id
-     ), synced_thread AS (
-       UPDATE ${threads} SET issue_id=$2, updated_at=now()
-       WHERE workspace_id=$4 AND owner_id=$3 AND id IN (SELECT thread_id FROM moved)
-     ), synced_policy AS (
-       UPDATE resource_access_policies SET "parentKind"=$5,"parentId"=$2::uuid
-       WHERE kind='thread' AND id=$1 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
-         AND ("parentKind" IS NULL OR "parentKind"='task')
-         AND EXISTS (SELECT 1 FROM moved WHERE id=$1)
-       RETURNING id
-     )
-     SELECT allowed, EXISTS (SELECT 1 FROM moved WHERE id=$1) AS moved FROM access`)
-  const { rows: [move] } = await pool.query<{ allowed: boolean; moved: boolean }>(moveQuery.sql, [
-    args.root,
-    args.taskId,
-    args.userId,
-    args.workspaceId,
-    args.taskId ? 'task' : null,
-    args.previousIssueId,
-    taskCount,
-  ])
-  if (!move.allowed) return 'forbidden'
-  return move.moved || null
-}
-
-export async function createThreadShareForRoot(userId: string, root: string): Promise<{ shareId: string; token: string }> {
-  const token = `${SHARE_PREFIX}${randomBytes(24).toString('base64url')}`
-  const shareId = randomUUID()
-  await pool.query(`INSERT INTO run_thread_shares(id,"runId","tokenHash","createdBy") VALUES($1,$2,$3,$4)`, [shareId, root, hashToken(token), userId])
-  return { shareId, token }
-}
-
-export async function revokeThreadSharesForRoot(userId: string, root: string): Promise<number> {
-  const { rowCount } = await pool.query(`UPDATE run_thread_shares SET "revokedAt"=now() WHERE "runId"=$1 AND "createdBy"=$2 AND "revokedAt" IS NULL`, [root, userId])
-  return rowCount ?? 0
 }
 
 export async function bindSlackThreadForRoot(userId: string, root: string, input: { linkId: string; channelId: string; threadTs: string }): Promise<boolean> {

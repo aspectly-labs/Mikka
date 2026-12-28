@@ -386,11 +386,12 @@ test('interop reads, sends and Drive follow the ACL of the caller\'s own Workspa
     const listed = async () => (await listThreads(asTeammate)).filter(row => row.threadId === work.id)
     assert.deepEqual((await listed()).map(row => [row.runId, row.status]), [[latest, 'running']])
     await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [latest])
-    const { deleteThread, restoreThread } = await import('../thread-lifecycle-owner')
-    const actor = { ownerId: teammate, workspaceId: team.id, runId: root }
-    assert.ok(await deleteThread(pool, actor))
+    const { removeThread, undoRemoveThread } = await import('../thread-lifecycle-owner')
+    const { tokenWorkspace } = await import('../tokens/principal')
+    const reader = { id: teammate, [tokenWorkspace]: team.id }
+    assert.ok(await removeThread(reader, root))
     assert.deepEqual(await listed(), [])
-    assert.ok(await restoreThread(pool, actor))
+    assert.ok(await undoRemoveThread(reader, root))
     assert.deepEqual((await listed()).map(row => row.runId), [latest])
   })
 

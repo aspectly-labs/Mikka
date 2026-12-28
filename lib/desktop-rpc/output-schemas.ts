@@ -99,6 +99,17 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'task-list.listUnreadTaskIds': z.array(uuid),
   'list-views.listPullPins': z.array(z.string().min(1).max(500)).max(200),
   'task-runs.readThreadCost': readThreadCostOutput,
+  'task-runs.restoreThread': z.union([
+    object({ restored: z.literal(true) }), object({ error: z.enum(['runNotFound', 'restoreExpired']) }),
+  ]),
+  'task-runs.updateThread': z.union([
+    object({ updated: z.literal(true) }), object({ error: z.enum(['runNotFound', 'taskNotFound', 'validationGeneric']) }),
+  ]),
+  'task-runs.shareThread': z.union([
+    object({ shareId: uuid, url: z.string().regex(/^\/threads\/shared\/mkt_[A-Za-z0-9_-]{32}$/) }),
+    object({ error: z.literal('runNotFound') }),
+  ]),
+  'task-runs.revokeThreadShare': z.union([object({ revoked: count }), object({ error: z.literal('runNotFound') })]),
   'team-relations.getIssueTeam': uuid.nullable(),
   'agents.replyToThread': sendIssueThreadReplyOutput,
   'agents.startThread': object({ threadId: uuid, duplicate: z.boolean() }),

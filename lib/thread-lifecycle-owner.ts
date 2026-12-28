@@ -1,45 +1,146 @@
+import 'server-only'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { getTableColumns, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import type { PoolClient } from 'pg'
 import { z } from 'zod'
-import { executionBinding, threadAnchor, uniqueThreadBinding } from './tenant-data/thread-bindings'
-import { readRunChain, type RunChain, type ThreadQueryable } from './threads/read'
+import { ActionFailureError } from './action-error'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
+import { pool } from './db'
+import { agentRuns, issues, threads } from './db/schema'
+import { ExecutionIdentityError } from './execution-identity'
+import { isThreadRun } from './issue-threads'
+import { runListChanged } from './live/lists'
+import { issueThreadsChanged, runChanged } from './live/panels'
+import { writeTransaction } from './operations/write-transaction'
+import { effectiveRequestWorkspace, type RequestWorkspaceUser as User } from './request-workspace'
+import { lockResourcesAccess } from './resource-access/store'
+import { withTaskWorkspace } from './task-workspace'
+import { executionBinding, threadAnchor } from './tenant-data/thread-bindings'
+import { readRunChain, readThreadRootRunId, readThreadRunIds, type RunChain, type ThreadQueryable } from './threads/read'
+import { tokenWorkspace } from './tokens/principal'
 
-/**
- * A thread's lifecycle (#2936, Figma 1318:2 section 13): delete and restore, tags, and the seed of an automation made
- * from it. The execution history follows the root run and its continuations. Only its owner, in the Workspace
- * the thread belongs to, acts on it: any other reader (a teammate, the owner in another Workspace, an unknown run)
- * gets null, which the action reports as runNotFound.
- */
-
-/** How long a deleted thread can be restored. After that it stays hidden and restore answers runNotFound. */
 export const THREAD_RESTORE_DAYS = 30
 const THREAD_TAG_MAX = 20
 const THREAD_TAG_LENGTH = 60
 
-type Actor = { ownerId: string; workspaceId: string; runId: string }
-
-export type OwnedThread = RunChain & { threadId: string }
+type Owner = { ownerId: string; workspaceId: string }
+type Anchor = Owner & { id: string; threadId: string; issueId: string | null; exact: boolean }
+const { threadId: thread_id, ...runFields } = getTableColumns(agentRuns)
+const runRecord = { ...runFields, thread_id }
+const metadata = { thread_id, tags: agentRuns.tags, folder: agentRuns.folder }
+export type OwnedThread = RunChain
 
 /** A charge needs an exact execution bound to a work thread. */
-export async function readExecutionThreadId(q: ThreadQueryable, actor: Actor): Promise<string | null> {
+export async function readExecutionThreadId(q: ThreadQueryable, actor: Owner & { runId: string }): Promise<string | null> {
   const run = await executionBinding(q, actor, actor.runId)
   return typeof run?.thread_id === 'string' ? run.thread_id : null
 }
 
-/** Resolve a persisted Thread or an execution ID for owner-scoped operations.
- * Keep run-specific commands (e.g. forking from a particular turn) on exact run IDs. */
-export async function readOwnedThread(q: ThreadQueryable, actor: Actor | { ownerId: string; workspaceId: string; threadId: string }): Promise<OwnedThread | null> {
-  const id = 'threadId' in actor ? actor.threadId : actor.runId
+async function locate(q: ThreadQueryable, owner: Owner, id: string, mode: 'run' | 'thread' | 'either'): Promise<Anchor | null> {
   if (!z.guid().safeParse(id).success) return null
   const reference = id.toLowerCase()
-  const anchor = await threadAnchor(q, actor, reference)
-  if (typeof anchor !== 'string') return null
-  const chain = await readRunChain(q, actor.ownerId, anchor)
-  if (!chain) return null
-  const ids = chain.attempts.map(attempt => attempt.runId)
-  const row = await uniqueThreadBinding(q, actor, ids, reference)
-  if (!row) return null
-  if (('threadId' in actor || anchor !== reference) && row.id !== reference) return null
-  return { ...chain, threadId: row.id as string }
+  const row = await threadAnchor(q, owner, reference)
+  if (!row || (mode === 'thread' && row.threadId !== reference) || (mode === 'run' && row.id !== reference)) return null
+  return { ...owner, ...row, exact: row.id === reference }
+}
+
+/** Trusted callers include dispatch and billing transactions with uncommitted bindings. */
+export async function readOwnedThread(q: ThreadQueryable, actor: Owner & ({ runId: string } | { threadId: string })): Promise<OwnedThread | null> {
+  const anchor = 'threadId' in actor ? await locate(q, actor, actor.threadId, 'thread') : await locate(q, actor, actor.runId, 'either')
+  if (!anchor) return null
+  const chain = await readRunChain(q, actor.ownerId, anchor.id)
+  return chain?.threadId === anchor.threadId ? chain : null
+}
+
+async function requestAnchor(user: User, id: string) {
+  const workspaceId = await effectiveRequestWorkspace(user)
+  return workspaceId ? locate(pool, { ownerId: user.id, workspaceId }, id, user[tokenWorkspace] ? 'either' : 'run') : null
+}
+
+async function readTarget(user: User, id: string) {
+  const anchor = await requestAnchor(user, id)
+  if (!anchor) return null
+  const root = await readThreadRootRunId(pool, user.id, anchor.id)
+  return root ? { ...anchor, root } : null
+}
+
+const scope = (t: Anchor) => sql`"userId"=${t.ownerId} AND "workspaceId"=${t.workspaceId}
+  AND thread_id=${t.threadId} AND "issueId" IS NOT DISTINCT FROM ${t.issueId}::uuid`
+
+/** Exact turns carry the execution identity, while persisted Thread links select the root. */
+export async function threadSource(user: User, id: string) {
+  const t = await readTarget(user, id)
+  if (!t) return null
+  const [source] = await drizzle(pool).select(runRecord).from(agentRuns).where(sql`
+    id=${t.exact ? t.id : t.root} AND ${scope(t)} AND "deletedAt" IS NULL
+      AND EXISTS (SELECT 1 FROM ${agentRuns} WHERE id=${t.root} AND "deletedAt" IS NULL)`)
+  return source ? { source, root: t.root } : null
+}
+
+type Patch = { taskId?: string | null; tags?: string[]; folder?: string | null }
+type Edit = 'remove' | 'undo' | 'delete' | 'restore' | 'share' | 'organize' | 'move' | Patch
+type LockedRun = Pick<typeof agentRuns.$inferSelect, 'id' | 'status' | 'botId' | 'deletedAt' | 'kind' | 'threadRelation'> & { restorable: boolean }
+type Locked = Anchor & { root: string; source: LockedRun; runIds: string[]; first: LockedRun; members: LockedRun[] }
+const cutoff = sql`statement_timestamp()-make_interval(days => ${THREAD_RESTORE_DAYS})`
+
+/** Dispatch fences precede content locks. A standalone continuation instead
+ * serializes on the Thread row. Take a fresh chain snapshot after both waits. */
+async function lockTarget(client: PoolClient, anchor: Anchor, edit: Edit): Promise<Locked | null> {
+  const tx = drizzle(client)
+  const { ownerId, workspaceId, issueId, threadId } = anchor
+  const taskId = typeof edit === 'object' ? edit.taskId : undefined
+  const tasks = [...new Set([issueId, taskId?.toLowerCase()].filter((id): id is string => !!id))].sort()
+  for (const kind of ['task-thread', 'dispatch-issue']) {
+    for (const id of tasks) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, ownerId, id])])
+  }
+  if (taskId !== undefined) {
+    await lockResourcesAccess(tx, ownerId, tasks.map(id => ({ reference: { kind: 'task', workspaceId, id }, action: 'canSteer' })), false, false)
+  }
+  if (tasks.length) {
+    const { rows } = await tx.execute(sql`SELECT id FROM ${issues}
+      WHERE id=ANY(${sql.param(tasks)}::uuid[]) AND "workspaceId"=${workspaceId} AND "ownershipState"='bound'
+        ${taskId === undefined ? sql`` : sql`AND coalesce(content #>> '{attrs,mikka,deletedAt}', content #>> '{attrs,orvilo,deletedAt}') IS NULL`}
+      ORDER BY id FOR SHARE`)
+    if (rows.length !== tasks.length) {
+      if (taskId !== undefined) throw new ActionFailureError('issueNotFound')
+      return null
+    }
+  }
+  const { rowCount } = await tx.execute(sql`SELECT id FROM ${threads} WHERE id=${threadId} AND owner_id=${ownerId}
+    AND workspace_id=${workspaceId} AND issue_id IS NOT DISTINCT FROM ${issueId}::uuid FOR UPDATE`)
+  if (!rowCount) return null
+  const { rows: members } = await tx.execute<LockedRun>(sql`SELECT id,status,"botId","deletedAt","deletedAt" > ${cutoff} AS restorable,kind,"threadRelation"
+    FROM ${agentRuns} WHERE ${scope(anchor)} ORDER BY id FOR UPDATE`)
+  const chain = await readThreadRunIds(client, ownerId, anchor.id)
+  if (chain?.threadId !== threadId || members.length !== chain.runIds.length) return null
+  const first = members.find(r => r.id === chain.rootRunId)
+  const source = anchor.exact ? members.find(r => r.id === anchor.id) : first
+  if (!first || !source) return null
+  if (edit === 'delete' && source.deletedAt) return null
+  if ((edit === 'share' || edit === 'organize' || edit === 'move' || typeof edit === 'object') && (first.deletedAt || source.deletedAt)) return null
+  return { ...anchor, root: first.id, runIds: chain.runIds, first, source, members }
+}
+
+async function editThread<T>(user: User, id: string, edit: Edit, apply: (client: PoolClient, t: Locked) => Promise<T>) {
+  const anchor = await requestAnchor(user, id)
+  if (!anchor) return null
+  const result = await withTaskWorkspace(user, anchor.workspaceId, () => writeTransaction(pool, async client => {
+    const t = await lockTarget(client, anchor, edit)
+    return t && { t, value: await apply(client, t) }
+  }))
+  if (!result) return null
+  const { t, value } = result
+  if (value === null || value === 'working' || edit === 'share') return value
+  if (edit === 'remove' || edit === 'undo' || edit === 'organize') {
+    for (const runId of t.runIds) await runListChanged(pool, runId)
+  } else {
+    await runListChanged(pool, t.root)
+    await runChanged(pool, t.root)
+    if (typeof edit === 'object' && edit.taskId !== undefined && t.issueId && t.issueId !== edit.taskId?.toLowerCase())
+      await issueThreadsChanged(pool, t.issueId)
+  }
+  return value
 }
 
 export type ThreadDeletion = { threadId: string; deletedAt: Date | null; restorableUntil: Date | null }
@@ -48,34 +149,46 @@ function deletion(threadId: string, deletedAt: Date | null): ThreadDeletion {
   return { threadId, deletedAt, restorableUntil: deletedAt ? new Date(deletedAt.getTime() + THREAD_RESTORE_DAYS * 86_400_000) : null }
 }
 
-/**
- * Deletes a thread: every run of its chain is marked, so it leaves every list at once; nothing is removed. A thread
- * that is still working is not deleted (stop it first). Deleting it again keeps the first date.
- */
-export async function deleteThread(q: ThreadQueryable, actor: Actor): Promise<ThreadDeletion | 'working' | null> {
-  const chain = await readOwnedThread(q, actor)
-  if (!chain) return null
-  if (chain.attempts.some(attempt => (UNFINISHED_RUN_STATUSES as readonly string[]).includes(attempt.status))) return 'working'
-  const { rows } = await q.query(`UPDATE agent_runs SET "deletedAt"=coalesce("deletedAt",now()),"deletedBy"=coalesce("deletedBy",$2),"updatedAt"=now()
-    WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3 RETURNING id::text,"deletedAt"`,
-  [chain.attempts.map(attempt => attempt.runId), actor.ownerId, actor.workspaceId])
-  const root = rows.find(row => row.id === chain.rootRunId)
-  return root ? deletion(chain.threadId, root.deletedAt as Date) : null
+const members = (t: Locked) => sql`${scope(t)} AND id=ANY(${sql.param(t.runIds)}::uuid[])`
+
+export function removeThread(user: User, id: string) {
+  return editThread(user, id, 'remove', async (client, t) => {
+    if (t.members.some(r => UNFINISHED_RUN_STATUSES.some(status => status === r.status))) return 'working' as const
+    const rows = await drizzle(client).update(agentRuns).set({
+      deletedAt: sql`coalesce("deletedAt",now())`, deletedBy: sql`coalesce("deletedBy",${user.id})`, updatedAt: sql`now()`,
+    }).where(members(t)).returning({ id: agentRuns.id, deletedAt: agentRuns.deletedAt })
+    return deletion(t.threadId, rows.find(row => row.id === t.root)!.deletedAt)
+  })
 }
 
-/** Brings a deleted thread back within THREAD_RESTORE_DAYS. A thread that was never deleted is answered as it is. */
-export async function restoreThread(q: ThreadQueryable, actor: Actor): Promise<ThreadDeletion | null> {
-  const chain = await readOwnedThread(q, actor)
-  if (!chain) return null
-  const ids = chain.attempts.map(attempt => attempt.runId)
-  const { rows: [root] } = await q.query('SELECT "deletedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2', [chain.rootRunId, actor.ownerId])
-  if (!root) return null
-  if (!root.deletedAt) return deletion(chain.threadId, null)
-  const { rowCount } = await q.query(`UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL,"updatedAt"=now()
-    WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3
-      AND (SELECT "deletedAt" FROM agent_runs WHERE id=$4) > now()-make_interval(days => $5)`,
-  [ids, actor.ownerId, actor.workspaceId, chain.rootRunId, THREAD_RESTORE_DAYS]) as unknown as { rowCount: number }
-  return rowCount ? deletion(chain.threadId, null) : null
+export function undoRemoveThread(user: User, id: string) {
+  return editThread(user, id, 'undo', async (client, t) => {
+    if (!t.first.deletedAt) return deletion(t.threadId, null)
+    if (!t.first.restorable) return null
+    const { rowCount } = await drizzle(client).execute(sql`UPDATE ${agentRuns} SET "deletedAt"=NULL,"deletedBy"=NULL,"updatedAt"=now()
+      WHERE ${members(t)}`)
+    return rowCount ? deletion(t.threadId, null) : null
+  })
+}
+
+/** REST releases reusable dispatch keys, retaining standalone admission evidence. */
+export function deleteThread(user: User, id: string) {
+  return editThread(user, id, 'delete', async (client, t) => {
+    const keep = sql`id=${t.root} AND "dispatchKey" LIKE 'standalone:%'`
+    const { rowCount } = await drizzle(client).execute(sql`UPDATE ${agentRuns} SET "deletedAt"=now(),"deletedBy"=${user.id},
+      "dispatchKey"=CASE WHEN ${keep} THEN "dispatchKey" END,
+      "dispatchFingerprint"=CASE WHEN ${keep} THEN "dispatchFingerprint" END
+      WHERE ${members(t)} AND "deletedAt" IS NULL`)
+    return Boolean(rowCount)
+  })
+}
+
+export function restoreThread(user: User, id: string) {
+  return editThread(user, id, 'restore', async (client, t) => {
+    const { rowCount } = await drizzle(client).execute(sql`UPDATE ${agentRuns} SET "deletedAt"=NULL,"deletedBy"=NULL
+      WHERE ${members(t)} AND "deletedAt" > ${cutoff}`)
+    return Boolean(rowCount)
+  })
 }
 
 /**
@@ -106,51 +219,109 @@ export function normalizeThreadFolder(value: unknown): string | null | undefined
   return [...folder].length <= THREAD_FOLDER_LENGTH ? folder : undefined
 }
 
-/** The thread's tags; with `tags`, replaces them first. */
-export async function threadTags(q: ThreadQueryable, actor: Actor, tags?: string[]): Promise<{ threadId: string; tags: string[] } | null> {
-  const chain = await readOwnedThread(q, actor)
-  if (!chain) return null
-  const { rows: [row] } = tags
-    ? await q.query('UPDATE agent_runs SET tags=$4::jsonb,"updatedAt"=now() WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL RETURNING tags', [chain.rootRunId, actor.ownerId, actor.workspaceId, JSON.stringify(tags)])
-    : await q.query('SELECT tags FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL', [chain.rootRunId, actor.ownerId, actor.workspaceId])
-  return row ? { threadId: chain.threadId, tags: (row.tags as string[] | null) ?? [] } : null
+async function retarget(client: PoolClient, t: Locked, taskId: string | null) {
+  if (t.first.threadRelation === 'subagent' || !isThreadRun({ kind: t.first.kind })) return false
+  const tx = drizzle(client)
+  const ids = sql`${sql.param(t.runIds)}::uuid[]`
+  const { rowCount } = await tx.execute(sql`UPDATE ${agentRuns} SET "issueId"=${taskId}
+    WHERE ${members(t)} AND NOT EXISTS (
+      SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks f ON f.id=a."taskId"
+      WHERE a."runId"=ANY(${ids}) AND (a.stage IN ('review','verify','monitor') OR (f."attemptId"=a.id
+        AND (a.status IN ('pending','running','waiting') OR f.status IN ('pending','running','waiting'))))
+    )`)
+  if (!rowCount) return false
+  await tx.execute(sql`UPDATE ${threads} SET issue_id=${taskId},updated_at=now()
+    WHERE id=${t.threadId} AND workspace_id=${t.workspaceId} AND owner_id=${t.ownerId}`)
+  // Continuations parented to a previous execution keep that ancestry.
+  await tx.execute(sql`UPDATE resource_access_policies SET "parentKind"=${taskId ? 'task' : null},"parentId"=${taskId}
+    WHERE kind='thread' AND id=ANY(${ids}) AND "workspaceId"=${t.workspaceId} AND "ownerId"=${t.ownerId}
+      AND ("parentKind" IS NULL OR "parentKind"='task')`)
+  return true
 }
 
-/** The thread's folder (#3333); with `folder !== undefined`, replaces or clears it on the chain's root run. */
-export async function threadFolder(q: ThreadQueryable, actor: Actor, folder?: string | null): Promise<{ threadId: string; folder: string | null } | null> {
-  const chain = await readOwnedThread(q, actor)
-  if (!chain) return null
-  const { rows: [row] } = folder !== undefined
-    ? await q.query('UPDATE agent_runs SET folder=$4,"updatedAt"=now() WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL RETURNING folder', [chain.rootRunId, actor.ownerId, actor.workspaceId, folder])
-    : await q.query('SELECT folder FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 AND "deletedAt" IS NULL', [chain.rootRunId, actor.ownerId, actor.workspaceId])
-  return row ? { threadId: chain.threadId, folder: (row.folder as string | null) ?? null } : null
+function updateRoot(client: PoolClient, t: Locked, { taskId = t.issueId, tags, folder }: Patch) {
+  return drizzle(client).update(agentRuns).set({ tags, folder, updatedAt: sql`now()` })
+    .where(sql`id=${t.root} AND ${scope({ ...t, issueId: taskId })}`)
 }
 
-/** Distinct non-empty thread folders for the owner in this workspace. */
-export async function listWorkspaceThreadFolders(q: ThreadQueryable, ownerId: string, workspaceId: string): Promise<string[]> {
-  const { rows } = await q.query(
-    `SELECT DISTINCT folder FROM agent_runs
-     WHERE "userId"=$1 AND "workspaceId"=$2 AND "deletedAt" IS NULL AND folder IS NOT NULL AND btrim(folder) <> ''
-     ORDER BY folder ASC LIMIT 100`,
-    [ownerId, workspaceId],
-  )
-  return rows.map(row => String(row.folder))
+export async function patchThread(user: User, id: string, patch: Patch) {
+  if (patch.taskId === undefined && patch.tags === undefined && patch.folder === undefined)
+    return (await threadSource(user, id))?.source ?? null
+  try {
+    return await editThread(user, id, patch, async (client, t) => {
+      if (patch.taskId !== undefined && !await retarget(client, t, patch.taskId)) return null
+      const [root] = await updateRoot(client, t, patch).returning(runRecord)
+      return root
+    })
+  } catch (error) {
+    if (error instanceof ActionFailureError && error.code === 'issueNotFound') return 'forbidden' as const
+    throw error
+  }
 }
 
-/**
- * What 「做成自动化」 opens the automation editor with: each run goes to this thread (eachRun 'existing_thread', the
- * thread's root as singleThreadId), titled as the thread is and asking what the thread was first asked. The editor saves
- * it through createAutomation, which checks the thread again. A thread with no task cannot run again, so it has none.
- */
-export async function threadAutomationSeed(q: ThreadQueryable, actor: Actor): Promise<{ singleThreadId: string; title: string; prompt: string } | 'noTask' | null> {
-  const chain = await readOwnedThread(q, actor)
-  if (!chain) return null
-  const { rows: [root] } = await q.query(`SELECT r."issueId",coalesce(r.title,i.title,'') AS title,
+export async function threadMetadata(user: User, id: string, fields: Pick<Patch, 'tags' | 'folder'>) {
+  if (fields.tags !== undefined || fields.folder !== undefined)
+    return editThread(user, id, 'organize', async (client, t) => {
+      const [root] = await updateRoot(client, t, fields).returning(metadata)
+      return root
+    })
+  const t = await readTarget(user, id)
+  if (!t) return null
+  const [row] = await drizzle(pool).select(metadata).from(agentRuns).where(sql`id=${t.root} AND ${scope(t)} AND "deletedAt" IS NULL`)
+  return row ?? null
+}
+
+export async function listWorkspaceThreadFolders(user: User) {
+  const workspaceId = await effectiveRequestWorkspace(user)
+  if (!workspaceId) return []
+  const { rows } = await drizzle(pool).execute<{ folder: string }>(sql`
+    SELECT DISTINCT folder FROM ${agentRuns} WHERE "userId"=${user.id} AND "workspaceId"=${workspaceId}
+      AND "deletedAt" IS NULL AND folder IS NOT NULL AND btrim(folder) <> '' ORDER BY folder LIMIT 100`)
+  return rows.map(row => row.folder)
+}
+
+export async function threadAutomationSeed(user: User, id: string) {
+  const t = await readTarget(user, id)
+  if (!t) return null
+  const { rows: [root] } = await drizzle(pool).execute<{ title: string; asked: string }>(sql`
+    SELECT coalesce(r.title,i.title,'') AS title,
       CASE WHEN r."promptTaskStart">=0 AND r."promptTaskLength" BETWEEN 0 AND length(r.prompt)-r."promptTaskStart"::bigint
         THEN substr(r.prompt,r."promptTaskStart"+1,r."promptTaskLength") ELSE r.prompt END AS asked
-    FROM agent_runs r LEFT JOIN issues i ON i.id=r."issueId"
-    WHERE r.id=$1 AND r."userId"=$2 AND r."workspaceId"=$3 AND r."deletedAt" IS NULL`, [chain.rootRunId, actor.ownerId, actor.workspaceId])
+    FROM ${agentRuns} r LEFT JOIN ${issues} i ON i.id=r."issueId" AND i."workspaceId"=r."workspaceId" AND i."ownershipState"='bound'
+    WHERE r.id=${t.root} AND r.thread_id=${t.threadId} AND r."userId"=${t.ownerId} AND r."workspaceId"=${t.workspaceId}
+      AND r."deletedAt" IS NULL AND r."issueId" IS NOT DISTINCT FROM i.id AND i.id IS NOT DISTINCT FROM ${t.issueId}::uuid`)
   if (!root) return null
-  if (!root.issueId) return 'noTask'
-  return { singleThreadId: chain.rootRunId, title: String(root.title).slice(0, 200), prompt: String(root.asked ?? '').trim().slice(0, 10_000) }
+  return t.issueId ? { singleThreadId: t.root, title: root.title.slice(0, 200), prompt: root.asked.trim().slice(0, 10_000) } : 'noTask' as const
+}
+
+export async function moveThread(user: User, id: string, { deviceId }: { deviceId: string }) {
+  if (deviceId !== 'cloud' && !z.guid().safeParse(deviceId).success) return null
+  const { moveLockedThread } = await import('./thread-lifecycle-move')
+  try {
+    return await editThread(user, id, 'move', (client, t) => moveLockedThread(client, t, deviceId))
+  } catch (error) {
+    if (error instanceof ExecutionIdentityError) return null
+    throw error
+  }
+}
+
+export const SHARE_PREFIX = 'mkt_'
+export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
+
+export function createThreadShare(user: User, id: string) {
+  return editThread(user, id, 'share', async (client, t) => {
+    const token = `${SHARE_PREFIX}${randomBytes(24).toString('base64url')}`
+    const shareId = randomUUID()
+    await client.query('INSERT INTO run_thread_shares(id,"runId","tokenHash","createdBy") VALUES($1,$2,$3,$4)',
+      [shareId, t.root, hashToken(token), user.id])
+    return { shareId, url: `/threads/shared/${token}` }
+  })
+}
+
+export function revokeThreadShares(user: User, id: string) {
+  return editThread(user, id, 'share', async (client, t) => {
+    const { rowCount } = await client.query(`UPDATE run_thread_shares SET "revokedAt"=now()
+      WHERE "runId"=$1 AND "createdBy"=$2 AND "revokedAt" IS NULL`, [t.root, user.id])
+    return rowCount ?? 0
+  })
 }

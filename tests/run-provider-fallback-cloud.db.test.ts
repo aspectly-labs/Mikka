@@ -261,7 +261,8 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   await t.test('forks and side threads admit their own machine and preserve idempotent placement after a flag change', async () => {
     const f = await fixture('provider-thread-children')
     await threadMachineAction(pool, f.actor, f.runId, 'end')
-    const { moveThread, spawnThread, ThreadSpawnConflictError } = await import('../lib/thread-lifecycle')
+    const { moveThread } = await import('../lib/thread-lifecycle-owner')
+    const { spawnThread, ThreadSpawnConflictError } = await import('../lib/thread-lifecycle')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
     const user = { id: f.actor.userId, [tokenWorkspace]: f.actor.workspaceId }
     const messageId = randomUUID()

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { test } from 'node:test'
+import { mock, test } from 'node:test'
 import { pool } from '../lib/db'
 import { remoteKey } from '@mikka/protocol/repository'
 import { ownLiveRuntime } from './support/live-runtime'
@@ -33,10 +33,33 @@ test.after(async () => {
 
 // Register the live scheduler before thread writers import afterJob.
 await ownLiveRuntime(test)
+// Observe publication at the real database boundary. A separate checkout
+// must already see the committed run when the first list wake happens.
+const effects: string[] = []
+const lists = await import('../lib/live/lists')
+const panels = await import('../lib/live/panels')
+const device = await import('../lib/device-gateway-notify')
+mock.module(new URL('../lib/live/lists.ts', import.meta.url).href, { namedExports: {
+  ...lists, async runListChanged(db: object, id: string, preview?: boolean) {
+    const { rows: [run] } = await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [id])
+    effects.push(`list:${id}:${run?.issueId}`)
+    await lists.runListChanged(db, id, preview)
+  },
+} })
+mock.module(new URL('../lib/live/panels.ts', import.meta.url).href, { namedExports: {
+  ...panels,
+  runChanged(db: object, id: string) { effects.push('run:' + id); return panels.runChanged(db, id) },
+  issueThreadsChanged(db: object, id: string) { effects.push('issue:' + id); return panels.issueThreadsChanged(db, id) },
+} })
+mock.module(new URL('../lib/device-gateway-notify.ts', import.meta.url).href, { namedExports: {
+  ...device, notifyDeviceWork(id: string) { effects.push('device:' + id); device.notifyDeviceWork(id) },
+} })
 const {
-  bindSlackThread, createThreadShare, revokeThreadShares, deleteThread, listThreadChildren, moveThread,
-  patchThread, restoreThread, sharedThread, spawnThread, ThreadSpawnConflictError,
+  bindSlackThread, listThreadChildren, sharedThread, spawnThread, threadToAutomation, ThreadSpawnConflictError,
 } = await import('../lib/thread-lifecycle.js')
+const {
+  createThreadShare, revokeThreadShares, deleteThread, moveThread, patchThread, removeThread, restoreThread,
+} = await import('../lib/thread-lifecycle-owner.js')
 
 test('fork full replays transcript and anchors to the chain root; side thread anchors to its message', async () => {
   const { rootId } = await fixture()
@@ -74,24 +97,64 @@ test('fork full replays transcript and anchors to the chain root; side thread an
   assert.equal(await listThreadChildren(outsider, rootId), null)
 })
 
-test('spawnThread honors idempotencyKey replays without duplicating history and rejects mismatched payloads', async () => {
-  const { rootId } = await fixture()
-  await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'seed message')`, [randomUUID(), rootId, owner.id])
-  const key = `fork-idem-${randomUUID()}`
-  const first = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
-  assert.ok(first)
+test('a failed bounded fork rolls back its thread, messages and receipt before device or list wakes', async t => {
+  const { rootId, issueId } = await fixture()
+  const deviceId = randomUUID()
+  await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$2,'Test laptop')`, [deviceId, owner.id])
+  await pool.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1', [rootId, deviceId])
+  await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,"createdAt")
+    SELECT gen_random_uuid(),$1,$2,i::text,now()+i*interval '1 second' FROM generate_series(1,501) i`, [rootId, owner.id])
+  await pool.query(`INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt")
+    SELECT gen_random_uuid(),$1,i,jsonb_build_object('index',i,'probe',CASE WHEN i=5001 THEN $1::uuid END),now()
+    FROM generate_series(1,5001) i`, [rootId])
+  // Only the copied sentinel collides. The failure happens after the child and messages are inserted.
+  const probe = 'fork_' + rootId.replaceAll('-', '')
+  await pool.query(`CREATE UNIQUE INDEX ${probe} ON run_chunks ((chunk->>'probe')) WHERE chunk->>'probe'='${rootId}'`)
+  t.after(async () => { await pool.query(`DROP INDEX IF EXISTS ${probe}`) })
+  const input = { relation: 'fork', mode: 'full', idempotencyKey: randomUUID() } as const
+  effects.length = 0
+  await assert.rejects(spawnThread(owner, rootId, input), { code: '23505', constraint: probe })
+  assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [owner.id])).rowCount, 1)
+  assert.deepEqual(await listThreadChildren(owner, rootId), [])
+  assert.deepEqual(effects, [])
+  await pool.query(`DROP INDEX ${probe}`)
+  const first = await spawnThread(owner, rootId, input)
+  assert.ok(first?.thread_id && first.thread_id !== first.id)
   kept.push(first.id)
-  const replay = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
-  assert.ok(replay)
-  assert.equal(replay.id, first.id)
-  assert.ok(first.thread_id)
-  assert.notEqual(first.thread_id, first.id)
-  assert.equal(replay.thread_id, first.thread_id)
-  assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [first.id])).rows[0].n, 1)
-  await assert.rejects(
-    () => spawnThread(owner, rootId, { relation: 'fork', mode: 'summary', idempotencyKey: key }),
-    ThreadSpawnConflictError,
-  )
+  const replay = await spawnThread(owner, rootId, input)
+  assert.equal(replay?.id, first.id)
+  assert.equal(replay?.thread_id, first.thread_id)
+  assert.deepEqual(effects, ['device:' + deviceId, `list:${first.id}:${issueId}`, 'run:' + first.id])
+  const { rows: [copy] } = await pool.query(`SELECT
+    (SELECT array[count(*)::int,min(text::int),max(text::int)] FROM run_messages WHERE "runId"=$1) AS messages,
+    (SELECT array[count(*)::int,min((chunk->>'index')::int),max((chunk->>'index')::int)] FROM run_chunks WHERE "runId"=$1) AS chunks`, [first.id])
+  assert.deepEqual(copy, { messages: [500, 2, 501], chunks: [5000, 2, 5001] })
+  await assert.rejects(spawnThread(owner, rootId, { ...input, mode: 'summary' }), ThreadSpawnConflictError)
+})
+
+test('automation request IDs belong to the root and replay preserves the existing source link', async () => {
+  const { rootId, threadId, workspace, agentId } = await fixture()
+  const other = await seedWorkRun(pool, { userId: owner.id, workspaceId: workspace.id, agentId })
+  const definition = { title: 'Daily check', timezone: 'UTC', timing: { kind: 'manual' },
+    task: { kind: 'reminder', text: 'Check status' }, misfire: 'skip', maxLatenessMinutes: 60 }
+  const key = randomUUID().toUpperCase()
+  const make = async (id: string, requestId = key) => {
+    const result = await threadToAutomation(owner, id, definition, requestId)
+    assert.ok(result && result !== 'forbidden')
+    return (result.schedule as { id: string }).id
+  }
+  const first = await make(rootId)
+  const saved = await pool.query('UPDATE user_schedules SET source_run_id=NULL WHERE id=$1 AND source_run_id=$2 RETURNING request_id', [first, rootId])
+  assert.equal(saved.rowCount, 1)
+  assert.notEqual(saved.rows[0].request_id.toLowerCase(), key.toLowerCase())
+  assert.equal(await make(threadId), first)
+  assert.equal((await pool.query('SELECT source_run_id FROM user_schedules WHERE id=$1', [first])).rows[0].source_run_id, null)
+  assert.notEqual(await make(rootId, 'second-key'), first)
+  assert.notEqual(await make(other), first)
+  const fork = await spawnThread(owner, other, { relation: 'fork', mode: 'summary', outcome: 'pull_request' })
+  assert.equal(fork?.agentDefinition.factoryExecution.outcome, 'deliverable')
+  assert.equal(fork?.agentDefinition.factoryExecution.githubWriteAllowed, false)
+  assert.equal(fork?.agentDefinition.repositoryAdmission, undefined)
 })
 
 test('spawnThread reuses an idempotencyKey after the previous child is soft-deleted', async () => {
@@ -118,6 +181,14 @@ test('spawnThread reuses an idempotencyKey after the previous child is soft-dele
   const replay = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
   assert.ok(replay)
   assert.equal(replay.id, again.id)
+  effects.length = 0
+  assert.equal(await removeThread(owner, again.id), 'working')
+  assert.deepEqual(effects, [])
+  await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [again.id])
+  assert.ok(await removeThread(owner, again.id))
+  assert.deepEqual(effects, [`list:${again.id}:${again.issueId}`])
+  const fresh = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
+  assert.ok(fresh && fresh.id !== again.id && fresh.dispatchKey === again.dispatchKey)
 })
 
 test('share links read only the transcript and revoking ends access', async () => {
@@ -125,12 +196,13 @@ test('share links read only the transcript and revoking ends access', async () =
   await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'hello thread')`, [randomUUID(), rootId, owner.id])
   const share = await createThreadShare(owner, rootId)
   assert.ok(share)
-  const thread = await sharedThread(share.token)
+  const token = share.url.split('/').at(-1)!
+  const thread = await sharedThread(token)
   assert.equal(thread?.id, rootId)
   assert.equal(thread?.messages.length, 1)
   assert.equal(await sharedThread(`mkt_${'x'.repeat(10)}`), null)
   assert.equal(await revokeThreadShares(owner, rootId), 1)
-  assert.equal(await sharedThread(share.token), null)
+  assert.equal(await sharedThread(token), null)
   assert.equal(await createThreadShare(outsider, rootId), null)
 })
 
@@ -145,9 +217,17 @@ test('patch moves task binding and tags on the root; foreign, cross-workspace an
   assert.equal(await patchThread(owner, rootId, { taskId: crossWorkspaceIssue }), 'forbidden')
   const next = await seedIssue(pool, owner.id, workspace.id)
   const linkedTask = async () => (await pool.query('SELECT issue_id FROM threads WHERE id=$1', [threadId])).rows[0]?.issue_id
+  effects.length = 0
+  await assert.rejects(patchThread(owner, rootId, { taskId: next, folder: 'invalid\0' }),
+    error => error instanceof Error && (error.cause as { code?: string })?.code === '22021')
+  assert.equal(await linkedTask(), (await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [rootId])).rows[0].issueId)
+  assert.notEqual(await linkedTask(), next)
+  assert.deepEqual(effects, [])
+  const previous = await linkedTask()
   const patched = await patchThread(owner, threadId, { taskId: next, tags: ['a', 'b'], folder: 'Review' })
   assert.ok(patched && patched !== 'forbidden')
   assert.equal(patched.issueId, next)
+  assert.deepEqual(effects, [`list:${rootId}:${next}`, 'run:' + rootId, 'issue:' + previous])
   assert.equal(await linkedTask(), next)
   assert.deepEqual(patched.tags, ['a', 'b'])
   assert.equal(patched.folder, 'Review')
@@ -277,9 +357,11 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
 
   // A queued run cannot move onto cloud — a retarget cannot synthesize its
   // provisioned thread machine.
+  effects.length = 0
   assert.equal(await moveThread(owner, rootId, { deviceId: 'cloud' }), null)
-
+  assert.deepEqual(effects, [])
   assert.equal(await moveThread(owner, rootId, { deviceId }), true)
+  assert.deepEqual(effects, ['device:' + deviceId, `list:${rootId}:${issueId}`, 'run:' + rootId])
   const { rows: [moved] } = await pool.query(
     `SELECT r."deviceId", r."deviceRepoId", r."machineAuthority", r."agentDefinition"->'executionIdentity' AS identity, repo."deviceId" AS "repoDevice" FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" WHERE r.id=$1`, [queuedId])
   assert.equal(moved.deviceId, deviceId)
