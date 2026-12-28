@@ -44,7 +44,6 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
   t.after(async () => {
     github.restore()
     await pool.query('DELETE FROM run_messages WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
     await cleanGitHubThreadDispatch(pool, users)
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })

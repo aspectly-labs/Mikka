@@ -58,26 +58,29 @@ export async function localRunFixture(pool: Pool, users: string[], repoPrefix: s
   return { person, task, subscribe, models, addKey }
 }
 
+async function cleanDispatchRuns(pool: Pool, users: string[]) {
+  await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
+}
+
 export async function cleanLocalRunFixture(pool: Pool, users: string[]) {
   // API-key claims have no run FK. Native subscription claims cascade with the run.
   await pool.query('DELETE FROM model_api_key_runs m USING agent_runs r WHERE r.id=m."runId" AND r."userId" = ANY($1)', [users])
-  await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
+  await cleanDispatchRuns(pool, users)
   await pool.query('DELETE FROM bot_model_choices WHERE "ownerId" = ANY($1)', [users])
   await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
   await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
   await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
   await pool.query('DELETE FROM device_tokens WHERE "userId" = ANY($1)', [users])
-  await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
   await pool.query('DELETE FROM devices WHERE "ownerId" = ANY($1)', [users])
-  await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
 }
 
 export async function cleanGitHubThreadDispatch(pool: Pool, users: string[]) {
-  await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
-  await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
-  await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
+  await cleanDispatchRuns(pool, users)
   await cleanAllowedModels(pool, users)
-  await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
   await pool.query('DELETE FROM github_repository_installations WHERE "userId" = ANY($1)', [users])
   await pool.query('DELETE FROM account WHERE "userId" = ANY($1)', [users])
 }

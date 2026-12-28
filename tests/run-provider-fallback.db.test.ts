@@ -62,8 +62,6 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       if (value === undefined) delete process.env[name]; else process.env[name] = value
     }
     try {
-      await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
-      await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
       await pool.query('DELETE FROM run_messages WHERE "userId" = ANY($1)', [users])
       await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
       await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])

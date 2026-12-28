@@ -47,7 +47,6 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     github.restore()
     restoreModels.restore()
     await pool.query('DELETE FROM factory_agent_profiles WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM cloud_machines WHERE "ownerId" = ANY($1)', [users])
     await cleanGitHubThreadDispatch(pool, users)
     await builtinGateway()?.stop()
