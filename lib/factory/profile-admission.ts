@@ -1,8 +1,10 @@
 import 'server-only'
 import { isDeepStrictEqual } from 'node:util'
 import { CodedError, type CodedErrorOptions } from '@mikka/protocol/coded-error'
+import { and, eq, sql } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool, PoolClient } from 'pg'
-import type { WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
+import { agentRuns } from '@/lib/db/schema'
 import { credentialStates, orderCandidates, selectedOrderCandidates } from '@/lib/model-order'
 import { threadModelKey } from '@/lib/thread-model-choice'
 import { executionIdentityForRun, ExecutionIdentityError } from '@/lib/execution-identity'
@@ -11,7 +13,6 @@ import { profileFixedModel } from './agent-profile-definition'
 
 import { watchdogProfileAdmission, watchdogProfileClaimContext, type ProfileFactoryContext } from './profile-watchdog'
 
-type Query = Pick<Pool | PoolClient, 'query'>
 // Match the fixed-Profile target fence. Inherited/default roles still need the
 // complete preference catalogue; a frozen custom source cannot choose another.
 function profileQuotaCandidates(pool: Pool, scope: { ownerId: string; workspaceId: string }, selection: AgentProfileSelection) {
@@ -38,7 +39,7 @@ export class AgentProfileAdmissionError extends CodedError<'agentProfileUnavaila
  * Existing native-session grants and API-key runs need no new usage probe. */
 export async function refreshCloudRunProfileClaim(pool: Pool, actor: { userId: string; workspaceId: string }, runId: string, deviceId: string, subscriptionBindingId: string | null): Promise<void> {
   if (!subscriptionBindingId) return
-  const { rows: [run] } = await pool.query<typeof import('@/lib/db/schema').agentRuns.$inferSelect>(
+  const { rows: [run] } = await pool.query<typeof agentRuns.$inferSelect>(
     `SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deviceId"=$3 AND status='queued' AND "stopRequestedAt" IS NULL
       AND "agentDefinition"->'executionIdentity'->>'workspaceId'=$4`, [runId, actor.userId, deviceId, actor.workspaceId])
   const definition = run?.agentDefinition, selection = definition?.agentProfile, entry = selection?.targetEntry
@@ -74,7 +75,7 @@ export async function refreshProfileQuota(pool: Pool, input: {
 
 /** A host-supplied source is an exception only for the exact frozen role of an
  * already-started, owned native session. A JSON flag can never grant it. */
-export async function admitProfileSelection(query: Query, input: {
+export async function admitProfileSelection(query: Pool | PoolClient, input: {
   ownerId: string; workspaceId: string; issueId: string; harness: string
   selection?: AgentProfileSelection; sourceRunId?: string; model?: string; apiKeyId?: string; subscriptionBindingId?: string
   factoryContext?: ProfileFactoryContext; threadSubmissionId?: string
@@ -109,10 +110,14 @@ export async function admitProfileSelection(query: Query, input: {
     }
   }
   if (input.sourceRunId) {
-    const { rows: [source] } = await query.query<{ agentDefinition: WorkerDefinitionSnapshot; threadRelation: string | null; startedAt: Date | null; sessionId: string | null; status: string; stopReason: string | null; stopRequestedAt: Date | null }>(
-      `SELECT "agentDefinition","threadRelation","startedAt","sessionId",status,"stopReason","stopRequestedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3
-        AND "agentDefinition"->'executionIdentity'->>'workspaceId'=$4 FOR SHARE`,
-      [input.sourceRunId, input.ownerId, input.issueId, input.workspaceId])
+    const [source] = await drizzle(query).select({
+      agentDefinition: agentRuns.agentDefinition, threadRelation: agentRuns.threadRelation,
+      startedAt: agentRuns.startedAt, sessionId: agentRuns.sessionId, status: agentRuns.status,
+      stopReason: agentRuns.stopReason, stopRequestedAt: agentRuns.stopRequestedAt,
+    }).from(agentRuns).where(and(
+      eq(agentRuns.id, input.sourceRunId), eq(agentRuns.userId, input.ownerId), eq(agentRuns.issueId, input.issueId),
+      sql`${agentRuns.agentDefinition}->'executionIdentity'->>'workspaceId'=${input.workspaceId}`,
+    )).for('share')
     if (source?.agentDefinition?.agentProfile) {
       const prior = source.agentDefinition.agentProfile
       const same = input.selection && isDeepStrictEqual(prior, input.selection) &&
@@ -149,7 +154,7 @@ export async function admitProfileSelection(query: Query, input: {
  * native session keeps its admitted role; resource revocation is independently
  * checked by the existing execution-identity and credential gates. Reuse only
  * the run locked in this transaction. Other admission reads stay fresh. */
-export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof import('@/lib/db/schema').agentRuns.$inferSelect) {
+export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof agentRuns.$inferSelect) {
   const definition = run.agentDefinition
   if (!definition?.agentProfile) return
   const workspaceId = definition.executionIdentity?.workspaceId
@@ -176,8 +181,8 @@ export async function assertLockedRunProfileClaim(query: PoolClient, run: typeof
   // Provider recovery gets a fresh native session, with the old role and a
   // newly authorized model. Only its committed host receipt grants this path.
   const { rows: [providerSource] } = run.retryOf
-    ? await query.query<typeof import('@/lib/db/schema').agentRuns.$inferSelect>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR SHARE', [run.retryOf, run.userId, run.issueId])
-    : await query.query<typeof import('@/lib/db/schema').agentRuns.$inferSelect>(`SELECT * FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2
+    ? await query.query<typeof agentRuns.$inferSelect>('SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR SHARE', [run.retryOf, run.userId, run.issueId])
+    : await query.query<typeof agentRuns.$inferSelect>(`SELECT * FROM agent_runs WHERE "userId"=$1 AND "issueId"=$2
         AND "stopReason"='provider_failure' AND report->'modelFallback'->>'retryRunId'=$3 ORDER BY "createdAt" DESC LIMIT 1 FOR SHARE`, [run.userId, run.issueId, run.id])
   const watchdog = await watchdogProfileClaimContext(query, { id: run.id, userId: run.userId, issueId: run.issueId })
   if (watchdog) {
