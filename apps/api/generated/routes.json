@@ -886,7 +886,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "41876456ac10f4e2b0cc0954891bf7f324f4d16693a98990e934534e75ff483e"
+      "sourceHash": "14ffb7cddc16ecc5fba40ddb2b84ecbd2615af3e7b373d07c77e4355682e9cb9"
     },
     {
       "path": "/mikka/api/devices/[deviceId]/commands",
@@ -2780,24 +2780,6 @@
         "POST"
       ],
       "sourceHash": "ae9ad1f238b75d3122c4a8e9492d15792d36511b4ff84da0e66b9af4736d34f3"
-    },
-    {
-      "path": "/mikka/api/suggestions/[id]",
-      "template": "/api/suggestions/[id]",
-      "source": "app/api/suggestions/[id]/route.ts",
-      "methods": [
-        "DELETE"
-      ],
-      "sourceHash": "3a9228179023300c8e7618a8e82669ad5ca5e2b80fd3ba14af2dd337ce73b81b"
-    },
-    {
-      "path": "/mikka/api/suggestions/[id]/start",
-      "template": "/api/suggestions/[id]/start",
-      "source": "app/api/suggestions/[id]/start/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "739e374bedc0f907ac3a4757679cde71244c5b135a0e4111df913ddffaf6c08f"
     },
     {
       "path": "/mikka/api/tasks/dictation",

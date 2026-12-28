@@ -29,14 +29,14 @@ export async function cancelLocalSetup(application) {
       const ssh = window.mikka?.ssh
       if (!ssh) return
       const state = await ssh.state()
-      if (!state || !['running', 'fingerprint'].includes(state.status)) return
+      if (state?.status !== 'running') return
       try { await ssh.cancel(state.id) } catch (error) {
         // The real installer can finish between the state read and cancel.
         const current = await ssh.state()
-        if (current && ['running', 'fingerprint'].includes(current.status)) throw error
+        if (current?.status === 'running') throw error
       }
       const remaining = await ssh.state()
-      if (remaining && ['running', 'fingerprint'].includes(remaining.status)) throw new Error('NATIVE_INSTALLER_STILL_RUNNING')
+      if (remaining?.status === 'running') throw new Error('NATIVE_INSTALLER_STILL_RUNNING')
     })
     const deadline = Date.now() + 20_000
     while (true) {
