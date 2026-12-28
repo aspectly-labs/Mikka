@@ -5,6 +5,7 @@ import { ActionFailureError } from './action-error'
 import { agentRuns, bots, deviceRepos, runMessages } from './db/schema'
 import { matchesRepositoryAdmission } from './repository-admission'
 import { standaloneRunBinding } from './tenant-data/thread-bindings'
+import { ownsCloudTaskWorkspace } from './computer/cloud-task-target'
 import { remoteKey } from '@mikka/protocol/repository'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import type { db } from './db'
@@ -15,7 +16,7 @@ import { runListChanged } from './live/lists'
 import { pristineNativeThreadPlaceholderSql, retireNativePlaceholderLifecycleSql } from './computer/queued-thread-placeholder'
 
 export type RunControlDatabase = Pick<typeof db, 'transaction'>
-export type RunMessageWriter = Pick<typeof db, 'select' | 'insert'>
+export type RunMessageWriter = Pick<typeof db, 'select' | 'insert' | 'execute'>
 type SupersededFactoryQueue = Readonly<{ taskId: string; workspaceId: string }>
 
 /** Lock the owned run before checking its state so completion and messages serialize. */
@@ -50,14 +51,16 @@ export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, use
       standalone ? sql`(${standalone})=${run.threadId}` : undefined,
     )).limit(1)
     if (!repo) throw new ActionFailureError('runInvalid')
-    const expectedKey = run.agentDefinition?.projectExecution?.repositoryKey
-    const isolated = standalone && expectedKey === null && repo.remoteUrl === null &&
-      repo.localPath === null && repo.baseBranch === null && repo.repoPath === `thread:${run.threadId}`
+    const execution = run.agentDefinition?.projectExecution
+    const isolated = execution?.repositoryKey === null && repo.remoteUrl === null && (standalone
+      ? repo.localPath === null && repo.baseBranch === null && repo.repoPath === `thread:${run.threadId}`
+      : run.issueId && run.workspaceId === execution.workspaceId &&
+        await ownsCloudTaskWorkspace(tx, { userId, workspaceId: run.workspaceId }, run.id))
     if ((!repo.remoteUrl && !isolated) || (standalone && repo.deviceId !== run.deviceId))
       throw new ActionFailureError('runInvalid')
     let key: string | undefined
     try { if (repo.remoteUrl) key = remoteKey(repo.remoteUrl) } catch (error) { throw new ActionFailureError('runInvalid', undefined, undefined, { cause: error }) }
-    if (standalone && !isolated && (key !== expectedKey || repo.repoPath !== key)) throw new ActionFailureError('runInvalid')
+    if (standalone && !isolated && (key !== execution?.repositoryKey || repo.repoPath !== key)) throw new ActionFailureError('runInvalid')
     // The receipt binds the task to its repository and branch.
     const receipt = run.agentDefinition?.repositoryAdmission
     if (receipt) {

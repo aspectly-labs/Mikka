@@ -830,6 +830,63 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [again.runId])).rows, [{ text: 'Additional context.' }])
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [work]), 3)
     assert.equal(registration.mock.callCount(), 0)
+
+    await t.test('a live desktop accepts follow-ups only on its own allocated workspace', async () => {
+      assert.equal(placement.remoteUrl, null)
+      const { rows: [desktop] } = await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1 RETURNING "deviceRepoId"`, [first.runId])
+      const starts = lifecycleStarts
+      const followUp = await tools.dispatch_bot_computer!.execute!({ issueId: task, note: 'Include a summary.' }, toolCall())
+      assert.partialDeepStrictEqual(followUp, { thread: 'message', threadId, runId: first.runId, status: 'messageSent' })
+      assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [first.runId])).rows, [{ text: 'Include a summary.' }])
+      assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [task]), 1)
+      assert.equal(lifecycleStarts, starts)
+      assert.equal(registration.mock.callCount(), 0)
+
+      const { sendOwnedRunMessageInTransaction } = await import('../lib/run-control')
+      const { drizzle } = await import('drizzle-orm/node-postgres')
+      const otherBot = await seedBoundBot(pool, r.workspaceId, r.id)
+      const client = await appPool.connect()
+      try {
+        await client.query('BEGIN')
+        const tx = drizzle(client)
+        const message = { runId: first.runId, text: 'One more detail.', messageId: randomUUID() }
+        const removed = await client.query(`UPDATE device_repos SET "remoteUrl"=NULL
+          WHERE id=(SELECT "deviceRepoId" FROM agent_runs WHERE id=$1) AND "remoteUrl" IS NOT NULL`, [again.runId])
+        assert.equal(removed.rowCount, 1)
+        await assert.rejects(sendOwnedRunMessageInTransaction(tx, r.id, { ...message, runId: again.runId }), { code: 'runInvalid' })
+        assert.equal((await client.query('SELECT id FROM run_messages WHERE "runId"=$1', [again.runId])).rowCount, 1)
+        for (const [change, values] of [
+          ['UPDATE computer_run_bindings SET "botId"=$2 WHERE "runId"=$1', [first.runId, otherBot]],
+          ['UPDATE thread_machines SET "issueId"=$2 WHERE "runId"=$1', [first.runId, work]],
+          ['UPDATE thread_machines SET "sandboxId"=NULL WHERE "runId"=$1', [first.runId]],
+          [`UPDATE thread_machines SET state='paused' WHERE "runId"=$1`, [first.runId]],
+          ['UPDATE devices SET enabled=false WHERE id=$1', [placement.deviceId]],
+          ['UPDATE threads SET issue_id=$2 WHERE id=$1', [threadId, work]],
+          [`UPDATE device_repos SET "repoPath"='/unrelated' WHERE id=$1`, [desktop.deviceRepoId]],
+          [`UPDATE device_repos SET "localPath"='/local' WHERE id=$1`, [desktop.deviceRepoId]],
+          [`UPDATE agent_runs SET "agentDefinition"="agentDefinition"#-'{projectExecution,repositoryKey}' WHERE id=$1`, [first.runId]],
+          [`UPDATE agent_runs SET "agentDefinition"=jsonb_set("agentDefinition",'{projectExecution,workspaceId}',to_jsonb($2::text)) WHERE id=$1`, [first.runId, randomUUID()]],
+          [`UPDATE agent_runs SET "agentDefinition"="agentDefinition"||'{"repositoryAdmission":{}}' WHERE id=$1`, [first.runId]],
+          [`INSERT INTO workspace_computer_policies ("workspaceId",permission,version) VALUES ($1,'deny',1)`, [r.workspaceId]],
+        ] as const) {
+          await client.query('SAVEPOINT allocation')
+          assert.equal((await client.query(change, [...values])).rowCount, 1)
+          await assert.rejects(sendOwnedRunMessageInTransaction(tx, r.id, message), { code: 'runInvalid' }, change)
+          assert.equal((await client.query('SELECT id FROM run_messages WHERE "runId"=$1', [first.runId])).rowCount, 1)
+          await client.query('ROLLBACK TO SAVEPOINT allocation')
+        }
+        // A runtime Bot can own the machine for a Run without its own Bot.
+        await client.query('UPDATE agent_runs SET "botId"=NULL WHERE id=$1', [first.runId])
+        await client.query(`UPDATE thread_machines SET state='starting' WHERE "runId"=$1`, [first.runId])
+        await client.query(`UPDATE device_repos SET "baseBranch"='main' WHERE id=$1`, [desktop.deviceRepoId])
+        assert.equal(await sendOwnedRunMessageInTransaction(tx, r.id, message, 'peer'), placement.deviceId)
+        assert.equal(await sendOwnedRunMessageInTransaction(tx, r.id, message, 'peer'), null)
+        assert.deepEqual((await client.query('SELECT origin FROM run_messages WHERE id=$1', [message.messageId])).rows, [{ origin: 'peer' }])
+      } finally {
+        await client.query('ROLLBACK')
+        client.release()
+      }
+    })
     await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [first.runId])
     await recordNativeExit(first.runId)
     registration.mock.mockImplementationOnce(async () => { throw new Error('Registration unavailable') })
