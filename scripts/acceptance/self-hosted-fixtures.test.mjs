@@ -156,6 +156,7 @@ test('the isolated model supports ordinary and streaming OpenAI requests with ex
   const catalog = await fetch(`${base}/v1/models`, { headers: { authorization: 'Bearer synthetic-selfhost-only' } })
   const { data: [model] } = await catalog.json()
   assert.equal(model.id, 'mikka/default')
+  assert.equal(model.owned_by, 'fixture')
   assert.equal(model.type, 'language')
   assert.ok(model.tags.includes('tool-use'))
   assert.deepEqual(model.pricing, { input: 0.000001, output: 0.000001 })

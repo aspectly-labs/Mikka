@@ -56,10 +56,10 @@ S3 配置优先于 R2。配置其中一部分却缺少必要字段时会拒绝�
 
 要在 Bot 聊天中提供自托管模型，请将 LiteLLM 的 `GET /v1/mikka/catalog` 转发到自己的模型目录。Mikka 使用 `Authorization: Bearer <MIKKA_LITELLM_MASTER_KEY>` 读取目录。在 LiteLLM 的 `pass_through_endpoints` 中为该路径设置 `auth: true` 和 `forward_headers: false`，让 LiteLLM 验证服务密钥并阻止它传给上游。
 
-目录应返回支持工具调用的 `mikka/default` 条目。以下是响应示例。请将 `pricing.input` 和 `pricing.output` 换成实际的输入和输出单价，单位为美元/token。
+目录应返回支持工具调用的 `mikka/default` 条目。将 `owned_by` 设为网关报告的模型厂商，并将 `pricing.input` 和 `pricing.output` 换成实际的输入和输出单价，单位为美元/token。
 
 ```json
-{"data":[{"id":"mikka/default","type":"language","tags":["tool-use"],"pricing":{"input":0.000001,"output":0.000001}}]}
+{"data":[{"id":"mikka/default","owned_by":"example-provider","type":"language","tags":["tool-use"],"pricing":{"input":0.000001,"output":0.000001}}]}
 ```
 
 社区版只从这个目录读取 `mikka/default` 作为自托管选项。目录不可用、缺少该条目或缺少报价时，用户无法选择它。用户在 Bot 聊天的模型菜单中选中该项后，Mikka 通过 LiteLLM 别名 `mikka-default` 调用模型。

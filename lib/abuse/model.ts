@@ -167,7 +167,7 @@ export async function hostedModel(
       const [{ pool }, { admitWebRequest }] = await Promise.all([import('@/lib/db'), import('@/lib/search/rate-limit')])
       if (!await admitWebRequest(pool, scope.ownerId, args.abortSignal)) throw new Error('web_search_rate_limited')
     } else if (allocated && !offer) throw new PaidResourceError('usage_cost_unavailable')
-    await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, offer ?? modelId, id, runtimeEnv(), undefined, false, search ? 'native_search' : pro ? 'pro' : undefined), billingPrincipal)
+    await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, offer ?? modelId, id, runtimeEnv(), undefined, false, search ? 'native_search' : pro ? 'pro' : serviceTier), billingPrincipal)
     return search
   }
   async function execute<T>(id: string, args: CallArgs, send: (selected: Model, prepared: CallArgs) => Promise<T>) {

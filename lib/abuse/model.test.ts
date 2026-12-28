@@ -13,6 +13,7 @@ mock.module(new URL('../billing/organization-account.ts', import.meta.url).href,
 } })
 let verified = true,
   allow = true
+const reservationTiers: (string | undefined)[] = []
 const reservations: string[] = [],
   settlements: Array<{ id: string; cost: number | null; generationId?: string }> = [],
   generations: string[] = []
@@ -93,9 +94,10 @@ mock.module(new URL('./runtime.ts', import.meta.url).href, {
       if (!verified) throw Error('verification_required')
     },
     hostedUsage: {
-      reserve: async (_ws: string, _model: string, id: string) => {
+      reserve: async (...args: Parameters<import('./store').HostedUsageStore['reserve']>) => {
         if (!allow) throw Error('points_exhausted')
-        reservations.push(id)
+        reservations.push(args[2])
+        reservationTiers.push(args[6])
       },
       recordGeneration: async (_id: string, generationId: string) => { if (generationFailure) throw generationFailure; generations.push(generationId) },
       settle: async (id: string, cost: number | null, _input?: number, _output?: number, generationId?: string) => {
@@ -119,6 +121,7 @@ beforeEach(() => {
   generated = 0
   streamed = 0
   reservations.length = 0
+  reservationTiers.length = 0
   settlements.length = 0
   generations.length = 0
   modelOptions.length = 0
@@ -153,6 +156,7 @@ test('only frozen effort and speed reach hosted generation and streaming', async
   await streamed.stream.pipeTo(new WritableStream())
   assert.deepEqual(captured.map(event => event.properties?.['mikka.ai.effort']), ['max', 'max'])
   assert.deepEqual(factories.filter(item => item.callId).map(item => item.serviceTier), ['ultrafast', 'ultrafast'])
+  assert.deepEqual(reservationTiers, ['ultrafast', 'ultrafast'])
   assert.equal(modelOptions.length, 2)
   for (const options of modelOptions) {
     assert.equal((options as { reasoning: unknown }).reasoning, 'max')
