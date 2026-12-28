@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { Pool } from "pg";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { assertE2eTarget } from "../tests/helpers/e2e-target.mjs";
+import { gatewayCatalog } from "../tests/support/gateway-catalog";
 // Subscription chats answer only on validated routes (lib/subscription-routes.ts); these tests run with both on.
 process.env.MIKKA_EDITION = 'cloud'
 process.env.MIKKA_BYOS_VALIDATED_MODEL_ROUTES = 'claude_cpa,codex_cpa'
@@ -54,12 +55,13 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
 
     mock.module(new URL("./db/index.ts", import.meta.url).href, { namedExports: { pool } });
     mock.module(new URL("./workspace-db.ts", import.meta.url).href, { namedExports: { workspaceDb: drizzle(pool), workspacePool: pool } });
-    const { parseGatewayModel } = await import("./model-catalog");
-    const catalogue = ["anthropic/claude-sonnet-5.5", "openai/gpt-6-luna"].map(id =>
-      parseGatewayModel({ id, name: "Remote label", owned_by: id.split("/")[0], type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" },
-        capabilities: { pro: { supported: id.startsWith("openai/") } } })!);
+    const offer = { name: "Remote label", type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" } };
+    const catalogue = [
+      { ...offer, id: "anthropic/claude-sonnet-5.5", owned_by: "anthropic" },
+      { ...offer, id: "openai/gpt-6-luna", owned_by: "openai", capabilities: { pro: { supported: true } } },
+    ];
     let readCatalogue = async () => catalogue;
-    mock.module(new URL("./model-catalog-server.ts", import.meta.url).href, { namedExports: { modelCatalog: () => readCatalogue() } });
+    gatewayCatalog(t, () => readCatalogue());
     // Points and their fallback have their own tests: here Mikka 额度 has points.
     let hostedPoints = 98;
     let pointsChoice: { kind: "api_key"; keyId: string; model: string } | null = null;
@@ -202,13 +204,14 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     await t.test("Mikka credits lists every authorized catalogue model without featured subset filtering", async () => {
       const extra = {
         id: "acme/unfeatured-credit-model",
-        vendor: "different-owner",
+        owned_by: "different-owner",
         name: "Unfeatured Credit Model",
-        contextWindow: 128000,
-        maxTokens: 16384,
-        pricing: { input: 1.5, output: 3 },
+        type: "language",
+        context_window: 128000,
+        max_tokens: 16384,
+        pricing: { input: "0.0000015", output: "0.000003" },
         tags: ["tool-use"],
-        reasoning: ["low", "high"],
+        reasoning_options: [{ values: ["low", "high"] }],
       };
       const bot = randomUUID();
       await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)', [bot, alice.ownerId, workspace]);
@@ -230,7 +233,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         const freeze = () => freezeBotModel({ ...alice, botId: bot }, dependencies);
         await setChatModelSettings(pool, alice, bot, { effort: "high" });
         assert.deepEqual(await freeze(), { harness: "ai_sdk", model: extra.id, effort: "high" });
-        readCatalogue = async () => [...catalogue, { ...extra, reasoning: [] }];
+        readCatalogue = async () => [...catalogue, { ...extra, reasoning_options: [] }];
         assert.deepEqual(await freeze(), { harness: "ai_sdk", model: extra.id });
         await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [alice.ownerId]);
         await assert.rejects(freeze(), { code: "executionModelUnknown" });
@@ -283,7 +286,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       const dependencies = { service: () => assert.fail("unexpected subscription"), workspace: async () => {} };
       const active = await freezeBotModel({ ...alice, botId: bot }, dependencies);
       assert.deepEqual([active.pro, active.effort, active.serviceTier], [true, undefined, undefined]);
-      readCatalogue = async () => catalogue.map(model => ({ ...model, pro: false }));
+      readCatalogue = async () => catalogue.map(model => ({ ...model, capabilities: { pro: { supported: false } } }));
       try {
         assert.equal((await botModelMenu(pool, settings, alice, bot)).current.kind, "none");
         await assert.rejects(freezeBotModel({ ...alice, botId: bot }, dependencies), { code: "executionModelUnknown" });
