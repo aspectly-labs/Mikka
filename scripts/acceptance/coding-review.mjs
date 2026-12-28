@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { modelId, ownSubscription } from './model-order-cases.mjs'
+import { ownSubscription } from './model-order-cases.mjs'
 import { submitEveMessage } from './eve-session.mjs'
 /** #1723/#1724: normal product tasks, normal owner HTTP APIs and native PTYs.
  * Explicit manual workspace-review mode only. No provider SDK, database, model
@@ -419,7 +419,7 @@ export async function cleanupCodingWorkspace(options, { env = process.env, fetch
   if (!report.cases.length || report.cases.every(record => record.productCleanup?.status === 'passed'))
     return { status: 'already_cleaned', cases: report.cases.length }
   check(UUID.test(report.workspaceId ?? '') && /^[a-f0-9]{16}$/.test(report.ownerHash ?? ''), 'journal')
-  for (const record of report.cases) check(UUID.test(record.caseId ?? '') && CASES.some(item => item.harness === record.harness) && modelId(record.model)
+  for (const record of report.cases) check(UUID.test(record.caseId ?? '') && CASES.some(item => item.harness === record.harness)
     && record.workspaceId === report.workspaceId && ['issueId', 'botId', 'profileId', 'runId', 'factoryTaskId'].every(key => !record[key] || UUID.test(record[key])), 'journal')
   const client = createSessionClient(ORIGIN, fetchImpl), account = smokeAcceptanceAccount(env)
   let loggedIn = false, ownerId, originalWorkspaceId
