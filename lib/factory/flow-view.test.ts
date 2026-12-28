@@ -200,4 +200,17 @@ test('publicFactoryState fast-completes passed answer outcomes with completion=a
   assert.equal(factoryWorkStatus({ stage: 'approval', status: 'pending' }, { stage: 'completed', completion: 'merged' }), 'done');
   const externallyMerged = publicFactoryState({ stage: 'approval', status: 'pending' }, { merged: true, finishedAt: now });
   assert.deepEqual(externallyMerged, { stage: 'completed', completion: 'merged', workStatus: 'done' });
+
+  // Thread-only deliverable (entrypoint === 'thread', issueId === null, passed) completes without Task acceptance.
+  assert.deepEqual(
+    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { flowVersion: 2, entrypoint: 'thread', outcome: 'deliverable' } }, { finishedAt: now }),
+    { stage: 'completed', workStatus: 'done' },
+  );
+  assert.deepEqual(
+    publicFactoryState({ stage: 'execute', status: 'passed', issueId: null, route: { flowVersion: 2, outcome: 'deliverable', factoryExecution: { entrypoint: 'thread' } } }, { finishedAt: now }),
+    { stage: 'completed', workStatus: 'done' },
+  );
+  // Issue-linked deliverables still require acceptance evidence and do not auto-complete.
+  const issueDeliverable = publicFactoryState({ stage: 'execute', status: 'passed', issueId: randomUUID(), route: { flowVersion: 2, entrypoint: 'thread', outcome: 'deliverable' } }, { finishedAt: now });
+  assert.equal(issueDeliverable.stage, 'implement');
 });

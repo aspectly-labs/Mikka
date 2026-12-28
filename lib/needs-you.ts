@@ -2,7 +2,7 @@ import 'server-only'
 import { sql } from 'drizzle-orm'
 import { db, pool } from './db'
 import { agentRuns } from './db/schema'
-import type { FactoryTask } from './factory/store'
+import type { FactoryTaskRecord } from './factory/store'
 import { namedOutsideToken } from './tokens/scope'
 import { tokenWorkspace } from './tokens/principal'
 import { readFactoryFlowStates } from './factory/public-flow'
@@ -37,12 +37,12 @@ export async function listNeedsYou(user: NeedsYouUser): Promise<NeedsYouItem[]> 
     ? sql`AND (${sql.identifier(column)}."workspaceId"=${workspace}
         OR (${includeUnlinked} AND ${sql.identifier(column)}."workspaceId" IS NULL))`
     : sql.empty()
-  const { rows } = await db.execute<Pick<FactoryTask, 'id' | 'stage' | 'status'> & { issueId: string; threadId: string | null }>(
-    sql`SELECT t.id, t."issueId", t.stage, t.status, r.thread_id AS "threadId"
+  const { rows } = await db.execute<Pick<FactoryTaskRecord, 'id' | 'stage' | 'status'> & { issueId: string | null; threadId: string | null }>(
+    sql`SELECT t.id, t."issueId", t.stage, t.status, COALESCE(t."threadId", r.thread_id) AS "threadId"
      FROM factory_tasks t
      LEFT JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
      LEFT JOIN ${agentRuns} r ON r.id=a."runId" AND r.kind<>'group_chat' AND r."userId"=t."userId"
-       AND r."workspaceId"=t."workspaceId" AND r."issueId"=t."issueId"
+       AND r."workspaceId"=t."workspaceId" AND (t."issueId" IS NULL OR r."issueId"=t."issueId")
      WHERE t."userId" = ${user.id} ${inScope('t')} AND t.status NOT IN ('cancelled', 'revoked')`)
   const states = await readFactoryFlowStates(pool, rows)
   for (const row of rows) {

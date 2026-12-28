@@ -16,7 +16,8 @@ export async function factoryClaimTask(tx: PoolClient, runId: string) {
     UNION ALL SELECT r.id,r."retryOf",l.depth+1,l.seen||r.id FROM agent_runs r
       JOIN lineage l ON r.id=l."retryOf" WHERE l.depth<32 AND NOT r.id=ANY(l.seen)
     ) SELECT DISTINCT t.id,t."userId",t."botId" FROM lineage l
-      JOIN factory_attempts a ON a."runId"=l.id JOIN factory_tasks t ON t.id=a."taskId"`,[runId]);
+      JOIN factory_attempts a ON a."runId"=l.id JOIN factory_tasks t ON t.id=a."taskId"
+      WHERE t."issueId" IS NOT NULL`,[runId]);
   if(rows.length>1) throw new FactoryError('factoryRunMismatch');
   return rows[0] as {id:string;userId:string;botId:string|null}|undefined;
 }

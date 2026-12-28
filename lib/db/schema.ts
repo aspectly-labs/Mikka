@@ -1463,16 +1463,22 @@ export const factoryTasks = pgTable('factory_tasks', {
   id: uuid('id').primaryKey(), userId: text('userId').notNull(),
   workspaceId: uuid('workspaceId'),
   botId: uuid('botId'),
-  issueId: uuid('issueId').notNull().references(() => issues.id, { onDelete: 'cascade' }),
+  issueId: uuid('issueId').references(() => issues.id, { onDelete: 'cascade' }),
+  threadId: uuid('threadId').references(() => threads.id, { onDelete: 'cascade' }),
   scopeVersion: integer('scopeVersion'),
-  sourceEventId: uuid('sourceEventId').notNull(),
+  sourceEventId: uuid('sourceEventId'),
   route: jsonb('route').$type<import('../factory/contract').FactoryRoute>().notNull(),
   stage: text('stage').$type<import('../factory/contract').FactoryStage>().notNull(),
   status: text('status').$type<import('../factory/contract').FactoryStatus>().notNull(),
   revision: integer('revision').notNull().default(1), attemptId: uuid('attemptId').notNull(), candidateId: uuid('candidateId'),
   reason: text('reason').notNull(), createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [unique('factory_tasks_source_key').on(table.userId, table.issueId, table.sourceEventId), index('factory_tasks_owner_issue_idx').on(table.userId, table.issueId, table.updatedAt)])
+}, table => [
+  unique('factory_tasks_source_key').on(table.userId, table.issueId, table.sourceEventId),
+  index('factory_tasks_owner_issue_idx').on(table.userId, table.issueId, table.updatedAt),
+  check('factory_tasks_subject_check', sql`(${table.issueId} IS NOT NULL) OR (${table.threadId} IS NOT NULL)`),
+  uniqueIndex('factory_tasks_thread_only_uidx').on(table.threadId).where(sql`(${table.threadId} IS NOT NULL) AND (${table.issueId} IS NULL)`),
+])
 
 export const factoryCandidates = pgTable('factory_candidates', {
   kind: text('kind').$type<'repository' | 'report' | 'deliverable'>().notNull().default('repository'),

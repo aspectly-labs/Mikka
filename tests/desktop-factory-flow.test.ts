@@ -32,7 +32,7 @@ test('Factory flow routes accept only a freshly verified native or browser human
     } }),
     mock.module(new URL('../lib/db/index.ts', import.meta.url).href, { namedExports: { pool: { connect: async () => tx } } }),
     mock.module(new URL('../lib/factory/server.ts', import.meta.url).href, { namedExports: {
-      factoryHumanStore: { readTask: async (client: unknown, userId: string, id: string) => {
+      factoryHumanStore: { readFlowTask: async (client: unknown, userId: string, id: string) => {
         readTasks++
         assert.equal(client, tx); assert.equal(userId, 'owner')
         if (id !== taskId) throw new FactoryError('factoryNotFound')

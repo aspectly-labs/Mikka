@@ -23,8 +23,9 @@ test('real PG: committed invalidations, savepoint rollback, and canonical owner/
   observePoolCommits(pool)
   try {
     await pool.query(`CREATE TABLE issues (id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"ownershipState" text NOT NULL,scope text NOT NULL);
+      CREATE TABLE threads (id uuid PRIMARY KEY,owner_id text,workspace_id uuid,bot_id uuid,archived_at timestamptz);
       CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid);
-      CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"botId" uuid,"workspaceId" uuid,status text);
+      CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"threadId" uuid,"botId" uuid,"workspaceId" uuid,status text);
       CREATE TABLE mikka_workspaces (id uuid PRIMARY KEY,"userId" text,kind text, "requireTwoFactor" boolean, "twoFactorRequiredAt" timestamptz);
       CREATE TABLE mikka_workspace_members ("workspaceId" uuid,"userId" text,status text);
       CREATE TABLE mikka_team_issues ("issueId" uuid PRIMARY KEY,"workspaceId" uuid);`)
@@ -35,7 +36,7 @@ test('real PG: committed invalidations, savepoint rollback, and canonical owner/
       const id = randomUUID(), issueId = randomUUID(), botId = workspaceId && withBot ? randomUUID() : null
       await pool.query('INSERT INTO issues VALUES ($1,$2,$3,$4,$5)', [issueId, owner, workspaceId, workspaceId ? 'bound' : 'pending', scope])
       if (botId) await pool.query('INSERT INTO bots VALUES ($1,$2,$3)', [botId, owner, workspaceId])
-      await pool.query(`INSERT INTO factory_tasks VALUES ($1,$2,$3,$4,$5,'pending')`, [id, owner, issueId, botId, workspaceId])
+      await pool.query(`INSERT INTO factory_tasks VALUES ($1,$2,$3,NULL,$4,$5,'pending')`, [id, owner, issueId, botId, workspaceId])
       return { id, issueId, botId }
     }
     const one = await fixture('owner', a), two = await fixture('owner', b), peer = await fixture('peer', a)
@@ -54,6 +55,17 @@ test('real PG: committed invalidations, savepoint rollback, and canonical owner/
       assert.deepEqual((await factoryLiveTargets(pool, pool, one.id, 'owner'))[0].events, [{ kind: 'factory_task', id: one.id }, { kind: 'factory_issue', id: one.issueId }])
       assert.equal(await factoryLiveScopes(pool, pool, legacy.id, 'owner'), null, 'a legacy personal scope and Team link cannot repair unresolved ownership at read time')
       assert.equal((await factoryLiveScopes(pool, pool, team.id, 'owner'))?.task.workspaceId, a)
+    })
+
+    await t.test('thread-only tasks emit only factory_task invalidations and fail closed when archived', async () => {
+      const threadId = randomUUID(), threadTaskId = randomUUID()
+      await pool.query('INSERT INTO threads VALUES ($1,$2,$3,$4,NULL)', [threadId, 'owner', a, one.botId])
+      await pool.query(`INSERT INTO factory_tasks VALUES ($1,'owner',NULL,$2,$3,$4,'running')`, [threadTaskId, threadId, one.botId, a])
+      assert.deepEqual(await factoryLiveTargets(pool, pool, threadTaskId, 'owner'), [
+        { scope: { ownerId: 'owner', workspaceId: a }, events: [{ kind: 'factory_task', id: threadTaskId }] },
+      ])
+      await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [threadId])
+      assert.deepEqual(await factoryLiveTargets(pool, pool, threadTaskId, 'owner'), [])
     })
 
     await t.test('removed membership and a mismatched Bot owner cannot produce a target', async () => {

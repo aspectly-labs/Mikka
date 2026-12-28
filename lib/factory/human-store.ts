@@ -19,6 +19,7 @@ export function createFactoryHumanStore(pool: Pool, forBot: (botId: string | nul
   return {
     ...base,
     readTask: async (tx, userId, taskId) => (await taskStore(userId, taskId, tx)).readTask(tx, userId, taskId),
+    readFlowTask: async (tx, userId, taskId) => (await taskStore(userId, taskId, tx)).readFlowTask(tx, userId, taskId),
     read: async (userId, taskId) => (await taskStore(userId, taskId)).read(userId, taskId),
     recheckCandidate: async (userId, binding, eventId, reason) => {
       const result = await (await taskStore(userId, binding.taskId)).recheckCandidate(userId, binding, eventId, reason, dispatchCompleted)

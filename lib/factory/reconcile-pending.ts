@@ -7,7 +7,7 @@ export const factoryReconcilePendingSql = `t.stage IN ('spec','execute','review'
 /** The same bounded Bot sweep used by native instruction routing and reconciliation. */
 export async function pendingFactoryReconciliation(pool: Pick<Pool, 'query'>, userId: string, botId: string | null) {
   const { rows } = await pool.query<{ id: string }>(
-    `SELECT t.id FROM factory_tasks t WHERE t."userId"=$1 AND t."botId" IS NOT DISTINCT FROM $2::uuid AND ${factoryReconcilePendingSql} ORDER BY t."updatedAt" LIMIT 50`,
+    `SELECT t.id FROM factory_tasks t WHERE t."userId"=$1 AND t."botId" IS NOT DISTINCT FROM $2::uuid AND t."issueId" IS NOT NULL AND ${factoryReconcilePendingSql} ORDER BY t."updatedAt" LIMIT 50`,
     [userId, botId],
   )
   return rows

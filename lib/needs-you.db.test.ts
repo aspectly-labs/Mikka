@@ -25,7 +25,7 @@ before(async () => {
     await pool.query(`CREATE TABLE agent_runs (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,
       thread_id uuid,kind text,status text,"pauseReason" text,"updatedAt" timestamptz);
     CREATE TABLE factory_attempts (id uuid PRIMARY KEY, "taskId" uuid, "runId" uuid);
-    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"workspaceId" uuid,"attemptId" uuid,stage text,status text)`)
+    CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"threadId" uuid,"workspaceId" uuid,"attemptId" uuid,stage text,status text)`)
   })
 })
 after(async () => { mock.restoreAll(); await scope.close(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
@@ -57,7 +57,7 @@ test('questions use the current attempt and share a single quota card across ret
   const { pool } = await import('./db')
   const { listNeedsYou } = await import('./needs-you')
   const userId = 'question-owner'
-  const issueId = randomUUID(), workspaceId = randomUUID(), threadId = randomUUID()
+  const issueId = randomUUID(), workspaceId = randomUUID(), threadId = randomUUID(), directThreadId = randomUUID()
   const root = randomUUID(), retry = randomUUID(), foreign = randomUUID()
   await insertRun(pool, { id: root, userId, issueId, workspaceId, threadId })
   await insertRun(pool, { id: retry, userId, issueId, workspaceId, threadId })
@@ -65,15 +65,20 @@ test('questions use the current attempt and share a single quota card across ret
   const since = new Date().toISOString()
   for (const runId of [retry, null, foreign]) {
     const task = randomUUID(), attempt = randomUUID()
-    await pool.query(`INSERT INTO factory_tasks VALUES ($1,$2,$3,$4,$5,'clarify','waiting')`, [task, userId, issueId, workspaceId, attempt])
+    await pool.query(`INSERT INTO factory_tasks VALUES ($1,$2,$3,NULL,$4,$5,'clarify','waiting')`, [task, userId, issueId, workspaceId, attempt])
     await pool.query('INSERT INTO factory_attempts VALUES ($1,$2,$3)', [attempt, task, runId])
     questions.set(task, { needsYou: { kind: 'question', since } })
   }
+  const threadTask = randomUUID(), threadAttempt = randomUUID()
+  await pool.query(`INSERT INTO factory_tasks VALUES ($1,$2,NULL,$3,$4,$5,'clarify','waiting')`, [threadTask, userId, directThreadId, workspaceId, threadAttempt])
+  await pool.query('INSERT INTO factory_attempts VALUES ($1,$2,NULL)', [threadAttempt, threadTask])
+  questions.set(threadTask, { needsYou: { kind: 'question', since } })
   const items = await listNeedsYou({ id: userId })
   assert.deepEqual(items.filter(item => item.kind === 'limit').map(item => item.threadId), [threadId])
   const prompts = items.filter(item => item.kind === 'question')
-  assert.deepEqual(prompts.map(item => item.threadId).sort(), [threadId, null, null].sort())
-  assert.ok(prompts.every(item => item.issueId === issueId))
+  assert.deepEqual(prompts.map(item => item.threadId).sort(), [directThreadId, threadId, null, null].sort())
+  assert.deepEqual(prompts.filter(item => item.threadId === directThreadId).map(item => item.issueId), [null])
+  assert.ok(prompts.filter(item => item.threadId !== directThreadId).every(item => item.issueId === issueId))
 }))
 
 test('quota items of other users and non-quota pauses are not listed', () => run(async () => {
