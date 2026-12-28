@@ -7,7 +7,7 @@ import { dbUrl } from './support/workspace-admin-db'
 
 test('workspace audit writer', { skip: !dbUrl }, async t => {
   const { pool, db } = await import('../lib/db')
-  const { recordAudit, recordAuditSafe, auditFailureSummary, AuditEventError } = await import('../lib/audit/record')
+  const { recordAudit, auditFailureSummary, AuditEventError } = await import('../lib/audit/record')
   t.after(async () => { await pool.end() })
   const rows = (ws: string) => pool.query('select * from workspace_audit_events where "workspaceId"=$1 order by "createdAt", id', [ws]).then(r => r.rows)
 
@@ -44,19 +44,10 @@ test('workspace audit writer', { skip: !dbUrl }, async t => {
     assert.equal((await rows(ws)).length, 0)
   })
 
-  await t.test('invalid events never reach the table; safe variant swallows and logs', async () => {
+  await t.test('invalid events never reach the table', async () => {
     const ws = randomUUID()
     await assert.rejects(recordAudit(db, { workspaceId: ws, actor: { type: 'user', id: 'u', name: 'A' }, action: 'secret.created', metadata: { value: 'hunter2' } }), AuditEventError)
-    const logged: unknown[][] = []
-    const original = console.error
-    console.error = (...args: unknown[]) => { logged.push(args) }
-    try {
-      assert.equal(await recordAuditSafe({ workspaceId: ws, actor: { type: 'user', id: 'u', name: 'A' }, action: 'secret.created', metadata: { value: 'hunter2' } }), null)
-    } finally { console.error = original }
-    assert.equal(logged.length, 1)
-    assert.ok(!JSON.stringify(logged).includes('hunter2'), 'secret value must not be logged')
     assert.equal((await rows(ws)).length, 0)
-    assert.ok(await recordAuditSafe({ workspaceId: ws, actor: { type: 'bot', id: 'b1', name: 'Reviewer' }, action: 'billing.limits_changed' }))
   })
 
   await t.test('failed writes never log query params (aborted tx and a DB-rejected row)', async () => {
@@ -76,22 +67,21 @@ test('workspace audit writer', { skip: !dbUrl }, async t => {
     const summary = auditFailureSummary(captured)
     assert.equal(summary.code, '25P02')
     assert.deepEqual(leaks(JSON.stringify(summary)), [])
-    // 2. recordAuditSafe on a DB-level rejection: the log has name/code/constraint only.
+    // 2. DB-level rejection: auditFailureSummary returns name/code/constraint only.
     const client = await pool.connect()
-    const logged: unknown[][] = []
-    const original = console.error
+    let rejected: unknown
     try {
       await client.query(`alter table workspace_audit_events add constraint audit_test_reject check ("workspaceId" <> '${ws}') not valid`)
-      console.error = (...args: unknown[]) => { logged.push(args) }
-      assert.equal(await recordAuditSafe(leaky), null)
+      try { await recordAudit(db, leaky) } catch (error) { rejected = error }
     } finally {
-      console.error = original
       await client.query('alter table workspace_audit_events drop constraint if exists audit_test_reject')
       client.release()
     }
-    assert.equal(logged.length, 1)
-    assert.deepEqual(leaks(JSON.stringify(logged)), [])
-    assert.deepEqual(logged[0][1], { action: 'team.access_changed', workspaceId: ws, name: 'DrizzleQueryError', code: '23514', constraint: 'audit_test_reject' })
+    assert.ok(rejected instanceof Error)
+    assert.ok(leaks(String(rejected.message)).length > 0, 'precondition: drizzle message includes params')
+    const rejectedSummary = auditFailureSummary(rejected)
+    assert.deepEqual(leaks(JSON.stringify(rejectedSummary)), [])
+    assert.deepEqual(rejectedSummary, { name: 'DrizzleQueryError', code: '23514', constraint: 'audit_test_reject' })
     assert.equal((await rows(ws)).length, 0)
   })
 

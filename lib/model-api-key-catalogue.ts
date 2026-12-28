@@ -3,7 +3,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { boundedJson } from '@mikka/protocol/bounded-json'
 import { runtimeEnv } from './env/server'
-import { isPrivateAddress } from './link-preview-parse'
+import { isPrivateAddress } from './private-address'
 import { isLoopbackHost } from './loopback'
 import {
   API_KEY_PRESET_ENDPOINTS, MAX_MODELS, customModelsUrl, detectProtocolInput, modelId,

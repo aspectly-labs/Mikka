@@ -197,10 +197,10 @@ async function approvedEvidence(tx: PoolClient, task: FactoryTask, a: { candidat
 export function createFactoryApprovalGates() {
   const approvalGate: FactoryGate = async (tx, task, _attempt, change) => {
     if (task.stage !== "approval") return false;
-    const deliverableId = (change.output as { deliverableAcceptanceId?: unknown } | null)?.deliverableAcceptanceId;
+    const deliverableId = change.output.deliverableAcceptanceId;
     if (deliverableId !== undefined) return acceptedDeliverableFor(tx, task, deliverableId);
     // #528: a code candidate is accepted by the person's merge of its PR.
-    const mergeId = (change.output as { mergeId?: unknown } | null)?.mergeId;
+    const mergeId = change.output.mergeId;
     if (mergeId !== undefined) return mergedFor(tx, task, mergeId);
     const parsed = output.safeParse(change.output);
     if (!parsed.success || parsed.data.publicationId) return false;
@@ -213,7 +213,7 @@ export function createFactoryApprovalGates() {
   };
   const publishGate: FactoryGate = async (tx, task, _attempt, change) => {
     if (task.stage !== "publish") return false;
-    const mergeId = (change.output as { mergeId?: unknown } | null)?.mergeId;
+    const mergeId = change.output.mergeId;
     if (mergeId !== undefined) return mergedFor(tx, task, mergeId);
     const parsed = output.safeParse(change.output);
     if (!parsed.success || !parsed.data.publicationId) return false;

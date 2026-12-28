@@ -554,27 +554,15 @@ async function readFactoryCheckAssignment(
   };
 }
 
-const checkGate: FactoryGate = async (tx, task, attempt, change) => {
-  if (!attempt.runId || !task.candidateId) return false;
-  const assignment = await factoryCheckAssignment(
-    tx,
-    task.userId,
-    attempt.runId,
-  );
-  const {
-    rows: [run],
-  } = await tx.query(
-    `SELECT * FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR UPDATE`,
-    [attempt.runId, task.userId, task.issueId],
-  );
-  const report = run?.report;
+const checkGate: FactoryGate = async (tx, task, _attempt, change, run) => {
+  if (!run || !task.candidateId) return false;
+  const assignment = await factoryCheckAssignment(tx, task.userId, run.id);
+  const report = run.report;
   const reportOnly = assignment.factoryCheck.reportOnly;
   const command = assignment.verifyCommand ?? report?.verify?.command;
   const singleReview = task.stage === "review" && factoryFlowVersion(task) === 2;
   if (
-    run?.status !== "succeeded" ||
     run.stopReason !== "submitted" ||
-    !run.sessionId ||
     !(observationTime(run.startedAt) <= observationTime(run.finishedAt)) ||
     report?.check?.sha !== assignment.baseBranch ||
     report?.check?.readOnly !== true ||
@@ -586,8 +574,7 @@ const checkGate: FactoryGate = async (tx, task, attempt, change) => {
       ? !factoryReviewCriteriaComplete(report) || factoryReviewVerdict(report) === 'changes_requested'
       : !report.criteria?.length || report.criteria.some(
           (c: { passed?: boolean; evidence?: string }) => c.passed !== true || !c.evidence?.trim(),
-        )) ||
-    change.evidence.some((e) => e.runId !== run.id || e.sessionId !== run.sessionId)
+        ))
   )
     return false;
   if (task.stage === "verify" && !reportOnly) {

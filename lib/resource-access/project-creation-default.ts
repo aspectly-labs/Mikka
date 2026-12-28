@@ -7,7 +7,7 @@ export type ResourceVisibilityDefault = { organizationId: string | null; visibil
 
 /** Called under the existing workspace and member locks. Lock the organization
  * membership before consulting or replacing a possibly absent preference. */
-export async function memberProjectOrganization(tx: WorkspaceTransaction, workspace: TaskWorkspace, userId: string, writing = false) {
+async function memberProjectOrganization(tx: WorkspaceTransaction, workspace: TaskWorkspace, userId: string, writing = false) {
   if (workspace.kind === 'personal') return null
   const [member] = await tx.select({ organizationId: organizationMembers.organizationId }).from(organizationWorkspaces)
     .innerJoin(organizations, eq(organizations.id, organizationWorkspaces.organizationId))

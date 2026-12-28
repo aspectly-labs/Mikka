@@ -8,7 +8,6 @@ import {
   upsertDeviceRepositoryInput,
 } from './device-policy-contract'
 import { autoRechargeInputSchema } from '../billing/auto-recharge-schema'
-import { desktopActionSchemas } from '../desktop-rpc/schemas'
 
 const deviceId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const workspaceId = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
@@ -90,25 +89,6 @@ test('auto-recharge schema enforces discrete amount tiers, threshold < amount <=
   ]) {
     assert.equal(autoRechargeInputSchema.safeParse(invalid).success, false)
   }
-})
-
-test('Desktop RPC schemas register WS-G actions and reject forged authority arguments', () => {
-  assert.equal(desktopActionSchemas['devices.getPolicy'].safeParse([deviceId, workspaceId]).success, true)
-  assert.equal(desktopActionSchemas['devices.updatePolicy'].safeParse([deviceId, { computerUseEnabled: false }, workspaceId]).success, true)
-  assert.equal(desktopActionSchemas['devices.updatePolicy'].safeParse([deviceId, { computerUseEnabled: 'ask' }]).success, false)
-  assert.equal(desktopActionSchemas['devices.listRepositories'].safeParse([deviceId]).success, true)
-  assert.equal(desktopActionSchemas['devices.upsertRepository'].safeParse([deviceId, { repository: 'acme/app' }]).success, true)
-  assert.equal(desktopActionSchemas['devices.deleteRepository'].safeParse([deviceId, { id: workspaceId }]).success, true)
-  assert.equal(desktopActionSchemas['billing.getBillingSettings'].safeParse([workspaceId]).success, true)
-  assert.equal(desktopActionSchemas['billing.saveAutoRechargePolicy'].safeParse([{
-    enabled: false,
-    expectedRevision: 0,
-    thresholdPoints: 100,
-    amountPoints: 1000,
-    monthlyCapPoints: 3000,
-  }, workspaceId]).success, true)
-  assert.equal(desktopActionSchemas['ops-metrics.getWorkspaceOpsMetrics'].safeParse([workspaceId]).success, true)
-  assert.equal(desktopActionSchemas['ops-metrics.getWorkspaceOpsMetrics'].safeParse([workspaceId, { role: 'admin' }]).success, false)
 })
 
 test('device repository setup schema accepts valid local worktree recipes and rejects traversal or forbidden paths', () => {

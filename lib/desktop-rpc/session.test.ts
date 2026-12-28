@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFreshSessionsInScope, withFreshSession } from '../fresh-session'
-import { withDesktopSession, withDesktopReadSession, currentDesktopSession, desktopHumanSessionId, recordDesktopTokenRotation, desktopRotatedToken, withDesktopLocale, currentDesktopLocale } from './session'
+import { withDesktopReadSession, currentDesktopSession, desktopHumanSessionId, recordDesktopTokenRotation, desktopRotatedToken, withDesktopLocale, currentDesktopLocale } from './session'
 import { desktopAuthentication } from './authentication'
 import { DESKTOP_SESSION_CACHE_HEADER } from './session-cache'
 
@@ -31,7 +31,7 @@ test('validated RPC identity is reused within one request, including fresh actio
   const api = { getSession: async (_input: unknown) => { calls++; return null as unknown } }
   readFreshSessionsInScope(api)
   const one = { user: { id: 'one' }, session: { id: 'one-session' } }, two = { user: { id: 'two' }, session: { id: 'two-session' } }
-  const results = await Promise.all([one, two].map(session => withDesktopSession(session, async () => {
+  const results = await Promise.all([one, two].map(session => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, async () => {
     await Promise.resolve()
     assert.equal(desktopHumanSessionId(), session.session.id)
     return withFreshSession(() => api.getSession({ headers: new Headers({ cookie: 'other=ignored' }), query: { disableCookieCache: true } }))
@@ -41,7 +41,7 @@ test('validated RPC identity is reused within one request, including fresh actio
 })
 
 test('locale and token rotation are isolated to the authenticated request', async () => {
-  const values = await Promise.all((['en', 'zh-CN'] as const).map(locale => withDesktopLocale(locale, () => withDesktopSession({ session: { id: locale } }, async () => {
+  const values = await Promise.all((['en', 'zh-CN'] as const).map(locale => withDesktopLocale(locale, () => withDesktopReadSession({ session: { id: locale } }, { fresh: true, refresh: assert.fail }, async () => {
     recordDesktopTokenRotation(`new-${locale}`)
     await Promise.resolve()
     return { locale: currentDesktopLocale(), token: desktopRotatedToken() }

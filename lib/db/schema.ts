@@ -1,7 +1,7 @@
 import type { ExecutionIdentity } from '../execution-identity'
 import type { WorkerDefinitionSnapshot } from '../agent-kit/worker'
 import type { SendKey } from '../send-key'
-import { pgTable, text, uuid, smallint, varchar, jsonb, bigint, integer, real, date, timestamp, primaryKey, index, unique, uniqueIndex, boolean, customType, check, foreignKey, type AnyPgColumn } from 'drizzle-orm/pg-core'
+import { pgTable, text, uuid, varchar, jsonb, bigint, integer, real, date, timestamp, primaryKey, index, unique, uniqueIndex, boolean, customType, check, foreignKey, type AnyPgColumn } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import type { JSONContent } from '@tiptap/core'
 import type { HarnessInfo } from '@mikka/protocol/harness'
@@ -56,21 +56,6 @@ export const passkeys = pgTable('passkey', {
   uniqueIndex('passkey_credential_id_unique').on(table.credentialID),
   index('passkey_user_id_idx').on(table.userId),
 ])
-
-/** An unfinished first-run guide's place: its step and what was done or skipped (decision 2026-11-15-1900). */
-export const userOnboardingProgress = pgTable('user_onboarding_progress', {
-  userId: text('userId').primaryKey().references(() => users.id, { onDelete: 'cascade' }),
-  step: smallint('step').notNull().default(0),
-  status: jsonb('status').$type<Record<string, 'done' | 'skipped'>>().notNull().default({}),
-  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
-})
-
-/** The setup checklist on 新建任务, hidden by this person in this workspace. */
-export const setupChecklistDismissals = pgTable('setup_checklist_dismissals', {
-  userId: text('userId').notNull().references(() => users.id, { onDelete: 'cascade' }),
-  workspaceId: uuid('workspaceId').notNull(),
-  dismissedAt: timestamp('dismissedAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [primaryKey({ columns: [table.userId, table.workspaceId] })])
 
 export const issueMembers = pgTable('issue_members', {
   issueId: uuid('issueId').notNull(), userId: text('userId').notNull(), memberId: text('memberId').notNull(),
@@ -191,7 +176,7 @@ export const issueToolCalls = pgTable('issue_tool_calls', {
   inputHash: text('inputHash').notNull(),
   issueId: uuid('issueId').notNull(),
   result: jsonb('result').$type<Record<string, unknown>>().notNull(),
-  effects: jsonb('effects').$type<import('@/lib/issue-effects').IssueEffect[]>().notNull().default([]),
+  effects: jsonb('effects').notNull().default([]),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [primaryKey({ columns: [table.userId, table.toolCallId] })])
 /**

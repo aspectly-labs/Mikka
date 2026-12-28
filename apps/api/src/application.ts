@@ -68,9 +68,7 @@ export function createApiHandler(routes: ApiRoute[], beginTrace: TraceFactory = 
     const response = await trace.run(async () => {
       let prepared: WebTransport | Response | null | undefined
       const serviceBearer = /^Bearer\s+mksvc_/i.test(original.headers.get('authorization') ?? '')
-      const serviceProjectRead = template === '/api/service-identity/projects'
-        || (template === '/api/service-identity/projects/[projectId]' && original.method === 'GET')
-      if (serviceBearer && !serviceProjectRead && !SERVICE_INTEROP_ROUTES.has(template)) {
+      if (serviceBearer && !SERVICE_INTEROP_ROUTES.has(template)) {
         result = failure(401)
         return result
       }
