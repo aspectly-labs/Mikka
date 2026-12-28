@@ -209,6 +209,35 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
           await assert.rejects(writer.query('UPDATE byos_connections SET paused=true WHERE id=$1', [own]), { code: '55P03' })
         } finally { await holding.query('ROLLBACK'); await writer.query('ROLLBACK'); holding.release(); writer.release() }
       })
+      for (const [selection, detail, sql, id, revoke, restore] of [
+        [ownSelection, 'paused', 'UPDATE byos_connections SET paused=$2 WHERE id=$1', own, true, false],
+        [workspaceKey, 'missing', 'UPDATE model_api_keys SET "workspaceId"=$2 WHERE id=$1', keys[1], randomUUID(), who.workspaceId],
+      ] as const) await t.test(`admission rejects the now ${detail} credential after waiting for the source lock`, async t => {
+        const writer = await pool.connect(), reader = await pool.connect()
+        let settled: Promise<unknown> | undefined
+        try {
+          await writer.query('BEGIN')
+          await writer.query(sql, [id, revoke])
+          await reader.query('BEGIN')
+          const { pid } = (await reader.query('SELECT pg_backend_pid() AS pid')).rows[0]
+          const admission = outcome(() => profiles.assertProfileTarget(reader, who, selection))
+          settled = Promise.allSettled([admission])
+          await t.waitFor(async () => {
+            const { rows } = await writer.query('SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS blocked', [pid])
+            assert.equal(rows[0].blocked, true, 'admission must wait on the revoking transaction')
+          }, { interval: 10, timeout: 4_000 })
+          await writer.query('COMMIT')
+          assert.deepEqual(await admission, { code: 'agentProfileModelUnavailable', detail })
+          assert.equal(providerCalls, 0)
+        } finally {
+          await writer.query('ROLLBACK')
+          await settled
+          await reader.query('ROLLBACK')
+          reader.release()
+          writer.release()
+          await pool.query(sql, [id, restore])
+        }
+      })
     } finally { globalThis.fetch = fetch }
   })
 
