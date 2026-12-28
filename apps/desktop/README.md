@@ -18,7 +18,7 @@ The renderer uses the methods available on this bridge
 | --- | --- |
 | `app` (version, flavor, runtime) | yes |
 | `device.status` — the daemon on this computer | yes |
-| `notifications.show`, `notifications.setBadge` | yes, 等你/失败 notifications and the waiting-run Dock badge |
+| `notifications` | The native bridge can show system notifications and set the Dock badge. The renderer handles live and pending notification clicks. |
 | `quota.get` | yes |
 | `bundled` session, browser sign-in and live transport | yes; public identity only, credentials stay in main |
 | `bundled.telemetry.setEnabled` (usage and error reports, its Settings switch) | yes, sent by main and off without a PostHog key or on a self-hosted server |
