@@ -38,6 +38,7 @@ import { hasGoalCompletionReceipt, type GoalDeviceClaim } from './thread-goal-co
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Run = typeof agentRuns.$inferSelect
 type Publication = typeof runPublications.$inferSelect
+type CloudQuota = { run: Run; plan: QuotaPlan | null; resetsAt: string | null }
 
 const TERMINAL_PUBLICATIONS = ['published', 'blocked', 'skipped']
 
@@ -158,7 +159,7 @@ async function applyFirstRunCompletion(
     completion: RunCompleteRequest
     factoryBound: boolean
   },
-): Promise<{ run: Run; wakeDevice?: string | null; quotaCloud?: { run: Run; plan: QuotaPlan; resetsAt: string | null } } | null> {
+): Promise<{ run: Run; wakeDevice?: string | null; quotaCloud?: CloudQuota } | null> {
   const { userId, runId, deviceKind, publication, factoryBound } = args
   let completion = await normalizeSupersededStopReason(client, args.run, args.completion, factoryBound)
   completion = providerCompletion(args.run, completion)
@@ -208,7 +209,7 @@ async function applyFirstRunCompletion(
   await tx.update(runTokens).set({ revokedAt: new Date() }).where(and(eq(runTokens.runId, runId), isNull(runTokens.revokedAt)))
   await settleRunCompletionEffects(client, run, completion.stopReason, factoryBound, completion.report)
   let wakeDevice: string | null | undefined = deviceKind === 'local' ? run.deviceId : undefined
-  let quotaCloud: { run: Run; plan: QuotaPlan; resetsAt: string | null } | undefined
+  let quotaCloud: CloudQuota | undefined
   if (quota) {
     const settled = await (await import('./run-quota')).settleQuotaExhausted(tx, run, quota, resetsAt, client)
     if (settled.cloud) quotaCloud = { run, plan: quota, resetsAt }
@@ -286,7 +287,7 @@ async function runCompletionInTransaction(tx: Transaction, client: PoolClient, a
     return firstCompletion ? null : { userId, issueId: null, publicationPending: false, review: null }
   }
   const [publication] = await tx.select().from(runPublications).where(and(eq(runPublications.runId, runId), eq(runPublications.userId, userId))).for('update')
-  let quotaCloud: { run: Run; plan: QuotaPlan; resetsAt: string | null } | undefined
+  let quotaCloud: CloudQuota | undefined
   if (firstCompletion) {
     const prelaunch = completion.report?.safePoint?.session === 'not_started'
     if (prelaunch && !await acceptsPrelaunchStop(tx, client, run, completion, deviceGoalClaim, owned.deviceKind === 'cloud')) return null
@@ -301,6 +302,10 @@ async function runCompletionInTransaction(tx: Transaction, client: PoolClient, a
     run = applied.run
     quotaCloud = applied.quotaCloud
     if (applied.wakeDevice !== undefined) onWakeDevice(applied.wakeDevice)
+  } else if (run.status === 'failed' && run.stopReason === 'quota_exhausted' && completion.stopReason === run.stopReason &&
+    !run.stopRequestedAt && run.issueId && owned.deviceKind === 'cloud') {
+    // A replay can only finish the already committed cloud child's startup.
+    quotaCloud = { run, plan: null, resetsAt: null }
   }
   const providerRunId = run.stopReason === 'provider_failure' ? run.id : undefined
   // A lease-expired/explicitly stopped run cannot be resurrected by a late completion.
@@ -315,7 +320,7 @@ async function runCompletionInTransaction(tx: Transaction, client: PoolClient, a
     const review = gate.state !== 'pending' ? await finishResult(tx, run, issue, { errorCode: gate.state === 'blocked' ? gate.error : null, branch: publication.branch }, true, publication.scopeVersion) : null
     return { userId, issueId: run.issueId, publicationPending: gate.state === 'pending', review, quotaCloud, providerRunId }
   }
-  return { userId, issueId: run.issueId, publicationPending: !TERMINAL_PUBLICATIONS.includes(publication.status), review: null, providerRunId }
+  return { userId, issueId: run.issueId, publicationPending: !TERMINAL_PUBLICATIONS.includes(publication.status), review: null, quotaCloud, providerRunId }
 }
 
 async function completionTransaction(input: Completion) {

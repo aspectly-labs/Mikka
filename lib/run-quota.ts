@@ -5,7 +5,7 @@ import { serverRunFailure } from './run-failure-details'
 import { CodedError } from '@mikka/protocol/coded-error'
 import 'server-only'
 import type { PoolClient } from 'pg'
-import { and, asc, eq, isNull, or, sql } from 'drizzle-orm'
+import { and, asc, eq, isNull, or } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
@@ -18,13 +18,14 @@ import { tokenWorkspace } from '@/lib/tokens/principal'
 import { borrowTaskWorkspaceMembership, withTaskWorkspace } from '@/lib/task-workspace'
 import { agentRuns, issues } from '@/lib/db/schema'
 import { factoryEventId } from './factory/event-id'
-import { afterRunEnded, lockFactoryCompletionTasks } from './run-completion-effects'
+import { afterRunEnded, lockFactoryCompletionTasks, reconcileFactoryAfterCompletion } from './run-completion-effects'
 import { wakeCoordinatorAfterCommit } from './coordinator/wake-after-commit'
+import type { PendingTaskStartup } from './computer/queued-thread-placeholder'
 import type { RunApiKey } from './run-credential-source'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runCredentialSwitchedEvent, runQuotaPausedEvent, type QuotaApiKey, type QuotaSubscription } from '@/lib/coordinator-events'
 import { assertRunProjectResources, isProjectExecutionRefusal, type ProjectExecutionRefusal } from './project-resources/run-lease'
-import { buildQuotaResourcesBlockedEvent, continuationDefinition, quotaTarget, type QuotaChoice } from './run-quota-continuation'
+import { buildQuotaResourcesBlockedEvent, continuationDefinition, quotaContinuationMatches, quotaTarget, type QuotaChoice } from './run-quota-continuation'
 import { quotaContinuationNote, quotaContinuationPrompt, retryFields } from '@/lib/run-retry'
 import { tiptapToText } from '@/lib/tiptap-text'
 import { creditsModel } from './credits-models'
@@ -246,9 +247,11 @@ async function switchHistory(client: PoolClient, run: Run, key: RunApiKey | null
 }
 
 type Automatic = { cloud: CloudBinding; resetsAt: string | null }
+type Recovery = QuotaChoice | 'apiKey' | 'replay'
+type Receipt = { runId: string; action?: 'settled' | 'adopt'; startup?: PendingTaskStartup | 'standalonePending'; deviceId?: string | null }
 
 async function settlePausedRun(tx: Tx, client: PoolClient, userId: string, runId: string, workspaceId: string,
-  choice: QuotaChoice | 'apiKey', automatic?: Automatic) {
+  choice: Recovery, automatic?: Automatic): Promise<Receipt | undefined> {
   // Match cancellation order before freezing the source, including prior Factory attempts.
   await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
   const factory = await lockFactoryCompletionTasks(client, userId, runId)
@@ -256,28 +259,34 @@ async function settlePausedRun(tx: Tx, client: PoolClient, userId: string, runId
   const [run] = await tx.select().from(agentRuns).where(owner).for('update')
   if (!run || run.deletedAt) throw new ActionFailureError('runNotFound')
   const attempt = factory ? await quotaAttempt(client, run) : undefined
-  const [prior] = await tx.select({
-    id: agentRuns.id, apiKey: sql<RunApiKey | null>`${agentRuns.agentDefinition}->'apiKey'`,
-    queued: sql<boolean>`${agentRuns.status}='queued' AND ${agentRuns.stopRequestedAt} IS NULL AND ${agentRuns.deletedAt} IS NULL`,
-  }).from(agentRuns).where(and(eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
+  const [prior] = await tx.select().from(agentRuns).where(and(eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
     run.issueId ? eq(agentRuns.issueId, run.issueId) : isNull(agentRuns.issueId),
     or(eq(agentRuns.retryOf, runId), attempt?.adoptedId ? and(isNull(agentRuns.retryOf), eq(agentRuns.id, attempt.adoptedId)) : undefined),
   )).orderBy(asc(agentRuns.createdAt)).limit(1)
-  if (run.status !== 'paused' || run.pauseReason !== 'quota_exhausted') {
-    if (prior && run.stopReason === 'quota_exhausted') return { runId: prior.id }
-    throw new ActionFailureError('runNotActive')
-  }
-  if (run.stopRequestedAt || attempt?.revoked || (!prior && attempt && !attempt.current)) throw new ActionFailureError('runNotActive')
+  const queued = !prior || prior.status === 'queued' && !prior.stopRequestedAt && !prior.deletedAt
+  const stopped = run.stopRequestedAt || attempt?.revoked
+  const paused = run.status === 'paused' && run.pauseReason === 'quota_exhausted'
+  const replay = !paused && prior && run.stopReason === 'quota_exhausted' ? { runId: prior.id } : null
+  if (!paused && !replay) throw new ActionFailureError('runNotActive')
+  if (replay && (!queued || stopped || run.status !== 'failed' || !quotaContinuationMatches(run, prior))) return replay
+  if (stopped || (!prior && attempt && !attempt.current)) throw new ActionFailureError('runNotActive')
   const scope = await quotaScope(client, run)
-  if (!scope) throw new ActionFailureError('runInvalid')
-  if (automatic && (automatic.cloud.workspaceId !== workspaceId || automatic.cloud.botId !== scope.cloud?.botId))
-    throw new ActionFailureError('executionAccountUnavailable')
+  if (!scope || automatic && (automatic.cloud.workspaceId !== workspaceId || automatic.cloud.botId !== scope.cloud?.botId)) {
+    if (replay) return replay
+    throw new ActionFailureError(scope ? 'executionAccountUnavailable' : 'runInvalid')
+  }
+  const startup: Receipt['startup'] = !queued || !scope.cloud ? undefined
+    : !run.issueId ? 'standalonePending' : attempt ? 'factoryPending' : 'quotaPending'
+  // A crash after COMMIT may have left the child unadopted or unreserved.
+  // Standalone machines already have a dedicated lifecycle recovery owner.
+  if (replay) return { ...replay, action: attempt?.current ? 'adopt' : undefined, startup: run.issueId ? startup : undefined }
+  if (choice === 'replay') return
   const resetsAt = run.quotaResetsAt?.toISOString() ?? automatic?.resetsAt ?? null
-  const settle = async (writer: Tx) => {
+  const settle = async (writer: Tx): Promise<Receipt> => {
     let childId: string, key: QuotaApiKey | null
     if (prior) {
       childId = prior.id
-      key = await switchHistory(client, run, prior.apiKey)
+      key = await switchHistory(client, run, prior.agentDefinition?.apiKey ?? null)
     } else {
       const selected = await quotaTarget(client, run, scope, choice)
       if (!selected) throw new ActionFailureError('apiKeyNotFound')
@@ -295,7 +304,7 @@ async function settlePausedRun(tx: Tx, client: PoolClient, userId: string, runId
     await runChanged(writer, runId)
     if (key) await recordCoordinatorEvent(writer, runCredentialSwitchedEvent(run, scope.from, key, childId, resetsAt))
     else if (!automatic) wakeCoordinatorAfterCommit(writer, userId)
-    return { runId: childId, queued: prior?.queued ?? true, cloud: scope.cloud, deviceId: run.deviceId }
+    return { runId: childId, action: 'settled', startup, deviceId: queued && !scope.cloud ? run.deviceId : null }
   }
   if (!automatic || prior) return settle(tx)
   // A failed automatic admission rolls back to the still-locked paused
@@ -312,8 +321,9 @@ async function settlePausedRun(tx: Tx, client: PoolClient, userId: string, runId
 }
 
 function continuePausedRun(userId: string, runId: string, choice: QuotaChoice | 'apiKey'): Promise<{ runId: string }>
+function continuePausedRun(userId: string, runId: string, choice: 'replay'): Promise<{ runId: string } | undefined>
 function continuePausedRun(userId: string, runId: string, choice: QuotaApiKey, automatic: Automatic): Promise<{ runId: string } | undefined>
-async function continuePausedRun(userId: string, runId: string, choice: QuotaChoice | 'apiKey', automatic?: Automatic) {
+async function continuePausedRun(userId: string, runId: string, choice: Recovery, automatic?: Automatic) {
   return withQuotaRunWorkspace(userId, runId, async workspaceId => {
     const client = await pool.connect()
     let result
@@ -321,24 +331,26 @@ async function continuePausedRun(userId: string, runId: string, choice: QuotaCho
       result = await withDatabaseClient(client, () => db.transaction(tx =>
         settlePausedRun(tx, client, userId, runId, workspaceId, choice, automatic)))
     } catch (cause) {
-      if (automatic || cause instanceof ActionFailureError) throw cause
+      if (automatic || choice === 'replay' || cause instanceof ActionFailureError) throw cause
       throw new ActionFailureError('runInvalid', undefined, undefined, { cause })
     } finally { client.release() }
     if (!result) return
-    if ('queued' in result) {
+    if (result.action === 'settled') {
       await afterRunEnded(userId, runId)
-      if (result.queued && result.cloud) await (await import('@/lib/run-leases')).startThreadMachine({ userId, workspaceId }, result.runId)
-      else if (result.queued && result.deviceId) notifyDeviceWork(result.deviceId)
-    }
+      if (result.deviceId) notifyDeviceWork(result.deviceId)
+    } else if (result.action === 'adopt') await reconcileFactoryAfterCompletion(pool, userId, runId)
+    if (result.startup)
+      await (await import('@/lib/run-leases')).startThreadMachine({ userId, workspaceId }, result.runId, true, result.startup)
     return { runId: result.runId }
   })
 }
 
-/** After completion, reauthorize the exact selected key against the locked source. */
-export async function continueCloudQuotaRun(run: Run, plan: QuotaPlan, resetsAt: string | null) {
-  if (!plan.key || !plan.cloud || plan.cloud.workspaceId !== run.workspaceId) return
+/** Only the first completion carries a selected key. A replay can resume an existing handoff. */
+export async function continueCloudQuotaRun(run: Run, plan: QuotaPlan | null, resetsAt: string | null) {
   try {
-    await continuePausedRun(run.userId, run.id, plan.key, { cloud: plan.cloud, resetsAt })
+    if (!plan) await continuePausedRun(run.userId, run.id, 'replay')
+    else if (plan.key && plan.cloud?.workspaceId === run.workspaceId)
+      await continuePausedRun(run.userId, run.id, plan.key, { cloud: plan.cloud, resetsAt })
   } catch (error) {
     if (!(error instanceof ActionFailureError) || !['workspaceAccessDenied', 'runNotFound', 'runNotActive', 'runInvalid', 'executionAccountUnavailable'].includes(error.code)) throw error
   }
