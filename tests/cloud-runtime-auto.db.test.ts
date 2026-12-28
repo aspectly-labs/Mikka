@@ -366,21 +366,65 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(provisioned, before)
   })
 
-  await t.test('duplicate delivery finishes a committed desktop queue once after a lost startup', async t => {
+  for (const desktop of [false, true]) await t.test(`legacy ${desktop ? 'desktop' : 'repository'} continuation reuses its physical parent`, async () => {
+    const { id, botId, issueId } = await person('cloud-continuation', true, desktop ? 54870 : 54871)
+    const { db } = await import('../lib/db')
+    const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+    const input = { issueId, botId, harness: 'codex' as const }
+    const parent = await (desktop ? steps.dispatchComputerThread(id, input, randomUUID()) : dispatch(id, issueId, botId))
+    assert.ok('runId' in parent && 'threadId' in parent, JSON.stringify(parent))
+    await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [parent.runId])
+    await recordNativeExit(parent.runId)
+    const { eventId: sourceEventId } = await recordPersonalSubmission(db, id, 'Check the document.', { botId, submissionId: randomUUID() })
+    const key = desktop ? randomUUID() : `dispatch:${randomUUID()}`
+    const request = { issueId, sourceEventId, note: 'Check the tests.' }
+    const deliver = () => desktop ? steps.dispatchComputerThread(id, { ...input, ...request }, key)
+      : steps.dispatchRun(id, { ...request, model: { harness: 'codex' }, requestKey: key }, undefined, botId)
+    const next = await deliver()
+    assert.ok('runId' in next && 'continuesRunId' in next && next.continuesRunId === parent.runId, JSON.stringify(next))
+    const receipt = await pool.query(`UPDATE factory_events SET request=request-'command'
+      WHERE request->>'key'=$1 AND result->>'runId'=$2`, [`coordinator:thread:${parent.runId}:${key}`, next.runId])
+    assert.equal(receipt.rowCount, 1)
+    const expected = { thread: 'existing', runId: next.runId, threadId: parent.threadId }
+    const starts = lifecycleStarts
+    assert.partialDeepStrictEqual(await deliver(), expected)
+    assert.equal(await count('SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1', [next.runId]), 0)
+    await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [next.runId])
+    assert.partialDeepStrictEqual(await deliver(), expected)
+    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "issueId"=$1', [issueId]), 2)
+    assert.equal(lifecycleStarts, starts)
+  })
+
+  for (const legacy of [true, false]) await t.test(legacy ? 'duplicate delivery finishes a committed desktop queue once after a lost startup'
+    : 'a suggestion keeps its committed desktop even when the tool call ID changes', async t => {
     const { id, workspaceId, botId, issueId } = await person('queued-before-start')
     const { db } = await import('../lib/db')
     const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
     const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
     const { eventId: sourceEventId } = await recordPersonalSubmission(db, id, 'Check the document.', { botId, submissionId: randomUUID() })
-    await dispatch(id, await anotherTask(id, 9), botId)
-    const { rows: [runtime] } = await pool.query(`SELECT r."agentId",r."repoId",b.id AS binding FROM bot_cloud_runtimes r
-      JOIN byos_bindings b ON b."consumerId"=r."agentId"::text WHERE r."botId"=$1`, [botId])
     const key = randomUUID(), suggestionId = randomUUID()
     t.after(() => pool.query('DELETE FROM suggestions WHERE id=$1', [suggestionId]))
     await pool.query(`INSERT INTO suggestions (id,"userId",source,"externalId",action,title,shown,"decidedBy","occurredAt")
       VALUES ($1,$2,'github',$3,'read','Document review',false,'rule',now())`, [suggestionId, id, key])
     await pool.query(`INSERT INTO suggestion_executions ("suggestionId","ownerId","workspaceId",instruction)
       VALUES ($1,$2,$3,'Check the document.')`, [suggestionId, id, workspaceId])
+    const retry = (note?: string, event = sourceEventId) => steps.dispatchComputerThread(id, {
+      issueId, botId, harness: 'codex', sourceEventId: event, suggestionId, note,
+    }, randomUUID())
+    if (!legacy) {
+      const result = await retry()
+      assert.ok('runId' in result && 'threadId' in result, JSON.stringify(result))
+      const starts = lifecycleStarts
+      assert.partialDeepStrictEqual(await retry(), { thread: 'existing', runId: result.runId, threadId: result.threadId })
+      const different = await recordPersonalSubmission(db, id, 'Review a different document.', { botId, submissionId: randomUUID() })
+      assert.partialDeepStrictEqual(await retry('A different request'), { error: 'factoryReplayMismatch' })
+      assert.partialDeepStrictEqual(await retry(undefined, different.eventId), { error: 'factoryReplayMismatch' })
+      assert.equal(lifecycleStarts, starts)
+      return
+    }
+    await dispatch(id, await anotherTask(id, 9), botId)
+    const { rows: [runtime] } = await pool.query(`SELECT r."agentId",r."repoId",b.id AS binding FROM bot_cloud_runtimes r
+      JOIN byos_bindings b ON b."consumerId"=r."agentId"::text WHERE r."botId"=$1`, [botId])
     // Queue and commit, exactly as the host did before losing its process.
     const { runId } = await queueFactoryCloudRun(appPool, { userId: id, workspaceId }, { issueId, botId, sourceEventId, suggestionId,
       agentId: runtime.agentId, deviceRepoId: runtime.repoId, title: 'Task', body: '', model: 'gpt-5',
@@ -389,7 +433,6 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.deepEqual(await attachment(), { botId, runId, status: 'running' })
     // Pre-fix hosts could commit this physical key separately from its suggestion.
     await pool.query(`UPDATE suggestion_executions SET "botId"=NULL,"runId"=NULL,status='starting' WHERE "suggestionId"=$1`, [suggestionId])
-    const retry = () => steps.dispatchComputerThread(id, { issueId, botId, harness: 'codex', sourceEventId, suggestionId }, key)
     const starts = lifecycleStarts, workers = threadMachines.publications
     await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()+interval '1 minute' WHERE id=$1`, [runId])
     assert.partialDeepStrictEqual(await retry(), { thread: 'existing', runId })

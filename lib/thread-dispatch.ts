@@ -164,18 +164,18 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
     // placement. Admission takes it again before changing the observed primary.
     return async () => {
       const moves = await input.moves?.(previous)
-      if ((input.newThread || moves) && await explicit()) {
-        const chain = await readRunChain(pool, userId, previous.id)
-        if (chain?.threadId !== threadId) throw new ActionFailureError('threadCannotContinue')
-        return root({ remoteUrl: previous.remoteUrl, primary: { runId: previous.id, threadId, rootRunId: chain.rootRunId } })
-      }
-      return withTaskDispatchLock(userId, issueId, async () => {
+      const replace = (input.newThread || moves) && await explicit()
+      const resolved = await withTaskDispatchLock(userId, issueId, async () => {
         const prior = await replay()
         if (prior) return prior
         const latest = await current()
         if (latest?.id !== previous.id || latest.threadId !== threadId) throw new ActionFailureError('threadReplaced')
-        return follow(latest, threadId)
+        if (!replace) return follow(latest, threadId)
       })
+      if (resolved) return resolved
+      const chain = await readRunChain(pool, userId, previous.id)
+      if (chain?.threadId !== threadId) throw new ActionFailureError('threadCannotContinue')
+      return root({ remoteUrl: previous.remoteUrl, primary: { runId: previous.id, threadId, rootRunId: chain.rootRunId } })
     }
   })
   const outcome = typeof result === 'function' ? await result() : result
