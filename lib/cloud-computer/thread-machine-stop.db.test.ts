@@ -443,6 +443,12 @@ test("a stop-requested queued run ends instead of provisioning, at both check po
       await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","sandboxId","snapshotId","operationId",state,"issueId") VALUES ($1,$2,$3,$4,'sandbox-old','snapshot-fixture',$5,'paused',(SELECT "issueId" FROM agent_runs WHERE id=$1))`, [runId, workspaceId, owner, botId, randomUUID()]);
       // The real stop path: a machine-bound queued run only gets stopRequestedAt.
       assert.equal(await stopOwnedRun(db.db, owner, runId), false);
+      const request = async () => (await pool.query('SELECT "stopRequestedAt",xmin::text AS version FROM agent_runs WHERE id=$1', [runId])).rows[0];
+      const first = await request();
+      assert.ok(first.stopRequestedAt instanceof Date);
+      assert.deepEqual((await state(runId)).run, { status: "queued", stop: true, finished: false });
+      assert.equal(await stopOwnedRun(db.db, owner, runId), false);
+      assert.deepEqual(await request(), first, "a repeated Stop leaves the request and row version intact");
       const { calls, provider } = fake();
       await assert.rejects(ensureThreadMachine(pool, actor, runId, provider), { status: 409, message: "Thread stopped" });
       assert.deepEqual(calls, ["kill:sandbox-old"], "no connect, snapshot or create");

@@ -3,6 +3,7 @@ import { wireKeys } from '../../tests/support/wire-keys'
 import { randomUUID } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import test, { mock } from 'node:test'
+import { sql } from 'drizzle-orm'
 import { Pool } from 'pg'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
@@ -239,12 +240,22 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       const { sendOwnedRunMessage, stopOwnedRun } = await import('../run-control')
       const messageId = randomUUID()
       await scope.run(async () => {
+        await assert.rejects(db.transaction(async tx => {
+          await sendOwnedRunMessage(tx, 'owner', { runId: privateRun, messageId, text: 'rolled back' })
+          assert.equal((await tx.execute(sql`SELECT id FROM run_messages WHERE id=${messageId}`)).rowCount, 1)
+          assert.equal(pending.length, 0)
+          throw new Error('message rollback')
+        }), /message rollback/)
+        assert.equal(pending.length, 0)
+        assert.equal((await databasePool.query('SELECT id FROM run_messages WHERE id=$1', [messageId])).rowCount, 0)
         await sendOwnedRunMessage(db, 'owner', { runId: privateRun, messageId, text: 'Please continue' })
         assert.equal(pending.length, 1)
         await sendOwnedRunMessage(db, 'owner', { runId: privateRun, messageId, text: 'Please continue' })
         assert.equal(pending.length, 1)
-        await assert.rejects(sendOwnedRunMessage(db, 'foreign', { runId: privateRun, text: 'forbidden' }))
+        await assert.rejects(sendOwnedRunMessage(db, 'foreign', { runId: privateRun, text: 'forbidden' }), { code: 'runNotFound' })
         assert.equal(pending.length, 1)
+        assert.deepEqual((await databasePool.query('SELECT id,"userId",text,origin,"mailboxWakeDepth" FROM run_messages WHERE "runId"=$1', [privateRun])).rows,
+          [{ id: messageId, userId: 'owner', text: 'Please continue', origin: 'owner', mailboxWakeDepth: -1 }])
         await drain(); sent.length = 0
         await stopOwnedRun(db, 'owner', privateRun)
         assert.equal(pending.length, 1)
