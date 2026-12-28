@@ -14,7 +14,7 @@ import { captureRunFailure } from "@mikka/protocol/run-failure"
 //   -> local timer: lease deadline + watchdog, harness rescan, model probe,
 //      held device commands and changed checkpoints. It sends nothing unless
 //      something changed and the session is open.
-import { randomBytes, randomUUID } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import {
   chmodSync,
   existsSync,
@@ -93,7 +93,7 @@ import { baseReport } from "./runs/publication"
 import { RunSupervisor, type SupervisorDeps } from "./runs/supervisor"
 import { DEVICE_GATEWAY_UPDATE_REQUIRED_CODE, DeviceGatewayClosedError, DeviceSession, type DeviceSessionVerdict } from "./device-gateway"
 import { deviceRepoSchema } from "@mikka/protocol"
-import type { DeviceRepo, MemoryServer, ServerLink } from "./server-link"
+import type { DeviceRepo, ServerLink } from "./server-link"
 import { loadDeviceFile, writeDeviceStatusSnapshot, type DeviceFile } from "./device-file"
 import { SessionRejectedError } from "./server-link-http"
 import { WorktreeManager } from "./worktrees"
@@ -120,8 +120,6 @@ export interface DaemonOptions {
   autoUpdate?: AutoUpdateRuntime
   flavor: Flavor
   link: ServerLink
-  /** Set with `--server memory`: enables `dev.mockRun` (dev flavor only). */
-  memoryServer?: MemoryServer
   /** Device credential; otherwise read from `device.json`. */
   credential?: string
   mockSpeed?: number
@@ -1896,29 +1894,6 @@ export class Daemon {
       "runs.cancel": (raw) => {
         const { runId } = daemonRpc["runs.cancel"].params.parse(raw)
         return this.supervisor.cancel(runId)
-      },
-      "dev.mockRun": async (raw) => {
-        const params = daemonRpc["dev.mockRun"].params.parse(raw)
-        const memory = this.options.memoryServer
-        if (this.options.flavor !== "dev" || !memory) {
-          throw new DaemonError(
-            DAEMON_RPC_ERRORS.unauthorized,
-            "dev.mockRun needs a dev daemon with --server memory"
-          )
-        }
-        await this.syncWithServer()
-        const deviceId = this.device.deviceId as string
-        const runId = memory.queueRun(deviceId, {
-          issueId: `dev-issue-${randomUUID()}`,
-          repoId: params.repoId,
-          baseBranch: params.baseBranch,
-          harness: "mock",
-          prompt: "Mock run",
-          fixture: params.fixture ?? "success-edit",
-          // Placeholder until issues carry their own verify command.
-          verifyCommand: params.verifyCommand ?? "git diff --check",
-        })
-        return this.claimAndStart(runId)
       },
     }
   }

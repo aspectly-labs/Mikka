@@ -16,7 +16,8 @@ import { runEventBatchSchema } from "@mikka/protocol/device"
 import { DaemonError, ServerUnreachableError } from "./errors"
 import { createLogger } from "./log"
 import { Outbox, type OutboxItem } from "./outbox"
-import { MemoryServer, type ServerLink } from "./server-link"
+import type { ServerLink } from "./server-link"
+import { MemoryServer } from "../test/memory-server"
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base'
 import { InMemoryLogRecordExporter } from '@opentelemetry/sdk-logs'
 import { daemonTracer } from './tracing'

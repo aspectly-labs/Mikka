@@ -6,7 +6,7 @@ import { afterEach, expect, it } from 'vitest'
 import { mcpDeviceCheckReceiptSchema, type McpDeviceCheckCommand, type McpDeviceCheckReceipt } from '@mikka/protocol/mcp-check'
 import { checkStdioMcp } from '../src/mcp-check'
 import { Daemon } from '../src/main'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { createLogger } from '../src/log'
 import { cleanupTempDirs, tempDir, waitFor } from './helpers'
 

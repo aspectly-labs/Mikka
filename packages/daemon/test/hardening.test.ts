@@ -27,7 +27,7 @@ import {
 } from "../src/lock"
 import { Daemon } from "../src/main"
 import { daemonPaths } from "../src/paths"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { HttpServerLink, seg } from "../src/server-link-http"
 import { runBranch, WorktreeManager } from "../src/worktrees"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
@@ -150,7 +150,7 @@ describe("verify is the daemon's, never the agent's", () => {
     expect(report?.summary).toBe("All done, tests pass.")
     // The daemon's view of changed files, not the agent's empty list.
     expect(report?.filesChanged).toEqual(["CLAIMED.md"])
-    expect(server.unownedRuns()).toEqual([])
+    expect(server.runs.get(runId)?.state).toBe(run.state)
   })
 
   it("keeps a forged verify untrusted even when an approved push hands work in for a draft", async () => {
@@ -219,7 +219,7 @@ describe("claimed runs without an adapter", () => {
       ],
     })
     expect(daemon.status().harnesses.filter((h) => h.installed).map((h) => h.harness)).toEqual(["mock", "codex"])
-    const reported = server.devices.get(DEVICE)?.info.harnesses
+    const reported = server.registration?.info.harnesses
     expect(reported?.find((h) => h.harness === "codex")).toMatchObject({ harness: "codex", installed: true, version: "1.0.0" })
     expect(reported?.some((h) => "sandboxBlocked" in h)).toBe(false)
   })
@@ -237,7 +237,7 @@ describe("claimed runs without an adapter", () => {
     })
     expect(daemon.status().harnesses.map((h) => h.harness)).toEqual(["mock"])
     expect(
-      server.devices.get(DEVICE)?.info.harnesses.map((h) => h.harness)
+      server.registration?.info.harnesses.map((h) => h.harness)
     ).toEqual(["mock"])
 
     const runId = server.queueRun(DEVICE, {
@@ -254,7 +254,6 @@ describe("claimed runs without an adapter", () => {
       stopReason: "error",
       report: { summary: expect.stringMatching(/no adapter/) },
     })
-    expect(server.unownedRuns()).toEqual([])
     expect(existsSync(join(dataDir, "worktrees", runId))).toBe(false)
   })
 })

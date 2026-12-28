@@ -6,7 +6,7 @@ import { preloadCloudWorker } from '../src/cloud-bootstrap'
 import { probeHostedRuntimeModels, reusableHostedModels } from '../src/cloud-model-probe'
 import { Daemon } from '../src/main'
 import { RpcServer } from '../src/rpc/server'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import * as fsUtil from '../src/fs-util'
 import { cleanupTempDirs, tempDir, waitFor } from './helpers'
 
