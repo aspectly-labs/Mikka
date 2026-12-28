@@ -1,41 +1,10 @@
 import type { DecisionAnswer, DecisionQuestion } from '@/lib/coordinator/decision'
-import { inDndWindow, type ChannelCategoryOverrides, type DndSchedule } from '@/lib/push-allowed'
 
 export interface DesktopCandidate {
   id: string
   kind: 'awaiting' | 'failed' | 'finished' | 'mentioned' | 'merged'
   title: string
   agent: string
-}
-
-export interface DesktopCandidateFilterOptions {
-  dnd?: DndSchedule
-  timeZone?: string | null
-  now?: Date
-  overrides?: ChannelCategoryOverrides
-  legacyDecide?: boolean | null
-  finishedAllowed?: boolean
-}
-
-/**
- * Filters desktop notification candidates against scheduled DND and per-channel
- * `notifyDesktop*` overrides (falling back to legacy `user_preferences.push*`).
- */
-export function filterDesktopCandidates(
-  candidates: readonly DesktopCandidate[],
-  options: DesktopCandidateFilterOptions,
-): DesktopCandidate[] {
-  if (!candidates.length) return []
-  if (options.dnd && inDndWindow(options.dnd, options.timeZone, options.now)) return []
-  const decideAllowed = typeof options.overrides?.decide === 'boolean'
-    ? options.overrides.decide
-    : (options.legacyDecide ?? true)
-  return candidates.filter(candidate => {
-    if (candidate.kind === 'finished') {
-      return options.finishedAllowed ?? true
-    }
-    return decideAllowed
-  })
 }
 
 export function desktopNotifyQuestions(candidates: readonly DesktopCandidate[]): DecisionQuestion[] {

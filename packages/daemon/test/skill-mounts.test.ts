@@ -10,7 +10,7 @@ import type { AgentAdapter, AgentReport, SessionOptions, StartOptions } from '..
 import { endedSession } from '../src/agents/child'
 import { RunContext, runPaths } from '../src/agents/run-context'
 import { createLogger } from '../src/log'
-import { RunJournal } from '../src/runs/journal'
+import { RunJournal, type JournalEntry } from '../src/runs/journal'
 import { RunSupervisor, type SupervisorDeps } from '../src/runs/supervisor'
 import { BASELINE_ARTIFACT, BASELINE_SKILL } from './fixture-skill'
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from './helpers'
@@ -42,7 +42,14 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
   const priorExecution = assignment.benchmark ? { ...assignment.benchmark, harness: 'codex' as const,
     requestedModel: assignment.model!, observedModel: 'durably-observed-model', verifyCommand: assignment.verifyCommand! } : undefined
   const parentRunId = randomUUID(), parentReceipt = { ...receipt, id: randomUUID(), runId: parentRunId }
+  let firstMounted: JournalEntry | undefined, runningPatch: unknown
   if (questionContinuation) {
+    const save = journal.put.bind(journal)
+    journal.put = entry => {
+      save(entry)
+      if (!firstMounted && entry.assignment.runId === runId && entry.skillMount)
+        firstMounted = new RunJournal(journalFile).get(runId)
+    }
     journal.put({ assignment: { ...assignment, runId: parentRunId, skillReceipt: parentReceipt }, state: 'stopped',
       worktree, baseCommit: sourceCommit, sessionId: 'actual-session', skillMount: { ...priorMount, receiptId: parentReceipt.id },
       lastSeq: 0, error: null, stopReason: 'asked_human', waitingQuestionId: randomUUID(), updatedAt: new Date().toISOString() })
@@ -109,11 +116,12 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
       return assignment.baseBranch
     },
     worktrees: { create: async () => worktree, continueFrom: async () => questionContinuation === 'missing-worktree' ? null : worktree, bootstrap: async () => 'test', pathFor: () => worktree, changedFiles: async () => [] },
-    outbox: { push: (_id: string, item: { kind: string; completion: RunCompletion; patch?: { observedModel?: string } }) => {
+    outbox: { push: (_id: string, item: { kind: string; completion: RunCompletion; patch?: { state?: string; observedModel?: string } }) => {
       if (item.kind === 'complete') completions.push(item.completion)
+      if (item.kind === 'run' && item.patch?.state === 'running') runningPatch ??= item.patch
       if (item.kind === 'run' && item.patch?.observedModel) models.push(item.patch.observedModel)
     },
-      compact: async () => {}, lastChunkSeq: () => 0 },
+      lastChunkSeq: () => 0 },
     revalidateSkillAssignment: async () => {
       revalidations++
       if(team==='withdrawn')throw new Error('Team Skill withdrawn')
@@ -135,7 +143,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
     await restarted.resumeAll()
     await restarted.idle()
   } else await supervisor.idle()
-  return { models, revalidations, report: completions.at(-1)?.report??emptyRunReport(), journal, cancelled, priorMount, priorExecution, runId, receipt, parentRunId, parentReceipt, startOptions, worktree, stopReason: completions.at(-1)?.stopReason }
+  return { firstMounted, runningPatch, models, revalidations, report: completions.at(-1)?.report??emptyRunReport(), journal, cancelled, priorMount, priorExecution, runId, receipt, parentRunId, parentReceipt, startOptions, worktree, stopReason: completions.at(-1)?.stopReason }
 }
 
 it('revalidates question continuation bytes and journals a fresh receipt in the original session', async () => {
@@ -146,6 +154,9 @@ it('revalidates question continuation bytes and journals a fresh receipt in the 
   expect(result.receipt.id).not.toBe(result.parentReceipt.id)
   expect(result.report.skillMount).toMatchObject({ receiptId: result.receipt.id, sessionId: 'actual-session', sha256: BASELINE_ARTIFACT.sha256 })
   expect(result.report.runtime).toMatchObject({ harness: 'codex', observedModel: 'resumed-model', sourceCommit: result.report.sourceCommit })
+  expect(result.firstMounted).toMatchObject({ state: 'running', sessionId: 'actual-session', questionResumeState: 'accepted',
+    skillMount: result.report.skillMount, runtime: result.report.runtime })
+  expect(result.runningPatch).toEqual({ state: 'running', sessionId: 'actual-session', worktree: result.worktree, error: null })
   const saved = new RunJournal(join(result.worktree, '..', 'journal.json')).get(result.runId)
   expect(saved).toMatchObject({ assignment: { skillReceipt: result.receipt }, questionResumeState: 'accepted',
     sessionId: 'actual-session', worktree: result.worktree, skillMount: result.report.skillMount, runtime: result.report.runtime })

@@ -161,6 +161,7 @@ export const changeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("revoke"), reason }).strict(),
 ]);
 export type FactoryChange = z.infer<typeof changeSchema>;
+export type FactoryFinish = Extract<FactoryChange, { action: "finish" }>;
 export class FactoryError extends CodedError {
   constructor(code: string, options?: CodedErrorOptions) {
     super(code, options);
@@ -186,6 +187,7 @@ export function factoryOutcomeAllowsGitHubWrite(outcome: FactoryOutcome): boolea
 }
 
 export function nextStage(stage: FactoryStage, flowVersion: 1 | 2 = 1, reviewed = false): FactoryStage | undefined {
+  if (stage === 'publish') return undefined;
   if (flowVersion === 2 && (stage === 'review' || (stage === 'execute' && reviewed))) return 'approval';
   return FACTORY_STAGES[FACTORY_STAGES.indexOf(stage) + 1];
 }

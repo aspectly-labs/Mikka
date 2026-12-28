@@ -745,7 +745,7 @@
         "GET"
       ],
       "maxDuration": 300,
-      "sourceHash": "d7051a54d2a4347d1ff8b27050b8be0ae7832c76adafcc868206a1263a973a15"
+      "sourceHash": "f1cfcc09a633704b662ddbd8deff030d72c86ead609765bba31ff40c409d1310"
     },
     {
       "path": "/mikka/api/cron/schedules",
@@ -775,7 +775,7 @@
         "GET"
       ],
       "maxDuration": 60,
-      "sourceHash": "26357ad8ad725462e9abce8ac7265a63e836838b40bc37b08d2f33e76c64a490"
+      "sourceHash": "3d4579ecbfff48e22b202b049085757acd6997f42ab3d5cb5aadbf6e5ea65cc4"
     },
     {
       "path": "/mikka/api/cron/user-facts",
@@ -895,7 +895,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "41876456ac10f4e2b0cc0954891bf7f324f4d16693a98990e934534e75ff483e"
+      "sourceHash": "14ffb7cddc16ecc5fba40ddb2b84ecbd2615af3e7b373d07c77e4355682e9cb9"
     },
     {
       "path": "/mikka/api/devices/[deviceId]/commands",
@@ -1911,25 +1911,6 @@
       "sourceHash": "3a362ac7f62929b509a7c1dea5351584fd0485c4eeb38fd41d2e895985702f40"
     },
     {
-      "path": "/mikka/api/mobile/push-tokens",
-      "template": "/api/mobile/push-tokens",
-      "source": "app/api/mobile/push-tokens/route.ts",
-      "methods": [
-        "DELETE",
-        "GET"
-      ],
-      "sourceHash": "023328393299b5a99c1dd0957bc0bf5e456326d1a64cdc0ce154f76dfe5e4d65"
-    },
-    {
-      "path": "/mikka/api/mobile/push-tokens/[id]",
-      "template": "/api/mobile/push-tokens/[id]",
-      "source": "app/api/mobile/push-tokens/[id]/route.ts",
-      "methods": [
-        "DELETE"
-      ],
-      "sourceHash": "0d97ac5b1eecdc8d3940b793c93dfc99e7ff8345494cbb0ed70989e19ebdf1c1"
-    },
-    {
       "path": "/mikka/api/model-gateway/anthropic/v1/messages",
       "template": "/api/model-gateway/anthropic/v1/messages",
       "source": "app/api/model-gateway/anthropic/v1/messages/route.ts",
@@ -2789,24 +2770,6 @@
         "POST"
       ],
       "sourceHash": "ad1effadbd1ef95981e852f4d0b5e012485e01e31f20fc9e9a61e8a121ff3cdb"
-    },
-    {
-      "path": "/mikka/api/suggestions/[id]",
-      "template": "/api/suggestions/[id]",
-      "source": "app/api/suggestions/[id]/route.ts",
-      "methods": [
-        "DELETE"
-      ],
-      "sourceHash": "14c32242ea4eaf5d74fd2db42cfbd6cecc12bf27a05bb600b5327ab98e6f9029"
-    },
-    {
-      "path": "/mikka/api/suggestions/[id]/start",
-      "template": "/api/suggestions/[id]/start",
-      "source": "app/api/suggestions/[id]/start/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "7e351c91e45ebb02f214b5cf890b024a662496bb99ac4615ad0091c8e7c9d2dd"
     },
     {
       "path": "/mikka/api/tasks/dictation",

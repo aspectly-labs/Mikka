@@ -17,7 +17,7 @@ function ready(item = CASES[0]) {
   const fixture = fixtureTask(revision, item)
   return { type: 'mikka_observability_browser_ready', version: 1, revision, case: item.id,
     workspaceId: '10000000-0000-4000-8000-000000000001', botId: '10000000-0000-4000-8000-000000000002',
-    profileId: fixture.profileId, marker: fixture.marker, model: item.model, harness: item.harness, destination: 'cloud',
+    profileId: fixture.profileId, marker: fixture.marker, harness: item.harness, destination: 'cloud',
     input: fixture.input, artifact: { title: fixture.title, content: fixture.content }, expiresAt: new Date(now + 480_000).toISOString() }
 }
 function harness(options = {}) {
@@ -106,7 +106,7 @@ test('modified or expanded readiness never becomes an external comment or consol
     assert.equal(await data.result, 1)
     assert.doesNotMatch(data.output.join(''), /PRIVATE_|foreign\/repo/)
   }
-  for (const item of CASES) assert.ok(browserReadyComment(ready(item), { revision, item, timeoutMs: 480_000, now }).includes(item.model))
+  for (const item of CASES) assert.ok(browserReadyComment(ready(item), { revision, item, timeoutMs: 480_000, now }).includes(item.harness))
 })
 
 test('one failed or uncertain POST sends SIGTERM, waits for cleanup and is never retried', async () => {

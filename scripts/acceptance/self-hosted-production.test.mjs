@@ -5,7 +5,9 @@ import { createHash } from 'node:crypto'
 import { createRequire } from 'node:module'
 import test from 'node:test'
 import { liveReady } from '@mikka/protocol/live'
-import { CORE_MODE, CORE_WORKFLOW, CORE_ISSUES, coreProductionGuard, attestCoreProduction, assertCoreProductionTarget } from './self-hosted-production-target.mjs'
+import yaml from 'js-yaml'
+import { runCoreProduction } from './self-hosted-production.mjs'
+import { CORE_MODE, CORE_WORKFLOW, CORE_ISSUES, CORE_BUSINESS_ISSUES, coreBusinessSelected, coreProductionGuard, attestCoreProduction, assertCoreProductionTarget } from './self-hosted-production-target.mjs'
 import { coreLiveSocket, coreDeviceSocket, readCoreCapabilities } from './self-hosted-production-probes.mjs'
 
 // Reuse the WebSocket peer already bundled by Nitro's Node adapter. No extra
@@ -76,6 +78,20 @@ test('all related issues closed is an explicit skip before credentials or applic
   const f = metadata({ closed: true }), proof = await f.prove()
   assert.equal(proof.status, 'skipped'); assert.equal(proof.readable, false); assert.equal(proof.code, 'core_issues_closed')
   assert.equal(f.calls.some(url => url.startsWith('https://app.aspectlylabs.com')), false)
+})
+
+test('an Inbox-only release permits a source check and skips Core account work', async () => {
+  const f = metadata({ openIssues: [1820] }), attestation = await f.prove()
+  assert.equal(coreBusinessSelected(attestation), false)
+  assert.deepEqual(await runCoreProduction({ env, event, attestation, fetchImpl: f.fetchImpl, now }),
+    { status: 'skipped', code: 'core_business_issues_closed', applicationSha: SHA, driverRunId: 17 })
+  for (const openIssues of [[], [9999]]) {
+    const gate = metadata({ openIssues })
+    await assert.rejects(runCoreProduction({ env, event, attestation, fetchImpl: gate.fetchImpl, now }), /core_issue/)
+    assert.ok(gate.calls.every(path => !path.includes('/api/auth/')))
+  }
+  assert.deepEqual(CORE_BUSINESS_ISSUES, [1560, 1561, 1562, 1556, 1826])
+  for (const issue of CORE_BUSINESS_ISSUES) assert.equal(coreBusinessSelected({ ...attestation, openIssues: [issue] }), true)
 })
 
 test('the cleanup regression issue alone keeps exact-revision Core acceptance enabled', async () => {
@@ -188,7 +204,25 @@ test('the dedicated workflow has only the existing narrow OIDC delivery and API/
   const text = await readFile(new URL('../../.github/workflows/self-hosted-production.yml', import.meta.url), 'utf8')
   assert.equal((text.match(/identity-id: 2cf9fa19-b9db-4c08-8ca0-b31859f2cbac/g) ?? []).length, 2)
   assert.deepEqual([...text.matchAll(/secret-name: (.+)/g)].map(match => match[1]), ['SMOKE_OWNER_EMAIL', 'SMOKE_OWNER_PASSWORD'])
-  assert.ok(text.indexOf('self-hosted-production.mjs --attest') < text.indexOf('uses: Infisical/secrets-action'))
+  const workflow = yaml.load(text), steps = workflow.jobs.acceptance.steps
+  assert.ok(workflow.concurrency.group.includes('production-smoke-owner-acceptance'))
+  assert.equal(workflow.concurrency.queue, 'max')
+  assert.equal(workflow.concurrency['cancel-in-progress'], false)
+  assert.deepEqual(Object.keys(workflow.jobs.acceptance.permissions).sort(), ['actions', 'contents', 'id-token', 'issues', 'pull-requests'])
+  assert.equal(workflow.jobs.acceptance.permissions['pull-requests'], 'read')
+  const selectors = ['attest', 'inbox_selection'].map(id => steps.findIndex(step => step.id === id))
+  const secrets = steps.filter(step => step.uses?.startsWith('Infisical/secrets-action@'))
+  assert.equal(secrets.length, 2)
+  for (const step of secrets) {
+    assert.ok(selectors.every(index => index >= 0 && index < steps.indexOf(step)))
+    assert.equal(step.if, "steps.attest.outputs.core_selected == 'true' || steps.inbox_selection.outputs.selected == 'true'")
+  }
+  assert.equal(steps.find(step => step.run === 'node --import tsx scripts/acceptance/self-hosted-production.mjs').if,
+    "steps.attest.outputs.core_selected == 'true'")
+  assert.equal(steps.find(step => step.run === 'node --import tsx scripts/acceptance/inbox-production.mjs').if,
+    "steps.inbox_selection.outputs.selected == 'true'")
+  const inboxDriver = await readFile(new URL('./inbox-production.mjs', import.meta.url), 'utf8')
+  assert.match(inboxDriver, /coreRequired = coreBusinessSelected\(attestation\)/)
   assert.doesNotMatch(text, /workflow_run:|Web deploy|playwright|chromium|contents: write|secret-path: \/(?:platform|vercel|neon)/)
   assert.match(text, /workflow_dispatch:/)
 })

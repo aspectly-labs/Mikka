@@ -18,7 +18,7 @@ export function registerBundledBridge(auth: BundledAuth, live: BundledLive, serv
         event.sender.once('destroyed', () => { observed.delete(owner); live.closeOwner(owner) })
         event.sender.on('did-start-navigation', details => { if (details.isMainFrame && !details.isSameDocument) live.closeOwner(owner) })
       }
-      return auth.whenRestored().then(() => {
+      return auth.restore().then(() => {
         // Keychain restoration can outlive the invoking document. Recheck the
         // sender after that wait before running a privileged operation.
         if (event.sender.isDestroyed() || !trustedIpcSender(event.senderFrame, RENDERER_URL)) throw new Error('Untrusted IPC sender')
@@ -33,8 +33,6 @@ export function registerBundledBridge(auth: BundledAuth, live: BundledLive, serv
   handle(BUNDLED_IPC.signIn, (_owner, input) => auth.signIn(input))
   handle(BUNDLED_IPC.signInEmail, (_owner, input) => auth.signInEmail(input))
   handle(BUNDLED_IPC.signOut, () => { live.closeAll(); return auth.signOut() })
-  handle(BUNDLED_IPC.accounts, () => auth.accounts())
-  handle(BUNDLED_IPC.linkAccount, (_owner, provider) => auth.linkAccount(provider))
   handle(BUNDLED_IPC.livePrepare, (owner, workspace) => live.prepare(owner, workspace))
   handle(BUNDLED_IPC.liveConnect, (owner, id) => live.connect(owner, id))
   handle(BUNDLED_IPC.liveSend, (owner, id, data) => live.send(owner, id, data))

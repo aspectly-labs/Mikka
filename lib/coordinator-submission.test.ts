@@ -274,7 +274,7 @@ before(async () => {
       chatReadTrace.push('version')
       return { version: CHAT_VERSION, cursor: 0, working: retryWorking, error: null, expiries: [chatExpiry], observedAt: chatObservedAt }
     },
-    citationSources: async () => ({}), storedReasoning: async () => [],
+    citationSources: async () => ({}),
   } })
   mock.module('@/lib/live/list-read-server', { namedExports: { ownerListRead: async (owner: string, expiries: Date[], observedAt: number) => {
     assert.equal(owner, 'owner'); assert.deepEqual(expiries, [chatExpiry]); assert.equal(observedAt, chatObservedAt)

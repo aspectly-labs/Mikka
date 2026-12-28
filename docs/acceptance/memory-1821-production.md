@@ -1,5 +1,7 @@
 # Memory #1821 production API acceptance
 
+> Archived. This procedure applied only to the merge of #1830. The workflow no longer accepts this release window.
+
 The entry point is the existing **Mikka cloud core compatibility** workflow, dispatched on main after a release. It uses the existing shared-account queue and Infisical smoke identity. It has no provider write credential, webhook injection, direct database access or extraction endpoint.
 
 ## Source and release-window selection

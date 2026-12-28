@@ -50,12 +50,9 @@ The receipt stores a digest, not another copy of the reply. A `no_reply` call
 suppresses outbound delivery even when the turn contains earlier partial text;
 quiet replies, cancelled turns and scheduled reads also send nothing here.
 
-The same adapter calls the existing phone push Decision service once for each
-eligible outcome. Its notification settings, muted chats, phone-session access
-and task routing still apply. Verification codes are withheld from the push
-judge's text and the lock screen, and are not posted to Telegram. Actionable
-model refusals use the existing translated refusal line; raw provider errors
-are not posted.
+Telegram replies are limited to messages from a linked Telegram chat.
+Verification codes stay private. Actionable model refusals use the translated
+refusal line. Raw provider errors stay off Telegram.
 
 To verify delivery against your isolated local test database, run:
 

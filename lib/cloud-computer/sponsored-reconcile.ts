@@ -137,7 +137,7 @@ export async function reconcileSponsoredTaskMachineImpl(
     return timestampMs(row.workerLeaseUntil)
   if (terminal && row.state === 'running' && row.sandboxId && (state.metered || portableTaskArchiveEnabled())) {
     const { parkThreadMachine } = await import('./thread-machines')
-    const parked = await parkThreadMachine(pool, actor, runId, undefined, undefined, undefined, fence)
+    const parked = await parkThreadMachine(pool, actor, runId, undefined, undefined, fence)
     if (!parked?.reviewHeldUntil) await settleStopped()
     return parked?.reviewHeldUntil ?? false
   }

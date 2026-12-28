@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { ownSubscription } from './model-order-cases.mjs'
 import { submitEveMessage } from './eve-session.mjs'
 /** #1723/#1724: normal product tasks, normal owner HTTP APIs and native PTYs.
  * Explicit manual workspace-review mode only. No provider SDK, database, model
@@ -113,7 +114,7 @@ export function assertReviewCandidate(state, record) {
 async function quietAccount(client, workspaceId) {
   const [threads, tasks, keys, profiles, order, github] = await Promise.all([
     client.rpc('task-runs.pollThreads', []), client.rpc('task-runs.pollTaskRuns', []),
-    client.json(`/api/settings/api-keys?workspace=${workspaceId}`),
+    client.rpc('model-api-keys.getApiKeys', [workspaceId]),
     client.json(`/api/factory/agent-profiles?workspaceId=${workspaceId}&location=cloud`),
     client.rpc('model-order.getModelOrder', [workspaceId]), client.json('/api/integrations/github'),
   ])
@@ -255,10 +256,9 @@ async function executeCase(client, record, scope, profile, options, { checkpoint
     await phase('provenance')
     record.runs = []
     for (const attempt of verified.attempts) {
-      const evidence = await client.json(`/api/runs/${attempt.runId}/evidence`)
-      check(evidence.run?.status === 'succeeded' && evidence.run.id === attempt.runId && evidence.run.issueId === record.issueId, 'run')
       const proof = { issueId: record.issueId, runId: attempt.runId, harness: record.harness, profileId: profile.id, placement: { kind: 'cloud' } }
-      await subscriptionProof(client, proof, owned, profile, { profileSource: attempt.stage === 'execute' ? 'explicit' : 'decision' })
+      const profileSource = attempt.stage === 'execute' ? 'explicit' : 'decision'
+      check(await subscriptionProof(client, proof, owned, profile, { profileSource }) === 'succeeded', 'run')
       record.runs.push({ runId: attempt.runId, stage: attempt.stage, status: 'succeeded', execution: proof.execution }); await checkpoint()
     }
     const artifact = await client.json(`/api/factory/tasks/${record.factoryTaskId}/approval?artifact=${encodeURIComponent(`run-report:${record.runId}`)}`)
@@ -332,12 +332,6 @@ export async function runCodingWorkspace(options, { env = process.env, fetchImpl
     const preflight = await quiet(client, scope.workspaceId)
     check(preflight.github.viewerId === ownerId, 'github')
     report.visibleOwnerRunRows = preflight.visibleRunRows
-    const candidates = new Map()
-    for (const item of CASES) {
-      const matches = preflight.order.candidates?.filter(candidate => candidate.harness === item.harness && candidate.model === item.model
-        && candidate.source?.kind === 'subscription' && UUID.test(candidate.source.connectionId ?? '') && candidate.credentialOwnerId === scope.ownerId) ?? []
-      if (matches.length === 1) candidates.set(item.harness, matches[0])
-    }
     const visible = await client.rpc('issues.listWorkspaceIssues', [scope.workspaceId])
     check(Array.isArray(visible), 'response')
     const peer = visible.find(issue => {
@@ -353,12 +347,13 @@ export async function runCodingWorkspace(options, { env = process.env, fetchImpl
     for (const definition of CASES) {
       await phase('case_prepare'); await pin()
       // The previous profile is archived before another model can be selected.
-      await quiet(client, scope.workspaceId)
-      const record = { caseId: randomUUID(), harness: definition.harness, model: definition.model, status: 'running',
+      const { order } = await quiet(client, scope.workspaceId)
+      const { candidate } = ownSubscription(order, definition.harness, scope.ownerId)
+      const record = { caseId: randomUUID(), harness: definition.harness, model: candidate?.model, status: 'running',
         workspaceId: scope.workspaceId, createdAt: now(), intents: [], runIds: [] }
       report.cases.push(record); await checkpoint()
       try {
-        const specification = codingFixture(record.caseId, record.harness), candidate = candidates.get(record.harness)
+        const specification = codingFixture(record.caseId, record.harness)
         check(candidate, 'model')
         const profileResponse = await journalMutation(record, 'profile_create', () => client.json('/api/factory/agent-profiles', post({
           workspaceId: scope.workspaceId, requestId: randomUUID(), profile: { name: profileName(record), description: 'Temporary Coding Workspace product acceptance',
@@ -376,7 +371,7 @@ export async function runCodingWorkspace(options, { env = process.env, fetchImpl
           color: 'gris', shape: 'cercle', repository: `v2/github.com/${REPOSITORY.toLowerCase()}`, model: null }]),
         value => { check(UUID.test(value?.id ?? ''), 'bot'); record.botId = value.id }, checkpoint)
         check(bot?.id === record.botId && bot.name === profileName(record), 'bot')
-        await chooseModel(client, record.botId, record.harness)
+        await chooseModel(client, record.botId, record.harness, candidate)
         await execute(client, record, scope, profile, options, { checkpoint, pin, now, signal })
       } catch (cause) { record.status = 'failed'; record.failure = failure(cause); await checkpoint() }
       finally { await cleanup(client, record, scope, { checkpoint, now }) }
@@ -424,7 +419,7 @@ export async function cleanupCodingWorkspace(options, { env = process.env, fetch
   if (!report.cases.length || report.cases.every(record => record.productCleanup?.status === 'passed'))
     return { status: 'already_cleaned', cases: report.cases.length }
   check(UUID.test(report.workspaceId ?? '') && /^[a-f0-9]{16}$/.test(report.ownerHash ?? ''), 'journal')
-  for (const record of report.cases) check(UUID.test(record.caseId ?? '') && CASES.some(item => item.harness === record.harness && item.model === record.model)
+  for (const record of report.cases) check(UUID.test(record.caseId ?? '') && CASES.some(item => item.harness === record.harness)
     && record.workspaceId === report.workspaceId && ['issueId', 'botId', 'profileId', 'runId', 'factoryTaskId'].every(key => !record[key] || UUID.test(record[key])), 'journal')
   const client = createSessionClient(ORIGIN, fetchImpl), account = smokeAcceptanceAccount(env)
   let loggedIn = false, ownerId, originalWorkspaceId
