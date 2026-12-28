@@ -15,8 +15,8 @@ import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
 import { pristineNativeThreadPlaceholderSql, retireNativePlaceholderLifecycleSql } from './computer/queued-thread-placeholder'
 
-export type RunControlDatabase = Pick<typeof db, 'transaction'>
-export type RunMessageWriter = Pick<typeof db, 'select' | 'insert' | 'execute'>
+type RunControlDatabase = Pick<typeof db, 'transaction'>
+type RunMessageWriter = Pick<typeof db, 'select' | 'insert' | 'execute'>
 type SupersededFactoryQueue = Readonly<{ taskId: string; workspaceId: string }>
 
 /** Lock the owned run before checking its state so completion and messages serialize. */
