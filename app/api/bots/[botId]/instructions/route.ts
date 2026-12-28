@@ -21,12 +21,12 @@ export const GET = defineRoute<'session', 'pat-scoped', { botId: string }>(
     workspace: 'pat-scoped',
     workspaceId: workspaceIdQuery,
   },
-  async ({ request, params, requestId }) => {
+  async ({ request, session, params, requestId }) => {
     const workspaceId = workspaceIdQuery({ request })
     if (workspaceId === null) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
     }
-    return runInstructionRoute(request, async () => getBotInstructions(params.botId, workspaceId))
+    return runInstructionRoute({ request, session }, async () => getBotInstructions(params.botId, workspaceId))
   },
 )
 
@@ -42,7 +42,7 @@ export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }, unk
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: patchInstructionsBodySchema,
   },
-  async ({ request, params, requestId, body, assertWorkspaceAllowed }) => {
+  async ({ request, session, params, requestId, body, assertWorkspaceAllowed }) => {
     const workspaceId = workspaceIdQuery({ request })
     const bodyWorkspaceId = body.workspaceId?.toLowerCase()
     if (workspaceId === null || (workspaceId && bodyWorkspaceId && workspaceId !== bodyWorkspaceId)) {
@@ -52,7 +52,7 @@ export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }, unk
     if (effectiveWorkspaceId) {
       assertWorkspaceAllowed(effectiveWorkspaceId)
     }
-    return runInstructionRoute(request, async () => updateBotInstructions({
+    return runInstructionRoute({ request, session }, async () => updateBotInstructions({
       botId: params.botId,
       instructions: body.instructions,
       workspaceId: effectiveWorkspaceId,

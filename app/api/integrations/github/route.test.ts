@@ -31,10 +31,13 @@ stub('../../../../lib/github/connection.ts', {
     return Boolean(persistedAccountId && (githubAccountId === undefined || githubAccountId === persistedAccountId))
   },
 })
-stub('../../../../lib/github/user-access.ts', { GitHubAccessError, listAuthorizedRepositories: async () => {
+stub('../../../../lib/github/user-access.ts', { GitHubAccessError, listAuthorizedRepositories: async (viewerId: string, headers: Headers) => {
+  assert.equal(viewerId, owner)
+  assert.equal(headers.has('cookie'), !headers.has('authorization'))
   authorizations++
+  if (resultOwner !== viewerId) throw new GitHubAccessError('authRequired', 401)
   if (failure) throw failure
-  return { userId: resultOwner, githubAccountId: '42', token, installations: ['100'], repositories: [{ fullName: 'test/repository' }] }
+  return { githubAccountId: '42', token, installations: ['100'], repositories: [{ fullName: 'test/repository' }] }
 } })
 let route: typeof import('./route')
 let connectionRoute: typeof import('./connection/route')
@@ -62,6 +65,18 @@ test('verified cloud identity is readable by its owner without exposing credenti
   }
   assert.equal(authorizations, 2, 'one existing authorized discovery per normal request')
   assert.deepEqual(disconnects, [])
+})
+
+test('desktop OAuth discovery receives only the signed bearer headers and refuses PAT substitution', async () => {
+  const read = (authorization: string) => route.GET(new Request('https://mikka.example/api/integrations/github', {
+    headers: { authorization, cookie: 'session=another-account', accept: GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE },
+  }))
+  assert.equal((await read('Bearer ' + 'a'.repeat(48))).status, 200)
+  const rejected = await read('Bearer mkp_' + 'a'.repeat(43))
+  assert.equal(rejected.status, 403)
+  assert.equal(rejected.headers.get('content-type'), GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE)
+  assert.deepEqual(await rejected.json(), { error: 'sessionRequired' })
+  assert.equal(authorizations, 1)
 })
 
 test('the legacy read keeps the original representation', async () => {

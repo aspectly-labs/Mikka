@@ -157,7 +157,7 @@ test('real PostgreSQL: allocation, owner boundary, control generations and recov
       VALUES ($1,$2,'Shared environment','{}',$3,$3)`, [randomUUID(), actor.workspaceId, actor.userId])
     const store = new ComputerStore(pool, runtime)
     const bot = await store.createBot(actor, 'Desktop')
-    const computer = createComputerHandler(store, async () => actor)
+    const computer = createComputerHandler(store).bind(null, actor)
     const computerUrl = `http://localhost/api/bots/${bot.id}/computer`
     async function stateView() {
       const { live, ...view } = await store.state(actor, bot.id)

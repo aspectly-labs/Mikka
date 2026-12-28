@@ -3,6 +3,10 @@ import { GitHubAccessError } from '@/lib/github/user-access'
 import { NO_STORE_PRIVATE_HEADERS as headers } from '@/lib/primitives/define-route'
 import type { RequestBudget } from '@/lib/request-budget'
 
+export const githubSessionRequired = (reason: string) => reason === 'unauthenticated'
+  ? repositoryAuthRequired()
+  : Response.json({ error: 'sessionRequired' }, { status: 403, headers })
+
 export const repositoryAuthRequired = () => Response.json({ error: 'authRequired' }, { status: 401, headers })
 
 export function invalidInput() {

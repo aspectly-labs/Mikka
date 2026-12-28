@@ -57,7 +57,7 @@ let createBotError: unknown = null
 let createBotDelayGate: Promise<void> | null = null
 
 // Credentials route state
-const credentialLengths: Array<string | null> = []
+const credentialActors: string[] = []
 const removals: Array<{ origin: string; username: string }> = []
 
 // Agent sessions state
@@ -254,9 +254,10 @@ before(async () => {
   })
   mock.module('@/lib/credentials/runtime', {
     namedExports: {
-      credentialActor: async ({ headers }: Pick<Request, 'headers'>) => {
-        credentialLengths.push(headers.get('content-length'))
-        return { userId: 'user-1', workspaceId: WS_A }
+      credentialActor: async (session: TestSession) => {
+        assert.equal(session, currentSession)
+        credentialActors.push(session.user.id)
+        return { userId: session.user.id, workspaceId: WS_A }
       },
       credentialStore: {
         list: async () => [{ origin: 'https://github.com', username: 'alice', authKind: 'password', lastUsedAt: null, createdAt: '2026-12-25T00:00:00.000Z' }],
@@ -393,7 +394,7 @@ beforeEach(() => {
   listBotsError = null
   createBotError = null
   createBotDelayGate = null
-  credentialLengths.length = 0
+  credentialActors.length = 0
   removals.length = 0
   agentHistoryCalls = []
   agentHistoryError = null
@@ -668,12 +669,12 @@ test('credentials route: enforces auth, CSRF, HTTPS origin validation, query blo
   currentSession = makeHumanSession()
   const queryLeak = await credentialsRoute.GET(new Request(`${ORIGIN}/api/credentials?username=secret-user`))
   await assertStripeErrorEnvelope(queryLeak, 400, 'VALIDATION_ERROR', 'query')
-  assert.equal(credentialLengths.length, 0)
+  assert.equal(credentialActors.length, 0)
 
   const okGet = await credentialsRoute.GET(new Request(`${ORIGIN}/api/credentials`))
   assert.equal(okGet.status, 200)
   assertStripeHeaders(okGet)
-  assert.equal(credentialLengths.length, 1)
+  assert.equal(credentialActors.length, 1)
 
   // DELETE rejects non-HTTPS origin, credentials-in-URL, and extra password field
   const httpOrigin = await credentialsRoute.DELETE(new Request(`${ORIGIN}/api/credentials`, {
@@ -728,7 +729,7 @@ test('credentials route: enforces auth, CSRF, HTTPS origin validation, query blo
   const badIdem = await credentialsRoute.DELETE(makeDelete('https://github.com', 'alice', '   '))
   await assertStripeErrorEnvelope(badIdem, 400, 'VALIDATION_ERROR', IDEMPOTENCY_KEY_HEADER)
 
-  assert.equal(credentialLengths.length, 1)
+  assert.equal(credentialActors.length, 1)
   // IDNA expands these inputs only after the raw body has passed validation.
   const longOrigin = await credentialsRoute.DELETE(makeDelete('https://' + 'é.'.repeat(300) + 'example', 'alice'))
   assert.equal(longOrigin.status, 400)
@@ -736,15 +737,15 @@ test('credentials route: enforces auth, CSRF, HTTPS origin validation, query blo
   const large = await credentialsRoute.DELETE(makeDelete('https://' + 'é.'.repeat(100) + 'example', '文'.repeat(3900)))
   assert.equal(large.status, 413)
   assert.deepEqual(await large.json(), { error: 'credential_body_too_large' })
-  assert.equal(credentialLengths.length, 3)
+  assert.equal(credentialActors.length, 3)
   assert.equal(removals.length, 0)
 
-  credentialLengths.length = 0
+  credentialActors.length = 0
   const firstDel = await credentialsRoute.DELETE(makeDelete('https://github.com/login', 'alice-secret-user'))
   assert.equal(firstDel.status, 200)
   assert.equal(firstDel.headers.get(IDEMPOTENCY_KEY_HEADER), key)
   assert.deepEqual(await firstDel.json(), { status: 'revoked' })
-  assert.deepEqual(credentialLengths, [null])
+  assert.deepEqual(credentialActors, ['user-1'])
   assert.deepEqual(removals[0], { origin: 'https://github.com', username: 'alice-secret-user' })
 
   // A retry must resolve the actor and revoke again, even if the login was re-saved.
@@ -752,7 +753,7 @@ test('credentials route: enforces auth, CSRF, HTTPS origin validation, query blo
   assert.equal(secondDel.status, 200)
   assert.equal(secondDel.headers.get(IDEMPOTENCY_KEY_HEADER), key)
   assert.deepEqual(await secondDel.json(), { status: 'revoked' })
-  assert.equal(credentialLengths.length, 2)
+  assert.equal(credentialActors.length, 2)
   assert.equal(removals.length, 2)
 })
 

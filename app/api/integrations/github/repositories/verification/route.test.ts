@@ -2,20 +2,21 @@ import assert from 'node:assert/strict'
 import { before, beforeEach, mock, test } from 'node:test'
 
 let owner: string | null = 'owner'
-let accessOwner = 'owner'
+let sessionId = 'owner-session'
 let repositories = ['Acme/Repo']
 let failure: Error | null = null
 const stored = new Map<string, string | null>()
 const calls: unknown[][] = []
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
-stub('../../../../../../lib/auth.ts', { auth: { api: { getSession: async () => owner ? { user: { id: owner }, session: { id: 'owner-session' } } : null } } })
+stub('../../../../../../lib/auth.ts', { auth: { api: { getSession: async () => owner ? { user: { id: owner }, session: { id: sessionId } } : null } } })
 class GitHubAccessError extends Error {
   constructor(readonly code: string, readonly status: number) { super(code) }
 }
-stub('../../../../../../lib/github/user-access.ts', { GitHubAccessError, listAuthorizedRepositories: async () => {
+stub('../../../../../../lib/github/user-access.ts', { GitHubAccessError, listAuthorizedRepositories: async (viewerId: string) => {
+  assert.equal(viewerId, owner)
   calls.push(['authorize'])
   if (failure) throw failure
-  return { userId: accessOwner, repositories: repositories.map(fullName => ({ fullName })) }
+  return { repositories: repositories.map(fullName => ({ fullName })) }
 } })
 stub('../../../../../../lib/device-repositories.ts', {
   readRepositorySettings: async (userId: string, remote: string) => {
@@ -30,7 +31,7 @@ stub('../../../../../../lib/device-repositories.ts', {
 })
 let route: typeof import('./route')
 before(async () => { route = await import('./route') })
-beforeEach(() => { owner = 'owner'; accessOwner = 'owner'; repositories = ['Acme/Repo']; failure = null; stored.clear(); calls.length = 0 })
+beforeEach(() => { owner = 'owner'; sessionId = 'owner-session'; repositories = ['Acme/Repo']; failure = null; stored.clear(); calls.length = 0 })
 const origin = 'https://mikka.example'
 function request(method = 'GET', body?: unknown, extra: Record<string, string> = {}, cookie = true) {
   return new Request(`${origin}/api/integrations/github/repositories/verification?repository=acme/repo`, {
@@ -85,9 +86,13 @@ test('rechecks live repository access for reads and writes and fails closed on i
   assert.equal((await route.GET(request())).status, 403)
   assert.equal((await patch('other')).status, 403)
   assert.deepEqual(calls, [['authorize'], ['authorize']])
-  repositories = ['Acme/Repo']; accessOwner = 'peer'
-  assert.equal((await patch('other')).status, 401)
-  accessOwner = 'owner'; failure = new GitHubAccessError('githubReconnectRequired', 401)
+  repositories = ['Acme/Repo']
+  const changed = request('PATCH', { repository: 'acme/repo', verifyCommand: 'other' })
+  const json = changed.json.bind(changed)
+  changed.json = async () => { const body = await json(); sessionId = 'replacement'; return body }
+  assert.equal((await route.PATCH(changed)).status, 401)
+  assert.deepEqual(calls, [['authorize'], ['authorize']])
+  failure = new GitHubAccessError('githubReconnectRequired', 401)
   assert.equal((await route.GET(request())).status, 401)
   failure = new Error('provider body must stay private')
   const response = await patch('other')
@@ -98,9 +103,9 @@ test('rechecks live repository access for reads and writes and fails closed on i
 
 test('the same authorized repository has independent settings for each session owner', async () => {
   await patch('owner command')
-  owner = 'peer'; accessOwner = 'peer'
+  owner = 'peer'
   assert.equal((await (await route.GET(request())).json()).verifyCommand, null)
   await patch('peer command')
-  owner = 'owner'; accessOwner = 'owner'
+  owner = 'owner'
   assert.equal((await (await route.GET(request())).json()).verifyCommand, 'owner command')
 })

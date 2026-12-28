@@ -759,12 +759,13 @@ test('GET and POST /api/workspaces/[workspaceId]/billing enforce strict Zod sche
 
 test('GitHub JSON routes enforce Zod validation, PAT fencing, zero secret leakage, stateless execution, and naturally idempotent DELETE', async () => {
   // GET /api/integrations/github rejects unexpected query params & PATs, preserves backward-compatible JSON
-  const ghBadQuery = await githubRoute.GET(new Request(`${ORIGIN}/api/integrations/github?viewerId=other`))
+  const ghBadQuery = await githubRoute.GET(new Request(`${ORIGIN}/api/integrations/github?viewerId=other`, { headers: { cookie: 'session=synthetic' } }))
   await assertCanonicalError(ghBadQuery, 400, 'VALIDATION_ERROR', 'viewerId')
 
   const ghOk = await githubRoute.GET(
     new Request(`${ORIGIN}/api/integrations/github`, {
       headers: {
+        cookie: 'session=synthetic',
         accept: GITHUB_PERSONAL_CONNECTION_MEDIA_TYPE,
         [REQUEST_ID_HEADER]: 'gh-read-1',
       },
@@ -899,7 +900,7 @@ test('GitHub OAuth connect, install redirect, and tools routes enforce URL safet
   // GET /api/integrations/github/install: valid 302, PAT refusal, query rejection, and open-redirect defense
   const installOk = await githubInstallRoute.GET(
     new Request(`${ORIGIN}/api/integrations/github/install`, {
-      headers: { [REQUEST_ID_HEADER]: 'gh-install-1' },
+      headers: { cookie: 'session=synthetic', [REQUEST_ID_HEADER]: 'gh-install-1' },
     }),
   )
   assert.equal(installOk.status, 302)
@@ -908,36 +909,36 @@ test('GitHub OAuth connect, install redirect, and tools routes enforce URL safet
   assert.equal(installOk.headers.get('cache-control'), 'private, no-store')
   assert.equal(installOk.headers.get('referrer-policy'), 'no-referrer')
 
-  const installBadQuery = await githubInstallRoute.GET(new Request(`${ORIGIN}/api/integrations/github/install?next=https://evil.example`))
+  const installBadQuery = await githubInstallRoute.GET(new Request(`${ORIGIN}/api/integrations/github/install?next=https://evil.example`, { headers: { cookie: 'session=synthetic' } }))
   await assertCanonicalError(installBadQuery, 400, 'VALIDATION_ERROR', 'next')
 
   currentSession = makePatSession(WS_A)
-  const installPat = await githubInstallRoute.GET(new Request(`${ORIGIN}/api/integrations/github/install`))
+  const installPat = await githubInstallRoute.GET(new Request(`${ORIGIN}/api/integrations/github/install`, { headers: { cookie: 'session=synthetic' } }))
   await assertCanonicalError(installPat, 403, 'WORKSPACE_ACCESS_DENIED')
   currentSession = makeHumanSession()
 
   githubCloudInstallUrl = 'https://evil.example/apps/mikka-github/installations/new'
-  const installOpenRedirect = await githubInstallRoute.GET(new Request(`${ORIGIN}/api/integrations/github/install`))
+  const installOpenRedirect = await githubInstallRoute.GET(new Request(`${ORIGIN}/api/integrations/github/install`, { headers: { cookie: 'session=synthetic' } }))
   await assertCanonicalError(installOpenRedirect, 503, 'UPSTREAM_UNAVAILABLE')
   githubCloudInstallUrl = null
 
   githubCloudInstallError = new CloudServiceError('cloud_access_denied')
-  const installCloudErr = await githubInstallRoute.GET(new Request(`${ORIGIN}/api/integrations/github/install`))
+  const installCloudErr = await githubInstallRoute.GET(new Request(`${ORIGIN}/api/integrations/github/install`, { headers: { cookie: 'session=synthetic' } }))
   const cloudContract = await assertCanonicalError(installCloudErr, 403, 'WORKSPACE_ACCESS_DENIED')
   assert.equal(cloudContract.sourceCode, 'cloud_access_denied')
   githubCloudInstallError = null
 
   // GET /api/integrations/github/tools: PAT refusal, unexpected query rejection, corrupted upstream Zod guard
   currentSession = makePatSession(WS_A)
-  const toolsPat = await githubToolsRoute.GET(new Request(`${ORIGIN}/api/integrations/github/tools`))
+  const toolsPat = await githubToolsRoute.GET(new Request(`${ORIGIN}/api/integrations/github/tools`, { headers: { cookie: 'session=synthetic' } }))
   await assertCanonicalError(toolsPat, 403, 'WORKSPACE_ACCESS_DENIED')
   currentSession = makeHumanSession()
 
-  const toolsBadQuery = await githubToolsRoute.GET(new Request(`${ORIGIN}/api/integrations/github/tools?app=slack`))
+  const toolsBadQuery = await githubToolsRoute.GET(new Request(`${ORIGIN}/api/integrations/github/tools?app=slack`, { headers: { cookie: 'session=synthetic' } }))
   await assertCanonicalError(toolsBadQuery, 400, 'VALIDATION_ERROR', 'app')
 
   githubToolsCatalogue = { app: 'github', count: -1, readOnlyCount: 0, truncated: false, tools: 'corrupt' }
-  const toolsCorrupt = await githubToolsRoute.GET(new Request(`${ORIGIN}/api/integrations/github/tools`))
+  const toolsCorrupt = await githubToolsRoute.GET(new Request(`${ORIGIN}/api/integrations/github/tools`, { headers: { cookie: 'session=synthetic' } }))
   assert.equal(toolsCorrupt.status, 502)
   assertStripeHeaders(toolsCorrupt)
   assert.deepEqual(await toolsCorrupt.json(), { viewerId: 'user-1', error: 'githubUnavailable' })

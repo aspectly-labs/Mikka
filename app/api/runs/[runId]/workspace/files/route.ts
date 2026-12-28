@@ -7,7 +7,8 @@ import { requestWorkspaceRead } from '@/lib/coding-workspace/requests'
 import { writeRunFile, type FileWriteInput } from '@/lib/coding-workspace/files/write'
 import { gitEnvelope, gitHttp } from '@/lib/coding-workspace/git/http'
 import { workspaceReadResponse } from '@/lib/coding-workspace/response'
-import { runWorkspaceFailure, runWorkspaceHeaders as headers, workspaceErrorStatus, workspaceSessionStillValid } from '@/lib/coding-workspace/http'
+import { workspaceSessionStillValid } from '@/lib/http-security'
+import { runWorkspaceFailure, runWorkspaceHeaders as headers, workspaceErrorStatus } from '@/lib/coding-workspace/http'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 export const maxDuration = 30

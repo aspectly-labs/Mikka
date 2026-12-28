@@ -1,15 +1,26 @@
-import { botRoute } from '@/lib/bot-route'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { botFailure, botNotFound, botRequestError } from '@/lib/bot-route'
+import { defineRoute, routeJson } from '@/lib/primitives/define-route'
+import { workspaceIdQuery } from '@/lib/workspace-selection'
 
 /** Follow (PUT) or stop following (DELETE) a Bot the person can find. */
-const handle = defineRoute<'session', 'pat-scoped', { botId: string }>(
+const handle = defineRoute<'session', 'member', { botId: string }>(
   {
     auth: 'session',
     origin: 'same-origin-or-desktop',
-    workspace: 'pat-scoped',
+    workspace: 'member',
+    workspaceId: workspaceIdQuery,
+    freshSession: true,
+    onWorkspaceError: botNotFound,
   },
-  ({ request, params }) => botRoute(request, params, async ({ userId, workspaceId, botId }) =>
-    (await import('@/lib/bot-access')).followBot({ userId, workspaceId }, botId, request.method === 'PUT')),
+  async ({ request, params: { botId }, user, workspace }) => {
+    const invalid = botRequestError(request, botId)
+    if (invalid) return invalid
+    if (workspaceIdQuery({ request }) === null) return routeJson({ error: 'validationGeneric' }, 400)
+    try {
+      const { followBot } = await import('@/lib/bot-access')
+      return routeJson(await followBot({ userId: user.id, workspaceId: workspace.id }, botId, request.method === 'PUT'))
+    } catch (error) { return botFailure(error) }
+  },
 )
 export const PUT = handle
 export const DELETE = handle

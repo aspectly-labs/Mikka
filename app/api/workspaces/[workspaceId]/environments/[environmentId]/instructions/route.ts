@@ -18,7 +18,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { workspaceId: string; e
     workspace: 'pat-scoped',
     workspaceId: ({ params }) => params.workspaceId,
   },
-  ({ request, params }) => runInstructionRoute(request, async () =>
+  ({ request, session, params }) => runInstructionRoute({ request, session }, async () =>
     getEnvironmentInstructions(params.workspaceId, params.environmentId)),
 )
 
@@ -33,7 +33,7 @@ export const PATCH = defineRoute<'session', 'pat-scoped', { workspaceId: string;
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: patchEnvironmentInstructionsBodySchema,
   },
-  ({ request, params, body }) => runInstructionRoute(request, async () =>
+  ({ request, session, params, body }) => runInstructionRoute({ request, session }, async () =>
     updateEnvironmentInstructions({
       workspaceId: params.workspaceId,
       environmentId: params.environmentId,

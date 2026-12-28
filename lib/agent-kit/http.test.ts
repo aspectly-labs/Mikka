@@ -7,27 +7,25 @@ import { AgentKitError, type AgentKitStore } from './store'
 
 const origin='https://example.test'
 const botId=randomUUID()
-function fixture(options:{ owner?:string|null; enabled?:boolean; fail?:Error }={}) {
+function fixture(options:{ enabled?:boolean; fail?:Error }={}) {
   const calls:unknown[]=[]
   const store={
     active:async (...args:unknown[]) => { calls.push(['active',...args]);if(options.fail) throw options.fail;return { id:randomUUID(),version:1,definition:DEFAULT_AGENT_DEFINITION } },
     save:async (...args:unknown[]) => { calls.push(['save',...args]);if(options.fail) throw options.fail;return { version:2 } },
   } as unknown as AgentKitStore
-  const handler=createAgentDefinitionHandler({ enabled:() => options.enabled!==false,authenticate:async () => options.owner===undefined ? 'owner-a' : options.owner,scope:async (ownerId,bot) => { calls.push(['scope',ownerId,bot]);return {ownerId,botId:bot,workspaceId:bot ? 'workspace-a' : null} },store,defaults:DEFAULT_AGENT_DEFINITION,evaluate:async () => { calls.push(['evaluate']);return {status:'completed'} } })
+  const handler=createAgentDefinitionHandler({ enabled:() => options.enabled!==false,scope:async ({ user: { id: ownerId } },bot) => { calls.push(['scope',ownerId,bot]);return {ownerId,botId:bot,workspaceId:bot ? 'workspace-a' : null} },store,defaults:DEFAULT_AGENT_DEFINITION,evaluate:async () => { calls.push(['evaluate']);return {status:'completed'} } })
   const request=(body:unknown,headers:Record<string,string>={}) => new Request(`${origin}/api/bots/${botId}/definition`,{method:'POST',headers:{'Content-Type':'application/json',origin,...headers},body:JSON.stringify(body)})
-  return { handler,calls,request }
+  const session = { user: { id: 'owner-a', name: 'Owner', email: 'owner@example.test' }, session: { id: randomUUID() } }
+  return { handler: handler.bind(null, session),calls,request }
 }
 const save=() => ({action:'save',definition:DEFAULT_AGENT_DEFINITION,expectedVersion:1,requestId:randomUUID()})
 
-test('API is gated and does not touch data when disabled or unauthenticated',async () => {
-  for (const options of [{enabled:false},{owner:null}]) {
-    const f=fixture(options)
-    const response=await f.handler(new Request(`${origin}/api/bots/${botId}/definition`),botId)
-    assert.equal(response.status,options.enabled===false ? 404 : 401)
-    assert.equal(f.calls.length,0)
-  }
+test('a disabled definition endpoint does not touch data',async () => {
+  const f=fixture({ enabled: false })
+  assert.equal((await f.handler(new Request(`${origin}/api/bots/${botId}/definition`),botId)).status,404)
+  assert.equal(f.calls.length,0)
 })
-test('cross-origin writes are rejected before authentication or storage',async () => {
+test('cross-origin writes are rejected before scope or storage',async () => {
   const f=fixture()
   assert.equal((await f.handler(f.request(save(),{origin:'https://evil.test'}),botId)).status,403)
   assert.equal(f.calls.length,0)

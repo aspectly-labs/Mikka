@@ -8,7 +8,7 @@ import { pathToFileURL } from 'node:url'
 import test, { mock } from 'node:test'
 import { Pool, type PoolClient } from 'pg'
 import { apiAliases } from '../../apps/api/compat-aliases.mjs'
-import type { ApiRoute } from '../../apps/api/src/routes'
+import { routes } from '../../apps/api/generated/routes'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
@@ -17,9 +17,17 @@ const target = process.env.E2E_DATABASE_URL
 const available = Boolean(target && disposableDatabase(process.env, target))
 if (process.env.REQUIRE_DB === '1' && !available) throw new Error('Definition HTTP acceptance requires an isolated loopback *_e2e database')
 
-type Observation = { authReads: number; sessionSelects: number; userSelects: number; scopeReads: number; afterScopeRead?: () => Promise<void> }
+type Hooks = { afterScopeRead?: () => Promise<void>; afterAdmission?: () => void }
+type Observation = Hooks & {
+  authReads: number
+  freshReads: number
+  sessionSelects: number
+  userSelects: number
+  workspaceReads: number
+  scopeReads: number
+}
 
-test('definition HTTP reuses request admission and preserves fresh revocation checks on PostgreSQL 17', { skip: !available, timeout: 120_000 }, async t => {
+test('workspace HTTP reuses request admission and preserves fresh revocation checks on PostgreSQL 17', { skip: !available, timeout: 120_000 }, async t => {
   const admin = new Pool({ connectionString: target, max: 1 })
   const database = `definition_entry_${randomUUID().replaceAll('-', '')}_e2e`
   await createTestDatabase(admin, database, 'template0')
@@ -67,6 +75,7 @@ test('definition HTTP reuses request admission and preserves fresh revocation ch
       const sql = typeof input === 'string' ? input : input?.text ?? ''
       const observation = active.getStore()
       if (observation && /^\s*select\b/i.test(sql)) {
+        if (/\bfrom\s+"mikka_workspaces" "w" inner join "mikka_workspace_members"/i.test(sql)) observation.workspaceReads++
         if (/\bfrom\s+"?session"?(?:\s|$)/i.test(sql)) observation.sessionSelects++
         if (/\bfrom\s+"?user"?(?:\s|$)/i.test(sql)) observation.userSelects++
       }
@@ -96,17 +105,14 @@ test('definition HTTP reuses request admission and preserves fresh revocation ch
   })
   const { createApiHandler } = await import('../../apps/api/src/application')
   const { serve } = await import('srvx/node')
-  const route: ApiRoute = { path: '/mikka/api/bots/[botId]/definition', template: '/api/bots/[botId]/definition',
-    source: 'app/api/bots/[botId]/definition/route.ts', methods: ['GET', 'POST'],
-    load: () => import('../../app/api/bots/[botId]/definition/route') }
-  const application = createApiHandler([route])
+  const application = createApiHandler(routes)
   const observations = new Map<string, Observation>()
-  const hooks = new Map<string, Observation['afterScopeRead']>()
+  const hooks = new Map<string, Hooks>()
   const runtime = serve({ manual: true, gracefulShutdown: false, silent: true, trustProxy: false, hostname: '127.0.0.1', port: 0,
     async fetch(request) {
       assert.ok(request.runtime?.node?.req instanceof IncomingMessage)
       const id = request.headers.get('x-fixture-request-id')!
-      const observation: Observation = { authReads: 0, sessionSelects: 0, userSelects: 0, scopeReads: 0, afterScopeRead: hooks.get(id) }
+      const observation: Observation = { authReads: 0, freshReads: 0, sessionSelects: 0, userSelects: 0, workspaceReads: 0, scopeReads: 0, ...hooks.get(id) }
       observations.set(id, observation)
       return active.run(observation, () => application.fetch(request))
     },
@@ -125,40 +131,142 @@ test('definition HTTP reuses request admission and preserves fresh revocation ch
   const originalAuth = provider.api.getSession
   mock.method(provider.api, 'getSession', async (options: Parameters<typeof originalAuth>[0]) => {
     const observation = active.getStore()
-    if (observation) { observation.authReads++; assert.equal(options?.query?.disableCookieCache, true) }
-    return originalAuth(options)
+    const result = await originalAuth(options)
+    if (observation) {
+      observation.authReads++
+      if (options?.query?.disableCookieCache) observation.freshReads++
+      if (observation.authReads === 1) observation.afterAdmission?.()
+    }
+    return result
   })
   const auth = await provider.$context
   const session = async (userId: string) => {
     const row = await auth.internalAdapter.createSession(userId); assert.ok(row)
     const signature = createHmac('sha256', auth.secret).update(row.token).digest('base64')
-    return { id: row.id, cookie: auth.authCookies.sessionToken.name + '=' + encodeURIComponent(row.token + '.' + signature) }
+    const signed = encodeURIComponent(row.token + '.' + signature)
+    return { id: row.id, cookie: auth.authCookies.sessionToken.name + '=' + signed, authorization: 'Bearer ' + signed }
   }
   const person = async (label: string) => {
     const userId = `definition-${label}-${randomUUID()}`, workspaceId = randomUUID(), botId = randomUUID()
     await controls.query('INSERT INTO "user" (id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,$1,$2,true,now(),now())', [userId, userId + '@example.invalid'])
-    await controls.query('INSERT INTO mikka_workspaces (id,"userId",name) VALUES ($1,$2,\'Definition fixture\')', [workspaceId, userId])
+    await controls.query('INSERT INTO mikka_workspaces (id,"userId",name,kind) VALUES ($1,$2,\'Definition fixture\',\'personal\')', [workspaceId, userId])
     await controls.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,\'admin\',\'active\')', [workspaceId, userId, userId + '@example.invalid'])
     await controls.query('INSERT INTO bots (id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,\'Definition fixture\')', [botId, userId, workspaceId])
     return { userId, workspaceId, botId, session: await session(userId) }
   }
   const alpha = await person('alpha'), beta = await person('beta')
-  const call = async (botId: string, headers: HeadersInit = {}, body?: unknown, afterScopeRead?: Observation['afterScopeRead']) => {
+  async function dispatch(path: string, headers: HeadersInit = {}, method = 'GET', body?: BodyInit, hook: Hooks = {}) {
     const id = randomUUID(), input = new Headers(headers)
     input.set('x-fixture-request-id', id); input.set('content-type', 'application/json')
     if (!input.has('origin')) input.set('origin', origin)
-    if (afterScopeRead) hooks.set(id, afterScopeRead)
+    hooks.set(id, hook)
     try {
-      const response = await fetch(`${origin}/mikka/api/bots/${botId}/definition`, { method: body === undefined ? 'GET' : 'POST', headers: input,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }) })
+      const options = { method, headers: input, body, duplex: 'half' }
+      const response = await fetch(`${origin}/mikka/api/${path}`, options)
       const value = await response.json()
       const observation = observations.get(id); assert.ok(observation)
       return { status: response.status, headers: response.headers, body: value, observation }
     } finally { hooks.delete(id); observations.delete(id) }
   }
+  const call = async (botId: string, headers: HeadersInit = {}, body?: unknown, afterScopeRead?: Hooks['afterScopeRead']) => {
+    const result = await dispatch(`bots/${botId}/definition`, headers, body === undefined ? 'GET' : 'POST', JSON.stringify(body), { afterScopeRead })
+    assert.equal(result.observation.freshReads, result.observation.authReads)
+    return result
+  }
   const credentials = (person: typeof alpha) => ({ cookie: person.session.cookie })
   const versionCount = async (userId: string) => Number((await controls.query('SELECT count(*) FROM agent_kit_versions WHERE owner_id=$1', [userId])).rows[0].count)
 
+  const bot = `bots/${alpha.botId}`
+  const verification = 'integrations/github/repositories/verification'
+  await t.test('ordinary reads reuse the admitted user for one workspace lookup', async () => {
+    for (const path of [bot, `${bot}/computer`, 'credentials', `teams/directory?workspace=${alpha.workspaceId}`, 'workspace/switcher',
+      `mentions?type=bot&workspaceId=${alpha.workspaceId}`]) {
+      const result = await dispatch(path, credentials(alpha))
+      const { authReads, sessionSelects, userSelects, workspaceReads } = result.observation
+      assert.equal(result.status, 200, path)
+      // The team action resolves its delegated user by id inside actAs.
+      assert.deepEqual({ authReads, sessionSelects, userSelects, workspaceReads },
+        { authReads: 1, sessionSelects: 1, userSelects: path.startsWith('teams/') ? 2 : 1, workspaceReads: 1 }, path)
+    }
+  })
+  await t.test('Computer refuses anonymous and foreign readers before exposing state', async () => {
+    const denied = await dispatch(`${bot}/computer`)
+    assert.equal(denied.status, 401)
+    assert.equal(denied.headers.get('cache-control'), 'private, no-store')
+    assert.equal(denied.observation.workspaceReads, 0)
+    assert.equal((await dispatch(`${bot}/computer`, credentials(beta))).status, 404)
+  })
+  await t.test('a subagent replay and state read keep owner predicates and load membership once', async () => {
+    const { factoryEventId } = await import('../factory/event-id')
+    const key = randomUUID(), task = 'Replay fixture'
+    const id = factoryEventId('web-subagent', `${alpha.userId}:${alpha.workspaceId}:${alpha.botId}:${key}`)
+    await controls.query('INSERT INTO bot_subagents (id,"ownerId","workspaceId","botId",task) VALUES ($1,$2,$3,$4,$5)',
+      [id, alpha.userId, alpha.workspaceId, alpha.botId, task])
+    const replay = await dispatch(`${bot}/subagents`, { ...credentials(alpha), 'Idempotency-Key': key }, 'POST', JSON.stringify({ task }))
+    assert.equal(replay.status, 202)
+    assert.equal(replay.body.subagentId, id)
+    assert.equal(replay.observation.authReads, 2)
+    assert.equal(replay.observation.workspaceReads, 1)
+    const read = await dispatch(`${bot}/subagents/${id}`, credentials(alpha))
+    assert.equal(read.status, 200)
+    assert.equal(read.body.task, task)
+    assert.equal(read.observation.authReads, 1)
+    assert.equal(read.observation.workspaceReads, 1)
+    assert.equal((await dispatch(`${bot}/subagents/${id}`, credentials(beta))).status, 404)
+  })
+  await t.test('signed desktop verification selects its own viewer and does not use an ambient cookie', async () => {
+    for (const cookie of [{}, credentials(beta)]) {
+      const result = await dispatch(verification, { ...cookie, authorization: alpha.session.authorization })
+      assert.equal(result.status, 400)
+      assert.deepEqual(result.body, { viewerId: alpha.userId, error: 'invalidInput' })
+      assert.equal(result.observation.freshReads, 1)
+    }
+  })
+  await t.test('credential challenges keep the caller and workspace bound to the owned run', async () => {
+    const path = `threads/${randomUUID()}/credentials/challenge`
+    const headers = { ...credentials(alpha), 'x-mikka-credential': '1' }
+    const result = await dispatch(path, headers, 'POST', JSON.stringify({ site: 'https://example.invalid' }))
+    assert.equal(result.status, 404)
+    assert.equal(result.body.error, 'credential_denied')
+    assert.equal(result.observation.authReads, 1)
+    assert.equal(result.observation.workspaceReads, 1)
+    const invalid = await dispatch(path, credentials(alpha), 'POST', '{}')
+    assert.equal(invalid.status, 403)
+    assert.equal(invalid.observation.workspaceReads, 0)
+  })
+  await t.test('history search retains one fresh post-read check', async () => {
+    const result = await dispatch('search?source=history', credentials(alpha))
+    assert.equal(result.status, 200)
+    assert.equal(result.observation.freshReads, 2)
+    assert.equal(result.observation.sessionSelects, 2)
+  })
+  await t.test('revoking a session while a JSON upload is stalled prevents each write', async () => {
+    for (const [path, method, payload, expected = 401] of [
+      [bot, 'PATCH', { name: 'Revoked' }],
+      [`${bot}/instructions`, 'PATCH', { instructions: 'Revoked' }],
+      [`${bot}/subagents`, 'POST', { task: 'Revoked' }],
+      ['credentials', 'DELETE', { origin: 'https://example.invalid', username: 'Revoked' }],
+      [verification, 'PATCH', { repository: 'example/demo', verifyCommand: null }],
+      [`workspaces/${alpha.workspaceId}/computer-policy`, 'POST', { permission: 'deny' }, 403],
+    ] as const) {
+      const revocable = await session(alpha.userId)
+      const admitted = Promise.withResolvers<void>()
+      const stream = new TransformStream<Uint8Array, Uint8Array>()
+      const writer = stream.writable.getWriter()
+      const pending = dispatch(path, { cookie: revocable.cookie, 'x-mikka-credential': '1' }, method, stream.readable, { afterAdmission: admitted.resolve })
+      await writer.write(Buffer.from('{'))
+      try {
+        await Promise.race([admitted.promise, pending.then(() => { throw new Error(`Admission not reached on ${path}`) })])
+        await controls.query('DELETE FROM session WHERE id=$1', [revocable.id])
+        await writer.write(Buffer.from(JSON.stringify(payload).slice(1)))
+      } finally { await writer.close() }
+      const result = await pending
+      assert.equal(result.status, expected, path)
+      assert.equal(result.observation.authReads, 2, path)
+      assert.equal(result.observation.sessionSelects, 2, path)
+    }
+    assert.equal((await controls.query('SELECT name FROM bots WHERE id=$1', [alpha.botId])).rows[0].name, 'Definition fixture')
+  })
   await t.test('GET executes one admission read and one post-scope revocation read', async () => {
     const result = await call(alpha.botId, credentials(alpha))
     assert.equal(result.status, 200); assert.equal(result.body.version, 1)
@@ -230,6 +338,32 @@ test('definition HTTP reuses request admission and preserves fresh revocation ch
     await controls.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,\'admin\',\'active\')', [workspaceId, alpha.userId, alpha.userId + '@example.invalid'])
     await controls.query('INSERT INTO bots (id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,\'Other definition fixture\')', [botId, alpha.userId, workspaceId])
     assert.equal((await call(botId, headers)).status, 404)
+    const teamId = randomUUID()
+    await controls.query('INSERT INTO mikka_teams (id,"userId","workspaceId",name,identifier) VALUES ($1,$2,$3,$4,$5)', [teamId, alpha.userId, workspaceId, 'Other team', 'OTHER'])
+    const team = `teams/${teamId}/members`
+    assert.equal((await dispatch(team, headers)).status, 403)
+    assert.equal((await dispatch(team, credentials(alpha))).body.taskCount, undefined)
+    const counted = await dispatch(`${team}?include=task-count`, credentials(alpha))
+    assert.equal(counted.status, 200)
+    assert.equal(counted.body.taskCount, 0)
+    assert.equal(counted.observation.authReads, 1)
+    const directory = await dispatch('teams/directory', headers)
+    assert.equal(directory.status, 200)
+    assert.deepEqual(directory.body.choices.map((choice: { id: string }) => choice.id), [alpha.workspaceId])
+    const switcher = await dispatch('workspace/switcher', headers)
+    assert.equal(switcher.status, 200)
+    assert.deepEqual(switcher.body.accounts.map((account: { id: string }) => account.id), [alpha.userId])
+    assert.deepEqual(switcher.body.accounts[0].choices, directory.body.choices)
+    assert.equal(switcher.observation.authReads, 0)
+    assert.equal(switcher.observation.workspaceReads, 1)
+    for (const path of [`teams/directory?workspace=${workspaceId}`, `mentions?type=bot&workspaceId=${workspaceId}`, 'mentions?type=bot']) {
+      const denied = await dispatch(path, headers)
+      assert.equal(denied.status, 403)
+      assert.equal(denied.observation.workspaceReads, 0)
+    }
+    const blocked = await dispatch(verification, { ...headers, ...credentials(alpha) })
+    assert.equal(blocked.status, 401)
+    assert.equal(blocked.observation.authReads, 0)
     const revoked = await call(alpha.botId, headers, undefined, async () => {
       await controls.query('UPDATE personal_access_tokens SET "revokedAt"=now() WHERE id=$1', [token.id])
     })

@@ -5,12 +5,12 @@ import { ComputerError, type ComputerStore } from './store'
 import { ActionFailureError } from '@/lib/action-error'
 import { E2BKeyError } from '@/lib/secrets/flag'
 
-export function createComputerHandler(store: Pick<ComputerStore, 'state' | 'operate'>, authenticate: (request: Request) => Promise<{ userId: string; workspaceId: string } | null>, wakeWorker?: (actor: { userId: string; workspaceId: string }, botId: string) => Promise<void>) {
-  return async function computerRoute(request: Request, botId: string, action?: 'wake' | 'viewer' | 'takeover' | 'handback') {
+type Actor = { userId: string; workspaceId: string }
+
+export function createComputerHandler(store: Pick<ComputerStore, 'state' | 'operate'>, wakeWorker?: (actor: Actor, botId: string) => Promise<void>) {
+  return async function computerRoute(actor: Actor, request: Request, botId: string, action?: 'wake' | 'viewer' | 'takeover' | 'handback') {
     const response = (body: unknown, status = 200) => RouteResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
     try {
-      const actor = await authenticate(request)
-      if (!actor) return response({ error: 'Sign in required' }, 401)
       if (request.method !== 'GET' && request.headers.get('origin') !== new URL(request.url).origin) return response({ error: 'Invalid origin' }, 403)
       z.uuid().parse(botId)
       if (!action) return response(await store.state(actor, botId))

@@ -3,7 +3,8 @@ import { RouteResponse } from '@/lib/server-runtime/server'
 import { afterJob } from '@/lib/background'
 import { z } from 'zod'
 import { start } from 'workflow/api'
-import { getApiSession } from '@/lib/api-auth'
+import { workspaceSessionStillValid } from '@/lib/http-security'
+import type { RouteContext } from '@/lib/primitives/define-route'
 import { pool } from '@/lib/db'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { ComputerError } from '@/lib/computer/store'
@@ -13,24 +14,22 @@ import { startSubagentSchema } from '@mikka/protocol/subagent'
 import { SubagentStore } from './subagents'
 import { webSubagentWorkflow } from '@/workflows/subagent/workflow'
 const headers = { 'Cache-Control': 'private, no-store' }
-export async function subagentRoute(
-  request: Request,
-  botId: string,
-  id?: string,
-  action?: 'viewer' | 'stop',
-  idempotencyKey?: string,
-) {
+type SubagentRequest = RouteContext<'session', 'member', { botId: string; id: string }, unknown, undefined, 'optional' | undefined>
+  | RouteContext<'session', 'pat-scoped', { botId: string }, unknown, undefined, 'optional'>
+
+export async function subagentRoute(context: SubagentRequest, action?: 'viewer' | 'stop') {
+  const { request, session, params: { botId } } = context
   const response = (body: unknown, status = 200) => RouteResponse.json(body, { status, headers })
   try {
-    const session = await getApiSession({ headers: request.headers })
-    if (!session?.user) return response({ error: 'authRequired' }, 401)
     if (request.method !== 'GET' && request.headers.get('origin') !== new URL(request.url).origin) return response({ error: 'Invalid origin' }, 403)
-    z.uuid().parse(botId); if (id) z.uuid().parse(id)
-    const context = await loadWorkspaceContext(undefined, session.user)
-    const actor = { userId: session.user.id, workspaceId: context.workspace.id }
+    z.uuid().parse(botId)
     const store = new SubagentStore(pool)
-    if (!id) {
+    if (!context.workspace) {
       const { task } = startSubagentSchema.parse(await request.json())
+      const { idempotencyKey, requestedWorkspaceId } = context
+      if (!await workspaceSessionStillValid(request, session)) return response({ error: 'authRequired' }, 401)
+      const { workspace } = await loadWorkspaceContext(requestedWorkspaceId ?? undefined, session.user)
+      const actor = { userId: session.user.id, workspaceId: workspace.id }
       const deterministicId = idempotencyKey
         ? factoryEventId('web-subagent', `${actor.userId}:${actor.workspaceId}:${botId}:${idempotencyKey}`)
         : undefined
@@ -41,6 +40,8 @@ export async function subagentRoute(
       }
       return response({ subagentId: row.id, state: row.status, workStatus: execution.workStatus, execution }, 202)
     }
+    const id = z.uuid().parse(context.params.id)
+    const actor = { userId: session.user.id, workspaceId: context.workspace.id }
     if (action === 'viewer') return response(await store.viewer(actor, botId, id))
     if (action === 'stop') {
       const row = await store.stop(actor, botId, id)

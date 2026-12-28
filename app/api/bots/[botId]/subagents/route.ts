@@ -9,5 +9,5 @@ export const POST = defineRoute<'session', 'pat-scoped', { botId: string }, unkn
     idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
   },
-  ({ request, params, idempotencyKey }) => subagentRoute(request, params.botId, undefined, undefined, idempotencyKey),
+  context => subagentRoute(context),
 )

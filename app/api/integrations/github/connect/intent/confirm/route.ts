@@ -1,7 +1,8 @@
 import { pool } from '@/lib/db'
 import { confirmLoopbackIntent } from '@/lib/github/connect-intent'
 import { saveSealedGitHubConnection } from '@/lib/github/connection'
-import { connectIntentDenial } from '@/lib/http-security'
+import { sameOriginMutationAllowed } from '@/lib/http-security'
+import { githubSessionRequired } from '../../../repositories/request'
 import { defineRoute, routeJson } from '@/lib/primitives/define-route'
 
 /**
@@ -12,14 +13,14 @@ import { defineRoute, routeJson } from '@/lib/primitives/define-route'
 export const POST = defineRoute(
   {
     route: '/api/integrations/github/connect/intent/confirm',
-    auth: 'session',
+    auth: 'human-session-only',
+    onAuthFailure: githubSessionRequired,
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
   },
   async ({ request, session }) => {
-    const error = connectIntentDenial(request, session)
-    if (error) return routeJson({ error }, 403)
+    if (!sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true })) return routeJson({ error: 'originNotAllowed' }, 403)
     const body = await request.json().catch(() => null) as { token?: unknown; verifier?: unknown } | null
     const linked = typeof body?.token === 'string' ? await confirmLoopbackIntent(pool, body.token, body.verifier, session.user.id, { save: saveSealedGitHubConnection }) : null
     if (!linked) return routeJson({ error: 'linkUnavailable' }, 409)

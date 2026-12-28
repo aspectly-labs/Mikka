@@ -562,7 +562,7 @@ test('onAuthFailure customizes 401/403 refusal envelopes fail-closed and optiona
       auth: 'session',
       origin: 'any',
       workspace: 'none',
-      onAuthFailure: () => routeJson({ leaked: true }, 200),
+      onAuthFailure: async () => routeJson({ leaked: true }, 200),
     },
     async () => routeJson({ ok: true }),
   )
@@ -729,7 +729,7 @@ test('onWorkspaceError preserves anti-enumeration 404 fail-closed', async () => 
       auth: 'session',
       origin: 'any',
       workspace: 'pat-scoped',
-      onWorkspaceError: () => routeJson({ bypass: true }, 200),
+      onWorkspaceError: async () => routeJson({ bypass: true }, 200),
     },
     async () => routeJson({ ok: true }),
   )

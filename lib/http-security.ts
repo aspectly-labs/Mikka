@@ -3,7 +3,20 @@ import { appOrigin } from '@/lib/mcp/resource'
 import { desktopSameOriginRequest } from '@/lib/desktop-auth'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { tokenWorkspace } from '@/lib/tokens/principal'
+import type { ApiSession } from '@/lib/api-auth'
 import type { WorkspaceError } from '@/lib/workspace-error'
+
+export async function workspaceSession(request: Pick<Request, 'headers'>) {
+  const { getApiSession } = await import('@/lib/api-auth')
+  return getApiSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
+}
+
+/** A stream or remote read can outlive a revocation. Require the same session or scoped PAT. */
+export async function workspaceSessionStillValid(request: Pick<Request, 'headers'>, expected: ApiSession): Promise<boolean> {
+  const current = await workspaceSession(request)
+  return Boolean(current && current.user.id === expected.user.id && current.session.id === expected.session.id &&
+    current.tokenWorkspaceId === expected.tokenWorkspaceId)
+}
 
 type SessionLike = {
   tokenId?: string | null
@@ -45,11 +58,6 @@ export function sameOriginMutationAllowed(
     return request.headers.get('origin') === new URL(request.url).origin
   }
   return true
-}
-
-export function connectIntentDenial(request: Request, session: SessionLike) {
-  if (hasPatAuthorizationHeader(request) || isPatSession(session)) return 'sessionRequired'
-  return sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true }) ? null : 'originNotAllowed'
 }
 
 /** Maps a `WorkspaceError` to its canonical HTTP status (403 for access denial, 409 for policy/state conflicts). */

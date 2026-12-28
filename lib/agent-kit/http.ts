@@ -1,5 +1,6 @@
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
+import type { ApiSession } from '@/lib/api-auth'
 import { agentDefinitionSchema, exportDefinition, importDefinition, MAX_DEFINITION_BYTES, type AgentDefinition } from './definition'
 import { AgentKitError, type AgentKitStore, type AgentScope } from './store'
 import type { createWritePolicySettings } from '@/lib/operations/write-policy-settings'
@@ -33,23 +34,20 @@ export async function boundedJSON(request: Request): Promise<unknown> {
 
 export function createAgentDefinitionHandler(deps: {
   enabled:() => boolean
-  authenticate:(request:Request) => Promise<string | null>
-  scope:(ownerId:string,botId:string | null,request:Request) => Promise<AgentScope>
+  scope:(session:ApiSession,botId:string | null,request:Request) => Promise<AgentScope>
   store:AgentKitStore
   writePolicy?: { enabled: () => boolean; settings: ReturnType<typeof createWritePolicySettings> }
   defaults:AgentDefinition
   evaluate:(scope:AgentScope,proposalId:string,requestId:string,mode:'fixture'|'live') => Promise<unknown>
 }) {
-  return async (request:Request,botId:string):Promise<Response> => {
+  return async (session:ApiSession,request:Request,botId:string):Promise<Response> => {
     if (!deps.enabled()) return response({ error:'notEnabled' },404)
     if (!['GET','POST'].includes(request.method)) return response({ error:'methodNotAllowed' },405)
     if (request.method==='POST' && request.headers.get('origin')!==new URL(request.url).origin) return response({ error:'originMismatch' },403)
     try {
-      const ownerId=await deps.authenticate(request)
-      if (!ownerId) return response({ error:'authRequired' },401)
       const parsedId=scopeId.safeParse(botId)
       if (!parsedId.success) return response({ error:'agentScopeNotFound' },404)
-      const scope=await deps.scope(ownerId,botId==='coordinator' ? null : botId,request)
+      const scope=await deps.scope(session,botId==='coordinator' ? null : botId,request)
       if (request.method==='GET') {
         const url=new URL(request.url)
         const view=url.searchParams.get('view') ?? 'active'

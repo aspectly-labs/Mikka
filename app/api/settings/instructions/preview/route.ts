@@ -14,7 +14,7 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
     workspace: 'pat-scoped',
     workspaceId: ({ request }) => selectedWorkspaceId(new URL(request.url).searchParams.get('workspaceId')) ?? undefined,
   },
-  ({ request }) => runInstructionRoute(request, async () => {
+  ({ request, session }) => runInstructionRoute({ request, session }, async () => {
     const search = new URL(request.url).searchParams
     for (const key of search.keys()) {
       if (!ALLOWED_PARAMS.has(key)) throw new ActionFailureError('validationGeneric')

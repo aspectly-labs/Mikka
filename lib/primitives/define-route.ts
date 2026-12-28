@@ -132,7 +132,7 @@ type RouteSpecBase<
    * Optional legacy refusal formatter for auth failures (must return a 401 or 403 Response;
    * any non-401/403 return value is ignored fail-closed so auth can never be bypassed).
    */
-  onAuthFailure?: (reason: RouteAuthFailureReason) => Response
+  onAuthFailure?: (reason: RouteAuthFailureReason, context: { request: Request; requestId: string }) => Response | Promise<Response>
   /**
    * Optional fail-closed formatter when the session lookup itself throws (must return a 5xx Response;
    * any non-5xx return value rethrows the underlying error so auth errors can never fail open).
@@ -143,7 +143,7 @@ type RouteSpecBase<
    * `WorkspaceError` (must return a 403, 404, or 409 Response; e.g. anti-enumeration 404 routes).
    * Any other status is ignored fail-closed and falls back to canonical `workspaceErrorResponse`.
    */
-  onWorkspaceError?: (error: WorkspaceError) => Response
+  onWorkspaceError?: (error: WorkspaceError) => Response | Promise<Response>
 }
 
 type RouteSpec<
@@ -176,6 +176,8 @@ export type RouteContext<
   idempotencyKey: Idempotency extends 'required' ? string : string | undefined
   /** Parsed, Zod-validated request body when `spec.bodySchema` is declared; undefined otherwise. */
   body: TBody
+  /** Headers actually used to authenticate, without ambient cookies for desktop bearers. */
+  sessionHeaders: Auth extends SessionAuthMode ? Headers : undefined
   session: Auth extends SessionAuthMode ? ApiSession : null
   user: Auth extends SessionAuthMode ? ApiSession['user'] : null
   /** Pinned workspace ID when authenticated by a Personal Access Token; undefined otherwise. */
@@ -463,33 +465,20 @@ const defaultDependencies: RouteGuardDependencies = {
   noteLogUser: requestLog.noteLogUser,
 }
 
-function guardCustomResponse<T>(
-  formatter: ((arg: T) => Response) | undefined,
-  arg: T,
+async function guardCustomResponse(
+  formatted: Response | Promise<Response> | undefined,
   statusAllowed: (status: number) => boolean,
   fallback: () => Response,
-): Response {
-  if (formatter) {
-    const custom = formatter(arg)
-    if (custom instanceof Response && statusAllowed(custom.status)) return custom
-  }
-  return fallback()
-}
-
-function authFailureResponse(spec: Pick<AnyRouteSpec, 'onAuthFailure'>, reason: RouteAuthFailureReason): Response {
-  return guardCustomResponse(
-    spec.onAuthFailure,
-    reason,
-    status => status === 401 || status === 403,
-    () => routeJson({ error: reason === 'unauthenticated' ? 'authRequired' : reason }, reason === 'unauthenticated' ? 401 : 403),
-  )
+): Promise<Response> {
+  const custom = await formatted
+  return custom instanceof Response && statusAllowed(custom.status) ? custom : fallback()
 }
 
 function checkRouteOrigin(
   request: Request,
   spec: Pick<AnyRouteSpec, 'origin' | 'onOriginFailure'>,
   deps: RouteGuardDependencies,
-): Response | null {
+): Promise<Response> | null {
   let allowed = true
   if (spec.origin === 'same-origin-or-desktop') {
     const expoOrigin = request.headers.get('expo-origin')
@@ -499,8 +488,7 @@ function checkRouteOrigin(
   }
   if (allowed) return null
   return guardCustomResponse(
-    spec.onOriginFailure,
-    undefined,
+    spec.onOriginFailure?.(),
     status => status === 401 || status === 403,
     () => routeJson({ error: 'originNotAllowed' }, 403),
   )
@@ -508,10 +496,11 @@ function checkRouteOrigin(
 
 async function authenticateRoute<TWebhook>(
   request: Request,
+  requestId: string,
   spec: AnyRouteSpec<RouteHandlerParams, TWebhook>,
   sessionQuery: SessionQuery | undefined,
   deps: RouteGuardDependencies,
-): Promise<Response | { session: ApiSession | null; webhook: TWebhook | undefined }> {
+): Promise<Response | { session: ApiSession | null; sessionHeaders?: Headers; webhook: TWebhook | undefined }> {
   if (spec.auth === 'public') return { session: null, webhook: undefined }
   if (spec.auth === 'cron-secret') {
     return (await deps.cronUnauthorized(request)) ?? { session: null, webhook: undefined }
@@ -532,15 +521,20 @@ async function authenticateRoute<TWebhook>(
     return { session: null, webhook: verified.payload }
   }
 
+  const refuse = (reason: RouteAuthFailureReason) => guardCustomResponse(
+    spec.onAuthFailure?.(reason, { request, requestId }),
+    status => status === 401 || status === 403,
+    () => routeJson({ error: reason === 'unauthenticated' ? 'authRequired' : reason }, reason === 'unauthenticated' ? 401 : 403),
+  )
   let headers = request.headers
   if (spec.auth === 'human-session-only') {
     // Explicit PAT bearer is refused immediately; ambient browser cookies cannot rescue it.
-    if (hasPatAuthorizationHeader(request)) return authFailureResponse(spec, 'patNotAllowed')
+    if (hasPatAuthorizationHeader(request)) return refuse('patNotAllowed')
     const { humanSessionHeaders } = await import('@/lib/desktop-rpc/handler')
     const stripped = humanSessionHeaders(request)
     if (!stripped) {
       deps.noteLogUser(null)
-      return authFailureResponse(spec, 'unauthenticated')
+      return refuse('unauthenticated')
     }
     headers = stripped
   }
@@ -549,17 +543,17 @@ async function authenticateRoute<TWebhook>(
   try {
     session = await deps.getSession({ headers, ...(sessionQuery ? { query: sessionQuery } : {}) })
   } catch (error) {
-    return guardCustomResponse(spec.onAuthError, error, status => status >= 500 && status <= 599, () => { throw error })
+    return guardCustomResponse(spec.onAuthError?.(error), status => status >= 500 && status <= 599, () => { throw error })
   }
 
   deps.noteLogUser(session?.user?.id)
-  if (!session?.user) return authFailureResponse(spec, 'unauthenticated')
+  if (!session?.user) return refuse('unauthenticated')
   if (spec.auth === 'human-session-only') {
-    if (isPatSession(session)) return authFailureResponse(spec, 'patNotAllowed')
+    if (isPatSession(session)) return refuse('patNotAllowed')
     const principal = session.user[enterprisePrincipal]
-    if (principal && principal.kind !== 'session') return authFailureResponse(spec, 'humanSessionRequired')
+    if (principal && principal.kind !== 'session') return refuse('humanSessionRequired')
   }
-  return { session, webhook: undefined }
+  return { session, sessionHeaders: headers, webhook: undefined }
 }
 
 async function resolveRouteWorkspace<P extends RouteHandlerParams>(
@@ -727,7 +721,7 @@ function createRouteExecutor<
       if (originDenied) return originDenied
 
       // 2. Authentication boundary.
-      const auth = await authenticateRoute<TWebhook>(request, spec as AnyRouteSpec<RouteHandlerParams, TWebhook>, sessionQuery, deps)
+      const auth = await authenticateRoute<TWebhook>(request, requestId, spec as AnyRouteSpec<RouteHandlerParams, TWebhook>, sessionQuery, deps)
       if (auth instanceof Response) return auth
 
       // 3. Params, workspace resolution, PAT fencing, Stripe input guards, and handler execution.
@@ -760,14 +754,14 @@ function createRouteExecutor<
           idempotencyKey,
           body: parsedBody.body,
           session: auth.session,
+          sessionHeaders: auth.sessionHeaders,
           user: auth.session?.user ?? null,
           webhook: auth.webhook,
         } as RouteContext<Auth, Workspace, P, TWebhook, TBody, Idempotency>)
       } catch (error) {
         if (error instanceof WorkspaceError) {
           return guardCustomResponse(
-            spec.onWorkspaceError,
-            error,
+            spec.onWorkspaceError?.(error),
             status => status === 403 || status === 404 || status === 409,
             () => workspaceErrorResponse(error),
           )

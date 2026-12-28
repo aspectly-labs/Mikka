@@ -6,7 +6,8 @@ import { createFileMention, resolveFileMentions, mentionCommand } from '@/lib/co
 import { submitFileMentions } from '@/lib/coding-workspace/submit'
 import { workspaceReadResponse } from '@/lib/coding-workspace/response'
 import { ActionFailureError } from '@/lib/action-error'
-import { workspaceJSON, runWorkspaceFailure, runWorkspaceHeaders as headers, workspaceSessionStillValid } from '@/lib/coding-workspace/http'
+import { workspaceSessionStillValid } from '@/lib/http-security'
+import { workspaceJSON, runWorkspaceFailure, runWorkspaceHeaders as headers } from '@/lib/coding-workspace/http'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 export const maxDuration = 30

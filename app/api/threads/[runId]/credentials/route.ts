@@ -1,4 +1,4 @@
-import { threadCredentialRoute } from '@/lib/credentials/route'
+import { credentialRoute } from '@/lib/credentials/route'
 import { defineRoute } from '@/lib/primitives/define-route'
 export const maxDuration = 60
 
@@ -8,5 +8,5 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
   },
-  ({ request, params }) => threadCredentialRoute(request, params.runId, 'submit'),
+  context => credentialRoute(context, 'submit'),
 )

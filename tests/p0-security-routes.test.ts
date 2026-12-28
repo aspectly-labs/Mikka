@@ -310,7 +310,7 @@ test('P0 #1: workspace-scoped PATs are refused on account-global device and inte
   }
 
   // 5. GET & DELETE /api/integrations/github and GET /api/integrations/github/connect/intent refuse PAT.
-  assert.equal((await github.GET(new Request(`${ORIGIN}/api/integrations/github`))).status, 403)
+  assert.equal((await github.GET(new Request(`${ORIGIN}/api/integrations/github`, { headers: { cookie: 'session=valid' } }))).status, 403)
   assert.equal((await github.DELETE(new Request(`${ORIGIN}/api/integrations/github`, {
     method: 'DELETE',
     headers: { origin: ORIGIN, authorization: `Bearer mkp_${'a'.repeat(43)}` },
@@ -378,8 +378,11 @@ test('P0 #2: 4 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
 
   // Native cookie-less Desktop confirm (no Origin, no Cookie) still works, while foreign Origin is rejected.
   assert.equal((await confirm.POST(new Request(`${ORIGIN}/api/integrations/github/connect/intent/confirm`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 't', verifier: 'v' }),
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + 'a'.repeat(48) }, body: JSON.stringify({ token: 't', verifier: 'v' }),
   }))).status, 200)
+  assert.equal((await confirm.POST(new Request(`${ORIGIN}/api/integrations/github/connect/intent/confirm`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 't', verifier: 'v' }),
+  }))).status, 401)
   assert.equal((await confirm.POST(new Request(`${ORIGIN}/api/integrations/github/connect/intent/confirm`, {
     method: 'POST', headers: { origin: EVIL_ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ token: 't', verifier: 'v' }),
   }))).status, 403)

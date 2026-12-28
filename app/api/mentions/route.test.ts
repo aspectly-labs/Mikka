@@ -3,11 +3,7 @@ import { mock, test } from 'node:test'
 import { getTableColumns } from 'drizzle-orm'
 import { bots } from '@/lib/db/schema'
 
-class FakeWorkspaceError extends Error {
-  constructor(readonly code = 'workspaceAccessDenied') {
-    super(code)
-  }
-}
+import { WorkspaceError } from '@/lib/workspace-error'
 
 const OWNED_WS = '11111111-1111-4111-8111-111111111111'
 const FOREIGN_WS = '22222222-2222-4222-8222-222222222222'
@@ -20,17 +16,15 @@ const queries: { sql: string; params: unknown[] }[] = []
 mock.module('@/lib/api-auth', {
   namedExports: {
     getApiSession: async () => (signedIn ? { user: { id: 'user-1', email: 'u@example.test', name: 'User' }, tokenWorkspaceId } : null),
-    apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) =>
-      !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,
   },
 })
 
 mock.module('@/lib/workspace-access', {
   namedExports: {
-    WorkspaceError: FakeWorkspaceError,
+    WorkspaceError,
     loadWorkspaceContext: async (requestedId?: string) => {
       if (!requestedId || !allowedWorkspaces.has(requestedId)) {
-        throw new FakeWorkspaceError('workspaceAccessDenied')
+        throw new WorkspaceError('workspaceAccessDenied')
       }
       return { workspace: { id: requestedId } }
     },
@@ -70,6 +64,10 @@ test('mentions rejects unauthenticated requests with 401 before querying workspa
 
 test('mentions denies non-member workspace bot and thread lookups with 403 and zero DB queries', async () => {
   queries.length = 0
+  for (const query of ['', 'workspaceId=', 'workspaceId=no', 'workspaceId=' + OWNED_WS + '&workspaceId=' + FOREIGN_WS]) {
+    const response = await GET(new Request('https://app.example.test/api/mentions?type=bot&' + query, { headers: { 'x-mikka-workspace-id': OWNED_WS } }))
+    assert.equal(response.status, 403)
+  }
   for (const type of ['bot', 'thread', 'pr', 'file']) {
     const response = await send(FOREIGN_WS, type)
     assert.equal(response.status, 403, `type=${type} must reject foreign workspace`)

@@ -5,20 +5,9 @@ import { loadWorkspaceContext, WorkspaceError } from '../workspace-access'
 import type { ReviewActor } from './diff/authority'
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { getApiSession, type ApiSession } from '../api-auth'
+import type { ApiSession } from '../api-auth'
+import { workspaceSession } from '../http-security'
 import { resolveTaskReviewAuthority, ReviewAuthorityError, type ReviewAuthorityExpectation, type ReviewAuthorityWork } from './review-authority'
-
-export function workspaceSession(request: Request) {
-  return getApiSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
-}
-
-/** A device round trip can outlive a session/PAT revocation. Reauthenticate
- * immediately before returning protected source or reference metadata. */
-export async function workspaceSessionStillValid(request: Request, expected: ApiSession): Promise<boolean> {
-  const current = await workspaceSession(request)
-  return Boolean(current && current.user.id === expected.user.id && current.session.id === expected.session.id &&
-    current.tokenWorkspaceId === expected.tokenWorkspaceId)
-}
 
 export async function workspaceJSON(request: Request, limit = 16 * 1024): Promise<unknown> {
   if (!request.headers.get('content-type')?.toLowerCase().startsWith('application/json')) throw new CodingWorkspaceError('workspace_invalid_request')
