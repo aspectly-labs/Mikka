@@ -15,7 +15,7 @@ import { createAuthEmail, type AuthMailContext } from '../auth-email'
 import { verificationNavigationResponse } from '../auth-verification-response'
 import { HOSTED_STATES } from '../billing/hosted-usage'
 import { chatFailure } from '../chat-failure'
-import { CLOUD_ERROR_CODES, CloudServiceError } from '../cloud-services/errors'
+import { CLOUD_ERROR_STATUS, CloudServiceError, type CloudErrorCode } from '../cloud-services/errors'
 import { GovernanceError } from '../governance/errors'
 import { PaidResourceError } from '../abuse/policy'
 import { WorkspaceError } from '../workspace-error'
@@ -390,7 +390,7 @@ test('maps chatFailure, CloudServiceError, RunFailure, WorkspaceError, and anti-
   assert.equal(toolsFailed.primaryAction.kind, 'retry')
 
   // All CloudServiceError codes
-  for (const cloudCode of CLOUD_ERROR_CODES) {
+  for (const cloudCode of Object.keys(CLOUD_ERROR_STATUS) as CloudErrorCode[]) {
     const contract = toMikkaErrorContract(new CloudServiceError(cloudCode))
     assertSingleCtaContract(contract, `cloud:${cloudCode}`)
     if (cloudCode === 'cloud_quota_exhausted') {

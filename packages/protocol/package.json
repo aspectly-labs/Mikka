@@ -65,7 +65,6 @@
     "./harness": "./src/harness.ts",
     "./orchestrator": "./src/orchestrator.ts",
     "./plan": "./src/plan.ts",
-    "./preview": "./src/preview.ts",
     "./provider-failure": "./src/provider-failure.ts",
     "./run-failure": "./src/run-failure.ts",
     "./coded-error": "./src/coded-error.ts",

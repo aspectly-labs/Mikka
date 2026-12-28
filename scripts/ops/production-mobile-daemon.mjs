@@ -12,9 +12,7 @@ import { responseCookieJar } from '../acceptance/read-cache-production.mjs'
 import { assertCurrentMain, waitForWebDeployment } from '../release/web-deploy.mjs'
 import { DeployedTargetError, deployedTargetGuard, assertDeployedTarget, publicTargetFailure } from '../acceptance/deployed-target.mjs'
 import { TeamWorkspaceError, selectTeamWorkspace, isTeamWorkspaceReadPath, isTeamWorkspaceRpc, publicTeamWorkspaceFailure } from '../acceptance/team-workspace.mjs'
-import { CORE_MODE, CoreProductionError, coreProductionGuard, assertCoreProductionTarget, coreTargetFailure } from '../acceptance/self-hosted-production-target.mjs'
-import { CORE_RPC_ACTIONS, CoreProbeError, readCoreCapabilities, coreLiveSocket, coreDeviceSocket } from '../acceptance/self-hosted-production-probes.mjs'
-import { recoverCoreCleanup } from './production-mobile-daemon-recovery.mjs'
+import { DeviceGatewayError, deviceGatewaySocket } from './production-mobile-daemon-gateway.mjs'
 
 const ORIGIN = 'https://app.aspectlylabs.com'
 const BASE = '/mikka'
@@ -28,7 +26,7 @@ const CODES = new Set(['configuration_invalid', 'deployment_mismatch', 'client_c
   'workspace_owner_failed', 'manifest_unavailable', 'resource_baseline_invalid', 'credential_ambiguous',
   'enrollment_failed', 'registration_failed', 'device_identity', 'device_disable_failed',
   'heartbeat_failed', 'token_revoke_failed', 'credential_still_admitted', 'offline_not_observed',
-  'device_remove_failed', 'cleanup_failed', 'historical_cleanup_failed', 'session_close_failed', 'proof_failed'])
+  'device_remove_failed', 'cleanup_failed', 'session_close_failed', 'proof_failed'])
 class ProofError extends Error {
   constructor(code) { super(CODES.has(code) ? code : 'proof_failed'); this.code = this.message }
 }
@@ -76,17 +74,13 @@ function cleanupOperation(path, body) {
 }
 
 export function proofConfiguration(env, event) {
-  if (env.MIKKA_ACCEPTANCE_TARGET_MODE === CORE_MODE) {
-    const binding = coreProductionGuard(env, event)
-    check(isSmokeAccountEmail(env.SMOKE_OWNER_EMAIL) && Boolean(env.SMOKE_OWNER_PASSWORD), 'configuration_invalid')
-    return binding
-  }
   if (env.MIKKA_ACCEPTANCE_TARGET_MODE === 'deployed-target') {
     const binding = deployedTargetGuard(env, event)
     check(isSmokeAccountEmail(env.SMOKE_OWNER_EMAIL) && Boolean(env.SMOKE_OWNER_PASSWORD), 'configuration_invalid')
     return binding
   }
-  check(env.GITHUB_REPOSITORY === 'alexj11324/Mikka' && env.GITHUB_REF === OPS_REF
+  check(env.MIKKA_ACCEPTANCE_TARGET_MODE === undefined
+    && env.GITHUB_REPOSITORY === 'alexj11324/Mikka' && env.GITHUB_REF === OPS_REF
     && ['push', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME)
     && SHA.test(env.GITHUB_SHA ?? '') && /^\d+$/.test(env.GITHUB_RUN_ID ?? '')
     && SHA.test(env.APPLICATION_SHA ?? '') && Boolean(env.GH_TOKEN)
@@ -128,9 +122,7 @@ async function normalDeploymentGate({ env, fetchImpl }) {
 }
 
 export async function runMobileDaemonProof({ env = process.env, event, attestation, fetchImpl = fetch, now = Date.now,
-  wait = delay, clientLoader = repositoryClient, deploymentGate = normalDeploymentGate, socketFactory, recoveryAnchor,
-  releaseWitness } = {}) {
-  const core = env.MIKKA_ACCEPTANCE_TARGET_MODE === CORE_MODE
+  wait = delay, clientLoader = repositoryClient, deploymentGate = normalDeploymentGate, socketFactory, releaseWitness } = {}) {
   const deployed = env.MIKKA_ACCEPTANCE_TARGET_MODE === 'deployed-target'
   const report = { version: 1, scope: 'production-mobile-and-source-daemon-http', status: 'fail',
     applicationSha: SHA.test(env.APPLICATION_SHA ?? '') ? env.APPLICATION_SHA : null,
@@ -144,40 +136,32 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     cleanup: { credentialRevoked: false, oldCredentialRejected: false, deviceRemoved: false,
       originalDevicesPreserved: false, originalCredentialsPreserved: false, sessionClosed: false },
     requests: { owner: 0, device: 0 }, errors: [] }
-  if (core) {
-    report.scope = 'mikka-cloud-core-compatibility'
-    Object.assign(report.checks, { discoveryAndFlags: false, liveHandshake: false, liveDeviceList: false, deviceGateway: false })
-    Object.assign(report.cleanup, { liveSocketClosed: true, deviceSocketClosed: true })
-    report.boundaries = { modelRequestsByDriver: 0, cloudComputerBoots: 0, databaseAccessByDriver: false,
-      browserExercised: false, providerLoginExercised: false, quotaEnforcementExercised: false, settlementExercised: false }
-  }
   if (releaseWitness) {
     report.checks.deviceGateway = false
     report.cleanup.deviceSocketClosed = true
   }
   const jar = responseCookieJar(now)
-  const marker = (core ? 'selfhost-core-' : 'm1415-wire-') + randomUUID()
+  const marker = 'm1415-wire-' + randomUUID()
   // The normal owner can match a later complete inventory to these exact
   // resources, without publishing ids, the nonce or a usable credential.
   report.resourceBindings = { algorithm: 'sha256', credentialId: null, deviceId: null,
     deviceNonce: resourceFingerprint('device-nonce', marker) }
   const unusedDeviceId = randomUUID()
-  let phase = 'configuration', ownerId, teamWorkspaceId, teamRole, ownerLiveWorkspaceId, tokenId, credential, deviceId, client, contract
-  let liveSocket, deviceSocket
+  let phase = 'configuration', ownerId, teamWorkspaceId, teamRole, tokenId, credential, deviceId, client, contract
+  let deviceSocket
   let beforeTokens, beforeDevices, registrationAttempted = false, signInStarted = false, signedIn = false, primaryPassed = false
-  let cleanupResponse, recoveryTokenId
+  let cleanupResponse
   let targetProof = attestation
   const error = cause => {
     if (cause instanceof DeployedTargetError) report.targetFailure = publicTargetFailure(cause)
     if (cause instanceof TeamWorkspaceError) report.teamFailure = publicTeamWorkspaceFailure(cause)
-    if (cause instanceof CoreProductionError) report.targetFailure = coreTargetFailure(cause)
-    report.errors.push({ phase, ...(cause instanceof CoreProductionError || cause instanceof CoreProbeError
+    report.errors.push({ phase, ...(cause instanceof DeviceGatewayError
       ? { code: cause.code, detail: cause.detail } : { code: cause instanceof DeployedTargetError ? cause.code : failureCode(cause) }),
     ...(cleanupResponse?.phase === phase ? { http: cleanupResponse.http } : {}) })
   }
   const verifyDeployment = async () => {
     if (releaseWitness) {
-      check(!core && !deployed && SHA.test(releaseWitness.source) && SHA.test(releaseWitness.overlay)
+      check(SHA.test(releaseWitness.source) && SHA.test(releaseWitness.overlay)
         && SHA.test(releaseWitness.driver) && ['vercel','cloudflare'].includes(releaseWitness.provider),
       'configuration_invalid')
       const response = await fetchImpl(ORIGIN + BASE + '/api/version', {
@@ -193,15 +177,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
       report.client.sourceRevision = releaseWitness.driver
       return
     }
-    if (core) {
-      targetProof = await assertCoreProductionTarget({ env, event, attestation: targetProof, fetchImpl, now })
-      Object.assign(report, { targetMode: CORE_MODE, applicationSha: targetProof.applicationSha,
-        driverRevision: targetProof.driverRevision, driverRunId: targetProof.driverRunId, driverRunAttempt: targetProof.driverRunAttempt,
-        openIssues: targetProof.openIssues })
-      report.client.sourceRevision = targetProof.driverRevision
-      return
-    }
-    if (env.MIKKA_ACCEPTANCE_TARGET_MODE !== 'deployed-target') return deploymentGate({ env, fetchImpl })
+    if (!deployed) return deploymentGate({ env, fetchImpl })
     const proof = await assertDeployedTarget({ env, event, attestation: targetProof, fetchImpl, now })
     targetProof = proof
     Object.assign(report, { targetMode: proof.targetMode, applicationSha: proof.applicationSha,
@@ -223,12 +199,11 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     const known = new Set(['/api/auth/sign-in/email', '/api/auth/sign-out',
       '/api/auth/get-session?disableCookieCache=true', '/api/auth/get-session', '/api/workspace',
       '/api/device-tokens', '/api/devices/enrollment', '/api/rpc', '/renderer-manifest.json', '/renderer-actions.json'])
-    check(known.has(path) || (core && method === 'GET' && body === undefined && (path === '/api/desktop/discovery'
-      || ownerLiveWorkspaceId && path === '/api/live/ticket?workspace=' + ownerLiveWorkspaceId))
+    check(known.has(path)
       || (method === 'GET' && body === undefined && isTeamWorkspaceReadPath(BASE + path))
       || (method === 'GET' && body === undefined && path.startsWith('/api/device-tokens?cursor=')
         && isUuid(path.slice('/api/device-tokens?cursor='.length)))
-      || ([tokenId, recoveryTokenId].some(id => id && path === '/api/device-tokens/' + id + '/revoke')),
+      || (tokenId && path === '/api/device-tokens/' + tokenId + '/revoke'),
       'request_rejected')
     const url = new URL(BASE + path, ORIGIN)
     const cookie = cookieOverride ?? jar.header(url)
@@ -250,7 +225,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     return { status: response.status, body: await json(response, cleanupHttp) }
   }
   async function rpc(action, args = []) {
-    check(ACTIONS.includes(action) || action === 'desktop.bootstrap' || core && CORE_RPC_ACTIONS.includes(action), 'request_rejected')
+    check(ACTIONS.includes(action) || action === 'desktop.bootstrap', 'request_rejected')
     const response = await owner('/api/rpc', 'POST', { version: DESKTOP_RPC_VERSION, action, args: encode(args) })
     check(response.status === 200 && response.body?.version === DESKTOP_RPC_VERSION
       && response.body.ok === true && Object.hasOwn(response.body, 'result') && !response.body.error, 'response_invalid')
@@ -289,11 +264,6 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
       && typeof row.online === 'boolean' && Array.isArray(row.harnesses))
       && new Set(data.devices.map(row => row.id)).size === data.devices.length, 'resource_baseline_invalid')
     check(data.live?.ownerId === ownerId && (data.live.workspaceId === null || isUuid(data.live.workspaceId)), 'resource_baseline_invalid')
-    if (core) {
-      check(isUuid(data.live.workspaceId)
-        && (!ownerLiveWorkspaceId || ownerLiveWorkspaceId === data.live.workspaceId), 'resource_baseline_invalid')
-      ownerLiveWorkspaceId = data.live.workspaceId
-    }
     return data.devices
   }
   async function deviceFetch(input, init = {}) {
@@ -303,7 +273,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     check(url.origin === ORIGIN && !url.search && !url.hash
       && ((method === 'POST' && url.pathname === BASE + '/v1/devices/register')
         || (method === 'POST' && deviceId && url.pathname === BASE + '/v1/devices/' + deviceId + '/report')
-        || ((core || releaseWitness) && method === 'GET' && deviceId && url.pathname === BASE + '/v1/devices/' + deviceId + '/gateway')
+        || (releaseWitness && method === 'GET' && deviceId && url.pathname === BASE + '/v1/devices/' + deviceId + '/gateway')
         || (method === 'GET' && url.pathname === BASE + '/v1/devices/' + target + '/repos'))
       && headers.get('authorization') === 'Bearer ' + credential && !headers.has('cookie')
       && headers.get('x-mikka-client-version') === contract.version, 'request_rejected')
@@ -340,7 +310,8 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
 
   try {
     if (releaseWitness) {
-      check(isSmokeAccountEmail(env.SMOKE_OWNER_EMAIL) && Boolean(env.SMOKE_OWNER_PASSWORD), 'configuration_invalid')
+      check(env.MIKKA_ACCEPTANCE_TARGET_MODE === undefined && isSmokeAccountEmail(env.SMOKE_OWNER_EMAIL)
+        && Boolean(env.SMOKE_OWNER_PASSWORD), 'configuration_invalid')
     } else {
       proofConfiguration(env, event)
     }
@@ -365,22 +336,6 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
       && session.body.user.email?.toLowerCase() === env.SMOKE_OWNER_EMAIL.toLowerCase(), 'session_identity')
     ownerId = session.body.user.id
     report.checks.sessionOwner = true
-    if (core && targetProof.openIssues.includes(1826)) {
-      phase = 'cleanup-historical'
-      report.historicalCleanup = await recoverCoreCleanup({ ownerId, listTokens: tokens, listDevices: devices, now,
-        ...(recoveryAnchor ? { anchor: recoveryAnchor } : {}),
-        verifyTarget: async () => { cleanupResponse = undefined; await verifyDeployment() },
-        revokeToken: async id => {
-          recoveryTokenId = id
-          const response = await owner('/api/device-tokens/' + id + '/revoke', 'POST')
-          check(response.status === 200, 'token_revoke_failed')
-          return response.body
-        },
-        removeDevice: id => rpc('agents.removeDevice', [id]),
-      })
-      recoveryTokenId = undefined
-      check(report.historicalCleanup.status === 'pass', 'historical_cleanup_failed')
-    }
     phase = 'team-workspace'
     Object.assign(report, await selectTeamWorkspace({ ownerId, json: async (path, body) => {
       check(body === undefined
@@ -391,17 +346,10 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
       if (path === BASE + '/api/workspace') { teamWorkspaceId = response.body?.workspace?.id; teamRole = response.body?.role }
       return response.body
     } }))
-    if (core) {
-      phase = 'core-capabilities'
-      report.core = await readCoreCapabilities({ owner, rpc, ownerId, workspaceId: teamWorkspaceId, role: teamRole,
-        applicationSha: report.applicationSha })
-      report.checks.discoveryAndFlags = true
-    } else {
-      phase = 'workspace-owner'
-      const bootstrap = await rpc('desktop.bootstrap', [teamWorkspaceId])
-      check(bootstrap.user?.id === ownerId && bootstrap.cacheWorkspace?.workspaceId === teamWorkspaceId
-        && bootstrap.cacheWorkspace.role === teamRole, 'workspace_owner_failed')
-    }
+    phase = 'workspace-owner'
+    const bootstrap = await rpc('desktop.bootstrap', [teamWorkspaceId])
+    check(bootstrap.user?.id === ownerId && bootstrap.cacheWorkspace?.workspaceId === teamWorkspaceId
+      && bootstrap.cacheWorkspace.role === teamRole, 'workspace_owner_failed')
     report.checks.workspaceOwner = true
     phase = 'resource-baseline'
     const manifest = await readRendererActions(owner)
@@ -412,15 +360,6 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     beforeTokens = await tokens()
     beforeDevices = await devices()
     check(!beforeDevices.some(row => row.name === marker || row.id === unusedDeviceId), 'resource_baseline_invalid')
-    if (core) {
-      phase = 'core-live-handshake'
-      const response = await owner('/api/live/ticket?workspace=' + ownerLiveWorkspaceId)
-      check(response.status === 200, 'response_invalid')
-      liveSocket = coreLiveSocket(response.body, { ownerId, workspaceId: ownerLiveWorkspaceId, now, socketFactory })
-      report.cleanup.liveSocketClosed = false
-      await liveSocket.ready()
-      report.checks.liveHandshake = true
-    }
     phase = 'enrollment'
     report.resources.enrollmentAttempts++
     const enrollment = await owner('/api/devices/enrollment', 'POST')
@@ -445,7 +384,6 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     tokenId = newEnrollmentCredential(beforeTokens, await tokens())
     report.resourceBindings.credentialId = resourceFingerprint('device-token-id', tokenId)
     phase = 'register'
-    const liveReceipt = liveSocket?.expectDeviceList()
     registrationAttempted = true
     const registered = await client.registerDevice(credential, {
       name: marker, hostname: marker, platform: process.platform, arch: process.arch,
@@ -459,20 +397,15 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     const own = (await locateDevice()).find(row => row.id === deviceId)
     check(own?.name === marker && own.harnesses.length === 0, 'device_identity')
     report.checks.deviceOwner = true
-    if (core) {
-      phase = 'core-live-device-list'
-      await liveReceipt()
-      report.checks.liveDeviceList = true
-    }
     phase = 'disable-scheduling'
     const disabled = await rpc('agents.setDeviceEnabled', [{ deviceId, enabled: false }])
     check(disabled.success === true && (await devices()).find(row => row.id === deviceId)?.enabled === false,
       'device_disable_failed')
     report.checks.schedulingDisabled = true
-    if (core || releaseWitness) {
+    if (releaseWitness) {
       phase = 'core-device-gateway'
       const ticket = await client.deviceGateway(deviceId)
-      deviceSocket = coreDeviceSocket(ticket, { deviceId, now, socketFactory })
+      deviceSocket = deviceGatewaySocket(ticket, { deviceId, now, socketFactory })
       report.cleanup.deviceSocketClosed = false
       await deviceSocket.ping()
       report.checks.deviceGateway = true
@@ -489,9 +422,8 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     primaryPassed = true
   } catch (cause) { error(cause) }
   finally {
-    for (const [socket, key] of [[deviceSocket, 'deviceSocketClosed'], [liveSocket, 'liveSocketClosed']]) {
-      if (!socket) continue
-      try { phase = 'cleanup-socket'; await socket.close(); report.cleanup[key] = true }
+    if (deviceSocket) {
+      try { phase = 'cleanup-socket'; await deviceSocket.close(); report.cleanup.deviceSocketClosed = true }
       catch (cause) { error(cause) }
     }
     // No mutation is replayed. A lost register reply is reconciled only against
@@ -577,7 +509,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
     jar.clear()
     credential = undefined
   }
-  if ((core || deployed || releaseWitness) && report.checks.deployment) {
+  if ((deployed || releaseWitness) && report.checks.deployment) {
     // Failure attribution needs an actual after-observation too. This never
     // suppresses the original business or cleanup errors, nor repeats a mutation.
     try {
@@ -586,7 +518,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
       report.checks.finalDeployment = true
       report.targetAfter = { verified: true, status: 'ready' }
     } catch (cause) {
-      const failure = core ? coreTargetFailure(cause) : publicTargetFailure(cause)
+      const failure = publicTargetFailure(cause)
       report.targetAfter = { verified: false, ...failure }
       report.targetFailure ??= failure
       error(cause)
@@ -595,7 +527,7 @@ export async function runMobileDaemonProof({ env = process.env, event, attestati
   if (primaryPassed && !report.errors.length) {
     try {
       phase = 'final-deployment'
-      if (!core && !deployed && !releaseWitness) {
+      if (!deployed && !releaseWitness) {
         await verifyDeployment()
         report.checks.finalDeployment = true
       }

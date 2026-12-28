@@ -205,7 +205,7 @@ product regression. Main pushes and merge groups continue normal full coverage.
   rerun its original push workflow. Each run still selects its own push diff.
 - Device Gateway, Minute Worker, Engineering Sandbox and E2B offline release
   validation use their existing main workflows. Production Readiness, Read
-  Cache Production, Cloud Core and Task Attachment offline guards run on
+  Cache Production and Task Attachment offline guards run on
   relevant main pushes. Their production acceptance entry points retain
   their existing dispatch and authorization conditions. The unified
   protected Cloudflare publisher continues to own main image builds.

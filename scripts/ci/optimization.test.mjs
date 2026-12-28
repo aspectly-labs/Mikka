@@ -10,13 +10,13 @@ import yaml from 'js-yaml'
 const workflow = name => yaml.load(readFileSync(`.github/workflows/${name}.yml`, 'utf8'))
 const evaluate = (expression, context) => runInNewContext(expression.replace(/^\$\{\{|\}\}$/g, '').replace(/\.([\w-]+)/g, '[$1]').replace(/\[([\w-]+)\]/g, '["$1"]'), { always: () => true, cancelled: () => false, ...context })
 
-test('dedicated self-hosted CI is retired while cloud compatibility and official builds remain', () => {
-  for (const name of ['self-hosted-image', 'self-hosted-stable-release', 'self-hosting-ui'])
+test('dedicated self-hosted CI is retired while manual deployed acceptance and official builds remain', () => {
+  for (const name of ['self-hosted-image', 'self-hosted-production', 'self-hosted-stable-release', 'self-hosting-ui'])
     assert.equal(existsSync(`.github/workflows/${name}.yml`), false, name)
   const parent = workflow('ui-policy')
   assert.equal(parent.jobs['image-checks'], undefined)
   assert(!parent.jobs['ui-policy'].needs.includes('image-checks'))
-  assert.equal(workflow('self-hosted-production').name, 'Mikka cloud core compatibility')
+  assert.ok(Object.hasOwn(workflow('issue1415-deployed-production').on, 'workflow_dispatch'))
   for (const name of ['cloudflare-api-image', 'cloudflare-eve-image', 'cloudflare-litellm-image', 'desktop-release'])
     assert.ok(workflow(name).jobs, name)
 })
