@@ -63,8 +63,6 @@ before(async () => { credentials = await import('../../app/api/integrations/comp
 let appDetail: typeof import('../../app/api/integrations/composio/catalog/[toolkit]/route')
 before(async () => { appDetail = await import('../../app/api/integrations/composio/catalog/[toolkit]/route') })
 let mcp: typeof import('../../app/api/integrations/mcp/route'), skills: typeof import('../../app/api/skills/route'), catalog: typeof import('../../app/api/integrations/composio/catalog/route')
-let mcpShares: typeof import('../../app/api/integrations/mcp/shares/route')
-before(async () => { mcpShares = await import('../../app/api/integrations/mcp/shares/route') })
 before(async () => { mcp = await import('../../app/api/integrations/mcp/route'); skills = await import('../../app/api/skills/route'); catalog = await import('../../app/api/integrations/composio/catalog/route') })
 function request(path: string, method = 'GET', data?: unknown, origin = 'https://mikka.acme.dev') {
   // The session lookup above is synthetic, but human-only routes still inspect the actual header shape.
@@ -118,41 +116,12 @@ test('an app page needs a signed-in person, not a connected account', async () =
   assert.equal((await response.json() as { tools: { read: unknown[] } }).tools.read.length, 1)
 })
 
-test('retired MCP sharing answers 410 to a fresh owner session and touches no storage; workspace reads reject injected authority', async () => {
-  const workspaceId = randomUUID(), serverId = randomUUID(), path = '/api/integrations/mcp/shares'
-  const input = { workspaceId, serverId, shared: true }
-  owner = null; calls.length = 0
-  assert.equal((await mcpShares.PATCH(request(path, 'PATCH', input))).status, 401)
-  owner = 'owner'
-  assert.equal((await mcpShares.PATCH(request(path, 'PATCH', input, 'https://foreign.acme.dev'))).status, 403)
-  for (const body of [input, { ...input, shared: false }, { ...input, ownerId: 'peer' }, { ...input, grantId: randomUUID() }]) {
-    const response = await mcpShares.PATCH(request(path, 'PATCH', body))
-    assert.deepEqual({ status: response.status, body: await response.json() }, { status: 410, body: { error: 'mcpSharingRetired' } })
-  }
-  assert.deepEqual(calls, [])
+test('workspace reads reject invalid workspace IDs and keep the scoped viewer', async () => {
+  const workspaceId = randomUUID()
+  owner = 'owner'; calls.length = 0
   assert.equal((await mcp.GET(request(`/api/integrations/mcp?workspaceId=${workspaceId}`))).status, 200)
   assert.deepEqual(calls.at(-1), ['workspaceMcpList', 'owner', workspaceId])
   assert.equal((await mcp.GET(request('/api/integrations/mcp?workspaceId=invalid'))).status, 400)
-})
-
-test('retired MCP sharing still rejects missing and delegated credentials even when the session stub has an owner', async () => {
-  owner = 'owner'; calls.length = 0
-  const path = '/api/integrations/mcp/shares'
-  const input = { workspaceId: randomUUID(), serverId: randomUUID(), shared: true }
-  const missing = request(path, 'PATCH', input)
-  missing.headers.delete('cookie')
-  assert.equal((await mcpShares.PATCH(missing)).status, 401)
-  for (const prefix of ['mkp_', 'mka_', 'mkr_']) {
-    const delegated = request(path, 'PATCH', input)
-    delegated.headers.set('authorization', `Bearer ${prefix}${'x'.repeat(43)}`)
-    assert.equal((await mcpShares.PATCH(delegated)).status, 401, 'a cookie must not rescue delegated authorization')
-  }
-  assert.deepEqual(calls, [])
-  const native = request(path, 'PATCH', input)
-  native.headers.delete('cookie')
-  native.headers.set('authorization', `Bearer ${'n'.repeat(40)}`)
-  assert.equal((await mcpShares.PATCH(native)).status, 410)
-  assert.deepEqual(calls, [])
 })
 
 test('a key goes from the signed-in person to Composio and never back out, in a response or a log', async () => {

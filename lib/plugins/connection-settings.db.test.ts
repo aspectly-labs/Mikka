@@ -118,7 +118,7 @@ test('MCP settings persist real discovery, owner-only tools and environment scop
       await assert.rejects(connections.detail(member, installed.id, workspace), /mcpNotFound/)
       assert.equal((await connections.search(member, { workspaceId: workspace })).count, 0)
       assert.equal((await connections.search(owner, { workspaceId: workspace, query: 'write_docs' })).count, 1)
-      assert.equal((await connections.search(owner, { workspaceId: workspace })).canShare, false)
+      assert.equal('canShare' in await connections.search(owner, { workspaceId: workspace }), false)
       await assert.rejects(connections.detail(outsider, installed.id, elsewhere), /mcpNotFound/)
       await assert.rejects(connections.search(outsider, { workspaceId: workspace }), /workspaceAccessDenied/)
       await assert.rejects(connections.check(member, installed.id), /mcpNotFound/)
