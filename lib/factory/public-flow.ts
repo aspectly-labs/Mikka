@@ -1,22 +1,26 @@
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PoolClient } from 'pg';
 import type { ReviewVerdict } from '@mikka/protocol/run';
+import { bots, threads } from '../db/schema';
 import type { FactoryTaskRecord } from './store';
 import { factoryOutcome, type FactoryOutcome } from './contract';
 import { deriveUserWorkStatus, USER_WORK_STATUSES, userWorkStatusSchema, type UserWorkStatus, type UserWorkStatusRun } from '@/lib/user-work-status';
 import { reviewCheckCounts, type ReviewCheckCounts } from '@/lib/github/review-checks';
 
+const dialect = new PgDialect();
 // These fragments operate on the same latest, reader- and tenant-bound Factory
 // row (t) and its exact candidate in the batch Task and Inbox readers.
-export const factorySourceAllowed = `((t."issueId" IS NOT NULL AND EXISTS(SELECT 1 FROM coordinator_events e WHERE e.id=t."sourceEventId" AND e."userId"=t."userId"
+export const factorySourceAllowed = dialect.sqlToQuery(sql`((t."issueId" IS NOT NULL AND EXISTS(SELECT 1 FROM coordinator_events e WHERE e.id=t."sourceEventId" AND e."userId"=t."userId"
               AND e.kind='user_message' AND e."botId" IS NOT DISTINCT FROM t."botId"
               AND (e."issueId" IS NULL OR e."issueId"=t."issueId")
-              AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM bots b WHERE b.id=t."botId"
+              AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
                 AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId"))))
-            OR (t."issueId" IS NULL AND t."threadId" IS NOT NULL AND EXISTS(SELECT 1 FROM threads th WHERE th.id=t."threadId"
+            OR (t."issueId" IS NULL AND t."threadId" IS NOT NULL AND EXISTS(SELECT 1 FROM ${threads} th WHERE th.id=t."threadId"
               AND th.owner_id=t."userId" AND th.workspace_id=t."workspaceId"
               AND th.archived_at IS NULL AND th.bot_id IS NOT DISTINCT FROM t."botId"
-              AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM bots b WHERE b.id=t."botId"
-                AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL)))))`
+              AND (t."botId" IS NULL OR EXISTS(SELECT 1 FROM ${bots} b WHERE b.id=t."botId"
+                AND b."ownerId"=t."userId" AND b."workspaceId"=t."workspaceId" AND b."archivedAt" IS NULL)))))`).sql
 export const factoryMerged = `EXISTS(SELECT 1 FROM factory_merges m WHERE m."taskId"=t.id AND m."candidateId"=t."candidateId" AND m."userId"=t."userId" AND m.status='merged' AND candidate.kind='repository')`
 export const factoryAccepted = `EXISTS(SELECT 1 FROM factory_deliverable_acceptances a WHERE a."taskId"=t.id AND a."candidateId"=t."candidateId" AND a."userId"=t."userId" AND candidate.kind IN ('report','deliverable'))`
 export const FACTORY_HANDOFF_STAGES = ['approval', 'publish', 'monitor'] as const
@@ -63,9 +67,7 @@ function isHandoffStage(stage: FactoryTaskRecord['stage']): stage is typeof FACT
 
 function isThreadEntrypoint(route: unknown): boolean {
   if (!route || typeof route !== 'object' || Array.isArray(route)) return false;
-  const record = route as Record<string, unknown>;
-  if (record.entrypoint === 'thread') return true;
-  const exec = record.factoryExecution;
+  const exec = (route as Record<string, unknown>).factoryExecution;
   return Boolean(exec && typeof exec === 'object' && !Array.isArray(exec) && (exec as Record<string, unknown>).entrypoint === 'thread');
 }
 

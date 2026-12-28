@@ -1,10 +1,15 @@
 import 'server-only'
+import { sql } from 'drizzle-orm'
+import { PgDialect } from 'drizzle-orm/pg-core'
 import type { Pool, PoolClient } from 'pg'
+import { agentRuns, coordinatorMessages, factoryTasks, issues } from '@/lib/db/schema'
 import { ownerListChanged } from '@/lib/live/lists'
 import { botChatChanged } from '@/lib/live/chats'
 import { applyCliFold, applyExternalFold, foldCliRunPolicy, foldExternalWritePermissions } from '@/lib/operations/workspace-policy-fold'
 import { readEnv } from '@/lib/env/server'
 import { projectOwnerBotRow } from '@/lib/bot-projection'
+
+const dialect = new PgDialect()
 
 /**
  * The person's Coordinator is an ordinary bot (glossary), one per person per
@@ -51,21 +56,22 @@ async function personalCoordinatorForBackfill(ownerId: string): Promise<Coordina
   const workspaceId = await activePersonalWorkspaceId(ownerId)
   if (!workspaceId) return ensureFor(ownerId, await createPersonalWorkspace(ownerId))
   const { pool } = await import('@/lib/db')
-  const found = (await pool.query<{ botId: string; legacyWork: boolean }>(`SELECT c."botId",
-      (EXISTS (SELECT 1 FROM coordinator_messages WHERE "userId"=$1 AND "botId" IS NULL)
-        OR EXISTS (SELECT 1 FROM coordinator_sessions WHERE "userId"=$1 AND "botId" IS NULL)
-        OR EXISTS (SELECT 1 FROM agent_runs WHERE "userId"=$1 AND "botId" IS NULL)
-        OR EXISTS (SELECT 1 FROM coordinator_events WHERE "userId"=$1 AND "botId" IS NULL)
-        OR EXISTS (SELECT 1 FROM factory_tasks WHERE "userId"=$1 AND "botId" IS NULL)
-        OR EXISTS (SELECT 1 FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=c."workspaceId" AND "botKey"='coordinator')
-        OR EXISTS (SELECT 1 FROM chat_preferences WHERE "userId"=$1 AND "chatKey"='coordinator')
-        OR EXISTS (SELECT 1 FROM user_schedules WHERE owner_id=$1 AND bot_id IS NULL)
-        OR EXISTS (SELECT 1 FROM suggestions WHERE "userId"=$1 AND "botId" IS NULL)
-        OR EXISTS (SELECT 1 FROM pending_actions WHERE "userId"=$1 AND "botId" IS NULL)
-        OR EXISTS (SELECT 1 FROM agent_kit_heads old_head WHERE old_head.owner_id=$1 AND old_head.bot_key='coordinator'
+  const legacyQuery = dialect.sqlToQuery(sql`SELECT c."botId",
+      (EXISTS (SELECT 1 FROM ${coordinatorMessages} WHERE "userId"=${ownerId} AND "botId" IS NULL)
+        OR EXISTS (SELECT 1 FROM coordinator_sessions WHERE "userId"=${ownerId} AND "botId" IS NULL)
+        OR EXISTS (SELECT 1 FROM ${agentRuns} WHERE "userId"=${ownerId} AND "botId" IS NULL)
+        OR EXISTS (SELECT 1 FROM coordinator_events WHERE "userId"=${ownerId} AND "botId" IS NULL)
+        OR EXISTS (SELECT 1 FROM ${factoryTasks} WHERE "userId"=${ownerId} AND "botId" IS NULL AND "issueId" IS NOT NULL AND "sourceEventId" IS NOT NULL)
+        OR EXISTS (SELECT 1 FROM bot_model_choices WHERE "ownerId"=${ownerId} AND "workspaceId"=c."workspaceId" AND "botKey"='coordinator')
+        OR EXISTS (SELECT 1 FROM chat_preferences WHERE "userId"=${ownerId} AND "chatKey"='coordinator')
+        OR EXISTS (SELECT 1 FROM user_schedules WHERE owner_id=${ownerId} AND bot_id IS NULL)
+        OR EXISTS (SELECT 1 FROM suggestions WHERE "userId"=${ownerId} AND "botId" IS NULL)
+        OR EXISTS (SELECT 1 FROM pending_actions WHERE "userId"=${ownerId} AND "botId" IS NULL)
+        OR EXISTS (SELECT 1 FROM agent_kit_heads old_head WHERE old_head.owner_id=${ownerId} AND old_head.bot_key='coordinator'
           AND NOT EXISTS (SELECT 1 FROM agent_kit_heads current_head
-            WHERE current_head.owner_id=$1 AND current_head.bot_key=c."botId"::text))) AS "legacyWork"
-    FROM coordinator_bots c WHERE c."ownerId"=$1 AND c."workspaceId"=$2`, [ownerId, workspaceId])).rows[0]
+            WHERE current_head.owner_id=${ownerId} AND current_head.bot_key=c."botId"::text))) AS "legacyWork"
+    FROM coordinator_bots c WHERE c."ownerId"=${ownerId} AND c."workspaceId"=${workspaceId}`)
+  const found = (await pool.query<{ botId: string; legacyWork: boolean }>(legacyQuery.sql, legacyQuery.params)).rows[0]
   // A retired marker is a tombstone, not permission to move a private chat to the next Bot.
   if (found) return found.botId && found.legacyWork !== false ? { botId: found.botId, workspaceId } : null
   const candidate = await ensureFor(ownerId, workspaceId)
@@ -242,18 +248,18 @@ async function moveChat(client: PoolClient, ownerId: string, botId: string) {
  * reads the newly committed family and updates all three tables in one snapshot.
  */
 async function moveExecutionRows(client: PoolClient, ownerId: string, botId: string, workspaceId: string): Promise<number> {
-  const issues = (await client.query<{ id: string }>(`SELECT i.id FROM issues i WHERE EXISTS (
+  const issueIds = (await client.query<{ id: string }>(`SELECT i.id FROM issues i WHERE EXISTS (
     SELECT 1 FROM agent_runs r WHERE r."userId"=$1 AND r."botId" IS NULL AND r."issueId"=i.id
   ) ORDER BY i.id FOR SHARE OF i NOWAIT`, [ownerId])).rows.map(row => row.id)
-  const tasks = (await client.query<{ id: string }>('SELECT id FROM factory_tasks WHERE "userId"=$1 AND "botId" IS NULL ORDER BY id FOR UPDATE NOWAIT', [ownerId])).rows.map(row => row.id)
+  const tasks = (await client.query<{ id: string }>('SELECT id FROM factory_tasks WHERE "userId"=$1 AND "botId" IS NULL AND "issueId" IS NOT NULL AND "sourceEventId" IS NOT NULL ORDER BY id FOR UPDATE NOWAIT', [ownerId])).rows.map(row => row.id)
   const events = (await client.query<{ id: string }>('SELECT id FROM coordinator_events WHERE "userId"=$1 AND "botId" IS NULL ORDER BY id FOR UPDATE NOWAIT', [ownerId])).rows.map(row => row.id)
   const runs = (await client.query<{ id: string }>('SELECT id FROM agent_runs WHERE "userId"=$1 AND "botId" IS NULL ORDER BY id FOR UPDATE NOWAIT', [ownerId])).rows.map(row => row.id)
   // Every write below is restricted to these captured ids; late rows are excluded too.
   if (!tasks.length && !events.length && !runs.length) return 0
-  const moved = await client.query(`WITH RECURSIVE
-    own_tasks AS MATERIALIZED (SELECT id,"sourceEventId","workspaceId" FROM factory_tasks WHERE "userId"=$1 AND "botId" IS NULL),
-    own_runs AS MATERIALIZED (SELECT id,"botId","agentDefinition","issueId","workspaceId",kind FROM agent_runs WHERE "userId"=$1),
-    own_events AS MATERIALIZED (SELECT id,"botId","runId","issueId",payload FROM coordinator_events WHERE "userId"=$1),
+  const moveQuery = dialect.sqlToQuery(sql`WITH RECURSIVE
+    own_tasks AS MATERIALIZED (SELECT id,"sourceEventId","workspaceId" FROM ${factoryTasks} WHERE "userId"=${ownerId} AND "botId" IS NULL AND "issueId" IS NOT NULL AND "sourceEventId" IS NOT NULL),
+    own_runs AS MATERIALIZED (SELECT id,"botId","agentDefinition","issueId","workspaceId",kind FROM ${agentRuns} WHERE "userId"=${ownerId}),
+    own_events AS MATERIALIZED (SELECT id,"botId","runId","issueId",payload FROM coordinator_events WHERE "userId"=${ownerId}),
     task_sources AS (
       SELECT id AS "taskId","sourceEventId"::text AS "eventId" FROM own_tasks
       UNION ALL
@@ -279,34 +285,36 @@ async function moveExecutionRows(client: PoolClient, ownerId: string, botId: str
     seeds(kind,id) AS (
       SELECT 'run',r.id::text FROM own_runs r WHERE r."agentDefinition" ? 'executionIdentity'
         OR r.kind='group_chat'
-        OR r."workspaceId" IS DISTINCT FROM $7::uuid
-        OR (r."issueId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issues i WHERE i.id=r."issueId" AND i."workspaceId"=$7))
-        OR EXISTS (SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."botId"<>$2)
-        OR EXISTS (SELECT 1 FROM issues i WHERE i.id=r."issueId" AND i.scope='personal' AND i."userId"<>$1)
-        OR (r."botId" IS NULL AND (NOT r.id=ANY($5::uuid[]) OR (r."issueId" IS NOT NULL AND NOT r."issueId"=ANY($6::uuid[]))))
+        OR r."workspaceId" IS DISTINCT FROM ${workspaceId}::uuid
+        OR (r."issueId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${issues} i WHERE i.id=r."issueId" AND i."workspaceId"=${workspaceId}))
+        OR EXISTS (SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."botId"<>${botId})
+        OR EXISTS (SELECT 1 FROM ${issues} i WHERE i.id=r."issueId" AND i.scope='personal' AND i."userId"<>${ownerId})
+        OR (r."botId" IS NULL AND (NOT r.id=ANY(${sql.param(runs)}::uuid[]) OR (r."issueId" IS NOT NULL AND NOT r."issueId"=ANY(${sql.param(issueIds)}::uuid[]))))
       UNION ALL
-      SELECT 'event',e.id::text FROM own_events e WHERE (e."botId" IS NULL AND NOT e.id=ANY($4::uuid[]))
-        OR (e."issueId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM issues i WHERE i.id=e."issueId" AND i."workspaceId"=$7))
-        OR (e."runId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.id=e."runId" AND r."workspaceId"=$7))
-        OR EXISTS (SELECT 1 FROM factory_tasks t WHERE t."sourceEventId"=e.id AND t."workspaceId" IS DISTINCT FROM $7::uuid)
+      SELECT 'event',e.id::text FROM own_events e WHERE (e."botId" IS NULL AND NOT e.id=ANY(${sql.param(events)}::uuid[]))
+        OR (e."issueId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${issues} i WHERE i.id=e."issueId" AND i."workspaceId"=${workspaceId}))
+        OR (e."runId" IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${agentRuns} r WHERE r.id=e."runId" AND r."workspaceId"=${workspaceId}))
+        OR EXISTS (SELECT 1 FROM ${factoryTasks} t WHERE t."sourceEventId"=e.id AND t."workspaceId" IS DISTINCT FROM ${workspaceId}::uuid)
       UNION ALL
-      SELECT 'task',id::text FROM own_tasks WHERE "workspaceId" IS DISTINCT FROM $7::uuid
-        OR NOT (id=ANY($3::uuid[]) AND "sourceEventId"=ANY($4::uuid[]))
+      SELECT 'task',id::text FROM own_tasks WHERE "workspaceId" IS DISTINCT FROM ${workspaceId}::uuid
+        OR "sourceEventId" IS NULL
+        OR NOT (id=ANY(${sql.param(tasks)}::uuid[]) AND "sourceEventId"=ANY(${sql.param(events)}::uuid[]))
     ), retained(kind,id) AS (
       SELECT kind,id FROM seeds
       UNION
       SELECT e.other_kind,e.other_id FROM retained r JOIN edges e ON e.kind=r.kind AND e.id=r.id
     ), moved_events AS (
-      UPDATE coordinator_events e SET "botId"=$2 WHERE e."userId"=$1 AND e."botId" IS NULL AND e.id=ANY($4::uuid[])
+      UPDATE coordinator_events e SET "botId"=${botId} WHERE e."userId"=${ownerId} AND e."botId" IS NULL AND e.id=ANY(${sql.param(events)}::uuid[])
         AND NOT EXISTS (SELECT 1 FROM retained p WHERE p.kind='event' AND p.id=e.id::text) RETURNING e.id
     ), moved_tasks AS (
-      UPDATE factory_tasks t SET "botId"=$2 WHERE t."userId"=$1 AND t."botId" IS NULL AND t.id=ANY($3::uuid[])
+      UPDATE ${factoryTasks} t SET "botId"=${botId} WHERE t."userId"=${ownerId} AND t."botId" IS NULL AND t.id=ANY(${sql.param(tasks)}::uuid[])
         AND NOT EXISTS (SELECT 1 FROM retained p WHERE p.kind='task' AND p.id=t.id::text) RETURNING t.id
     )
-    UPDATE agent_runs r SET "botId"=$2 WHERE r."userId"=$1 AND r."botId" IS NULL AND r.id=ANY($5::uuid[])
+    UPDATE ${agentRuns} r SET "botId"=${botId} WHERE r."userId"=${ownerId} AND r."botId" IS NULL AND r.id=ANY(${sql.param(runs)}::uuid[])
       AND r.kind <> 'group_chat'
       AND NOT EXISTS (SELECT 1 FROM retained p WHERE p.kind='run' AND p.id=r.id::text)
-      AND NOT EXISTS (SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."botId"<>$2)`, [ownerId, botId, tasks, events, runs, issues, workspaceId])
+      AND NOT EXISTS (SELECT 1 FROM computer_run_bindings b WHERE b."runId"=r.id AND b."botId"<>${botId})`)
+  const moved = await client.query(moveQuery.sql, moveQuery.params)
   return moved.rowCount ?? 0
 }
 

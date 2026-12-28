@@ -24,7 +24,7 @@ test('real PG: committed invalidations, savepoint rollback, and canonical owner/
   try {
     await pool.query(`CREATE TABLE issues (id uuid PRIMARY KEY,"userId" text,"workspaceId" uuid,"ownershipState" text NOT NULL,scope text NOT NULL);
       CREATE TABLE threads (id uuid PRIMARY KEY,owner_id text,workspace_id uuid,bot_id uuid,archived_at timestamptz);
-      CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid);
+      CREATE TABLE bots (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" uuid,"archivedAt" timestamptz);
       CREATE TABLE factory_tasks (id uuid PRIMARY KEY,"userId" text,"issueId" uuid,"threadId" uuid,"botId" uuid,"workspaceId" uuid,status text);
       CREATE TABLE mikka_workspaces (id uuid PRIMARY KEY,"userId" text,kind text, "requireTwoFactor" boolean, "twoFactorRequiredAt" timestamptz);
       CREATE TABLE mikka_workspace_members ("workspaceId" uuid,"userId" text,status text);
@@ -35,7 +35,7 @@ test('real PG: committed invalidations, savepoint rollback, and canonical owner/
     async function fixture(owner: string, workspaceId: string | null, scope = 'workspace', withBot = true) {
       const id = randomUUID(), issueId = randomUUID(), botId = workspaceId && withBot ? randomUUID() : null
       await pool.query('INSERT INTO issues VALUES ($1,$2,$3,$4,$5)', [issueId, owner, workspaceId, workspaceId ? 'bound' : 'pending', scope])
-      if (botId) await pool.query('INSERT INTO bots VALUES ($1,$2,$3)', [botId, owner, workspaceId])
+      if (botId) await pool.query('INSERT INTO bots VALUES ($1,$2,$3,NULL)', [botId, owner, workspaceId])
       await pool.query(`INSERT INTO factory_tasks VALUES ($1,$2,$3,NULL,$4,$5,'pending')`, [id, owner, issueId, botId, workspaceId])
       return { id, issueId, botId }
     }
@@ -64,6 +64,10 @@ test('real PG: committed invalidations, savepoint rollback, and canonical owner/
       assert.deepEqual(await factoryLiveTargets(pool, pool, threadTaskId, 'owner'), [
         { scope: { ownerId: 'owner', workspaceId: a }, events: [{ kind: 'factory_task', id: threadTaskId }] },
       ])
+      await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [one.botId])
+      assert.deepEqual(await factoryLiveTargets(pool, pool, threadTaskId, 'owner'), [])
+      await pool.query('UPDATE bots SET "archivedAt"=NULL WHERE id=$1', [one.botId])
+      assert.equal((await factoryLiveTargets(pool, pool, threadTaskId, 'owner')).length, 1)
       await pool.query('UPDATE threads SET archived_at=now() WHERE id=$1', [threadId])
       assert.deepEqual(await factoryLiveTargets(pool, pool, threadTaskId, 'owner'), [])
     })

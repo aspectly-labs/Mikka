@@ -17,7 +17,7 @@ import type { FactoryTask, FactoryTaskRecord } from './store';
 /** Same task transaction and existing comment document; no worker, timer or new chat speaker. */
 export async function syncFactoryPresentation(tx: PoolClient, task: FactoryTaskRecord) {
   if (!task.issueId || !task.sourceEventId) return;
-  const issueTask: FactoryTask = { ...task, issueId: task.issueId, sourceEventId: task.sourceEventId };
+  const issueTask = task as FactoryTask;
   const specArtifact = await syncFactorySpecArtifact(tx,issueTask);
   if (factoryFlowVersion(issueTask) !== 2) return;
   await syncFactoryAcceptanceArtifact(tx,issueTask);

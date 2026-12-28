@@ -1,11 +1,18 @@
 import { randomUUID } from 'node:crypto';
+import { sql } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import type { PoolClient } from 'pg';
+import { z } from 'zod';
+import { agentRuns, bots, threads } from '../db/schema';
 import { FactoryError } from './contract';
 import { factoryChanged } from '../live/factory';
-import type { ThreadFactoryTask } from './store';
+import type { FactoryTask, FactoryTaskRecord, ThreadFactoryTask } from './store';
+
+const dialect = new PgDialect();
+const CONTINUATION_STAGES = new Set(['spec', 'execute', 'review', 'verify']);
 
 /** Validates owner, Bot match, active workspace membership, and unarchived thread/Bot rows for thread-only flow reads. */
-export async function readOwnedThreadFlowTask(
+async function readOwnedThreadFlowTask(
   tx: PoolClient,
   userId: string,
   botId: string | null,
@@ -19,18 +26,35 @@ export async function readOwnedThreadFlowTask(
   if (!workspaces.some(workspace => workspace.id === task.workspaceId)) {
     throw new FactoryError('factoryNotFound');
   }
-  const { rows } = await tx.query(
-    `SELECT 1 FROM threads th
-     WHERE th.id = $1 AND th.owner_id = $2 AND th.workspace_id = $3
-       AND th.archived_at IS NULL AND th.bot_id IS NOT DISTINCT FROM $4::uuid
-       AND ($4::uuid IS NULL OR EXISTS (
-         SELECT 1 FROM bots b
-         WHERE b.id = $4 AND b."ownerId" = $2 AND b."workspaceId" = $3 AND b."archivedAt" IS NULL
-       ))`,
-    [task.threadId, userId, task.workspaceId, task.botId],
-  );
+  const query = dialect.sqlToQuery(sql`SELECT 1 FROM ${threads} th
+     WHERE th.id = ${task.threadId} AND th.owner_id = ${userId} AND th.workspace_id = ${task.workspaceId}
+       AND th.archived_at IS NULL AND th.bot_id IS NOT DISTINCT FROM ${task.botId}::uuid
+       AND (${task.botId}::uuid IS NULL OR EXISTS (
+         SELECT 1 FROM ${bots} b
+         WHERE b.id = ${task.botId} AND b."ownerId" = ${userId} AND b."workspaceId" = ${task.workspaceId} AND b."archivedAt" IS NULL
+       ))`);
+  const { rows } = await tx.query(query.sql, query.params);
   if (rows.length !== 1) throw new FactoryError('factoryNotFound');
   return task;
+}
+
+/** Single-query read-only flow loader: delegates issue-bound rows with prefetched data, validates thread-only rows fail-closed. */
+export async function readFlowTaskRecord(
+  tx: PoolClient,
+  userId: string,
+  botId: string | null,
+  taskId: string,
+  authorizeIssueTask: (task: FactoryTaskRecord) => Promise<FactoryTask>,
+): Promise<FactoryTaskRecord> {
+  if (!z.uuid().safeParse(taskId).success) throw new FactoryError('factoryInvalid');
+  const { rows: [task] } = await tx.query<FactoryTaskRecord>(
+    'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2',
+    [taskId, userId],
+  );
+  if (!task) throw new FactoryError('factoryNotFound');
+  if (task.issueId !== null) return authorizeIssueTask(task);
+  if (!task.threadId) throw new FactoryError('factoryNotFound');
+  return readOwnedThreadFlowTask(tx, userId, botId, { ...task, threadId: task.threadId });
 }
 
 type BoundThreadTask = ThreadFactoryTask & { sourceAttemptId: string };
@@ -42,21 +66,23 @@ export async function adoptThreadProviderContinuation(
   sourceRunId: string,
   retryRunId: string,
 ): Promise<void> {
+  if (!CONTINUATION_STAGES.has(bound.stage)) {
+    throw new FactoryError('factoryTransition');
+  }
   if (bound.status !== 'running' || bound.attemptId !== bound.sourceAttemptId) {
     throw new FactoryError('factoryStale');
   }
-  const { rows: runs } = await tx.query<{
-    id: string; workspaceId: string | null; issueId: string | null; threadId: string | null;
-    retryOf: string | null; sessionId: string | null; status: string; stopReason: string | null;
-    error: string | null; stopRequestedAt: Date | null;
-  }>(
-    `SELECT id, "workspaceId", "issueId", thread_id AS "threadId", "retryOf", "sessionId",
+  const runsQuery = dialect.sqlToQuery(sql`SELECT id, "workspaceId", "botId", "issueId", thread_id AS "threadId", "retryOf", "sessionId",
             status, "stopReason", error, "stopRequestedAt"
-     FROM agent_runs
-     WHERE id = ANY($1::uuid[]) AND "userId" = $2
-     FOR UPDATE`,
-    [[sourceRunId, retryRunId], bound.userId],
-  );
+     FROM ${agentRuns}
+     WHERE id = ANY(${sql.param([sourceRunId, retryRunId])}::uuid[]) AND "userId" = ${bound.userId}
+     ORDER BY id
+     FOR UPDATE`);
+  const { rows: runs } = await tx.query<{
+    id: string; workspaceId: string | null; botId: string | null; issueId: string | null;
+    threadId: string | null; retryOf: string | null; sessionId: string | null; status: string;
+    stopReason: string | null; error: string | null; stopRequestedAt: Date | null;
+  }>(runsQuery.sql, runsQuery.params);
   const prior = runs.find(row => row.id === sourceRunId);
   const retry = runs.find(row => row.id === retryRunId);
   if (
@@ -64,8 +90,10 @@ export async function adoptThreadProviderContinuation(
     prior.issueId !== null || retry.issueId !== null ||
     prior.threadId !== bound.threadId || retry.threadId !== bound.threadId ||
     !bound.workspaceId || prior.workspaceId !== bound.workspaceId || retry.workspaceId !== bound.workspaceId ||
+    prior.botId !== bound.botId || retry.botId !== bound.botId ||
+    prior.stopRequestedAt || retry.stopRequestedAt ||
     prior.stopReason !== 'provider_failure' || prior.status !== 'failed' ||
-    retry.retryOf !== prior.id || retry.stopRequestedAt
+    retry.retryOf !== prior.id || retry.status !== 'queued'
   ) {
     throw new FactoryError('factoryRunMismatch');
   }
@@ -87,10 +115,9 @@ export async function adoptThreadProviderContinuation(
      SELECT $1, $2, $3,
             coalesce(max(ordinal) FILTER (WHERE stage = $3), 0) + 1,
             coalesce(max(position), 0) + 1,
-            'running', $4, $5, $6, $7, $8::jsonb
+            'running', $4, $5, $6, $7, '{}'::jsonb
      FROM factory_attempts WHERE "taskId" = $2`,
-    [nextAttemptId, bound.id, bound.stage, nextCandidateId, retry.id, retry.sessionId, reason,
-      JSON.stringify(bound.sourceEventId ? { requestEpoch: bound.sourceEventId } : {})],
+    [nextAttemptId, bound.id, bound.stage, nextCandidateId, retry.id, retry.sessionId, reason],
   );
   await tx.query(
     `UPDATE factory_tasks

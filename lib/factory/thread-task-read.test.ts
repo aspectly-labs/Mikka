@@ -210,4 +210,11 @@ test('thread-only resolution queries by threadId with issueId IS NULL and fails 
       viewerId: 'owner', ownerId: 'owner', issueId: null, threadId, workspaceId: WORKSPACE_ID, issue: null,
     }), null)
   }
+
+  // Empty string issueId never issues a UUID-cast query against issueId.
+  const { database: emptyIssueDb, calls: emptyIssueCalls } = makeDb([])
+  assert.equal(await readThreadFactoryTaskId(emptyIssueDb, {
+    viewerId: 'owner', ownerId: 'owner', issueId: '', threadId: null, workspaceId: WORKSPACE_ID, issue: boundIssue,
+  }), null)
+  assert.equal(emptyIssueCalls.length, 0)
 })

@@ -41,9 +41,6 @@ BEGIN
     RAISE EXCEPTION 'taskWorkspaceMismatch' USING ERRCODE = '23514';
   END IF;
   tenant := COALESCE(issue_tenant, thread_tenant);
-  IF tenant IS NULL THEN
-    RAISE EXCEPTION 'taskWorkspaceUnresolved' USING ERRCODE = '23514';
-  END IF;
   IF NEW."workspaceId" IS NOT NULL AND NEW."workspaceId" <> tenant THEN
     RAISE EXCEPTION 'taskWorkspaceMismatch' USING ERRCODE = '23514';
   END IF;
