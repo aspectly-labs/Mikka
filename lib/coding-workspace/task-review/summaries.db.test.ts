@@ -590,7 +590,7 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       const { citationSources } = await import('../../coordinator/store')
       const { resolveMessageReferencesBatch } = await import('../../message-references')
       const { getThreadName } = await import('../../../app/actions/_internal/agents-workspace')
-      const { listThreads } = await import('../../../app/actions/task-runs')
+      const { pollThreads } = await import('../../../app/actions/task-runs')
       const { actAs } = await import('../../acting-user')
       const { enterprisePrincipal } = await import('../../enterprise/principal')
       const { auth } = await import('../../auth')
@@ -615,8 +615,8 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
         await apiContext.runRequestScope(scope, async () => {
           const name = await getThreadName(f.runId)
           assert.ok(name?.includes('Task summary fixture'))
-          const threads = await actAs(reader, () => listThreads())
-          assert.ok(threads.some(thread => thread.id === f.runId))
+          const { items } = await actAs(reader, pollThreads)
+          assert.ok(items?.some(thread => thread.id === f.runId))
         })
       } finally { await scope.after.finish() }
       assert.equal(summaryCalls.length, start, 'these existing caller contracts never expose or fetch review metadata')

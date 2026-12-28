@@ -261,11 +261,6 @@
     "kind": "integration",
     "env": {}
   },
-  "integration-7": {
-    "command": "pnpm test:live-lists",
-    "kind": "integration",
-    "env": {}
-  },
   "integration-8": {
     "command": "pnpm test:group-turns",
     "kind": "integration",

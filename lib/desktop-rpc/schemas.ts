@@ -184,7 +184,6 @@ export const desktopActionSchemas = {
   'coordinator.retryCoordinatorTurn': s.tuple(s.bot.optional()),
   'coordinator.sendSuggestion': s.oneId,
   'coordinator.getBotCommands': s.tuple(s.bot.optional()),
-  'desktop-notifications.chooseDesktopNotifications': s.tuple(s.candidatesSchema),
   'execution-settings.getBotModelMenu': s.tuple(s.bot, s.workspace),
   'execution-settings.refreshBotModelMenuAction': s.tuple(s.bot),
   'execution-settings.chooseBotModel': s.tuple(s.bot, s.text(1000).min(1)),
