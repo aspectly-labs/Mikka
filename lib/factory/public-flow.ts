@@ -56,10 +56,11 @@ function isHandoffStage(stage: FactoryTask['stage']): stage is typeof FACTORY_HA
   return FACTORY_HANDOFF_STAGES.some(value => value === stage)
 }
 
-export function publicFactoryStage(stage: FactoryTask['stage'], status: FactoryTask['status'], merged: boolean): FactoryPublicStage {
+export function publicFactoryStage(stage: FactoryTask['stage'], status: FactoryTask['status'], completed: boolean, outcome?: FactoryOutcome): FactoryPublicStage {
   if (status === 'cancelled' || status === 'revoked') return 'cancelled';
-  if (merged) return 'completed';
-  return stage === 'clarify' ? 'triage' : stage === 'execute' || stage === 'verify' ? 'implement' :
+  if (completed) return 'completed';
+  if (stage === 'clarify' || (stage === 'execute' && outcome === 'answer')) return 'triage';
+  return stage === 'execute' || stage === 'verify' ? 'implement' :
     isHandoffStage(stage) ? 'handoff' : stage;
 }
 const iso = (value: Date | string) => new Date(value).toISOString();
@@ -95,9 +96,9 @@ export function publicFactoryState(
   task: Pick<FactoryTask, 'stage' | 'status'> & { route?: unknown },
   evidence: FlowStateEvidence = {},
 ): Pick<FactoryFlowView, 'stage' | 'needsYou' | 'completion' | 'workStatus'> {
-  const outcome = evidence.outcome ?? (task.route !== undefined ? factoryOutcome(task) : undefined);
+  const outcome = evidence.outcome ?? factoryOutcome(task);
   const answered = task.status === 'passed' && (evidence.answered === true || (outcome === 'answer' && task.stage === 'execute'));
-  const stage = publicFactoryStage(task.stage, task.status, evidence.merged === true || evidence.accepted === true || answered);
+  const stage = publicFactoryStage(task.stage, task.status, evidence.merged === true || evidence.accepted === true || answered, outcome);
   let needsYou: FactoryNeedsYou | undefined;
   const since = iso(evidence.finishedAt ?? evidence.createdAt ?? new Date());
   if (stage !== 'cancelled' && stage !== 'completed') {
@@ -135,6 +136,8 @@ export async function readFactoryFlowStates(tx: Pick<PoolClient, 'query'>, tasks
 
 /** Caller has performed the canonical owner/Bot/source/issue check. No report, transcript or run prompt is read. */
 export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: FactoryTask): Promise<FactoryFlowView> {
+  const outcome = factoryOutcome(task);
+  const answerEpoch = outcome === 'answer' ? task.sourceEventId : null;
   const { rows: [row] } = await tx.query(`SELECT current."createdAt",current."finishedAt",
     q."updatedAt" AS "questionSince", report."artifactId",report."candidateId" AS "reportCandidateId",report."runId" AS "reportRunId",report.counts,report.media,report_version.version AS "latestVersion",
     review."candidateId" AS "reviewCandidateId",review.output->'completion'->>'reviewVerdict' AS verdict,
@@ -149,18 +152,19 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     LEFT JOIN factory_acceptance_artifacts report ON report."taskId"=$1 AND report."candidateId"=$3
     LEFT JOIN artifacts a ON a.id=report."artifactId" AND a."userId"=$2
     LEFT JOIN artifact_versions report_version ON report_version."artifactId"=a.id AND report_version.version=a."latestVersion" AND report_version.sha256=report.sha256
-    LEFT JOIN LATERAL (SELECT "candidateId",output FROM factory_attempts WHERE "taskId"=$1 AND stage='review' AND "runId" IS NOT NULL AND status IN ('passed','failed','blocked','waiting') ORDER BY position DESC LIMIT 1) review ON true
+    LEFT JOIN LATERAL (SELECT "candidateId",output FROM factory_attempts WHERE "taskId"=$1 AND stage='review' AND "runId" IS NOT NULL AND status IN ('passed','failed','blocked','waiting') ORDER BY position DESC LIMIT 1) review ON $6::text IS NULL
     LEFT JOIN factory_candidates candidate ON candidate.id=$3 AND candidate."taskId"=$1
     LEFT JOIN run_publications publication ON publication."runId"=candidate."runId" AND publication."userId"=$2
     LEFT JOIN issues i ON i.id=$5 AND i."userId"=$2
-    WHERE current.id=$4 AND current."taskId"=$1 LIMIT 1`, [task.id,task.userId,task.candidateId,task.attemptId,task.issueId]);
+    WHERE current.id=$4 AND current."taskId"=$1 LIMIT 1`, [task.id,task.userId,task.candidateId,task.attemptId,task.issueId,answerEpoch]);
   const state = publicFactoryState(task, row);
   const { stage } = state;
   const { rows: history } = await tx.query<{ stage: FactoryTask['stage'] }>(`SELECT stage,min(position) AS position FROM factory_attempts
-    WHERE "taskId"=$1 AND ("runId" IS NOT NULL OR id=$2 OR stage IN ('approval','publish','monitor')
+    WHERE "taskId"=$1 AND ($3::text IS NULL OR output->>'requestEpoch'=$3)
+      AND ("runId" IS NOT NULL OR id=$2 OR stage IN ('approval','publish','monitor')
       OR (stage='clarify' AND (status='waiting' OR output ? 'resolution' OR output ? 'unresolved')))
-    GROUP BY stage ORDER BY min(position) LIMIT 8`,[task.id,task.attemptId]);
-  const stages = [...new Set(history.map(a => publicFactoryStage(a.stage, 'pending', false)))];
+    GROUP BY stage ORDER BY min(position) LIMIT 8`,[task.id,task.attemptId,answerEpoch]);
+  const stages = [...new Set(history.map(a => publicFactoryStage(a.stage, 'pending', false, outcome)))];
   if (!stages.includes(stage)) stages.push(stage);
   const verdict = ['passed','changes_requested','needs_judgment'].includes(row?.verdict) ? row.verdict as ReviewVerdict : null;
   const summary = publicReviewSummary(row?.reviewPublication, row?.publicationBranch);

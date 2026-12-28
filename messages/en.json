@@ -971,7 +971,7 @@
       "review": "Review",
       "cancelled": "Cancelled",
       "spec": "Specification",
-      "completed": "Merged",
+      "completed": "Completed",
       "implement": "Implementation",
       "triage": "Triage",
       "handoff": "Ready for you"
@@ -2390,6 +2390,7 @@
       "revoked": "Revoked",
       "invalidated": "Invalidated",
       "accepted": "Accepted",
+      "answered": "Answered",
       "merging": "Merging",
       "live": "Live",
       "publishing": "Publishing",
