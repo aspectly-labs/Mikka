@@ -1,7 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { inArray, sql } from 'drizzle-orm'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { normalizeRepository } from '@mikka/protocol/repository'
+import { agentRuns } from '../../lib/db/schema'
 import type { ApiKeyHarness, ApiKeyPreset } from '../../lib/model-api-key-providers'
 import { cleanAllowedModels } from './allowed-model'
 import { recordPushGrant } from './github-app-stub'
@@ -61,14 +64,15 @@ export async function localRunFixture(pool: Pool, users: string[], repoPrefix: s
 async function cleanDispatchRuns(pool: Pool, users: string[]) {
   await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
   await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
-  await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
   await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
   await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
 }
 
 export async function cleanLocalRunFixture(pool: Pool, users: string[]) {
-  // API-key claims have no run FK. Native subscription claims cascade with the run.
-  await pool.query('DELETE FROM model_api_key_runs m USING agent_runs r WHERE r.id=m."runId" AND r."userId" = ANY($1)', [users])
+  // Only API-key claims lack a run FK. Deleting agents cascades to runs and native claims.
+  const db = drizzle(pool)
+  const fixtureRuns = db.select({ id: agentRuns.id }).from(agentRuns).where(inArray(agentRuns.userId, users))
+  await db.execute(sql`DELETE FROM model_api_key_runs WHERE "runId" IN ${fixtureRuns}`)
   await cleanDispatchRuns(pool, users)
   await pool.query('DELETE FROM bot_model_choices WHERE "ownerId" = ANY($1)', [users])
   await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
