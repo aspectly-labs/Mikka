@@ -116,6 +116,15 @@ test('an app page needs a signed-in person, not a connected account', async () =
   assert.equal((await response.json() as { tools: { read: unknown[] } }).tools.read.length, 1)
 })
 
+test('the generated router has no personal workspace-share writer', async () => {
+  const { createApiHandler } = await import('../../apps/api/src/application')
+  const { routes } = await import('../../apps/api/generated/routes')
+  const old = '/api/integrations/mcp/shares'
+  assert.ok(!routes.some(route => String(route.template) === old))
+  const response = await createApiHandler(routes).fetch(new Request('http://localhost/mikka' + old, { method: 'PATCH', body: '{}' }))
+  assert.equal(response.status, 405) // The remaining dynamic /[id] route is GET-only.
+})
+
 test('workspace reads reject invalid workspace IDs and keep the scoped viewer', async () => {
   const workspaceId = randomUUID()
   owner = 'owner'; calls.length = 0
