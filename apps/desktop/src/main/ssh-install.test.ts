@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LOCAL_TARGET } from '@mikka/protocol/bridge'
+import { localSetupController } from './local-setup'
 import { LocalInstaller, loginShell, runProcess } from './ssh-install'
 
 test('local failures identify the exact step and stop setup', async t => {
@@ -95,9 +96,11 @@ test('cancel kills the in-flight process, preserves the step, and retry complete
     if (args.at(-1) === 'mikka daemon status') return '{"server":"online","deviceId":"this-mac"}'
     return ''
   })
-  await installer.start('owner', 'install')
+  const setup = localSetupController(installer, async () => ({ ownerId: 'owner' }))
+  await setup('install')
   await installing
   const id = installer.state()!.id
+  assert.equal((await setup('repair'))?.id, id)
   await assert.rejects(installer.start('owner', 'repair'), /already active/)
   await assert.rejects(installer.cancel('foreign-id'), /No active installation/)
   const cancelled = await installer.cancel(id)
@@ -109,9 +112,8 @@ test('cancel kills the in-flight process, preserves the step, and retry complete
   assert.equal(mintCount, 0)
   assert.equal(serviceStarted, false)
   block = false
-  await installer.start('owner', 'install')
+  assert.notEqual((await setup('install'))?.id, id)
   await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
-  assert.notEqual(installer.state()?.id, id)
   assert.equal(mintCount, 1)
   assert.equal(serviceStarted, true)
 })
@@ -215,12 +217,13 @@ test('a failed automatic install keeps the reason and retry installs again', asy
   const { installer } = localInstaller('prod', script => {
     if (script.startsWith('npm install --global --cache ') && attempt++ === 0) throw new Error('npm ERR! code EACCES')
   })
-  await installer.start('owner', 'install')
+  const setup = localSetupController(installer, async () => ({ ownerId: 'owner' }))
+  await setup('install')
   await t.waitFor(() => assert.equal(installer.state()?.status, 'failed'))
   const failed = installer.state()!
   assert.equal(failed.step, 'install')
   assert.equal(failed.error?.cause, 'npm_permission')
   assert.match(failed.reason ?? '', /^Cannot write the Mikka install directory/)
-  await installer.start('owner', 'install')
+  assert.notEqual((await setup('install'))?.id, failed.id)
   await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
 })

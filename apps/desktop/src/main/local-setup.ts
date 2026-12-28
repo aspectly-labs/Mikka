@@ -26,8 +26,8 @@ export function localSetupController(installer: LocalInstaller, account: () => P
   return (action: 'install' | 'repair') => {
     const result = pending.then(async () => {
       const { ownerId } = await account()
-      if (autoOwner === ownerId) return installer.state()
       const active = installer.state()
+      if (autoOwner === ownerId && active?.status !== 'failed') return active
       if (active?.status === 'running') await installer.cancel(active.id)
       const started = await installer.start(ownerId, action)
       autoOwner = ownerId
