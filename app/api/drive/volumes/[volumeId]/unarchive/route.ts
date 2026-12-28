@@ -8,7 +8,7 @@ export const POST = defineRoute<'session', 'none', { volumeId: string }>(
     route: '/api/drive/volumes/[volumeId]/unarchive',
     auth: 'session',
     origin: 'native-mobile-allowed',
-    workspace: 'none', write: true, freshSession: true,
+    workspace: 'none', freshSession: true,
   },
   async ({ request, params, session }) => driveResponse(request, 'unarchive', params, session),
 )

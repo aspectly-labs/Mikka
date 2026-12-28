@@ -1,5 +1,5 @@
 import 'server-only'
-import { auth, type ApiSession } from '@/lib/api-auth'
+import { getApiSession, type ApiSession } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
 import { taskReaderScope } from '@/lib/task-workspace'
 import { AgentProfileStore } from './agent-profile-store'
@@ -18,7 +18,7 @@ export async function agentProfileHandler(
   profileId?: string,
   authenticatedSession?: ApiSession,
 ): Promise<Response> {
-  const session = authenticatedSession ?? await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } })
+  const session = authenticatedSession ?? await getApiSession({ headers: request.headers, query: { disableCookieCache: true } })
   return factoryHumanMembershipResponse(session?.user, async () => {
     const handle = createAgentProfileHandler({
       authenticate: async () => {

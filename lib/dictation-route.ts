@@ -1,5 +1,4 @@
 import { apiWorkspaceAllowed, type ApiSession } from '@/lib/api-auth'
-import { writeAllowed } from '@/lib/mobile-api'
 import { ChatFileError } from '@/lib/chat-attachments/extract'
 import { loadWorkspaceContext, WorkspaceError } from '@/lib/workspace-access'
 
@@ -10,7 +9,6 @@ export const dictationFailure = (error: string, status: number) => Response.json
 
 /** Shared handler for task dictation and chat thread dictation (#3333). */
 export async function handleDictationPost(request: Request, session: ApiSession, errorName: string) {
-  if (!writeAllowed(request)) return dictationFailure('originNotAllowed', 403)
   if (!request.headers.get('content-type')?.startsWith('audio/')) return dictationFailure('invalid', 400)
   const reader = request.body?.getReader()
   if (!reader) return dictationFailure('invalid', 400)

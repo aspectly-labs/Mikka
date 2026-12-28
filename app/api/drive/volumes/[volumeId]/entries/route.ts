@@ -8,7 +8,7 @@ export const PATCH = defineRoute<'session', 'none', { volumeId: string }>(
     route: '/api/drive/volumes/[volumeId]/entries',
     auth: 'session',
     origin: 'native-mobile-allowed',
-    workspace: 'none', write: true, freshSession: true,
+    workspace: 'none', freshSession: true,
   },
   async ({ request, params, session }) => driveResponse(request, 'write', params, session),
 )

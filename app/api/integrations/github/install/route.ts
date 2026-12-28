@@ -2,8 +2,7 @@ import { githubAppInstallUrlFromSlug } from '@/lib/github/install-url'
 import { readGitHubAppConfig } from '@/lib/github/app-config'
 import { beginCloudGitHubInstallation } from '@/lib/github/cloud'
 import { CloudServiceError, cloudErrorStatus } from '@/lib/cloud-services/errors'
-import { hasPatAuthorizationHeader, isPatSession } from '@/lib/http-security'
-import { defineRoute, NO_STORE_PRIVATE_HEADERS, routeError } from '@/lib/primitives/define-route'
+import { defineRoute, NO_STORE_PRIVATE_HEADERS, routeError, routeJson } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 
 const INSTALL_HEADERS = {
@@ -39,18 +38,15 @@ function isTrustedGitHubInstallUrl(raw: string): boolean {
 export const GET = defineRoute(
   {
     route: '/api/integrations/github/install',
-    auth: 'session',
+    auth: 'human-session-only',
+    onAuthFailure: (reason, { requestId }) => reason === 'unauthenticated'
+      ? routeJson({ error: 'authRequired' }, 401)
+      : routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), { requestId, headers: INSTALL_HEADERS }),
     origin: 'any',
     workspace: 'none',
     freshSession: true,
   },
   async ({ request, session, requestId }) => {
-    if (hasPatAuthorizationHeader(request) || isPatSession(session)) {
-      return routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), {
-        requestId,
-        headers: INSTALL_HEADERS,
-      })
-    }
     const unexpectedKey = new URL(request.url).searchParams.keys().next().value
     if (unexpectedKey !== undefined) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {

@@ -37,7 +37,7 @@ function fixture(t) {
 const GUARDED_SAMPLE = `
 import { defineRoute } from '@/lib/primitives/define-route'
 export const GET = defineRoute(
-  { auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'member' },
+  { auth: 'session', origin: 'native-mobile-allowed', workspace: 'member' },
   async () => Response.json({ ok: true }),
 )
 `

@@ -1,7 +1,7 @@
 import { factoryHumanWorkspaceResponse } from '@/lib/factory/workspace-http'
 import { factoryBrowserSession } from '@/lib/factory/browser-human'
 import { RouteResponse } from '@/lib/server-runtime/server'
-import { auth } from '@/lib/api-auth'
+import { getApiSession } from '@/lib/api-auth'
 import { FactoryError } from '@/lib/factory/contract'
 import { factoryMonitorIssueLinks } from '@/lib/factory/server'
 import { GitHubAccessError } from '@/lib/github/user-access'
@@ -9,7 +9,7 @@ import { defineRoute } from '@/lib/primitives/define-route'
 
 const headers={'Cache-Control':'private, no-store'}
 async function respond(request:Request, incidentId: string){
-  const session=await factoryBrowserSession(request, nativeHeaders => auth.api.getSession({headers:nativeHeaders,query:{disableCookieCache:true}}))
+  const session=await factoryBrowserSession(request, nativeHeaders => getApiSession({headers:nativeHeaders,query:{disableCookieCache:true}}))
   if(!session?.user)return RouteResponse.json({error:'authRequired'},{status:401,headers})
   if(request.method==='POST'&&request.headers.get('origin')!==new URL(request.url).origin)return RouteResponse.json({error:'originRejected'},{status:403,headers})
   return factoryHumanWorkspaceResponse(session.user, async () => {

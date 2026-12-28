@@ -1,6 +1,6 @@
 import 'server-only'
 import { z } from 'zod'
-import { apiWorkspaceAllowed, auth } from '@/lib/api-auth'
+import { apiWorkspaceAllowed, getApiSession } from '@/lib/api-auth'
 import { ProjectMapError, decisionSourceLocatorSchema, type RecordDecisionInput } from './contracts'
 import { listProjectDecisions, markMessageAsDecision, recordProjectDecision } from './decisions'
 import { resolveProjectScope } from './scope'
@@ -9,7 +9,7 @@ const headers = { 'Cache-Control': 'private, no-store' }
 const reply = (body: unknown, status = 200) => Response.json(body, { status, headers })
 export async function decisionsHttp(request: Request, projectId: string, fromMessage = false): Promise<Response> {
   try {
-    const session = await auth.api.getSession({ headers: request.headers })
+    const session = await getApiSession({ headers: request.headers })
     if (!session) return reply({ error: 'AUTH_REQUIRED' }, 401)
     if (!z.uuid().safeParse(projectId).success) return reply({ error: 'PROJECT_NOT_FOUND' }, 404)
     const url = new URL(request.url)

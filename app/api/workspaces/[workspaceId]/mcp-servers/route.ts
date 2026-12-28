@@ -38,7 +38,6 @@ export const POST = defineRoute<'human-session-only', 'none', Params, unknown, C
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
-    write: true,
     maxBodyBytes: 16_000,
     bodySchema: createWorkspaceMcpSchema,
   },

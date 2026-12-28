@@ -3,10 +3,8 @@ import { z } from 'zod'
 import { db } from '@/lib/db'
 import { bots, coordinatorMessages } from '@/lib/db/schema'
 import { tokenWorkspace } from '@/lib/tokens/principal'
-import { json } from '@/lib/mobile-api'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { defineRoute, routeJson as json } from '@/lib/primitives/define-route'
 import type { ApiSession } from '@/lib/api-auth'
-
 
 const query = z.object({ message: z.uuid(), index: z.coerce.number().int().min(0).max(1) })
 const DATA_URL = /^data:(image\/(?:png|jpeg|webp));base64,([A-Za-z0-9+/]+={0,2})$/
@@ -36,10 +34,10 @@ async function handleGET(request: Request, user: ApiSession['user']) {
   })
 }
 
-export const GET = defineRoute<'mobile-or-session', 'pat-scoped'>(
+export const GET = defineRoute<'session', 'pat-scoped'>(
   {
     route: '/api/mobile/chat/image',
-    auth: 'mobile-or-session',
+    auth: 'session',
     origin: 'any',
     workspace: 'pat-scoped',
   },

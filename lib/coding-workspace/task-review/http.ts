@@ -3,12 +3,13 @@ import type { PoolClient } from 'pg'
 import { z } from 'zod'
 import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { WorkspaceReviewError } from '@mikka/protocol/coding-workspace-review'
-import { writeAllowed } from '../../mobile-api'
+import { nativeWriteAllowed } from '../../http-security'
 import { pool } from '../../db'
 import { workspacePool } from '../../workspace-db'
 import { WorkspaceError } from '../../workspace-access'
 import { maskDeep } from '../../secrets/mask'
-import { workspaceInput, workspaceErrorStatus, workspaceSession, workspaceSessionStillValid } from '../http'
+import { workspaceSession, workspaceSessionStillValid } from '@/lib/http-security'
+import { workspaceInput, workspaceErrorStatus } from '../http'
 import { withReviewTransaction, type ReviewActor, type ReviewScope } from '../diff/authority'
 import { reviewMasks } from '../diff/batch-store'
 import { githubDiffProvider } from '../diff/github'
@@ -31,7 +32,7 @@ export function taskReviewHttp(work: (input: TaskReviewHttpInput) => Promise<Tas
   return async ({ request, params }: { request: Request; params: { taskId: string } }) => {
     const session = await workspaceSession(request)
     if (!session?.user) return Response.json({ error: 'authRequired' }, { status: 401, headers })
-    if (request.method !== 'GET' && !session.tokenWorkspaceId && !writeAllowed(request))
+    if (request.method !== 'GET' && !session.tokenWorkspaceId && !nativeWriteAllowed(request))
       return Response.json({ error: 'workspace_not_found' }, { status: 403, headers })
     try {
       const taskId = z.uuid().parse(params.taskId)
