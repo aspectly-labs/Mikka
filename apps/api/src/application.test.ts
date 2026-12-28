@@ -7,6 +7,7 @@ import { NodeRequest } from 'srvx/node'
 import { context as otelContext, propagation, trace } from '@opentelemetry/api'
 import { AlwaysOnSampler, InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace-base'
 import { NodeTracerProvider } from '@opentelemetry/sdk-trace-node'
+import { routes } from '../generated/routes'
 import { beginRequestTrace } from '../runtime/request-trace'
 import { createApiHandler } from './application'
 import { createRequestScope, currentRequestScope, requestCache, runRequestScope } from './context'
@@ -103,6 +104,18 @@ test('exact routes, decoded parameters, HEAD and OPTIONS preserve method contrac
   assert.equal((await app.fetch(request('items/x/nested'))).status, 404)
   assert.equal((await app.fetch(request('items/%E0%A4%A'))).status, 400)
   assert.equal(writes, 0)
+})
+
+test('preview sign-in routes are absent while test environment attestation remains registered', async () => {
+  const app = createApiHandler(routes)
+  assert.equal((await app.fetch(request('test-environment', { method: 'OPTIONS' }))).status, 204)
+  for (const path of ['acceptance', 'test-workspace']) {
+    for (const method of ['OPTIONS', 'GET', 'HEAD', 'POST']) {
+      const response = await app.fetch(request(path, { method }))
+      assert.equal(response.status, 404, `${method} /api/${path}`)
+      assert.equal(response.headers.has('set-cookie'), false)
+    }
+  }
 })
 
 test('API slash redirects preserve POST replay and never execute a handler or decode an encoded route', async () => {
