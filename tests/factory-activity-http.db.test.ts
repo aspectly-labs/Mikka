@@ -161,6 +161,23 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
   }
   const ownerRequest=(path:string,init:RequestInit={})=>selectedRequest(accounts!.owner,path,init)
   const peerRequest=(path:string,init:RequestInit={})=>selectedRequest(accounts!.peer,path,init)
+  await t.test('human HTTP activation commits the registered evaluated skill; retry and ledger preserve its identity',async()=>{
+    const {evaluatedFactorySkill}=await import('./support/self-improvement/evaluated-factory-skill')
+    const {taskId,command,registered,evaluation}=await evaluatedFactorySkill(pool,owner,workspace.id)
+    const path='/api/factory/tasks/'+taskId+'/approval'
+    const body=JSON.stringify(command),post={method:'POST',headers:{'Content-Type':'application/json'},body}
+    const denied=await peerRequest(path,post);assert.equal(denied.status,404)
+    const wrong=await ownerRequest(path,{...post,headers:{...post.headers,[WORKSPACE_SELECTION_HEADER]:outsideWorkspace.id}});assert.equal(wrong.status,404)
+    const approved=await ownerRequest(path,post),result=await approved.json()
+    assert.equal(approved.status,200,JSON.stringify(result));assert.equal(result.receipt.verifiedTarget.skill.versionId,registered.versionId)
+    assert.equal(result.receipt.verifiedTarget.skill.evaluationId,evaluation.id)
+    const replay=await ownerRequest(path,post);assert.equal(replay.status,200);assert.deepEqual(await replay.json(),result)
+    const response=await ownerRequest(path+'?view=ledger');assert.equal(response.status,200)
+    const ledger=await response.json();assert.equal(ledger.publications.length,1);assert.equal(ledger.publications[0].id,result.publicationId)
+    assert.equal(ledger.publications[0].status,'succeeded');assert.equal(ledger.approvals.length,1)
+    const life=await pool.query('SELECT "publicationId","versionId" FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[result.publicationId])
+    assert.deepEqual(life.rows,[{publicationId:result.publicationId,versionId:registered.versionId}])
+  })
   const bot=await seedBot(pool,workspace.id,owner),agent=await seedAgent(pool,owner),team=await seedTeam(pool,workspace.id,owner)
   const issueId=randomUUID(),taskId=randomUUID(),source=randomUUID(),candidate=randomUUID()
   const runs=Array.from({length:24},(_,index)=>({id:randomUUID(),attemptId:randomUUID(),stage:index===0?'spec':index===2?'review':'execute'}))
