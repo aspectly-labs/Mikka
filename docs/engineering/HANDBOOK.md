@@ -74,7 +74,7 @@ Define what the user accomplishes, which visual standard governs the surface, an
    - Describe the affected Web and Electron surfaces, user goal, interaction states and visual acceptance criteria in the frontend PR.
    - Copy [`docs/engineering/templates/design-doc.md`](templates/design-doc.md) for backend architecture, protocol, database schema, security, or release changes.
    - For a visible change, review the Figma proposal and obtain Alex’s confirmation before coding.
-2. **Pin a mandatory visual reference before coding UI:** Name either an accepted Figma frame (`zPe5LKycb2XuT1ivCLRw07`, or `12Yn4bNPchBdDvdIb83KER` for brand mark and app icons) or the governing reference product from [frontend design](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md):
+2. **Pin a mandatory visual reference before coding UI.** Cite an accepted frame or the governing reference product from [frontend design](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md#product-design-in-figma). Use [Mikka in Figma](https://www.figma.com/file/DVpO3mn0OGxORxl6Zp2ROt?locale=en&type=design) as the only product design file for Web and Electron. Use `12Yn4bNPchBdDvdIb83KER` only for the brand mark and app icons.
    - **Capy and approved Figma frames** guide navigation, grouped Settings, flat tabs, directories, contextual panels and Thread layout.
    - **Warp Factory** governs progress and handoff. Use LobeHub and T3 Code/Open Vetta only as engineering references.
    - **Linear:** issue and board semantics not covered above.

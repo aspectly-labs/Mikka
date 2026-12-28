@@ -8,7 +8,6 @@
   corresponding original frames, as described here.
 - **Historical acceptance:** implemented baseline tracked in [#1296](https://github.com/alexj11324/Mikka/issues/1296) (2026-11-05)
 - **GitHub:** #1296
-- **Figma:** `zPe5LKycb2XuT1ivCLRw07`; page `268:4750` is archived per #1296 and is not a design authority. Page `358:9186` is a reference to verify. Current main and accepted decisions govern; do not redesign from archived or unaccepted frames.
 - **Owner thread:** `claude/mikka-mobile-tech-choice-jrtbd3`
 - **Historical source:** `mikka-hosted-ui/mobile-next/apps/mobile` on the server's `app/api/mobile/*`
   routes. The legacy 1.x `apps/mobile` workspace in this public repository was
