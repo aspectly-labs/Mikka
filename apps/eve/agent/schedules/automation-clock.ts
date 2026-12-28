@@ -39,7 +39,7 @@ export default defineDynamicSchedules({
   // this evidence; never log the schedule name (it contains a lease), contents or principal.
   events: {
     'occurrence.dispatched': ({ occurrence, sessionIds }) => {
-      if (readEnv('MIKKA_DEPLOYMENT_STAGE') !== 'preview') return
+      if (readEnv('MIKKA_DEPLOYMENT_STAGE') !== 'preview' || readEnv('MIKKA_EVE_SCHEDULE_OBSERVE') !== '1') return
       const instance = readEnv('CLOUDFLARE_DURABLE_OBJECT_ID')
       if (!instance || !/^[a-f0-9]{64}$/.test(instance)) return
       console.info(JSON.stringify({ msg: 'eve_schedule_dispatched',

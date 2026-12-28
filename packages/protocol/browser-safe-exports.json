@@ -85,6 +85,7 @@
     "./model-gateway-protocol-fields": "desktop-or-server-only",
     "./model-gateway-routes": "desktop-or-server-only",
     "./node-cloud-bootstrap-broker": "node-only",
+    "./node-native-delivery-receipt": "node-only",
     "./node-policy-snapshot": "node-only",
     "./node-session-control-delivery": "node-only",
     "./node-skill-artifact": "node-only",

@@ -31,3 +31,30 @@ test.each(['eve', 'business'].flatMap(workload => ['typed', 'bare'].map(format =
     expect({ delivered, acknowledged, retried }).toEqual({ delivered: 1, acknowledged: 1, retried: 0 })
   },
 )
+
+test('the private preview marker joins an acknowledged first native Business World delivery to its verified Node handler',async()=>{
+  const {vi}=await import('vitest')
+  const {createNodeQueue}=await import('../src/node-queue.mjs')
+  const {currentNativeDeliveryReceipt}=await import('@mikka/protocol/node-native-delivery-receipt')
+  const {bodyDigest}=await import('../src/queue-auth.mjs')
+  const log=vi.spyOn(console,'info').mockImplementation(()=>{})
+  const revision='abc1234-10-1'
+  const pair=await crypto.subtle.generateKey('Ed25519',true,['sign','verify'])
+  const key=Buffer.from(await crypto.subtle.exportKey('pkcs8',pair.privateKey)).toString('base64')
+  const verify='ed25519-public:'+Buffer.from(await crypto.subtle.exportKey('raw',pair.publicKey)).toString('base64')
+  let seen,expected,acks=0,retries=0
+  vi.stubEnv('MIKKA_DEPLOYMENT_STAGE','preview');vi.stubEnv('MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT','fixture')
+  const api=createNodeQueue({deploymentId:revision,verificationKey:verify,workload:'business',fetchBound(){throw Error('Unexpected fetch')}})
+  const body=JSON.stringify({messageId:'msg_dedicated',queueName:'__wkf_workflow_session',message:{runId:'fixture-owned'}})
+  try {
+    await consumeWorldQueue({messages:[{body:{revision,dueAt:Date.now()-1,body},attempts:1,ack(){acks++},retry(){retries++}}]},{
+      WORLD_WORKLOAD:'business',EVE_WORLD_NAMESPACE:'mikka-eve-schedule-fixture',MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT:'fixture',
+      WORLD_QUEUE_ED25519_PRIVATE_KEY:key,EVE_RELEASES:{[revision]:'TARGET'},TARGET:{async fetch(request){
+        expected=await bodyDigest(request.headers.get('x-mikka-queue-signature'))
+        return api.createQueueHandler('__wkf_workflow_',async()=>{seen=currentNativeDeliveryReceipt()})(request)
+      }}
+    })
+    expect({acks,retries}).toEqual({acks:1,retries:0});expect(seen).toEqual({deliverySha256:expected,retries:0})
+    expect(log).toHaveBeenCalledWith({msg:'scheduled_native_queue_ack',deliverySha256:expected,revision,attempts:1});expect(currentNativeDeliveryReceipt()).toBeUndefined()
+  } finally {log.mockRestore();vi.unstubAllEnvs()}
+})

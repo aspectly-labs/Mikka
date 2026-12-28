@@ -176,3 +176,15 @@ SDK's root-turn observation ID is not a replacement for an operation ID, lease, 
 the visible result. Do not replace the selected production World to claim a staging pass.
 
 For isolated staging only, the existing API and Eve service bindings expose a no-argument database equality check. It returns only a boolean, before any Linux container wake, when the release explicitly supplies the non-secret qualification endpoint. No public URL is added. Unset the endpoint to disable the checks; removing the two binding methods and their shared parser does not affect serving or scheduling.
+
+
+The cold-start qualification is a removable observer, not an execution mechanism.
+Only a private preview explicitly configured with `MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT`
+participates. The Business World observes its already-signed native queue acknowledgment;
+the same authenticated Node delivery carries a digest through the public Workflow SDK's
+run/step context to the existing signed clock request. The Cloudflare SDK's actual cold
+start and native Eve callback report bounded digests. No observer signs, claims, resumes
+or saves a task. An ordinary reconciliation, a concurrently prewarmed host, or a missing
+observation cannot qualify. Unset the marker to exercise the unchanged runtime without
+these diagnostics; no shim, fork or upstream-private API to upgrade. Treat this as a
+bounded staging experiment, not a replacement for the production Postgres World.

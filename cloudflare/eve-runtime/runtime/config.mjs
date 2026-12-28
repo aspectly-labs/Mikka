@@ -14,7 +14,10 @@ export function hostConfiguration(env) {
       // supplies EVE_ENV_WORKFLOW_TARGET_WORLD to match it when a release ships
       // a queue-driven World.
       WORKFLOW_TARGET_WORLD: '@workflow/world-postgres',
-      ...runtime, NODE_ENV: 'production', MIKKA_EVE_HOST: 'cloudflare',
+      ...runtime,
+      ...(runtime.MIKKA_DEPLOYMENT_STAGE === 'preview' && env.MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT
+        ? { MIKKA_EVE_SCHEDULE_OBSERVE: '1' } : {}),
+      NODE_ENV: 'production', MIKKA_EVE_HOST: 'cloudflare',
       MIKKA_DEPLOYMENT_ID: env.EVE_RELEASE_ID, WORKFLOW_DEPLOYMENT_ID: env.EVE_RELEASE_ID, MIKKA_EVE_PUBLIC_ORIGIN: publicOrigin,
       MIKKA_BUILD_REVISION: env.EVE_SOURCE_SHA, MIKKA_UI_OVERLAY_SHA: env.EVE_UI_SHA,
       MIKKA_EVE_RELEASE_ID: env.EVE_RELEASE_ID,

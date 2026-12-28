@@ -1,4 +1,5 @@
 import { Container } from '@cloudflare/containers'
+import { observeColdDemand, withColdDemand } from '../runtime/cold-demand.mjs'
 import { hostConfiguration, hostResidency, nativeRequest, onDemandHost, singletonContainerName } from '../runtime/config.mjs'
 import { INTERNAL_PRODUCT_HOSTNAME } from '@mikka/protocol/host-constants'
 
@@ -53,11 +54,13 @@ export class EveRuntime extends Container {
   }
 
   async start(...args) {
+    observeColdDemand(this.env, this.ctx)
     await this.bindOutboundServices()
     return super.start(...args)
   }
 
   async startAndWaitForPorts(...args) {
+    observeColdDemand(this.env, this.ctx)
     await this.bindOutboundServices()
     return super.startAndWaitForPorts(...args)
   }
@@ -66,7 +69,7 @@ export class EveRuntime extends Container {
     const current = await this.ctx.storage.get(stateKey)
     if (current?.stopped || (current?.releaseId && current.releaseId !== this.configuration.releaseId)) return unavailable()
     try {
-      const response = await super.fetch(request)
+      const response = await withColdDemand(this.env, request, () => super.fetch(request))
       if (response.status >= 500 && !response.headers.get('content-type')?.includes('application/json')) {
         if (response.body) this.ctx.waitUntil(response.body.cancel().catch(() => {}))
         return unavailable()

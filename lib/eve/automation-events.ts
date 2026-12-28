@@ -32,10 +32,15 @@ export async function forwardAutomationDelivery<T>(input: AutomationDelivery): P
   if (!secret) throw new Error('eveAutomationUnavailable')
   const body = JSON.stringify(automationDelivery.parse(input))
   const timestamp = String(Date.now())
+  const proof = `${timestamp}.${signature(secret, timestamp, body).toString('hex')}`
+  if (input.source === 'clock' && readEnv('MIKKA_DEPLOYMENT_STAGE') === 'preview' && readEnv('MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT')) {
+    const { observeScheduledDelivery } = await import('./scheduled-delivery-evidence')
+    await observeScheduledDelivery(input.occurrence.id, proof)
+  }
   const { proxyEveRequest } = await import('../eve-service-proxy')
   const response = await proxyEveRequest(new Request(new URL(AUTOMATION_DELIVERY_PATH, INTERNAL_PRODUCT_ORIGIN), {
     method: 'POST', body, headers: { 'content-type': 'application/json',
-      'x-mikka-automation-proof': `${timestamp}.${signature(secret, timestamp, body).toString('hex')}` },
+      'x-mikka-automation-proof': proof },
   }), AUTOMATION_DELIVERY_PATH)
   if (response.status === 404 || response.status === 409) {
     const { ScheduleError } = await import('../schedules/contract')

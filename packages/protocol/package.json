@@ -33,6 +33,7 @@
     "./model-gateway-protocol-fields": "./src/model-gateway-protocol-fields.mjs",
     "./model-gateway-routes": "./src/model-gateway-routes.mjs",
     "./node-cloud-bootstrap-broker": "./src/node-cloud-bootstrap-broker.mjs",
+    "./node-native-delivery-receipt": "./src/node-native-delivery-receipt.mjs",
     "./node-session-control-delivery": "./src/node-session-control-delivery.mjs",
     "./task-workspace-storage": "./src/task-workspace-storage.mjs",
     "./task-machine-grant": "./src/task-machine-grant.mjs",
