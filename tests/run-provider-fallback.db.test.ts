@@ -559,6 +559,28 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     return { original: entry('codex', 'fixture-first', first.id), low: entry('codex', ALLOWED_MODEL, first.id), high: entry('codex', ALLOWED_MODEL, second.id) }
   }
 
+  await t.test('only the owner can switch a started Profile to a fresh model and session', async () => {
+    const { sendThreadMessage } = await import('../lib/thread-continue')
+    const { auth } = await import('../lib/auth')
+    const p = await person('manual-profile'), { original, high } = await effortOffers(p)
+    await preferences(p, [original, high])
+    const primary = await running(p, 'codex', { profile: 'contentOnly' })
+    await persistRunCompletion(p.id, primary, { stopReason: 'error', report: emptyRunReport('Task failed') })
+    const { model, source } = high, requestId = randomUUID()
+    const human = { source: 'human' as const, sessionId: (await (await auth.$context).internalAdapter.createSession(p.id)).id }
+    const send = (actor: typeof human | 'user', id: string) => sendThreadMessage(p.id, primary, 'Continue', actor, id, undefined, { model, source })
+    await assert.rejects(send('user', randomUUID()), { detail: 'continuation_mismatch' })
+    const reply = await send(human, requestId)
+    assert.deepEqual(await send(human, requestId), reply)
+    const next = (await row(reply.runId)).agentDefinition
+    assert.deepEqual(next.agentProfile, { ...(await row(primary)).agentDefinition.agentProfile, targetEntry: next.modelDispatch.entry })
+    assert.equal(next.profileOriginRunId, undefined)
+    assert.equal(next.apiKey.keyId, source.keyId)
+    const assigned = await claim(p, reply.runId)
+    assert.equal(assigned.model, model)
+    assert.equal(assigned.resumeSessionId, undefined)
+  })
+
   await t.test('a manual switch keeps the frozen effort on the exact key despite a lower workspace default', async () => {
     const { spawnThread } = await import('../lib/thread-lifecycle')
     const { tokenWorkspace } = await import('../lib/tokens/principal')

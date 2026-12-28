@@ -205,6 +205,7 @@ async function prepareLocalSideDefinition(
       delete nextDef.subscription
     }
     delete nextDef.credits
+    delete nextDef.profileOriginRunId
     nextDef.modelSource = source.kind
     nextDef.cliModelSelection = 'explicit'
   }
@@ -369,7 +370,7 @@ export async function queueNextRun(
       issueId, agentId: run.agentId, repo: previous.remoteUrl, note, ...runModel, ...forkEnvironment,
       ...(fork.parentRunId
         ? { fork: { parentRunId: fork.parentRunId }, requestKey: `fork:${run.id}:${fork.requestId}` }
-        : { threadRunId: run.id, requestKey: `thread:${run.id}:${fork.requestId}` }), ...readOnly,
+        : { threadRunId: run.id, threadSubmissionId: modelChoice ? fork.requestId : undefined, requestKey: `thread:${run.id}:${fork.requestId}` }), ...readOnly,
     }, targetBotId, undefined, undefined, { source: run.source === 'mcp' ? 'mcp' : null, origin: 'web', originRef: null })
   }
   // The thread's own model and account, as on the cloud; when it has none left, the person is told instead of the CLI choosing.

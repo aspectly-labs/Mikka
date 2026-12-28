@@ -27,6 +27,8 @@ export type LocalDispatchInput = {
   policyCeiling?: RunModel['policyCeiling']
   /** The run this one continues, named when the model is missing. */
   threadRunId?: string
+  /** Local Fork replies have no Factory request epoch. Use their host submission receipt. */
+  threadSubmissionId?: string
   refreshTaskEnvironment?: true
   pinnedEnvironmentId?: string | null
   pinnedDeviceId?: string
