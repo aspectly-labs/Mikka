@@ -26,7 +26,7 @@ export interface WorkerModelDispatch {
   followed?: true
   /** The reasoning effort the request asked for (an automation's), host-checked against the model. */
   effort?: import('../model-routing').ModelRoutingEffort
-  /** Retired mode on historical runs. */
+  /** Responses Pro selected for this run. */
   pro?: true
   serviceTier?: import('../model-routing').ModelSpeedMode
   /** Server-verified Daybreak program (`access_programs.cyber`) frozen on this exact route (#3315). */

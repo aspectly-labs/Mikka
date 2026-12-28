@@ -99,7 +99,7 @@ for (const operation of ['doGenerate', 'doStream'] as const) test(`Managed Haiku
     assert.deepEqual(JSON.parse(String(init.body)).custom_body.providerOptions, { anthropic: { speed: 'fast' } })
     return Response.json({ error: { type: 'internal_server_error', message: 'fixture provider failed' }, generationId: haikuGeneration }, { status: 502 })
   }, async () => {
-    await assert.rejects(async () => createLiteLLMModel(haiku, { serviceTier: 'fast' })[operation](haikuOptions()), (error: unknown) =>
+    await assert.rejects(async () => createLiteLLMModel(haiku, { creditVendor: 'anthropic', serviceTier: 'fast' })[operation](haikuOptions()), (error: unknown) =>
       GatewayError.isInstance(error) && error.statusCode === 502 && error.generationId === haikuGeneration)
   })
 })
@@ -145,14 +145,16 @@ test('a reserved hosted call carries its own internal identity without replacing
   const callId = 'mikka-hosted:00000000-0000-4000-8000-000000000001:wrun_native:step_model:1'
   await atProxy(t, async (_input, init) => {
     assert.equal(new Headers(init?.headers).get('x-litellm-call-id'), callId)
-    assert.deepEqual(JSON.parse(String(init?.body)).reasoning, { effort: 'high' })
+    const { speed, service_tier, reasoning } = JSON.parse(String(init?.body))
+    assert.deepEqual([speed, service_tier, new Headers(init?.headers).get('anthropic-beta')], ['fast', undefined, 'fast-mode-2026-02-01'])
+    assert.deepEqual(reasoning, { effort: 'high' })
     return Response.json({ id: 'provider-completion', object: 'chat.completion', created: 1, model: 'fixture/model',
       choices: [{ index: 0, message: { role: 'assistant', content: 'ok' }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 6, completion_tokens: 2, total_tokens: 8 } }, {
       headers: { 'x-litellm-call-id': callId, 'x-litellm-response-cost': '0.0000025' },
     })
   }, async () => {
-    const result = await createLiteLLMModel('fixture/model', { user: 'workspace-fixture', callId }).doGenerate({
+    const result = await createLiteLLMModel('fixture/model', { user: 'workspace-fixture', callId, creditVendor: 'anthropic', serviceTier: 'fast' }).doGenerate({
       prompt: structuredClone(prompt), providerOptions: { litellm: { reasoning: { mode: 'pro', effort: 'high' } } },
     })
     assert.equal(liteLLMGenerationId(result.providerMetadata), callId)
@@ -205,7 +207,7 @@ test('stream settlement reads the final usage cost, not the initial receipt plac
       headers: { 'content-type': 'text/event-stream', 'x-litellm-call-id': 'proxy-call', 'x-litellm-response-cost': '0' },
     })
   }, async () => {
-    const result = await createLiteLLMModel('fixture/model', { user: 'workspace-fixture', serviceTier: 'ultrafast' }).doStream({ prompt: structuredClone(prompt) })
+    const result = await createLiteLLMModel('fixture/model', { user: 'workspace-fixture', creditVendor: 'openai', serviceTier: 'ultrafast' }).doStream({ prompt: structuredClone(prompt) })
     const parts = await Array.fromAsync(result.stream)
     const finish = parts.find(part => part.type === 'finish')
     assert.equal(liteLLMCost(finish?.providerMetadata), 3)
@@ -292,8 +294,9 @@ test('Daybreak chat calls OpenAI Responses with access_programs.cyber on OpenAI 
   assert.equal(seen[1].reasoning, undefined)
 })
 
-test('OpenAI BYOK sends native search and ordinary tools together through LiteLLM Responses', async t => {
-  const modelId = 'gpt-5.5'
+for (const byok of [true, false]) test(`OpenAI ${byok ? 'BYOK' : 'managed Pro'} sends native search and ordinary tools together through LiteLLM Responses`, async t => {
+  const modelId = byok ? 'key-model' : 'openai/proxy-search'
+  if (!byok) t.mock.property(process, 'env', { ...process.env, MIKKA_NATIVE_RESPONSES_MODEL: modelId })
   const url = 'https://example.com/source'
   const request = {
     prompt: structuredClone(prompt),
@@ -312,11 +315,12 @@ test('OpenAI BYOK sends native search and ordinary tools together through LiteLL
     const body = JSON.parse(String(init?.body))
     assert.deepEqual(body.tools.map((tool: { type: string }) => tool.type), ['web_search', 'function'])
     assert.equal(body.tools[1].name, 'lookup')
-    assert.equal(body.model, 'openai/gpt-5.5')
-    assert.equal(body.api_key, 'person-key')
-    assert.equal(body.disable_fallbacks, true)
+    assert.equal(body.model, (byok ? 'openai/' : 'mikka-native-responses/') + modelId)
+    assert.equal(body.api_key, byok ? 'person-key' : undefined)
+    if (byok) assert.equal(body.disable_fallbacks, true)
+    else assert.deepEqual(body.reasoning, { mode: 'pro' })
     assert.equal(body.store, false)
-    assert.equal(body.service_tier, 'priority')
+    assert.equal(body.service_tier, byok ? 'priority' : undefined)
     assert.ok(body.include.includes('web_search_call.action.sources'))
     return Response.json({
       id: 'search-response', object: 'response', status: 'completed', created_at: 1, model: modelId,
@@ -325,11 +329,14 @@ test('OpenAI BYOK sends native search and ordinary tools together through LiteLL
         { type: 'message', id: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'fixture', annotations: [{ type: 'url_citation', start_index: 0, end_index: 7, title: 'Public source', url }] }] },
       ],
       usage: { input_tokens: 5, output_tokens: 2, total_tokens: 7 },
-    })
+    }, { headers: { 'x-litellm-response-cost': '0.037981' } })
   }, async () => {
     const credential = { modelId, provider: 'openai' as const, apiKey: 'person-key', baseUrl: 'https://api.openai.com/v1' }
-    await assert.rejects(async () => createLiteLLMModel(modelId, { credential }).doGenerate(request), /model_native_web_search_unavailable/)
-    const result = await createLiteLLMModel(modelId, { credential: { ...credential, nativeResponses: true }, serviceTier: 'fast' }).doGenerate(request)
+    if (byok) await assert.rejects(async () => createLiteLLMModel(modelId, { credential }).doGenerate(request), /model_native_web_search_unavailable/)
+    const result = await createLiteLLMModel(modelId, byok
+      ? { credential: { ...credential, nativeResponses: true }, serviceTier: 'fast' }
+      : { creditVendor: 'openai', pro: true }).doGenerate(request)
+    assert.equal(liteLLMCost(result.providerMetadata), 37981)
     assert.equal(result.usage.inputTokens.total, 5)
     assert.equal(result.usage.outputTokens.total, 2)
     assert.ok(result.content.some(part => part.type === 'source' && part.sourceType === 'url' && part.url === url))

@@ -7,6 +7,7 @@ import { ModelAdmissionError } from '@/lib/model-admission/contract'
 import { createLiteLLMModel, liteLLMBaseUrl, liteLLMCost, liteLLMGenerationId } from '@/lib/model-gateway/litellm-client'
 import { creditsModel, managedSearchBackend } from '../credits-models'
 import { nativeWebSearchBackendForTools } from '@/lib/model-gateway/provider-config'
+import { creditModeError } from '@/lib/model-gateway/upstream'
 import type { ModelRoutingEffort, ModelSpeedMode } from '../model-routing'
 import { hostedBillingScope } from './context'
 import { checkAbuseAlerts } from './alerts'
@@ -146,10 +147,9 @@ export async function hostedModel(
     return { payer, organizationId: hostedBillingScope.getStore()?.billingOrganizationId ?? null }
   })
   if (provider) throw new ModelAdmissionError('modelRouteDenied')
-  const options = { user: workspaceId, serviceTier, ...(pro && { pro }) }
+  const options = { user: workspaceId, pro }
   const model = createLiteLLMModel(modelId, options)
-  const forCall = async (id: string) => createLiteLLMModel(modelId, { ...options, callId: hostedCallId(id, await stepIdentity()) })
-  const reserve = async (id: string, args: CallArgs) => {
+  async function execute<T>(id: string, args: CallArgs, send: (selected: Model, prepared: CallArgs) => Promise<T>) {
     await admitHostedModel(scope, modelId, { signal: args.abortSignal, auditAllowed: false })
     // An input-size boundary, not a prepaid or estimated-cost balance check.
     const promptBytes = Buffer.byteLength(
@@ -161,22 +161,19 @@ export async function hostedModel(
     // Named LiteLLM roles have their own receipts. Each catalogue spend needs a fresh, priced allocation.
     const allocated = modelId.includes('/')
     const offer = allocated ? await creditsModel(modelId) : undefined
-    if (pro && !offer?.pro) throw new Error('model_pro_unavailable')
+    const unavailable = creditModeError(offer, serviceTier, pro)
+    if (unavailable) throw new Error(unavailable)
     if (search) {
       if (!scope.ownerId || !offer || search !== await managedSearchBackend(modelId, offer)) throw new Error('model_native_web_search_unavailable')
       const [{ pool }, { admitWebRequest }] = await Promise.all([import('@/lib/db'), import('@/lib/search/rate-limit')])
       if (!await admitWebRequest(pool, scope.ownerId, args.abortSignal)) throw new Error('web_search_rate_limited')
     } else if (allocated && !offer) throw new PaidResourceError('usage_cost_unavailable')
     await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, offer ?? modelId, id, runtimeEnv(), undefined, false, search ? 'native_search' : pro ? 'pro' : serviceTier), billingPrincipal)
-    return search
-  }
-  async function execute<T>(id: string, args: CallArgs, send: (selected: Model, prepared: CallArgs) => Promise<T>) {
-    const search = await reserve(id, args)
     let requestStarted = false
     try {
       if (hostedUsage.metered !== false) await checkAbuseAlerts()
       await admitHostedModel(scope, modelId, { signal: args.abortSignal })
-      const selected = await forCall(id)
+      const selected = createLiteLLMModel(modelId, { ...options, creditVendor: offer?.vendor, serviceTier, callId: hostedCallId(id, await stepIdentity()) })
       // Callers cannot replace LiteLLM's routing, credentials or attribution.
       const prepared = {
         ...args, headers: undefined, reasoning: effort,

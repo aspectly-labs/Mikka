@@ -24,7 +24,7 @@ const admissions: unknown[][] = []
 let denyAt: 'prepare' | 'send' | null = null
 let beforeSettlement: ((cost: number | null) => Promise<void>) | undefined, generationFailure: Error | undefined
 const modelOptions: unknown[] = []
-const factories: Array<{ callId?: string; serviceTier?: string; pro?: boolean }> = []
+const factories: Array<{ callId?: string; serviceTier?: string; creditVendor?: string; pro?: boolean }> = []
 let workflowIdentity: { workflowRunId: string; stepId: string; attempt: number } | undefined
 mock.module('workflow', { namedExports: {
   getStepMetadata: () => { if (!workflowIdentity) throw Error('not_in_step'); return workflowIdentity },
@@ -110,6 +110,7 @@ mock.module(new URL('./runtime.ts', import.meta.url).href, {
 mock.module(new URL('./alerts.ts', import.meta.url).href, {
   namedExports: { checkAbuseAlerts: async () => {} },
 })
+mock.module(new URL('../search/rate-limit.ts', import.meta.url).href, { namedExports: { admitWebRequest: async () => true } })
 let hostedModel: (typeof import('./model'))['hostedModel']
 before(async () => {
   ;({ hostedModel } = await import('./model'))
@@ -148,15 +149,26 @@ test('each actual reservation reaches its own LiteLLM call with the trusted nati
   assert.deepEqual(settlements.map(row => row.cost), [2000, 2000])
 })
 
-test('only frozen effort and speed reach hosted generation and streaming', async () => {
-  const wrapped = await hostedModel('workspace', 'fixture-model', undefined, 'alice', {}, 'ultrafast', 'max')
+test('hosted calls keep frozen effort and use the current priced offer for speed and vendor', async t => {
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud', MIKKA_LITELLM_URL: 'https://litellm.fixture.invalid', MIKKA_LITELLM_MASTER_KEY: 'fixture' })
+  const offer = { id: 'allocation/alias', owned_by: 'anthropic', type: 'language', tags: ['tool-use'], speed_modes: ['fast'],
+    reasoning_options: [{ values: ['max'] }], pricing: { input: '0.000002', output: '0.000004' } }
+  const reads = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [offer] }))
+  const wrapped = await hostedModel('workspace', offer.id, undefined, 'alice', {}, 'fast', 'max')
   const request = { prompt: [], headers: { 'anthropic-beta': 'spoofed' }, providerOptions: { litellm: { service_tier: 'priority' }, openai: { reasoningEffort: 'low' }, gateway: { models: ['another'] } } }
   await wrapped.doGenerate(request)
+  offer.owned_by = 'openai'
   const streamed = await wrapped.doStream(request)
   await streamed.stream.pipeTo(new WritableStream())
   assert.deepEqual(captured.map(event => event.properties?.['mikka.ai.effort']), ['max', 'max'])
-  assert.deepEqual(factories.filter(item => item.callId).map(item => item.serviceTier), ['ultrafast', 'ultrafast'])
-  assert.deepEqual(reservationTiers, ['ultrafast', 'ultrafast'])
+  offer.speed_modes = ['ultrafast']
+  await assert.rejects(async () => wrapped.doGenerate(request), /model_service_tier_unavailable/)
+  offer.owned_by = 'other'
+  offer.speed_modes = ['fast']
+  await assert.rejects(async () => wrapped.doStream(request), /model_service_tier_unavailable/)
+  assert.equal(reads.mock.callCount(), 4)
+  assert.deepEqual(factories.filter(item => item.callId).map(item => [item.creditVendor, item.serviceTier]), [['anthropic', 'fast'], ['openai', 'fast']])
+  assert.deepEqual(reservationTiers, ['fast', 'fast'])
   assert.equal(modelOptions.length, 2)
   for (const options of modelOptions) {
     assert.equal((options as { reasoning: unknown }).reasoning, 'max')
@@ -253,21 +265,22 @@ test('each paid call uses one fresh offer for Pro, pricing and native search bef
   let data: unknown[] = [{ ...offer, capabilities: { pro: { supported: true } } }]
   const reads = t.mock.method(globalThis, 'fetch', async () => Response.json({ data }))
   const upgraded = await hostedModel('workspace', id, undefined, 'alice', {}, undefined, undefined, true)
+  const tools = [{ type: 'provider' as const, name: 'web_search', id: 'openai.web_search' as const, args: {} }]
   await upgraded.doGenerate({ prompt: [] })
+  await upgraded.doGenerate({ prompt: [], tools })
   assert.equal(factories.at(-1)?.pro, true)
   data = [offer]
   await assert.rejects(async () => upgraded.doStream({ prompt: [] }), /model_pro_unavailable/)
   const wrapped = await hostedModel('workspace', id, undefined, 'alice')
-  const tools = [{ type: 'provider' as const, name: 'web_search', id: 'openai.web_search' as const, args: {} }]
   for (const offers of [[], [model], [{ ...offer, tags: ['tool-use'] }], [{ ...offer, id: 'openai/other' }]]) {
     data = offers
     await assert.rejects(async () => wrapped.doGenerate({ prompt: [], tools }), /model_native_web_search_unavailable/)
   }
   await assert.rejects(async () => wrapped.doStream({ prompt: [], tools }), /model_native_web_search_unavailable/)
   await assert.rejects(async () => wrapped.doGenerate({ prompt: [] }), /usage_cost_unavailable/)
-  assert.equal(reads.mock.callCount(), 8)
-  assert.equal(reservations.length, 1)
-  assert.equal(generated + streamed, 1)
+  assert.equal(reads.mock.callCount(), 9)
+  assert.deepEqual(reservationTiers, ['pro', 'native_search'])
+  assert.equal(generated + streamed, 2)
 })
 
 test('managed refusal precedes budget reservation; revocation during reservation precedes provider I/O', async () => {

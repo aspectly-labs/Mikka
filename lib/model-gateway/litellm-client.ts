@@ -185,7 +185,10 @@ function providerFields(credential: Credential) {
   }
 }
 
-export function createLiteLLMModel(modelId: string, options: { user?: string; credential?: Credential; callId?: string; serviceTier?: ModelSpeedMode; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram } = {}) {
+export function createLiteLLMModel(modelId: string, options: {
+  user?: string; credential?: Credential; callId?: string; creditVendor?: string
+  serviceTier?: ModelSpeedMode; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram
+} = {}) {
   if (options.callId !== undefined && !decodeHostedCallId(options.callId)) throw new Error('hosted_call_identity_invalid')
   const config = connection()
   if (options.pro && options.credential && options.credential.provider !== 'openai') throw new Error('model_pro_unavailable')
@@ -211,8 +214,7 @@ export function createLiteLLMModel(modelId: string, options: { user?: string; cr
       headers.set('x-litellm-api-key', 'Bearer ' + config.apiKey)
       payload.store = false
     }
-    const provider = options.credential?.provider ?? modelId.split('/', 1)[0]
-    applyServiceTier(payload, headers, provider === 'anthropic' ? 'anthropic' : 'openai', options.serviceTier)
+    applyServiceTier(payload, headers, options.credential?.provider ?? options.creditVendor, options.serviceTier)
     delete payload.access_programs
     if (options.pro) {
       payload.reasoning = { mode: 'pro' }

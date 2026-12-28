@@ -4,7 +4,7 @@ import { trace } from '@opentelemetry/api'
 import { db, pool } from '@/lib/db'
 import { PaidResourceError } from '@/lib/abuse/policy'
 import { requestGatewayToken, verifyGatewayToken, type GatewayGrant } from './token'
-import { upstreamRequest, type GatewayOperation, type GatewayUpstream } from './upstream'
+import { creditModeError, upstreamRequest, type GatewayOperation, type GatewayUpstream } from './upstream'
 import { readGatewayReceipt, type GatewayProtocol, type GatewayUsage } from './usage'
 import { withoutDisabledFeatures } from './features'
 import { runtimeEnv } from '@/lib/env/server'
@@ -82,12 +82,14 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
       throw new Error('model_gateway_upstream_unavailable', { cause: error })
     }
   }
-  const metered = grant.source.kind === 'credits' && operation !== 'count_tokens'
+  const credits = grant.source.kind === 'credits'
+  const metered = credits && operation !== 'count_tokens'
   const holdId = randomUUID()
-  if (grant.source.kind === 'credits') {
-    const offer = await dependencies.offer(grant.model)
+  const offer = credits ? await dependencies.offer(grant.model) : undefined
+  if (credits) {
     if (!offer) return errorResponse(protocol, 503, 'model_gateway_model_unpriced')
-    if (grant.pro && !offer.pro) return errorResponse(protocol, 403, 'model_pro_unavailable')
+    const unavailable = creditModeError(offer, grant.serviceTier, grant.pro)
+    if (unavailable) return errorResponse(protocol, 403, unavailable)
     try { if (metered) await dependencies.reserve(grant, holdId, offer) }
     catch (error) {
       if (error instanceof PaidResourceError) {
@@ -106,8 +108,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
         protocol, operation, model: grant.model,
         body: withoutDisabledFeatures(body, resolved.features ?? {}),
         clientHeaders: request.headers, upstream: resolved.upstream,
-        pro: grant.pro,
-        ...(grant.serviceTier ? { serviceTier: grant.serviceTier } : {}),
+        creditVendor: offer?.vendor, pro: grant.pro, serviceTier: grant.serviceTier,
         ...(grant.cyberAccessProgram && resolved.daybreakAllowed !== false ? { cyberAccessProgram: grant.cyberAccessProgram } : {}),
       })
       response = await dependencies.fetch(outgoing.url, { method: 'POST', headers: outgoing.headers, body: JSON.stringify(outgoing.body), redirect: 'error', signal: request.signal })

@@ -3,6 +3,7 @@ import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol
 import { parseCustomHeaders } from '../model-api-key-providers'
 import { managedLiteLlmModel } from './config'
 import type { GatewayProtocol } from './usage'
+import type { CatalogModel } from '../model-catalog'
 import type { ModelSpeedMode } from '../model-routing'
 
 export type GatewayOperation = 'messages' | 'count_tokens' | 'responses'
@@ -21,17 +22,27 @@ const FORWARDED = ['anthropic-version', 'anthropic-beta', 'accept', 'openai-beta
 
 const FAST_MODE_BETA = 'fast-mode-2026-02-01'
 
+function wireTier(vendor: string | undefined, tier?: ModelSpeedMode) {
+  if (vendor === 'openai') return tier === 'fast' ? 'priority' : tier
+  if (vendor === 'anthropic' && tier === 'fast') return tier
+}
+
+/** Never reserve a frozen paid mode the current offer or its transport cannot serve. */
+export function creditModeError(offer: CatalogModel | undefined, tier?: ModelSpeedMode, pro?: boolean) {
+  if (pro && !offer?.pro) return 'model_pro_unavailable'
+  if (tier && (!offer?.speedModes?.includes(tier) || !wireTier(offer.vendor, tier))) return 'model_service_tier_unavailable'
+}
+
 /** CLI and SDK callers cannot grant a paid tier. Encode only the verified turn setting. */
-export function applyServiceTier(body: Record<string, unknown>, headers: Headers, protocol: GatewayProtocol, tier?: ModelSpeedMode) {
+export function applyServiceTier(body: Record<string, unknown>, headers: Headers, vendor: string | undefined, tier?: ModelSpeedMode) {
   delete body.service_tier
   delete body.speed
   const beta = (headers.get('anthropic-beta') ?? '').split(',').map(part => part.trim()).filter(part => part && part !== FAST_MODE_BETA)
-  if (protocol === 'anthropic' && tier === 'fast') {
-    body.speed = 'fast'
+  const speed = wireTier(vendor, tier)
+  if (speed === 'fast') {
+    body.speed = speed
     beta.push(FAST_MODE_BETA)
-  } else if (protocol === 'openai' && (tier === 'fast' || tier === 'ultrafast')) {
-    body.service_tier = tier === 'ultrafast' ? tier : 'priority'
-  }
+  } else if (speed) body.service_tier = speed
   if (beta.length) headers.set('anthropic-beta', beta.join(','))
   else headers.delete('anthropic-beta')
 }
@@ -44,7 +55,7 @@ export function upstreamRequest(input: {
   body: Record<string, unknown>
   clientHeaders: Headers
   upstream: GatewayUpstream
-  /** Server-verified serving speed tier frozen on the run, if any. */
+  creditVendor?: string
   pro?: boolean
   serviceTier?: ModelSpeedMode
   /** Server-verified Daybreak program (`access_programs.cyber`) frozen on the run, if any. */
@@ -58,14 +69,13 @@ export function upstreamRequest(input: {
   }
   if (input.protocol === 'anthropic' && !headers.has('anthropic-version')) headers.set('anthropic-version', '2023-06-01')
   const body = modelGatewayProtocolBody(input.protocol, input.body)
-  const protocol = input.upstream.credential?.provider === 'openai' ? 'openai' : input.protocol
-  applyServiceTier(body, headers, protocol, input.pro || input.operation === 'count_tokens' ? undefined : input.serviceTier)
+  const credential = input.upstream.credential
+  applyServiceTier(body, headers, credential?.provider ?? input.creditVendor, input.pro || input.operation === 'count_tokens' ? undefined : input.serviceTier)
   if (input.pro) body.reasoning = { mode: 'pro' }
-  if (input.cyberAccessProgram && input.operation === 'responses' && input.upstream.credential?.provider === 'openai' && !input.upstream.credential.chatCompletionsOnly) {
+  if (input.cyberAccessProgram && input.operation === 'responses' && credential?.provider === 'openai' && !credential.chatCompletionsOnly) {
     body.access_programs = { cyber: input.cyberAccessProgram }
   }
   body.model = managedLiteLlmModel(input.model)
-  const credential = input.upstream.credential
   if (credential) {
     const extraHeaders = credential.customHeaders ? parseCustomHeaders(credential.customHeaders) : undefined
     Object.assign(body, {
