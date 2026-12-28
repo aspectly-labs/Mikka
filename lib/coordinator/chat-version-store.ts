@@ -8,23 +8,6 @@ import { coordinatorLeaseActive } from './lease'
 import { nativePendingForChat } from '../eve/pending'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
 
-export type ChatReadObservation = { expiries: Date[]; observedAt: number }
-
-/** The sidebar, full chat and version reads use the same session and inbox deadlines. */
-export function chatReadObservation(
-  sessions: ReadonlyArray<Parameters<typeof coordinatorLeaseActive>[0]>,
-  waiting: Parameters<typeof coordinatorChatState>[1],
-  now: Date,
-): ChatReadObservation {
-  return {
-    expiries: [
-      ...sessions.flatMap(session => coordinatorLeaseActive(session, now) && session?.leaseUntil ? [session.leaseUntil] : []),
-      ...waiting.flatMap(event => event.tier !== 'background' && event.kind !== 'matter_handoff' && event.wakeAttempts === 1 && event.wakeLeaseUntil && event.wakeLeaseUntil > now ? [event.wakeLeaseUntil] : []),
-    ],
-    observedAt: now.getTime(),
-  }
-}
-
 export async function chatPrefix(userId: string, botId: string, through: number) {
   const rows = db.select({ id: coordinatorMessages.id, position: coordinatorMessages.position, message: coordinatorMessages.message })
     .from(coordinatorMessages).where(and(messagesOf(userId, botId), sql`${coordinatorMessages.position} <= ${through}`)).orderBy(desc(coordinatorMessages.position)).limit(200).as('chat_prefix')
@@ -55,7 +38,7 @@ export async function chatVersion(userId: string, limit = 200, botId: string): P
   return version
 }
 
-export async function chatVersionState(userId: string, limit = 200, botId: string): Promise<ChatVersionRecord & ChatReadObservation> {
+export async function chatVersionState(userId: string, limit = 200, botId: string): Promise<ChatVersionRecord & { expiries: Date[]; observedAt: number }> {
   await chatReader(userId, botId)
   const sessionRead = db.select({ leaseHolder: coordinatorSessions.leaseHolder, leaseUntil: coordinatorSessions.leaseUntil, lastError: coordinatorSessions.lastError, lastErrorAt: coordinatorSessions.lastErrorAt, failureVersion: sql<string>`md5(coalesce(${coordinatorSessions.lastFailure}::text, ''))`.as('failureVersion') })
     .from(coordinatorSessions).where(sessionOf(userId, botId)).limit(1).as('chat_session')
@@ -80,11 +63,16 @@ export async function chatVersionState(userId: string, limit = 200, botId: strin
   const waiting = snapshot.waiting.map(event => ({ ...event, createdAt: new Date(event.createdAt), wakeLeaseUntil: event.wakeLeaseUntil ? new Date(event.wakeLeaseUntil) : null }))
   const lastMessage = stored.role ? { role: stored.role, ...(stored.streamId ? { streamId: stored.streamId } : {}), ...(stored.createdAt ? { createdAt: new Date(stored.createdAt) } : {}) } : undefined
   const now = new Date()
+  const active = coordinatorLeaseActive(snapshot, now)
   return {
     version: chatProjectionHash(`${limit}|${stored.hash}|${snapshot.failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}`),
     cursor: stored.last,
-    ...(coordinatorLeaseActive(snapshot) && snapshot.leaseHolder?.startsWith('wrun_') ? { streamRunId: snapshot.leaseHolder } : {}),
+    ...(active && snapshot.leaseHolder?.startsWith('wrun_') ? { streamRunId: snapshot.leaseHolder } : {}),
     ...coordinatorChatState(snapshot, waiting, now, lastMessage),
-    ...chatReadObservation([snapshot], waiting, now),
+    expiries: [
+      ...(active && snapshot.leaseUntil ? [snapshot.leaseUntil] : []),
+      ...waiting.flatMap(event => event.tier !== 'background' && event.kind !== 'matter_handoff' && event.wakeAttempts === 1 && event.wakeLeaseUntil && event.wakeLeaseUntil > now ? [event.wakeLeaseUntil] : []),
+    ],
+    observedAt: now.getTime(),
   }
 }

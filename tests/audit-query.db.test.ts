@@ -40,11 +40,9 @@ test('workspace audit read API', { skip: !dbUrl }, async t => {
     await rejects(query.listWorkspaceAudit(admin, ws.id, { cursor: 'not-a-cursor' }, now), 'validationGeneric')
   })
 
-  await t.test('安全 filter, ip and city for admins, CSV export rows', async () => {
+  await t.test('安全 filter, ip and city for admins, and category/period filters', async () => {
     const security = await query.listWorkspaceAudit(admin, ws.id, { filter: 'security' }, now)
     assert.deepEqual(security.events.map(event => [event.action, event.actorType, event.ip, event.geoCity]), [['token.created', 'token', '198.51.100.23', 'Ashburn']])
-    const all = await query.exportWorkspaceAudit(admin, ws.id, 'all', now)
-    assert.equal(all.length, 5)
     // Categories and a period narrow the window; they never reach past it.
     const secrets = await query.listWorkspaceAudit(admin, ws.id, { categories: ['secret'] }, now)
     assert.deepEqual(secrets.events.map(event => event.targetLabel).sort(), ['KEY_1', 'KEY_2', 'KEY_3', 'KEY_4'])

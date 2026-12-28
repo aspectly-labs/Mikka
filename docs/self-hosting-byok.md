@@ -102,8 +102,6 @@ S3 配置优先于 R2。配置其中一部分却缺少必要字段时会拒绝�
 | `byosClaudeOAuth` | `mikka-byos-claude-oauth` | 开 |
 | `byosCodexOAuth` | `mikka-byos-codex-oauth` | 开 |
 | `byosEnrollment` | `mikka-byos-enrollment` | 开 |
-| `factoryVercelPublication` | `mikka-factory-vercel-publication` | 关 |
-| `factoryVercelProduction` | `mikka-factory-vercel-production` | 关 |
 | `deviceUnitFence` | `mikka-device-unit-fence-off` | 开 |
 | `dbEgressSample` | `mikka-db-egress-sample` | 开 |
 
