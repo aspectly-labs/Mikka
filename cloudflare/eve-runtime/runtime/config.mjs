@@ -39,7 +39,7 @@ export function hostResidency(env) {
 
 /** True only when on-demand residency can actually take effect. */
 export function onDemandHost(env, runtimeEnv) {
-  return hostResidency(env) === 'on-demand' && runtimeEnv.WORKFLOW_TARGET_WORLD !== '@workflow/world-postgres'
+  return hostResidency(env) === 'on-demand' && runtimeEnv.WORKFLOW_TARGET_WORLD === '@mikka/eve-cloudflare-world'
 }
 
 /** Keep the existing namespaced native protocol; do not capture business API routes. */
