@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { factory194Fixture } from "../../tests/helpers/factory194";
 import { factory194Target } from "../../tests/helpers/factory194-target";
@@ -55,6 +55,29 @@ test(
         assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1',[x.task.id])).rows[0].status,'blocked');
         assert.equal((await pool.query('SELECT id FROM factory_approvals WHERE "taskId"=$1',[x.task.id])).rowCount,0);
       });
+      await t.test("artifact selection preserves ordered duplicates, redaction and the first invalid reference", async () => {
+        const { task } = await f.prepare(), service = f.service();
+        const report = (await service.evidence(actor, task.id)).evidence.at(-1)!;
+        const id = randomUUID(), chunk = JSON.stringify({ token: "synthetic-private" });
+        await pool.query('INSERT INTO run_chunks(id,"runId",chunk,"createdAt") VALUES ($1,$2,$3,$4)', [id, report.runId, chunk, report.recordedAt]);
+        const log = { ...report, kind: "log", artifact: `run-chunk:${id}` };
+        const save = (refs: unknown[]) => pool.query(`UPDATE factory_attempts SET evidence=$2 WHERE "taskId"=$1 AND stage='verify'`, [task.id, JSON.stringify(refs)]);
+        await save([log, report, { ...log, recordedAt: "2100-01-01T00:00:00.000Z" }]);
+        const page = await service.evidence(actor, task.id);
+        assert.deepEqual(Object.keys(page).sort(), ["binding", "evidence", "evidenceDigest", "manifest"]);
+        assert.doesNotMatch(JSON.stringify(page), /synthetic-private/);
+        assert.deepEqual(page.manifest.artifacts.slice(-3).map(a => a.artifact), [log.artifact, report.artifact, log.artifact]);
+        const read = () => service.artifact(actor, task.id, log.artifact);
+        assert.deepEqual(await read(), {
+          ...log, capture: undefined, raw: { token: "[REDACTED]" }, sourceSha256: createHash("sha256").update(chunk).digest("hex"),
+          sourceTime: report.recordedAt, startedAt: report.recordedAt, finishedAt: report.recordedAt,
+        });
+        const malformed = { ...log, artifact: `run-chunk:${"-".repeat(36)}` };
+        await save([log, null, malformed]);
+        await rejects(read, "factoryEvidenceMismatch");
+        await save([log, malformed, null]);
+        await rejects(read, "factoryArtifactMissing");
+      });
       await t.test("run captures are display-only evidence behind the existing owner, issue and source fences", async () => {
         const x = await f.prepare(actor, { capture: true }), service = f.service([f.adapter]);
         const captureId = x.captureId!;
@@ -68,6 +91,7 @@ test(
         assert.equal(entry.title, "Home");
         assert.equal(entry.size, 3);
         assert.equal(entry.durationMs, null);
+        await rejects(() => service.artifact(actor, x.task.id, entry.artifact), "factoryArtifactMissing");
         assert.deepEqual(await service.capture(actor, x.task.id, captureId), { ownerId: actor.userId, captureId });
         const rejectsCapture = (id = captureId) => rejects(() => service.capture(actor, x.task.id, id), "factoryArtifactMissing");
         await rejectsCapture(randomUUID());

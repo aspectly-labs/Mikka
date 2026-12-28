@@ -4,12 +4,23 @@ import test from 'node:test'
 import { channel } from 'node:diagnostics_channel'
 import { withMailboxDiagnostics } from './mailbox-diagnostics'
 import { Client } from 'pg'
-import { SessionMailbox, MailboxError } from './session-mailbox'
+import { writeTransaction } from './operations/write-transaction'
+import { MailboxError } from './mailbox-error'
 import { acquireWorkspaceMembership } from './workspace-membership-guard'
 import type { MailboxTransactionGuard } from './mailbox-transaction-guard'
 
 // Deterministic row-lock/pool/failure model. Actual guard and transaction code,
 // not a Postgres emulator; real PG UPDATE/SHARE validation remains required.
+function effectOn(pool: unknown, guard: MailboxTransactionGuard) {
+  return writeTransaction(pool as Parameters<typeof writeTransaction>[0], async () => {}, {
+    purpose: 'mailbox', guard,
+    guardedWork: async tx => { await tx.query('stage effect') },
+  })
+}
+
+// Keep the event loop alive while the bounded SQL drain handles a black-holed socket.
+const keepAlive = setTimeout(() => {}, 30_000)
+test.after(() => clearTimeout(keepAlive))
 function model() {
   const events: string[] = [], revocations: (() => void)[] = []
   const state = { active: true, shares: 0, appConnects: 0, wsConnects: 0, appHeld: 0, wsHeld: 0, staged: 0, committed: 0, appDestroyed: 0, wsDestroyed: 0 }
@@ -41,11 +52,10 @@ function model() {
     state.appConnects++; state.appHeld++; events.push('app:reserve')
     let released = false
     return { async query(sql: string) {
-      if (sql === 'begin') events.push('app:begin')
-      if (sql.startsWith('select * from session_mailboxes')) return { rows: [{ userId: 'owner', workspaceId: 'namespace', kind: 'coordinator' }] }
-      if (sql.startsWith('update run_messages')) { state.staged++; events.push('data:prepare'); await control.data(); return { rows: [] } }
-      if (sql === 'commit') { events.push('app:commit-send'); await control.commit(); state.committed += state.staged; state.staged = 0; events.push('app:committed') }
-      if (sql === 'rollback') { state.staged = 0; events.push('app:rollback') }
+      if (sql === 'BEGIN') events.push('app:begin')
+      if (sql === 'stage effect') { state.staged++; events.push('data:prepare'); await control.data(); return { rows: [] } }
+      if (sql === 'COMMIT') { events.push('app:commit-send'); await control.commit(); state.committed += state.staged; state.staged = 0; events.push('app:committed') }
+      if (sql === 'ROLLBACK') { state.staged = 0; events.push('app:rollback') }
       return { rows: [] }
     }, release(error?: Error) { assert.equal(released, false); released = true; state.appHeld--; if (error) { state.appDestroyed++; state.staged = 0 }; events.push('app:release') } }
   } }
@@ -54,8 +64,7 @@ function model() {
     events.push('head:locked'); await control.prepare()
     return acquireWorkspaceMembership(wsPool as unknown as Parameters<typeof acquireWorkspaceMembership>[0], { userId: 'owner', workspaceId: 'namespace' }, signal)
   }, { signal: abort.signal })
-  const store = new SessionMailbox(appPool as unknown as ConstructorParameters<typeof SessionMailbox>[0], 'namespace', undefined, guard)
-  const read = () => store.inbox({ userId: 'owner', workspaceId: 'namespace', mailboxId: 'box' })
+  const read = () => effectOn(appPool, guard)
   const revoke = () => new Promise<void>(resolve => {
     const apply = () => { state.active = false; events.push('member:revoked'); resolve() }
     if (state.shares) revocations.push(apply); else apply()
@@ -80,8 +89,7 @@ test('authorization lease callback handoff abort retains WS custody until APP is
   const guard = Object.assign((client: Parameters<MailboxTransactionGuard>[0], signal: AbortSignal) => promiseHandoff(h.guard(client, signal).then(lease => ({
     ...lease, async close() { closes++; await lease.close() },
   })), () => h.abort.abort()), { signal: h.abort.signal })
-  const store = new SessionMailbox(h.appPool as unknown as ConstructorParameters<typeof SessionMailbox>[0], 'namespace', undefined, guard)
-  await assert.rejects(store.inbox({ userId: 'owner', workspaceId: 'namespace', mailboxId: 'box' }), MailboxError)
+  await assert.rejects(effectOn(h.appPool, guard), MailboxError)
   await Promise.resolve()
   assert.equal(h.state.appHeld, 0); assert.equal(h.state.wsHeld, 0); assert.equal(h.state.shares, 0); assert.equal(closes, 1); assert.equal(h.state.committed, 0)
   assert.ok(h.events.indexOf('app:release') < h.events.indexOf('ws:release'))
@@ -91,8 +99,7 @@ test('authorization lease arriving after aborted APP cleanup is still closed exa
   const ready = new Promise<void>(resolve => { entered = resolve })
   const pending = new Promise<Awaited<ReturnType<MailboxTransactionGuard>>>(resolve => { acquired = resolve })
   const guard = Object.assign(() => { entered(); return pending }, { signal: h.abort.signal })
-  const store = new SessionMailbox(h.appPool as unknown as ConstructorParameters<typeof SessionMailbox>[0], 'namespace', undefined, guard)
-  const effect = store.inbox({ userId: 'owner', workspaceId: 'namespace', mailboxId: 'box' })
+  const effect = effectOn(h.appPool, guard)
   await ready; h.abort.abort(); await assert.rejects(effect, MailboxError)
   assert.equal(h.state.appHeld, 0)
   acquired({ async check() {}, async close() { closes++ } })
@@ -102,15 +109,13 @@ test('authorization lease arriving after aborted APP cleanup is still closed exa
 test('APP checkout handoff abort microtask discards acquired reservation without opening WS', async () => {
   const h = model(), raw = await h.appPool.connect()
   const pool = { connect: () => checkoutHandoff(raw, () => h.abort.abort()) }
-  const store = new SessionMailbox(pool as unknown as ConstructorParameters<typeof SessionMailbox>[0], 'namespace', undefined, h.guard)
-  await assert.rejects(store.inbox({ userId: 'owner', workspaceId: 'namespace', mailboxId: 'box' }), MailboxError)
+  await assert.rejects(effectOn(pool, h.guard), MailboxError)
   await Promise.resolve(); assert.equal(h.state.appHeld, 0); assert.equal(h.state.wsConnects, 0); assert.equal(h.state.appDestroyed, 1); assert.equal(h.state.committed, 0)
 })
 for (const failure of ['abort-after-resolution', 'error', 'end']) test(`APP checkout handoff ${failure} owns and discards the reservation`, async () => {
   const h = model(), client = Object.assign(new EventEmitter(), await h.appPool.connect())
   const pool = { connect: () => checkoutHandoff(client, () => { if (failure === 'abort-after-resolution') queueMicrotask(() => h.abort.abort()); else client.emit(failure, Error('Synthetic APP checkout failure')) }) }
-  const store = new SessionMailbox(pool as unknown as ConstructorParameters<typeof SessionMailbox>[0], 'namespace', undefined, h.guard)
-  await assert.rejects(store.inbox({ userId: 'owner', workspaceId: 'namespace', mailboxId: 'box' }), MailboxError)
+  await assert.rejects(effectOn(pool, h.guard), MailboxError)
   await Promise.resolve(); assert.equal(h.state.appHeld, 0); assert.equal(h.state.wsConnects, 0); assert.equal(h.state.appDestroyed, 1); assert.equal(h.state.committed, 0)
   assert.equal(client.listenerCount('error') + client.listenerCount('end'), 0)
 })
@@ -171,7 +176,7 @@ test('cancel or WS connection failure before COMMIT destroys only held clients a
     const h = model(), atData = barrier(); h.control.data = atData.wait
     const effect = h.read(); await atData.entered
     if (failure === 'cancel') h.abort.abort(); else h.wsClients[0].emit('error', Error('Synthetic connection lost'))
-    await assert.rejects(effect, MailboxError); atData.release()
+    atData.release(); await assert.rejects(effect, e => e instanceof MailboxError && e.status === 403)
     assert.equal(h.state.committed, 0); assert.equal(h.events.includes('app:commit-send'), false)
     assert.equal(h.state.appHeld + h.state.wsHeld, 0)
     assert.equal(h.state.appDestroyed, 1); assert.equal(h.state.wsDestroyed, 1)
@@ -189,7 +194,7 @@ test('a response-close abort reaches the request and the guarded APP discard bef
   events.subscribe(observe)
   try {
     const pending = withMailboxDiagnostics('synthetic-run', request.signal, h.read)
-    await atData.entered; response.emit('close'); await assert.rejects(pending, MailboxError)
+    await atData.entered; response.emit('close'); atData.release(); await assert.rejects(pending, MailboxError)
     assert.equal(request.signal.aborted, true); assert.equal(h.state.committed, 0)
     assert.ok(h.events.indexOf('app:release') < h.events.indexOf('ws:release'))
     assert.ok(observations.some(e => e.stage === 'http.abort')); assert.ok(observations.some(e => e.stage === 'app.release'))
@@ -207,8 +212,7 @@ test('an aborted APP remains checked out until the keyed cancel control closes, 
   t.mock.method(prototype, 'cancel', (pid: number, key: number) => { assert.equal(pid, 321); assert.equal(key, -12345); void atCancel.wait() })
   const pending = h.read(); await atData.entered; h.abort.abort(); await atCancel.entered
   assert.equal(h.state.appHeld, 1); assert.equal(h.state.wsHeld, 1); assert.equal(h.events.includes('app:release'), false)
-  closeControl!(); await assert.rejects(pending, MailboxError)
-  atData.release(); atCancel.release()
+  closeControl!(); atData.release(); atCancel.release(); await assert.rejects(pending, MailboxError)
   assert.equal(h.state.appHeld + h.state.wsHeld, 0); assert.equal(h.events.includes('app:commit-send'), false)
 })
 test('a COMMIT already sent and never answered is bounded and explicitly unconfirmed, never retried', async () => {
@@ -219,14 +223,20 @@ test('a COMMIT already sent and never answered is bounded and explicitly unconfi
   assert.equal(h.events.includes('app:rollback'), false, 'do not queue rollback behind a black-holed COMMIT')
   assert.equal(h.state.appHeld + h.state.wsHeld, 0)
 })
-test('WS failure racing a COMMIT can leave a durable effect and must remain explicitly unconfirmed', async () => {
+test('failed COMMIT retains its original cause through mailbox cleanup', async () => {
+  const h = model(), cause = Error('Synthetic COMMIT failure')
+  h.control.commit = async () => { throw cause }
+  await assert.rejects(h.read(), e => e instanceof MailboxError && e.status === 409 && e.commitState === 'unconfirmed' && e.cause === cause)
+  assert.equal(h.state.appHeld + h.state.wsHeld, 0)
+})
+test('a late positive COMMIT acknowledgement after WS failure still reports the durable effect', async () => {
   const h = model(); h.control.commit = async () => { h.wsClients[0].emit('error', Error('Synthetic WS failure at commit')) }
-  await assert.rejects(h.read(), e => e instanceof MailboxError && e.commitState === 'unconfirmed')
+  await assert.rejects(h.read(), e => e instanceof MailboxError && e.status === 409 && e.commitState === 'committed' && e.cause instanceof Error)
   assert.equal(h.state.committed, 1); assert.equal(h.state.appHeld + h.state.wsHeld, 0)
 })
 test('post-acknowledgement lease loss reports known committed state instead of zero writes', async () => {
   const h = model(); h.control.finalize = async () => { h.wsClients[0].emit('error', Error('Synthetic WS finalization failure')) }
-  await assert.rejects(h.read(), e => e instanceof MailboxError && e.commitState === 'committed')
+  await assert.rejects(h.read(), e => e instanceof MailboxError && e.status === 409 && e.commitState === 'committed' && e.cause instanceof Error)
   assert.equal(h.state.committed, 1); assert.equal(h.state.appHeld + h.state.wsHeld, 0)
 })
 test('deadline ends a never-settling app query without waiting for its socket', async t => {
@@ -239,8 +249,7 @@ test('deadline ends a never-settling app query without waiting for its socket', 
 test('aborted pending APP reservation is released if it arrives late, without taking WS', async () => {
   const h = model(); let provide!: (value: Awaited<ReturnType<typeof h.appPool.connect>>) => void
   const pending = new Promise<Awaited<ReturnType<typeof h.appPool.connect>>>(r => { provide = r })
-  const store = new SessionMailbox({ connect: () => pending } as unknown as ConstructorParameters<typeof SessionMailbox>[0], 'namespace', undefined, h.guard)
-  const effect = store.inbox({ userId: 'owner', workspaceId: 'namespace', mailboxId: 'box' }); h.abort.abort()
+  const effect = effectOn({ connect: () => pending }, h.guard); h.abort.abort()
   await assert.rejects(effect, MailboxError)
   provide(await h.appPool.connect()); await new Promise<void>(r => queueMicrotask(r))
   assert.equal(h.state.appHeld, 0); assert.equal(h.state.wsConnects, 0); assert.equal(h.state.appDestroyed, 1)
@@ -265,8 +274,7 @@ test('abort microtask after the final check never dispatches COMMIT and is not m
     async check() { if (++checks === 2) queueMicrotask(() => abort.abort()) },
     async close() {},
   })
-  const store = new SessionMailbox(h.appPool as unknown as ConstructorParameters<typeof SessionMailbox>[0], 'namespace', undefined, guard)
-  await assert.rejects(store.inbox({ userId: 'owner', workspaceId: 'namespace', mailboxId: 'box' }), e => e instanceof MailboxError && e.commitState === undefined)
+  await assert.rejects(effectOn(h.appPool, guard), e => e instanceof MailboxError && e.commitState === undefined)
   assert.equal(h.events.includes('app:commit-send'), false); assert.equal(h.state.committed, 0)
   assert.equal(h.state.appHeld, 0)
 })
@@ -295,7 +303,7 @@ test('transport preserves known/unknown commit state for explicit stable-key rec
   const { personalMailboxAction } = await import('./personal-mailbox-action')
   for (const commitState of ['committed', 'unconfirmed'] as const) {
     const error = new MailboxError('Synthetic commit requires reconciliation', 409, commitState)
-    const result = await personalMailboxAction({ action: 'inbox' }, async () => { throw error }, assert.fail)
+    const result = await personalMailboxAction({ action: 'inbox' }, async () => { throw error })
     assert.equal(result.status, 409)
     assert.deepEqual(result.body, { error: error.message, commitState })
   }
