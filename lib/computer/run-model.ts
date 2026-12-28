@@ -1,6 +1,7 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import type { OrderEntry } from '@/lib/model-order-plan'
+import type { OrderEntry, OrderHarness } from '@/lib/model-order-plan'
+import type { ModelRoutingEffort } from '@/lib/model-routing'
 import { workerModelDispatchFromTarget, type WorkerDefinitionSnapshot, type WorkerModelDispatch } from '@/lib/agent-kit/worker'
 import { runPolicySchema } from '@mikka/protocol/agent-policy'
 import { intersectRunPolicy } from '@/lib/run-assignment-policy'
@@ -45,13 +46,17 @@ export function threadRunModel(definition: Pick<WorkerDefinitionSnapshot, 'model
   return { model, ...provenance }
 }
 
+type RunModelScope = { ownerId: string; workspaceId: string; botId: string | null }
+type RunModelChoice = RunModel | { error: 'machineUnavailable'; reason?: string }
+
 /**
  * A new cloud run's model by 优先使用的模型 (decision 2026-11-02-1400): the first usable cloud entry for
  * this harness. A subscription entry is bound to the Agent so the run uses that account.
  */
-export async function chooseCloudRunModel(pool: Pool, scope: { ownerId: string; workspaceId: string; botId: string | null }, agentId: string, harness: 'claude_code' | 'codex', asked?: string, purpose: import('../cloud-template-models').CloudModelPurpose = 'desktop', exactEntry?: OrderEntry): Promise<RunModel | { error: 'machineUnavailable'; reason?: string }> {
+export async function chooseCloudRunModel(pool: Pool, scope: RunModelScope, agentId: string, harness: OrderHarness,
+  asked?: string, purpose: import('../cloud-template-models').CloudModelPurpose = 'desktop', exactEntry?: OrderEntry, frozenEffort?: ModelRoutingEffort): Promise<RunModelChoice> {
   const { resolveModelDispatch, bindAgentToConnection } = await import('@/lib/model-dispatch')
-  const target = await resolveModelDispatch(pool, scope, asked ? { harness, model: asked } : null, 'cloud', undefined, { cloudPurpose: purpose, harness, ...(exactEntry ? { exactEntry } : {}) })
+  const target = await resolveModelDispatch(pool, scope, asked ? { harness, model: asked } : null, 'cloud', undefined, { cloudPurpose: purpose, harness, exactEntry, frozenEffort })
   if (target.kind !== 'cloud') return { error: 'machineUnavailable', ...(target.kind === 'none' ? { reason: target.reason } : {}) }
   const source = target.entry.source
   const modelDispatch: WorkerModelDispatch = workerModelDispatchFromTarget(target, { mode: asked ? 'picked' : 'preference', location: 'cloud' })
@@ -65,9 +70,10 @@ export async function chooseCloudRunModel(pool: Pool, scope: { ownerId: string; 
  * A new run's model on one computer by 优先使用的模型: the first entry that computer's Agent can run.
  * A local run is frozen with its model like a cloud one; it is no longer left to the CLI to choose.
  */
-export async function chooseLocalRunModel(pool: Pool, scope: { ownerId: string; workspaceId: string; botId: string | null }, agent: { id: string; deviceId: string; harness: 'claude_code' | 'codex' }, asked?: string, exactEntry?: OrderEntry): Promise<RunModel | { error: 'machineUnavailable'; reason?: string }> {
+export async function chooseLocalRunModel(pool: Pool, scope: RunModelScope, agent: { id: string; deviceId: string; harness: OrderHarness },
+  asked?: string, exactEntry?: OrderEntry, frozenEffort?: ModelRoutingEffort): Promise<RunModelChoice> {
   const { resolveModelDispatch } = await import('@/lib/model-dispatch')
-  const target = await resolveModelDispatch(pool, scope, asked ? { harness: agent.harness, model: asked } : null, 'local', agent.deviceId, { harness: agent.harness, ...(exactEntry ? { exactEntry } : {}) })
+  const target = await resolveModelDispatch(pool, scope, asked ? { harness: agent.harness, model: asked } : null, 'local', agent.deviceId, { harness: agent.harness, exactEntry, frozenEffort })
   if (target.kind !== 'device' || target.agentId !== agent.id) return { error: 'machineUnavailable', ...(target.kind === 'none' ? { reason: target.reason } : {}) }
   return {
     model: target.model,

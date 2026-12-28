@@ -107,16 +107,16 @@ export async function resolveContinuationRunModel(
   if (modelChoice) {
     const { chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
     const harness = previous.harness
+    const profile = run.agentDefinition?.agentProfile
     if ((harness !== 'codex' && harness !== 'claude_code') || !run.workspaceId ||
-      profileFixedModel(run.agentDefinition?.agentProfile) !== undefined ||
+      profileFixedModel(profile) !== undefined ||
       run.questionContinuation?.requireSessionResume) throw new ActionFailureError('threadCannotContinue')
     const scope = { ownerId: userId, workspaceId: run.workspaceId, botId: run.botId }
     const entry: OrderEntry = { ...modelChoice, harness, id: threadModelKey(modelChoice) }
     const selected = previous.cloud
-      ? await chooseCloudRunModel(pool, scope, run.agentId, harness, modelChoice.model, 'task', entry)
-      : run.deviceId ? await chooseLocalRunModel(pool, scope, { id: run.agentId, deviceId: run.deviceId, harness }, modelChoice.model, entry) : null
+      ? await chooseCloudRunModel(pool, scope, run.agentId, harness, entry.model, 'task', entry, profile?.effort)
+      : run.deviceId ? await chooseLocalRunModel(pool, scope, { id: run.agentId, deviceId: run.deviceId, harness }, entry.model, entry, profile?.effort) : null
     if (!selected || 'error' in selected || selected.model !== modelChoice.model) throw new ActionFailureError('threadModelUnavailable')
-    const profile = run.agentDefinition?.agentProfile
     runModel = {
       ...selected,
       ...(profile ? { agentProfile: { ...profile, targetEntry: selected.modelDispatch?.entry ?? entry } } : {}),

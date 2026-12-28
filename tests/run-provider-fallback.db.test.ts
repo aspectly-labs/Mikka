@@ -552,16 +552,40 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.deepEqual(await children(runId), [])
   })
 
-  for (const scenario of ['key', 'content only', 'current seat', 'stale seat'] as const) await t.test(`provider switch checks the frozen effort on each exact offer (${scenario})`, async () => {
-    const p = await person(`provider-effort-${scenario}`)
+  const effortOffers = async (p: Person) => {
     const offer = (id: string, high: boolean) => ({ id, capabilities: { effort: { supported: true, low: { supported: true }, high: { supported: high } } } })
     const first = await addKey(p.id, 'deepseek', [offer('fixture-first', true), offer(ALLOWED_MODEL, false)])
-    const original = entry('codex', 'fixture-first', first.id), low = entry('codex', ALLOWED_MODEL, first.id)
+    const second = await addKey(p.id, 'openai', [offer(ALLOWED_MODEL, true)])
+    return { original: entry('codex', 'fixture-first', first.id), low: entry('codex', ALLOWED_MODEL, first.id), high: entry('codex', ALLOWED_MODEL, second.id) }
+  }
+
+  await t.test('a manual switch keeps the frozen effort on the exact key despite a lower workspace default', async () => {
+    const { spawnThread } = await import('../lib/thread-lifecycle')
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const { sendThreadMessage } = await import('../lib/thread-continue')
+    const p = await person('manual-effort')
+    const { original, low, high } = await effortOffers(p)
+    await preferences(p, [original, low, high])
+    const primary = await running(p, 'codex', { profile: 'frozen' })
+    const side = await spawnThread({ id: p.id, [tokenWorkspace]: p.workspaceId }, primary, { relation: 'side' })
+    assert.ok(side)
+    assert.equal((await claim(p, side.id)).effort, 'high')
+    await persistRunCompletion(p.id, side.id, { stopReason: 'error', report: emptyRunReport('Task failed') })
+    await order.changeOrder(pool, scope(p), { kind: 'effort', effort: 'low' })
+    const pick = ({ model, source }: Entry) => sendThreadMessage(p.id, side.id, 'Continue', 'user', randomUUID(), undefined, { model, source })
+    await assert.rejects(pick(low), { code: 'threadModelUnavailable' })
+    const { runId } = await pick(high)
+    assert.equal((await row(runId)).agentDefinition.apiKey.keyId, high.source.keyId)
+    assert.equal((await claim(p, runId)).effort, 'high')
+  })
+
+  for (const scenario of ['key', 'content only', 'current seat', 'stale seat'] as const) await t.test(`provider switch checks the frozen effort on each exact offer (${scenario})`, async () => {
+    const p = await person(`provider-effort-${scenario}`)
+    const { original, low, high } = await effortOffers(p)
     const { connectionId } = await seedAllowedModel(pool, p.id, { workspaceId: p.workspaceId, deviceIds: [p.deviceId] })
     const seat = { harness: 'codex', model: ALLOWED_MODEL, source: { kind: 'subscription', connectionId } } as const
-    const high = await addKey(p.id, 'openai', [offer(ALLOWED_MODEL, true)])
     const contentOnly = scenario === 'content only', stale = scenario === 'stale seat'
-    const next = stale || scenario === 'current seat' ? seat : entry('codex', ALLOWED_MODEL, high.id)
+    const next = stale || scenario === 'current seat' ? seat : high
     await preferences(p, [original, low, next])
     const runId = await running(p, 'codex', { profile: contentOnly ? 'contentOnly' : 'frozen' })
     await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1', [connectionId,
