@@ -277,19 +277,21 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     await assert.rejects(store.setBotApiKeyChoice(pool, scope, randomUUID(), anthropic.id, 'claude-opus-5-5'), { code: 'botNotFound' })
     assert.deepEqual(await store.setBotApiKeyChoice(pool, scope, aliceBot, teamGateway.id, 'team-model'), { keyId: teamGateway.id, model: 'team-model', harnesses: ['claude_code', 'codex'] })
     assert.deepEqual(await store.setBotApiKeyChoice(pool, scope, null, anthropic.id, 'claude-opus-5-5'), { keyId: anthropic.id, model: 'claude-opus-5-5', harnesses: ['claude_code'] })
-    assert.deepEqual(await store.botApiKeyChoice(pool, scope, aliceBot), { keyId: teamGateway.id, model: 'team-model', harnesses: ['claude_code', 'codex'] })
+    const savedChoice = async (botKey: string) => (await pool.query(`SELECT "apiKeyId","apiKeyModel" FROM bot_model_choices
+      WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3`, [scope.ownerId, scope.workspaceId, botKey])).rows[0]
+    assert.deepEqual(await savedChoice(aliceBot), { apiKeyId: teamGateway.id, apiKeyModel: 'team-model' })
     await assert.rejects(pool.query(`INSERT INTO bot_model_choices VALUES ('alice',$1,'both',$2,$3,'m')`, [team.id, randomUUID(), anthropic.id]), { code: '23514' }, 'a choice is a binding or a key, not both')
-    // The Coordinator (no bot) runs in its workspace: its saved workspace-key choice is used, and with the team
-    // switch off its own key gives way to the workspace's key instead of failing (decision 2026-11-27-1740).
+    // A run uses the chosen model in its own workspace even when chat names another key.
     const { runCredentialSource } = await import('../lib/run-credential-source')
-    const coordinator = (choice: string | null) => runCredentialSource(pool, { ownerId: 'alice', botId: null, harness: 'codex', botWorkspaceId: null, choiceWorkspaceId: choice, subscription: null })
+    const coordinator = (workspaceId: string) => runCredentialSource(pool, { ownerId: 'alice', workspaceId,
+      harness: 'codex', model: 'team-model', keyId: teamGateway.id, subscription: null })
     await store.setBotApiKeyChoice(pool, scope, null, teamGateway.id, 'team-model')
-    assert.deepEqual((await coordinator(team.id)).apiKey, { keyId: teamGateway.id, model: 'team-model' }, 'the Coordinator\'s saved workspace-key choice is used')
+    assert.deepEqual(await savedChoice('coordinator'), { apiKeyId: teamGateway.id, apiKeyModel: 'team-model' })
     await store.setBotApiKeyChoice(pool, scope, null, anthropic.id, 'claude-opus-5-5')
     await pool.query('UPDATE workspace_personal_policies SET subscriptions=false WHERE "workspaceId"=$1', [team.id])
-    assert.equal((await coordinator(team.id)).apiKey?.keyId, teamGateway.id, 'off: the Coordinator\'s own key gives way to the workspace key')
+    assert.deepEqual((await coordinator(team.id)).apiKey, { keyId: teamGateway.id, model: 'team-model' })
     await pool.query('UPDATE workspace_personal_policies SET subscriptions=true WHERE "workspaceId"=$1', [team.id])
-    assert.equal((await coordinator(null)).apiKey?.keyId === teamGateway.id, false, 'with no workspace there is no workspace key')
+    assert.equal((await coordinator(anotherWorkspace.id)).apiKey, undefined)
     // An Anthropic-only custom provider serves threads, not bot chats.
     await assert.rejects(store.setBotApiKeyChoice(pool, { ownerId: 'bob', workspaceId: team.id }, null, local.id, 'glm-5'), { code: 'executionModelUnknown' })
     // Each bot-chat model call opens the key again through the same rule.
@@ -527,13 +529,13 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.equal(await stopped(loose), true, 'deleting a key stops the run that has it')
     // Deleting a key deletes the bot choices on it; those bots fall back to the usual order.
     await store.removeApiKey(pool, 'alice', anthropic.id)
-    assert.equal(await store.botApiKeyChoice(pool, scope, null), undefined)
-    assert.ok(await store.botApiKeyChoice(pool, scope, aliceBot), 'the workspace key choice stays')
+    assert.equal(await savedChoice('coordinator'), undefined)
+    assert.ok(await savedChoice(aliceBot), 'the workspace key choice stays')
     assert.equal(await stopped(run), true, 'removing her own Anthropic key stops its own run')
     assert.equal(await stopped(carolRun), false, 'other keys\' runs go on')
     assert.deepEqual(await store.removeApiKey(pool, workspaceOwner, teamGateway.id), { removed: true })
     assert.equal(await stopped(carolRun), true, 'removing the workspace key stops every member\'s run on it')
-    assert.equal(await store.botApiKeyChoice(pool, scope, aliceBot), undefined)
+    assert.equal(await savedChoice(aliceBot), undefined)
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM model_api_key_shares')).rows[0].n, 0)
 
     await store.setApiKeyAfterQuota(pool, 'alice', false)

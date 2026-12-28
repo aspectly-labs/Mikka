@@ -73,8 +73,7 @@ interface QuotaScope {
   from: QuotaSubscription
   harness: 'claude_code' | 'codex'
   cloud: CloudBinding | null
-  botWorkspaceId: string | null
-  choiceWorkspaceId: string | null
+  workspaceId: string
 }
 
 /** What the server does with a `quota_exhausted` run. Null: it was not on a subscription, so it is an ordinary error. */
@@ -110,7 +109,7 @@ async function quotaScope(query: Query, run: Run): Promise<QuotaScope | null> {
     [run.id, run.userId, pinned])
   return { from: { provider: harness === 'codex' ? 'codex' : 'claude', connectionId: binding?.connectionId ?? null }, harness,
     cloud: scope.cloudRunId ? { workspaceId: scope.workspaceId, botId: scope.cloudBotId! } : null,
-    botWorkspaceId: run.botId ? scope.workspaceId : null, choiceWorkspaceId: scope.workspaceId }
+    workspaceId: scope.workspaceId }
 }
 
 async function quotaKey(query: Query, run: Run, scope: QuotaScope): Promise<QuotaApiKey | undefined> {
@@ -118,8 +117,7 @@ async function quotaKey(query: Query, run: Run, scope: QuotaScope): Promise<Quot
   const routing = run.agentDefinition?.modelDispatch?.routing
   if (routing && routing.model !== model) return undefined
   const { quotaFallbackApiKey } = await import('@/lib/run-credential-source')
-  const key = await quotaFallbackApiKey(query, { ownerId: run.userId, botId: run.botId, harness: scope.harness, model,
-    botWorkspaceId: scope.botWorkspaceId, choiceWorkspaceId: scope.choiceWorkspaceId })
+  const key = await quotaFallbackApiKey(query, { ownerId: run.userId, workspaceId: scope.workspaceId, harness: scope.harness, model })
   if (!key) return undefined
   const { rows: [row] } = await query.query<{ provider: string; name: string | null; last4: string }>('SELECT provider,name,last4 FROM model_api_keys WHERE id=$1', [key.keyId])
   return row && { keyId: key.keyId, provider: row.provider, name: row.name, last4: row.last4, model: key.model }

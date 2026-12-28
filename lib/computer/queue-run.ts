@@ -25,7 +25,8 @@ import type { AgentExecution } from '@/lib/agent-kit/store'
 import { ComputerError } from './store'
 import { hasE2BRuntimeCredential } from '../secrets/e2b-owner-sql'
 import { RunModelMissingError } from './run-model'
-import { runCredentialSource, type RunApiKey } from '@/lib/run-credential-source'
+import type { RunApiKey } from '@/lib/run-credential-source'
+import { cloudRunCredentials } from './dispatch-runtime'
 import { cloudTaskIdentity, cloudTaskTarget } from './cloud-task-target'
 import { writeQueuedThreadPlaceholder } from './queued-thread-placeholder'
 import { isMachineSize, provisionableMachineSize } from '../cloud-computer/machine-pricing'
@@ -70,8 +71,6 @@ type QueueCloudRunInput = {
   idempotencyKey?: string; execution?: AgentExecution
   /** A quota continuation's key (lib/run-quota.ts): frozen as given instead of choosing the credential. */
   apiKey?: RunApiKey
-  /** A quota continuation's Mikka-额度 slot (lib/run-quota.ts): frozen as given instead of choosing the credential. */
-  credits?: { model: string }
   /** The API key the 优先使用的模型 entry names; used only when the run may use it (lib/run-credential-source.ts). */
   apiKeyId?: string
   /** The dispatcher's exact subscription selection; an id is reauthorized here, never an owner grant. */
@@ -134,7 +133,7 @@ async function buildFrozenWorkerDefinition(
 ) {
   // Every cloud run freezes its definition (Agent, model, credential source) when it is created (orchestration.md § 5):
   // the Agent's subscription bound here, else the person's API key. The key is opened only when the run is claimed.
-  const { subscription, apiKey, credits } = await cloudRunCredentials(client, actor, input, runBotId, target.harness, model)
+  const { subscription, apiKey, credits } = await cloudRunCredentials(client, actor, input, target.harness, model)
   const frozen = freezeWorkerDefinition({ harness: target.harness, instructions, prompt, parent: input.execution?.snapshot ?? null, executionId: input.execution?.id ?? null, subscription, apiKey, credits, model, modelDispatch: input.modelDispatch, agentProfile: input.agentProfile, policyCeiling: input.policyCeiling, allowLocalRecovery, mailboxEnabled: personalMailboxEnabled(), mailboxScope: { botId: runBotId, workspaceId: actor.workspaceId }, readOnly: input.readOnly })
   if (input.followUpControl) frozen.followUpControl = input.followUpControl
   return frozen
@@ -309,26 +308,6 @@ export async function queueCloudRun(pool: Pool, actor: QueueCloudRunActor, input
 }
 
 type CloudActor = { userId: string; workspaceId: string }
-
-export async function cloudRunCredentials(client: PoolClient, actor: CloudActor, input: {
-  agentId: string; subscriptionBindingId?: string; apiKeyId?: string; apiKey?: RunApiKey; credits?: { model: string }
-  modelDispatch?: WorkerModelDispatch
-}, runBotId: string | null, harness: WorkerHarness, model: string) {
-  const binding = await (await import('./native-run-binding')).nativeRunBinding(client, actor.userId, input.agentId, harness, actor.workspaceId, input.subscriptionBindingId)
-  if (input.subscriptionBindingId && (!binding || model !== binding.modelId)) throw new ComputerError(409, 'Bot subscription unavailable')
-  const { subscription, apiKey, credits } = input.apiKey ? { subscription: null, apiKey: input.apiKey, credits: undefined }
-    : input.credits ? { subscription: null, apiKey: undefined, credits: input.credits }
-    : await runCredentialSource(client, { ownerId: actor.userId, botId: runBotId, harness, model, keyId: input.apiKeyId, selection: input,
-    botWorkspaceId: runBotId ? actor.workspaceId : null, choiceWorkspaceId: actor.workspaceId, subscription: binding })
-  // A key selected before runtime preparation can be withdrawn during wake.
-  if (input.apiKeyId && apiKey?.keyId !== input.apiKeyId) throw new ComputerError(409, 'Bot subscription unavailable')
-  if (!subscription && !apiKey && !credits) throw new ComputerError(409,'Bot subscription unavailable')
-  // The hosted runner starts a subscription run only on that subscription's own model: a different one is refused here, not at startup.
-  if (subscription && subscription.modelId !== model) throw new ComputerError(409, 'Bot subscription unavailable')
-  return { subscription, apiKey, credits }
-}
-
-type WorkerHarness = Parameters<typeof freezeWorkerDefinition>[0]['harness']
 
 export async function admitE2BCompute(client: PoolClient, userId: string, frozen: ReturnType<typeof freezeWorkerDefinition>,
   compute: import('../cloud-computer/machine-pricing').MachineSku, planLimit: import('../cloud-computer/machine-pricing').MachineGeometry | undefined) {

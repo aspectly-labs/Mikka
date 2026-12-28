@@ -228,9 +228,8 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
   const model = parsed.data.subscriptionBindingId ? found?.modelId : parsed.data.model
   if (!model) throw new ActionFailureError('runModelMissing')
   const { subscription, apiKey, credits } = await (await import('./run-credential-source')).runCredentialSource(query, {
-    ownerId: userId, botId, harness: agent.harness, model, keyId: parsed.data.apiKeyId, subscription: found,
+    ownerId: userId, workspaceId, harness: agent.harness, model, keyId: parsed.data.apiKeyId, subscription: found, localLogin: true,
     selection: { modelDispatch: input.modelDispatch, subscriptionBindingId: parsed.data.subscriptionBindingId },
-    botWorkspaceId: botId ? workspaceId : null, choiceWorkspaceId: workspaceId, localLogin: true,
   })
   if (parsed.data.apiKeyId && apiKey?.keyId !== parsed.data.apiKeyId) throw new ActionFailureError('executionAccountUnavailable')
   const mailboxEnabled = personalMailboxEnabled()

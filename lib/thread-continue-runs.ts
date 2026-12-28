@@ -192,15 +192,8 @@ async function prepareLocalSideDefinition(
       throw new ActionFailureError('executionAccountUnavailable')
     }
     const creds = await runCredentialSource(client, {
-      ownerId: userId,
-      botId: run.botId,
-      harness: previous.harness,
-      model: runModel.model,
-      keyId: runModel.apiKeyId,
-      botWorkspaceId: run.botId ? run.workspaceId : null,
-      choiceWorkspaceId: run.workspaceId,
-      subscription: binding,
-      localLogin: true,
+      ownerId: userId, workspaceId: run.workspaceId, harness: previous.harness, model: runModel.model,
+      keyId: runModel.apiKeyId, subscription: binding, localLogin: true,
     })
     if (creds.subscription) nextDef.subscription = creds.subscription
     else delete nextDef.subscription

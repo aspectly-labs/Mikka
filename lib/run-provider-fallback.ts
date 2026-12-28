@@ -331,7 +331,7 @@ async function prepareFallbackTarget(
   if (!runtime) return undefined
   const binding = selected.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, runtime.agentId, selected.harness, selected.entry.source.connectionId, selected.model) : undefined
   const ready = await (await import('./computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, { userId, workspaceId: scope.workspaceId }, {
-    botId, agentId: runtime.agentId, harness: selected.harness, model: selected.model, withoutBot: source.botId === null,
+    botId, agentId: runtime.agentId, harness: selected.harness, model: selected.model,
     ...(origin.remoteUrl ? { repo: origin.remoteUrl } : {}), ...(binding ? { subscriptionBindingId: binding } : {}),
     ...(selected.entry.source.kind === 'api_key' ? { apiKeyId: selected.entry.source.keyId } : {}) })
   if (!ready || ready.agentId !== runtime.agentId) return undefined

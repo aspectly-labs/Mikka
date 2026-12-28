@@ -52,7 +52,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   const dispatch = workerModelDispatchFromTarget(target, { mode: model ? 'picked' : 'preference', location: 'local' })
   const credential = await runCredentialSource(client, {
     selection: { modelDispatch: dispatch, subscriptionBindingId: target.subscriptionBindingId },
-    ...scope, harness, model: target.model, keyId, botWorkspaceId: null, choiceWorkspaceId: workspaceId, subscription: binding, localLogin: true,
+    ownerId: userId, workspaceId, harness, model: target.model, keyId, subscription: binding, localLogin: true,
   })
   if ((keyId && credential.apiKey?.keyId !== keyId) || (binding && credential.subscription?.id !== binding.id) ||
       (!credential.subscription && !credential.apiKey && !credential.credits)) throw new ActionFailureError('executionAccountUnavailable')

@@ -20,7 +20,6 @@ type Fallback = { kind: 'api_key'; keyId: string; model: string } | { kind: 'sub
 let fallback: Fallback = null
 let fallbackReads = 0
 mock.module(new URL('./model-api-keys.ts', import.meta.url).href, { namedExports: {
-  botApiKeyChoice: async () => assert.fail('these choices already carry the saved preference'),
   usableApiKeys: async () => assert.fail('these choices already carry the authorized key list'),
 } })
 mock.module(new URL('./points-fallback.ts', import.meta.url).href, { namedExports: {

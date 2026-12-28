@@ -6,28 +6,25 @@ import type { UsableApiKey } from './model-api-keys'
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`
 const key = (n: number, models: string[], provider: UsableApiKey['provider'] = 'anthropic'): UsableApiKey => ({ id: id(n), ownerId: 'alice', mine: true, workspace: false, provider, name: null, last4: '1234', baseUrl: null, protocol: 'anthropic', responsesApi: true, models, modelsError: null })
 const subscription = { id: id(9), ownerId: 'alice', connectionId: id(8), connectionRevision: 1, modelId: 'claude-sonnet-fixture' }
-let keys: UsableApiKey[], saved: { keyId: string; model: string; harnesses: string[] } | undefined
+let keys: UsableApiKey[]
 let quota: unknown, catalogOffers: boolean, sharedCatalogOffers: boolean, afterQuotaAllowed: boolean
 const catalogReads: unknown[][] = []
 const query = { query: async (sql: string, args: unknown[]) => {
   if (sql.startsWith('SELECT 1 FROM byos_connections')) { catalogReads.push(args); return { rowCount: (args[0] === 'bob' ? sharedCatalogOffers : catalogOffers) ? 1 : 0, rows: [] } }
   if (sql.startsWith('SELECT state,paused,epoch,quota')) return { rows: [{ state: 'connected', paused: false, epoch: '1', quota }] }
-  // 团队权限 › 订阅与 API Key: no row means members' own keys serve (decision 2026-11-27-1740).
-  if (sql.startsWith('SELECT subscriptions FROM workspace_personal_policies')) return { rows: [], rowCount: 0 }
   throw new Error(`unexpected fixture query: ${sql}`)
 } } as unknown as Pick<Pool, 'query'>
 mock.module(new URL('./model-api-keys.ts', import.meta.url).href, { namedExports: {
-  usableApiKeys: async () => keys, botApiKeyChoice: async () => saved, apiKeyAfterQuota: async () => afterQuotaAllowed,
+  usableApiKeys: async () => keys, apiKeyAfterQuota: async () => afterQuotaAllowed,
 } })
 let runCredentialSource: typeof import('./run-credential-source')['runCredentialSource']
 let quotaFallbackApiKey: typeof import('./run-credential-source')['quotaFallbackApiKey']
 before(async () => {
   ;({ runCredentialSource, quotaFallbackApiKey } = await import('./run-credential-source'))
 })
-const scope = { ownerId: 'alice', botId: id(1), harness: 'claude_code', botWorkspaceId: id(2), choiceWorkspaceId: id(2) }
+const scope = { ownerId: 'alice', workspaceId: id(2), harness: 'claude_code' }
 beforeEach(() => {
   keys = [key(3, ['deepseek-chat'], 'deepseek'), key(4, ['claude-sonnet-fixture'])]
-  saved = { keyId: id(3), model: 'deepseek-chat', harnesses: ['claude_code', 'codex'] }
   quota = { vendor: 'claude_code', source: 'official', status: 'ok', plan: 'Max', windows: [{ kind: 'five_hour', used: 0.2, resetsAt: null }], observedAt: new Date().toISOString() }
   catalogOffers = true
   sharedCatalogOffers = true
@@ -36,7 +33,7 @@ beforeEach(() => {
 })
 
 for (const localLogin of [true, false]) {
-  test(`${localLogin ? 'local' : 'cloud'}: an explicit subscription model survives the Bot chat's DeepSeek preference`, async () => {
+  test(`${localLogin ? 'local' : 'cloud'}: an explicit subscription stays on the selected account`, async () => {
     assert.deepEqual(await runCredentialSource(query, { ...scope, model: 'claude-sonnet-fixture', subscription, localLogin }), { subscription })
   })
   test(`${localLogin ? 'local' : 'cloud'}: an explicit different key is frozen with its requested model`, async () => {
@@ -92,14 +89,18 @@ test('a named subscription keeps a catalogue-shaped model off Mikka 额度', asy
   const pinned = { ...subscription, modelId: 'anthropic/claude-opus-5.5' }
   assert.notDeepEqual((await runCredentialSource(query, { ...scope, model: 'anthropic/claude-opus-5.5', subscription: pinned })).credits, { model: 'anthropic/claude-opus-5.5' })
 })
-test('quota fallback keeps the frozen model and ignores the Bot chat preference', async () => {
+test('quota fallback requires the literal frozen model', async () => {
   assert.deepEqual(await quotaFallbackApiKey(query, { ...scope, model: 'claude-sonnet-fixture' }), { keyId: id(4), model: 'claude-sonnet-fixture' })
   assert.equal(await quotaFallbackApiKey(query, { ...scope, model: 'missing-fixture' }), undefined)
+  assert.equal(await quotaFallbackApiKey(query, { ...scope, model: 'deepseek/deepseek-chat' }), undefined)
   assert.equal(await quotaFallbackApiKey(query, scope), undefined, 'an unknown actual model cannot authorize another model')
+})
+test('unknown quota keeps the selected subscription for the execution check', async () => {
+  quota = null
+  assert.deepEqual(await runCredentialSource(query, { ...scope, model: subscription.modelId, subscription }), { subscription })
 })
 test('an exhausted Opus window does not send Sonnet to a paid key', async () => {
   quota = { ...(quota as object), windows: [{ kind: 'weekly', model: 'opus', used: 1, resetsAt: '2099-01-01T00:00:00.000Z' }, { kind: 'five_hour', used: 0.2, resetsAt: null }] }
-  saved = undefined
   assert.deepEqual(await runCredentialSource(query, { ...scope, model: 'claude-sonnet-fixture', subscription }), { subscription })
 })
 

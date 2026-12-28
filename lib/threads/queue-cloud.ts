@@ -17,7 +17,8 @@ import { ensureCoordinatorBot } from '@/lib/computer/auto-runtime'
 import { ensureBotTaskRuntime } from '@/lib/computer/task-runtime'
 import { ensureRecordedBotHarnessRuntime } from '@/lib/computer/bot-runtime-records'
 import { cloudTaskTarget } from '@/lib/computer/cloud-task-target'
-import { admitE2BCompute, bindCloudMachine, cloudRunCredentials } from '@/lib/computer/queue-run'
+import { admitE2BCompute, bindCloudMachine } from '@/lib/computer/queue-run'
+import { cloudRunCredentials } from '@/lib/computer/dispatch-runtime'
 import { threadRunModel, type RunModel } from '@/lib/computer/run-model'
 import { ComputerError } from '@/lib/computer/store'
 import { cloudReady } from '@/lib/rule-dispatch'
@@ -143,7 +144,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
       runtime: 'cloud', harness, repositoryKey, targetRepositoryKey: repo.remoteUrl ? repo.repoPath : null,
       baseBranch: previous ? previous.run.baseBranch : repo.baseBranch, frozen: previous?.snapshot,
     })
-    const credentials = await cloudRunCredentials(client, input, { agentId: runtime.agentId, ...selection }, null, harness, selection.model)
+    const credentials = await cloudRunCredentials(client, input, { agentId: runtime.agentId, ...selection }, harness, selection.model)
       .catch(error => {
         if (error instanceof ComputerError) throw new ActionFailureError('threadModelUnavailable', undefined, undefined, { cause: error })
         throw error

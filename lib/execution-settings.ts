@@ -316,7 +316,7 @@ export class ExecutionSettings {
       )
     ).rows[0];
     if (row?.bindingId) return row.bindingId;
-    // The saved choice is an API key's model (lib/model-api-keys.ts botApiKeyChoice), not a binding.
+    // Bot chat resolves a saved API key through the model menu.
     if (row?.apiKeyId) return undefined;
     if (row?.creditsModel) return creditsOptionId(row.creditsModel);
     // A row with none of the three was 「Mikka 默认」 (gone, decision 2026-11-15-1900): no choice,

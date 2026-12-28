@@ -427,7 +427,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       { fetch: (async () => Response.json({ data: [] })) as unknown as typeof fetch, resolve: async () => ['93.184.216.34'] })
     assert.notEqual(second.id, key.id)
     const { runCredentialSource } = await import('../lib/run-credential-source')
-    const source = (keyId?: string) => runCredentialSource(pool, { ownerId: scope.ownerId, botId: null, harness: 'claude_code', model: 'key-model-c', keyId, botWorkspaceId: null, choiceWorkspaceId: null, subscription: null, localLogin: true })
+    const source = (keyId?: string) => runCredentialSource(pool, { ...scope, harness: 'claude_code', model: 'key-model-c', keyId, subscription: null, localLogin: true })
     assert.equal((await source(second.id)).apiKey?.keyId, second.id)
     assert.equal((await source()).apiKey?.keyId, key.id, 'no key named: the first that lists it')
     assert.equal((await source(randomUUID())).apiKey?.keyId, key.id, 'a key the run may not use is never taken')

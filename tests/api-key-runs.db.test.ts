@@ -800,7 +800,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     }
     const { agentId, repoId } = await botComputer(p)
     const { runCredentialSource } = await import('../lib/run-credential-source')
-    const selection = { ownerId: p.id, botId: p.botId, harness: 'claude_code', model: 'key-model-a', keyId: selected.id, botWorkspaceId: p.workspaceId, choiceWorkspaceId: p.workspaceId, subscription: null }
+    const selection = { ownerId: p.id, workspaceId: p.workspaceId, harness: 'claude_code', model: 'key-model-a', keyId: selected.id, subscription: null }
     assert.deepEqual((await runCredentialSource(pool, selection)).apiKey, { keyId: selected.id, model: 'key-model-a' })
     const chosen = await queueCloudRun(pool, { userId: p.id, workspaceId: p.workspaceId }, {
       botId: p.botId, issueId: await task(p.id, p.workspaceId), agentId, deviceRepoId: repoId,

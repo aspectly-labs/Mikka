@@ -234,10 +234,10 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.deepEqual(excluded.entry, target.entry)
     await pool.query(`UPDATE model_api_keys SET "modelSettings"='{"models":{"future":{"enabled":false}}}' WHERE id=$1`, [personal])
     assert.equal((await retry('high')).kind, 'none', 'another key cannot replace the withdrawn selection')
-    const source = (choiceWorkspaceId: string | null) => runCredentialSource(pool, { ownerId: f.ownerId, botId: null,
-      harness: 'codex', model: qualified, botWorkspaceId: null, choiceWorkspaceId, subscription: null })
+    const source = (workspaceId: string) => runCredentialSource(pool, { ownerId: f.ownerId, workspaceId,
+      harness: 'codex', model: qualified, subscription: null })
     assert.deepEqual((await source(f.workspaceId)).apiKey, { keyId: workspace, model: 'future' })
-    assert.equal((await source(null)).apiKey, undefined)
+    assert.equal((await source(randomUUID())).apiKey, undefined)
     await pool.query('UPDATE model_api_keys SET "responsesApi"=false WHERE id=$1', [workspace])
     assert.equal((await resolve()).kind, 'none')
     const { preferredThreadHarness } = await import('../threads/queue-admission')

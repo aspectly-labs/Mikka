@@ -13,7 +13,7 @@ import { openSecret, sealSecret, SecretsKeyMissingError, type Sealed } from '@/l
 import { WorkspaceError } from '@/lib/workspace-error'
 import {
   API_KEY_PRESET_ENDPOINTS, addApiKeyInput, updateApiKeyInput, apiKeyChatBaseUrl, modelId, gatewayKeyHarnesses,
-  parseCustomHeaders, type ApiKeyHarness, type ApiKeyProtocol, type ApiKeyProvider, type ApiKeyView,
+  parseCustomHeaders, type ApiKeyHarness, type ApiKeyProvider, type ApiKeyView,
 } from './model-api-key-providers'
 import {
   checkBaseUrl, discoverDaybreak, keyView as view, usableKey, verifiedModels, verifyApiKey,
@@ -358,13 +358,6 @@ export async function setApiKeyFeatures(query: Query, ownerInput: ApiKeyOwner, i
 
 /** A bot's saved API key model (bot_model_choices), with the Agents its threads can run on (§ 3). */
 export interface BotApiKeyChoice { keyId: string; model: string; harnesses: ApiKeyHarness[] }
-
-export async function botApiKeyChoice(query: Query, scope: { ownerId: string; workspaceId: string }, botId: string | null): Promise<BotApiKeyChoice | undefined> {
-  const { rows: [row] } = await query.query<{ apiKeyId: string; apiKeyModel: string; provider: ApiKeyProvider; protocol: ApiKeyProtocol; responsesApi: boolean; baseUrl: string | null }>(
-    `SELECT c."apiKeyId",c."apiKeyModel",k.provider,k.protocol,k."responsesApi",k."baseUrl" FROM bot_model_choices c JOIN model_api_keys k ON k.id=c."apiKeyId"
-    WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3`, [scope.ownerId, scope.workspaceId, botId ?? 'coordinator'])
-  return row && { keyId: row.apiKeyId, model: row.apiKeyModel, harnesses: gatewayKeyHarnesses(row) }
-}
 
 /**
  * Saves a bot's model as one an API key serves. The key must be usable by
