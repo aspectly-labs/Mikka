@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { converter, LiteLlm, masterKey, sharedContext } from './testing.mjs'
 
+const deployments = name => JSON.stringify([{ model_name: name, litellm_params: { model: 'openai/fixture' } }])
+
 async function reload(ctx, models, abort = new AbortController().signal) {
   const worker = new LiteLlm(ctx, { LITELLM_MASTER_KEY: masterKey, MIKKA_LITELLM_MODELS: models })
   await ctx.initialized
@@ -12,31 +14,58 @@ async function reload(ctx, models, abort = new AbortController().signal) {
 
 test('the shared LiteLLM instance stays warm only for the same model configuration', async () => {
   const ctx = sharedContext()
-  const original = await reload(ctx, '["first"]')
-  assert.equal(await reload(ctx, '["first"]'), original)
-  assert.equal((await reload(ctx, '["second"]')).MIKKA_LITELLM_MODELS, '["second"]')
+  const original = await reload(ctx, deployments('first'))
+  assert.equal(await reload(ctx, deployments('first')), original)
+  assert.equal((await reload(ctx, deployments('second'))).MIKKA_LITELLM_MODELS, deployments('second'))
   assert.equal(ctx.storage.kv.size, 1)
   assert.match(ctx.storage.kv.values().next().value, /^[0-9a-f]{64}$/)
-  assert.equal((await reload(ctx, '["first"]')).MIKKA_LITELLM_MODELS, '["first"]')
+  assert.equal((await reload(ctx, deployments('first'))).MIKKA_LITELLM_MODELS, deployments('first'))
   const removed = await reload(ctx, undefined)
   assert.equal(removed.MIKKA_LITELLM_MODELS, undefined)
   assert.equal(await reload(ctx, undefined), removed)
 })
 
+test('credential changes replace a warm converter without changing the public model revision', async () => {
+  const ctx = sharedContext()
+  ctx.fetch = () => Response.json({ data })
+  const credentials = { AI_GATEWAY_API_KEY: 'first', LITELLM_MASTER_KEY: masterKey }
+  const read = async () => {
+    const worker = await converter(ctx, [title], credentials)
+    const response = await worker.fetch(new Request('http://litellm/v1/mikka/catalog', {
+      headers: { authorization: 'Bearer ' + credentials.LITELLM_MASTER_KEY },
+    }))
+    assert.equal(response.status, 200)
+    assert.equal(ctx.container.env.AI_GATEWAY_API_KEY, credentials.AI_GATEWAY_API_KEY)
+    assert.ok(ctx.container.env.LITELLM_MASTER_KEY === credentials.LITELLM_MASTER_KEY)
+    const { revision } = await response.json()
+    return revision
+  }
+  const revision = await read()
+  credentials.AI_GATEWAY_API_KEY = 'second'
+  assert.equal(await read(), revision)
+  credentials.LITELLM_MASTER_KEY += '-new'
+  assert.equal(await read(), revision)
+})
+
+test('a BYOK-only converter also rejects invalid or reserved deployments', async () => {
+  for (const raw of ['["invalid"]', deployments('openai/one'), deployments('*')])
+    await assert.rejects(reload(sharedContext(), raw), { message: 'LITELLM_CONFIGURATION_INVALID' })
+})
+
 test('an already-running LiteLLM instance without a recorded catalogue must restart', async () => {
   const ctx = sharedContext()
-  ctx.container = { running: true, ready: true, env: { MIKKA_LITELLM_MODELS: '["old"]' } }
+  ctx.container = { running: true, ready: true, env: { MIKKA_LITELLM_MODELS: deployments('old') } }
   assert.equal((await reload(ctx, undefined)).MIKKA_LITELLM_MODELS, undefined)
 })
 
 test('a failed replacement cannot be reused on rollback, even after the previous instance slept', async () => {
   for (const running of [true, false]) {
     const ctx = sharedContext()
-    await reload(ctx, '["original"]')
+    await reload(ctx, deployments('original'))
     ctx.container.running = running
-    await assert.rejects(reload(ctx, '["replacement"]', AbortSignal.abort()), { name: 'AbortError' })
+    await assert.rejects(reload(ctx, deployments('replacement'), AbortSignal.abort()), { name: 'AbortError' })
     assert.equal(ctx.storage.kv.size, 0)
-    assert.equal((await reload(ctx, '["original"]')).MIKKA_LITELLM_MODELS, '["original"]')
+    assert.equal((await reload(ctx, deployments('original'))).MIKKA_LITELLM_MODELS, deployments('original'))
   }
 })
 

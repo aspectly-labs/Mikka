@@ -7,7 +7,7 @@ import { converterCompatibilityRequest, converterRequest } from './request.mjs'
 import { subscriptionChatRequest } from './subscription-chat.mjs'
 import { subscriptionChatHost, subscriptionChatUrl } from '@mikka/protocol/subscription-chat-route'
 
-const modelsDigestKey = 'litellm.models.sha256'
+const startupDigestKey = 'litellm.startup.sha256'
 const roles = ['mikka-default', 'mikka-title', 'mikka-planning', 'mikka-decision']
 
 // Only the deployment list actually passed to LiteLLM can identify an alias.
@@ -42,6 +42,7 @@ function roleAssignments(raw) {
 
 export class LiteLlm extends Container {
   #modelsDigest
+  #startupDigest
   #roles
   defaultPort = 4000
   // Stateless: it sleeps when idle and the next request wakes it.
@@ -62,13 +63,15 @@ export class LiteLlm extends Container {
         MIKKA_LITELLM_PRIVATE_CA_FILE: '/etc/cloudflare/certs/cloudflare-containers-ca.crt' }),
     }
 
-    // A healthy container can outlive the Worker that supplied its startup environment.
+    const assignments = roleAssignments(this.envVars.MIKKA_LITELLM_MODELS ?? '[]')
+    this.#roles = env.AI_GATEWAY_API_KEY ? assignments : {}
     this.#modelsDigest = createHash('sha256').update(this.envVars.MIKKA_LITELLM_MODELS ?? '').digest('hex')
-    this.#roles = env.AI_GATEWAY_API_KEY ? roleAssignments(this.envVars.MIKKA_LITELLM_MODELS ?? '[]') : {}
+    // Only the container needs to detect rotated credentials. The catalog revision stays public.
+    this.#startupDigest = createHash('sha256').update(JSON.stringify(this.envVars)).digest('hex')
     ctx.blockConcurrencyWhile(async () => {
-      if (ctx.container.running && ctx.storage.kv.get(modelsDigestKey) === this.#modelsDigest) return
+      if (ctx.container.running && ctx.storage.kv.get(startupDigestKey) === this.#startupDigest) return
       // If the replacement fails readiness, rollback must not trust the previous digest.
-      ctx.storage.kv.delete(modelsDigestKey)
+      ctx.storage.kv.delete(startupDigestKey)
       if (ctx.container.running) await this.destroy()
     })
   }
@@ -111,7 +114,7 @@ export class LiteLlm extends Container {
 
     // LiteLLM can take longer than the SDK's 20-second port deadline on a cold instance.
     await super.startAndWaitForPorts(ports, { portReadyTimeoutMS: 50_000, ...cancellationOptions }, startOptions)
-    this.ctx.storage.kv.put(modelsDigestKey, this.#modelsDigest)
+    this.ctx.storage.kv.put(startupDigestKey, this.#startupDigest)
   }
 }
 

@@ -46,9 +46,9 @@ export function sharedContext() {
   }
 }
 
-export async function converter(ctx, models) {
+export async function converter(ctx, models, credentials = { LITELLM_MASTER_KEY: masterKey, AI_GATEWAY_API_KEY: 'synthetic' }) {
   const raw = typeof models === 'string' ? models : JSON.stringify(models)
-  const worker = new LiteLlm(ctx, { LITELLM_MASTER_KEY: masterKey, MIKKA_LITELLM_MODELS: raw, AI_GATEWAY_API_KEY: 'synthetic' })
+  const worker = new LiteLlm(ctx, { ...credentials, MIKKA_LITELLM_MODELS: raw })
   await ctx.initialized
   if (!ctx.container.running) await worker.startAndWaitForPorts(4000, { abort: new AbortController().signal })
   return new LiteLlmService(ctx, { LITELLM_CONTAINER: worker })
