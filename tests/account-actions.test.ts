@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { before, beforeEach, mock, test } from 'node:test'
 import { browserAuthentication } from '../lib/browser-rpc/session'
-import { withDesktopSession, desktopRotatedToken } from '../lib/desktop-rpc/session'
+import { withDesktopReadSession, desktopRotatedToken } from '../lib/desktop-rpc/session'
 
 // Settings › 账户 actions: each one reads the person from the session (never
 // from its input), validates on the server and returns a coded failure.
@@ -224,7 +224,7 @@ test('deletion requires a fresh authoritative sign-in; recent session activity d
 
 test('desktop password rotation stays outside action data and is available only to the current main-process response', async () => {
   calls.changePassword.mock.mockImplementationOnce(async () => ({ token: 'rotated-private-session-token' }))
-  await withDesktopSession(ALICE, async () => {
+  await withDesktopReadSession(ALICE, { fresh: true, refresh: assert.fail }, async () => {
     const result = await account.changePassword({ currentPassword: 'old-password', newPassword: 'new-password', revokeOtherSessions: true })
     assert.deepEqual(result, { revokedOtherSessions: true })
     assert.equal(desktopRotatedToken(), 'rotated-private-session-token')
