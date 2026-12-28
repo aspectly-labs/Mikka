@@ -14,8 +14,7 @@ export function settleThreadTurn(run: typeof agentRuns.$inferSelect, report: Run
   if (route?.entrypoint !== 'thread' || route.initialStage !== 'execute' || report.verify.status === 'failed' ||
     report.blockedOn || report.question || report.openQuestions.length || report.providerFailure || report.awaitingCi) return
   if (hasArtifact || report.filesChanged.length || report.deliverableCommit || report.publish?.commit || report.publish?.pushed ||
-    run.agentDefinition?.workspaceReview || report.plan || report.reviewVerdict || report.check ||
-    report.verificationCommand || report.visualEvidence?.length) return 'deliverable'
+    report.plan || report.reviewVerdict || report.check || report.visualEvidence?.length) return 'deliverable'
   if (!report.summary.trim() && !run.lastReply?.trim()) return
   if (!nextStageForOutcome(route.initialStage, { flowVersion: 2, outcome: 'answer' })) return 'answer'
 }

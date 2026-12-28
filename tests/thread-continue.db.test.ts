@@ -243,6 +243,36 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(missing?.workStatus, 'blocked')
   })
 
+  for (const summary of ['', 'No edits needed.']) await t.test(`Factory ignores an unexecuted command on a ${summary ? 'text' : 'silent'} turn`, async () => {
+    const { emptyRunReport } = await import('@mikka/protocol/run')
+    const { persistRunCompletion } = await import('../lib/run-publications')
+    const { id, run, deviceId, chain } = await standaloneQueue()
+    const report = { ...emptyRunReport(summary), verificationCommand: { command: 'pnpm test', basis: 'package.json' } }
+    await persistRunCompletion(id, run, { stopReason: 'turn_ended', report }, deviceId)
+    const flow = (await chain()).factoryFlow
+    assert.deepEqual(flow?.stages, summary ? ['triage', 'completed'] : ['triage'])
+    assert.equal(flow?.workStatus, summary ? 'done' : 'blocked')
+    assert.equal(flow?.completion, summary ? 'answered' : undefined)
+  })
+
+  await t.test('Factory preserves a read-only follow-up and does not count its review request as output', async () => {
+    const { buildFactoryExecutionEnvelope } = await import('../lib/factory/execution-envelope')
+    const { id, run, start, finish, chain } = await standaloneQueue()
+    const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: 'thread', readOnly: true })
+    const workspaceReview = { batchId: randomUUID(), fingerprint: 'a'.repeat(64), sourceRunId: randomUUID() }
+    await pool.query('UPDATE agent_runs SET "agentDefinition"="agentDefinition" || $2::jsonb WHERE id=$1',
+      [run, { factoryExecution, workspaceReview }])
+    await finish(run)
+    assert.equal((await chain()).factoryFlow?.completion, 'answered')
+    const next = await sendThreadMessage(id, run, 'Continue', 'user', randomUUID())
+    const { rows: [child] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [next.runId])
+    assert.equal(child.agentDefinition.readOnly, true)
+    assert.deepEqual(child.agentDefinition.factoryExecution, factoryExecution)
+    await start(next.runId)
+    await finish(next.runId)
+    assert.equal((await chain()).factoryFlow?.completion, 'answered')
+  })
+
   await t.test('Factory distinguishes a submitted artifact from a text answer without relying on changed paths', async t => {
     const { submitArtifact } = await import('../lib/artifacts/store')
     const { id, run, finish, chain } = await standaloneQueue()
