@@ -11,16 +11,21 @@ export const SUBSCRIPTION_CASES = Object.freeze([
 ])
 export const modelId = value => typeof value === 'string' && value.length <= 128 && value.trim().length > 0
 
+function orderedChoice(order, choices, pinnedHarness) {
+  const byKey = new Map(choices.map(item => [entryKey(item), item]))
+  const row = order.entries?.find(entry => pinnedHarness ? entry.harness === pinnedHarness : byKey.has(entryKey(entry)))
+  return { row, candidate: row || pinnedHarness ? byKey.get(entryKey(row)) : choices[0] }
+}
+
 /** Keep the account's reported order. A run receipt names a binding, so a
  * second eligible subscription account would make attribution ambiguous. */
 export function ownSubscription(order, harness, ownerId, namedAgent = false) {
   const choices = order.candidates?.filter(item => item.harness === harness && modelId(item.model)
     && item.source?.kind === 'subscription' && uuid(item.source.connectionId)) ?? []
-  const preferred = namedAgent && order.entries?.find(entry => entry.harness === harness)
-  const candidate = namedAgent ? choices.find(item => entryKey(item) === entryKey(preferred)) : choices[0]
+  const { candidate } = orderedChoice(order, choices, namedAgent && harness)
   if (!candidate) return { failure: 'missing' }
   if (choices.some(item => item.source.connectionId !== candidate.source.connectionId)) return { failure: 'ambiguous' }
-  if (candidate.credentialOwnerId !== ownerId) return { failure: 'owner_mismatch' }
+  if (choices.some(item => item.credentialOwnerId !== ownerId)) return { failure: 'owner_mismatch' }
   return { candidate }
 }
 
@@ -65,7 +70,7 @@ export function caseOrderPlan(order, source, ownerId) {
 }
 
 export function ownedSource(item, { order, keys, connections, ownerId }) {
-  check(Array.isArray(order?.candidates) && Array.isArray(item.kind === 'api_key' ? keys?.keys : connections?.connections), 'response_invalid')
+  check(Array.isArray(order?.candidates) && Array.isArray(order.entries) && Array.isArray(item.kind === 'api_key' ? keys?.keys : connections?.connections), 'response_invalid')
   const own = item.kind === 'api_key'
     ? keys.keys.filter(key => key.provider === item.provider).map(key => key.id)
     : connections.connections.filter(connection => connection.provider === item.provider && connection.state === 'connected' && !connection.paused).map(connection => connection.id)
@@ -76,12 +81,11 @@ export function ownedSource(item, { order, keys, connections, ownerId }) {
   // The public native receipt exposes its binding, not its connection id.
   // One eligible own account avoids claiming an unproved connection switch.
   check(new Set(choices.map(sourceId)).size === 1, 'source_ambiguous')
-  const choice = choices[0]
-  const row = order.entries.find(entry => entryKey(entry) === entryKey(choice))
+  const { row, candidate } = orderedChoice(order, choices)
   if (row?.block && (item.model !== undefined && item.kind === 'subscription' || row.block.reason !== 'checking')) throw new AcceptanceError('source_blocked', 'blocked', { block: row.block.reason })
   check(order.location === 'cloud' && order.cloudReady === true, 'cloud_unavailable')
   if (row && order.cloudModels?.[row.id] !== 'ready') throw new AcceptanceError('cloud_unavailable')
-  return choice
+  return candidate
 }
 
 export function ownRunIdentity(identity, { ownerId, botId, workspaceId }) {

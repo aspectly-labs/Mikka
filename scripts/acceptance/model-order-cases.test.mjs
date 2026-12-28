@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { assertRunEvidence, assertWorkspaceBotsIdle, assertOwnerThreadsIdle, caseOrderPlan, orderFingerprint, ownedSource, providerReceipt, verifyCheckRuns } from './model-order-cases.mjs'
+import { assertRunEvidence, assertWorkspaceBotsIdle, assertOwnerThreadsIdle, caseOrderPlan, orderFingerprint, ownedSource, ownSubscription, providerReceipt, verifyCheckRuns } from './model-order-cases.mjs'
 
 const OWNER = 'acceptance-owner'
 const WS = '10000000-0000-4000-8000-000000000001'
@@ -46,6 +46,24 @@ test('source discovery respects the selected model and requires an existing own 
   const stale = inventory()
   stale.order.entries[2].block = { reason: 'quota' }
   assert.throws(() => ownedSource(CASES[2], stale), error => error.message === 'source_blocked' && error.detail.block === 'quota')
+})
+
+test('the saved subscription wins over the catalog without moving a pinned source', () => {
+  const state = inventory(), { order } = state, item = { ...CASES[1], model: undefined }
+  const saved = order.candidates[1], other = { ...saved, model: 'remote-fir' }
+  order.candidates.unshift(other)
+  order.entries.push({ ...other, id: 'alternate' })
+  order.cloudModels.alternate = 'ready'
+  assert.equal(ownSubscription(order, item.harness, OWNER).candidate, saved)
+  assert.equal(ownedSource(item, state), saved)
+  assert.equal(ownedSource({ ...item, model: other.model }, state), other)
+  // A named agent is pinned to the first harness entry, here an API key.
+  assert.deepEqual(ownSubscription(order, item.harness, OWNER, true), { failure: 'missing' })
+  order.entries[1].block = { reason: 'quota' }
+  assert.throws(() => ownedSource(item, state), /source_blocked/)
+  order.entries.shift()
+  order.entries[0].source = { kind: 'subscription', connectionId: CODEX }
+  assert.deepEqual(ownSubscription(order, item.harness, OWNER, true), { failure: 'missing' })
 })
 
 test('the order comparison includes identities, harness, order and location but not changing health projections', () => {
