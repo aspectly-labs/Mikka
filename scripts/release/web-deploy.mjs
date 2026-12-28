@@ -39,13 +39,6 @@ async function publicBuild(fetchImpl, timeoutMs, expectedOverlay) {
   }
 }
 
-/** Confirm the Cloudflare-served application is the exact source before publishing runtime env. */
-export async function assertProductionSource({ expectedBuild, fetchImpl = fetch }) {
-  if (!SHA.test(expectedBuild ?? '')) throw Error('webDeploy:commitShaRequired')
-  if (await publicBuild(fetchImpl, 10_000) !== expectedBuild) throw Error('production_source_changed')
-}
-
-
 /** The desktop can use a newer deployed backend only when GitHub proves that
  * exact public commit contains the desktop source. Never infer this from dates,
  * branch names or a successful workflow for a different commit. */
