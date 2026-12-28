@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { mock, test } from 'node:test'
+import { defaultRunPolicy, readOnlyRunPolicy } from '@mikka/protocol/agent-policy'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER, SESSION_LEASE_MS, STANDALONE_PRELAUNCH_HEADER, STANDALONE_THREAD_HEADER, runAssignmentSchema, type RunAssignment } from '@mikka/protocol/device'
 import { emptyRunReport } from '@mikka/protocol/run'
@@ -546,7 +547,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual((await definition(other.runId)).apiKey, { keyId: key.id, model: 'key-model-c' })
   })
 
-  await t.test('own device signed in, a key stored, no key model saved: the key is not injected', async () => {
+  await t.test('a device login frozen at dispatch receives neither a stored key nor a later subscription', async () => {
     const p = await person('key-local-login')
     const secret = `sk-ant-${randomBytes(16).toString('hex')}`
     await addKey(p.id, 'anthropic', secret, ['key-model-a'])
@@ -555,11 +556,16 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(frozen.apiKey, undefined, 'frozen on the device\'s own login')
     assert.equal(frozen.modelSource, 'native-default')
     assert.equal(frozen.model, 'login-model')
+    await subscribe(p)
     const response = await claim(p.deviceId, runId, p.token)
     const text = await response.text()
     assert.equal(response.status, 200, text)
     const assignment = JSON.parse(text)
     assert.equal(assignment.modelCredential, undefined, 'no key handed to the device')
+    assert.equal(assignment.model, 'login-model')
+    assert.equal(assignment.subscriptionBinding, undefined)
+    assert.equal(assignment.subscriptionContext, undefined)
+    assert.equal((await pool.query('SELECT 1 FROM byos_native_runs WHERE "runId"=$1', [runId])).rowCount, 0)
     assert.ok(!text.includes(secret))
     assert.equal(await recorded(runId), null, 'the key was never opened')
   })
@@ -1715,7 +1721,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal((await pool.query('SELECT id FROM issues WHERE "userId"=$1', [userId])).rowCount, 0)
   })
 
-  await t.test('cloud computer: queued with no subscription, the claim returns a gateway token', async () => {
+  await t.test('cloud computer: queued with no subscription, the claim returns a gateway token', async t => {
     const p = await person('key-cloud')
     const secret = `sk-ant-${randomBytes(16).toString('hex')}`
     const key = await addKey(p.id, 'anthropic', secret, ['key-model-a'])
@@ -1731,6 +1737,22 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const machines = await fakeThreadMachines(pool, desktopMachine)
     const thread = await machines.start({ userId: p.id, workspaceId: p.workspaceId }, runId).finally(() => machines.restore())
     assert.notEqual(thread.deviceId, cloudDevice)
+    assert.equal((await claim(cloudDevice, runId, thread.token)).status, 401, 'the thread bearer cannot address the same owner’s other computer')
+    const { saveWorkspaceRepositoryPolicy } = await import('../lib/project-resources/store')
+    t.after(async () => {
+      await workspacePool.query('DELETE FROM workspace_repository_policies WHERE "workspaceId"=$1', [p.workspaceId])
+      await workspacePool.query('DELETE FROM workspace_resource_events WHERE "workspaceId"=$1', [p.workspaceId])
+    })
+    const restricted = await saveWorkspaceRepositoryPolicy(p.id, { workspaceId: p.workspaceId, revision: 0, mode: 'restricted', repositoryKeys: [] })
+    const denied = await claim(thread.deviceId, runId, thread.token)
+    assert.equal(denied.status, 409)
+    assert.deepEqual(await denied.json(), { error: 'projectRepositoryDenied', code: 'projectRepositoryDenied' })
+    const { rows: [queued] } = await pool.query(`SELECT status,"leaseExpiresAt",
+      EXISTS (SELECT 1 FROM model_gateway_tokens WHERE "runId"=$1) AS gateway,
+      EXISTS (SELECT 1 FROM run_tokens WHERE "runId"=$1) AS mcp FROM agent_runs WHERE id=$1`, [runId])
+    assert.deepEqual(queued, { status: 'queued', leaseExpiresAt: null, gateway: false, mcp: false })
+    assert.equal(await recorded(runId), null)
+    await saveWorkspaceRepositoryPolicy(p.id, { workspaceId: p.workspaceId, revision: restricted.revision, mode: 'inherit', repositoryKeys: [] })
     const response = await claim(thread.deviceId, runId, thread.token)
     const text = await response.text()
     assert.equal(response.status, 200, text)
@@ -1741,8 +1763,49 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(grant?.workspaceId, p.workspaceId)
     assert.equal(assignment.subscriptionBinding, undefined)
     assert.equal(assignment.computer.botId, p.botId)
+    assert.ok(frozen.repositoryAdmission.targetBranch)
+    assert.equal(assignment.pushBranch, frozen.repositoryAdmission.targetBranch)
+    assert.equal(assignment.policy.permissions.git_push, 'allow')
+    assert.deepEqual((await pool.query('SELECT branch,"userId","issueId","remoteUrl" FROM run_publications WHERE "runId"=$1', [runId])).rows,
+      [{ branch: assignment.pushBranch, userId: p.id, issueId: p.issueId, remoteUrl: p.remote }])
     assert.equal(await recorded(runId), key.id)
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM byos_native_runs WHERE "runId"=$1', [runId])).rows[0].n, 0)
+  })
+
+  for (const runtime of ['local', 'cloud']) await t.test(`${runtime} computer authority respects the frozen read-only ceiling`, async t => {
+    const p = await person('computer-policy')
+    const actor = { userId: p.id, workspaceId: p.workspaceId }
+    const key = await addKey(p.id, 'anthropic', `sk-ant-${randomUUID()}`, ['key-model-a'])
+    const { readCliRunPolicy } = await import('../lib/agent-tool-approval/policy-store')
+    const cloud = runtime === 'cloud' ? await botComputer(p) : null
+    if (!cloud) await pool.query(`UPDATE devices SET "computerUse"='{"installed":true,"version":null}' WHERE id=$1`, [p.deviceId])
+    await pool.query(`INSERT INTO workspace_computer_policies ("workspaceId",permission,version) VALUES ($1,'allow',7)`, [p.workspaceId])
+    t.after(async () => { await pool.query('DELETE FROM workspace_computer_policies WHERE "workspaceId"=$1', [p.workspaceId]) })
+    for (const readOnly of [false, true]) {
+      const input = { issueId: readOnly ? await task(p.id, p.workspaceId) : p.issueId, model: 'key-model-a', apiKeyId: key.id,
+        policyCeiling: readOnly ? readOnlyRunPolicy(defaultRunPolicy()) : undefined }
+      const { runId } = cloud
+        ? await queueCloudRun(pool, actor, { ...input, botId: p.botId, agentId: cloud.agentId, deviceRepoId: cloud.repoId, title: 'Task', body: '', allowGitHubWrite: false })
+        : await queueRun(p.id, { ...input, agentId: p.agents.claude_code, repo: p.remote }, p.botId)
+      const machines = cloud && await fakeThreadMachines(pool, desktopMachine)
+      const device = machines ? await machines.start(actor, runId).finally(() => machines.restore()) : p
+      const response = await claim(device.deviceId, runId, device.token)
+      assert.equal(response.status, 200, await response.clone().text())
+      const body = await response.json()
+      assert.equal(body.policyRevision, (await readCliRunPolicy(pool, runId, p.id)).revision)
+      assert.equal(Boolean(body.policy.readOnly), readOnly)
+      assert.equal(body.policy.permissions.computer_use, readOnly ? 'deny' : 'allow')
+      assert.equal(body.policy.permissions.install_dependency, readOnly ? 'deny' : 'allow')
+      assert.equal(body.policy.permissions.network, 'allow')
+      assert.equal(body.policy.permissions.git_push, cloud || readOnly ? 'deny' : 'allow')
+      const grant = { botId: p.botId, ownerId: p.id, policyVersion: 7 }
+      assert.deepEqual(body.localComputer, cloud ? undefined : { ...grant, workspaceId: p.workspaceId, permission: 'allow' })
+      assert.deepEqual(body.computer, cloud && !readOnly ? { ...grant, display: ':1' } : undefined)
+      if (cloud) {
+        assert.equal(body.pushBranch, undefined)
+        assert.equal((await pool.query('SELECT 1 FROM run_publications WHERE "runId"=$1', [runId])).rowCount, 0)
+      }
+    }
   })
 
   await t.test('read-only cloud file checks get a credential without an unusable interactive desktop grant', async () => {
@@ -1869,7 +1932,14 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(events[0].payload.daemonUpgradeRequired, true)
     await pool.query('DELETE FROM coordinator_events WHERE "runId"=$1', [runId])
 
-    await pool.query('UPDATE devices SET "daemonVersion"=$2 WHERE id=$1', [p.deviceId, MIN_DAEMON_VERSION])
+    await pool.query('UPDATE devices SET "daemonVersion"=$2,"protocolVersion"=$3 WHERE id=$1', [p.deviceId, MIN_DAEMON_VERSION, DAEMON_PROTOCOL_VERSION - 1])
+    const outdated = await queueRun(p.id, { issueId: await task(p.id, p.workspaceId), agentId: p.agents.claude_code, repo: p.remote, model: 'fixture-model' }, p.botId)
+    const upgrade = await claim(p.deviceId, outdated.runId, p.token)
+    assert.equal(upgrade.status, 409)
+    assert.partialDeepStrictEqual(await upgrade.json(), { code: 'daemonUpgradeRequired', protocolVersion: DAEMON_PROTOCOL_VERSION })
+    assert.deepEqual((await pool.query('SELECT status,"stopReason","leaseExpiresAt" FROM agent_runs WHERE id=$1', [outdated.runId])).rows,
+      [{ status: 'failed', stopReason: 'error', leaseExpiresAt: null }])
+    await pool.query('UPDATE devices SET "protocolVersion"=$2 WHERE id=$1', [p.deviceId, DAEMON_PROTOCOL_VERSION])
     const { runId: next } = await queueRun(p.id, { issueId: await task(p.id, p.workspaceId), agentId: p.agents.claude_code, repo: p.remote, model: 'fixture-model' }, p.botId)
     const accepted = await claim(p.deviceId, next, p.token)
     assert.equal(accepted.status, 200, await accepted.text())
