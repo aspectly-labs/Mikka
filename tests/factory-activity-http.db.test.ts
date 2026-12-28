@@ -205,7 +205,8 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     assert.equal(refused.status,409)
     assert.equal((await pool.query('SELECT id FROM factory_publications WHERE "taskId"=$1',[failed.taskId])).rowCount,0)
     const sessionId=(await pool.query('SELECT "humanSessionId" FROM factory_approvals WHERE id=$1',[result.approvalId])).rows[0].humanSessionId
-    for(const status of ['reserved','uncertain'] as const){
+    for(const scenario of ['reserved','uncertain','stopped'] as const){
+      const status=scenario==='stopped'?'reserved':scenario
       // A separate candidate/approval/publication for each real interruption; the append-only effect is never removed.
       const old=await evaluatedFactorySkill(pool,owner,workspace.id), oldPath='/api/factory/tasks/'+old.taskId
       const read=async (suffix:string, init:RequestInit={})=>ownerRequest(oldPath+suffix,init)
@@ -235,6 +236,18 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
       const recover={method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':eventId},body:JSON.stringify({operation:'publish',input:{...request,binding:{taskId:old.taskId,revision:before.revision}}})}
       assert.equal((await peerRequest(oldPath+'/approval',recover)).status,404)
       assert.equal((await read('/approval',{...recover,headers:{...recover.headers,[WORKSPACE_SELECTION_HEADER]:outsideWorkspace.id}})).status,404)
+      if(scenario==='stopped') {
+        const stopId=randomUUID()
+        const cancelled=await ownerRequest(oldPath,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':stopId},
+          body:JSON.stringify({action:'cancel',eventId:stopId,binding:{taskId:old.taskId,revision:before.revision},reason:'Stop current Factory work'})})
+        assert.equal(cancelled.status,200,await cancelled.text())
+        const stopped=await(await read('/flow')).json()
+        assert.equal(stopped.stage,'cancelled');assert.deepEqual(stopped.skillHandoff,{kind:'read_only'})
+        const readOnly=await(await read('/approval?view=ledger')).json()
+        assert.equal(readOnly.capabilities.reject,false);assert.deepEqual(readOnly.approvals,prior.approvals)
+        assert.equal((await read('/approval',recover)).status,409);assert.equal((await effects()).rowCount,0)
+        continue
+      }
       const done=await read('/approval',recover),accepted=await done.json();assert.equal(done.status,200,JSON.stringify(accepted));assert.equal(accepted.publicationId,publicationId)
       assert.equal(accepted.receipt.verifiedTarget.skill.evaluationId,old.evaluation.id)
       assert.deepEqual(await (await read('/approval',recover)).json(),accepted)
