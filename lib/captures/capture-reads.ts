@@ -1,5 +1,5 @@
 import 'server-only'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { and, eq, getTableColumns, isNull, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import type { CaptureView } from '@mikka/protocol/capture'
@@ -60,24 +60,6 @@ async function queryReadCapture(getObjectBytes: (key: string) => Promise<Uint8Ar
   if (!row) return null
   const bytes = await fileOf(getObjectBytes, row)
   return bytes ? { ...captureView(row), bytes } : null
-}
-
-/** A new link anyone can open; returns the token once. */
-export async function createCaptureShare(userId: string, captureId: string): Promise<{ token: string } | null> {
-  const [row] = await db.select({ id: runCaptures.id }).from(runCaptures)
-    .where(and(eq(runCaptures.id, captureId), eq(runCaptures.userId, userId), eq(runCaptures.status, 'ready'))).limit(1)
-  if (!row) return null
-  const token = `${SHARE_PREFIX}${randomBytes(24).toString('base64url')}`
-  await db.insert(runCaptureShares).values({ id: crypto.randomUUID(), captureId, tokenHash: hashToken(token), createdBy: userId })
-  return { token }
-}
-
-/** Ends every live link to the capture. */
-export async function revokeCaptureShares(userId: string, captureId: string): Promise<number> {
-  const revoked = await db.update(runCaptureShares).set({ revokedAt: new Date() })
-    .where(and(eq(runCaptureShares.captureId, captureId), isNull(runCaptureShares.revokedAt), sql`exists (select 1 from ${runCaptures} where ${runCaptures.id} = ${runCaptureShares.captureId} and ${runCaptures.userId} = ${userId})`))
-    .returning({ id: runCaptureShares.id })
-  return revoked.length
 }
 
 /** The capture a live share token opens. */
