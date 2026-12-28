@@ -14,7 +14,8 @@ export const modelId = value => typeof value === 'string' && value.length <= 128
 function orderedChoice(order, choices, pinnedHarness) {
   const byKey = new Map(choices.map(item => [entryKey(item), item]))
   const row = order.entries?.find(entry => pinnedHarness ? entry.harness === pinnedHarness : byKey.has(entryKey(entry)))
-  return { row, candidate: row || pinnedHarness ? byKey.get(entryKey(row)) : choices[0] }
+  if (row || pinnedHarness) return { row, candidate: byKey.get(entryKey(row)) }
+  return byKey.size > 1 ? { failure: 'ambiguous' } : { candidate: choices[0] }
 }
 
 /** Keep the account's reported order. A run receipt names a binding, so a
@@ -22,8 +23,8 @@ function orderedChoice(order, choices, pinnedHarness) {
 export function ownSubscription(order, harness, ownerId, namedAgent = false) {
   const choices = order.candidates?.filter(item => item.harness === harness && modelId(item.model)
     && item.source?.kind === 'subscription' && uuid(item.source.connectionId)) ?? []
-  const { candidate } = orderedChoice(order, choices, namedAgent && harness)
-  if (!candidate) return { failure: 'missing' }
+  const { candidate, failure } = orderedChoice(order, choices, namedAgent && harness)
+  if (!candidate) return { failure: failure ?? 'missing' }
   if (choices.some(item => item.source.connectionId !== candidate.source.connectionId)) return { failure: 'ambiguous' }
   if (choices.some(item => item.credentialOwnerId !== ownerId)) return { failure: 'owner_mismatch' }
   return { candidate }
@@ -82,6 +83,7 @@ export function ownedSource(item, { order, keys, connections, ownerId }) {
   // One eligible own account avoids claiming an unproved connection switch.
   check(new Set(choices.map(sourceId)).size === 1, 'source_ambiguous')
   const { row, candidate } = orderedChoice(order, choices)
+  check(candidate, 'source_ambiguous')
   if (row?.block && (item.model !== undefined && item.kind === 'subscription' || row.block.reason !== 'checking')) throw new AcceptanceError('source_blocked', 'blocked', { block: row.block.reason })
   check(order.location === 'cloud' && order.cloudReady === true, 'cloud_unavailable')
   if (row && order.cloudModels?.[row.id] !== 'ready') throw new AcceptanceError('cloud_unavailable')

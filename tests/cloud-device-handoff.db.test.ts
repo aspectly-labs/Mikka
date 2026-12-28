@@ -48,11 +48,11 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
     machines = await fakeThreadMachines(pool, harnesses)
     const actual = await import('../lib/cloud-computer/thread-machines')
     let pause: (id: string) => Promise<void> = async () => { throw new Error('Unexpected provider pause') }
-    // Only the provider pause/log IO is controlled. Real machine locks, SQL,
+    // Only the provider pause IO is controlled. Real machine locks, SQL,
     // revocation, normal admission, Factory adoption and claim remain active.
     mock.module('../lib/cloud-computer/thread-machines.ts', { namedExports: { ...actual,
-      parkThreadMachine: (db: Parameters<typeof actual.parkThreadMachine>[0], actor: Parameters<typeof actual.parkThreadMachine>[1], runId: string, _pause: unknown, _tail: unknown, existing?: import('pg').PoolClient) =>
-        actual.parkThreadMachine(db, actor, runId, id => pause(id), async () => null, existing),
+      parkThreadMachine: (db: Parameters<typeof actual.parkThreadMachine>[0], actor: Parameters<typeof actual.parkThreadMachine>[1], runId: string, _pause: unknown, existing?: import('pg').PoolClient) =>
+        actual.parkThreadMachine(db, actor, runId, id => pause(id), existing),
     } })
     const { reclaimLostRuns, latestCheckpoint } = await import('../lib/run-leases')
 

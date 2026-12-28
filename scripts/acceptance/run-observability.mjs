@@ -951,7 +951,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   await mkdir(directory, { recursive: true, mode: 0o700 })
   await writeFile(directory + '/report.json', JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
   const summary = '## Run observability acceptance\n\nResult: ' + report.status + (report.code ? ' (' + report.code + ')' : '')
-    + '\n\n' + (report.cases ?? []).map(value => '- ' + value.model + ': ' + value.status + (value.code ? ' (' + value.code + ')' : '')).join('\n')
+    + '\n\n' + (report.cases ?? []).map(value => '- ' + (value.model ?? value.case) + ': ' + value.status + (value.code ? ' (' + value.code + ')' : '')).join('\n')
     + '\n\nPostHog ingestion and real browser replay are separate verification steps.\n'
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary)
   console.log(summary)
