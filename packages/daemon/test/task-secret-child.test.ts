@@ -12,7 +12,7 @@ import { createLogger } from '../src/log'
 import { Outbox } from '../src/outbox'
 import { RunJournal } from '../src/runs/journal'
 import { RunSupervisor } from '../src/runs/supervisor'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { WorktreeManager } from '../src/worktrees'
 import { cleanupTempDirs, makeRepo, tempDir } from './helpers'
 

@@ -7,7 +7,7 @@ import { HARNESS_PINS, harnessBinaryPath, platformKey, type HarnessStore, type M
 import { createLogger } from "../src/log"
 import { Daemon } from "../src/main"
 import * as modelProbe from "../src/model-probe"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { preflightLocalSubscription } from "../src/subscription-preflight"
 import { cleanupTempDirs, tempDir } from "./helpers"
 

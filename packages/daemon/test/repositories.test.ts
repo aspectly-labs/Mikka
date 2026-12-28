@@ -9,7 +9,7 @@ import { daemonTestMode, normalizeRepository, remoteKey, repositoryBindingMatche
 import { Daemon } from '../src/main'
 import { runCli } from '../src/cli'
 import { RepositoryCache } from '../src/repositories'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { WorktreeManager } from '../src/worktrees'
 import { assertRunWorktree } from '../src/agents/publish'
 import { RunContext } from '../src/agents/run-context'
@@ -336,7 +336,7 @@ describe('daemon-owned clone cache', () => {
     await daemon.supervisor.idle()
     await waitFor(() => daemon.status().pendingUploads === 0)
     expect(server.repos.size).toBe(0)
-    expect(server.devices.get('device-no-repos')?.credential).toBe('isolated-test-token')
+    expect(server.registration?.credential).toBe('isolated-test-token')
     expect(daemon.supervisor.get(runId).state).toBe('succeeded')
     expect(server.runs.get(runId)?.completion?.report.publish?.commit).toMatch(/^[a-f0-9]{40}$/)
     expect(git(source, 'worktree', 'list').split('\n')).toHaveLength(1)

@@ -1,40 +1,24 @@
 // AC4: SIGKILL the headless daemon mid-run, start it again, and the run
-// resumes to completion. Uses the real CLI entry (`mikka daemon --dev
-// --server memory`) in a child process.
+// resumes to completion. Both CLI processes use the same loopback HTTP API.
 import { existsSync } from "node:fs"
 import { join, resolve } from "node:path"
+import { pathToFileURL } from "node:url"
 
-import { execa, type ResultPromise } from "execa"
-import { afterEach, describe, expect, it } from "vitest"
+import { defaultRunPolicy } from "@mikka/protocol/agent-policy"
+import { execa } from "execa"
+import { describe, expect, it } from "vitest"
 
-import { writeJsonAtomic } from "../src/fs-util"
-import { daemonPaths } from "../src/paths"
+import { serveDaemonRun } from "./daemon-http.mjs"
 import { connectDaemonInDataDir, type DaemonClient } from "../src/rpc/client"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
+import { MemoryServer } from "./memory-server"
 
 const BIN = resolve(import.meta.dirname, "../bin/mikka.ts")
-const children: ResultPromise[] = []
 
-function spawnDaemon(dataDir: string) {
-  const child = execa(
-    process.execPath,
-    [
-      "--import",
-      "tsx",
-      BIN,
-      "daemon",
-      "--dev",
-      "--server",
-      "memory",
-      "--data-dir",
-      dataDir,
-      "--mock-speed",
-      "20",
-    ],
-    { reject: false, stdio: "ignore", cwd: resolve(import.meta.dirname, "..") }
-  )
-  children.push(child)
-  return child
+function spawnDaemon(dataDir: string, origin: string) {
+  return execa(process.execPath, [
+    "--import", "tsx", BIN, "daemon", "--dev", "--server", origin, "--data-dir", dataDir, "--mock-speed", "20",
+  ], { reject: false, stdio: "ignore", cwd: resolve(import.meta.dirname, "..") })
 }
 
 async function connect(dataDir: string): Promise<DaemonClient> {
@@ -48,48 +32,49 @@ async function connect(dataDir: string): Promise<DaemonClient> {
   )
 }
 
-afterEach(() => {
-  for (const child of children.splice(0)) child.kill("SIGKILL")
-  cleanupTempDirs()
-})
-
 describe("daemon crash and resume", () => {
-  it("resumes a run after SIGKILL", async () => {
+  it("resumes a run after SIGKILL", async ({ onTestFinished }) => {
     const repo = await makeRepo()
     const dataDir = tempDir()
-    writeJsonAtomic(daemonPaths(dataDir).devRepos, {
-      repos: [{ repoId: "sandbox", name: "sandbox", path: repo }],
+    const server = new MemoryServer("sandbox-device")
+    const runId = server.queueRun(server.deviceId, {
+      policy: defaultRunPolicy(), policyRevision: "a".repeat(64),
+      issueId: "sandbox-issue", repoId: "sandbox", remoteUrl: pathToFileURL(repo).href,
+      fixture: "long-running", baseBranch: "main", harness: "mock", prompt: "Mock run", verifyCommand: "git diff --check",
     })
-
-    const first = spawnDaemon(dataDir)
+    const api = await serveDaemonRun(server.link(), server.deviceId, runId, "sandbox-credential")
+    let child = spawnDaemon(dataDir, api.origin)
+    onTestFinished(async () => {
+      child.kill("SIGKILL")
+      await child
+      await api.close()
+      cleanupTempDirs()
+    })
     let client = await connect(dataDir)
-    const started = await client.request("dev.mockRun", {
-      repoId: "sandbox",
-      fixture: "long-running",
-      baseBranch: "main",
-    })
+    await client.request("device.setCredential", { credential: "sandbox-credential" })
     await waitFor(async () => {
       const runs = await client.request("runs.list")
-      return (runs.find((r) => r.runId === started.runId)?.chunks ?? 0) > 10
+      const run = runs.find(r => r.runId === runId)
+      return run?.state === "running" && run.chunks > 10
     })
     client.close()
-    first.kill("SIGKILL")
-    await first
+    child.kill("SIGKILL")
+    expect((await child).signal).toBe("SIGKILL")
 
-    spawnDaemon(dataDir)
+    child = spawnDaemon(dataDir, api.origin)
     client = await connect(dataDir)
     const done = await waitFor(
       async () => {
         const runs = await client.request("runs.list")
-        const run = runs.find((r) => r.runId === started.runId)
+        const run = runs.find((r) => r.runId === runId)
         return run?.state === "succeeded" ? run : undefined
       },
       20_000,
       100
     )
-    expect(existsSync(join(done.worktree as string, "notes/long-run.md"))).toBe(
-      true
-    )
+    await waitFor(() => server.runs.get(runId)?.completion)
+    expect(server.runs.get(runId)?.state).toBe("succeeded")
+    expect(existsSync(join(done.worktree!, "notes/long-run.md"))).toBe(true)
     client.close()
   }, 60_000)
 })
