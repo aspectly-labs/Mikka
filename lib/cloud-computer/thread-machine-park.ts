@@ -16,7 +16,6 @@ import { withDatabaseClient } from '../db'
 import { settleE2BAwakeInterval } from './e2b-compute-billing'
 import { logThreadLifecycle } from './thread-lifecycle-log'
 import { threadSnapshotsEnabled } from './thread-lifecycle-provider'
-import { saveWorkerTail } from './thread-worker-logs'
 import { hostedSnapshot } from './sponsored-task'
 import { portableTaskArchiveEnabled, prepareTaskWorkspaceArchive, publishTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
 import type { Actor } from './subagents'
@@ -66,10 +65,7 @@ async function capturePortableArchive(pool: Pool, actor: Actor, runId: string, m
   }
 }
 
-async function pauseBoundMachine(client: PoolClient, actor: Actor, runId: string, machine: BoundThreadMachine & { requiresNativeExit: boolean }, pause: (sandboxId: string) => Promise<unknown>, readTail: (sandboxId: string) => Promise<string | null>, inExistingTx: boolean) {
-  const tail = machine.snapshotId === hostedSnapshot ? null : await readTail(machine.sandboxId)
-  if (tail) await withDatabaseClient(client, async () =>
-    saveWorkerTail(client, runId, tail, await secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId })))
+async function pauseBoundMachine(client: PoolClient, actor: Actor, runId: string, machine: BoundThreadMachine & { requiresNativeExit: boolean }, pause: (sandboxId: string) => Promise<unknown>, inExistingTx: boolean) {
   if (machine.snapshotId !== hostedSnapshot && !inExistingTx && threadSnapshotsEnabled() && !machine.requiresNativeExit)
     await withDatabaseClient(client, () => takeThreadSnapshot(client, actor, runId, machine))
   if (machine.snapshotId === hostedSnapshot) {
@@ -184,9 +180,6 @@ export async function parkThreadMachine(
   actor: Actor,
   runId: string,
   pause: (sandboxId: string) => Promise<unknown> = sandboxId => withE2BErrors(actor.userId, false, async () => Sandbox.pause(sandboxId, { ...await e2bSandboxOptions(actor.userId, sandboxId), requestTimeoutMs: 15_000 })),
-  // Connecting solely to fetch logs can resume an already paused machine.
-  // Keep the uploaded run/checkpoint evidence and any previously saved tail.
-  readTail: (sandboxId: string) => Promise<string | null> = async () => null,
   existing?: PoolClient,
   expectedFence?: ThreadMachineFence,
 ): Promise<ParkThreadMachineResult> {
@@ -201,7 +194,7 @@ export async function parkThreadMachine(
       await withDatabaseClient(existing, () => reconcileCreatingSnapshot(existing, actor, runId, state))
     if (state.state !== 'paused') {
       await markPauseRequested(existing, runId, intent.epoch, state.requiresNativeExit)
-      await pauseBoundMachine(existing, actor, runId, state, pause, readTail, true)
+      await pauseBoundMachine(existing, actor, runId, state, pause, true)
     }
     const reportPause = await writeParkedRow(existing, runId, state, intent)
     afterDatabaseCommit(existing, `thread-machine-park:${runId}`, reportPause)
@@ -280,7 +273,7 @@ export async function parkThreadMachine(
       })
       if (!state) return { value: undefined }
       if (isReviewHold(state)) return { value: state }
-      if (state.state !== 'paused') await pauseBoundMachine(client, actor, runId, state, pause, readTail, false)
+      if (state.state !== 'paused') await pauseBoundMachine(client, actor, runId, state, pause, false)
       const reportPause = await writeParkedRow(client, runId, state, activeIntent)
       return { value: undefined, reportPause }
     })

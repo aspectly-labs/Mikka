@@ -3,11 +3,8 @@ import { mock, test } from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { WorkspaceError } from '../lib/workspace-error'
 
-// 设置 › 模型 actions (decision 2026-11-27-1740): a person's key is never shared into a
-// workspace. The hosted page's one-release `share: true` adds a key the workspace owns,
-// and only a team workspace's admin may do it or manage that key; the retired move
-// answers apiKeySharingRetired and changes nothing. The store is real elsewhere
-// (tests/model-api-keys.db.test.ts); this suite pins who the actions hand it.
+// A team admin may create a workspace-owned key. A personal key keeps its owner.
+// The store is covered in tests/model-api-keys.db.test.ts.
 const team = { id: '10000000-0000-4000-8000-000000000001', name: 'Fixture team', kind: 'team' as const }
 const personal = { id: '10000000-0000-4000-8000-000000000002', name: 'Mine', kind: 'personal' as const }
 const workspaceKeyId = '10000000-0000-4000-8000-000000000003', ownKeyId = '10000000-0000-4000-8000-000000000004'
@@ -78,15 +75,6 @@ test('only team admins can manage workspace connections from the settings page',
     assert.deepEqual(calls, [{ name: 'list', owner: workspace, options: admin }])
   }
 })
-
-test('moving a key between a person and the workspace is retired', async () => {
-  for (const shared of [true, false]) {
-    as(team, 'admin')
-    assert.deepEqual(await actions.updateApiKeyShare({ id: ownKeyId, shared }, team.id), { error: 'apiKeySharingRetired' })
-    assert.deepEqual(calls, [])
-  }
-})
-
 
 test('setting Web Search from any authorized workspace changes the signed-in account preference only', async () => {
   as(team, 'member')

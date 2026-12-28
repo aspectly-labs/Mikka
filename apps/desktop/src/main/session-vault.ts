@@ -13,7 +13,7 @@ export interface EncryptedStorage {
 /** `server` is the account's own server (#1557); absent means the vault's own, built-in server. */
 export interface StoredSession { token: string; identity: BundledSession; workspace?: string; sessionCache?: string; server?: string }
 export interface StoredAccounts { activeUserId: string | null; accounts: StoredSession[] }
-const MAX_STORED_ACCOUNTS = 5
+export const MAX_STORED_ACCOUNTS = 5
 
 export const WORKSPACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 export const SESSION_CACHE_HEADER = 'x-mikka-session-cache'
@@ -147,16 +147,6 @@ export class SessionVault {
   }
   async ensureAvailable(): Promise<void> {
     if (!await this.encryption.available()) throw new Error('Secure session storage unavailable / 安全会话存储不可用')
-  }
-  async load(): Promise<StoredSession | null> {
-    const saved = await this.loadAccounts()
-    return saved?.accounts.find(account => account.identity.user.id === saved.activeUserId) ?? null
-  }
-  save(value: StoredSession | null): Promise<void> {
-    if (value === null) return this.saveAccounts(null)
-    const checked = storedSession(value)
-    if (!checked) return Promise.reject(new Error('Invalid desktop session'))
-    return this.saveAccounts({ activeUserId: checked.identity.user.id, accounts: [checked] })
   }
   loadAccounts(): Promise<StoredAccounts | null> {
     return this.serial(async () => {

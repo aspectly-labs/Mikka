@@ -25,7 +25,7 @@ export async function fakeThreadMachines(pool: Pool, harnesses: Harness[]) {
   factoryAutomaticRuntime.enqueue = async (database, actor, previousRunId, runId) => {
     await (await import('../../lib/factory/cloud-stage-handoff')).handoffFactoryCloudStage(database, actor, previousRunId, runId)
   }
-  const park = (database: Pool, actor: { userId: string; workspaceId: string }, runId: string, existing?: PoolClient) => machines.parkThreadMachine(database, actor, runId, async () => {}, async () => null, existing)
+  const park = (database: Pool, actor: { userId: string; workspaceId: string }, runId: string, existing?: PoolClient) => machines.parkThreadMachine(database, actor, runId, async () => {}, existing)
   factoryAutomaticRuntime.park = async (database, actor, runId, nextRunId, existing) => {
     if (nextRunId && await machines.retainThreadMachineForHandoff(database, actor, runId, nextRunId, existing)) return
     await park(database, actor, runId, existing)
