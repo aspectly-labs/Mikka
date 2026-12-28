@@ -655,7 +655,10 @@ test('disableRefresh, fail-closed onOriginFailure/onAuthError, and zero-arg publ
       auth: 'session',
       origin: 'any',
       workspace: 'none',
-      onAuthError: () => Response.json({ error: 'secretsUnavailable' }, { status: 503 }),
+      onAuthError: (_error, lookup) => {
+        assert.equal(lookup, 'session')
+        return Response.json({ error: 'secretsUnavailable' }, { status: 503 })
+      },
     },
     async () => routeJson({ ok: true }),
   )
@@ -673,6 +676,15 @@ test('disableRefresh, fail-closed onOriginFailure/onAuthError, and zero-arg publ
     async () => routeJson({ ok: true }),
   )
   await assert.rejects(() => badAuthErrHook(req('/api/secrets/delivery')), error => error === outage)
+
+  const unavailableWorkspace = makeHarness({ loadWorkspaceContext: async () => { throw outage } }).guard(
+    { auth: 'session', workspace: 'member', origin: 'any', onAuthError: (_error, lookup) => {
+      assert.equal(lookup, 'workspace')
+      return routeJson({ bypass: true }, 200)
+    } },
+    () => assert.fail('membership is required'),
+  )
+  await assert.rejects(() => unavailableWorkspace(req()), error => error === outage)
 
   // Public routes with origin: 'any', workspace: 'none', no write/route allow zero-arg invocation.
   const zeroArgRoute = harness.guard(

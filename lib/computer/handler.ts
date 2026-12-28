@@ -7,6 +7,11 @@ import { E2BKeyError } from '@/lib/secrets/flag'
 
 type Actor = { userId: string; workspaceId: string }
 
+export function computerUnavailable(error: unknown, lookup?: 'session' | 'workspace') {
+  if (lookup === 'session') throw error
+  return RouteResponse.json({ error: 'Cloud computer is unavailable' }, { status: 503, headers: { 'Cache-Control': 'private, no-store' } })
+}
+
 export function createComputerHandler(store: Pick<ComputerStore, 'state' | 'operate'>, wakeWorker?: (actor: Actor, botId: string) => Promise<void>) {
   return async function computerRoute(actor: Actor, request: Request, botId: string, action?: 'wake' | 'viewer' | 'takeover' | 'handback') {
     const response = (body: unknown, status = 200) => RouteResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
@@ -34,7 +39,7 @@ export function createComputerHandler(store: Pick<ComputerStore, 'state' | 'oper
       // Provider errors may contain request URLs or headers. Never serialize them: the log
       // gets a fixed code (or the error's class name) and the sandbox id, the response neither.
       console.error(JSON.stringify({ event: 'cloud_computer_failed', action: action ?? null, botId, ...failure(error) }))
-      return response({ error: 'Cloud computer is unavailable' }, 503)
+      return computerUnavailable(error)
     }
   }
 }

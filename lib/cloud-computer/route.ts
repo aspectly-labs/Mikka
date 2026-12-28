@@ -17,6 +17,11 @@ const headers = { 'Cache-Control': 'private, no-store' }
 type SubagentRequest = RouteContext<'session', 'member', { botId: string; id: string }, unknown, undefined, 'optional' | undefined>
   | RouteContext<'session', 'pat-scoped', { botId: string }, unknown, undefined, 'optional'>
 
+export function browserUnavailable(error: unknown, lookup?: 'session' | 'workspace') {
+  if (lookup === 'session') throw error
+  return RouteResponse.json({ error: 'Browser runtime unavailable' }, { status: 503, headers })
+}
+
 export async function subagentRoute(context: SubagentRequest, action?: 'viewer' | 'stop') {
   const { request, session, params: { botId } } = context
   const response = (body: unknown, status = 200) => RouteResponse.json(body, { status, headers })
@@ -55,6 +60,6 @@ export async function subagentRoute(context: SubagentRequest, action?: 'viewer' 
   } catch (error) {
     if (error instanceof ComputerError) return response({ error: error.message }, error.status)
     if (error instanceof z.ZodError || error instanceof SyntaxError) return response({ error: 'Invalid request' }, 400)
-    return response({ error: 'Browser runtime unavailable' }, 503)
+    return browserUnavailable(error)
   }
 }

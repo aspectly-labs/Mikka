@@ -134,10 +134,10 @@ type RouteSpecBase<
    */
   onAuthFailure?: (reason: RouteAuthFailureReason, context: { request: Request; requestId: string }) => Response | Promise<Response>
   /**
-   * Optional fail-closed formatter when the session lookup itself throws (must return a 5xx Response;
+   * Optional fail-closed formatter when a session or membership lookup throws (must return a 5xx Response;
    * any non-5xx return value rethrows the underlying error so auth errors can never fail open).
    */
-  onAuthError?: (error: unknown) => Response
+  onAuthError?: (error: unknown, lookup: 'session' | 'workspace') => Response
   /**
    * Optional fail-closed formatter when workspace resolution, PAT fencing, or the handler throws
    * `WorkspaceError` (must return a 403, 404, or 409 Response; e.g. anti-enumeration 404 routes).
@@ -543,7 +543,7 @@ async function authenticateRoute<TWebhook>(
   try {
     session = await deps.getSession({ headers, ...(sessionQuery ? { query: sessionQuery } : {}) })
   } catch (error) {
-    return guardCustomResponse(spec.onAuthError?.(error), status => status >= 500 && status <= 599, () => { throw error })
+    return guardCustomResponse(spec.onAuthError?.(error, 'session'), status => status >= 500 && status <= 599, () => { throw error })
   }
 
   deps.noteLogUser(session?.user?.id)
@@ -559,7 +559,7 @@ async function authenticateRoute<TWebhook>(
 async function resolveRouteWorkspace<P extends RouteHandlerParams>(
   request: Request,
   params: P,
-  spec: Pick<AnyRouteSpec<P>, 'workspace' | 'workspaceId'>,
+  spec: Pick<AnyRouteSpec<P>, 'workspace' | 'workspaceId' | 'onAuthError'>,
   session: ApiSession | null,
   loadWorkspace: RouteGuardDependencies['loadWorkspaceContext'],
 ) {
@@ -593,7 +593,13 @@ async function resolveRouteWorkspace<P extends RouteHandlerParams>(
 
   if (spec.workspace === 'member' || spec.workspace === 'admin') {
     if (!session?.user) return routeJson({ error: 'authRequired' }, 401)
-    const loaded = await loadWorkspace(requestedWorkspaceId ?? undefined, session.user)
+    let loaded: LoadedWorkspaceContext
+    try {
+      loaded = await loadWorkspace(requestedWorkspaceId ?? undefined, session.user)
+    } catch (error) {
+      if (error instanceof WorkspaceError) throw error
+      return guardCustomResponse(spec.onAuthError?.(error, 'workspace'), status => status >= 500 && status <= 599, () => { throw error })
+    }
     assertWorkspaceAllowed(loaded.workspace.id)
     if (
       selection.present

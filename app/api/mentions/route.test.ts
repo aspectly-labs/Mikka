@@ -10,6 +10,7 @@ const FOREIGN_WS = '22222222-2222-4222-8222-222222222222'
 
 let signedIn = true
 let tokenWorkspaceId: string | undefined
+const UNAVAILABLE_WS = '33333333-3333-4333-8333-333333333333'
 const allowedWorkspaces = new Set([OWNED_WS])
 const queries: { sql: string; params: unknown[] }[] = []
 
@@ -23,6 +24,7 @@ mock.module('@/lib/workspace-access', {
   namedExports: {
     WorkspaceError,
     loadWorkspaceContext: async (requestedId?: string) => {
+      if (requestedId === UNAVAILABLE_WS) throw new Error('private database details')
       if (!requestedId || !allowedWorkspaces.has(requestedId)) {
         throw new WorkspaceError('workspaceAccessDenied')
       }
@@ -74,6 +76,16 @@ test('mentions denies non-member workspace bot and thread lookups with 403 and z
     assert.deepEqual(await response.json(), { error: 'searchAccessDenied' })
   }
   assert.equal(queries.length, 0, 'pool.query must never run for a workspace the user does not belong to')
+})
+
+test('mentions keeps membership storage failures private and does not query results', async () => {
+  queries.length = 0
+  const response = await send(UNAVAILABLE_WS)
+  assert.equal(response.status, 500)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.equal(response.headers.get('vary'), 'Cookie, Authorization')
+  assert.deepEqual(await response.json(), { error: 'searchFailed' })
+  assert.equal(queries.length, 0)
 })
 
 test('mentions allows active workspace member bot search and returns scoped rows', async () => {

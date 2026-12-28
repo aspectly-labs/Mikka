@@ -189,6 +189,23 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
         { authReads: 1, sessionSelects: 1, userSelects: path.startsWith('teams/') ? 2 : 1, workspaceReads: 1 }, path)
     }
   })
+  await t.test('workspace storage outages retain private route failures after session admission', async () => {
+    // Break only the membership SELECT in this test's private database.
+    await controls.query('ALTER TABLE mikka_workspace_members RENAME COLUMN role TO unavailable_role')
+    try {
+      for (const [path, message] of [
+        [`${bot}/computer`, 'Cloud computer is unavailable'],
+        [`${bot}/subagents/${randomUUID()}`, 'Browser runtime unavailable'],
+      ]) {
+        const result = await dispatch(path, credentials(alpha))
+        assert.equal(result.status, 503)
+        assert.equal(result.headers.get('cache-control'), 'private, no-store')
+        assert.deepEqual(result.body, { error: message })
+        assert.equal(result.observation.authReads, 1)
+        assert.equal(result.observation.workspaceReads, 1)
+      }
+    } finally { await controls.query('ALTER TABLE mikka_workspace_members RENAME COLUMN unavailable_role TO role') }
+  })
   await t.test('Computer refuses anonymous and foreign readers before exposing state', async () => {
     const denied = await dispatch(`${bot}/computer`)
     assert.equal(denied.status, 401)
@@ -240,9 +257,21 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
     assert.equal(result.observation.freshReads, 2)
     assert.equal(result.observation.sessionSelects, 2)
   })
+  await t.test('Bot transfer checks the caller before parsing a strictly bounded owner', async () => {
+    const path = `${bot}/transfer`
+    assert.equal((await dispatch(path, {}, 'POST', '{')).status, 401)
+    assert.equal((await dispatch('bots/invalid/transfer', credentials(alpha), 'POST', '{')).status, 404)
+    const malformed = await dispatch(path, credentials(alpha), 'POST', '{')
+    assert.equal(malformed.status, 400)
+    assert.deepEqual(malformed.body, { error: 'validationGeneric' })
+    // The declared-size rejection leaves the oversized body unread.
+    const oversized = await dispatch(path, { ...credentials(alpha), connection: 'close' }, 'POST', 'x'.repeat(262_145))
+    assert.equal(oversized.status, 413)
+  })
   await t.test('revoking a session while a JSON upload is stalled prevents each write', async () => {
     for (const [path, method, payload, expected = 401] of [
       [bot, 'PATCH', { name: 'Revoked' }],
+      [`${bot}/transfer`, 'POST', { ownerId: beta.userId }],
       [`${bot}/instructions`, 'PATCH', { instructions: 'Revoked' }],
       [`${bot}/subagents`, 'POST', { task: 'Revoked' }],
       ['credentials', 'DELETE', { origin: 'https://example.invalid', username: 'Revoked' }],
@@ -265,7 +294,8 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
       assert.equal(result.observation.authReads, 2, path)
       assert.equal(result.observation.sessionSelects, 2, path)
     }
-    assert.equal((await controls.query('SELECT name FROM bots WHERE id=$1', [alpha.botId])).rows[0].name, 'Definition fixture')
+    assert.deepEqual((await controls.query('SELECT name,"ownerId" FROM bots WHERE id=$1', [alpha.botId])).rows[0],
+      { name: 'Definition fixture', ownerId: alpha.userId })
   })
   await t.test('GET executes one admission read and one post-scope revocation read', async () => {
     const result = await call(alpha.botId, credentials(alpha))
