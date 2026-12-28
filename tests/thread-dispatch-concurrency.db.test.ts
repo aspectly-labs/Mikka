@@ -2,13 +2,15 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { test } from 'node:test'
-import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedPersonalWorkspace, seedUser, seedWorkRun } from './support/workspace-admin-db'
+import type { ClientBase } from 'pg'
+import { dbUrl, seedAgent, seedBoundBot, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkRun } from './support/workspace-admin-db'
 
 test('task dispatch locks preserve concurrency, serialization and database ownership', { skip: !dbUrl }, async t => {
   await (await import('./support/coordinator-wake')).isolateCoordinatorWakes(t)
-  const { pool } = await import('../lib/db')
+  const { db, pool, withDatabaseClient } = await import('../lib/db')
+  const { createThread } = await import('../lib/threads/store')
   const { dispatchToTask } = await import('../lib/thread-dispatch')
-  const { createRequestDatabaseScope } = await import('../lib/db/request-scope')
+  const { createRequestDatabaseScope, currentDatabasePool } = await import('../lib/db/request-scope')
   const { withTaskDispatchLock } = await import('../lib/task-dispatch-lock')
   t.after(() => pool.end())
   const userId = await seedUser(pool, 'dispatch-concurrency')
@@ -21,29 +23,109 @@ test('task dispatch locks preserve concurrency, serialization and database owner
     })))
     for (const result of results) assert.equal(result.status, 'fulfilled', result.status === 'rejected' ? String(result.reason) : undefined)
   })
-  await t.test('another connection cannot take the same task lock before the owner commits', async () => {
-    await withTaskDispatchLock(userId, issues[0], async () => {
-      const client = await pool.connect()
-      try {
-        await client.query('BEGIN')
-        const key = JSON.stringify(['task-thread', userId, issues[0]])
-        const { rows: [result] } = await client.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired', [key])
-        assert.equal(result.acquired, false, 'same-task serialization survives across database connections')
-        await client.query('ROLLBACK')
-      } finally { client.release() }
-    })
-  })
-  await t.test('a failed admission rolls back and releases its task lock', async () => {
-    const failure = new Error('synthetic admission failure')
-    await assert.rejects(withTaskDispatchLock(userId, issues[1], async () => { throw failure }), error => error === failure)
+  const lockFree = async (issueId: string) => {
+    const key = JSON.stringify(['task-thread', userId, issueId])
+    const { rows: [result] } = await pool.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired', [key])
+    return result.acquired
+  }
+  await t.test('admission releases its task lock for retry and discards the connection only if rollback fails', async t => {
+    const issueId = await seedIssue(pool, userId, workspaceId)
+    const { id: threadId } = await createThread(db, { workspaceId, ownerId: userId, issueId })
+    const runId = randomUUID()
+    const failure = new Error('provider refused')
+    // Pin APP reads separately so only the derived lock pool opens connections in this scope.
     const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
-      const key = JSON.stringify(['task-thread', userId, issues[1]])
-      const { rows: [result] } = await client.query('SELECT pg_try_advisory_xact_lock(hashtextextended($1,0)) AS acquired', [key])
-      assert.equal(result.acquired, true)
-      await client.query('ROLLBACK')
-    } finally { client.release() }
+    t.after(() => client.release())
+    const request = createRequestDatabaseScope(dbUrl!)
+    t.after(() => request.close())
+    const connections: ClientBase[] = []
+    await request.run(() => withDatabaseClient(client, async () => {
+      currentDatabasePool().options.onConnect = client => { connections.push(client) }
+      await assert.rejects(dispatchToTask(userId, issueId, { start: async () => {
+        const edit = await connections[0].query("UPDATE issues SET title='Uncommitted' WHERE id=$1", [issueId])
+        assert.equal(edit.rowCount, 1)
+        throw failure
+      } }), error => error === failure)
+      assert.equal((await pool.query("SELECT 1 FROM issues WHERE id=$1 AND title='Uncommitted'", [issueId])).rowCount, 0)
+      assert.equal(await lockFree(issueId), true)
+      assert.deepEqual(await dispatchToTask(userId, issueId, { start: async () => {
+        assert.equal(await lockFree(issueId), false)
+        return { error: 'machineUnavailable' }
+      } }), { error: 'machineUnavailable' })
+      assert.equal(await lockFree(issueId), true)
+      assert.deepEqual(await dispatchToTask(userId, issueId, { start: async () => {
+        assert.equal(await lockFree(issueId), false)
+        return { runId: await seedWorkRun(pool, { id: runId, threadId, userId, workspaceId, issueId, agentId }) }
+      } }), { runId, thread: 'new', threadId })
+      assert.equal(await lockFree(issueId), true)
+      await assert.rejects(dispatchToTask(userId, issueId, { start: async () => {
+        assert.equal(connections.length, 1)
+        t.mock.method(connections[0], 'query', async () => { throw new Error('connection lost') }, { times: 1 })
+        throw failure
+      } }), error => error === failure)
+      await withTaskDispatchLock(userId, issueId, async () => assert.equal(connections.length, 2))
+      assert.notEqual(connections[0], connections[1])
+    }))
+  })
+  const assertUntouched = async (runId: string, status: string, threadId: string | null) => {
+    const { rows } = await pool.query(`SELECT status,thread_id AS "threadId","stopRequestedAt","threadReplacedBy",
+      (SELECT count(*)::int FROM run_messages WHERE "runId"=$1) AS messages FROM agent_runs WHERE id=$1`, [runId])
+    assert.deepEqual(rows, [{ status, threadId, stopRequestedAt: null, threadReplacedBy: null, messages: 0 }])
+  }
+  const rejectStart = async () => assert.fail('invalid threads cannot start work')
+  await t.test('unbound runs cannot receive a message or continue', async () => {
+    for (const status of ['running', 'succeeded']) {
+      const issueId = await seedIssue(pool, userId, workspaceId)
+      const runId = await seedRun(pool, { userId, agentId, workspaceId, issueId, status, threadId: null })
+      await assert.rejects(dispatchToTask(userId, issueId, { note: 'follow up', start: rejectStart }), { code: 'threadCannotContinue' })
+      await assertUntouched(runId, status, null)
+    }
+  })
+  await t.test('a root must belong to the caller and task, and an unbound replacement leaves the primary intact', async () => {
+    const issueId = await seedIssue(pool, userId, workspaceId)
+    const task = { userId, agentId, workspaceId, issueId }
+    const { id: threadId } = await createThread(db, { workspaceId, ownerId: userId, issueId })
+    const rootRunId = await seedWorkRun(pool, { ...task, threadId })
+    const empty = await seedIssue(pool, userId, workspaceId)
+    const other = await seedUser(pool, 'dispatch-other')
+    for (const [owner, issue, runId] of [[userId, empty, randomUUID()], [other, issueId, rootRunId], [userId, empty, rootRunId]])
+      await assert.rejects(dispatchToTask(owner, issue, { start: async () => ({ runId }) }), { code: 'runNotFound' })
+    const runId = await seedWorkRun(pool, { ...task, threadId, continuesRunId: rootRunId, status: 'running' })
+    await assert.rejects(dispatchToTask(userId, issueId, {
+      newThread: true, explicit: async () => { assert.equal(await lockFree(issueId), true); return true },
+      start: async (previous, _note, replaces) => {
+        assert.equal(await lockFree(issueId), true)
+        assert.equal(previous, null)
+        assert.deepEqual(replaces?.primary, { runId, rootRunId, threadId })
+        return { runId: await seedRun(pool, { ...task, threadId: null }) }
+      },
+    }), { code: 'runNotFound' })
+    await assertUntouched(rootRunId, 'succeeded', threadId)
+    await assertUntouched(runId, 'running', threadId)
+  })
+  await t.test('a changed binding or ambiguous root aborts replacement before stopping or starting work', async t => {
+    const issueId = await seedIssue(pool, userId, workspaceId)
+    const task = { userId, agentId, workspaceId, issueId }
+    const runId = await seedWorkRun(pool, { ...task, status: 'running' })
+    const other = await createThread(db, { workspaceId, ownerId: userId, issueId })
+    const client = await pool.connect()
+    t.after(() => client.release())
+    const explicit = async () => {
+      // Rebind after the primary is rechecked, before the chain is read.
+      const query = client.query
+      t.mock.method(client, 'query', async (...args: unknown[]) => {
+        const result = await Reflect.apply(query, client, args)
+        await client.query('UPDATE agent_runs SET thread_id=$2 WHERE id=$1', [runId, other.id])
+        return result
+      }, { times: 1 })
+      return true
+    }
+    await assert.rejects(withDatabaseClient(client, () => dispatchToTask(userId, issueId, { newThread: true, explicit, start: rejectStart })), { code: 'threadCannotContinue' })
+    await assertUntouched(runId, 'running', other.id)
+    const second = await seedWorkRun(pool, { ...task, threadId: other.id, status: 'running' })
+    await assert.rejects(dispatchToTask(userId, issueId, { newThread: true, explicit: async () => true, start: rejectStart }), { code: 'threadCannotContinue' })
+    await assertUntouched(runId, 'running', other.id)
+    await assertUntouched(second, 'running', other.id)
   })
   await t.test('coordinator replay follows the committed request when the primary changes', async t => {
     const { seedFactoryDevice } = await import('./helpers/factory-resource-boundary')

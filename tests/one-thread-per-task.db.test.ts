@@ -116,8 +116,7 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     assert.deepEqual([second.thread, second.runId, second.threadId, second.status], ['message', first.runId, first.threadId, 'messageSent'])
     assert.equal((await runs(a.id)).length, 1, 'still one run, one thread')
     const messages = (await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [first.runId])).rows
-    assert.equal(messages.length, 1)
-    assert.match(messages[0].text, /Also cover the empty input\./)
+    assert.deepEqual(messages, [{ text: 'Also cover the empty input.' }])
     const again = await dispatch(a)
     assert.deepEqual([again.thread, again.runId, again.threadId, again.status], ['message', first.runId, first.threadId, 'alreadyWorking'])
     assert.deepEqual(again.placement, first.placement, 'it says where the thread runs')
