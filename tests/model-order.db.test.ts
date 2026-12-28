@@ -147,14 +147,20 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
   })
 
   for (const allowed of [false, true]) await t.test(`prompt order facts omit Settings-only counts and capabilities when member sharing is ${allowed}`, async t => {
+    const gateway = gatewayCatalog(t)
     const scope = await person('order-context-count')
     await subscribe(scope, 'claude', ['claude-haiku-5-5'])
-    await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: `sk-${randomBytes(12).toString('hex')}` }, { fetch: (async () => Response.json({ data: [{ id: 'count-fixture' }] })) as unknown as typeof fetch })
+    await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: `sk-${randomBytes(12).toString('hex')}` }, {
+      fetch: async () => Response.json({ data: [{ id: 'count-fixture', service_tiers: ['priority'] }] }),
+    })
     await order.changeOrder(pool, scope, { kind: 'location', location: 'local' })
     await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,$2)', [scope.workspaceId, allowed])
     type Statement = { sql: string; values: unknown[] }
-    const tracked = (statements: Statement[]) => ({ query: (sql: string, values: unknown[] = []) => {
+    const failure = new Error('order query refused')
+    const countRead = 'SELECT id::text AS id FROM byos_connections WHERE'
+    const tracked = (statements: Statement[], failOn?: string) => ({ query: (sql: string, values: unknown[] = []) => {
       statements.push({ sql, values: structuredClone(values) })
+      if (failOn && sql.includes(failOn)) return Promise.reject(failure)
       return pool.query(sql, values)
     } }) as Pick<typeof pool, 'query'>
     const fullStatements: Statement[] = [], contextStatements: Statement[] = []
@@ -168,12 +174,15 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal(full.credentials, allowed ? 2 : 1, 'the page counts the connected subscription and the keys usable here')
     assert.equal(candidates.length > 0, allowed, 'off: no own subscription or key is a candidate here')
     assert.equal(Object.hasOwn(context, 'credentials'), false)
-    const countStart = fullStatements.findIndex(row => row.sql.startsWith('SELECT id::text AS id FROM byos_connections WHERE'))
+    const countStart = fullStatements.findIndex(row => row.sql.startsWith(countRead))
     // The connected-subscription count, the usable-key read and its switch read.
     const countReads = 3
-    const capabilityRead = fullStatements.findIndex(row => row.sql.includes('AS "effortSupport"'))
+    const readsCapabilities = (row: Statement) => row.sql.includes('AS "effortSupport"')
+    const capabilityRead = fullStatements.findIndex(readsCapabilities)
     assert.ok(countStart >= 0)
+    assert.deepEqual(fullStatements[countStart].values, [scope.ownerId])
     // Capabilities are read for the candidates only; with the switch off there are none to read.
+    assert.equal(contextStatements.some(readsCapabilities), false)
     if (allowed) assert.ok(capabilityRead >= countStart + countReads)
     else assert.equal(capabilityRead, -1, 'off: no candidate, so no capability read')
     const saved = countReads + (allowed ? 1 : 0)
@@ -181,6 +190,22 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(contextStatements, fullStatements.filter((_, i) => (i < countStart || i >= countStart + countReads) && i !== capabilityRead),
       'every remaining SQL statement and scoped argument is unchanged')
     t.diagnostic(JSON.stringify({ kind: 'order_projection_pg_query_budget', allowed, full: fullStatements.length, context: contextStatements.length, saved }))
+    if (allowed) {
+      assert.deepEqual(candidates.find(row => row.source.kind === 'api_key')?.speedModes, ['fast'])
+      assert.ok(context.entries.length)
+      const attempts: Statement[] = []
+      const withoutCount = tracked(attempts, countRead)
+      await assert.rejects(order.orderView(withoutCount, scope, async () => []), error => error === failure)
+      attempts.length = 0
+      assert.deepEqual(await order.orderView(withoutCount, scope, async () => [], 'context'), context)
+      assert.deepEqual(attempts, contextStatements, 'the prompt never attempts the failing count')
+      for (const required of ['FROM byos_bindings', 'FROM byos_connections c JOIN unnest']) {
+        const reads: Statement[] = []
+        await assert.rejects(order.orderView(tracked(reads, required), scope, async () => [], 'context'), error => error === failure, required)
+        assert.equal(reads.some(row => row.sql.includes(countRead)), false)
+      }
+    }
+    assert.equal(gateway.mock.callCount(), 0, 'neither projection loads Gateway metadata')
   })
 
   await t.test('prompt order facts offer only the owner\'s own subscription and freshly enforce its pause and epoch', async () => {
@@ -192,17 +217,48 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     await order.changeOrder(pool, scope, { kind: 'location', location: 'local' })
     await order.changeOrder(pool, unrelated, { kind: 'location', location: 'local' })
     await pool.query('INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status) VALUES ($1,$2,$2,$3,\'member\',\'active\')', [scope.workspaceId, teammate.ownerId, `${teammate.ownerId}@example.invalid`])
-    const offered = async (connection: string, checked = scope) => (await order.orderView(pool, checked, async () => [], 'context')).candidates.some(row => row.source.kind === 'subscription' && row.source.connectionId === connection)
-    assert.equal(await offered(own), true)
-    assert.equal(await offered(theirs), false, 'a teammate\'s subscription is never offered (decision 2026-11-17)')
-    assert.equal(await offered(own, unrelated), false, 'a different owner and workspace cannot inherit these facts')
+    const source = { kind: 'subscription' as const, connectionId: own }
+    // An untouched list drops a paused subscription. A saved entry keeps its reason.
+    await order.changeOrder(pool, scope, { kind: 'add', entries: [{ harness: 'claude_code', model: 'claude-haiku-5-5', source }] })
+    const prompt = (checked = scope) => order.orderView(pool, checked, async () => [], 'context')
+    const [mine, other] = await Promise.all([prompt(), prompt({ ...scope, ownerId: teammate.ownerId })])
+    assert.deepEqual(mine.candidates.map(row => row.source), [source])
+    assert.deepEqual(other.candidates.map(row => row.source), [{ kind: 'subscription', connectionId: theirs }])
+    assert.deepEqual((await prompt(unrelated)).candidates, [], 'a different owner and workspace cannot inherit these facts')
+    assert.equal(mine.entries[0].block?.reason, 'noDevice')
     for (const revoke of ['pause', 'epoch'] as const) {
       if (revoke === 'pause') await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [own])
       else await pool.query('UPDATE byos_connections SET epoch=2 WHERE id=$1', [own])
-      assert.equal(await offered(own), false, `${revoke}: no prior projection bypasses a fresh refusal`)
-      if (revoke === 'pause') await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [own])
-      else await pool.query('UPDATE byos_connections SET epoch=1 WHERE id=$1', [own])
-      assert.equal(await offered(own), true, `${revoke}: a subsequent invocation is fresh rather than a cached refusal`)
+      const revoked = await prompt()
+      assert.deepEqual(revoked.candidates, [], `${revoke}: no prior projection bypasses a fresh refusal`)
+      if (revoke === 'pause') {
+        assert.equal(revoked.entries.find(row => row.id === mine.entries[0].id)?.block?.reason, 'paused')
+        await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [own])
+      } else await pool.query('UPDATE byos_connections SET epoch=1 WHERE id=$1', [own])
+      assert.deepEqual((await prompt()).candidates.map(row => row.source), [source], `${revoke}: a subsequent invocation is fresh rather than a cached refusal`)
+    }
+  })
+
+  await t.test('a new Bot inherits only its owner’s run location and effort in this workspace', async () => {
+    const scope = await person('order-run-defaults')
+    await order.changeOrder(pool, scope, { kind: 'location', location: 'local' })
+    await order.changeOrder(pool, scope, { kind: 'effort', effort: 'high' })
+    assert.deepEqual(await order.personalRunDefaults(pool, scope), { location: 'local', effort: 'high' })
+    for (const other of [{ ...scope, ownerId: randomUUID() }, { ...scope, workspaceId: randomUUID() }]) {
+      assert.deepEqual(await order.personalRunDefaults(pool, other), { location: 'cloud', effort: 'medium' })
+    }
+
+    // Exercise an unknown stored effort without changing the live table's CHECK.
+    const client = await pool.connect()
+    try {
+      await client.query('BEGIN')
+      await client.query('CREATE TEMP TABLE model_order_settings (LIKE public.model_order_settings INCLUDING DEFAULTS) ON COMMIT DROP')
+      await client.query(`INSERT INTO pg_temp.model_order_settings ("ownerId","workspaceId",location,"defaultEffort")
+        VALUES ($1,$2,'local','ludicrous')`, [scope.ownerId, scope.workspaceId])
+      assert.deepEqual(await order.personalRunDefaults(client, scope), { location: 'local', effort: 'medium' })
+    } finally {
+      await client.query('ROLLBACK')
+      client.release()
     }
   })
 

@@ -2974,8 +2974,8 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Uses reported account capabilities and exact Gateway IDs to describe authorized candidates.",
-    "test": "lib/model-order-context.test.ts",
-    "suite": "test:execution-rules"
+    "test": "tests/model-order.db.test.ts",
+    "suite": "test:bot-threads-db"
   },
   "lib/model-order-mutations.ts": {
     "mode": "built-in",
