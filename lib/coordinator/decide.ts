@@ -1,12 +1,12 @@
 import 'server-only'
 import { decisionProviderReceipt } from './decision-provider'
 import { gatewayLiteLlm } from '../model-gateway/config'
-import { liteLLMBaseUrl } from '../model-gateway/litellm-client'
+import { liteLLMBaseUrl, postLiteLLM } from '../model-gateway/litellm-client'
 import { isCloudEdition } from '@/lib/edition'
 import { createHash, randomUUID } from 'node:crypto'
 import { validatedAnswers, decisionRequestInput, DECISION_MODEL, DECISIONS_PATH, type DecisionReceiptModel, type DecisionInput, type DecisionQuestion, type DecisionAnswer } from './decision'
 import { DatabaseError } from 'pg'
-import { PaidResourceError } from '@/lib/abuse/policy'
+import { PaidResourceError, UnsentModelRoleError } from '@/lib/abuse/policy'
 import type { HostedModelBilling } from '@/lib/abuse/model'
 import { observeAiRequest, type AiMetadata } from '@/lib/tracing/ai'
 import { DECISION_BILLING_FAILURE_CODES, observeDecisionFailure, recordDecisionFailure, type DecisionBillingFailureCode, type DecisionFailureReason } from './decision-failure'
@@ -46,7 +46,7 @@ async function reserveDecisionCredits(
   })
   const billingPrincipal = await cachedDecisionGate(principalKey, loadPrincipal)
   try {
-    await withSharedCredits(scope.workspaceId, payer => store.reserve(payer, DECISION_MODEL, callId), billingPrincipal)
+    return await withSharedCredits(scope.workspaceId, payer => store.reserve(payer, DECISION_MODEL, callId), billingPrincipal)
   } catch (firstFailure) {
     // The cached principal can point at a payer that ran dry inside this
     // batch; drop it once and let withSharedCredits pick a funded sharer.
@@ -55,7 +55,7 @@ async function reserveDecisionCredits(
     forgetDecisionGate(principalKey)
     const retryPrincipal = await cachedDecisionGate(principalKey, loadPrincipal)
     if (retryPrincipal.payer === billingPrincipal.payer && retryPrincipal.organizationId === billingPrincipal.organizationId) throw firstFailure
-    await withSharedCredits(scope.workspaceId, payer => store.reserve(payer, DECISION_MODEL, callId), retryPrincipal)
+    return withSharedCredits(scope.workspaceId, payer => store.reserve(payer, DECISION_MODEL, callId), retryPrincipal)
   }
 }
 
@@ -100,19 +100,18 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
     const store = billingAdapter?.usage ?? usage.hostedUsage
     const callId = randomUUID()
     // Like every hosted call (lib/abuse/model.ts): the workspace's own balance first, then shared credits.
-    if (store && store.metered !== false) {
-      await reserveDecisionCredits(scope, store, billingAdapter, callId)
-    }
+    const reservation = store && store.metered !== false ? await reserveDecisionCredits(scope, store, billingAdapter, callId) : undefined
     let requestStarted = false
     preparation = 'preparation_failed'
     try {
       return await observeAiRequest({ modelId: DECISION_MODEL, userId: scope.ownerId, route: 'litellm', operation: 'decision' }, async report => {
         const requestInput = decisionRequestInput(input)
         const requestedQuestions = structuredClone(questions)
-        const logicalBody = JSON.stringify({ model: DECISION_MODEL, input: requestInput, questions: requestedQuestions })
+        const logicalBody = { model: DECISION_MODEL, input: requestInput, questions: requestedQuestions }
         // Snapshot the same normalized bytes as body before yielding to I/O. The
         // caller may mutate its image objects while this request is in flight.
         const imageDigests = decisionImageDigests(requestInput)
+        const requestDigest = hash(JSON.stringify(logicalBody))
         const executionId = randomUUID(), startedAt = new Date().toISOString()
         preparation = 'admission_refused'
         await cachedDecisionGate(`admission:${scope.workspaceId}:${DECISION_MODEL}:${baseUrl}`,
@@ -120,13 +119,11 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
         preparation = 'preparation_failed'
         if (signal?.aborted) throw new DOMException('Model request cancelled', 'AbortError')
         requestStarted = true
-        const response = await fetch(endpoint, {
+        const response = await postLiteLLM(endpoint, {
           method: 'POST',
-          redirect: 'error',
           headers: { Authorization: 'Bearer ' + proxy.masterKey, 'Content-Type': 'application/json' },
-          body: logicalBody,
           signal: AbortSignal.any([AbortSignal.timeout(decisionTimeoutMs()), ...(signal ? [signal] : [])]),
-        })
+        }, logicalBody, reservation?.roleSelector)
         if (!response.ok) {
           const error = new DecisionHttpError(response.status)
           report({ upstreamStatus: error.status, errorMessage: error.message })
@@ -164,7 +161,7 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
         }
         const execution: DecisionExecution = {
           executionId, modelId: DECISION_MODEL, providerGenerationId: generation,
-          startedAt, completedAt: new Date().toISOString(), requestDigest: hash(logicalBody),
+          startedAt, completedAt: new Date().toISOString(), requestDigest,
           imageDigests, vision: imageDigests.length ? 'image-input-submitted' : 'no-image-input',
         }
         // Host-only group diagnostics opt in to retaining a paid invalid response.
@@ -173,6 +170,10 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
         return { answers: answers ?? new Map<string,Exclude<DecisionAnswer,{type:'refusal'}>>(), execution, ...(answers ? {} : {validationFailure:'invalid_response' as const}) }
       }, signal)
     } catch (error) {
+      if (error instanceof UnsentModelRoleError) {
+        requestStarted = false
+        preparation = 'billing_refused'
+      }
       if (!requestStarted) recordDecisionFailure(purpose, signal?.aborted ? 'cancelled' : preparation)
       else observeDecisionFailure(purpose, signal?.aborted ? 'cancelled' : 'decision_unavailable')
       if (store) await store.settle(callId, requestStarted ? null : 0)

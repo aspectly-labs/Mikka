@@ -14,6 +14,7 @@ import { toMicros } from './usage'
 import { applyServiceTier } from './upstream'
 import type { ModelSpeedMode } from '../model-routing'
 import { parseCustomHeaders } from '../model-api-key-providers'
+import { UnsentModelRoleError } from '../abuse/policy'
 
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 type ModelCallOptions = Parameters<Model['doStream']>[0]
@@ -185,8 +186,20 @@ function providerFields(credential: Credential) {
   }
 }
 
+/** Add the selector after SDK request recording. Even an old converter receives
+ * an unassigned model, never a newly rebound bare alias. */
+export async function postLiteLLM(input: RequestInfo | URL, init: RequestInit, payload: Record<string, unknown>, roleSelector?: string) {
+  const headers = new Headers(init.headers)
+  if (roleSelector) headers.set('accept', 'application/vnd.mikka.role+json')
+  const body = JSON.stringify(roleSelector ? { ...payload, model: roleSelector } : payload)
+  const response = await fetch(input, { ...init, headers, body, redirect: 'error' })
+  if (roleSelector && response.status === 412 && response.headers.get('x-mikka-role-unsent') === '1')
+    throw new UnsentModelRoleError('usage_cost_unavailable')
+  return response
+}
+
 export function createLiteLLMModel(modelId: string, options: {
-  user?: string; credential?: Credential; callId?: string; creditVendor?: string
+  user?: string; credential?: Credential; callId?: string; creditVendor?: string; roleSelector?: string
   serviceTier?: ModelSpeedMode; pro?: boolean; cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram
 } = {}) {
   if (options.callId !== undefined && !decodeHostedCallId(options.callId)) throw new Error('hosted_call_identity_invalid')
@@ -223,9 +236,9 @@ export function createLiteLLMModel(modelId: string, options: {
     if (options.cyberAccessProgram) {
       payload.access_programs = { cyber: options.cyberAccessProgram }
     }
-    const body = JSON.stringify({ ...payload, ...(options.user && { user: options.user }), ...fields })
+    const body = { ...payload, ...(options.user && { user: options.user }), ...fields }
     // Add the person's key beyond the SDK's request-body recording boundary.
-    return fetch(input, { ...init, headers, body, redirect: 'error' })
+    return postLiteLLM(input, { ...init, headers }, body, options.roleSelector)
   }
   const target = options.credential ? modelId : managedLiteLlmModel(modelId)
   const responsesModel = (route = target) => createOpenAI({ ...config, fetch: transport }).responses(route)

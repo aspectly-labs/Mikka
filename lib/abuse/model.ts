@@ -18,7 +18,7 @@ import { observedModel, recordAiRoute, recordAiUsage, type AiMetadata } from '@/
 import { modelTokenUsage, stepIdentity } from '@/lib/model-call-timing'
 import { hostedCallId } from '@mikka/protocol/hosted-call-id'
 import { isGatewayGenerationId } from '@mikka/protocol/model-gateway-generation-id'
-import { HOSTED_CALL_TIMEOUT_MS, PaidResourceError } from './policy'
+import { HOSTED_CALL_TIMEOUT_MS, PaidResourceError, UnsentModelRoleError } from './policy'
 import { runtimeEnv } from '@/lib/env/server'
 type Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 
@@ -170,12 +170,13 @@ export async function hostedModel(
     } else if (allocated && !offer) throw new PaidResourceError('usage_cost_unavailable')
     // Native search meters one inclusive receipt (docs/architecture/metronome-usage.md).
     const meter = search ? 'native_search' : pro ? 'pro' : serviceTier
-    await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, offer ?? modelId, id, runtimeEnv(), undefined, false, meter), billingPrincipal)
+    const reservation = await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, offer ?? modelId, id, runtimeEnv(), undefined, false, meter), billingPrincipal)
     let requestStarted = false
     try {
       if (hostedUsage.metered !== false) await checkAbuseAlerts()
       await admitHostedModel(scope, modelId, { signal: args.abortSignal })
-      const selected = createLiteLLMModel(modelId, { ...options, creditVendor: offer?.vendor, serviceTier, callId: hostedCallId(id, await stepIdentity()) })
+      const selected = createLiteLLMModel(modelId, { ...options, creditVendor: offer?.vendor, serviceTier,
+        roleSelector: reservation?.roleSelector, callId: hostedCallId(id, await stepIdentity()) })
       // Callers cannot replace LiteLLM's routing, credentials or attribution.
       const prepared = {
         ...args, headers: undefined, reasoning: effort,
@@ -191,6 +192,7 @@ export async function hostedModel(
       requestStarted = true
       return await send(selected, prepared)
     } catch (error) {
+      if (error instanceof UnsentModelRoleError) requestStarted = false
       await hostedUsage.settle(id, requestStarted ? null : 0, 0, 0, requestStarted ? gatewayErrorGenerationId(error) : undefined)
       throw error
     }
