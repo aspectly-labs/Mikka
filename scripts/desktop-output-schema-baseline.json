@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 277,
+  "unfrozenCount": 276,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -181,7 +181,6 @@
     "coordinator.stopCoordinatorTurn",
     "coordinator.syncCoordinatorChat",
     "coordinator.welcomeCoordinator",
-    "desktop-notifications.chooseDesktopNotifications",
     "desktop.workspaceLink",
     "enabled-models.getEnabledModels",
     "enabled-models.markModelsSeen",

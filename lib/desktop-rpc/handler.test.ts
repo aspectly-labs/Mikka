@@ -243,6 +243,7 @@ test('the server rejects retired methods, other module exports and inherited pro
     'devices.updatePolicy', 'devices.upsertRepository', 'billing.saveAutoRechargePolicy', 'ops-metrics.getWorkspaceOpsMetrics',
     'onboarding.saveOnboardingStep', 'onboarding.setupChecklist', 'onboarding.onboardingDone',
     'agents.openThreadTerminal', 'agents.openThreadBrowser', 'agents.getThreadGitHistory', 'automations.automationRunAsChoices',
+    'desktop-notifications.chooseDesktopNotifications',
     'settings.getSettings', 'settings.patchPersonalSettings', 'settings.getInstructionPreview',
     'review-settings.saveCodeReviewRepository', 'review-settings.deleteCodeReviewRepository',
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
@@ -418,12 +419,6 @@ test('自动化 lists accept 我的 and 定时 and nothing wider', () => {
   assert.equal(list.safeParse([{ cursor: '2026-10-01T00:00:00.000000Z/' + workspace }, workspace]).success, true)
   for (const input of [{ cursor: 'invalid' }, { scheduleId: workspace }, { limit: 1 }, { action: 'cancel' }])
     assert.equal(list.safeParse([input, workspace]).success, false)
-})
-
-test('bundled desktop accepts merged threads and group mentions', () => {
-  const validate = desktopActionSchemas['desktop-notifications.chooseDesktopNotifications']
-  assert.ok(validate.safeParse([[{ id: 'merged:one', kind: 'merged', runId: 'one' }, { id: 'mentioned:two', kind: 'mentioned', messageId: peer }]]).success)
-  assert.equal(validate.safeParse([[{ id: 'mentioned:two', kind: 'mentioned', issueId: peer }]]).success, false)
 })
 
 test('bundled desktop can continue one or all paused runs on a credits model', () => {

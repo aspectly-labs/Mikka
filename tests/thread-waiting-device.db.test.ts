@@ -12,7 +12,7 @@ test('thread waiting device uses the same private queue projection as visibleRun
   let actor = owner
   mock.module('@/lib/server-runtime/headers', { namedExports: { headers: async () => new Headers(), cookies: async () => ({ get: () => undefined, getAll: () => [], has: () => false }) } })
   mock.module('@/lib/auth', { namedExports: { auth: { api: { getSession: async () => ({ user: { id: actor, name: 'Waiting fixture', email: `${actor}@example.invalid`, image: null }, session: { id: 'waiting-fixture-session' } }) } } } })
-  const { listThreads } = await import('../app/actions/task-runs')
+  const { pollThreads } = await import('../app/actions/task-runs')
   const { visibleRuns } = await import('../lib/agent-runs')
   const { pool } = await import('../lib/db')
   t.after(async () => {
@@ -27,7 +27,7 @@ test('thread waiting device uses the same private queue projection as visibleRun
   await fixtures.query(`INSERT INTO devices (id,"ownerId",name,"deviceType",enabled,"lastSeenAt") VALUES ($1,$2,'Alex MacBook Pro','laptop',true,now()-interval '1 hour')`, [deviceId, owner])
   const runId = await seedRun(fixtures, { userId: owner, agentId, status: 'queued' })
   await fixtures.query(`UPDATE agent_runs SET "deviceId"=$2,"agentDefinition"='{"harness":"claude"}' WHERE id=$1`, [runId, deviceId])
-  const thread = async () => (await listThreads()).find(row => row.id === runId)
+  const thread = async () => (await pollThreads()).items!.find(row => row.id === runId)
   const waitFor = async () => (await visibleRuns(actor, { runIds: [runId] }))[0]?.waitFor
 
   await t.test('list omits unused full errors while the stored detail keeps its cause', async () => {
@@ -62,7 +62,7 @@ test('thread waiting device uses the same private queue projection as visibleRun
     await fixtures.query(`INSERT INTO devices (id,"ownerId",name,kind,"nameLocked",enabled,"lastSeenAt") VALUES ($1,$2,'Thread computer','cloud',true,true,now()-interval '1 hour')`, [sandboxDevice, owner])
     await fixtures.query(`UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1`, [cloudRun, sandboxDevice])
     await fixtures.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","snapshotId","operationId",state,"deviceId") VALUES ($1,$2,$3,'snapshot',$5,'running',$4)`, [cloudRun, randomUUID(), owner, sandboxDevice, randomUUID()])
-    const row = (await listThreads()).find(thread => thread.id === cloudRun)
+    const row = (await pollThreads()).items!.find(thread => thread.id === cloudRun)
     assert.ok(row, 'the cloud run is listed')
     assert.equal(Object.hasOwn(row!, 'waitingFor'), false, 'no 「等待 … 上线」 for a cloud sandbox')
     const devices = await listDevices()
