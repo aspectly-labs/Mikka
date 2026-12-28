@@ -49,21 +49,15 @@ export class SubscriptionRepository {
     if (!result.rows[0]) throw new SubscriptionRefusal('stale_binding')
     return id
   }
-  async binding(ownerId: string, id: string) {
-    const { rows } = await this.pool.query(`select id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId" from byos_bindings b where b.id=$1 and ${runMayUseCredentialSql('b."ownerId"', '$2', 'b."workspaceId"')}`, [id, ownerId])
-    const row = rows[0]
-    if (!row) throw new SubscriptionRefusal('binding_required')
-    const { modelId, ...binding } = row
-    return { ...subscriptionBindingSchema.parse({ ...binding, connectionRevision: Number(row.connectionRevision) }), modelId: String(modelId) }
-  }
-  /** One fresh database snapshot for a frozen model's binding and connection.
+  /** One fresh database snapshot for the binding and its owner's connection.
    * Keep a missing connection distinct from a missing/mismatched binding. */
-  async bindingConnection(ownerId: string, id: string) {
+  async bindingConnection(ownerId: string, id: string, includeCatalog = false) {
     const { rows } = await this.pool.query<{ connection: ConnectionRow | null; connectionRevision: string; modelId: string }>(`
       select b.id,b."ownerId",b."workspaceId",b."consumerId",b."connectionId",b."connectionRevision",b.route,b."modelId",
         case when c.id is null then null else json_build_object(
           'id',c.id,'ownerId',c."ownerId",'workspaceId',c."workspaceId",'provider',c.provider,
           'state',c.state,'epoch',c.epoch::text,'quota',c.quota,'accountLabel',c."accountLabel",'paused',c.paused
+          ${includeCatalog ? `,'modelCatalog',c."modelCatalog"` : ''}
         ) end as connection
       from byos_bindings b left join byos_connections c on c.id=b."connectionId" and c."ownerId"=b."ownerId"
       where b.id=$1 and ${runMayUseCredentialSql('b."ownerId"', '$2', 'b."workspaceId"')}`, [id, ownerId])

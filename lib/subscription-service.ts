@@ -1,4 +1,4 @@
-import { subscriptionModelId } from './hosted-model-selection'
+import { subscriptionModelId, type HostedSubscriptionSnapshot } from './hosted-model-selection'
 import { wrapLanguageModel } from 'ai'
 import { APP_BUILD } from './app-build'
 import { createSubscriptionChatModel, createSubscriptionSearchModel } from './model-gateway/litellm-client'
@@ -7,7 +7,7 @@ import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol
 import { workerSubscriptionMatches } from './agent-kit/worker'
 import { SUBSCRIPTION_CHAT_MAX_BYTES } from './subscription-chat-ticket'
 import { quotaSnapshotSchema, type QuotaSnapshot } from '@mikka/protocol'
-import { authorizeSubscriptionUse, subscriptionQuotaState, SubscriptionRefusal, type SubscriptionAccess, type SubscriptionRoute, type SubscriptionUse } from '@mikka/protocol/subscription'
+import { authorizeSubscriptionUse, subscriptionQuotaState, SubscriptionRefusal, type SubscriptionBinding, type SubscriptionRoute, type SubscriptionUse } from '@mikka/protocol/subscription'
 import { WorkerRefusal, type SubscriptionWorkerClient, type WorkerMetadata } from './subscription-worker-client'
 import { readSubscriptionQuota } from '@mikka/protocol/quota-decode'
 import { SubscriptionRepository } from './subscription-repository'
@@ -45,6 +45,8 @@ export interface SubscriptionCapabilities {
 
 export type SubscriptionChatTransport = (use: SubscriptionUse, modelId: string, payload: string, signal?: AbortSignal) => Promise<Response>
 
+type ModelBinding = HostedSubscriptionSnapshot | (SubscriptionBinding & { modelId: string })
+
 export class SubscriptionService {
   private readonly modelRequestPolicy?: SubscriptionModelRequestPolicy
   constructor(readonly repository: SubscriptionRepository,
@@ -61,51 +63,74 @@ export class SubscriptionService {
     this.modelRequestPolicy = modelRequestPolicy === undefined ? undefined : subscriptionModelRequestPolicySchema.parse(modelRequestPolicy)
   }
 
-  async access(use: SubscriptionUse, signal?: AbortSignal, modelOverride?: string | null, includePrioritySupport = false): Promise<SubscriptionAccess & SubscriptionPrioritySupport> {
-    const { modelId: boundModelId, ...binding } = await this.repository.binding(use.ownerId, use.bindingId)
-    if (binding.workspaceId !== use.workspaceId || binding.consumerId !== use.consumerId) throw new SubscriptionRefusal('binding_mismatch', { detail: 'scope_mismatch' })
-    await this.workspace(use.ownerId, binding.workspaceId, binding.consumerId)
-    const row = await this.repository.connection(use.ownerId, binding.connectionId)
-    // Same cause at both read points: the subscription account was paused. error-cause: shared detail
-    if (row.paused) throw new SubscriptionRefusal('account_unavailable', { detail: 'account_paused' })
+  /** A binding belongs to the execution workspace. Its owner's connection may originate elsewhere. */
+  private async currentBinding(use: SubscriptionUse, expected?: ModelBinding, includeCatalog = false) {
+    const { binding, connection } = await this.repository.bindingConnection(use.ownerId, use.bindingId, includeCatalog)
+    if (binding.id !== use.bindingId || binding.ownerId !== use.ownerId || binding.workspaceId !== use.workspaceId || binding.consumerId !== use.consumerId
+      || (expected && (binding.modelId !== expected.modelId || binding.route !== expected.route
+        || binding.connectionId !== expected.connectionId || binding.connectionRevision !== expected.connectionRevision)))
+      throw new SubscriptionRefusal('binding_mismatch', { detail: 'scope_mismatch' })
+    if (!connection) throw new SubscriptionRefusal('account_unavailable')
+    if (connection.paused) throw new SubscriptionRefusal('account_unavailable', { detail: 'account_paused' })
+    if (expected && 'type' in expected && (connection.ownerId !== expected.ownerId || connection.state !== 'connected' || Number(connection.epoch) !== expected.connectionRevision))
+      throw new SubscriptionRefusal('binding_mismatch', { detail: 'frozen_connection_changed' })
+    return { binding, connection }
+  }
+
+  async check(use: SubscriptionUse, signal?: AbortSignal, modelOverride?: string | null, includeCatalog = false, expected?: ModelBinding) {
+    signal?.throwIfAborted()
+    const selected = expected ?? (await this.currentBinding(use)).binding
+    if (use.execution === 'model' && modelOverride !== undefined && modelOverride !== selected.modelId)
+      throw new SubscriptionRefusal('binding_mismatch', { detail: 'chat_model_mismatch' })
+    await this.workspace(use.ownerId, use.workspaceId, use.consumerId)
+    signal?.throwIfAborted()
+    const readiness = (await this.capabilities.ready(selected.route, use.ownerId)) ? 'ready' : 'unavailable'
+    const { binding: { modelId: boundModel, ...binding }, connection: row } = await this.currentBinding(use, selected, includeCatalog)
+    signal?.throwIfAborted()
+    const modelId = modelOverride ?? boundModel
+    const quotaModel = modelOverride === null ? undefined : modelId
     const revision = Number(row.epoch)
-    const readiness = (await this.capabilities.ready(binding.route, use.ownerId)) ? 'ready' : 'unavailable'
     const baseQuota = { vendor: row.provider === 'codex' ? 'codex' : 'claude_code', status: 'unknown', source: 'local_credentials', plan: null, observedAt: new Date().toISOString(), windows: [] }
     let quota = quotaSnapshotSchema.safeParse(row.quota).data ?? quotaSnapshotSchema.parse(baseQuota)
+    let current = row
     // Probe only after scope/state/revision and server-side capability checks.
-    if ((use.execution !== 'native' || this.capabilities.nativeIsolation === 'verified_runtime') && readiness === 'ready' && row.state === 'connected' && revision === binding.connectionRevision && (subscriptionQuotaState(quota, binding.route, Date.now(), modelOverride === null ? undefined : modelOverride ?? boundModelId) === 'unknown' || Date.now() - Date.parse(quota.observedAt) > 45_000)) {
+    if ((use.execution !== 'native' || this.capabilities.nativeIsolation === 'verified_runtime') && readiness === 'ready' && row.state === 'connected' && revision === binding.connectionRevision && (subscriptionQuotaState(quota, binding.route, Date.now(), quotaModel) === 'unknown' || Date.now() - Date.parse(quota.observedAt) > 45_000)) {
       const client = this.worker(this.repository.scope(row)).forUse(use)
       await client.call(use.execution === 'model' && !use.runId ? 'prepareStream' : 'prepare', { revision }, signal)
       const result = await client.call<{status: number; body: unknown}>('quota', { revision }, signal)
       quota = quotaSnapshotSchema.parse(await this.quota(row.provider, result))
       await this.repository.saveQuota(row, quota)
+      // Recheck the execution workspace policy and the credential epoch after the probe.
+      current = (await this.currentBinding(use, selected, includeCatalog)).connection
+      signal?.throwIfAborted()
     }
-    // Re-read after async quota probing: disconnect/reconnect must win.
-    const current = await this.repository.connection(use.ownerId, row.id)
-    if (current.paused) throw new SubscriptionRefusal('account_unavailable', { detail: 'account_paused' })
-    return {
-      binding,
-      ...(includePrioritySupport ? {
-        codexPrioritySupport: current.provider === 'codex' ? codexPrioritySupport(current.modelCatalog, Number(current.epoch), modelOverride ?? boundModelId) : 'unknown' as const,
-        codexUltrafastSupport: current.provider === 'codex' ? codexUltrafastSupport(current.modelCatalog, Number(current.epoch), modelOverride ?? boundModelId) : 'unknown' as const,
-        claudeFastSupport: current.provider === 'claude' ? claudeFastSupport(current.modelCatalog, Number(current.epoch), modelOverride ?? boundModelId) : 'unknown' as const,
-        codexDaybreakTiers: current.provider === 'codex' ? codexDaybreakSupport(current.modelCatalog, Number(current.epoch), modelOverride ?? boundModelId) : [],
-      } : {}),
-      modelId: modelOverride === null ? undefined : modelOverride ?? boundModelId,
-      credentialTransition: current.state === 'refreshing' ? 'refreshing' : current.state === 'publication_pending' ? 'publication_pending' : undefined,
-      connection: { id: row.id, ownerId: row.ownerId, workspaceId: row.workspaceId, provider: row.provider === 'codex' ? 'openai' : 'anthropic', revision: Number(current.epoch), state: current.state === 'connected' ? 'connected' : current.state === 'disconnected' ? 'disconnected' : current.state === 'pending' ? 'pending' : 'reconnect_required', quota },
+    const authorized = authorizeSubscriptionUse(use, {
+      binding, modelId: quotaModel,
+      connection: { id: current.id, ownerId: current.ownerId, workspaceId: current.workspaceId, provider: current.provider === 'codex' ? 'openai' : 'anthropic', revision: Number(current.epoch), state: current.state === 'connected' ? 'connected' : current.state === 'disconnected' ? 'disconnected' : current.state === 'pending' ? 'pending' : 'reconnect_required', quota },
       backend: { connectionId: row.id, connectionRevision: revision, ownerId: row.ownerId, workspaceId: row.workspaceId, route: binding.route, readiness, billing: 'subscription_only', isolation: use.execution === 'native' ? this.capabilities.nativeIsolation : 'credential_broker' }
+    })
+    return {
+      ...authorized, modelId, scope: this.repository.scope(current),
+      ...(includeCatalog ? {
+        webSearch: !use.runId && binding.route === `${current.provider}_cpa` && subscriptionWebSearchSupported(current.modelCatalog, revision, modelId) ? authorized.connection.provider : undefined,
+        codexPrioritySupport: current.provider === 'codex' ? codexPrioritySupport(current.modelCatalog, revision, modelId) : 'unknown' as const,
+        codexUltrafastSupport: current.provider === 'codex' ? codexUltrafastSupport(current.modelCatalog, revision, modelId) : 'unknown' as const,
+        claudeFastSupport: current.provider === 'claude' ? claudeFastSupport(current.modelCatalog, revision, modelId) : 'unknown' as const,
+        codexDaybreakTiers: current.provider === 'codex' ? codexDaybreakSupport(current.modelCatalog, revision, modelId) : [],
+      } satisfies SubscriptionPrioritySupport & { webSearch?: NativeWebSearchBackend } : {}),
     }
   }
-  async model(use: SubscriptionUse, signal?: AbortSignal) {
-    const binding = await this.repository.binding(use.ownerId, use.bindingId)
-    const admit = async (callSignal = signal) => {
-      await this.admitModel({ workspaceId: binding.workspaceId, ownerId: use.ownerId, runId: use.runId }, binding.modelId, binding.route, callSignal, false)
-    }
+  async model(use: SubscriptionUse, signal?: AbortSignal, frozen?: HostedSubscriptionSnapshot) {
+    if (use.execution !== 'model') throw new SubscriptionRefusal('binding_mismatch', { detail: 'model_execution_required' })
+    const binding = frozen ?? (await this.currentBinding(use)).binding
+    const { modelId } = binding
+    const admit = (callSignal = signal) =>
+      this.admitModel({ workspaceId: use.workspaceId, ownerId: use.ownerId, runId: use.runId }, modelId, binding.route, callSignal, false)
+    const check = (callSignal = signal, includeCatalog = false) => this.check(use, callSignal, undefined, includeCatalog, binding)
     await admit()
-    const check = async () => authorizeSubscriptionUse({ ...use, execution: 'model' }, await this.access(use, signal))
+    signal?.throwIfAborted()
+    if (frozen) await this.currentBinding(use, frozen)
     const { connection } = await check()
-    const modelId = binding.modelId
     const model = createSubscriptionChatModel(modelId, async init => {
       if (typeof init?.body !== 'string') {
         await logRequestFailure('body_invalid', null)
@@ -121,9 +146,8 @@ export class SubscriptionService {
       const codexTierIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexServiceTier : undefined
       const codexCyberIntent = binding.route === 'codex_cpa' ? this.modelRequestPolicy?.codexCyberAccessProgram : undefined
       const claudeFastIntent = binding.route === 'claude_cpa' && this.modelRequestPolicy?.claudeSpeed === 'fast'
-      const authorized = await this.check(use, signal, undefined, Boolean(codexTierIntent || claudeFastIntent || codexCyberIntent))
       const callSignal = init.signal ?? signal
-      await admit(callSignal)
+      const authorized = await check(callSignal, Boolean(codexTierIntent || claudeFastIntent || codexCyberIntent))
       // Only server policy and this fresh catalogue authorize a paid tier or access program.
       delete payload.access_programs
       if (binding.route === 'codex_cpa') {
@@ -140,21 +164,29 @@ export class SubscriptionService {
       const prepared = JSON.stringify(payload)
       if (Buffer.byteLength(prepared, 'utf8') > MODEL_REQUEST_MAX_BYTES)
         throw new SubscriptionRefusal('backend_unavailable', { detail: 'prepared_payload_over_transport_limit' })
-      if (this.chatTransport) return this.chatTransport(use, modelId, prepared, callSignal)
+      if (this.chatTransport) {
+        await admit(callSignal)
+        return this.chatTransport(use, modelId, prepared, callSignal)
+      }
       const { streamSubscriptionChat } = await import('./subscription-chat-bridge')
-      return streamSubscriptionChat(use, modelId, callSignal, () => this.openLiteLLMChat(use, modelId, payload, callSignal))
+      return streamSubscriptionChat(use, modelId, callSignal, () => this.startChat(use, authorized, payload, callSignal))
     })
     return wrapLanguageModel({
       model,
       middleware: {
         specificationVersion: 'v4',
         // Each SDK step rechecks the binding, including repeated tool calls.
-        async transformParams({ params }) { await check(); return params },
+        async transformParams({ params }) {
+          const abortSignal = signal && params.abortSignal && signal !== params.abortSignal ? AbortSignal.any([signal, params.abortSignal]) : params.abortSignal ?? signal
+          if (frozen) await admit(abortSignal)
+          await check(abortSignal)
+          return { ...params, abortSignal }
+        },
         wrapStream: async ({ doStream, params }) => {
           const { prompt, tools, providerOptions, headers, abortSignal } = params
           return subscriptionStream(() => {
             const search = nativeWebSearchBackendForTools(tools)
-            return search ? this.nativeSearchModel(use, modelId, search, abortSignal ?? signal).doStream(params) : doStream()
+            return search ? this.nativeSearchModel(use, binding, search, abortSignal ?? signal).doStream(params) : doStream()
           }, {
             credential: 'subscription', appVersion: APP_BUILD,
             provider: connection.provider === 'openai' ? 'codex' : 'claude_code',
@@ -167,34 +199,31 @@ export class SubscriptionService {
 
   async modelSearchBackend(use: SubscriptionUse, refresh = false): Promise<NativeWebSearchBackend | undefined> {
     if (use.execution !== 'model' || use.runId) return
-    const binding = await this.repository.binding(use.ownerId, use.bindingId)
-    if (binding.workspaceId !== use.workspaceId || binding.consumerId !== use.consumerId) return
-    let row = await this.repository.connection(use.ownerId, binding.connectionId)
-    const ready = () => !row.paused && row.state === 'connected' && binding.connectionRevision === Number(row.epoch)
-    if (!ready() || binding.route !== `${row.provider}_cpa`) return
+    const { binding, connection: row } = await this.repository.bindingConnection(use.ownerId, use.bindingId, true)
+    if (binding.workspaceId !== use.workspaceId || binding.consumerId !== use.consumerId || !row || row.paused
+      || row.state !== 'connected' || binding.connectionRevision !== Number(row.epoch) || binding.route !== `${row.provider}_cpa`) return
     if (refresh && row.modelCatalog?.webSearchVersion !== 1 && !row.modelCatalog?.webSearchSupport) {
       const [{ pool }, { ExecutionSettings }] = await Promise.all([import('./db'), import('./execution-settings')])
       try {
         await new ExecutionSettings(pool).refreshBotModels({ ownerId: use.ownerId, workspaceId: use.workspaceId }, row.id,
           (ownerId, connectionId) => this.models(ownerId, connectionId, AbortSignal.timeout(8000)))
       } catch (error) { await logWarning('subscription_search_catalogue_refresh_failed', error); return }
-      row = await this.repository.connection(use.ownerId, binding.connectionId)
+      return this.modelSearchBackend(use)
     }
-    if (!ready() || !subscriptionWebSearchSupported(row.modelCatalog, Number(row.epoch), binding.modelId)) return
-    return row.provider === 'claude' ? 'anthropic' : 'openai'
+    if (subscriptionWebSearchSupported(row.modelCatalog, Number(row.epoch), binding.modelId)) return row.provider === 'claude' ? 'anthropic' : 'openai'
   }
 
-  private nativeSearchModel(use: SubscriptionUse, modelId: string, protocol: NativeWebSearchBackend, signal?: AbortSignal) {
+  private nativeSearchModel(use: SubscriptionUse, binding: ModelBinding, protocol: NativeWebSearchBackend, signal?: AbortSignal) {
+    const { modelId } = binding
     return createSubscriptionSearchModel(modelId, protocol, async init => {
       const callSignal = init?.signal ?? signal
       if (typeof init?.body !== 'string' || Buffer.byteLength(init.body, 'utf8') > MODEL_REQUEST_MAX_BYTES)
         throw new SubscriptionRefusal('backend_unavailable', { detail: 'search_payload_invalid' })
       const payload = JSON.parse(init.body)
-      if (payload.model !== modelId || payload.stream !== true || await this.modelSearchBackend(use) !== protocol)
-        throw new SubscriptionRefusal('binding_mismatch', { detail: 'native_search_unavailable' })
-      const authorized = await this.check(use, callSignal, undefined, true)
+      if (payload.model !== modelId || payload.stream !== true) throw new SubscriptionRefusal('binding_mismatch', { detail: 'search_request_mismatch' })
+      const authorized = await this.check(use, callSignal, undefined, true, binding)
+      if (authorized.webSearch !== protocol) throw new SubscriptionRefusal('binding_mismatch', { detail: 'native_search_unavailable' })
       await this.admitModel({ workspaceId: use.workspaceId, ownerId: use.ownerId }, modelId, authorized.binding.route, callSignal)
-      const row = await this.repository.connection(use.ownerId, authorized.binding.connectionId)
       const [{ pool }, { admitWebRequest }] = await Promise.all([import('./db'), import('./search/rate-limit')])
       if (!await admitWebRequest(pool, use.ownerId, callSignal)) throw new WorkerRefusal('subscription_rate_limited')
       const headers = new Headers(init.headers)
@@ -217,29 +246,18 @@ export class SubscriptionService {
         request.headers['anthropic-beta'] = [request.headers['anthropic-beta'], 'fast-mode-2026-02-01'].filter(Boolean).join(',')
       const { streamSubscriptionModelSearch } = await import('./subscription-chat-bridge')
       return streamSubscriptionModelSearch(use, modelId, protocol, callSignal,
-        () => this.worker(this.repository.scope(row)).forUse(use).modelSearchRequest(authorized.binding.connectionRevision, request, callSignal))
+        () => this.worker(authorized.scope).forUse(use).modelSearchRequest(authorized.binding.connectionRevision, request, callSignal))
     })
   }
   /** Revalidate live custody before starting a CPA stream. */
   async openLiteLLMChat(use: SubscriptionUse, modelId: string, payload: unknown, signal?: AbortSignal) {
-    const binding = await this.repository.binding(use.ownerId, use.bindingId)
-    if (use.execution !== 'model' || binding.modelId !== modelId) throw new SubscriptionRefusal('binding_mismatch', { detail: 'chat_model_mismatch' })
-    const { connection } = await this.check(use, signal)
-    await this.admitModel({ workspaceId: binding.workspaceId, ownerId: use.ownerId, runId: use.runId }, modelId, binding.route, signal)
-    const client = this.worker({ ownerId: connection.ownerId, workspaceId: connection.workspaceId,
-      connectionId: connection.id, provider: connection.provider === 'openai' ? 'codex' : 'claude' }).forUse(use)
-    return { start: () => client.stream(binding.connectionRevision, modelId, payload, signal) }
+    if (use.execution !== 'model') throw new SubscriptionRefusal('binding_mismatch', { detail: 'chat_execution_required' })
+    return this.startChat(use, await this.check(use, signal, modelId), payload, signal)
   }
-  async check(use: SubscriptionUse, signal?: AbortSignal, modelOverride?: string | null, includePrioritySupport = false) {
-    const access = await this.access(use, signal, modelOverride, includePrioritySupport)
-    const authorized = authorizeSubscriptionUse(use, access)
-    return {
-      ...authorized,
-      ...(includePrioritySupport ? {
-        codexPrioritySupport: access.codexPrioritySupport, codexUltrafastSupport: access.codexUltrafastSupport,
-        claudeFastSupport: access.claudeFastSupport, codexDaybreakTiers: access.codexDaybreakTiers,
-      } : {}),
-    }
+  private async startChat(use: SubscriptionUse, { binding, scope, modelId }: Awaited<ReturnType<SubscriptionService['check']>>, payload: unknown, signal?: AbortSignal) {
+    await this.admitModel({ workspaceId: binding.workspaceId, ownerId: use.ownerId, runId: use.runId }, modelId, binding.route, signal)
+    const client = this.worker(scope).forUse(use)
+    return { start: () => client.stream(binding.connectionRevision, modelId, payload, signal) }
   }
   async nativeRun(ownerId: string, deviceId: string, runId: string) {
     const { rows } = await this.repository.pool.query(`select b.id,b."workspaceId",b."consumerId",b.route,b."modelId",r."agentDefinition",a.harness from byos_native_runs n join agent_runs r on r.id=n."runId" join agents a on a.id=r."agentId" join devices d on d.id=r."deviceId" and d."ownerId"=r."userId" and d.enabled=true join byos_bindings b on b.id=n."bindingId" where r.id=$1 and r."userId"=$2 and r."deviceId"=$3 and a."userId"=$2 and ${runMayUseCredentialSql('b."ownerId"', '$2', 'b."workspaceId"')} and b."consumerId"=a.id::text and d.harnesses @> jsonb_build_array(jsonb_build_object('harness',coalesce(r."agentDefinition"->>'harness',a.harness),'installed',true,'subscriptionBroker',true))
@@ -252,12 +270,12 @@ export class SubscriptionService {
   }
   async nativeContext(use: SubscriptionUse, signal?: AbortSignal, requireModelCatalogue = false) {
     return measureSubscriptionNative('context', use.runId, async timing => {
-      const binding=await timing.measure('binding', () => this.repository.binding(use.ownerId,use.bindingId))
+      const { binding } = await timing.measure('binding', () => this.currentBinding(use))
       const selectedModel = await timing.measure('selection', () => this.nativeRunSelection(use, binding.modelId))
       const scope = { ownerId: use.ownerId, workspaceId: binding.workspaceId, runId: use.runId }
       // Context probes enforce policy without recording a model generation.
       await timing.measure('admit_before', () => this.admitModel(scope, selectedModel ?? binding.modelId, binding.route, signal, false))
-      const authorized=await timing.measure('access', () => this.check(use,signal,selectedModel ?? null))
+      const authorized=await timing.measure('access', () => this.check(use,signal,selectedModel ?? null,false,binding))
       await timing.measure('admit_after', () => this.admitModel(scope, selectedModel ?? binding.modelId, binding.route, signal, false))
       const row=await timing.measure('connection', () => this.repository.connection(use.ownerId,binding.connectionId))
       // Requested only by a daemon that could not resolve a full ID through its
@@ -279,7 +297,7 @@ export class SubscriptionService {
   }
   async nativeRequest(use: SubscriptionUse, request: NativeBrokerRequest, signal?: AbortSignal) {
     return measureSubscriptionNative('request', use.runId, async timing => {
-      const binding=await timing.measure('binding', () => this.repository.binding(use.ownerId,use.bindingId))
+      const { binding } = await timing.measure('binding', () => this.currentBinding(use))
       if(!request.body || typeof request.body!=='object' || Array.isArray(request.body) || !('model' in request.body) || typeof request.body.model!=='string' || !subscriptionModelId.safeParse(request.body.model).success)throw new SubscriptionRefusal('binding_mismatch', { detail: 'model_field_invalid' })
       const selectedModel = await timing.measure('selection', () => this.nativeRunSelection(use, binding.modelId))
       if (selectedModel !== undefined && request.body.model!==selectedModel) throw new SubscriptionRefusal('binding_mismatch', { detail: 'model_not_selected' })
@@ -287,7 +305,7 @@ export class SubscriptionService {
       const scope = { ownerId: use.ownerId, workspaceId: binding.workspaceId, runId: use.runId }
       const model = request.body.model
       await timing.measure('admit_before', () => this.admitModel(scope, model, binding.route, signal))
-      const authorized=await timing.measure('access', () => this.check(use,signal,model))
+      const authorized=await timing.measure('access', () => this.check(use,signal,model,false,binding))
       await timing.measure('admit_after', () => this.admitModel(scope, model, binding.route, signal))
       const row=await timing.measure('connection', () => this.repository.connection(use.ownerId,binding.connectionId))
       let forwardedRequest = request

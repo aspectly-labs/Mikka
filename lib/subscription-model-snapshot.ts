@@ -21,8 +21,7 @@ export async function freezeHostedModelSelection(scope: HostedModelScope, runtim
   if (runtime.harness !== 'ai_sdk' || !scope.workspaceId) throw refuse()
   const requested = agentModelSourceSchema.safeParse(selection)
   if (!requested.success) throw refuse()
-  const service = dependencies.service()
-  const binding = await service.repository.binding(scope.ownerId, requested.data.bindingId)
+  const { binding, connection } = await dependencies.service().repository.bindingConnection(scope.ownerId, requested.data.bindingId)
   const value = hostedSubscriptionSnapshotSchema.parse({
     ...(scope.botId === null ? {coordinator:true} : {}),
     type: 'subscription', bindingId: binding.id, ownerId: binding.ownerId,
@@ -32,7 +31,7 @@ export async function freezeHostedModelSelection(scope: HostedModelScope, runtim
   })
   if (!matchesSelectionScope(scope, value)) throw refuse()
   await dependencies.workspace(scope.ownerId, value.workspaceId)
-  const connection = await service.repository.connection(value.ownerId, value.connectionId)
+  if (!connection) throw new SubscriptionRefusal('account_unavailable')
   // The connection is the subscription owner's, from any workspace; the binding carries the run's workspace.
   if (connection.ownerId !== value.ownerId || Number(connection.epoch) !== value.connectionRevision || connection.state !== 'connected') throw refuse()
   return { harness: 'ai_sdk', model: value.modelId, modelSelection: value }
@@ -52,35 +51,13 @@ export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime:
     return resolveApiKeyChatModel(frozen, tier, runtime.pro, runtime.cyberAccessProgram)
   }
   const service = dependencies.service()
-  const verify = async () => {
-    cancelled(signal)
-    const { assertSubscriptionModelTransport } = await import('./model-admission/runtime')
-    cancelled(signal)
-    await assertSubscriptionModelTransport({ workspaceId: frozen.workspaceId, ownerId: scope.ownerId }, frozen.modelId, frozen.route, signal, false)
-    cancelled(signal)
-    const { binding, connection } = await service.repository.bindingConnection(frozen.ownerId, frozen.bindingId)
-    for (const [key, expected] of Object.entries({ id: frozen.bindingId, ownerId: frozen.ownerId, consumerId: frozen.consumerId, workspaceId: frozen.workspaceId, connectionId: frozen.connectionId, connectionRevision: frozen.connectionRevision, modelId: frozen.modelId, route: frozen.route })) {
-      if (binding[key as keyof typeof binding] !== expected) throw refuse()
-    }
-    if (!connection) throw new SubscriptionRefusal('account_unavailable')
-    if (connection.ownerId !== frozen.ownerId || Number(connection.epoch) !== frozen.connectionRevision || connection.state !== 'connected') throw refuse()
-    cancelled(signal)
-  }
-  await verify()
-  await dependencies.workspace(frozen.ownerId, frozen.workspaceId)
-  cancelled(signal)
-  const model = await service.model({
+  const use = {
     ownerId: frozen.ownerId, workspaceId: frozen.workspaceId,
     consumerId: frozen.consumerId, bindingId: frozen.bindingId, execution: 'model',
-  }, signal)
-  await verify()
+  } as const
   const { observedModel } = await import('./tracing/ai')
   cancelled(signal)
-  return observedModel(new Proxy(model, { get(target, property) {
-    const member = Reflect.get(target, property, target)
-    if ((property === 'doStream' || property === 'doGenerate') && typeof member === 'function') {
-      return async (...args: unknown[]) => { await verify(); return Reflect.apply(member, target, args) }
-    }
-    return member
-  } }), { modelId: frozen.modelId, userId: scope.ownerId, route: 'subscription', provider: frozen.route === 'claude_cpa' ? 'anthropic' : 'openai', operation: frozen.coordinator ? 'coordinator' : 'bot' })
+  const model = await service.model(use, signal, frozen)
+  cancelled(signal)
+  return observedModel(model, { modelId: frozen.modelId, userId: scope.ownerId, route: 'subscription', provider: frozen.route === 'claude_cpa' ? 'anthropic' : 'openai', operation: frozen.coordinator ? 'coordinator' : 'bot' })
 }
