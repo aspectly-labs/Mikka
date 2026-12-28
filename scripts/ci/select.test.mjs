@@ -472,7 +472,7 @@ test('every file the application plugin and Vite config read by name is a Deskto
     for (const path of literals) assert.ok(covered(path), `${source} reads ${path}`)
   }
   assert.match(readFileSync('apps/frontend/index.html', 'utf8'), /<script type="module" src="\/src\/headless\.ts">/)
-  for (const file of ['apps/frontend/index.html', 'apps/desktop/src/offline.html', 'app/actions/billing.ts', 'lib/desktop-rpc/registry.ts']) {
+  for (const file of ['apps/frontend/index.html', 'apps/desktop/src/offline.html', 'app/actions/billing.ts', 'lib/desktop-rpc/registry.ts', 'lib/desktop-rpc/schemas.ts']) {
     for (const event of ['pull_request', 'merge_group']) assert.equal((await select(plan, [change(file)], { event })).desktop, true, `${file} on ${event}`)
   }
 })

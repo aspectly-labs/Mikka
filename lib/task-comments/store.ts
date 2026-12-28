@@ -3,7 +3,7 @@ import { and, eq, sql } from 'drizzle-orm'
 import * as Y from 'yjs'
 import { yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
 import type { JSONContent } from '@tiptap/core'
-import { ActionFailureError } from '@/lib/action-error'
+import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionErrorCode } from '@/lib/action-result'
 import { recordAudit } from '@/lib/audit/write'
 import { db } from '@/lib/db'
@@ -84,7 +84,7 @@ async function withDiscussion<T>(taskId: string, lock: 'update' | 'share', work:
 }
 
 /** Edits a comment's body (and optionally its files). Only its author, while they may still write on the task. */
-export async function editTaskComment(input: EditTaskCommentInput) {
+export const editTaskComment = (input: EditTaskCommentInput) => runAction(async () => {
   const parsed = editTaskCommentInput.safeParse(input)
   if (!parsed.success) return { error: 'taskCommentInvalid' as const }
   const { taskId, threadId, messageId, body, attachments } = parsed.data
@@ -96,7 +96,7 @@ export async function editTaskComment(input: EditTaskCommentInput) {
     const saved = editThreadMessage(doc, located, { body, attachments }, at)
     return { comment: { taskId, threadId, messageId, body: saved.body, editedAt: saved.editedAt ?? null, attachments: saved.attachments ?? [] } }
   })
-}
+})
 
 /**
  * Deletes a comment: its author (while they may write on the task) or a
@@ -104,7 +104,7 @@ export async function editTaskComment(input: EditTaskCommentInput) {
  * (「评论已删除」); otherwise its thread is hidden. Its reactions go with it. An
  * admin deleting someone else's comment is written to the audit log.
  */
-export async function deleteTaskComment(input: TaskCommentRef) {
+export const deleteTaskComment = (input: TaskCommentRef) => runAction(async () => {
   const parsed = taskCommentRefSchema.safeParse(input)
   if (!parsed.success) return { error: 'taskCommentInvalid' as const }
   const { taskId, threadId, messageId } = parsed.data
@@ -120,7 +120,7 @@ export async function deleteTaskComment(input: TaskCommentRef) {
       action: 'task.comment_deleted', target: { type: 'task', id: taskId, label: task.issuedIdentifier } })
     return { deleted: deleted.result, threadRemoved: deleted.threadRemoved }
   })
-}
+})
 
 type ReactionRow = { threadId: string; messageId: string; emoji: string; count: number; reacted: boolean; users: TaskCommentReaction['users'] }
 
@@ -150,11 +150,11 @@ async function readReactions(executor: Pick<Transaction, 'execute'>, taskId: str
  * Gives or takes back the viewer's one reaction of this emoji on a comment
  * (anyone who may write on the task). Giving it twice is one reaction.
  */
-export async function setTaskCommentReaction(input: SetTaskCommentReactionInput) {
+export const setTaskCommentReaction = (input: SetTaskCommentReactionInput) => runAction(async () => {
   const parsed = setTaskCommentReactionInput.safeParse(input)
   if (!parsed.success) return { error: 'taskCommentReactionInvalid' as const }
   const { taskId, threadId, messageId, emoji, reacted } = parsed.data
-  const result = await withDiscussion(taskId, 'share', async ({ tx, user, task, doc }) => {
+  return withDiscussion(taskId, 'share', async ({ tx, user, task, doc }) => {
     const located = findThreadMessage(doc, threadId, messageId)
     if (!located || isDeletedMessage(located.message)) return { error: 'taskCommentNotFound' as const }
     if (!await mayWrite(tx, user, task)) return { error: 'taskCommentReadOnly' as const }
@@ -174,11 +174,10 @@ export async function setTaskCommentReaction(input: SetTaskCommentReactionInput)
     const { reactions } = await readReactions(tx, taskId, user.id, { threadId, messageId })
     return { reactions: Object.hasOwn(reactions, messageId) ? reactions[messageId] : [] }
   })
-  return result
-}
+})
 
 /** What the task page needs beside the discussion itself: who may do what, and every comment's reactions. */
-export async function readTaskCommentState(taskId: string): Promise<TaskCommentState | Refusal> {
+export const getTaskCommentState = (taskId: string) => runAction<TaskCommentState>(async () => {
   if (!taskCommentRefSchema.shape.taskId.safeParse(taskId).success) return { error: 'issueNotFound' }
   const { issue, user } = await requireIssueAccessWithoutBody(taskId)
   return withIssueReadTransaction(async tx => {
@@ -194,4 +193,4 @@ export async function readTaskCommentState(taskId: string): Promise<TaskCommentS
     ]
     return { viewerId: user.id, features: TASK_COMMENT_FEATURES, canComment, canModerate, quickReactions: TASK_COMMENT_QUICK_REACTIONS, ...reactions }
   })
-}
+})

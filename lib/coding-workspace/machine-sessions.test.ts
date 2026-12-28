@@ -6,8 +6,8 @@ const scope = { runId: 'current-run', machineKind: 'cloud' } as TaskReviewAuthor
 const client = {}
 let active = true
 let reads = 0
-mock.module('./review-authority', { namedExports: {
-  ReviewAuthorityError: Error,
+mock.module('./review-authority', { namedExports: { ReviewAuthorityError: Error } })
+mock.module('./http', { namedExports: {
   withTaskReviewAuthority: async (_: Request, id: string, read: (authority: TaskReviewAuthority, connection: object) => unknown) => {
     assert.equal(id, 'task')
     return read(scope, client)

@@ -3,11 +3,10 @@ import type { DesktopSession } from './wire'
 
 /** Installed only after Better Auth verifies the bearer (and optional signed
  * read cache). A sensitive action upgrades the request to a database identity. */
-type DesktopIdentity = { session: unknown; fresh: boolean; refresh?: () => Promise<unknown>; refreshing?: Promise<unknown>; rotatedToken?: string; updatedCache?: string }
+type DesktopIdentity = { session: unknown; fresh: boolean; refresh: () => Promise<unknown>; refreshing?: Promise<unknown>; rotatedToken?: string; updatedCache?: string }
 const desktopSession = new AsyncLocalStorage<DesktopIdentity>()
 const desktopLocale = new AsyncLocalStorage<'en' | 'zh-CN'>()
-export function withDesktopSession<T>(session: unknown, work: () => T): T { return desktopSession.run({ session, fresh: true }, work) }
-export function withDesktopReadSession<T>(session: unknown, options: { fresh: boolean; refresh: () => Promise<unknown> }, work: () => T): T {
+export function withDesktopReadSession<T>(session: unknown, options: Pick<DesktopIdentity, 'fresh' | 'refresh'>, work: () => T): T {
   return desktopSession.run({ session, ...options }, work)
 }
 export function withoutDesktopSession<T>(work: () => T): T { return desktopSession.exit(work) }
@@ -19,7 +18,7 @@ export function readDesktopSession(fresh: boolean): Promise<unknown> | undefined
   // Never use an ambient browser cookie if a refreshed native session was
   // revoked. Null remains the identity of this request after the upgrade.
   scope.refreshing ??= Promise.resolve().then(async () => {
-    scope.session = scope.refresh ? await scope.refresh() : null
+    scope.session = await scope.refresh()
     scope.fresh = true
     return scope.session
   })
