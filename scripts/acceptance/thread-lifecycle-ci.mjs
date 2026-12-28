@@ -1,4 +1,5 @@
 /** Main-only wiring for #1593. No untrusted artifact inputs, deployment mutation or URL overrides. */
+import { SUBSCRIPTION_CASES, modelId } from './model-order-cases.mjs'
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
@@ -268,8 +269,9 @@ export function completeEvidence(sourceCommit, provider, owner, outcomes) {
   const questionResumePassed = outcomes.owner === 'success' && owner?.sourceCommit === sourceCommit && owner.scope === QUESTION_RESUME_SCOPE
     && owner.issueAcceptance === 'incomplete' && owner.status === 'passed' && owner.cleanup?.status === 'passed'
     && Array.isArray(cases) && cases.length === 2
-    && [['claude_code', 'claude-haiku-5-5'], ['codex', 'gpt-6-luna']].every(([harness, model]) =>
-      cases.filter(item => item?.harness === harness && item.model === model && item.sourceCommit === sourceCommit
+    && SUBSCRIPTION_CASES.every(({ harness }) =>
+      cases.filter(item => item?.harness === harness && modelId(item.model) && item.execution?.model === item.model
+        && item.continuationExecution?.model === item.model && item.sourceCommit === sourceCommit
         && item.status === 'passed' && item.cleanup?.status === 'passed').length === 1)
   const passed = SHA.test(sourceCommit ?? '') && providerPassed && questionResumePassed
   return { kind: 'thread-lifecycle-question-resume-evidence', issue: 1593, sourceCommit,

@@ -3,7 +3,7 @@ import test from 'node:test'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { assertReviewCandidate, cleanupWorkspaceCase, codingFixture, journalMutation, runCodingWorkspace,
+import { assertReviewCandidate, cleanupCodingWorkspace, cleanupWorkspaceCase, codingFixture, journalMutation, runCodingWorkspace,
   waitForWorkspaceChange, writeWorkspaceCheckpoint } from './coding-review.mjs'
 import { subscriptionProof } from './cloud-startup.mjs'
 
@@ -161,6 +161,22 @@ test('an unavailable original subscription does not switch models or prevent a s
   assert.deepEqual(f.cases, ['codex']); assert.equal(f.actions.filter(action => action === 'create:profile').length, 1)
 })
 
+test('a missing subscription does not block recovery of the other profile', async t => {
+  const f = driverFixture({ missingClaude: true })
+  await runCodingWorkspace(options, f.deps)
+  const interrupted = f.snapshots.find(report => report.cases[1]?.profileId)
+  const dir = await mkdtemp(join(tmpdir(), 'mikka-review-recovery-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const reportPath = join(dir, 'report.json')
+  await writeWorkspaceCheckpoint(reportPath, interrupted)
+  const calls = []
+  await cleanupCodingWorkspace({ ...options, reportPath }, { env: f.deps.env, fetchImpl: async url => {
+    calls.push(new URL(url).pathname)
+    return new Response(null, { status: 401 })
+  } })
+  assert.deepEqual(calls, ['/mikka/api/auth/sign-in/email'])
+})
+
 test('failure cleanup retains ambiguous publication/issue and ends only the acknowledged own fixture', async () => {
   const record = { caseId: id(40), harness: 'codex', issueId: id(41), botId: id(42), workspaceId,
     dispatched: true, intents: [{ kind: 'dispatch', state: 'uncertain' }] }
@@ -193,7 +209,7 @@ test('fixed repository work is unique to this acceptance and cannot borrow an ol
 })
 
 test('independent checker proof preserves the same shared subscription/model and requires actual decision provenance', async () => {
-  const profile = { id: id(60), version: 1, digest: 'd'.repeat(64), model: { source: { connectionId: id(61) } } }
+  const profile = { id: id(60), version: 1, digest: 'd'.repeat(64), model: { model: 'gpt-6-luna', source: { connectionId: id(61) } } }
   const scope = { ownerId, adminId, workspaceId, botId: id(62), evidence: { teamWorkspaceHash: 'e'.repeat(16) } }
   const record = { issueId: id(63), runId: id(64), profileId: profile.id, harness: 'codex', placement: { kind: 'cloud' } }
   const run = { id: record.runId, issueId: record.issueId, harness: 'codex', model: 'gpt-6-luna', credentialType: 'subscription', subscriptionRoute: 'codex_cli',

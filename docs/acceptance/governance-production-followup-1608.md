@@ -2,10 +2,9 @@
 
 > **接线状态（2026-11-11 补记，必须读）：本文件描述的 workflow 接线尚未落地。**
 >
-> 原 PR #1856 把治理阶段接入 `self-hosted-production.yml`。该接线被 main 的
-> `scripts/acceptance/memory-production-target.test.mjs` 挡住：它用 `assert.equal(secrets.length, 2)`
-> 钉住「恰好两个 Infisical 读取步」，并用 `assert.equal(step.if, "<逐字节字符串>")` 钉住这两个步骤的
-> `if:` 文本。放宽前者等于允许任意多个 workflow 读取生产凭据，属安全约束，不放宽。
+> 原 PR #1856 计划把治理阶段接入 `self-hosted-production.yml`。现有
+> `scripts/acceptance/self-hosted-production.test.mjs` 限定两次 Infisical 读取，
+> 并核对两步都只在 Core 或 Inbox 选中时执行。后续接线仍需保留凭据范围和选择条件。
 >
 > 因此本文件所描述的 selector 步骤、`governance_selection` id、六分钟/二十一分钟预算，
 > **当前在 `self-hosted-production.yml` 中并不存在**，要由后续独立 PR 接线。
