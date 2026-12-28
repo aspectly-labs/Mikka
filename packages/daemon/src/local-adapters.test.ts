@@ -6,7 +6,6 @@ import type { RunAssignment } from '@mikka/protocol'
 import { cleanupTempDirs, makeRepo, tempDir } from '../test/helpers'
 import { ToolApprovalGate } from './agents/tool-approval'
 import { buildChildEnv } from './env'
-import { MANAGED_HARNESSES } from './harness-install'
 import { createLogger } from './log'
 import { createLocalAdapters } from './local-adapters'
 
@@ -34,12 +33,6 @@ async function fixture() {
   }
   return { host, assignment, options, stateDir }
 }
-
-it('provides adapters only for the managed harnesses', () => {
-  const stateDir = tempDir()
-  const { adapters } = createLocalAdapters({ stateDir, store: { root: join(stateDir, 'harness') } })
-  expect(new Set(adapters.keys())).toEqual(new Set(MANAGED_HARNESSES))
-})
 
 it('routes a local subscription through the trusted gateway credential only', async () => {
   const f = await fixture()

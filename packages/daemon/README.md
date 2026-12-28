@@ -1,9 +1,10 @@
 # Mikka daemon
 
 The daemon connects your computer to Mikka and runs threads with its own pinned
-Claude Code or Codex, installed when needed. You need Node.js 22 or newer and
-Git. Runs use the selected subscription or model credentials. Repository setup
-uses the task's authorized GitHub credential or existing machine Git credentials.
+Claude Code or Codex, installed when needed. Cursor is available on runners that
+report support for its adapter. Node.js 22 or newer and Git are required. Runs use
+the selected subscription or model credentials. Repository setup uses the task's
+authorized GitHub credential or existing machine Git credentials.
 
 Local agent CLIs run directly with the daemon user's host permissions.
 Each hosted task runs on its own machine.

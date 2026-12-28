@@ -155,3 +155,36 @@ Use a read-only storage client and retain unclassified workflows during a drain.
 
 Authorized operators can find the managed deployment procedure in the
 [private operations entry](https://github.com/alexj11324/mikka-cloud/blob/main/docs/operations/README.md).
+
+## Scheduled wake and upgrade acceptance (#3078 / #3079)
+
+Keep the one schedule authority. The product clock owns the saved rule and its lease;
+Eve's public `eve/schedules` callback owns this firing. Cloudflare may wake the selected
+release; it does not own another copy of the rule, retry ledger or agent loop. A plain
+reminder produces a schedule execution ID and a chat result. The authored callback starts no child session of its own; committing the report can independently wake the Coordinator and trigger model-based triage. Use a genuinely isolated, no-provider-egress staging target to qualify it.
+
+The preview-only observer registers at `automation-clock.ts` → `events['occurrence.dispatched']`.
+It hashes the platform-supplied [Cloudflare Durable Object instance ID](https://developers.cloudflare.com/containers/configuration/environment-variables/) so the callback can be joined to the actual placement, not another container in the application. No instance ID or secret is returned to public clients.
+Changing or removing that one observer changes evidence only, not dispatch, session
+authority or timing. Its provider contract is tested against Eve 1.9.0 from the workspace lockfile; production
+emits nothing. For an upgrade, use the upstream public extension, tool, sandbox and
+Workflow World interfaces where they exist in the selected version. Preserve the lockfile
+and review the existing Eve, World and Graphile patches; this change adds none. Before
+switching, schedule on release A, introduce B, then independently verify the old
+occurrence resumes on A, writes once to the original chat, and reaches idle. A new
+SDK's root-turn observation ID is not a replacement for an operation ID, lease, or
+the visible result. Do not replace the selected production World to claim a staging pass.
+
+For isolated staging only, both deployed service bindings verify their effective database destination before any Linux container wakes. A private operator holds two random integer advisory keys in an authenticated, read-only PostgreSQL transaction. Each Worker uses its own configured Neon credentials and the provider’s SQL endpoint to look up that exact backend PID, database OID and lock keys. Both return only a boolean; the transaction rolls back before any fixture is written. There is no public route, caller-supplied SQL, persistent proof row or saved secret. Unset the endpoint to disable this check; removing the two private binding methods and their shared probe does not change serving or scheduling.
+
+
+The cold-start qualification is a removable observer, not an execution mechanism.
+Only a private preview explicitly configured with `MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT`
+participates. The Business World observes its already-signed native queue acknowledgment;
+the same authenticated Node delivery carries a digest through the public Workflow SDK's
+run/step context to the existing signed clock request. The Cloudflare SDK's actual cold
+start and native Eve callback report bounded digests. No observer signs, claims, resumes
+or saves a task. An ordinary reconciliation, a concurrently prewarmed host, or a missing
+observation cannot qualify. Logging or diagnostic metadata failures must not change a native acknowledgment, retry, exception, or business result. Unset the marker to exercise the unchanged runtime without
+these diagnostics; no shim, fork or upstream-private API to upgrade. Treat this as a
+bounded staging experiment, not a replacement for the production Postgres World.

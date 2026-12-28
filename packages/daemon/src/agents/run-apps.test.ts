@@ -2,10 +2,12 @@ import { expect, it } from 'vitest'
 import { runMcpOptions, nativeMcpProcess, registeredRunAppServer, codexMcpServer } from './run-apps'
 import { claudeAppServers, claudeAppDeniedTools } from '../adapters/claude'
 import { codexAppArgs } from '../adapters/codex'
+import { acpMcpServers } from '../adapters/acp'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { prepareCursorHome } from './harness-home'
 import { RunJournal } from '../runs/journal'
 import type { RunAssignment } from '@mikka/protocol'
 
@@ -68,6 +70,13 @@ it('injects authorized user MCP endpoints and STDIO processes directly, without 
     mcp_local: { type: 'stdio', command: 'node', args: ['server.js'], env: { SERVICE_TOKEN: 'task-only-example' } },
   })
   expect(codexAppArgs(native)).toContain('mcp_servers.mcp_local.command="node"')
+  const ctx = { mcpServer: () => ({ command: 'node', args: ['mikka.mjs'], env: {} }) }
+  expect(acpMcpServers(ctx, native)).toMatchObject([
+    { name: 'mikka', command: 'node', args: ['mikka.mjs'] },
+    {type:'http',name:'gmail'},
+    {type:'http',name:'mcp_docs',url:'https://docs.example/mcp'},
+    {name:'mcp_local',command:'node',env:[{name:'SERVICE_TOKEN',value:'task-only-example'}]},
+  ])
   expect(JSON.stringify(native)).not.toContain('custom_mcp')
 })
 
@@ -114,9 +123,16 @@ it('Codex connects legacy SSE through a pinned native bridge with headers kept o
   expect(codexAppArgs({token,apps:[],servers:[server]})).toContain('mcp_servers.mcp_old.command="npx"')
 })
 
-it('hands owner-disabled tools to native Claude and Codex filters, including the SSE bridge', () => {
+it('hands owner-disabled tools to native Claude, Codex and Cursor filters, including the SSE bridge', () => {
   const servers = [{name:'mcp_docs',transport:'sse' as const,url:'https://docs.example/mcp',headers:{},disabledTools:['write_docs']}]
   const native = runMcpOptions({...mcp,apps:[],servers}).apps
   expect(codexAppArgs(native)).toContain('mcp_servers.mcp_docs.disabled_tools=["write_docs"]')
   expect(claudeAppDeniedTools(native)).toEqual(['mcp__mcp_docs__write_docs'])
+  const directory = mkdtempSync(join(tmpdir(), 'mikka-cursor-mcp-'))
+  try {
+    prepareCursorHome(directory, ['Mcp(mcp_docs:write_docs)'])
+    expect(JSON.parse(readFileSync(join(directory,'cli-config.json'),'utf8'))).toEqual({permissions:{deny:['Mcp(mcp_docs:write_docs)']}})
+    prepareCursorHome(directory)
+    expect(JSON.parse(readFileSync(join(directory,'cli-config.json'),'utf8'))).toEqual({permissions:{deny:[]}})
+  } finally { rmSync(directory,{recursive:true,force:true}) }
 })

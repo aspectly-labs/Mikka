@@ -5,12 +5,13 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { ClaudeAdapter } from '../src/adapters/claude'
 import { CodexAdapter } from '../src/adapters/codex'
+import { CursorAdapter } from '../src/adapters/cursor'
 import { spawnCli } from '../src/agents/child'
 import { ToolApprovalGate } from '../src/agents/tool-approval'
 import { buildChildEnv } from '../src/env'
 import { createLogger } from '../src/log'
 
-for (const kind of ['claude_code', 'codex'] as const) test(`${kind} receives only the per-run proxy supplied by the trusted host`, async t => {
+for (const kind of ['claude_code', 'codex', 'cursor'] as const) test(`${kind} receives only the per-run proxy supplied by the trusted host`, async t => {
   const root = await mkdtemp(join(tmpdir(), 'mikka-local-adapter-'))
   t.after(() => { console.log(`Retained local adapter test directory: ${root}`) })
   const home = join(root, 'home')
@@ -21,7 +22,9 @@ for (const kind of ['claude_code', 'codex'] as const) test(`${kind} receives onl
   const common = { stateDir: join(root, 'state'), computerProvider: provider }
   const adapter = kind === 'claude_code'
     ? new ClaudeAdapter({ ...common, binary: resolve('test/fakes/fake-claude.mjs') })
-    : new CodexAdapter({ ...common, binary: resolve('test/fakes/fake-codex.mjs'), spawnCli })
+    : kind === 'codex'
+      ? new CodexAdapter({ ...common, binary: resolve('test/fakes/fake-codex.mjs'), spawnCli })
+      : new CursorAdapter({ ...common, binary: resolve('test/fakes/fake-acp.mjs') })
   for (const runId of ['allowed', 'denied']) {
     // This fixture only inspects configuration; no tool operation is granted.
     const toolApproval = new ToolApprovalGate(runId, {

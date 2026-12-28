@@ -47,13 +47,13 @@ meaning is **server prepared assignment**, never delivered/mounted/executed.
 Selections by themselves do not produce provenance. Historical runs stay
 `unrecorded`; a model/worker report cannot supply a trusted receipt.
 
-The daemon verifies run/device/repository/lease bindings and the Skill bytes
-before starting an adapter. The Claude Code and Codex adapters pass the
-receipt to `RunContext`, which verifies the written `SKILL.md` bytes.
-For receipted artifacts, it rejects symlinks, nonfiles and multiple-link files.
-It verifies existing pinned files without truncating them and creates new files
-exclusively. This does not claim general protection against arbitrary same-UID
-concurrent process tampering.
+The updated daemon verifies run/device/repository/lease bindings and the Skill
+bytes before starting an adapter. The existing CC, Codex and Cursor adapters
+pass the receipt into their real `RunContext`. That code verifies the actual
+written `SKILL.md` bytes. For receipted artifacts, existing symlinks, nonfiles
+and multiple-link files are rejected; an existing pinned file is read/verified,
+never truncated, and a new file is created exclusively. This does not claim
+general protection against arbitrary same-UID concurrent process tampering.
 
 ## Restart, retries and current access
 

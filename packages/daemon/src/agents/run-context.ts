@@ -395,7 +395,7 @@ export class RunContext {
     return this.options.harness
   }
 
-  /** An embedded host may launch Codex directly. */
+  /** Codex and Cursor may also be launched directly by an embedded host. */
   assertLaunchInputs() {
     if (this.options.github?.repository === 'mikka-e2e/core-loop' && this.agentDelivers) localGitOrigin()
     realpathSync(this.options.privateDir)

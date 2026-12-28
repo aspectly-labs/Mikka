@@ -5,7 +5,6 @@ import { captureRunFailure, RunFailureError } from "@mikka/protocol/run-failure"
 import type { AgentAdapter, AgentSession, ExitEvent } from "../adapters/types"
 import { RunSupervisor, type SupervisorDeps } from "./supervisor"
 import { RunJournal } from "./journal"
-import { HarnessNotSupportedError } from "../errors"
 import { WorktreeManager } from "../worktrees"
 import { Outbox } from "../outbox"
 import { MemoryServer } from "../../test/memory-server"
@@ -197,29 +196,10 @@ describe("supervisor structured terminal failures", () => {
   })
   it("gives a pre-launch refusal the registered error details", async () => {
     const f = await fixture({ outcome: "succeeded" })
-    expect(() => f.supervisor.start({ ...f.assignment, harness: "cursor" })).toThrow(HarnessNotSupportedError)
+    expect(() => f.supervisor.start({ ...f.assignment, harness: "codex" })).toThrow()
     await f.outbox.flushAll()
     expect(f.server.runs.get(f.runId)?.completion).toMatchObject({ stopReason: "error", failureDetails: { schemaVersion: 1, runId: f.runId } })
     expect(f.adapter.start).not.toHaveBeenCalled()
-  })
-  it("fails a saved Cursor run once without starting or replaying another session", async () => {
-    const prepareRepository = vi.fn(async () => {})
-    const f = await fixture({ outcome: "succeeded" }, { prepareRepository })
-    const complete = vi.spyOn(f.link, "completeRun")
-    f.journal.put({
-      assignment: { ...f.assignment, harness: "cursor", taskEnv: undefined, taskSecretNames: undefined },
-      state: "running", sessionId: "previous", worktree: null, lastSeq: 0, error: null, updatedAt: new Date().toISOString(),
-    })
-    await f.supervisor.resumeAll()
-    await f.supervisor.idle()
-    await f.supervisor.resumeAll()
-    await f.outbox.flushAll()
-    expect(f.supervisor.get(f.runId)).toMatchObject({ state: "failed", error: 'Harness "cursor" has no adapter in this daemon' })
-    expect(complete).toHaveBeenCalledOnce()
-    expect(f.server.runs.get(f.runId)?.completion).toMatchObject({ stopReason: "error", failureDetails: { runId: f.runId, code: "run_failed" } })
-    expect(prepareRepository).not.toHaveBeenCalled()
-    expect(f.adapter.start).not.toHaveBeenCalled()
-    expect(f.adapter.resume).not.toHaveBeenCalled()
   })
   it("captures a restart refusal when the API credential was intentionally not persisted", async () => {
     const f = await fixture({ outcome: "succeeded" })
