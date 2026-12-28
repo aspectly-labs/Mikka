@@ -3642,7 +3642,7 @@
     "environment": [],
     "test": "tests/bot-settings.db.test.ts",
     "suite": "test:bot-threads-db",
-    "behavior": "Authenticates a Bot HTTP request with the installation's own session and workspace checks; no external service."
+    "behavior": "Validates Bot identifiers and same-origin writes and maps private Bot errors for the installation's session-guarded HTTP routes."
   },
   "app/api/bots/[botId]/follow/route.ts": {
     "mode": "built-in",

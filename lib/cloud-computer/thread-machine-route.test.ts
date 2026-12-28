@@ -12,7 +12,7 @@ let route: typeof import('../../app/api/threads/[runId]/machine/route')
 
 before(async () => {
   mock.module(new URL('../api-auth.ts', import.meta.url).href, {
-    namedExports: { auth: { api: { getSession: async () => ({ user: { id: 'alice' }, session: { id: 's' } }) } } },
+    namedExports: { getApiSession: async () => ({ user: { id: 'alice' }, session: { id: 's' } }) },
   })
   mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool: {}, db: null } })
   mock.module(new URL('../workspace-access.ts', import.meta.url).href, {

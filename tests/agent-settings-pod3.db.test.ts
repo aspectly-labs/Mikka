@@ -34,7 +34,7 @@ before(async () => {
   if (!available) return
   mock.module('@/lib/api-auth', {
     namedExports: {
-      auth: { api: { getSession: async () => (currentActor ? { user: { id: currentActor } } : null) } },
+      getApiSession: async () => (currentActor ? { user: { id: currentActor } } : null),
     },
   })
   ;({ pool } = await import('@/lib/db'))

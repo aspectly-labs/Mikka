@@ -245,7 +245,8 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   await t.test('forks and side threads admit their own machine and preserve idempotent placement after a flag change', async () => {
     const f = await fixture('provider-thread-children')
     await threadMachineAction(pool, f.actor, f.runId, 'end')
-    const { moveThread, spawnThread, ThreadSpawnConflictError } = await import('../lib/thread-lifecycle')
+    const { moveThread } = await import('../lib/thread-lifecycle-owner')
+    const { spawnThread, ThreadSpawnConflictError } = await import('../lib/thread-lifecycle')
     const { tokenWorkspace } = await import('../lib/tokens/principal')
     const user = { id: f.actor.userId, [tokenWorkspace]: f.actor.workspaceId }
     const messageId = randomUUID()
@@ -282,6 +283,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.deepEqual(source.agentDefinition.taskCompute, f.admitted.agentDefinition.taskCompute)
 
     assert.equal(await moveThread(user, f.runId, { deviceId: f.localDeviceId }), true)
+    assert.equal((await spawnThread(user, f.runId, opts))?.id, fork.id)
     const localFork = await spawnThread(user, f.runId, { relation: 'fork', mode: 'summary' })
     assert.equal(localFork?.deviceId, f.localDeviceId)
     assert.equal(localFork?.agentDefinition.executionIdentity.billingAccount.runtime.kind, 'local_device')
@@ -300,6 +302,30 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(retry.parentRunId, null)
     assert.equal(retry.threadRelation, 'side')
     assert.equal((await latestTaskRun(pool, f.actor.userId, f.issueId))?.id, f.runId)
+  })
+
+  await t.test('a fork from an earlier attempt launches on the latest cloud binding with the selected model', async () => {
+    const f = await fixture('moved-thread-child')
+    await threadMachineAction(pool, f.actor, f.runId, 'end')
+    const { moveThread } = await import('../lib/thread-lifecycle-owner')
+    const { spawnThread } = await import('../lib/thread-lifecycle')
+    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const user = { id: f.actor.userId, [tokenWorkspace]: f.actor.workspaceId }
+    assert.equal(await moveThread(user, f.runId, { deviceId: f.localDeviceId }), true)
+    const local = await row(f.runId)
+    const latest = await seedRun(pool, { ...f.actor, threadId: local.thread_id, retryOf: f.runId, botId: f.botId, issueId: f.issueId,
+      agentId: local.agentId, deviceId: local.deviceId, deviceRepoId: local.deviceRepoId })
+    assert.equal(await moveThread(user, f.runId, { deviceId: 'cloud' }), true)
+    const input = { relation: 'fork' as const, idempotencyKey: randomUUID() }
+    const fork = await spawnThread(user, f.runId, input)
+    assert.ok(fork)
+    assert.equal(fork.parentRunId, f.runId)
+    assert.equal(fork.agentDefinition.apiKey.keyId, f.first.id)
+    assert.ok(launchPlacements.has(fork.id))
+
+    await pool.query('DELETE FROM computer_run_bindings WHERE "runId"=$1', [latest])
+    assert.equal((await spawnThread(user, f.runId, input))?.id, fork.id)
+    await assert.rejects(spawnThread(user, f.runId, { relation: 'side' }), { status: 409, message: 'Cloud thread authority unavailable' })
   })
 
   await t.test('owner cloud Fork never replaces a busy Factory task and admits an idle sibling through the same Factory', async nested => {

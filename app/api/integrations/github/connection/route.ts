@@ -1,7 +1,8 @@
 import { z } from 'zod'
 import { useCloudGitHub } from '@/lib/github/cloud'
 import { disconnectGitHub } from '@/lib/github/connection'
-import { hasPatAuthorizationHeader, isPatSession, sameOriginMutationAllowed } from '@/lib/http-security'
+import { sameOriginMutationAllowed } from '@/lib/http-security'
+import { githubSessionRequired } from '../repositories/request'
 import {
   DEFAULT_MAX_BODY_BYTES,
   defineRoute,
@@ -24,19 +25,12 @@ export const DELETE = defineRoute<'human-session-only', 'none', Record<string, s
     auth: 'human-session-only',
     origin: 'same-origin-or-desktop',
     workspace: 'none',
-    write: true,
     freshSession: true,
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: targetSchema,
-    onAuthFailure: reason =>
-      reason === 'unauthenticated'
-        ? routeJson({ error: 'authRequired' }, 401)
-        : routeJson({ error: 'sessionRequired' }, 403),
+    onAuthFailure: githubSessionRequired,
   },
   async ({ request, session, body, requestId }) => {
-    if (hasPatAuthorizationHeader(request) || isPatSession(session)) {
-      return routeJson({ error: 'sessionRequired' }, 403)
-    }
     if (!sameOriginMutationAllowed(request)) {
       return routeJson({ error: 'originNotAllowed' }, 403)
     }

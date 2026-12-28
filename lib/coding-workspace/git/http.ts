@@ -5,7 +5,8 @@ import { CodingWorkspaceError, type RunWorktreeIdentity } from '@mikka/protocol/
 import { pool } from '../../db'
 import { workspacePool } from '../../workspace-db'
 import { maskDeep } from '../../secrets/mask'
-import { runWorkspaceHeaders as headers, runWorkspaceHttp, workspaceSessionStillValid, type RunWorkspaceInput } from '../http'
+import { workspaceSessionStillValid } from '@/lib/http-security'
+import { runWorkspaceHeaders as headers, runWorkspaceHttp, type RunWorkspaceInput } from '../http'
 import { withReviewTransaction } from '../diff/authority'
 import { reviewMasks } from '../diff/batch-store'
 

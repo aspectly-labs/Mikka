@@ -1,50 +1,62 @@
 import { z } from 'zod'
-import { canonicalOrigin, CredentialError, submitSchema, otpSchema } from '@mikka/protocol/credential-contracts'
-import type { Actor } from './actors'
+import { assertSameOrigin, CredentialError, submitSchema, otpSchema } from '@mikka/protocol/credential-contracts'
+import { workspaceSessionStillValid } from '@/lib/http-security'
+import type { RouteContext } from '@/lib/primitives/define-route'
 import { checkCredentialRequest, credentialBody, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
 import { credentialActor, credentialStore, login, executeCredentialLease, resolveCredentialBrowser } from './runtime'
-import { pool } from '@/lib/db'
+import { and, eq } from 'drizzle-orm'
+import { db } from '@/lib/db'
+import { agentRuns } from '@/lib/db/schema'
 
-export async function subagentCredentialRoute(request: Request, botId: string, subagentId: string, action: 'challenge' | 'submit' | 'login') {
-  return browserCredentialRoute(request, { botId, subagentId }, action)
-}
+type CredentialParams = { runId: string } | { botId: string; id: string }
 
-export async function threadCredentialRoute(request: Request, runId: string, action: 'challenge' | 'submit' | 'login') {
-  try {
-    const actor = await credentialActor(request)
-    if (!z.uuid().safeParse(runId).success) throw new CredentialError('credential_denied', 404)
-    const row = (await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, actor.userId])).rows[0]
-    if (!row?.botId) throw new CredentialError('credential_denied', 404)
-    return browserCredentialRoute(request, { botId: row.botId, runId }, action, actor)
-  } catch (error) { return credentialFailure(error) }
-}
-
-async function browserCredentialRoute(request: Request, identity: { botId: string; subagentId?: string; runId?: string }, action: 'challenge' | 'submit' | 'login', resolvedActor?: Actor) {
+export async function credentialRoute(context: RouteContext<'session', 'pat-scoped', CredentialParams>, action: 'challenge' | 'submit' | 'login') {
+  const { request, params, session, requestedWorkspaceId } = context
   try {
     checkCredentialRequest(request)
-    if (!z.uuid().safeParse(identity.botId).success || !z.uuid().safeParse(identity.subagentId ?? identity.runId).success) throw new CredentialError('credential_denied', 404)
-    const actor = resolvedActor ?? await credentialActor(request)
+    const denied = () => new CredentialError('credential_denied', 404)
+    const ids = 'runId' in params ? [params.runId] : [params.botId, params.id]
+    if (!ids.every(id => z.uuid().safeParse(id).success)) throw denied()
+    let body = await credentialBody(request)
+    if (!await workspaceSessionStillValid(request, session)) throw new CredentialError('credential_auth_required', 401)
+    const actor = await credentialActor(session, requestedWorkspaceId)
+    let identity
+    if ('runId' in params) {
+      const { runId } = params
+      const [run] = await db.select({ botId: agentRuns.botId }).from(agentRuns)
+        .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, actor.userId), eq(agentRuns.workspaceId, actor.workspaceId))).limit(1)
+      if (!run?.botId) throw denied()
+      identity = { botId: run.botId, runId }
+    } else {
+      identity = { botId: params.botId, subagentId: params.id }
+    }
     const caller = { ...actor, ...identity }
     await credentialStore.authorize(caller)
     if (action === 'submit') {
-      const parsed = z.union([submitSchema, otpSchema]).safeParse(await credentialBody(request))
+      const parsed = z.union([submitSchema, otpSchema]).safeParse(body)
+      body = undefined
       if (!parsed.success) throw new CredentialError('credential_submission_invalid', 400)
       // Resolve the actual browser before accepting an account/site binding.
-      const target = await resolveCredentialBrowser(caller)
-      if (canonicalOrigin(target.origin) !== canonicalOrigin(parsed.data.origin)) throw new CredentialError('credential_denied', 404)
-      if ('code' in parsed.data) {
-        let lease: string
-        try { lease = await credentialStore.otpLease(caller, parsed.data, target) } finally { parsed.data.code = '' }
-        return Response.json(await executeCredentialLease(lease, target.origin, { ownerId: caller.userId, workspaceId: caller.workspaceId }), { headers: privateHeaders })
+      let origin: string, lease: string | undefined
+      try {
+        const target = await resolveCredentialBrowser(caller)
+        origin = target.origin
+        assertSameOrigin(origin, parsed.data.origin)
+        if ('code' in parsed.data) lease = await credentialStore.otpLease(caller, parsed.data, target)
+        else await credentialStore.save(caller, parsed.data)
+      } finally {
+        if ('code' in parsed.data) parsed.data.code = ''
+        else parsed.data.password = ''
       }
-      try { await credentialStore.save(caller, parsed.data) } finally { parsed.data.password = '' }
-      const result = await login(caller, target.origin, parsed.data.username)
+      const result = lease !== undefined
+        ? await executeCredentialLease(lease, origin, { ownerId: caller.userId, workspaceId: caller.workspaceId })
+        : await login(caller, origin, parsed.data.username)
       return Response.json(result, { headers: privateHeaders })
     }
-    const parsed = z.object({ site: z.string().max(2048), ...(action === 'login' ? { forcePassword: z.boolean().optional() } : {}) }).strict().safeParse(await credentialBody(request))
+    const parsed = z.object({ site: z.string().max(2048), ...(action === 'login' ? { forcePassword: z.boolean().optional() } : {}) }).strict().safeParse(body)
     if (!parsed.success) throw new CredentialError('credential_submission_invalid', 400)
     const target = await resolveCredentialBrowser(caller)
-    if (canonicalOrigin(target.origin) !== canonicalOrigin(parsed.data.site)) throw new CredentialError('credential_denied', 404)
+    assertSameOrigin(target.origin, parsed.data.site)
     const result = action === 'challenge' ? await credentialStore.challenge(caller, target.origin) : await login(caller, target.origin, undefined, { forcePassword: 'forcePassword' in parsed.data && parsed.data.forcePassword === true })
     return Response.json(result, { headers: privateHeaders })
   } catch (error) { return credentialFailure(error) }

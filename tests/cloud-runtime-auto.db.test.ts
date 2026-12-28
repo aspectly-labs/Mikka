@@ -17,7 +17,7 @@ import { addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
 mock.module('@/lib/intl/i18n-server',{namedExports:{getLocale:async()=> 'en',getTranslations:async()=> (key:string)=> key}})
 mock.module('@/lib/server-runtime/headers',{namedExports:{cookies:async()=>({get:()=>undefined}),headers:async()=>new Headers()}})
 let httpOwner: string | null = null
-mock.module(new URL('../lib/api-auth.ts',import.meta.url).href,{namedExports:{auth:{api:{getSession:async()=>httpOwner?{user:{id:httpOwner,email:`${httpOwner}@example.test`,name:"Fixture owner"}}:null}},apiWorkspaceAllowed:()=>true}})
+mock.module(new URL('../lib/api-auth.ts',import.meta.url).href,{namedExports:{getApiSession: async()=>httpOwner?{user:{id:httpOwner,email:`${httpOwner}@example.test`,name:"Fixture owner"}}:null,apiWorkspaceAllowed:()=>true}})
 
 test('cloud runs: the bot runtime is created on dispatch, once; the kill switch falls back to the card', { skip: !dbUrl }, async t => {
   const savedEdition = process.env.MIKKA_EDITION

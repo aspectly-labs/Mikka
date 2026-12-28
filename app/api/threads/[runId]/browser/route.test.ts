@@ -5,7 +5,7 @@ let signedIn = true, resolves: string | null = 'viewer', seen: { userId?: string
 const identity = { id: 'owner' }
 const ticket = { url: 'wss://sandbox.example/agents/run-one?token=tok', expiresAt: '2026-11-22T12:00:00.000Z' }
 const RUN = '20000000-0000-4000-8000-000000000001'
-mock.module(new URL('../../../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async () => signedIn ? { user: identity } : null } } } })
+mock.module(new URL('../../../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async () => signedIn ? { user: identity } : null } })
 mock.module(new URL('../../../../../lib/workspace-access.ts', import.meta.url).href, { namedExports: { loadWorkspaceContext: async () => ({ workspace: { id: 'workspace-one' } }) } })
 mock.module(new URL('../../../../../lib/cloud-computer/subagent-browser.ts', import.meta.url).href, { namedExports: { resolveThreadBrowserViewer: async (input: { userId: string; workspaceId: string; runId: string }) => { seen = input; if (!resolves) throw new Error('Thread browser unavailable'); return ticket } } })
 let POST: typeof import('./route')['POST']

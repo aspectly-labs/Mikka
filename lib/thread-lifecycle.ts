@@ -1,39 +1,25 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { agentRuns } from './db/schema'
-import { isThreadRun } from './issue-threads'
+import { agentRuns, agents, deviceRepos, devices, runChunks, runMessages } from './db/schema'
 import { randomUUID } from 'node:crypto'
-import type { Pool, PoolClient } from 'pg'
-import { pool } from '@/lib/db'
-import { connectForCommitEffects } from '@/lib/db/commit-effects'
-import { readThreadRootRunId, readThreadRunIds } from '@/lib/threads/read'
-import { readOwnedThread, THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
-import { selectedChainSql, rootMembersSql } from './threads/history-sql'
-import { tokenWorkspace } from '@/lib/tokens/principal'
-import { runOutsideToken } from '@/lib/tokens/scope'
-import { runListChanged } from '@/lib/live/lists'
-import { issueThreadsChanged, runChanged } from '@/lib/live/panels'
+import type { PoolClient } from 'pg'
+import { pool, withDatabaseClient } from '@/lib/db'
+import { schedules } from '@/lib/schedules/runtime'
+import { factoryEventId } from './factory/event-id'
+import { threadParentVisible } from './tenant-data/thread-bindings'
+import { hashToken, SHARE_PREFIX, threadSource, withThreadSource } from './thread-lifecycle-owner'
+import { rootMembersSql } from './threads/history-sql'
+import { admitWorkThread } from './threads/store'
 import type { RequestWorkspaceUser } from '@/lib/request-workspace'
 import { ComputerError } from './computer/store'
 import type { FactoryOutcome } from './factory/contract'
 import { buildFactoryExecutionEnvelope, readAgentDefinitionFactoryOutcome, type FactoryExecutionEnvelope } from './factory/execution-envelope'
-import { moveThreadRoot } from './thread-lifecycle-move'
 import {
-  admitLocalChildThread,
-  bindSlackThreadForRoot,
   buildSpawnDispatchFingerprint,
   buildSpawnPrompt,
-  createThreadAutomationForRoot,
-  createThreadShareForRoot,
-  hashToken,
-  hasSourceRepository,
-  isMovedE2BThread,
   queueCloudThreadRun,
-  retargetThreadTaskChain,
-  revokeThreadSharesForRoot,
-  sealSpawnAgentDefinition,
-  SHARE_PREFIX,
+  localSpawnDefinition,
   wakeSpawnedChild,
 } from './thread-lifecycle-helpers'
 
@@ -55,239 +41,150 @@ export type ThreadRelation = 'fork' | 'side' | 'subagent'
 
 function isRunId(value: unknown): value is string { return typeof value === 'string' && UUID.test(value) }
 
-/** The run only its owner may touch, inside their token's pinned workspace and a bound Task — revoked Task access ends lifecycle writes too. */
-async function ownedRun(user: ApiUser, runId: string, { includeDeleted = false } = {}): Promise<Run | null> {
-  if (!isRunId(runId)) return null
-  const select = (id: string) => pool.query(
-    `SELECT * FROM agent_runs WHERE id=$1${includeDeleted ? '' : ` AND "deletedAt" IS NULL`}
-       AND ("issueId" IS NULL OR EXISTS (SELECT 1 FROM issues i WHERE i.id=agent_runs."issueId" AND i."workspaceId"=agent_runs."workspaceId" AND i."ownershipState"='bound'))`, [id])
-  let [run] = (await select(runId)).rows
-  const workspaceId = user[tokenWorkspace]
-  if (!run && workspaceId) {
-    const chain = await readOwnedThread(pool, { ownerId: user.id, workspaceId, runId })
-    if (chain?.threadId !== runId.toLowerCase()) return null
-    run = (await select(chain.rootRunId)).rows[0]
-  }
-  if (!run || run.userId !== user.id) return null
-  if (await runOutsideToken(user, run.id)) return null
-  return run
-}
-
 /** Every run id of the thread rooted at $1 (the root plus all continuations). */
 const CHAIN_SQL = `WITH chain AS (${rootMembersSql} WHERE root.id=$1)`
 
-async function transcriptExcerpt(sourceRootId: string, limit = 20, cutoff?: string | null): Promise<string> {
-  const { rows } = await pool.query(
-    `${CHAIN_SQL} SELECT text FROM run_messages WHERE "runId" IN (SELECT id FROM chain) AND length(trim(text)) > 0 AND ($3::timestamptz IS NULL OR "createdAt" <= $3) ORDER BY "createdAt" DESC LIMIT $2`,
-    [sourceRootId, limit, cutoff ?? null])
-  return rows.reverse().map(row => String(row.text)).join('\n')
+async function transcriptExcerpt(client: PoolClient, runIds: string[], limit: number, cutoff: string | null) {
+  const { rows } = await drizzle(client).execute<{ text: string }>(sql`
+    SELECT text FROM ${runMessages} WHERE "runId"=ANY(${sql.param(runIds)}::uuid[]) AND length(trim(text)) > 0
+      AND (${cutoff}::timestamptz IS NULL OR "createdAt" <= ${cutoff}::timestamptz) ORDER BY "createdAt" DESC LIMIT ${limit}`)
+  return rows.reverse().map(row => row.text).join('\n')
 }
 
-async function cloudThreadBinding(database: Pick<Pool | PoolClient, 'query'>, ownerId: string, source: Run, lock = false) {
-  if (!source.workspaceId || !source.issueId || !source.deviceId || source.agentDefinition?.executor === 'eve_factory') return null
-  const { rows: [binding] } = await database.query<{ botId: string; remoteUrl: string }>(`SELECT b."botId", repo."remoteUrl"
-    FROM computer_run_bindings b JOIN agent_runs r ON r.id=b."runId" AND r."userId"=b."ownerId" AND r."workspaceId"=b."workspaceId"
-    JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
-    JOIN devices d ON d.id=r."deviceId" AND d."ownerId"=r."userId" AND d.kind='cloud'
-    WHERE b."runId"=$1 AND b."ownerId"=$2 AND b."workspaceId"=$3 AND r."issueId"=$4
-      AND r."deletedAt" IS NULL AND repo."remoteUrl" IS NOT NULL${lock ? ' FOR SHARE OF b,r,repo,d' : ''}`, [source.id, ownerId, source.workspaceId, source.issueId])
-  return binding ?? null
+/** The selected attempt owns the prompt and frozen model. Only the latest
+ * attempt owns the current device, repository, Agent and cloud binding. */
+async function spawnSource(client: PoolClient, ownerId: string, selected: string, latest: string) {
+  const { rows: [source] } = await drizzle(client).execute<Run>(sql`SELECT s.id,s."userId",s."workspaceId",s."issueId",s."botId",
+    s.prompt,s.title,s.kind,s.source,s."baseBranch",s."agentDefinition",
+    p."deviceId",p."deviceRepoId",p."machineAuthority",
+    (SELECT a.id FROM ${agents} a JOIN ${agents} sa ON sa.id=s."agentId" AND sa."userId"=s."userId"
+      WHERE a.id=p."agentId" AND a."userId"=p."userId"
+        AND a.harness=coalesce(s."agentDefinition"->>'harness',sa.harness) FOR SHARE) AS "localAgentId",
+    (SELECT d.kind FROM ${devices} d WHERE d.id=p."deviceId" AND d."ownerId"=p."userId" FOR SHARE) AS "deviceKind",
+    (SELECT repo."remoteUrl" FROM ${deviceRepos} repo WHERE repo.id=p."deviceRepoId"
+      AND repo."userId"=p."userId" AND repo."deviceId"=p."deviceId" FOR SHARE) AS "remoteUrl",
+    (SELECT b."botId" FROM computer_run_bindings b WHERE b."runId"=p.id AND b."ownerId"=p."userId"
+      AND b."workspaceId"=p."workspaceId" AND (p."botId" IS NULL OR p."botId"=b."botId") FOR SHARE) AS "boundBotId"
+    FROM ${agentRuns} s JOIN ${agentRuns} p ON p.id=${latest} AND p."userId"=s."userId"
+    WHERE s.id=${selected} AND s."userId"=${ownerId}`)
+  return source
 }
 
-/** Resolve an existing dispatchKey row: replay live match, throw on mismatch, or clear soft-deleted tombstone. */
-async function resolveDispatchKeyCollision(
-  client: PoolClient,
-  ownerId: string,
-  dispatchKey: string,
-  dispatchFingerprint: string | null,
-): Promise<{ status: 'none' | 'cleared' } | { status: 'replayed'; run: Run }> {
-  const { rows: [existing] } = await client.query(
-    'SELECT * FROM agent_runs WHERE "userId"=$1 AND "dispatchKey"=$2 LIMIT 1 FOR UPDATE',
-    [ownerId, dispatchKey])
-  if (!existing) return { status: 'none' }
+/** The dispatch key lock covers lookup, tombstone release and both admission paths. */
+async function replaySpawn(client: PoolClient, ownerId: string, dispatchKey: string, dispatchFingerprint: string | null) {
+  const { rows: [existing] } = await drizzle(client).execute<Run>(sql`SELECT * FROM ${agentRuns}
+    WHERE "userId"=${ownerId} AND "dispatchKey"=${dispatchKey} FOR UPDATE`)
+  if (!existing) return null
   if (!existing.deletedAt) {
     if (existing.dispatchFingerprint !== dispatchFingerprint) throw new ThreadSpawnConflictError()
-    return { status: 'replayed', run: existing }
+    return existing
   }
   await client.query(
     `UPDATE agent_runs SET "dispatchKey"=NULL,"dispatchFingerprint"=NULL
      WHERE id=$1 AND "userId"=$2 AND "dispatchKey"=$3 AND "deletedAt" IS NOT NULL`,
     [existing.id, ownerId, dispatchKey])
-  return { status: 'cleared' }
+  return null
 }
 
-async function queueCloudThreadChild(client: PoolClient, ownerId: string, source: Run, input: {
+type Child = {
   root: string; prompt: string; relation: Exclude<ThreadRelation, 'subagent'>; fromMessageId?: string | null
-  dispatchKey: string | null; dispatchFingerprint: string | null; readOnly?: boolean
-  allowGitHubWrite?: boolean; factoryExecution?: FactoryExecutionEnvelope
-}): Promise<{ run: Run; replayed: boolean }> {
-  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${source.workspaceId}`])
-  const binding = await cloudThreadBinding(client, ownerId, source, true)
-  if (!binding) throw new ComputerError(409, 'Cloud thread authority unavailable')
-  if (input.dispatchKey) {
-    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`cloud-thread-child:${ownerId}:${input.dispatchKey}`])
-    const collision = await resolveDispatchKeyCollision(client, ownerId, input.dispatchKey, input.dispatchFingerprint)
-    if (collision.status === 'replayed') return { run: collision.run, replayed: true }
-  }
-  const runId = await queueCloudThreadRun(client, ownerId, source, binding, input)
-  const { rows: [run] } = await client.query(`UPDATE agent_runs SET kind=$2,"parentRunId"=$3,"threadRelation"=$4,"sourceMessageId"=$5,
+  dispatchKey: string | null; dispatchFingerprint: string | null; factoryExecution: FactoryExecutionEnvelope
+}
+
+async function queueCloudThreadChild(client: PoolClient, source: Run, input: Child) {
+  const runId = await withDatabaseClient(client, () => queueCloudThreadRun(client, source, input))
+  const { rows: [run] } = await client.query<Run>(`UPDATE agent_runs SET kind=$2,"parentRunId"=$3,"threadRelation"=$4,"sourceMessageId"=$5,
     "dispatchKey"=$6,"dispatchFingerprint"=$7 WHERE id=$1 RETURNING *`,
   [runId, source.kind, input.root, input.relation, input.fromMessageId ?? null, input.dispatchKey, input.dispatchFingerprint])
   if (!run) throw new ComputerError(409, 'Cloud thread admission unavailable')
-  return { run, replayed: false }
+  return run
 }
 
-async function insertLocalSpawnChild(client: PoolClient, args: {
-  userId: string; source: Run; root: string; prompt: string; relation: Exclude<ThreadRelation, 'subagent'>
-  fromMessageId?: string | null; dispatchKey: string | null; dispatchFingerprint: string | null
-  factoryExecution: FactoryExecutionEnvelope
-}): Promise<{ run?: Run; replayed: boolean }> {
-  const { userId, dispatchKey, dispatchFingerprint } = args
-  if (dispatchKey) {
-    const collision = await resolveDispatchKeyCollision(client, userId, dispatchKey, dispatchFingerprint)
-    if (collision.status === 'replayed') return { run: collision.run, replayed: true }
-  }
-  const admission = await admitLocalChildThread(client, userId, args.root, args.source)
-  if (!admission) return { replayed: false }
-  const definition = sealSpawnAgentDefinition(admission.parent, false, args.factoryExecution)
-  const insert = sql`INSERT INTO ${agentRuns} (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
+async function insertLocalSpawnChild(client: PoolClient, source: Run, input: Child) {
+  const tx = drizzle(client)
+  const definition = localSpawnDefinition(source, input.factoryExecution)
+  if (!source.localAgentId) throw new ComputerError(409, 'Local thread runtime unavailable')
+  const threadId = await admitWorkThread(tx, {
+    ownerId: source.userId, workspaceId: source.workspaceId, issueId: source.issueId, botId: source.botId,
+    environmentId: definition.projectExecution?.environment?.id ?? null,
+  })
+  const { rows: [run] } = await tx.execute<Run>(sql`INSERT INTO ${agentRuns} (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
       "agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"parentRunId","threadRelation","sourceMessageId",
       "startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
-    SELECT ${randomUUID()},${admission.threadId},"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
-      ${JSON.stringify(definition)}::jsonb,kind,"baseBranch","machineAuthority",source,'queued',${args.prompt},id,${args.relation},
-      ${args.fromMessageId ?? null},now(),now()+interval '60 seconds','web',${dispatchKey},${dispatchFingerprint}
-    FROM ${agentRuns} WHERE id=${args.root} AND "userId"=${userId}
-    ON CONFLICT ("userId", "dispatchKey") WHERE "dispatchKey" IS NOT NULL DO NOTHING RETURNING *`
-  // A competing writer can still win the key or leave a soft-deleted tombstone.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const { rows: [inserted] } = await drizzle(client).execute<Run>(insert)
-    if (inserted) return { run: inserted, replayed: false }
-    if (!dispatchKey) break
-    const collision = await resolveDispatchKeyCollision(client, userId, dispatchKey, dispatchFingerprint)
-    if (collision.status === 'none') break
-    if (collision.status === 'replayed') return { run: collision.run, replayed: true }
-  }
-  return { replayed: false }
+    VALUES (${randomUUID()},${threadId},${source.userId},${source.issueId},${source.localAgentId},${source.deviceId},${source.deviceRepoId},${source.workspaceId},${source.botId},
+      ${JSON.stringify(definition)}::jsonb,${source.kind},${source.baseBranch},${source.machineAuthority},${source.source},'queued',${input.prompt},${input.root},${input.relation},
+      ${input.fromMessageId ?? null},now(),now()+interval '60 seconds','web',${input.dispatchKey},${input.dispatchFingerprint}) RETURNING *`)
+  return run
 }
 
-async function copyForkTranscript(client: PoolClient, root: string, childRunId: string, cutoff: string | null) {
-  await client.query(
-    `${CHAIN_SQL}, picked AS (
-       SELECT "userId",text,origin,"mailboxWakeDepth","deliveredAt","createdAt" FROM run_messages
-       WHERE "runId" IN (SELECT id FROM chain)
-         AND length(trim(text)) > 0
-         AND ($3::timestamptz IS NULL OR "createdAt" <= $3)
-       ORDER BY "createdAt" DESC LIMIT $4
-     )
-     INSERT INTO run_messages(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt","createdAt")
-     SELECT gen_random_uuid(),$2,"userId",text,origin,"mailboxWakeDepth","deliveredAt","createdAt"
-     FROM picked ORDER BY "createdAt"`,
-    [root, childRunId, cutoff, SPAWN_MESSAGE_COPY_LIMIT])
-  await client.query(
-    `${CHAIN_SQL}, picked AS (
-       SELECT seq,chunk,"createdAt" FROM run_chunks
-       WHERE "runId" IN (SELECT id FROM chain) AND ($3::timestamptz IS NULL OR "createdAt" <= $3)
-       ORDER BY "createdAt" DESC,seq DESC LIMIT $4
-     )
-     INSERT INTO run_chunks(id,"runId",seq,chunk,"createdAt")
-     SELECT gen_random_uuid(),$2,-ROW_NUMBER() OVER (ORDER BY "createdAt" DESC,seq DESC),chunk,"createdAt"
-     FROM picked ORDER BY "createdAt",seq`,
-    [root, childRunId, cutoff, SPAWN_CHUNK_COPY_LIMIT])
-}
-
-async function writeSpawnChild(args: {
-  userId: string; source: Run; root: string; prompt: string; relation: Exclude<ThreadRelation, 'subagent'>
-  mode?: 'full' | 'summary'; fromMessageId?: string | null; cutoff: string | null
-  dispatchKey: string | null; dispatchFingerprint: string | null; cloudChild: boolean
-  factoryExecution: FactoryExecutionEnvelope
-}): Promise<{ run: Run; replayed: boolean } | null> {
-  let inTx = false
-  const client = await connectForCommitEffects(pool)
-  try {
-    await client.query('BEGIN')
-    inTx = true
-    const { run, replayed } = args.cloudChild
-      ? await queueCloudThreadChild(client, args.userId, args.source, {
-          root: args.root, prompt: args.prompt, relation: args.relation, fromMessageId: args.fromMessageId,
-          dispatchKey: args.dispatchKey, dispatchFingerprint: args.dispatchFingerprint,
-          readOnly: args.factoryExecution.readOnly, allowGitHubWrite: args.factoryExecution.githubWriteAllowed,
-          factoryExecution: args.factoryExecution,
-        })
-      : await insertLocalSpawnChild(client, args)
-    // A local ON CONFLICT replay must discard its provisional work thread.
-    if (!run || replayed) {
-      await client.query('ROLLBACK')
-      inTx = false
-      return run ? { run, replayed } : null
-    }
-    if (args.cloudChild) {
-      run.agentDefinition = sealSpawnAgentDefinition(run, true, args.factoryExecution)
-      await client.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [run.id, JSON.stringify(run.agentDefinition)])
-    }
-    if (args.relation === 'fork' && args.mode !== 'summary') {
-      await copyForkTranscript(client, args.root, run.id, args.cutoff)
-    }
-    await client.query('COMMIT')
-    inTx = false
-    return { run, replayed }
-  } catch (error) {
-    // boundary-fallback: preserve primary spawn error if PostgreSQL connection already closed before ROLLBACK
-    if (inTx) await client.query('ROLLBACK').catch(() => {})
-    throw error
-  } finally {
-    client.release()
-  }
+async function copyForkTranscript(client: PoolClient, runIds: string[], childRunId: string, cutoff: string | null) {
+  const tx = drizzle(client)
+  const selected = sql`"runId"=ANY(${sql.param(runIds)}::uuid[])
+    AND (${cutoff}::timestamptz IS NULL OR "createdAt"<=${cutoff}::timestamptz)`
+  await tx.execute(sql`WITH picked AS (
+      SELECT "userId",text,origin,"mailboxWakeDepth","deliveredAt","createdAt" FROM ${runMessages}
+      WHERE ${selected} AND length(trim(text))>0 ORDER BY "createdAt" DESC LIMIT ${SPAWN_MESSAGE_COPY_LIMIT}
+    )
+    INSERT INTO ${runMessages}(id,"runId","userId",text,origin,"mailboxWakeDepth","deliveredAt","createdAt")
+    SELECT gen_random_uuid(),${childRunId},"userId",text,origin,"mailboxWakeDepth","deliveredAt","createdAt"
+    FROM picked ORDER BY "createdAt"`)
+  await tx.execute(sql`WITH picked AS (
+      SELECT seq,chunk,"createdAt" FROM ${runChunks} WHERE ${selected}
+      ORDER BY "createdAt" DESC,seq DESC LIMIT ${SPAWN_CHUNK_COPY_LIMIT}
+    )
+    INSERT INTO ${runChunks}(id,"runId",seq,chunk,"createdAt")
+    SELECT gen_random_uuid(),${childRunId},-ROW_NUMBER() OVER (ORDER BY "createdAt" DESC,seq DESC),chunk,"createdAt"
+    FROM picked ORDER BY "createdAt",seq`)
 }
 
 /** Spawn a child thread off a run (`fork` or `side`). */
 export async function spawnThread(user: ApiUser, runId: string, input: {
   relation: Exclude<ThreadRelation, 'subagent'>, mode?: 'full' | 'summary', fromMessageId?: string | null, idempotencyKey?: string | null, question?: string | null, outcome?: FactoryOutcome,
 }): Promise<Run | null> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const root = await readThreadRootRunId(pool, user.id, source.id)
-  if (!root) return null
   const relation = input.relation
   const normalizedKey = input.idempotencyKey?.trim() || null
   const dispatchKey = normalizedKey ? `thread_spawn:${relation}:${normalizedKey}` : null
   const trimmedQuestion = input.question?.trim() || null
-  const sourceReadOnly = Boolean(source.agentDefinition?.readOnly)
-  const hasRepository = await hasSourceRepository(source.deviceRepoId, user.id)
-  const factoryExecution = relation === 'side'
-    ? buildFactoryExecutionEnvelope({ entrypoint: 'side_thread', requestedOutcome: input.outcome, hasQuestion: Boolean(trimmedQuestion), readOnly: sourceReadOnly, hasRepository })
-    : buildFactoryExecutionEnvelope({ entrypoint: 'fork', requestedOutcome: input.outcome, parentOutcome: readAgentDefinitionFactoryOutcome(source.agentDefinition), readOnly: sourceReadOnly, hasRepository })
-  const dispatchFingerprint = dispatchKey
-    ? buildSpawnDispatchFingerprint({ root, sourceRunId: source.id, relation, mode: input.mode, fromMessageId: input.fromMessageId, outcome: factoryExecution.outcome, trimmedQuestion })
-    : null
-  let cutoff: string | null = null
-  if (input.fromMessageId) {
-    const { rows: [message] } = await pool.query(`${CHAIN_SQL} SELECT id,"createdAt"::text AS at FROM run_messages WHERE id=$2 AND "runId" IN (SELECT id FROM chain)`, [root, input.fromMessageId])
-    if (!message) return null
-    cutoff = message.at
-  }
-  const prompt = await buildSpawnPrompt(source, relation, input, limit => transcriptExcerpt(root, limit, cutoff))
-  const cloudChild = Boolean(await cloudThreadBinding(pool, user.id, source))
-  if (!cloudChild && (source.agentDefinition?.taskCompute || source.agentDefinition?.taskMachine) &&
-      source.agentDefinition?.executor !== 'eve_factory' && !isMovedE2BThread(source)) {
-    throw new ComputerError(409, 'Cloud thread authority unavailable')
-  }
-  const write = () => writeSpawnChild({
-    userId: user.id, source, root, prompt, relation, mode: input.mode, fromMessageId: input.fromMessageId,
-    cutoff, dispatchKey, dispatchFingerprint, cloudChild, factoryExecution,
-  })
-  const result = cloudChild
-    ? await (await import('./project-resources/store')).withProjectResourceLease(user.id, String(source.workspaceId), write)
-    : await write()
-  if (!result) return null
-  return wakeSpawnedChild(user.id, result.run, result.replayed, cloudChild)
+  const result = await withThreadSource(user, runId, async (client, locked) => {
+    const { root, runIds } = locked
+    const source = await spawnSource(client, user.id, locked.source.id, locked.latest)
+    if (!source) return null
+    const readOnly = Boolean(source.agentDefinition?.readOnly)
+    const hasRepository = source.remoteUrl !== null
+    const factoryExecution = relation === 'side'
+      ? buildFactoryExecutionEnvelope({ entrypoint: 'side_thread', requestedOutcome: input.outcome, hasQuestion: Boolean(trimmedQuestion), readOnly, hasRepository })
+      : buildFactoryExecutionEnvelope({ entrypoint: 'fork', requestedOutcome: input.outcome, parentOutcome: readAgentDefinitionFactoryOutcome(source.agentDefinition), readOnly, hasRepository })
+    const dispatchFingerprint = dispatchKey
+      ? buildSpawnDispatchFingerprint({ root, sourceRunId: source.id, relation, mode: input.mode, fromMessageId: input.fromMessageId, outcome: factoryExecution.outcome, trimmedQuestion })
+      : null
+    let cutoff: string | null = null
+    if (input.fromMessageId) {
+      const { rows: [message] } = await drizzle(client).execute<{ at: string }>(sql`SELECT "createdAt"::text AS at
+        FROM ${runMessages} WHERE id=${input.fromMessageId} AND "runId"=ANY(${sql.param(runIds)}::uuid[])`)
+      if (!message) return null
+      cutoff = message.at
+    }
+    if (dispatchKey) {
+      const run = await replaySpawn(client, user.id, dispatchKey, dispatchFingerprint)
+      if (run) return { run, route: 'replay' as const }
+    }
+    const prompt = await buildSpawnPrompt(source, relation, input, limit => transcriptExcerpt(client, runIds, limit, cutoff))
+    const child = { root, prompt, relation, fromMessageId: input.fromMessageId, dispatchKey, dispatchFingerprint, factoryExecution }
+    const route = source.deviceKind === 'cloud' ? 'cloud' : 'local'
+    const run = route === 'cloud'
+      ? await queueCloudThreadChild(client, source, child)
+      : await insertLocalSpawnChild(client, source, child)
+    if (relation === 'fork' && input.mode !== 'summary') await copyForkTranscript(client, runIds, run.id, cutoff)
+    return { run, route } as const
+  }, { dispatchKey })
+  return result && wakeSpawnedChild(user.id, result.run, result.route)
 }
 
 /** The direct children of a thread (forks, side threads, subagents). */
 export async function listThreadChildren(user: ApiUser, runId: string): Promise<Run[] | null> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const root = await readThreadRootRunId(pool, user.id, source.id)
-  if (!root) return null
+  const thread = await threadSource(user, runId)
+  if (!thread?.source.workspaceId) return null
+  const { root } = thread
   const { rows } = await drizzle(pool).execute<Run>(sql`
     SELECT c.id, c."threadRelation", c.kind, latest.status, latest.outcome,
            coalesce(latest.title, c.title) AS title, c."sourceMessageId", c."createdAt", latest."finishedAt"
@@ -304,23 +201,9 @@ export async function listThreadChildren(user: ApiUser, runId: string): Promise<
       ORDER BY (r.id = c.id), r."createdAt" DESC, r.id DESC LIMIT 1
     ) latest
     WHERE c."parentRunId" = ${root} AND c."userId" = ${user.id} AND c."deletedAt" IS NULL
+      AND c."workspaceId"=${thread.source.workspaceId} AND ${threadParentVisible(user.id, thread.source.workspaceId, sql`c."issueId"`)}
     ORDER BY c."createdAt", c.id`)
   return rows
-}
-
-/** A read-only share link for the thread's transcript; revoking ends it. */
-export async function createThreadShare(user: ApiUser, runId: string): Promise<{ shareId: string; token: string } | null> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const root = await readThreadRootRunId(pool, user.id, source.id)
-  return root ? createThreadShareForRoot(user.id, root) : null
-}
-
-export async function revokeThreadShares(user: ApiUser, runId: string): Promise<number | null> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const root = await readThreadRootRunId(pool, user.id, source.id)
-  return root ? revokeThreadSharesForRoot(user.id, root) : null
 }
 
 /** Anyone holding a live token reads a small transcript projection — nothing to reply to. */
@@ -335,110 +218,28 @@ export async function sharedThread(token: string): Promise<Run | null> {
   return { ...run, messages }
 }
 
-/** PATCH: retarget the thread's task, tags, and/or folder (on the root the lists read). */
-export async function patchThread(user: ApiUser, runId: string, input: { taskId?: string | null, tags?: string[], folder?: string | null }): Promise<Run | null | 'forbidden'> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const root = await readThreadRootRunId(pool, user.id, source.id)
-  if (!root) return null
-  const db = drizzle(pool)
-  const liveRoot = sql`${agentRuns.id}=${root} AND ${agentRuns.userId}=${user.id}
-    AND ${agentRuns.workspaceId} IS NOT DISTINCT FROM ${source.workspaceId} AND ${agentRuns.deletedAt} IS NULL`
-  const [row] = await db.select({
-    issueId: agentRuns.issueId, threadRelation: agentRuns.threadRelation, kind: agentRuns.kind,
-  }).from(agentRuns).where(liveRoot)
-  if (!row) return null
-  if (input.taskId === undefined && input.tags === undefined && input.folder === undefined) return source
-  if (input.taskId !== undefined) {
-    if (row.threadRelation === 'subagent' || !isThreadRun({ kind: row.kind })) return null
-    const moved = await retargetThreadTaskChain({ root, taskId: input.taskId, userId: user.id, workspaceId: source.workspaceId, previousIssueId: row.issueId })
-    if (moved !== true) return moved
-  }
-  if (input.tags !== undefined || input.folder !== undefined)
-    await db.update(agentRuns).set({ tags: input.tags, folder: input.folder }).where(liveRoot)
-  await runListChanged(pool, root); await runChanged(pool, root)
-  if (input.taskId !== undefined && row.issueId && row.issueId !== input.taskId)
-    await issueThreadsChanged(pool, row.issueId)
-  const { rows: [run] } = await pool.query(`SELECT * FROM agent_runs WHERE id=$1`, [root])
-  return run ?? null
-}
-
-/** Soft-delete: gone from every list until restored or the recovery period ends. */
-export async function deleteThread(user: ApiUser, runId: string): Promise<boolean | null> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const client = await pool.connect()
-  let removed: { root: string; deleted: boolean } | undefined
-  try {
-    await client.query('BEGIN')
-    if (source.issueId) {
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['task-thread', user.id, source.issueId])])
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify(['dispatch-issue', user.id, source.issueId])])
-    }
-    const { rows: [current] } = await client.query<{ workspaceId: string | null; issueId: string | null }>(
-      'SELECT "workspaceId","issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "deletedAt" IS NULL', [source.id, user.id])
-    if (current?.workspaceId === source.workspaceId && current.issueId === source.issueId) {
-      const { rows: [row] } = await client.query<{ root: string; deleted: boolean }>(
-        `WITH RECURSIVE ${selectedChainSql()}, target AS (
-           SELECT s.root
-           FROM assigned s JOIN start ON start."workspaceId"=$3 AND start."issueId" IS NOT DISTINCT FROM $4::uuid
-           WHERE s.id=$1
-         ), tombstones AS (
-           UPDATE agent_runs SET "deletedAt"=now(),"deletedBy"=$2,"dispatchKey"=NULL,"dispatchFingerprint"=NULL
-           WHERE id IN (SELECT id FROM assigned) AND EXISTS (SELECT 1 FROM target)
-             AND "userId"=$2 AND "workspaceId"=$3 AND "issueId" IS NOT DISTINCT FROM $4::uuid AND "deletedAt" IS NULL
-           RETURNING id
-         ) SELECT root::text,EXISTS(SELECT 1 FROM tombstones) AS deleted FROM target`,
-        [source.id, user.id, source.workspaceId, source.issueId])
-      removed = row
-    }
-    await client.query('COMMIT')
-  } catch (error) {
-    await client.query('ROLLBACK')
-    throw error
-  } finally { client.release() }
-  if (!removed) return null
-  await runListChanged(pool, removed.root); await runChanged(pool, removed.root)
-  return removed.deleted
-}
-
-export async function restoreThread(user: ApiUser, runId: string): Promise<boolean | null> {
-  const source = await ownedRun(user, runId, { includeDeleted: true })
-  if (!source) return null
-  const chain = await readThreadRunIds(pool, user.id, source.id)
-  if (!chain) return null
-  const { rowCount } = await pool.query(
-    `UPDATE agent_runs SET "deletedAt"=NULL,"deletedBy"=NULL
-     WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "workspaceId"=$3
-       AND "deletedAt" > now()-make_interval(days => $4)`,
-    [chain.runIds, user.id, source.workspaceId, THREAD_RESTORE_DAYS])
-  await runListChanged(pool, chain.rootRunId); await runChanged(pool, chain.rootRunId)
-  return Boolean(rowCount)
-}
-
 /** Bind a Slack thread (slack_thread_bots row) to this thread so its replies route here. */
 export async function bindSlackThread(user: ApiUser, runId: string, input: { linkId: string, channelId: string, threadTs: string }): Promise<boolean | null> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const root = await readThreadRootRunId(pool, user.id, source.id)
-  if (!root || !isRunId(input.linkId) || !input.channelId || !input.threadTs) return null
-  return bindSlackThreadForRoot(user.id, root, input)
+  if (!isRunId(input.linkId) || !input.channelId || !input.threadTs) return null
+  return withThreadSource(user, runId, async (client, { root }) => {
+    const { rowCount } = await client.query(`UPDATE slack_thread_bots SET "boundRunId"=$4
+      WHERE "linkId"=$1 AND "channelId"=$2 AND "threadTs"=$3 AND "ownerId"=$5`,
+    [input.linkId, input.channelId, input.threadTs, root, user.id])
+    return Boolean(rowCount)
+  })
 }
 
-/** Thread → automation: a schedule that dispatches every run into this thread (eachRun: existing_thread). */
-export async function threadToAutomation(user: ApiUser, runId: string, definition: Record<string, unknown>, idempotencyKey?: string | null): Promise<Record<string, unknown> | null | 'forbidden'> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const root = await readThreadRootRunId(pool, user.id, source.id)
-  if (!root) return null
-  return createThreadAutomationForRoot(user.id, root, source, definition, idempotencyKey)
-}
-
-/** Move the thread between the cloud and one of the owner's devices. */
-export async function moveThread(user: ApiUser, runId: string, target: { deviceId: string | 'cloud' }): Promise<boolean | null> {
-  const source = await ownedRun(user, runId)
-  if (!source) return null
-  const root = await readThreadRootRunId(pool, user.id, source.id)
-  if (!root) return null
-  return moveThreadRoot(user.id, source, root, target, isRunId)
+/** The request key belongs to this root. A replay must never replace a later source choice. */
+export function threadToAutomation(user: ApiUser, runId: string, definition: Record<string, unknown>, idempotencyKey?: string | null) {
+  return withThreadSource(user, runId, async (client, { root, source, workspaceId }) => {
+    const key = idempotencyKey?.trim()
+    const requestId = key ? factoryEventId('thread-automation', `${user.id}:${root}:${key}`) : randomUUID()
+    const result = await schedules().command({ ownerId: user.id, workspaceId, botId: source.botId, direct: true },
+      { action: 'create', requestId, definition }, client)
+    if (!('schedule' in result) || !result.schedule) return 'forbidden' as const
+    if (!('replayed' in result && result.replayed)) {
+      await client.query('UPDATE user_schedules SET source_run_id=$1 WHERE id=$2 AND source_run_id IS NULL', [root, result.schedule.id])
+    }
+    return result
+  })
 }

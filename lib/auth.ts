@@ -29,9 +29,6 @@ import { assertTwoFactorManagement, completeTwoFactorVerification, twoFactorSess
 import { assertTwoFactorCanBeDisabled } from '@/lib/governance/organization-security'
 import { DEFAULT_LOCAL_DEV_ORIGIN, getNodeEnv, isDevelopmentEnv, readEnv, runtimeEnv } from '@/lib/env'
 
-/** The iOS app's URL scheme: OAuth returns here, and its requests carry it as their origin. */
-export { MOBILE_APP_ORIGIN } from '@/lib/auth-config'
-
 export const { github: githubEnabled, google: googleEnabled } = authSignInMethods(runtimeEnv())
 export const authBaseURL = appOrigin
 const appleOptions = authAppleOptions(runtimeEnv())

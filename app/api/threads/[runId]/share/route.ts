@@ -1,14 +1,13 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { createThreadShare, revokeThreadShares } from '@/lib/thread-lifecycle'
+import { createThreadShare, revokeThreadShares } from '@/lib/thread-lifecycle-owner'
 
 export const maxDuration = 60
 const spec = {
   auth: 'session',
   origin: 'same-origin-or-desktop',
   workspace: 'pat-scoped',
-  write: true,
 } as const
 
 export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(spec, async ({ request, params, user }) => {
@@ -17,7 +16,7 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(spec
     if (request.headers.get('origin') !== new URL(request.url).origin) return respond({ error: 'Invalid origin' }, 403)
     const share = await createThreadShare(user, z.uuid().parse(params.runId))
     if (!share) return respond({ error: 'threadNotFound' }, 404)
-    return respond({ shareId: share.shareId, url: `/threads/shared/${share.token}` }, 201)
+    return respond(share, 201)
   } catch (error) {
     if (error instanceof z.ZodError) return respond({ error: 'Invalid request' }, 400)
     return respond({ error: 'Thread share unavailable' }, 503)

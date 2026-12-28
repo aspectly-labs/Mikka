@@ -77,7 +77,6 @@
     "lib/thread-goal-clear.ts": 1,
     "lib/thread-goal-pause.ts": 1,
     "lib/thread-lifecycle-owner.ts": 1,
-    "lib/thread-lifecycle.ts": 1,
     "lib/thread-reply-versions.ts": 1,
     "lib/usage/read.ts": 1,
     "lib/workspace-admin/general.ts": 1,

@@ -1,5 +1,7 @@
 'use server'
 
+import { z } from 'zod'
+import type { ThreadDeletion } from '@/lib/thread-lifecycle-owner'
 import type { ConversationTarget, DirectoryInput } from '@/lib/conversation-directory-input'
 import type { ConversationOrganizationChange } from '@/lib/conversation-organization'
 import { ActionFailureError } from '@/lib/action-error'
@@ -8,7 +10,7 @@ import { withDatabaseOperation } from '@/lib/db/egress-sample'
 import { readListPositions, type ListPosition } from '@/lib/list-poll'
 import { cacheReadAction } from '@/lib/cache-read-action'
 import {
-  chainRunIds, conversationActor, organizeTarget, readTaskRunsImpl, readThreadsImpl, threadListsChanged,
+  conversationActor, organizeTarget, readTaskRunsImpl, readThreadsImpl,
   type TaskRun, type Thread,
 } from './_internal/task-runs-reads'
 
@@ -173,53 +175,77 @@ export async function readSubagentRuns(runId: string): Promise<ActionResult<impo
   return runs ?? { error: 'runNotFound' }
 }
 
-/**
- * Deletes a thread (#2936, ⋯ 删除): it leaves every list at once and can be restored for 30 days
- * (lib/thread-lifecycle.ts). A thread that is still working is not deleted. Only its owner, in its Workspace.
- */
-export async function removeThread(runId: string): Promise<ActionResult<import('@/lib/thread-lifecycle-owner').ThreadDeletion, 'runNotFound' | 'threadWorking'>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const { pool } = await import('@/lib/db')
-  const result = await (await import('@/lib/thread-lifecycle-owner')).deleteThread(pool, { ownerId, workspaceId, runId })
-  if (result === 'working') return { error: 'threadWorking' }
-  if (!result) return { error: 'runNotFound' }
-  await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
-  return result
+async function threadLifecycle() {
+  const { reader } = await conversationActor()
+  return { reader, lifecycle: await import('@/lib/thread-lifecycle-owner') }
 }
 
-/** Restores a thread deleted less than 30 days ago (#2936). Only its owner, in its Workspace. */
-export async function undoRemoveThread(runId: string): Promise<ActionResult<import('@/lib/thread-lifecycle-owner').ThreadDeletion, 'runNotFound'>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const { pool } = await import('@/lib/db')
-  const result = await (await import('@/lib/thread-lifecycle-owner')).restoreThread(pool, { ownerId, workspaceId, runId })
-  if (!result) return { error: 'runNotFound' }
-  await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
-  return result
+export async function removeThread(runId: string): Promise<ActionResult<ThreadDeletion, 'runNotFound' | 'threadWorking'>> {
+  const { reader, lifecycle } = await threadLifecycle()
+  const result = await lifecycle.removeThread(reader, runId)
+  return result === 'working' ? { error: 'threadWorking' } : result ?? { error: 'runNotFound' }
 }
 
-/** A thread's tags (#2936, ⋯ 标签); with `tags`, replaces them (lib/thread-lifecycle.ts normalizeThreadTags). Owner only. */
+export async function undoRemoveThread(runId: string): Promise<ActionResult<ThreadDeletion, 'runNotFound'>> {
+  const { reader, lifecycle } = await threadLifecycle()
+  return await lifecycle.undoRemoveThread(reader, runId) ?? { error: 'runNotFound' }
+}
+
+export async function restoreThread(runId: string): Promise<ActionResult<{ restored: true }, 'runNotFound' | 'restoreExpired'>> {
+  const { reader, lifecycle } = await threadLifecycle()
+  const restored = await lifecycle.restoreThread(reader, runId)
+  return restored === null ? { error: 'runNotFound' } : restored ? { restored: true } : { error: 'restoreExpired' }
+}
+
+export async function shareThread(runId: string): Promise<ActionResult<{ shareId: string; url: string }, 'runNotFound'>> {
+  const { reader, lifecycle } = await threadLifecycle()
+  return await lifecycle.createThreadShare(reader, runId) ?? { error: 'runNotFound' }
+}
+
+export async function revokeThreadShare(runId: string): Promise<ActionResult<{ revoked: number }, 'runNotFound'>> {
+  const { reader, lifecycle } = await threadLifecycle()
+  const revoked = await lifecycle.revokeThreadShares(reader, runId)
+  return revoked === null ? { error: 'runNotFound' } : { revoked }
+}
+
+export async function updateThread(runId: string, input: { taskId?: string | null; tags?: string[]; folder?: string | null }): Promise<ActionResult<{ updated: true }, 'runNotFound' | 'taskNotFound' | 'validationGeneric'>> {
+  const { reader, lifecycle } = await threadLifecycle()
+  const taskId = input?.taskId
+  const folder = input?.folder === undefined ? undefined : lifecycle.normalizeThreadFolder(input.folder)
+  if (!z.guid().safeParse(runId).success || (taskId != null && !z.guid().safeParse(taskId).success)
+    || (input?.tags !== undefined && !Array.isArray(input.tags)) || (input?.folder !== undefined && folder === undefined)
+    || (taskId === undefined && input?.tags === undefined && folder === undefined)) return { error: 'validationGeneric' }
+  // Updating several fields filters tags individually. The dedicated tag editor normalizes the set.
+  const tags = input.tags?.filter(tag => typeof tag === 'string').map(tag => tag.trim()).filter(tag => tag && tag.length <= 60).slice(0, 20)
+  const result = await lifecycle.patchThread(reader, runId, { taskId, tags, folder })
+  return result === 'forbidden' ? { error: 'taskNotFound' } : result ? { updated: true } : { error: 'runNotFound' }
+}
+
 export async function threadTags(runId: string, tags?: string[]): Promise<ActionResult<{ threadId: string; tags: string[] }, 'runNotFound' | 'validationGeneric'>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const lifecycle = await import('@/lib/thread-lifecycle-owner')
+  const { reader, lifecycle } = await threadLifecycle()
   const normalized = tags === undefined ? undefined : lifecycle.normalizeThreadTags(tags)
   if (normalized === null) return { error: 'validationGeneric' }
-  const { pool } = await import('@/lib/db')
-  const result = await lifecycle.threadTags(pool, { ownerId, workspaceId, runId }, normalized)
-  if (!result) return { error: 'runNotFound' }
-  if (normalized) await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
-  return result
+  const row = await lifecycle.threadMetadata(reader, runId, { tags: normalized })
+  return row?.thread_id ? { threadId: row.thread_id, tags: row.tags ?? [] } : { error: 'runNotFound' }
 }
 
-/**
- * What ⋯ 做成自动化 opens the automation editor with (#2936): every run sent to this thread. The editor saves it through
- * createAutomation, which checks the thread again. Owner only; a thread with no task cannot run again.
- */
+export async function threadFolder(runId: string, folder?: string | null): Promise<ActionResult<{ threadId: string; folder: string | null }, 'runNotFound' | 'validationGeneric'>> {
+  const { reader, lifecycle } = await threadLifecycle()
+  const normalized = folder === undefined ? undefined : lifecycle.normalizeThreadFolder(folder)
+  if (folder !== undefined && normalized === undefined) return { error: 'validationGeneric' }
+  const row = await lifecycle.threadMetadata(reader, runId, { folder: normalized })
+  return row?.thread_id ? { threadId: row.thread_id, folder: row.folder } : { error: 'runNotFound' }
+}
+
+export async function listThreadFolders(): Promise<{ folders: string[] }> {
+  const { reader, lifecycle } = await threadLifecycle()
+  return { folders: await lifecycle.listWorkspaceThreadFolders(reader) }
+}
+
 export async function threadAutomationSeed(runId: string): Promise<ActionResult<{ singleThreadId: string; title: string; prompt: string }, 'runNotFound' | 'threadCannotContinue'>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const { pool } = await import('@/lib/db')
-  const seed = await (await import('@/lib/thread-lifecycle-owner')).threadAutomationSeed(pool, { ownerId, workspaceId, runId })
-  if (seed === 'noTask') return { error: 'threadCannotContinue' }
-  return seed ?? { error: 'runNotFound' }
+  const { reader, lifecycle } = await threadLifecycle()
+  const seed = await lifecycle.threadAutomationSeed(reader, runId)
+  return seed === 'noTask' ? { error: 'threadCannotContinue' } : seed ?? { error: 'runNotFound' }
 }
 
 type ForkError = 'runNotFound' | 'messageRequired' | 'validationGeneric' | 'threadCannotContinue' | 'threadReplaced' | 'threadModelUnavailable' | 'agentRepoMissing' | 'runInvalid'
@@ -248,27 +274,6 @@ export async function setConversationOrganization(target: ConversationTarget, ch
     throw new ActionFailureError('validationGeneric')
   }
   return organizeTarget(target, actor, change)
-}
-
-/** Read or update a thread's folder (#3333 `/folder`). Owner only. */
-export async function threadFolder(runId: string, folder?: string | null): Promise<ActionResult<{ threadId: string; folder: string | null }, 'runNotFound' | 'validationGeneric'>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const lifecycle = await import('@/lib/thread-lifecycle-owner')
-  const normalized = folder === undefined ? undefined : lifecycle.normalizeThreadFolder(folder)
-  if (folder !== undefined && normalized === undefined) return { error: 'validationGeneric' }
-  const { pool } = await import('@/lib/db')
-  const result = await lifecycle.threadFolder(pool, { ownerId, workspaceId, runId }, normalized)
-  if (!result) return { error: 'runNotFound' }
-  if (folder !== undefined) await threadListsChanged(await chainRunIds(ownerId, workspaceId, runId))
-  return result
-}
-
-/** Distinct thread folders for the owner in the active workspace (#3333 `/folder`). */
-export async function listThreadFolders(): Promise<{ folders: string[] }> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const { pool } = await import('@/lib/db')
-  const { listWorkspaceThreadFolders } = await import('@/lib/thread-lifecycle-owner')
-  return { folders: await listWorkspaceThreadFolders(pool, ownerId, workspaceId) }
 }
 
 export async function deleteAllThreads(input: { workspaceId: string; confirm: true }) {

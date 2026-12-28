@@ -15,7 +15,6 @@ mock.module(new URL('./runtime.ts', import.meta.url).href, { namedExports: {
   cloudRequest: async (user: string, scope: string, path: string) => { reads++; assert.deepEqual([user, scope, path], ['local-person', 'models', '/v1/models/billing']); return Response.json({ url }) },
 } })
 mock.module(new URL('../server-admin.ts', import.meta.url).href, { namedExports: { readServerSession: async () => signedIn ? { user: { id: 'local-person' }, session: { id: 'fixture-local-session' } } : null } })
-mock.module(new URL('../request-log.ts', import.meta.url).href, { namedExports: { withRequestLog: (_name: string, handler: unknown) => handler } })
 const { cloudModelBillingUrl } = await import('./model-billing')
 const { GET } = await import('../../app/api/cloud/models/billing/route')
 const request = (redirect = false) => new Request(`https://self.example/mikka/api/cloud/models/billing${redirect ? '?redirect=1' : ''}`)

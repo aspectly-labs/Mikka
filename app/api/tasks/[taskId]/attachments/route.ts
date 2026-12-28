@@ -100,7 +100,6 @@ const writeSpec = {
   auth: 'session',
   origin: 'native-mobile-allowed',
   workspace: 'pat-scoped',
-  write: true,
   freshSession: true,
   disableRefresh: true,
   onAuthFailure: () => failure('authRequired', 401),

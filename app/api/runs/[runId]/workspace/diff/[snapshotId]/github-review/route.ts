@@ -33,7 +33,6 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string; snapsh
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
   },
   reviewPost,
 )

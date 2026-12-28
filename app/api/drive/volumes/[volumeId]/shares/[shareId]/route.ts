@@ -16,7 +16,7 @@ export const PATCH = defineRoute<'session', 'none', { volumeId: string; shareId:
     route: '/api/drive/volumes/[volumeId]/shares/[shareId]',
     auth: 'session',
     origin: 'native-mobile-allowed',
-    workspace: 'none', write: true, freshSession: true,
+    workspace: 'none', freshSession: true,
   },
   async ({ request, params, session }) => driveResponse(request, 'link', params, session),
 )
@@ -26,7 +26,7 @@ export const DELETE = defineRoute<'session', 'none', { volumeId: string; shareId
     route: '/api/drive/volumes/[volumeId]/shares/[shareId]',
     auth: 'session',
     origin: 'native-mobile-allowed',
-    workspace: 'none', write: true, freshSession: true,
+    workspace: 'none', freshSession: true,
   },
   async ({ request, params, session }) => driveResponse(request, 'link', params, session),
 )

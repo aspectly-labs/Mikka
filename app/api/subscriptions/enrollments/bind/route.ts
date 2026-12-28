@@ -1,4 +1,4 @@
-import { auth } from '@/lib/api-auth'
+import { getApiSession } from '@/lib/api-auth'
 import { pool } from '@/lib/db'
 import { defineRoute } from '@/lib/primitives/define-route'
 import { authorizeSubscriptionWorkspace } from '@/lib/subscription-runtime'
@@ -19,7 +19,7 @@ export const GET = defineRoute(
 const handleBind = enrollmentBindHTTP({
   operator: async request => byosEnrollmentEnabled() ? enrollmentOperator(request, readEnv('MIKKA_BYOS_ENROLLMENT_OPERATOR_TOKEN')) : null,
   session: async request => {
-    const session = await auth.api.getSession({ headers: request.headers })
+    const session = await getApiSession({ headers: request.headers })
     return session ? { userId: session.user.id, tokenWorkspaceId: session.tokenWorkspaceId } : null
   },
   handoff: async (request, ownerId, body) => {

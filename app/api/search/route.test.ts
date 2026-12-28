@@ -7,14 +7,14 @@ const session = { user: { id: 'reader' }, session: { id: 'initial' } }
 const getSession = mock.fn(async () => session)
 mock.module('@/lib/api-auth', {
   namedExports: {
-    auth: { api: { getSession } },
-    apiWorkspaceAllowed: (_session: unknown, id: string) => id === workspace,
+    getApiSession: getSession,
   },
 })
 
 class SearchAccessError extends Error {}
 const readSearchPage = mock.fn(async (user: string, input: SearchInput) => {
   assert.equal(user, session.user.id)
+  if (input.q === 'rescope') getSession.mock.mockImplementationOnce(async () => ({ ...session, tokenWorkspaceId: workspace }))
   if (input.q === 'changed') getSession.mock.mockImplementationOnce(async () => ({ ...session, session: { id: 'replacement' } }))
   return { revalidate() {
     if (input.q === 'revoked') throw new SearchAccessError()
@@ -32,6 +32,7 @@ test('invalid selectors and foreign workspaces are rejected before reading any p
     assert.equal((await search(query)).status, 400)
   }
   assert.equal((await search('source=agents')).status, 422)
+  getSession.mock.mockImplementationOnce(async () => ({ ...session, tokenWorkspaceId: workspace }))
   assert.equal((await search('source=groups&workspaceId=22222222-2222-4222-8222-222222222222')).status, 403)
   assert.equal(readSearchPage.mock.callCount(), before)
 })
@@ -50,5 +51,6 @@ test('lost access and session replacement withhold results without retry', async
   const before = readSearchPage.mock.callCount()
   assert.equal((await search('source=groups&workspaceId=' + workspace + '&q=revoked')).status, 403)
   assert.equal((await search('source=history&q=changed')).status, 401)
-  assert.equal(readSearchPage.mock.callCount(), before + 2)
+  assert.equal((await search('source=history&q=rescope')).status, 401)
+  assert.equal(readSearchPage.mock.callCount(), before + 3)
 })

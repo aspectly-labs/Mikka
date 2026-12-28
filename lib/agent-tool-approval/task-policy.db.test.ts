@@ -3,10 +3,6 @@ import { seedProjectTasks } from '../../tests/support/workspace-admin-db'
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import { readFile } from 'node:fs/promises'
-import { runInNewContext } from 'node:vm'
-import { transpileModule, ModuleKind } from 'typescript'
-import { z } from 'zod'
 import test, { after } from 'node:test'
 import { assertE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 import { Pool } from 'pg'
@@ -21,7 +17,6 @@ import { defaultRunPolicy, type RunPolicy } from '@mikka/protocol/agent-policy'
 import { freezeWorkerDefinition } from '../agent-kit/worker'
 import { intersectRunPolicy } from '../run-assignment-policy'
 import { continuedRunPolicyCeiling } from '../computer/run-model'
-import { humanSessionHeaders } from '../desktop-rpc/handler'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { runPolicyStopSQL, type RunPolicyStopScope } from '../run-policy-stop'
 
@@ -106,57 +101,20 @@ test('task workspace policy applies to Coordinator and tenant-bound Bot runs', {
   // Execute the real route, human-session header boundary and store against PG.
   // Only session identity is synthetic; this is not login/OAuth acceptance.
   const ownerSessionToken = 'A'.repeat(32), foreignSessionToken = 'B'.repeat(32)
-  const settingsAuth = { api: { getSession: async ({ headers, query }: { headers: Headers; query?: { disableCookieCache?: boolean } }) => {
+  const { auth } = await import('../auth')
+  t.mock.method(auth.api, 'getSession', async ({ headers, query }: { headers: Headers; query?: { disableCookieCache?: boolean } }) => {
     assert.equal(query?.disableCookieCache, true, 'settings must revalidate the human session')
     const authorization = headers.get('authorization')
     if (authorization) {
       assert.equal(headers.has('cookie'), false, 'browser cookies must never rescue a bearer')
       const id = authorization === `Bearer ${ownerSessionToken}` ? owner : authorization === `Bearer ${foreignSessionToken}` ? 'other-owner' : null
-      return id ? { user: { id } } : null
+      return id ? { user: { id }, session: { id: 'test-session' } } : null
     }
     const cookie = headers.get('cookie')
-    return cookie === 'owner=1' ? { user: { id: owner } } : cookie === 'other=1' ? { user: { id: 'other-owner' } } : null
-  } } }
-  const settingsModules: Record<string, unknown> = { 'zod': { z }, '@/lib/db': { pool },
-    '@/lib/api-auth': { auth: settingsAuth },
-    // The VM harness cannot link defineRoute's production dependency graph. Bind
-    // the route's actual declaration here; the primitive's own unit tests cover
-    // the shared implementation, while the policy assertions below still execute
-    // the real route body and PostgreSQL store.
-    '@/lib/primitives/define-route': { defineRoute: (spec: unknown, handler: (context: { request: Request; user: { id: string } }) => Promise<Response>) => {
-      const { onOriginFailure, onAuthFailure, ...declared } = spec as Record<string, unknown> & {
-        onOriginFailure?: () => Response
-        onAuthFailure?: (reason: string) => Response
-      }
-      assert.deepEqual(declared, {
-        auth: 'human-session-only',
-        origin: 'same-origin-or-desktop',
-        workspace: 'none',
-        freshSession: true,
-        write: true,
-      })
-      assert.equal(typeof onOriginFailure, 'function')
-      assert.equal(typeof onAuthFailure, 'function')
-      const refuseAuth = (reason: string) => onAuthFailure!(reason)
-      return async (request: Request) => {
-        const originHeader = request.headers.get('origin')
-        if (originHeader !== null && originHeader !== new URL(request.url).origin) return onOriginFailure!()
-        if (/^Bearer mkp_[A-Za-z0-9_-]{43}$/i.test(request.headers.get('authorization') ?? '')) return refuseAuth('patNotAllowed')
-        const headers = humanSessionHeaders(request)
-        if (!headers) return refuseAuth('unauthenticated')
-        const session = await settingsAuth.api.getSession({ headers, query: { disableCookieCache: true } })
-        if (!session?.user) return refuseAuth('unauthenticated')
-        return handler({ request, user: session.user })
-      }
-    } },
-    '@/lib/desktop-rpc/handler': { humanSessionHeaders },
-    '@/lib/agent-tool-approval/policy-store': { readCliRunPolicy },
-  }
-  const settingsExports: Record<string, unknown> = {}
-  const settingsSource = await readFile(new URL('../../app/api/agent-cli-policy/route.ts', import.meta.url), 'utf8')
-  runInNewContext(transpileModule(settingsSource, {compilerOptions:{module:ModuleKind.CommonJS}}).outputText,
-    {exports:settingsExports,require:(name:string)=>{if(!Object.hasOwn(settingsModules,name))throw Error(`Unexpected settings import ${name}`);return settingsModules[name]},Response,URL})
-  const settingsRoute = settingsExports.POST as (request:Request)=>Promise<Response>
+    const id = cookie === 'owner=1' ? owner : cookie === 'other=1' ? 'other-owner' : null
+    return id ? { user: { id }, session: { id: 'test-session' } } : null
+  })
+  const { POST: settingsRoute } = await import('../../app/api/agent-cli-policy/route')
   server = createServer(async (request, response) => {
     try {
       const chunks: Buffer[] = []

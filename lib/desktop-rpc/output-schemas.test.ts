@@ -29,6 +29,14 @@ test('thread commands reject execution aliases and require a stop precondition',
   assert.equal(schema('agents.stopThread').safeParse({ stoppedRunIds: [run, capture] }).success, false)
 })
 
+test('thread lifecycle receipts reject extra data, wrong outcomes and invalid share links', () => {
+  assert.equal(schema('task-runs.restoreThread').safeParse({ restored: true, deletedAt: null }).success, false)
+  assert.equal(schema('task-runs.updateThread').safeParse({ updated: false }).success, false)
+  assert.equal(schema('task-runs.shareThread').safeParse({ shareId: run, url: '/threads/shared/invalid' }).success, false)
+  assert.equal(schema('task-runs.revokeThreadShare').safeParse({ revoked: -1 }).success, false)
+  assert.equal(schema('task-runs.restoreThread').safeParse({ error: 'runNotFound', userId: owner }).success, false)
+})
+
 test('startThread binds a workspace and replay key and returns only a durable Thread receipt', () => {
   const args = desktopActionSchemas['agents.startThread']
   const input = { expectedOwnerId: owner, expectedWorkspaceId: workspace, message: 'Investigate', requestId: capture }
