@@ -80,7 +80,6 @@ export function createWebService({ provider = createFirecrawlProvider(), authori
     scrape: (url: string, ctx: SearchContext, options: { signal?: AbortSignal } = {}) => execute('scrape', url, ctx, options) as Promise<ScrapeResponse>,
   }
 }
-export function createSearchService(options: Parameters<typeof createWebService>[0] = {}) { return createWebService(options).search }
 const web = createWebService({ scrapeProvider: { name: 'eve', fetch: fetchPublicPage } })
 export const webSearch = web.search
 export const webScrape = web.scrape
