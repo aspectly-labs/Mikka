@@ -26,7 +26,7 @@ On the phone, [GitHub Mobile](https://github.blog/changelog/2026-02-03-github-mo
 
 ## Layout
 
-The frames are a structure sketch, not a visual spec. They are on Figma `zPe5LKycb2XuT1ivCLRw07`, page `1110:2` 「代码工作区 草图 2026-11-08」, in light and dark. Build with the hosted UI's real components (R-90), not by copying the sketch's spacing.
+The frames are a structure sketch, not a visual spec. They were in the retired Figma file, page `1110:2` 「代码工作区 草图 2026-11-08」, in light and dark. Build with the hosted UI's real components (R-90), not by copying the sketch's spacing.
 
 | Frame | What it fixes | Light | Dark |
 |---|---|---|---|
