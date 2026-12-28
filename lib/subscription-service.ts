@@ -1,4 +1,4 @@
-import { subscriptionModelId, type HostedSubscriptionSnapshot } from './hosted-model-selection'
+import { subscriptionModelId, throwIfModelCancelled, type HostedSubscriptionSnapshot } from './hosted-model-selection'
 import { wrapLanguageModel } from 'ai'
 import { APP_BUILD } from './app-build'
 import { createSubscriptionChatModel, createSubscriptionSearchModel } from './model-gateway/litellm-client'
@@ -78,15 +78,15 @@ export class SubscriptionService {
   }
 
   async check(use: SubscriptionUse, signal?: AbortSignal, modelOverride?: string | null, includeCatalog = false, expected?: ModelBinding) {
-    signal?.throwIfAborted()
+    throwIfModelCancelled(signal)
     const selected = expected ?? (await this.currentBinding(use)).binding
     if (use.execution === 'model' && modelOverride !== undefined && modelOverride !== selected.modelId)
       throw new SubscriptionRefusal('binding_mismatch', { detail: 'chat_model_mismatch' })
     await this.workspace(use.ownerId, use.workspaceId, use.consumerId)
-    signal?.throwIfAborted()
+    throwIfModelCancelled(signal)
     const readiness = (await this.capabilities.ready(selected.route, use.ownerId)) ? 'ready' : 'unavailable'
     const { binding: { modelId: boundModel, ...binding }, connection: row } = await this.currentBinding(use, selected, includeCatalog)
-    signal?.throwIfAborted()
+    throwIfModelCancelled(signal)
     const modelId = modelOverride ?? boundModel
     const quotaModel = modelOverride === null ? undefined : modelId
     const revision = Number(row.epoch)
@@ -102,7 +102,7 @@ export class SubscriptionService {
       await this.repository.saveQuota(row, quota)
       // Recheck the execution workspace policy and the credential epoch after the probe.
       current = (await this.currentBinding(use, selected, includeCatalog)).connection
-      signal?.throwIfAborted()
+      throwIfModelCancelled(signal)
     }
     const authorized = authorizeSubscriptionUse(use, {
       binding, modelId: quotaModel,
@@ -128,7 +128,7 @@ export class SubscriptionService {
       this.admitModel({ workspaceId: use.workspaceId, ownerId: use.ownerId, runId: use.runId }, modelId, binding.route, callSignal, false)
     const check = (callSignal = signal, includeCatalog = false) => this.check(use, callSignal, undefined, includeCatalog, binding)
     await admit()
-    signal?.throwIfAborted()
+    throwIfModelCancelled(signal)
     if (frozen) await this.currentBinding(use, frozen)
     const { connection } = await check()
     const model = createSubscriptionChatModel(modelId, async init => {

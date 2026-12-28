@@ -3,6 +3,10 @@ import { z } from 'zod'
 /** Subscription IDs must be accepted by the CPA worker's modelIDPattern. */
 export const subscriptionModelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
 
+export function throwIfModelCancelled(signal?: AbortSignal) {
+  if (signal?.aborted) throw new DOMException('Model resolution cancelled', 'AbortError')
+}
+
 /** Pure non-secret model descriptors shared with durable serialization.
  * Provider resolution and credential access stay in subscription-model-snapshot. */
 export const hostedSubscriptionSnapshotSchema = z.strictObject({
