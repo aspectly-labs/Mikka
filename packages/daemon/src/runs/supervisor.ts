@@ -991,9 +991,6 @@ export class RunSupervisor {
       try { removeRunCredentials(this.deps.adapterStateDir, runId) }
       catch (err) { this.deps.log.warn({ run_id: runId, err }, "run credential cleanup failed") }
     }
-    this.deps.outbox.compact(runId).catch((err: unknown) => {
-      this.deps.log.error({ run_id: runId, err }, "outbox compaction failed")
-    })
   }
 
   /**

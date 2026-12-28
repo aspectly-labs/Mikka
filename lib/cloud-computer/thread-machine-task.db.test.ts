@@ -4,7 +4,7 @@ import { templateModelsFixture } from '../../tests/support/template-models'
 import { admitWorkThread } from '../threads/store'
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import { bindFixtureWorkspaceDatabase } from '../../tests/helpers/workspace-database'
-import { REGISTRATION_COMPLETE, REGISTRATION_WAITING } from '../computer/registration-command';
+import { REGISTRATION_COMPLETE, REGISTRATION_LEGACY, REGISTRATION_WAITING } from '../computer/registration-command';
 // One task, one cloud sandbox (Alex, 2026-11-01). A task's next run resumes the
 // sandbox its last run left paused; no other task, bot or repository can take
 // it; a finished run of an open task parks its sandbox (paused, tokens
@@ -59,6 +59,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     appPool = db.pool;
     const { ensureThreadMachine, parkThreadMachine, retainThreadMachineForHandoff, threadMachineAction, threadMachineProvider, RetainedTaskMachineUnavailable } = await import("./thread-machines");
 
+    const { reconcileThreadMachine } = await import('./thread-lifecycle');
     const owner = "owner", workspaceId = randomUUID(), botId = randomUUID(), otherBot = randomUUID(), botDevice = randomUUID(), agentId = randomUUID(), repoId = randomUUID(), otherRepo = randomUUID();
     await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt") VALUES ($1,'Fixture','thr-task@example.invalid',true,now(),now())`, [owner]);
     await seedFixtureWorkspace(pool, owner, 'team', workspaceId);
@@ -655,6 +656,15 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.deepEqual(fixture.steps, ['stage', 'switch', 'registered', 'verify', 'rpc']);
     }));
 
+    const waitForBlockedWriter = async (pid: number) => {
+      for (let attempt = 0; attempt < 80; attempt++) {
+        const blocked = await pool.query('SELECT 1 FROM pg_stat_activity WHERE $1::int=ANY(pg_blocking_pids(pid))', [pid]);
+        if (blocked.rowCount) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.fail('expected a writer to reach the held PostgreSQL lock');
+    };
+
     await t.test('spec preclaim runtime refresh waits behind idempotent blocked question settlement without owning the run lock', () => withRefreshWorker(async () => {
       const f = await unclaimedPlanQuestion(), fixture = refreshFake(f, 'paused'), before = await unclaimedHistory(f);
       const [{ createFactoryQuestions }, { createFactoryStore }, { factoryTestLifecycle }] = await Promise.all([
@@ -676,13 +686,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         await settlement.query('SELECT id FROM factory_questions WHERE id=$1 FOR UPDATE', [f.q]);
         refresh = ensureThreadMachine(pool, actor, f.next, fixture.provider, undefined, true)
           .then(result => ({ result }), error => ({ error }));
-        let waiting = false;
-        for (let attempt = 0; attempt < 80 && !waiting; attempt++) {
-          waiting = (await pool.query(`SELECT EXISTS(SELECT 1 FROM pg_stat_activity
-            WHERE $1::int=ANY(pg_blocking_pids(pid))) AS waiting`, [pid])).rows[0].waiting;
-          if (!waiting) await new Promise(resolve => setTimeout(resolve, 25));
-        }
-        assert.equal(waiting, true, 'maintenance must wait for the current settlement transaction');
+        await waitForBlockedWriter(pid);
         assert.deepEqual(fixture.calls, []);
         // A blocked question is already closed, so settle is intentionally
         // idempotent and does not acquire the run lock itself. Probe that lock
@@ -708,12 +712,15 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.deepEqual(fixture.steps, ['stage', 'switch', 'registered', 'verify', 'rpc']);
     }));
 
-    for (const invalid of ['receipt', 'epoch', 'origin-session', 'answer', 'started', 'native-binding', 'chunks', 'lease', 'writable', 'non-plan', 'paused-credential', 'revoked-credential', 'credential-epoch', 'latest'] as const) {
+    for (const invalid of ['receipt', 'epoch', 'origin-session', 'child-session', 'stage', 'device', 'answer', 'started', 'native-binding', 'chunks', 'lease', 'writable', 'non-plan', 'paused-credential', 'revoked-credential', 'credential-epoch', 'latest'] as const) {
       await t.test(`spec preclaim runtime refresh rejects ${invalid} before provider I/O`, () => withRefreshWorker(async () => {
         const f = await unclaimedPlanQuestion(), fixture = refreshFake(f, 'paused');
         if (invalid === 'receipt') await pool.query('DELETE FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [f.taskId, f.eventId]);
         if (invalid === 'epoch') await pool.query('UPDATE factory_tasks SET "sourceEventId"=$2 WHERE id=$1', [f.taskId, randomUUID()]);
         if (invalid === 'origin-session') await pool.query(`UPDATE agent_runs SET "sessionId"='different-native-session' WHERE id=$1`, [f.prior.runId]);
+        if (invalid === 'child-session') await pool.query('UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [f.next, 'different-session']);
+        if (invalid === 'stage') await pool.query("UPDATE factory_tasks SET stage='execute' WHERE id=$1", [f.taskId]);
+        if (invalid === 'device') await pool.query('UPDATE devices SET enabled=false WHERE id=$1', [f.prior.device]);
         if (invalid === 'answer') await pool.query(`UPDATE factory_questions SET "answerFingerprint"='tampered' WHERE id=$1`, [f.q]);
         if (invalid === 'started') await pool.query('UPDATE agent_runs SET "startedAt"=now() WHERE id=$1', [f.next]);
         if (invalid === 'native-binding') await pool.query('INSERT INTO byos_native_runs("runId","bindingId") VALUES($1,$2)', [f.next, f.bindingId]);
@@ -733,7 +740,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       }));
     }
 
-    for (const drift of ['epoch', 'revision', 'receipt', 'attempt', 'claim', 'lease', 'credential'] as const) {
+    for (const drift of ['epoch', 'revision', 'question', 'receipt', 'attempt', 'claim', 'lease', 'credential'] as const) {
       await t.test(`spec preclaim runtime refresh fences ${drift} drift after staging before any switch or bootstrap`, () => withRefreshWorker(async () => {
         const f = await unclaimedPlanQuestion(), fixture = refreshFake(f, 'paused'), connect = fixture.provider.connect;
         const newerLease = randomUUID(); let changed: Awaited<ReturnType<typeof unclaimedHistory>> | undefined;
@@ -744,6 +751,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
             if (String(commandArgs[0]).includes('MIKKA_OFFICIAL_WORKER_STAGE')) {
               if (drift === 'epoch') await pool.query('UPDATE factory_tasks SET "sourceEventId"=$2 WHERE id=$1', [f.taskId, randomUUID()]);
               if (drift === 'revision') await pool.query('UPDATE factory_tasks SET revision=revision+1 WHERE id=$1', [f.taskId]);
+              if (drift === 'question') await pool.query('UPDATE factory_questions SET revision=revision+1 WHERE id=$1', [f.q]);
               if (drift === 'receipt') await pool.query(`UPDATE factory_events SET result=result || '{"tampered":true}'::jsonb WHERE "taskId"=$1 AND "eventId"=$2`, [f.taskId, f.eventId]);
               if (drift === 'attempt') await pool.query('UPDATE factory_tasks SET "attemptId"=$2 WHERE id=$1', [f.taskId, f.originAttemptId]);
               if (drift === 'claim') await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now(),"sessionId"=$2,"leaseExpiresAt"=now()+interval '1 minute' WHERE id=$1`, [f.next, f.continuation.originSessionId]);
@@ -777,7 +785,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       assert.deepEqual(fixture.steps, []); assert.deepEqual(await unclaimedHistory(f), changed);
     }));
 
-    for (const revoked of ['answer', 'credential', 'device'] as const) {
+    for (const revoked of ['answer', 'credential', 'device', 'epoch'] as const) {
       await t.test(`spec preclaim runtime refresh rolls back after switched ${revoked} revocation without publishing credentials`, () => withRefreshWorker(async () => {
         const f = await unclaimedPlanQuestion(), fixture = refreshFake(f, 'paused'), connect = fixture.provider.connect;
         let changed: Awaited<ReturnType<typeof unclaimedHistory>> | undefined;
@@ -786,6 +794,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
           sandbox.files.read = (async (...readArgs: Parameters<typeof sandbox.files.read>) => {
             const result = await read(...readArgs);
             if (fixture.steps.includes('switch') && !changed) {
+              if (revoked === 'epoch') await pool.query('UPDATE factory_tasks SET "sourceEventId"=$2 WHERE id=$1', [f.taskId, randomUUID()]);
               if (revoked === 'answer') await pool.query('UPDATE factory_questions SET revision=revision+1 WHERE id=$1', [f.q]);
               if (revoked === 'credential') await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [f.connectionId]);
               if (revoked === 'device') await pool.query('UPDATE devices SET enabled=false WHERE id=$1', [f.prior.device]);
@@ -817,7 +826,6 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         assert.deepEqual(pending.agentDefinition, f.definition);
         if (stage === 'execute') {
           const { createFactoryClaim } = await import('../factory/claim');
-          const { withPoolTransaction } = await import('../db/pool-transaction');
           const { createFactoryStore } = await import('../factory/store');
           const { factoryTestLifecycle } = await import('../../tests/helpers/factory-test-authority');
           const authorize = async (userId: string, issueId: string) => userId === owner && issueId === f.issueId;
@@ -1117,6 +1125,30 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         assert.deepEqual(fixture.calls, ['state', `connect:${f.prior.sandboxId}`], 'the root no longer owns a VM to refresh');
       }));
     }
+    for (const phase of ['provider_state', 'read_worker', 'stage_release']) {
+      await t.test(`refresh failure at ${phase} releases its lease without changing the answer`, t => withRefreshWorker(async () => {
+        const f = await failedQuestionMachine(), fixture = refreshFake(f, 'paused'), before = await questionHistory(f);
+        const fail = async () => { throw Object.assign(new Error('private provider output'), { code: 'ETIMEDOUT' }); };
+        if (phase === 'provider_state') fixture.provider.state = fail;
+        else {
+          const connect = fixture.provider.connect;
+          fixture.provider.connect = async (...args) => {
+            const vm = await connect(...args);
+            if (phase === 'read_worker') t.mock.method(vm.files, 'read', fail);
+            else t.mock.method(vm.commands, 'run', fail);
+            return vm;
+          };
+        }
+        const log = t.mock.method(console, 'warn', () => {});
+        await assert.rejects(ensureThreadMachine(pool, actor, f.next, fixture.provider, undefined, true));
+        assert.deepEqual(log.mock.calls.map(call => JSON.parse(call.arguments[0])), [{
+          event: 'thread_runtime_refresh_failed', runId: f.next, phase, errorClass: 'Error', errorCode: 'ETIMEDOUT',
+        }]);
+        assert.deepEqual(await questionHistory(f), before);
+        const saved = await pool.query('SELECT "sandboxId","workerLeaseId" FROM thread_machines WHERE "runId"=$1', [f.next]);
+        assert.deepEqual(saved.rows, [{ sandboxId: f.prior.sandboxId, workerLeaseId: null }]);
+      }));
+    }
     await t.test('failed question refresh refuses stale custody, changed sessions and busy work before provider I/O', async () => {
       for (const fault of ['latest', 'attempt', 'origin-session', 'failed-session', 'sandbox', 'lease', 'active']) {
         const f = await failedQuestionMachine(), fixture = exactFake();
@@ -1180,7 +1212,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     }));
     await t.test('refresh registration failure keeps its log on the VM without rewriting the original failed run', () => withRefreshWorker(async () => {
       const f = await failedQuestionMachine('running', true), fixture = refreshFake(f, 'running');
-      const before = await questionHistory(f), realNow = Date.now;
+      const before = await questionHistory(f);
       assert.equal(before.runs.find(row => row.id === f.next).error, null);
       const tail = 'fixture worker could not authenticate its replacement credential';
       const connect = fixture.provider.connect;
@@ -1193,12 +1225,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
             throw new Error('cloud_registration_timeout');
           }
           if (command.startsWith('tail -n 200 ')) return { stdout: tail, stderr: '', exitCode: 0 };
-          const result = await execute(command, options);
-          if (command.includes('node dist/cloud/cloud-worker.js')) {
-            let reads = 0;
-            Date.now = () => realNow() + (++reads > 1 ? 31_000 : 0);
-          }
-          return result;
+          return execute(command, options);
         }) as typeof sandbox.commands.run;
         return sandbox;
       };
@@ -1206,7 +1233,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       const warning = mock.method(console, 'warn', (line: string) => { warnings.push(line); });
       try {
         await assert.rejects(ensureThreadMachine(pool, actor, f.next, fixture.provider, undefined, true), /Thread worker did not register/);
-      } finally { Date.now = realNow; warning.mock.restore(); }
+      } finally { warning.mock.restore(); }
       assert.deepEqual(warnings.map(line => JSON.parse(line)), [{ event: 'thread_runtime_refresh_failed', runId: f.next,
         phase: 'worker_register', errorClass: 'Error', errorCode: 'unknown' }]);
       assert.deepEqual(fixture.steps, ['stage', 'switch', 'rollback']);
@@ -1253,12 +1280,11 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
 
     await t.test('a preloaded worker authenticating on bootstrap publication is ready before explicit start', async () => {
       const savedWorker = { url: process.env.MIKKA_CLOUD_WORKER_URL, sha: process.env.MIKKA_CLOUD_WORKER_SHA };
-      const realNow = Date.now;
       process.env.MIKKA_CLOUD_WORKER_URL = 'https://worker.example.invalid/mikka';
       process.env.MIKKA_CLOUD_WORKER_SHA = 'a'.repeat(40);
       try {
         const runId = await run(await task()), fixture = fake();
-        let bootstrap: { deviceId: string; credential: string } | undefined, authenticated = 0, uploads = 0, starts = 0;
+        let bootstrap: { deviceId: string; credential: string } | undefined, authenticated = 0, uploads = 0;
         fixture.provider.create = async (_source, op) => ({
           sandboxId: `sandbox-${op}`,
           files: {
@@ -1282,6 +1308,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
           commands: { run: async (command: string, options: { user?: string; background?: boolean }) => {
             if (command.includes('mv /home/user/.mikka/bootstrap.next /home/user/.mikka/bootstrap.json')) {
               assert.ok(bootstrap);
+              assert.ok(!JSON.stringify([command, options]).includes(bootstrap.credential), 'the credential stays in the upload');
               assert.equal(uploads, 1, 'the optional locator shares the existing upload RPC');
               assert.equal(options.user, 'root');
               assert.notEqual(options.background, true, 'publication failures must complete before any fallback');
@@ -1295,21 +1322,12 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
               await pool.query('SELECT pg_sleep(0.02)');
               return { stdout: REGISTRATION_COMPLETE + '\n', stderr: '', exitCode: 0 };
             }
-            if (command.includes('node dist/cloud/cloud-worker.js')) {
-              starts++;
-              // The preloader already authenticated. Production throttles the token
-              // timestamp, so explicit startup must not manufacture another use.
-              let reads = 0;
-              Date.now = () => realNow() + (++reads > 1 ? 31_000 : 0);
-            }
-            return { stdout: '', stderr: '', exitCode: 0 };
+            assert.fail('the registered preloader needs no second remote start command');
           } },
         }) as never;
         assert.deepEqual(await ensureThreadMachine(pool, actor, runId, fixture.provider), { runId, state: 'running' });
         assert.equal(authenticated, 1);
-        assert.equal(starts, 0, 'the registered preloader needs no second remote start command');
       } finally {
-        Date.now = realNow;
         if (savedWorker.url === undefined) delete process.env.MIKKA_CLOUD_WORKER_URL; else process.env.MIKKA_CLOUD_WORKER_URL = savedWorker.url;
         if (savedWorker.sha === undefined) delete process.env.MIKKA_CLOUD_WORKER_SHA; else process.env.MIKKA_CLOUD_WORKER_SHA = savedWorker.sha;
       }
@@ -1334,7 +1352,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
           assert.equal(used.rowCount, 1, 'the credential transaction is committed before provider publication');
           await pool.query('UPDATE devices SET "lastSeenAt"=clock_timestamp(),"sessionOpenedAt"=clock_timestamp(),"sessionClosedAt"=NULL WHERE id=$1', [bootstrap.deviceId]);
           if (mode === 'revoked_before_finish') await pool.query('UPDATE device_tokens SET "revokedAt"=clock_timestamp() WHERE "boundDeviceId"=$1', [bootstrap.deviceId]);
-          return { stdout: REGISTRATION_COMPLETE + '\n', stderr: '', exitCode: 0 };
+          return { stdout: (mode === 'legacy' ? REGISTRATION_LEGACY : REGISTRATION_COMPLETE) + '\n', stderr: '', exitCode: 0 };
         };
         fixture.provider.create = async (_source, op) => ({
           sandboxId: 'sandbox-' + op,
@@ -1551,6 +1569,24 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       });
     }
 
+    await t.test('the locked run must still own its repository before acquiring a startup lease', async () => {
+      const f = await parked(await task(), { status: 'queued' }), { provider, calls } = fake();
+      const snapshot = async () => (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [f.runId])).rows[0];
+      const before = await snapshot();
+      let refusal: Promise<void> | undefined;
+      try {
+        await withPoolTransaction(pool, async tx => {
+          // Preflight sees the previous assignment. The startup transaction must recheck after this commit.
+          const { rows: [writer] } = await tx.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1 RETURNING pg_backend_pid() AS pid', [f.runId, f.device]);
+          refusal = assert.rejects(ensureThreadMachine(pool, actor, f.runId, provider), { code: 'projectRepositoryDenied' });
+          await waitForBlockedWriter(writer.pid);
+        });
+      } finally { await refusal; }
+      assert.deepEqual(calls, []);
+      assert.deepEqual(await snapshot(), before, 'no timer, lease or machine state changed');
+      assert.equal((await pool.query('SELECT id FROM device_tokens WHERE "boundDeviceId"=$1', [f.device])).rowCount, 0);
+    });
+
     await t.test('a run without a Task cannot acquire Project execution authority or touch a retained task machine', async () => {
       const before = await parked(await task()), next = await run(null);
       const { calls, sources, provider } = fake();
@@ -1628,15 +1664,24 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,'Thread computer','cloud',true)`, [device, owner]);
       await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","runningSince") VALUES ($1,$2,$3,$4,$5,'sandbox-live','snapshot-fixture',$6,'running',$7,now())`, [runId, workspaceId, owner, botId, issueId, randomUUID(), device]);
       await pool.query(`INSERT INTO device_tokens (id,"userId",name,"tokenHash","boundDeviceId","expiresAt") VALUES ($1,$2,'Thread worker',$3,$4,now()+interval '1 day')`, [randomUUID(), owner, randomUUID(), device]);
-      await assert.rejects(parkThreadMachine(pool, actor, runId, async () => { throw new Error("503 pause refused"); }, async () => null));
+      await assert.rejects(parkThreadMachine(pool, actor, runId, async () => { throw new Error("503 pause refused"); }));
       assert.equal((await machine(runId)).state, "running", "a refused pause leaves the row as it was");
       const failed = (await pool.query('SELECT lifecycle,"lifecycleAt" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
       assert.equal(failed.lifecycle.phase, 'pause_failed');
       assert.ok(failed.lifecycleAt, 'the durable recovery timer must retain responsibility after provider refusal');
       assert.equal(failed.lifecycle.failures, 1);
       const paused: string[] = [];
-      await parkThreadMachine(pool, actor, runId, async (id) => { paused.push(id); }, async () => "worker: run finished");
-      assert.equal((await pool.query('SELECT "logTail" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0].logTail, "worker: run finished", "the worker's last output is kept before the pause");
+      const { saveWorkerTail } = await import('./thread-worker-logs');
+      const mask = (text: string) => text.replaceAll('private-token', '[secret:TOKEN]');
+      const readError = async () => (await pool.query('SELECT error FROM agent_runs WHERE id=$1', [runId])).rows[0].error;
+      await saveWorkerTail(db.pool, runId, null, mask, 'ignored');
+      assert.equal(await readError(), null);
+      await saveWorkerTail(db.pool, runId, 'first private-token', mask, 'registration');
+      await saveWorkerTail(db.pool, runId, 'worker: private-token', mask, 'later failure');
+      assert.equal(await readError(), 'registration\nfirst [secret:TOKEN]', 'later output cannot overwrite an earlier failure');
+      await parkThreadMachine(pool, actor, runId, async id => { paused.push(id); });
+      assert.equal((await pool.query('SELECT "logTail" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0].logTail,
+        'worker: [secret:TOKEN]', 'pause keeps the previously masked log without reconnecting the worker');
       assert.deepEqual(paused, ["sandbox-live"]);
       assert.deepEqual(await machine(runId), { state: "paused", sandboxId: "sandbox-live", deviceId: device, issueId });
       assert.ok((await pool.query('SELECT "revokedAt" FROM device_tokens WHERE "boundDeviceId"=$1', [device])).rows[0].revokedAt);
@@ -1651,7 +1696,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       await pool.query(`INSERT INTO thread_machines ("runId","workspaceId","ownerId","botId","issueId","sandboxId","snapshotId","operationId",state,"deviceId","runningSince") VALUES ($1,$2,$3,$4,$5,'sandbox-existing','snapshot-fixture',$6,'running',$7,now())`, [runId, workspaceId, owner, botId, issueId, randomUUID(), device]);
       const paused: string[] = [];
       await withPoolTransaction(db.pool, async existing => {
-        await parkThreadMachine(pool, actor, runId, async id => { paused.push(id); }, async () => null, existing);
+        await parkThreadMachine(pool, actor, runId, async id => { paused.push(id); }, existing);
         assert.equal((await machine(runId)).state, 'running');
       });
       assert.deepEqual(paused, ['sandbox-existing']);
@@ -1681,7 +1726,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         },
       });
       await assert.rejects(
-        parkThreadMachine(flakyPool, actor, runId, async () => { throw new Error('503 primary pause refusal'); }, async () => null),
+        parkThreadMachine(flakyPool, actor, runId, async () => { throw new Error('503 primary pause refusal'); }),
         /503 primary pause refusal/,
       );
       assert.equal(sawRecordFailureQuery, true);
@@ -1692,9 +1737,23 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       await pool.query(`UPDATE agent_runs SET status='running',"leaseExpiresAt"=now()+interval '2 minutes' WHERE id=$1`, [before.runId]);
       await pool.query(`UPDATE thread_machines SET state='running',"runningSince"=now() WHERE "runId"=$1`, [before.runId]);
       let calls = 0;
-      await assert.rejects(parkThreadMachine(pool, actor, before.runId, async () => { calls++; }, async () => null));
+      await assert.rejects(parkThreadMachine(pool, actor, before.runId, async () => { calls++; }));
       assert.equal(calls, 0);
       assert.equal((await machine(before.runId)).state, 'running');
+    });
+
+    await t.test('the lifecycle parks a safe quota wait without stopping the run', async () => {
+      const { runId, sandboxId } = await parked(await task(), { status: 'paused' });
+      await pool.query(`UPDATE agent_runs SET "pauseReason"='quota_exhausted', report='{"safePoint":{"session":"exited"}}' WHERE id=$1`, [runId]);
+      const pauses: string[] = [];
+      await reconcileThreadMachine(pool, actor, runId, {
+        provider: { info: async () => ({ state: 'running', endAt: Date.now() + 60_000 }) },
+        park: (p, a, id, fence) => parkThreadMachine(p, a, id, async vm => { pauses.push(vm); }, undefined, fence),
+      });
+      assert.deepEqual(pauses, [sandboxId]);
+      const saved = await pool.query(`SELECT m.state, m.lifecycle->>'reason' reason, r.status, r."stopRequestedAt"
+        FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" WHERE r.id=$1`, [runId]);
+      assert.deepEqual(saved.rows, [{ state: 'paused', reason: 'quota_wait', status: 'paused', stopRequestedAt: null }]);
     });
 
     const { resolveTaskReviewAuthority } = await import('../coding-workspace/review-authority');
@@ -1716,34 +1775,67 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       const session: ApiSession = { user: { id: owner, name: 'Fixture', email: 'thr-task@example.invalid', image: null }, session: { id: credentialId } };
       // Admission, credential checks and the grant use the real SQL path and
       // locks. Only the provider close/pause boundaries below are controlled.
-      const current = await resolveTaskReviewAuthority(pool, pool, session, issueId, {}, async (authority, client) => ({ authority,
+      const open = () => resolveTaskReviewAuthority(pool, pool, session, issueId, {}, async (authority, client) => ({ authority,
         lease: await beginReviewSession(authority, { kind }, client) }));
+      const current = await open();
       assert.equal(current.authority.nativeExitedProof, true);
       assert.equal(current.authority.sandboxId, before.sandboxId);
-      return { issueId, before, deviceTokenId, kind, ...current };
+      return { issueId, before, deviceTokenId, kind, open, ...current };
     };
 
     await t.test('actual parking honors an authorized human review lease until its absolute deadline', async () => {
       for (const kind of ['terminal', 'preview'] as const) {
-        const f = await reviewFixture(kind), pauses: string[] = [], tails: string[] = [];
+        const f = await reviewFixture(kind), pauses: string[] = [];
         const before = (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [f.before.runId])).rows[0];
-        const park = () => parkThreadMachine(pool, actor, f.before.runId,
-          async id => { pauses.push(id); }, async id => { tails.push(id); return null; });
+        const park = () => parkThreadMachine(pool, actor, f.before.runId, async id => { pauses.push(id); });
         assert.deepEqual(await park(), { reviewHeldUntil: Date.parse(f.lease.expiresAt) });
         assert.deepEqual(await park(), { reviewHeldUntil: Date.parse(f.lease.expiresAt) }, 'repeated lifecycle work never slides the deadline');
-        assert.deepEqual(pauses, []); assert.deepEqual(tails, []);
+        assert.deepEqual(pauses, []);
         assert.deepEqual((await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [f.before.runId])).rows[0], before);
         assert.equal((await pool.query('SELECT "revokedAt" FROM device_tokens WHERE id=$1', [f.deviceTokenId])).rows[0].revokedAt, null);
         assert.deepEqual(await readReviewSession(f.authority, { kind, id: f.lease.id }, pool), f.lease);
         await pool.query('UPDATE coding_review_sessions SET "createdAt"=now()-interval \'6 minutes\',"expiresAt"=now()-interval \'1 minute\' WHERE id=$1', [f.lease.id]);
         await park();
         assert.deepEqual(pauses, [f.before.sandboxId]);
-        assert.deepEqual(tails, [f.before.sandboxId]);
         assert.equal((await machine(f.before.runId)).state, 'paused');
         assert.ok((await pool.query('SELECT "revokedAt" FROM device_tokens WHERE id=$1', [f.deviceTokenId])).rows[0].revokedAt);
         // No data-plane ticket was issued by this database fixture.
         await closeReviewSession(f.authority, { kind, id: f.lease.id }, pool);
       }
+    });
+
+    await t.test('a late review blocks parking and the controller renews only the uncovered part of the lease', async () => {
+      const f = await reviewFixture('terminal'), { runId } = f.before;
+      await closeReviewSession(f.authority, { kind: f.kind, id: f.lease.id }, pool);
+      const observedAt = Date.now();
+      let lease = f.lease, pauses = 0;
+      const held = await reconcileThreadMachine(pool, actor, runId, { now: () => observedAt,
+        provider: { info: async () => {
+          lease = (await f.open()).lease;
+          return { state: 'running', endAt: Date.parse(lease.expiresAt) };
+        } },
+        park: (p, a, id, fence) => parkThreadMachine(p, a, id, async () => { pauses++; }, undefined, fence),
+      });
+      const deadline = Date.parse(lease.expiresAt), now = deadline - 60_000;
+      assert.notEqual(lease.id, f.lease.id);
+      assert.equal(held, observedAt + 1, 'the new review revokes the in-flight claim and schedules an immediate reread');
+      assert.equal(pauses, 0);
+      const requested: number[] = [];
+      for (const [phase, endAt] of [
+        ['review_resume_requested', deadline], ['review_resumed', deadline], ['review_resumed', now + 20_000],
+      ] as const) {
+        await pool.query(`UPDATE thread_machines SET "lifecycleAt"=NULL, lifecycle=jsonb_build_object('phase',$2::text) WHERE "runId"=$1`, [runId, phase]);
+        const due = await reconcileThreadMachine(pool, actor, runId, { now: () => now, provider: {
+          info: async () => ({ state: 'running', endAt }),
+          keepAlive: async (_id, _owner, ms) => { requested.push(ms); return now + ms; },
+        } });
+        if (endAt === deadline) assert.equal(due, deadline);
+        const saved = await pool.query(`SELECT m.state, m.lifecycle->>'phase' phase, r."leaseExpiresAt"
+          FROM thread_machines m JOIN agent_runs r ON m."runId"=r.id WHERE r.id=$1`, [runId]);
+        assert.deepEqual(saved.rows, [{ state: 'running', phase, leaseExpiresAt: null }]);
+      }
+      assert.deepEqual(requested, [67_000]);
+      await closeReviewSession(f.authority, { kind: f.kind, id: lease.id }, pool);
     });
 
     await t.test('actual adoption waits for the old review close ACK before reusing that task VM', async () => {
@@ -1789,7 +1881,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         // The existing lifecycle parks a finished review VM before handoff;
         // its filesystem is retained and the next Run adopts only that VM.
         const pauses: string[] = [];
-        await parkThreadMachine(pool, actor, f.before.runId, async id => { pauses.push(id); }, async () => null);
+        await parkThreadMachine(pool, actor, f.before.runId, async id => { pauses.push(id); });
         assert.deepEqual(pauses, state === 'running' ? [f.before.sandboxId] : []);
         assert.equal((await machine(f.before.runId)).state, 'paused');
         await assert.rejects(ensureThreadMachine(pool, actor, next, provider.provider));
@@ -1860,7 +1952,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       const oldEpoch = (await pool.query('SELECT epoch FROM thread_machines WHERE "runId"=$1', [before.runId])).rows[0].epoch;
       assert.equal(await retainThreadMachineForHandoff(pool, actor, before.runId, next), true);
       let pauses = 0;
-      await parkThreadMachine(pool, actor, before.runId, async () => { pauses++; }, async () => null, undefined, { epoch: oldEpoch, sandboxId: before.sandboxId });
+      await parkThreadMachine(pool, actor, before.runId, async () => { pauses++; }, undefined, { epoch: oldEpoch, sandboxId: before.sandboxId });
       assert.equal(pauses, 0, 'an observation before the admitted handoff cannot pause the new epoch');
       const provider = fake();
       await assert.rejects(ensureThreadMachine(pool, actor, next, provider.provider));
@@ -1895,10 +1987,10 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       const fence = { epoch, sandboxId: before.sandboxId, suspendAfterStop: true };
       let pauses = 0;
       const pause = async () => { pauses++; };
-      await assert.rejects(parkThreadMachine(pool, actor, before.runId, pause, async () => null, undefined, fence));
+      await assert.rejects(parkThreadMachine(pool, actor, before.runId, pause, undefined, fence));
       assert.equal(pauses, 0, 'a new stop allows the worker to upload its checkpoint first');
       await pool.query(`UPDATE agent_runs SET "stopRequestedAt"=now()-interval '31 seconds' WHERE id=$1`, [before.runId]);
-      await parkThreadMachine(pool, actor, before.runId, pause, async () => null, undefined, fence);
+      await parkThreadMachine(pool, actor, before.runId, pause, undefined, fence);
       assert.equal(pauses, 1);
       assert.equal((await machine(before.runId)).state, 'paused');
       assert.equal((await machine(before.runId)).sandboxId, before.sandboxId, 'forced suspension never destroys the sole filesystem');
@@ -1916,7 +2008,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     await t.test('a frozen unacknowledged stop blocks another run from adopting or replacing its VM', async () => {
       for (const repo of [repoId, otherRepo]) {
         const { issueId, before, fence } = await frozenStop();
-        await parkThreadMachine(pool, actor, before.runId, async () => {}, async () => null, undefined, fence);
+        await parkThreadMachine(pool, actor, before.runId, async () => {}, undefined, fence);
         const next = await run(issueId, { repo }), fixture = fake();
         await assert.rejects(ensureThreadMachine(pool, actor, next, fixture.provider), /busy|maintenance in progress|provisioning in progress/);
         assert.deepEqual(fixture.calls, [], 'a frozen native process still owns this task, even after its bootstrap lease was cleared');
@@ -1927,7 +2019,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
 
     await t.test('a host terminal status cannot unfreeze a stopped VM without native exit evidence', async () => {
       const { issueId, before, fence } = await frozenStop();
-      await parkThreadMachine(pool, actor, before.runId, async () => {}, async () => null, undefined, fence);
+      await parkThreadMachine(pool, actor, before.runId, async () => {}, undefined, fence);
       // Lease recovery can finish the DB row without hearing from its daemon.
       await pool.query(`UPDATE agent_runs SET status='stopped',"leaseExpiresAt"=NULL,"finishedAt"=now() WHERE id=$1`, [before.runId]);
       await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle||'{"phase":"paused","reason":"retained"}'::jsonb WHERE "runId"=$1`, [before.runId]);
@@ -1949,7 +2041,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         const { issueId, before } = await frozenStop();
         // The lease sweep can win before park, or the provider can already be paused.
         await pool.query(`UPDATE agent_runs SET status='stopped',"stopReason"='device_lost',"leaseExpiresAt"=NULL,"finishedAt"=now() WHERE id=$1`, [before.runId]);
-        if (needsPause) await parkThreadMachine(pool, actor, before.runId, async () => {}, async () => null);
+        if (needsPause) await parkThreadMachine(pool, actor, before.runId, async () => {});
         else await pool.query(`UPDATE thread_machines SET state='paused' WHERE "runId"=$1`, [before.runId]);
         const next = await run(issueId), fixture = fake();
         await assert.rejects(ensureThreadMachine(pool, actor, next, fixture.provider), /maintenance in progress/);
@@ -1983,7 +2075,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
 
     await t.test('runtime refresh cannot resume a frozen stop after host-only terminalization', async () => {
       const { before, fence } = await frozenStop();
-      await parkThreadMachine(pool, actor, before.runId, async () => {}, async () => null, undefined, fence);
+      await parkThreadMachine(pool, actor, before.runId, async () => {}, undefined, fence);
       await pool.query(`UPDATE agent_runs r SET status='stopped',"leaseExpiresAt"=NULL,"finishedAt"=now(),"deviceId"=m."deviceId","deviceRepoId"=m."repoId"
         FROM thread_machines m WHERE r.id=$1 AND m."runId"=r.id`, [before.runId]);
       const fixture = fake();
@@ -1998,7 +2090,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
         const committed = (await pool.query('SELECT lifecycle FROM thread_machines WHERE "runId"=$1', [before.runId])).rows[0].lifecycle;
         assert.equal(committed.requiresNativeExit, true);
         throw new Error('lost stop pause response');
-      }, async () => null, undefined, fence), /lost stop pause response/);
+      }, undefined, fence), /lost stop pause response/);
       let saved = (await pool.query('SELECT lifecycle FROM thread_machines WHERE "runId"=$1', [before.runId])).rows[0].lifecycle;
       assert.equal(saved.requiresNativeExit, true);
       assert.equal(saved.phase, 'pause_failed');
@@ -2027,35 +2119,72 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       }
     });
 
-    await t.test('an expired creation with a lost response recovers its exact provider identity and parks without waking it', async () => {
-      const { reconcileThreadMachine } = await import('./thread-lifecycle');
-      const issueId = await task(), before = await parked(issueId, { status: 'queued' });
-      const operationId = (await pool.query('SELECT "operationId" FROM thread_machines WHERE "runId"=$1', [before.runId])).rows[0].operationId;
-      await pool.query(`UPDATE thread_machines SET state='starting',"sandboxId"=NULL,"workerLeaseId"=$2,
-        "workerLeaseUntil"=now()-interval '1 second',"lastActiveAt"=now()-interval '3 minutes',
-        lifecycle='{"phase":"create_requested","owner":"run-recovery"}',"lifecycleAt"=now() WHERE "runId"=$1`, [before.runId, randomUUID()]);
-      let pauses = 0, lookups = 0;
-      const provider = {
-        findCreated: async (id: string, workspace: string, operation: string, user: string) => {
-          assert.deepEqual([id, workspace, operation, user], [before.runId, workspaceId, operationId, owner]);
-          lookups++;
-          return { sandboxId: before.sandboxId, state: 'running' as const, startedAt: Date.now()-180_000, endAt: Date.now()+720_000 };
-        },
-        info: async () => ({ state: 'running' as const, endAt: Date.now()+720_000 }),
-        keepAlive: async () => { assert.fail('an expired unclaimed allocation has no authority to renew'); },
-      };
-      const park: NonNullable<Parameters<typeof reconcileThreadMachine>[3]>['park'] = (p, a, id, fence) =>
-        parkThreadMachine(p, a, id, async vm => { assert.equal(vm, before.sandboxId); pauses++; }, async () => null, undefined, fence);
-      await reconcileThreadMachine(pool, actor, before.runId, { provider, park });
-      assert.equal(lookups, 1);
-      assert.equal(pauses, 1);
-      assert.equal((await machine(before.runId)).sandboxId, before.sandboxId);
-      assert.equal((await machine(before.runId)).state, 'paused');
-      assert.equal((await pool.query('SELECT "workerLeaseUntil" FROM thread_machines WHERE "runId"=$1', [before.runId])).rows[0].workerLeaseUntil, null);
+    await t.test('an unclaimed stop completes after the provider confirms cleanup', async t => {
+      const { runId, sandboxId } = await parked(await task(), { status: 'queued' });
+      await pool.query('UPDATE agent_runs SET "workspaceId"=$2,"stopRequestedAt"=now() WHERE id=$1', [runId, workspaceId]);
+      const killed: string[] = [];
+      t.mock.property(threadMachineProvider, 'prepareKill', async () => async (id: string) => { killed.push(id); });
+      const info = t.mock.fn(async () => ({ state: 'paused' as const, endAt: null }));
+      assert.equal(await reconcileThreadMachine(pool, actor, runId, { provider: { info } }), false);
+      assert.deepEqual(killed, [sandboxId]);
+      assert.equal(info.mock.callCount(), 0);
+      const result = await pool.query('SELECT state,"sandboxId","lifecycleAt" FROM thread_machines WHERE "runId"=$1', [runId]);
+      assert.deepEqual(result.rows, [{ state: 'ended', sandboxId: null, lifecycleAt: null }]);
     });
 
+    for (const outcome of ['running', 'paused', 'missing'] as const) {
+      await t.test(`an expired creation is discovered by its operation and reconciled as ${outcome}`, async () => {
+        const { runId, sandboxId } = await parked(await task(), { status: 'queued' });
+        const { operationId, workerLeaseId } = (await pool.query(`UPDATE thread_machines SET state='starting',"sandboxId"=NULL,"workerLeaseId"=$2,
+          "workerLeaseUntil"=now()-interval '1 second',"lastActiveAt"=now()-interval '3 minutes',
+          lifecycle='{"phase":"create_requested","owner":"run-recovery"}',"lifecycleAt"=now() WHERE "runId"=$1
+          RETURNING "operationId","workerLeaseId"`, [runId, randomUUID()])).rows[0];
+        let now = Date.now();
+        const pauses: string[] = [], lookups: string[][] = [];
+        const reconcile = () => reconcileThreadMachine(pool, actor, runId, { now: () => now,
+          provider: {
+            findCreated: async (...scope) => {
+              lookups.push(scope);
+              if (outcome === 'missing' || outcome === 'paused' && lookups.length === 1) return null;
+              const startedAt = now - 180_000;
+              return outcome === 'paused' ? { sandboxId, state: outcome, startedAt, endAt: null }
+                : { sandboxId, state: outcome, startedAt, endAt: now + 720_000 };
+            },
+            info: async () => assert.fail('discovery already observed this allocation'),
+          },
+          park: (p, a, id, fence) => parkThreadMachine(p, a, id, async vm => { pauses.push(vm); }, undefined, fence),
+        });
+        if (outcome !== 'running') {
+          assert.equal(await reconcile(), now + 30_000);
+          assert.equal((await machine(runId)).state, 'error');
+          now += 30_000;
+        }
+        const due = await reconcile();
+        if (outcome === 'missing') {
+          assert.equal(due, false);
+          assert.equal(await reconcile(), false);
+        }
+        assert.deepEqual(lookups, Array(outcome === 'running' ? 1 : 2).fill([runId, workspaceId, operationId, owner]));
+        assert.deepEqual(pauses, outcome === 'running' ? [sandboxId] : []);
+        const saved = (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
+        assert.equal(saved.operationId, operationId);
+        assert.equal(saved.lifecycle.reconcileId, undefined);
+        if (outcome === 'missing') {
+          assert.equal(saved.state, 'error');
+          assert.equal(saved.workerLeaseId, workerLeaseId);
+          assert.equal(saved.sandboxId, null);
+          assert.equal(saved.lifecycle.reason, 'creation_cleanup_unconfirmed');
+        } else {
+          assert.equal(saved.sandboxId, sandboxId);
+          assert.equal(saved.state, 'paused');
+          assert.equal(saved.workerLeaseId, null);
+          assert.equal(saved.workerLeaseUntil, null);
+          assert.equal(saved.lifecycle.computeSource, outcome === 'running' ? 'provider_started_at_estimate' : 'unconfirmed_creation_interval');
+        }
+      });
+    }
+
     await t.test('a cancelled creation with a lost response is found and killed before its provider reference is cleared', async () => {
-      const { reconcileThreadMachine } = await import('./thread-lifecycle');
       const issueId = await task(), before = await parked(issueId, { status: 'stopped' });
       await pool.query(`UPDATE thread_machines SET state='ended',"sandboxId"=NULL,"workerLeaseUntil"=now()-interval '1 second',
         lifecycle='{"phase":"retire_requested","owner":"run-recovery"}',"lifecycleAt"=now() WHERE "runId"=$1`, [before.runId]);
@@ -2078,51 +2207,164 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       } finally { kill.mock.restore(); }
     });
 
-    await t.test('a stale lost-create lookup cannot attach or operate on a newer epoch', async () => {
-      const { reconcileThreadMachine } = await import('./thread-lifecycle');
-      const issueId = await task(), before = await parked(issueId, { status: 'queued' });
-      await pool.query(`UPDATE thread_machines SET state='starting',"sandboxId"=NULL,"workerLeaseUntil"=now()-interval '1 second',
-        lifecycle='{"phase":"create_requested"}',"lifecycleAt"=now() WHERE "runId"=$1`, [before.runId]);
-      await reconcileThreadMachine(pool, actor, before.runId, { provider: {
-        findCreated: async () => {
-          await pool.query(`UPDATE thread_machines SET epoch=epoch+1,"sandboxId"='newer-owned-vm',state='running',
-            lifecycle=lifecycle-'reconcileId'-'reconcileUntil' WHERE "runId"=$1`, [before.runId]);
-          return { sandboxId: before.sandboxId, state: 'paused', startedAt: Date.now()-900_000, endAt: null };
-        },
-        info: async () => { assert.fail('the old lookup must yield before provider maintenance'); },
-        keepAlive: async () => { assert.fail('an old allocation cannot renew a newer owner'); },
-      }, park: async () => { assert.fail('an old allocation cannot park a newer owner'); }, end: async () => { assert.fail('an old allocation cannot retire a newer owner'); } });
-      assert.equal((await machine(before.runId)).sandboxId, 'newer-owned-vm');
-    });
+    for (const change of ['epoch', 'operation', 'claim', 'lease']) {
+      await t.test(`a discovered allocation cannot attach after a new ${change}`, async () => {
+        const { runId, sandboxId } = await parked(await task(), { status: 'queued' });
+        await pool.query(`UPDATE thread_machines SET state='starting',"sandboxId"=NULL,"workerLeaseUntil"=now()-interval '1 second',
+          lifecycle='{"phase":"create_requested"}',"lifecycleAt"=now() WHERE "runId"=$1`, [runId]);
+        const now = Date.now();
+        const result = await reconcileThreadMachine(pool, actor, runId, { now: () => now, provider: {
+          findCreated: async () => {
+            if (change === 'epoch') await pool.query('UPDATE thread_machines SET epoch=epoch+1 WHERE "runId"=$1', [runId]);
+            if (change === 'operation') await pool.query('UPDATE thread_machines SET "operationId"=$2 WHERE "runId"=$1', [runId, randomUUID()]);
+            if (change === 'claim') await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle-'reconcileId' WHERE "runId"=$1`, [runId]);
+            if (change === 'lease') await pool.query(`UPDATE thread_machines SET "workerLeaseUntil"=now()+interval '1 minute' WHERE "runId"=$1`, [runId]);
+            return { sandboxId, state: 'paused', startedAt: now - 900_000, endAt: null };
+          },
+          info: async () => assert.fail('stale discovery must yield before provider maintenance'),
+        } });
+        assert.equal(result, now + 1);
+        assert.equal((await machine(runId)).sandboxId, null);
+      });
+    }
 
     await t.test('the durable controller reconciles a refused/lost pause with real PG and revokes the retained device', async () => {
-      const { reconcileThreadMachine } = await import('./thread-lifecycle');
       const issueId = await task(), before = await parked(issueId);
       await pool.query(`UPDATE thread_machines SET state='running',"runningSince"=now() WHERE "runId"=$1`, [before.runId]);
       const token = randomUUID();
       await pool.query(`INSERT INTO device_tokens (id,"userId",name,"tokenHash","boundDeviceId","expiresAt") VALUES ($1,$2,'Lost pause',$3,$4,now()+interval '1 day')`, [token, owner, randomUUID(), before.device]);
-      let providerState: 'running' | 'paused' = 'running', first = true;
-      const provider = { info: async () => (providerState === 'running' ? { state: 'running' as const, endAt: Date.now() + 900_000 } : { state: 'paused' as const, endAt: null }), keepAlive: async () => { assert.fail('terminal work must not renew compute'); } };
+      let providerState: 'running' | 'paused' = 'running', pauses = 0, inspections = 0;
+      const provider = { info: async () => { inspections++; return providerState === 'running' ? { state: 'running' as const, endAt: Date.now() + 900_000 } : { state: 'paused' as const, endAt: null }; } };
       const park: NonNullable<Parameters<typeof reconcileThreadMachine>[3]>['park'] = (p, a, id, fence) => parkThreadMachine(p, a, id, async () => {
         providerState = 'paused';
-        if (first) { first = false; throw new Error('provider completed pause but the response was lost'); }
-      }, async () => null, undefined, fence);
+        pauses++;
+        throw new Error('provider completed pause but the response was lost');
+      }, undefined, fence);
       const retry = await reconcileThreadMachine(pool, actor, before.runId, { provider, park });
       assert.equal(typeof retry, 'number');
+      assert.equal(await reconcileThreadMachine(pool, actor, before.runId, { provider, park }), retry);
+      assert.equal(inspections, 1, 'early recovery must respect the committed backoff');
       assert.equal((await machine(before.runId)).state, 'running', 'unknown provider outcome is never reported as a successful pause');
       await pool.query('UPDATE thread_machines SET "lifecycleAt"=now() WHERE "runId"=$1', [before.runId]);
       await reconcileThreadMachine(pool, actor, before.runId, { provider, park });
       assert.equal((await machine(before.runId)).state, 'paused');
       assert.ok((await pool.query('SELECT "revokedAt" FROM device_tokens WHERE id=$1', [token])).rows[0].revokedAt);
       const saved = (await pool.query('SELECT lifecycle,"lifecycleAt" FROM thread_machines WHERE "runId"=$1', [before.runId])).rows[0];
+      assert.equal(pauses, 1, 'a provider-confirmed pause is never sent twice');
+      assert.equal(saved.lifecycle.observedStatus, 'succeeded');
       assert.equal(saved.lifecycle.owner, 'run-recovery');
       assert.equal(saved.lifecycle.phase, 'paused');
       assert.equal(saved.lifecycle.reconcileId, undefined);
       assert.ok(saved.lifecycleAt);
     });
 
+    await t.test('a lifecycle claim loses to a newer version even when its deadline is unchanged', async t => {
+      const { runId } = await parked(await task());
+      const now = Date.now(), info = t.mock.fn(async () => ({ state: 'paused' as const, endAt: null }));
+      let old: Promise<number | false> | undefined;
+      await withPoolTransaction(pool, async tx => {
+        const { pid } = (await tx.query('SELECT pg_backend_pid() AS pid FROM thread_machines WHERE "runId"=$1 FOR UPDATE', [runId])).rows[0];
+        old = reconcileThreadMachine(pool, actor, runId, { provider: { info }, now: () => now });
+        await waitForBlockedWriter(pid);
+        await tx.query(`UPDATE thread_machines SET lifecycle=lifecycle||'{"reconcileVersion":1}' WHERE "runId"=$1`, [runId]);
+      });
+      assert.equal(await old, now + 1);
+      assert.equal(info.mock.callCount(), 0);
+    });
+
+    await t.test('recovery shares the active claim, renews a lost resume and only logs committed transitions', async t => {
+      const { runId } = await parked(await task(), { status: 'running' });
+      await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()+interval '1 hour' WHERE id=$1`, [runId]);
+      const log = t.mock.method(console, 'info', () => {});
+      const phases = () => log.mock.calls.filter(call => call.arguments[0] === 'thread_machine_lifecycle').map(call => call.arguments[1].phase);
+      const first = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
+      let now = Date.now(), renewals = 0;
+      const reconcile = () => reconcileThreadMachine(pool, actor, runId, { now: () => now, provider: {
+        info: async () => {
+          first.resolve();
+          await release.promise;
+          return { state: 'running', endAt: now + 60_000 };
+        },
+        prepareKeepAlive: async () => ({
+          begin: async () => {}, cancel: async () => {},
+          apply: async client => {
+            if (++renewals === 1) {
+              // Force a real COMMIT failure after the lifecycle write has succeeded.
+              await client.query('CREATE TEMP TABLE conflict (key int UNIQUE DEFERRABLE INITIALLY DEFERRED) ON COMMIT DROP');
+              await client.query('INSERT INTO conflict VALUES (1), (1)');
+            }
+            return now + 900_000;
+          },
+        }),
+      } });
+      const pending = reconcile();
+      try {
+        await Promise.race([first.promise, pending.then(() => assert.fail('provider not observed'))]);
+        assert.equal(await reconcile(), now + 60_000);
+      } finally { release.resolve(); }
+      const retry = await pending;
+      assert.ok(retry);
+      assert.deepEqual(phases(), ['needs_reconciliation']);
+      assert.equal(await reconcile(), retry);
+      assert.equal(renewals, 1);
+      now = retry;
+      const due = await reconcile();
+      assert.equal(due, now + 300_000);
+      assert.equal((await machine(runId)).state, 'running');
+      assert.equal(await reconcile(), due);
+      assert.equal(renewals, 2);
+      now = due;
+      await reconcile();
+      assert.equal(renewals, 3);
+      assert.deepEqual(phases(), ['needs_reconciliation', 'active']);
+    });
+
+    await t.test('a pending retirement can no longer be parked by a late observation', async () => {
+      const { runId, sandboxId } = await parked(await task());
+      await pool.query(`UPDATE thread_machines SET state='running' WHERE "runId"=$1`, [runId]);
+      const now = Date.now();
+      let pauses = 0;
+      const result = await reconcileThreadMachine(pool, actor, runId, { now: () => now,
+        provider: { info: async () => {
+          await pool.query(`UPDATE thread_machines SET state='ended', lifecycle=lifecycle||'{"phase":"retire_failed"}',
+            "lifecycleAt"=to_timestamp($2::double precision/1000) WHERE "runId"=$1`, [runId, now + 30_000]);
+          return { state: 'running', endAt: now + 60_000 };
+        } },
+        park: (p, a, id, fence) => parkThreadMachine(p, a, id, async () => { pauses++; }, undefined, fence),
+      });
+      assert.equal(result, now + 1);
+      assert.equal(pauses, 0);
+      const saved = (await pool.query('SELECT "sandboxId",lifecycle,"lifecycleAt" FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
+      assert.equal(saved.sandboxId, sandboxId);
+      assert.equal(saved.lifecycle.phase, 'retire_failed');
+      assert.equal(saved.lifecycleAt.getTime(), now + 30_000);
+    });
+
+    await t.test('lease loss requests recovery before a stop and suspension leaves native completion to the worker', async t => {
+      const { runId, sandboxId } = await parked(await task(), { status: 'running' });
+      await pool.query(`UPDATE agent_runs SET "workspaceId"=$2,"leaseExpiresAt"=now()-interval '1 minute' WHERE id=$1`, [runId, workspaceId]);
+      await pool.query(`UPDATE thread_machines SET state='running',"runningSince"=now() WHERE "runId"=$1`, [runId]);
+      const recover = t.mock.fn(async () => {});
+      const pauses: string[] = [];
+      const reconcile = (now: number) => reconcileThreadMachine(pool, actor, runId, { now: () => now, recover,
+        provider: { info: async () => ({ state: 'running', endAt: now + 900_000 }) },
+        park: (p, a, id, fence) => parkThreadMachine(p, a, id, async vm => { pauses.push(vm); }, undefined, fence),
+      });
+      const now = Date.now();
+      assert.equal(await reconcile(now), now + 30_000);
+      assert.equal(recover.mock.callCount(), 1);
+      assert.deepEqual(pauses, []);
+      const stopped = await pool.query(`UPDATE agent_runs SET "stopRequestedAt"=now()-interval '31 seconds'
+        WHERE id=$1 AND "stopRequestedAt" IS NOT NULL`, [runId]);
+      assert.equal(stopped.rowCount, 1);
+      await reconcile(now + 30_000);
+      assert.deepEqual(pauses, [sandboxId]);
+      const saved = await pool.query(`SELECT m.state, m.lifecycle->>'reason' reason, r.status
+        FROM thread_machines m JOIN agent_runs r ON r.id=m."runId" WHERE r.id=$1`, [runId]);
+      assert.deepEqual(saved.rows, [{ state: 'paused', reason: 'stop_unacknowledged', status: 'running' }]);
+    });
+
     await t.test('a renewed execution lease during provider observation cannot be stopped from an expired snapshot', async () => {
-      const { reconcileThreadMachine } = await import('./thread-lifecycle');
       const issueId = await task(), before = await parked(issueId, { status: 'running' });
       await pool.query(`UPDATE thread_machines SET state='running',"runningSince"=now() WHERE "runId"=$1`, [before.runId]);
       await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()-interval '1 second' WHERE id=$1`, [before.runId]);
@@ -2142,7 +2384,6 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
     });
 
     await t.test('a task reopened during provider observation cannot be stopped by the stale closure', async () => {
-      const { reconcileThreadMachine } = await import('./thread-lifecycle');
       const issueId = await task('done'), before = await parked(issueId, { status: 'running' });
       await pool.query(`UPDATE thread_machines SET state='running',"runningSince"=now() WHERE "runId"=$1`, [before.runId]);
       await pool.query(`UPDATE agent_runs SET "leaseExpiresAt"=now()+interval '2 minutes' WHERE id=$1`, [before.runId]);
@@ -2165,9 +2406,9 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       const started = new Promise<void>(resolve => { entered = resolve; });
       let calls = 0;
       const pause = async () => { if (++calls === 1) { entered(); await held; } };
-      const first = parkThreadMachine(pool, actor, before.runId, pause, async () => null);
+      const first = parkThreadMachine(pool, actor, before.runId, pause);
       await started;
-      const second = parkThreadMachine(pool, actor, before.runId, pause, async () => null);
+      const second = parkThreadMachine(pool, actor, before.runId, pause);
       try {
         const deadline = Date.now() + 5000;
         while (calls < 2) {
@@ -2182,7 +2423,7 @@ test("a task's sandbox serves only that task's runs, parks between them and ends
       await assert.rejects(ensureThreadMachine(pool, actor, next, fake().provider));
       const token = randomUUID();
       await pool.query(`INSERT INTO device_tokens (id,"userId",name,"tokenHash","boundDeviceId","expiresAt") VALUES ($1,$2,'New stage',$3,$4,now()+interval '1 day')`, [token, owner, randomUUID(), before.device]);
-      await parkThreadMachine(pool, actor, before.runId, pause, async () => null);
+      await parkThreadMachine(pool, actor, before.runId, pause);
       assert.equal(calls, 1, 'a stale old-run callback cannot pause the adopted sandbox');
       assert.equal((await pool.query('SELECT "revokedAt" FROM device_tokens WHERE id=$1', [token])).rows[0].revokedAt, null);
       assert.equal((await machine(next)).sandboxId, before.sandboxId);

@@ -103,14 +103,22 @@ test(
         const x = await f.prepare(), service = f.service(), before = provider.posts();
         provider.state.readyState = 'BUILDING';
         try {
-          const response = await handleFactoryApproval(service, { actor, authorization: null, method: 'POST', taskId: x.task.id, origin: 'https://mikka.example', url: `https://mikka.example/api/factory/tasks/${x.task.id}/approval`, body: { operation: 'approve', input: x.approval } });
+          const input = { ...x.approval, target: ` ${x.approval.target} `, targetEnvironment: ` ${x.approval.targetEnvironment} ` };
+          const request = { actor, authorization: null, method: 'POST', taskId: x.task.id, origin: 'https://mikka.example', url: `https://mikka.example/api/factory/tasks/${x.task.id}/approval`, body: { operation: 'approve', input } };
+          assert.equal((await handleFactoryApproval(service, { ...request, method: 'GET', taskId: 'invalid' })).status, 404);
+          assert.equal((await handleFactoryApproval(service, { ...request, taskId: randomUUID() })).status, 422);
+          const response = await handleFactoryApproval(service, request);
           assert.equal(response.status, 202);
           assert.equal(provider.posts(), before + 1);
           const publication = (await service.ledger(actor, x.task.id)).publications[0];
           assert.equal((response.body as { publicationId?: string }).publicationId, publication.id);
           assert.equal(publication.status, 'reserved');
+          assert.equal(publication.request.target, x.approval.target);
+          assert.equal(publication.request.targetEnvironment, x.approval.targetEnvironment);
           for (const deployment of provider.deployments.values()) deployment.readyState = 'READY';
-          assert.equal((await service.reconcile(actor, { ...publication.request, publicationId: publication.id })).publicationId, publication.id);
+          const result = await service.reconcile(actor, { ...publication.request, publicationId: publication.id });
+          assert.equal(result.publicationId, publication.id);
+          assert.deepEqual(await service.approveAndPublish(actor, x.approval), { ...result, approvalId: publication.approvalId });
           assert.equal(provider.posts(), before + 1);
         } finally { provider.state.readyState = 'READY'; }
       });

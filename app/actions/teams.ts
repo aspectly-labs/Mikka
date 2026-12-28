@@ -129,9 +129,9 @@ export async function listTeamMembers(id: string, tokenWorkspaceId?: string, inc
   ))
   return { ...directory, taskCount: visible.total }
 }
-async function changeTeamMemberBody(input: { teamId: string; userId?: string; action: 'join' | 'leave' | 'add' | 'remove' | 'owner' | 'member' }) {
+export async function changeTeamMember(input: { teamId: string; userId?: string; action: 'join' | 'leave' | 'add' | 'remove' | 'owner' | 'member' }) {
   const i18nText = await getTranslations();
-  return result(async () => {
+  return withFreshSession(() => result(async () => {
     const user = await requireUser()
     const action = z.enum(['join', 'leave', 'add', 'remove', 'owner', 'member']).parse(input.action)
     const targetId = action === 'join' || action === 'leave' ? user.id : z.string().min(1).max(200).parse(input.userId)
@@ -161,7 +161,7 @@ async function changeTeamMemberBody(input: { teamId: string; userId?: string; ac
       else await tx.update(teamMembers).set({ role: action === 'owner' ? 'owner' : 'member' }).where(scope)
       await workspaceListChanged(tx, team.workspaceId, ['workspace_settings', 'issue_list'])
     })
-  })
+  }))
 }
 
 /** Explicit hard-delete preview, including run/PR references and eligibility. */
@@ -170,13 +170,9 @@ export async function getTeamDeletionImpact(teamId: string): Promise<ActionResul
 }
 
 /** Hard delete is only available for empty teams; nonempty requests are refused. */
-async function deleteTeamBody(teamId: string, confirmName: string): Promise<ActionResult<TeamDeletion>> {
-  return workspaceAction(async () => deleteTeamData(await teamLifecycleActor(teamId), teamId, confirmName))
+export async function deleteTeam(teamId: string, confirmName: string): Promise<ActionResult<TeamDeletion>> {
+  return withFreshSession(() => workspaceAction(async () => deleteTeamData(await teamLifecycleActor(teamId), teamId, confirmName)))
 }
-
-// Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
-export async function changeTeamMember(...args: Parameters<typeof changeTeamMemberBody>) { return withFreshSession(() => changeTeamMemberBody(...args)) }
-export async function deleteTeam(...args: Parameters<typeof deleteTeamBody>) { return withFreshSession(() => deleteTeamBody(...args)) }
 
 export async function getTeamLifecycleImpact(teamId: string) {
   return workspaceAction(async () => teamLifecycleImpact(await teamLifecycleActor(teamId), teamId))
