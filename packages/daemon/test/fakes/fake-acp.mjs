@@ -111,7 +111,7 @@ new acp.AgentSideConnection(
         }
         if (cancellation) {
           await cancellation
-          return { stopReason: "cancelled" }
+          return { stopReason: "cancelled", usage: { totalTokens: 17, inputTokens: 14, outputTokens: 3 } }
         }
         if (text.includes("SUBMIT")) {
           await conn.sessionUpdate({

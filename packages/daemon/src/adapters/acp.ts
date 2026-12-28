@@ -61,7 +61,7 @@ class CursorEvents extends EventQueue {
     super()
   }
 
-  endTurn(usage?: acp.Usage | null) {
+  endTurn(usage: acp.PromptResponse["usage"]) {
     this.endPart()
     if (usage) {
       // ACP reports turn totals, not individual provider generations.
@@ -73,7 +73,7 @@ class CursorEvents extends EventQueue {
     }
   }
 
-  private endPart() {
+  endPart() {
     if (!this.part) return
     const { kind, id } = this.part
     this.chunk({ type: `${kind}-end`, id })
@@ -235,7 +235,7 @@ export async function startCursorSession(
     }
     connection.close()
     await child.kill()
-    queue?.endTurn()
+    queue?.endPart()
     if (event) queue?.exit(event)
   }
 
@@ -270,13 +270,13 @@ export async function startCursorSession(
             span.set("mikka.ai.input_tokens", result.usage.inputTokens)
             span.set("mikka.ai.output_tokens", result.usage.outputTokens)
           }
+          queue.endTurn(result.usage)
           return result
         },
         { traceContext: options.traceContext }
       )
       const response = await activePrompt
       if (closing) return
-      queue.endTurn(response.usage)
       const handoff = ctx.readHandoff(log)
       if (handoff) return finish(handoff)
       if (response.stopReason === "cancelled") return finish({ outcome: "cancelled" })

@@ -124,16 +124,24 @@ test.each(["HANG", "HANG IGNORE_CANCEL"])("cancel reaches the CLI once and block
   const { adapter, options, pidFile, received } = await fixture()
   const session = await adapter.start({ ...options, prompt })
   await session.send("must not run")
-  const exits: ExitEvent[] = []
+  const events: AgentEvent[] = []
   for await (const event of session.events()) {
-    if (event.type === "exit") exits.push(event)
+    if (event.type !== "chunk" || event.chunk.type !== "text-delta") events.push(event)
     if (event.type === "chunk" && event.chunk.type === "text-start") {
       const stopped = session.cancel()
       await assert.rejects(session.send("late"), /already ended/)
       await Promise.all([stopped, session.cancel(), session.detach?.()])
     }
   }
-  assert.deepEqual(exits, [{ type: "exit", outcome: "cancelled" }])
+  const usage = {
+    type: "data-usage", data: { inputTokens: 14, outputTokens: 3, costUsd: null, source: "cursor acp prompt usage" },
+  }
+  assert.deepEqual(events, [
+    { type: "chunk", chunk: { type: "text-start", id: "cursor-1" } },
+    { type: "chunk", chunk: { type: "text-end", id: "cursor-1" } },
+    ...(prompt === "HANG" ? [{ type: "chunk", chunk: usage }] : []),
+    { type: "exit", outcome: "cancelled" },
+  ])
   assert.equal(received(session.sessionId), "prompt\ncancel\n")
   assert.equal(existsSync(pidFile), false)
 })
