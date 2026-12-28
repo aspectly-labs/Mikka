@@ -68,6 +68,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     mock.module(new URL("./points-fallback.ts", import.meta.url).href, { namedExports: { hostedPointsRefusal: async () => hostedPoints > 0 ? null : "points_exhausted", pointsFallback: (...args: Parameters<typeof pointsFallback>) => readFallback(...args), hostedPointsHere: async () => ({ points: hostedPoints }) } });
     const { ExecutionSettings } = await import("./execution-settings");
     const { botModelMenu } = await import("./bot-model-menu");
+    const { botModelPreference } = await import("./bot-model-choice");
     const { creditsOptionId } = await import("./bot-model-menu-view");
     const CREDITS_MODEL = "anthropic/claude-sonnet-5.5", CREDITS = creditsOptionId(CREDITS_MODEL);
     const { freezeBotModel } = await import("./bot-model-selection");
@@ -270,7 +271,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       const modes = { fast: false, ultrafast: false, pro: true, daybreak: false as const };
       await chooseBotModel(pool, settings, alice, bot, pro.id);
       await setChatModelSettings(pool, alice, bot, { effort: "high", modes }, pro.capabilities);
-      const proMenu = await botModelMenu(pool, settings, alice, bot);
+      const proMenu = await chooseBotModel(pool, settings, alice, bot, pro.id);
       assert.equal(proMenu.chat?.modes?.pro, true);
       assert.equal(proMenu.chat?.effort, null);
       const dependencies = { service: () => assert.fail("unexpected subscription"), workspace: async () => {} };
@@ -281,7 +282,9 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         assert.equal((await botModelMenu(pool, settings, alice, bot)).current.kind, "none");
         await assert.rejects(freezeBotModel({ ...alice, botId: bot }, dependencies), { code: "executionModelUnknown" });
       } finally { readCatalogue = async () => catalogue; }
-      const seat = await chooseBotModel(pool, settings, alice, bot, gpt);
+      await settings.setBotModel(alice, bot, gpt);
+      assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, false, "saving the subscription clears Pro immediately");
+      const seat = await botModelMenu(pool, settings, alice, bot);
       assert.equal(seat.current.kind, "subscription");
       await assert.rejects(setChatModelSettings(pool, alice, bot, { modes }, seat.current.capabilities), { code: "validationGeneric" });
       assert.equal(seat.chat?.modes?.pro, false);
@@ -421,7 +424,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     assert.deepEqual(again, [unasked], "a reconnect (new revision) is asked again");
 
     // C22: an API key's models are a menu group, and the Coordinator saved on one runs on it.
-    const { addApiKey } = await import("./model-api-keys");
+    const { addApiKey, setBotApiKeyChoice } = await import("./model-api-keys");
     const { apiKeyOptionId } = await import("./bot-model-menu-view");
     const env = { WORKSPACE_SECRETS_KEY: randomBytes(32).toString("hex") };
     const listing = (async () => new Response(JSON.stringify({ data: [{ id: "deepseek-v4-pro" }] }), { status: 200 })) as unknown as typeof fetch;
@@ -609,7 +612,9 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       assert.equal(codexOption?.capabilities?.daybreak, "blue");
       assert.equal(codexMenu.current.capabilities?.daybreak, "blue");
       await setChatModelSettings(pool, alice, botA, { modes: { fast: true, ultrafast: false, pro: false, daybreak: true } }, codexMenu.current.capabilities);
-      const activeCodexMenu = await botModelMenu(pool, settings, alice, botA);
+      const rotated = await binding("alice", workspace, codex, "gpt-6-luna", "codex_cpa");
+      const activeCodexMenu = await chooseBotModel(pool, settings, alice, botA, rotated);
+      assert.notEqual(activeCodexMenu.current.id, codexMenu.current.id, "the binding changed for the same account and model");
       assert.deepEqual(activeCodexMenu.chat?.modes, { fast: true, ultrafast: false, pro: false, daybreak: true });
       const frozenCodex = await freezeBotModel({ ...alice, botId: botA }, dependencies);
       assert.equal(frozenCodex.serviceTier, "fast");
@@ -628,7 +633,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       const daybreakGrant = { checkedAt: new Date().toISOString(), granted: ["gpt-6-cyber", "gpt-6-luna"], tiers: ["red"], grants: [{ tier: "red", granted: ["gpt-6-cyber", "gpt-6-luna"] }] };
       await pool.query(`UPDATE model_api_keys SET daybreak=$2::jsonb WHERE id=$1`, [openaiKey.id, JSON.stringify(daybreakGrant)]);
       const byokOption = `apikey:${openaiKey.id}:gpt-6-cyber`;
-      await chooseBotModel(pool, settings, alice, botA, byokOption);
+      await setBotApiKeyChoice(pool, alice, botA, openaiKey.id, "gpt-6-cyber");
       const preByokMenu = await botModelMenu(pool, settings, alice, botA);
       assert.deepEqual(preByokMenu.current.capabilities?.speedModes, ["fast"]);
       assert.deepEqual(preByokMenu.current.capabilities?.efforts, ["high"]);
@@ -672,7 +677,8 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       assert.equal((await freezeBotModel({ ...alice, botId: botA }, dependencies)).cyberAccessProgram, "daybreak_blue");
 
       // Switching back to an unapproved route clears effective Daybreak in both menu and freeze.
-      await chooseBotModel(pool, settings, alice, botA, CREDITS);
+      await settings.setBotModel(alice, botA, CREDITS);
+      assert.equal((await botModelPreference(pool, alice, botA)).chat.modes.daybreak, false, "saving credits clears Daybreak immediately");
       const afterSwitch = await botModelMenu(pool, settings, alice, botA);
       assert.equal(afterSwitch.chat?.modes?.daybreak, false);
       assert.equal((await freezeBotModel({ ...alice, botId: botA }, dependencies)).cyberAccessProgram, undefined);

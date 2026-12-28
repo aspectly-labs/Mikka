@@ -142,9 +142,11 @@ test(
       await pool.query(await readFile(new URL("../drizzle/20261102140000_model_order.sql", import.meta.url), "utf8"));
       // The Bot's reasoning effort beside its model choice (freezeBotModel reads it).
       await pool.query(await readFile(new URL("../drizzle/20261120044916_bot_settings.sql", import.meta.url), "utf8"));
+      await pool.query(await readFile(new URL("../drizzle/20261125234000_chat_model_modes_and_preferred_routes.sql", import.meta.url), "utf8"));
+      await pool.query(await readFile(new URL("../drizzle/20261126165656_daybreak_access_and_choice.sql", import.meta.url), "utf8"));
       // A key is a person's or a workspace's (the schema part of 20261127173719_model_api_keys_personal_or_workspace).
       await pool.query('ALTER TABLE model_api_keys ALTER COLUMN "ownerId" DROP NOT NULL, ADD COLUMN IF NOT EXISTS "workspaceId" uuid, ADD COLUMN IF NOT EXISTS "addedBy" text');
-      await pool.query('ALTER TABLE model_api_keys ADD COLUMN "modelSettings" jsonb, ADD COLUMN "customHeaders" jsonb, ADD COLUMN daybreak jsonb');
+      await pool.query('ALTER TABLE model_api_keys ADD COLUMN "modelSettings" jsonb, ADD COLUMN "customHeaders" jsonb');
       const catalogueMigration = await readFile(new URL('../drizzle/20261030233002_byos_model_catalog.sql',import.meta.url),'utf8');
       await pool.query(catalogueMigration); await pool.query(catalogueMigration);
       const personalPolicyMigration = await readFile(new URL("../drizzle/20261101020201_workspace_personal_policies.sql",import.meta.url),"utf8");

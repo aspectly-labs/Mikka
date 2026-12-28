@@ -239,8 +239,10 @@ export class ExecutionSettings {
     if (credits) {
       if (!(await creditsModel(credits))) throw new ActionFailureError("executionModelUnknown");
       await this.pool.query(
-        // The pick replaces a subscription or API key model saved before.
-        'INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","creditsModel") VALUES ($1,$2,$3,$4) ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=NULL,"apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=EXCLUDED."creditsModel"',
+        `INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","creditsModel") VALUES ($1,$2,$3,$4)
+         ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
+           "bindingId"=NULL,"apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=EXCLUDED."creditsModel",pro=false,daybreak=false
+         WHERE c."creditsModel" IS DISTINCT FROM EXCLUDED."creditsModel"`,
         [scope.ownerId, scope.workspaceId, key, credits],
       );
       return;
@@ -255,8 +257,15 @@ export class ExecutionSettings {
     // A subscription serves its owner only (decision 2026-11-17): only this person's own binding is a choice.
     if (!choice) throw new ActionFailureError("executionModelUnknown");
     bindingId = await this.bindingForBot(scope, botId, bindingId);
+    // A Bot binding can rotate without changing the account and model that own the opt-ins.
     await this.pool.query(
-      'INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4) ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=EXCLUDED."bindingId","apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=NULL',
+      `INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4)
+       ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
+         "bindingId"=EXCLUDED."bindingId","apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=NULL,
+         (pro,daybreak)=(SELECT c.pro AND count(*)>0, c.daybreak AND count(*)>0
+           FROM byos_bindings prior JOIN byos_bindings picked USING ("ownerId","connectionId","modelId")
+           WHERE prior.id=c."bindingId" AND picked.id=EXCLUDED."bindingId" AND picked."ownerId"=$1)
+       WHERE c."bindingId" IS DISTINCT FROM EXCLUDED."bindingId"`,
       [scope.ownerId, scope.workspaceId, key, bindingId],
     );
   }

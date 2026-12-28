@@ -69,6 +69,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     const gatewayMigration = await readFile(new URL('../drizzle/20261115204738_model_gateway_tokens.sql', import.meta.url), 'utf8')
     await pool.query(gatewayMigration)
     await pool.query(gatewayMigration)
+    await pool.query(await readFile(new URL('../drizzle/20261125234000_chat_model_modes_and_preferred_routes.sql', import.meta.url), 'utf8'))
     const daybreakMigration = await readFile(new URL('../drizzle/20261126165656_daybreak_access_and_choice.sql', import.meta.url), 'utf8')
     await pool.query(daybreakMigration)
     await pool.query(daybreakMigration)
@@ -292,7 +293,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     // An Anthropic-only custom provider serves threads, not bot chats.
     await assert.rejects(store.setBotApiKeyChoice(pool, { ownerId: 'bob', workspaceId: team.id }, null, local.id, 'glm-5'), { code: 'executionModelUnknown' })
     // Each bot-chat model call opens the key again through the same rule.
-    assert.deepEqual(await store.openApiKeyForChat(pool, 'alice', team.id, teamGateway.id, env), { apiKey: teamKey, baseUrl: 'https://team.example.com/v1', keyOwnerId: team.id, provider: 'custom', protocol: 'openai' })
+    assert.deepEqual(await store.openApiKeyForChat(pool, 'alice', team.id, teamGateway.id, env), { apiKey: teamKey, baseUrl: 'https://team.example.com/v1', keyOwnerId: team.id, provider: 'custom', protocol: 'openai', responsesApi: true })
     await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=\'alice\'', [team.id])
     await assert.rejects(store.openApiKeyForChat(pool, 'alice', team.id, teamGateway.id, env), { code: 'apiKeyNotFound' }, 'a suspended member loses the workspace key')
     await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=\'alice\'', [team.id])

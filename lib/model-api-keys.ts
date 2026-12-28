@@ -384,8 +384,10 @@ export async function setBotApiKeyChoice(query: Query, scope: { ownerId: string;
     if (!key.mine && !await executionMembersActive(scope.workspaceId, [scope.ownerId, key.ownerId])) throw new WorkspaceError('executionModelUnknown')
     throw new WorkspaceError('apiKeyInvalid')
   }
-  await query.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,NULL,$4,$5)
-    ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL`,
+  await query.query(`INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
+      "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL,pro=false,daybreak=false
+    WHERE (c."apiKeyId",c."apiKeyModel") IS DISTINCT FROM (EXCLUDED."apiKeyId",EXCLUDED."apiKeyModel")`,
   [scope.ownerId, scope.workspaceId, botId ?? 'coordinator', keyId, modelName])
   return { keyId, model: modelName, harnesses: gatewayKeyHarnesses(key) }
 }
