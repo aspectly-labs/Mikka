@@ -13,17 +13,13 @@ import { jsonbSafeBigIntSql, jsonbSafeDoubleSql } from '../primitives/jsonb-pred
 import {
   isTerminalRunStatus, isTimestampLive, lifecycleRetryDelayMs, timestampMs,
   type E2bProviderInfo, type ParkThreadMachineResult,
-  type ThreadLifecycleDecision, type ThreadLifecycleStopCause, type ThreadMachineActionResult,
+  type ThreadLifecycleDecision,
 } from './machine-types'
 import {
   canParkObservedPaused, CLOSED_TASK_RETENTION_MS, fenceOf, pendingCreation,
   THREAD_MACHINE_PROVIDER_MS, THREAD_MACHINE_REFRESH_MS,
   THREAD_MACHINE_RETENTION_MS, THREAD_MACHINE_STOP_GRACE_MS, threadMachineLifecycleDecision,
   type ThreadLifecycleMetadata, type ThreadLifecycleRow,
-} from './thread-lifecycle-decision'
-
-export {
-  CLOSED_TASK_RETENTION_MS, THREAD_MACHINE_RETENTION_MS, threadMachineLifecycleDecision, type ThreadLifecycleRow,
 } from './thread-lifecycle-decision'
 
 const CLAIM_MS = 60_000
@@ -33,22 +29,14 @@ type Dependencies = {
     keepAlive?(sandboxId: string, ownerId: string, timeoutMs: number, renew?: boolean): Promise<number | void>
   } & Partial<Pick<typeof threadLifecycleProvider, 'findCreated' | 'prepareKeepAlive'>>
   park: (pool: Pool, actor: Actor, runId: string, fence: ThreadMachineFence) => Promise<ParkThreadMachineResult | void>
-  end: (pool: Pool, actor: Actor, runId: string, fence: ThreadMachineFence) => Promise<Pick<ThreadMachineActionResult, 'state'> | void>
-  acknowledgeStop: (pool: Pool, actor: Actor, runId: string) => Promise<boolean>
-  stop: (pool: Pool, actor: Actor, row: ThreadLifecycleRow, cause: ThreadLifecycleStopCause, claimId: string, now: number) => Promise<boolean>
   recover: (pool: Pool, actor: Actor, row: ThreadLifecycleRow, now: number) => Promise<void>
-  settleAwake?: typeof settleE2BAwakeInterval
   now: () => number
 }
 
 const runtime: Dependencies = {
   provider: threadLifecycleProvider, now: Date.now,
-  park: async (pool, actor, runId, fence) => (await import('./thread-machines')).parkThreadMachine(pool, actor, runId, undefined, undefined, undefined, fence),
-  end: async (pool, actor, runId, fence) => (await import('./thread-machines')).threadMachineAction(pool, actor, runId, 'end', fence),
-  acknowledgeStop: async (pool, actor, runId) => (await import('./thread-machines')).acknowledgeQueuedThreadStop(pool, actor, runId),
-  stop: async (...args) => (await import('./thread-machine-actions')).requestLifecycleStop(...args),
+  park: async (pool, actor, runId, fence) => (await import('./thread-machines')).parkThreadMachine(pool, actor, runId, undefined, undefined, fence),
   recover: async (_pool, actor, _row, now) => (await import('@/lib/run-leases')).reclaimLostRuns(actor.userId, new Date(now)),
-  settleAwake: settleE2BAwakeInterval,
 }
 
 type ReconcileCtx = {
@@ -192,14 +180,13 @@ async function applyLifecycleDecision(ctx: ReconcileCtx, provider: E2bProviderIn
   const { pool, actor, runId, row, deps, now, token } = ctx
   if (decision.action === 'retire') {
     ctx.phase = 'retire_failed'
-    const result = await deps.end(pool, actor, runId, { ...fenceOf(row), ...(row.state === 'ended' ? {} : { requireClosedTask: true, requireArchived: true }) })
-    if (result && result.state !== 'ended')
-      return ctx.finish({ phase: 'needs_reconciliation', reason: 'retirement_guard_refused' }, now + THREAD_MACHINE_REFRESH_MS)
-    if (result?.state === 'ended') return false
-    ctx.providerOutcome = 'kill_ack'
-    // end clears sandboxId only after provider acknowledgement; its own
-    // fenced write is authoritative, so do not overwrite it with this row.
-    return await ctx.finish({ phase: 'retired', reason: decision.reason, failures: 0 }, null)
+    const { threadMachineAction } = await import('./thread-machines')
+    const result = await threadMachineAction(pool, actor, runId, 'end', {
+      ...fenceOf(row), ...(row.state === 'ended' ? {} : { requireClosedTask: true, requireArchived: true }),
+    })
+    // Only end can clear the allocation, after a provider acknowledgement.
+    return result.state === 'ended' ? false
+      : ctx.finish({ phase: 'needs_reconciliation', reason: 'retirement_guard_refused' }, now + THREAD_MACHINE_REFRESH_MS)
   }
   if (decision.action === 'pause') {
     ctx.phase = 'pause_failed'
@@ -215,7 +202,8 @@ async function applyLifecycleDecision(ctx: ReconcileCtx, provider: E2bProviderIn
   }
   if (decision.action === 'stop' || decision.action === 'recover') {
     if (decision.action === 'recover') await deps.recover(pool, actor, row, now)
-    if (!await deps.stop(pool, actor, row, decision.reason, token, deps.now()))
+    const { requestLifecycleStop } = await import('./thread-machine-actions')
+    if (!await requestLifecycleStop(pool, actor, row, decision.reason, token, deps.now()))
       return ctx.finish({ phase: 'needs_reconciliation', reason: 'execution_condition_changed' }, deps.now() + 1)
     ctx.observed.observedStop = true
     const stopAt = deps.now() + THREAD_MACHINE_STOP_GRACE_MS
@@ -232,7 +220,7 @@ async function applyLifecycleDecision(ctx: ReconcileCtx, provider: E2bProviderIn
     if (missing.rowCount) {
       const missingObservedAt = typeof row.lifecycle.providerMissingAt === 'number' && Number.isFinite(row.lifecycle.providerMissingAt)
         ? row.lifecycle.providerMissingAt : now
-      await (deps.settleAwake ?? settleE2BAwakeInterval)(actor.userId, row.sandboxId!, new Date(missingObservedAt), undefined, {
+      await settleE2BAwakeInterval(actor.userId, row.sandboxId!, new Date(missingObservedAt), undefined, {
         runId: row.runId, expectedEpoch: row.epoch, expectedStates: ['error'],
       })
       taskActivityChanged(pool, runId)
@@ -334,16 +322,16 @@ async function reconcileClaimedMachine(ctx: ReconcileCtx): Promise<false | numbe
     const preDecision = threadMachineLifecycleDecision(row, null, now)
     if (preDecision.reason === 'human_review_resume')
       return await ctx.finish({ phase: 'review_resume_requested', reason: 'human_review_resume', failures: 0 }, preDecision.at)
-    if (row.status === 'queued' && row.stopRequestedAt && !row.issueId && row.sandboxId && row.workerLeaseId) {
-      // Registration owns the bootstrap until its failure handler releases it.
-      // Forced suspension would wait for a native exit from an unclaimed run.
-      if (isTimestampLive(row.workerLeaseUntil, now)) return await ctx.finish(observed, timestampMs(row.workerLeaseUntil) + 1)
-      await (await import('./thread-machines')).releaseStoppedRegistration(pool, actor, runId, row.workerLeaseId, true)
-    }
-    if (row.status === 'queued' && row.stopRequestedAt && await deps.acknowledgeStop(pool, actor, runId)) {
-      // The host ended this attempt. A retained Thread machine is due for
-      // parking under its new terminal state.
-      return false
+    if (row.status === 'queued' && row.stopRequestedAt) {
+      const { releaseStoppedRegistration, acknowledgeQueuedThreadStop } = await import('./thread-machines')
+      if (!row.issueId && row.sandboxId && row.workerLeaseId) {
+        // Registration owns the bootstrap until its failure handler releases it.
+        // Forced suspension would wait for a native exit from an unclaimed run.
+        if (isTimestampLive(row.workerLeaseUntil, now)) return await ctx.finish(observed, timestampMs(row.workerLeaseUntil) + 1)
+        await releaseStoppedRegistration(pool, actor, runId, row.workerLeaseId, true)
+      }
+      // A retained machine is due for parking under its new terminal state.
+      if (await acknowledgeQueuedThreadStop(pool, actor, runId)) return false
     }
     const standalone = row.status === 'queued' && !row.issueId && !row.leaseExpiresAt && row.state !== 'ended' &&
       await (await import('../tenant-data/thread-bindings')).standaloneRunBound(pool, actor.userId, actor.workspaceId, runId)
@@ -414,7 +402,7 @@ async function reconcileClaimedMachine(ctx: ReconcileCtx): Promise<false | numbe
       if (provider.state === 'paused' && canParkObservedPaused(row, now)) await deps.park(pool, actor, runId, fenceOf(row))
     }
     if (provider?.state === 'paused' && !isTimestampLive(row.workerLeaseUntil, now) && row.state !== 'ended') {
-      await (deps.settleAwake ?? settleE2BAwakeInterval)(actor.userId, row.sandboxId!, new Date(now), undefined, { runId: row.runId, expectedEpoch: row.epoch })
+      await settleE2BAwakeInterval(actor.userId, row.sandboxId!, new Date(now), undefined, { runId: row.runId, expectedEpoch: row.epoch })
     }
     return await applyLifecycleDecision(ctx, provider, threadMachineLifecycleDecision(row, provider, now))
   } catch (error) {

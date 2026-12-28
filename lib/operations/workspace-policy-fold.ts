@@ -1,8 +1,7 @@
-import { z } from 'zod'
+import type { z } from 'zod'
 import { intersectNetworkDomains } from '@mikka/protocol/agent-policy'
 import { cliPolicyLayerSchema } from '@/lib/agent-tool-approval/policy-store'
-
-const externalPolicySchema = z.record(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/), z.enum(['allow', 'ask', 'deny']))
+import { storedWritePermissions } from './write-policy'
 
 /**
  * Fold stored external-write layers into the workspace's restrictive values.
@@ -13,7 +12,7 @@ const externalPolicySchema = z.record(z.string().regex(/^[a-z][a-z0-9_]{0,63}$/)
 export function foldExternalWritePermissions(sources: readonly unknown[]): Record<string, 'deny'> {
   const folded: Record<string, 'deny'> = {}
   for (const source of sources) {
-    const parsed = externalPolicySchema.parse(source ?? {})
+    const parsed = storedWritePermissions.parse(source ?? {})
     for (const [key, value] of Object.entries(parsed)) {
       if (value !== 'deny' || key === 'github_pull_request') continue
       folded[key] = 'deny'
@@ -60,8 +59,5 @@ export function applyCliFold(workspacePolicy: unknown, folded: z.infer<typeof cl
 /** Merge an external fold over the workspace's current choices. A stored ask
  * from before ADR 2026-11-27-1615 is written back as allow. */
 export function applyExternalFold(workspacePolicy: unknown, folded: Record<string, 'deny'>): Record<string, 'allow' | 'deny'> {
-  const current = externalPolicySchema.parse(workspacePolicy ?? {})
-  const merged: Record<string, 'allow' | 'deny'> = {}
-  for (const [key, value] of Object.entries(current)) merged[key] = value === 'deny' ? 'deny' : 'allow'
-  return { ...merged, ...folded }
+  return { ...storedWritePermissions.parse(workspacePolicy ?? {}), ...folded }
 }
