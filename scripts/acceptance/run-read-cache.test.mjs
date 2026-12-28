@@ -267,11 +267,15 @@ test('preparation preserves the cause without exposing a response or credential'
   })
 })
 
-test('landing compilation makes one bounded anonymous request and never follows the guest redirect', async () => {
+test('landing preparation makes one bounded anonymous request and accepts only locale cookies', async () => {
   const abort = new AbortController()
   const timeout = mock.method(AbortSignal, 'timeout', duration => { assert.equal(duration, 120_000); return abort.signal })
   try {
-    for (const response of [new Response('<html>streamed redirect</html>'), new Response(null, { status: 307, headers: { location: '/api/acceptance' } }), new Response(null, { status: 307, headers: { location: `${environment.origin}/mikka/api/acceptance`, 'set-cookie': 'mikka-locale=zh-CN; Path=/mikka; SameSite=Lax' } }), new Response(null, { headers: [['set-cookie', 'mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax'], ['set-cookie', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax']] })]) {
+    for (const response of [
+      new Response('<html></html>'),
+      new Response(null, { headers: { 'set-cookie': 'mikka-locale=zh-CN; Path=/mikka; SameSite=Lax' } }),
+      new Response(null, { headers: [['set-cookie', 'mikka-locale=en; Max-Age=31536000; Path=/mikka; SameSite=Lax'], ['set-cookie', 'NEXT_LOCALE=en; Max-Age=31536000; Path=/mikka; SameSite=Lax']] }),
+    ]) {
       let calls = 0
       await prepareLandingRoute(environment, async (url, options) => {
         calls++
@@ -291,8 +295,12 @@ test('landing compilation makes one bounded anonymous request and never follows 
 })
 
 test('landing preparation refuses unexpected status, redirect and auth cookies without a second request', async () => {
-  for (const response of [new Response(null, { status: 500 }), new Response(null, { status: 404 }), new Response(null, { status: 307 }),
-    ...['https://foreign.example/api/acceptance', '//foreign.example/api/acceptance', '/api/acceptance?next=private', '/mikka/api/auth/sign-up/email'].map(location => new Response(null, { status: 307, headers: { location } })),
+  for (const response of [
+    ...[204, 307, 404, 500].map(status => new Response(null, { status })),
+    ...[
+      '/api/acceptance', '/mikka/api/acceptance', `${environment.origin}/api/acceptance`, `${environment.origin}/mikka/api/acceptance`,
+      'https://foreign.example/api/acceptance', '//foreign.example/api/acceptance', '/api/acceptance?next=private', '/mikka/api/auth/sign-up/email',
+    ].map(location => new Response(null, { status: 307, headers: { location } })),
     ...['better-auth.session_token=private; HttpOnly', 'mikka-locale=private', 'mikka-locale=en, better-auth.session_token=private', 'NEXT_LOCALE=private'].map(cookie => new Response(null, { headers: { 'set-cookie': cookie } })),
   ]) {
     let calls = 0
