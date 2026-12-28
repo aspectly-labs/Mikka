@@ -72,15 +72,15 @@ export function releaseRetainedWorkThreads(q: Query, userId: string, runIds: str
       AND t.owner_id=${userId} AND t.kind='work'`)
 }
 
-export function readProjectedBotOutcome<T extends QueryResultRow>(q: Query, scope: {ownerId: string; workspaceId: string; botId: string | null}, input: {sessionId: string; turnId: string}, streamId: string) {
-  return rows<T>(q, sql`SELECT e.id AS "sourceId",e.kind,e.tier,e."runId",e."issueId",
-      jsonb_build_object('telegram', e.payload->'telegram', 'verificationCode', e.payload#>'{assessment,verificationCode}') AS payload,m.message,
+export function readProjectedTelegramOutcome<T extends QueryResultRow>(q: Query, scope: {ownerId: string; workspaceId: string; botId: string | null}, input: {sessionId: string; turnId: string}, streamId: string) {
+  return rows<T>(q, sql`SELECT e.id AS "sourceId",e."issueId",
+      e.payload->'telegram' AS telegram,m.message,
       i."userId" AS "issueOwner",i."workspaceId" AS "issueWorkspace",i."ownershipState",
       jsonb_build_object('type', 'doc', 'attrs', i.content->'attrs') AS "issueContent"
       FROM eve_sessions s JOIN ${bots} b ON b.id=s.bot_id AND b."ownerId"=s.owner_id AND b."workspaceId"=s.workspace_id
       JOIN eve_turn_sources t ON t.session_id=s.session_id AND t.turn_id=${input.turnId}
       JOIN coordinator_events e ON e.id=t.source_event_id AND e."userId"=s.owner_id AND e."botId"=s.bot_id AND e."deliveredAt" IS NOT NULL
-        AND e.payload->>'source' IS DISTINCT FROM 'schedule_due'
+        AND e.kind='user_message' AND e.payload->'telegram' IS NOT NULL AND e.payload->>'source' IS DISTINCT FROM 'schedule_due'
       JOIN eve_projection_receipts p ON p.session_id=s.session_id AND p.event_key=t.turn_id
       JOIN ${coordinatorMessages} m ON m."userId"=s.owner_id AND m."botId"=s.bot_id AND m.message->>'mikkaStreamId'=${streamId} AND m.message->>'role'='assistant'
       LEFT JOIN ${issues} i ON i.id=e."issueId"

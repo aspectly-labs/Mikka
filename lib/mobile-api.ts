@@ -29,5 +29,4 @@ export function writeAllowed(request: Request) {
   return !origin || origin === new URL(request.url).origin || origin === appOrigin || origin.startsWith(MOBILE_APP_ORIGIN)
 }
 
-export const unauthorized = () => json({ error: 'authRequired' }, 401)
 export const forbiddenOrigin = () => json({ error: 'originNotAllowed' }, 403)

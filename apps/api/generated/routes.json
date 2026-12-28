@@ -745,7 +745,7 @@
         "GET"
       ],
       "maxDuration": 300,
-      "sourceHash": "d7051a54d2a4347d1ff8b27050b8be0ae7832c76adafcc868206a1263a973a15"
+      "sourceHash": "f1cfcc09a633704b662ddbd8deff030d72c86ead609765bba31ff40c409d1310"
     },
     {
       "path": "/mikka/api/cron/schedules",
@@ -1909,25 +1909,6 @@
         "POST"
       ],
       "sourceHash": "3a362ac7f62929b509a7c1dea5351584fd0485c4eeb38fd41d2e895985702f40"
-    },
-    {
-      "path": "/mikka/api/mobile/push-tokens",
-      "template": "/api/mobile/push-tokens",
-      "source": "app/api/mobile/push-tokens/route.ts",
-      "methods": [
-        "DELETE",
-        "GET"
-      ],
-      "sourceHash": "73e6554d032127a61eff59f1b16ea6268ff8f546726ded4536cdabf04dc45dda"
-    },
-    {
-      "path": "/mikka/api/mobile/push-tokens/[id]",
-      "template": "/api/mobile/push-tokens/[id]",
-      "source": "app/api/mobile/push-tokens/[id]/route.ts",
-      "methods": [
-        "DELETE"
-      ],
-      "sourceHash": "019c2584d1fb8f8c170a8b9140fcd759d9223ba2b9f7bbdc1c6cc36666a0af05"
     },
     {
       "path": "/mikka/api/model-gateway/anthropic/v1/messages",

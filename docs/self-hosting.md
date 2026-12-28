@@ -4,7 +4,7 @@ Self-hosting is community-maintained. Mikka ended dedicated compatibility testin
 
 Deploy the community server, then connect the official app to that server. It runs on your own database and does not need a Mikka account, Stripe, Vercel, Cloudflare, or a Mikka-owned API key. Your subscriptions and API keys belong to you. Hosted Mikka billing is disabled in the community edition.
 
-The image provides the server: API, realtime, daemon gateway, scheduling, migrations and BYOK. **Mikka has one official UI**, whose Web, Desktop and iOS clients connect to this server ([active One UI decision](design/decisions/2026-11-08-2133-one-ui.md)). The old built-in community workspace was retired; `MIKKA_COMMUNITY_UI=1` no longer re-enables it. An image built from this repository alone has no browser pages: it answers a browser with a page that says the server has no web interface ([decision 2026-11-24-1000](design/decisions/2026-11-24-1000-all-ui-in-hosted.md)), and people sign in from the official clients. Official UI screenshots are not copied into the public server image.
+The image provides the API, realtime service, daemon gateway, scheduling, migrations and BYOK. The official Web and Desktop clients [share one UI](design/decisions/2026-11-08-2133-one-ui.md). Sign in through either client. A [public server build](design/decisions/2026-11-24-1000-all-ui-in-hosted.md) shows only a notice in the browser and contains no official UI screenshots. `MIKKA_COMMUNITY_UI=1` cannot restore the retired built-in workspace.
 
 ## Start the server
 
@@ -131,7 +131,7 @@ On an empty database, `setup.state` is `required`. Configure SMTP/Resend or your
 
 ### Connect an official client
 
-Open the official Web app and choose **Change** on the sign-in screen or under account settings. Select **Self-hosted server**, enter the HTTPS address from `/mikka/api/server`, and continue to sign in on your server. The app lists saved accounts with their server addresses. Choose **Mikka Cloud** to return to the Cloud account. Official Desktop and iOS clients also accept a server address.
+Open the official Web app and choose **Change** on the sign-in screen or under account settings. Select **Self-hosted server**, enter the HTTPS address from `/mikka/api/server`, and continue to sign in on your server. The app lists saved accounts with their server addresses. Choose **Mikka Cloud** to return to the Cloud account. The Desktop app also accepts a server address.
 
 The public image contains the API and daemon integration; sign-in, password recovery, invitations and consent are pages of the official UI. Upgrading uses the existing database and installation keys. Remove `MIKKA_COMMUNITY_UI` from older Compose configurations.
 
@@ -171,7 +171,22 @@ Use a client with server selection. Enter the address shown on the server status
 | --- | --- |
 | Web | [Official app](https://app.aspectlylabs.com/mikka); the server address must use HTTPS, including local addresses. |
 | Desktop | [Official releases](https://github.com/alexj11324/Mikka/releases/latest); HTTPS for network servers, HTTP loopback for a local server. |
-| iOS | Use your existing official installation/invitation. No verified public download link is supplied in this release's server metadata; `clients.ios.url` is `null`. Configure the mobile trust scheme below. |
+
+The [native iOS client](design/mobile.md) is archived. The server no longer sends phone notifications. Existing clients still receive `clients.ios.url` set to `null` from `/mikka/api/server`.
+
+When upgrading an installation that sent iOS notifications, stop the old app
+and workers before cutover. The new release no longer expires receipts or
+revokes registrations. After the backup, have the database owner run this
+once on the application database to remove all stored phone delivery tokens
+and encrypted receipts. It leaves sign-in sessions and notification preferences
+intact.
+
+```sql
+BEGIN;
+DELETE FROM mobile_push_receipts;
+DELETE FROM mobile_push_tokens;
+COMMIT;
+```
 
 ### Official web transport
 
@@ -243,11 +258,6 @@ socket address; keep the base path when validating or opening it. See
 [self-hosted realtime and scheduling](self-hosting-realtime.md) for replica and
 external-Worker configuration.
 
-For iOS readiness, explicitly add `mikka://` to `AUTH_TRUSTED_ORIGINS` on a
-community server. This exact scheme is supported; arbitrary custom schemes or
-lookalike origins are refused. Official cloud deployments retain their existing
-mobile trust. This flag reports sign-in readiness, not push-relay availability.
-
 | Symptom | What to check |
 | --- | --- |
 | Server update requested | Discovery is missing, or `desktopProtocol.max` is below the app's supported protocol. Upgrade the server image. |
@@ -257,46 +267,6 @@ mobile trust. This flag reports sign-in readiness, not push-relay availability.
 | `SELF_HOSTED_OAUTH_PROXY_UNSUPPORTED` | Remove hosted OAuth-proxy settings and use your own OAuth client. |
 | Sign-in returns to an error page | Check origin/callback configuration and finish the one-time handoff before it expires; start a new login after a failed exchange. |
 | Login works but realtime does not | Preserve the configured Host and allow the base-path WebSocket upgrade through the reverse proxy. |
-
-## Connect the official iOS app
-
-Use an iOS release that includes server selection. Add the following to your
-server's environment, then recreate the app container:
-
-```dotenv
-AUTH_TRUSTED_ORIGINS=mikka://
-MIKKA_SERVER_NAME=Acme Mikka
-```
-
-Preserve any other explicitly trusted origins already needed by your deployment.
-`GET /mikka/api/desktop/discovery` must now report `mobileReady: true`. This
-enables the existing native sign-in return, not the cloud push relay.
-
-On the sign-in screen, tap **更改 → 自托管服务器**, enter
-`https://mikka.example.com/mikka`, and tap **连接**. A bare hostname is also
-accepted and probes the root before `/mikka`. Verify the displayed name and
-version, then tap **继续** and sign in with an account on this installation.
-The app displays only the providers configured by this server. If it says
-「请在服务器上允许 Mikka iOS」, check the exact `mikka://` trust setting.
-An older server asks for a server update; an incompatible protocol or minimum
-client version asks for an app update, using the desktop's error vocabulary.
-
-Use HTTPS with a valid certificate reachable by the iPhone. `localhost` and
-`127.0.0.1` mean the phone itself, so the development-only HTTP exception does
-not make a computer's unencrypted LAN address acceptable. Preserve WebSocket
-upgrades and the `/mikka` path through the reverse proxy, as described above.
-
-In **设置 → 账号与服务器**, add or switch saved accounts. Each native account
-keeps its own server, session and workspace in SecureStore. Mikka Cloud remains
-available as the default choice, and switching back restores that account's
-session. Sign-out affects the selected account only. The official app continues
-to receive JavaScript updates through Mikka's official Expo project, regardless
-of which server is selected.
-
-Realtime chat works with the built-in server gateway without Mikka Cloud.
-iOS remote push requires the separately configured cloud relay because the
-official app's push credentials remain with Mikka. Push data names its server
-and account so a notification cannot route into a different saved account.
 
 ## Models, computers, and GitHub
 
@@ -407,7 +377,7 @@ Choose a published image and its matching Compose file. Pin the image digest or 
 
 ## Optional Mikka Cloud services
 
-The server works without a Mikka account. For optional official GitHub, iOS push and hosted models, set `MIKKA_SERVER_ADMIN_USER_IDS` to the explicit local administrator IDs and use Settings → Mikka Cloud. Each person binds their own cloud account under Settings → Account, or the administrator supplies a team server key. The account settings show which credits apply. See [the public API contract](cloud-services-api.md).
+The server works without a Mikka account. For optional official GitHub and hosted models, set `MIKKA_SERVER_ADMIN_USER_IDS` to the explicit local administrator IDs and use Settings → Mikka Cloud. Each person binds their own cloud account under Settings → Account, or the administrator supplies a team server key. The account settings show which credits apply. See [the public API contract](cloud-services-api.md).
 
 See [BYOK services](self-hosting-byok.md) for SMTP, S3, local vault and default-model configuration, and [builtin realtime](self-hosting-realtime.md) for multi-instance operation.
 
