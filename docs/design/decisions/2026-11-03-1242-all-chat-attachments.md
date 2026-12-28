@@ -21,7 +21,7 @@ repaired separately, without changing its appearance or existing text-file
 contract. After the long-filename overflow was corrected, Alex approved the richer
 attachment states: 「现在可以了，继续吧」. The following frames are **accepted**:
 
-- Figma page: [`917:456`](https://www.figma.com/design/zPe5LKycb2XuT1ivCLRw07?node-id=917-456).
+- Retired Figma file, page `917:456`.
 - Proposal and coverage: [`../chat-attachments.md`](../chat-attachments.md).
 - New attachment UI follows the confirmation requirement in
   [`2026-11-01-0330-ui-figma-and-skill-review-before-code.md`](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-01-0330-ui-figma-and-skill-review-before-code.md).
