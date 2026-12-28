@@ -28,10 +28,12 @@ const qualityProvider: FailureQualityProvider = async (_tx, _userId, sources) =>
 // The Decision API is mocked: no network. `judgeAnswer` is the `propose`
 // probability it returns; null is "no usable answer".
 let judgeAnswer: number | null = 0.1
+let onJudge: (() => Promise<void>) | undefined
 const judgeInputs: Record<string, unknown>[] = []
 const proposalJudge: ProposalJudge = async (_userId, input, questions) => {
   assert.deepEqual(questions.map(question => question.name), ['propose'])
   judgeInputs.push(JSON.parse(input))
+  await onJudge?.()
   return judgeAnswer === null ? null : new Map<string, DecisionAnswer>([['propose', { type: 'predicate', name: 'propose', probability: judgeAnswer }]])
 }
 
@@ -298,6 +300,40 @@ test('actual PG17 and HTTP: immutable feedback → scores → aggregate → immu
     const replay = await post(input)
     assert.equal(replay.status, 200)
     assert.equal((await replay.json()).id, id)
+  })
+
+  await t.test('a decision cannot admit a later failure or commit after source or access changes', async () => {
+    const factoryAgent = randomUUID()
+    await pool.query(`INSERT INTO agents(id,"userId",harness,name) VALUES($1,$2,'codex','evidence-scope-fixture')`, [factoryAgent, owner])
+    const first = await makeRun({ agent: factoryAgent }), later = await makeRun({ agent: factoryAgent })
+    const original = await store.recordFeedback(owner, feedback(first))
+    judgeAnswer = 0.9
+    for (const phase of ['revoked', 'changed', 'arrival']) {
+      const judging = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+      onJudge = async () => { judging.resolve(); await release.promise }
+      const response = post({ action: 'propose', runId: first })
+      await judging.promise
+      try {
+        if (phase === 'revoked') access = false
+        else if (phase === 'changed') await pool.query(`UPDATE agent_runs SET report=report||'{"summary":"changed after decision"}'::jsonb WHERE id=$1`, [first])
+        else await store.recordFeedback(owner, feedback(later))
+      } finally { release.resolve() }
+      try {
+        const outcome = await response
+        if (phase === 'arrival') {
+          assert.equal(outcome.status, 200)
+          const saved = await outcome.json()
+          assert.deepEqual(saved.proposal.candidate.sourceIds, [original.id])
+          assert.equal(saved.pendingDistinctFailures, 1)
+          const { rows } = await pool.query('SELECT "scoreId" FROM improvement_proposal_sources WHERE "proposalId"=$1', [saved.proposal.id])
+          assert.deepEqual(rows.map(row=>row.scoreId), [original.id])
+          await assert.rejects(pool.query(`UPDATE improvement_proposals SET candidate='{}' WHERE id=$1`, [saved.proposal.id]), /immutable/)
+        } else assert.equal(outcome.status, phase === 'revoked' ? 404 : 409)
+      } finally {
+        onJudge = undefined; access = true
+        if (phase === 'changed') await pool.query("UPDATE agent_runs SET report=report-'summary' WHERE id=$1", [first])
+      }
+    }
   })
 
   console.log(JSON.stringify({ layer: 'actual-PG17-HTTP', fixtures: 'synthetic-run-report-and-identity', retainedDatabase: database, retainedSchema: schema,
