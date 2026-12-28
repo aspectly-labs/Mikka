@@ -11,7 +11,14 @@ import { factoryLifecycleEnabled, factoryRuntimeForBot } from './runtime'
 import { notifyQueuedLocalRun } from '../device-gateway-notify'
 import { linkReplyVersionResult } from '../thread-reply-versions'
 import { advanceFactoryRequest, factoryContinuationSource } from './request-epoch'
-import { assertFactoryTransaction } from './transaction'
+import { assertFactoryTransaction, factoryDispatchDatabase } from './transaction'
+import { afterCommit } from '../db/commit-effects'
+import { ActionFailureError } from '../action-error'
+import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
+import { lockPrimaryTaskRun, linkThreadReplacement } from '../tenant-data/thread-bindings'
+import type { ThreadReplacement } from '../thread-dispatch'
+import { runListChanged } from '../live/lists'
+import { runChanged } from '../live/panels'
 import type { FactoryTask } from './store'
 
 function isLockResult(value: unknown): value is Pick<QueryResult, 'command' | 'rows'> {
@@ -33,29 +40,80 @@ export type FactoryTaskTransaction = { client: PoolClient;
   /** Host-only attachment, after the exact attempt exists and before queue/configure/freeze. */
   prepareAttempt?: (tx: PoolClient, task: FactoryTask) => Promise<void> }
 
+// Task -> Run, after the receipt check. A fork may be the newest Factory
+// task without being the primary the owner agreed to replace.
+async function stopPrimary(tx: PoolClient, userId: string, issueId: string, task: FactoryTask | undefined, observed: ThreadReplacement) {
+  const prior = await lockPrimaryTaskRun(tx, userId, issueId)
+  if (prior?.id !== observed.runId || prior.threadId !== observed.threadId || (prior.taskId ?? undefined) !== task?.id)
+    throw new ActionFailureError('threadReplaced')
+  if (!UNFINISHED_RUN_STATUSES.some(status => status === prior.status)) return false
+  const { stopOwnedRun } = await import('../run-control')
+  const ended = await stopOwnedRun(factoryDispatchDatabase(tx), userId, prior.id, true)
+  afterCommit(tx, `replacement:${prior.id}`, async () => {
+    const { afterRunStop, stopThreadSubscription } = await import('../agent-runs')
+    await afterRunStop(userId, prior.id, ended)
+    await stopThreadSubscription(userId, prior.id, prior)
+  })
+  // A machine with custody must acknowledge the stop. Admission still checks
+  // the new source and queue, but only the stop may commit until that ACK.
+  if (!ended) await tx.query('SAVEPOINT pending_stop')
+  return !ended
+}
+
 /** The initial Profile follows the existing route. The queue rechecks it under lock. */
 export async function factoryTaskNeedsSpec(pool: Pool, userId: string, input: {
-  issueId: string; botId: string | null; needsSpec?: boolean
+  issueId: string; botId: string | null; needsSpec?: boolean; replacement?: ThreadReplacement
 }) {
   if (input.needsSpec) return true
-  const { rows: [task] } = await pool.query<{ stage: string; status: string }>(`SELECT stage,status FROM factory_tasks
+  const { rows: [task] } = await pool.query<{ stage: string; status: string }>(`SELECT stage,status FROM factory_tasks t
     WHERE "userId"=$1 AND "issueId"=$2 AND "botId" IS NOT DISTINCT FROM $3::uuid
-    ORDER BY "createdAt" DESC,id DESC LIMIT 1`, [userId, input.issueId, input.botId])
+      AND ($4::uuid IS NULL OR EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$4))
+    ORDER BY "createdAt" DESC,id DESC LIMIT 1`, [userId, input.issueId, input.botId, input.replacement?.runId ?? null])
   return task?.stage === 'spec' && !['cancelled','revoked'].includes(task.status)
 }
 
-/** Placement is already decided. Route, attempt, queue and receipt share one commit. */
-export async function queueFactoryTask(pool: Pool, userId: string, input: {
+type FactoryTaskRequest = {
   issueId: string; botId: string | null; agentId: string; deviceRepoId: string; note?: string
   key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
+  replacement?: ThreadReplacement & { cloudWorkspaceId?: string }
   selection?: unknown
   /** An explicit Fork starts its own Factory task without replacing a sibling. */
   fork?: { workspaceId: string; parentRunId: string }
   queue: FactoryQueue
-}, existing?: FactoryTaskTransaction) {
+}
+
+async function lockDispatchTask(tx: PoolClient, userId: string, input: FactoryTaskRequest) {
+  // A continuation with a Factory-bound Run must target that attempt's task,
+  // not whichever sibling happened to enter the Factory most recently.
+  const task: FactoryTask | undefined = input.fork ? undefined : (await tx.query<FactoryTask>(`SELECT * FROM factory_tasks t
+    WHERE t."userId"=$1 AND t."issueId"=$2 AND t."botId" IS NOT DISTINCT FROM $3::uuid
+      AND ($5::uuid IS NULL OR EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$5))
+    ORDER BY EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$4::uuid) DESC,t."createdAt" DESC,t.id DESC
+    LIMIT 1 FOR UPDATE OF t`, [userId, input.issueId, input.botId, input.previousRunId ?? null, input.replacement?.runId ?? null])).rows[0]
+  const firstOwnerRequest = input.ownerRequested && !input.previousRunId &&
+    (!task || task.sourceEventId === input.sourceEventId && task.status === 'pending' && ['spec','execute'].includes(task.stage))
+  const initializeDelegate = firstOwnerRequest
+    ? await (await import('../dispatch-delegate')).admitDispatchDelegate(tx,userId,input.issueId,
+      input.sourceEventId ? { eventId: input.sourceEventId, botId: input.botId } : undefined)
+    : null
+  const pendingSpec = task?.stage === 'spec' && task.status === 'pending' && !input.previousRunId
+  if (input.needsSpec && task && task.stage !== 'spec' && !['cancelled','revoked'].includes(task.status)) throw new FactoryError('factoryStale')
+  if (task?.stage === 'spec' && !['cancelled','revoked'].includes(task.status)) {
+    // A generic dispatch cannot replace a plan or act as its human approval.
+    if (!pendingSpec) throw new FactoryError('factoryRunStillActive')
+    if (input.sourceEventId && input.sourceEventId !== task.sourceEventId) throw new FactoryError('factorySourceMismatch')
+    if (!input.needsSpec) throw new FactoryError('factoryStale')
+  }
+  return { task, initializeDelegate, pendingSpec }
+}
+
+/** Placement is already decided. Route, attempt, queue and receipt share one commit. */
+export async function queueFactoryTask(pool: Pool, userId: string, input: FactoryTaskRequest, existing?: FactoryTaskTransaction) {
   if (!factoryLifecycleEnabled()) throw new FactoryError('factoryLifecycleUnavailable')
   if ((input.needsSpec && input.previousRunId) || (input.fork && (input.previousRunId || input.sourceEventId))) throw new FactoryError('factoryTransition')
-  return withFactoryBackgroundWorkspace(pool, userId, { kind: 'issue', id: input.issueId, botId: input.botId }, async () => {
+  const { replacement } = input
+  if (replacement && (existing || input.previousRunId || input.fork || !input.sourceEventId)) throw new FactoryError('factoryTransition')
+  const admit = () => withFactoryBackgroundWorkspace(pool, userId, { kind: 'issue', id: input.issueId, botId: input.botId }, async () => {
   const runtime = factoryRuntimeForBot(input.botId)
   const tx = existing?.client ?? await pool.connect()
   const key = input.key ?? randomUUID()
@@ -73,34 +131,14 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
       if (['cancelled','revoked'].includes(receipt.status)) throw new FactoryError('factoryStopped')
       await runtime.store.lockTask(tx, userId, receipt.taskId)
       if (!existing) await tx.query('COMMIT')
-      return receipt.result as { runId: string }
+      const result = receipt.result as { runId: string }
+      return replacement ? { ...result, replayed: true as const } : result
     }
-    if (input.fork) {
-      const actor = { userId, workspaceId: input.fork.workspaceId }
-      const { lockTaskMachine, assertTaskMachineAvailable } = await import('../cloud-computer/thread-machines')
-      await lockTaskMachine(tx, actor, input.issueId)
-      await assertTaskMachineAvailable(tx, actor, input.issueId)
-    }
-    // A continuation with a Factory-bound Run must target that attempt's task,
-    // not whichever sibling happened to enter the Factory most recently.
-    let task: FactoryTask | undefined = input.fork ? undefined : (await tx.query<FactoryTask>(`SELECT * FROM factory_tasks t
-      WHERE t."userId"=$1 AND t."issueId"=$2 AND t."botId" IS NOT DISTINCT FROM $3::uuid
-      ORDER BY EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=t.id AND a."runId"=$4::uuid) DESC,t."createdAt" DESC,t.id DESC
-      LIMIT 1 FOR UPDATE OF t`, [userId, input.issueId, input.botId, input.previousRunId ?? null])).rows[0]
-    const firstOwnerRequest = input.ownerRequested && !input.previousRunId &&
-      (!task || task.sourceEventId === input.sourceEventId && task.status === 'pending' && ['spec','execute'].includes(task.stage))
-    const initializeDelegate = firstOwnerRequest
-      ? await (await import('../dispatch-delegate')).admitDispatchDelegate(tx,userId,input.issueId,
-        input.sourceEventId ? { eventId: input.sourceEventId, botId: input.botId } : undefined)
-      : null
-    const pendingSpec = task?.stage === 'spec' && task.status === 'pending' && !input.previousRunId
-    if (input.needsSpec && task && task.stage !== 'spec' && !['cancelled','revoked'].includes(task.status)) throw new FactoryError('factoryStale')
-    if (task?.stage === 'spec' && !['cancelled','revoked'].includes(task.status)) {
-      // A generic dispatch cannot replace a plan or act as its human approval.
-      if (!pendingSpec) throw new FactoryError('factoryRunStillActive')
-      if (input.sourceEventId && input.sourceEventId !== task.sourceEventId) throw new FactoryError('factorySourceMismatch')
-      if (!input.needsSpec) throw new FactoryError('factoryStale')
-    }
+    const machineWorkspace = input.fork?.workspaceId ?? replacement?.cloudWorkspaceId
+    const machine = machineWorkspace && { userId, workspaceId: machineWorkspace }
+    if (machine) await (await import('../cloud-computer/thread-machines')).lockTaskMachine(tx, machine, input.issueId)
+    const { task: current, initializeDelegate, pendingSpec } = await lockDispatchTask(tx, userId, input)
+    let task = current
     let sourceEventId = input.sourceEventId ?? (pendingSpec ? task?.sourceEventId : undefined)
     if (!sourceEventId) {
       sourceEventId = factoryEventId('dispatch-source', `${userId}:${key}`)
@@ -123,6 +161,11 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
         }
       }
     }
+    const awaitingStop = replacement && await stopPrimary(tx, userId, input.issueId, task, replacement)
+    // The acknowledged Run's sandbox can still be running. A new root cannot
+    // adopt a different thread's machine, so wait for it to park before admission.
+    if (machine) await (await import('../cloud-computer/thread-machines')).assertTaskMachineAvailable(
+      tx, machine, input.issueId, awaitingStop ? replacement.runId : undefined)
     if (task && !input.previousRunId && !pendingSpec && !['cancelled','revoked'].includes(task.status)) {
       await runtime.store.apply(userId, factoryBinding(task), factoryEventId('replace-thread', key), { action: 'cancel', reason: 'The person requested a new thread.', internal: true }, tx)
       task = undefined
@@ -149,6 +192,20 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
     await existing?.prepareAttempt?.(tx, task)
     const dispatch = createFactoryDispatch(pool, runtime.store, input.queue, { ...defaultFactoryDispatchAdapters, previousRunId: input.previousRunId })
     const result = await dispatch(userId, { binding: factoryBinding(task), agentId: input.agentId, deviceRepoId: input.deviceRepoId, ...(input.note ? { note: input.note } : {}) }, tx)
+      .catch(error => {
+        if (awaitingStop && error instanceof ActionFailureError && error.code === 'runAlreadyActive' && error.params?.runId === replacement.runId) return null
+        throw error
+      })
+    if (awaitingStop || !result) {
+      await tx.query('ROLLBACK TO SAVEPOINT pending_stop')
+      await tx.query('COMMIT')
+      return null
+    }
+    if (replacement) {
+      if (!await linkThreadReplacement(tx, userId, input.issueId, replacement, result.runId)) throw new ActionFailureError('threadReplaced')
+      await runListChanged(tx, replacement.rootRunId)
+      await runChanged(tx, replacement.rootRunId)
+    }
     if (initializeDelegate) await initializeDelegate(result.runId)
     const threadRequestKey = `thread:${input.previousRunId}:${sourceEventId}`
     if (input.previousRunId && (input.key === threadRequestKey || input.key === `coordinator:${threadRequestKey}`))
@@ -161,4 +218,7 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: {
     return { runId: result.runId }
   } catch (error) { if (!existing) await tx.query('ROLLBACK'); throw error } finally { if (!existing) tx.release() }
   })
+  const admitted = replacement ? await (await import('../task-dispatch-lock')).withTaskDispatchLock(userId, input.issueId, admit) : await admit()
+  if (!admitted) throw new ActionFailureError('threadStopping')
+  return admitted
 }

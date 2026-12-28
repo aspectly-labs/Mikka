@@ -39,7 +39,11 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
   // No Decision call selects a Profile any more (decision 2026-11-15-1630);
   // an unexpected one fails loudly instead of reaching a real provider.
   mock.module(new URL('../lib/coordinator/decide.ts', import.meta.url).href, { namedExports: {
-    invokeDecision: async (purpose: string) => { assert.fail(`unexpected Decision call: ${purpose}`) },
+    invokeDecision: async (purpose: string, input: { text: string }) => {
+      if (purpose === 'thread-switch' && input.text.includes('Restart this desktop thread.'))
+        return { answers: new Map([['new_thread', { type: 'predicate', name: 'new_thread', probability: 1 }]]), execution: {} }
+      assert.fail(`unexpected Decision call: ${purpose}`)
+    },
   } })
   const { Pool } = await import('pg')
   const pool = new Pool({ connectionString: dbUrl, max: 3 })
@@ -306,6 +310,35 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=now(),"finishedAt"=now() WHERE id=$1`, [rows[0].id])
     assert.deepEqual(await dispatch(otherIssueId), { error: 'issueNotFound' })
     assert.partialDeepStrictEqual(await dispatch(issueId), { thread: 'existing', runId: rows[0].id, threadId: rows[0].thread_id })
+  })
+
+  await t.test('desktop replacement waits for the worker, links its new root once and replays without another lifecycle', async () => {
+    const { id, workspaceId, botId, issueId } = await person('desktop-replace')
+    const input = { issueId, botId, harness: 'codex' as const }
+    const first = await steps.dispatchComputerThread(id, input, randomUUID())
+    assert.ok('runId' in first && 'threadId' in first, JSON.stringify(first))
+    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [first.runId])
+    const { db } = await import('../lib/db')
+    const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+    const { eventId } = await recordPersonalSubmission(db, id, 'Restart this desktop thread.', { botId, submissionId: randomUUID() })
+    const key = randomUUID()
+    const replace = (brief?: string) => steps.dispatchComputerThread(id, { ...input, sourceEventId: eventId, newThread: true, brief }, key)
+    const starts = lifecycleStarts
+    assert.deepEqual(await replace(), { error: 'threadStopping' })
+    assert.equal(lifecycleStarts, starts)
+    assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [id]), 1)
+    await pool.query(`UPDATE agent_runs SET status='stopped',"finishedAt"=now() WHERE id=$1 AND "stopRequestedAt" IS NOT NULL`, [first.runId])
+    await recordNativeExit(first.runId)
+    assert.deepEqual(await replace(), { error: 'threadStopping' }, 'the old machine is still running')
+    const { parkThreadMachine } = await import('../lib/cloud-computer/thread-machines')
+    await parkThreadMachine(appPool, { userId: id, workspaceId }, first.runId, async () => {})
+    const next = await replace()
+    assert.ok('runId' in next && 'replacedThreadId' in next, JSON.stringify(next))
+    assert.equal(next.replacedThreadId, first.threadId)
+    assert.partialDeepStrictEqual(await replace('Regenerated brief'), { thread: 'existing', runId: next.runId })
+    assert.equal(lifecycleStarts, starts + 1)
+    assert.deepEqual((await pool.query('SELECT "threadReplacedBy",brief FROM agent_runs WHERE "issueId"=$1 ORDER BY "createdAt"', [issueId])).rows,
+      [{ threadReplacedBy: next.runId, brief: null }, { threadReplacedBy: null, brief: null }])
   })
 
   await t.test('ordinary tasks use existing metadata without waking a sleeping or disconnected parent', async () => {

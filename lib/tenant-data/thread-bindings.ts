@@ -4,6 +4,7 @@ import type { PoolClient } from 'pg'
 import type { Harness } from '@mikka/protocol/harness'
 import { isNativeThreadPlanHarness } from '@mikka/protocol/slash-commands'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
+import { currentTaskThreadRunSql } from '../task-thread-run'
 import { agents, agentRuns, bots, deviceRepos, factoryAttempts, issues, runPublications, threads } from '../db/schema'
 import { issueVisibilityPredicate } from '../issue-visibility-policy'
 
@@ -123,6 +124,26 @@ export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[],
         AND ${agentRuns.id}<>ALL(${sql.param(ids)}::uuid[])
     )`)
   return (await q.query(statement.sql, statement.params)).rows[0]
+}
+
+export async function lockPrimaryTaskRun(tx: PoolClient, userId: string, issueId: string) {
+  const statement = dialect.sqlToQuery(sql`SELECT r.id,r."issueId",r."botId",r."workspaceId",r.status,r.thread_id AS "threadId",a."taskId"
+    FROM ${agentRuns} r JOIN ${issues} i ON i.id=r."issueId" AND i."workspaceId"=r."workspaceId"
+    LEFT JOIN ${factoryAttempts} a ON a."runId"=r.id
+    WHERE r."userId"=${userId} AND r."issueId"=${issueId} AND ${sql.raw(currentTaskThreadRunSql)}
+    ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1 FOR UPDATE OF r`)
+  type Primary = Pick<typeof agentRuns.$inferSelect, 'id' | 'issueId' | 'botId' | 'workspaceId' | 'status' | 'threadId'>
+  return (await tx.query<Primary & { taskId: string | null }>(statement.sql, statement.params)).rows[0]
+}
+
+/** Only an admitted root in this same tenant may replace the observed thread. */
+export async function linkThreadReplacement(tx: PoolClient, userId: string, issueId: string,
+  observed: { rootRunId: string; threadId: string }, runId: string) {
+  const statement = dialect.sqlToQuery(sql`UPDATE ${agentRuns} old SET "threadReplacedBy"=fresh.id,"updatedAt"=now() FROM ${agentRuns} fresh
+    WHERE old.id=${observed.rootRunId} AND old."userId"=${userId} AND old."issueId"=${issueId} AND old.thread_id=${observed.threadId}
+      AND old."threadReplacedBy" IS NULL AND old."deletedAt" IS NULL AND fresh.id=${runId} AND fresh."userId"=old."userId"
+      AND fresh."issueId"=old."issueId" AND fresh."workspaceId"=old."workspaceId" AND fresh.thread_id<>old.thread_id`)
+  return (await tx.query(statement.sql, statement.params)).rowCount
 }
 
 /** The authorized Factory task is already locked on this client. Premark and

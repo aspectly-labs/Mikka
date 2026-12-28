@@ -1,13 +1,6 @@
 import assert from 'node:assert/strict'
 import { before, beforeEach, mock, test } from 'node:test'
 import { EventEmitter } from 'node:events'
-import { PgDialect } from 'drizzle-orm/pg-core'
-import type { SQL } from 'drizzle-orm'
-import type { PoolClient } from 'pg'
-import { captureFixtureLiveEffects } from '../tests/support/live-runtime'
-import { observeCommitEffects } from './db/commit-effects'
-
-const scheduledAfter = captureFixtureLiveEffects()
 
 let transaction = false
 let locked = false
@@ -16,22 +9,7 @@ let rollbackFails = false
 let latest: Record<string, unknown> | null = null
 let chain: { threadId: string; rootRunId: string } | null
 const messages: { runId: string; text: string }[] = []
-const stops: string[] = []
-const executed: unknown[][] = []
 const releases: boolean[] = []
-const writer = { async query(sql: string) {
-  assert.match(sql, /^\s*UPDATE agent_runs\s/)
-  return { command: 'UPDATE', rows: [], rowCount: 1 }
-} } as unknown as PoolClient
-observeCommitEffects(writer)
-const dialect = new PgDialect()
-// The application write autocommits independently of the task-lock checkout.
-const database = { session: { client: writer }, async execute(statement: SQL) {
-  const query = dialect.sqlToQuery(statement)
-  assert.match(query.sql, /threadReplacedBy/)
-  executed.push(query.params)
-  return writer.query(query.sql, query.params)
-} }
 const client = {
   async query(sql: string) {
     if (sql === 'BEGIN') transaction = true
@@ -56,16 +34,15 @@ before(async () => {
     end() { return Promise.resolve() }
   } } })
   mock.module(new URL('./agent-run-statuses.ts', import.meta.url).href, { namedExports: { UNFINISHED_RUN_STATUSES: ['queued', 'running'] } })
-  mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { db: database, pool: { connect: async () => client, query: async () => ({ rows: latest ? [latest] : [] }) } } })
+  mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { db: {}, pool: { connect: async () => client, query: async () => ({ rows: latest ? [latest] : [] }) } } })
   mock.module(new URL('./threads/read.ts', import.meta.url).href, { namedExports: { readRunChain: async () => chain } })
   mock.module(new URL('./run-control.ts', import.meta.url).href, { namedExports: { sendOwnedRunMessage: async (_db: unknown, _user: string, message: { runId: string; text: string }) => { messages.push(message) } } })
-  mock.module(new URL('./agent-runs.ts', import.meta.url).href, { namedExports: { requestRunStop: async (_user: string, runId: string) => { stops.push(runId) } } })
   ;({ dispatchToTask } = await import('./thread-dispatch'))
 })
 beforeEach(() => {
   chain = { threadId: 'persisted', rootRunId: 'root' }
   starts.length = 0
-  transaction = false; locked = false; rollbackFails = false; releases.length = 0; latest = null; messages.length = 0; stops.length = 0; executed.length = 0; scheduledAfter.length = 0
+  transaction = false; locked = false; rollbackFails = false; releases.length = 0; latest = null; messages.length = 0
 })
 
 test('an unavailable machine releases the task lock so the same task can be retried', async () => {
@@ -121,7 +98,7 @@ test('a missing or mismatched root aborts replacement before stopping or startin
   for (chain of [null, { threadId: 'other', rootRunId: 'elsewhere' }]) {
     await assert.rejects(dispatchToTask('owner', 'task', { newThread: true, explicit: async () => true, start }), { code: 'threadCannotContinue' })
   }
-  assert.deepEqual([stops, starts, executed], [[], [], []])
+  assert.deepEqual(starts, [])
 })
 
 test('an unbound replacement cannot mark the previous thread as replaced', async () => {
@@ -129,7 +106,6 @@ test('an unbound replacement cannot mark the previous thread as replaced', async
   await assert.rejects(dispatchToTask('owner', 'task', { newThread: true, explicit: async () => true,
     start: async () => { latest = null; return { runId: 'missing' } },
   }), { code: 'runNotFound' })
-  assert.deepEqual(executed, [])
 })
 
 test('a follow-up on a working thread goes to it as a message; no new thread starts', async () => {
@@ -147,8 +123,6 @@ test('a follow-up on an ended thread runs the same thread again', async () => {
   assert.equal(result.thread, 'continued')
   assert.deepEqual([(result as { continuesRunId: string }).continuesRunId, (result as { threadId: string }).threadId], ['run-1', 'persisted'])
   assert.equal((starts[0] as { id: string }).id, 'run-1', 'started as the next run of that thread')
-  assert.deepEqual(executed, [], 'a dispatch must not relink an admitted or replayed run')
-  assert.equal(scheduledAfter.length, 0, 'dispatch must not repeat the admission notification')
 })
 
 test('asking for a new thread is honoured only when the person said so; otherwise the thread is kept', async () => {
@@ -156,20 +130,17 @@ test('asking for a new thread is honoured only when the person said so; otherwis
   const kept = await dispatchToTask('owner', 'task', { note: '再加一节安装说明', newThread: true, explicit: async () => false, start })
   assert.ok('thread' in kept)
   assert.equal(kept.thread, 'message', 'the model asked, the person did not')
-  assert.deepEqual(stops, [])
-  const fresh = await dispatchToTask('owner', 'task', { note: '另开一个线程重新做', newThread: true, explicit: async () => true, start })
+  assert.deepEqual(starts, [])
+  const fresh = await dispatchToTask('owner', 'task', { note: '另开一个线程重新做', newThread: true,
+    explicit: async () => { assert.equal(locked, false); return true },
+    start: async (previous, _note, replaces) => {
+      assert.equal(locked, false)
+      assert.equal(previous, null)
+      assert.deepEqual(replaces?.primary, { runId: 'run-1', rootRunId: 'root', threadId: 'persisted' })
+      return start(previous)
+    },
+  })
   assert.deepEqual(fresh, { runId: 'run-2', thread: 'new', threadId: 'new-thread', replacedThreadId: 'persisted' })
-  assert.deepEqual(stops, ['run-1'], 'the old thread stops: one thread works on a task at a time')
-  assert.deepEqual(executed, [['run-2', 'root', 'owner']])
-  assert.ok(scheduledAfter.length > 0, 'the autocommitted replacement registers live response work')
-})
-
-test('an explicit replacement finishes the old stop even when an epoch already set the stop flag', async () => {
-  latest = { ...run('queued'), stopRequestedAt: new Date() }
-  const result = await dispatchToTask('owner', 'task', { newThread: true, explicit: async () => true, start })
-  assert.deepEqual(result, { runId: 'run-2', thread: 'new', threadId: 'new-thread', replacedThreadId: 'persisted' })
-  assert.deepEqual(stops, ['run-1'])
-  assert.ok(scheduledAfter.length > 0, 'the autocommitted replacement registers live response work')
 })
 
 test('primary task thread predicate excludes fork and side sibling threads while taskThreadRunPredicate keeps forks for budget labels (#4073)', async () => {

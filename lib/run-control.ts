@@ -9,6 +9,7 @@ import { remoteKey } from '@mikka/protocol/repository'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import type { db } from './db'
 import { notifyDeviceWork } from './device-gateway-notify'
+import { afterDatabaseCommit } from './db/commit-effects'
 import { runChanged } from './live/panels'
 import { runListChanged } from './live/lists'
 import { pristineNativeThreadPlaceholderSql, retireNativePlaceholderLifecycleSql } from './computer/queued-thread-placeholder'
@@ -80,7 +81,6 @@ export async function sendOwnedRunMessageInTransaction(tx: RunMessageWriter, use
 export async function stopOwnedRun(database: RunControlDatabase, userId: string, runId: string, explicitStopRequested = false,
   supersededFactoryQueue?: SupersededFactoryQueue): Promise<boolean> {
   let ended = false
-  let wake: string | null = null
   await database.transaction(async tx => {
     const [run] = await tx.select({ id: agentRuns.id, status: agentRuns.status, pauseReason: agentRuns.pauseReason,
       stopRequestedAt: agentRuns.stopRequestedAt, deviceId: agentRuns.deviceId, workspaceId: agentRuns.workspaceId })
@@ -132,10 +132,9 @@ export async function stopOwnedRun(database: RunControlDatabase, userId: string,
     await tx.update(agentRuns).set({ stopRequestedAt: now, explicitStopRequested, updatedAt: now })
       .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId)))
     await runListChanged(tx, runId)
-    wake = run.deviceId
+    afterDatabaseCommit(tx, `stop:${runId}`, () => notifyDeviceWork(run.deviceId))
     await runChanged(tx, runId)
     return false
   })
-  notifyDeviceWork(wake)
   return ended
 }

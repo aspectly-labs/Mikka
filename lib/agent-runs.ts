@@ -357,25 +357,31 @@ export async function requestRunStop(userId: string, runId: string, scope: 'chai
   const stoppedRunIds: string[] = []
   for (const id of scope === 'exact' ? [parsed.data] : target.runIds) {
     try {
-      if (await stopOwnedRun(db, userId, id, true)) await afterRunEnded(userId, id)
-      else {
-        // A refused startup may have no lifecycle/daemon to acknowledge this
-        // stop. Reuse the scoped host acknowledgement after the stop commits.
-        const binding = (await pool.query('SELECT "workspaceId" FROM computer_run_bindings WHERE "runId"=$1 AND "ownerId"=$2', [id, userId])).rows[0]
-        if (binding) await (await import('@/lib/cloud-computer/thread-machines')).acknowledgeQueuedThreadStop(pool, { userId, workspaceId: binding.workspaceId }, id)
-      }
+      await afterRunStop(userId, id, await stopOwnedRun(db, userId, id, true))
       stoppedRunIds.push(id)
     } catch (error) {
       if (!(error instanceof ActionFailureError && error.code === 'runNotFound')) throw error
     }
   }
   if (!stoppedRunIds.length) throw new ActionFailureError('runChainEnded', { latestRunId: target.latestRunId })
-  if (authorized.botId && authorized.issueId && (await import('./eve/integration-events')).eveEventSubscriptionsEnabled()) {
+  await stopThreadSubscription(userId, parsed.data, authorized)
+  return { stoppedRunIds }
+}
+
+/** Shared post-commit effects for owner stops and atomic thread replacement. */
+export async function afterRunStop(userId: string, id: string, ended: boolean) {
+  if (ended) return afterRunEnded(userId, id)
+  // A refused startup may have no lifecycle/daemon to acknowledge this stop.
+  const binding = (await pool.query('SELECT "workspaceId" FROM computer_run_bindings WHERE "runId"=$1 AND "ownerId"=$2', [id, userId])).rows[0]
+  if (binding) await (await import('@/lib/cloud-computer/thread-machines')).acknowledgeQueuedThreadStop(pool, { userId, workspaceId: binding.workspaceId }, id)
+}
+
+export async function stopThreadSubscription(userId: string, id: string, authorized: { workspaceId: string | null; issueId: string | null; botId: string | null }) {
+  if (authorized.workspaceId && authorized.botId && authorized.issueId && (await import('./eve/integration-events')).eveEventSubscriptionsEnabled()) {
     try {
       await (await import('./eve/thread-pr-subscriptions')).stopThreadPullRequest({
-        id: parsed.data, userId, workspaceId: authorized.workspaceId, botId: authorized.botId, issueId: authorized.issueId,
+        id, userId, workspaceId: authorized.workspaceId, botId: authorized.botId, issueId: authorized.issueId,
       })
     } catch (error) { console.warn('Eve PR subscription cleanup failed', { cause: error instanceof Error ? error.name : 'unknown' }) }
   }
-  return { stoppedRunIds }
 }
