@@ -1,5 +1,7 @@
 # Normal monitor dispatch (#192 compatibility increment)
 
+> Historical design. Factory retired monitor execution. See the [current flow contract](1276-flow-v2.md#historical-monitor-attempts) for retained operations.
+
 Base: #195 integration `e5d88921d4c6981535e2d8056cef503726d9f586`. This increment repairs the normal Factory dispatch allowlist and configuration/claim path; it does not modify #195 monitor, probe, publication receipt readers or its branch. No migration or frontend change.
 
 Only a current pending monitor attempt with a non-null, matching candidate can start a new run. This increment originally supported preview observations only. Current dispatch calls `readFactoryPublicationReceiptV2` under the task lock and checks the target with `monitorPublicationSupported`. [Monitor V2](195-vercel-monitor-v2.md) describes the production binding. Monitoring cannot authorize another publication.

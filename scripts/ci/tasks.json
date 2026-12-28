@@ -69,11 +69,6 @@
     "kind": "core",
     "env": {}
   },
-  "core-19": {
-    "command": "pnpm test:factory-monitor",
-    "kind": "core",
-    "env": {}
-  },
   "core-20": {
     "command": "pnpm test:execution-rules",
     "kind": "core",
@@ -166,11 +161,6 @@
   },
   "core-38": {
     "command": "pnpm --filter @mikka/protocol exec vitest run src/run.test.ts\npnpm --filter @mikka/daemon exec vitest run test/factory-check.test.ts test/runs.test.ts test/hardening.test.ts test/project-environment.test.ts src/permissions.test.ts\n",
-    "kind": "core",
-    "env": {}
-  },
-  "core-39": {
-    "command": "pnpm test:mobile-push",
     "kind": "core",
     "env": {}
   },

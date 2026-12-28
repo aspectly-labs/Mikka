@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { issueAssignedEvent, issueStatusEvent, runBlockedEvent, runFinishedEvent, runQuestionEvent, runReportEvent, runRetriedEvent, telegramReplyTargets, userMessageEvent } from './coordinator-events'
+import { issueAssignedEvent, issueStatusEvent, runBlockedEvent, runFinishedEvent, runQuestionEvent, runReportEvent, runRetriedEvent, telegramReplyTarget, userMessageEvent } from './coordinator-events'
 
 const issue = { id: 'issue-1', userId: 'user-1', title: 'Fix login', status: 'done', revision: 4 }
 
@@ -15,16 +15,11 @@ test('Telegram messages keep their linked issue and dedupe by source message', (
   assert.deepEqual(first.payload, { text: 'Please check this', telegram })
 })
 
-test('Telegram reply targets are validated and unique per chat', () => {
+test('a Telegram reply targets only a valid message source', () => {
   const target = { threadId: 'telegram:thread-1', telegramUserId: 'telegram-user-1' }
-  const event = (telegram: unknown) => ({ kind: 'user_message' as const, payload: { telegram } })
-  assert.deepEqual(telegramReplyTargets([
-    event({ ...target, messageId: 42 }),
-    event({ ...target, messageId: 43 }),
-    event({ threadId: '', telegramUserId: 'telegram-user-2', messageId: 44 }),
-    event({ ...target, messageId: Number.MAX_SAFE_INTEGER + 1 }),
-    { kind: 'run_finished' as const, payload: { telegram: { ...target, messageId: 45 } } },
-  ]), [target])
+  assert.deepEqual(telegramReplyTarget({ ...target, messageId: 42 }), target)
+  for (const invalid of [null, { ...target, threadId: '', messageId: 44 }, { ...target, messageId: Number.MAX_SAFE_INTEGER + 1 }])
+    assert.equal(telegramReplyTarget(invalid), null)
 })
 
 test('a move to done is an event, keyed by the revision that made it', () => {

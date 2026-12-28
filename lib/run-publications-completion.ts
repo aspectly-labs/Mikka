@@ -21,8 +21,8 @@ import { issueListChanged, runListChanged } from './live/lists'
 import { runChanged } from './live/panels'
 import { withProjectResourceLease } from './project-resources/store'
 import { mayCompleteIssue, submittedStandalone, withRunWorkspace } from './run-completion'
+import { lockSkillScope } from './self-improvement/registry'
 import {
-  lockCompletionSkillScopes,
   lockFactoryCompletionTasks,
   prepareRunCompletionEffects,
   reconcileFactoryAfterCompletion,
@@ -169,7 +169,7 @@ async function applyFirstRunCompletion(
   if (quota === null) completion = { ...completion, stopReason: 'error' }
   const paused = Boolean(quota && (!quota.key || quota.cloud || quota.resourceRefusal))
   const resetsAt = completion.report?.resetsAt ?? null
-  const prepared = await prepareRunCompletionEffects(client, args.run, completion, factoryBound)
+  const prepared = await prepareRunCompletionEffects(client, args.run, completion)
   // runReport strips unknown worker fields. The recovery receipt belongs
   // exclusively to the host, even if an internal caller bypassed parsing.
   const report = prepared ? { ...prepared } : undefined
@@ -264,7 +264,7 @@ async function runCompletionInTransaction(tx: Transaction, client: PoolClient, a
   if (!hint) return null
   const factoryBound = await lockFactoryCompletionTasks(client, userId, runId)
   const [issue] = hint.issueId ? await tx.select().from(issues).where(eq(issues.id, hint.issueId)).for('update') : []
-  await lockCompletionSkillScopes(client, userId, runId, hint, factoryBound)
+  if (hint.issueId && hint.deviceRepoId) await lockSkillScope(client, userId, hint.issueId, hint.deviceRepoId)
   const [owned] = await tx.select({ run: agentRuns, deviceKind: devices.kind }).from(agentRuns).innerJoin(devices, eq(devices.id, agentRuns.deviceId))
     .where(owner).for('update', { of: agentRuns })
   if (!owned || owned.run.workspaceId !== workspaceId || owned.run.issueId !== hint.issueId || owned.run.deviceRepoId !== hint.deviceRepoId) return null

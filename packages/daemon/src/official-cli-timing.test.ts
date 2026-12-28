@@ -13,23 +13,23 @@ const batch = (...records: unknown[]) => ({ resourceLogs: [{ resource: { attribu
 it("keeps only closed official durations and metadata, never payloads or arbitrary model/error strings", () => {
   const collector = new OfficialCliTimingCollector("PRIVATE_RUN", "claude_code", () => 1000)
   expect(collector.accept(batch(record({ "event.name": "api_request", "event.sequence": 4, duration_ms: 1234,
-    model: "claude-haiku-5-5", error: "PRIVATE_ERROR", url: "https://private.invalid", prompt: "PRIVATE_PROMPT", tool_name: "PRIVATE_TOOL" }),
+    model: "PRIVATE_MODEL", error: "PRIVATE_ERROR", url: "https://private.invalid", prompt: "PRIVATE_PROMPT", tool_name: "PRIVATE_TOOL" }),
   record({ "event.name": "tool_result", duration_ms: 30, success: "true" }, "1793980800000000001"),
   record({ "event.name": "api_error", duration_ms: 50, status_code: 429, attempt: 2, model: "PRIVATE_MODEL" }, "1793980800000000002")))).toBe(true)
   const receipt = collector.finish(true)
   expect(receipt).toMatchObject({ version: 1, runIdHash: runIdHash("PRIVATE_RUN"), harness: "claude_code", collection: "best_effort",
     cliExitObserved: true, flush: "not_confirmed", batches: 1, recordsReceived: 3, truncated: false, rejectedBatches: 0 })
-  expect(receipt.events.map(event => [event.name, event.kind, event.durationMs, event.model, event.outcome])).toEqual([
-    ["claude_code.api_request", "provider", 1234, "claude-haiku-5-5", "ok"], ["claude_code.tool_result", "tool", 30, null, "ok"],
-    ["claude_code.api_error", "provider", 50, "other", "error"],
+  expect(receipt.events.map(event => [event.name, event.kind, event.durationMs, event.outcome])).toEqual([
+    ["claude_code.api_request", "provider", 1234, "ok"], ["claude_code.tool_result", "tool", 30, "ok"],
+    ["claude_code.api_error", "provider", 50, "error"],
   ])
-  expect(JSON.stringify(receipt)).not.toMatch(/PRIVATE|email|prompt|tool_name|url|https/)
+  expect(JSON.stringify(receipt)).not.toMatch(/PRIVATE|email|prompt|tool_name|url|https|"model"/)
   expect(collector.accept(batch(record({ "event.name": "api_request", duration_ms: 1 })))).toBe(false)
 })
 
 it("records Codex numeric strings, status and websocket requests without treating SSE output events as requests", () => {
   const collector = new OfficialCliTimingCollector("run", "codex")
-  collector.accept(batch(record({ "event.name": "codex.api_request", duration_ms: "321", "http.response.status_code": 200, attempt: "1", model: "gpt-6-luna" }),
+  collector.accept(batch(record({ "event.name": "codex.api_request", duration_ms: "321", "http.response.status_code": 200, attempt: "1", model: "PRIVATE" }),
     record({ "event.name": "codex.websocket_request", duration_ms: "42", success: "false", "error.message": "PRIVATE" }),
     record({ "event.name": "codex.sse_event", duration_ms: "200", model: "PRIVATE" }),
     record({ "event.name": "claude_code.api_request", duration_ms: 50 })))
@@ -58,7 +58,7 @@ it("keeps unset OTLP timestamps unknown without deduplicating events that have n
   expect(receipt).toMatchObject({ recordsReceived: 10, duplicates: 2, invalidEvents: 0, truncated: false })
 })
 
-it("reproduces the captured 8e refusal and carries unknown source time through the unchanged acceptance readers", async () => {
+it("reproduces the captured 8e refusal and carries unknown source time through the acceptance readers", async () => {
   const { readRuntimeTiming, readOfficialCliTiming, runtimeEvidence } = await import(new URL('../../../scripts/acceptance/cloud-startup-evidence.mjs', import.meta.url).href)
   const fixture = JSON.parse(readFileSync(new URL('../test/fixtures/codex-8e-runtime-timing.json', import.meta.url), 'utf8'))
   const binding = { runIdHash: fixture.runIdHash, harness: fixture.harness }
@@ -70,7 +70,7 @@ it("reproduces the captured 8e refusal and carries unknown source time through t
 
   // The production capture contains projected timings, not raw OTLP. This
   // anonymous envelope models the serializer's documented unset timestamp.
-  const first = captured.officialCliTiming.events[0]
+  const { model: _legacyModel, ...first } = captured.officialCliTiming.events[0]
   expect(first.eventAt).toBe(0)
   const collector = new OfficialCliTimingCollector(fixture.runId, 'codex', () => first.receivedAt)
   collector.accept(batch(record({ 'event.name': first.name, duration_ms: String(first.durationMs),
@@ -110,7 +110,7 @@ it("accepts a real loopback JSON export and attaches the bounded receipt to the 
     expect(receiver.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT).toMatch(/^http:\/\/127\.0\.0\.1:\d+\/v1\/logs\/[a-f0-9]{32}$/)
     expect(receiver.args).toContain("otel.log_user_prompt=false")
     const response = await fetch(receiver.env.OTEL_EXPORTER_OTLP_LOGS_ENDPOINT, { method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify(batch(record({ "event.name": "codex.api_request", duration_ms: "35", model: "gpt-6-luna" }, "0"))) })
+      body: JSON.stringify(batch(record({ "event.name": "codex.api_request", duration_ms: "35", model: "PRIVATE" }, "0"))) })
     expect(response.status).toBe(200)
     expect(await response.json()).toEqual({})
     await receiver.close({ cliExitObserved: true })

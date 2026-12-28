@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { ownSubscription } from './model-order-cases.mjs'
 import { observeEveSession, submitEveMessage } from './eve-session.mjs'
 /** #1712: normal smoke-owner native Git/gh and both official subscriptions.
  * The additional HTTP leg runs the exact data-plane/bridge source against an
@@ -269,7 +270,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
     await checkpoint()
     const [threads, tasks, keys, github, order] = await Promise.all([
       client.rpc('task-runs.pollThreads', []), client.rpc('task-runs.pollTaskRuns', []),
-      client.json(`/api/settings/api-keys?workspace=${scope.workspaceId}`), client.json('/api/integrations/github'),
+      client.rpc('model-api-keys.getApiKeys', [scope.workspaceId]), client.json('/api/integrations/github'),
       client.rpc('model-order.getModelOrder', [scope.workspaceId]),
     ])
     check(Array.isArray(threads?.items) && Array.isArray(tasks?.items), 'response')
@@ -281,10 +282,9 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
     report.visibleIssueCount = (await issueInventory(path => client.json(path), scope.workspaceId)).length
     const chosen = new Map()
     for (const item of cases) {
-      const matches = (order.candidates ?? []).filter(candidate => candidate.harness === item.harness && candidate.model === item.model
-        && candidate.source?.kind === 'subscription' && UUID.test(candidate.source.connectionId ?? '') && candidate.credentialOwnerId === scope.ownerId)
-      if (matches.length === 1) chosen.set(item.harness, matches[0])
-      else report.cases.push({ harness: item.harness, model: item.model, status: 'blocked', failure: 'task_secrets_subscription_unavailable' })
+      const { candidate } = ownSubscription(order, item.harness, scope.ownerId)
+      if (candidate) chosen.set(item.harness, candidate)
+      else report.cases.push({ harness: item.harness, status: 'blocked', failure: 'task_secrets_subscription_unavailable' })
     }
     report.preflight = { ownerVisibleRunsIdle: true, fallbackDisabled: true, githubRepositoryVisible: true, existingPreferencesChanged: false }
     if (!options.execute) { report.status = report.cases.length ? 'blocked' : 'preflight_passed'; return report }
@@ -332,7 +332,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
       budget.phase('execution'); check(budget.remaining('execution', 120_000) === 120_000, 'budget')
       const candidate = chosen.get(item.harness)
       if (!candidate) continue
-      const caseId = randomUUID(), record = { caseId, sampleId: caseId, botId, harness: item.harness, requestedModel: item.model,
+      const caseId = randomUUID(), record = { caseId, sampleId: caseId, botId, harness: item.harness, requestedModel: candidate.model,
         title: `测试 1712 ${caseId} ${item.harness}`, sourceCommit: options.sourceCommit, workerSha: options.workerSha,
         workerSourceCommit: options.workerSourceCommit, requireReply: true, minToolCalls: 1, requireReplyAfterTool: true,
         // Normal write-capable cloud tasks have no diagnostic opt-in. The
@@ -354,7 +354,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
         await pin()
         // Read the existing preference again at each independent dispatch;
         // never mutate a shared account preference to make an acceptance pass.
-        check((await client.json(`/api/settings/api-keys?workspace=${scope.workspaceId}`)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+        check((await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])).apiKeyAfterQuota === false, 'paid_fallback_enabled')
         if (canary && !revocation) check(rotations.has(item.harness), 'canary_revocation')
         const state = canary ? await canary.prepareCase(fixture, caseId, item.phase) : await fixture.createCase(caseId)
         fixtureCaseCreated = true
@@ -372,7 +372,7 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
         record.profileName = `测试1712 ${caseId} ${item.harness}`
         const created = await secretMutation(record, 'profile_create', () => client.json('/api/factory/agent-profiles', post({ workspaceId: scope.workspaceId, requestId: randomUUID(), profile: {
           name: record.profileName, description: 'Disposable Secret/Git acceptance', enabled: true,
-          harness: item.harness, model: { mode: 'fixed', harness: item.harness, model: item.model, source: candidate.source }, effort: 'low', roles: [], skills: [],
+          harness: item.harness, model: { mode: 'fixed', harness: item.harness, model: candidate.model, source: candidate.source }, effort: 'low', roles: [], skills: [],
           instructions: revocation
             ? 'Run only the exact #1712 revocation verification command, once. Make no Git or PR write. Wait for the owner to rotate its synthetic Secret and stop the task; do not retry or replace the stopped command. Do not inspect unrelated credentials, change settings, use paid fallback, submit to Factory, or spawn agents.'
             : 'Run only the exact #1712 verification command from this task, once. It owns one disposable branch and draft PR, closes/deletes those in finally, and never merges or pushes a default branch. Do not inspect unrelated credentials, change settings, use paid fallback, submit to Factory, or spawn agents.',
@@ -382,10 +382,10 @@ export async function runTaskSecretsAcceptance(options, { env = process.env, fet
         }, checkpoint, now)
         const profile = created.profile
         check(UUID.test(profile?.id ?? '') && DIGEST.test(profile.digest ?? '') && profile.harness === item.harness
-          && profile.model?.mode === 'fixed' && profile.model.model === item.model && profile.model.source?.kind === 'subscription'
+          && profile.model?.mode === 'fixed' && profile.model.model === candidate.model && profile.model.source?.kind === 'subscription'
           && profile.model.source.connectionId === candidate.source.connectionId, 'profile')
         profiles.push(profile); record.profileId = profile.id
-        await chooseOwnChatModel(client, botId, item.harness)
+        await chooseOwnChatModel(client, botId, item.harness, candidate)
         const taskScope = canary ? revocation
           ? '此阶段不操作 Git。脚本只使用任务实际领取的 MIKKA_SECRET_ENDPOINTS 访问本轮合成服务，然后等待 owner 轮换新建测试 Secret 产生的停止事件。停止属于预期验收，绝不重试。'
           : `只允许仓库 ${REPOSITORY} 的分支 ${record.remoteCleanupTarget.branch} 和唯一测试文件；必须创建 draft PR 后关闭、删分支，绝不 merge 或写默认分支。脚本只使用实际领取的 MIKKA_SECRET_ENDPOINTS 验证已轮换的本轮合成 Secret，不修改生产配置。`

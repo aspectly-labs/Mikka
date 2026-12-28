@@ -2,6 +2,7 @@
  * No provider/VM APIs, credential reads, model retries, sleeps or source artifacts.
  * The caller attests the release and owns writing this closed evidence report.
  */
+import { SUBSCRIPTION_CASES, modelId } from './model-order-cases.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { runWorktreeIdentity, workspaceReadResult } from '@mikka/protocol/coding-workspace'
 import { runCloudStartup, startupFailure, validatePersonalOptions } from './cloud-startup.mjs'
@@ -9,7 +10,7 @@ import { runCloudStartup, startupFailure, validatePersonalOptions } from './clou
 const ORIGIN = 'https://app.aspectlylabs.com'
 const REPOSITORY = 'alexj11324/Mikka-handoff'
 const REPOSITORY_KEY = 'v2/github.com/alexj11324/mikka-handoff'
-const MODELS = { claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' }
+const harnessNames = SUBSCRIPTION_CASES.map(item => item.harness)
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i
 const SHA = /^[a-f0-9]{40}$/
 const HASH = /^[a-f0-9]{64}$/
@@ -56,7 +57,7 @@ export function readOptions(env = process.env) {
  * from root-owned installed files. Neither expected SHA is embedded in it.
  */
 export function nativeProbeCommand(sampleId, harness) {
-  check(/^[A-Za-z0-9_-]{1,80}$/.test(sampleId ?? '') && Object.hasOwn(MODELS, harness), 'fixture_invalid')
+  check(/^[A-Za-z0-9_-]{1,80}$/.test(sampleId ?? '') && harnessNames.includes(harness), 'fixture_invalid')
   return `python3 -I -B - <<'MIKKA_FILES_PROBE'
 import datetime, hashlib, json, os, pathlib, re, stat, subprocess, sys
 case_id = ${JSON.stringify(sampleId)}
@@ -379,7 +380,7 @@ function caseReport(sample) {
   const passed = sample.status === 'execution_proved_awaiting_server_timing' && sample.replyVerifiedAfterTool === true
     && sample.execution?.credentialType === 'subscription' && (sample.execution?.ownerScope?.verified === true
       || sample.workspaceKind === 'personal' && sample.execution?.personalScope?.verified === true)
-    && sample.execution?.harness === sample.harness && sample.execution?.model === MODELS[sample.harness]
+    && sample.execution?.harness === sample.harness && modelId(sample.requestedModel) && sample.execution.model === sample.requestedModel
     && proof?.status === 'passed' && cleanup?.status === 'passed' && cleanup.taskDeleted === true
   // proof is constructed only above from schema-checked responses. Project its
   // remaining objects through an explicit field vocabulary as a second fence.
@@ -392,7 +393,7 @@ function caseReport(sample) {
   const project = value => Array.isArray(value) ? value.map(project) : value && typeof value === 'object'
     ? Object.fromEntries(Object.entries(value).filter(([key]) => allowed.has(key)).map(([key, item]) => [key, project(item)])) : value
   const ids = [sample.runId, ...(cleanup?.retainedFixture?.runIds ?? [])].filter(id => UUID.test(id ?? ''))
-  return { harness: Object.hasOwn(MODELS, sample.harness) ? sample.harness : 'unknown', model: MODELS[sample.harness] ?? null,
+  return { harness: harnessNames.includes(sample.harness) ? sample.harness : 'unknown', model: passed ? sample.requestedModel : null,
     ...(UUID.test(sample.issueId ?? '') ? { issueId: sample.issueId } : {}), ...(UUID.test(sample.runId ?? '') ? { runId: sample.runId } : {}),
     status: passed ? 'passed' : 'failed', ...(passed ? {} : { failure: safeFailure }),
     startupFailure: sample.failure ? startupFailure({ message: sample.failure.code }, sample.failure.phase) : null,
@@ -417,7 +418,7 @@ export async function runCodingWorkspaceAcceptance(options, { env = process.env,
   process.once('SIGTERM', onAbort); process.once('SIGINT', onAbort)
   const startedAt = iso(now())
   const origin = options.workspaceKind === 'personal' ? options.origin ?? ORIGIN : ORIGIN
-  const harnesses = options.workspaceKind === 'personal' && options.harness && options.harness !== 'both' ? [options.harness] : Object.keys(MODELS)
+  const harnesses = options.workspaceKind === 'personal' && options.harness && options.harness !== 'both' ? [options.harness] : harnessNames
   let report
   try {
     check(!controller.signal.aborted, 'acceptance_aborted')
@@ -453,7 +454,7 @@ export async function runCodingWorkspaceAcceptance(options, { env = process.env,
   return { schemaVersion: 1, issue: 1721, origin, repository: REPOSITORY,
     sourceCommit: options.sourceCommit, workerSha: options.workerSha, workerSourceCommit: options.workerSourceCommit,
     startedAt, finishedAt: iso(now()), status: passed ? options.workspaceKind === 'personal' ? 'partial' : 'passed' : 'failed',
-    ...(options.workspaceKind === 'personal' ? { requiredHarnesses: Object.keys(MODELS),
+    ...(options.workspaceKind === 'personal' ? { requiredHarnesses: harnessNames,
       executionVerified: passed,
       verifiedHarnesses: samples.filter(sample => sample.status === 'passed').map(sample => sample.harness) } : {}),
     ...(passed ? {} : { failure: 'acceptance_failed' }), samples, cleanup }
