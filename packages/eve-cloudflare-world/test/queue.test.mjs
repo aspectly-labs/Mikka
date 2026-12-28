@@ -12,8 +12,6 @@ import { withSessionControlDelivery } from '@mikka/protocol/node-session-control
 import { createNodeQueue } from '../src/node-queue.mjs'
 import { consumeWorldQueue } from '../src/queue-transport.mjs'
 import { WORKFLOW_FLOW_ROUTE } from '@workflow/world/queue.js'
-import { hostConfiguration } from '../../../cloudflare/eve-runtime/runtime/config.mjs'
-import { eveWorkflowDelivery } from '../../../cloudflare/eve-runtime/runtime/delivery.mjs'
 
 const require = createRequire(import.meta.url)
 const { Miniflare, convertV4MiniflareOptions } = createRequire(realpathSync(require.resolve('wrangler/package.json')))('miniflare')
@@ -21,11 +19,9 @@ const events = new EventEmitter()
 const suspended = new Map()
 const signingKey = randomBytes(32).toString('hex')
 const seen = []
-const config = file => JSON.parse(readFileSync(new URL(file, import.meta.url), 'utf8'))
-const devHost = config('../../../cloudflare/eve-runtime/wrangler.dev.jsonc')
-const devWorld = config('../wrangler.dev.jsonc')
-const devBinding = devWorld.services.find(s => s.service === devHost.name && s.entrypoint === 'EveWorkflowDelivery')
-const revisions = [hostConfiguration(devHost.vars).runtimeEnv.MIKKA_DEPLOYMENT_ID, 'bbb2222-11-1']
+const devWorld = JSON.parse(readFileSync(new URL('../wrangler.dev.jsonc', import.meta.url), 'utf8'))
+const devBinding = devWorld.services.find(s => s.entrypoint === 'EveWorkflowDelivery')
+const revisions = [Object.keys(devWorld.vars.EVE_RELEASES)[0], 'bbb2222-11-1']
 const topic = '__wkf_workflow_session'
 let runtime, directory, outbound
 const api = revision => createNodeQueue({ deploymentId: revision, signingKey, fetchBound: (url, init) => outbound.fetch(url, init) })
@@ -57,12 +53,7 @@ beforeAll(async () => {
       queueConsumers: { 'eve-world-control': { maxBatchSize: 1, maxBatchTimeout: 0, maxRetries: 1, deadLetterQueue: 'eve-world-dead' },
         'eve-world-test': { maxBatchSize: 1, maxBatchTimeout: 0, maxRetries: 1, deadLetterQueue: 'eve-world-dead' } },
       bindings: { EVE_RELEASES: { ...devWorld.vars.EVE_RELEASES, [revisions[1]]: 'NEW' }, EVE_QUEUE_SIGNING_KEY: signingKey },
-      serviceBindings: {
-        [devBinding.binding]: request => eveWorkflowDelivery(request, { ...devHost.vars,
-          EVE_RUNTIME: { getByName(name) { expect(name).toBe(revisions[0]); return { fetch: host(name) } } },
-        }),
-        NEW: host(revisions[1]),
-      } },
+      serviceBindings: { [devBinding.binding]: host(revisions[0]), NEW: host(revisions[1]) } },
     { ...common, name: 'outbound', script: 'export default {fetch(request, env) {return env.PRIVATE.fetch(request)}}',
       serviceBindings: { PRIVATE: { name: 'broker', entrypoint: 'WorldQueueService' } } },
     { ...common, name: 'dead', script: 'export default {async queue(batch, env) { for (const m of batch.messages) {await env.SINK.fetch("https://sink.internal/", {method:"POST",body:JSON.stringify(m.body)}); m.ack()} }}',

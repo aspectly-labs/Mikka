@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFile } from 'node:fs/promises'
+import { hostConfiguration } from '../runtime/config.mjs'
 import {
   bufferEveWake, consumeEveWake, eveServiceDelivery, eveWakeEnvelope, eveWorkflowDelivery,
   isWakeEventRequest, EVE_WAKE_EVENT_PATH,
@@ -25,6 +26,20 @@ function runtimeEnv(overrides = {}) {
     },
   }
 }
+
+test('the dev World routes the Node release to the corresponding release-named host', async () => {
+  const config = file => readFile(new URL(file, import.meta.url), 'utf8').then(JSON.parse)
+  const [world, host] = await Promise.all([config('../../../packages/eve-cloudflare-world/wrangler.dev.jsonc'), config('../wrangler.dev.jsonc')])
+  const release = hostConfiguration(host.vars).runtimeEnv.MIKKA_DEPLOYMENT_ID
+  const delivery = world.services.find(service => service.binding === world.vars.EVE_RELEASES[release])
+  assert.equal(delivery?.service, host.name)
+  assert.equal(delivery?.entrypoint, 'EveWorkflowDelivery')
+  const { env, calls } = runtimeEnv({ env: host.vars })
+  const headers = deliveryHeaders()
+  headers.set('x-mikka-eve-release', release)
+  assert.equal((await eveWorkflowDelivery(new Request('https://eve.internal' + flowPath, { method: 'POST', headers, body: '{}' }), env)).status, 200)
+  assert.deepEqual(calls, [release])
+})
 
 test('the durable wake buffer only accepts the internal event route', () => {
   assert.equal(EVE_WAKE_EVENT_PATH, '/eve/v1/mikka/events')
