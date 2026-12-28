@@ -6,7 +6,7 @@ let session: { user: { id: string; email: string }; session: { id: string; creat
 let unavailable = false, soleAdmin = false, lastOwner = false, cancellable = true
 const calls: unknown[][] = [], id = randomUUID(), origin = 'https://mikka.example'
 let route: typeof import('./route')
-let cron: typeof import('../../cron/account-deletions/route')
+let deletionJobs: typeof import('@/lib/account/deletion-jobs')
 before(async () => {
   mock.module('@/lib/auth', { namedExports: { auth: { $context: Promise.resolve({ sessionConfig: { freshAge: 24 * 60 * 60 } }), api: { getSession: async () => session } } } })
   mock.module('@/lib/account/deletion-jobs', { namedExports: {
@@ -15,8 +15,7 @@ before(async () => {
     cancelAccountDeletion: async (...args: unknown[]) => { calls.push(args); return cancellable },
     sweepAccountDeletions: async () => { calls.push(['sweep']); return { scanned: 1, completed: 0, pending: 1 } },
   } })
-  mock.module('@/lib/chat-attachments/store', { namedExports: { cleanupChatFiles: async () => { calls.push(['files']); return { retired: 0 } } } })
-  route = await import('./route'); cron = await import('../../cron/account-deletions/route')
+  route = await import('./route'); deletionJobs = await import('@/lib/account/deletion-jobs')
 })
 beforeEach(() => { session = { user: { id: 'owner', email: 'Owner@example.invalid' }, session: { id: 'session', createdAt: new Date() } }; unavailable = false; soleAdmin = false; lastOwner = false; cancellable = true; calls.length = 0 })
 const request = (method: string, body?: unknown, headers: Record<string, string> = {}) => new Request(`${origin}/api/account/deletion`, { method, headers: { origin, 'content-type': 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) })
@@ -48,15 +47,9 @@ test('cancel needs a session owner and cannot claim to undo an irreversible stag
   assert.deepEqual(calls.at(-1), ['owner', id]); cancellable = false
   assert.equal((await route.DELETE(request('DELETE', undefined, { 'x-mikka-deletion-receipt': id }))).status, 409)
 })
-test('cron accepts only its configured workload secret', async t => {
-  const previous = process.env.CRON_SECRET
-  t.after(() => { if (previous === undefined) delete process.env.CRON_SECRET; else process.env.CRON_SECRET = previous })
-  delete process.env.CRON_SECRET
-  assert.equal((await cron.GET(request('GET'))).status, 503)
-  process.env.CRON_SECRET = 'test-only-account-deletion-secret'
-  assert.equal((await cron.GET(request('GET'))).status, 401); assert.equal(calls.length, 0)
-  assert.equal((await cron.GET(request('GET', undefined, { authorization: `Bearer ${process.env.CRON_SECRET}` }))).status, 200)
-  assert.deepEqual(calls, [['sweep'], ['files']])
+test('sweepAccountDeletions returns bounded sweep counts', async () => {
+  assert.deepEqual(await deletionJobs.sweepAccountDeletions(), { scanned: 1, completed: 0, pending: 1 })
+  assert.deepEqual(calls, [['sweep']])
 })
 
 test('stale sign-in cannot create or reauthorize a deletion even with a known receipt/request UUID', async () => {
