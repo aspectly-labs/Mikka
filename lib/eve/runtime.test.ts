@@ -505,7 +505,8 @@ test('explicit standard serviceTier omits Codex priority while fast and ultrafas
     searchBackend = 'openai'
     try {
       await started({ data: { turnId: 'turn_daybreak_pro' } }, context({ turnId: 'turn_daybreak_pro' }))
-      await modelForSession(context({ turnId: 'turn_daybreak_pro' }))
+      const proModel = await modelForSession(context({ turnId: 'turn_daybreak_pro' }))
+      assert.equal(proModel && typeof proModel === 'object' && Reflect.get(proModel, 'nativeWebSearchBackend'), 'openai')
       assert.deepEqual(modelCalls.at(-1), { selection: apiKeySelection, requestPolicy: { apiKeyPro: true, apiKeyCyberAccessProgram: 'daybreak_red' } })
       runtime = { harness: 'ai_sdk', model: selection.modelId, modelSelection: selection, pro: true }
       await started({ data: { turnId: 'turn_pro_seat' } }, context({ turnId: 'turn_pro_seat' }))

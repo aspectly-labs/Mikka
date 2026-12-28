@@ -167,6 +167,10 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       assert.deepEqual(await select(), {})
       await assert.rejects(select('default'), { code: 'agentProfilePinConflict' })
     }
+    for (const taskDestination of [null, { kind: 'cloud', deviceId }]) {
+      await setPayload({ taskDestination })
+      await assert.rejects(select(), { code: 'runInvalid', params: { reason: 'taskDestinationMismatch' } })
+    }
     await setPayload({ text: 'Build this feature' })
     assert.deepEqual(await select(), {})
     assert.deepEqual(await select(offered), { profileId: offered })
