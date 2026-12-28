@@ -75,9 +75,12 @@ export async function factoryTaskNeedsSpec(pool: Pool, userId: string, input: {
   return task?.stage === 'spec' && !['cancelled','revoked'].includes(task.status)
 }
 
+type DesktopSuggestion = { id: string; workspaceId: string; botId: string }
+
 type FactoryTaskRequest = {
   issueId: string; botId: string | null; agentId: string; deviceRepoId: string; note?: string
-  command?: TaskDispatchCommand; suggestionId?: string; key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
+  suggestion?: DesktopSuggestion
+  command?: TaskDispatchCommand; key?: string; sourceEventId?: string; previousRunId?: string; needsSpec?: boolean; ownerRequested?: boolean
   replacement?: ThreadReplacement & { cloudWorkspaceId?: string }
   selection?: unknown
   /** An explicit Fork starts its own Factory task without replacing a sibling. */
@@ -110,11 +113,23 @@ async function lockDispatchTask(tx: PoolClient, userId: string, input: FactoryTa
   return { task, initializeDelegate, pendingSpec }
 }
 
+const startingSuggestion = `s."runId" IS NULL AND s.status='starting'`
+
+// After the candidate queue rolls back, no replacement Run can supply the
+// binding. Lock the suggestion for the computer Bot, which can differ from the chat Bot.
+async function lockStartingSuggestion(tx: PoolClient, userId: string, suggestion: DesktopSuggestion) {
+  const available = await tx.query(`SELECT 1 FROM suggestion_executions s
+    WHERE s."suggestionId"=$2 AND s."ownerId"=$1 AND s."workspaceId"=$3
+      AND (s."botId" IS NULL OR s."botId"=$4) AND ${startingSuggestion} FOR UPDATE`,
+  [userId, suggestion.id, suggestion.workspaceId, suggestion.botId])
+  if (!available.rowCount) throw new FactoryError('suggestionUnavailable')
+}
+
 async function attachSuggestion(tx: PoolClient, userId: string, suggestionId: string, runId: string) {
   const attached = await tx.query(`UPDATE suggestion_executions s SET "botId"=b."botId","runId"=b."runId",status='running'
     FROM computer_run_bindings b WHERE b."runId"=$3 AND b."ownerId"=$1 AND b."workspaceId"=s."workspaceId"
       AND s."suggestionId"=$2 AND s."ownerId"=$1 AND (s."botId" IS NULL OR s."botId"=b."botId")
-      AND ((s."runId" IS NULL AND s.status='starting') OR (s."runId"=b."runId" AND s.status='running'))`,
+      AND ((${startingSuggestion}) OR (s."runId"=b."runId" AND s.status='running'))`,
   [userId, suggestionId, runId])
   if (!attached.rowCount) throw new FactoryError('suggestionUnavailable')
 }
@@ -245,6 +260,7 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: Factor
       })
     if (awaitingStop || !result) {
       await tx.query('ROLLBACK TO SAVEPOINT pending_stop')
+      if (input.suggestion) await lockStartingSuggestion(tx, userId, input.suggestion)
       await tx.query('COMMIT')
       return null
     }
@@ -254,7 +270,7 @@ export async function queueFactoryTask(pool: Pool, userId: string, input: Factor
       await runChanged(tx, replacement.rootRunId)
     }
     if (initializeDelegate) await initializeDelegate(result.runId)
-    if (input.suggestionId) await attachSuggestion(tx, userId, input.suggestionId, result.runId)
+    if (input.suggestion) await attachSuggestion(tx, userId, input.suggestion.id, result.runId)
     const threadRequestKey = `thread:${input.previousRunId}:${sourceEventId}`
     if (input.previousRunId && (input.key === threadRequestKey || input.key === `coordinator:${threadRequestKey}`))
       await linkReplyVersionResult(tx, { sourceEventId, admissionRunId: input.previousRunId, userId, resultRunId: result.runId, issueId: input.issueId })

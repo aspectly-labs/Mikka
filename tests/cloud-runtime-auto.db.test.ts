@@ -659,17 +659,22 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(lifecycleStarts, starts)
   })
 
-  for (const legacy of [true, false]) await t.test(legacy ? 'duplicate delivery finishes a committed desktop queue once after a lost startup'
-    : 'a suggestion keeps its committed desktop even when the tool call ID changes', async t => {
-    const { id, workspaceId, botId, issueId } = await person('queued-before-start')
-    const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
-    const { eventId: sourceEventId } = await recordPersonalSubmission(db, id, 'Check the document.', { botId, submissionId: randomUUID() })
+  const startingSuggestion = async (t: test.TestContext, id: string, workspaceId: string) => {
     const key = randomUUID(), suggestionId = randomUUID()
     t.after(() => pool.query('DELETE FROM suggestions WHERE id=$1', [suggestionId]))
     await pool.query(`INSERT INTO suggestions (id,"userId",source,"externalId",action,title,shown,"decidedBy","occurredAt")
       VALUES ($1,$2,'github',$3,'read','Document review',false,'rule',now())`, [suggestionId, id, key])
     await pool.query(`INSERT INTO suggestion_executions ("suggestionId","ownerId","workspaceId",instruction)
       VALUES ($1,$2,$3,'Check the document.')`, [suggestionId, id, workspaceId])
+    return suggestionId
+  }
+
+  for (const legacy of [true, false]) await t.test(legacy ? 'duplicate delivery finishes a committed desktop queue once after a lost startup'
+    : 'a suggestion keeps its committed desktop even when the tool call ID changes', async t => {
+    const { id, workspaceId, botId, issueId } = await person('queued-before-start')
+    const { queueFactoryCloudRun } = await import('../lib/factory/queue-cloud')
+    const { eventId: sourceEventId } = await recordPersonalSubmission(db, id, 'Check the document.', { botId, submissionId: randomUUID() })
+    const suggestionId = await startingSuggestion(t, id, workspaceId)
     const retry = (note?: string, event = sourceEventId) => steps.dispatchComputerThread(id, {
       issueId, botId, harness: 'codex', sourceEventId: event, suggestionId, note,
     }, randomUUID())
@@ -706,6 +711,33 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(lifecycleStarts, starts + 1)
     assert.equal(threadMachines.publications, workers + 1)
     assert.deepEqual(await attachment(), { botId, runId, status: 'running' })
+  })
+
+  await t.test('a web subagent claiming a suggestion during desktop replacement leaves the current thread running', async t => {
+    const { id, workspaceId, botId, issueId } = await person('desktop-suggestion')
+    const chatBotId = await seedBoundBot(pool, workspaceId, id)
+    const input = { issueId, botId, harness: 'codex' as const }
+    const first = await steps.dispatchComputerThread(id, input, randomUUID(), undefined, undefined, chatBotId)
+    assert.ok('runId' in first, JSON.stringify(first))
+    await pool.query(`UPDATE agent_runs SET status='running',"startedAt"=now() WHERE id=$1`, [first.runId])
+    const { eventId } = await recordPersonalSubmission(db, id, 'Restart this desktop thread.', { botId: chatBotId, submissionId: randomUUID() })
+    const replace = (suggestionId: string) => steps.dispatchComputerThread(id,
+      { ...input, sourceEventId: eventId, newThread: true, suggestionId }, randomUUID(), undefined, undefined, chatBotId)
+    const web = await startingSuggestion(t, id, workspaceId)
+    const starts = lifecycleStarts, workers = threadMachines.publications
+    const refused = await duringLock(registrationLock, JSON.stringify(['factory-host-dispatch', id, issueId]), () => replace(web), async () => {
+      const claim = await steps.startWebSubagent(id, { botId, task: 'Check the document.', suggestionId: web }, randomUUID())
+      assert.ok('subagentId' in claim)
+    })
+    assert.deepEqual(refused, { error: 'suggestionUnavailable' })
+    assert.deepEqual((await pool.query('SELECT id,status,"stopRequestedAt" FROM agent_runs WHERE "issueId"=$1', [issueId])).rows,
+      [{ id: first.runId, status: 'running', stopRequestedAt: null }])
+    assert.equal(await count(`SELECT count(*)::int AS n FROM factory_events WHERE request->>'key'=$1`, [`suggestion:${web}`]), 0)
+    assert.deepEqual([lifecycleStarts, threadMachines.publications], [starts + 1, workers], 'only the web subagent started')
+    const valid = await startingSuggestion(t, id, workspaceId)
+    await pool.query('UPDATE suggestion_executions SET "botId"=$2 WHERE "suggestionId"=$1', [valid, botId])
+    assert.deepEqual(await replace(valid), { error: 'threadStopping' })
+    assert.ok((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [first.runId])).rows[0].stopRequestedAt)
   })
 
   await t.test('desktop replacement waits for the worker, links its new root once and replays without another lifecycle', async () => {

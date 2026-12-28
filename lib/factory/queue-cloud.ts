@@ -15,7 +15,8 @@ export async function queueFactoryCloudRun(pool: Parameters<typeof queueCloudRun
   await refreshProfileQuota(pool, { ownerId: actor.userId, workspaceId: actor.workspaceId, agentId: input.agentId,
     model: input.model, subscriptionBindingId: input.subscriptionBindingId, selection: input.agentProfile })
   return queueFactoryTask(pool, actor.userId, {
-    command: input.command, suggestionId: input.suggestionId, issueId: input.issueId, botId: previous && !['cancelled','revoked'].includes(previous.status) ? previous.botId : input.factoryBotId !== undefined ? input.factoryBotId : input.withoutBot ? null : input.botId, agentId: input.agentId, deviceRepoId: input.deviceRepoId,
+    suggestion: input.suggestionId ? { id: input.suggestionId, botId: input.botId, workspaceId: actor.workspaceId } : undefined,
+    command: input.command, issueId: input.issueId, botId: previous && !['cancelled','revoked'].includes(previous.status) ? previous.botId : input.factoryBotId !== undefined ? input.factoryBotId : input.withoutBot ? null : input.botId, agentId: input.agentId, deviceRepoId: input.deviceRepoId,
     ownerRequested: input.ownerRequested || Boolean(input.sourceEventId),
     note: input.note, key: input.idempotencyKey, previousRunId: input.threadRunId, sourceEventId: input.sourceEventId, needsSpec: input.needsSpec,
     replacement: input.replacement && { ...input.replacement, cloudWorkspaceId: actor.workspaceId },
