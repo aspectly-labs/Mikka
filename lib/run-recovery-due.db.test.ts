@@ -4,6 +4,7 @@ import test from 'node:test'
 import { Pool } from 'pg'
 import { isE2eTarget } from '../tests/helpers/e2e-target.mjs'
 import { nextRunRecoveryDue, runRecoveryDueSweeps } from './run-recovery-due'
+import { sweepFactoryWatchdog, type WatchdogDependencies } from './factory/watchdog'
 
 // #1212 D: run recovery no longer gets a minute sweep. The run-recovery due
 // timer (workflows/due-timer, loop.test.ts) sleeps until nextRunRecoveryDue and
@@ -14,7 +15,7 @@ const target = process.env.E2E_DATABASE_URL
 const valid = isE2eTarget(target) && target === process.env.MIKKA_DATABASE_URL && target === process.env.DATABASE_URL
 if (process.env.REQUIRE_DB === '1' && !valid) throw new Error('Run recovery tests require matching isolated loopback _e2e URLs')
 
-const TABLES = ['agent_runs', 'devices', 'cloud_machines', 'e2b_compute_leases', 'hosted_usage', 'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns',
+const TABLES = ['"user"', 'factory_questions', 'agent_runs', 'devices', 'cloud_machines', 'e2b_compute_leases', 'hosted_usage', 'thread_machines', 'coding_review_sessions', 'issues', 'sandbox_kill_retries', 'group_turns',
   'group_task_bindings', 'factory_tasks', 'factory_attempts', 'factory_events', 'factory_deliverable_acceptances', 'factory_candidates', 'factory_merges', 'thread_queued_messages', 'computer_run_bindings', 'thread_pull_merge_intents']
 
 test('run-recovery due times match what each sweep selects', { skip: !valid }, async t => {
@@ -201,16 +202,69 @@ test('run-recovery due times match what each sweep selects', { skip: !valid }, a
     await clear()
   })
 
-  await t.test('a Factory task is due a minute after its last write, or at its watchdog nextAt; nothing with the switch off', async () => {
-    const task = randomUUID(), attempt = randomUUID(), updated = new Date(Date.now() - 10_000)
-    await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason) VALUES ($1,$2,'execute',1,1,'running','fixture')`, [attempt, task])
-    await pool.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,"attemptId",status,stage,reason,"updatedAt") VALUES ($1,'owner',$2,$3,'{}',$4,'running','execute','fixture',$5)`, [task, randomUUID(), randomUUID(), attempt, updated])
-    assert.equal(await due(), updated.getTime() + 60_000 + 1)
+  await t.test('Factory timer and scheduled selection share owner, strict age and cooldown; completion names the exact Run', async () => {
+    const admitted: string[] = []
+    // Exercise the real SQL selectors independently of dispatch/provider work.
+    // Existing real PG watchdog suites cover the locked recovery behavior.
+    const host = {
+      runtime: () => ({} as ReturnType<WatchdogDependencies['runtime']>),
+      dispatch: async () => assert.fail('selection fixture must not dispatch'),
+      wake: async () => assert.fail('selection fixture must not wake'),
+      withWorkspace: async (_user, id) => { admitted.push(id); return undefined as never },
+    } satisfies WatchdogDependencies
+    const seedTask = async (options: { owner: string; updated: Date; runId?: string; output?: Record<string, unknown>; status?: string }) => {
+      const task = randomUUID(), attempt = randomUUID()
+      await pool.query(`INSERT INTO factory_attempts (id,"taskId",stage,ordinal,position,status,reason,"runId",output)
+        VALUES ($1,$2,'execute',1,1,'running','fixture',$3,$4)`, [attempt, task, options.runId ?? null, options.output ?? {}])
+      await pool.query(`INSERT INTO factory_tasks (id,"userId","issueId","sourceEventId",route,"attemptId",status,stage,reason,"updatedAt")
+        VALUES ($1,$2,$3,$4,'{}',$5,$6,'execute','fixture',$7)`,
+      [task, options.owner, randomUUID(), randomUUID(), attempt, options.status ?? 'running', options.updated])
+      return { task, attempt }
+    }
+    const scan = async (time: number, completed?: { userId: string; runId: string }) => {
+      admitted.length = 0
+      assert.equal((await sweepFactoryWatchdog(pool, host, new Date(time), Date.now() + 5_000, completed)).scanned, admitted.length)
+      return [...admitted]
+    }
+    const now = await dbNow()
+    await seedTask({ owner: 'absent-owner', updated: new Date(now - 120_000) })
+    assert.equal(await due(), null, 'the timer cannot spin on a task the watchdog will never select')
+    assert.deepEqual(await scan(now), [])
+    await pool.query(`INSERT INTO "user"(id,name,email,"emailVerified","createdAt","updatedAt")
+      VALUES('owner','Fixture','owner@example.invalid',true,now(),now())`)
+    const updated = new Date(now - 10_000), runId = await run({ status: 'succeeded', outcome: 'resolved' })
+    const { task, attempt } = await seedTask({ owner: 'owner', updated, runId })
+    const ready = updated.getTime() + 60_001
+    assert.equal(await due(), ready)
     assert.equal(await due(false), null)
-    const nextAt = new Date(Date.now() + 5 * 60_000)
-    await pool.query(`INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)`,
-      [task, randomUUID(), { kind: 'task_watchdog', attemptId: attempt }, { nextAt: nextAt.toISOString() }])
-    assert.equal(await due(), nextAt.getTime())
+    assert.deepEqual(await scan(ready - 1), [])
+    assert.deepEqual(await scan(ready), [task])
+    const nextAt = ready + 5 * 60_000
+    const cooldown = (attemptId: string, time: number) => pool.query(`INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)`,
+      [task, randomUUID(), { kind: 'task_watchdog', attemptId }, { nextAt: new Date(time).toISOString() }])
+    await cooldown(randomUUID(), nextAt + 60_000)
+    await cooldown(attempt, nextAt)
+    assert.equal(await due(), nextAt, 'only this attempt determines its cooldown')
+    assert.deepEqual(await scan(nextAt - 1), [])
+    assert.deepEqual(await scan(nextAt), [task])
+    assert.deepEqual(await scan(now, { userId: 'owner', runId }), [task], 'exact completion does not wait for the scheduled age or cooldown')
+    assert.deepEqual(await scan(now, { userId: 'owner', runId: randomUUID() }), [])
+    await pool.query(`UPDATE agent_runs SET report='{"awaitingCi":"fixture"}' WHERE id=$1`, [runId])
+    assert.equal(await due(), null)
+    assert.deepEqual(await scan(nextAt), [])
+    await pool.query(`UPDATE agent_runs SET report=NULL,status='paused' WHERE id=$1`, [runId])
+    assert.equal(await due(), null)
+    assert.deepEqual(await scan(nextAt), [])
+    await pool.query(`UPDATE agent_runs SET status='waiting_input' WHERE id=$1`, [runId])
+    assert.equal(await due(), null)
+    assert.deepEqual(await scan(nextAt), [])
+    await seedTask({ owner: 'owner', updated: new Date(now - 120_000), status: 'blocked', output: { watchdog: { reasonCode: 'unrelated' } } })
+    assert.deepEqual(await scan(now), [])
+    const page = []
+    for (let i = 0; i < 41; i++) page.push((await seedTask({
+      owner: 'owner', updated: new Date(now - 120_000 + i), status: 'blocked', output: { watchdog: { reasonCode: 'task_stalled' } },
+    })).task)
+    assert.deepEqual(await scan(now), page.slice(0, 40), 'the same 40-row ordered limit excludes the future and ineligible rows')
     await clear()
   })
 

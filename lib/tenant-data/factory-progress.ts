@@ -14,6 +14,23 @@ export type FactoryProgress = {
   watchdog?: { reasonCode?: string; requestEpoch?: string; stoppedAt?: string }
 }
 
+/** Discovery only: the Task/Workspace lock still owns recovery authority.
+ * Both the durable timer and the scheduled/explicit scanner use these aliases. */
+export const FACTORY_WATCHDOG_ELIGIBLE_SQL = `
+  (t.status IN ('pending','running') OR (t.status='blocked' AND a.output->'watchdog'->>'reasonCode'='task_stalled'))
+  AND EXISTS (SELECT 1 FROM "user" u WHERE u.id=t."userId")
+  AND t.stage IN ('spec','execute','review','verify','monitor')
+  AND (live.status IS NULL OR live.status NOT IN ('paused','waiting_input'))
+  AND live.report->>'awaitingCi' IS NULL`
+
+// The age gate is strictly after 60 seconds; PostgreSQL timestamps resolve
+// microseconds, and the timer rounds the final due instant up to milliseconds.
+export const FACTORY_WATCHDOG_AGE_SQL = "interval '1 minute'"
+export const FACTORY_WATCHDOG_RECEIPTS_SQL = `FROM factory_events e
+  WHERE e."taskId"=t.id AND e.request->>'kind'='task_watchdog' AND e.request->>'attemptId'=t."attemptId"::text`
+export const FACTORY_WATCHDOG_READY_AT_SQL = `greatest(t."updatedAt" + ${FACTORY_WATCHDOG_AGE_SQL} + interval '1 microsecond',
+  (SELECT max((e.result->>'nextAt')::timestamptz) ${FACTORY_WATCHDOG_RECEIPTS_SQL}))`
+
 const dialect = new PgDialect()
 export const factoryProgressAtSql = sql`GREATEST(t."updatedAt",a."createdAt",a."finishedAt",c."createdAt",cp."updatedAt",
   (SELECT max(ch."createdAt") FROM ${runChunks} ch WHERE ch."runId"=r.id AND ch.chunk->>'type' IN ('tool-output-available','tool-output-error')))`
