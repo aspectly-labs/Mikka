@@ -7,7 +7,7 @@ import { db, pool, withDatabaseClient, withDatabaseTransaction } from '@/lib/db'
 import { agentRuns, devices, deviceTokens, issues, issueVersions, runPublications, runTokens, type RunStatus } from '@/lib/db/schema'
 import { pullRequestSchema, readIssueMetadata, withIssueMetadata } from '@/lib/issue-metadata'
 import { systemActor } from '@/lib/activity-actor'
-import { advancesTo, personChangedStatusSince } from '@/lib/task-status-advance'
+import { advancesTo, reviewableRun } from '@/lib/task-status-advance'
 import { scheduleThreadTitle } from '@/lib/thread-title-schedule'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runFinishedEvent } from '@/lib/coordinator-events'
@@ -17,6 +17,7 @@ import { PublicationError, type PublicationErrorCode, type PublishedPullRequest 
 import { eveEventSubscriptionsEnabled } from './eve/integration-events'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
 import { settleThreadTurn } from './factory/thread-turn'
+import { readAgentDefinitionFactoryOutcome } from './factory/execution-envelope'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { issueListChanged, runListChanged } from './live/lists'
 import { runChanged } from './live/panels'
@@ -76,7 +77,8 @@ export async function finishResult(
     // 评审中 only as a step forward (never from 已完成, 已取消 or 重复), and never over a status the person set after
     // this run was asked for (lib/task-status-advance.ts).
     const reaches = !report?.awaitingCi && run.status === 'succeeded' && run.stopReason === 'submitted' && reachesReview('submitted', report ?? undefined) && advancesTo(task.status, 'review')
-    const status = reaches && !(await tx.execute<{ changed: boolean }>(sql`SELECT ${personChangedStatusSince(task.id, run.createdAt)} AS changed`)).rows[0]?.changed ? 'review' : task.status
+    const status = reaches && readAgentDefinitionFactoryOutcome(run.agentDefinition) !== 'answer'
+      && (await tx.execute(reviewableRun(run))).rowCount ? 'review' : task.status
     if (status !== task.status || (content !== task.content && JSON.stringify(content) !== JSON.stringify(task.content))) {
       const [saved] = await tx.update(issues).set({ content, status, revision: task.revision + 1, updatedAt: new Date() }).where(eq(issues.id, task.id)).returning()
       await tx.insert(issueVersions).values({ id: crypto.randomUUID(), issueId: saved.id, userId: saved.userId, revision: saved.revision, title: saved.title, content: saved.content, status: saved.status, priority: saved.priority, ...systemActor('run-result') })
