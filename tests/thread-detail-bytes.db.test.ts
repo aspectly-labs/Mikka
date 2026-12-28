@@ -33,7 +33,8 @@ async function measured<T>(work: () => Promise<T>) {
 test('an open thread\'s later reads leave its prompt and report in the database and show the same thread', { skip: !enabled, timeout: 120_000 }, async t => {
   const { pool } = await import('../lib/db')
   const { withActivitySession } = await import('./fixtures/activity-runtime.mjs')
-  const { findThreadIssue, stopThread, getIssueThread, getOlderIssueThread, getIssueThreadContext, getThreadContextStats, getThreadInstructions, getThreadName } = await import('../app/actions/agents')
+  const { findThreadIssue, stopThread, getIssueThread, getOlderIssueThread, getIssueThreadContext, getThreadContextStats, getThreadInstructions } = await import('../app/actions/agents')
+  const { getThreadName } = await import('../app/actions/_internal/agents-workspace')
   const { desktopActionOutputSchemas } = await import('../lib/desktop-rpc/output-schemas')
   const owner = `thread-detail-${randomUUID()}`
   const agent = randomUUID(), issue = randomUUID(), run = randomUUID(), threadId = randomUUID()

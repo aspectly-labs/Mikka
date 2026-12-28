@@ -77,6 +77,7 @@
       "i18n/**",
       "postcss.config.mjs",
       "scripts/build-installation.mjs",
+      "scripts/check-desktop-output-schemas.mjs",
       "instrumentation-client.ts",
       "apps/desktop/src/startup.ts",
       "scripts/release/hosted-ui.mjs",

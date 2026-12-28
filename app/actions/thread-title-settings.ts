@@ -1,12 +1,12 @@
 'use server'
 
-import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { and, eq, inArray } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { threadTitleSettings } from '@/lib/db/schema'
 import { writeSettings } from '@/lib/settings/store'
-import { THREAD_TITLE_TRIGGERS, DEFAULT_TITLE_TRIGGERS, TITLE_INSTRUCTIONS_MAX, type ThreadTitleTriggers } from '@/lib/thread-title'
+import type { ThreadTitleInput } from '@/lib/desktop-rpc/schemas'
+import { DEFAULT_TITLE_TRIGGERS, type ThreadTitleTriggers } from '@/lib/thread-title'
 import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
 import { settingsWorkspaceAction, type SettingsActionResult } from '@/lib/workspace-admin/settings-action'
 
@@ -36,27 +36,19 @@ async function readSettings(actor: Awaited<ReturnType<typeof currentWorkspaceAct
   }
 }
 
-const input = z.object({
-  workspaceId: z.string().optional(),
-  scope: z.enum(['workspace', 'mine']),
-  instructions: z.string().max(TITLE_INSTRUCTIONS_MAX).optional(),
-  triggers: z.enum(THREAD_TITLE_TRIGGERS as [ThreadTitleTriggers, ...ThreadTitleTriggers[]]).nullable().optional(),
-})
-
 /**
  * Saves one field of the workspace's or the person's settings. The workspace's need an admin, checked again at the
  * write; the workspace always has triggers, so only a person's can go back to the default (null).
  */
-export async function saveThreadTitleSettings(raw: z.input<typeof input>): Promise<SettingsActionResult<ThreadTitleSettingsView>> {
+export async function saveThreadTitleSettings(input: ThreadTitleInput): Promise<SettingsActionResult<ThreadTitleSettingsView>> {
   return settingsWorkspaceAction(async () => {
-    const parsed = input.parse(raw)
-    const actor = await currentWorkspaceActor(parsed.workspaceId)
-    if (parsed.scope === 'workspace' && parsed.triggers === null) throw new ActionFailureError('validationGeneric')
+    const actor = await currentWorkspaceActor(input.workspaceId)
+    if (input.scope === 'workspace' && input.triggers === null) throw new ActionFailureError('validationGeneric')
     const values = {
-      ...(parsed.instructions !== undefined ? { threadTitleInstructions: parsed.instructions } : {}),
-      ...(parsed.triggers !== undefined ? { threadTitleTriggers: parsed.triggers } : {}),
+      ...(input.instructions !== undefined ? { threadTitleInstructions: input.instructions } : {}),
+      ...(input.triggers !== undefined ? { threadTitleTriggers: input.triggers } : {}),
     }
-    await writeSettings(actor, parsed.scope === 'workspace' ? 'workspace' : 'personal', { values })
+    await writeSettings(actor, input.scope === 'workspace' ? 'workspace' : 'personal', { values })
     return readSettings(actor)
   })
 }
