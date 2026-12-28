@@ -64,8 +64,10 @@ const {
 
 test('fork full replays transcript and anchors to the chain root; side thread anchors to its message', async () => {
   const { rootId } = await fixture()
-  const attempt = randomUUID()
-  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf",thread_id) SELECT $1,"userId","agentId","workspaceId","issueId",'succeeded',$2,thread_id FROM agent_runs WHERE id=$2`, [attempt, rootId])
+  const attempt = randomUUID(), latestAgent = await seedAgent(pool, owner.id)
+  await pool.query(`UPDATE agent_runs SET "agentDefinition"='{"model":"original"}' WHERE id=$1`, [rootId])
+  await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf",thread_id,"agentDefinition")
+    SELECT $1,"userId",$3,"workspaceId","issueId",'succeeded',$2,thread_id,'{"model":"later"}' FROM agent_runs WHERE id=$2`, [attempt, rootId, latestAgent])
   kept.push(attempt)
   await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'first'),($4,$5,$3,'second')`, [randomUUID(), rootId, owner.id, randomUUID(), rootId])
 
@@ -73,6 +75,7 @@ test('fork full replays transcript and anchors to the chain root; side thread an
   assert.ok(full)
   kept.push(full.id)
   assert.equal(full.parentRunId, rootId)
+  assert.equal(full.agentDefinition.model, 'later')
   assert.equal(full.threadRelation, 'fork')
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [full.id])).rows[0].n, 2)
 
@@ -80,6 +83,8 @@ test('fork full replays transcript and anchors to the chain root; side thread an
   assert.ok(summary)
   kept.push(summary.id)
   assert.match(summary.prompt, /first/)
+  assert.equal(summary.agentId, latestAgent)
+  assert.equal(summary.agentDefinition.model, 'original')
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [summary.id])).rows[0].n, 0)
 
   const messageId = randomUUID()
@@ -102,7 +107,7 @@ test('a failed bounded fork rolls back its thread, messages and receipt before d
   const { rootId, issueId } = await fixture()
   const deviceId = randomUUID()
   await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$2,'Test laptop')`, [deviceId, owner.id])
-  await pool.query('UPDATE agent_runs SET "deviceId"=$2 WHERE id=$1', [rootId, deviceId])
+  await pool.query('UPDATE agent_runs SET "deviceId"=$2,"machineAuthority"=true WHERE id=$1', [rootId, deviceId])
   await pool.query(`INSERT INTO run_messages (id,"runId","userId",text,"createdAt")
     SELECT gen_random_uuid(),$1,$2,i::text,now()+i*interval '1 second' FROM generate_series(1,501) i`, [rootId, owner.id])
   await pool.query(`INSERT INTO run_chunks (id,"runId",seq,chunk,"createdAt")
@@ -120,7 +125,8 @@ test('a failed bounded fork rolls back its thread, messages and receipt before d
   assert.deepEqual(await listThreadChildren(owner, rootId), [])
   assert.deepEqual(effects, [])
   await pool.query(`DROP INDEX ${probe}`)
-  const first = await spawnThread(owner, rootId, input)
+  const [first, concurrent] = await Promise.all([spawnThread(owner, rootId, input), spawnThread(owner, rootId, input)])
+  assert.equal(concurrent?.id, first?.id)
   assert.ok(first?.thread_id && first.thread_id !== first.id)
   kept.push(first.id)
   const replay = await spawnThread(owner, rootId, input)
@@ -385,7 +391,12 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
   // identity is lifted for the happy path.
   await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [queuedId])
   assert.equal(await moveThread(owner, rootId, { deviceId: 'cloud' }), null)
-  await pool.query(`UPDATE agent_runs SET "agentDefinition"='{}' WHERE id=$1`, [queuedId])
+  // An earlier compatible Agent cannot stand in for the latest attempt's harness.
+  const otherAgent = await seedAgent(pool, owner.id, 'claude_code')
+  await pool.query(`UPDATE agent_runs SET "agentDefinition"='{}',"agentId"=$2 WHERE id=$1`, [queuedId, otherAgent])
+  assert.equal(await moveThread(owner, rootId, { deviceId: 'cloud' }), null)
+  assert.equal((await pool.query('SELECT "agentId" FROM agent_runs WHERE id=$1', [queuedId])).rows[0].agentId, otherAgent)
+  await pool.query('UPDATE agent_runs SET "agentId"=$2 WHERE id=$1', [queuedId, agentId])
   assert.equal(await moveThread(owner, rootId, { deviceId: 'cloud' }), true)
   const { rows: [back] } = await pool.query(
     `SELECT r."deviceId", r."agentId", r."machineAuthority", repo."deviceId" AS "repoDevice" FROM agent_runs r JOIN device_repos repo ON repo.id=r."deviceRepoId" WHERE r.id=$1`, [queuedId])
@@ -398,6 +409,11 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
   const { rows: [binding] } = await pool.query(`SELECT "botId","workspaceId" FROM computer_run_bindings WHERE "runId"=$1`, [queuedId])
   assert.equal(binding?.botId, botId)
   assert.equal(binding?.workspaceId, workspace.id)
+  // Only the newest attempt has a binding. A fork from the root needs a cloud model.
+  effects.length = 0
+  await assert.rejects(spawnThread(owner, rootId, { relation: 'fork' }), { status: 409, message: 'Cloud thread model unavailable' })
+  assert.deepEqual(await listThreadChildren(owner, rootId), [])
+  assert.deepEqual(effects, [])
 
   // Moving back to a device with one of the chain's Agents drops the cloud
   // binding and points the newest run at that Agent, so the next reply queues

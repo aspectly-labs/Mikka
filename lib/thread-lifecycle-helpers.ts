@@ -1,11 +1,7 @@
 import 'server-only'
-import { sql } from 'drizzle-orm'
-import { drizzle } from 'drizzle-orm/node-postgres'
 import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
-import { agentRuns } from './db/schema'
-import { admitWorkThread } from './threads/store'
 import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
@@ -17,20 +13,11 @@ import type { FactoryExecutionEnvelope } from './factory/execution-envelope'
 
 type Run = Record<string, any>
 
-export function isMovedE2BThread(run: Run) {
+function isMovedE2BThread(run: Run) {
   const definition = run.agentDefinition
   if (definition?.taskCompute?.provider !== 'e2b' || definition.taskMachine) return false
   const runtime = run.agentDefinition?.executionIdentity?.billingAccount?.runtime
   return runtime?.kind === 'local_device' && runtime.resourceId === run.deviceId && runtime.ownerId === run.userId
-}
-
-export async function hasSourceRepository(deviceRepoId: unknown, userId: string): Promise<boolean> {
-  if (!deviceRepoId) return false
-  const { rows } = await pool.query(
-    'SELECT 1 FROM device_repos WHERE id=$1 AND "userId"=$2 AND "remoteUrl" IS NOT NULL LIMIT 1',
-    [deviceRepoId, userId],
-  )
-  return rows.length > 0
 }
 
 export function buildSpawnDispatchFingerprint(args: {
@@ -72,39 +59,34 @@ export async function buildSpawnPrompt(
 
 export async function queueCloudThreadRun(
   client: PoolClient,
-  ownerId: string,
   source: Run,
-  binding: { botId: string; remoteUrl: string },
-  input: {
-    prompt: string
-    readOnly?: boolean
-    allowGitHubWrite?: boolean
-    factoryExecution?: FactoryExecutionEnvelope
-  },
+  input: { prompt: string; factoryExecution: FactoryExecutionEnvelope },
 ): Promise<string> {
+  const { userId, workspaceId, boundBotId, remoteUrl, issueId } = source
+  if (!issueId || !boundBotId || !remoteUrl || source.agentDefinition?.executor === 'eve_factory')
+    throw new ComputerError(409, 'Cloud thread authority unavailable')
   const [{ ensureRecordedBotHarnessRuntime }, { threadRunModel }, { queueCloudRun }] = await Promise.all([
     import('./computer/bot-runtime-records'),
     import('./computer/run-model'),
     import('./computer/queue-run'),
   ])
-  const actor = { userId: ownerId, workspaceId: String(source.workspaceId) }
+  const actor = { userId, workspaceId }
   const model = threadRunModel(source.agentDefinition)
   const harness = source.agentDefinition?.harness
   if (!model || (harness !== 'codex' && harness !== 'claude_code')) throw new ComputerError(409, 'Cloud thread model unavailable')
-  const runtime = await ensureRecordedBotHarnessRuntime(client, actor, binding.botId, harness, { freshTask: true })
+  const runtime = await ensureRecordedBotHarnessRuntime(client, actor, boundBotId, harness, { freshTask: true })
   if (!runtime) throw new ComputerError(409, 'Cloud thread runtime unavailable')
-  const repo = await ensureDeviceRepository(ownerId, runtime.deviceId, binding.remoteUrl, client)
+  const repo = await ensureDeviceRepository(userId, runtime.deviceId, remoteUrl, client)
   const { runId } = await queueCloudRun(pool, actor, {
     ...model,
-    botId: binding.botId,
-    issueId: source.issueId,
+    botId: boundBotId,
+    issueId,
     agentId: runtime.agentId,
     deviceRepoId: repo.id,
     title: '',
     body: '',
     forkPrompt: input.prompt,
-    readOnly: Boolean(input.readOnly || source.agentDefinition?.readOnly),
-    allowGitHubWrite: input.allowGitHubWrite,
+    readOnly: input.factoryExecution.readOnly,
     factoryExecution: input.factoryExecution,
     withoutBot: source.botId === null,
     threadRunId: source.id,
@@ -114,27 +96,15 @@ export async function queueCloudThreadRun(
   return runId
 }
 
-export async function admitLocalChildThread(client: PoolClient, userId: string, root: string, source: Run) {
-  const tx = drizzle(client)
-  const { rows: [parent] } = await tx.execute<Run>(sql`
-    SELECT "userId","workspaceId","issueId","botId","deviceId","agentDefinition" - 'codexGoal' AS "agentDefinition"
-    FROM ${agentRuns} WHERE id=${root} AND "userId"=${userId} AND "workspaceId"=${source.workspaceId}
-      AND "issueId" IS NOT DISTINCT FROM ${source.issueId}::uuid FOR SHARE`)
-  if (!parent) return null
-  const threadId = await admitWorkThread(tx, {
-    ownerId: userId, workspaceId: parent.workspaceId, issueId: parent.issueId, botId: parent.botId,
-    environmentId: parent.agentDefinition?.projectExecution?.environment?.id ?? null,
-  })
-  return { parent, threadId }
-}
-
-export function sealSpawnAgentDefinition(run: Run, cloudChild: boolean, factoryExecution: FactoryExecutionEnvelope) {
-  const baseDefinition = run.agentDefinition && typeof run.agentDefinition === 'object' && !Array.isArray(run.agentDefinition)
-    ? { ...run.agentDefinition }
-    : {}
+export function localSpawnDefinition(run: Run, factoryExecution: FactoryExecutionEnvelope) {
+  const baseDefinition = { ...run.agentDefinition }
+  delete baseDefinition.codexGoal
   // A terminal cloud thread can be explicitly moved to a local device.
   // Its old provider remains historical evidence. The new local child has no cloud SKU.
-  const movedE2B = !cloudChild && isMovedE2BThread(run)
+  const movedE2B = isMovedE2BThread(run)
+  if (run.boundBotId || (run.deviceId && run.deviceKind !== 'local') ||
+      ((baseDefinition.taskCompute || baseDefinition.taskMachine) && !movedE2B))
+    throw new ComputerError(409, 'Cloud thread authority unavailable')
   if (movedE2B) delete baseDefinition.taskCompute
   baseDefinition.factoryExecution = factoryExecution
   if (factoryExecution.readOnly) baseDefinition.readOnly = true
@@ -150,10 +120,9 @@ export function sealSpawnAgentDefinition(run: Run, cloudChild: boolean, factoryE
 export async function wakeSpawnedChild(
   userId: string,
   run: Run,
-  replayed: boolean,
-  cloudChild: boolean,
+  route: 'replay' | 'cloud' | 'local',
 ): Promise<Run> {
-  if (replayed) {
+  if (route === 'replay') {
     const provider = run.agentDefinition?.taskCompute?.provider
     if (provider && run.status === 'failed' && run.error === taskProviderUnavailableMessage(provider)) {
       throw new ComputerError(503, run.error)
@@ -162,7 +131,7 @@ export async function wakeSpawnedChild(
     return run
   }
   // Wake the child's execution: a device run pings its device; a cloud run gets a machine claim.
-  if (run.workspaceId && (cloudChild || !run.deviceId)) {
+  if (run.workspaceId && (route === 'cloud' || !run.deviceId)) {
     const { startThreadMachine } = await import('@/lib/run-leases')
     const started = await startThreadMachine({ userId, workspaceId: String(run.workspaceId) }, String(run.id))
     if (started?.state === 'unavailable' && started.reason === 'provider_unavailable') {

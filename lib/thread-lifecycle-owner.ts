@@ -81,21 +81,27 @@ export async function threadSource(user: User, id: string) {
 }
 
 type Patch = { taskId?: string | null; tags?: string[]; folder?: string | null }
+type Spawn = { dispatchKey: string | null }
 type Edit = 'remove' | 'undo' | 'delete' | 'restore' | 'source' | 'revoke' | 'organize' | 'move' | Patch
 type LockedRun = Pick<typeof agentRuns.$inferSelect, 'id' | 'status' | 'botId' | 'deletedAt' | 'kind' | 'threadRelation'> & { restorable: boolean }
-type Locked = Anchor & { root: string; source: LockedRun; runIds: string[]; first: LockedRun; members: LockedRun[] }
+type Locked = Anchor & { root: string; latest: string; source: LockedRun; runIds: string[]; first: LockedRun; members: LockedRun[] }
 const cutoff = sql`statement_timestamp()-make_interval(days => ${THREAD_RESTORE_DAYS})`
 
 /** Dispatch fences precede content locks. A standalone continuation instead
  * serializes on the Thread row. Take a fresh chain snapshot after both waits. */
-async function lockTarget(client: PoolClient, anchor: Anchor, edit: Edit): Promise<Locked | null> {
+async function lockTarget(client: PoolClient, anchor: Anchor, edit: Edit, spawn?: Spawn): Promise<Locked | null> {
   const tx = drizzle(client)
   const { ownerId, workspaceId, issueId, threadId } = anchor
   const taskId = typeof edit === 'object' ? edit.taskId : undefined
   const tasks = [...new Set([issueId, taskId?.toLowerCase()].filter((id): id is string => !!id))].sort()
-  for (const kind of ['task-thread', 'dispatch-issue']) {
-    for (const id of tasks) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, ownerId, id])])
+  const lock = (key: string) => client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [key])
+  for (const id of tasks) await lock(JSON.stringify(['task-thread', ownerId, id]))
+  if (spawn) {
+    // Cloud claims take policy before run locks. Both queues share admission's key-before-issue order.
+    if (issueId) await lock(`computer-policy:${workspaceId}`)
+    if (spawn.dispatchKey) await lock(JSON.stringify(['dispatch-key', ownerId, spawn.dispatchKey]))
   }
+  for (const id of tasks) await lock(JSON.stringify(['dispatch-issue', ownerId, id]))
   // A creator can always withdraw a public link, even after losing Task access.
   if (tasks.length && edit !== 'revoke') {
     const action = taskId === undefined ? 'canReadContent' : 'canSteer'
@@ -121,14 +127,15 @@ async function lockTarget(client: PoolClient, anchor: Anchor, edit: Edit): Promi
   if (!first || !source) return null
   if (edit === 'delete' && source.deletedAt) return null
   if ((edit === 'source' || edit === 'organize' || edit === 'move' || typeof edit === 'object') && (first.deletedAt || source.deletedAt)) return null
-  return { ...anchor, root: first.id, runIds: chain.runIds, first, source, members }
+  return { ...anchor, root: first.id, latest: chain.runIds.at(-1)!, runIds: chain.runIds, first, source, members }
 }
 
-async function editThread<T>(user: User, id: string, edit: Edit, apply: (client: PoolClient, t: Locked) => Promise<T>) {
+async function editThread<T>(user: User, id: string, edit: Edit, apply: (client: PoolClient, t: Locked) => Promise<T>, spawn?: Spawn) {
   const anchor = await requestAnchor(user, id)
   if (!anchor) return null
-  const result = await withTaskWorkspace(user, anchor.workspaceId, () => writeTransaction(pool, async client => {
-    const t = await lockTarget(client, anchor, edit)
+  const withLease = spawn ? (await import('./project-resources/store')).withProjectResourceLease : withTaskWorkspace
+  const result = await withLease(user, anchor.workspaceId, () => writeTransaction(pool, async client => {
+    const t = await lockTarget(client, anchor, edit, spawn)
     return t && { t, value: await apply(client, t) }
   }))
   if (!result) return null
@@ -146,8 +153,8 @@ async function editThread<T>(user: User, id: string, edit: Edit, apply: (client:
 }
 
 /** Related records use the locked source and create their own invalidations. */
-export function withThreadSource<T>(user: User, id: string, apply: (client: PoolClient, t: Locked) => Promise<T>) {
-  return editThread(user, id, 'source', apply)
+export function withThreadSource<T>(user: User, id: string, apply: (client: PoolClient, t: Locked) => Promise<T>, spawn?: Spawn) {
+  return editThread(user, id, 'source', apply, spawn)
 }
 
 export type ThreadDeletion = { threadId: string; deletedAt: Date | null; restorableUntil: Date | null }
