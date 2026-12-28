@@ -192,7 +192,8 @@ jobs:
           // The isolated Postgres World Eve trial (its Eve, its paired API and its session
           // qualification) reads its own request and leaves shared staging alone.
           const trial = process.env.MIKKA_DEPLOYMENT_PHASE.startsWith('stage-eve-trial')
-          const plan = JSON.parse(await readFile('docs/operations/releases/' + (eve ? 'eve-runtime-production.json' : service ? 'service-release.json' : trial ? 'eve-postgres-trial.json' : 'hosted-api-staging.json'), 'utf8'))
+          const cold = process.env.MIKKA_DEPLOYMENT_PHASE === 'stage-eve-schedule-wake'
+          const plan = JSON.parse(await readFile('docs/operations/releases/' + (eve ? 'eve-runtime-production.json' : service ? 'service-release.json' : cold ? 'eve-scheduled-stage.json' : trial ? 'eve-postgres-trial.json' : 'hosted-api-staging.json'), 'utf8'))
           const source = eve ? plan.maintenancePublication.publicSource : plan.publicSource
           assert.match(source, /^[a-f0-9]{40}$/)
           await appendFile(process.env.GITHUB_OUTPUT, 'source=' + source + '\n')

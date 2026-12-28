@@ -161,7 +161,7 @@ Authorized operators can find the managed deployment procedure in the
 Keep the one schedule authority. The product clock owns the saved rule and its lease;
 Eve's public `eve/schedules` callback owns this firing. Cloudflare may wake the selected
 release; it does not own another copy of the rule, retry ledger or agent loop. A plain
-reminder has a schedule execution ID and a chat result, but does not start a model turn.
+reminder produces a schedule execution ID and a chat result. The authored callback starts no child session of its own; committing the report can independently wake the Coordinator and trigger model-based triage. Use a genuinely isolated, no-provider-egress staging target to qualify it.
 
 The preview-only observer registers at `automation-clock.ts` → `events['occurrence.dispatched']`.
 Changing or removing that one observer changes evidence only, not dispatch, session
