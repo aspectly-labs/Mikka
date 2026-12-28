@@ -136,7 +136,7 @@ test('workspace revocation between thread message pages stops the nested stream'
 })
 
 
-test('resource ACL restriction after export start but before enumeration fails through the authorization epoch', { skip: !dbUrl, timeout: 120_000 }, async t => {
+test('the export epoch distinguishes an ACL restriction from wider access before enumeration', { skip: !dbUrl, timeout: 120_000 }, async t => {
   const database = new Pool({ connectionString: dbUrl, max: 3 })
   const owner = await seedUser(database, 'export-epoch-owner')
   const admin = await seedUser(database, 'export-epoch-admin')
@@ -155,6 +155,12 @@ test('resource ACL restriction after export start but before enumeration fails t
   })
   assert.match(String(result.error ?? ''), /resource access revoked|authorization revoked/i)
   assert.equal(result.json, null)
+
+  const expanded = await exportOutcome(database, owner, async () => {
+    await database.query("UPDATE resource_access_policies SET visibility='shared' WHERE kind='thread' AND id=$1", [sharedThread])
+  })
+  assert.equal(expanded.error, undefined)
+  assert.ok(expanded.json.threads.some((row: { id: string }) => row.id === sharedThread))
 })
 
 test('historical NULL-bot coordinator history is bound through the canonical migration instead of silently omitted', { skip: !dbUrl, timeout: 120_000 }, async t => {
@@ -179,33 +185,21 @@ test('export-start authorization uses one repeatable-read linearization point fo
   const owner = await seedUser(database, 'export-snapshot-owner')
   const personal = await seedPersonalWorkspace(database, owner)
   t.after(async () => { await cleanup(database, [owner], [personal]); await database.end() })
-  const observed: string[] = []
-  const instrumented = new Proxy(database, {
-    get(target, property, receiver) {
-      if (property === 'query') return (...args: unknown[]) => { observed.push(String(args[0])); return Reflect.apply(target.query, target, args as never) }
-      if (property === 'connect') return async () => {
-        const client = await target.connect()
-        return new Proxy(client, {
-          get(clientTarget, clientProperty, clientReceiver) {
-            if (clientProperty === 'query') return (...args: unknown[]) => { observed.push(String(args[0])); return Reflect.apply(clientTarget.query, clientTarget, args as never) }
-            if (clientProperty === 'release') return (...args: unknown[]) => Reflect.apply(clientTarget.release, clientTarget, args as never)
-            return Reflect.get(clientTarget, clientProperty, clientReceiver)
-          },
-        })
-      }
-      return Reflect.get(target, property, receiver)
-    },
-  })
+  const observe = (client: import('pg').PoolClient) => t.mock.method(client, 'query')
+  let trace!: ReturnType<typeof observe>
+  database.once('acquire', client => { trace = observe(client) })
   const { startExportAuthorization } = await import('../tenant-data/export-readers')
   const { createTenantScope } = await import('../tenant-scope')
-  const authorization = await startExportAuthorization(createTenantScope({ id: owner }, 'account-export'), instrumented as unknown as Pool, async () => {})
+  const authorization = await startExportAuthorization(createTenantScope({ id: owner }, 'account-export'), database, async () => {}, new AbortController().signal, assert.fail)
   assert.deepEqual(authorization.tenants, [personal])
+  const observed = trace.mock.calls.map(call => call.arguments[0])
   const begin = observed.findIndex(query => /^BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY$/i.test(query))
+  const deadline = observed.findIndex(query => /statement_timeout/i.test(query))
   const timestamp = observed.findIndex(query => /transaction_timestamp\(\)/i.test(query))
   const epoch = observed.findIndex(query => /resource_access_workspace_epochs/i.test(query))
   const grant = observed.findIndex(query => /resource_access_grants/i.test(query))
   const commit = observed.findIndex(query => /^COMMIT$/i.test(query))
   assert.ok(begin >= 0, 'snapshot must explicitly begin a repeatable-read transaction')
-  assert.ok(begin < timestamp && timestamp < epoch && epoch < grant && grant < commit,
+  assert.ok(begin < deadline && deadline < timestamp && timestamp < epoch && epoch < grant && grant < commit,
     `tenant epoch/grant reads must share one ordered snapshot: ${observed.join(' | ')}`)
 })

@@ -1,7 +1,5 @@
 import 'server-only'
-import type { Pool } from 'pg'
 import { readBoundedWorkspace } from '@/lib/workspace-read-budget'
-import type { TenantScope } from '@/lib/tenant-scope'
 import {
   scopedAccountExportThreadMessages,
   scopedAccountExportThreads,
@@ -10,7 +8,7 @@ import {
 } from '@/lib/tenant-data/export-readers'
 import { ACCOUNT_EXPORT_PAGE_SIZE } from './export-page'
 
-export type ExportRow = Record<string, unknown>
+type ExportRow = Record<string, unknown>
 type ExportCursor = readonly unknown[]
 
 const encoder = new TextEncoder()
@@ -57,23 +55,19 @@ export async function* streamWorkspacesSection(
   yield* streamJsonSection('workspaces', workspacePages(), ['workspaceId'])
 }
 
-export async function* streamThreadsSection(
-  scope: TenantScope,
-  database: Pool,
-  authorization: ExportAuthorization,
-) {
+export async function* streamThreadsSection(authorization: ExportAuthorization) {
   // Threads with their messages nested, exactly like the v1 shape: one thread
   // at a time, its own messages keyset-paginated inside it.
   yield encodeExport(',"threads":[')
   let firstThread = true
-  const threads = scopedAccountExportThreads(scope, database, authorization)
+  const threads = scopedAccountExportThreads(authorization)
   for await (const tenantThread of threads) {
     if (!firstThread) yield encodeExport(',')
     firstThread = false
     const { workspaceId: threadTenant, ...thread } = tenantThread
     yield encodeExport(`${JSON.stringify(thread).slice(0, -1)},"messages":[`)
     let firstMessage = true
-    const messages = scopedAccountExportThreadMessages(scope, database, authorization, { id: tenantThread.id as string, workspaceId: threadTenant as string })
+    const messages = scopedAccountExportThreadMessages(authorization, { id: tenantThread.id as string, workspaceId: threadTenant as string })
     for await (const message of messages) {
       if (!firstMessage) yield encodeExport(',')
       firstMessage = false
@@ -85,8 +79,7 @@ export async function* streamThreadsSection(
 }
 
 export async function* streamConnectionsSection(
-  userId: string,
-  rows: (text: string, values: unknown[]) => Promise<ExportRow[]>,
+  { userId, read: rows }: ExportAuthorization,
   owned: OwnedPaginator,
 ) {
   // The connections object, streamed entry by entry in the v1 key order.
