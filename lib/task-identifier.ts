@@ -5,7 +5,6 @@
 // prefix that was current when they were created.
 
 export type TaskScope = 'workspace' | 'personal'
-export const TASK_SCOPES = ['workspace', 'personal'] as const satisfies readonly TaskScope[]
 
 const PERSONAL_PREFIX_LENGTH = 4
 const PREFIX_PATTERN = /^[A-Z]{4}$/

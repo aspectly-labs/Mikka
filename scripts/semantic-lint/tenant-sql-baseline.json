@@ -521,11 +521,6 @@
       "849e91650701c477f5adb8df": 1
     }
   },
-  "lib/cloud-computer/retained-deliverable.ts": {
-    "fingerprints": {
-      "606f3a47486d16809979f25f": 1
-    }
-  },
   "lib/cloud-computer/sponsored-lifecycle.ts": {
     "fingerprints": {
       "2246db4b0e9c9f3ddae0e209": 1,
@@ -550,14 +545,6 @@
   "lib/cloud-computer/subagents.ts": {
     "fingerprints": {
       "125c0d4afd0cef49301bb1f1": 1
-    }
-  },
-  "lib/cloud-computer/suggestions.ts": {
-    "fingerprints": {
-      "5bab7384c726e27a0ac5143e": 1,
-      "62ef58d3a3098df008e46d19": 1,
-      "8d1929cb32aceb3eb68b7a8e": 1,
-      "9285ad1d6a288623dc1e5b49": 1
     }
   },
   "lib/cloud-computer/task-compute-provider.ts": {
@@ -950,11 +937,6 @@
       "83d9b06a257da648d88e62af": 1
     }
   },
-  "lib/coordinator/turn-revisions.ts": {
-    "fingerprints": {
-      "0599f2398d35023becfe4b17": 1
-    }
-  },
   "lib/coordinator/wake.ts": {
     "fingerprints": {
       "3e59243e2bc4907b33bf8684": 1
@@ -1068,11 +1050,6 @@
   "lib/eve/factory/sandbox.ts": {
     "fingerprints": {
       "a9d3fa1dc02064f9edfbac3e": 1
-    }
-  },
-  "lib/eve/history.ts": {
-    "fingerprints": {
-      "95eb44ffa96bbd741b12a241": 1
     }
   },
   "lib/eve/outcome-delivery.ts": {
@@ -1225,11 +1202,6 @@
       "37c8a2f36f330ff5f6a7bcd0": 1,
       "5490a650a1a1da43ee18196d": 1,
       "58426d62accd2f966754aa70": 1
-    }
-  },
-  "lib/factory/deliverable-recovery.ts": {
-    "fingerprints": {
-      "816aa366cb0d3daeab8f1166": 1
     }
   },
   "lib/factory/deliverable-snapshot.ts": {
@@ -2649,11 +2621,6 @@
   "tests/fixtures/claim-response-runtime.mjs": {
     "fingerprints": {
       "033ad94e0aefda0dd4f4dde7": 1
-    }
-  },
-  "tests/fixtures/scope-store-runtime.mjs": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1
     }
   },
   "tests/helpers/factory-execution-claim.ts": {

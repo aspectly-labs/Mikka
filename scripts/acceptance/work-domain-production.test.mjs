@@ -3,12 +3,13 @@ import { nativeCall, eveResponse } from '../../tests/support/eve-acceptance.mjs'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
-import { CASES, ORIGIN, caseDocument, caseFingerprint, domainOptions, publicFailure, reviewGuard, runDomainAcceptance, runReceipt } from './work-domain-production.mjs'
+import { CASES as definitions, ORIGIN, caseDocument, caseFingerprint, domainOptions, publicFailure, reviewGuard, runDomainAcceptance, runReceipt } from './work-domain-production.mjs'
 
 // These cases select a fixture team by its admin's digest (the staging path); the default
 // temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
 process.env.SMOKE_POLICY_ADMIN_EMAIL_SHA256 = createHash('sha256').update('fixture-admin@example.invalid').digest('hex')
 
+const CASES = definitions.map(item => ({ ...item, model: 'fixture-' + item.id }))
 const id = n => '00000000-0000-4000-8000-' + String(n).padStart(12, '0')
 const workspaceId = id(1), personalId = id(2), environmentId = id(4), botId = id(5)
 const ownerId = 'PRIVATE_SHARED_ACCOUNT', adminId = 'PRIVATE_SHARED_ADMIN', sha = 'a'.repeat(40)
@@ -52,14 +53,14 @@ test('domain acceptance rejects every non-default lease recovery request before 
     assert.throws(() => domainOptions({ ...env(), DOMAIN_OTHER_AUDIT_RECOVERY_RUN: recovery }), { code: 'inputs_conflict' })
 })
 
-test('automatic review permits only fixed selected small subscription sources before payment', () => {
+test('automatic review permits only fixed selected subscription sources before payment', () => {
   const state = { keys: { apiKeyAfterQuota: false, keys: [] }, management: { profiles: CASES.map(item => ({ enabled: true, harness: item.harness, model: fixed(item) })) } }
-  assert.doesNotThrow(() => reviewGuard(state, scope()))
+  assert.doesNotThrow(() => reviewGuard(state, { ...scope(), cases: CASES }))
   for (const model of [{ mode: 'inherit' }, { ...fixed(CASES[0]), model: 'claude-opus-4-8' },
     { ...fixed(CASES[0]), source: { kind: 'api_key', keyId: id(45) } },
     { ...fixed(CASES[0]), source: { kind: 'subscription', connectionId: id(99) } }])
-    assert.throws(() => reviewGuard({ ...state, management: { profiles: [{ enabled: true, model }] } }, scope()), { code: 'review_model_unbounded' })
-  assert.throws(() => reviewGuard({ ...state, keys: { apiKeyAfterQuota: true, keys: [apiKey([CASES[0].model], 'anthropic')] } }, scope()), { code: 'paid_fallback_enabled' })
+    assert.throws(() => reviewGuard({ ...state, management: { profiles: [{ enabled: true, model }] } }, { ...scope(), cases: CASES }), { code: 'review_model_unbounded' })
+  assert.throws(() => reviewGuard({ ...state, keys: { apiKeyAfterQuota: true, keys: [apiKey([CASES[0].model], 'anthropic')] } }, { ...scope(), cases: CASES }), { code: 'paid_fallback_enabled' })
 })
 
 test('useful titles remain clean while deterministic internal metadata binds SHA, scope and model', () => {
@@ -75,7 +76,7 @@ test('useful titles remain clean while deterministic internal metadata binds SHA
 
 function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback = false,
   quotaCase, refuseCase, wrongRunModel = false, failMachine = false, changedBuild = false,
-  uncertainDispatch, keyCatalog, settledBusinessStatus = 'todo',
+  uncertainDispatch, keyCatalog, catalog = CASES, entries = [], settledBusinessStatus = 'todo',
   missingSource, chatModel = 'claude', foreignRun = false, foreignEpoch = false, changedEpoch = false,
   loseProfileResponse = false, failProfileRecovery = false, dispatchAdvanceMs = 0, foreignProducerProfile = false,
   missingDispatchReference = false, foreignDispatchEvent = false, requestKeyPreview = false, presentationOverride = {} } = {}) {
@@ -88,7 +89,7 @@ function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback =
       configuration: { runtime: 'cloud', harness: badEnvironment ? 'cursor' : 'any', setup: { approved: true, commands: ['PRIVATE_SETUP'] },
         variables: { PRIVATE_ENV: 'PRIVATE_ENV_VALUE' }, secretIds: ['PRIVATE_SECRET_REFERENCE'], repositoryKeys: [] } }]
   const resources = () => ({ policy: { mode: 'inherit', repositoryKeys: [], revision: 0 }, environments })
-  const management = () => ({ profiles: profiles.filter(row => !row.archivedAt), catalog: { models: CASES.map(item => ({
+  const management = () => ({ profiles: profiles.filter(row => !row.archivedAt), catalog: { models: catalog.map(item => ({
     harness: item.harness, model: item.model, source: fixed(item).source, available: quotaCase !== item.id,
   })) } })
   const thread = run => ({ id: run.id, status: 'succeeded', ownedByCurrentUser: true,
@@ -127,8 +128,6 @@ function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback =
     }
     if (path === '/api/integrations/github') return Response.json({ viewerId: ownerId, connected: true,
       repositories: [{ fullName: 'alexj11324/Mikka', private: 'PRIVATE_REPOSITORY_EXTRA' }] })
-    if (path === '/api/settings/api-keys') return Response.json({ apiKeyAfterQuota: paidFallback,
-      keys: keyCatalog ?? [{ ...apiKey(paidFallback ? [CASES[0].model] : undefined, paidFallback ? 'anthropic' : undefined), token: 'PRIVATE_API_KEY' }] })
     if (path === '/api/factory/agent-profiles') {
       if (!body) return Response.json(management())
       assert.equal(body.workspaceId, workspaceId)
@@ -232,10 +231,13 @@ function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback =
       if (action === 'workspace.switchWorkspace') { workspace = args[0]; return rpc({ ok: true, data: { workspaceId: workspace } }) }
       if (action === 'project-resources.listProjectResources') return rpc(resources())
       if (action === 'bots.listBots') return rpc([{ id: botId, name: 'PRIVATE_BOT_NAME' }])
-      if (action === 'model-order.getModelOrder') return rpc({ candidates: CASES.filter(item => item.id !== missingSource).map(item => ({ harness: item.harness, model: item.model,
-        source: fixed(item).source, credentialOwnerId: ownerId })), entries: [] })
+      if (action === 'model-api-keys.getApiKeys') return rpc({ apiKeyAfterQuota: paidFallback,
+        keys: keyCatalog ?? [{ ...apiKey(paidFallback ? [CASES[0].model] : undefined, paidFallback ? 'anthropic' : undefined), token: 'PRIVATE_API_KEY' }] })
+      if (action === 'model-order.getModelOrder') return rpc({ candidates: catalog.filter(item => item.id !== missingSource).map(item => ({ harness: item.harness, model: item.model,
+        source: fixed(item).source, credentialOwnerId: ownerId })), entries })
       if (action === 'execution-settings.getBotModelMenu') return rpc({ current: { kind: 'subscription', chosen: true,
-        provider: chatModel, modelId: CASES.find(item => item.id === chatModel).model, available: true } })
+        provider: chatModel, modelId: CASES.find(item => item.id === chatModel).model, available: true,
+        route: { source: 'subscription', connectionId: scope().models[chatModel].connectionId } } })
       if (action === 'coordinator.pollCoordinatorChat') return rpc({ botId, enabled: true, working: false })
       if (action === 'issues.saveIssue') {
         assert.deepEqual(Object.keys(args[0]).sort(), ['content', 'priority', 'status', 'title'])
@@ -335,8 +337,18 @@ for (const [label, change, code, selection] of [
   })
 }
 
+test('fixed profiles use the saved model for each connection and skip ambiguous selections', async () => {
+  const catalog = CASES.flatMap(item => [{ ...item, model: 'other-' + item.id }, item])
+  const f = fixture({ catalog, entries: catalog.toReversed().map(fixed) }), report = await f.run()
+  assert.equal(report.status, 'execution_observed_pending_snapshot_review', JSON.stringify(report))
+  assert.deepEqual(f.profiles.map(profile => profile.model), CASES.map(fixed))
+  const partial = fixture({ catalog, entries: [fixed(CASES[0])] })
+  assert.equal((await partial.run()).cases[1].failure?.code, 'source_missing')
+  assert.deepEqual(partial.profiles.map(profile => profile.model), [fixed(CASES[0])])
+})
+
 test('an unavailable subscription source does not stop the other approved case', async () => {
-  const f = fixture({ missingSource: 'claude' }), report = await f.run()
+  const f = fixture({ missingSource: 'claude', chatModel: 'codex' }), report = await f.run()
   assert.equal(report.cases[0].failure?.code, 'source_missing')
   assert.equal(report.cases[1].status, 'execution_observed')
   assert.equal(f.issues.length, 1); assert.equal(f.runs.length, 1)
@@ -403,11 +415,11 @@ test('live receipts accept current lifecycle states without mistaking preparatio
   const evidence = f.evidence(f.runs[0])
   for (const status of ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing']) {
     evidence.run.status = status
-    const receipt = runReceipt(evidence, { ownerId, adminId, botId }, scope(), f.runs[0].issueId)
+    const receipt = runReceipt(evidence, { ownerId, adminId, botId }, { ...scope(), cases: CASES }, f.runs[0].issueId)
     assert.equal(receipt.status, status)
   }
   evidence.run.status = 'PRIVATE_UNKNOWN_STATE'
-  assert.throws(() => runReceipt(evidence, { ownerId, adminId, botId }, scope(), f.runs[0].issueId), { code: 'run_model_mismatch' })
+  assert.throws(() => runReceipt(evidence, { ownerId, adminId, botId }, { ...scope(), cases: CASES }, f.runs[0].issueId), { code: 'run_model_mismatch' })
 })
 
 test('workflow rerun detects retained internal fingerprints and never submits or creates duplicate Tasks', async () => {
@@ -444,7 +456,7 @@ test('enabled quota fallback with unrelated owner keys cannot reroute fixed smal
   assert.equal(report.preflight.apiKeyFallbackDisabled, false)
   assert.equal(report.preflight.ownChatKeyFallbackReachable, false)
   assert.equal(f.runs.length, 2)
-  assert.ok(!f.calls.some(call => /Fallback|ApiKey|chooseBotModel/i.test(call.body?.action ?? '')))
+  assert.deepEqual([...new Set(f.calls.map(call => call.body?.action).filter(action => /Fallback|ApiKey|chooseBotModel/i.test(action)))], ['model-api-keys.getApiKeys'])
 })
 
 test('same-model owner chat keys block before payment while a custom Anthropic-only key has no chat fallback path', async () => {

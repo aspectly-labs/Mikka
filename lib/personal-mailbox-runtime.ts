@@ -4,8 +4,8 @@ import { pool } from '@/lib/db'
 import { WORKSPACE_ID } from '@/lib/device-link'
 import { SessionMailbox } from './session-mailbox'
 import { nativeMailboxFence, workerMailboxFence, type PersonalNativeScope } from './personal-mailbox-fence'
-import { personalMailboxRequest, personalMailboxAction } from './personal-mailbox-action'
-import { personalWorkerMailboxSupported, personalWorkerMailboxScopeMatches } from './personal-mailbox-capability'
+import { personalMailboxAction } from './personal-mailbox-action'
+import { personalWorkerMailboxScopeStatus, personalWorkerMailboxScopeMatches } from './personal-mailbox-capability'
 import { mailboxGrantTools } from './personal-mailbox-grant'
 import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
 import type { MailboxToolName } from '@mikka/protocol/mailbox'
@@ -21,12 +21,17 @@ export { personalMailboxEnabled } from './personal-mailbox-config'
 
 // Both personal Coordinator and Bot calls get cancellation/deadline custody.
 // This guard is not a grant: authorize() holds the actual APP authority rows.
-function authorityGuard(userId: string, botId: string | null, workspaceId: string, authorize: (client: PoolClient) => Promise<void>, signal?: AbortSignal): MailboxTransactionGuard {
-  return Object.assign(async (client: PoolClient, abort: AbortSignal) => {
+function guardedMailbox(userId: string, botId: string | null, workspaceId: string, authorize: (client: PoolClient) => Promise<void>, signal?: AbortSignal) {
+  const guard: MailboxTransactionGuard = Object.assign(async (client: PoolClient, abort: AbortSignal) => {
     await authorize(client)
     if (botId) return acquireWorkspaceMembership(workspacePool, { userId, workspaceId }, abort)
     return { signal: abort, async check() { if (abort.aborted) throw new MailboxError('Mailbox authority cancelled', 403) }, async close() {} }
   }, { signal })
+  return new SessionMailbox(pool, workspaceId, async (client, lease) => {
+    await assertMailboxScope(userId, botId, workspaceId, client, lease?.workspaceClient)
+    await authorize(client)
+    await assertMailboxScope(userId, botId, workspaceId, client, lease?.workspaceClient)
+  }, guard)
 }
 
 // Delivery is on by default, independently of the definition's explicit grant.
@@ -74,60 +79,49 @@ export async function personalWorkerMailbox(userId: string, runId: string, rawIn
   // body field. Unbound runs retain main's existing device namespace.
   const run = await workerRecord(userId, runId)
   if (!run || !run.deviceId || (run.botId && !run.workspaceId)) return { status: 403, body: { error: 'Run namespace unavailable' } }
-  if (!personalWorkerMailboxSupported(run.harness, run.agentDefinition)) return { status: 409, body: { error: 'Worker mailbox capability is not frozen for this runtime' } }
   const namespace = run.workspaceId ?? WORKSPACE_ID
-  if (!personalWorkerMailboxScopeMatches(run.harness, run.agentDefinition, { botId: run.botId, workspaceId: namespace })) return { status: 403, body: { error: 'Worker mailbox scope changed' } }
+  const scope = personalWorkerMailboxScopeStatus(run.harness, run.agentDefinition, { botId: run.botId, workspaceId: namespace })
+  if (scope === 'unsupported') return { status: 409, body: { error: 'Worker mailbox capability is not frozen for this runtime' } }
+  if (scope === 'changed') return { status: 403, body: { error: 'Worker mailbox scope changed' } }
   // Mask only after the owner/namespace/scope checks: a foreign or stale run never reaches the secret set.
   const input = await maskWorkerMailboxInput(runId, rawInput)
   const tokenHash = createHash('sha256').update(verifiedToken).digest('hex')
-  const parsed = personalMailboxRequest.safeParse(input)
-  if (!parsed.success) return { status: 400, body: { error: 'Invalid mailbox request' } }
-  const fence = workerMailboxFence({ userId, runId, botId: run.botId, deviceId: run.deviceId, agentId: run.agentId, workspaceId: namespace, tokenHash,
-    snapshot: run.agentDefinition as WorkerDefinitionSnapshot, tool: `mailbox_${parsed.data.action}` }, personalMailboxEnabled)
-  const guard = authorityGuard(userId, run.botId, namespace, fence, signal)
-  const store = new SessionMailbox(pool, namespace, async (client, lease) => { await assertMailboxScope(userId, run.botId, namespace, client, lease?.workspaceClient); await fence(client); await assertMailboxScope(userId, run.botId, namespace, client, lease?.workspaceClient) }, guard)
-  const result = await personalMailboxAction(input, { enabled: true, store, actor: async () => store.run(userId, runId, tokenHash,
-    parsed.data.action === 'send' ? await executionMailboxTriggerDepth(userId, run.agentDefinition.parent.executionId) : MAILBOX_NOTIFICATION_LIMIT) })
-  await wakeAfterSend(userId, parsed.data.action, result.status)
-  return result
+  return personalMailboxAction(input, async action => {
+    const fence = workerMailboxFence({ userId, runId, botId: run.botId, deviceId: run.deviceId, agentId: run.agentId, workspaceId: namespace, tokenHash,
+      snapshot: run.agentDefinition as WorkerDefinitionSnapshot, tool: `mailbox_${action}` }, personalMailboxEnabled)
+    const store = guardedMailbox(userId, run.botId, namespace, fence, signal)
+    const actor = await store.run(userId, runId, tokenHash,
+      action === 'send' ? await executionMailboxTriggerDepth(userId, run.agentDefinition.parent.executionId) : MAILBOX_NOTIFICATION_LIMIT)
+    return { store, actor }
+  }, wakeAfterSend)
 }
 /** Host-only seam for an actual Coordinator/private Bot context. It is not
  * exposed as a caller-selected source mailbox in the public request schema. */
 export async function personalConversationMailbox(userId: string, botId: string | null, input: unknown, scope?: PersonalNativeScope, executionId?: string, signal?: AbortSignal) {
   if (!personalMailboxEnabled()) return { status: 503, body: { error: 'personal_mailbox_unavailable' } }
-  const parsed = personalMailboxRequest.safeParse(input)
-  if (!parsed.success) return { status: 400, body: { error: 'Invalid mailbox request' } }
-  if (!executionId) return { status: 403, body: { error: 'Explicit definition mailbox grant required' } }
-  let namespace = WORKSPACE_ID
-  if (botId) {
-    const { rows: [bot] } = await pool.query('select "workspaceId" from bots where id=$1 and "ownerId"=$2', [botId, userId])
-    if (!bot) return { status: 404, body: { error: 'Unknown private Bot' } }
-    namespace = bot.workspaceId
-  }
-  const nativeFence = scope ? nativeMailboxFence({ userId, botId, workspaceId: namespace, scope, action: parsed.data.action }, personalMailboxEnabled) : undefined
-  const appFence = async (client: PoolClient) => {
-    if (!personalMailboxEnabled()) throw new MailboxError('personal_mailbox_unavailable', 503)
-    await nativeFence?.(client)
-    if (botId && !(await client.query('SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR SHARE', [botId, userId, namespace])).rowCount) throw new MailboxError('Mailbox Bot scope unavailable', 403)
-    const tools = await mailboxGrantTools(client, { userId, botId, workspaceId: namespace, executionId }, true)
-    if (!tools.includes(`mailbox_${parsed.data.action}`)) throw new MailboxError('Mailbox tool grant revoked', 403)
-  }
-  const fence: import('./personal-mailbox-fence').MailboxFence = async (client, lease) => {
-    await assertMailboxScope(userId, botId, namespace, client, lease?.workspaceClient)
-    await appFence(client)
-    await assertMailboxScope(userId, botId, namespace, client, lease?.workspaceClient)
-  }
-  const guard = authorityGuard(userId, botId, namespace, appFence, signal)
-  const store = new SessionMailbox(pool, namespace, fence, guard)
-  const result = await personalMailboxAction(input, { enabled: true, store, actor: async () => {
+  return personalMailboxAction(input, async action => {
+    if (!executionId) throw new MailboxError('Explicit definition mailbox grant required', 403)
+    let namespace = WORKSPACE_ID
+    if (botId) {
+      const { rows: [bot] } = await pool.query('select "workspaceId" from bots where id=$1 and "ownerId"=$2', [botId, userId])
+      if (!bot) throw new MailboxError('Unknown private Bot', 404)
+      namespace = bot.workspaceId
+    }
+    const nativeFence = scope ? nativeMailboxFence({ userId, botId, workspaceId: namespace, scope, action }, personalMailboxEnabled) : undefined
+    const store = guardedMailbox(userId, botId, namespace, async client => {
+      if (nativeFence) await nativeFence(client)
+      else {
+        if (!personalMailboxEnabled()) throw new MailboxError('personal_mailbox_unavailable', 503)
+        if (botId && !(await client.query('SELECT id FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 FOR SHARE', [botId, userId, namespace])).rowCount) throw new MailboxError('Mailbox Bot scope unavailable', 403)
+      }
+      const tools = await mailboxGrantTools(client, { userId, botId, workspaceId: namespace, executionId }, true)
+      if (!tools.includes(`mailbox_${action}`)) throw new MailboxError('Mailbox tool grant revoked', 403)
+    }, signal)
     const actor = await store.conversation(userId, botId ? 'bot' : 'coordinator', botId ?? 'coordinator')
-    if (parsed.data.action !== 'send') return actor
-    // Bind the causal notification to this exact execution's consumed inbox
-    // batch, not an arbitrary past user message or model-supplied replyTo.
-    return { ...actor, notificationDepth: await executionMailboxTriggerDepth(userId, executionId) }
-  } })
-  await wakeAfterSend(userId, parsed.data.action, result.status)
-  return result
+    // The host execution's consumed inbox batch determines notification depth.
+    if (action === 'send') actor.notificationDepth = await executionMailboxTriggerDepth(userId, executionId)
+    return { store, actor }
+  }, wakeAfterSend)
 }
 
 async function executionMailboxTriggerDepth(userId: string, executionId: string): Promise<number> {
@@ -141,8 +135,7 @@ async function executionMailboxTriggerDepth(userId: string, executionId: string)
   return mailboxTriggerDepth(rows)
 }
 
-async function wakeAfterSend(userId: string, action: string, status: number) {
-  if (action !== 'send' || status !== 200) return
+async function wakeAfterSend(userId: string) {
   // The message and notification event have committed. The existing durable
   // wake sweep recovers a process failure or an unavailable Workflow service.
   try { await (await import('@/lib/coordinator/wake')).wakeCoordinator(userId) }

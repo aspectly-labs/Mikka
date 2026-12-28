@@ -273,7 +273,13 @@ describe("mock runs", () => {
     writeFileSync(join(fixturesDir, "details.jsonl"), JSON.stringify({ t: 0, submit: {
       summary: "Checked criterion", previewDatabaseBranch: "  preview/541  ", reviewVerdict: "needs_judgment",
       verify: { status: "failed", command: "forged" },
-      criteria: [{ criterionId, passed: true, command: "  pnpm check:criterion  ", exitCode: 0, evidence: "passed" }, { text: 'A criterion with no UUID', passed: false, status: 'unverified', reason: 'No executable command exists.', resolution: 'Documented the missing observation.' }],
+      criteria: [
+        { criterionId, passed: true, command: "  pnpm check:criterion  ", exitCode: 0, evidence: "passed" },
+        { text: "Contradictory", passed: true, status: "failed" },
+        { text: "Untyped", passed: "true" },
+        { text: " ", passed: true },
+        { text: 'A criterion with no UUID', passed: false, status: 'unverified', reason: 'No executable command exists.', resolution: 'Documented the missing observation.' },
+      ],
     } }) + "\n")
     const daemon = await boot(server, dataDir, Number.POSITIVE_INFINITY, undefined, fixturesDir)
     const runId = queue(server, "details")
@@ -463,6 +469,21 @@ describe("mock runs", () => {
     expect(server.repos.size).toBe(0)
     expect(server.runs.get(runId)?.completion?.stopReason).toBe("submitted")
     expect(existsSync(join(repo, "MIKKA_MOCK.md"))).toBe(false)
+  })
+
+  it("rejects a fixed acceptance assignment with a writable policy before preparing its tree", async () => {
+    const { server, dataDir, repo } = await setup()
+    const daemon = await boot(server, dataDir)
+    const runId = server.queueRun(DEVICE, {
+      issueId: "issue-fixed-candidate", repoId: "repo-1", baseBranch: git(repo, "rev-parse", "HEAD"),
+      harness: "mock", prompt: "Check candidate", kind: "acceptance", fixture: "check-pass",
+      policy: { ...runPolicy(undefined), readOnly: false },
+    })
+    const run = await runToEnd(daemon, server, runId)
+    expect(run.state).toBe("failed")
+    expect(run.error).toContain("read-only policy")
+    expect(run.worktree).toBeFalsy()
+    expect(server.runs.get(runId)?.completion?.report?.check).toBeUndefined()
   })
 
   it("checks the fixed candidate in its cache after the remote default branch advances", async () => {

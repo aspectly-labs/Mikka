@@ -37,7 +37,6 @@ function setup() {
       const path = new URL(url).pathname
       requests.push({ path, headers: new Headers(init?.headers) })
       if (path.endsWith('/sign-in/email')) return Response.json({ code: 'INVALID_EMAIL_OR_PASSWORD' }, { status: 401 })
-      if (path.endsWith('/list-accounts')) return Response.json([{ providerId: 'github' }])
       return Response.json({ ok: true })
     }, openExternal: async () => {}, returned: () => {}, changed: () => { changed++ },
   })
@@ -82,34 +81,32 @@ test('a sign-out during restore revokes and clears the retained account rather t
   auth.dispose()
 })
 
-test('email sign-in and account reads cannot overtake initial restore', async () => {
+test('email sign-in cannot overtake initial restore', async () => {
   const { auth, loading, requests, state } = setup()
   const restoring = auth.restore()
   const email = auth.signInEmail({ email: 'new@example.invalid', password: 'fixture-only' })
-  let accountsFinished = false
-  const accounts = auth.accounts().then(value => { accountsFinished = true; return value })
   await turn()
   assert.equal(state().available, 0)
-  assert.equal(accountsFinished, false)
   assert.equal(requests.length, 0)
   loading.resolve(structuredClone(retained))
   await restoring
-  assert.deepEqual(await accounts, [{ providerId: 'github' }])
   assert.deepEqual(await email, { code: 'INVALID_EMAIL_OR_PASSWORD', status: 401 })
   auth.dispose()
 })
 
 test('all waiters join one restore and an empty vault preserves ordinary signed-out behavior', async () => {
   const { auth, loading, requests, state } = setup()
+  const firstRead = auth.request('/api/desktop/config', {}, false)
+  await turn()
+  assert.equal(state().loads, 1)
+  assert.equal(requests.length, 0)
   const restoring = auth.restore()
   assert.equal(auth.restore(), restoring)
-  assert.equal(auth.whenRestored(), restoring)
   loading.resolve(null)
   await restoring
   assert.equal(state().loads, 1)
   assert.equal(auth.session(), null)
-  await auth.request('/api/desktop/config', {}, false)
+  await firstRead
   assert.equal(requests[0]!.headers.get('authorization'), null)
-  assert.deepEqual(await auth.accounts(), [])
   auth.dispose()
 })

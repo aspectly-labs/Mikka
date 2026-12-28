@@ -85,7 +85,8 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       for(const foreign of [{...scope,ownerId:other},{...scope,ownerId:other,botId:otherBot},{...scope,workspaceId:randomUUID()},{...scope,surface:'slack' as const}])await assert.rejects(assertSessionScope(foreign,sessionId))
       await assert.rejects(registerSession({...scope,ownerId:other,botId:otherBot},sessionId),/workspaceAccessDenied/)
     })
-    await t.test('legacy history imports ordered text and leaves rich rows intact', async () => {
+    await t.test('Web history imports only current user and assistant text and leaves stored messages intact', async () => {
+      const {scheduleChatMessage}=await import('../schedules/chat-result')
       const excluded = 'private tool result '.repeat(512)
       const history = [
         {role:'user', content:'  Original request  ', metadata:excluded},
@@ -93,6 +94,16 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
         {role:'tool', content:[{type:'tool-result',output:excluded}]},
         {role:'assistant', content:'  '},
         {role:'user', content:{text:'not a text part'}},
+        {role:'user', content:'Again', mikkaFailure:'turn_failed'},
+        {role:'user', content:'Again', mikkaRetried:false},
+        {role:'user', content:'Again', mikkaRetried:'true'},
+        {role:'user', content:'Again', mikkaRetried:null},
+        {role:'assistant', content:'Reply', mikkaRetried:true},
+        {role:'user', content:'Old request', mikkaFailure:'turn_failed', mikkaRetried:true},
+        {role:'user', content:excluded, mikkaSuperseded:null},
+        {role:'assistant', content:excluded, mikkaSuperseded:randomUUID()},
+        {role:'system', content:excluded},
+        scheduleChatMessage('Status only', 'skipped', null),
       ]
       const ids = history.map(() => randomUUID())
       for (const [index, message] of history.entries()) {
@@ -102,8 +113,13 @@ test('eve sessions keep Bot, Workspace, owner and surface authorization after im
       assert.deepEqual(imported, [
         {id:ids[0], role:'user', text:'  Original request  '},
         {id:ids[1], role:'assistant', text:'First\n\nLast'},
+        ...ids.slice(5,9).map(id => ({id, role:'user', text:'Again'})),
+        {id:ids[9], role:'assistant', text:'Reply'},
       ])
+      assert.deepEqual(await priorHistory({...scope,ownerId:other}),[])
+      assert.deepEqual(await priorHistory({...scope,botId:otherBot}),[])
       assert.deepEqual(await priorHistory({...scope,surface:'slack'}),[])
+      assert.deepEqual(await priorHistory({...scope,surface:'factory'}),[])
       assert.deepEqual((await pool.query('SELECT message FROM coordinator_messages WHERE "userId"=$1 AND "botId"=$2 ORDER BY position',[ownerId,botId])).rows.map(row => row.message), history)
     })
     await t.test('only the claimant sends a queued message, even when recovery races the receipt', async t => {

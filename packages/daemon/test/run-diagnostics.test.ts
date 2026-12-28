@@ -26,7 +26,7 @@ async function fixture(collectCliTiming?: boolean, repositoryFailed = false) {
       }, async cancel() {}, async send() {} }
     }, async resume() { throw Error('Unexpected resume') },
   }
-  const supervisor = new RunSupervisor({ collectCliTiming,
+  const supervisor = new RunSupervisor({ adapterStateDir: join(root, 'adapters'), collectCliTiming,
     journal: new RunJournal(join(root, 'journal.json')), worktrees: new WorktreeManager(join(root, 'worktrees')),
     log: createLogger({ level: 'silent' }),
     outbox: { push(runId: string, item: OutboxItem) {

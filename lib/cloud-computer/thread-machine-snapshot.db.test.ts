@@ -159,7 +159,7 @@ test("thread filesystem snapshots park once and restore only the same task machi
         listed.push('list');
         return ++lists === 1 ? [] : [{ snapshotId: 'snap-lost', names: [] }];
       });
-      await parkThreadMachine(pool, actor, seededRun.runId, async (id: string) => { pauses.push(id); }, async () => null);
+      await parkThreadMachine(pool, actor, seededRun.runId, async (id: string) => { pauses.push(id); });
       const parked = await machine(seededRun.runId);
       assert.equal(parked.state, 'paused');
       assert.equal(parked.filesystemSnapshotId, 'snap-lost');
@@ -168,12 +168,12 @@ test("thread filesystem snapshots park once and restore only the same task machi
       assert.ok(parked.snapshotOperationId);
       assert.deepEqual(created, ['snapshot']); assert.equal(listed.length, 2); assert.deepEqual(pauses, [seededRun.sandboxId]);
       // Replaying the same park over the paused row never creates a second image.
-      await parkThreadMachine(pool, actor, seededRun.runId, async (id: string) => { pauses.push(id); }, async () => null);
+      await parkThreadMachine(pool, actor, seededRun.runId, async (id: string) => { pauses.push(id); });
       assert.deepEqual(created, ['snapshot']); assert.equal((await machine(seededRun.runId)).filesystemSnapshotId, 'snap-lost');
       // A crash before reconciliation leaves `creating`; the retry adopts the
       // exact per-run image and still does not create another one.
       await pool.query(`UPDATE thread_machines SET "snapshotState"='creating',"filesystemSnapshotId"=NULL,"snapshotTakenAt"=NULL WHERE "runId"=$1`, [seededRun.runId]);
-      await parkThreadMachine(pool, actor, seededRun.runId, async () => {}, async () => null);
+      await parkThreadMachine(pool, actor, seededRun.runId, async () => {});
       const reconciled = await machine(seededRun.runId);
       assert.equal(reconciled.filesystemSnapshotId, 'snap-lost'); assert.equal(reconciled.snapshotState, 'ready');
       assert.deepEqual(created, ['snapshot']);
@@ -193,7 +193,7 @@ test("thread filesystem snapshots park once and restore only the same task machi
         mode = failure;
         const issueId = await task(), seededRun = await seeded(issueId, { state: 'running', snapshotState: 'none' });
         let paused = 0;
-        await parkThreadMachine(pool, actor, seededRun.runId, async () => { paused++; }, async () => null);
+        await parkThreadMachine(pool, actor, seededRun.runId, async () => { paused++; });
         const parked = await machine(seededRun.runId);
         assert.equal(parked.state, 'paused', failure);
         assert.equal(parked.snapshotState, 'failed', failure);

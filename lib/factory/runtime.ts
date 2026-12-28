@@ -13,12 +13,9 @@ import { createFactoryClaim, factoryClaimTask } from './claim';
 import { FactoryError } from './contract';
 import { createFactoryStore, type FactoryLifecycle } from './store';
 import type { FactoryDispatchAdapters } from './dispatch';
-import { createFactoryMonitor, createFactoryMonitorRunConsumer } from './monitor';
-import { appendMonitorEvidence } from './monitor-evidence';
-import { dispatchCompletedFactoryTask, factoryDispatchForStore, factoryGates, factoryMonitorWorkspaceKey, questionHost } from './server';
+import { dispatchCompletedFactoryTask, factoryDispatchForStore, factoryGates, questionHost } from './server';
 import { createFactoryQuestions } from './questions/store';
 import { factoryCheckAssignment } from './checks';
-import { factoryMonitorDispatchAssignment } from './monitor-dispatch';
 import { bindFactoryStoreWorkspace, bindFactoryQuestionsWorkspace, factoryBackgroundReference, factoryTaskWorkspaceBoundary, withFactoryBackgroundWorkspace } from './background-workspace';
 
 export function factoryLifecycleEnabled() {
@@ -35,16 +32,15 @@ export function factoryRuntimeForBot(botId: string | null, lifecycle: FactoryLif
   const dispatch = factoryDispatchForStore(store, botId, configure);
   const questions = bindFactoryQuestionsWorkspace(pool,createFactoryQuestions(pool, store, dispatch, questionHost),botId);
   const workspace = factoryTaskWorkspaceBoundary(pool,botId);
-  const monitor = createFactoryMonitor(pool,store,factoryAuthorize,factoryMonitorWorkspaceKey,appendMonitorEvidence,[],botId,workspace);
   const observedDispatch = observeFactoryCheckDispatch(store,dispatch);
   const recoverCheck = createFactoryCheckRecovery(pool,store,recovery);
   const claim = createFactoryClaim(store, validateCheck ?? ((tx, task, id) =>
-    (task.stage === 'monitor' ? factoryMonitorDispatchAssignment : factoryCheckAssignment)(tx, task.userId, id)), workspace);
-  return {store,monitor,
+    factoryCheckAssignment(tx, task.userId, id)), workspace);
+  return {store,
     dispatch: ((...args:Parameters<typeof observedDispatch>) => workspace(args[0],factoryBackgroundReference(args[1],'taskId'),()=>observedDispatch(...args),args[2])),
     questions,
     recoverCheck: ((...args:Parameters<typeof recoverCheck>) => workspace(args[0],factoryBackgroundReference(args[1],'taskId'),()=>recoverCheck(...args))),
-    reconcile:createFactoryReconciler(pool,store,questions,{review:reconcileFactoryCheck,verify:reconcileFactoryCheck,monitor:createFactoryMonitorRunConsumer(monitor),...consumers},botId,dispatchCompletedFactoryTask,workspace),
+    reconcile:createFactoryReconciler(pool,store,questions,{review:reconcileFactoryCheck,verify:reconcileFactoryCheck,...consumers},botId,dispatchCompletedFactoryTask,workspace),
     claim: ((...args:Parameters<typeof claim>) => withFactoryBackgroundWorkspace(pool,args[1],{kind:'run',id:args[3]},()=>claim(...args),args[0]))};
 }
 

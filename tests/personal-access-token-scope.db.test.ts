@@ -89,16 +89,25 @@ test('API requests stay in their effective workspace on thread, evidence, propos
     assert.deepEqual(await origins(), before)
   })
 
-  await t.test('a personal suggestion cannot start in the currently selected team', async () => {
-    const { resolveSuggestionStartWorkspace, startSuggestion } = await import('../lib/cloud-computer/suggestions')
-    const { tokenWorkspace } = await import('../lib/tokens/principal')
+  await t.test('personal suggestions stay in their Inbox and the direct start and dismissal routes are retired', async () => {
+    const { createApiHandler } = await import('../apps/api/src/application')
+    const { routes } = await import('../apps/api/generated/routes')
+    const api = createApiHandler(routes)
     const id = randomUUID()
     const coordinator = await seedBoundBot(pool, personal.id, owner)
     await pool.query(`INSERT INTO suggestions(id,"userId","botId",source,"externalId",action,title,shown,"decidedBy","occurredAt")
       VALUES ($1,$2,$3,'github',$4,'read','Workspace fixture',true,'rule',now())`, [id, owner, coordinator, id])
-    assert.equal(await resolveSuggestionStartWorkspace(pool, { id: owner }, id), personal.id)
-    await assert.rejects(resolveSuggestionStartWorkspace(pool, { id: owner, [tokenWorkspace]: ws.id }, id), { code: 'workspaceAccessDenied' })
-    await assert.rejects(startSuggestion(pool, { userId: owner, workspaceId: ws.id }, id), { status: 404 })
+    const reject = (workspaceId: string) => call(async request => api.fetch(request), '/mikka/api/inbox', {}, { workspaceId, type: 'suggestion', id, action: 'reject' })
+    assert.deepEqual(await reject(personal.id), { status: 403, body: { error: 'workspaceAccessDenied' } })
+    assert.deepEqual(await reject(ws.id), { status: 404, body: { error: 'inboxNotFound' } })
+
+    const headers = { origin, authorization: `Bearer ${personalToken.token}` }
+    const path = `${origin}/mikka/api/suggestions/${id}`
+    const start = await api.fetch(new Request(`${path}/start`, { method: 'POST', headers }))
+    const dismiss = await api.fetch(new Request(path, { method: 'DELETE', headers }))
+    assert.deepEqual([start.status, dismiss.status], [404, 404])
+    const inbox = await api.fetch(new Request(`${origin}/mikka/api/inbox?workspaceId=${personal.id}&count=1`, { headers }))
+    assert.equal((await inbox.json()).suggestionCount, 1)
     const executions = await pool.query('SELECT 1 FROM suggestion_executions WHERE "suggestionId"=$1', [id])
     assert.equal(executions.rowCount, 0)
   })

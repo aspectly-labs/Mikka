@@ -78,20 +78,13 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       openSystemSettings: () => ipcRenderer.invoke(IPC.notificationsOpenSettings),
     },
     ssh: {
-      onChange: listener => subscribe(IPC.sshChanged, listener),
-      hosts: () => ipcRenderer.invoke(IPC.sshHosts),
-      begin: (target: unknown) => ipcRenderer.invoke(IPC.sshBegin, target),
       cancel: (id: unknown) => ipcRenderer.invoke(IPC.sshCancel, id),
-      accept: (id: unknown) => ipcRenderer.invoke(IPC.sshAccept, id),
       state: () => ipcRenderer.invoke(IPC.sshState),
-      local: () => ipcRenderer.invoke(IPC.sshLocal),
-      restartLocal: () => ipcRenderer.invoke(IPC.sshRestartLocal),
       autoLocal: () => ipcRenderer.invoke(IPC.sshAutoLocal),
     },
     device: {
       status: () => ipcRenderer.invoke(IPC.deviceStatus),
       pickRepo: () => ipcRenderer.invoke(IPC.devicePickRepo),
-      agentLogins: () => ipcRenderer.invoke(IPC.deviceAgentLogins),
     },
     quota: {
       get: () => ipcRenderer.invoke(IPC.quotaGet),
@@ -110,8 +103,6 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
     signIn: input => ipcRenderer.invoke(BUNDLED_IPC.signIn, input),
     signInEmail: input => ipcRenderer.invoke(BUNDLED_IPC.signInEmail, input),
     signOut: () => ipcRenderer.invoke(BUNDLED_IPC.signOut),
-    accounts: () => ipcRenderer.invoke(BUNDLED_IPC.accounts),
-    linkAccount: provider => ipcRenderer.invoke(BUNDLED_IPC.linkAccount, provider),
     server: {
       state: () => ipcRenderer.invoke(BUNDLED_IPC.serverState),
       probe: address => ipcRenderer.invoke(BUNDLED_IPC.serverProbe, address),

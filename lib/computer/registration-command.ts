@@ -1,3 +1,5 @@
+import { CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT, CLOUD_WORKER_COMMAND } from './worker-command'
+
 /** A single existing provider command publishes and starts/wakes the worker.
  * A capable release waits for its registration event; legacy releases retain
  * the database readiness gate. No credential bytes enter argv or environment. */
@@ -106,6 +108,23 @@ try {
 `
 
 export const quoteShell = (value: string) => "'" + value.replaceAll("'", "'\"'\"'") + "'"
+
+export const THREAD_WORKER_LOG = '/home/user/.mikka/thread-bootstrap.log'
+
+/** The broker and the fallback command publish the same four sidecars,
+ * then signal the preloader or start the worker with a persistent log. */
+export function threadWorkerPublication(leaseId: string) {
+  const handoff = `/run/mikka-viewer/thread-${leaseId}.json`
+  const directory = '/home/user/.mikka/worker'
+  const publish = `install -o user -g user -m 600 ${handoff} /home/user/.mikka/bootstrap.next && install -o user -g user -m 600 ${handoff}.run /home/user/.mikka/initial-run.next && mv /home/user/.mikka/initial-run.next /home/user/.mikka/initial-run.json && install -o user -g user -m 600 ${handoff}.claude /home/user/.mikka/anonymous-claude.next && mv /home/user/.mikka/anonymous-claude.next /home/user/.mikka/anonymous-claude.json && install -o user -g user -m 600 ${handoff}.codex /home/user/.mikka/anonymous-codex.next && mv /home/user/.mikka/anonymous-codex.next /home/user/.mikka/anonymous-codex.json && mv /home/user/.mikka/bootstrap.next /home/user/.mikka/bootstrap.json && unlink ${handoff} && unlink ${handoff}.run && unlink ${handoff}.claude && unlink ${handoff}.codex`
+  const start = `{ ${CLOUD_WORKER_COMMAND}; } 2>&1 | tee -a ${THREAD_WORKER_LOG}`
+  return {
+    handoff, directory, prepare: `install -d -o user -g user -m 700 /home/user/.mikka ${directory}`,
+    publish, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
+    wakeReceipt: CLOUD_PRELOADER_WAKE_RECEIPT,
+    start: `runuser -u user -- sh -c ${quoteShell(start)}`,
+  }
+}
 
 /** A delayed provider command can arrive after a newer publication. Serialize
  * the swap on the VM and reject superseded epochs before touching any file. */

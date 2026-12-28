@@ -33,6 +33,9 @@ test('host residency defaults to resident and on-demand requires a queue-driven 
   // The Postgres World's live Graphile worker keeps the host resident even
   // when the flag asks for on-demand. A queue-driven World allows sleeping.
   assert.equal(onDemandHost({ ...env, MIKKA_EVE_HOST_RESIDENCY: 'on-demand' }, hostConfiguration(env).runtimeEnv), false)
+  for (const world of [undefined, '', '@mikka/eve-cloudflare-wrold', 'arbitrary-world']) {
+    assert.equal(onDemandHost({ ...env, MIKKA_EVE_HOST_RESIDENCY: 'on-demand' }, { WORKFLOW_TARGET_WORLD: world }), false)
+  }
   const queued = hostConfiguration({ ...env, EVE_ENV_WORKFLOW_TARGET_WORLD: '@mikka/eve-cloudflare-world' }).runtimeEnv
   assert.equal(queued.WORKFLOW_TARGET_WORLD, '@mikka/eve-cloudflare-world')
   assert.equal(onDemandHost({ ...env, MIKKA_EVE_HOST_RESIDENCY: 'on-demand' }, queued), true)
