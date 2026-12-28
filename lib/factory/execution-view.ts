@@ -53,7 +53,8 @@ function historySql(view: keyof Projection) {
 
 const statements = { activity: historySql('activity'), execution: historySql('execution') }
 
-/** Both v1 surfaces read the same authorized attempts. Only execution needs ancestry, route receipts and cost. */
+/** Shared Factory stage history. Activity never pays for the v1 execution audit's
+ * legacy root-id contract, machine cost, or immutable route/evidence joins. */
 export async function readAttemptHistory<K extends keyof Projection>(tx: PoolClient, task: FactoryTask, view: K) {
   const params = [task.id, task.userId, task.issueId]
   if (view === 'activity') params.push(task.sourceEventId)

@@ -1,4 +1,4 @@
-import { readFactoryExecutionView } from '@/lib/factory/attempt-history'
+import { readFactoryExecutionView } from '@/lib/factory/execution-view'
 import { serveFactoryTaskView } from '@/lib/factory/task-view-route'
 import { defineRoute } from '@/lib/primitives/define-route'
 

@@ -16,7 +16,7 @@ import { acquireTestAccounts, recordAuthenticationSecrets, type AccountScope } f
 import { capturePosterBinary } from '../lib/captures/poster-binary.mjs'
 import { decode, DESKTOP_RPC_VERSION, encode } from '../lib/desktop-rpc/wire'
 type FactoryActivityView = Awaited<ReturnType<typeof import('../lib/factory/activity').readFactoryActivity>> & { liveWorkspaceId: string | null }
-import type { readFactoryExecutionView } from '../lib/factory/attempt-history'
+import type { readFactoryExecutionView } from '../lib/factory/execution-view'
 import { assertE2eTarget, disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { seedAgent, seedBot, seedTeam, seedWorkspace } from './support/workspace-admin-db'

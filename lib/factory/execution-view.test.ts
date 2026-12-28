@@ -3,7 +3,7 @@ import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import type { FactoryTask } from './store'
-import { readFactoryExecutionView } from './attempt-history'
+import { readFactoryExecutionView } from './execution-view'
 import { EXECUTION_ROUTE_VERSION } from './execution-route'
 
 const task: FactoryTask = {
