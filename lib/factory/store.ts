@@ -1,8 +1,8 @@
 import { registerFactoryProfile, withFactoryTransaction } from './transaction'
 import { withDatabaseClient } from '../db'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, or, sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { agentRuns, factoryTasks, type factoryAttempts, type factoryCandidates } from '../db/schema'
+import { agentRuns, factoryTasks, runCaptures, runChunks, type factoryAttempts, type factoryCandidates } from '../db/schema'
 import { secretMaskerFor } from '../secrets/runtime'
 import { factoryEventId } from "./event-id";
 import { readIssueMetadata } from "../issue-metadata";
@@ -51,7 +51,6 @@ import {
   type FactoryBindingInput,
   type FactoryChange,
   type FactoryFinish,
-  type FactoryEvidence,
   type FactoryRevisionBinding,
   type FactoryStage,
 } from "./contract";
@@ -275,26 +274,6 @@ async function retryingEvidenceBlockedExecution(tx: PoolClient, task: FactoryTas
     recorded.sourceEventId !== task.sourceEventId || recorded.stage !== 'execute' || recorded.status !== 'blocked' || receipt.result.refusal?.code !== parsed.data.code) return false;
   return requested?.action === 'advance' && requested.stage === 'approval' ||
     requested?.action === 'finish' && requested.status === 'passed' && parsed.data.code === FACTORY_VISUAL_EVIDENCE_REQUIRED;
-}
-
-async function verifyRunEvidenceArtifact(tx: PoolClient, task: FactoryTask, run: FinishRun, evidence: FactoryEvidence) {
-  if (evidence.kind === "report" && evidence.artifact === `run-report:${run.id}` && run.report) return;
-  const captureId = captureIdOf(evidence.artifact);
-  if (captureId && (evidence.kind === "screenshot" || evidence.kind === "video")) {
-    // The run's own ready capture of the stated kind; no other run's file.
-    const { rows } = await tx.query(
-      `SELECT id FROM run_captures WHERE id=$1 AND "runId"=$2 AND "userId"=$3 AND status='ready' AND kind=$4
-        AND ("issueId" IS NULL OR "issueId"=$5)`,
-      [captureId, run.id, task.userId, evidence.kind === "video" ? "video" : "image", task.issueId],
-    );
-    if (!rows.length) fail("factoryArtifactMissing");
-    return;
-  }
-  if (evidence.kind !== "log" || !evidence.artifact.startsWith("run-chunk:")) fail("factoryArtifactMissing");
-  const chunkId = evidence.artifact.slice("run-chunk:".length);
-  uuid(chunkId);
-  const { rows } = await tx.query('SELECT id FROM run_chunks WHERE id=$1 AND "runId"=$2', [chunkId, run.id]);
-  if (!rows.length) fail("factoryArtifactMissing");
 }
 
 async function applyCancelOrRevokeChange(
@@ -523,7 +502,27 @@ async function verifyPassedFinish(
   if (run.status !== "succeeded" || !run.sessionId) fail(check ? "factoryConsumerGateRequired" : "factoryEvidenceRequired");
   if (task.stage === "execute" && (run.stopReason !== 'submitted' || !executionMatchesCandidate(run.report, candidate)))
     fail("factoryEvidenceMismatch");
-  for (const evidence of change.evidence) await verifyRunEvidenceArtifact(tx, task, run, evidence);
+  const db = drizzle(tx);
+  const logs = change.evidence.map(({ kind, artifact }) => kind === "log" && artifact.startsWith("run-chunk:")
+    ? z.uuid().safeParse(artifact.slice("run-chunk:".length)) : null);
+  const chunkIds = logs.flatMap(log => log?.success ? [log.data] : []);
+  const captureIds = change.evidence.map(e => captureIdOf(e.artifact)).filter((id): id is string => !!id && z.guid().safeParse(id).success);
+  const chunks = chunkIds.length ? await db.select({ id: runChunks.id }).from(runChunks)
+    .where(and(eq(runChunks.runId, run.id), inArray(runChunks.id, chunkIds))) : [];
+  const captures = captureIds.length ? await db.select({ id: runCaptures.id, kind: runCaptures.kind }).from(runCaptures).where(and(
+    inArray(runCaptures.id, captureIds), eq(runCaptures.runId, run.id), eq(runCaptures.userId, task.userId),
+    eq(runCaptures.status, "ready"), or(isNull(runCaptures.issueId), eq(runCaptures.issueId, task.issueId)))) : [];
+  const found = new Set(chunks.map(row => row.id));
+  const media = new Map(captures.map(row => [row.id, row.kind]));
+  for (const [index, { kind, artifact }] of change.evidence.entries()) {
+    if (kind === "report" && artifact === `run-report:${run.id}` && run.report) continue;
+    const log = logs[index];
+    if (log && !log.success) fail("factoryInvalid");
+    if (log && found.has(log.data.toLowerCase())) continue;
+    const id = captureIdOf(artifact);
+    if (id && (kind === "screenshot" || kind === "video") && media.get(id) === (kind === "video" ? "video" : "image")) continue;
+    fail("factoryArtifactMissing");
+  }
   return { runId: run.id, sessionId: run.sessionId };
 }
 
