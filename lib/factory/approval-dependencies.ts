@@ -24,7 +24,7 @@ export interface FactoryApprovalStore {
     change:
       | (FactoryFinish & { status: "passed" | "failed" | "blocked" })
       | (Extract<FactoryChange, { action: "advance" }> & { stage: "publish" })
-      | Extract<FactoryChange, { action: "repair" | "retry_publication" }>,
+      | Extract<FactoryChange, { action: "repair" }>,
     tx: PoolClient,
   ): Promise<{ task: FactoryTask }>;
 }

@@ -21,7 +21,7 @@ const sha=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
 
 /** Reject historical CPU/keyword results rather than relabeling them as a
  * model invocation. The immutable historical row remains untouched. */
-export function isModelEvaluationResult(value:unknown):value is ModelEvaluationResult {
+function isModelEvaluationResult(value:unknown):value is ModelEvaluationResult {
   if(!value||typeof value!=='object')return false
   const r=value as ModelEvaluationResult,s=r.semantic,e=s?.execution
   return r.kind==='registered-skill-model-v1'&&r.independentVerification===false&&r.productionEligible===false&&

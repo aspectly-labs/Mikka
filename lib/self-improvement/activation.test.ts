@@ -3,15 +3,12 @@ import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import type { PoolClient } from "pg";
 import { BASELINE_ARTIFACT } from "./builtin-skill";
-import { digest } from "./contract";
+import { digest, ImprovementError } from "./contract";
 import { syntheticModelResult } from "../../tests/support/self-improvement/evaluation-result-fixture";
 import { SKILL_PATH } from "./regression";
 import { canonicalSkill } from "./source";
-import {
-  createSkillActivationAdapters,
-  readSkillApprovalEvidence,
-} from "./activation";
-import { assertPublicationTarget } from "../factory/publication-receipt";
+import { createSkillActivation } from "./activation";
+import { verifySkillPublication } from "../factory/publication-receipt";
 import {
   publicationBindingHash,
   type PublicationInput,
@@ -145,7 +142,7 @@ function fixture(environment = "preview") {
       return { rows: [] };
     },
   } as unknown as PoolClient;
-  const adapter = createSkillActivationAdapters({
+  const activate = createSkillActivation({
     readRegisteredCandidate: async () => {
       if (!registered) throw Error("source revoked");
       return {
@@ -157,9 +154,15 @@ function fixture(environment = "preview") {
     },
     passingEvaluation: async () => {
       if (!passing) throw Error("not passing");
+      // Real passingEvaluation refuses withdrawals under the registry scope lock.
+      if (lifecycle.some(row => row.operation === "withdraw" && row.versionId === artifact.versionId)) throw new ImprovementError("runUnavailable");
       return { evaluationId, digest: evaluation.digest, result };
     },
-  }).find((a) => a.environment === environment)!;
+  });
+  const adapter = {
+    execute: (input: PublicationInput, tx?: PoolClient) => activate(tx!, input, false),
+    reconcile: (input: PublicationInput, _checkpoint: unknown, tx?: PoolClient) => activate(tx!, input, true),
+  };
   return {
     input,
     tx,
@@ -187,7 +190,7 @@ for (const environment of ["preview", "production"])
     const receipt = await f.adapter.execute(f.input, f.tx);
     assert.equal(f.before, 1);
     assert.equal(f.lifecycle.length, 1);
-    assertPublicationTarget(
+    verifySkillPublication(
       receipt,
       f.input.candidate,
       "activate_skill",
@@ -236,22 +239,9 @@ test("activation fails before effect for absent transaction, stale binding, revo
   assert.equal(f.lifecycle.length, 0);
 });
 
-test("approval evidence binds canonical bytes and immutable model assessment", async () => {
+test("activation uses the registered candidate and its latest passing assessment", async () => {
   const f = fixture();
-  const manifest = await readSkillApprovalEvidence(f.tx, f.task as never);
-  assert.equal(manifest?.markdown.includes("Candidate report"), true);
-  assert.equal(manifest?.evaluation.digest, f.evaluation.digest);
-  f.evaluation.result.passed = false;
-  await assert.rejects(
-    readSkillApprovalEvidence(f.tx, f.task as never),
-    /factorySkillActivation/,
-  );
-});
-
-test("historical CPU pass cannot stand in for a model assessment or rewrite the result ledger", async () => {
-  const f=fixture();
-  const legacy={passed:true,evaluationId:f.evaluation.id,proposalId:f.metadata.proposalId,candidateVersionId:f.metadata.versionId,scope:f.evaluation.scope};
-  f.evaluation.result=legacy as never;f.evaluation.digest=digest(legacy);
-  await assert.rejects(readSkillApprovalEvidence(f.tx,f.task as never),/factorySkillActivationEvidenceRequired/);
-  assert.equal(f.lifecycle.length,0);
+  const receipt = await f.adapter.execute(f.input, f.tx);
+  assert.equal(receipt.verifiedTarget.skill?.evaluationId, f.evaluation.id);
+  assert.equal(receipt.verifiedTarget.skill?.sha256, f.artifact.sha256);
 });

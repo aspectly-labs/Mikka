@@ -26,7 +26,7 @@ export interface PublicationInput {
   idempotencyKey: string;
   candidate: z.infer<typeof candidateSchema>;
   authorization?: z.infer<typeof authorization>;
-  /** Trusted service hook under task/permission locks, immediately before POST. */
+  /** Trusted service hook under task/permission locks, immediately before the native registry write. */
   beforeCreate?: () => Promise<void>;
 }
 export function publicationBindingHash(input: PublicationInput) {
@@ -43,21 +43,4 @@ export function publicationBindingHash(input: PublicationInput) {
     candidate: input.candidate,
     authorization: a.data,
   });
-}
-/** Trusted adapter checkpoint, never accepted from a browser/tool response. */
-export class PublicationDeferred extends FactoryError {
-  constructor(
-    public publicationId: string,
-    /** failed = the provider confirmed a terminal failure (BE-4/B2); never reconciled again. */
-    public state: "pending" | "uncertain" | "failed",
-    public checkpoint: unknown = null,
-  ) {
-    super(
-      state === "pending"
-        ? "factoryPublicationPending"
-        : state === "failed"
-          ? "factoryPublicationFailed"
-          : "factoryPublicationUncertain",
-    );
-  }
 }

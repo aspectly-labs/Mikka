@@ -1,92 +1,21 @@
-# Approve and publish (#494)
+# Human Factory acceptance (#494, #528, #4865)
 
-> Update: since #528 a code candidate is not approved or published here. The
-> production composition refuses `approve` for it (`factoryAcceptanceIsMerge`);
-> 验收并合并 merges its PR instead (`warp-aligned-factory.md`). This flow now
-> applies only to a skill candidate (`activate_skill`).
+The product operation depends on the candidate: accept repository code by merging its exact GitHub PR using the person's GitHub identity; accept a deliverable through its own acceptance record; activate a registered skill by approving it from a live human browser or native session. Accepting code never deploys the application. [Cloud delivery has a separate owner](../operations/build-source-of-truth.md).
 
-The existing `approve` operation approves and starts the selected publication.
-A verified, live browser or native human session supplies the approval; request
-JSON cannot supply that identity. The [human-session decision](../design/decisions/2026-11-09-1155-factory-human-session-authentication.md)
-replaces the older GitHub/Google account-link prerequisite.
+## Native skill transaction
 
-## Transaction and execution
+The local Skill registry is the only activation destination (`mikka-builtin:run-report`, preview or production). The Factory task lock fences the owner, attempt, revision and candidate. The registry owns immutable source bytes, and the evaluation service owns the latest completed assessment and its current lineage. Neither approval nor replay starts a model run or an external provider request.
 
-The approval row, approval-stage result, transition to publish, and publication
-reservation commit in one transaction. A reservation write failure rolls all of
-them back. The request fence is the owned `taskId` and current `revision`;
-approval/lifecycle inputs accept old context fields but do not use them as CAS.
-The server derives candidate, attempt and issue provenance for provider receipts.
-Existing full-binding responses remain compatible with current clients.
+The approval, stage history, activation, verified receipt and final task result commit in one PostgreSQL transaction. New requests do not produce a committed “reserved” or “uncertain” row. A failed registry write, mismatched receipt or unique conflict leaves no partial grant or effect. A repeated identical click returns the recorded result; using the same event for a different action does not. A refusal due to missing required visual/public evidence still records the existing blocked state.
 
-The handler invokes the existing registered publication adapter using that
-reservation. Before provider IO, the effect claim is committed using the existing
-`uncertain` publication state. If execution is interrupted after that claim, a
-retry must reconcile; it cannot issue another create request. Pending and unknown
-outcomes retain the same publication ID. A confirmed provider failure returns the
-same candidate to `approval/pending`; a fresh human approval may retry. Cancelled
-or revoked tasks are never returned to approval by this recovery.
+## Prior releases and rollback
 
-The old `publish` operation remains compatible: it consumes the reservation or
-returns the recorded result. It cannot reserve a second publication for the same
-approval. `reconcile` reads the existing operation and never repeats a provider
-create. Existing ownership, Bot/source, exact candidate/action/target, STOP and
-receipt verification checks continue to run.
+The older UI sends `publish` after `approve`, and may send `reconcile` for a pending record. For a completed operation these return the stored result under the same ownership, candidate and revision fences. If an older binary actually committed an unfinished skill, explicit publish can finish that same ID. Reconcile may complete a receipt from an existing activation but never creates the activation. A revoked grant, stopped task, or superseded candidate is not revived. An old remote deployment whose outcome is unknown is never retried or relabelled as successful. Failure and legacy provider receipts remain visible in the ledger.
 
-## Legacy fields and frontend handoff
+Desktop 2513 only offered **Check status** for its reserved/uncertain rows. If no native effect exists, this read-only action cannot finish them. Rollout order: deploy the additive backend contract first, then publish a reviewed Mikka-frontend build in the official web and signed Desktop. The task owner opens that same task from the updated web client (or upgrades Desktop), selects **继续启用技能**, and receives the original publication ID. The old Desktop still displays the ledger; never make its status check create an activation. New **启用技能** applies the selected version to this task/repository scope and records the real activation as `production`; it does not deploy code or isolate a second preview registry. A previous operation never changes its recorded environment. Web/desktop may roll back independently while the schema and pending-row reader stay intact; if no working new client is available, pause retirement, do not relabel uncompleted users as migrated.
 
-`expiresAt` is optional input and no longer grants or expires authority. Existing
-columns and receipt metadata are retained without a destructive migration. A
-new approval always has a reservation; it cannot enter a separate renewable
-"approved but not published" state. Grant revocation after a reservation is
-rejected; cancellation uses the task's existing STOP control.
+Keep the legacy *unfinished-row* continuation until (1) all writers run the atomic version and (2) authorized inventory confirms no `factory_publications` rows with `action='activate_skill'` and `status IN ('reserved','uncertain')`. Keep idempotent readback for released clients still sending the second request. No subscriber or historical receipt is removed by this change. Old binaries can still read successful rows and the same tables; rollback may produce new legacy unfinished rows, so do not retire the continuation during a rollback window.
 
-The current frontend remains operational: its second `publish` after a successful
-`approve` reads the same result, and a pending `approve` reloads the ledger and
-exposes reconciliation. Shared state derivation no longer hides a reserved or
-completed publication when the historical timestamp passes.
+## Verification
 
-Frontend follow-up owned by the existing frontend workflow:
-
-- Stop sending the second `publish` after `approve` and use the returned receipt
-  or pending/reconcile response directly.
-- Remove the old approval-expiry display and grant-revoke control. Task STOP and
-  publication reconciliation remain available.
-- Keep the display/provenance fields while clients consume them; they are no
-  longer extra approval/lifecycle CAS fields.
-
-No component layout, text catalogue, production migration, provider grant,
-paid deployment or feature flag is changed here.
-
-## Validation
-
-Cloud Linux tests use the isolated PostgreSQL 17 container
-`mikka-494-postgres` on loopback port 55494, disposable fixture databases and
-schemas, real SQL transactions, and a real local filesystem publication adapter.
-The HTTP authentication regression uses real Better Auth with a disposable
-credential-only account and no linked OAuth account. Vercel calls are a loopback protocol fixture, not paid cloud
-publication; upstream review/verify runs remain explicit harness fixtures.
-
-New cases cover one-request approval, ten-way concurrent replay, reservation
-SQL rollback, a lost response after the effect claim, confirmed failure and a
-fresh approval retry, two-field requests, historical request compatibility and
-pending HTTP reconciliation without a separate publish call. The existing
-owner, permission, STOP, rollback, provider readback, malformed receipt and
-session-boundary regressions remain enabled.
-
-Relevant commands:
-
-```sh
-node --import ./scripts/server-test.mjs --import tsx --test lib/factory/approval.test.ts
-node --import ./scripts/server-test.mjs --import tsx --test --test-concurrency=1 \
-  lib/factory/approval.db.test.ts lib/factory/reject.db.test.ts \
-  lib/factory/reject-store.db.test.ts lib/factory/public-consumers.db.test.ts \
-  lib/factory/publication-failed.db.test.ts
-node --import ./scripts/server-test.mjs --import tsx --test \
-  lib/factory/contract.test.ts lib/factory/acceptance-state.test.ts \
-  lib/factory/vercel-publication.test.ts
-```
-
-Database commands additionally require the explicit loopback test URLs and
-opt-in variables documented by each fixture. These results do not claim live
-provider/OAuth acceptance, a deployed application or rendered browser acceptance.
+Use `pnpm test:factory-approval-db`, `pnpm test:factory-activity-http-db`, and the self-improvement registry/evaluation suites against an explicit disposable PostgreSQL 17 target. Tests verify concurrent click replay, transaction rollback after a local effect, scoped continuation of old rows, verified model evidence, ordinary browser credentials and unchanged code acceptance. No test performs a GitHub merge or cloud deployment.

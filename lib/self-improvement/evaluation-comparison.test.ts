@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { randomUUID } from 'node:crypto'
 import { digest } from './contract'
-import { compareRegisteredEvaluation,currentModelEvaluation,isModelEvaluationResult,type ComparisonState,type EvaluationComparisonSnapshot,type ModelEvaluationResult } from './evaluation-comparison'
+import { compareRegisteredEvaluation,currentModelEvaluation,type ComparisonState,type EvaluationComparisonSnapshot,type ModelEvaluationResult } from './evaluation-comparison'
 import { createSkillComparisonCollector } from './comparison-collector'
 import { createRegisteredSkillEvaluator,type RegisteredSkillEvaluator } from './registered-evaluation'
 import { registeredComparisonFixture } from '../../tests/support/self-improvement/registered-comparison-fixture'
@@ -84,7 +84,6 @@ test('immutable model results replay without a provider; changed bindings and ol
     {...f.snapshot,scope:{...f.snapshot.scope,candidateId:randomUUID()}},
   ])assert.throws(()=>currentModelEvaluation(f.state.stored!,change),/sourceMismatch/)
   const legacy={passed:true,evaluationId:f.snapshot.evaluationId}
-  assert.equal(isModelEvaluationResult(legacy),false)
   assert.throws(()=>currentModelEvaluation({result:legacy,digest:digest(legacy)},f.snapshot),/sourceMismatch/)
 })
 
@@ -94,5 +93,8 @@ test('forged execution/scorer/outcome flags cannot become a passing saved result
     {...result.semantic,execution:null}, {...result.semantic,outcome:'unknown'},
     {...result.semantic,improved:false}, {...result.semantic,scorer:{...result.semantic.scorer!,version:2}},
     {...result.semantic,execution:{...result.semantic.execution!,modelId:'different'}},
-  ])assert.equal(isModelEvaluationResult({...result,semantic}),false)
+  ]) {
+    const changed={...result,semantic}
+    assert.throws(()=>currentModelEvaluation({result:changed,digest:digest(changed)},f.snapshot),/sourceMismatch/)
+  }
 })

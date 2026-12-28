@@ -67,6 +67,7 @@ type ProviderRun = Parameters<typeof import('../run-provider-fallback').provider
 const evidenceRefusalCodeSchema = z.object({ code: z.enum([FACTORY_VISUAL_EVIDENCE_REQUIRED, FACTORY_PUBLIC_EVIDENCE_REQUIRED]) });
 const evidenceBlockBindingSchema = evidenceRefusalCodeSchema.extend({ eventId: z.uuid(), candidateId: z.uuid(), sourceEventId: z.uuid() });
 const handoffEvidenceSchema = evidenceBlockBindingSchema.extend({
+  // Historical persisted handoffs may contain retry_publication; new commands never create it.
   action: z.enum(['advance','retry','retry_publication','snapshot_recovery']), stage: z.string(), status: z.string(), reason: z.string(),
 });
 
@@ -250,7 +251,7 @@ async function freshAttempt(
   task.status = "pending";
 }
 
-async function blockHandoff(tx: PoolClient, task: FactoryTask, eventId: string, action: 'advance' | 'retry' | 'retry_publication' | 'snapshot_recovery', reason: string,
+async function blockHandoff(tx: PoolClient, task: FactoryTask, eventId: string, action: 'advance' | 'retry' | 'snapshot_recovery', reason: string,
   completedProducer?: {runId:string;sessionId:string}) {
   const error = await factoryHandoffEvidenceError(tx, task, completedProducer);
   if (!error) return false;
@@ -1178,14 +1179,6 @@ export function createFactoryStore(
         }
         if (change.stage === 'approval' && await blockHandoff(tx, task, eventId, 'advance', change.reason, completion)) break;
         await freshAttempt(tx, task, change.stage, change.reason);
-        break;
-      case "retry_publication":
-        if (task.stage !== 'publish' || task.status !== 'pending' || !task.candidateId) fail('factoryTransition');
-        if ((await tx.query(`SELECT id FROM factory_publications WHERE id=$1 AND "taskId"=$2 AND "candidateId"=$3 AND status='failed' AND request->'binding'->>'revision'=$4 FOR UPDATE`, [change.publicationId, task.id, task.candidateId, String(task.revision)])).rowCount !== 1)
-          fail('factoryPublicationReceiptRequired');
-        if (await blockHandoff(tx, task, eventId, 'retry_publication', change.reason)) break;
-        await tx.query(`UPDATE factory_attempts SET status='failed',reason=$2,"finishedAt"=clock_timestamp() WHERE id=$1`, [attempt.id, change.reason]);
-        await freshAttempt(tx, task, 'approval', change.reason);
         break;
       case "retry":
       case "repair":
