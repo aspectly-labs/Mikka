@@ -69,9 +69,9 @@ const skippedJobs = () => [
 
 function fixture(options = {}) {
   const entries = [
-    { id: id(11), harness: 'claude_code', model: 'deepseek-flash', source: { kind: 'api_key', keyId: id(2) }, credentialOwnerId: OWNER },
-    { id: id(12), harness: 'claude_code', model: 'claude-haiku-5-5', source: { kind: 'subscription', connectionId: id(3) }, credentialOwnerId: OWNER },
-    { id: id(13), harness: 'codex', model: 'gpt-6-luna', source: { kind: 'subscription', connectionId: id(4) }, credentialOwnerId: OWNER },
+    { id: id(11), harness: 'claude_code', provider: 'deepseek', model: 'remote-copper', source: { kind: 'api_key', keyId: id(2) }, credentialOwnerId: OWNER },
+    { id: id(12), harness: 'claude_code', provider: 'claude', model: 'claude-haiku-5-5', source: { kind: 'subscription', connectionId: id(3) }, credentialOwnerId: OWNER },
+    { id: id(13), harness: 'codex', provider: 'codex', model: 'gpt-6-luna', source: { kind: 'subscription', connectionId: id(4) }, credentialOwnerId: OWNER },
   ]
   const order = { entries, candidates: structuredClone(entries), customized: true, location: 'cloud', cloudReady: true,
     preferredHarness: 'claude_code', cloudModels: Object.fromEntries(entries.map(entry => [entry.id, 'ready'])) }
@@ -94,21 +94,26 @@ function fixture(options = {}) {
     if (url.pathname === '/mikka/api/auth/sign-out') return response({}, options.logoutStatus ?? 200)
     if (url.pathname === '/mikka/api/auth/get-session') return response({ user: { id: OWNER, email: options.foreignEmail ? 'other@example.invalid' : EMAIL } })
     if (url.pathname === '/mikka/api/bots') return response([{ id: id(5), ownerId: options.foreignBot ? 'other-owner' : OWNER, workspaceId: WORKSPACE }])
-    if (url.pathname === '/mikka/api/settings/model-order') {
-      assert.equal(url.search, '?workspace=' + WORKSPACE)
-      const value = structuredClone(order)
-      if (++orderReads > 1 && options.orderChanged) value.entries.reverse()
-      return response(value)
+    if (url.pathname === '/mikka/api/rpc') {
+      const { version, action, args } = JSON.parse(init.body)
+      assert.deepEqual([version, args, init.headers['x-mikka-rpc']], [1, [WORKSPACE], '1'])
+      const rpc = result => response({ version, ok: true, result })
+      if (action === 'model-order.getModelOrder') {
+        const value = structuredClone(order)
+        if (++orderReads > 1 && options.orderChanged) value.entries.reverse()
+        return rpc(value)
+      }
+      if (action === 'model-api-keys.getApiKeys') return options.apiHttpFailure
+        ? response({ error: PASSWORD + COOKIE }, 402) : rpc({ keys: [{ id: id(2), provider: 'deepseek' }] })
+      assert.equal(action, 'bots.listWorkspaceBots')
+      return rpc({ bots: [{ id: id(5), ownerId: OWNER,
+        status: options.busy ? 'running' : 'idle', runningThreads: options.busy ? 1 : 0, name: 'PRIVATE BOT NAME' }] })
     }
-    if (url.pathname === '/mikka/api/settings/api-keys') return options.apiHttpFailure
-      ? response({ error: PASSWORD + COOKIE }, 402) : response({ keys: [{ id: id(2), provider: 'deepseek' }] })
     if (url.pathname === '/mikka/api/subscriptions') return response({ connections: [
       { id: id(3), provider: 'claude', state: 'connected', paused: false },
       { id: id(4), provider: 'codex', state: 'connected', paused: false },
       ...(options.extraConnections ?? []),
     ] })
-    if (url.pathname === '/mikka/api/settings/workspace-bots') return response({ bots: [{ id: id(5), ownerId: OWNER,
-      status: options.busy ? 'running' : 'idle', runningThreads: options.busy ? 1 : 0, name: 'PRIVATE BOT NAME' }] })
     if (url.pathname === '/mikka/en' || url.pathname === '/mikka/en/settings') return new Response(viteDocument())
     if (url.pathname === '/mikka/renderer-manifest.json') {
       assert.equal(url.search, '?dpl=' + VITE_PIN)
@@ -247,15 +252,24 @@ test('the HTTP boundary permits only the normal auth lifecycle and allowlisted r
   const url = path => new URL(path, 'https://app.aspectlylabs.com')
   assert.equal(requestAllowed(url('/mikka/api/auth/sign-in/email'), 'POST'), true)
   assert.equal(requestAllowed(url('/mikka/api/auth/sign-out'), 'POST'), true)
-  assert.equal(requestAllowed(url('/mikka/api/settings/model-order?workspace=' + WORKSPACE), 'GET'), true)
+  const read = { version: 1, action: 'model-order.getModelOrder', args: [WORKSPACE] }
+  assert.equal(requestAllowed(url('/mikka/api/rpc'), 'POST', read), true)
+  for (const patch of [{ action: 'model-order.changeModelOrder' }, { action: 'issues.saveIssue' }, { args: [] }, { args: [WORKSPACE, true] }])
+    assert.equal(requestAllowed(url('/mikka/api/rpc'), 'POST', { ...read, ...patch }), false)
   for (const path of ['/mikka/api/mobile/chat', '/mikka/en', '/mikka/api/bots', '/mikka/api/factory/tasks/' + id(99), '/mikka/api/mobile/model'])
     assert.equal(requestAllowed(url(path), 'POST'), false)
   for (const method of ['PUT', 'PATCH', 'DELETE']) assert.equal(requestAllowed(url('/mikka/api/mobile/model'), method), false)
   for (const value of ['https://foreign.invalid/mikka/api/version', 'https://user@api.github.com/mikka/api/version',
     'https://app.aspectlylabs.com/mikka/assets/%2e%2e/secret.js',
-    'https://app.aspectlylabs.com/mikka/api/settings/model-order?workspace=' + WORKSPACE + '&extra=1'])
+    'https://app.aspectlylabs.com/mikka/api/subscriptions?workspace=' + WORKSPACE + '&extra=1'])
     assert.equal(requestAllowed(new URL(value), 'GET'), false)
 })
+
+function assertReadCalls(calls) {
+  assert.deepEqual(calls.filter(call => call.method !== 'GET').map(call => call.path === '/mikka/api/rpc' ? JSON.parse(call.body).action : call.path),
+    ['/mikka/api/auth/sign-in/email', 'model-order.getModelOrder', 'model-api-keys.getApiKeys', 'bots.listWorkspaceBots',
+      'model-order.getModelOrder', '/mikka/api/auth/sign-out'])
+}
 
 test('normal-login metadata readiness has no task/model/settings mutation and exports no credential or content', async () => {
   const f = fixture(), report = await f.run()
@@ -271,7 +285,7 @@ test('normal-login metadata readiness has no task/model/settings mutation and ex
   assert.equal(report.taskCreationRequests, 0); assert.equal(report.preferenceMutationRequests, 0); assert.equal(report.modelCalls, 0)
   assert.equal(report.backendMaintenanceWritesMeasured, false)
   assert.equal(report.normalSessionObserved, true)
-  assert.deepEqual(f.calls.filter(call => call.method !== 'GET').map(call => call.path), ['/mikka/api/auth/sign-in/email', '/mikka/api/auth/sign-out'])
+  assertReadCalls(f.calls)
   assert.equal(f.calls.some(call => call.headers['next-action']), false)
   for (const secret of [PASSWORD, COOKIE, EMAIL, 'SYNTHETIC-GITHUB-TOKEN', 'PRIVATE BOT NAME', 'PRIVATE TASK TITLE'])
     assert.equal(JSON.stringify(report).includes(secret), false)
@@ -290,7 +304,7 @@ test('API metadata HTTP failure still checks each official subscription independ
 test('reported API balance block does not substitute or skip either official model', async () => {
   const report = await fixture({ order: order => { order.entries[0].block = { reason: 'balance' } } }).run()
   assert.deepEqual(report.cases.map(item => [item.model, item.status]), [
-    ['deepseek-flash', 'blocked'], ['claude-haiku-5-5', 'ready'], ['gpt-6-luna', 'ready'],
+    [undefined, 'blocked'], ['claude-haiku-5-5', 'ready'], ['gpt-6-luna', 'ready'],
   ])
   assert.equal(report.cases[0].code, 'source_blocked')
   assert.equal(report.cases[0].block, 'balance')
@@ -321,7 +335,7 @@ test('a different session or Bot owner is rejected and the new auth session is s
     assert.equal(report.status, 'blocked')
     assert.equal(report.scope, undefined)
     assert.equal(report.sessionClosed, true)
-    assert.equal(f.calls.some(call => call.path.startsWith('/mikka/api/settings/model-order')), false)
+    assert.equal(f.calls.some(call => call.path === '/mikka/api/rpc'), false)
   }
 })
 
@@ -341,7 +355,7 @@ test('a concurrent preference change is detected and never restored or overwritt
   assert.equal(report.status, 'blocked'); assert.equal(report.code, 'order_changed')
   assert.equal(report.order.unchanged, false)
   assert.notEqual(report.order.beforeSha256, report.order.afterSha256)
-  assert.equal(f.calls.filter(call => call.method !== 'GET').length, 2)
+  assertReadCalls(f.calls)
   assert.equal(report.sessionClosed, true)
 })
 
@@ -358,8 +372,8 @@ test('the Vite production document publishes the same three readiness actions wi
   assert.equal(report.taskCreationRequests, 0)
   assert.equal(report.preferenceMutationRequests, 0)
   assert.equal(report.sessionClosed, true)
-  assert.deepEqual(f.calls.filter(call => call.method !== 'GET').map(call => call.path), ['/mikka/api/auth/sign-in/email', '/mikka/api/auth/sign-out'])
-  assert.equal(f.calls.some(call => call.path.includes('/assets/') || call.path.endsWith('/api/rpc')), false)
+  assertReadCalls(f.calls)
+  assert.equal(f.calls.some(call => call.path.includes('/assets/')), false)
   assert.equal(f.calls.some(call => call.path.includes('section=projects')), false)
 })
 
@@ -370,7 +384,7 @@ test('closing reads after discovery are pinned to the release that published the
   const listed = f.calls.findIndex(call => call.path.startsWith('/mikka/renderer-manifest.json'))
   const later = f.calls.slice(listed + 1), header = call => call.headers['x-deployment-id']
   const scoped = later.filter(call => call.path.startsWith('/mikka/api/') && !call.path.startsWith('/mikka/api/version') && !call.path.startsWith('/mikka/api/auth/'))
-  assert.ok(scoped.some(call => call.path.startsWith('/mikka/api/settings/model-order')) && scoped.some(call => call.path === '/mikka/api/bots'))
+  assert.ok(scoped.some(call => call.path === '/mikka/api/rpc' && JSON.parse(call.body).action === 'model-order.getModelOrder') && scoped.some(call => call.path === '/mikka/api/bots'))
   assert.ok(scoped.every(call => header(call) === VITE_PIN))
   assert.ok(f.calls.filter(call => call.path.startsWith('/mikka/api/version') || call.path.startsWith('/mikka/api/auth/')).every(call => header(call) === undefined))
   assert.ok(f.calls.slice(0, listed).every(call => header(call) === undefined))

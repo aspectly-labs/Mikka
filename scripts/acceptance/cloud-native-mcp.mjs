@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-/** Issue #1918: explicitly authorized owned Codex/Luna Cloud Task MCP case.
+/** Issue #1918: explicitly authorized owned Codex Cloud Task MCP case.
  * Preparation is offline. --execute creates one normal task, with no retries. */
+import { modelId } from './model-order-cases.mjs'
 import { createHash, randomUUID } from 'node:crypto'
 import { appendFile, mkdir, open, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
@@ -13,7 +14,6 @@ import { OWNED_CODEX_ACTOR, ownedCodexAccount, selectOwnedCodexWorkspace } from 
 
 const ORIGIN = 'https://app.aspectlylabs.com', ENDPOINT = 'https://mcp.deepwiki.com/mcp'
 const REPOSITORY = 'vercel/ai', DOCUMENT = 'https://deepwiki.com/vercel/ai'
-const MODELS = { codex: 'gpt-6-luna' }
 const SHA = /^[a-f0-9]{40}$/, UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i
 const TERMINAL = new Set(['succeeded', 'completed'])
 const CODES = new Set(['options_invalid', 'proxy_required', 'account_mismatch', 'acceptance_aborted',
@@ -153,7 +153,7 @@ export async function run(config, env = process.env, { fetchImpl = fetch, readWo
     scope = await selectOwnedCodexWorkspace(client, { ownerId }, value => { originalWorkspace = value })
     report.workspace = scope.evidence
     const verifyPolicy = async () => {
-      const keys = await client.json('/api/settings/api-keys?workspace=' + scope.workspaceId)
+      const keys = await client.rpc('model-api-keys.getApiKeys', [scope.workspaceId])
       check(keys.apiKeyAfterQuota === false, 'paid_fallback_enabled')
     }
     await verifyPolicy()
@@ -228,14 +228,14 @@ export async function run(config, env = process.env, { fetchImpl = fetch, readWo
         && owned.workspaceHash === scope.evidence.workspaceHash && startup.workspace?.kind === 'personal'
         && startup.workspace.workspaceHash === scope.evidence.workspaceHash
         && startup?.samples?.length === 1 && sample.harness === harness && sample.status !== 'failed' && UUID.test(sample.issueId ?? '')
-        && sample.execution.model === MODELS[harness] && sample.execution.credentialType === 'subscription'
+        && modelId(sample.requestedModel) && sample.execution.model === sample.requestedModel && sample.execution.credentialType === 'subscription'
         && proof?.status === 'passed' && proof.serverId === server.id && proof.revision === server.revision
         && proof.worker?.runId === sample.runId && proof.worker.workerSha === config.workerSha && proof.worker.workerSourceCommit === config.workerSourceCommit
         && proof.remote?.serverId === server.id && proof.remote.calls?.length === 1 && proof.remote.handoff?.successful === true
         && TERMINAL.has(proof.remote.terminal) && sample.cleanup?.status === 'passed' && sample.cleanup.taskDeleted === true
         && startup.build === config.build && startup.revision === config.build && !startup.error
         && !startup.cleanup?.errors?.length && startup.cleanup.workspaceRestored === true
-      return { harness, model: MODELS[harness], sampleId: sample?.sampleId, issueId: sample?.issueId, runId: sample?.runId,
+      return { harness, model: passed ? sample.requestedModel : null, sampleId: sample?.sampleId, issueId: sample?.issueId, runId: sample?.runId,
         status: passed ? 'passed' : 'failed', failure: failure ?? sample?.failure?.code ?? sample?.error ?? startup?.error ?? (passed ? null : 'native_mcp_unproved'),
         providerFailure: sample?.providerFailure, execution: sample?.execution, proof: sample?.nativeMcp,
         cleanup: sample?.cleanup, applicationCleanup: startup?.cleanup }

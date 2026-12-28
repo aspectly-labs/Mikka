@@ -12,16 +12,17 @@ const id = value => '10000000-0000-4000-8000-' + String(value).padStart(12, '0')
 const revision = 'a'.repeat(40), ownerId = 'ordinary-owner', workspaceId = id(1), botId = id(2), teamId = id(3)
 const env = { ACME_DEMO_EMAIL: 'private-account@example.test', ACME_DEMO_PASSWORD: 'PRIVATE_PASSWORD',
   MIKKA_EXPECTED_DEPLOYMENT_SHA: revision, MIKKA_OBSERVABILITY_MODEL_CASE: 'claude' }
-const options = CASES.map((item, index) => ({ id: id(10 + index), modelId: item.model, provider: item.provider }))
-const candidates = CASES.map((item, index) => ({ id: id(20 + index), harness: item.harness, model: item.model,
+const options = CASES.map((item, index) => ({ id: id(10 + index), modelId: 'fixture-' + item.id, provider: item.provider,
+  route: { source: 'subscription', connectionId: id(30 + index) } }))
+const candidates = CASES.map((item, index) => ({ id: id(20 + index), harness: item.harness, provider: item.provider, model: options[index].modelId,
   credentialOwnerId: ownerId, source: { kind: 'subscription', connectionId: id(30 + index) } }))
-const selected = index => ({ ...options[index], chosen: true, kind: 'subscription', available: true,
-  route: { source: 'subscription', connectionId: candidates[index].source.connectionId } })
+const selected = index => ({ ...options[index], chosen: true, kind: 'subscription', available: true })
 const original = selected(0)
 const smokeBots = CASES.map((item, index) => ({ id: index ? id(4) : botId, name: 'Mikka observability ' + item.id, ownerId, workspaceId }))
-const mutations = call => call.method !== 'GET' && !['execution-settings.getBotModelMenu', 'coordinator.syncCoordinatorChat', 'task-runs.pollThreads'].includes(call.body?.action)
+const metadata = ['bots.listWorkspaceBots', 'model-order.getModelOrder', 'model-api-keys.getApiKeys']
+const mutations = call => call.method !== 'GET' && ![...metadata, 'execution-settings.getBotModelMenu', 'coordinator.syncCoordinatorChat', 'task-runs.pollThreads'].includes(call.body?.action)
 function inventory() {
-  return { ownerId, menu: { current: original, groups: [{ kind: 'subscription', options }] },
+  return { ownerId, menu: { current: original, groups: options.map(option => ({ kind: 'subscription', provider: option.provider, options: [option] })) },
     order: { entries: candidates, candidates, location: 'cloud', cloudReady: true, cloudModels: Object.fromEntries(candidates.map(value => [value.id, 'ready'])) },
     connections: { connections: CASES.map((item, index) => ({ id: id(30 + index), provider: item.provider, state: 'connected', paused: false })) },
     keys: { apiKeyAfterQuota: false },
@@ -43,7 +44,7 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
     const submission = submissions.find(value => value.runs.includes(runId))
     assert.ok(submission)
     return { submission, run: { id: runId, botId, issueId: submission.issueId, status: 'succeeded',
-      model: submission.item.model, harness: submission.item.harness, credentialType: 'subscription',
+      model: options.find(row => row.provider === submission.item.provider).modelId, harness: submission.item.harness, credentialType: 'subscription',
       subscriptionRoute: submission.item.harness === 'codex' ? 'codex_cli' : 'claude_code_cli',
       agentProfile: { profileId: submission.profileId, version: 1 },
       executionIdentity: { version: 1, requester: ownerId, executionPrincipal: ownerId, outputOwner: ownerId, botOwner: ownerId, botId, workspaceId,
@@ -51,7 +52,7 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
         resourceBindings: [{ kind: 'subscription', id: id(70), ownerId, access: 'owner' }] } } }
   }
   function supplySubmission(profileId, prompt) {
-    const profile = profiles.get(profileId), item = CASES.find(value => value.model === profile.model.model), index = submissions.length
+    const profile = profiles.get(profileId), item = CASES.find(value => value.harness === profile.model.harness), index = submissions.length
     submissions.push({ ...fixtureIdentity(revision, item), item, profileId, prompt, issueId: id(100 + index), taskId: id(200 + index),
       candidateId: id(300 + index), artifactId: id(500 + index), eventId: id(600 + index), attemptId: id(700 + index), acceptanceId: id(800 + index),
       runs: Array.from({ length: stages.length + (failure === 'budget' ? 1 : 0) }, (_, offset) => id(400 + index * 10 + offset)) })
@@ -91,18 +92,8 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
       if (refused) return response({ error: 'workspaceAccessDenied' }, refused)
     }
     if (path === '/api/bots') return response(bots)
-    if (path === '/api/settings/workspace-bots') return response({ bots: [{ status: 'idle', runningThreads: failure === 'busy' ? 1 : 0 }] })
     if (path === '/api/issues/search') return response({ items: [...(historical ? [historical] : []), ...submissions].map(value => ({ id: value.issueId, revision: 1, updatedAt: '2026-11-06T00:00:00.000Z' })), nextCursor: null, truncated: false })
-    if (path === '/api/settings/model-order') {
-      const order = inventory().order
-      if (failure === 'claude_blocked') order.entries = order.entries.map(value => value.harness === 'claude_code' ? { ...value, block: 'quota' } : value)
-      return response(order)
-    }
     if (path === '/api/subscriptions') return response(inventory().connections)
-    if (path === '/api/settings/api-keys') {
-      if (failure === 'concurrent_fallback' && submissions.length) fallback = true
-      return response({ apiKeyAfterQuota: fallback, keys: [{ name: 'PRIVATE_KEY_NAME' }] })
-    }
     if (path === '/api/factory/agent-profiles' && method === 'GET') {
       const active = [...profiles.values()].filter(value => !value.archivedAt)
       return response({ ...inventory().profiles, profiles: active,
@@ -144,6 +135,17 @@ function fixture({ failure, machineFailure, baselineRuns = [], profileBusy = fal
     if (path === '/api/rpc') {
       const args = decode(body.args)
       const result = value => response({ ok: true, result: encode(value) })
+      if (metadata.includes(body.action)) assert.deepEqual(args, [workspaceId])
+      if (body.action === 'bots.listWorkspaceBots') return result({ bots: [{ status: 'idle', runningThreads: failure === 'busy' ? 1 : 0 }] })
+      if (body.action === 'model-order.getModelOrder') {
+        const order = inventory().order
+        if (failure === 'claude_blocked') order.entries = order.entries.map(value => value.harness === 'claude_code' ? { ...value, block: 'quota' } : value)
+        return result(order)
+      }
+      if (body.action === 'model-api-keys.getApiKeys') {
+        if (failure === 'concurrent_fallback' && submissions.length) fallback = true
+        return result({ apiKeyAfterQuota: fallback, keys: [{ name: 'PRIVATE_KEY_NAME' }] })
+      }
       if (body.action === 'coordinator.syncCoordinatorChat') {
         botId = args[0]
         assert.ok(bots.some(bot => bot.id === botId))
@@ -634,7 +636,7 @@ test('browser mode publishes readiness then observes the real-shaped UI click th
         ready = value
         assert.equal(data.submissions.length, 0); assert.equal(data.state.fallback, false)
         assert.equal(data.profiles.get(value.profileId).enabled, true)
-        assert.equal(data.state.current.modelId, value.model)
+        assert.equal(Object.hasOwn(value, 'model'), false)
       },
       openLiveImpl: async () => ({ get revision() { return liveRevision }, close() {}, wait: async after => {
         assert.equal(after, liveRevision); assert.equal(waits++, 0); assert.ok(ready)
