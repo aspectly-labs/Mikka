@@ -348,7 +348,7 @@ test('soft-delete hides the thread from operations and restores inside the windo
 })
 
 test('move retargets a queued run device↔device and a settled thread to cloud, only for the owner', async () => {
-  const { rootId, workspace, agentId, issueId, botId } = await fixture('movebot')
+  const { rootId, workspace, agentId, issueId, botId, threadId } = await fixture('movebot')
   assert.ok(botId)
   const sourceDevice = randomUUID(), deviceId = randomUUID(), cloudDevice = randomUUID()
   await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$3,'src'),($2,$3,'box')`, [sourceDevice, deviceId, owner.id])
@@ -465,6 +465,23 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
   assert.equal(await moveThread(owner, rootId, { deviceId: otherDevice }), null)
   await pool.query(`UPDATE agents SET "deviceId"=$2 WHERE id=$1`, [agentId, deviceId])
   assert.equal(await moveThread(owner, rootId, { deviceId }), true)
+
+  // Recovery can change harness. Even if both Agents exist at the destination,
+  // a fresh local child cannot pair an earlier model with the latest Agent.
+  await pool.query(`UPDATE agent_runs SET "agentDefinition"='{"harness":"codex","model":"original"}' WHERE id=$1`, [queuedId])
+  const input = { relation: 'fork' as const, idempotencyKey: randomUUID() }
+  const fork = await spawnThread(owner, queuedId, input)
+  assert.ok(fork && fork.agentId === agentId)
+  const recovered = await seedWorkRun(pool, { userId: owner.id, workspaceId: workspace.id, issueId, botId, threadId,
+    retryOf: queuedId, agentId: otherAgent, deviceId, deviceRepoId: moved.deviceRepoId })
+  kept.push(fork.id, recovered)
+  await pool.query('UPDATE agents SET "deviceId"=$2 WHERE id=ANY($1::uuid[])', [[agentId, otherAgent], otherDevice])
+  assert.equal(await moveThread(owner, rootId, { deviceId: otherDevice }), true)
+  effects.length = 0
+  assert.equal((await spawnThread(owner, queuedId, input))?.id, fork.id)
+  await assert.rejects(spawnThread(owner, queuedId, { relation: 'fork' }), { status: 409 })
+  await assert.rejects(spawnThread(owner, rootId, { relation: 'side' }), { status: 409 })
+  assert.deepEqual(effects, [])
 
   // A thread without a repository cannot run anywhere else — the move refuses.
   const bareRoot = await seedWorkRun(pool, { userId: owner.id, agentId, workspaceId: workspace.id, issueId })

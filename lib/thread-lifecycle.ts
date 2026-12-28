@@ -1,7 +1,7 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { agentRuns, deviceRepos, devices, runChunks, runMessages } from './db/schema'
+import { agentRuns, agents, deviceRepos, devices, runChunks, runMessages } from './db/schema'
 import { randomUUID } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool, withDatabaseClient } from '@/lib/db'
@@ -56,7 +56,10 @@ async function transcriptExcerpt(client: PoolClient, runIds: string[], limit: nu
 async function spawnSource(client: PoolClient, ownerId: string, selected: string, latest: string) {
   const { rows: [source] } = await drizzle(client).execute<Run>(sql`SELECT s.id,s."userId",s."workspaceId",s."issueId",s."botId",
     s.prompt,s.title,s.kind,s.source,s."baseBranch",s."agentDefinition",
-    p."agentId",p."deviceId",p."deviceRepoId",p."machineAuthority",
+    p."deviceId",p."deviceRepoId",p."machineAuthority",
+    (SELECT a.id FROM ${agents} a JOIN ${agents} sa ON sa.id=s."agentId" AND sa."userId"=s."userId"
+      WHERE a.id=p."agentId" AND a."userId"=p."userId"
+        AND a.harness=coalesce(s."agentDefinition"->>'harness',sa.harness) FOR SHARE) AS "localAgentId",
     (SELECT d.kind FROM ${devices} d WHERE d.id=p."deviceId" AND d."ownerId"=p."userId" FOR SHARE) AS "deviceKind",
     (SELECT repo."remoteUrl" FROM ${deviceRepos} repo WHERE repo.id=p."deviceRepoId"
       AND repo."userId"=p."userId" AND repo."deviceId"=p."deviceId" FOR SHARE) AS "remoteUrl",
@@ -100,6 +103,7 @@ async function queueCloudThreadChild(client: PoolClient, source: Run, input: Chi
 async function insertLocalSpawnChild(client: PoolClient, source: Run, input: Child) {
   const tx = drizzle(client)
   const definition = localSpawnDefinition(source, input.factoryExecution)
+  if (!source.localAgentId) throw new ComputerError(409, 'Local thread runtime unavailable')
   const threadId = await admitWorkThread(tx, {
     ownerId: source.userId, workspaceId: source.workspaceId, issueId: source.issueId, botId: source.botId,
     environmentId: definition.projectExecution?.environment?.id ?? null,
@@ -107,7 +111,7 @@ async function insertLocalSpawnChild(client: PoolClient, source: Run, input: Chi
   const { rows: [run] } = await tx.execute<Run>(sql`INSERT INTO ${agentRuns} (id,thread_id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId","botId",
       "agentDefinition",kind,"baseBranch","machineAuthority",source,status,prompt,"parentRunId","threadRelation","sourceMessageId",
       "startedAt","leaseExpiresAt",origin,"dispatchKey","dispatchFingerprint")
-    VALUES (${randomUUID()},${threadId},${source.userId},${source.issueId},${source.agentId},${source.deviceId},${source.deviceRepoId},${source.workspaceId},${source.botId},
+    VALUES (${randomUUID()},${threadId},${source.userId},${source.issueId},${source.localAgentId},${source.deviceId},${source.deviceRepoId},${source.workspaceId},${source.botId},
       ${JSON.stringify(definition)}::jsonb,${source.kind},${source.baseBranch},${source.machineAuthority},${source.source},'queued',${input.prompt},${input.root},${input.relation},
       ${input.fromMessageId ?? null},now(),now()+interval '60 seconds','web',${input.dispatchKey},${input.dispatchFingerprint}) RETURNING *`)
   return run
