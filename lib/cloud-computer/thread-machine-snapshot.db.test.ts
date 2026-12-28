@@ -79,7 +79,7 @@ test("thread filesystem snapshots park once and restore only the same task machi
     const machine = async (runId: string) => (await pool.query('SELECT * FROM thread_machines WHERE "runId"=$1', [runId])).rows[0];
     // A task-owned machine with its own device/repository, optionally paused
     // with a filesystem snapshot and a sandbox the provider may or may not have.
-    const seeded = async (issueId: string, opts: { state?: string; sandboxId?: string | null; snapshotState?: string; snapshotId?: string | null; templateKind?: string; status?: string } = {}) => {
+    const seeded = async (issueId: string | null, opts: { state?: string; sandboxId?: string | null; snapshotState?: string; snapshotId?: string | null; templateKind?: string; status?: string } = {}) => {
       const runId = await run(issueId, opts.status ?? 'succeeded');
       const device = randomUUID(), machineRepo = randomUUID(), sandboxId = opts.sandboxId === undefined ? `sandbox-${runId}` : opts.sandboxId;
       await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"nameLocked") VALUES ($1,$2,'Thread computer','cloud',true)`, [device, owner]);
@@ -177,6 +177,50 @@ test("thread filesystem snapshots park once and restore only the same task machi
       const reconciled = await machine(seededRun.runId);
       assert.equal(reconciled.filesystemSnapshotId, 'snap-lost'); assert.equal(reconciled.snapshotState, 'ready');
       assert.deepEqual(created, ['snapshot']);
+    });
+
+    await t.test('archive retirement follows Work Thread, keeps shared images, and retains the old unbound Task scope', async () => {
+      const { admitWorkThread } = await import('../threads/store');
+      const forThread = async (issueId: string | null) => admitWorkThread(db.db, { ownerId: owner, workspaceId, botId: null, issueId, environmentId: null });
+      const bind = async (id: string, threadId: string) => pool.query('UPDATE agent_runs SET thread_id=$2,"workspaceId"=$3 WHERE id=$1', [id, threadId, workspaceId]);
+      const deleted: string[] = [];
+      t.mock.method(threadLifecycleProvider, 'info', async () => ({ state: 'running' as const, endAt: null }));
+      t.mock.method(threadMachineArchiveProvider, 'connectRunning', async (_owner: string, id: string) => ({ sandboxId: id,
+        commands: { run: async () => ({ exitCode: 0, stdout: '', stderr: '' }) } }) as never);
+      t.mock.method(threadLifecycleProvider, 'listSnapshots', async () => []);
+      t.mock.method(threadLifecycleProvider, 'createSnapshot', async (id: string) => ({ snapshotId: 'new-' + id, names: [] }));
+      t.mock.method(threadLifecycleProvider, 'deleteSnapshot', async (id: string) => { deleted.push(id); });
+
+      const issue = await task();
+      const [here, other] = await Promise.all([forThread(issue), forThread(issue)]);
+      assert.notEqual(here, other);
+      const active = await seeded(issue, { state: 'running' });
+      const prior = await seeded(issue, { snapshotId: 'prior-image', snapshotState: 'ready' });
+      const sharedHere = await seeded(issue, { snapshotId: 'shared-image', snapshotState: 'ready' });
+      const sibling = await seeded(issue, { snapshotId: 'shared-image', snapshotState: 'ready' });
+      const unbound = await seeded(issue, { snapshotId: 'legacy-image', snapshotState: 'ready' });
+      await Promise.all([bind(active.runId, here), bind(prior.runId, here), bind(sharedHere.runId, here), bind(sibling.runId, other)]);
+      await parkThreadMachine(pool, actor, active.runId, async () => {});
+      assert.equal((await machine(active.runId)).filesystemSnapshotId, 'new-' + active.sandboxId);
+      assert.equal((await machine(sibling.runId)).filesystemSnapshotId, 'shared-image', 'the other Work Thread kept its restore point');
+      assert.equal((await machine(unbound.runId)).filesystemSnapshotId, 'legacy-image', 'unproven unbound history cannot be claimed by a bound Thread');
+      assert.deepEqual(await Promise.all([prior, sharedHere].map(async row => (await machine(row.runId)).filesystemSnapshotId)), [null, null]);
+      assert.deepEqual(deleted, ['prior-image'], 'unreference a shared old row without deleting the provider image');
+
+      const legacy = await seeded(issue, { state: 'running' });
+      await parkThreadMachine(pool, actor, legacy.runId, async () => {});
+      assert.equal((await machine(unbound.runId)).filesystemSnapshotId, null, 'both positively Task-only rows preserve the existing replacement');
+      assert.equal((await machine(sibling.runId)).filesystemSnapshotId, 'shared-image', 'Task-only fallback never sweeps bound siblings');
+      assert.deepEqual(deleted, ['prior-image', 'legacy-image']);
+
+      const standalone = await forThread(null);
+      const newest = await seeded(null, { state: 'running' });
+      const oldest = await seeded(null, { snapshotId: 'standalone-old', snapshotState: 'ready' });
+      await Promise.all([bind(newest.runId, standalone), bind(oldest.runId, standalone)]);
+      await parkThreadMachine(pool, actor, newest.runId, async () => {});
+      assert.equal((await machine(newest.runId)).filesystemSnapshotId, 'new-' + newest.sandboxId);
+      assert.equal((await machine(oldest.runId)).filesystemSnapshotId, 'standalone-old');
+      assert.deepEqual(deleted, ['prior-image', 'legacy-image'], 'a Task-free capture never prunes another run');
     });
 
     await t.test('a failed or unscrubbed snapshot never fails the pause', async () => {
