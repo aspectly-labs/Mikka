@@ -106,7 +106,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   const endedAtSource = flow.stage === 'cancelled' ? 'cancelled' : flow.completion === 'accepted' ? 'accepted'
     : flow.completion === 'answered' ? 'answered' : flow.completion === 'merged' ? 'merged' : null
   const endedAt = iso(endedAtSource === 'cancelled' ? times.cancelledAt : endedAtSource === 'accepted' ? times.acceptedAt
-    : endedAtSource === 'answered' ? times.answeredAt : endedAtSource === 'merged' ? times.mergedAt : null)
+    : endedAtSource === 'answered' ? times.answeredAt : endedAtSource === 'merged' ? times.mergedAt : flow.skillHandoff?.kind==='activated' ? flow.skillHandoff.at : null)
   const observedAt = iso(times.observedAt)!
   const { rows: allAttempts } = await tx.query<AttemptRow>(`SELECT a.id,a.stage,a.position,a.status,a."candidateId",a."createdAt",a."finishedAt",a.reason,
       a."runId" AS "boundRunId",r.id AS "runId",left(r.report->>'summary',4000) AS summary,left(a.output->'completion'->>'summary',4000) AS "completionSummary",

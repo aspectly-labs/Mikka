@@ -21,7 +21,7 @@ const sha=(value:unknown)=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value)
 
 /** Reject historical CPU/keyword results rather than relabeling them as a
  * model invocation. The immutable historical row remains untouched. */
-export function isModelEvaluationResult(value:unknown):value is ModelEvaluationResult {
+function isModelEvaluationResult(value:unknown):value is ModelEvaluationResult {
   if(!value||typeof value!=='object')return false
   const r=value as ModelEvaluationResult,s=r.semantic,e=s?.execution
   return r.kind==='registered-skill-model-v1'&&r.independentVerification===false&&r.productionEligible===false&&
@@ -37,9 +37,18 @@ export function isModelEvaluationResult(value:unknown):value is ModelEvaluationR
     Date.parse(e.startedAt)<=Date.parse(e.completedAt)&&Array.isArray(e.imageDigests)&&
     e.imageDigests.every(sha)&&e.vision===(e.imageDigests.length?'image-input-submitted':'no-image-input')
 }
+/** Read the latest completed assessment (including failures); both disclosure and the write owner use this order. */
+export const latestSkillAssessment = `SELECT e.id,r.result,r.digest FROM improvement_skill_evaluations e
+  JOIN improvement_evaluation_results r ON r."evaluationId"=e.id
+  WHERE e."userId"=skill."userId" AND e."proposalId"=skill."proposalId" AND e."candidateVersionId"=skill."versionId"
+  ORDER BY e."createdAt" DESC,e.id DESC LIMIT 1`
+/** A persisted model verdict, not write permission; the writer rebinds its complete current snapshot. */
+export function recordedSkillAssessment(stored:StoredEvaluation|undefined|null) {
+  return stored && isModelEvaluationResult(stored.result) && stored.digest===digest(stored.result) ? stored.result : null
+}
 export function currentModelEvaluation(stored:StoredEvaluation,snapshot:EvaluationComparisonSnapshot):ModelEvaluationResult {
-  const result=stored.result
-  if(!isModelEvaluationResult(result)||stored.digest!==digest(result)||
+  const result=recordedSkillAssessment(stored)
+  if(!result||
     result.comparisonSnapshotDigest!==digest(snapshot)||result.evidenceDigest!==snapshot.evidenceDigest||
     result.evaluationId!==snapshot.evaluationId||result.instanceId!==snapshot.instanceId||
     result.proposalId!==snapshot.proposalId||result.candidateVersionId!==snapshot.candidateVersionId||

@@ -6,14 +6,6 @@ import { factory194Target } from "../../tests/helpers/factory194-target";
 import { FactoryError } from "./approval-contract";
 import type { FactoryCaptureEvidence } from "./evidence";
 import { handleFactoryApproval } from "./approval-http";
-import {
-  PublicationDeferred,
-  publicationBindingHash,
-} from "./publication-operation";
-import {
-  createVercelPublicationAdapter,
-  MIKKA_VERCEL,
-} from "../../tests/helpers/factory-vercel-publication";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const ci = process.env.CI === "true" && process.env.GITHUB_ACTIONS === "true";
@@ -30,25 +22,23 @@ if (db) {
 const rejects = (fn: () => Promise<unknown>, code: string) =>
   assert.rejects(fn, (e) => e instanceof FactoryError && e.code === code);
 test(
-  "isolated PG17 approval/publisher port contract; upstream/store/OAuth/provider are substitutes",
+  "isolated PG17: human acceptance atomically binds and activates one exact skill",
   { skip: !db, timeout: 120000 },
   async (t) => {
     const f = await factory194Fixture(db!);
     try {
-      const { actor, pool, provider } = f;
+      const { actor, pool } = f;
       await t.test('direct approval refuses missing visual evidence with HTTP 409 after committing blocked',async()=>{
-        const x=await f.prepare(actor,{visual:false}),service=f.service([f.adapter]);
-        const before=provider.posts();
+        const x=await f.prepare(actor,{visual:false}),service=f.service();
         const response=await handleFactoryApproval(service,{actor,authorization:null,method:'POST',taskId:x.task.id,origin:'https://mikka.example',
           url:`https://mikka.example/api/factory/tasks/${x.task.id}/approval`,body:{operation:'approve',input:x.approval}});
         assert.equal(response.status,409);
         assert.deepEqual(response.body,{error:'factory_visual_evidence_required'});
         assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1',[x.task.id])).rows[0].status,'blocked');
         assert.equal((await pool.query('SELECT id FROM factory_approvals WHERE "taskId"=$1',[x.task.id])).rowCount,0);
-        assert.equal(provider.posts(),before);
       });
       await t.test('direct approval cannot hand over a PR whose public evidence was revoked',async()=>{
-        const x=await f.prepare(actor),service=f.service([f.adapter]);
+        const x=await f.prepare(actor),service=f.service();
         await pool.query(`UPDATE run_capture_shares SET "revokedAt"=now() WHERE "captureId" IN (
           SELECT c.id FROM run_captures c JOIN factory_candidates candidate ON candidate."runId"=c."runId" WHERE candidate.id=$1)`,[x.task.candidateId]);
         await rejects(()=>service.approve(actor,x.approval),'factory_public_evidence_required');
@@ -56,7 +46,7 @@ test(
         assert.equal((await pool.query('SELECT id FROM factory_approvals WHERE "taskId"=$1',[x.task.id])).rowCount,0);
       });
       await t.test("run captures are display-only evidence behind the existing owner, issue and source fences", async () => {
-        const x = await f.prepare(actor, { capture: true }), service = f.service([f.adapter]);
+        const x = await f.prepare(actor, { capture: true }), service = f.service();
         const captureId = x.captureId!;
         const read = await service.evidence(actor, x.task.id);
         const entry = read.manifest.artifacts.find(a => "captureId" in a && a.captureId === captureId) as (FactoryCaptureEvidence & { artifact: string; kind: string; stage: string }) | undefined;
@@ -99,746 +89,82 @@ test(
         assert.ok(rejected.rejectionId);
         assert.equal((await service.ledger(actor, sentBack.task.id)).rejections[0].failedEvidenceCount, 1);
       });
-      await t.test('one approve HTTP request starts publication and returns pending reconciliation without a second publish', async () => {
-        const x = await f.prepare(), service = f.service(), before = provider.posts();
-        provider.state.readyState = 'BUILDING';
-        try {
-          const input = { ...x.approval, target: ` ${x.approval.target} `, targetEnvironment: ` ${x.approval.targetEnvironment} ` };
-          const request = { actor, authorization: null, method: 'POST', taskId: x.task.id, origin: 'https://mikka.example', url: `https://mikka.example/api/factory/tasks/${x.task.id}/approval`, body: { operation: 'approve', input } };
-          assert.equal((await handleFactoryApproval(service, { ...request, method: 'GET', taskId: 'invalid' })).status, 404);
-          assert.equal((await handleFactoryApproval(service, { ...request, taskId: randomUUID() })).status, 422);
-          const response = await handleFactoryApproval(service, request);
-          assert.equal(response.status, 202);
-          assert.equal(provider.posts(), before + 1);
-          const publication = (await service.ledger(actor, x.task.id)).publications[0];
-          assert.equal((response.body as { publicationId?: string }).publicationId, publication.id);
-          assert.equal(publication.status, 'reserved');
-          assert.equal(publication.request.target, x.approval.target);
-          assert.equal(publication.request.targetEnvironment, x.approval.targetEnvironment);
-          for (const deployment of provider.deployments.values()) deployment.readyState = 'READY';
-          const result = await service.reconcile(actor, { ...publication.request, publicationId: publication.id });
-          assert.equal(result.publicationId, publication.id);
-          assert.deepEqual(await service.approveAndPublish(actor, x.approval), { ...result, approvalId: publication.approvalId });
-          assert.equal(provider.posts(), before + 1);
-        } finally { provider.state.readyState = 'READY'; }
+      async function states(taskId:string) {
+        return (await pool.query(`SELECT t.stage,t.status,
+          (SELECT count(*)::int FROM factory_approvals a WHERE a."taskId"=t.id) approvals,
+          (SELECT count(*)::int FROM factory_publications p WHERE p."taskId"=t.id) publications,
+          (SELECT count(*)::int FROM fixture_skill_effect e WHERE e.version=t."candidateId") effects
+          FROM factory_tasks t WHERE t.id=$1`, [taskId])).rows[0];
+      }
+      const http=(taskId:string,input:unknown,operation='approve',override={})=>handleFactoryApproval(f.service(),{actor,
+        authorization:null,method:'POST',taskId,origin:'https://mikka.example',url:`https://mikka.example/api/factory/tasks/${taskId}/approval`,
+        body:{operation,input},...override});
+      await t.test('ten concurrent human approvals produce one returned receipt and one committed activation',async()=>{
+        const x=await f.prepare();
+        const responses=await Promise.all(Array.from({length:10},()=>http(x.task.id,x.approval)));
+        for(const r of responses){assert.equal(r.status,200,JSON.stringify(r.body));assert.deepEqual(r.body,responses[0]!.body);}
+        const result=await f.service().approve(actor,x.approval);
+        assert.deepEqual(await states(x.task.id),{stage:'publish',status:'passed',approvals:1,publications:1,effects:1});
+        const row=(await pool.query('SELECT * FROM factory_publications WHERE id=$1',[result.publicationId])).rows[0];
+        assert.equal(row.status,'succeeded');assert.equal(row.receipt.verifiedTarget.kind,'skill-activation');
+        assert.equal((await http(x.task.id,{...row.request,eventId:randomUUID()},'publish')).status,200);
+        assert.equal((await http(x.task.id,{...row.request,publicationId:row.id},'reconcile')).status,200);
+        await rejects(()=>f.service().approve(actor,{...x.approval,targetEnvironment:'production'}),'factoryReplayMismatch');
+        assert.equal((await http(x.task.id,{...row.request,targetEnvironment:'production'},'publish')).status,409);
+        assert.equal((await http(x.task.id,{...row.request,publicationId:randomUUID()},'reconcile')).status,409);
       });
-      await t.test('approval accepts taskId and revision without redundant client context', async () => {
-        const x = await f.prepare();
-        const service = f.service([f.adapter]);
-        const minimal = { taskId: x.approval.binding.taskId, revision: x.approval.binding.revision };
-        const request: Record<string, unknown> = { ...x.approval, binding: minimal };
-        delete request.expiresAt;
-        const approval = await service.approve(actor, request);
-        await pool.query('UPDATE factory_approvals SET request=jsonb_set(request,\'{binding}\',$2::jsonb) WHERE id=$1', [approval.approvalId, JSON.stringify({ ...minimal, issueId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID() })]);
-        const replay = await service.approve(actor, { ...x.approval, binding: { ...minimal, issueId: randomUUID(), attemptId: randomUUID(), candidateId: randomUUID() } });
-        assert.equal(replay.approvalId, approval.approvalId);
-        const publication = { binding: { taskId: approval.binding.taskId, revision: approval.binding.revision }, eventId: randomUUID(), approvalId: approval.approvalId, action: x.approval.action, target: x.approval.target, targetEnvironment: x.approval.targetEnvironment };
-        const published = await service.publish(actor, publication);
-        assert.ok(published?.publicationId);
+      await t.test('historical reserved/uncertain skill IDs resume explicitly; a read never creates a missing effect and a revoked grant never acts',async()=>{
+        // Reconstitute the old committed cut after approval+reserve, before
+        // publication was completed. This is test state, not a data migration.
+        async function oldReservation(status:'reserved'|'uncertain',effectExists=false){
+          const x=await f.prepare(),result=await f.service().approve(actor,x.approval);
+          const p=(await pool.query('SELECT id,request FROM factory_publications WHERE id=$1',[result.publicationId])).rows[0];
+          const binding=p.request.binding;
+          await pool.query('DELETE FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',[x.task.id,p.request.eventId]);
+          await pool.query('UPDATE factory_tasks SET status=$2,revision=$3 WHERE id=$1',[x.task.id,'pending',binding.revision]);
+          await pool.query('UPDATE factory_attempts SET status=$2,output=$3,"finishedAt"=NULL WHERE id=$1',[binding.attemptId,'pending','{}']);
+          await pool.query('UPDATE factory_publications SET status=$2,receipt=NULL,result=NULL,"finishedAt"=NULL WHERE id=$1',[p.id,status]);
+          if(!effectExists)await pool.query('DELETE FROM fixture_skill_effect WHERE id=$1',[p.id]);
+          return{x,p,result};
+        }
+        for(const status of ['reserved','uncertain'] as const){
+          const {x,p}=await oldReservation(status);
+          const reconcile={...p.request,publicationId:p.id};
+          await rejects(()=>f.service().reconcile(actor,reconcile),'factorySkillActivationEvidenceRequired');
+          assert.deepEqual(await states(x.task.id),{stage:'publish',status:'pending',approvals:1,publications:1,effects:0});
+          await rejects(()=>f.service().publish({userId:'not-the-owner'},p.request),'factoryNotFound');
+          const completed=await f.service().publish(actor,p.request);
+          assert.equal(completed.publicationId,p.id);assert.equal((await f.service().reconcile(actor,reconcile)).publicationId,p.id);
+          assert.deepEqual(await states(x.task.id),{stage:'publish',status:'passed',approvals:1,publications:1,effects:1});
+        }
+        const observed=await oldReservation('uncertain',true);
+        assert.equal((await f.service().reconcile(actor,{...observed.p.request,publicationId:observed.p.id})).publicationId,observed.p.id);
+        const revoked=await oldReservation('reserved');
+        await pool.query('UPDATE factory_approvals SET "revokedAt"=now() WHERE id=$1',[revoked.result.approvalId]);
+        await rejects(()=>f.service().publish(actor,revoked.p.request),'factoryApprovalInvalid');
+        assert.deepEqual(await states(revoked.x.task.id),{stage:'publish',status:'pending',approvals:1,publications:1,effects:0});
       });
-      await t.test(
-        "a live browser session approves and publishes without any decision authority",
-        async () => {
-          const x = await f.prepare(),
-            human = { ...x.approval } as Record<string, unknown>,
-            service = f.service([f.adapter]),
-            before = provider.posts();
-
-          delete human.evidenceDigest;
-          delete human.evidenceReadId;
-          assert.equal(
-            (
-              await pool.query(
-                "SELECT count(*)::int AS n FROM factory_evidence_reads",
-              )
-            ).rows[0].n,
-            0,
-          );
-          // GET evidence remains available for display and never writes a receipt.
-          await service.evidence(actor, x.task.id);
-          assert.equal(
-            (
-              await pool.query(
-                "SELECT count(*)::int AS n FROM factory_evidence_reads",
-              )
-            ).rows[0].n,
-            0,
-          );
-          const approved = await service.approve(actor, human);
-          // Display content can change without invalidating the approved commit.
-          await pool.query(
-            `UPDATE agent_runs SET report=jsonb_set(report,'{summary}','"updated display"') WHERE "issueId"=$1`,
-            [x.task.issueId],
-          );
-          const published = await service.publish(actor, {
-            ...approved,
-            eventId: randomUUID(),
-            action: x.approval.action,
-            target: x.approval.target,
-            targetEnvironment: x.approval.targetEnvironment,
-          });
-          assert.ok(published?.receipt);
-          assert.equal(provider.posts(), before + 1);
-          const grant = (
-            await pool.query(
-              'SELECT "humanSessionId","decisionCredentialId","decisionScope","decisionEvidence" FROM factory_approvals WHERE id=$1',
-              [approved.approvalId],
-            )
-          ).rows[0];
-          assert.equal(grant.humanSessionId, actor.sessionId);
-          assert.equal(
-            (
-              await pool.query(
-                'SELECT "evidenceDigest" FROM factory_approvals WHERE id=$1',
-                [approved.approvalId],
-              )
-            ).rows[0].evidenceDigest,
-            null,
-          );
-          assert.equal(grant.decisionCredentialId, null);
-          assert.equal(grant.decisionScope, null);
-          assert.equal(grant.decisionEvidence, null);
-          const next = await f.prepare(),
-            nextHuman = { ...next.approval } as Record<string, unknown>;
-
-          await pool.query(
-            `UPDATE "session" SET "expiresAt"=now()-interval '1 second' WHERE id=$1`,
-            [actor.sessionId],
-          );
-          try {
-            await rejects(
-              () => service.approve(actor, nextHuman),
-              "factoryHumanRequired",
-            );
-          } finally {
-            await pool.query(
-              `UPDATE "session" SET "expiresAt"=now()+interval '1 hour' WHERE id=$1`,
-              [actor.sessionId],
-            );
-          }
-        },
-      );
-      await t.test(
-        "backend identity and a supplied decision credential cannot approve",
-        async () => {
-          const x = await f.prepare(),
-            service = f.service();
-          await rejects(
-            () => service.approve({ userId: actor.userId }, x.approval),
-            "factoryHumanRequired",
-          );
-          await rejects(
-            () =>
-              service.approve(actor, {
-                ...x.approval,
-                decisionCredentialId: "removed-path",
-              }),
-            "factoryInvalid",
-          );
-        },
-      );
-      await t.test(
-        "upstream locked Bot/source authorization also guards reads and pre-publication",
-        async () => {
-          const x = await f.prepare(),
-            p = await x.publication(),
-            s = f.service();
-          const before = provider.posts();
-          f.source.allowed = false;
-          try {
-            await rejects(
-              () => s.evidence(actor, x.task.id),
-              "factoryNotFound",
-            );
-            await rejects(() => s.ledger(actor, x.task.id), "factoryNotFound");
-            await rejects(() => s.publish(actor, p), "factoryNotFound");
-            await rejects(
-              () => s.reconcile(actor, { ...p, publicationId: randomUUID() }),
-              "factoryNotFound",
-            );
-            assert.equal(provider.posts(), before);
-            assert.equal(
-              (
-                await pool.query(
-                  'SELECT count(*)::int AS n FROM factory_publications WHERE "taskId"=$1',
-                  [x.task.id],
-                )
-              ).rows[0].n,
-              1,
-            );
-          } finally {
-            f.source.allowed = true;
-          }
-        },
-      );
-      await t.test(
-        "exact approval read, owner, SHA/scope/environment/digest/expiry and concurrent replay",
-        async () => {
-          const x = await f.prepare(),
-            s = f.service();
-          await rejects(
-            () =>
-              s.approve(actor, {
-                ...x.approval,
-                actor: { userId: actor.userId, sessionId: actor.sessionId },
-              }),
-            "factoryInvalid",
-          );
-          for (const patch of [
-            { candidate: { ...x.candidate, sha: "b".repeat(40) } },
-            { candidate: { ...x.candidate, scope: "expanded" } },
-            { candidate: { ...x.candidate, environment: "production" } },
-          ])
-            await rejects(
-              () => s.approve(actor, { ...x.approval, ...patch }),
-              "factoryEvidenceMismatch",
-            );
-          await rejects(
-            () => s.approve({ ...actor, userId: "foreign" }, x.approval),
-            "factoryNotFound",
-          );
-          const historicalExpiry = await f.prepare();
-          const alreadyExpiredInput = await s.approve(actor, { ...historicalExpiry.approval, expiresAt: new Date(Date.now() - 1000).toISOString() });
-          assert.ok(alreadyExpiredInput.approvalId, 'approval is an action, not a renewable grant');
-          const approvals = await Promise.all(
-            Array.from({ length: 10 }, () => s.approve(actor, x.approval)),
-          );
-          assert.equal(new Set(approvals.map((a) => a.approvalId)).size, 1);
-          await rejects(
-            () => s.approve(actor, { ...x.approval, target: "changed-target" }),
-            "factoryReplayMismatch",
-          );
-          assert.equal(
-            (
-              await pool.query(
-                'SELECT count(*) FROM factory_approvals WHERE "taskId"=$1',
-                [x.task.id],
-              )
-            ).rows[0].count,
-            "1",
-          );
-        },
-      );
-      await t.test(
-        "concurrent publication, V2 provenance, owner isolation, and current #192 fence",
-        async () => {
-          const x = await f.prepare(),
-            p = await x.publication(),
-            s = f.service(),
-            before = provider.posts();
-          const results = await Promise.allSettled(
-            Array.from({ length: 10 }, () => s.publish(actor, p)),
-          );
-          assert.ok(results.some((r) => r.status === "fulfilled"));
-          assert.equal(provider.posts(), before + 1);
-          const result = await s.publish(actor, p);
-          assert.ok(result);
-          const ledger = await s.ledger(actor, x.task.id);
-          const publication = ledger.publications[0];
-          assert.equal(publication.action, p.action);
-          assert.equal(ledger.approvals[0].candidate.sha, x.candidate.sha);
-          assert.equal(publication.targetEnvironment, "preview");
-          assert.equal(publication.receipt.verifiedTarget.provider.publicationId, result.publicationId);
-          assert.deepEqual(publication.receipt, result.receipt);
-          await rejects(() => s.ledger({ ...actor, userId: "foreign" }, x.task.id), "factoryNotFound");
-          await pool.query(
-            "UPDATE factory_tasks SET revision=revision+1 WHERE id=$1",
-            [x.task.id],
-          );
-          await rejects(() => s.publish(actor, p), "factoryStale");
-          assert.equal(provider.posts(), before + 1);
-        },
-      );
-      await t.test(
-        "production publication records the exact provider binding and observation",
-        async () => {
-          const x = await f.prepare(),
-            adapter = createVercelPublicationAdapter(
-              { ...MIKKA_VERCEL, environment: "production" },
-              provider.client,
-            ),
-            s = f.service([adapter]);
-          provider.state.readyState = "READY";
-          const a = await s.approve(
-            actor,
-            f.approvalRequestForHuman({
-              ...x.approval,
-              action: "deploy_production",
-              target: adapter.target,
-              targetEnvironment: "production",
-            }),
-          );
-          const result = await s.publish(actor, {
-            ...a,
-            eventId: randomUUID(),
-            action: "deploy_production",
-            target: adapter.target,
-            targetEnvironment: "production",
-          });
-          assert.ok(result);
-          const { verifiedTarget } = result.receipt;
-          const ledger = await s.ledger(actor, x.task.id);
-          const publication = ledger.publications[0];
-          assert.equal(publication.action, "deploy_production");
-          assert.equal(publication.targetEnvironment, "production");
-          assert.equal(ledger.approvals[0].candidate.environment, x.candidate.environment);
-          assert.deepEqual(publication.receipt, result.receipt);
-          assert.equal(verifiedTarget.kind, "production-deployment");
-          assert.equal(verifiedTarget.environment, "production");
-          assert.equal(verifiedTarget.operationId, verifiedTarget.provider?.deploymentId);
-          assert.equal(verifiedTarget.provider?.publicationId, result.publicationId);
-          assert.equal(verifiedTarget.provider?.teamId, MIKKA_VERCEL.teamId);
-          assert.equal(verifiedTarget.provider?.projectId, MIKKA_VERCEL.projectId);
-          assert.match(verifiedTarget.provider!.bindingHash, /^[a-f0-9]{64}$/);
-          assert.ok(publication.finishedAt.getTime() >= Date.parse(verifiedTarget.observedAt));
-        },
-      );
-      await t.test(
-        "publication replay checks cancellation, current candidate and revocation",
-        async () => {
-          const x = await f.prepare(),
-            service = f.service();
-          const request = await x.publication();
-          const result = await service.publish(actor, request);
-          assert.ok(result);
-          for (const status of ["cancelled", "revoked"]) {
-            await pool.query("UPDATE factory_tasks SET status=$2 WHERE id=$1", [x.task.id, status]);
-            await rejects(() => service.publish(actor, request), "factoryStopped");
-          }
-          await pool.query(`UPDATE factory_tasks SET status='passed',"candidateId"=NULL WHERE id=$1`, [x.task.id]);
-          await rejects(() => service.publish(actor, request), "factoryStale");
-          await pool.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1', [x.task.id, x.task.candidateId]);
-          await pool.query('UPDATE factory_approvals SET "revokedAt"=now() WHERE id=$1', [request.approvalId]);
-          await rejects(() => service.publish(actor, request), "factoryApprovalInvalid");
-        },
-      );
-      for (const window of ["queued", "lost-response", "sql-rollback"] as const)
-        await t.test(
-          `durable ${window}; reconnect performs GET reconciliation only`,
-          async () => {
-            const x = await f.prepare(),
-              p = await x.publication(),
-              before = provider.posts();
-            provider.state.readyState =
-              window === "queued" ? "BUILDING" : "READY";
-            provider.state.dropCreateResponse = window === "lost-response";
-            if (window === "sql-rollback")
-              await pool.query(
-                `CREATE FUNCTION reject_event() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_setting('factory194.inject_failure',true) IS DISTINCT FROM 'off' THEN RAISE EXCEPTION 'injected rollback'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_event BEFORE INSERT ON factory_events FOR EACH ROW WHEN (NEW."taskId"='${x.task.id}'::uuid) EXECUTE FUNCTION reject_event()`,
-              );
-            await assert.rejects(
-              () => f.service().publish(actor, p),
-              window === "sql-rollback"
-                ? /injected rollback/
-                : (e: unknown) => e instanceof PublicationDeferred,
-            );
-            if (window === "sql-rollback")
-              await pool.query(
-                "ALTER FUNCTION reject_event() SET factory194.inject_failure='off'",
-              );
-            assert.equal(provider.posts(), before + 1);
-            const ledger = await f.service().ledger(actor, x.task.id),
-              op = ledger.publications[0];
-            assert.equal(
-              op.status,
-              window === "queued" ? "reserved" : "uncertain",
-            );
-            await rejects(
-              () => f.service().publish(actor, p),
-              window === 'queued' ? 'factoryPublicationPending' : 'factoryPublicationUncertain',
-            );
-            for (const d of provider.deployments.values())
-              d.readyState = "READY";
-            provider.state.dropCreateResponse = false;
-            const results = await Promise.all(
-              Array.from({ length: 5 }, () =>
-                f.service().reconcile(actor, { ...p, publicationId: op.id }),
-              ),
-            );
-            assert.ok(results.every((r) => r.publicationId === op.id));
-            assert.equal(provider.posts(), before + 1);
-          },
-        );
-      await t.test(
-        "reserved approval ignores grant expiry; task STOP, sign-out, candidate and destination changes block effects",
-        async () => {
-          for (const scenario of [
-            "expired",
-            "revoked",
-            "session",
-            "candidate",
-            "verify",
-            "target",
-            "environment",
-            "action",
-          ]) {
-            const x = await f.prepare(),
-              p = await x.publication(),
-              s = f.service(),
-              before = provider.posts();
-            if (scenario === "expired")
-              await pool.query(
-                "UPDATE factory_approvals SET \"expiresAt\"=now()-interval '1 minute' WHERE id=$1",
-                [p.approvalId],
-              );
-            if (scenario === "revoked") {
-              await rejects(() => s.revoke(actor, {
-                binding: p.binding,
-                approvalId: p.approvalId,
-                eventId: randomUUID(),
-              }), 'factoryPublicationAlreadyClaimed');
-              await pool.query("UPDATE factory_tasks SET status='cancelled' WHERE id=$1", [x.task.id]);
-            }
-            if (scenario === "session")
-              await pool.query(
-                'UPDATE "session" SET "expiresAt"=now()-interval \'1 minute\' WHERE id=$1',
-                [actor.sessionId],
-              );
-            if (scenario === "candidate")
-              await pool.query(
-                "UPDATE factory_candidates SET sha=$2 WHERE id=$1",
-                [x.task.candidateId, "c".repeat(40)],
-              );
-            if (scenario === "verify")
-              await pool.query(
-                "UPDATE factory_attempts SET status='failed' WHERE \"taskId\"=$1 AND stage='verify'",
-                [x.task.id],
-              );
-            const patch =
-              scenario === "target"
-                ? { target: "wrong" }
-                : scenario === "environment"
-                  ? { targetEnvironment: "production" }
-                  : scenario === "action"
-                    ? { action: "deploy_production" }
-                    : {};
-            if (scenario === 'expired') {
-              assert.ok(await s.publish(actor, p));
-              assert.equal(provider.posts(), before + 1);
-            } else {
-              await assert.rejects(() => s.publish(actor, { ...p, ...patch }));
-              assert.equal(provider.posts(), before);
-            }
-            await pool.query(
-              'UPDATE "session" SET "expiresAt"=now()+interval \'1 hour\' WHERE id=$1',
-              [actor.sessionId],
-            );
-          }
-        },
-      );
-      await t.test(
-        "permission revoked during project preflight prevents POST",
-        async () => {
-          const x = await f.prepare(),
-            p = await x.publication(),
-            before = provider.posts();
-          provider.state.projectDelayMs = 250;
-          const requestCount = provider.requests.length,
-            publish = f.service().publish(actor, p);
-          try {
-            for (
-              let i = 0;
-              i < 100 && provider.requests.length === requestCount;
-              i++
-            )
-              await new Promise((resolve) => setTimeout(resolve, 5));
-            assert.ok(provider.requests.length > requestCount);
-            f.permission.allowed = false;
-            await rejects(() => publish, "factoryNotFound");
-            assert.equal(provider.posts(), before);
-          } finally {
-            f.permission.allowed = true;
-            provider.state.projectDelayMs = 0;
-          }
-        },
-      );
-      await t.test(
-        "grant expiry no longer interrupts an approved reservation; current session expiry still prevents POST",
-        async () => {
-          provider.state.projectDelayMs = 2500;
-          try {
-            for (const field of ["approval", "session"]) {
-              const before = provider.posts();
-              const x = await f.prepare();
-              if (field === "approval")
-                x.approval.expiresAt = new Date(
-                  Date.now() + 2000,
-                ).toISOString();
-              Object.assign(x.approval, f.approvalRequestForHuman(x.approval));
-              const p = await x.publication();
-              if (field === "session")
-                await pool.query(
-                  'UPDATE "session" SET "expiresAt"=now()+interval \'2 seconds\' WHERE id=$1',
-                  [actor.sessionId],
-                );
-              try {
-                if (field === 'approval') {
-                  assert.ok(await f.service().publish(actor, p));
-                  assert.equal(provider.posts(), before + 1);
-                } else {
-                  await rejects(() => f.service().publish(actor, p), 'factoryHumanRequired');
-                  assert.equal(provider.posts(), before);
-                }
-              } finally {
-                await pool.query(
-                  'UPDATE "session" SET "expiresAt"=now()+interval \'1 hour\' WHERE id=$1',
-                  [actor.sessionId],
-                );
-              }
-            }
-          } finally {
-            provider.state.projectDelayMs = 0;
-          }
-        },
-      );
-      await t.test(
-        "historical receipt survives consumed expiry; replay/revocation never resurrect a grant",
-        async () => {
-          provider.state.readyState = "READY";
-          const x = await f.prepare(),
-            p = await x.publication(),
-            s = f.service(),
-            r = await s.publish(actor, p);
-          assert.ok(r);
-          await pool.query(
-            "UPDATE factory_approvals SET \"expiresAt\"=now()-interval '1 minute' WHERE id=$1",
-            [p.approvalId],
-          );
-          // Expiry gates only new reservations: the recorded outcome still replays, with no POST.
-          const before = provider.posts();
-          assert.deepEqual(await s.publish(actor, p), r);
-          assert.deepEqual(
-            await s.reconcile(actor, { ...p, publicationId: r.publicationId }),
-            r,
-          );
-          assert.equal(provider.posts(), before);
-          assert.equal((await s.ledger(actor, x.task.id)).publications[0].id, r.publicationId);
-          await rejects(() => s.revoke(actor, {
-            binding: r.binding,
-            approvalId: p.approvalId,
-            eventId: randomUUID(),
-          }), 'factoryPublicationAlreadyClaimed');
-          await pool.query("UPDATE factory_tasks SET status='revoked' WHERE id=$1", [x.task.id]);
-          await rejects(() => s.publish(actor, p), "factoryStopped");
-          await rejects(
-            () =>
-              s.reconcile(actor, { ...p, publicationId: r.publicationId }),
-            "factoryStopped",
-          );
-        },
-      );
-      await t.test(
-        "pending publication: an expired grant and a signed-out approver still let another session record the provider result",
-        async () => {
-          const x = await f.prepare(),
-            human = { ...x.approval } as Record<string, unknown>,
-            s = f.service([f.adapter]);
-
-          const approved = await s.approve(actor, human);
-          const p = {
-            ...approved,
-            eventId: randomUUID(),
-            action: x.approval.action,
-            target: x.approval.target,
-            targetEnvironment: x.approval.targetEnvironment,
-          };
-          provider.state.readyState = "BUILDING";
-          const other = {
-            userId: actor.userId,
-            sessionId: `other-device-${randomUUID()}`,
-          };
-          try {
-            await assert.rejects(
-              () => s.publish(actor, p),
-              (e: unknown) =>
-                e instanceof PublicationDeferred && e.state === "pending",
-            );
-            const op = (await s.ledger(actor, x.task.id)).publications[0];
-            assert.equal(op.status, "reserved");
-            const posts = provider.posts();
-            // More than the grant's lifetime later, from another device, approver signed out.
-            await pool.query(
-              "UPDATE factory_approvals SET \"expiresAt\"=now()-interval '1 minute' WHERE id=$1",
-              [p.approvalId],
-            );
-            await pool.query(
-              'UPDATE "session" SET "expiresAt"=now()-interval \'1 minute\' WHERE id=$1',
-              [actor.sessionId],
-            );
-            await pool.query(
-              `INSERT INTO "session" VALUES ($1,$2,now()+interval '1 hour')`,
-              [other.sessionId, other.userId],
-            );
-            for (const d of provider.deployments.values())
-              d.readyState = "READY";
-            const result = await s.reconcile(other, {
-              ...p,
-              publicationId: op.id,
-            });
-            assert.equal(result.publicationId, op.id);
-            assert.equal(provider.posts(), posts, "reconcile never POSTs");
-            const ledger = await s.ledger(other, x.task.id);
-            assert.equal(ledger.publications[0].status, "succeeded");
-            assert.equal(ledger.binding.revision, result.binding.revision);
-            const {
-              rows: [task],
-            } = await pool.query(
-              "SELECT stage,status FROM factory_tasks WHERE id=$1",
-              [x.task.id],
-            );
-            assert.deepEqual(task, { stage: "publish", status: "passed" });
-            // A legacy second publish reads the approved operation; it cannot
-            // reserve or execute another deployment.
-            assert.equal((await s.publish(other, { ...p, eventId: randomUUID() }))?.publicationId, op.id);
-            assert.equal(provider.posts(), posts);
-          } finally {
-            provider.state.readyState = "READY";
-            await pool.query(
-              'UPDATE "session" SET "expiresAt"=now()+interval \'1 hour\' WHERE id=$1',
-              [actor.sessionId],
-            );
-          }
-        },
-      );
-      await t.test(
-        "pending publication: grant revoke is obsolete and task STOP blocks reconcile and every new publish",
-        async () => {
-          const x = await f.prepare(),
-            p = await x.publication(),
-            s = f.service();
-          provider.state.readyState = "BUILDING";
-          try {
-            await assert.rejects(
-              () => s.publish(actor, p),
-              (e: unknown) => e instanceof PublicationDeferred,
-            );
-            const op = (await s.ledger(actor, x.task.id)).publications[0];
-            await rejects(() => s.revoke(actor, {
-              binding: p.binding,
-              approvalId: p.approvalId,
-              eventId: randomUUID(),
-            }), 'factoryPublicationAlreadyClaimed');
-            await pool.query("UPDATE factory_tasks SET status='cancelled' WHERE id=$1", [x.task.id]);
-            for (const d of provider.deployments.values())
-              d.readyState = "READY";
-            const before = provider.posts(),
-              requests = provider.requests.length;
-            await rejects(
-              () => s.reconcile(actor, { ...p, publicationId: op.id }),
-              "factoryStopped",
-            );
-            assert.equal(
-              provider.requests.length,
-              requests,
-              "provider not asked",
-            );
-            assert.equal(
-              (await s.ledger(actor, x.task.id)).publications[0].status,
-              "reserved",
-            );
-            await rejects(
-              () => s.publish(actor, { ...p, eventId: randomUUID() }),
-              "factoryStopped",
-            );
-            assert.equal(provider.posts(), before);
-          } finally {
-            provider.state.readyState = "READY";
-          }
-        },
-      );
-      await t.test(
-        "historical human-bound V2 remains readable and a live human session replays it without another provider call",
-        async () => {
-          const x = await f.prepare(),
-            p = await x.publication(),
-            s = f.service(),
-            result = await s.publish(actor, p);
-          assert.ok(result);
-          const oldRequest = { ...x.approval } as Record<string, unknown>;
-
-          const legacyReceipt = structuredClone(result.receipt);
-          legacyReceipt.verifiedTarget.provider!.bindingHash =
-            publicationBindingHash({
-              idempotencyKey: result.publicationId,
-              candidate: x.candidate,
-              authorization: {
-                approvalId: p.approvalId,
-                ownerId: actor.userId,
-                humanSessionId: actor.sessionId,
-                expiresAt: x.approval.expiresAt,
-                binding: p.binding,
-                eventId: p.eventId,
-                action: p.action,
-                target: p.target,
-                targetEnvironment: p.targetEnvironment,
-              },
-            });
-          await pool.query(
-            'UPDATE factory_approvals SET request=$2,"humanSessionId"=$3,"decisionCredentialId"=NULL,"decisionScope"=NULL,"decisionEvidence"=NULL WHERE id=$1',
-            [p.approvalId, JSON.stringify(oldRequest), actor.sessionId],
-          );
-          await pool.query(
-            "UPDATE factory_publications SET receipt=$2 WHERE id=$1",
-            [result.publicationId, JSON.stringify(legacyReceipt)],
-          );
-          assert.deepEqual((await s.ledger(actor, x.task.id)).publications[0].receipt, legacyReceipt);
-          const before = provider.posts();
-          const replay = await s.publish(actor, p);
-          assert.ok(replay);
-          assert.equal(replay.publicationId, result.publicationId);
-          assert.equal(provider.posts(), before);
-        },
-      );
-      await t.test(
-        "HTTP origin/cookie boundary and 202 pending never accept a client success receipt",
-        async () => {
-          const x = await f.prepare(),
-            p = await x.publication(),
-            s = f.service();
-          provider.state.readyState = "BUILDING";
-          const req = {
-            actor,
-            authorization: null,
-            method: "POST",
-            taskId: x.task.id,
-            url: `https://fixture.invalid/api/factory/tasks/${x.task.id}/approval`,
-            origin: "https://fixture.invalid",
-            body: { operation: "publish", input: p },
-          };
-          assert.equal(
-            (
-              await handleFactoryApproval(s, {
-                ...req,
-                authorization: "Bearer synthetic-worker",
-              })
-            ).status,
-            401,
-          );
-          assert.equal(
-            (
-              await handleFactoryApproval(s, {
-                ...req,
-                origin: "https://other.invalid",
-              })
-            ).status,
-            403,
-          );
-          const r = await handleFactoryApproval(s, req);
-          assert.equal(r.status, 202);
-          const op = (await s.ledger(actor, x.task.id)).publications[0];
-          await rejects(
-            () =>
-              s.reconcile(actor, {
-                ...p,
-                publicationId: op.id,
-                receipt: { reference: "forged" },
-              }),
-            "factoryInvalid",
-          );
-        },
-      );
-    } finally {
-      await f.close();
-    }
+      await t.test('injected failure after the local registry write rolls back task, permission, receipt AND effect',async()=>{
+        const x=await f.prepare(),broken=f.service(async(tx,input,readOnly)=>{
+          await f.registry(tx,input,readOnly);throw new Error('synthetic post-activation crash');
+        });
+        await assert.rejects(broken.approve(actor,x.approval),/synthetic post-activation crash/);
+        assert.deepEqual(await states(x.task.id),{stage:'approval',status:'pending',approvals:0,publications:0,effects:0});
+        await f.service().approve(actor,x.approval);
+        assert.deepEqual(await states(x.task.id),{stage:'publish',status:'passed',approvals:1,publications:1,effects:1});
+      });
+      await t.test('reject external deployment, tampered evidence, foreign owner, changed session, origin and delegated access without a row',async()=>{
+        const x=await f.prepare(), svc=f.service();
+        await rejects(()=>svc.approve(actor,{...x.approval,action:'deploy_preview'}),'factoryAcceptanceIsMerge');
+        await rejects(()=>svc.approve(actor,{...x.approval,target:'external:deploy'}),'factoryPublicationUnavailable');
+        await rejects(()=>svc.approve(actor,{...x.approval,candidate:{...x.candidate,sha:'c'.repeat(40)}}),'factoryEvidenceMismatch');
+        assert.equal((await http(x.task.id,x.approval,'approve',{origin:'https://elsewhere.invalid'})).status,403);
+        assert.equal((await http(x.task.id,x.approval,'approve',{authorization:'Bearer synthetic-delegated'})).status,401);
+        await rejects(()=>svc.approve({userId:'unrelated'},x.approval),'factoryNotFound');
+        await rejects(()=>svc.approve({userId:actor.userId,sessionId:randomUUID()},x.approval),'factoryHumanRequired');
+        await rejects(()=>svc.approve({userId:actor.userId},x.approval),'factoryHumanRequired');
+        assert.deepEqual(await states(x.task.id),{stage:'approval',status:'pending',approvals:0,publications:0,effects:0});
+      });
+    } finally { await f.close(); }
   },
 );

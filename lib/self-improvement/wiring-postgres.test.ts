@@ -67,7 +67,7 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
   const factory=createFactoryStore(pool,authorize,null,{...factoryTestLifecycle,gates:{...factoryCheckGates,approval:approvalGate,publish:publishGate}})
   const dispatch=createFactoryDispatch(pool,factory,queueFactoryRun)
   const bridge=createImprovementFactoryBridge(pool,factory,dispatch,assignments,qualityProvider)
-  const approvals=createFactoryApprovals(pool,authorize,factory,[])
+  const approvals=createFactoryApprovals(pool,authorize,factory)
   const binding=(task:FactoryTask)=>({taskId:task.id,issueId,attemptId:task.attemptId,revision:task.revision,candidateId:task.candidateId})
   async function route() {
     const sourceEventId=randomUUID()
