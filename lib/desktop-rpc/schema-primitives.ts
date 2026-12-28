@@ -34,7 +34,6 @@ import { definitionSchema as scheduleDefinition, scheduleListInput, webhookBatch
 import { DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX } from '@/lib/device-name'
 import { THREAD_COST_GROUPINGS } from '@/lib/thread-cost-grouping'
 import { updateWorkspaceInput } from '@/lib/workspace-admin/general-input'
-import { editTaskCommentInput, setTaskCommentReactionInput, taskCommentRefSchema } from '@/lib/task-comments/contract'
 
 const uuid = z.uuid()
 const id = z.string().min(1).max(200)
@@ -176,6 +175,5 @@ export const rpcSchemaHelpers = {
   chatModelOptionsSchema, gatewayFeaturesSchema,
   setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, USER_FACT_KINDS, scheduleDefinition, scheduleListInput, webhookBatchListInput,
   webhookBatchInput, DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX,
-  THREAD_COST_GROUPINGS, updateWorkspaceInput, editTaskCommentInput,
-  setTaskCommentReactionInput, taskCommentRefSchema,
+  THREAD_COST_GROUPINGS, updateWorkspaceInput,
 }

@@ -48,7 +48,6 @@ import * as workspace from '@/app/actions/workspace'
 import * as workspaceSecrets from '@/app/actions/workspace-secrets'
 import * as workspaceSettings from '@/app/actions/workspace-settings'
 
-import { deleteTaskComment, editTaskComment, getTaskCommentState, setTaskCommentReaction } from '@/lib/task-comments/store'
 import { desktopAccounts, desktopBootstrap, desktopSession, desktopWorkspaceLink } from './bootstrap'
 import type { DesktopActions } from './handler'
 import { desktopActionOutputSchemas } from './output-schemas'
@@ -114,7 +113,6 @@ const modules: Record<string, Record<string, Handler>> = {
   projects,
   'review-settings': reviewSettings,
   'settings-activity': settingsActivity,
-  'task-comments': { deleteTaskComment, editTaskComment, getTaskCommentState, setTaskCommentReaction },
   'task-domain': taskDomain,
   'task-list': taskList,
   'task-runs': taskRuns,

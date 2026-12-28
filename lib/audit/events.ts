@@ -22,7 +22,7 @@ export const AUDIT_ACTIONS = {
   'member.role_changed': 'member',
   'bot.taken_over': 'member',
   'bot.transferred': 'member',
-  // An admin deleting another member's task comment (lib/task-comments/store.ts).
+  // Historical deletions of another member's task comment by a workspace admin.
   'task.comment_deleted': 'member',
   // 权限
   'team.access_changed': 'permission',
