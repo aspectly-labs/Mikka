@@ -135,9 +135,9 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     return { connection, binding }
   }
 
-  const exhaust = async (connection: string) => {
+  const exhaust = async (connection: string, observedAt = new Date().toISOString()) => {
     const resetsAt = new Date(Date.now() + 3_600_000).toISOString()
-    await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [connection, JSON.stringify({ vendor: 'claude_code', source: 'official', status: 'ok', plan: null, windows: [{ kind: 'five_hour', used: 1, resetsAt }], observedAt: new Date().toISOString() })])
+    await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [connection, JSON.stringify({ vendor: 'claude_code', source: 'official', status: 'ok', plan: null, windows: [{ kind: 'five_hour', used: 1, resetsAt }], observedAt })])
   }
 
   /** A worker on E2B's claude or codex template (no desktop), and one with the desktop's computer broker. */
@@ -553,7 +553,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { runId } = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model: 'login-model' }, p.botId)
     const frozen = await definition(runId)
     assert.equal(frozen.apiKey, undefined, 'frozen on the device\'s own login')
-    assert.notEqual(frozen.modelSource, 'api_key')
+    assert.equal(frozen.modelSource, 'native-default')
+    assert.equal(frozen.model, 'login-model')
     const response = await claim(p.deviceId, runId, p.token)
     const text = await response.text()
     assert.equal(response.status, 200, text)
@@ -695,9 +696,13 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { connection, binding } = await subscribe(p)
     await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1', [connection, JSON.stringify({ revision: '1', models: ['subscription-model'] })])
     const chatKey = await keys.addApiKey(pool, p.id, { provider: 'deepseek', apiKey: `fixture-chat-${randomUUID()}` }, { fetch: models(['deepseek-chat']) })
-    const threadKey = await addKey(p.id, 'anthropic', `fixture-thread-${randomUUID()}`, ['subscription-model'])
+    const sonnet = 'claude-sonnet-fixture'
+    const threadKey = await addKey(p.id, 'anthropic', `fixture-thread-${randomUUID()}`, ['subscription-model', sonnet])
     await keys.setBotApiKeyChoice(pool, { ownerId: p.id, workspaceId: p.workspaceId }, p.botId, chatKey.id, 'deepseek-chat')
     const { agentId, repoId } = await botComputer(p)
+    const { cloudRunCredentials } = await import('../lib/computer/dispatch-runtime')
+    const preflight = (model: string) => cloudRunCredentials(pool, { userId: p.id, workspaceId: p.workspaceId }, { agentId }, 'claude_code', model)
+    assert.equal((await preflight('subscription-model')).apiKey?.keyId, threadKey.id, 'an unbound cloud Agent cannot use the local subscription')
     const cloudBinding = randomUUID()
     await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
       VALUES ($1,$2,$3,$4,$5,1,'claude_code_cli','subscription-model')`, [cloudBinding, p.id, p.workspaceId, agentId, connection])
@@ -717,15 +722,94 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       }
       assert.notEqual(frozen.apiKey?.keyId, chatKey.id)
     }
-    await exhaust(connection)
-    const fallback = await queueCloudRun(pool, { userId: p.id, workspaceId: p.workspaceId }, {
+    const bound = async () => definition((await queueCloudRun(pool, { userId: p.id, workspaceId: p.workspaceId }, {
       botId: p.botId, issueId: await task(p.id, p.workspaceId), agentId, deviceRepoId: repoId,
       title: 'Exhausted subscription', body: '', model: 'subscription-model', subscriptionBindingId: cloudBinding,
-    })
-    const frozen = await definition(fallback.runId)
+    })).runId)
+    await exhaust(connection, new Date(Date.now() - 120_000).toISOString())
+    assert.equal((await preflight('subscription-model')).subscription?.id, cloudBinding, 'stale exhaustion cannot authorize a paid fallback')
+    await exhaust(connection)
+    await keys.setApiKeyAfterQuota(pool, p.id, false)
+    const disabled = await bound()
+    assert.equal(disabled.subscription?.bindingId, cloudBinding)
+    assert.equal(disabled.apiKey, undefined)
+    assert.equal(disabled.executionIdentity.billingAccount.model.resourceId, cloudBinding)
+    await keys.setApiKeyAfterQuota(pool, p.id, true)
+    const frozen = await bound()
     assert.deepEqual(frozen.apiKey, { keyId: threadKey.id, model: 'subscription-model' })
     assert.equal(frozen.subscription, undefined)
     assert.equal(frozen.executionIdentity.billingAccount.model.resourceId, threadKey.id)
+    const catalog = { revision: '1', models: [sonnet] }
+    const sonnetBinding = await (await import('../lib/model-dispatch')).bindAgentToConnection(pool,
+      { ownerId: p.id, workspaceId: p.workspaceId }, agentId, 'claude_code', connection, sonnet)
+    const quota = { vendor: 'claude_code', source: 'official', status: 'ok', plan: null, observedAt: new Date().toISOString(),
+      windows: [{ kind: 'weekly', model: 'opus', used: 1, resetsAt: null }, { kind: 'five_hour', used: .2, resetsAt: null }] }
+    await pool.query('UPDATE byos_connections SET "modelCatalog"=$2,quota=$3 WHERE id=$1', [connection, catalog, quota])
+    assert.equal((await preflight(sonnet)).subscription?.id, sonnetBinding, 'an exhausted Opus meter cannot switch Sonnet')
+    await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1', [connection, { ...catalog, revision: '0' }])
+    assert.equal((await preflight(sonnet)).apiKey?.keyId, threadKey.id, 'a stale catalogue cannot claim a current key offer')
+  })
+
+  await t.test('credits respect the selected model and harness over an ambient subscription and preset', async () => {
+    const p = await person('selected-credits'), model = 'deepseek/deepseek-chat'
+    const { binding } = await subscribe(p)
+    await pool.query('UPDATE byos_bindings SET "modelId"=$2 WHERE id=$1', [binding, model])
+    const key = await addKey(p.id, 'deepseek', randomUUID(), ['deepseek-chat'])
+    const { nativeRunBinding } = await import('../lib/computer/native-run-binding')
+    const { runCredentialSource } = await import('../lib/run-credential-source')
+    const subscription = await nativeRunBinding(pool, p.id, p.agents.claude_code, 'claude_code', p.workspaceId, binding)
+    assert.ok(subscription)
+    assert.deepEqual(await runCredentialSource(pool, { ownerId: p.id, workspaceId: p.workspaceId, harness: 'claude_code',
+      model, subscription, selection: { subscriptionBindingId: binding } }), { subscription }, 'a catalogue-shaped binding cannot switch to credits or a preset')
+    const entry = { id: randomUUID(), harness: 'claude_code', model, source: { kind: 'credits' } } as const
+    const input = { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote, model, modelDispatch: { mode: 'picked', entry } } as const
+    for (const conflict of [{ model: 'other/model' }, { agentId: p.agents.codex }, { apiKeyId: key.id }, { subscriptionBindingId: binding }]) {
+      await assert.rejects(queueRun(p.id, { ...input, ...conflict }, p.botId), { code: 'executionAccountUnavailable' })
+    }
+    const frozen = await definition((await queueRun(p.id, input, p.botId)).runId)
+    assert.deepEqual([frozen.credits, frozen.apiKey, frozen.subscription], [{ model }, undefined, undefined])
+  })
+
+  await t.test('only an unnamed key may qualify a native preset model after compatible literal offers', async () => {
+    const p = await person('qualified-preset'), model = 'deepseek/deepseek-chat'
+    const queue = async (model: string, agentId = p.agents.codex, apiKeyId?: string) =>
+      definition((await queueRun(p.id, { issueId: await task(p.id, p.workspaceId), agentId, repo: p.remote, model, apiKeyId }, p.botId)).runId)
+    assert.deepEqual((await queue(model)).credits, { model })
+    const preset = await addKey(p.id, 'deepseek', randomUUID(), ['deepseek-chat'])
+    await addKey(p.id, 'anthropic', randomUUID(), [model])
+    for (const name of ['openai/deepseek-chat', 'openai/gpt-5.5']) assert.deepEqual((await queue(name)).credits, { model: name })
+    assert.deepEqual((await queue('anthropic/claude-opus-5.5', p.agents.claude_code)).credits, { model: 'anthropic/claude-opus-5.5' })
+    assert.deepEqual((await queue(model)).apiKey, { keyId: preset.id, model: 'deepseek-chat' })
+    const exact = await addKey(p.id, 'openai', randomUUID(), [model])
+    assert.deepEqual((await queue(model)).apiKey, { keyId: exact.id, model })
+    await assert.rejects(queue(model, p.agents.codex, preset.id), { code: 'executionAccountUnavailable' })
+    await pool.query('UPDATE model_api_keys SET "modelsError"=$2 WHERE id=$1', [exact.id, 'invalid'])
+    await assert.rejects(queue(model, p.agents.codex, exact.id), { code: 'executionAccountUnavailable' })
+    const kimi = await keys.addApiKey(pool, p.id, { provider: 'kimi', apiKey: randomUUID() }, { fetch: models(['future']) })
+    assert.deepEqual((await queue('moonshotai/future')).apiKey, { keyId: kimi.id, model: 'future' })
+  })
+
+  await t.test('quota retries require the literal frozen model on an accepted Responses-capable key', async () => {
+    const p = await person('quota-keys'), model = 'gpt-fixture'
+    const { planQuotaExhausted } = await import('../lib/run-quota')
+    const { runId } = await queueRun(p.id, { issueId: p.issueId, agentId: p.agents.codex, repo: p.remote, model }, p.botId)
+    const run = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [runId])).rows[0]
+    const plan = () => planQuotaExhausted(pool, run)
+    const first = await keys.addApiKey(pool, p.id, { provider: 'custom', name: 'Gateway', protocol: 'openai',
+      baseUrl: 'https://gateway.example.com/v1', apiKey: randomUUID() }, { fetch: models([model]), resolve: async () => ['93.184.216.34'] })
+    const second = await addKey(p.id, 'openai', randomUUID(), [model])
+    await pool.query('UPDATE model_api_keys SET "responsesApi"=false WHERE id=$1', [first.id])
+    const expected = { keyId: second.id, provider: 'openai', name: null, last4: second.last4, model }
+    assert.deepEqual((await plan())?.key, expected)
+    await pool.query('UPDATE model_api_keys SET "modelsError"=$2 WHERE id=$1', [second.id, 'invalid'])
+    assert.equal((await plan())?.why, 'noApiKey')
+    await pool.query('UPDATE model_api_keys SET "responsesApi"=true,"modelsError"=$2 WHERE id=$1', [first.id, 'invalid'])
+    assert.equal((await plan())?.why, 'noApiKey')
+    await pool.query('UPDATE model_api_keys SET "modelsError"=NULL WHERE id=$1', [second.id])
+    assert.deepEqual((await plan())?.key, expected)
+    const { quotaFallbackApiKey } = await import('../lib/run-credential-source')
+    const scope = { ownerId: p.id, workspaceId: p.workspaceId, harness: 'codex' }
+    for (const model of [undefined, 'other', 'openai/gpt-fixture']) assert.equal(await quotaFallbackApiKey(pool, { ...scope, model }), undefined)
   })
 
   await t.test('a reported CLI slot cannot replace the provider model from resolver through queue and native launch', { timeout: 20_000 }, async () => {
@@ -783,6 +867,10 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal((await queue(bindingA)).runId, queued.runId)
     await assert.rejects(queue(bindingB), cloud ? { status: 409 } : { code: 'runDispatchKeyConflict' }, 'the same request key cannot acquire a different subscription')
     assert.equal((await definition(queued.runId)).subscription?.bindingId, bindingA)
+    const key = await addKey(p.id, 'anthropic', randomUUID(), ['subscription-model'])
+    await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1', [second.connection, { revision: '1', models: ['subscription-model'] }])
+    const missing = await queue(bindingA, randomUUID(), await task(p.id, p.workspaceId))
+    assert.equal((await definition(missing.runId)).apiKey?.keyId, key.id, 'another account cannot offer a model for binding A')
     const stranger = await person('foreign-binding')
     const foreign = await subscribe(stranger)
     await assert.rejects(queue(foreign.binding, `foreign:${randomUUID()}`, await task(p.id, p.workspaceId)), cloud ? { status: 409 } : { code: 'executionAccountUnavailable' }, 'an id never grants access to another Agent or owner’s subscription')
@@ -814,7 +902,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     // Deterministic interleaving: preflight chooses A, the owner withdraws A
     // during wake, then the real queue reauthorizes with usable key B present.
     await keys.removeApiKey(pool, p.id, selected.id)
-    assert.deepEqual((await runCredentialSource(pool, selection)).apiKey, { keyId: other.id, model: 'key-model-a' })
+    assert.deepEqual(await runCredentialSource(pool, selection), { subscription: null })
+    assert.deepEqual((await runCredentialSource(pool, { ...selection, keyId: undefined })).apiKey, { keyId: other.id, model: 'key-model-a' })
     const snapshot = async () => (await pool.query(`SELECT
       (SELECT count(*) FROM agent_runs WHERE "userId"=$1) AS runs,
       (SELECT count(*) FROM computer_run_bindings WHERE "ownerId"=$1) AS bindings,

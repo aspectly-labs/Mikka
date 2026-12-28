@@ -499,14 +499,17 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const picked = await resolveModelDispatch(pool, ctx, { harness: 'claude_code', model: 'key-model-c' })
     assert.deepEqual(picked.kind === 'device' && [picked.model, picked.entry.source], ['key-model-c', { kind: 'api_key', keyId: key.id }])
     // An entry that names its key runs on that key, not on the first key that lists the model too.
-    const second = await keys.addApiKey(pool, scope.ownerId, { provider: 'custom', name: 'Gateway', baseUrl: 'https://gateway.example.com/v1', protocol: 'anthropic', apiKey: `sk-${randomBytes(12).toString('hex')}`, models: ['key-model-c'] },
+    const second = await keys.addApiKey(pool, scope.ownerId, { provider: 'custom', name: 'Gateway', baseUrl: 'https://gateway.example.com/v1', protocol: 'anthropic', apiKey: `sk-${randomBytes(12).toString('hex')}`, models: ['key-model-c', 'acct-sonnet-c'] },
       { fetch: (async () => Response.json({ data: [] })) as unknown as typeof fetch, resolve: async () => ['93.184.216.34'] })
     assert.notEqual(second.id, key.id)
     const { runCredentialSource } = await import('../lib/run-credential-source')
-    const source = (keyId?: string) => runCredentialSource(pool, { ...scope, harness: 'claude_code', model: 'key-model-c', keyId, subscription: null, localLogin: true })
+    const source = (keyId?: string, model = 'key-model-c') => runCredentialSource(pool, { ...scope, harness: 'claude_code', model, keyId, subscription: null, localLogin: true })
     assert.equal((await source(second.id)).apiKey?.keyId, second.id)
     assert.equal((await source()).apiKey?.keyId, key.id, 'no key named: the first that lists it')
-    assert.equal((await source(randomUUID())).apiKey?.keyId, key.id, 'a key the run may not use is never taken')
+    assert.deepEqual(await source(randomUUID()), { subscription: null }, 'another key cannot replace a named key')
+    assert.deepEqual(await source(key.id, 'deepseek/key-model-c'), { subscription: null }, 'a named key cannot substitute a preset alias')
+    assert.equal((await source(second.id, 'acct-sonnet-c')).apiKey?.keyId, second.id)
+    assert.deepEqual(await source(undefined, 'acct-sonnet-c'), { subscription: null }, 'an unbound local CLI keeps its login with a current offer')
     await keys.removeApiKey(pool, scope.ownerId, second.id)
     const named = await resolveModelDispatch(pool, ctx, { harness: 'claude_code', model: 'acct-sonnet-c' })
     assert.equal(named.kind === 'device' && named.model, 'acct-sonnet-c')
