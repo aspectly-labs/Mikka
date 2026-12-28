@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once, EventEmitter } from 'node:events'
-import { realpathSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
@@ -19,7 +19,9 @@ const events = new EventEmitter()
 const suspended = new Map()
 const signingKey = randomBytes(32).toString('hex')
 const seen = []
-const revisions = ['aaa1111-10-1', 'bbb2222-11-1']
+const devWorld = JSON.parse(readFileSync(new URL('../wrangler.dev.jsonc', import.meta.url), 'utf8'))
+const devBinding = devWorld.services.find(s => s.entrypoint === 'EveWorkflowDelivery')
+const revisions = [Object.keys(devWorld.vars.EVE_RELEASES)[0], 'bbb2222-11-1']
 const topic = '__wkf_workflow_session'
 let runtime, directory, outbound
 const api = revision => createNodeQueue({ deploymentId: revision, signingKey, fetchBound: (url, init) => outbound.fetch(url, init) })
@@ -50,8 +52,8 @@ beforeAll(async () => {
       queueProducers: { EVE_QUEUE: 'eve-world-test', EVE_CONTROL_QUEUE: 'eve-world-control' },
       queueConsumers: { 'eve-world-control': { maxBatchSize: 1, maxBatchTimeout: 0, maxRetries: 1, deadLetterQueue: 'eve-world-dead' },
         'eve-world-test': { maxBatchSize: 1, maxBatchTimeout: 0, maxRetries: 1, deadLetterQueue: 'eve-world-dead' } },
-      bindings: { EVE_RELEASES: { [revisions[0]]: 'OLD', [revisions[1]]: 'NEW' }, EVE_QUEUE_SIGNING_KEY: signingKey },
-      serviceBindings: { OLD: host(revisions[0]), NEW: host(revisions[1]) } },
+      bindings: { EVE_RELEASES: { ...devWorld.vars.EVE_RELEASES, [revisions[1]]: 'NEW' }, EVE_QUEUE_SIGNING_KEY: signingKey },
+      serviceBindings: { [devBinding.binding]: host(revisions[0]), NEW: host(revisions[1]) } },
     { ...common, name: 'outbound', script: 'export default {fetch(request, env) {return env.PRIVATE.fetch(request)}}',
       serviceBindings: { PRIVATE: { name: 'broker', entrypoint: 'WorldQueueService' } } },
     { ...common, name: 'dead', script: 'export default {async queue(batch, env) { for (const m of batch.messages) {await env.SINK.fetch("https://sink.internal/", {method:"POST",body:JSON.stringify(m.body)}); m.ack()} }}',
