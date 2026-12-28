@@ -53,7 +53,7 @@ type ApiUser = RequestWorkspaceUser
 type Run = Record<string, any>
 export type ThreadRelation = 'fork' | 'side' | 'subagent'
 
-export function isRunId(value: unknown): value is string { return typeof value === 'string' && UUID.test(value) }
+function isRunId(value: unknown): value is string { return typeof value === 'string' && UUID.test(value) }
 
 /** The run only its owner may touch, inside their token's pinned workspace and a bound Task — revoked Task access ends lifecycle writes too. */
 async function ownedRun(user: ApiUser, runId: string, { includeDeleted = false } = {}): Promise<Run | null> {

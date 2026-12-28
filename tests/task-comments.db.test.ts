@@ -20,11 +20,11 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
   const { tokenWorkspace } = await import('../lib/tokens/principal')
   const { exchangeDocument } = await import('../app/actions/collaboration')
   const { issueDocumentBytes } = await import('./support/issue-document')
-  const actions = await import('../app/actions/task-comments')
+  const actions = await import('../lib/task-comments/store')
   const files = await import('../lib/task-attachments/store')
   const { replyToThread, addThread } = await import('../lib/rich-text/comments-model')
   const { readDocumentThreads } = await import('../lib/task-activity-wake')
-  const { liveMessageIds } = await import('../lib/task-comments/document')
+  const { isDeletedMessage } = await import('../lib/task-comments/contract')
 
   const owner = await seedUser(pool, 'owner'), member = await seedUser(pool, 'member'), reader = await seedUser(pool, 'reader'), outsider = await seedUser(pool, 'outsider')
   const users = [owner, member, reader, outsider]
@@ -231,9 +231,9 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
     assert.deepEqual(audit, [{ action: 'task.comment_deleted', actorId: owner, targetType: 'task', targetId: task, category: 'member' }])
     // The last live message takes its whole thread.
     assert.deepEqual(await as(owner, () => actions.deleteTaskComment({ taskId: task, threadId: 'discussion-b', messageId: 'reply-b1' })), { deleted: 'removed', threadRemoved: true })
-    assert.equal(liveMessageIds((await threads()).filter(item => item.id === 'discussion-b')).size, 0)
+    assert.ok((await threads()).filter(item => item.id === 'discussion-b').every(item => item.messages.every(isDeletedMessage)))
     assert.deepEqual(await as(owner, () => actions.deleteTaskComment(ownerComment)), { deleted: 'removed', threadRemoved: true })
-    assert.equal(liveMessageIds((await threads())).size, 0)
+    assert.ok((await threads()).every(item => item.messages.every(isDeletedMessage)))
     assert.deepEqual(await reactionRows(), [])
   })
 
@@ -317,7 +317,7 @@ test('task comments: author-only edit, author-or-admin delete with tombstones, u
     } finally { offline.destroy() }
     assert.deepEqual(await as(owner, () => actions.deleteTaskComment({ taskId: task, threadId, messageId: threadId + '-1' })),
       { deleted: 'removed', threadRemoved: true })
-    assert.equal(liveMessageIds((await threads()).filter(thread => thread.id === threadId)).size, 0)
+    assert.ok((await threads()).filter(thread => thread.id === threadId).every(item => item.messages.every(isDeletedMessage)))
     await as(member, () => exchangeDocument({ id: task, update }))
     const saved = (await threads()).find(thread => thread.id === threadId)
     assert.deepEqual(saved?.messages.map(message => [message.body, message.authorUserId]), [['', owner], ['Offline reply', member]])

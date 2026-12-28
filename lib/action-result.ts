@@ -188,8 +188,6 @@ export const ACTION_ERROR_CODES = [
   'projectPropertyInvalid',
   'projectNotFound',
   'pullPinLimit',
-  'savedViewLimit',
-  'savedViewNotFound',
   'projectRepositoryDenied',
   'projectDependencyReaderUnavailable',
   'projectEnvironmentUnavailable',

@@ -1,11 +1,7 @@
 import { z } from 'zod'
 import { snapshotInput } from '@/lib/project-resources/environment-snapshot-contract'
 import { candidatesSchema } from '@/lib/platform/desktop-notification-input'
-import { settingsPatchInput, settingsResetInput } from '@/lib/settings/registry'
-import { reviewRepositoryInput, reviewRepositoryKey } from '@/lib/code-review/settings-contract'
-import { deviceConcurrencyInput } from '@/lib/settings/device-input'
 import { AVATAR_MAX_BYTES, isAvatarContentType } from '../account/avatar-file'
-import { deletePasskeyInputSchema, renamePasskeyInputSchema } from '@/lib/account/passkeys-contract'
 import { threadModelChoice } from '@/lib/thread-model-choice'
 import { archiveIdleDays, conversationTargetInput, directoryInput } from '@/lib/conversation-directory-input'
 import {
@@ -32,19 +28,10 @@ import { addApiKeyInput as apiKey, testApiKeyInput, detectProtocolInput, updateA
 import { gatewayFeaturesSchema } from '@/lib/model-gateway/features'
 import { setAppPolicyInput } from '@/lib/app-policy/apps'
 import { POINTS_PURCHASE_AMOUNTS } from '@/lib/billing/points'
-import { autoRechargeInputSchema } from '@/lib/billing/auto-recharge-schema'
-import { overageInputSchema } from '@/lib/billing/overage-schema'
-import {
-  deleteDeviceRepositoryInput,
-  patchDeviceRepositoryInput,
-  updateDevicePolicyInput,
-  upsertDeviceRepositoryInput,
-} from '@/lib/settings/device-policy-contract'
 import { MAX_READ_BATCH, READ_BATCH_ACTIONS, type ReadBatchCall } from './read-batch-contract'
 import { USER_FACT_KINDS } from '@/lib/profile/kinds'
-import { definitionSchema as scheduleDefinition, webhookBatchListInput, webhookBatchInput } from '@/lib/schedules/contract'
+import { definitionSchema as scheduleDefinition, scheduleListInput, webhookBatchListInput, webhookBatchInput } from '@/lib/schedules/contract'
 import { DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX } from '@/lib/device-name'
-import { savedViewScopes, saveViewInput } from '@/lib/saved-views'
 import { THREAD_COST_GROUPINGS } from '@/lib/thread-cost-grouping'
 import { updateWorkspaceInput } from '@/lib/workspace-admin/general-input'
 import { editTaskCommentInput, setTaskCommentReactionInput, taskCommentRefSchema } from '@/lib/task-comments/contract'
@@ -180,9 +167,7 @@ export const rpcSchemaHelpers = {
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
   coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
   reviseCoordinatorTurnInput,
-  snapshotInput, candidatesSchema, settingsPatchInput, settingsResetInput,
-  reviewRepositoryInput, reviewRepositoryKey, deviceConcurrencyInput,
-  deletePasskeyInputSchema, renamePasskeyInputSchema, threadModelChoice,
+  snapshotInput, candidatesSchema, threadModelChoice,
   conversationTargetInput, directoryInput, projectPullAuthorInput,
   listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput,
   environmentShareInput, taskEnvironmentInput, taskEnvironmentsInput,
@@ -193,11 +178,9 @@ export const rpcSchemaHelpers = {
   THREAD_CHAIN_LIMIT, threadHistoryInput, threadHistoryPosition, blockFlagSchema, ISSUE_STATUS_CODES,
   ISSUE_PRIORITY_CODES, createIssueStateInput, deleteIssueStateInput,
   reorderIssueStatesInput, setDefaultIssueStateInput, updateIssueStateInput,
-  MODEL_ROUTING_EFFORTS, chatModelOptionsSchema, gatewayFeaturesSchema,
-  setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, autoRechargeInputSchema, overageInputSchema,
-  deleteDeviceRepositoryInput, patchDeviceRepositoryInput, updateDevicePolicyInput,
-  upsertDeviceRepositoryInput, USER_FACT_KINDS, scheduleDefinition, webhookBatchListInput,
-  webhookBatchInput, DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX, savedViewScopes,
-  saveViewInput, THREAD_COST_GROUPINGS, updateWorkspaceInput, editTaskCommentInput,
+  chatModelOptionsSchema, gatewayFeaturesSchema,
+  setAppPolicyInput, POINTS_PURCHASE_AMOUNTS, USER_FACT_KINDS, scheduleDefinition, scheduleListInput, webhookBatchListInput,
+  webhookBatchInput, DEVICE_DESCRIPTION_MAX, DEVICE_NAME_MAX,
+  THREAD_COST_GROUPINGS, updateWorkspaceInput, editTaskCommentInput,
   setTaskCommentReactionInput, taskCommentRefSchema,
 }

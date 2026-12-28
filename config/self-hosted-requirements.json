@@ -87,9 +87,9 @@
   "app/actions/_internal/agents-workspace.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Close a terminal or preview only after confirming the session owner, task permissions and current lease in PostgreSQL.",
-    "test": "lib/coding-workspace/review-authority.db.test.ts",
-    "suite": "test:coding-workspace-db"
+    "behavior": "Read a thread's environment, commands and model menu for its authorized owner in the selected workspace.",
+    "test": "tests/thread-question-wake-actions.test.ts",
+    "suite": "test:issues"
   },
   "app/actions/agents.ts": {
     "mode": "built-in",
@@ -2184,8 +2184,8 @@
       "LINEAR_CLIENT_SECRET",
       "LINEAR_TOKEN_ENCRYPTION_KEY"
     ],
-    "behavior": "The existing Linear client reads issue labels in pages through the signed-in person's authorized Linear connection. Selecting an automation label does not require an active two-way sync.",
-    "test": "lib/linear-sync/label-options.test.ts",
+    "behavior": "Linear reads the connected person's identity and pages through available teams and workflow states for trigger authorization.",
+    "test": "lib/linear-sync/client.test.ts",
     "suite": "test:linear-sync"
   },
   "lib/live/lists.ts": {
@@ -2538,13 +2538,6 @@
     "test": "tests/task-resource-registration.db.test.ts",
     "suite": "test:visibility-db"
   },
-  "lib/task-stage-comments.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Task detail reads persisted Factory stage message IDs from the installation's PostgreSQL and includes only IDs already visible in the authorized Task document.",
-    "test": "tests/task-presentation.db.test.ts",
-    "suite": "test:task-presentation-db"
-  },
   "lib/task-state-query.ts": {
     "mode": "built-in",
     "environment": [],
@@ -2593,13 +2586,6 @@
     "behavior": "Admits work threads and ensures a unique Bot Home for the authorized owner. PostgreSQL enforces binding changes under lock.",
     "test": "tests/thread-first-schema.db.test.ts",
     "suite": "test:bot-threads-db"
-  },
-  "lib/task-work-read.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Task work exposes only the current member's authorized Factory receipts for the same task and workspace.",
-    "test": "lib/task-work-read.test.ts",
-    "suite": "test:factory-activity"
   },
   "lib/task-workspace.ts": {
     "mode": "built-in",
@@ -2930,13 +2916,6 @@
     "test": "tests/model-api-keys.db.test.ts",
     "suite": "test:workspace-admin-db"
   },
-  "app/actions/onboarding.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The signed-in person reads and saves their own first-run step and setup-checklist dismissal in the installation PostgreSQL database.",
-    "test": "lib/onboarding.db.test.ts",
-    "suite": "test:onboarding-db"
-  },
   "app/api/model-gateway/anthropic/v1/messages/count_tokens/route.ts": {
     "mode": "operator-configured",
     "environment": [],
@@ -3080,17 +3059,10 @@
     "test": "lib/model-order-plan.test.ts",
     "suite": "test:execution-rules"
   },
-  "lib/onboarding-steps.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Pure first-run step order and stored-progress cleanup.",
-    "test": "lib/onboarding-steps.test.ts",
-    "suite": "test:onboarding"
-  },
   "lib/onboarding.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Reads and saves first-run progress and checklist dismissal in the installation database.",
+    "behavior": "Desktop bootstrap reads the completion marker. Only the signed-in person can set or reset it.",
     "test": "lib/onboarding.db.test.ts",
     "suite": "test:onboarding-db"
   },
@@ -3324,22 +3296,8 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Resolve the acting person for a server action or route from the installation's own session or an explicit actAs principal, including the token's workspace scope and the request-log attribution. No external service.",
-    "test": "lib/task-work-read.test.ts",
-    "suite": "test:factory-activity"
-  },
-  "lib/link-preview-batch.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Bounds how many links one batched preview request carries. A constant shared by the web and desktop clients; no installation dependency.",
-    "test": "lib/link-preview.test.ts",
-    "suite": "test:coordinator-events"
-  },
-  "app/actions/link-preview.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Fetch a public web page's Open Graph title, summary and image for a signed-in person's chat citation. Private and loopback addresses are refused, so the installation never becomes an open proxy.",
-    "test": "lib/link-preview.test.ts",
-    "suite": "test:coordinator-events"
+    "test": "tests/task-presentation.db.test.ts",
+    "suite": "test:task-presentation-db"
   },
   "lib/issue-access.ts": {
     "mode": "built-in",
@@ -3361,13 +3319,6 @@
     "behavior": "Cancels a deleted account’s Stripe subscription before its workspace row is removed, so the installation stops billing a person who no longer has an account. Needs no installation dependency when the workspace has no customer.",
     "test": "lib/account/owner-cleanup.db.test.ts",
     "suite": "test:account-db"
-  },
-  "lib/link-preview.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Fetches a link preview from a public address only. Every connection resolves the host and refuses a private answer at dial time, so the installation never reaches an internal or metadata address on a person’s behalf.",
-    "test": "lib/link-preview.test.ts",
-    "suite": "test:coordinator-events"
   },
   "apps/api/scripts/dev-preflight.mjs": {
     "mode": "built-in",
@@ -3392,42 +3343,28 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Store each person's PR pins and saved list views per workspace in the installation database; deleting the account removes them.",
-    "test": "lib/saved-views-store.db.test.ts",
+    "test": "lib/pull-pins.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
   "app/actions/list-views.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "A signed-in workspace member reads and writes only their own PR pins and saved list views in the installation PostgreSQL database.",
-    "test": "lib/saved-views-store.db.test.ts",
+    "behavior": "A signed-in workspace member reads and writes their own PR pins in the installation PostgreSQL database.",
+    "test": "lib/pull-pins.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
   "lib/pull-pins.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Pin or unpin pull requests for one person in one workspace in the installation database, up to a fixed limit.",
-    "test": "lib/saved-views-store.db.test.ts",
-    "suite": "test:settings-prefs-db"
-  },
-  "lib/saved-views-store.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Save, list and delete one person's named list views per workspace and list in the installation database, up to a fixed limit.",
-    "test": "lib/saved-views-store.db.test.ts",
-    "suite": "test:settings-prefs-db"
-  },
-  "lib/saved-views.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Validate a saved list view's scope, name and small filter object before it is stored; no external service.",
-    "test": "lib/saved-views-store.db.test.ts",
+    "test": "lib/pull-pins.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
   "lib/list-owner-lock.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Serialize one person's writes to a list in one workspace with a transaction-scoped PostgreSQL advisory lock, so pin and saved-view limits hold under concurrent requests.",
-    "test": "lib/saved-views-store.db.test.ts",
+    "behavior": "Serialize a person's concurrent PR pin changes in one workspace so they stay within the limit.",
+    "test": "lib/pull-pins.db.test.ts",
     "suite": "test:settings-prefs-db"
   },
   "app/actions/issue-metadata.ts": {
@@ -3916,7 +3853,7 @@
   "lib/factory/agent-profile-mark.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Pure Agent Profile mark glyphs, colours and thread-status-to-ProfileMarkState mapping; no network or credentials.",
+    "behavior": "Pure Agent Profile mark glyphs and colours; no network or credentials.",
     "test": "lib/factory/agent-profile.test.ts",
     "suite": "test:factory"
   },
