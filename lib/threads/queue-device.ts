@@ -63,8 +63,7 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
 
 async function continueWorker(client: PoolClient, input: StandaloneAdmission, agent: Agent, previous: WorkerDefinitionSnapshot) {
   const { userId, workspaceId } = input
-  if (previous.harness !== agent.harness || !previous.model || (input.model && input.model.id !== previous.model))
-    throw new ActionFailureError('threadCannotContinue')
+  if (previous.harness !== agent.harness || !previous.model) throw new ActionFailureError('threadCannotContinue')
   if (previous.subscription && (!byosEnabled() || !await nativeRunBinding(client, userId, agent.id,
     agent.harness, workspaceId, previous.subscription.bindingId))) throw new ActionFailureError('executionAccountUnavailable')
   const identity = await revalidateExecutionIdentity(client, { userId, botId: null, deviceId: agent.deviceId, agentDefinition: previous })

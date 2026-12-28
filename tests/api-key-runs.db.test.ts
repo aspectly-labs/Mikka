@@ -851,8 +851,9 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
         const threadId = options.threadId ?? options.sourceRun?.threadId ??
           (await createThread(tx, { workspaceId, ownerId: userId, environmentId })).id
         const { runId } = await queueStandaloneCloud(client, {
-          ...actor, threadId, environmentId, machine: { kind: 'cloud' }, sourceRun: options.sourceRun,
-          message: options.sourceRun ? 'Continue' : 'Inspect', model: options.model ? { id: options.model } : undefined,
+          ...actor, threadId, environmentId, machine: { kind: 'cloud' },
+          ...(options.sourceRun ? { message: 'Continue', sourceRun: options.sourceRun }
+            : { message: 'Inspect', model: options.model ? { id: options.model } : undefined }),
         })
         const [run] = await tx.update(agentRuns).set({
           dispatchKey: options.sourceRun ? `thread:${options.sourceRun.id}:${randomUUID()}` : `standalone:${randomUUID()}`,
@@ -1453,8 +1454,10 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await take(restarted, replacement, undefined, null)
     })
 
-    await t.test('explicit follow-up retries an unclaimed first start after retirement on the same thread', async () => {
-      const failed = await enqueue({ model: 'key-model-a' })
+    await t.test('retrying an unclaimed start after retirement keeps the qualified model’s native ID and key', async () => {
+      const { sendThreadMessage } = await import('../lib/thread-continue')
+      const model = 'anthropic/key-model-a'
+      const failed = await enqueue({ model })
       assert.equal(await failUnclaimedCloudStart(actor, failed.id, new Error('Synthetic startup refusal')), true)
       const sourceRun = await read(failed.id)
       assert.equal(sourceRun.status, 'failed')
@@ -1465,6 +1468,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle || '{"phase":"retire_requested"}' WHERE "runId"=$1`, [failed.id])
       await assert.rejects(enqueue({ sourceRun }), { code: 'threadCannotContinue' })
       await pool.query(`UPDATE thread_machines SET lifecycle=lifecycle || '{"phase":"retired"}' WHERE "runId"=$1`, [failed.id])
+      await assert.rejects(sendThreadMessage(userId, failed.id, 'Continue', 'user', undefined, undefined,
+        { model, source: { kind: 'api_key', keyId: key.id } }), { code: 'threadCannotContinue' })
       const followup = await enqueue({ sourceRun })
       assert.equal(followup.threadId, failed.threadId)
       assert.equal(followup.deviceRepoId, failed.deviceRepoId)

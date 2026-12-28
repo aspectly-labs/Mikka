@@ -84,7 +84,6 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
   const definition = run?.agentDefinition, snapshot = definition?.projectExecution
   if (!run || !repo || !definition || !snapshot || definition.repositoryAdmission || (snapshot.environment?.id ?? null) !== input.environmentId ||
     (input.repositoryKey !== undefined && input.repositoryKey !== snapshot.repositoryKey) ||
-    (input.model && input.model.id !== definition.model) ||
     await standaloneRunBound(client, input.userId, input.workspaceId, sourceId) !== input.threadId ||
     snapshot.baseBranch !== run.baseBranch || definition.taskMachine ||
     (repo.remoteUrl ? !repositoryBindingMatches(repo.repoPath, repo.remoteUrl) || repo.repoPath !== snapshot.repositoryKey
