@@ -16,7 +16,7 @@ import { acquireTestAccounts, recordAuthenticationSecrets, type AccountScope } f
 import { capturePosterBinary } from '../lib/captures/poster-binary.mjs'
 import { decode, DESKTOP_RPC_VERSION, encode } from '../lib/desktop-rpc/wire'
 type FactoryActivityView = Awaited<ReturnType<typeof import('../lib/factory/activity').readFactoryActivity>> & { liveWorkspaceId: string | null }
-import type { FactoryExecutionView } from '../lib/factory/execution-view'
+import type { readFactoryExecutionView } from '../lib/factory/attempt-history'
 import { assertE2eTarget, disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { seedAgent, seedBot, seedTeam, seedWorkspace } from './support/workspace-admin-db'
@@ -254,9 +254,11 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     const execution=await ownerRequest(executionPath)
     assert.equal(execution.status,200)
     assert.equal(execution.headers.get('cache-control'),'private, no-store')
-    const envelope=await execution.json() as FactoryExecutionView & { liveWorkspaceId: string | null }
+    const envelope=await execution.json() as Awaited<ReturnType<typeof readFactoryExecutionView>> & { liveWorkspaceId: string | null }
     assert.equal(envelope.liveWorkspaceId,workspace.id)
     assert.deepEqual(envelope.executions.map(row=>row.attemptId),view.timeline.attempts.map(row=>row.id))
+    assert.equal(envelope.executions[0].timers.runStartedAt, new Date(Date.UTC(2026,10,1)).toISOString())
+    assert.deepEqual(envelope.executions.map(row=>row.timers.runStartedAt), view.timeline.attempts.map(row=>row.startedAt))
     assert.equal(view.artifacts.filter(artifact=>'captureId' in artifact).length,25)
     for(const id of [...images,movie])assert.ok(view.artifacts.some(artifact=>artifact.id===id))
     assert.ok(!view.artifacts.some(artifact=>artifact.id===unrelated))

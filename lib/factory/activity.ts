@@ -1,22 +1,15 @@
 import { taskFactoryEvents } from '../task-factory-events'
 import type { PoolClient } from 'pg'
 import { readFactoryComputerSessions } from '../cloud-computer/thread-machine-sessions'
-import { projectFactoryAttempts, type FactoryAttemptViewSource, type FactoryAttemptTransitionSource } from './attempt-view'
+import { projectFactoryAttempts, type FactoryAttemptTransitionSource } from './attempt-view'
+import { readAttemptHistory } from './attempt-history'
 import { readFactoryTaskMedia } from './task-media'
 import { readFactoryActivityDocuments } from './activity-artifacts'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
 import { readFactoryFlow, type FactoryNeedsYou } from './public-flow'
 import type { FactoryTask } from './store'
-import { factoryTaskReader, githubPullRequest, factoryRunVisibility, iso, text, type Instant } from './task-view'
+import { factoryTaskReader, githubPullRequest, iso, text, type Instant } from './task-view'
 
-interface AttemptRow extends FactoryAttemptViewSource {
-  /** Original binding stays private; a failed run join is not an unbound control stage. */
-  boundRunId: string | null
-  candidateId: string | null; status: string; createdAt: Instant; finishedAt: Instant
-  runStatus: string | null; runCreatedAt: Instant; startedAt: Instant; runFinishedAt: Instant
-  agentId: string | null; agentName: string | null; harness: string | null; model: string | null
-  deviceId: string | null; deviceName: string | null; deviceKind: string | null
-}
 interface TransitionRow extends FactoryAttemptTransitionSource {
   id: string; createdAt: Instant; stage: FactoryTask['stage'] | null; status: FactoryTask['status'] | null
   revision: number | null; taskId: string | null; receiptCandidateId: string | null
@@ -36,7 +29,7 @@ function attention(stage: FactoryTask['stage'] | null, status: FactoryTask['stat
 }
 
 /** Durable transition times, never the task's mutable updatedAt. */
-function transitionWaits(events: TransitionRow[], attempts: AttemptRow[], endedAt: string | null, observedAt: string): FactoryActivityWait[] {
+function transitionWaits(events: TransitionRow[], attempts: readonly { id: string; runId: string | null }[], endedAt: string | null, observedAt: string): FactoryActivityWait[] {
   const byId = new Map(attempts.map(attempt => [attempt.id, attempt]))
   const waits: FactoryActivityWait[] = []
   let open: FactoryActivityWait | null = null
@@ -108,20 +101,7 @@ async function projectFactoryActivity(tx: PoolClient, task: FactoryTask) {
   const endedAt = iso(endedAtSource === 'cancelled' ? times.cancelledAt : endedAtSource === 'accepted' ? times.acceptedAt
     : endedAtSource === 'answered' ? times.answeredAt : endedAtSource === 'merged' ? times.mergedAt : null)
   const observedAt = iso(times.observedAt)!
-  const { rows: allAttempts } = await tx.query<AttemptRow>(`SELECT a.id,a.stage,a.position,a.status,a."candidateId",a."createdAt",a."finishedAt",a.reason,
-      a."runId" AS "boundRunId",r.id AS "runId",left(r.report->>'summary',4000) AS summary,left(a.output->'completion'->>'summary',4000) AS "completionSummary",
-      COALESCE(a.output->>'requestEpoch',$4::text) AS "requestEpoch",a.output->>'reasonCode' AS "reasonCode",
-      r.status AS "runStatus",r."createdAt" AS "runCreatedAt",r."startedAt",r."finishedAt" AS "runFinishedAt",r."agentId",
-      left(COALESCE(r."agentDefinition"->'agentProfile'->>'name',r."agentDefinition"->>'name',agent.name),200) AS "agentName",
-      left(COALESCE(r."agentDefinition"->>'harness',agent.harness),200) AS harness,left(r."agentDefinition"->>'model',200) AS model,
-      device.id AS "deviceId",left(device.name,200) AS "deviceName",device.kind AS "deviceKind"
-    FROM factory_attempts a
-    LEFT JOIN agent_runs r ON r.id=a."runId" AND r."userId"=$2 AND r."issueId"=$3
-    LEFT JOIN agents agent ON agent.id=r."agentId" AND agent."userId"=$2
-    LEFT JOIN devices device ON device.id=r."deviceId" AND device."ownerId"=$2
-    WHERE a."taskId"=$1 ORDER BY a.position,a.id`, [task.id, task.userId, task.issueId, task.sourceEventId])
-  const { hiddenRuns, scopedWorkspace } = await factoryRunVisibility(task.userId, allAttempts)
-  const hiddenAttempts = new Set(allAttempts.filter(attempt => attempt.boundRunId && hiddenRuns.has(attempt.boundRunId)).map(attempt => attempt.id))
+  const { rows: allAttempts, hiddenRuns, hiddenAttempts, scopedWorkspace } = await readAttemptHistory(tx, task, 'activity')
   const attempts = allAttempts.filter(attempt => !hiddenAttempts.has(attempt.id))
   const { rows: events } = await tx.query<TransitionRow>(`SELECT e."eventId" AS id,e."createdAt",e.request->'change'->>'action' AS action,
       e.request->>'kind' AS kind,e.result->'task'->>'attemptId' AS "attemptId",e.request->'binding'->>'attemptId' AS "previousAttemptId",

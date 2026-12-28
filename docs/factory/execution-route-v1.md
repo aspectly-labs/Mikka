@@ -1,7 +1,7 @@
 # Factory execution route v1 (issue #3081) and execution envelope v1 (issue #3087)
 
 Source of truth: `lib/factory/execution-route.ts` (matrix, resolver, receipt
-schema) and `lib/factory/execution-view.ts` (canonical projection). Epic #3076.
+schema) and `lib/factory/attempt-history.ts` (shared activity/execution attempt reader). Epic #3076.
 Consumers: Factory dispatch, task detail/activity UI, audit reads.
 
 ## Execution route contract v1
