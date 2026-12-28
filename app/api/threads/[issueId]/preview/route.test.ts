@@ -8,7 +8,7 @@ const preview = {
   issueId, title: 'Fixture', issueStatus: 'in_progress', runId: '20000000-0000-4000-8000-000000000001',
   runStatus: 'running', outcome: null, lastReply: 'Working…', lastReplyAt: '2026-11-22T11:00:00.000Z', updatedAt: '2026-11-22T11:00:00.000Z',
 }
-mock.module(new URL('../../../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async () => signedIn ? { user: identity } : null } } } })
+mock.module(new URL('../../../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async () => signedIn ? { user: identity } : null } })
 mock.module(new URL('../../../../../lib/thread-preview.ts', import.meta.url).href, { namedExports: {
   readThreadPreview: async (user: { id: string }, id: string) => { assert.equal(user.id, identity.id); assert.equal(id, issueId); reads++; return allowed ? preview : null },
 } })

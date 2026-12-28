@@ -1,8 +1,7 @@
 import { z } from 'zod'
-import { forbiddenOrigin, json, writeAllowed } from '@/lib/mobile-api'
 import { effectiveRequestWorkspace } from '@/lib/request-workspace'
 import { changeThreadRead, threadReadReceipts, type ThreadReadChange } from '@/lib/thread-reads'
-import { defineRoute } from '@/lib/primitives/define-route'
+import { defineRoute, routeJson as json } from '@/lib/primitives/define-route'
 
 const change = z.union([
   z.strictObject({ action: z.literal('unread'), runId: z.uuid() }),
@@ -14,10 +13,9 @@ const change = z.union([
   z.object({ action: z.literal('readAll') }),
 ])
 
-export const POST = defineRoute<'mobile-or-session', 'pat-scoped'>(
-  { auth: 'mobile-or-session', origin: 'native-mobile-allowed', workspace: 'pat-scoped', write: true },
+export const POST = defineRoute<'session', 'pat-scoped'>(
+  { auth: 'session', origin: 'native-mobile-allowed', workspace: 'pat-scoped' },
   async ({ request, user }) => {
-    if (!writeAllowed(request)) return forbiddenOrigin()
     const parsed = change.safeParse(await request.json().catch(() => null))
     if (!parsed.success) return json({ error: 'invalidInput' }, 422)
     const workspaceId = await effectiveRequestWorkspace(user)

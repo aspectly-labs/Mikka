@@ -17,7 +17,7 @@ test('inline file HTTP contract enforces auth, sniffs actual bytes, and caps upl
   const session = { user: { id: owner, name: owner, email: owner + '@example.invalid' }, session: { id: 'session' }, tokenWorkspaceId: workspaceId }
   let signedIn = false
   const getSession = async () => signedIn ? session : null
-  mock.module('@/lib/api-auth', { namedExports: { auth: { api: { getSession } }, getApiSession: getSession, apiWorkspaceAllowed: () => true } })
+  mock.module('@/lib/api-auth', { namedExports: { getApiSession: getSession, apiWorkspaceAllowed: () => true } })
   const { GET, POST } = await import('../app/api/tasks/[taskId]/attachments/route')
   const url = 'http://localhost/api/tasks/' + taskId + '/attachments'
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')

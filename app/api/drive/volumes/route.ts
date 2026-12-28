@@ -18,7 +18,7 @@ export const POST = defineRoute<'session', 'none'>(
     route: '/api/drive/volumes',
     auth: 'session',
     origin: 'native-mobile-allowed',
-    workspace: 'none', write: true, freshSession: true,
+    workspace: 'none', freshSession: true,
   },
   async ({ request, session }) => driveResponse(request, 'volumes', {}, session),
 )

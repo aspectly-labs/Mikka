@@ -3,7 +3,6 @@ import { before, beforeEach, mock, test } from "node:test";
 
 const HEAD_SHA = "a".repeat(40);
 let owner: string | null = "owner";
-let originOk = true;
 let result: unknown = { kind: "submitted", id: 77 };
 const calls: unknown[][] = [];
 
@@ -16,17 +15,6 @@ stub("../../../../../../../lib/auth.ts", {
       getSession: async () => (owner ? { user: { id: owner }, session: { id: "s1" } } : null),
     },
   },
-});
-stub("../../../../../../../lib/desktop-rpc/handler.ts", {
-  humanSessionHeaders: (request: Request) => request.headers,
-});
-stub("../../../../../../../lib/mobile-api.ts", {
-  writeAllowed: () => originOk,
-});
-stub("../../../../../../../lib/request-log.ts", {
-  noteLogUser: () => {},
-  noteLogRpcAction: () => {},
-  withRequestLog: (_path: string, handler: unknown) => handler,
 });
 stub("../../../../../../../lib/github/user-access.ts", {
   GitHubAccessError: class GitHubAccessError extends Error {
@@ -49,15 +37,14 @@ before(async () => {
 });
 beforeEach(() => {
   owner = "owner";
-  originOk = true;
   result = { kind: "submitted", id: 77 };
   calls.length = 0;
 });
 
-const post = (payload: unknown) =>
+const post = (payload: unknown, origin = "https://mikka.example") =>
   new Request("https://mikka.example/api/integrations/github/repositories/pulls/review", {
     method: "POST",
-    headers: { "content-type": "application/json", authorization: "Bearer test-token" },
+    headers: { origin, "content-type": "application/json", cookie: "mikka.session_token=fixture" },
     body: JSON.stringify(payload),
   });
 
@@ -87,11 +74,10 @@ test("POST /pulls/review submits APPROVE, COMMENT, and legacy REQUEST_CHANGES an
 
 test("POST /pulls/review enforces auth, origin, and head-SHA/body validation", async () => {
   owner = null;
+  assert.equal((await route.POST(post({}, "https://outside.example"))).status, 401);
   assert.equal((await route.POST(post({ repo: "Owner/Repo", number: 7, event: "APPROVE", expectedHeadSha: HEAD_SHA }))).status, 401);
   owner = "owner";
-  originOk = false;
-  assert.equal((await route.POST(post({ repo: "Owner/Repo", number: 7, event: "APPROVE", expectedHeadSha: HEAD_SHA }))).status, 403);
-  originOk = true;
+  assert.equal((await route.POST(post({ repo: "Owner/Repo", number: 7, event: "APPROVE", expectedHeadSha: HEAD_SHA }, "https://outside.example"))).status, 403);
   assert.equal((await route.POST(post({ repo: "Owner/Repo", number: 7, event: "APPROVE" }))).status, 400);
   assert.equal((await route.POST(post({ repo: "Owner/Repo", number: 7, event: "COMMENT", body: "  " }))).status, 400);
   assert.equal(

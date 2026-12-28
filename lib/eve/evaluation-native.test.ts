@@ -47,7 +47,7 @@ test('Agent Kit evaluations run through compiled public Eve sessions with inert 
  export async function bindEvaluationSession(_pool,id,sessionId){const path=join(process.env.FIXTURE_BINDINGS,id+'.json'),row=JSON.parse(await readFile(path,'utf8'));if(row.session_id&&row.session_id!==sessionId)throw Error('agentEvaluationMismatch');row.session_id=sessionId;await writeFile(path,JSON.stringify(row))}
  `)
  await writeFile(join(fixture,'lib/db.ts'),`export const pool={async query(_sql,values){return{rowCount:values?.[0]==='${scope.botId}'&&values?.[1]==='${scope.ownerId}'&&values?.[2]==='${scope.workspaceId}'?1:0,rows:[]}}}`)
- await writeFile(join(fixture,'lib/api-auth.ts'),`export const auth={api:{getSession(){throw Error('Human cookies cannot enable evaluation')}}};export function apiWorkspaceAllowed(){return false}`)
+ await writeFile(join(fixture,'lib/api-auth.ts'),`export function getApiSession(){throw Error('Human cookies cannot enable evaluation')};export function apiWorkspaceAllowed(){return false}`)
  await writeFile(join(fixture,'lib/eve/auth-bot.ts'),`export function resolveEveRequestBot(){throw Error('Human auth cannot enable evaluation')}`)
  await writeFile(join(fixture,'lib/task-workspace.ts'),`export async function requireTaskWorkspace(owner,workspace){if(owner!=='${scope.ownerId}'||workspace!=='${scope.workspaceId}')throw Error('workspaceAccessDenied')}`)
  await writeFile(join(fixture,'lib/eve/product-rpc.ts'),`export async function productRpc(){throw Error('Real business effects forbidden')}export async function discoverProductCatalogue(){throw Error('Real product catalogue forbidden')}`)

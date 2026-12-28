@@ -53,7 +53,6 @@ mock.module(new URL('./connection.ts', import.meta.url).href, { namedExports: {
   githubConnection: async () => connectionLogin ? { githubAccountId: '42', githubLogin: connectionLogin } : null,
   disconnectGitHub: async () => {},
 } })
-mock.module(new URL('../request-log.ts', import.meta.url).href, { namedExports: { noteLogRpcAction: () => {}, noteLogUser: () => {}, withRequestLog: (_path: string, handler: unknown) => handler } })
 
 const repository = { id: 91, full_name: 'Owner/Project', private: true }
 const installation = { id: 11, app_id: 4840908, suspended_at: null }
@@ -109,7 +108,6 @@ after(() => {
 })
 const paths = () => fetchMock.mock.calls.map(call => new URL(String(call.arguments[0])).pathname)
 const failure = (code: string, status: number) => (error: unknown) => error instanceof access.GitHubAccessError && error.code === code && error.status === status
-
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -361,8 +359,8 @@ for (const scenario of [
 
 test('only the current session account is selected, and Better Auth receives its internal id', async () => {
   accounts.unshift({ id: 'other-account', userId: 'other-person', providerId: 'github', accountId: '50' })
-  const result = await access.listAuthorizedRepositories(requestHeaders)
-  assert.deepEqual(result, { userId: 'person-1', githubAccountId: '42', installations: ['11'], repositories: [{ id: '91', installationId: '11', fullName: 'Owner/Project', htmlUrl: 'https://github.com/Owner/Project', private: true, description: null, homepage: null, pushedAt: null }] })
+  const result = await access.listAuthorizedRepositories('person-1', requestHeaders)
+  assert.deepEqual(result, { githubAccountId: '42', installations: ['11'], repositories: [{ id: '91', installationId: '11', fullName: 'Owner/Project', htmlUrl: 'https://github.com/Owner/Project', private: true, description: null, homepage: null, pushedAt: null }] })
   assert.deepEqual(getAccessToken.mock.calls[0].arguments, [{ headers: requestHeaders, body: { accountId: 'internal-account' } }])
   assert.equal(JSON.stringify(result).includes('private-test-token'), false)
 })
@@ -370,7 +368,7 @@ test('only the current session account is selected, and Better Auth receives its
 test('a Plugins → GitHub connection is used before any GitHub sign-in account, even one for another GitHub id', async () => {
   connected = { token: 'private-test-token', githubAccountId: '42' }
   accounts = [{ id: 'internal-account', userId: 'person-1', providerId: 'github', accountId: '77' }]
-  const result = await access.listAuthorizedRepositories(requestHeaders)
+  const result = await access.listAuthorizedRepositories('person-1', requestHeaders)
   assert.equal(result.githubAccountId, '42')
   assert.equal(getAccessToken.mock.callCount(), 0)
 })
@@ -421,7 +419,7 @@ test('all installation and repository pages are read; other apps, suspended inst
     if (url.pathname === '/user/installations/13/repositories') return json({ repositories: [] })
     throw new Error('Unexpected repository scope')
   }
-  const result = await access.listAuthorizedRepositories(requestHeaders)
+  const result = await access.listAuthorizedRepositories('person-1', requestHeaders)
   assert.deepEqual(result.installations, ['11', '13'])
   assert.deepEqual(result.repositories.map(repo => repo.id), ['91', '92'])
   assert.equal(fetchMock.mock.callCount(), 6)
@@ -435,34 +433,34 @@ test('all installation and repository pages are read; other apps, suspended inst
 
 test('session, account and configuration failures do not call GitHub', async () => {
   user = null
-  await assert.rejects(access.listAuthorizedRepositories(requestHeaders), failure('authRequired', 401))
+  assert.equal((await GET({ headers: requestHeaders } as Request)).status, 401)
   user = 'person-1'; accounts = []
-  await assert.rejects(access.listAuthorizedRepositories(requestHeaders), failure('githubNotConnected', 409))
+  await assert.rejects(access.listAuthorizedRepositories('person-1', requestHeaders), failure('githubNotConnected', 409))
   delete process.env.GITHUB_APP_ID
-  await assert.rejects(access.listAuthorizedRepositories(requestHeaders), failure('githubNotConfigured', 503))
+  await assert.rejects(access.listAuthorizedRepositories('person-1', requestHeaders), failure('githubNotConfigured', 503))
   assert.equal(fetchMock.mock.callCount(), 0)
 })
 
 test('missing or revoked token and token/account identity mismatch require reconnection', async () => {
   getAccessToken.mock.mockImplementation(async () => { throw new Error('private provider response') })
-  await assert.rejects(access.listAuthorizedRepositories(requestHeaders), failure('githubReconnectRequired', 401))
+  await assert.rejects(access.listAuthorizedRepositories('person-1', requestHeaders), failure('githubReconnectRequired', 401))
   getAccessToken.mock.mockImplementation(async () => ({ accessToken: 'private-test-token' }))
   answer = () => new Response('private upstream body', { status: 401 })
-  await assert.rejects(access.listAuthorizedRepositories(requestHeaders), failure('githubReconnectRequired', 401))
+  await assert.rejects(access.listAuthorizedRepositories('person-1', requestHeaders), failure('githubReconnectRequired', 401))
   answer = () => json({ id: 43 })
-  await assert.rejects(access.listAuthorizedRepositories(requestHeaders), failure('githubReconnectRequired', 401))
+  await assert.rejects(access.listAuthorizedRepositories('person-1', requestHeaders), failure('githubReconnectRequired', 401))
   assert.deepEqual(paths(), ['/user', '/user/installations', '/user', '/user/installations'])
 })
 
 test('permissions and upstream faults fail clearly without exposing provider bodies', async () => {
   for (const [status, code, expected] of [[403, 'githubRepositoryForbidden', 403], [404, 'githubRepositoryForbidden', 403], [500, 'githubUnavailable', 502]] as const) {
     answer = () => new Response('private provider error with credentials', { status })
-    await assert.rejects(access.listAuthorizedRepositories(requestHeaders), failure(code, expected))
+    await assert.rejects(access.listAuthorizedRepositories('person-1', requestHeaders), failure(code, expected))
   }
   answer = () => new Response('rate limit', { status: 403, headers: { 'x-ratelimit-remaining': '0' } })
-  await assert.rejects(access.listAuthorizedRepositories(requestHeaders), failure('githubUnavailable', 502))
+  await assert.rejects(access.listAuthorizedRepositories('person-1', requestHeaders), failure('githubUnavailable', 502))
   answer = () => json({ installations: 'malformed' })
-  await assert.rejects(access.listAuthorizedRepositories(requestHeaders), failure('githubUnavailable', 502))
+  await assert.rejects(access.listAuthorizedRepositories('person-1', requestHeaders), failure('githubUnavailable', 502))
 })
 
 test('PR state comes from the authorized repository and returns canonical data', async () => {
@@ -554,6 +552,8 @@ test('settings API refuses repository data resolved for a different session view
   const response = await GET({ headers: requestHeaders } as Request)
   assert.equal(response.status, 401)
   assert.deepEqual(await response.json(), { viewerId: 'person-1', error: 'authRequired' })
+  assert.deepEqual(sessionUsers, ['person-2'], 'the verified viewer is reused for request-bound OAuth')
+  assert.equal(getAccessToken.mock.callCount(), 0)
   assert.equal(response.headers.get('cache-control'), 'private, no-store')
 })
 

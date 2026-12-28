@@ -3,7 +3,7 @@ import { before, beforeEach, mock, test } from 'node:test'
 
 let signedIn = true
 const identity = { id: 'owner', tokenWorkspaceId: '20000000-0000-4000-8000-000000000001' }
-mock.module(new URL('../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async () => signedIn ? { user: identity } : null } } } })
+mock.module(new URL('../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async () => signedIn ? { user: identity } : null } })
 let GET: typeof import('./route')['GET']
 before(async () => { ({ GET } = await import('./route')) })
 beforeEach(() => { signedIn = true })

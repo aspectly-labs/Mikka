@@ -60,10 +60,6 @@ export function apiWorkspaceAllowed(session: ApiSession, workspaceId: string) {
   return !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId
 }
 
-/** Keep the familiar route adapter surface; OAuth and handoff code imports
- * lib/auth directly and continues to require a real browser session. */
-export const auth = { api: { getSession: getApiSession } }
-
 export async function humanWorkspacePrincipal(request: Request, workspaceId: string) {
   const headers = humanSessionHeaders(request)
   if (!headers) return null
