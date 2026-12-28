@@ -47,11 +47,11 @@ test('Daybreak needs its own grant and combines with independently offered speed
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, fast: true }), true)
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, daybreak: true }), true)
   assert.equal(supportedModes(withDaybreak, { ...NO_MODES, fast: true, daybreak: true }), true)
-  const declared = resolveModelCapabilities({ daybreak: 'blue', pro: true })
+  const declared = resolveModelCapabilities({ speedModes: ['fast'], daybreak: 'blue', pro: true })
   assert.equal(supportedModes(declared, { ...NO_MODES, pro: true, daybreak: true }), true)
   assert.equal(modesFor(withDaybreak, { pro: true }).pro, false)
   for (const request of [{ ultrafast: true }, { pro: true, fast: true }, { pro: true, fast: true, daybreak: true }]) {
-    assert.equal(supportedModes(withDaybreak, { ...NO_MODES, ...request }), false)
+    assert.equal(supportedModes(declared, { ...NO_MODES, ...request }), false)
   }
   assert.deepEqual(modesFor(withDaybreak, { ...NO_MODES, fast: true, daybreak: true }), { fast: true, ultrafast: false, pro: false, daybreak: true })
 

@@ -1,6 +1,7 @@
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { SubscriptionRefusal, subscriptionRouteSchema } from '@mikka/protocol/subscription'
+import { subscriptionModelId } from './hosted-model-selection'
 import type { SubscriptionService } from './subscription-service'
 import { WorkerRefusal } from './subscription-worker-client'
 import { noteLogUser } from './request-log'
@@ -21,7 +22,7 @@ export const subscriptionActionBodySchema = z.discriminatedUnion('action', [
   z.object({ action: z.enum(['status', 'disconnect', 'recover']), connectionId: id, revision: z.number().int().positive().optional() }).strict(),
   z.object({ action: z.literal('remove'), connectionId: id, revision: z.number().int().positive() }).strict(),
   z.object({ action: z.literal('pause'), connectionId: id, paused: z.boolean() }).strict(),
-  z.object({ action: z.literal('bind'), connectionId: id, revision: z.number().int().positive(), consumerId: z.string().min(1).max(128), route: subscriptionRouteSchema.exclude(['openai_siwc']), modelId: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/) }).strict()
+  z.object({ action: z.literal('bind'), connectionId: id, revision: z.number().int().positive(), consumerId: z.string().min(1).max(128), route: subscriptionRouteSchema.exclude(['openai_siwc']), modelId: subscriptionModelId }).strict()
 ])
 const headers = { 'Cache-Control': 'private, no-store', 'Referrer-Policy': 'no-referrer' }
 export { headers as subscriptionHeaders }
