@@ -401,6 +401,15 @@ node scripts/self-hosted-smoke.mjs
 
 The build uses the pinned pnpm lockfile, Vite frontend, Nitro Node server, and Node 24. It does not run migrations at image build time and does not require production credentials. `.dockerignore` excludes local environment files and private hosted UI. The runtime image contains the traced server dependencies and public assets, runs as an unprivileged user, and starts from its standalone output directory.
 
+**Upgrading from a release with Bot chat Edit or Regenerate.** Pause new edits and let pending requests finish on the old release. Before replacing it, check for interrupted edits in the application database.
+
+```sql
+SELECT count(*) FROM bot_chat_revisions
+WHERE "clearedAt" IS NOT NULL AND "importedAt" IS NULL;
+```
+
+If the count is positive, keep the old release running. Its next accepted Web message from the owner in each affected chat restores the remaining history to the Bot. Let the owners finish those conversations and recheck before upgrading. Proceed at zero. The new release cannot resume these imports. Leave the revision rows intact.
+
 Choose a published image and its matching Compose file. Pin the image digest or published release tag in `.env`. Back up the two volumes before you run `docker compose pull` and `docker compose up -d --wait`. For existing stable releases, see the [host-side upgrade guide](self-hosted-updates.md).
 
 `/mikka/api/version` reports the compiled revision. `docker compose ps` reports health. Startup logs include migration names and bounded error codes, never generated installation keys.
