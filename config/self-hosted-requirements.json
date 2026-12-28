@@ -4404,7 +4404,7 @@
   "lib/factory/questions/store.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Resume a Factory question with the original task's check or monitor assignment in PostgreSQL.",
+    "behavior": "Resume a Factory question with the original task's check assignment in PostgreSQL.",
     "test": "lib/factory/questions/postgres.test.ts",
     "suite": "test:factory"
   },

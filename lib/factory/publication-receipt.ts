@@ -1,8 +1,5 @@
 import { z } from "zod";
-import type { PoolClient } from "pg";
 import { candidateSchema, FactoryError } from "./approval-contract";
-
-import { publicationAction } from "./approval-contract";
 
 const provider = z
   .object({
@@ -17,7 +14,7 @@ const provider = z
   })
   .strict();
 
-export const skillActivationProof = z
+const skillActivationProof = z
   .object({
     version: z.literal(1),
     publicationId: z.uuid(),
@@ -142,48 +139,3 @@ export function assertPublicationTarget(
       throw new FactoryError("factoryPublicationReceiptMismatch");
   }
 }
-
-/** Read an already verified publication inside the caller's authorized transaction.
- * Authorization proofs are verified at write time; historical reads check only
- * succeeded, not cancelled, current candidate and not revoked. */
-export async function readFactoryPublicationReceiptV2(
-  tx: PoolClient,
-  userId: string,
-  taskId: string,
-  candidateId: string,
-) {
-  const {
-    rows: [p],
-  } = await tx.query(
-    `
-    SELECT p.*,a.candidate,t."issueId"
-    FROM factory_publications p
-    JOIN factory_approvals a ON a.id=p."approvalId" AND a."taskId"=p."taskId" AND a."userId"=$1 AND a."revokedAt" IS NULL
-    JOIN factory_tasks t ON t.id=p."taskId" AND t."userId"=$1
-      AND t.status NOT IN ('cancelled','revoked') AND t."candidateId"=p."candidateId"
-    WHERE p."taskId"=$2 AND p."candidateId"=$3 AND p.status='succeeded'
-    ORDER BY p."finishedAt" DESC LIMIT 1`,
-    [userId, taskId, candidateId],
-  );
-  if (!p?.receipt) throw new FactoryError("factoryPublicationReceiptRequired");
-  const receipt = p.receipt as PublicationAdapterReceipt;
-  return {
-    version: 2 as const,
-    publicationId: p.id as string,
-    approvalId: p.approvalId as string,
-    taskId,
-    issueId: p.issueId as string,
-    candidateId,
-    candidate: p.candidate as z.infer<typeof candidateSchema>,
-    action: p.action as z.infer<typeof publicationAction>,
-    target: p.target as string,
-    targetEnvironment: p.request.targetEnvironment as string,
-    publishedAt: (p.finishedAt as Date).toISOString(),
-    reference: receipt.reference,
-    verifiedTarget: receipt.verifiedTarget,
-  };
-}
-
-export type FactoryPublicationReceiptV2 = Awaited<
-  ReturnType<typeof readFactoryPublicationReceiptV2>
->;
