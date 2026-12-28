@@ -82,7 +82,7 @@ async function fixture(options: { cloneFailure?: boolean; pausedMethod?: string;
     await handoffRelease.promise
     return { ...mailbox, async close() { await close(); await mailbox.close() } }
   })
-  const deps: SupervisorDeps = { journal, worktrees, log: createLogger({ level: 'silent' }),
+  const deps: SupervisorDeps = { adapterStateDir: join(root, 'adapters'), journal, worktrees, log: createLogger({ level: 'silent' }),
     adapters: new Map([['mock', { harness: 'mock', capabilities: { supportsInterject: false, supportsResume: false }, envAllow: [],
       start, async resume() { throw Error('Unexpected resume') } }]]),
     outbox: { push(_id: string, record: OutboxItem) { records.push(record) }, async compact() {}, lastChunkSeq() { return 0 } } as unknown as SupervisorDeps['outbox'],
@@ -573,7 +573,7 @@ it('observes an early mailbox rejection and never starts the CLI after clone com
   expect(f.start).not.toHaveBeenCalled()
 })
 
-it('keeps disabled mailbox preparation on its existing path without network requests', async () => {
+it('runs without preparing a mailbox or contacting its service when disabled', async () => {
   const f = await fixture()
   delete f.assignment.mcp!.mailbox
   f.supervisor.start(f.assignment)
@@ -585,7 +585,7 @@ it('keeps disabled mailbox preparation on its existing path without network requ
   expect(opened.mailbox).toBeUndefined()
   expect(opened.prompt).toBe(f.assignment.prompt)
   await f.supervisor.idle()
-  expect(f.prepareRunMailbox).toHaveBeenCalledOnce()
+  expect(f.prepareRunMailbox).not.toHaveBeenCalled()
   expect(f.methods).toEqual([])
   expect(f.close).not.toHaveBeenCalled()
 })

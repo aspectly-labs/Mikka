@@ -640,10 +640,11 @@ describe("mikka daemon login (device authorization)", () => {
 })
 
 
+const initialRepository = { repoId: 'repo-1', path: 'v2/github.com/fixture/repository', name: 'repository',
+  remoteUrl: 'https://github.com/fixture/repository.git', setup: { approved: true, copyFiles: ['.env.local'], command: 'npm ci' }, networkAllow: ['registry.npmjs.org'] }
+
 it('requests and decodes the initial repository only on the explicitly selected claim', async () => {
   const calls: { path: string; initial: string | null }[] = []
-  const initialRepository = { repoId: 'repo-1', path: 'v2/github.com/fixture/repository', name: 'repository',
-    remoteUrl: 'https://github.com/fixture/repository.git', setup: { approved: true, copyFiles: ['.env.local'], command: 'npm ci' }, networkAllow: ['registry.npmjs.org'] }
   const link = new HttpServerLink('https://fixture.invalid', (async (url, init) => {
     const path = new URL(String(url)).pathname
     calls.push({ path, initial: new Headers(init?.headers).get('x-mikka-initial-repository') })
@@ -656,8 +657,8 @@ it('requests and decodes the initial repository only on the explicitly selected 
   expect(calls.map(call => call.initial)).toEqual(['1', null, null])
 })
 
-it.each([undefined, { repoId: 'repo-1', setup: { approved: 'wrong' } }])('drops unknown or malformed initial settings while retaining the assignment', async initialRepository => {
-  const link = new HttpServerLink('https://fixture.invalid', (async () => json({ ...assignment('run-1'), repo: initialRepository })) as typeof fetch)
+it.each([undefined, { ...initialRepository, setup: { ...initialRepository.setup, approved: 'wrong' } }])('drops unknown or malformed initial settings while retaining the assignment', async repo => {
+  const link = new HttpServerLink('https://fixture.invalid', (async () => json({ ...assignment('run-1'), remoteUrl: initialRepository.remoteUrl, repo })) as typeof fetch)
   const result = await link.claimRun('dev-1', 'run-1', undefined, { initialRepository: true })
   expect(result.runId).toBe('run-1')
   expect(result.repo).toBeUndefined()
