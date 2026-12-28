@@ -10,8 +10,9 @@
  * - every move is versioned with its initiating actor (`issue_versions`), so the next check can tell
  *   a person's change from an automatic one.
  */
-import { sql, type SQL } from 'drizzle-orm'
+import { sql } from 'drizzle-orm'
 import type { ActivityActor } from './activity-actor'
+import { notAnswerAttemptSql, type TaskRunScope } from './tenant-data/factory-progress'
 
 export type AdvanceTarget = 'doing' | 'review' | 'done'
 const STATUS_ADVANCE_ORDER = ['backlog', 'todo', 'doing', 'review', 'done'] as const
@@ -51,12 +52,10 @@ export async function advanceIssueStatus(database: Query, input: { issueId: stri
   return rows.length > 0
 }
 
-/** The same guard for a caller that already holds the task's row in a Drizzle transaction and writes it itself. */
-export function personChangedStatusSince(issueId: string, since: Date): SQL<boolean> {
-  return sql<boolean>`EXISTS (
-    SELECT 1 FROM issue_versions v WHERE v."issueId"=${issueId} AND v.revision>1 AND v.actor_type='user' AND v."createdAt">${since.toISOString()}::timestamptz
-      AND v.status IS DISTINCT FROM (SELECT p.status FROM issue_versions p WHERE p."issueId"=v."issueId" AND p.revision<v.revision ORDER BY p.revision DESC LIMIT 1))`
+/** Completion already holds the issue and run rows and writes the result itself. */
+export function reviewableRun(run: TaskRunScope & { createdAt: Date }) {
+  return sql`SELECT 1 FROM (VALUES (${run.id}::uuid, ${run.userId}::text, ${run.workspaceId}::uuid,
+    ${run.issueId}::uuid, ${run.createdAt.toISOString()}::timestamptz)) r(id,"userId","workspaceId","issueId","createdAt")
+    WHERE ${notAnswerAttemptSql}
+    AND NOT ${sql.raw(PERSON_CHANGED('r."issueId"', 'r."createdAt"'))}`
 }
-
-/** 进行中 when the task's Agent starts: $1 run id. The run's creation is when the work was asked for. */
-export const ADVANCE_ON_RUN_START = `SELECT r."issueId", r."createdAt" FROM agent_runs r WHERE r.id=$1 AND r."issueId" IS NOT NULL AND r."startedAt" IS NOT NULL`
