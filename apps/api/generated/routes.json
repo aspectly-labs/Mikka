@@ -775,7 +775,7 @@
         "GET"
       ],
       "maxDuration": 60,
-      "sourceHash": "26357ad8ad725462e9abce8ac7265a63e836838b40bc37b08d2f33e76c64a490"
+      "sourceHash": "3d4579ecbfff48e22b202b049085757acd6997f42ab3d5cb5aadbf6e5ea65cc4"
     },
     {
       "path": "/mikka/api/cron/user-facts",
