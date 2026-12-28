@@ -13,8 +13,10 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { recordPushGrant } from './support/github-app-stub'
+import { enterprisePrincipal } from '../lib/enterprise/principal'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
 import { seedRunProjectResources } from './helpers/run-project-resources'
+import { gatewayCatalog } from './support/gateway-catalog'
 import { templateModelsFixture } from './support/template-models'
 import { threadPromptView } from '../lib/thread-prompt'
 
@@ -46,7 +48,6 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
   appPool.options.max = 1
   workspacePool.options.max = 1
   const { actAs } = await import('../lib/acting-user')
-  const { enterprisePrincipal } = await import('../lib/enterprise/principal')
   const { tokenWorkspace } = await import('../lib/tokens/principal')
   const { withTaskWorkspace } = await import('../lib/task-workspace')
   const keys = await import('../lib/model-api-keys')
@@ -528,6 +529,87 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
       VALUES($1,$2,$3,now()+interval '30 minutes',now(),now())`, [sessionId,p.id,`quota-fixture-${randomUUID()}`])
     return { id:p.id,[tokenWorkspace]:p.workspaceId,[enterprisePrincipal]:{kind:'session' as const,sessionId} }
   }
+  const credits = 'anthropic/credits-fixture'
+  await t.test('credits recovery replaces legacy routing through the desktop action, device claim and gateway grant', async t => {
+    const p = await person('quota-credits'), { connection } = await subscribe(p)
+    const runId = await running(p, 'claude_code')
+    await quotaEnd(p, runId, resetsAt)
+    await addKey(p.id, 'anthropic', [credits])
+    const { builtinAgentProfileSelection } = await import('../lib/factory/agent-profile-definition')
+    const { agentDefinition } = await row(runId)
+    const entry = { id: randomUUID(), harness: 'claude_code', model: 'subscription-model', source: { kind: 'subscription', connectionId: connection } } as const
+    agentDefinition.agentProfile = builtinAgentProfileSelection({ ownerId: p.id, workspaceId: p.workspaceId }, entry)
+    agentDefinition.modelDispatch = { mode: 'preference', entry, effort: 'high', serviceTier: 'fast', pro: true, cyberAccessProgram: 'daybreak_blue',
+      routing: { version: 2, model: entry.model, harness: entry.harness, tier: 'light', required: 'light', reason: 'difficulty_fit', effort: 'low' } }
+    agentDefinition.definitionDigest = workerDefinitionDigest(agentDefinition)
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [runId, JSON.stringify(agentDefinition)])
+    const offers = [credits]
+    gatewayCatalog(t, offers)
+    const reader = await readerFor(p)
+    const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
+    const { withDesktopReadSession } = await import('../lib/desktop-rpc/session')
+    const { resumeQuotaPausedRunOnCredits } = await import('../app/actions/agents')
+    const request = new Request('https://mikka.test/api/desktop/rpc', { headers: { 'x-mikka-workspace-id': p.workspaceId } })
+    const { rows: [user] } = await pool.query('SELECT id,name,email FROM "user" WHERE id=$1', [p.id])
+    const result = await runRequestScope(createRequestScope(request), () => withDesktopReadSession(
+      { user, session: { id: reader[enterprisePrincipal].sessionId } },
+      { fresh: true, refresh: assert.fail }, () => resumeQuotaPausedRunOnCredits(runId, credits)))
+    const frozen = (await row(result.runId)).agentDefinition
+    assert.deepEqual(frozen.modelDispatch, { mode: 'picked', entry: { id: `credits:claude_code:${credits}`, harness: 'claude_code', model: credits, source: { kind: 'credits' } } })
+    assert.deepEqual(frozen.agentProfile, { ...agentDefinition.agentProfile, targetEntry: frozen.modelDispatch.entry })
+    assert.deepEqual([frozen.modelSource, frozen.cliModelSelection, frozen.credits, frozen.subscription, frozen.apiKey], ['credits', 'explicit', { model: credits }, undefined, undefined])
+    assert.equal(frozen.definitionDigest, workerDefinitionDigest(frozen))
+    offers.length = 0
+    assert.deepEqual(await quota.resumeQuotaPausedRunOnCredits(p.id, runId, credits), result)
+    assert.equal((await continuations(runId)).length, 1)
+    const response = await claim(p, result.runId)
+    assert.equal(response.status, 200)
+    const assignment = await response.json()
+    assert.deepEqual([assignment.model, assignment.continuesRunId, assignment.requireWorktreeContinuation], [credits, runId, true])
+    assert.deepEqual([assignment.resumeSessionId, assignment.effort, assignment.serviceTier], [undefined, undefined, undefined])
+    const { verifyGatewayToken } = await import('../lib/model-gateway/token')
+    const grant = await verifyGatewayToken(pool, assignment.modelCredential.key)
+    assert.deepEqual(grant, { runId: result.runId, ownerId: p.id, workspaceId: p.workspaceId, harness: 'claude_code', model: credits, source: { kind: 'credits' } })
+  })
+
+  await t.test('withdrawn or disabled credits leave the pause untouched and bulk recovery isolates incompatible Profile effort', async t => {
+    const p = await person('quota-credits-bulk')
+    const { connection } = await subscribe(p)
+    const blocked = await running(p, 'claude_code'), runId = await running(p, 'codex')
+    await quotaEnd(p, blocked, resetsAt)
+    await quotaEnd(p, runId, resetsAt)
+    const { agentDefinition } = await row(blocked)
+    const { parseAgentProfile, agentProfileDigest, AgentProfileStore } = await import('../lib/factory/agent-profile')
+    const scope = { ownerId: p.id, workspaceId: p.workspaceId }
+    const definition = parseAgentProfile({ name: 'Historical role', effort: 'high' }), digest = agentProfileDigest(definition, [])
+    const profile = await new AgentProfileStore(pool).create(scope, definition)
+    t.after(async () => { await pool.query('DELETE FROM factory_agent_profiles WHERE id=$1', [profile.id]) })
+    await pool.query('UPDATE factory_agent_profiles SET definition=$2,digest=$3 WHERE id=$1', [profile.id, definition, digest])
+    agentDefinition.agentProfile = { definition, digest, effort: definition.effort, profileId: profile.id, source: 'explicit', reason: 'explicit',
+      version: profile.version, scope, skills: [], name: definition.name, instructions: '',
+      targetEntry: { id: randomUUID(), harness: 'claude_code', model: 'subscription-model', source: { kind: 'subscription', connectionId: connection } } }
+    agentDefinition.definitionDigest = workerDefinitionDigest(agentDefinition)
+    await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [blocked, JSON.stringify(agentDefinition)])
+    const before = await quotaState(p.id), offers = ['anthropic/other-offer']
+    gatewayCatalog(t, offers)
+    const resume = () => quota.resumeQuotaPausedRunOnCredits(p.id, runId, credits)
+    await failsWith(resume(), 'executionModelUnknown')
+    offers.push(credits)
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [p.id])
+    await failsWith(resume(), 'executionModelUnknown')
+    assert.deepEqual(await quotaState(p.id), before)
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=true WHERE id=$1', [p.id])
+    await failsWith(quota.resumeQuotaPausedRunOnCredits(p.id, blocked, credits), 'executionModelUnknown')
+    const { resumeAllQuotaPausedOnCredits } = await import('../app/actions/agents')
+    const reader = await readerFor(p)
+    assert.deepEqual(await actAs({ ...reader, [tokenWorkspace]: randomUUID() }, () => resumeAllQuotaPausedOnCredits(credits)), [])
+    const results = await actAs(reader, () => resumeAllQuotaPausedOnCredits(credits))
+    const [child] = await continuations(runId)
+    assert.deepEqual(results, [{ runId: blocked, continued: null }, { runId, continued: child.id }])
+    assert.deepEqual(await continuations(blocked), [])
+    assert.equal((await row(blocked)).status, 'paused')
+  })
+
   async function bounded<T>(work: Promise<T>, label: string, milliseconds = 5000): Promise<T> {
     let timer: ReturnType<typeof setTimeout> | undefined
     try { return await Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new Error(label)),milliseconds)})]) }
@@ -701,6 +783,30 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
       assert.equal((await continuations(original.id)).length,1)
       assert.equal(networkCalls,0,'this covers real PG admission, not a provider VM or model run')
     } finally { network.mock.restore() }
+  })
+
+  await t.test('the cloud quota lock checks current eligibility, pins credits over a duplicate key and replays the same child', async t => {
+    const p = await person('quota-cloud-credits')
+    const original = await pausedCloud(p), reader = await readerFor(p)
+    await addKey(p.id, 'anthropic', [credits])
+    gatewayCatalog(t, [credits])
+    const { creditsModel } = await import('../lib/credits-models')
+    const choice = { credits: await creditsModel(credits) }
+    const queue = () => actAs(reader, () => quota.queueCloudQuotaContinuation(original, { workspaceId: p.workspaceId, botId: p.botId }, choice))
+    const before = await quotaState(p.id)
+    await failsWith(behindWorkspaceWriter(p, queue, async () => {
+      await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [p.id])
+    }), 'executionModelUnknown')
+    assert.deepEqual(await quotaState(p.id), before)
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=true WHERE id=$1', [p.id])
+    const child = await row(await queue()), frozen = child.agentDefinition
+    assert.deepEqual([frozen.modelSource, frozen.credits, frozen.modelDispatch.entry.source, frozen.apiKey, frozen.subscription],
+      ['credits', { model: credits }, { kind: 'credits' }, undefined, undefined])
+    assert.equal(frozen.definitionDigest, workerDefinitionDigest(frozen))
+    assert.equal(frozen.executionIdentity.billingAccount.model.kind, 'native_login')
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [p.id])
+    assert.equal(await queue(), child.id)
+    assert.equal((await continuations(original.id)).length, 1)
   })
 
   await t.test('cloud quota rereads changed binding after WS wait and denied automatic fallback writes no event', {timeout:20000}, async () => {

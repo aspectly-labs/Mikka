@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 280,
+  "unfrozenCount": 282,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -101,7 +101,9 @@
     "agents.pollIssueThreads",
     "agents.removeDevice",
     "agents.renameDevice",
+    "agents.resumeAllQuotaPausedOnCredits",
     "agents.resumeQuotaPausedRunOnApiKey",
+    "agents.resumeQuotaPausedRunOnCredits",
     "agents.resumeThreadGoal",
     "agents.retryAllQuotaPausedRuns",
     "agents.retryQuotaPausedRun",

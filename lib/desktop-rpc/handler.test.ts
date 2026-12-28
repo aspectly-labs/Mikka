@@ -403,10 +403,18 @@ test('bundled desktop accepts merged threads and group mentions', () => {
   assert.equal(validate.safeParse([[{ id: 'mentioned:two', kind: 'mentioned', issueId: peer }]]).success, false)
 })
 
-test('retired model RPCs are removed while model menu, route and option RPCs stay registered', () => {
+test('bundled desktop can continue one or all paused runs on a credits model', () => {
+  for (const [action, prefix] of [['agents.resumeQuotaPausedRunOnCredits', [owner]], ['agents.resumeAllQuotaPausedOnCredits', []]] as const) {
+    const { args } = desktopActions[action]
+    assert.ok(args.safeParse([...prefix, 'vendor/model']).success)
+    assert.equal(args.safeParse([...prefix, 'a'.repeat(129)]).success, false)
+    assert.equal(args.safeParse([...prefix, 'vendor/model', peer]).success, false)
+  }
+  assert.equal(desktopActionSchemas['agents.resumeQuotaPausedRunOnCredits'].safeParse(['invalid', 'vendor/model']).success, false)
+})
+
+test('retired model favorite RPCs are removed while model menu, route and option RPCs stay registered', () => {
   const retired = [
-    'agents.resumeQuotaPausedRunOnCredits',
-    'agents.resumeAllQuotaPausedOnCredits',
     'execution-settings.addModelFavorite',
     'execution-settings.updateModelFavorite',
     'execution-settings.removeModelFavorite',
