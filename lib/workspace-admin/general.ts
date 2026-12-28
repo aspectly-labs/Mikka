@@ -10,7 +10,7 @@ import { workspaceInvitations, workspaceMembers, workspaceSlugRedirects, workspa
 import { workspaceDb } from '@/lib/workspace-db'
 import { requireWorkspace, WorkspaceError, type WorkspaceTransaction } from '@/lib/workspace-access'
 import { enqueueWorkspaceAudit, type AuditRequestContext } from '@/lib/audit/delivery'
-import { deleteWorkspaceRows } from '@/lib/workspace-rows'
+import { deleteWorkspaceRows, workspacePublicationErasure } from '@/lib/workspace-rows'
 import { teardownWorkspaceMachines } from '@/lib/cloud-computer/workspace-teardown'
 import { parseWorkspaceIcon } from './icon'
 import { syncWorkspaceTaskPrefix } from '@/lib/task-identifier-server'
@@ -206,6 +206,7 @@ async function deleteAppData(tx: MainTransaction, workspaceId: string, teamIds: 
   const botIds = botRows.map(row => row.id)
   const runOwners = botIds.length || issueIds.length ? await tx.selectDistinct({ userId: agentRuns.userId }).from(agentRuns)
     .where(sql`${botIds.length ? inArray(agentRuns.botId, botIds) : sql`false`} OR ${issueIds.length ? inArray(agentRuns.issueId, issueIds) : sql`false`}`) : []
+  await tx.execute(workspacePublicationErasure(workspaceId))
   // Deleting a task can cascade its Factory task while a Decision still references it.
   await tx.execute(sql`delete from project_decisions where "workspaceId" = ${workspaceId}`)
   // A task deletion can cascade its run before the Artifact's SET NULL action.
