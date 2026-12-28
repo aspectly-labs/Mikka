@@ -71,8 +71,9 @@ is historical coordination material.
 
 `report-benchmark.ts` owns the frozen reporting corpus, evaluator and verification
 command described in [the benchmark reference](self-improvement-benchmark.md).
-`evaluations.ts` freezes instances and assignments. `comparison-collector.ts`
-resolves authenticated run, artifact, mount and output evidence for both arms.
+`evaluations.ts` freezes assignments and reads the authenticated runs, mounts
+and artifact versions for both arms. `comparison-collector.ts` reads external
+documents after the transaction releases its database connection.
 Model text cannot supply trusted provenance or change the evaluator.
 
 `registered-evaluation.ts` gates paid semantic judgment through the
@@ -83,8 +84,8 @@ Model text cannot supply trusted provenance or change the evaluator.
 
 `activation.ts` plugs `activate_skill` into the existing Factory publication
 adapters. It requires the exact candidate, immutable artifact, passing evaluation,
-current scope and candidate-bound human approval. Factory monitoring reads the
-activation and subsequent adoption evidence. Withdrawal invalidates eligibility
+current scope and candidate-bound human approval. The publication receipt records
+activation. Later runs record mount evidence in `skill-mounts.ts`. Withdrawal invalidates eligibility
 for the withdrawn version. A proposal, synthetic comparison or model report
 cannot authorize activation.
 

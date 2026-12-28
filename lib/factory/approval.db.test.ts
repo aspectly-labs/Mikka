@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import test from "node:test";
 import { factory194Fixture } from "../../tests/helpers/factory194";
 import { factory194Target } from "../../tests/helpers/factory194-target";
@@ -14,8 +14,6 @@ import {
   createVercelPublicationAdapter,
   MIKKA_VERCEL,
 } from "../../tests/helpers/factory-vercel-publication";
-import { monitorPublicationSupported } from "./monitor-probe";
-import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const ci = process.env.CI === "true" && process.env.GITHUB_ACTIONS === "true";
@@ -57,6 +55,29 @@ test(
         assert.equal((await pool.query('SELECT status FROM factory_tasks WHERE id=$1',[x.task.id])).rows[0].status,'blocked');
         assert.equal((await pool.query('SELECT id FROM factory_approvals WHERE "taskId"=$1',[x.task.id])).rowCount,0);
       });
+      await t.test("artifact selection preserves ordered duplicates, redaction and the first invalid reference", async () => {
+        const { task } = await f.prepare(), service = f.service();
+        const report = (await service.evidence(actor, task.id)).evidence.at(-1)!;
+        const id = randomUUID(), chunk = JSON.stringify({ token: "synthetic-private" });
+        await pool.query('INSERT INTO run_chunks(id,"runId",chunk,"createdAt") VALUES ($1,$2,$3,$4)', [id, report.runId, chunk, report.recordedAt]);
+        const log = { ...report, kind: "log", artifact: `run-chunk:${id}` };
+        const save = (refs: unknown[]) => pool.query(`UPDATE factory_attempts SET evidence=$2 WHERE "taskId"=$1 AND stage='verify'`, [task.id, JSON.stringify(refs)]);
+        await save([log, report, { ...log, recordedAt: "2100-01-01T00:00:00.000Z" }]);
+        const page = await service.evidence(actor, task.id);
+        assert.deepEqual(Object.keys(page).sort(), ["binding", "evidence", "evidenceDigest", "manifest"]);
+        assert.doesNotMatch(JSON.stringify(page), /synthetic-private/);
+        assert.deepEqual(page.manifest.artifacts.slice(-3).map(a => a.artifact), [log.artifact, report.artifact, log.artifact]);
+        const read = () => service.artifact(actor, task.id, log.artifact);
+        assert.deepEqual(await read(), {
+          ...log, capture: undefined, raw: { token: "[REDACTED]" }, sourceSha256: createHash("sha256").update(chunk).digest("hex"),
+          sourceTime: report.recordedAt, startedAt: report.recordedAt, finishedAt: report.recordedAt,
+        });
+        const malformed = { ...log, artifact: `run-chunk:${"-".repeat(36)}` };
+        await save([log, null, malformed]);
+        await rejects(read, "factoryEvidenceMismatch");
+        await save([log, malformed, null]);
+        await rejects(read, "factoryArtifactMissing");
+      });
       await t.test("run captures are display-only evidence behind the existing owner, issue and source fences", async () => {
         const x = await f.prepare(actor, { capture: true }), service = f.service([f.adapter]);
         const captureId = x.captureId!;
@@ -70,6 +91,7 @@ test(
         assert.equal(entry.title, "Home");
         assert.equal(entry.size, 3);
         assert.equal(entry.durationMs, null);
+        await rejects(() => service.artifact(actor, x.task.id, entry.artifact), "factoryArtifactMissing");
         assert.deepEqual(await service.capture(actor, x.task.id, captureId), { ownerId: actor.userId, captureId });
         const rejectsCapture = (id = captureId) => rejects(() => service.capture(actor, x.task.id, id), "factoryArtifactMissing");
         await rejectsCapture(randomUUID());
@@ -335,48 +357,14 @@ test(
           assert.equal(provider.posts(), before + 1);
           const result = await s.publish(actor, p);
           assert.ok(result);
-          const tx = await pool.connect();
-          try {
-            const receipt = await readFactoryPublicationReceiptV2(
-              tx,
-              actor.userId,
-              x.task.id,
-              x.task.candidateId!,
-            );
-            assert.equal(receipt.version, 2);
-            assert.equal(receipt.action, p.action);
-            assert.equal(receipt.candidate.sha, x.candidate.sha);
-            assert.equal(receipt.targetEnvironment, "preview");
-            assert.equal(
-              receipt.verifiedTarget.provider?.publicationId,
-              result.publicationId,
-            );
-            assert.ok(monitorPublicationSupported(receipt));
-            await rejects(
-              () =>
-                readFactoryPublicationReceiptV2(
-                  tx,
-                  "foreign",
-                  x.task.id,
-                  x.task.candidateId!,
-                ),
-              "factoryPublicationReceiptRequired",
-            );
-            await pool.query(
-              "UPDATE factory_publications SET action='deploy_production' WHERE id=$1",
-              [result.publicationId],
-            );
-            const historical = await readFactoryPublicationReceiptV2(
-              tx,
-              actor.userId,
-              x.task.id,
-              x.task.candidateId!,
-            );
-            assert.equal(historical.publicationId, result.publicationId);
-            assert.equal(monitorPublicationSupported(historical), false, "preview cannot establish production");
-          } finally {
-            tx.release();
-          }
+          const ledger = await s.ledger(actor, x.task.id);
+          const publication = ledger.publications[0];
+          assert.equal(publication.action, p.action);
+          assert.equal(ledger.approvals[0].candidate.sha, x.candidate.sha);
+          assert.equal(publication.targetEnvironment, "preview");
+          assert.equal(publication.receipt.verifiedTarget.provider.publicationId, result.publicationId);
+          assert.deepEqual(publication.receipt, result.receipt);
+          await rejects(() => s.ledger({ ...actor, userId: "foreign" }, x.task.id), "factoryNotFound");
           await pool.query(
             "UPDATE factory_tasks SET revision=revision+1 WHERE id=$1",
             [x.task.id],
@@ -386,7 +374,7 @@ test(
         },
       );
       await t.test(
-        "V2 production envelope and missing/uncertain receipts for #195",
+        "production publication records the exact provider binding and observation",
         async () => {
           const x = await f.prepare(),
             adapter = createVercelPublicationAdapter(
@@ -412,121 +400,40 @@ test(
             targetEnvironment: "production",
           });
           assert.ok(result);
-          const tx = await pool.connect();
-          try {
-            const receipt = await readFactoryPublicationReceiptV2(
-              tx,
-              actor.userId,
-              x.task.id,
-              x.task.candidateId!,
-            );
-            assert.equal(receipt.action, "deploy_production");
-            assert.equal(receipt.targetEnvironment, "production");
-            assert.equal(receipt.verifiedTarget.kind, "production-deployment");
-            assert.equal(receipt.verifiedTarget.environment, "production");
-            assert.equal(
-              receipt.candidate.environment,
-              x.candidate.environment,
-            );
-            assert.equal(
-              receipt.verifiedTarget.operationId,
-              receipt.verifiedTarget.provider?.deploymentId,
-            );
-            assert.equal(
-              receipt.verifiedTarget.provider?.publicationId,
-              result.publicationId,
-            );
-            assert.equal(
-              receipt.verifiedTarget.provider?.teamId,
-              MIKKA_VERCEL.teamId,
-            );
-            assert.equal(
-              receipt.verifiedTarget.provider?.projectId,
-              MIKKA_VERCEL.projectId,
-            );
-            assert.match(
-              receipt.verifiedTarget.provider!.bindingHash,
-              /^[a-f0-9]{64}$/,
-            );
-            assert.ok(
-              Date.parse(receipt.publishedAt) >=
-                Date.parse(receipt.verifiedTarget.observedAt),
-            );
-            assert.ok(monitorPublicationSupported(receipt));
-            await pool.query(
-              "UPDATE factory_publications SET status='uncertain' WHERE id=$1",
-              [result.publicationId],
-            );
-            await rejects(
-              () =>
-                readFactoryPublicationReceiptV2(
-                  tx,
-                  actor.userId,
-                  x.task.id,
-                  x.task.candidateId!,
-                ),
-              "factoryPublicationReceiptRequired",
-            );
-            await pool.query(
-              "UPDATE factory_publications SET status='succeeded',receipt=receipt #- '{verifiedTarget,provider}' WHERE id=$1",
-              [result.publicationId],
-            );
-            const historical = await readFactoryPublicationReceiptV2(
-              tx,
-              actor.userId,
-              x.task.id,
-              x.task.candidateId!,
-            );
-            assert.equal(historical.verifiedTarget.provider, undefined);
-            assert.equal(monitorPublicationSupported(historical), false, "production requires its provider binding");
-          } finally {
-            tx.release();
-          }
+          const { verifiedTarget } = result.receipt;
+          const ledger = await s.ledger(actor, x.task.id);
+          const publication = ledger.publications[0];
+          assert.equal(publication.action, "deploy_production");
+          assert.equal(publication.targetEnvironment, "production");
+          assert.equal(ledger.approvals[0].candidate.environment, x.candidate.environment);
+          assert.deepEqual(publication.receipt, result.receipt);
+          assert.equal(verifiedTarget.kind, "production-deployment");
+          assert.equal(verifiedTarget.environment, "production");
+          assert.equal(verifiedTarget.operationId, verifiedTarget.provider?.deploymentId);
+          assert.equal(verifiedTarget.provider?.publicationId, result.publicationId);
+          assert.equal(verifiedTarget.provider?.teamId, MIKKA_VERCEL.teamId);
+          assert.equal(verifiedTarget.provider?.projectId, MIKKA_VERCEL.projectId);
+          assert.match(verifiedTarget.provider!.bindingHash, /^[a-f0-9]{64}$/);
+          assert.ok(publication.finishedAt.getTime() >= Date.parse(verifiedTarget.observedAt));
         },
       );
       await t.test(
-        "publication read checks succeeded, cancellation, current candidate and revocation",
+        "publication replay checks cancellation, current candidate and revocation",
         async () => {
           const x = await f.prepare(),
             service = f.service();
           const request = await x.publication();
           const result = await service.publish(actor, request);
           assert.ok(result);
-          const tx = await pool.connect();
-          const read = () =>
-            readFactoryPublicationReceiptV2(
-              tx,
-              actor.userId,
-              x.task.id,
-              x.task.candidateId!,
-            );
-          try {
-            assert.equal((await read()).publicationId, result.publicationId);
-            for (const status of ["cancelled", "revoked"]) {
-              await pool.query(
-                "UPDATE factory_tasks SET status=$2 WHERE id=$1",
-                [x.task.id, status],
-              );
-              await rejects(read, "factoryPublicationReceiptRequired");
-            }
-            await pool.query(
-              "UPDATE factory_tasks SET status='passed',\"candidateId\"=NULL WHERE id=$1",
-              [x.task.id],
-            );
-            await rejects(read, "factoryPublicationReceiptRequired");
-            await pool.query(
-              'UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1',
-              [x.task.id, x.task.candidateId],
-            );
-            await pool.query(
-              'UPDATE factory_approvals SET "revokedAt"=now() WHERE id=$1',
-              [request.approvalId],
-            );
-            await rejects(read, "factoryPublicationReceiptRequired");
-            await rejects(() => service.publish(actor, request), 'factoryApprovalInvalid');
-          } finally {
-            tx.release();
+          for (const status of ["cancelled", "revoked"]) {
+            await pool.query("UPDATE factory_tasks SET status=$2 WHERE id=$1", [x.task.id, status]);
+            await rejects(() => service.publish(actor, request), "factoryStopped");
           }
+          await pool.query(`UPDATE factory_tasks SET status='passed',"candidateId"=NULL WHERE id=$1`, [x.task.id]);
+          await rejects(() => service.publish(actor, request), "factoryStale");
+          await pool.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1', [x.task.id, x.task.candidateId]);
+          await pool.query('UPDATE factory_approvals SET "revokedAt"=now() WHERE id=$1', [request.approvalId]);
+          await rejects(() => service.publish(actor, request), "factoryApprovalInvalid");
         },
       );
       for (const window of ["queued", "lost-response", "sql-rollback"] as const)
@@ -729,44 +636,19 @@ test(
             r,
           );
           assert.equal(provider.posts(), before);
-          const tx = await pool.connect();
-          try {
-            assert.equal(
-              (
-                await readFactoryPublicationReceiptV2(
-                  tx,
-                  actor.userId,
-                  x.task.id,
-                  x.task.candidateId!,
-                )
-              ).publicationId,
-              r.publicationId,
-            );
-            await rejects(() => s.revoke(actor, {
-              binding: r.binding,
-              approvalId: p.approvalId,
-              eventId: randomUUID(),
-            }), 'factoryPublicationAlreadyClaimed');
-            await pool.query("UPDATE factory_tasks SET status='revoked' WHERE id=$1", [x.task.id]);
-            await rejects(() => s.publish(actor, p), "factoryStopped");
-            await rejects(
-              () =>
-                s.reconcile(actor, { ...p, publicationId: r.publicationId }),
-              "factoryStopped",
-            );
-            await rejects(
-              () =>
-                readFactoryPublicationReceiptV2(
-                  tx,
-                  actor.userId,
-                  x.task.id,
-                  x.task.candidateId!,
-                ),
-              "factoryPublicationReceiptRequired",
-            );
-          } finally {
-            tx.release();
-          }
+          assert.equal((await s.ledger(actor, x.task.id)).publications[0].id, r.publicationId);
+          await rejects(() => s.revoke(actor, {
+            binding: r.binding,
+            approvalId: p.approvalId,
+            eventId: randomUUID(),
+          }), 'factoryPublicationAlreadyClaimed');
+          await pool.query("UPDATE factory_tasks SET status='revoked' WHERE id=$1", [x.task.id]);
+          await rejects(() => s.publish(actor, p), "factoryStopped");
+          await rejects(
+            () =>
+              s.reconcile(actor, { ...p, publicationId: r.publicationId }),
+            "factoryStopped",
+          );
         },
       );
       await t.test(
@@ -923,22 +805,7 @@ test(
             "UPDATE factory_publications SET receipt=$2 WHERE id=$1",
             [result.publicationId, JSON.stringify(legacyReceipt)],
           );
-          const tx = await pool.connect();
-          try {
-            assert.equal(
-              (
-                await readFactoryPublicationReceiptV2(
-                  tx,
-                  actor.userId,
-                  x.task.id,
-                  x.task.candidateId!,
-                )
-              ).publicationId,
-              result.publicationId,
-            );
-          } finally {
-            tx.release();
-          }
+          assert.deepEqual((await s.ledger(actor, x.task.id)).publications[0].receipt, legacyReceipt);
           const before = provider.posts();
           const replay = await s.publish(actor, p);
           assert.ok(replay);

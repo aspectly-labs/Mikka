@@ -78,14 +78,8 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       openSystemSettings: () => ipcRenderer.invoke(IPC.notificationsOpenSettings),
     },
     ssh: {
-      onChange: listener => subscribe(IPC.sshChanged, listener),
-      hosts: () => ipcRenderer.invoke(IPC.sshHosts),
-      begin: (target: unknown) => ipcRenderer.invoke(IPC.sshBegin, target),
       cancel: (id: unknown) => ipcRenderer.invoke(IPC.sshCancel, id),
-      accept: (id: unknown) => ipcRenderer.invoke(IPC.sshAccept, id),
       state: () => ipcRenderer.invoke(IPC.sshState),
-      local: () => ipcRenderer.invoke(IPC.sshLocal),
-      restartLocal: () => ipcRenderer.invoke(IPC.sshRestartLocal),
       autoLocal: () => ipcRenderer.invoke(IPC.sshAutoLocal),
     },
     device: {
@@ -94,9 +88,6 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
     },
     quota: {
       get: () => ipcRenderer.invoke(IPC.quotaGet),
-    },
-    preview: {
-      html: (html: unknown) => ipcRenderer.invoke(IPC.previewHtml, html),
     },
     appSettings: {
       read: () => ipcRenderer.invoke(IPC.appSettingsRead),

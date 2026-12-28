@@ -109,11 +109,6 @@ export const pollingAllowlist = {
     "bounded test waits while an explicitly created factory task runs; not background product polling",
     1,
   ),
-  "scripts/acceptance/inbox-production.mjs": {
-    kind: "keepalive",
-    reason: "heartbeat keeps the explicit live-inbox acceptance WebSocket open; no business state reads",
-    hits: 1,
-  },
   "scripts/acceptance/project-decisions.mjs": harness(
     "bounded integration acceptance observes its owned test request and protects its test order from mutation",
     1,
@@ -149,14 +144,6 @@ export const pollingAllowlist = {
   ),
   "scripts/device-gateway/deploy.mjs": external(
     "bounded deploy-time release-status checks for an explicit gateway deployment, not an idle app reader",
-    1,
-  ),
-  "scripts/ops/group-factory-acceptance.mjs": harness(
-    "bounded acceptance checks for explicitly created factory tasks, reports and stop outcome",
-    5,
-  ),
-  "scripts/ops/group-production-acceptance.mjs": harness(
-    "bounded production acceptance waits for its explicitly created group conversation result",
     1,
   ),
   "scripts/ops/posthog-export-evidence.mjs": external(
@@ -287,12 +274,11 @@ export const pollingAllowlist = {
     "CHECKPOINT_EVERY_MS: a periodic write, not a read; saves an idle run's checkpoint to the server at most every 2 min",
     1,
   ),
-  // Third-party APIs.
-  "apps/desktop/src/main/ssh-install.ts": external(
-    "bounded SSH installation handshake (30 attempts) reads remote daemon status after an explicit user install; not idle application polling",
+  // Same machine only.
+  "apps/desktop/src/main/ssh-install.ts": local(
+    "checks the local daemon status for up to 30 attempts during setup or repair",
     1,
   ),
-  // Same machine only.
   "packages/daemon/src/lock.ts": local("waits for the daemon file lock", 1),
   "packages/daemon/src/repositories.ts": local(
     "waits for the repository cache file lock",

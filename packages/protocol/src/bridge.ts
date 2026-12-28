@@ -120,14 +120,11 @@ export const pickRepoResult = z.discriminatedUnion("status", [
 ])
 export type PickRepoResult = z.infer<typeof pickRepoResult>
 
-/** The `target` of an install on this computer (添加这台电脑) rather than over SSH. */
 export const LOCAL_TARGET = "this-computer"
-/** The `target` while 重新连接 restarts this computer's daemon. */
-export const LOCAL_RECONNECT = "this-computer-reconnect"
 
-export interface SshInstallState {
-  id: string; target: string; step: 'login' | 'check' | 'install' | 'service' | 'connect'
-  status: 'fingerprint' | 'running' | 'online' | 'failed'; deviceId?: string; fingerprint?: string; keyType?: string; reason?: string; retryable?: boolean
+export interface LocalInstallState {
+  id: string; target: typeof LOCAL_TARGET; step: 'check' | 'install' | 'service' | 'connect'
+  status: 'running' | 'online' | 'failed'; deviceId?: string; reason?: string; retryable?: boolean
   /** Stable failure details; the full redacted process output stays in a local private log. */
   error?: {
     code: 'installer_failed'
@@ -148,21 +145,10 @@ export interface MikkaBridge {
   /** Present only in the bundled desktop, never includes a token API. */
   bundled?: import('./bundled').BundledBridge
   ssh?: {
-    onChange(listener: (state: SshInstallState) => void): () => void
-    hosts(): Promise<{ alias: string; user: string; hostName: string; port: number }[]>
-    begin(target: string): Promise<SshInstallState | null>
-    cancel(id: string): Promise<SshInstallState | null>
-    accept(id: string): Promise<SshInstallState | null>
-    state(): Promise<SshInstallState | null>
-    /** 添加这台电脑: installs, starts and signs in the daemon on this computer. Absent on older desktops. */
-    local?(): Promise<SshInstallState | null>
-    /** 重新连接 for this computer: restarts its daemon and waits until it is online. */
-    restartLocal?(): Promise<SshInstallState | null>
-    /**
-     * After sign-in, main decides whether this computer belongs to the current
-     * account and handles installation or repair. Progress arrives through onChange.
-     */
-    autoLocal?(): Promise<SshInstallState | null>
+    cancel(id: string): Promise<LocalInstallState | null>
+    state(): Promise<LocalInstallState | null>
+    /** After sign-in, main checks ownership and installs or repairs this computer's daemon. */
+    autoLocal?(): Promise<LocalInstallState | null>
   }
 
   app: {
@@ -254,11 +240,6 @@ export interface MikkaBridge {
   /** Subscription numbers from the local daemon. Never a vendor credential. */
   quota: {
     get(): Promise<QuotaSnapshotReport>
-  }
-  /** Deliverable previews, isolated from the app (see `./preview`). */
-  preview: {
-    /** Hands an HTML page to main; returns the URL to load in the iframe. */
-    html(html: string): Promise<string>
   }
 }
 export type { BundledBridge, BundledSession, BundledSignIn, BundledLiveEvent, LivePrepareResult, BundledServer, BundledServerState, BundledServerProbe, BundledTelemetryState } from './bundled'

@@ -4,8 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres'
 import { runRuntime } from '@mikka/protocol/run'
 import { runPolicyDigestInput, type RunPolicy } from '@mikka/protocol/agent-policy'
 import { invokeDecision } from '../coordinator/decide'
-import { getArtifactObject } from '../artifacts/storage'
-import { createSkillComparisonCollector } from './comparison-collector'
+import { getArtifactObjectBytes } from '../artifacts/storage'
 import { createConfiguredSkillEvaluator } from './registered-evaluation'
 import { pool } from '@/lib/db'
 import { issueForUser } from '@/lib/issue-access'
@@ -27,17 +26,15 @@ const authorize: Parameters<typeof createSkillAssignments>[1] = async (userId, i
 const benchmarkPolicy:RunPolicy = {
   readOnly:true, networkAllow:[], permissions:{install_dependency:'deny',write_outside_repo:'deny',git_push:'deny',network:'allow'},
 }
-const loadSkillComparison=createSkillComparisonCollector(pool,
-  async(userId,issueId)=>Boolean(await issueForUser(userId,issueId,false,drizzle(pool))),getArtifactObject)
-const evaluateSkillEffect=createConfiguredSkillEvaluator({loadComparison:loadSkillComparison,invokeDecision})
-const skillEffectEvaluator: typeof evaluateSkillEffect = async (userId, proposal) => {
+const evaluateSkillEffect = createConfiguredSkillEvaluator(invokeDecision)
+const skillEffectEvaluator: typeof evaluateSkillEffect = async (userId, comparison) => {
   const tx = await pool.connect()
   let taskScope: Awaited<ReturnType<typeof lockCliTaskScope>>
-  try { taskScope = await lockCliTaskScope(tx, userId, proposal.issueId) }
+  try { taskScope = await lockCliTaskScope(tx, userId, comparison.issueId) }
   finally { tx.release() }
   const [{ hostedBillingScope }, { executionWorkspace }] = await Promise.all([import('../abuse/context'), import('../execution-settings')])
   const workspaceId = taskScope.workspaceId ?? await executionWorkspace(userId, null)
-  return hostedBillingScope.run({ workspaceId, ownerId: userId }, () => evaluateSkillEffect(userId, proposal))
+  return hostedBillingScope.run({ workspaceId, ownerId: userId }, () => evaluateSkillEffect(userId, comparison))
 }
 export const skillRegistry = createSkillRegistry(pool, authorize)
 export const teamSkillStore = new TeamSkillStore(pool)
@@ -53,7 +50,9 @@ export const skillEvaluations:ReturnType<typeof createSkillEvaluations> = create
     const { withFactoryBackgroundWorkspace } = await import('../factory/background-workspace')
     return withFactoryBackgroundWorkspace(pool, userId, { kind: 'issue', id: hint.issueId }, work)
   },
-  assess:skillEffectEvaluator,
+  assess: skillEffectEvaluator,
+  readObject: async (key, size) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
+    .decode(await getArtifactObjectBytes(key, size)),
   queue:(tx,userId,input,sourceRunId)=>queueFactoryRun(tx,userId,input,null,undefined,sourceRunId),
   lockQueuePolicy:async(tx,userId,sourceRunId)=>{await prelockCliRunPolicy(tx,sourceRunId,userId)},
   lockQueueOrigin:(tx,userId,issueId,sourceRunId)=>skillAssignments.lockQuestion(userId,issueId,sourceRunId,tx),

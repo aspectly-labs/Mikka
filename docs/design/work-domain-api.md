@@ -325,7 +325,6 @@ The following paths still have consumers or protect prior consent.
 | --- | --- |
 | `GET /api/mobile/chat/image` | Web and desktop clients read an authorized message image by message ID and index. |
 | `GET` and `POST /api/mobile/open` | Desktop opens allowed account and integration pages. The browser confirms the issuing account on the same origin before session cookies are set. Both steps check membership for an explicitly selected Workspace. |
-| `GET` and `DELETE /api/mobile/push-tokens`, `DELETE /api/mobile/push-tokens/{id}` | A fresh human session can list and revoke existing bindings. Registration and rebinding are retired. |
 
 ## Client acceptance ownership
 

@@ -4,25 +4,9 @@ import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, matchesGlob } from 'node:path'
 import { tmpdir } from 'node:os'
-import { PRODUCTION_VERSION_URL, assertProductionSource,
-  assertCurrentMain, waitForWebDeployment, containsDesktopSource } from './web-deploy.mjs'
+import { PRODUCTION_VERSION_URL, assertCurrentMain, waitForWebDeployment, containsDesktopSource } from './web-deploy.mjs'
 
 const SHA = 'a'.repeat(40)
-test('runtime release accepts only the exact source currently served by Cloudflare', async () => {
-  const calls = []
-  const fetchImpl = async (url, init = {}) => {
-    calls.push({ url: String(url), init })
-    return Response.json({ build: SHA }, { headers: { 'cf-ray': 'fixture' } })
-  }
-  await assertProductionSource({ expectedBuild: SHA, fetchImpl })
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].url, PRODUCTION_VERSION_URL)
-  assert.equal(calls[0].init.headers.authorization, undefined)
-  await assert.rejects(assertProductionSource({ expectedBuild: OTHER, fetchImpl }), /production_source_changed/)
-  const staleProvider = async () => Response.json({ build: SHA }, { headers: { 'x-vercel-id': 'retired-provider' } })
-  await assert.rejects(assertProductionSource({ expectedBuild: SHA, fetchImpl: staleProvider }), /production_source_changed/)
-})
-
 const OTHER = 'b'.repeat(40)
 function webFixture({ main = () => SHA, version = () => SHA, overlay = () => undefined, budget = 500 } = {}) {
   let elapsed = 0

@@ -37,7 +37,7 @@ Metadata only; no model prompt, provider lease, Bot, profile or run:
 One deliberate native subscription attempt on an existing local device:
   node --import tsx scripts/acceptance/personal-workflow.mjs --workspace UUID --operation execute --harness codex --device-id UUID --agent-id UUID --expected-build SHA --revision SHA
 Repeat independently with --harness claude_code and its originally bound Agent/subscription.
-The models stay gpt-6-luna and claude-haiku-5-5; one passing case does not cover both.
+Each harness requires its own subscription model from the account menu.
 
 --probe files reuses the Files driver and additionally requires --expected-worker-sha SHA
 and --expected-worker-source SHA. Its immutable installed-worker receipt remains required.

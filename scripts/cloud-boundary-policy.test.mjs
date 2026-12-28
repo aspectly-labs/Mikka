@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { auditCloudBoundary, auditCloudRepository, cloudBoundaryAllowlist, cloudBoundaryPolicyFiles, findCloudBoundary, staleCloudBoundaryEntries } from './cloud-boundary-policy.mjs'
+import { auditCloudRepository, cloudBoundaryPolicyFiles, findCloudBoundary } from './cloud-boundary-policy.mjs'
 
 const rules = (source, file = 'lib/accidental-service.ts') => findCloudBoundary(file, source).map(finding => finding.rule)
 const policy = fileURLToPath(new URL('./cloud-boundary-policy.mjs', import.meta.url))
@@ -20,7 +20,7 @@ function fixture(t) {
 }
 
 test('the existing public repository passes without moving core, billing, credentials or plugins', () => {
-  assert.deepEqual(auditCloudRepository(), { findings: [], stale: [] })
+  assert.deepEqual(auditCloudRepository(), [])
 })
 
 for (const [label, source, rule] of [
@@ -85,42 +85,18 @@ for (const [label, source] of [
   ['explanatory comment', '// process.env.MIKKA_CLOUD_SIGNING_KEY belongs in the private service'],
 ]) test(`allows ${label}`, () => assert.deepEqual(rules(source), [], label))
 
-test('an existing Expo exception permits exactly one retained primitive, with no whole-file exemption', () => {
-  const file = 'lib/mobile-push-delivery.ts'
-  const original = `const endpoint='${expoURL}'`
-  assert.deepEqual(auditCloudBoundary(file, original), [])
-  assert.ok(auditCloudBoundary('lib/new-push.ts', original).length)
-  assert.equal(auditCloudBoundary(file, `${original}; const duplicate='${expoURL}'`).length, 2)
-  assert.equal(auditCloudBoundary(file, `${original}; fetch('${sendURL}')`).length, 1)
-  assert.ok(auditCloudBoundary(file, `${original}; const secret=env.MIKKA_CLOUD_SIGNING_KEY`).some(finding => finding.rule === 'cloud/private-environment'))
-})
-
-test('every exception has a reason, one exact fingerprint and a positive hit count', () => {
-  for (const [file, entries] of Object.entries(cloudBoundaryAllowlist)) for (const entry of entries) {
-    assert.ok(entry.reason.length >= 20, file)
-    assert.match(entry.fingerprint, /^[a-f0-9]{64}$/)
-    assert.ok(Number.isInteger(entry.hits) && entry.hits > 0, file)
-    assert.equal(file.includes('*'), false)
-  }
-  assert.deepEqual(staleCloudBoundaryEntries(), [])
-})
-
-test('removed or changed retained code requires removing its stale exception', t => {
-  const f = fixture(t)
-  const file = 'lib/mobile-push-delivery.ts', allowlist = { [file]: cloudBoundaryAllowlist[file] }
-  assert.match(staleCloudBoundaryEntries(f.root, allowlist)[0], /no longer exists/)
-  f.write(file, 'export const enabled = true')
-  assert.match(staleCloudBoundaryEntries(f.root, allowlist)[0], /stale cloud boundary exception/)
-})
-
 test('the CI command fails on an added untracked violation and passes again after removal', t => {
   const f = fixture(t)
-  // Reproduce only the retained primitives, never copy any private service code.
-  f.write('lib/mobile-push-delivery.ts', `const endpoint='${expoURL}'`)
   f.write('docs/contract.md', 'MIKKA_CLOUD_SIGNING_KEY is not a public setting')
   f.write('tests/private.fixture.ts', 'const secret=env.MIKKA_CLOUD_SIGNING_KEY')
   const run = () => spawnSync(process.execPath, [policy], { cwd: f.root, encoding: 'utf8' })
   assert.equal(run().status, 0)
+  const sender = 'lib/mobile-push-delivery.ts'
+  f.write(sender, `const endpoint='${expoURL}'`)
+  const retired = run()
+  assert.equal(retired.status, 1)
+  assert.match(retired.stderr, /lib\/mobile-push-delivery\.ts:1:\d+ cloud\/privileged-expo-delivery/)
+  rmSync(join(f.root, sender))
   const violation = 'new-runtime/issuer.mts'
   f.write(violation, 'export const key = process.env.MIKKA_CLOUD_SIGNING_KEY')
   assert.ok(cloudBoundaryPolicyFiles(f.root).includes(violation), 'new directories and untracked source are scanned')

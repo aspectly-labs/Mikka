@@ -121,11 +121,9 @@ provides:
 - **Chromium** for UI screenshots: the container's
   `/opt/pw-browsers/chromium`. Never run `playwright install`.
 
-`dev:local` retains its DeepSeek Flash setup. Its paid API-key path does not
-gate acceptance or a merge. Live model acceptance follows the two subscription
-paths in [acceptance.md](acceptance.md#live-model-acceptance). See the
-[local model setup](local-runtime.md#which-model-local-runs-use) for the
-existing harness's limits.
+`dev:local` uses the [local LiteLLM fixture](local-runtime.md#which-model-local-runs-use).
+Use [scripted or recorded responses](acceptance.md#live-model-acceptance)
+for model acceptance. Provider credentials are unnecessary.
 
 The required CI database matrix initializes its disposable PostgreSQL 17 service
 with `max_locks_per_transaction=512`. Four package lanes, each with concurrent

@@ -14,14 +14,13 @@ import { captureRunFailure } from "@mikka/protocol/run-failure"
 //   -> local timer: lease deadline + watchdog, harness rescan, model probe,
 //      held device commands and changed checkpoints. It sends nothing unless
 //      something changed and the session is open.
-import { randomBytes, randomUUID } from "node:crypto"
+import { randomBytes } from "node:crypto"
 import {
   chmodSync,
   existsSync,
   mkdirSync,
   readFileSync,
   rmSync,
-  realpathSync,
 } from "node:fs"
 import { arch, hostname, platform } from "node:os"
 import { join } from "node:path"
@@ -52,8 +51,6 @@ import { checkoutEnvironmentRepositories } from './environment-repositories'
 import { prepareLocalGitHub } from './agents/local-github'
 import { runPaths } from "./agents/run-context"
 import { CAPTURES_DIR, CaptureUploader } from "./captures"
-import { runVerify } from "./agents/verify"
-import { buildChildEnv } from "./env"
 import { verifyExpectedOrigin } from "./fs-browse"
 import {
   DaemonError,
@@ -90,10 +87,9 @@ import { decide, pushDecision, runPolicy } from "./permissions"
 import { RpcServer, type RpcHandlers } from "./rpc/server"
 import { RunJournal } from "./runs/journal"
 import { baseReport } from "./runs/publication"
-import { RunSupervisor, type SupervisorDeps } from "./runs/supervisor"
+import { RunSupervisor } from "./runs/supervisor"
 import { DEVICE_GATEWAY_UPDATE_REQUIRED_CODE, DeviceGatewayClosedError, DeviceSession, type DeviceSessionVerdict } from "./device-gateway"
-import { deviceRepoSchema } from "@mikka/protocol"
-import type { DeviceRepo, MemoryServer, ServerLink } from "./server-link"
+import type { DeviceRepo, ServerLink } from "./server-link"
 import { loadDeviceFile, writeDeviceStatusSnapshot, type DeviceFile } from "./device-file"
 import { SessionRejectedError } from "./server-link-http"
 import { WorktreeManager } from "./worktrees"
@@ -120,8 +116,6 @@ export interface DaemonOptions {
   autoUpdate?: AutoUpdateRuntime
   flavor: Flavor
   link: ServerLink
-  /** Set with `--server memory`: enables `dev.mockRun` (dev flavor only). */
-  memoryServer?: MemoryServer
   /** Device credential; otherwise read from `device.json`. */
   credential?: string
   mockSpeed?: number
@@ -141,7 +135,7 @@ export interface DaemonOptions {
    * Subscription-quota reader. Omitted or `null`: no polling.
    */
   quotaSource?: QuotaSource | null
-  /** `null` disables local harnesses, computer detection and the local CLI verifier. */
+  /** `null` disables local harnesses and computer detection for mock runs. */
   agentSandbox?: null
   /** Override a harness CLI binary (tests use fake CLIs). */
   harnessBinaries?: Partial<Record<"claude_code" | "codex" | "cursor", string>>
@@ -221,7 +215,6 @@ export class Daemon {
   private harnesses: HarnessInfo[] = []
   private server: DaemonStatus["server"] = "unregistered"
   private updating = false
-  private claimsInFlight = 0
   /** Shared by session passes and RPC so one run has one claim. */
   private claims = new Map<string, ReturnType<Daemon['claimAndStartInternal']>>()
   /** The newest release a server named; each commands read sends it. */
@@ -554,7 +547,7 @@ export class Daemon {
               run.timeoutMs,
               run.signal
             )
-        : this.verifier(),
+        : undefined,
       publisher: {
         snapshot: ({ worktree, repo, signal }) => snapshotTree(repo.path, worktree, undefined, signal),
         publish: async ({ runId, worktree, repo, assignment, report, tree, githubEnvironment, signal }) => {
@@ -1345,31 +1338,6 @@ export class Daemon {
   private lastHarnessScan = Date.now()
   private rescanning = false
 
-  /** Run the repository's verify command; without a CLI starter, only mock runs exist. */
-  private verifier(): SupervisorDeps["verify"] {
-    if (!this.localAgents) return undefined
-    return ({
-      runId,
-      worktree,
-      command,
-      timeoutMs,
-      signal,
-      githubEnvironment,
-    }) => {
-      const paths = runPaths(this.paths.adapterState, runId)
-      return runVerify({
-        command,
-        worktree: realpathSync(worktree),
-        tmpRoot: join(this.paths.adapterState, "verify", runId),
-        privateDir: paths.privateDir,
-        pidFile: paths.pidFile.replace(/\.pgid$/, ".verify.pgid"),
-        env: { ...buildChildEnv(), ...githubEnvironment, MIKKA_HANDOFF_FILE: join(paths.runDir, "handoff.json") },
-        timeoutMs,
-        signal,
-      })
-    }
-  }
-
   private localComputerFor(runId: string) {
     const assignment = this.journal.get(runId)?.assignment
     if (!assignment?.localComputer || assignment.computer || !assignment.policy?.permissions.computer_use) return undefined
@@ -1605,20 +1573,13 @@ export class Daemon {
     if (this.blocked === "gateway_required") throw new DeviceGatewayRequiredError()
     const existing = this.claims.get(runId)
     if (existing) return await existing
-    this.claimsInFlight++
     const claim = this.claimAndStartInternal(runId)
     this.claims.set(runId, claim)
     try { return await claim }
-    finally {
-      this.claims.delete(runId)
-      this.claimsInFlight--
-    }
+    finally { this.claims.delete(runId) }
   }
 
   private async claimAndStartInternal(runId: string) {
-    if (this.draining) {
-      throw new DaemonError(DAEMON_RPC_ERRORS.draining, "Daemon is draining")
-    }
     const deviceId = this.device.deviceId
     if (!deviceId) throw new ServerUnreachableError("device not registered")
     const credential = this.device.credential
@@ -1635,11 +1596,12 @@ export class Daemon {
       return claimed
     }, { root: true }) }
     catch (error) { initialSync?.received?.(); throw error }
-    const projected = deviceRepoSchema.safeParse(assignment.repo)
-    initialSync?.received?.(assignment.runId === runId && assignment.deviceId === deviceId &&
+    // The link has parsed the optional projection. It belongs only to this fresh claim.
+    const { repo, ...runAssignment } = assignment
+    initialSync?.received?.(repo && assignment.runId === runId && assignment.deviceId === deviceId &&
       !assignment.continuesRunId && !assignment.resumeFrom && !assignment.resumeSessionId && !assignment.requireSessionResume && !assignment.requireWorktreeContinuation &&
-      assignment.remoteUrl && projected.success && projected.data.repoId === assignment.repoId && projected.data.remoteUrl === assignment.remoteUrl
-      ? projected.data : undefined)
+      assignment.remoteUrl && repo.repoId === assignment.repoId && repo.remoteUrl === assignment.remoteUrl
+      ? repo : undefined)
     if (assignment.runId !== runId) return this.refuseRun(runId)
     if (repositoriesReady) await repositoriesReady
     // A hosted workspace can be registered after this daemon starts. Resolve
@@ -1659,11 +1621,7 @@ export class Daemon {
         } catch { /* Invalid or unsupported identities fail closed. */ }
       } else if (this.usesHostedWorkspace(assignment)) {
         // Hosted subscriptions retain their isolated, registered workspace.
-        let repo = this.device.repos?.find(item => item.repoId === assignment.repoId)
-        if (!repo) {
-          this.saveDevice({ repos: await this.options.link.listRepos(deviceId) })
-          repo = this.device.repos?.find(item => item.repoId === assignment.repoId)
-        }
+        const repo = this.device.repos?.find(item => item.repoId === assignment.repoId)
         matches = Boolean(repo && await verifyExpectedOrigin(repo.path, assignment.expectedRepoRemote))
       }
       if (!matches) {
@@ -1679,8 +1637,6 @@ export class Daemon {
     if (this.stopped) throw new DaemonError(DAEMON_RPC_ERRORS.draining, "Daemon is draining")
     if (this.device.deviceId !== deviceId || this.device.credential !== credential || this.device.workspaceId !== workspaceId)
       throw new ServerUnreachableError('Device session changed while claiming run')
-    // The initial discovery receipt is consumed here, never journaled for resume.
-    const { repo: _initialRepository, ...runAssignment } = assignment
     return await this.supervisor.start(runAssignment)
   }
 
@@ -1897,29 +1853,6 @@ export class Daemon {
         const { runId } = daemonRpc["runs.cancel"].params.parse(raw)
         return this.supervisor.cancel(runId)
       },
-      "dev.mockRun": async (raw) => {
-        const params = daemonRpc["dev.mockRun"].params.parse(raw)
-        const memory = this.options.memoryServer
-        if (this.options.flavor !== "dev" || !memory) {
-          throw new DaemonError(
-            DAEMON_RPC_ERRORS.unauthorized,
-            "dev.mockRun needs a dev daemon with --server memory"
-          )
-        }
-        await this.syncWithServer()
-        const deviceId = this.device.deviceId as string
-        const runId = memory.queueRun(deviceId, {
-          issueId: `dev-issue-${randomUUID()}`,
-          repoId: params.repoId,
-          baseBranch: params.baseBranch,
-          harness: "mock",
-          prompt: "Mock run",
-          fixture: params.fixture ?? "success-edit",
-          // Placeholder until issues carry their own verify command.
-          verifyCommand: params.verifyCommand ?? "git diff --check",
-        })
-        return this.claimAndStart(runId)
-      },
     }
   }
 
@@ -1934,7 +1867,7 @@ export class Daemon {
   /** Graceful stop: active runs stay journaled and resume on next start. */
 
   private maintenanceIdle() {
-    return !this.stopped && !this.draining && !this.updating && this.claimsInFlight === 0 && this.supervisor.activeRunIds().length === 0
+    return !this.stopped && !this.draining && !this.updating && this.claims.size === 0 && this.supervisor.activeRunIds().length === 0
   }
 
   private startMaintenance(work: () => Promise<void>, failed: () => void = () => {}) {

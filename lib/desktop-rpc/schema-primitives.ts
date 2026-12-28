@@ -132,10 +132,6 @@ const createBotInput = tuple(object({
   name: text(200).trim().min(1), color: text(50).min(1).optional(), shape: text(50).min(1), model: text(1000).nullish(), repository: text(2048).nullish(), ...botSettingFields,
   visibility: z.enum(['shared', 'private']).optional(), subscribers: z.array(id).max(200).optional(),
 }), workspace)
-const reviseCoordinatorTurnInput = tuple(bot, z.discriminatedUnion('operation', [
-  object({ operation: z.literal('edit'), position: positive, requestId: uuid, text: text(10_000).min(1) }),
-  object({ operation: z.literal('regenerate'), position: positive, requestId: uuid }),
-]))
 
 export function createReadBatchSchema(getSchemas: () => Record<string, z.ZodType>): z.ZodType {
   return tuple(z.array(object({ action: z.enum(READ_BATCH_ACTIONS), args: z.array(z.unknown()) }))
@@ -166,7 +162,6 @@ export const rpcSchemaHelpers = {
   secret, scope, secretBase, importBase, document, metadata, orderChange, apiKey,
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
   coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
-  reviseCoordinatorTurnInput,
   snapshotInput, candidatesSchema, threadModelChoice,
   conversationTargetInput, directoryInput, projectPullAuthorInput,
   listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput,

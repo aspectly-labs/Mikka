@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os'
 import { runInNewContext } from 'node:vm'
 import { EventEmitter } from 'node:events'
 import { PassThrough } from 'node:stream'
+import { buildTimeJobs, subscriptionJobs } from './release-jobs.fixture.mjs'
 import { readOptions } from './task-secrets.mjs'
 import { runObservabilityWorkflow } from './run-observability-workflow.mjs'
 import { archiveReport, artifactRedirect, assertArtifactIdentity, assertDriverAttestation, downloadReleaseReport,
@@ -33,36 +34,30 @@ const env = () => ({ GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'workflow_run', 
   APPLICATION_SHA: SHA, EXPECTED_SOURCE_SHA: SHA, EXPECTED_UPSTREAM_RUN_ID: '123', EXPECTED_UPSTREAM_RUN_ATTEMPT: '2',
   EXPECTED_WORKER_SHA: WORKER, EXPECTED_WORKER_SOURCE_SHA: SHA, EXPECTED_CLAUDE_TEMPLATE: 'candidate-claude', EXPECTED_CODEX_TEMPLATE: 'candidate-codex' })
 const event = () => ({ workflow_run: structuredClone(run) })
-function jobs(validated = true) {
-  const names = ['test', 'check', validated ? 'validate / build' : 'validate', 'await-web', 'subscriptions',
-    validated ? 'publish / deploy' : 'publish', 'cleanup']
-  return { total_count: names.length, jobs: names.map((name, index) => ({ id: index + 1, name,
-    run_id: 123, run_attempt: 2, head_sha: SHA, status: 'completed', conclusion: validated || index < 2 ? 'success' : 'skipped' })) }
-}
+const jobs = () => buildTimeJobs(run)
 function report(sourceCommit = SHA, workerSha = WORKER) {
   return { sourceCommit, workerSha, templates: Object.fromEntries(['desktop', 'claude', 'codex'].map(kind => [kind, {
     name: `mikka-${sourceCommit.slice(0, 12)}-123-2-${kind}`, baseTemplate: kind, templateId: `candidate-${kind}`,
     buildId: `build-${kind}`, preinstalled: true, public: true, buildStatus: 'ready',
-  }])), subscriptionAcceptance: Object.fromEntries([['claude', 'claude_code', 'claude-haiku-5-5'], ['codex', 'codex', 'gpt-6-luna']].map(([kind, harness, model]) => [kind, {
-    status: 'passed', sourceCommit, workerSha, templateId: `candidate-${kind}`, harness, model,
-    credentialRoute: 'subscription', replyVerified: true, replyVerifiedAfterTool: true,
   }])) }
 }
 
-test('the retired publication subscription gate is absent only in the verified build-time contract', () => {
-  const current = report(); delete current.subscriptionAcceptance
-  const bytes = Buffer.from(JSON.stringify(current))
+test('only build-time publication binds the verified release source, worker and public templates', () => {
+  const bytes = Buffer.from(JSON.stringify(report()))
   const pins = releasePins(bytes, expected, WORKER, 'build_time')
   assert.equal(pins.workerSourceCommit, SHA)
   assert.equal(pins.workerSha, WORKER)
-  assert.equal(pins.templates.codex, 'candidate-codex')
-  assert.throws(() => releasePins(bytes, expected, WORKER), /task_secret_ci:report/)
-  assert.throws(() => releasePins(bytes, expected, WORKER, 'unknown'), /task_secret_ci:report/)
-  for (const mutate of [value => { value.sourceCommit = OTHER }, value => { value.workerSha = OTHER },
-    value => { value.templates.desktop.public = false }, value => { value.templates.claude.buildStatus = 'building' },
-    value => { value.templates.codex.name = 'unbound-template' }]) {
-    const invalid = structuredClone(current); mutate(invalid)
-    assert.throws(() => releasePins(Buffer.from(JSON.stringify(invalid)), expected, WORKER, 'build_time'), /task_secret_ci:report/)
+  assert.deepEqual(pins.templates, { claude_code: 'candidate-claude', codex: 'candidate-codex' })
+  for (const publication of [undefined, 'subscriptions', 'unknown'])
+    assert.throws(() => releasePins(bytes, expected, WORKER, publication), /task_secret_ci:report/)
+  assert.throws(() => releasePins(bytes, expected, OTHER, 'build_time'), /task_secret_ci:report/)
+  for (const mutate of [row => { row.sourceCommit = OTHER }, row => { row.workerSha = OTHER },
+    row => { row.templates.codex.name = row.templates.codex.name.replace('-123-2-', '-123-1-') },
+    row => { row.templates.claude.public = false }, row => { row.templates.desktop.preinstalled = false },
+    row => { row.templates.desktop.public = false }, row => { row.templates.claude.buildStatus = 'building' },
+    row => { row.templates.codex.name = 'unbound-template' }, row => { row.subscriptionAcceptance = {} }]) {
+    const row = report(); mutate(row)
+    assert.throws(() => releasePins(Buffer.from(JSON.stringify(row)), expected, WORKER, 'build_time'), /task_secret_ci:report/)
   }
 })
 function zip(entries) {
@@ -79,18 +74,21 @@ function artifact(archive = validArchive) {
 }
 const relevant = ['docs/security/task-secret-delivery.md', 'lib/secrets/runtime.ts']
 function proof() {
-  return { kind: 'task-secret-ci-attestation', sourceCommit: SHA, selected: true, publicBuild: SHA,
+  return { kind: 'task-secret-ci-attestation', publication: 'build_time', sourceCommit: SHA, selected: true, publicBuild: SHA,
     upstream: { runId: 123, runAttempt: 2, workflowId: 456 }, driver: { runId: 990, runAttempt: 1 },
-    artifact: assertArtifactIdentity(expected, run, artifact()), ...releasePins(Buffer.from(JSON.stringify(report())), expected, WORKER) }
+    artifact: assertArtifactIdentity(expected, run, artifact()), ...releasePins(Buffer.from(JSON.stringify(report())), expected, WORKER, 'build_time') }
 }
 
 test('cost selection requires a concrete Secret path and all exact-attempt publication jobs', () => {
   assert.equal(selectTaskRelease(expected, jobs(), relevant).selected, true)
   assert.equal(selectTaskRelease(expected, jobs(), ['docs/security/task-secret-delivery.md']).selected, false)
   assert.equal(selectTaskRelease(expected, jobs(), ['packages/daemon/src/unrelated.ts']).reason, 'unrelated_source')
-  assert.equal(selectTaskRelease(expected, jobs(false), relevant).status, 'blocked')
-  assert.equal(selectTaskRelease(expected, jobs(false), relevant).selected, false)
-  for (const name of ['test', 'check', 'validate / build', 'await-web', 'subscriptions', 'publish / deploy', 'cleanup']) {
+  for (const previous of [subscriptionJobs(run), subscriptionJobs(run, false)]) {
+    const release = selectTaskRelease(expected, previous, relevant)
+    assert.equal(release.status, 'blocked')
+    assert.equal(release.selected, false)
+  }
+  for (const { name } of jobs().jobs) {
     const data = jobs(); data.jobs.find(row => row.name === name).conclusion = 'failure'
     assert.throws(() => selectTaskRelease(expected, data, relevant), /jobs/)
   }
@@ -179,17 +177,18 @@ test('artifact identity admits recorded canonical metadata only for the caller-p
   }
 })
 
-test('release report identity, both real subscription pins and computed worker hash are mandatory', () => {
-  assert.deepEqual(releasePins(Buffer.from(JSON.stringify(report())), expected, WORKER).templates,
-    { claude_code: 'candidate-claude', codex: 'candidate-codex' })
-  for (const mutate of [row => { row.sourceCommit = OTHER }, row => { row.workerSha = OTHER },
-    row => { row.templates.codex.name = row.templates.codex.name.replace('-123-2-', '-123-1-') },
-    row => { row.templates.claude.public = false }, row => { row.templates.desktop.preinstalled = false },
-    row => { delete row.subscriptionAcceptance.claude }, row => { row.subscriptionAcceptance.codex.model = 'gpt-6-pro' },
-    row => { row.subscriptionAcceptance.codex.credentialRoute = 'api_key' }, row => { row.subscriptionAcceptance.claude.replyVerifiedAfterTool = false }]) {
-    const row = report(); mutate(row); assert.throws(() => releasePins(Buffer.from(JSON.stringify(row)), expected, WORKER))
+test('retired subscription receipts cannot attest a model, even under a build-time job', () => {
+  const legacy = Object.fromEntries([['claude', 'claude_code', 'remote-alpha'], ['codex', 'codex', 'remote-zeta']].map(([kind, harness, model]) => [kind, {
+    status: 'passed', sourceCommit: SHA, workerSha: WORKER, templateId: `candidate-${kind}`, harness, model,
+    credentialRoute: 'subscription', replyVerified: true, replyVerifiedAfterTool: true,
+  }]))
+  for (const patch of [{ model: 'wrong-model' }, { model: undefined }, { model: '' }, { harness: 'claude_code' },
+    { credentialRoute: 'api_key' }, { replyVerifiedAfterTool: false }]) {
+    const subscriptionAcceptance = { ...legacy, codex: { ...legacy.codex, ...patch } }
+    const bytes = Buffer.from(JSON.stringify({ ...report(), subscriptionAcceptance }))
+    for (const publication of ['subscriptions', 'build_time'])
+      assert.throws(() => releasePins(bytes, expected, WORKER, publication), /task_secret_ci:report/)
   }
-  assert.throws(() => releasePins(Buffer.from(JSON.stringify(report())), expected, OTHER))
 })
 
 test('ZIP parsing reads only one bounded release.json and never extracts arbitrary archive paths', () => {
@@ -239,7 +238,7 @@ test('driver accepts automatic execution only with exact source/attempt/artifact
   assert.throws(() => readOptions(['--execute'], { ...env(), TASK_SECRETS_MODEL_CASE: 'claude' }, good))
   assert.throws(() => readOptions(['--execute', '--production-canary'], env(), good))
   for (const mutate of [row => { row.selected = false }, row => { row.sourceCommit = OTHER }, row => { row.upstream.runAttempt = 1 },
-    row => { row.driver.runId++ }, row => { row.driver.runAttempt++ }, row => { row.publicBuild = OTHER },
+    row => { delete row.publication }, row => { row.driver.runId++ }, row => { row.driver.runAttempt++ }, row => { row.publicBuild = OTHER },
     row => { row.workerSha = OTHER }, row => { row.templates.codex = 'different' }, row => { row.reportSha256 = '' }]) {
     const row = proof(); mutate(row); assert.throws(() => assertDriverAttestation(env(), row))
   }
@@ -495,7 +494,7 @@ test('real CI CLI binds artifact bytes then refuses changed source/attempt/publi
   const directory = mkdtempSync(join(tmpdir(), 'task-secrets-cli-')), root = join(directory, 'repo'), temp = join(directory, 'runner')
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   mkdirSync(root); mkdirSync(temp)
-  for (const file of ['scripts/acceptance/task-secrets-ci.mjs', 'scripts/acceptance/thread-lifecycle-ci.mjs',
+  for (const file of ['scripts/acceptance/task-secrets-ci.mjs', 'scripts/acceptance/thread-lifecycle-ci.mjs', 'scripts/acceptance/model-order-cases.mjs',
     'scripts/release/web-deploy.mjs', 'scripts/ci-docs-only.mjs', 'scripts/cloudflare-source.mjs',
     'scripts/e2b/runtime-report.mjs', 'scripts/e2b/build-template.py',
     'scripts/e2b/machine-variants.mjs', 'scripts/e2b/machine-sizes.json']) {

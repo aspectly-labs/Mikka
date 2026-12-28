@@ -8,7 +8,7 @@ import * as service from '../src/service'
 
 import type { RunChunk } from "../src/chunks"
 import { Daemon } from "../src/main"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { SessionRejectedError } from '../src/server-link-http'
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 

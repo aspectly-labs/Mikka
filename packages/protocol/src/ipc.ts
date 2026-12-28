@@ -15,7 +15,6 @@ export const IPC = {
   /** main -> renderer: a native menu command (DesktopMenuCommand), so ⌘W/⌘T work with focus in a text field. */
   appMenuCommand: "mikka:app:menu-command",
   quotaGet: "mikka:quota:get",
-  previewHtml: "mikka:preview:html",
   notificationsShow: "mikka:notifications:show",
   notificationsSetBadge: "mikka:notifications:set-badge",
   /** The renderer subscribed; main hands over a click it stored. */
@@ -33,15 +32,9 @@ export const IPC = {
   appSettingsRead: "mikka:app-settings:read",
   appSettingsWrite: "mikka:app-settings:write",
   trayUpdate: "mikka:tray:update",
-  sshChanged: "mikka:ssh:changed",
-  sshHosts: "mikka:ssh:hosts",
-  sshBegin: "mikka:ssh:begin",
   sshCancel: "mikka:ssh:cancel",
-  sshAccept: "mikka:ssh:accept",
   sshState: "mikka:ssh:state",
-  sshLocal: "mikka:ssh:local",
-  sshRestartLocal: "mikka:ssh:restart-local",
-  /** Once per launch: make this computer a device (install, or restart then install). */
+  /** Set up this computer once per signed-in account context. */
   sshAutoLocal: "mikka:ssh:auto-local",
   deviceStatus: "mikka:device:status",
   devicePickRepo: "mikka:device:pick-repo",

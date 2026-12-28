@@ -5,6 +5,12 @@ import { pathToFileURL } from 'node:url'
 import { renderJunitXml } from './mergify-junit.mjs'
 import tasks from './tasks.json' with { type: 'json' }
 
+// Older trusted selectors can request suites whose remaining tests moved.
+const CURRENT_UNIT_OWNERS = new Map([
+  ['ci-core-6', 'ci-core-7'], // docs classifier → UI policy
+  ['ci-core-19', 'ci-core-54'], // loopback → library units
+])
+
 // Older trusted selectors may still emit these retired UI tasks.
 const RETIRED_UI_TASKS = new Map([
   ['ci-core-8', 'core'],
@@ -64,9 +70,7 @@ export function resolveSelectedUnits(kind, env = process.env) {
   if (!['core', 'integration'].includes(kind)) throw Error('unitKindRequired')
   const input = JSON.parse(env.CI_UNITS || 'null')
   if (!Array.isArray(input) || !input.length) throw Error('unitSelectionRequired')
-  // A PR or main push can still receive the older trusted selector's standalone
-  // docs classifier target. Its tests now run inside the mandatory UI policy suite.
-  const selected = [...new Set(input.map(key => key === 'ci-core-6' ? 'ci-core-7' : key))]
+  const selected = [...new Set(input.map(key => CURRENT_UNIT_OWNERS.get(key) ?? key))]
   if (selected.some(key => key !== '*' && !Object.hasOwn(tasks, key.replace(/^ci-/, '')) && !RETIRED_UI_TASKS.has(key))) {
     throw Error('invalidUnitSelection')
   }

@@ -145,9 +145,9 @@ What is fake and what is real:
 | GitHub App, installation, push grant, pull requests | Fake (`tests/mvp/services.mjs`); a fresh App key is generated at start |
 | Repository | A local bare `file://` origin seeded with `README.md` |
 | GitHub identity | Synthetic: every local account is linked to GitHub account `4242`, which the fake lets write |
-| Model, a workspace's own key (Settings › 模型与订阅) | Uses the configured LiteLLM; without one, the synthetic LiteLLM fixture answers without a provider request. Saving it needs `WORKSPACE_SECRETS_KEY`; without one, dev:local creates a random local key in `.cache/dev-local/workspace-secrets-key` (git-ignored, mode 0600) and reuses it, so saved keys still open after a restart |
-| The DeepSeek key, added automatically | `DEEPSEEK_API_KEY` comes from the environment or the named Infisical `dev:/vercel` secret. Use the configured `INFISICAL_PROJECT_ID` (or `MIKKA_DEV_INFISICAL_PROJECT`) with an existing `INFISICAL_TOKEN` or Universal Auth identity. The managed HTTP proxy is preserved. Setup runs immediately, then reconciles every 5 seconds; existing keys are reused, new Bots and workspaces receive the Flash choice, and individual failures back off from 30 seconds to 5 minutes. The key stays in process memory and sealed application storage. Missing Flash models never fall back to another real model. Real requests require a configured `MIKKA_LITELLM_URL` and `MIKKA_LITELLM_MASTER_KEY`; otherwise the scripted substitute answers the model calls. The API-key path never gates a merge or acceptance. |
-| Mikka 默认 (`mikka-default`, through LiteLLM) | Without configured LiteLLM, dev:local uses the loopback `/litellm/v1/chat/completions` fixture: it echoes (`Local model: <text>`), `/tool <name> <json>` calls that registered tool for real, and a tool result comes back as JSON. It does not call a real model. |
+| Workspace model key | The seeder stores a fixture key using the normal workspace encryption and selection paths. |
+| Provider model list | The loopback LiteLLM fixture advertises the available models. No provider credentials are required. |
+| Mikka 默认 | The loopback Chat Completions endpoint handles local messages and tool calls. |
 | Decisions (`mikka-decision`, through LiteLLM) | The same loopback fixture answers the first choice of each question, `0.5` for a predicate, and marks its LiteLLM-shaped cost/call receipts as synthetic. |
 | Card verification and credit for Mikka 默认 (Stripe) | Every local workspace gets a verification and a $1000 local allowance, checked every 5 seconds |
 | Verification and password-reset mail ([Resend](https://resend.com/docs/api-reference/emails/send-email)) | Real with a real `RESEND_API_KEY`; otherwise a local outbox at `http://127.0.0.1:3191/mail` (JSON at `/mail.json`), one terminal line per mail |
@@ -158,34 +158,16 @@ What is fake and what is real:
 
 ### Which model local runs use
 
-The existing `dev:local` seeder selects an allowed DeepSeek Flash model
-through the workspace's own API key (`scripts/dev-local/seed-model-keys.ts`).
-It prefers a V4.1 Flash entry and also accepts the provider's `deepseek-flash`
-alias. Record the exact returned ID without asserting a version for the alias.
-Live model acceptance follows the [subscription policy](acceptance.md#live-model-acceptance).
-The DeepSeek/API-key leg never gates a merge or acceptance, and paid retries
-must not be used to unblock it.
+`pnpm dev:local` starts the scripted LiteLLM service on loopback. It ignores
+inherited model credentials, service URLs and the retired live-mode switch.
+The local seeder reads the model list through the workspace key and selects
+the first entry returned by the service. It saves that choice for chat in
+`bot_model_choices` and puts the same entry first for coding runs using
+the production model-order writer. An empty list leaves selection pending.
 
-The existing development setup uses these settings.
-
-- The key is `DEEPSEEK_API_KEY` in the Mikka Infisical project, environment
-  `dev`, folder `/vercel`. Read it with an existing identity
-  ([infisical-cloud.md](infisical-cloud.md)) into the process environment
-  only; never write it to a file, a commit, a log or a report.
-- `pnpm dev:local` adds it to every local account and picks DS 4.1 Flash for
-  the Coordinator and the Bots (`scripts/dev-local/seed-model-keys.ts`). Those
-  Bot chat choices stay in `bot_model_choices`; coding-run dispatch separately
-  uses the production model-order writer to place the Flash API-key candidate
-  first in each owner/workspace order. Outside dev:local, the same setup uses a
-  DeepSeek key in Settings › 模型与订阅 with an allowed Flash model selected.
-- All model requests use LiteLLM. Set both `MIKKA_LITELLM_URL` and
-  `MIKKA_LITELLM_MASTER_KEY` for a real service. Configure built-in aliases
-  and upstream credentials there; user API keys are passed only for their
-  authorized request. With no URL, dev:local uses the guarded loopback
-  LiteLLM protocol fixture, including for API-key chats. The fixture does
-  not prove live models, upstream selection or billing.
-- The synthetic default uses a local allowance; no card verification or
-  direct ZeroCat, Workers AI, Vercel or provider endpoint is needed.
+The [scripted model acceptance decision](acceptance.md#live-model-acceptance)
+covers this setup. It exercises routing, tool execution and persistence.
+It does not demonstrate live model quality, production mappings or billing.
 
 First run: sign up at `http://localhost:3000/mikka`, then approve the device
 with the code the script prints. Ask the Coordinator to change
@@ -216,7 +198,7 @@ Not substituted:
 | Stripe checkout and webhooks | Billing pages say billing is not configured; the local credit above is what runs need. |
 | BYOS subscription worker and Infisical custody | Off (`MIKKA_BYOS_ENABLED` unset): subscription model routes answer `backend_unavailable`. |
 | Credential KMS (saved logins, `packages/credential-security/src/kms.ts`) | Saving a login fails; decryption serves only E2B computers. |
-| Composio, Linear, Slack, Telegram, Firecrawl, Expo push, Turnstile | Off without their keys, with no effect on the loop. |
+| Composio, Linear, Slack, Telegram, Firecrawl, Turnstile | Off without their keys, with no effect on the loop. |
 
 `pnpm test:dev-local` covers the guard, the routing, the cron schedule and the
 real OpenAI-compatible Chat Completions provider and LiteLLM-shaped Decisions
@@ -230,13 +212,8 @@ real daemon CLI, using Node 24 in cloud Linux. Supply the same loopback
 `MIKKA_LOCAL_TEST_ACCOUNTS=1`. The harness creates its own uniquely named
 `*_e2e` database on that local PostgreSQL server, migrates it, bootstraps the
 existing account pool, registers/logs in through normal auth, approves the
-daemon's device login over HTTP and starts `dev:local` on port 3110. It reads
-the development DeepSeek key through the existing Infisical identity and
-does not read local environment credential files or set CI variables. The
-runner still requires a real DeepSeek key and asserts a Flash selection.
-This is a remaining harness limitation, so this command does not establish
-Claude Code or Codex subscription acceptance. An unavailable API-key leg
-must not hold a merge or acceptance open.
+daemon's device login over HTTP and starts `dev:local` on port 3110. The local
+service supplies model responses without reading provider credentials.
 
 The items cover real local commit/push with a synthetic GitHub PR receipt,
 a normal read-only model task, repository startup failure and its thread API
@@ -286,7 +263,7 @@ evidence are owned by `scripts/e2b/cloud-local-acceptance.mjs`.
 Item 9 is an opt-in offline Factory handoff between two real local daemons.
 Run `LOCAL_LOOP_ITEMS=9 LOCAL_LOOP_EXPECTED_SOURCE_SHA=<reviewed-40-character-commit>
 pnpm test:local-loop` on the fixed Linux checkout, with the same normal local
-account-pool/database/Flash environment described above. The source pin must
+local account pool, database and scripted-model environment described above. The source pin must
 match HEAD. This item cannot attach with `--existing`: it must own both daemon
 processes and its fresh disposable database. It adds a 15-minute item budget;
 allow that time in addition to any other selected items and initial setup.
@@ -294,7 +271,7 @@ allow that time in addition to any other selected items and initial setup.
 The runner approves two distinct device IDs through the normal owner APIs.
 The dedicated ordinary owner must have no E2B key, so existing cloud-first
 recovery cannot legitimately replace the intended B target. Once A has run
-the real Flash workload and saved a repository checkpoint, the runner checks
+the scripted workload and saved a repository checkpoint, the runner checks
 Linux process ancestry and suspends A's isolated process groups, including
 detached native children. The application and existing local minute cron continue.
 The normal 90-second lease expires without edits to server state or thresholds;
@@ -323,7 +300,7 @@ execute window. Evidence states this isolation explicitly. When 9 and 10 run
 together, they share the already approved second daemon; item 10 starts only
 after item 9 passes. The 60-minute daemon setting is recorded for both cases.
 
-After the real Flash run creates a file and uploads a checkpoint, item 10 binds
+After the scripted run creates a file and uploads a checkpoint, item 10 binds
 its observed native session to the unique direct child of the real daemon RPC
 PID whose cwd matches that worktree's inode. It verifies ancestry and PID start
 time, then pauses that native tree by individual PID. Claude's SDK transport

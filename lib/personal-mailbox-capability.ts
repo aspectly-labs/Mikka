@@ -21,12 +21,14 @@ export function personalWorkerMailboxTools(harness: string, raw: unknown): Mailb
   const expected = workerDefinitionDigest({ ...s, harness, instructions: s.instructions, mailbox: g })
   return s.definitionDigest === expected ? [...g.tools] : []
 }
-export function personalWorkerMailboxSupported(harness: string, raw: unknown): boolean { return personalWorkerMailboxTools(harness, raw).length > 0 }
 
-/** Scope comes from the dispatch host, including an explicit unbound Bot.
- * A deleted/rebound Bot must never turn an existing worker into a personal one. */
-export function personalWorkerMailboxScopeMatches(harness: string, raw: unknown, scope: WorkerMailboxScope): boolean {
-  if (!personalWorkerMailboxSupported(harness, raw)) return false
+/** Scope comes from the host, including an explicit unbound Bot. A deleted
+ * or rebound Bot must never turn an existing worker into a personal one. */
+export function personalWorkerMailboxScopeStatus(harness: string, raw: unknown, scope: WorkerMailboxScope) {
+  if (!personalWorkerMailboxTools(harness, raw).length) return 'unsupported'
   const grant = (raw as { mailbox: WorkerMailboxGrant }).mailbox
-  return grant.scope.botId === scope.botId && grant.scope.workspaceId === scope.workspaceId
+  return grant.scope.botId === scope.botId && grant.scope.workspaceId === scope.workspaceId ? 'matched' : 'changed'
+}
+export function personalWorkerMailboxScopeMatches(harness: string, raw: unknown, scope: WorkerMailboxScope): boolean {
+  return personalWorkerMailboxScopeStatus(harness, raw, scope) === 'matched'
 }

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import test, { type TestContext } from 'node:test'
+import test from 'node:test'
 import { createServer, type Server } from 'node:http'
 import { randomBytes, randomUUID, generateKeyPairSync, sign, createHash, createHmac } from 'node:crypto'
 import { createRequire } from 'node:module'
@@ -243,10 +243,6 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       }
       else if (url.pathname === '/api/enterprise/logout-target') response = await (await import('../../app/api/enterprise/logout-target/route')).GET(request)
       else if (url.pathname === '/api/account/deletion') response = await (await import('../../app/api/account/deletion/route')).POST(request)
-      else if (url.pathname === '/api/mobile/push-tokens') {
-        const route = await import('../../app/api/mobile/push-tokens/route')
-        response = await route.GET(request)
-      }
       else response = await handler(request)
       outgoing.writeHead(response.status, { ...Object.fromEntries([...response.headers].filter(([name]) => name !== 'set-cookie')), 'set-cookie': response.headers.getSetCookie() })
       outgoing.end(await response.text())
@@ -443,93 +439,6 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     const active = await getApiSession({ headers: new Headers({ authorization: `Bearer ${token}` }), query: { disableCookieCache: true } })
     assert.ok(active)
     return (await authorizedBootstrapScopes({ id: active.user.id, [enterprisePrincipal]: { kind: 'session', sessionId: active.session.id } }, workspaceId)).cacheWorkspace
-  }
-  async function phoneFixture(context: TestContext, workspaceId: string) {
-    type Push = { to: string; title: string; body: string; data: { userId: string; botId: string; workspaceId?: string; issueId?: string; runId?: string } }
-    const botId = randomUUID(), tokens: string[] = [], receipts: string[] = [], sent: Push[][] = [], failures: unknown[] = []
-    await pool.query('insert into bots(id,"ownerId","workspaceId",name) values($1,$2,$3,\'Enterprise phone fixture\')', [botId, userId, workspaceId])
-    // Only external delivery and Workflow execution are intercepted. Native
-    // session authentication, installation ownership, tenant checks and receipts
-    // all use the production handlers and real PostgreSQL rows.
-    const receiptWorkflow = async () => { throw new Error('unexpected_fixture_workflow_execution') }
-    const workflow = context.mock.module(new URL('../../workflows/phone-push-receipts/workflow.ts', import.meta.url).href,
-      { namedExports: { phonePushReceipts: receiptWorkflow } })
-    const wake = context.mock.module('workflow/api', { namedExports: { start: async (work: unknown, args: unknown[]) => {
-      try {
-        assert.equal(work, receiptWorkflow)
-        assert.equal(args.length, 1)
-        const id = String(args[0]); assert.match(id, /^[0-9a-f-]{36}$/)
-        receipts.push(id)
-        // The delivery is still inside its APP transaction. Reuse its pinned
-        // connection rather than asking the independent observer to see an
-        // uncommitted receipt.
-        const { pool: applicationPool } = await import('../db')
-        assert.equal((await applicationPool.query('select id from mobile_push_receipts where id=$1 and user_id=$2', [id, userId])).rowCount, 1)
-      } catch (error) { failures.push(error); throw error }
-    } } })
-    const originalFetch = globalThis.fetch
-    const provider = context.mock.method(globalThis, 'fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
-      const url = input instanceof Request ? input.url : String(input)
-      if (url !== 'https://exp.host/--/api/v2/push/send') {
-        if ([appOrigin, idpOrigin].includes(new URL(url).origin)) return originalFetch(input, init)
-        const error = new Error('unexpected_phone_fixture_network'); failures.push(error); throw error
-      }
-      try {
-        assert.equal(init?.method, 'POST')
-        const payload = JSON.parse(String(init?.body)) as Push[]
-        assert.ok(Array.isArray(payload) && payload.length > 0)
-        for (const item of payload) {
-          assert.ok(tokens.includes(item.to))
-          assert.equal(item.data.userId, userId); assert.equal(item.data.botId, botId)
-          assert.equal(item.body, 'Isolated enterprise reply')
-        }
-        sent.push(payload)
-        return Response.json({ data: payload.map(() => ({ status: 'ok', id: randomUUID() })) })
-      } catch (error) { failures.push(error); throw error }
-    })
-    let closed = false
-    async function closeFixture() {
-      if (closed) return
-      closed = true
-      provider.mock.restore(); wake.restore(); workflow.restore()
-      await pool.query('delete from mobile_push_tokens where token=any($1::text[])', [tokens])
-      await pool.query('delete from mobile_push_receipts where id=any($1::uuid[])', [receipts])
-      await pool.query('delete from bots where id=$1', [botId])
-      assert.equal(failures.length, 0, 'no unexpected external call or swallowed fixture assertion')
-    }
-    context.after(closeFixture)
-    return {
-      register: async (bearerToken: string, sessionId: string) => {
-        const token = 'ExpoPushToken[' + randomUUID().replaceAll('-', '') + ']'; tokens.push(token)
-        const binding = randomUUID()
-        await pool.query(`insert into mobile_push_tokens(id,"userId","sessionId",token,platform)
-          values($1,$2,$3,$4,'ios')`, [binding, userId, sessionId, token])
-        const registered = await fetch(appOrigin + '/api/mobile/push-tokens', { headers: { authorization: 'Bearer ' + bearerToken } })
-        assert.equal(registered.status, 200)
-        const { installations } = await registered.json()
-        assert.ok(installations.some((row: { id: string; currentSession: boolean }) => row.id === binding && row.currentSession))
-        return token
-      },
-      push: async (task: { issueId: string; runId: string | null } | null = null) => {
-        const offset = sent.length, oldEdition = process.env.MIKKA_EDITION
-        process.env.MIKKA_EDITION = 'cloud'
-        try {
-          const { pushReply } = await import('../mobile-push')
-          await pushReply(userId, botId, 'Isolated enterprise reply', task ? ['review'] : ['finished'], task)
-          if (task) for (const item of sent.slice(offset).flat()) {
-            assert.equal(item.data.workspaceId, workspaceId)
-            assert.equal(item.data.issueId, task.issueId)
-            assert.equal(item.data.runId, task.runId ?? undefined)
-          }
-          assert.equal(failures.length, 0)
-          assert.equal((await pool.query('select count(*)::int as count from mobile_push_receipts where id=any($1::uuid[])', [receipts])).rows[0].count, receipts.length)
-          return sent.slice(offset).flatMap(batch => batch.map(item => item.to))
-        } finally {
-          if (oldEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = oldEdition
-        }
-      },
-      close: closeFixture,
-    }
   }
   const oidcReturn = (url: URL, jar: Cookies) => fetch(url, { headers: { cookie: jar.header() }, redirect: 'manual' })
   const nonceCount = async (identifier: string) => (await pool.query('select count(*) from verification where identifier=$1', [identifier])).rows[0].count as string
@@ -1411,7 +1320,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       if (previousEdition === undefined) delete process.env.MIKKA_EDITION; else process.env.MIKKA_EDITION = previousEdition
     }
   })
-  await t.test('real OIDC Web PKCE handoff retains only verified SSO assurance and live/cache/phone access enforces it', async t => {
+  await t.test('real OIDC Web PKCE handoff retains only verified SSO assurance for live tickets and cache access', async () => {
     const web = await webHandoffFixture()
     const { applicationContext, sessions, handoff } = web
     const { readSessionLiveTicket } = await import('../live/session-ticket')
@@ -1426,7 +1335,6 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     await pool.query('insert into enterprise_org_policy ("organizationId","enforceSso","allowMachineCredentials") values ($1,true,false)', [organizationId])
     const readWorkspace = (token: string) => fetch(`${appOrigin}/api/workspaces/${workspaceId}/governance/usage`, { headers: { authorization: `Bearer ${token}` } })
     const readLive = (token: string) => fetch(`${appOrigin}/api/live/ticket?workspace=${workspaceId}`, { headers: { authorization: `Bearer ${token}` } })
-    const phone = await phoneFixture(t, workspaceId)
     try {
       assert.deepEqual(await cacheNamespace(original.token, workspaceId), { workspaceId, role: 'admin' })
       const derived = await handoff(original.token)
@@ -1442,9 +1350,6 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       assert.equal((await readWorkspace(plain.token)).status, 403)
       assert.equal((await readLive(plain.token)).status, 403)
       assert.equal(await cacheNamespace(plain.token, workspaceId), null, 'a plain session cannot hydrate an old SSO cache for the same user')
-      const ssoPhone = await phone.register(derived.token, derived.session.id)
-      await phone.register(plain.token, plain.id)
-      assert.deepEqual(await phone.push(), [ssoPhone], 'only the phone bound to the actual SSO session receives enterprise content')
       await pool.query('insert into enterprise_break_glass ("organizationId","userId","sessionId","expiresAt",reason) values ($1,$2,$3,now()+interval \'5 minutes\',\'isolated fixture\')', [organizationId, userId, plain.id])
       assert.equal((await readWorkspace(plain.token)).status, 200)
       const ordinary = await handoff(plain.token)
@@ -1457,20 +1362,17 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
       assert.equal((await readWorkspace(invalidIdentity.token)).status, 403)
       assert.equal((await readLive(invalidIdentity.token)).status, 403)
       assert.equal(await cacheNamespace(derived.token, workspaceId), null, 'cache authorization rechecks the original identity owner')
-      assert.deepEqual(await phone.push(), [], 'identity ownership changes block the already registered SSO phone')
       assert.equal((await pool.query('select "enterpriseIdentityId" from session where id=$1', [invalidIdentity.session.id])).rows[0].enterpriseIdentityId, null)
       await pool.query('update enterprise_identity set "userId"=$2 where id=$1', [original.enterpriseIdentityId, userId])
       await pool.query('update mikka_workspace_members set status=\'suspended\' where "workspaceId"=$1 and "userId"=$2', [workspaceId, userId])
       assert.equal((await readWorkspace(derived.token)).status, 403)
       assert.equal((await readLive(derived.token)).status, 403)
       assert.equal(await cacheNamespace(derived.token, workspaceId), null, 'SSO never restores a revoked cache membership')
-      assert.deepEqual(await phone.push(), [], 'suspended Workspace membership blocks the already registered SSO phone')
       const afterMembershipRevoked = await handoff(original.token)
       assert.equal((await readWorkspace(afterMembershipRevoked.token)).status, 403)
       assert.equal((await readLive(afterMembershipRevoked.token)).status, 403)
     } finally {
       await pool.query('update enterprise_identity set "userId"=$2 where id=$1', [original.enterpriseIdentityId, userId])
-      await phone.close()
       await web.close()
       await pool.query('delete from enterprise_org_policy where "organizationId"=$1', [organizationId])
       await pool.query('delete from mikka_organization_entitlements where "organizationId"=$1', [organizationId])
@@ -1933,7 +1835,7 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     const nextUser = (await pool.query('select "userId" from enterprise_scim_user where id=$1', [nextId])).rows[0].userId
     assert.equal((await pool.query('select status from mikka_organization_members where "organizationId"=$1 and "userId"=$2', [otherOrganizationId, nextUser])).rows[0].status, 'active')
   })
-  await t.test('SCIM disable revokes two organization workspaces, phone delivery and PATs while retaining personal/other organization identity', async t => {
+  await t.test('SCIM disable revokes two organization workspaces and PATs while retaining personal/other organization identity', async () => {
     const wsA = randomUUID(), wsB = randomUUID(), personal = randomUUID(), other = randomUUID()
     for (const [id, kind, org] of [[wsA, 'team', organizationId], [wsB, 'team', organizationId], [personal, 'personal', null], [other, 'team', otherOrganizationId]]) {
       await pool.query('insert into mikka_workspaces (id,"userId",name,kind) values ($1,$2,\'Scoped identity fixture\',$3)', [id, userId, kind])
@@ -1947,24 +1849,9 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     assert.equal(await enterpriseWorkspaceAllowed(userId, wsB, principal), true)
     const cacheToken = (await pool.query('select token from session where id=$1', [signedIn.session.id])).rows[0].token as string
     assert.deepEqual(await cacheNamespace(cacheToken, wsA), { workspaceId: wsA, role: 'member' })
-    const phone = await phoneFixture(t, wsA)
-    const destination = await phone.register(cacheToken, signedIn.session.id)
-    assert.deepEqual(await phone.push(), [destination])
     assert.equal(await enterpriseWorkspaceAllowed(userId, personal, { kind: 'session', sessionId: 'wrong' }), true)
     const tokenA = randomUUID(), tokenOther = randomUUID()
     for (const [id, workspaceId] of [[tokenA, wsA], [tokenOther, other]]) await pool.query('insert into personal_access_tokens (id,"userId","workspaceId",name,"tokenHash",hint,scopes) values ($1,$2,$3,\'Fixture\',$4,\'test\',ARRAY[\'legacy:full\']::text[])', [id, userId, workspaceId, identityTokenHash(randomUUID())])
-    const issueId = randomUUID()
-    await pool.query('insert into issues(id,"userId","workspaceId",title,content,status,priority) values($1,$2,$3,\'Enterprise phone target fixture\',$4,\'todo\',\'normal\')',
-      [issueId, userId, wsA, { type: 'doc' }])
-    t.after(async () => { await pool.query('delete from issues where id=$1', [issueId]) })
-    const { actAs } = await import('../acting-user')
-    const { tokenWorkspace } = await import('../tokens/principal')
-    // This existing other-Workspace PAT cannot replace the registered phone's
-    // real OIDC session when the target reader rechecks the enforced Org.
-    const targetPush = () => actAs({ id: userId, [tokenWorkspace]: other,
-      [enterprisePrincipal]: { kind: 'pat', tokenId: tokenOther, workspaceId: other } },
-    () => phone.push({ issueId, runId: null }))
-    assert.deepEqual(await targetPush(), [destination], 'task target authorization keeps the actual OIDC receiver despite a foreign ambient PAT')
     assert.equal(await enterpriseWorkspaceAllowed(userId, wsA, { kind: 'pat', tokenId: tokenA, workspaceId: wsA }), false)
     await pool.query('update enterprise_org_policy set "allowMachineCredentials"=true where "organizationId"=$1', [organizationId])
     assert.equal(await enterpriseWorkspaceAllowed(userId, wsA, { kind: 'pat', tokenId: tokenA, workspaceId: wsA }), true)
@@ -1973,8 +1860,6 @@ test('enterprise HTTP fixture: OIDC + signed SAML + SCIM lifecycle + scoped revo
     assert.equal(invalidEtag.status, 412)
     const disabled = await requestScim(`Users/${directoryId}`, 'PATCH', { schemas: [SCIM_PATCH], Operations: [{ op: 'replace', path: 'active', value: false }] }, connectionId, bearer, { 'if-match': current.headers.get('etag')! })
     assert.equal(disabled.status, 200, await disabled.clone().text())
-    assert.deepEqual(await phone.push(), [], 'committed SCIM suspension prevents delivery to a previously admitted native session')
-    assert.deepEqual(await targetPush(), [], 'SCIM suspension also blocks a task target for the same registered OIDC receiver')
     await assertLogoutTarget(await logoutTargetFor(cacheToken), null)
     for (const id of [wsA, wsB]) {
       assert.equal(await enterpriseWorkspaceAllowed(userId, id, principal), false)

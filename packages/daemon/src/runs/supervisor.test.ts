@@ -7,7 +7,7 @@ import { RunSupervisor, type SupervisorDeps } from "./supervisor"
 import { RunJournal } from "./journal"
 import { WorktreeManager } from "../worktrees"
 import { Outbox } from "../outbox"
-import { MemoryServer } from "../server-link"
+import { MemoryServer } from "../../test/memory-server"
 import { createLogger } from "../log"
 import { cleanupTempDirs, makeRepo, tempDir } from "../../test/helpers"
 import { DEVICE_SESSION_LOCAL_GRACE_MS } from "@mikka/protocol"
@@ -39,7 +39,7 @@ async function fixture(exit: Omit<ExitEvent, "type">, overrides: Partial<Supervi
   const adapter: AgentAdapter = { harness: "mock", capabilities: { supportsInterject: false, supportsResume: true }, envAllow: [], start: vi.fn(async () => session), resume: vi.fn(async () => session) }
   const journal = new RunJournal(join(root, "runs.json")), outboxDir = join(root, "outbox")
   const outbox = new Outbox(outboxDir, link, log, 60_000), worktrees = new WorktreeManager(join(root, "worktrees"))
-  const supervisor = new RunSupervisor({ journal, outbox, worktrees, adapters: new Map([["mock", adapter]]), repository: () => repo, prepareRepository: async () => {}, baseRef: async () => "main", log, ...overrides })
+  const supervisor = new RunSupervisor({ adapterStateDir: join(root, 'adapters'), journal, outbox, worktrees, adapters: new Map([["mock", adapter]]), repository: () => repo, prepareRepository: async () => {}, baseRef: async () => "main", log, ...overrides })
   resources.push({ supervisor, outbox })
   return { root, server, link, log, runId, assignment, supervisor, adapter, journal, outbox, outboxDir, worktrees }
 }
