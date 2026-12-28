@@ -187,7 +187,7 @@ async function attemptArtifacts(tx: PoolClient, task: FactoryTask, candidate: Fa
   }
 
   const chunks = chunkIds.length ? await db.select({
-    id: runChunks.id, chunk: runChunks.chunk, createdAt: runChunks.createdAt,
+    id: runChunks.id, chunk: sql<unknown>`${runChunks.chunk}`, createdAt: runChunks.createdAt,
   }).from(runChunks).where(and(inArray(runChunks.id, chunkIds), eq(runChunks.runId, run.id))).for("share") : [];
   const logs = new Map(chunks.map(row => [`run-chunk:${row.id}`, row]));
   const captures = captureIds.length ? await db.select({
