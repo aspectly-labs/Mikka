@@ -21,7 +21,7 @@ test("human reject sends the candidate back to execute", { skip: !db, timeout: 1
   const f = await factory194Fixture(db!);
   try {
     const { actor, pool } = f;
-    const service = f.service([f.adapter]);
+    const service = f.service();
     await pool.query('INSERT INTO "user" (id,name) VALUES ($1,$2) ON CONFLICT DO NOTHING', [actor.userId, "Alex"]);
 
     await t.test("reject revokes open grants, repairs to execute and is idempotent", async () => {

@@ -4,8 +4,7 @@ import test from "node:test";
 import { FactoryError } from "./contract";
 import { publicationBindingHash } from "./publication-operation";
 import {
-  assertPublicationTarget,
-  type PublicationAdapterReceipt,
+  verifySkillPublication,
 } from "./publication-receipt";
 
 function fixture(environment = "preview") {
@@ -38,7 +37,7 @@ function fixture(environment = "preview") {
     candidate,
     authorization,
   });
-  const receipt: PublicationAdapterReceipt = {
+  const receipt = {
     reference: `skill:${randomUUID()}`,
     verifiedTarget: {
       kind: "skill-activation",
@@ -67,7 +66,7 @@ function fixture(environment = "preview") {
     targetEnvironment: authorization.targetEnvironment,
   };
   const check = () =>
-    assertPublicationTarget(
+    verifySkillPublication(
       receipt,
       candidate,
       row.action,
@@ -101,7 +100,7 @@ test("Skill publication rejects wrong action, kind, source, operation, target an
       f.receipt.verifiedTarget.kind = "preview-deployment";
     },
     (f) => {
-      f.receipt.verifiedTarget.skill = undefined;
+      Object.assign(f.receipt.verifiedTarget,{skill:undefined});
     },
     (f) => {
       f.receipt.verifiedTarget.sha = "c".repeat(40);
@@ -155,7 +154,7 @@ test("shared assertion validates proof version and strict fields and requires tr
   const f = fixture();
   assert.throws(
     () =>
-      assertPublicationTarget(
+      verifySkillPublication(
         f.receipt,
         f.candidate,
         "activate_skill",
@@ -167,7 +166,7 @@ test("shared assertion validates proof version and strict fields and requires tr
   );
   assert.throws(
     () =>
-      assertPublicationTarget(
+      verifySkillPublication(
         f.receipt,
         f.candidate,
         "activate_skill",
@@ -187,9 +186,9 @@ test("a deployment receipt cannot activate a Skill or carry a Skill proof", () =
     "https://fixed.example.com";
   receipt.verifiedTarget.kind = "preview-deployment";
   receipt.verifiedTarget.target = "preview-target";
-  receipt.verifiedTarget.skill = undefined;
+  Object.assign(receipt.verifiedTarget,{skill:undefined});
   const check = (action: string) =>
-    assertPublicationTarget(
+    verifySkillPublication(
       receipt,
       f.candidate,
       action,
@@ -198,7 +197,7 @@ test("a deployment receipt cannot activate a Skill or carry a Skill proof", () =
       f.publicationId,
       f.bindingHash,
     );
-  check("deploy_preview");
+  assert.throws(() => check("deploy_preview"), FactoryError);
   assert.throws(() => check("activate_skill"), FactoryError);
   assert.throws(() => check("deploy_production"), FactoryError);
   assert.throws(() => check("merge"), FactoryError);

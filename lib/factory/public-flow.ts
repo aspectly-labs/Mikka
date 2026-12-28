@@ -37,10 +37,16 @@ const FACTORY_PUBLIC_STAGES = ['triage','spec','implement','review','handoff','c
 export type FactoryPublicStage = typeof FACTORY_PUBLIC_STAGES[number];
 export type FactoryNeedsYou = { kind: 'spec_review' | 'question' | 'pr_review' | 'blocked' | 'failed'; since: string };
 export type FactoryCompletion = 'merged' | 'accepted' | 'answered';
+/** A projection of the existing skill registry / publication, never write authority. */
+export type FactorySkillHandoff =
+  | { kind: 'activate'; candidate: { sha: string; repository: string; environment: string; scope: string } }
+  | { kind: 'resume'; approvalId: string; eventId: string; targetEnvironment: 'preview' | 'production' }
+  | { kind: 'activated' };
 export interface FactoryFlowView {
   version: 2; id: string; issueId: string; botId: string | null; revision: number;
   stage: FactoryPublicStage; stages: FactoryPublicStage[]; needsYou?: FactoryNeedsYou;
   completion?: FactoryCompletion;
+  skillHandoff?: FactorySkillHandoff;
   workStatus: UserWorkStatus;
   review: { verdict: ReviewVerdict | null; candidateId: string | null; currentCandidateReviewed: boolean; summary: FactoryReviewSummary | null } | null;
   acceptance: { artifactId: string; version: number; runId: string; candidateId: string; counts: Record<string, number>; media: FactoryAcceptanceMedia[] } | null;
@@ -138,6 +144,15 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
   const { rows: [row] } = await tx.query(`SELECT current."createdAt",current."finishedAt",
     q."updatedAt" AS "questionSince", report."artifactId",report."candidateId" AS "reportCandidateId",report."runId" AS "reportRunId",report.counts,report.media,report_version.version AS "latestVersion",
     review."candidateId" AS "reviewCandidateId",review.output->'completion'->>'reviewVerdict' AS verdict,
+    CASE
+      WHEN current.stage='approval' AND current.status IN ('pending','waiting') AND skill."versionId" IS NOT NULL THEN
+        jsonb_build_object('kind','activate','candidate',jsonb_build_object('sha',candidate.sha,'repository',candidate.repository,'environment',candidate.environment,'scope',candidate.scope))
+      WHEN current.stage='publish' AND current.status='pending' AND activation.status IN ('reserved','uncertain')
+        AND activation."publishRevision"=$6 AND activation."revokedAt" IS NULL THEN
+        jsonb_build_object('kind','resume','approvalId',activation."approvalId",'eventId',activation."eventId",'targetEnvironment',activation."targetEnvironment")
+      WHEN current.stage='publish' AND current.status='passed' AND activation.status='succeeded' THEN
+        jsonb_build_object('kind','activated')
+    END AS "skillHandoff",
     publication."pullRequest" AS "reviewPublication",publication.branch AS "publicationBranch",
     CASE WHEN publication."pullRequest" IS NULL THEN NULL ELSE jsonb_build_object('url',left(publication."pullRequest"->>'url',2000),'state',
       coalesce((SELECT e->>'state' FROM jsonb_array_elements(coalesce(i.content #> '{attrs,mikka,pullRequests}','[]'::jsonb)) e
@@ -151,9 +166,15 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     LEFT JOIN artifact_versions report_version ON report_version."artifactId"=a.id AND report_version.version=a."latestVersion" AND report_version.sha256=report.sha256
     LEFT JOIN LATERAL (SELECT "candidateId",output FROM factory_attempts WHERE "taskId"=$1 AND stage='review' AND "runId" IS NOT NULL AND status IN ('passed','failed','blocked','waiting') ORDER BY position DESC LIMIT 1) review ON true
     LEFT JOIN factory_candidates candidate ON candidate.id=$3 AND candidate."taskId"=$1
+    LEFT JOIN improvement_skill_candidates skill ON current.stage='approval' AND skill."factoryTaskId"=$1 AND skill."candidateId"=$3 AND skill."userId"=$2 AND skill."issueId"=$5
+    LEFT JOIN LATERAL (SELECT p.status,p."approvalId",p."eventId",p.request->>'targetEnvironment' AS "targetEnvironment",a."publishRevision",a."revokedAt"
+      FROM factory_publications p JOIN factory_approvals a ON a.id=p."approvalId" AND a."taskId"=p."taskId" AND a."candidateId"=p."candidateId" AND a."userId"=$2
+      WHERE current.stage='publish' AND a."publishAttemptId"=current.id AND p."taskId"=$1 AND p."candidateId"=$3 AND p.action='activate_skill'
+        AND p.target='mikka-builtin:run-report' AND p.request->>'targetEnvironment' IN ('preview','production')
+      ORDER BY p."createdAt" DESC,p.id LIMIT 1) activation ON true
     LEFT JOIN run_publications publication ON publication."runId"=candidate."runId" AND publication."userId"=$2
     LEFT JOIN issues i ON i.id=$5 AND i."userId"=$2
-    WHERE current.id=$4 AND current."taskId"=$1 LIMIT 1`, [task.id,task.userId,task.candidateId,task.attemptId,task.issueId]);
+    WHERE current.id=$4 AND current."taskId"=$1 LIMIT 1`, [task.id,task.userId,task.candidateId,task.attemptId,task.issueId,task.revision]);
   const state = publicFactoryState(task, row);
   const { stage } = state;
   const { rows: history } = await tx.query<{ stage: FactoryTask['stage'] }>(`SELECT stage,min(position) AS position FROM factory_attempts
@@ -165,6 +186,7 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
   const verdict = ['passed','changes_requested','needs_judgment'].includes(row?.verdict) ? row.verdict as ReviewVerdict : null;
   const summary = publicReviewSummary(row?.reviewPublication, row?.publicationBranch);
   return { version: 2, id: task.id, issueId: task.issueId, botId: task.botId, revision: task.revision, ...state, stages,
+    ...(row?.skillHandoff ? {skillHandoff: row.skillHandoff as FactorySkillHandoff} : {}),
     review: row?.reviewCandidateId || summary ? { verdict, candidateId: row?.reviewCandidateId ?? null, currentCandidateReviewed: Boolean(row?.reviewCandidateId && row.reviewCandidateId === task.candidateId), summary } : null,
     acceptance: row?.artifactId && row.latestVersion ? { artifactId: row.artifactId, version: row.latestVersion, runId: row.reportRunId,
       candidateId: row.reportCandidateId, counts: row.counts, media: row.media } : null,

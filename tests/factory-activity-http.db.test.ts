@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../lib/db/pool-transaction'
 import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -161,6 +162,60 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
   }
   const ownerRequest=(path:string,init:RequestInit={})=>selectedRequest(accounts!.owner,path,init)
   const peerRequest=(path:string,init:RequestInit={})=>selectedRequest(accounts!.peer,path,init)
+  await t.test('human HTTP activation commits the registered evaluated skill; retry and ledger preserve its identity',async()=>{
+    const {evaluatedFactorySkill}=await import('./support/self-improvement/evaluated-factory-skill')
+    const {taskId,command,registered,evaluation}=await evaluatedFactorySkill(pool,owner,workspace.id)
+    const path='/api/factory/tasks/'+taskId+'/approval'
+    const flowPath='/api/factory/tasks/'+taskId+'/flow'
+    async function openTask(){
+      const response=await ownerRequest(flowPath);assert.equal(response.status,200);return response.json()
+    }
+    const waiting=await openTask();assert.equal(waiting.needsYou.kind,'pr_review')
+    assert.deepEqual(waiting.skillHandoff,{kind:'activate',candidate:command.input.candidate})
+    // The same explicit input as the official shared renderer: this is a live activation of the task scope, never a dry run.
+    const input={...command.input,candidate:waiting.skillHandoff.candidate,targetEnvironment:'production'}
+    const body=JSON.stringify({operation:'approve',input}),post={method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':input.eventId},body}
+    const denied=await peerRequest(path,post);assert.equal(denied.status,404)
+    const wrong=await ownerRequest(path,{...post,headers:{...post.headers,[WORKSPACE_SELECTION_HEADER]:outsideWorkspace.id}});assert.equal(wrong.status,404)
+    const approved=await ownerRequest(path,post),result=await approved.json()
+    assert.equal(approved.status,200,JSON.stringify(result));assert.equal(result.receipt.verifiedTarget.skill.versionId,registered.versionId)
+    assert.equal(result.receipt.verifiedTarget.skill.evaluationId,evaluation.id)
+    const replay=await ownerRequest(path,post);assert.equal(replay.status,200);assert.deepEqual(await replay.json(),result)
+    const response=await ownerRequest(path+'?view=ledger');assert.equal(response.status,200)
+    const ledger=await response.json();assert.equal(ledger.publications.length,1);assert.equal(ledger.publications[0].id,result.publicationId)
+    assert.equal(ledger.publications[0].status,'succeeded');assert.equal(ledger.approvals.length,1)
+    const life=await pool.query('SELECT "publicationId","versionId" FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[result.publicationId])
+    assert.deepEqual(life.rows,[{publicationId:result.publicationId,versionId:registered.versionId}])
+    assert.deepEqual((await openTask()).skillHandoff,{kind:'activated'})
+    const old=ledger.publications[0],grant=ledger.approvals[0]
+    const attempt=(await pool.query('SELECT "publishAttemptId" FROM factory_approvals WHERE id=$1',[grant.id])).rows[0].publishAttemptId
+    const currentBinding=old.request.binding
+    for(const [oldState,keepEffect] of [['reserved',false],['uncertain',true]] as const){
+      // Construct only the pre-atomic binary state. The present application performs all continuation through real HTTP.
+      await withPoolTransaction(pool,async tx=>{
+        await tx.query('DELETE FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',[taskId,old.request.eventId])
+        await tx.query("UPDATE factory_tasks SET status='pending',revision=$2 WHERE id=$1",[taskId,currentBinding.revision])
+        await tx.query("UPDATE factory_attempts SET status='pending',output='{}',\"finishedAt\"=NULL WHERE id=$1",[attempt])
+        await tx.query('UPDATE factory_publications SET status=$2,receipt=NULL,result=NULL,"finishedAt"=NULL WHERE id=$1',[old.id,oldState])
+        if(!keepEffect)await tx.query('DELETE FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[old.id])
+      })
+      const before=await openTask(), resume=before.skillHandoff
+      assert.deepEqual(resume,{kind:'resume',approvalId:grant.id,eventId:old.request.eventId,targetEnvironment:'production'})
+      assert.equal((await peerRequest(flowPath)).status,404)
+      const afterRead=await pool.query('SELECT count(*)::int AS n FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[old.id]);assert.equal(afterRead.rows[0].n,keepEffect?1:0)
+      const continuation={action:'activate_skill',target:'mikka-builtin:run-report',targetEnvironment:resume.targetEnvironment,eventId:resume.eventId,approvalId:resume.approvalId,binding:{taskId,revision:before.revision}}
+      const recover={method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':resume.eventId},body:JSON.stringify({operation:'publish',input:continuation})}
+      assert.equal((await peerRequest(path,recover)).status,404)
+      assert.equal((await ownerRequest(path,{...recover,headers:{...recover.headers,[WORKSPACE_SELECTION_HEADER]:outsideWorkspace.id}})).status,404)
+      const done=await ownerRequest(path,recover);const accepted=await done.json();assert.equal(done.status,200,JSON.stringify(accepted));assert.equal(accepted.publicationId,old.id)
+      assert.equal(accepted.receipt.verifiedTarget.skill.evaluationId,evaluation.id)
+      assert.deepEqual(await (await ownerRequest(path,recover)).json(),accepted);assert.deepEqual((await openTask()).skillHandoff,{kind:'activated'})
+      const historical=await (await ownerRequest(path+'?view=ledger')).json()
+      assert.deepEqual(historical.approvals,[grant]);assert.equal(historical.publications.length,1)
+      assert.equal(historical.publications[0].createdAt,old.createdAt);assert.deepEqual(historical.publications[0].request,old.request)
+      assert.deepEqual((await pool.query('SELECT "publicationId","versionId" FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[old.id])).rows,life.rows)
+    }
+  })
   const bot=await seedBot(pool,workspace.id,owner),agent=await seedAgent(pool,owner),team=await seedTeam(pool,workspace.id,owner)
   const issueId=randomUUID(),taskId=randomUUID(),source=randomUUID(),candidate=randomUUID()
   const runs=Array.from({length:24},(_,index)=>({id:randomUUID(),attemptId:randomUUID(),stage:index===0?'spec':index===2?'review':'execute'}))
@@ -244,6 +299,22 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     assert.equal(response.status,status,`${path.split('/').at(-1)} denial status`)
     assert.equal(response.headers.get('cache-control'),'private, no-store')
   }
+
+  await t.test('credential-only humans can inspect their approval ledger; delegated identity and external-deploy inputs never gain a grant',async()=>{
+    const path=`/api/factory/tasks/${taskId}/approval`;
+    const entry=await ownerRequest(path+'?view=ledger');
+    assert.equal(entry.status,200);assert.equal(entry.headers.get('cache-control'),'private, no-store');
+    const ledger=await entry.json();
+    assert.deepEqual(ledger.approvals,[]);assert.deepEqual(ledger.publications,[]);
+    assert.equal((await peerRequest(path+'?view=ledger')).status,404);
+    assert.equal((await anonymous(path+'?view=ledger')).status,401);
+    assert.equal((await anonymous(path+'?view=ledger','synthetic-delegated-token')).status,401);
+    const body=JSON.stringify({operation:'approve',input:{binding:ledger.binding,candidate:{repository:'fixture/repository',
+      sha:'a'.repeat(40),environment:'fixture',scope:'fixture'},eventId:randomUUID(),action:'deploy_preview',target:'outside',targetEnvironment:'preview'}});
+    // Test accounts fix Origin to the authorized app. Cross-origin denials are exercised at the handler.
+    const denied=await ownerRequest(path,{method:'POST',headers:{'Content-Type':'application/json'},body});assert.equal(denied.status,409);
+    assert.deepEqual((await pool.query('SELECT id FROM factory_approvals WHERE "taskId"=$1',[taskId])).rows,[]);
+  });
 
   await t.test('real route manifest returns all 24 attempts and every submitted version with base-path-safe links',async()=>{
     const response=await ownerRequest(activityPath)

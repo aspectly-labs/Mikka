@@ -27,8 +27,7 @@ import { factoryCheckGates } from './checks'
 import { factoryCheckIndependent } from './check-independence'
 import { createFactoryReconciler } from './reconcile'
 import { reconcileFactoryCheck } from './reconcile-check'
-import { createFactoryApprovalGates, createFactoryApprovals, deferPublication } from './approval'
-import { PublicationDeferred } from './publication-operation'
+import { createFactoryApprovalGates, createFactoryApprovals } from './approval'
 import { freezeWorkerDefinition } from '../agent-kit/worker'
 import { prepareFactoryPublicationEvidence, withFactoryPublicationEvidence } from '../captures/publication'
 
@@ -248,7 +247,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       await pool.query(`UPDATE factory_candidates SET kind='deliverable',sha=NULL WHERE id=$1`,[candidate])
       assert.equal((await readFactoryActivity(pool,store,owner,done.task.id)).task.endedAt,'2026-11-05T12:00:00.000Z')
     })
-    await t.test('canonical publication retry refuses missing producer media after a real approval and failed publication', async () => application.run(async () => {
+    await t.test('human code approval cannot dispatch a deployment after producer and reviewer pass', async () => application.run(async () => {
       const f = await fixture(), localDevice = randomUUID(), localAgent = randomUUID(), repo = randomUUID(), sha = 'e'.repeat(40)
       const repository = 'https://github.com/acme/visual-retry-fixture.git'
       await pool.query(`INSERT INTO devices(id,"ownerId",name,"lastSeenAt",harnesses,"sessionOpenedAt")
@@ -310,29 +309,12 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         VALUES($1,$2,'github',$3,now(),now())`,[randomUUID(),randomUUID(),owner])
       const actor = {userId:owner,sessionId}, approvals = createFactoryApprovals(pool,authorize,canonical)
       const proof = await approvals.evidence(actor,f.task.id)
-      const approval = await approvals.approve(actor,{binding:proof.binding,eventId:randomUUID(),candidate:proof.manifest.candidate,
-        action:'deploy_preview',target:'synthetic-preview',targetEnvironment:'preview'})
-      const publication = (await pool.query('SELECT * FROM factory_publications WHERE "approvalId"=$1',[approval.approvalId])).rows[0]
-      assert.equal(publication.status,'reserved')
-      assert.equal((await canonical.read(owner,f.task.id)).task.stage,'publish')
-      await assert.rejects(()=>deferPublication(pool,publication.id,new PublicationDeferred(publication.id,'failed')),
-        (error:unknown)=>error instanceof PublicationDeferred && error.state==='failed')
-      await pool.query('DELETE FROM run_captures WHERE id=$1',[captureId])
-      const before = await canonical.read(owner,f.task.id)
-      const previous = (await pool.query('SELECT to_jsonb(p) AS value FROM factory_publications p WHERE id=$1',[publication.id])).rows[0].value
-      const eventId = randomUUID(), binding = factoryBinding(before.task)
-      const change = {action:'retry_publication' as const,publicationId:publication.id,reason:'Retry the failed publication after media loss'}
-      const blocked = await canonical.apply(owner,binding,eventId,change)
-      assert.equal(blocked.task.stage,'publish')
-      assert.equal(blocked.task.status,'blocked')
-      assert.equal(blocked.task.candidateId,before.task.candidateId)
-      assert.equal(blocked.task.attemptId,before.task.attemptId)
-      assert.equal(blocked.refusal?.code,'factory_visual_evidence_required')
-      assert.equal(blocked.attempts.length,before.attempts.length,'the retry creates no new approval attempt')
-      assert.deepEqual(blocked.attempts.filter(a=>a.id!==before.task.attemptId),before.attempts.filter(a=>a.id!==before.task.attemptId))
-      assert.deepEqual((await pool.query('SELECT to_jsonb(p) AS value FROM factory_publications p WHERE id=$1',[publication.id])).rows[0].value,previous)
-      assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_approvals WHERE "taskId"=$1',[f.task.id])).rows[0].n,1)
-      assert.deepEqual(await canonical.apply(owner,binding,eventId,change),blocked,'the failed retry receipt is immutable and idempotent')
+      const immutable = await canonical.read(owner,f.task.id);
+      await assert.rejects(approvals.approve(actor,{binding:proof.binding,eventId:randomUUID(),candidate:proof.manifest.candidate,
+        action:'deploy_preview',target:'synthetic-preview',targetEnvironment:'preview'}),{code:'factoryAcceptanceIsMerge'});
+      assert.deepEqual(await canonical.read(owner,f.task.id),immutable,'code acceptance cannot make an external deployment');
+      assert.equal((await pool.query('SELECT count(*)::int AS n FROM factory_approvals WHERE "taskId"=$1',[f.task.id])).rows[0].n,0);
+
     }))
 
     await t.test('visual refusal, resumed handoff, activity and private file reads use the same candidate evidence', async () => application.run(async () => {
