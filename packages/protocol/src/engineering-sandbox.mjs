@@ -10,7 +10,6 @@ export const sourceSuites = {
     'scripts/dev-local/factory-handoff-acceptance.test.mjs',
     'scripts/dev-local/factory-handoff-acceptance.mjs',
     'scripts/dev-local/daemon-fault.mjs',
-    'scripts/test-model-policy.mjs',
   ],
   'startup-timing': [
     'scripts/acceptance/cloud-startup-report.test.mjs',

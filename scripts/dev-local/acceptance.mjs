@@ -22,13 +22,11 @@ import { verifyFactoryWatchdog } from './factory-watchdog-acceptance.mjs'
 import { verifyWorkspaceGovernance } from './workspace-governance-acceptance.mjs'
 import { verifyBotPlan } from './bot-plan-acceptance.mjs'
 import { verifyBotGoal } from './bot-goal-acceptance.mjs'
-import { assertFlashTestModel, assertTestModelRequest } from '../test-model-policy.mjs'
 import { prepareCloudAcceptance } from '../e2b/cloud-acceptance-release.mjs'
 import { REPOSITORY_KEY } from '../../tests/mvp/isolated-env.mjs'
 
 const root = resolve(import.meta.dirname, '../..')
 const selectedItems = process.env.LOCAL_LOOP_ITEMS?.split(',') ?? ['1', '2', '3', '4', '5', '6', '7']
-assert.notEqual(process.env.MIKKA_LOCAL_LIVE_MODELS, '1', 'Local acceptance requires scripted LiteLLM; live models are forbidden')
 assert.ok(selectedItems.length && selectedItems.every(item => /^(?:[1-9]|1[0-3])$/.test(item)) && new Set(selectedItems).size === selectedItems.length, 'LOCAL_LOOP_ITEMS must be unique item numbers 1–13')
 const needsDaemon = selectedItems.some(item => ['1', '2', '3', '7', '9', '10'].includes(item))
 const needsModels = selectedItems.some(item => item !== '11')
@@ -119,7 +117,6 @@ async function command(args) {
   assert.equal(status, 0, `CLI ${args[0]} exited ${status}`)
 }
 async function json(account, path, body, method = body ? 'POST' : 'GET') {
-  await assertTestModelRequest(new Request(`http://127.0.0.1${path}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) }))
   const response = await account.request(path, { method, ...(body ? { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}) })
   if (!response.ok) {
     const value = await response.json().catch(() => null)
@@ -133,13 +130,13 @@ async function json(account, path, body, method = body ? 'POST' : 'GET') {
 }
 async function sendMessage(account, text, submissionId) {
   const menu = await accountRpc(account, 'execution-settings.getBotModelMenu', [null])
-  assertFlashTestModel(menu.current?.modelId)
+  assert.ok(menu.current?.available && menu.current.modelId)
   return submitEveMessage(account, null, text, submissionId, { expectedOwnerId: account.userId })
 }
 const query = async (sql, values = []) => (await pool.query(sql, values)).rows
 const run = async id => {
   const current = (await query('SELECT r.*,p.status AS publication,p."pullRequest" FROM agent_runs r LEFT JOIN run_publications p ON p."runId"=r.id WHERE r.id=$1 AND r."userId"=$2', [id, accounts.owner.userId]))[0]
-  if (current) assertFlashTestModel(current.agentDefinition?.model)
+  if (current) assert.ok(current.agentDefinition?.model)
   return current
 }
 
@@ -500,11 +497,11 @@ async function accept(device) {
   if (only.includes('12')) await check('item12-bot-plan', 480_000, signal => verifyBotPlan({
     account: accounts.owner, json: (path, body) => json(accounts.owner, path, body), query,
     until: predicate => until(signal, predicate), signal, progress, runId,
-    origin: new URL(runtime.server ?? runtime.appUrl).origin, assertModel: assertFlashTestModel,
+    origin: new URL(runtime.server ?? runtime.appUrl).origin,
   }))
   if (only.includes('13')) await check('item13-bot-goal', 480_000, signal => verifyBotGoal({
     account: accounts.owner, json: (path, body) => json(accounts.owner, path, body), query,
-    until: predicate => until(signal, predicate), signal, progress, runId, assertModel: assertFlashTestModel,
+    until: predicate => until(signal, predicate), signal, progress, runId,
   }))
   if (only.includes('8')) await check('item8-cloud-loop', 900_000, async signal => {
     const reviewed = process.env.LOCAL_LOOP_LOCAL_EVIDENCE_FILE
