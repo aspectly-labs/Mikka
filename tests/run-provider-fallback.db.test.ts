@@ -13,8 +13,8 @@ import { POLICY_SNAPSHOT_HEADER, POLICY_SNAPSHOT_VERSION } from '@mikka/protocol
 import type { ProviderFailure } from '@mikka/protocol/provider-failure'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { emptyRunReport } from '@mikka/protocol/run'
-import { dbUrl, seedBoundBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { recordPushGrant } from './support/github-app-stub'
+import { dbUrl, seedBoundBot, seedPersonalWorkspace, seedProjectTasks, seedWorkspace } from './support/workspace-admin-db'
+import { localRunFixture } from './support/local-run-fixture'
 import { ALLOWED_MODEL, codexWithModel, seedAllowedModel } from './support/allowed-model'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 import { addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
@@ -51,7 +51,6 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   const { persistRunCompletion } = await import('../lib/run-publications')
   const { recoverProviderFailure, providerContinuationMatches } = await import('../lib/run-provider-fallback')
   const { providerContinuationNote } = await import('../lib/run-retry')
-  const { hashDeviceToken } = await import('../lib/device-link')
   const claimRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const users: string[] = []
   t.after(async () => {
@@ -91,29 +90,8 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   type Harness = 'claude_code' | 'codex'
   type Entry = { harness: Harness; model: string; source: { kind: 'api_key'; keyId: string } }
   const harnesses = (items: Harness[]) => JSON.stringify(items.map(harness => ({ harness, installed: true, toolApproval: true })))
-  const addKey = (ownerId: string, provider: 'anthropic' | 'openai' | 'deepseek', listed: (string | { id: string; capabilities: unknown })[]) => {
-    const data = listed.map(model => typeof model === 'string' ? { id: model } : model)
-    const fetch = (async () => Response.json({ data })) as typeof globalThis.fetch
-    return keys.addApiKey(pool, ownerId, { provider, apiKey: `sk-${randomBytes(16).toString('hex')}` }, { env: process.env, fetch })
-  }
+  const { person, task, addKey } = await localRunFixture(pool, users, 'provider-fallback')
   const entry = (harness: Harness, model: string, keyId: string): Entry => ({ harness, model, source: { kind: 'api_key', keyId } })
-  const person = async (label: string) => {
-    const id = await seedUser(pool, label)
-    users.push(id)
-    const ws = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }])
-    const botId = await seedBoundBot(pool, ws.id, id)
-    const remote = `https://github.com/mikka-ci/provider-fallback-${randomUUID()}.git`
-    await recordPushGrant(pool, id, normalizeRepository(remote).key)
-    const deviceId = randomUUID()
-    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"protocolVersion","lastSeenAt",harnesses,"sessionOpenedAt")
-      VALUES ($1,$2,'Laptop','local',true,$3,now(),$4,now())`, [deviceId, id, DAEMON_PROTOCOL_VERSION, harnesses(['claude_code', 'codex'])])
-    const agents: Record<Harness, string> = { claude_code: randomUUID(), codex: randomUUID() }
-    for (const [harness, agentId] of Object.entries(agents))
-      await pool.query('INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,$4,$5)', [agentId, id, deviceId, harness, `${harness}-${agentId.slice(0, 8)}`])
-    const token = `synthetic-${randomUUID()}`
-    await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [randomUUID(), id, hashDeviceToken(token)])
-    return { id, workspaceId: ws.id, botId, remote, deviceId, agents, token }
-  }
   type Person = Awaited<ReturnType<typeof person>>
   const scope = (p: Person) => ({ ownerId: p.id, workspaceId: p.workspaceId, botId: p.botId })
   /** Use the same add/remove/reorder operations as Settings; no SQL snapshot edits. */
@@ -126,18 +104,13 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const stored = (await order.readOrder(pool, scope(p))).entries
     await order.changeOrder(pool, scope(p), { kind: 'reorder', ids: entries.map(item => stored.find(candidate => entryKey(candidate) === entryKey(item))!.id) })
   }
-  const task = async (person: Person) => {
-    const issueId = await seedIssue(pool, person.id, person.workspaceId)
-    await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [issueId, JSON.stringify({ type: 'doc', attrs: { mikka: { number: Math.floor(Math.random() * 1e6) + 1 } } })])
-    return issueId
-  }
   const running = async (p: Person, harness: Harness = 'claude_code', options: { asked?: string; pinned?: boolean } = {}) => {
     // Omitting `asked` is what makes a normal chooser preference-driven. The
     // required model argument to queueRun alone would mean an explicit pick.
     const selected = await chooseLocalRunModel(pool, scope(p), { id: p.agents[harness], deviceId: p.deviceId, harness }, options.asked)
     assert.ok(!('error' in selected), JSON.stringify(selected))
     const { runId } = await queueRun(p.id, {
-      issueId: await task(p), agentId: p.agents[harness], repo: p.remote, ...selected,
+      issueId: await task(p.id, p.workspaceId), agentId: p.agents[harness], repo: p.remote, ...selected,
       ...(options.pinned ? { pinnedDeviceId: p.deviceId } : {}),
     }, p.botId)
     // Device lifecycle fields are the only run fields seeded after admission.
@@ -290,7 +263,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       import('../lib/factory/checks'), import('../lib/factory/check-independence'), import('../lib/device-repositories'),
       import('../lib/project-resources/store'), import('../lib/run-provider-fallback'),
     ])
-    const issueId = await task(p), projectId = randomUUID(), epoch = randomUUID(), sha = 'c'.repeat(40)
+    const issueId = await task(p.id, p.workspaceId), projectId = randomUUID(), epoch = randomUUID(), sha = 'c'.repeat(40)
     const environment = await resources.saveEnvironment(p.id, { workspaceId: p.workspaceId, name: 'Frozen candidate environment',
       configuration: { runtime: 'local', variables: { REVIEW_MODE: 'frozen' } },
       repositories: [{ key: normalizeRepository(p.remote).key, clone: 'start', baseBranch: 'environment-base', primary: true }] })
@@ -366,7 +339,7 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     ])
     const createFactoryDispatch = resourceBoundDispatchConstructor(rawDispatch)
     const createFactoryReconciler = resourceBoundReconcilerConstructor(rawReconciler)
-    const p = await person(label), issueId = await task(p), epoch = randomUUID()
+    const p = await person(label), issueId = await task(p.id, p.workspaceId), epoch = randomUUID()
     const harness = options.subscription ? 'codex' : 'claude_code'
     const light = options.subscription ? 'gpt-6-luna' : 'claude-haiku-5-5'
     const standard = options.subscription ? 'gpt-6-sol' : 'claude-sonnet-5-5'

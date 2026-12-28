@@ -17,8 +17,8 @@ import { MODEL_CREDENTIAL_HEADER, MODEL_GATEWAY_LOOPBACK_HEADER, PROJECT_ENVIRON
 import { emptyRunReport } from '@mikka/protocol/run'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { liteLlmByokRoute } from '../lib/model-api-key-providers'
-import { dbUrl, seedBoundBot, seedIssue, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { recordPushGrant } from './support/github-app-stub'
+import { dbUrl, seedBoundBot, seedPersonalWorkspace, seedProjectTasks, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { localRunFixture } from './support/local-run-fixture'
 import { assignTaskEnvironment } from './helpers/run-project-resources'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
 import { fakeThreadMachines } from './support/thread-machine-fake'
@@ -50,7 +50,6 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const templates = templateModelsFixture(['key-model-a', 'subscription-model'], { hostedSizes: true })
     try { return await rawQueueCloudRun(...args) } finally { templates.restore() }
   }
-  const { hashDeviceToken } = await import('../lib/device-link')
   const claimRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const users: string[] = []
   const workspaces: string[] = []
@@ -79,35 +78,14 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
 
-  const models = (ids: string[]) => (async () => Response.json({ data: ids.map(id => ({ id })) })) as unknown as typeof fetch
+  const { person: localPerson, task, subscribe, models } = await localRunFixture(pool, users, 'api-key-runs')
   const addKey = (ownerId: string, provider: 'anthropic' | 'openai' | 'deepseek', apiKey: string, listed: string[]) =>
     keys.addApiKey(pool, ownerId, { provider, apiKey }, { env: process.env, fetch: models(listed) })
-  /** One task per run: a person has one unfinished run per task. */
-  const task = async (ownerId: string, workspaceId: string) => {
-    const issueId = await seedIssue(pool, ownerId, workspaceId)
-    await pool.query(`UPDATE issues SET content=$2 WHERE id=$1`, [issueId, JSON.stringify({ type: 'doc', attrs: { mikka: { number: Math.floor(Math.random() * 1e6) + 1 } } })])
-    return issueId
-  }
-  /** A person, their workspace and bot, a task, and their own device with Claude Code and Codex. */
   const person = async (label: string) => {
-    const id = await seedUser(pool, label)
-    users.push(id)
-    const ws = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }])
-    workspaces.push(ws.id)
-    await pool.query('INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,\'pro\',\'cloud\')', [ws.id])
-    const botId = await seedBoundBot(pool, ws.id, id)
-    const issueId = await task(id, ws.id)
-    const remote = `https://github.com/mikka-ci/api-key-runs-${randomUUID()}.git`
-    // An installation row an earlier build recorded; admission no longer reads it (decision 2026-11-02-1600).
-    await recordPushGrant(pool, id, normalizeRepository(remote).key)
-    const deviceId = randomUUID()
-    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"protocolVersion","lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,$2,'Laptop','local',true,$3,now(),$4,now())`,
-      [deviceId, id, DAEMON_PROTOCOL_VERSION, JSON.stringify([{ harness: 'claude_code', installed: true, toolApproval: true }, { harness: 'codex', installed: true, toolApproval: true }])])
-    const agents: Record<'claude_code' | 'codex', string> = { claude_code: randomUUID(), codex: randomUUID() }
-    for (const [harness, agentId] of Object.entries(agents)) await pool.query('INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,$4,$5)', [agentId, id, deviceId, harness, `${harness}-${agentId.slice(0, 8)}`])
-    const token = `synthetic-${randomUUID()}`
-    await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [randomUUID(), id, hashDeviceToken(token)])
-    return { id, workspaceId: ws.id, botId, issueId, remote, deviceId, agents, token }
+    const p = await localPerson(label)
+    workspaces.push(p.workspaceId)
+    await pool.query(`INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,'pro','cloud')`, [p.workspaceId])
+    return { ...p, issueId: await task(p.id, p.workspaceId) }
   }
   const definition = async (runId: string) => (await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])).rows[0].agentDefinition
   const claim = (deviceId: string, runId: string, token: string, credentialHeader = true, environmentHeader = true, origin = 'https://mikka.test', loopbackCapability = true, extraHeaders: Record<string, string> = {}) => claimRoute.POST(new Request(`${origin}/v1/devices/${deviceId}/runs/${runId}/claim`, {
@@ -127,14 +105,6 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     return grant
   }
   const recorded = async (runId: string) => (await pool.query('SELECT "keyId" FROM model_api_key_runs WHERE "runId"=$1', [runId])).rows[0]?.keyId ?? null
-  /** A connected Claude subscription bound to the person's Claude Code Agent. */
-  const subscribe = async (p: { id: string; workspaceId: string; agents: { claude_code: string } }) => {
-    const connection = randomUUID()
-    await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject") VALUES ($1,$2,$3,'claude','connected',1,$5,$4,'synthetic-subject')`, [connection, p.id, p.workspaceId, 'a'.repeat(64), `synthetic-${connection}`])
-    const binding = randomUUID()
-    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,$4,$5,1,'claude_code_cli','subscription-model')`, [binding, p.id, p.workspaceId, p.agents.claude_code, connection])
-    return { connection, binding }
-  }
 
   const exhaust = async (connection: string, observedAt = new Date().toISOString()) => {
     const resetsAt = new Date(Date.now() + 3_600_000).toISOString()
