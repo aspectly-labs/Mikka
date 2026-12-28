@@ -93,7 +93,7 @@ test('REST cache fallback accepts SDK direct/chunk transitions and explicit priv
 
 test('a REST-only Set-Cookie renewal is retained encrypted and never forwarded to renderer', async t => {
   const { directory, vault } = await fixture(t)
-  await vault.save({ ...first, sessionCache: proof('old-rest') })
+  await vault.saveAccounts({ activeUserId: 'first', accounts: [{ ...first, sessionCache: proof('old-rest') }] })
   const cache = proof('renewed-rest')
   const auth = broker(vault, async () => Response.json({ ok: true }, { headers: cookieHeaders(
     'better-auth.session_token=private-session-cookie; HttpOnly',
@@ -105,7 +105,7 @@ test('a REST-only Set-Cookie renewal is retained encrypted and never forwarded t
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('set-cookie'), null)
   assert.equal(response.headers.get(SESSION_CACHE_HEADER), null)
-  assert.equal((await vault.load())?.sessionCache, cache)
+  assert.equal((await vault.loadAccounts())?.accounts[0]?.sessionCache, cache)
   const ciphertext = await readFile(join(directory, 'desktop-session.bin'))
   assert.equal(ciphertext.includes(cache), false)
   assert.equal(ciphertext.includes('private-session-cookie'), false)
@@ -115,7 +115,7 @@ test('signed cache survives encrypted cold restore but cannot cross the renderer
   const { directory, vault } = await fixture(t)
   const initial = proof('initial')
   const refreshed = proof('refreshed')
-  await vault.save({ ...first, sessionCache: initial })
+  await vault.saveAccounts({ activeUserId: 'first', accounts: [{ ...first, sessionCache: initial }] })
   let expected: string | null = initial
   let responseCache = refreshed
   const fetch = async (_url: string, init?: RequestInit) => {
@@ -134,7 +134,7 @@ test('signed cache survives encrypted cold restore but cannot cross the renderer
   assert.equal(result.headers.get(SESSION_CACHE_HEADER), null)
   assert.deepEqual(auth.session(), first.identity)
   assert.equal(JSON.stringify(auth.session()).includes(refreshed), false)
-  assert.equal((await vault.load())?.sessionCache, refreshed)
+  assert.equal((await vault.loadAccounts())?.accounts[0]?.sessionCache, refreshed)
   const ciphertext = await readFile(join(directory, 'desktop-session.bin'))
   for (const secret of [initial, refreshed, first.token]) assert.equal(ciphertext.includes(secret), false)
 
@@ -145,11 +145,11 @@ test('signed cache survives encrypted cold restore but cannot cross the renderer
   expected = refreshed
   responseCache = ''
   await restored.request('/api/desktop/rpc', rpc('desktop.bootstrap'))
-  assert.equal((await vault.load())?.sessionCache, undefined)
+  assert.equal((await vault.loadAccounts())?.accounts[0]?.sessionCache, undefined)
   expected = null
   responseCache = 'a'.repeat(16_385)
   await restored.request('/api/desktop/rpc', { ...rpc('desktop.bootstrap'), headers: { [SESSION_CACHE_HEADER]: 'attacker-supplied-cache' } })
-  assert.equal((await vault.load())?.sessionCache, undefined)
+  assert.equal((await vault.loadAccounts())?.accounts[0]?.sessionCache, undefined)
 })
 
 test('native email handoff carries existing auth cache privately before its first bootstrap', async t => {
@@ -172,13 +172,13 @@ test('native email handoff carries existing auth cache privately before its firs
   assert.equal(await auth.signInEmail({ email: first.identity.user.email, password: 'test-only-password' }), null)
   await auth.request('/api/desktop/rpc', rpc('desktop.bootstrap'))
   assert.deepEqual(paths, ['/mikka/api/auth/sign-in/email', '/mikka/api/auth/get-session', '/mikka/api/desktop/rpc'])
-  assert.equal((await vault.load())?.sessionCache, current)
+  assert.equal((await vault.loadAccounts())?.accounts[0]?.sessionCache, current)
   assert.deepEqual(auth.session(), first.identity)
 })
 
 test('password rotation cannot replay the previous bearer cache, and revocation clears the encrypted record', async t => {
   const { vault } = await fixture(t)
-  await vault.save({ ...first, sessionCache: proof('old-token') })
+  await vault.saveAccounts({ activeUserId: 'first', accounts: [{ ...first, sessionCache: proof('old-token') }] })
   const rotated = 'rotated-private-bearer-0123456789'
   const fresh = proof('new-token')
   let revoked = false
@@ -194,12 +194,38 @@ test('password rotation cannot replay the previous bearer cache, and revocation 
   })
   await auth.restore()
   await auth.request('/api/desktop/rpc', rpc('account.changePassword'))
-  assert.equal((await vault.load())?.token, rotated)
-  assert.equal((await vault.load())?.sessionCache, fresh)
+  assert.deepEqual(await vault.loadAccounts(), { activeUserId: 'first', accounts: [{ ...first, token: rotated, sessionCache: fresh }] })
   revoked = true
   assert.equal((await auth.request('/api/desktop/rpc', rpc('desktop.bootstrap'))).status, 401)
   assert.equal(await vault.loadAccounts(), null)
   assert.equal(auth.session(), null)
+})
+
+test('a refreshed token cannot replace the stored account with another identity', async t => {
+  const { vault } = await fixture(t)
+  await vault.saveAccounts({ activeUserId: 'first', accounts: [first, second] })
+  const auth = broker(vault, async url => url.endsWith('/get-session')
+    ? Response.json(second.identity)
+    : Response.json({ ok: true }, { headers: { 'x-mikka-session-token': 'rotated-test-bearer-0123456789' } }))
+  await auth.request('/api/desktop/rpc', rpc('account.changePassword'))
+  assert.equal(auth.session(), null)
+  assert.deepEqual(await vault.loadAccounts(), { activeUserId: null, accounts: [second] })
+})
+
+test('a late switch refusal cannot remove the account selected in the meantime', async t => {
+  const { vault } = await fixture(t)
+  await vault.saveAccounts({ activeUserId: 'first', accounts: [first, second] })
+  let release!: (response: Response) => void
+  const held = new Promise<Response>(resolve => { release = resolve })
+  let calls = 0
+  const auth = broker(vault, async () => ++calls === 1 ? held : Response.json({ ok: true, result: { ok: true } }))
+  const select = () => auth.request('/api/desktop/rpc', rpc('workspace.switchWorkspace', [{ accountId: 'second' }]))
+  const stale = select()
+  assert.equal((await select()).status, 200)
+  release(new Response(null, { status: 401 }))
+  assert.equal((await stale).status, 403)
+  assert.deepEqual(auth.session(), second.identity)
+  assert.deepEqual(await vault.loadAccounts(), { activeUserId: 'second', accounts: [first, second] })
 })
 
 test('an old account cache response cannot overwrite the active account during encrypted commit', async t => {
@@ -241,7 +267,7 @@ test('signout during encrypted sign-in commit cannot resurrect that account afte
   const { vault } = await fixture(t, async value => {
     if (pause && JSON.parse(value).value.activeUserId === 'second') { pause = false; entered(); await held }
   })
-  await vault.save({ ...first, sessionCache: proof('first') })
+  await vault.saveAccounts({ activeUserId: 'first', accounts: [{ ...first, sessionCache: proof('first') }] })
   const auth = broker(vault, async url => {
     if (url.endsWith('/sign-in/email')) return Response.json({ token: second.token }, { headers: { [SESSION_CACHE_HEADER]: proof('second') } })
     if (url.endsWith('/get-session')) return Response.json(second.identity)
@@ -270,7 +296,7 @@ test('five maximum-size signed proofs fit only inside the bounded encrypted vaul
 
 test('an existing bootstrap quietly refreshes only the current safe profile without another auth read', async t => {
   const { vault } = await fixture(t)
-  await vault.save({ ...first, sessionCache: proof('first') })
+  await vault.saveAccounts({ activeUserId: 'first', accounts: [{ ...first, sessionCache: proof('first') }] })
   let calls = 0
   let changes = 0
   let identity = { ...first.identity, user: { ...first.identity.user, name: 'Updated name', image: 'https://example.invalid/new-avatar.png' } }
@@ -284,7 +310,7 @@ test('an existing bootstrap quietly refreshes only the current safe profile with
   await auth.restore()
   await auth.request('/api/desktop/rpc', rpc('desktop.bootstrap'))
   assert.deepEqual(auth.session(), identity)
-  assert.deepEqual((await vault.load())?.identity, identity)
+  assert.deepEqual((await vault.loadAccounts())?.accounts[0]?.identity, identity)
   assert.equal(calls, 1)
   assert.equal(changes, 0, 'a profile update must not cause another bootstrap loop')
   const accepted = auth.session()
@@ -297,7 +323,7 @@ test('an existing bootstrap quietly refreshes only the current safe profile with
 
 test('a bootstrap body arriving after signout cannot restore the safe profile or escape its scope', async t => {
   const { vault } = await fixture(t)
-  await vault.save(first)
+  await vault.saveAccounts({ activeUserId: 'first', accounts: [first] })
   let body!: ReadableStreamDefaultController<Uint8Array>
   const auth = broker(vault, async url => url.endsWith('/sign-out') ? Response.json({ success: true }) : new Response(new ReadableStream({ start(controller) { body = controller } }), { headers: { 'content-type': 'application/json' } }))
   await auth.restore()
