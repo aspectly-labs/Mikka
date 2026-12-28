@@ -66,7 +66,7 @@ import { newerStableVersion, recordUpdateFailure, reportedUpdateFailure, updateA
 import { restartService, uninstallService } from "./service"
 import { detectDeviceType } from "./device-type"
 import { detectHarnesses, deviceCapabilities, dockerAvailable, harnessFingerprint } from "./harnesses"
-import { ensureHarness, type HarnessStore } from "./harness-install"
+import { ensureHarness, type HarnessStore, type ManagedHarness } from "./harness-install"
 import { probeHarnessModels, sweepModelProbeHomes, type ModelReport } from "./model-probe"
 import { writeCloudRegistration } from "./cloud-registration"
 import { reusableHostedModels, type HostedModelProbe } from "./cloud-model-probe"
@@ -138,7 +138,7 @@ export interface DaemonOptions {
   /** `null` disables local harnesses and computer detection for mock runs. */
   agentSandbox?: null
   /** Override a harness CLI binary (tests use fake CLIs). */
-  harnessBinaries?: Partial<Record<"claude_code" | "codex" | "cursor", string>>
+  harnessBinaries?: Partial<Record<ManagedHarness, string>>
   /**
    * Ask each harness CLI which models it offers (model-probe.ts). On by default
    * for a device's own harnesses; tests that set `harnesses` turn it on with `true`.

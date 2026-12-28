@@ -480,9 +480,6 @@ importers:
 
   packages/daemon:
     dependencies:
-      '@agentclientprotocol/sdk':
-        specifier: 1.9.0
-        version: 1.9.0(zod@4.6.7)
       '@anthropic-ai/claude-agent-sdk':
         specifier: ^0.3.305
         version: 0.3.305(@anthropic-ai/sdk@0.137.0(zod@4.6.7))(@modelcontextprotocol/sdk@1.32.1(@cfworker/json-schema@4.1.1)(zod@4.6.7))(zod@4.6.7)
@@ -636,11 +633,6 @@ packages:
     peerDependenciesMeta:
       typescript:
         optional: true
-
-  '@agentclientprotocol/sdk@1.9.0':
-    resolution: {integrity: sha512-saCOTPYBK1iqWqJFAYHXbg3+zCoFXyZZFoqQAwdTWkbrZZPpAETr80QOnYr2l+dzPwL0jpNhn3eDY8MoEIDbUA==}
-    peerDependencies:
-      zod: ^3.25.0 || ^4.0.0
 
   '@ai-sdk/anthropic@4.0.108':
     resolution: {integrity: sha512-v31c9j/7A0Z+CTeqgi6TGEWimBAh7a/tHQQCa0z0oIZP6UyGQN7GR3RqzGOVs+pGwwkXz5uSakbEK6Rht2m5pw==}
@@ -10026,10 +10018,6 @@ snapshots:
     optionalDependencies:
       typescript: 5.9.3
     optional: true
-
-  '@agentclientprotocol/sdk@1.9.0(zod@4.6.7)':
-    dependencies:
-      zod: 4.6.7
 
   '@ai-sdk/anthropic@4.0.108(zod@4.6.7)':
     dependencies:

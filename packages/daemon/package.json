@@ -71,7 +71,7 @@
     "test:native-mcp-cli": "node --import tsx --test test/native-mcp-cli.node-test.ts",
     "test:mailbox-cli": "node --import tsx --test --test-timeout=60000 test/run-mailbox.node-test.ts test/codex-mailbox-resume.node-test.ts",
     "codex:types": "codex app-server generate-ts --out \"${TMPDIR:-/tmp}/mikka-codex-types\" && echo \"Generated; compare v2/ with src/adapters/codex-protocol.ts\"",
-    "test:real": "MIKKA_REAL_AGENTS=${MIKKA_REAL_AGENTS:-claude_code,codex,cursor} vitest run test/real-agents.test.ts",
+    "test:real": "MIKKA_REAL_AGENTS=${MIKKA_REAL_AGENTS:-claude_code,codex} vitest run test/real-agents.test.ts",
     "test:changed": "vitest run --changed origin/main --passWithNoTests",
     "build": "node scripts/build.mjs",
     "test:package": "node --test test/package.test.mjs",
@@ -80,7 +80,6 @@
     "test:trusted-endpoint": "node --experimental-strip-types --test test/trusted-endpoint.node-test.ts"
   },
   "dependencies": {
-    "@agentclientprotocol/sdk": "1.9.0",
     "@anthropic-ai/claude-agent-sdk": "^0.3.305",
     "@mikka/protocol": "workspace:*",
     "@modelcontextprotocol/sdk": "1.32.1",

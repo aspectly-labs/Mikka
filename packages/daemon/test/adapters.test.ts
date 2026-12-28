@@ -1,6 +1,5 @@
-// The Claude Code, Codex and Cursor adapters driven end to end through the
-// daemon, against fake CLIs that speak each real protocol (stream-json,
-// `codex app-server` JSON-RPC, ACP) and call Mikka's MCP hand-in tool.
+// Fake CLIs speak Claude Code's stream-json and Codex's app-server JSON-RPC
+// and call Mikka's MCP hand-in tool through the daemon.
 import { chmodSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 
@@ -26,7 +25,6 @@ const FAKES = resolve(import.meta.dirname, "fakes")
 const BINARIES = {
   claude_code: join(FAKES, "fake-claude.mjs"),
   codex: join(FAKES, "fake-codex.mjs"),
-  cursor: join(FAKES, "fake-acp.mjs"),
 }
 for (const file of Object.values(BINARIES)) chmodSync(file, 0o755)
 
@@ -46,7 +44,7 @@ async function boot(server: MemoryServer, dataDir: string) {
     flavor: "dev",
     link,
     credential: "cred",
-    harnesses: (["claude_code", "codex", "cursor"] as const).map((harness) => ({
+    harnesses: (["claude_code", "codex"] as const).map((harness) => ({
       harness,
       installed: true,
       version: "fake",
@@ -123,7 +121,7 @@ it('advertises the run gate without any sandbox (decision 2026-11-01-2335), for 
   expect(reported.filter(item => item.toolApproval === true).map(item => item.harness).sort()).toEqual(['claude_code', 'codex'])
 })
 
-describe.each(["claude_code", "codex", "cursor"] as const)(
+describe.each(["claude_code", "codex"] as const)(
   "%s adapter",
   (harness) => {
     it("hands in through the MCP tool, then the daemon verifies, commits and pushes", async () => {
@@ -172,8 +170,7 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
       ).toBe(false)
     })
 
-    // The live plan (Claude Code's TodoWrite, Codex's turn/plan/updated, ACP's plan update) reaches the thread as a
-    // plan call whose input is the whole list, each revision a call of its own, so the thread can show the newest.
+    // Claude Code's TodoWrite and Codex's turn/plan/updated each carry the whole plan.
     it("streams each revision of the agent's plan as a plan call with the whole list", async () => {
       const { server, daemon } = await setup()
       const runId = queue(server, harness, "PLAN")
@@ -194,9 +191,7 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
     })
 
     // A person's model per harness (ADR 0060) reaches the CLI the run is on:
-    // `--model` for Claude Code and Cursor, the `thread/start` param for
-    // Codex. The fake CLIs report back what they were started with, so this
-    // fails if the assignment's model is dropped on the way.
+    // `--model` for Claude Code and the `thread/start` parameter for Codex.
     it("starts the CLI with the model the assignment named, and with none when it named none", async () => {
       const { server, daemon } = await setup()
       const asked = server.queueRun(DEVICE, {
@@ -464,23 +459,20 @@ describe("interjections and cancel", () => {
     )
   })
 
-  it.each(["claude_code", "cursor"] as const)(
-    "%s: cancel stops the CLI and ends the run as cancelled",
-    async (harness) => {
-      const { server, daemon } = await setup()
-      const runId = queue(server, harness, "HANG please")
-      await started(daemon, runId)
-      await waitFor(() => texts(server.chunksFor(runId)) !== "")
-      const run = await daemon.supervisor.cancel(runId)
-      expect(run).toMatchObject({ state: "cancelled", stopReason: "cancelled" })
-    },
-  )
+  it("claude: cancel stops the CLI and ends the run as cancelled", async () => {
+    const { server, daemon } = await setup()
+    const runId = queue(server, "claude_code", "HANG please")
+    await started(daemon, runId)
+    await waitFor(() => texts(server.chunksFor(runId)) !== "")
+    const run = await daemon.supervisor.cancel(runId)
+    expect(run).toMatchObject({ state: "cancelled", stopReason: "cancelled" })
+  })
 })
 
 // A follow-up run reopens the earlier run's session in the same worktree
 // and sends only the follow-up; the brief goes to a new session only when
 // that session cannot be reopened.
-describe.each(["claude_code", "codex", "cursor"] as const)(
+describe.each(["claude_code", "codex"] as const)(
   "%s follow-up run",
   (harness) => {
     const FOLLOW_UP = "FOLLOW the person's message"
@@ -523,7 +515,6 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
       expect(shown).not.toContain("BRIEF")
       if (harness === "claude_code")
         expect(shown).toContain(`resumed ${sessionId}`)
-      expect(shown).not.toContain("REPLAYED HISTORY")
     })
 
     it("starts a new session with the brief when the earlier one is gone", async () => {
@@ -537,7 +528,7 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
       expect(run.worktree).toBe(earlier.worktree)
       expect(texts(server.chunksFor(runId))).toContain("BRIEF")
     })
-    it.skipIf(harness === "cursor")(
+    it(
       "question continuation refuses a missing original session without a fresh prompt",
       async () => {
         const { server, daemon } = await setup()
@@ -551,7 +542,7 @@ describe.each(["claude_code", "codex", "cursor"] as const)(
         expect(texts(server.chunksFor(runId))).not.toContain(FOLLOW_UP)
       },
     )
-    it.skipIf(harness === "cursor")(
+    it(
       "question continuation resumes the exact original session",
       async () => {
         const { server, daemon } = await setup()
@@ -604,29 +595,22 @@ describe("resume after a daemon restart", () => {
     },
   )
 
-  it.each(["claude_code", "cursor"] as const)(
-    "%s: the next daemon reopens the same session",
-    async (harness) => {
-      const { server, dataDir, daemon } = await setup()
-      const runId = queue(server, harness, "HANG please")
-      await started(daemon, runId)
-      const sessionId = daemon.supervisor.get(runId).sessionId
-      await waitFor(() => texts(server.chunksFor(runId)) !== "")
-      await daemon.stop()
-      daemons.splice(daemons.indexOf(daemon), 1)
+  it("claude: the next daemon reopens the same session", async () => {
+    const { server, dataDir, daemon } = await setup()
+    const runId = queue(server, "claude_code", "HANG please")
+    await started(daemon, runId)
+    const sessionId = daemon.supervisor.get(runId).sessionId
+    await waitFor(() => texts(server.chunksFor(runId)) !== "")
+    await daemon.stop()
+    daemons.splice(daemons.indexOf(daemon), 1)
 
-      const second = await boot(server, dataDir)
-      const run = await ended(second, runId)
-      expect(run.sessionId).toBe(sessionId)
-      // The resume message carries no hand-in: the turn just ends.
-      expect(run).toMatchObject({ state: "stopped", stopReason: "turn_ended" })
-      const shown = texts(server.chunksFor(runId))
-      if (harness === "claude_code")
-        expect(shown).toContain(`resumed ${sessionId}`)
-      // ACP replays history on load; it must not be shown twice.
-      expect(shown).not.toContain("REPLAYED HISTORY")
-    },
-  )
+    const second = await boot(server, dataDir)
+    const run = await ended(second, runId)
+    expect(run.sessionId).toBe(sessionId)
+    // The resume message carries no hand-in: the turn just ends.
+    expect(run).toMatchObject({ state: "stopped", stopReason: "turn_ended" })
+    expect(texts(server.chunksFor(runId))).toContain(`resumed ${sessionId}`)
+  })
 
   it("ends at once, without the CLI, when the agent handed in before the restart", async () => {
     const { server, dataDir, daemon } = await setup()

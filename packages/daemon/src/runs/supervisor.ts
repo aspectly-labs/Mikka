@@ -718,8 +718,9 @@ export class RunSupervisor {
 
   async send(runId: string, text: string, modeOrOptions?: "steer" | import("../adapters/types").SendOptions) {
     const run = this.active.get(runId)
-    const adapter = this.adapterFor(runId)
-    if (!run?.session) throw new RunNotFoundError(runId)
+    const entry = this.deps.journal.get(runId)
+    if (!run?.session || !entry) throw new RunNotFoundError(runId)
+    const adapter = this.adapterFor(entry)
     const mode = typeof modeOrOptions === "string" ? modeOrOptions : modeOrOptions?.mode
     if (mode === "steer" && adapter.harness !== "codex") throw new Error("Active turn steering unavailable")
     if (!adapter.capabilities.supportsInterject) {
@@ -729,9 +730,8 @@ export class RunSupervisor {
     }
     // The agent's answer to this goes in a new message, after the person's.
     if (this.openMessages.has(runId)) this.cutMessages.add(runId)
-    const entry = this.deps.journal.get(runId)
     if (splitChatFiles(text).files.length) {
-      if (!entry || !this.deps.downloadChatFile) throw Error('Run attachments unavailable')
+      if (!this.deps.downloadChatFile) throw Error('Run attachments unavailable')
       text = await materializeChatFiles(text, join(this.deps.adapterStateDir, 'inputs', runId), id => this.deps.downloadChatFile!(entry.assignment, id, run.abort.signal))
     }
     await run.session.send(text, modeOrOptions)
@@ -741,7 +741,7 @@ export class RunSupervisor {
     const run = this.active.get(runId)
     if (!run?.session) throw new RunNotFoundError(runId)
     if (typeof run.session.compact !== "function") {
-      throw new Error(`Harness "${this.adapterFor(runId).harness}" does not support compaction`)
+      throw new Error(`Harness "${this.get(runId).harness}" does not support compaction`)
     }
     if (this.openMessages.has(runId)) this.cutMessages.add(runId)
     await run.session.compact(instructions)
@@ -797,10 +797,10 @@ export class RunSupervisor {
     }
   }
 
-  private adapterFor(runId: string): AgentAdapter {
-    const entry = this.deps.journal.get(runId)
-    if (!entry) throw new RunNotFoundError(runId)
-    return this.deps.adapters.get(entry.assignment.harness) as AgentAdapter
+  private adapterFor({ assignment }: JournalEntry): AgentAdapter {
+    const adapter = this.deps.adapters.get(assignment.harness)
+    if (!adapter) throw new HarnessNotSupportedError(assignment.harness)
+    return adapter
   }
 
   /**
@@ -1298,7 +1298,7 @@ export class RunSupervisor {
       const current=await this.deps.revalidateSkillAssignment(assignment)
       this.leases.set(runId,Date.parse(verifySkillResume(assignment,current)))
     }
-    const adapter = this.adapterFor(runId)
+    const adapter = this.adapterFor(entry)
     const goal = assignment.codexGoal
     const control = assignment.followUpControl
     const claudeGoal = isClaudeGoalControl(adapter.harness, control)

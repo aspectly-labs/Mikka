@@ -5,11 +5,10 @@ import type { UserErrorDetail } from "@mikka/protocol/user-error-codes"
 
 import { ClaudeAdapter } from "./adapters/claude"
 import { CodexAdapter } from "./adapters/codex"
-import { CursorAdapter } from "./adapters/cursor"
 import type { AgentAdapter, AgentSession, StartOptions } from "./adapters/types"
 import { spawnCli } from "./agents/child"
 import type { ComputerSpecProvider } from "./agents/run-context"
-import { ensureHarness, type HarnessStore } from "./harness-install"
+import { ensureHarness, type HarnessStore, type ManagedHarness } from "./harness-install"
 import { isSubscriptionGatewayCredential } from '@mikka/protocol/device'
 import { requireRunToolApproval } from "./agents/tool-approval"
 import { buildChildEnv } from "./env"
@@ -31,7 +30,7 @@ const startFailed = (error: unknown) => isUnavailable(error) ? error
 interface LocalDevice {
   stateDir: string
   store: HarnessStore
-  binaries?: Partial<Record<Harness, string>>
+  binaries?: Partial<Record<ManagedHarness, string>>
   computerProvider?: ComputerSpecProvider
   journal?: Pick<RunJournal, 'get'>
 }
@@ -47,7 +46,6 @@ export function createLocalAdapters(host: LocalDevice) {
     ["codex", new CodexAdapter({
       spawnCli, stateDir, binary: binaries?.codex, ensureBinary: () => ensureHarness(host.store, "codex"), computerProvider,
     })],
-    ["cursor", new CursorAdapter({ stateDir, binary: binaries?.cursor, computerProvider })],
   ])
 
   async function startSubscription(assignment: RunAssignment, options: StartOptions): Promise<AgentSession> {

@@ -1,10 +1,6 @@
-// The one interface every harness adapter implements (ADR 0003). It is
-// session-shaped on purpose: ACP (`session/new`, `session/prompt`,
-// `session/cancel`, `session/load`, via @agentclientprotocol/sdk in Stage 1)
-// and `codex app-server` (thread start / turn / interrupt / resume) both map
-// onto start -> events -> send / cancel, plus `resume(sessionId)`. A
-// follow-up run starts by continuing the earlier run's conversation
-// (`StartOptions.continueSession`), so a run never ends the chat.
+// Adapters expose sessions that can resume after a daemon restart or
+// continue in a follow-up run via `StartOptions.continueSession`.
+import type { ManagedHarness } from "../harness-install"
 import type { ModelAccess } from "../agents/run-credential"
 import type { RunMcpOptions } from '../agents/run-apps'
 import type {
@@ -150,13 +146,12 @@ export interface SessionOptions extends ModelAccess, RunMcpOptions {
 }
 
 /** Forward only the execution context each CLI can use, never the whole session. */
-export function sessionRunContext(options: SessionOptions, harness: 'claude_code' | 'codex' | 'cursor') {
+export function sessionRunContext(options: SessionOptions, harness: ManagedHarness) {
   const { github, githubEnvironment, mcp, kind, cwd, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills } = options
-  const context = { harness, github, githubEnvironment, mcp, childPath: options.env.PATH, kind,
-    worktree: cwd, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills }
-  if (harness === 'cursor') return context
   const { mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread, factoryCheck, verifyCommand } = options
-  return { ...context, mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread,
+  return { harness, github, githubEnvironment, mcp, childPath: options.env.PATH, kind,
+    worktree: cwd, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills,
+    mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread,
     factoryCheck, verifyCommand, mailboxEnabled: Boolean(options.mailbox) }
 }
 

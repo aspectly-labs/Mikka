@@ -4,7 +4,7 @@
 // commits and pushes the run branch to the repo's remote. Uses the user's
 // subscription, so it only runs when asked:
 //
-//   MIKKA_REAL_AGENTS=claude_code,codex,cursor bunx vitest run test/real-agents.test.ts
+//   MIKKA_REAL_AGENTS=claude_code,codex pnpm exec vitest run test/real-agents.test.ts
 //
 // Transcripts (the run's chunks) are written to MIKKA_REAL_AGENTS_OUT when set.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
@@ -21,7 +21,7 @@ import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 const HARNESSES = (process.env.MIKKA_REAL_AGENTS ?? "")
   .split(",")
   .map((h) => h.trim())
-  .filter(Boolean) as ("claude_code" | "codex" | "cursor")[]
+  .filter((h) => h === "claude_code" || h === "codex")
 const OUT = process.env.MIKKA_REAL_AGENTS_OUT
 const DEVICE = "device-real"
 const daemons: Daemon[] = []

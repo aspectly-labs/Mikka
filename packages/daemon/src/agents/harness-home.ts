@@ -1,6 +1,6 @@
 // Isolated harness config dirs (ADR 0009; devices are runners, 2026-10-31):
 // each run's CLI gets a home of its own in the run's dir, so the person's
-// `~/.claude`, `~/.codex` and `~/.cursor` (hooks, MCP servers, rules,
+// `~/.claude` and `~/.codex` (hooks, MCP servers, rules,
 // history, logins) are never read or written, and one run cannot plant
 // instructions for another. The agent can write its home, so the daemon
 // never follows a link it finds there. A run's credential comes only from
@@ -100,11 +100,4 @@ export function carryHistory(from: string, to: string, entries: string[]) {
       filter: (path) => !lstatSync(path).isSymbolicLink(),
     })
   }
-}
-
-export function prepareCursorHome(dir: string, deniedTools: readonly string[] = []): string {
-  ownDir(dir)
-  // Cursor's documented native permission tokens; deny wins over allow.
-  writeOwnFile(join(dir, "cli-config.json"), JSON.stringify({ permissions: { deny: deniedTools } }))
-  return dir
 }
