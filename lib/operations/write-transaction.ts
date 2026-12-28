@@ -62,11 +62,11 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
   const timer = mailbox ? setTimeout(abort, 20_000).unref() : undefined
   for (const signal of signals) { signal.addEventListener('abort', abort, { once: true }); if (signal.aborted) abort() }
   let raw: PoolClient | undefined, lease: MailboxTransactionLease | undefined
-  let commitSent = false, committed = false, released = false, appQuerySent = false, appCleanupFinished = false
+  let beginSent = false, began = false, commitSent = false, committed = false, released = false, appCleanupFinished = false
   let guardPending: Promise<MailboxTransactionLease> | undefined, closingLease: Promise<void> | undefined
   let discard: Error | undefined, cancellation: Promise<unknown> | undefined, result!: T, failure: unknown
   const cleanupFailure = (cause: unknown) => {
-    discard ??= cancelled()
+    discard ??= cause instanceof Error ? cause : cancelled(cause)
     if (mailbox && failure) return // Keep the original denial, cancellation or COMMIT failure.
     failure = mailbox && commitSent ? commitFailure(true, committed, cause)
       : new MailboxError('writeTransactionCleanupUncertain', commitSent && !committed ? 409 : 503, committed ? 'committed' : commitSent ? 'unconfirmed' : undefined, { cause })
@@ -75,7 +75,7 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
   const onConnectionError = (cause?: Error) => { discard ??= cancelled(cause); controller.abort(cause) }
   const cancel = AsyncLocalStorage.bind(() => {
     discard ??= cancelled()
-    if (raw && appQuerySent && !committed && !cancellation) cancellation = Promise.allSettled([Promise.resolve().then(() => (options.cancel ?? cancelMailboxBackend)(raw!))])
+    if (raw && beginSent && !committed && !cancellation) cancellation = Promise.allSettled([Promise.resolve().then(() => (options.cancel ?? cancelMailboxBackend)(raw!))])
   })
   controller.signal.addEventListener('abort', cancel, { once: true })
   const safeRelease = () => {
@@ -99,14 +99,16 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
     const tx = new Proxy(raw, { get(target, key) {
       if (key === 'query') return (...args: unknown[]) => {
         check()
-        appQuerySent = true
         return waitForMailboxGuard(track(Reflect.apply(target.query, target, args)), controller.signal)
       }
       if (key === 'release') return () => { throw Error('writeTransactionOwnsConnection') }
       const value = Reflect.get(target, key, target)
       return typeof value === 'function' ? value.bind(target) : value
     } })
-    await tx.query(options.begin ?? 'BEGIN')
+    check()
+    beginSent = true
+    // Observe BEGIN itself, including a late ACK after its waiter is cancelled.
+    await waitForMailboxGuard(track(raw.query(options.begin ?? 'BEGIN').then(() => { began = true })), controller.signal)
     check()
     result = await waitForMailboxGuard(work(tx), controller.signal)
     if (options.guard) {
@@ -134,7 +136,7 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
     await waitForMailboxGuard(pendingCommit, controller.signal)
     if (mailbox && lease) await waitForMailboxGuard(lease.check(), controller.signal)
   } catch (error) {
-    if (commitSent || controller.signal.aborted) discard ??= cancelled(error)
+    if (!began || commitSent || controller.signal.aborted) discard ??= error instanceof Error ? error : cancelled(error)
     failure = commitSent ? commitFailure(mailbox, committed, error) : controller.signal.aborted ? cancelled(error) : error
   } finally {
     clearTimeout(timer)
@@ -148,7 +150,7 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
       // A connection error during that drain may have just started cancellation.
       await waitForMailboxGuard(cancellation ?? Promise.resolve(), cleanupSignal)
       controller.signal.removeEventListener('abort', cancel)
-      if (raw && appQuerySent && !commitSent && failure) {
+      if (raw && began && !commitSent && failure) {
         // Use the owner's raw executor: the request proxy correctly refuses
         // all late work after abort, including an attempted late COMMIT.
         await waitForMailboxGuard(track(raw.query('ROLLBACK')), cleanupSignal)
@@ -175,7 +177,6 @@ export async function writeTransaction<T>(pool: Pick<Pool, 'connect'>, work: (cl
     }
     try { await waitForMailboxGuard(closeLease(), cleanupSignal) }
     catch (error) { cleanupFailure(error) }
-    if (controller.signal.aborted) discard ??= cancelled()
     safeRelease()
   }
   if (failure) throw failure

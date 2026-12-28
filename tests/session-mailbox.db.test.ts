@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { channel } from 'node:diagnostics_channel'
 import test from 'node:test'
 import { interruptMailboxCommit, mailboxChat, mailboxWorker } from './support/mailbox'
 import { dbUrl, seedUser, seedWorkspace, seedIssue } from './support/workspace-admin-db'
@@ -73,6 +74,8 @@ test('personal mailbox through authenticated worker and conversation commands', 
     assert.deepEqual(envelope, { text, origin: 'peer', userId: peer, senderMailboxId: from, botId: receiver.botId, kind: 'run_report', tier: 'attention' })
     const notice = JSON.parse(payload.text)
     assert.equal(notice.authority, 'coordination_data_only')
+    assert.equal(notice.source.sourceSessionId, from)
+    assert.equal(notice.source.deliveryState, 'queued')
     assert.match(notice.untrustedData.body, /mailbox_inbox/)
     assert.ok(!notice.untrustedData.body.includes(text))
     assert.deepEqual(wakes, [peer, peer])
@@ -89,6 +92,7 @@ test('personal mailbox through authenticated worker and conversation commands', 
     assert.equal(packet.source.origin, 'peer_agent')
     assert.equal(packet.authority, 'coordination_data_only')
     assert.equal(instructions, (await import('../lib/personal-agent-message')).PERSONAL_MESSAGE_INSTRUCTIONS)
+    assert.deepEqual(((await receiver.call(inbox)).body as { messages: unknown[] }).messages, messages)
     assert.deepEqual((await worker.call(ack)).body, { acknowledged: [] })
     assert.deepEqual((await receiver.call(ack)).body, { acknowledged: [id] })
     assert.deepEqual((await receiver.call(ack)).body, { acknowledged: [id] })
@@ -121,16 +125,16 @@ test('personal mailbox through authenticated worker and conversation commands', 
       method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
       body: JSON.stringify(body),
     }))
-    const rpc = async (args?: unknown) => {
+    const rpc = async (args?: unknown, token = run.token) => {
       const response = await request({ jsonrpc: '2.0', id: 1, method: args ? 'tools/call' : 'tools/list',
-        params: args ? { name: 'mailbox_inbox', arguments: args } : {} }, true)
+        params: args ? { name: 'mailbox_inbox', arguments: args } : {} }, true, token)
       assert.equal(response.status, 200)
       const text = await response.text()
       return JSON.parse(response.headers.get('content-type')?.includes('text/event-stream')
         ? text.split('\n').find(line => line.startsWith('data: '))!.slice(6) : text)
     }
-    const names = async () => (await rpc()).result.tools.map((tool: {name: string}) => tool.name) as string[]
-    const tools = async () => (await names()).filter(name => name.startsWith('mailbox_')).sort()
+    const names = async (token = run.token) => (await rpc(undefined, token)).result.tools.map((tool: {name: string}) => tool.name) as string[]
+    const tools = async (token = run.token) => (await names(token)).filter(name => name.startsWith('mailbox_')).sort()
     assert.equal((await request(inbox, false, '')).status, 401)
     for (const field of ['origin', 'userId', 'runId', 'workspaceId', 'mailboxId', 'enabled'])
       assert.equal((await request({ ...inbox, [field]: 'victim' })).status, 400)
@@ -140,9 +144,39 @@ test('personal mailbox through authenticated worker and conversation commands', 
     overrideDeploymentSwitch('personalMailbox', false)
     try {
       assert.equal((await request(inbox)).status, 503)
+      assert.equal((await chat.call(inbox)).status, 503)
       assert.deepEqual(await tools(), [])
       assert.ok((await names()).includes('report'))
     } finally { overrideDeploymentSwitch('personalMailbox', undefined) }
+    const { freezeWorkerDefinition } = await import('../lib/agent-kit/worker')
+    const { rows: [{ agentDefinition }] } = await pool.query('select "agentDefinition" from agent_runs where id=$1', [run.runId])
+    const setWorker = (definition: unknown, botId: string | null) =>
+      pool.query('update agent_runs set "agentDefinition"=$1,"botId"=$2 where id=$3', [JSON.stringify(definition), botId, run.runId])
+    const coordinator = await mailboxChat(pool, owner, ws.id, null)
+    const delegated = freezeWorkerDefinition({ harness: 'codex', instructions: 'Bound', prompt: 'Task', parent: coordinator.execution.snapshot,
+      executionId: coordinator.execution.id, mailboxEnabled: true, mailboxScope: { botId: chat.botId, workspaceId: ws.id } })
+    const events = channel('mikka.personal-mailbox.lifecycle'), leases: unknown[] = []
+    const observe = (event: unknown) => { if ((event as { stage: string }).stage === 'ws.release') leases.push(event) }
+    events.subscribe(observe)
+    try {
+      for (const [definition, botId] of [
+        [{ schemaVersion: 1, kind: 'worker' }, chat.botId], [false, chat.botId],
+        [{ ...agentDefinition, harness: 'cursor' }, chat.botId], [{ ...agentDefinition, mailbox: { version: 1 } }, chat.botId],
+        [delegated, null], // ON DELETE SET NULL, although the Coordinator's parent grant still exists.
+      ] as const) {
+        await setWorker(definition, botId)
+        const denied = await request(inbox)
+        assert.equal(denied.status, botId ? 409 : 403)
+        assert.deepEqual(await denied.json(), { error: botId ? 'Worker mailbox capability is not frozen for this runtime' : 'Worker mailbox scope changed' })
+        const available = await names()
+        assert.ok(available.includes('report'))
+        assert.deepEqual(available.filter(name => name.startsWith('mailbox_')), [])
+        const refused = await rpc({})
+        assert.ok(refused.error || refused.result.isError)
+      }
+      assert.deepEqual(leases, [])
+      assert.equal((await pool.query('select "mailboxId" from agent_runs where id=$1', [run.runId])).rows[0].mailboxId, null)
+    } finally { events.unsubscribe(observe); await setWorker(agentDefinition, chat.botId) }
     await pool.query(`update agents set harness='claude_code' where id=$1`, [run.agentId])
     await agentKitStore.finishExecution(chat.scope, chat.execution.id, 'completed')
     assert.equal((await chat.call(inbox)).status, 403)
@@ -155,9 +189,14 @@ test('personal mailbox through authenticated worker and conversation commands', 
     assert.equal(call.result.isError, false)
     assert.equal(JSON.parse(call.result.content[0].text).self, self)
     const defaults = agentKitDefaults()
-    await agentKitStore.save(chat.scope, { ...defaults, tools: ['mailbox_inbox'] }, chat.execution.snapshot.revision, randomUUID(), defaults)
+    const limited = await agentKitStore.save(chat.scope, { ...defaults, tools: ['mailbox_inbox'] }, chat.execution.snapshot.revision, randomUUID(), defaults)
     assert.deepEqual(await tools(), ['mailbox_inbox'])
     assert.equal((await request({ action: 'sent' })).status, 403)
+    const narrowed = await mailboxWorker(t, pool, { ...chat, execution: await chat.begin() })
+    await agentKitStore.save(chat.scope, defaults, limited.version, randomUUID(), defaults)
+    assert.deepEqual(await tools(narrowed.token), ['mailbox_inbox'])
+    assert.equal((await request({ action: 'sent' }, false, narrowed.token)).status, 403)
+    assert.equal((await rpc({}, narrowed.token)).result.isError, false)
     await revokeRunTokens(run.runId)
     assert.equal((await request(inbox)).status, 401)
     assert.equal((await request({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, true)).status, 401)
@@ -268,9 +307,14 @@ test('personal mailbox through authenticated worker and conversation commands', 
       assert.equal((await privateWorker.call(inbox, aborted.signal)).status, 403)
       const { personalConversationMailbox } = await import('../lib/personal-mailbox-runtime')
       assert.equal((await personalConversationMailbox(owner, sender.botId, inbox, undefined, sender.execution.id, aborted.signal)).status, 403)
+      assert.equal((await personalConversationMailbox(owner, sender.botId, { ...inbox, origin: 'owner' })).status, 400)
+      assert.equal((await personalConversationMailbox(owner, sender.botId, inbox)).status, 403)
     } finally { pool.off('acquire', count) }
     assert.equal(checkouts, 0)
+    await pool.query('update agent_runs set "leaseExpiresAt"=null where id=$1', [privateWorker.runId])
+    assert.equal((await privateWorker.call(inbox)).status, 403)
     assert.equal((await pool.query('select "mailboxId" from agent_runs where id=$1', [privateWorker.runId])).rows[0].mailboxId, null)
+    await pool.query(`update agent_runs set "leaseExpiresAt"=now()+interval '10 minutes' where id=$1`, [privateWorker.runId])
     const coordinator = await address(chat)
     const send = { action: 'send', to: coordinator, key: randomUUID(), text: 'hello' }
     assert.equal((await privateWorker.call(send)).status, 200)
@@ -282,7 +326,7 @@ test('personal mailbox through authenticated worker and conversation commands', 
     const pending = new AbortController()
     workspacePool.on('acquire', count)
     try {
-      const cancelled = await holdDelivery(id, () => privateWorker.call(inbox, pending.signal), async () => pending.abort())
+      const cancelled = await holdRow(id, () => privateWorker.call(inbox, pending.signal), async () => pending.abort())
       assert.equal(cancelled.status, 403)
     } finally { workspacePool.off('acquire', count) }
     assert.equal(checkouts, 0, 'the private command never checks out WS')
@@ -333,24 +377,55 @@ test('personal mailbox through authenticated worker and conversation commands', 
   })
 
   // Wait for the actual SQL lock before inspecting the concurrent transaction.
-  async function holdDelivery(message: string, read: () => Promise<{ status: number }>, during: () => Promise<void>) {
+  async function holdRow(id: string, read: () => Promise<{ status: number }>, during: (pending: Promise<{ status: number }>) => Promise<void>, table: 'bots' | 'devices' | 'run_messages' = 'run_messages') {
     const holder = await pool.connect()
     try {
       await holder.query('begin')
-      await holder.query('select id from run_messages where id=$1 for update', [message])
+      await holder.query(`select id from ${table} where id=$1 for update`, [id])
       const pending = read()
       const deadline = Date.now() + 4_000
       while (!(await holder.query(`select 1 from pg_locks where not granted and pg_backend_pid()=any(pg_blocking_pids(pid))`)).rowCount) {
         assert.ok(Date.now() < deadline, 'mailbox operation reached the blocked delivery')
         await new Promise(resolve => setTimeout(resolve, 10))
       }
-      await during()
+      await during(pending)
       await holder.query('rollback')
       return await pending
     } finally { holder.release(true) }
   }
 
-  await t.test('native tool, lease and definition rows stay pinned through waits and expiry rolls back inbox delivery', async () => {
+  await t.test('cancellation owns the single APP checkout through Bot and worker identity lookup', async t => {
+    const { personalConversationMailbox } = await import('../lib/personal-mailbox-runtime')
+    const { waitForMailboxGuard } = await import('../lib/mailbox-transaction-guard')
+    for (const lookup of [
+      (signal: AbortSignal) => worker.call(inbox, signal),
+      (signal: AbortSignal) => personalConversationMailbox(owner, sender.botId, inbox, undefined, sender.execution.id, signal),
+    ]) {
+      const controller = new AbortController()
+      let connections = 0
+      const count = () => { connections++ }
+      try {
+        await holdRow(sender.botId!, () => {
+          pool.on('acquire', count)
+          return lookup(controller.signal)
+        }, async pending => {
+          controller.abort()
+          assert.equal((await waitForMailboxGuard(pending, AbortSignal.timeout(3000))).status, 403)
+        }, 'bots')
+      } finally { pool.off('acquire', count) }
+      assert.equal(connections, 1)
+    }
+    assert.equal((await personalConversationMailbox(peer, sender.botId, inbox, undefined, sender.execution.id)).status, 404)
+    const rebound = await mailboxWorker(t, pool, sender)
+    const other = await mailboxChat(pool, owner, ws.id)
+    const changed = await holdRow(sender.botId!, () => rebound.call(inbox), async () => {
+      await pool.query('update agent_runs set "botId"=$1 where id=$2', [other.botId, rebound.runId])
+    }, 'bots')
+    assert.equal(changed.status, 403)
+    assert.equal((await pool.query('select "mailboxId" from agent_runs where id=$1', [rebound.runId])).rows[0].mailboxId, null)
+  })
+
+  await t.test('native tool, lease and definition rows stay pinned through waits and expiry rolls back inbox delivery', async t => {
     const chat = await mailboxChat(pool, owner, ws.id)
     const to = await address(chat)
     const { id } = (await sender.call({ action: 'send', to, key: randomUUID(), text: 'pending' })).body as { id: string }
@@ -363,8 +438,22 @@ test('personal mailbox through authenticated worker and conversation commands', 
     assert.equal((await chat.call({ action: 'sent' }, native)).status, 409)
     assert.equal((await chat.call(inbox, { ...native, holder: randomUUID() })).status, 409)
     const read = () => chat.call(inbox, native)
+    const replacement = await mailboxWorker(t, pool, chat)
+    const swapped = await holdRow(worker.deviceId, read, async () => {
+      await pool.query('update native_coordinator_turns set "deviceId"=$1 where id=$2', [replacement.deviceId, native.turnId])
+    }, 'devices')
+    assert.equal(swapped.status, 409, 'a waiting turn cannot adopt a replacement device')
+    await pool.query('update devices set enabled=false where id=$1', [replacement.deviceId])
+    assert.equal((await read()).status, 409)
+    assert.equal((await replacement.call(inbox)).status, 403)
+    await pool.query('update native_coordinator_turns set "deviceId"=$1 where id=$2', [worker.deviceId, native.turnId])
+    const privateChat = await mailboxChat(pool, owner, ws.id, null)
+    assert.equal((await privateChat.call(inbox, native)).status, 409)
+    await pool.query(`insert into coordinator_sessions ("userId","botId","leaseHolder","leaseUntil")
+      values ($1,null,$2,now()+interval '1 minute')`, [owner, native.holder])
+    assert.equal((await privateChat.call(inbox, native)).status, 200)
     await pool.query(`update native_coordinator_turns set "expiresAt"=clock_timestamp()+interval '1 second' where id=$1`, [native.turnId])
-    const expired = await holdDelivery(id, read, async () => {
+    const expired = await holdRow(id, read, async () => {
       for (const [table, column, key] of [
         ['bots', 'id', chat.botId], ['devices', 'id', worker.deviceId],
         ['native_coordinator_turns', 'id', native.turnId], ['coordinator_sessions', '"leaseHolder"', native.holder],
@@ -398,7 +487,7 @@ test('personal mailbox through authenticated worker and conversation commands', 
     const read = () => run.call(inbox)
     const unread = async () => assert.equal((await pool.query('select "deliveredAt" from run_messages where id=$1', [id])).rows[0].deliveredAt, null)
     try {
-      const denied = await holdDelivery(id, read, async () => {
+      const denied = await holdRow(id, read, async () => {
         await assert.rejects(pool.query('select id from run_tokens where "runId"=$1 for update nowait', [run.runId]), { code: '55P03' })
         await assert.rejects(pool.query('select id from agent_runs where id=$1 for update nowait', [run.runId]), { code: '55P03' })
         overrideDeploymentSwitch('personalMailbox', false)
@@ -407,7 +496,7 @@ test('personal mailbox through authenticated worker and conversation commands', 
       await unread()
     } finally { overrideDeploymentSwitch('personalMailbox', undefined) }
     await pool.query(`update run_tokens set "expiresAt"=clock_timestamp()+interval '1 second' where "runId"=$1`, [run.runId])
-    const expired = await holdDelivery(id, read, async () => {
+    const expired = await holdRow(id, read, async () => {
       await pool.query(`select pg_sleep(greatest(0,extract(epoch from "expiresAt"-clock_timestamp()))) from run_tokens where "runId"=$1`, [run.runId])
     })
     assert.equal(expired.status, 403)

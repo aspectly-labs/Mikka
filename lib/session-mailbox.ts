@@ -10,6 +10,7 @@ import { applyExecutionDeadline } from './db/execution-deadline'
 import { workspacePool } from './workspace-db'
 import { acquireWorkspaceMembership } from './workspace-membership-guard'
 import { writeTransaction } from './operations/write-transaction'
+import type { MailboxTransactionGuard } from './mailbox-transaction-guard'
 import type { WorkerDefinitionSnapshot } from './agent-kit/worker'
 import type { MailboxToolRequest } from './personal-mailbox-action'
 import { personalMailboxEnabled } from './personal-mailbox-config'
@@ -36,16 +37,16 @@ type Delivery = { receipt: Receipt; resume?: () => Promise<void> }
 const TERMINAL = ['succeeded', 'failed', 'stopped', 'cancelled']
 
 /** One host command owns parent, grant, membership, address and effect through COMMIT. */
-export async function sessionMailbox(host: Host, command: MailboxToolRequest, signal?: AbortSignal) {
-  const { userId, botId, workspaceId } = host
-  const native = 'scope' in host && host.scope
-    ? nativeMailboxFence({ userId, botId, workspaceId, scope: host.scope, action: command.action }, personalMailboxEnabled) : undefined
+export async function sessionMailbox(command: MailboxToolRequest, identify: (client: PoolClient) => Promise<Host>, signal?: AbortSignal) {
+  let host: Host
+  let native: ReturnType<typeof nativeMailboxFence> | undefined
+  let membership: MailboxTransactionGuard | undefined
   const checkTime = async (client: PoolClient) => {
     if (!personalMailboxEnabled()) throw new MailboxError('personal_mailbox_unavailable', 503)
     if (native) await native(client)
     if ('runId' in host) {
       const result = await drizzle(client).execute(sql`select 1 from ${agentRuns} r join run_tokens t on t."runId"=r.id and t."userId"=r."userId"
-        where r.id=${host.runId} and r."userId"=${userId} and t."tokenHash"=${host.tokenHash}
+        where r.id=${host.runId} and r."userId"=${host.userId} and t."tokenHash"=${host.tokenHash}
           and r."leaseExpiresAt">clock_timestamp() and t."expiresAt">clock_timestamp() and t."revokedAt" is null`)
       if (!result.rowCount) throw new MailboxError('Worker mailbox scope is no longer authorized')
     }
@@ -54,20 +55,28 @@ export async function sessionMailbox(host: Host, command: MailboxToolRequest, si
   let committedFailure: MailboxError | undefined
   const body = await writeTransaction<unknown>(pool, async client => {
     await applyExecutionDeadline(client, 'mailboxTransaction')
-    if (native) await native(client)
-    else if (botId && !(await drizzle(client).execute(sql`select id from ${bots}
-      where id=${botId} and "ownerId"=${userId} and "workspaceId"=${workspaceId} for share`)).rowCount) throw new MailboxError('Mailbox Bot scope unavailable')
+    host = await identify(client)
+    const { userId, botId, workspaceId } = host
+    if ('scope' in host && host.scope) {
+      native = nativeMailboxFence({ userId, botId, workspaceId, scope: host.scope, action: command.action }, personalMailboxEnabled)
+      await native(client)
+    }
     if ('runId' in host) {
+      if (botId && !(await drizzle(client).execute(sql`select id from ${bots}
+        where id=${botId} and "ownerId"=${userId} and "workspaceId"=${workspaceId} for share`)).rowCount) throw new MailboxError('Mailbox Bot scope unavailable')
       const device = await client.query('SELECT id FROM devices WHERE id=$1 AND "ownerId"=$2 AND enabled FOR SHARE', [host.deviceId, userId])
       const agent = await client.query('SELECT id FROM agents WHERE id=$1 AND "userId"=$2 FOR SHARE', [host.agentId, userId])
       if (!device.rowCount || !agent.rowCount) throw new MailboxError('Worker mailbox scope is no longer authorized')
     }
     const tools = await mailboxGrantTools(client, host, true)
     if (!tools.includes(`mailbox_${command.action}`)) throw new MailboxError('Mailbox tool grant revoked')
+    if (botId) membership = (_, abort) => acquireWorkspaceMembership(workspacePool, host, abort)
   }, {
     purpose: 'mailbox', signal,
-    guard: botId ? (_, abort) => acquireWorkspaceMembership(workspacePool, host, abort) : undefined,
+    // Only APP admission can establish whether this is a workspace Bot.
+    get guard() { return membership },
     guardedWork: async (client, _, lease) => {
+      const { userId, workspaceId } = host
       const { box, target, senders } = await lockAddresses(client, host, command)
       if (command.action !== 'send') return readOrAcknowledge(client, host, box, command)
       if (!target) throw new MailboxError('Recipient unavailable')
@@ -79,7 +88,8 @@ export async function sessionMailbox(host: Host, command: MailboxToolRequest, si
       await checkTime(client)
       if ('runId' in host) {
         const { maskForRun } = await import('./secrets/runtime')
-        command.text = await withDatabaseClient(client, () => maskForRun(host.runId, command.text))
+        const { runId } = host
+        command.text = await withDatabaseClient(client, () => maskForRun(runId, command.text))
         if (command.text.length > 4000) throw new MailboxError('Invalid mailbox request', 400)
       }
       const delivery = await sendEnvelope(client, host, box, target, senders, command)
