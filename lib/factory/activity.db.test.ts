@@ -113,6 +113,7 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       if (view.contractVersion !== 2) assert.fail('expected a public v2 answer')
       assert.deepEqual(view.task.stages, ['triage', 'completed'])
       assert.equal(view.task.completion, 'answered')
+      assert.deepEqual([view.task.review, view.task.acceptance, view.task.pullRequest], [null, null, null])
       assert.equal(view.task.workStatus, 'done')
       assert.deepEqual(view.attempts.map(item => [item.runId, item.stage]), [[answer.runId, 'triage']])
       const image = await capture(question.issueId, answer.runId)
