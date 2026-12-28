@@ -348,8 +348,6 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
   let target = offeredTarget
   let creation: { eventId: string; botId: string; workspaceId: string } | undefined
   let botDefaults: import('@/lib/bot-settings').BotDispatchDefaults | null = null
-  // The task form's or schedule's Agent: undefined without one of those commands, null when it named none.
-  let commanded: 'claude_code' | 'codex' | null | undefined
   let requestedModel: TaskRunSettings['model']
   requestEventId ??= sourceEventId
   const workspaceId = await timedPhase('executionWorkspace', async () => (await import('@/lib/execution-settings')).executionWorkspace(userId, botId))
@@ -357,14 +355,14 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
     const selection = await timedPhase('requestedAgentProfile', async () => (await import('@/lib/factory/profile-request')).requestedTaskSelection(pool, { ownerId: userId, botId, workspaceId, issueId: request.issueId }, requestEventId, request.profileId))
     if (selection.commandIssueId && requestEventId) {
       if (selection.commandIssueId !== request.issueId || !await (await import('@/lib/issue-access')).issueForUser(userId, request.issueId, false, undefined, { withoutBody: true })) return { error: 'issueNotFound' as const }
+      if (!selection.agent) return { error: 'agentRequired' as const, issueId: request.issueId }
+      if (request.model?.harness !== selection.agent) request.model = { harness: selection.agent }
       creation = { eventId: requestEventId, botId, workspaceId }
       request.requestKey = `task-command:${requestEventId}`
     }
     request.profileId = selection.profileId
     requestedModel = selection.model
     botDefaults = await timedPhase('botDispatchDefaults', async () => (await import('@/lib/bot-settings-store')).botDispatchDefaults(pool, botId))
-    // Task explicit > Bot default > the person's own defaults (lib/bot-settings.ts withBotDispatchDefaults).
-    if (selection.commandIssueId) commanded = selection.agent ?? botDefaults?.defaultAgent ?? null
     if (selection.taskDestination?.kind === 'cloud') target = 'cloud'
     // The computer the person named, when the model left the place out, and
     // its Agent whatever the model passed. A different place stays refused.
@@ -373,10 +371,6 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
       if (selection.taskDestination.agentId) request.agentId = selection.taskDestination.agentId
     }
   } catch (error) { if (error instanceof AgentProfileError) return { error: error.code }; throw error }
-  // The Agent the person picked in the task form, or the schedule stored, is the
-  // task's, whatever the model passed; a command that named none is refused.
-  if (commanded === null) return { error: 'agentRequired' as const, issueId: request.issueId }
-  if (commanded && request.model?.harness !== commanded) request.model = { harness: commanded }
   const { withBotDispatchDefaults } = await import('@/lib/bot-settings')
   const initial = withBotDispatchDefaults({ place: target, model: request.model, profileId: request.profileId, agentId: request.agentId }, botDefaults)
   const ownedAgent = async (id: string) => (await pool.query<{ deviceId: string | null; harness: 'codex' | 'claude_code' }>(
@@ -681,15 +675,14 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
   try { await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, bot.workspaceId) } catch { return { error: 'cloudComputerUnavailable' as const } }
   if (!await issueForUser(userId, request.issueId)) return { error: 'issueNotFound' as const }
   let requestedModel: TaskRunSettings['model']
-  let commanded: typeof request.harness
+  let initialAgent = request.harness
   try {
     const selection = await (await import('@/lib/factory/profile-request')).requestedTaskSelection(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: chatBotId ?? request.botId, issueId: request.issueId }, sourceEventId, request.profileId)
     if (selection.commandIssueId && selection.commandIssueId !== request.issueId) return { error: 'issueNotFound' as const }
     request.profileId = selection.profileId
     requestedModel = selection.model
-    commanded = selection.agent
+    if (selection.commandIssueId) initialAgent = selection.agent
   } catch (error) { if (error instanceof AgentProfileError) return { error: error.code }; throw error }
-  const initialAgent = commanded ?? request.harness
   const initialModel = requestedModel?.id ?? (initialAgent === request.harness ? offered : undefined)
   if (offered && !request.harness) return { error: 'modelNotAllowed' as const, issueId: request.issueId }
   const { modelNotAllowed } = await import('@/lib/model-dispatch')
