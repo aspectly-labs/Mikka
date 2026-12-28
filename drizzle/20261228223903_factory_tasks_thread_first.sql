@@ -1,4 +1,5 @@
 -- target: MIKKA_DATABASE_URL
+-- migrate: reviewed-data #4966 additive nullable columns, threadId FK, subject CHECK, and workspace trigger update on factory_tasks (modifies zero existing rows)
 -- Thread-first Factory schema (Option A Phase 1A): allow thread-only factory_tasks
 -- with nullable issueId/sourceEventId, add threadId FK with ON DELETE CASCADE,
 -- enforce subject presence CHECK, and update require_factory_task_workspace() to
