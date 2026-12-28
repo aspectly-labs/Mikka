@@ -5,6 +5,7 @@ import { z } from 'zod'
 import { runExecution } from '@mikka/protocol/run'
 import type { SkillArtifactRef } from '@mikka/protocol/skill'
 import type { QueueFactoryRun } from '../factory/dispatch'
+import { withFactoryTransaction } from '../factory/transaction'
 import { assignedSkillForRun } from './assignments'
 import { jsonbSafeUuidSql } from '../primitives/jsonb-predicates'
 import { compareRegisteredEvaluation, currentModelEvaluation, type ComparisonState, type EvaluationComparisonSnapshot } from './evaluation-comparison'
@@ -85,14 +86,6 @@ interface EvaluationContext {
   dependencies: EvaluationDependencies
 }
 
-async function runEvalTx<T>(pool: Pool, work: (tx: PoolClient) => Promise<T>, existing?: PoolClient) {
-  if (existing) return work(existing)
-  const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../factory/transaction')
-  const tx = await pool.connect()
-  try { await beginFactoryTransaction(tx); const result = await work(tx); await commitFactoryTransaction(tx); return result }
-  catch (error) { await rollbackFactoryTransaction(tx); throw error } finally { forgetFactoryTransaction(tx); tx.release() }
-}
-
 async function loadOwnedEvalRun(ctx: EvaluationContext, tx: PoolClient, userId: string, runId: string) {
   const { rows: [source] } = await tx.query('SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, userId])
   if (!source?.issueId) throw new ImprovementError('notFound')
@@ -148,9 +141,8 @@ async function loadEvalBinding(ctx: EvaluationContext, tx: PoolClient, userId: s
   return { evaluation, instance }
 }
 
-async function freezeBenchmarkImpl(ctx: EvaluationContext, userId: string, sourceRunId: string, existing?: PoolClient) {
-  if (!z.uuid().safeParse(sourceRunId).success) throw new ImprovementError('invalid')
-  return runEvalTx(ctx.pool, async tx => {
+async function freezeBenchmarkImpl(ctx: EvaluationContext, userId: string, sourceRunId: string) {
+  return withFactoryTransaction(ctx.pool, async tx => {
     const source = await loadOwnedEvalRun(ctx, tx, userId, sourceRunId)
     if (!['succeeded', 'failed'].includes(source.status) || !source.finishedAt || !source.sessionId ||
       !/^[a-f0-9]{40}$/.test(source.report?.sourceCommit ?? '')) throw new ImprovementError('sourceRequired')
@@ -164,11 +156,11 @@ async function freezeBenchmarkImpl(ctx: EvaluationContext, userId: string, sourc
     [randomUUID(), userId, source.issueId, source.agentId, source.deviceRepoId, sourceRunId, source.report.sourceCommit, REPORT_BENCHMARK.digest, instance.digest, seed, JSON.stringify(settings)])
     const { rows: [row] } = await tx.query<Instance>('SELECT * FROM improvement_benchmark_instances WHERE "userId"=$1 AND "sourceRunId"=$2 AND "definitionDigest"=$3', [userId, sourceRunId, REPORT_BENCHMARK.digest])
     return publicInstance(await loadEvalInstance(ctx, tx, userId, row.id))
-  }, existing)
+  })
 }
 
 async function beginEvaluationImpl(ctx: EvaluationContext, userId: string, instanceId: string, proposalId: string, candidateVersionId: string) {
-  return runEvalTx(ctx.pool, async tx => {
+  return withFactoryTransaction(ctx.pool, async tx => {
     await tx.query(`SELECT t.id FROM improvement_skill_candidates c JOIN factory_tasks t ON t.id=c."factoryTaskId"
       WHERE c."versionId"=$1 AND c."userId"=$2 AND t."userId"=$2 FOR SHARE OF t`, [candidateVersionId, userId])
     const instance = await loadEvalInstance(ctx, tx, userId, instanceId)
@@ -199,10 +191,10 @@ async function benchmarkAssignmentImpl(ctx: EvaluationContext, tx: PoolClient, u
   return { ...instance.settings, sourceCommit: instance.sourceCommit, benchmarkDigest: instance.instanceDigest, caseId: assignment.caseId }
 }
 
-async function dispatchNextImpl(ctx: EvaluationContext, userId: string, id: string, training = false) {
+async function dispatchNextImpl(ctx: EvaluationContext, userId: string, id: string, training: boolean) {
   const dispatch = async () => {
     let wakeRun: string | undefined
-    const dispatched = await runEvalTx(ctx.pool, async tx => {
+    const dispatched = await withFactoryTransaction(ctx.pool, async tx => {
       const { rows: [hint] } = await tx.query<Pick<Instance, 'sourceRunId' | 'issueId'>>(training
         ? 'SELECT "sourceRunId","issueId" FROM improvement_benchmark_instances WHERE id=$1 AND "userId"=$2'
         : `SELECT i."sourceRunId",i."issueId" FROM improvement_skill_evaluations e JOIN improvement_benchmark_instances i ON i.id=e."instanceId" AND i."userId"=e."userId" WHERE e.id=$1 AND e."userId"=$2`, [id, userId])
@@ -324,7 +316,7 @@ async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, us
 export function createSkillEvaluations(pool: Pool, dependencies: EvaluationDependencies) {
   const ctx: EvaluationContext = { pool, dependencies }
   return {
-    freezeBenchmark: (userId: string, sourceRunId: string, existing?: PoolClient) => freezeBenchmarkImpl(ctx, userId, sourceRunId, existing),
+    freezeBenchmark: (userId: string, sourceRunId: string) => freezeBenchmarkImpl(ctx, userId, sourceRunId),
     beginEvaluation: (userId: string, instanceId: string, proposalId: string, candidateVersionId: string) =>
       beginEvaluationImpl(ctx, userId, instanceId, proposalId, candidateVersionId),
     authorizeEvaluation: async (tx: PoolClient, userId: string, run: CurrentSkillRun, evaluationId: string, artifact: SkillArtifactRef) => {
@@ -348,8 +340,8 @@ export function createSkillEvaluations(pool: Pool, dependencies: EvaluationDepen
     dispatchNext: (userId: string, id: string, training = false) => dispatchNextImpl(ctx, userId, id, training),
     compare: (userId: string, evaluationId: string) => compareRegisteredEvaluation(userId, {
       assess: dependencies.assess,
-      read: () => runEvalTx(pool, tx => loadComparisonState(ctx, tx, userId, evaluationId)),
-      commit: (before, record) => runEvalTx(pool, async tx => {
+      read: () => withFactoryTransaction(pool, tx => loadComparisonState(ctx, tx, userId, evaluationId)),
+      commit: (before, record) => withFactoryTransaction(pool, async tx => {
         const after = await loadComparisonState(ctx, tx, userId, evaluationId)
         if (digest(after.snapshot) !== digest(before)) throw new ImprovementError('sourceMismatch')
         if (after.stored) return currentModelEvaluation(after.stored, after.snapshot)

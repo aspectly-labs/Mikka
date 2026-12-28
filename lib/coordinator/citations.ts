@@ -64,24 +64,3 @@ export function citedIds(texts: readonly string[]): { issueIds: string[]; runIds
   }
   return { issueIds: [...issueIds], runIds: [...runIds] }
 }
-
-/**
- * `text` with each cited issue or run written as the name its chip shows (a
- * thread's name, a task's title), for one-line previews such as the bot list.
- * A citation this person cannot see is left out, never shown as its id.
- * OpenUI Lang (`name = Component(…)`) comes back as it is: its ids are
- * arguments, and the preview reads its prose from the quoted strings.
- */
-/** What `namedCitations` reads of a source. */
-export type CitationName = { kind: 'issue'; title: string } | { kind: 'run'; name: string }
-
-export function namedCitations(text: string, sources: Readonly<Record<string, CitationName>>): string {
-  if (/^\w+\s*=/.test(text.trimStart())) return text
-  return splitCitations(text).map(part => {
-    if (part.type === 'text') return part.text
-    if (part.type === 'link') return part.raw
-    const source = sources[part.id]
-    if (!source || (part.kind && part.kind !== source.kind)) return ''
-    return source.kind === 'run' ? source.name : source.title
-  }).join('')
-}

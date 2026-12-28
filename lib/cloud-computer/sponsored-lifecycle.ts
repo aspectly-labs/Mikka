@@ -12,13 +12,12 @@ import { runChanged } from '../live/panels'
 import { jsonbSafeIntSql } from '../primitives/jsonb-predicates'
 import { openOwnedCloudflareTaskMachine, releaseOwnedCloudflareTaskMachine } from '../eve/cloudflare-task-bridge'
 import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
-import { hostedSnapshot, verifiedMachineQuota, type TaskMachineActor } from './sponsored-task'
+import { hostedSnapshot, type TaskMachineActor } from './sponsored-task'
 import { PaidResourceError } from '../abuse/policy'
 import { loadTaskWorkspaceArchive, type TaskWorkspaceArchiveScope } from './task-workspace-archive-store'
 import { holdCloudflareCompute, settleCloudflareCompute } from './cloudflare-compute-billing'
 import { beginCloudflareEnvironmentBuild, failCloudflareEnvironmentBuild } from '../project-resources/cloudflare-environment-snapshot'
-import { DEFAULT_MACHINE_SIZE, MACHINE_CHUNK_MS, provisionableMachineSize, type MachineSize } from './machine-pricing'
-import { fundMachineChunk } from './machine-billing'
+import { MACHINE_CHUNK_MS, type MachineSize } from './machine-pricing'
 import { cancelQuietly, isTimestampLive, sha256Hex, validateHttpsWorkerOrigin, type SponsoredLifecycleState } from './machine-types'
 import { readEnv } from '@/lib/env/server'
 import {
@@ -46,7 +45,6 @@ type Handoff = {
   registrationAt: Date
   tokenHash: string
   bootstrap: string
-  metered: boolean
   portableSource?: { scope: TaskWorkspaceArchiveScope; runId: string; required: boolean }
 }
 
@@ -123,7 +121,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string): 
   const credential = 'orv_' + randomBytes(32).toString('base64url'), tokenHash = sha256Hex(credential), tokenId = randomUUID()
   const definition = structuredClone(run.agentDefinition)
   rebindSponsoredRepositoryAdmission(actor, run, definition, deviceId)
-  const { size, provision, metered, portableSource } = await resolveSponsoredComputeAndArchive(tx, actor, runId, run)
+  const { size, portableSource } = await resolveSponsoredComputeAndArchive(tx, actor, runId, run)
   const issued = await prepareThreadRegistration(tx, {
     runId, deviceId, repoId, ownerId: actor.userId, workspaceId: actor.workspaceId,
     repoPath: run.repoPath, remoteUrl: run.remoteUrl, baseBranch: run.baseBranch, verifyCommand: run.verifyCommand, tokenId, tokenSha256: tokenHash,
@@ -134,14 +132,12 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string): 
     `UPDATE thread_machines SET state='starting',epoch=epoch+1,"sandboxId"=NULL,"operationId"=$2,"workerLeaseId"=$3,
     "workerLeaseUntil"=clock_timestamp()+interval '90 seconds',"lifecycleAt"=clock_timestamp()+interval '90 seconds',
     lifecycle=(lifecycle-'portableWorkspaceRestore')||jsonb_build_object('phase','create_requested','sponsoredUntil',clock_timestamp()+make_interval(secs=>$6::double precision/1000),
-      'sponsoredRepositoryKey',$4::text,'sponsoredChunks',1,'sponsoredSize',$7::text,'portableCompute',$9::boolean) || CASE WHEN $5::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sponsoredRestore',$5::jsonb) END
-      || CASE WHEN $8::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sponsoredSizeAdjusted',$8::jsonb) END WHERE "runId"=$1`,
-    [runId, operationId, leaseId, run.repoPath, requiredCheckpoint ? JSON.stringify(requiredCheckpoint) : null, MACHINE_CHUNK_MS, size,
-      provision.adjusted ? JSON.stringify({ requested: provision.requested, reason: provision.adjusted }) : null, metered],
+      'sponsoredRepositoryKey',$4::text,'sponsoredChunks',1,'sponsoredSize',$7::text,'portableCompute',true) || CASE WHEN $5::jsonb IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sponsoredRestore',$5::jsonb) END WHERE "runId"=$1`,
+    [runId, operationId, leaseId, run.repoPath, requiredCheckpoint ? JSON.stringify(requiredCheckpoint) : null, MACHINE_CHUNK_MS, size],
   )
   await tx.query(`UPDATE device_tokens SET "expiresAt"=clock_timestamp()+interval '15 minutes' WHERE id=$1`, [tokenId])
   return {
-    size, deviceId, operationId, leaseId, registrationAt: issued.now, tokenHash, metered, portableSource,
+    size, deviceId, operationId, leaseId, registrationAt: issued.now, tokenHash, portableSource,
     bootstrap: JSON.stringify({ deviceId, workspaceId: actor.workspaceId, credential, server: origin.toString() }),
   }
 }
@@ -191,9 +187,9 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
   try {
     // Machine time is paid from Mikka 额度 before the machine opens (decision 2026-11-15-1900).
     const chunk = { provider: 'cloudflare' as const, ownerId: actor.userId, workspaceId: actor.workspaceId, runId, operationId: handoff.operationId, index: 0, size: handoff.size }
-    if (!(handoff.metered ? await holdCloudflareCompute(pool, chunk) : await fundMachineChunk(chunk)))
+    if (!await holdCloudflareCompute(pool, chunk))
       throw new PaidResourceError('points_exhausted')
-    if (handoff.metered) await beginCloudflareEnvironmentBuild(pool, actor, runId)
+    await beginCloudflareEnvironmentBuild(pool, actor, runId)
     const archiveSignal = AbortSignal.timeout(120_000)
     const archive = handoff.portableSource
       ? await loadTaskWorkspaceArchive(pool, handoff.portableSource.scope, handoff.portableSource.runId, archiveSignal) : null
@@ -234,13 +230,11 @@ export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineA
       WHERE "runId"=$1 AND "operationId"=$2 AND "workerLeaseId"=$3 AND state<>'ended'`,
       [runId, handoff.operationId, handoff.leaseId],
     )
-    if (handoff.metered) {
-      await Promise.all([
-        failCloudflareEnvironmentBuild(pool, actor, runId, handoff.operationId).catch(warnCleanup('mark Cloudflare environment build failed')),
-        settleCloudflareCompute(pool, { provider: 'cloudflare', ownerId: actor.userId, workspaceId: actor.workspaceId,
-          runId, operationId: handoff.operationId, index: 0, size: handoff.size }, false).catch(warnCleanup('settle Cloudflare compute on startup failure')),
-      ])
-    }
+    await Promise.all([
+      failCloudflareEnvironmentBuild(pool, actor, runId, handoff.operationId).catch(warnCleanup('mark Cloudflare environment build failed')),
+      settleCloudflareCompute(pool, { provider: 'cloudflare', ownerId: actor.userId, workspaceId: actor.workspaceId,
+        runId, operationId: handoff.operationId, index: 0, size: handoff.size }, false).catch(warnCleanup('settle Cloudflare compute on startup failure')),
+    ])
     throw error
   }
 }
@@ -279,16 +273,14 @@ export async function reconcileSponsoredTaskMachine(pool: Pool, actor: TaskMachi
 
 /** Pays the next chunk and extends the lease; returns the (possibly new) paid deadline. */
 async function renewSponsoredMachine(pool: Pool, actor: TaskMachineActor, runId: string, epoch: number, operationId: string, state: SponsoredLifecycleState, index: number, deadline: number): Promise<{ until: number; unfunded: boolean }> {
-  // Rows admitted before the quota gate may still carry an over-limit size:
-  // they are billed at what can actually start, like new admissions (#3080).
-  const stored = state.size ?? DEFAULT_MACHINE_SIZE
-  const size = state.metered ? stored : provisionableMachineSize(stored, verifiedMachineQuota()).size
+  if (!state.metered || !state.size) throw new ComputerError(503, 'Cloudflare compute measurement unavailable')
+  const size = state.size
   const chunk = { provider: 'cloudflare' as const, ownerId: actor.userId, workspaceId: actor.workspaceId, runId, operationId, index, size }
   // Finalize the prior interval before asking the ledger for another hold.
   // Until renewal succeeds the existing provider deadline still applies.
-  const sample = state.metered && index > 0 ? await settleCloudflareCompute(pool, { ...chunk, index: index - 1 }, true) : null
-  if (state.metered && !sample) throw new ComputerError(503, 'Cloudflare compute measurement unavailable')
-  const funded = state.metered ? await holdCloudflareCompute(pool, chunk) : await fundMachineChunk(chunk)
+  const sample = index > 0 ? await settleCloudflareCompute(pool, { ...chunk, index: index - 1 }, true) : null
+  if (!sample) throw new ComputerError(503, 'Cloudflare compute measurement unavailable')
+  const funded = await holdCloudflareCompute(pool, chunk)
   if (!funded) {
     // Out of Mikka 额度: the run stops at the end of what is paid, with its reason in the thread.
     await pool.query(
@@ -314,7 +306,7 @@ async function renewSponsoredMachine(pool: Pool, actor: TaskMachineActor, runId:
         AND state<>'ended' AND COALESCE(${jsonbSafeIntSql('lifecycle', 'sponsoredChunks')},1)=$7::int
         AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r.id=$1 AND r."stopRequestedAt" IS NOT NULL)
       RETURNING lifecycle->>'sponsoredUntil' AS until`,
-    [runId, actor.userId, actor.workspaceId, epoch, operationId, MACHINE_CHUNK_MS, index, sample?.observedAt ?? null],
+    [runId, actor.userId, actor.workspaceId, epoch, operationId, MACHINE_CHUNK_MS, index, sample.observedAt],
   )
   const next = extended.rows[0] ? Date.parse(extended.rows[0].until) : deadline
   // The DO lease follows the paid deadline (same grant, later expiry).

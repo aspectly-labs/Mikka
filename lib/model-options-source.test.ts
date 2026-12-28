@@ -17,9 +17,6 @@ const NOT_MODEL_OPTIONS = new Map<string, string>([
   // Claude's usage answer names its per-model weekly meters "Opus" and "Sonnet"; matching them reads quota, it offers no model.
   ['lib/subscription-usage.ts "Opus"', 'quota meter name'],
   ['lib/subscription-usage.ts "Sonnet"', 'quota meter name'],
-  // Alex, 2026-11-02 (decision 2026-11-02-1400): how an untouched 优先使用的模型 list is filled. A preference word
-  // matched against reported ids and names; it never adds a model nothing reported (DEFAULT_ORDER_PREFERENCE).
-  ['lib/model-order-plan.ts "opus"', 'default-order preference word'],
   // Alex, 2026-11-06: a reported id's display name. These name the series parsed out of an id
   // (claude-opus-5-5 → 「Opus 5.5」) and order the groups; they never add a model nothing reported.
   ['lib/model-display-name.ts "Opus"', 'series display name'],
@@ -68,11 +65,10 @@ test('no model name is written into lib/ or components/: model options come only
 })
 
 test('the guard catches a written model name and ignores comments', () => {
-  const probe = ts.createSourceFile('probe.ts', "// opus in a comment\nconst slot = 'opus'\nconst id = `gpt-5`\nconst other = 'reported-a'", ts.ScriptTarget.Latest, true)
-  const texts: string[] = []
-  const visit = (node: ts.Node) => { if ((ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) && MODEL_NAME.test(node.text)) texts.push(node.text); ts.forEachChild(node, visit) }
-  visit(probe)
-  assert.deepEqual(texts, ['opus', 'gpt-5'])
+  const probe = "// opus in a comment\nconst slot = 'opus'\nconst id = `gpt-5`\nconst other = 'reported-a'"
+  assert.deepEqual(modelLiterals(join(ROOT, 'lib/model-order-plan.ts'), probe), [
+    'lib/model-order-plan.ts:2 "opus"', 'lib/model-order-plan.ts:3 "gpt-5"',
+  ])
 })
 
 test('routing metadata exemption cannot hide model options, defaults or another file', () => {

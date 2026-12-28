@@ -46,20 +46,22 @@ function gatewayErrorGenerationId(error: unknown) {
 type StreamResult = Awaited<ReturnType<Model['doStream']>>
 type ProviderReceipt = Pick<Awaited<ReturnType<Model['doGenerate']>>, 'usage' | 'providerMetadata'>
 
-function settleReceipt(store: HostedModelBilling['usage'], id: string, result: ProviderReceipt, generationId?: string) {
+async function settleReceipt(store: HostedModelBilling['usage'], id: string, result: ProviderReceipt, generationId?: string) {
   const cost = liteLLMCost(result.providerMetadata)
   recordAiUsage(result.usage)
   recordAiRoute({ totalCostUsd: cost === null ? null : cost / 1_000_000 })
   const tokens = modelTokenUsage(result.usage)
-  const settlement = store.settle(
+  const state = await store.settle(
     id,
     cost,
     result.usage.inputTokens.total ?? 0,
     result.usage.outputTokens.total ?? 0,
     liteLLMGenerationId(result.providerMetadata) ?? generationId,
-    { read: tokens.cacheReadTokens, write: tokens.cacheWriteTokens },
+    result.usage.inputTokens.total === undefined || result.usage.outputTokens.total === undefined
+      ? null : { read: tokens.cacheReadTokens, write: tokens.cacheWriteTokens },
   )
-  return { cost, settlement }
+  if (store.metered !== false && (state === 'unknown' || (cost === null && state !== 'queued')))
+    throw new PaidResourceError('usage_cost_unavailable')
 }
 
 async function wrapHostedStream(hostedUsage: HostedModelBilling['usage'], id: string, result: StreamResult): Promise<StreamResult> {
@@ -101,12 +103,9 @@ async function wrapHostedStream(hostedUsage: HostedModelBilling['usage'], id: st
             }
           }
           if (chunk.type === 'finish') {
-            const { cost, settlement } = settleReceipt(hostedUsage, id, chunk, generationId)
-            await settlement
             finished = true
+            await settleReceipt(hostedUsage, id, chunk, generationId)
             if (hostedUsage.metered !== false) await checkAbuseAlerts()
-            if (hostedUsage.metered !== false && cost === null)
-              throw new PaidResourceError('usage_cost_unavailable')
           }
           if (!consumerCancelled) controller.enqueue(chunk)
         } catch (error) {
@@ -147,8 +146,6 @@ export async function hostedModel(
   const forCall = async (id: string) => createLiteLLMModel(modelId, { user: workspaceId, ...(pro ? { pro } : {}), callId: hostedCallId(id, await stepIdentity()) })
   const reserve = async (id: string, args: CallArgs) => {
     await admitHostedModel(scope, modelId, { signal: args.abortSignal, auditAllowed: false })
-    if (modelId.includes('/') && !(await (await import('../credits-models')).creditsModelOffered(modelId, scope.ownerId)))
-      throw new PaidResourceError('usage_cost_unavailable')
     // An input-size boundary, not a prepaid or estimated-cost balance check.
     const promptBytes = Buffer.byteLength(
       JSON.stringify({ prompt: args.prompt, tools: args.tools }),
@@ -161,7 +158,7 @@ export async function hostedModel(
       const [{ pool }, { admitWebRequest }] = await Promise.all([import('@/lib/db'), import('@/lib/search/rate-limit')])
       if (!await admitWebRequest(pool, scope.ownerId, args.abortSignal)) throw new Error('web_search_rate_limited')
     }
-    await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, modelId, id, runtimeEnv()), billingPrincipal)
+    await withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, modelId, id, runtimeEnv(), undefined, false, search ? 'native_search' : pro ? 'pro' : undefined), billingPrincipal)
   }
   async function execute<T>(id: string, args: CallArgs, send: (selected: Model, prepared: CallArgs) => Promise<T>) {
     await reserve(id, args)
@@ -191,11 +188,8 @@ export async function hostedModel(
     const id = billing?.byokWebSearchId ?? randomUUID()
     return execute(id, args, async (selected, prepared) => {
       const result = await selected.doGenerate(prepared)
-      const { cost, settlement } = settleReceipt(hostedUsage, id, result)
-      await settlement
+      await settleReceipt(hostedUsage, id, result)
       if (hostedUsage.metered !== false) await checkAbuseAlerts()
-      if (hostedUsage.metered !== false && cost === null)
-        throw new PaidResourceError('usage_cost_unavailable')
       return result
     })
   }

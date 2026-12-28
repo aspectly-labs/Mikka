@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { gatewayCostMicroUsd, readGatewayUsage } from './usage'
+import { readGatewayUsage } from './usage'
 import { upstreamRequest } from './upstream'
 import { parseGatewayFeatures, withoutDisabledFeatures } from './features'
 import { gatewayLiteLlm, SELF_HOSTED_DEFAULT_CATALOG_ID } from './config'
@@ -24,16 +24,7 @@ test('usage is read from Anthropic and Responses streams, and from one JSON answ
   assert.deepEqual(readGatewayUsage('openai', responses), { inputTokens: 1000, outputTokens: 20, cacheReadTokens: 600, cacheWriteTokens: 0 })
   assert.deepEqual(readGatewayUsage('anthropic', JSON.stringify({ type: 'message', usage: { input_tokens: 7, output_tokens: 3 } })), { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheWriteTokens: 0 })
   assert.equal(readGatewayUsage('openai', sse([{ type: 'response.created' }])), null, 'no usage reported: unknown, never zero')
-  assert.equal(readGatewayUsage('anthropic', 'data: {broken'), null)
-})
-
-test('cost is the list price with no markup, cached input at the cache price', () => {
-  const model = { pricing: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 4.2 } }
-  // 1M plain input at $3 + 1M output at $15 = $18 = 18,000,000 micro-USD.
-  assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1_000_000, outputTokens: 1_000_000, cacheReadTokens: 0, cacheWriteTokens: 0 }), 18_000_000)
-  assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 1000, cacheWriteTokens: 0 }), 300)
-  assert.equal(gatewayCostMicroUsd(model, { inputTokens: 1000, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 1000 }), 4200)
-  assert.equal(gatewayCostMicroUsd({ pricing: null }, { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 }), null)
+  assert.equal(readGatewayUsage('openai', JSON.stringify({ object: 'response', usage: { input_tokens: 7 } })), null)
 })
 
 test('credits and BYOK reach only LiteLLM; credentials and routing come from the server', () => {
@@ -116,7 +107,6 @@ function harness(over: Partial<GatewayDependencies> & { answer?: () => Response 
     upstream: async () => ({ upstream: { url: 'http://litellm:4000', masterKey: 'internal' } }),
     reserve: async (_grant, id) => { calls.reserved.push(id) },
     settle: async (id, cost, usage, generationId) => { calls.settled.push([id, cost, usage]); calls.generationIds.push(generationId) },
-    catalogue: async () => [{ id: 'anthropic/claude-sonnet-5.5', vendor: 'anthropic', name: 'Sonnet', contextWindow: null, maxTokens: null, pricing: { input: 3, output: 15 }, tags: [], reasoning: [] }],
     ...over,
   }
   return { calls, dependencies }
@@ -187,7 +177,7 @@ for (const interruption of ['cancel', 'upstream error'] as const) test(`native s
   } }, complete: false }])
 })
 
-test('Mikka 额度: the gateway holds credit, streams the answer through, then settles at list price', async () => {
+test('Mikka 额度: the gateway holds credit, streams the answer through and reports the raw quantities', async () => {
   const { calls, dependencies } = harness()
   const response = await handleModelGateway(post({ model: 'whatever', stream: true, messages: [] }), 'anthropic', 'messages', dependencies)
   assert.equal(response.status, 200)
@@ -195,8 +185,7 @@ test('Mikka 额度: the gateway holds credit, streams the answer through, then s
   assert.match(text, /message_delta/, 'the provider\'s stream reaches the CLI unchanged')
   assert.equal(calls.reserved.length, 1)
   assert.equal(JSON.parse(String(calls.fetched[0].init.body)).model, 'mikka-credits/anthropic/claude-sonnet-5.5')
-  // 1000 input at $3/M + 100 output at $15/M = 3000 + 1500 micro-USD.
-  assert.deepEqual(calls.settled.map(([id, cost]) => [id, cost]), [[calls.reserved[0], 4500]])
+  assert.deepEqual(calls.settled, [[calls.reserved[0], null, { inputTokens: 1000, outputTokens: 100, cacheReadTokens: 0, cacheWriteTokens: 0 }]])
   assert.deepEqual(calls.generationIds, ['call-fixture'])
 })
 
@@ -204,7 +193,7 @@ test('a request is refused without a valid token, on the wrong protocol, or when
   assert.equal((await handleModelGateway(post({}, {}), 'anthropic', 'messages', harness().dependencies)).status, 401)
   assert.equal((await handleModelGateway(post({}, { 'x-api-key': 'mkg_other' }), 'anthropic', 'messages', harness().dependencies)).status, 401)
   assert.equal((await handleModelGateway(post({}, { authorization: 'Bearer mkg_valid' }), 'openai', 'responses', harness().dependencies)).status, 403)
-  const missing = harness({ catalogue: async () => [] })
+  const missing = harness({ reserve: async () => { throw new PaidResourceError('usage_cost_unavailable') } })
   assert.equal((await handleModelGateway(post({}), 'anthropic', 'messages', missing.dependencies)).status, 503)
   assert.deepEqual([missing.calls.reserved, missing.calls.fetched], [[], []])
   const broke = harness({ reserve: async () => { throw new PaidResourceError('points_exhausted') } })
@@ -244,7 +233,7 @@ test('Codex streaming through LiteLLM retains usage and settles the same credit 
   assert.equal(calls.fetched[0].url, 'http://litellm:4000/v1/responses')
   assert.equal(JSON.parse(String(calls.fetched[0].init.body)).api_base, undefined)
   assert.equal(response.headers.get('x-litellm-model-api-base'), null, 'internal provider metadata stays behind the gateway')
-  assert.deepEqual(calls.settled.map(([id, cost]) => [id, cost]), [[calls.reserved[0], 120]])
+  assert.deepEqual(calls.settled, [[calls.reserved[0], null, { inputTokens: 20, outputTokens: 4, cacheReadTokens: 0, cacheWriteTokens: 0 }]])
 })
 
 test('frozen run serviceTier injects OpenAI priority/ultrafast and Anthropic fast speed + beta header', async () => {

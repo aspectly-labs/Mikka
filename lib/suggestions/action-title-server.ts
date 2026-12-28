@@ -2,7 +2,7 @@ import 'server-only'
 import { generateText } from 'ai'
 import { safeErrorAttributes } from '@mikka/protocol/tracing'
 import { defaultModelAvailable } from '@/lib/default-model'
-import { and, eq, sql } from 'drizzle-orm'
+import { and, eq, isNull, sql } from 'drizzle-orm'
 import { TITLE_MODEL } from '@/lib/coordinator/model'
 import { db } from '@/lib/db'
 import { attentionSettings, suggestions } from '@/lib/db/schema'
@@ -46,7 +46,8 @@ export async function writeActionTitles(userId: string, items: readonly ActionTi
       const { instructions, prompt } = actionTitlePrompt(batch, locale)
       const { text } = await withAiMetadata({ operation: 'action_title' }, () => generateText({ model, instructions, prompt, maxRetries: 1, abortSignal: AbortSignal.timeout(ACTION_TITLE_TIMEOUT_MS) }))
       for (const [id, actionTitle] of parseActionTitles(text, batch.map(item => item.id), locale)) {
-        await db.update(suggestions).set({ actionTitle }).where(and(eq(suggestions.id, id), eq(suggestions.userId, userId)))
+        // The claim freezes the card text used to recognize a replay.
+        await db.update(suggestions).set({ actionTitle }).where(and(eq(suggestions.id, id), eq(suggestions.userId, userId), isNull(suggestions.dismissedAt)))
       }
     }
   } catch (error) {

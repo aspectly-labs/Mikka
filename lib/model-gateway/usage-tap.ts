@@ -6,16 +6,16 @@ const MAX_RECEIPT_BYTES = 16 * 1024 * 1024
  * Collects the lines that report usage as the response streams through, so the
  * whole body is never held in memory.
  */
-export function usageTap(streaming: boolean, onDone: (text: string, complete: boolean) => Promise<void>, nativeProtocol?: GatewayProtocol) {
+export function usageTap(streaming: boolean, onDone: (text: string, complete: boolean) => Promise<void>, protocol: GatewayProtocol) {
   const decoder = new TextDecoder()
   let partial = '', kept = '', terminal = false
   let settlement: Promise<void> | undefined
   const keep = (line: string) => {
     if (kept.length < MAX_RECEIPT_BYTES && (!streaming || line.includes('usage') || line.includes('message_start') || line.includes('response.created'))) kept += line + '\n'
-    if (nativeProtocol && line.startsWith('data:') && /"(?:message_stop|response\.completed|response\.incomplete)"/.test(line)) {
+    if (line.startsWith('data:') && /"(?:message_stop|response\.completed|response\.incomplete)"/.test(line)) {
       try {
         const { type } = JSON.parse(line.slice(5))
-        terminal ||= nativeProtocol === 'anthropic' ? type === 'message_stop' : type === 'response.completed' || type === 'response.incomplete'
+        terminal ||= protocol === 'anthropic' ? type === 'message_stop' : type === 'response.completed' || type === 'response.incomplete'
       } catch { /* An incomplete event cannot attest completion. */ }
     }
   }
