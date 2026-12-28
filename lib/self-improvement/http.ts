@@ -9,7 +9,12 @@ import type { createSkillEvaluations } from './evaluations'
 import { FactoryError } from '../factory/contract'
 
 /** A self-improvement record a command or read names: a run, or a proposal, benchmark instance or evaluation made from runs. */
-export type ImprovementRecord = { kind: 'run' | 'proposal' | 'instance' | 'evaluation'; id: string }
+type ImprovementRecord = { kind: 'run' | 'proposal' | 'instance' | 'evaluation'; id: string }
+
+function required<T>(service: T | undefined): T {
+  if (!service) throw new ImprovementError('sourceRequired')
+  return service
+}
 
 export async function handleImprovement(store: ReturnType<typeof createImprovementStore>, request: Request, userId: string | null,
   assignments?: ReturnType<typeof createSkillAssignments>, bridge?: ReturnType<typeof createImprovementFactoryBridge>, registry?: Pick<ReturnType<typeof createSkillRegistry>, 'registerCandidate'>, evaluations?: Pick<ReturnType<typeof createSkillEvaluations>, 'freezeBenchmark' | 'dispatchNext' | 'beginEvaluation' | 'compare'>,
@@ -18,20 +23,20 @@ export async function handleImprovement(store: ReturnType<typeof createImproveme
   const respond = (body: unknown, status = 200) => Response.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })
   if (!userId) return respond({ error: 'authRequired' }, 401)
   if (!['GET', 'POST'].includes(request.method)) return respond({ error: 'methodNotAllowed' }, 405)
+  async function authorize(kind: ImprovementRecord['kind'], id: string) {
+    if (await outside({ kind, id })) throw new ImprovementError('notFound')
+  }
   try {
+    const url = new URL(request.url)
     if (request.method === 'GET') {
-      const proposalId = new URL(request.url).searchParams.get('proposalId')
-      if (proposalId && bridge) {
-        if (!z.uuid().safeParse(proposalId).success) return respond({ error:'invalid' },422)
-        if (await outside({ kind: 'proposal', id: proposalId })) return respond({ error: 'notFound' }, 404)
-        return respond(await bridge.status(userId,proposalId))
-      }
-      const runId = new URL(request.url).searchParams.get('runId')
-      if (!z.uuid().safeParse(runId).success) return respond({ error: 'invalid' }, 422)
-      if (await outside({ kind: 'run', id: runId! })) return respond({ error: 'notFound' }, 404)
-      return respond(await store.read(userId, runId!))
+      const proposalId = url.searchParams.get('proposalId')
+      const proposalReader = proposalId && bridge
+      const id = z.uuid().safeParse(proposalReader ? proposalId : url.searchParams.get('runId'))
+      if (!id.success) return respond({ error: 'invalid' }, 422)
+      await authorize(proposalReader ? 'proposal' : 'run', id.data)
+      return respond(proposalReader ? await proposalReader.status(userId, id.data) : await store.read(userId, id.data))
     }
-    if (request.headers.get('origin') !== new URL(request.url).origin) return respond({ error: 'originRejected' }, 403)
+    if (request.headers.get('origin') !== url.origin) return respond({ error: 'originRejected' }, 403)
     // Bound bytes before JSON parsing, even for chunked requests.
     if (!request.body) return respond({ error: 'invalid' }, 422)
     const bytes = await boundedBytes(request.body, 16_384)
@@ -41,48 +46,26 @@ export async function handleImprovement(store: ReturnType<typeof createImproveme
     const parsed = commandSchema.safeParse(body)
     if (!parsed.success) return respond({ error: 'invalid' }, 422)
     const command = parsed.data
-    const records: ImprovementRecord[] = [
-      ...'runId' in command ? [{ kind: 'run' as const, id: command.runId }] : [],
-      ...'sourceRunId' in command ? [{ kind: 'run' as const, id: command.sourceRunId }] : [],
-      ...'proposalId' in command ? [{ kind: 'proposal' as const, id: command.proposalId }] : [],
-      ...'instanceId' in command ? [{ kind: 'instance' as const, id: command.instanceId }] : [],
-      ...'evaluationId' in command ? [{ kind: 'evaluation' as const, id: command.evaluationId }] : [],
-    ]
-    for (const record of records) if (await outside(record)) return respond({ error: 'notFound' }, 404)
-    if (parsed.data.action === 'freeze_benchmark' || parsed.data.action === 'dispatch_training' || parsed.data.action === 'begin_evaluation' ||
-      parsed.data.action === 'dispatch_evaluation' || parsed.data.action === 'compare_evaluation') {
-      if (!evaluations) return respond({ error: 'sourceRequired' }, 409)
-      switch (parsed.data.action) {
-        case 'freeze_benchmark': return respond(await evaluations.freezeBenchmark(userId, parsed.data.sourceRunId))
-        case 'dispatch_training': return respond(await evaluations.dispatchNext(userId, parsed.data.instanceId, true))
-        case 'begin_evaluation': return respond(await evaluations.beginEvaluation(userId, parsed.data.instanceId, parsed.data.proposalId, parsed.data.candidateVersionId))
-        case 'dispatch_evaluation': return respond(await evaluations.dispatchNext(userId, parsed.data.evaluationId, false))
-        case 'compare_evaluation': return respond(await evaluations.compare(userId, parsed.data.evaluationId))
-      }
+    if ('runId' in command) await authorize('run', command.runId)
+    if ('sourceRunId' in command) await authorize('run', command.sourceRunId)
+    if ('proposalId' in command) await authorize('proposal', command.proposalId)
+    if ('instanceId' in command) await authorize('instance', command.instanceId)
+    if ('evaluationId' in command) await authorize('evaluation', command.evaluationId)
+
+    switch (command.action) {
+      case 'feedback': return respond(await store.recordFeedback(userId, command))
+      case 'propose': return respond(await store.propose(userId, command.runId))
+      case 'select_baseline': return respond(await required(assignments).selectBaseline(userId, command.runId))
+      case 'select_active': return respond(await required(assignments).selectActive(userId, command.runId))
+      case 'rehearse': return respond(await required(bridge).rehearse(userId, command))
+      case 'handoff': return respond(await required(bridge).handoff(userId, command))
+      case 'register_candidate': return respond(await required(registry).registerCandidate(userId, { proposalId: command.proposalId, binding: command.binding }))
+      case 'freeze_benchmark': return respond(await required(evaluations).freezeBenchmark(userId, command.sourceRunId))
+      case 'dispatch_training': return respond(await required(evaluations).dispatchNext(userId, command.instanceId, true))
+      case 'begin_evaluation': return respond(await required(evaluations).beginEvaluation(userId, command.instanceId, command.proposalId, command.candidateVersionId))
+      case 'dispatch_evaluation': return respond(await required(evaluations).dispatchNext(userId, command.evaluationId, false))
+      case 'compare_evaluation': return respond(await required(evaluations).compare(userId, command.evaluationId))
     }
-    if (parsed.data.action === 'select_baseline') {
-      if (!assignments) return respond({ error: 'sourceRequired' }, 409)
-      return respond(await assignments.selectBaseline(userId, parsed.data.runId))
-    }
-    if (parsed.data.action === 'select_active') {
-      if (!assignments) return respond({ error: 'sourceRequired' }, 409)
-      return respond(await assignments.selectActive(userId, parsed.data.runId))
-    }
-    if (parsed.data.action === 'register_candidate') {
-      if (!registry) return respond({ error: 'sourceRequired' }, 409)
-      return respond(await registry.registerCandidate(userId, { proposalId: parsed.data.proposalId, binding: parsed.data.binding }))
-    }
-    if (parsed.data.action === 'handoff') {
-      if (!bridge) return respond({ error:'sourceRequired' },409)
-      return respond(await bridge.handoff(userId,parsed.data))
-    }
-    if (parsed.data.action === 'rehearse') {
-      if (!bridge) return respond({ error:'sourceRequired' },409)
-      return respond(await bridge.rehearse(userId,parsed.data))
-    }
-    return respond(parsed.data.action === 'feedback'
-      ? await store.recordFeedback(userId, parsed.data)
-      : await store.propose(userId, parsed.data.runId))
   } catch (error) {
     if (error instanceof FactoryError) return respond({ error:error.code },error.code === 'factoryNotFound' ? 404 : 409)
     if (!(error instanceof ImprovementError)) throw error

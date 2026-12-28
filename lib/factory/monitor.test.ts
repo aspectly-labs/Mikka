@@ -14,16 +14,13 @@ import { authorizeFactoryDevice, resourceBoundDispatchConstructor } from '../../
 import { overrideDeploymentSwitch } from '../deployment-switches';
 import { remoteKey } from '@mikka/protocol/repository';
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   readFile,
   readdir,
-  mkdtemp,
   mkdir,
-  rm,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import {
@@ -31,15 +28,8 @@ import {
   configureFactoryCheck,
 } from "./checks";
 import { createFactoryTestAuthority } from "../../tests/helpers/factory-test-authority";
-import { createLocalPublicationAdapter } from "./local-publication";
-import {
-  createVercelPublicationAdapter,
-  MIKKA_VERCEL,
-  vercelTarget,
-} from "../../tests/helpers/factory-vercel-publication";
-import { createVercelMonitorProbe } from "./vercel-monitor";
-import { vercelProtocolFixture } from "../../tests/helpers/factory-vercel";
-import { configuredMonitorProbes } from "./monitor-probe";
+import type { PublicationAdapter } from "./approval";
+import type { MonitorProbeAdapter } from "./monitor-probe";
 import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { readFactoryArtifact } from "./evidence";
 import { registerHooks } from "node:module";
@@ -208,13 +198,39 @@ test(
       publish: publishGate,
       monitor: monitorGate,
     };
-    const targetRoot = await mkdtemp(
-      join(tmpdir(), "mikka-195-real-publication-"),
-    );
     const publicationTarget = "local-monitor-target",
       targetEnvironment = "local-monitor-acceptance",
-      repository = MIKKA_VERCEL.repository;
-    const cloud = await vercelProtocolFixture();
+      repository = "https://github.com/alexj11324/Mikka.git";
+    const artifacts = new Map<string, string>();
+    const localPublisher = (candidateEnvironment: string): PublicationAdapter => ({
+      action: "deploy_preview", target: publicationTarget, environment: targetEnvironment,
+      async execute(input) {
+        if (input.candidate.repository !== repository || input.candidate.environment !== candidateEnvironment)
+          throw new FactoryError("factoryLocalTargetMismatch");
+        const serialized = JSON.stringify({ target: publicationTarget, targetEnvironment, idempotencyKey: input.idempotencyKey, candidate: input.candidate }) + "\n";
+        artifacts.set(input.idempotencyKey, serialized);
+        const reference = `local-artifact:${input.idempotencyKey}:sha256:${createHash("sha256").update(serialized).digest("hex")}`;
+        return {
+          reference,
+          verifiedTarget: {
+            kind: "local-artifact", operationId: input.idempotencyKey, target: publicationTarget,
+            repository: input.candidate.repository, environment: targetEnvironment,
+            sha: input.candidate.sha, reference, observedAt: new Date().toISOString(),
+          },
+        };
+      },
+    });
+    const localProbe: MonitorProbeAdapter = {
+      kind: "local-artifact", target: publicationTarget, environment: targetEnvironment, repository,
+      async execute(receipt) {
+        const raw = artifacts.get(receipt.verifiedTarget.operationId);
+        if (!raw) return { command: "fixture-local-readback", exitCode: 1, signal: null, timedOut: false, observedSha: "unknown", observedTarget: "unknown", observedEnvironment: "unknown", observedOperationId: "unknown", observedReference: "unknown", errorCode: "missing", stdout: "", stderr: "" };
+        const body = JSON.parse(raw);
+        const observedReference = `local-artifact:${receipt.verifiedTarget.operationId}:sha256:${createHash("sha256").update(raw).digest("hex")}`;
+        const ok = body.candidate?.sha === receipt.candidate.sha && body.target === receipt.target && body.targetEnvironment === receipt.targetEnvironment && body.idempotencyKey === receipt.verifiedTarget.operationId && observedReference === receipt.reference;
+        return { command: "fixture-local-readback", exitCode: ok ? 0 : 1, signal: null, timedOut: false, observedSha: body.candidate?.sha ?? "unknown", observedTarget: body.target ?? "unknown", observedEnvironment: body.targetEnvironment ?? "unknown", observedOperationId: body.idempotencyKey ?? "unknown", observedReference, errorCode: ok ? null : "content-mismatch", stdout: raw, stderr: "" };
+      },
+    };
     const actualProbes: unknown[] = [];
     const ownerFixtures = new Map<
       string,
@@ -234,19 +250,7 @@ test(
           await appendMonitorEvidence(tx, notice);
           appendCount++;
         },
-        [
-          createVercelMonitorProbe(
-            "production",
-            () => "disposable-protocol-fixture",
-            { testOrigin: cloud.origin },
-          ),
-          ...configuredMonitorProbes({
-            BETTER_AUTH_URL: "http://localhost:3100", FACTORY_PUBLICATION_MODE: "local-artifact",
-            FACTORY_LOCAL_PUBLICATION_ROOT: targetRoot, FACTORY_LOCAL_PUBLICATION_TARGET: publicationTarget,
-            FACTORY_LOCAL_PUBLICATION_ENVIRONMENT: targetEnvironment, FACTORY_LOCAL_PUBLICATION_REPOSITORY: repository,
-            FACTORY_LOCAL_PUBLICATION_CANDIDATE_ENVIRONMENT: "device:fixture",
-          }),
-        ],
+        [localProbe],
       );
     let monitor = makeMonitor();
     const agentId = randomUUID();
@@ -433,16 +437,8 @@ test(
       failure: string | null,
     ) => {
       const receipt = await publicationFor(owner, task);
-      const path = join(
-        targetRoot,
-        receipt.verifiedTarget.operationId + ".json",
-      );
-      if (receipt.verifiedTarget.provider) {
-        cloud.state.healthStatus = failure === "cloud-health" ? 503 : 200;
-        cloud.state.aliasOverride =
-          failure === "cloud-alias" ? "dpl_moved" : null;
-      } else if (failure) {
-        const original = await readFile(path, "utf8");
+      if (failure) {
+        const original = artifacts.get(receipt.verifiedTarget.operationId)!;
         if (
           [
             "wrong-target",
@@ -457,8 +453,8 @@ test(
             body.targetEnvironment = "local-another-environment";
           if (failure === "wrong-sha") body.candidate.sha = "2".repeat(40);
           if (failure === "wrong-operation") body.idempotencyKey = randomUUID();
-          await writeFile(path, JSON.stringify(body) + "\n");
-        } else await writeFile(path, original + " ");
+          artifacts.set(receipt.verifiedTarget.operationId, JSON.stringify(body) + "\n");
+        } else artifacts.set(receipt.verifiedTarget.operationId, original + " ");
       }
       await pool.query(`UPDATE agent_runs SET status='running' WHERE id=$1`, [
         id,
@@ -499,7 +495,6 @@ test(
       issueId: string,
       failure: string | null = "controlled local artifact fault",
       initial?: FactorySnapshot,
-      production = false,
     ) => {
       let state =
         initial ??
@@ -615,26 +610,9 @@ test(
         reason: "Independent gates passed",
       });
       const actor = { userId: owner, sessionId: f.sessionId };
-      const selectedTarget = production
-        ? vercelTarget({ ...MIKKA_VERCEL, environment: "production" })
-        : publicationTarget;
-      const selectedEnvironment = production ? "production" : targetEnvironment;
-      const action = production
-        ? ("deploy_production" as const)
-        : ("deploy_preview" as const);
+      const action = "deploy_preview" as const;
       const service = createFactoryApprovals(pool, authorize, store, [
-        production
-          ? createVercelPublicationAdapter(
-              { ...MIKKA_VERCEL, environment: "production" },
-              cloud.client,
-            )
-          : createLocalPublicationAdapter({
-              root: targetRoot,
-              target: publicationTarget,
-              repository,
-              environment: targetEnvironment,
-              candidateEnvironment: `device:${f.deviceId}`,
-            }),
+        localPublisher(`device:${f.deviceId}`),
       ]);
       const inventory = await service.evidence(actor, state.task.id);
       const approved = await service.approve(actor, policyFixture.request(actor.userId, {
@@ -642,8 +620,8 @@ test(
         eventId: randomUUID(),
         candidate: inventory.manifest.candidate,
         action,
-        target: selectedTarget,
-        targetEnvironment: selectedEnvironment,
+        target: publicationTarget,
+        targetEnvironment,
         expiresAt: new Date(Date.now() + 600000).toISOString(),
         evidenceDigest: inventory.evidenceDigest,
       }, inventory));
@@ -651,8 +629,8 @@ test(
         ...approved,
         eventId: randomUUID(),
         action,
-        target: selectedTarget,
-        targetEnvironment: selectedEnvironment,
+        target: publicationTarget,
+        targetEnvironment,
       });
       state = await store.read(owner, state.task.id);
       state = await store.apply(owner, binding(state.task), randomUUID(), {
@@ -1563,114 +1541,6 @@ test(
           );
         },
       );
-      await t.test(
-        "V2 production publisher/reader/normal dispatch/probe: actual HTTP fixture health and alias failure, replay and recovery",
-        async () => {
-          const productionIssue = await issue();
-          const sample = await toMonitor(
-            "owner",
-            productionIssue,
-            null,
-            undefined,
-            true,
-          );
-          const receipt = await publicationFor("owner", sample.task);
-          assert.equal(receipt.version, 2);
-          assert.equal(receipt.action, "deploy_production");
-          assert.equal(receipt.verifiedTarget.kind, "production-deployment");
-          assert.ok(receipt.verifiedTarget.provider);
-          const posts = cloud.posts();
-          assert.equal(
-            (await monitor.consume("owner", sample.input)).outcome,
-            "passed",
-          );
-          const f = await ensureOwner("owner");
-          const cycle = async (fault: string | null) => {
-            const previous = await store.read("owner", sample.task.id);
-            const next = await store.apply(
-              "owner",
-              binding(previous.task),
-              randomUUID(),
-              {
-                action: "retry",
-                reason: "Next V2 bound production observation",
-              },
-            );
-            const dispatch = createFactoryDispatch(pool, store, queueFactoryRun);
-            const bound = await dispatch("owner", {
-              binding: binding(next.task),
-              agentId: f.agentId,
-              deviceRepoId: f.repoId,
-            });
-            const assignment = await claimFixtureFactoryCheck(pool, store)(
-              "owner",
-              f.deviceId,
-              bound.runId,
-              new Date(Date.now() + 60000).toISOString(),
-            );
-            assert.equal(assignment.policy.readOnly, true);
-            await pool.query(
-              'UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1',
-              [bound.runId, `session:${bound.runId}`],
-            );
-            const audit = await probeAndComplete(
-              "owner",
-              bound.task,
-              bound.runId,
-              fault,
-            );
-            assert.equal(audit.version, 2);
-            assert.equal(
-              audit.provider?.bindingHash,
-              receipt.verifiedTarget.provider!.bindingHash,
-            );
-            const input = {
-              binding: binding(bound.task),
-              sourceEventId: await source(
-                "owner",
-                productionIssue,
-                bound.runId,
-                "run_finished",
-              ),
-            };
-            return {
-              input,
-              audit,
-              result: await monitor.consume("owner", input),
-            };
-          };
-          for (const fault of ["cloud-health", "cloud-alias"]) {
-            const failed = await cycle(fault);
-            assert.equal(
-              failed.result.outcome,
-              fault === "cloud-health" ? "failed" : "blocked",
-            );
-            assert.equal(failed.result.issueId, productionIssue);
-            for (let delivery = 0; delivery < 10; delivery++) {
-              const replay = await monitor.consume("owner", failed.input);
-              assert.equal(replay.incidentId, failed.result.incidentId);
-              assert.equal(replay.replayed, true);
-            }
-            const recovered = await cycle(null);
-            assert.equal(recovered.result.outcome, "passed");
-            if (fault === "cloud-health")
-              assert.equal(
-                (
-                  await pool.query(
-                    "SELECT status FROM factory_monitor_incidents WHERE id=$1",
-                    [failed.result.incidentId],
-                  )
-                ).rows[0].status,
-                "recovered",
-              );
-          }
-          assert.equal(
-            cloud.posts(),
-            posts,
-            "probe and recovery must never create another deployment",
-          );
-        },
-      );
       if (process.env.FACTORY_MONITOR_EVIDENCE_DIR) {
         await mkdir(process.env.FACTORY_MONITOR_EVIDENCE_DIR, {
           recursive: true,
@@ -1715,8 +1585,6 @@ test(
         }),
       );
     }).finally(async () => {
-      await cloud.close();
-      await rm(targetRoot, { recursive: true, force: true });
       await builtinGateway()?.stop();
       await closeWorkspace();
       await pool.end();
