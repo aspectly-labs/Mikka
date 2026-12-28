@@ -16,7 +16,7 @@ import { openRunPullRequest } from '../github/run-pull-request'
 import { PublicationError } from '../run-publication-result'
 import { observePoolCommits } from '../db/commit-effects'
 import { coordinatorWakeTransport } from '../coordinator/wake-after-commit'
-import { assertFactoryPublicationEvidence, factoryPublicationEvidenceReady, prepareFactoryPublicationEvidence, withFactoryPublicationEvidence } from './publication'
+import { assertFactoryPublicationEvidence, factoryPublicationEvidenceReady, lockFactoryPublicationEvidence, prepareFactoryPublicationEvidence } from './publication'
 import { publicCaptureToken } from './publication-contract'
 import { seedWorkspace } from '../../tests/support/workspace-admin-db'
 
@@ -153,9 +153,10 @@ test('Factory public capture receipts bind the current producer and the acknowle
       await pool.query("UPDATE run_publications SET status='published' WHERE \"runId\"=$1", [current.runId])
       await pool.query('UPDATE run_captures SET "issueId"=$2 WHERE id=$1',[current.captureId,foreign.issueId])
       await assert.rejects(prepare(current),refusal,'a saved receipt does not waive the current capture issue check')
-      let written = false
-      await assert.rejects(withFactoryPublicationEvidence(pool,receipt,async()=>{written=true}),refusal)
-      assert.equal(written,false)
+      await assert.rejects(inTransaction(async tx => {
+        await lockFactoryPublicationEvidence(tx, receipt)
+        assert.fail('a conflicting issue must stop before the write')
+      }), refusal)
       assert.equal(await factoryPublicationEvidenceReady(pool,await task(current)),false)
       assert.equal(await shareCount(current),1,'refusal neither issues another share nor rewrites the old receipt')
       // NULL is the existing legacy representation: the authenticated producer
@@ -170,7 +171,12 @@ test('Factory public capture receipts bind the current producer and the acknowle
       let enter!: () => void, release!: () => void
       const entered = new Promise<void>(resolve => { enter=resolve })
       const released = new Promise<void>(resolve => { release=resolve })
-      const write = withFactoryPublicationEvidence(pool,receipt,async () => { enter(); await released; return 'written' })
+      const write = inTransaction(async tx => {
+        await lockFactoryPublicationEvidence(tx, receipt)
+        enter()
+        await released
+        return 'written'
+      })
       await entered
       try {
         await assert.rejects(inTransaction(async tx => {
@@ -181,9 +187,10 @@ test('Factory public capture receipts bind the current producer and the acknowle
       assert.equal(await write, 'written')
       await pool.query('UPDATE run_capture_shares SET "revokedAt"=now() WHERE "captureId"=$1', [f.captureId])
       await assert.rejects(prepare(f), refusal)
-      let called = false
-      await assert.rejects(withFactoryPublicationEvidence(pool,receipt,async () => { called=true }), refusal)
-      assert.equal(called, false)
+      await assert.rejects(inTransaction(async tx => {
+        await lockFactoryPublicationEvidence(tx, receipt)
+        assert.fail('a revoked share must stop before the write')
+      }), refusal)
       assert.equal(await shareCount(f), 1)
       assert.equal(await factoryPublicationEvidenceReady(pool, await task(f)), false)
     })
@@ -227,7 +234,10 @@ test('Factory public capture receipts bind the current producer and the acknowle
       }) as typeof fetch
       const pr = await openRunPullRequest({remoteKey:'v2/github.com/owner/repo',githubAccountId:'456',token:'synthetic-fixture',issueId:f.issueId,
         identifier:'MIK-42',title:'Backend evidence',summary:'The terminal shows a real request.',branch,commit:sha,baseBranch:null,
-        visualEvidence:receipt,fetcher:github,withWrite:write => withFactoryPublicationEvidence(pool,receipt,write)})
+        visualEvidence:receipt,fetcher:github,withWrite:write => inTransaction(async tx => {
+          await lockFactoryPublicationEvidence(tx, receipt)
+          return write()
+        })})
       assert.equal(writes,1)
       assert.equal(pr.evidenceDigest,receipt.digest)
       assert.ok(prBody.includes(receipt.captures[0].url))
