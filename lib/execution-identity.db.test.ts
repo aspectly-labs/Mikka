@@ -389,6 +389,13 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
           await checkQueue(desktop, null, 'main', 1)
 
           overrideDeploymentSwitch('agentKit', false)
+          const { RunModelMissingError } = await import('./computer/run-model')
+          const beforeInvalid = checkouts
+          for (const model of ['auto', '', undefined]) {
+            await assert.rejects(queueCloudRun(pool, actor, { ...request, model: model as string, threadRunId: first.runId }),
+              error => error instanceof RunModelMissingError && error.threadId === first.runId && Boolean(error.runId))
+          }
+          assert.equal(checkouts, beforeInvalid, 'missing cloud models fail before any database checkout or replay')
           const bare = await queueCloudRun(pool, actor, { ...input, issueId: await seedIssue(pool, requester, workspace), deviceRepoId: desktop })
           const { rows: [unversioned] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [bare.runId])
           assert.partialDeepStrictEqual(unversioned.agentDefinition, {

@@ -142,11 +142,19 @@ test('failure-derived cases contain structural evidence, not original user data'
 })
 test('worker definition and parent provenance survive retries without inventing historical records', () => {
   const parent=makeSnapshot(randomUUID(),2,base(),'host',{ harness:'codex',model:null })
-  const initial=freezeWorkerDefinition({ harness:'codex',instructions:'Review only',prompt:'first task',parent,executionId:randomUUID() })
+  const subscription = { id: randomUUID(), modelId: 'frozen-model', route: 'codex_cli' }
+  const input = { harness: 'codex' as const, instructions: 'Review only', prompt: 'first task', parent, executionId: randomUUID(), subscription }
+  const initial = freezeWorkerDefinition(input)
   const retry=retryWorkerDefinition(initial,'retry note')!
   assert.equal(retry.definitionDigest,initial.definitionDigest)
   assert.notEqual(retry.promptDigest,initial.promptDigest)
   assert.deepEqual(retry.parent,initial.parent)
+  assert.deepEqual(retry.subscription, { bindingId: subscription.id, modelId: 'frozen-model', route: 'codex_cli' })
+  assert.deepEqual(retry.subscription, initial.subscription)
+  assert.notEqual(retry.subscription, initial.subscription)
+  for (const change of [{ id: randomUUID() }, { modelId: 'other-model' }]) {
+    assert.notEqual(freezeWorkerDefinition({ ...input, subscription: { ...subscription, ...change } }).definitionDigest, initial.definitionDigest)
+  }
   assert.equal(retry.harness,'codex')
   assert.equal(retryWorkerDefinition(null,'old task'),null)
   assert.throws(() => freezeWorkerDefinition({ harness:'codex',instructions:'',prompt:'',parent,executionId:null }),/ParentIncomplete/)
