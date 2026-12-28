@@ -16,12 +16,13 @@ import { readRuntimeSettings } from '@/lib/settings/runtime'
 import { PublicationError, type PublicationErrorCode, type PublishedPullRequest } from '@/lib/github/run-pull-request'
 import { eveEventSubscriptionsEnabled } from './eve/integration-events'
 import { isCurrentFactoryDeliverable } from './factory/execution-kind'
+import { settleThreadTurn } from './factory/thread-turn'
 import { readAgentDefinitionFactoryOutcome } from './factory/execution-envelope'
 import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { issueListChanged, runListChanged } from './live/lists'
 import { runChanged } from './live/panels'
 import { withProjectResourceLease } from './project-resources/store'
-import { mayCompleteIssue, submittedStandalone, withRunWorkspace } from './run-completion'
+import { mayCompleteIssue, withRunWorkspace } from './run-completion'
 import { lockSkillScope } from './self-improvement/registry'
 import {
   lockFactoryCompletionTasks,
@@ -33,7 +34,7 @@ import {
 import { completionFailureDetails } from './run-failure-details'
 import { launchProviderContinuation, pendingProviderFallback, providerCompletion, recoverProviderFailure } from './run-provider-fallback'
 import type { QuotaPlan } from './run-quota'
-import { standaloneRunBound } from './tenant-data/thread-bindings'
+import { readStandaloneCompletion, standaloneRunBound } from './tenant-data/thread-bindings'
 import { hasGoalCompletionReceipt, type GoalDeviceClaim } from './thread-goal-completion'
 
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0]
@@ -129,15 +130,15 @@ async function resolveCompletedStatus(
   publication: Publication | undefined,
   factoryBound: boolean,
   paused: boolean,
+  standalone: boolean,
 ): Promise<RunStatus> {
   let status: RunStatus = paused ? 'paused' : runStateForStop(completion.stopReason)
-  if (completion.stopReason === 'turn_ended' && !run.stopRequestedAt && !run.issueId && run.threadId && run.workspaceId &&
-    await standaloneRunBound(client, userId, run.workspaceId, runId) === run.threadId)
+  if (completion.stopReason === 'turn_ended' && !run.stopRequestedAt && standalone)
     return report?.verify.status === 'failed' ? 'failed' : 'succeeded'
   // A read-only run reports; it has nothing to publish, like a plan.
   if (completion.stopReason === 'submitted' && run.kind !== 'plan' && !run.agentDefinition?.readOnly) {
     if (report?.verify.status === 'failed') return 'failed'
-    if (report?.verify.status !== 'passed' && !await submittedStandalone(client, run, report)) {
+    if (report?.verify.status !== 'passed' && !(standalone && report?.verify.status === 'not_run')) {
       // Match the host's claim purpose. A desktop delivery has no repository
       // build or publication; its independent checks still gate acceptance.
       if (!factoryBound || !await isCurrentFactoryDeliverable(client, userId, runId)) {
@@ -160,6 +161,7 @@ async function applyFirstRunCompletion(
     publication: Publication | undefined
     completion: RunCompleteRequest
     factoryBound: boolean
+    standalone?: { hasArtifact: boolean }
   },
 ): Promise<{ run: Run; wakeDevice?: string | null; quotaCloud?: CloudQuota } | null> {
   const { userId, runId, deviceKind, publication, factoryBound } = args
@@ -173,10 +175,7 @@ async function applyFirstRunCompletion(
   const paused = Boolean(quota && (!quota.key || quota.cloud || quota.resourceRefusal))
   const resetsAt = completion.report?.resetsAt ?? null
   const prepared = await prepareRunCompletionEffects(client, args.run, completion)
-  // runReport strips unknown worker fields. The recovery receipt belongs
-  // exclusively to the host, even if an internal caller bypassed parsing.
   const report = prepared ? { ...prepared } : undefined
-  if (report) delete (report as Record<string, unknown>).modelFallback
   if (report?.awaitingCi) {
     const { rows: [watch] } = await client.query(`SELECT 1 FROM eve_thread_pr_bindings b
       WHERE b.generation=$1 AND b.owner_id=$2 AND b.workspace_id=$3 AND b.issue_id=$4
@@ -189,9 +188,15 @@ async function applyFirstRunCompletion(
       completion = { ...completion, stopReason: 'error' }
     }
   }
-  const persistedReport = report?.providerFailure && completion.stopReason === 'provider_failure' && !args.run.agentDefinition?.codexGoal
-    ? { ...report, modelFallback: pendingProviderFallback(args.run, report.providerFailure) } : report
-  const status = await resolveCompletedStatus(client, userId, runId, args.run, completion, report, publication, factoryBound, paused)
+  const status = await resolveCompletedStatus(client, userId, runId, args.run, completion, report, publication, factoryBound, paused, !!args.standalone)
+  // Both receipts are host-owned even if an internal caller bypassed runReport parsing.
+  const persistedReport = report && {
+    ...report,
+    modelFallback: report.providerFailure && completion.stopReason === 'provider_failure' && !args.run.agentDefinition?.codexGoal
+      ? pendingProviderFallback(args.run, report.providerFailure) : undefined,
+    factoryOutcome: args.standalone && status === 'succeeded'
+      ? settleThreadTurn(args.run, report, args.standalone.hasArtifact) : undefined,
+  }
   // A paused run holds no lease, so it is never reclaimed as lost; it is not finished yet.
   // A tombstone stays restorable as the original attempt: never write a
   // terminal result after deleteThread (prepareRunPublication already refuses).
@@ -295,11 +300,10 @@ async function runCompletionInTransaction(tx: Transaction, client: PoolClient, a
     if (prelaunch && !await acceptsPrelaunchStop(tx, client, run, completion, deviceGoalClaim, owned.deviceKind === 'cloud')) return null
     // The stop committed under this same run lock. Keep the exit evidence,
     // but do not turn a late result into success or a new quota attempt.
-    if (run.stopRequestedAt && !run.issueId && run.threadId && run.workspaceId &&
-      (completion.stopReason === 'submitted' || completion.stopReason === 'turn_ended' || completion.stopReason === 'quota_exhausted') &&
-      await standaloneRunBound(client, userId, run.workspaceId, runId) === run.threadId)
-      completion = { ...completion, stopReason: 'cancelled' }
-    const applied = await applyFirstRunCompletion(tx, client, { userId, runId, run, deviceKind: owned.deviceKind, publication, completion, factoryBound })
+    const standalone = completion.stopReason === 'submitted' || completion.stopReason === 'turn_ended' ||
+      (run.stopRequestedAt && completion.stopReason === 'quota_exhausted') ? await readStandaloneCompletion(tx, run) : undefined
+    if (run.stopRequestedAt && standalone) completion = { ...completion, stopReason: 'cancelled' }
+    const applied = await applyFirstRunCompletion(tx, client, { userId, runId, run, deviceKind: owned.deviceKind, publication, completion, factoryBound, standalone })
     if (!applied) return null
     run = applied.run
     quotaCloud = applied.quotaCloud

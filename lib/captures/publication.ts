@@ -125,20 +125,6 @@ export async function lockFactoryPublicationEvidence(tx: Query, receipt: Publica
   await validateReceipt(tx, receipt, current, true)
 }
 
-/** Standalone transaction boundary for callers without an authority client. */
-export async function withFactoryPublicationEvidence<T>(pool: Pick<Pool, 'connect'>, receipt: PublicationEvidence, write: () => Promise<T>) {
-  const tx = await pool.connect()
-  try {
-    await tx.query('BEGIN')
-    await tx.query("SET LOCAL lock_timeout='5s'")
-    await lockFactoryPublicationEvidence(tx, receipt)
-    const result = await write()
-    await tx.query('COMMIT')
-    return result
-  } catch (error) { await tx.query('ROLLBACK'); throw error }
-  finally { tx.release() }
-}
-
 /** Only an acknowledged PR body with this exact receipt is ready to hand over. */
 export async function factoryPublicationEvidenceReady(tx: Query, task: { id: string; userId: string; issueId: string; candidateId: string | null }, retryRunId?: string) {
   const { rows: [row] } = await tx.query(`SELECT c.kind,c.sha,c."runId",p.status,p."pullRequest"->>'evidenceDigest' AS digest
