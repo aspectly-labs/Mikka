@@ -287,7 +287,14 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       try {
         assert.equal((await botModelMenu(pool, settings, alice, bot)).current.kind, "none");
         await assert.rejects(freezeBotModel({ ...alice, botId: bot }, dependencies), { code: "executionModelUnknown" });
+        assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, true);
+        const standard = await chooseBotModel(pool, settings, alice, bot, pro.id);
+        assert.equal(standard.current.id, pro.id);
+        assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, false);
+        assert.deepEqual(await freezeBotModel({ ...alice, botId: bot }, dependencies), { harness: "ai_sdk", model: pro.modelId, serviceTier: "standard" });
       } finally { readCatalogue = async () => catalogue; }
+      await setChatModelSettings(pool, alice, bot, { modes }, pro.capabilities);
+      assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, true);
       await settings.setBotModel(alice, bot, gpt);
       assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, false, "saving the subscription clears Pro immediately");
       const seat = await botModelMenu(pool, settings, alice, bot);
@@ -741,6 +748,31 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       const afterSwitch = await botModelMenu(pool, settings, alice, botA);
       assert.equal(afterSwitch.chat?.modes?.daybreak, false);
       assert.equal((await freezeBotModel({ ...alice, botId: botA }, dependencies)).cyberAccessProgram, undefined);
+    });
+    await t.test("selecting the same API key model after Pro is withdrawn keeps its Daybreak choice", async () => {
+      const { refreshApiKeyDaybreak } = await import("./model-api-keys");
+      const model = "gpt-6-luna";
+      const offered = (supported: boolean) => async () => Response.json({
+        data: [{ id: model, capabilities: { pro: { supported } }, available_access_programs: { cyber: ["daybreak_blue"] } }],
+      });
+      const key = await addApiKey(pool, bob.ownerId, { provider: "openai", apiKey: `test-${randomUUID()}` }, { env, fetch: offered(true) });
+      await refreshApiKeyDaybreak(pool, bob.ownerId, key.id, { env, fetch: offered(true) });
+      const option = apiKeyOptionId(key.id, model);
+      const pick = () => chooseBotModel(pool, settings, bob, bobBot, option);
+      const freeze = () => freezeBotModel({ ...bob, botId: bobBot }, dependencies);
+      const modes = { fast: false, ultrafast: false, pro: true, daybreak: true };
+      await setChatModelSettings(pool, bob, bobBot, { modes }, (await pick()).current.capabilities);
+      assert.deepEqual((await pick()).chat?.modes, modes);
+      assert.equal((await freeze()).pro, true);
+      await refreshApiKeyModels(pool, bob.ownerId, key.id, { env, fetch: offered(false) });
+      assert.equal((await botModelMenu(pool, settings, bob, bobBot)).current.kind, "none");
+      await assert.rejects(freeze(), { code: "executionModelUnknown" });
+      assert.deepEqual((await botModelPreference(pool, bob, bobBot)).chat.modes, modes);
+      assert.equal((await pick()).current.id, option);
+      assert.deepEqual((await botModelPreference(pool, bob, bobBot)).chat.modes, { ...modes, pro: false });
+      const turn = await freeze();
+      assert.deepEqual([turn.model, turn.modelSelection?.type === "api_key" && turn.modelSelection.keyId, turn.pro, turn.cyberAccessProgram],
+        [model, key.id, undefined, "daybreak_blue"]);
     });
   } finally {
     await pool.end();

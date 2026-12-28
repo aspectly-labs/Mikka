@@ -9,7 +9,8 @@ import { and, eq, isNull } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/node-postgres";
 import { bots } from "./db/schema";
 import { parseCreditsOption } from "./bot-model-menu-view";
-import { creditsModel } from "./credits-models";
+import { hostedModels } from "./bot-model-choice";
+import { creditsCapabilities } from "./model-capabilities-server";
 import { subscriptionRouteReady } from "./subscription-routes";
 import { subscriptionModelId } from "./hosted-model-selection";
 import { executionBinding, executionModelOptions } from "./execution-model-options";
@@ -205,13 +206,14 @@ export class ExecutionSettings {
     // A model run on Mikka 额度 (decision 2026-11-15-1900): `credits:<vendor/model>`, no binding or key behind it.
     const credits = parseCreditsOption(bindingId ?? "");
     if (credits) {
-      if (!(await creditsModel(credits))) throw new ActionFailureError("executionModelUnknown");
+      const model = (await hostedModels(this.pool, scope.ownerId)).find(entry => entry.id === credits);
+      if (!model) throw new ActionFailureError("executionModelUnknown");
       await this.pool.query(
         `INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","creditsModel") VALUES ($1,$2,$3,$4)
          ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
            "bindingId"=NULL,"apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=EXCLUDED."creditsModel",pro=false,daybreak=false
-         WHERE c."creditsModel" IS DISTINCT FROM EXCLUDED."creditsModel"`,
-        [scope.ownerId, scope.workspaceId, key, credits],
+         WHERE c."creditsModel" IS DISTINCT FROM EXCLUDED."creditsModel" OR (c.pro AND NOT $5)`,
+        [scope.ownerId, scope.workspaceId, key, credits, creditsCapabilities(model).pro === true],
       );
       return;
     }
