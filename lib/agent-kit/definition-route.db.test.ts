@@ -10,6 +10,7 @@ import { Pool, type PoolClient } from 'pg'
 import { apiAliases } from '../../apps/api/compat-aliases.mjs'
 import { routes } from '../../apps/api/generated/routes'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
+import { startGitHubAccessHttp } from '../../tests/fakes/github-access-http.mjs'
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 
@@ -111,11 +112,6 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
   })
   // Keep external browser and provider operations offline. All authentication
   // and workspace reads go to the real stores.
-  const remote = mock.fn(() => assert.fail('unexpected provider call'))
-  mock.module(new URL('../github/pull-merge.ts', import.meta.url).href,
-    { namedExports: { pullMergeDependencies: remote, mergePullRequest: remote } })
-  mock.module(new URL('../github/pull-review.ts', import.meta.url).href,
-    { namedExports: { pullReviewDependencies: remote, requestPullChanges: remote } })
   const site = 'https://example.invalid'
   mock.module(new URL('../cloud-computer/subagent-browser.ts', import.meta.url).href, { namedExports: {
     resolveSubagentBrowserTarget: async () => ({ origin: site }),
@@ -301,8 +297,11 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
     assert.equal(oversized.status, 413)
   })
   const { ComputerStore } = await import('../computer/store')
-  t.mock.method(ComputerStore.prototype, 'operate', remote)
+  const operate = t.mock.method(ComputerStore.prototype, 'operate', () => assert.fail('unexpected computer operation'))
   await t.test('revoking a session while a JSON upload is stalled prevents each write', async t => {
+    const githubHttp = await startGitHubAccessHttp()
+    t.mock.method(globalThis, 'fetch', githubHttp.routeFetch())
+    t.after(() => githubHttp.close())
     const github = 'integrations/github'
     const target = { repo: 'example/demo', number: 1, expectedHeadSha: 'a'.repeat(40) }
     for (const [path, method, payload, expected = 401] of [
@@ -332,7 +331,8 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
       assert.equal(result.observation.authReads, 2, path)
       assert.equal(result.observation.sessionSelects, 2, path)
     })
-    assert.equal(remote.mock.callCount(), 0)
+    assert.equal(githubHttp.requests.length, 0)
+    assert.equal(operate.mock.callCount(), 0)
     assert.equal((await controls.query('SELECT count(*)::int AS n FROM github_connect_intents WHERE "userId"=$1', [alpha.userId])).rows[0].n, 0)
     assert.deepEqual((await controls.query('SELECT name,"ownerId" FROM bots WHERE id=$1', [alpha.botId])).rows[0],
       { name: 'Definition fixture', ownerId: alpha.userId })
@@ -356,7 +356,7 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
     for (const [path, payload, headers, records, expected] of [
       [`${base}/definition`, command, credentials(owner), () => versionCount(owner.userId), 404],
       [challenge, { site }, credentialHeaders, count, 503],
-      [`${base}/computer/viewer`, { mode: 'view' }, credentials(owner), () => remote.mock.callCount(), 403],
+      [`${base}/computer/viewer`, { mode: 'view' }, credentials(owner), () => operate.mock.callCount(), 403],
     ] as const) await t.test(path, async () => {
       const before = await records()
       try {
