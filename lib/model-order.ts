@@ -106,12 +106,10 @@ export type OrderContextView = Pick<OrderView, 'location' | 'preferredHarness' |
 
 export type RefreshOrderQuota = (scope: OrderScope, connectionId: string, signal: AbortSignal, credentialOwnerId?: string) => Promise<void>
 const quotaRefreshes = new WeakMap<Query, Map<string, Promise<void>>>()
-const refreshOrderQuota = (_query: Query): RefreshOrderQuota => async (scope, connectionId, signal, credentialOwnerId = scope.ownerId) => {
+const refreshOrderQuota: RefreshOrderQuota = async (scope, connectionId, signal) => {
   const service = (await import('./subscription-runtime')).subscriptionRuntime()
-  await service.member(scope.ownerId, scope.workspaceId)
-  await service.workspace(credentialOwnerId, scope.workspaceId)
-  if (credentialOwnerId !== scope.ownerId) throw new ActionFailureError('executionAccountUnavailable')
-  await service.allowance(credentialOwnerId, connectionId, signal)
+  await service.workspace(scope.ownerId, scope.workspaceId)
+  await service.allowance(scope.ownerId, connectionId, signal)
 }
 
 /** Each entry's credential, read now. Dispatch refreshes missing/stale allowance
@@ -151,7 +149,7 @@ export async function credentialStates(query: Query, scope: OrderScope, entries:
       let refresh = pending.get(key)
       if (!refresh) {
         // boundary-fallback: best-effort quota probe never blocks reading stored connection state
-        refresh = (options.refresh ?? refreshOrderQuota(query))(scope, row.id, AbortSignal.timeout(15_000), row.ownerId).catch(() => undefined).finally(() => { pending.delete(key) })
+        refresh = (options.refresh ?? refreshOrderQuota)(scope, row.id, AbortSignal.timeout(15_000), row.ownerId).catch(() => undefined).finally(() => { pending.delete(key) })
         pending.set(key, refresh)
       }
       return refresh

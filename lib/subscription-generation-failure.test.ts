@@ -78,7 +78,7 @@ test('the real AI SDK stream retains the fixed worker refusal without exposing u
       else controller.error(source)
     } }) }
     const service = new SubscriptionService(repository, () => { throw new Error('unexpected probe') }, { ready: () => true, nativeIsolation: 'none' },
-      undefined, async () => {}, async () => {}, undefined, undefined, fixtureSubscriptionChat(worker))
+      undefined, async () => {}, async () => {}, undefined, fixtureSubscriptionChat(worker))
     const model = await service.model(use)
     assert.equal(model.specificationVersion, 'v4')
     const response = await model.doStream({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'fixture' }] }] })
@@ -129,7 +129,7 @@ test('the real SDK enforces the bounded hosted-model budget before inference or 
       return new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify(finish)}\n\ndata: [DONE]\n\n`)); controller.close() } })
     },
   } as unknown as ReturnType<SubscriptionService['worker']>
-  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => { admissions++ }, undefined, undefined, fixtureSubscriptionChat(worker))
+  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => { admissions++ }, undefined, fixtureSubscriptionChat(worker))
   const model = await service.model(use)
   if (model.specificationVersion !== 'v4') throw new Error('expected current SDK model')
   const invoke = async (text: string) => {

@@ -94,7 +94,7 @@ test('managed subscription routes authorize the existing service and native HTTP
   const service: SubscriptionService = new SubscriptionService(
     repository, () => worker as never, { ready: () => true, nativeIsolation: 'verified_runtime' }, undefined,
     async (ownerId, workspaceId) => { await store.read({ ownerId, workspaceId }) },
-    undefined, undefined, undefined, async (use, model, payload, signal) => {
+    undefined, undefined, async (use, model, payload, signal) => {
       const admitted = await service.openLiteLLMChat(use, model, JSON.parse(payload), signal)
       return new Response(admitted.start(), { headers: { 'content-type': 'text/event-stream' } })
     },

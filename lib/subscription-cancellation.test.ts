@@ -26,7 +26,7 @@ function controlledSubscription() {
       } })
     },
   } as unknown as ReturnType<SubscriptionService['worker']>
-  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => {}, undefined, undefined, fixtureSubscriptionChat(worker))
+  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => {}, undefined, fixtureSubscriptionChat(worker))
   return {
     stop, service, use,
     fail(error: unknown) { body.error(error) },

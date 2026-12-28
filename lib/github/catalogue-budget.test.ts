@@ -52,7 +52,7 @@ test('GitHub discovery lets the same subscription continue within its existing r
       } })
     },
   } as unknown as ReturnType<SubscriptionService['worker']>
-  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => {}, undefined, undefined, fixtureSubscriptionChat(worker))
+  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => {}, undefined, fixtureSubscriptionChat(worker))
   const model = await service.model(use)
   if (model.specificationVersion !== 'v4') throw new Error('expected current SDK v4 model')
 
