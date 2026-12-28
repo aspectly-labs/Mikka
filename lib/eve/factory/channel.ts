@@ -50,11 +50,13 @@ export function eveFactoryAttemptsRoute() {
         if (plan.sessionId && plan.deliveryId) return { ok: true as const, sessionId: plan.sessionId, deliveryId: plan.deliveryId }
         const role = row.agentDefinition.role as EveFactoryDispatchRole
         const readOnly = row.agentDefinition.readOnly === true || role !== 'implementer'
+        const conversationMode = role === 'reviewer' ? 'isolated' : plan.conversationMode
         const source = args.from(eveFactoryConversationAddress({
           ownerId: row.ownerId, workspaceId: scope.workspaceId, taskId: row.taskId, attemptId: row.attemptId,
+          role, workerId: plan.workerId, conversationMode,
         }))
         const sessionAuth = eveFactoryScopeAuth(row.ownerId, scope, {
-          ...plan, runId: row.runId, taskId: row.taskId, attemptId: row.attemptId, readOnly,
+          ...plan, conversationMode, runId: row.runId, taskId: row.taskId, attemptId: row.attemptId, readOnly,
         })
         const { session } = await source.create({ auth: sessionAuth })
         const delivery = plan.sessionId === session.id ? null : await session.send(row.prompt, {

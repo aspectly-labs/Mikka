@@ -5,14 +5,14 @@ import {
   FACTORY_STAGES,
   FactoryError,
   factoryOutcomeAllowsGitHubWrite,
-  nextStageForOutcome,
   resolveFactoryOutcome,
-  routeStage,
   type FactoryOutcome,
   type FactoryOutcomeResolutionInput,
   type FactoryStage,
   type FactoryStatus,
 } from './contract'
+import { evaluateBlueprintNextStage, resolveBlueprintInitialStage } from './blueprint-engine'
+import { CORE_FACTORY_BLUEPRINT } from './blueprint-spec'
 import { factoryWorkStatus, publicFactoryState } from './public-flow'
 import { userWorkStatusSchema } from '@/lib/user-work-status'
 
@@ -53,7 +53,7 @@ export function buildFactoryExecutionEnvelope(
   input: BuildFactoryExecutionEnvelopeInput,
 ): FactoryExecutionEnvelope {
   const outcome = resolveFactoryOutcome(input)
-  const initialStage = routeStage({
+  const initialStage = resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, {
     missingInformation: [],
     missingPermissions: [],
     needsSpec: Boolean(input.needsSpec),
@@ -64,11 +64,11 @@ export function buildFactoryExecutionEnvelope(
     throw new FactoryError('factoryTransition')
   }
   const status = input.taskStatus ?? 'pending'
-  const nextStageAfterExecute = nextStageForOutcome('execute', {
-    flowVersion: 2,
+  const nextStageAfterExecute = evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+    currentInternalStage: 'execute',
     outcome,
     reviewed: false,
-  }) ?? null
+  }).nextInternalStage ?? null
   const githubWriteAllowed = factoryOutcomeAllowsGitHubWrite(outcome)
   const explicitReadOnly = 'readOnly' in input && input.readOnly === true
   const readOnly = explicitReadOnly || (!githubWriteAllowed && outcome === 'answer')
@@ -151,8 +151,17 @@ export function enforceSourceFactoryExecution(
   const enforcedEnvelope = factoryExecutionEnvelopeSchema.parse({
     ...envelope,
     outcome: effectiveOutcome,
-    initialStage: routeStage({ missingInformation: [], missingPermissions: [], needsSpec: false, outcome: effectiveOutcome }),
-    nextStageAfterExecute: nextStageForOutcome('execute', { flowVersion: 2, outcome: effectiveOutcome, reviewed: false }) ?? null,
+    initialStage: resolveBlueprintInitialStage(CORE_FACTORY_BLUEPRINT, {
+      missingInformation: [],
+      missingPermissions: [],
+      needsSpec: false,
+      outcome: effectiveOutcome,
+    }),
+    nextStageAfterExecute: evaluateBlueprintNextStage(CORE_FACTORY_BLUEPRINT, {
+      currentInternalStage: 'execute',
+      outcome: effectiveOutcome,
+      reviewed: false,
+    }).nextInternalStage ?? null,
     skipsReviewAndApproval: effectiveOutcome === 'answer',
     githubWriteAllowed,
     readOnly,

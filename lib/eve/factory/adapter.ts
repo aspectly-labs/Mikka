@@ -8,6 +8,7 @@ import { runListChanged } from '../../live/lists'
 import { runChanged } from '../../live/panels'
 import { admitWorkThread } from '../../threads/store'
 import { FactoryError, type FactoryStage } from '../../factory/contract'
+import { resolveWorkerForStage } from '../../factory/worker-contract'
 import { defaultFactoryDispatchAdapters, type FactoryDispatchAdapters, type FactoryQueue } from '../../factory/dispatch'
 import { queueFactoryTask } from '../../factory/task-dispatch'
 import { cloudTaskIdentity, cloudTaskTarget } from '../../computer/cloud-task-target'
@@ -74,9 +75,13 @@ export const queueEveFactoryStageRun: FactoryQueue = async (tx, userId, input, _
     { userId, botId: task.botId, workspaceId: actor.workspaceId, issueId: task.issueId, repositoryKey: target.repoPath, baseBranch: target.baseBranch, runtime: 'cloud', harness: target.harness },
     snapshot => Promise.resolve(snapshot),
   )
+  const stageWorker = resolveWorkerForStage(stage)
+  const conversationMode = role === 'reviewer' ? 'isolated' : (stageWorker?.conversationMode ?? 'isolated')
   const plan: EveFactoryPlan = {
     version: EVE_FACTORY_CONTRACT_VERSION, role, provider: descriptor.id, model,
     effort, sessionOpens: 0, sessionId: null, deliveryId: null, capabilityLimitations, releasedWhileWaiting: true,
+    ...(stageWorker ? { workerId: stageWorker.id } : {}),
+    conversationMode,
   }
   await tx.query(
     `UPDATE factory_attempts SET output = output || $3::jsonb || $4::jsonb WHERE id=$1 AND "taskId"=$2`,
@@ -288,7 +293,7 @@ export async function eveFactorySettleTurn(scope: EveScope, input: EveTurnSettle
     `SELECT a."runId",a."taskId",a.id AS "attemptId",t.stage,c."runId" AS "candidateRunId",a.output,
       a.output->'eveFactoryHost' AS "host",a.output->'check' AS "check",p.branch AS "publicationBranch"
      FROM eve_sessions s JOIN factory_attempts a ON a."sessionId"=s.session_id
-     JOIN factory_tasks t ON t.id=a."taskId"
+     JOIN factory_tasks t ON t.id=a."taskId" AND t."attemptId"=a.id
      LEFT JOIN factory_candidates c ON c.id=t."candidateId" AND c."taskId"=t.id
      LEFT JOIN run_publications p ON p."runId"=a."runId"
      WHERE s.session_id=$1 AND s.owner_id=$2 AND s.bot_id=$3::uuid AND s.surface='factory'`,

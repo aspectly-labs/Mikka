@@ -37,7 +37,17 @@ export const eveFactoryPlanSchema = z.strictObject({
   deliveryId: z.string().min(1).max(1000).nullable(),
   capabilityLimitations: z.array(z.string().min(1).max(200)).max(20).default([]),
   releasedWhileWaiting: z.literal(true),
+  workerId: z.string().trim().min(1).max(64).optional(),
+  conversationMode: z.enum(['isolated', 'persistent']).default('isolated'),
   result: z.record(z.string(), z.unknown()).optional(),
+}).superRefine((value, ctx) => {
+  if (value.role === 'reviewer' && value.conversationMode !== 'isolated') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['conversationMode'],
+      message: 'Reviewer Eve Factory plans must remain isolated',
+    })
+  }
 })
 export type EveFactoryPlan = z.infer<typeof eveFactoryPlanSchema>
 
