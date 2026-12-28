@@ -577,6 +577,28 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     assert.deepEqual([notListed.error, await runCount(elsewhere.id)], ['repositoryNotFound', 0])
   })
 
+  await t.test('a local continuation refuses a model available only on another device and a detached Agent', async () => {
+    const who = await person()
+    const first = await dispatch(who, { readOnly: true })
+    const { rows: [run] } = await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now()
+      WHERE id=$1 RETURNING "agentId","agentDefinition"`, [first.runId])
+    await computer(who.id, 'Other laptop')
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [who.id])
+    const before = await runs(who.id)
+    const refused = async (model: string) => {
+      assert.deepEqual(await dispatch(who, { model: { harness: 'codex', model } }),
+        { error: 'threadModelUnavailable', issueId: who.issueId, threadRunId: first.runId })
+      assert.deepEqual(await runs(who.id), before)
+      assert.deepEqual((await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [first.runId])).rows[0].agentDefinition, run.agentDefinition)
+    }
+    await refused('vendor/removed-model')
+    await pool.query(`UPDATE devices SET harnesses='[{"harness":"codex","installed":true}]' WHERE id=$1`, [who.deviceId])
+    await refused('gpt-5')
+    await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [who.deviceId, JSON.stringify(mac)])
+    await pool.query('UPDATE agents SET "deviceId"=NULL WHERE id=$1', [run.agentId])
+    await refused('gpt-5')
+  })
+
   await t.test('a local run is frozen with its model: none fails at once, a thread keeps its own, an MCP client\'s new run takes 优先使用的模型', async () => {
     const a = await person()
     const agentId = (await pool.query('SELECT id FROM agents WHERE "deviceId"=$1', [a.deviceId])).rows[0].id as string
@@ -590,6 +612,11 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [first.runId])
     const next = await dispatch(a, { note: 'Again.' })
     assert.equal(next.thread, 'continued')
+    assert.equal(next.continuesRunId, first.runId)
+    assert.deepEqual(next.placement, first.placement)
+    const original = await model(first.runId)
+    assert.ok(original.subscription.bindingId)
+    assert.deepEqual((await model(next.runId)).subscription, original.subscription)
     assert.deepEqual([(await model(next.runId)).model, (await model(next.runId)).cliModelSelection], ['gpt-5', 'explicit'], 'the computer thread keeps its model')
     // A thread whose runs were all frozen without one: told, never left to the CLI.
     await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now(),"agentDefinition"="agentDefinition"-'model' WHERE "userId"=$1`, [a.id])
