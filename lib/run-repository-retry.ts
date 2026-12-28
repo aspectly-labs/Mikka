@@ -149,7 +149,7 @@ export async function readmitLostLocalRun(original: Run, target: AdmittedTakeove
         // before B is visible. A refused pause rolls back B's fresh receipt;
         // an ended/missing machine was rejected above, not treated as proof.
         try {
-          await (await import('./cloud-computer/thread-machines')).parkThreadMachine(pool, { userId: run.userId, workspaceId: cloudMachine.workspaceId }, run.id, undefined, undefined, tx)
+          await (await import('./cloud-computer/thread-machines')).parkThreadMachine(pool, { userId: run.userId, workspaceId: cloudMachine.workspaceId }, run.id, undefined, tx)
           const parked = await tx.query(`SELECT 1 FROM thread_machines WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3
             AND "sandboxId"=$4 AND "deviceId"=$5 AND "operationId"=$6 AND "repoId"=$7 AND state='paused'`, [run.id, run.userId, cloudMachine.workspaceId, cloudMachine.sandboxId, run.deviceId, cloudMachine.operationId, run.deviceRepoId])
           if (!parked.rowCount) throw new CloudPauseUnconfirmed()
