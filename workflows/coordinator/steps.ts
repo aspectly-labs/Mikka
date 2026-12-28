@@ -396,7 +396,7 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
     const asked = previous
       ? { place, model: recovery && own ? { ...own, model: recovery.model } : request.model ?? own, profileId: request.profileId, agentId: request.agentId }
       : initial
-    if (!asked.model && !asked.agentId) return Promise.resolve({ error: 'agentRequired' as const, issueId: request.issueId })
+    if (previous && !asked.model && !asked.agentId) return Promise.resolve({ error: 'agentRequired' as const, issueId: request.issueId })
     const sponsoredDefault = 'sponsored' in asked && asked.sponsored === true
     return withResolvedRepository(userId, request.issueId, named, repo => dispatchByRules(userId, { ...request, ...(asked.model ? { model: asked.model } : {}), ...(asked.profileId ? { profileId: asked.profileId } : {}), ...(asked.agentId ? { agentId: asked.agentId } : {}), repo, note, threadRunId: previous?.id, recovery, requestedModel: previous ? undefined : requestedModel, readOnly: Boolean(request.readOnly || previous?.readOnly),
       ...(sponsoredDefault ? { sponsoredDefault: true as const } : {}) }, scope, botId, execution, requestEventId, asked.place))
@@ -412,9 +412,10 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
   return asToolResult(async () => placed(await dispatchToTask(userId, request.issueId, {
     note: request.note, newThread, sourceEventId: requestEventId, creation,
     beforeStart: async previous => {
+      if (!previous && !initial.model && !initial.agentId) return { error: 'agentRequired' as const }
       if (!previous && requestedModel) {
         const harness = initial.model?.harness ?? (initial.agentId && (await ownedAgent(initial.agentId))?.harness)
-        if (!harness) return { error: initial.agentId ? 'agentProfileUnavailable' : 'agentRequired' } as const
+        if (!harness) return { error: 'agentProfileUnavailable' as const }
         initial.model = { harness, model: requestedModel.id }
       }
       return modelNotAllowed(pool, { ownerId: userId, workspaceId: previous?.cloud?.workspaceId ?? workspaceId }, previous ? request.model : initial.model)
@@ -691,6 +692,7 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
     beforeStart: async previous => {
       const choice = previous ? proposal : initial
       if (!choice && offered && !request.harness) return { error: 'modelNotAllowed' as const }
+      if (!previous && !initial) return { error: 'agentRequired' as const }
       return modelNotAllowed(pool, { ownerId: userId, workspaceId: bot.workspaceId }, choice)
     },
     // Read-only sticks across the thread's runs, as on a computer.
@@ -717,8 +719,6 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
           runModel = kept
         }
       } else {
-        // A new thread names its Agent; the host never picks one (decision 2026-11-17-1800).
-        if (!initial) return { error: 'agentRequired' as const, issueId: request.issueId }
         request.needsSpec = await (await import('@/lib/factory/task-dispatch')).factoryTaskNeedsSpec(pool, userId, { issueId: request.issueId, botId: chatBotId ?? request.botId, needsSpec: request.needsSpec })
         const { resolveAgentProfileDispatch } = await import('@/lib/factory/agent-profile')
         const { target, agentProfile, selectionMode } = await resolveAgentProfileDispatch(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: request.botId }, {
@@ -732,7 +732,7 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
         const subscriptionBindingId = source.kind === 'subscription' ? await bindAgentToConnection(pool,
           { ownerId: userId, workspaceId: bot.workspaceId }, runtime.agentId, target.harness, source.connectionId, target.model) : undefined
         harness = target.harness
-        runModel = { model: target.model, agentProfile, modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? (initial.model ? 'picked' : 'preference'), location: 'cloud' }),
+        runModel = { model: target.model, agentProfile, modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? (initial?.model ? 'picked' : 'preference'), location: 'cloud' }),
           ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...(source.kind === 'api_key' ? { apiKeyId: source.keyId } : {}) }
       }
       // A repository thread stays on its admitted repository even when its
