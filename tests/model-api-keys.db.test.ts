@@ -539,108 +539,62 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     await store.setApiKeyAfterQuota(pool, 'alice', false)
     assert.equal((await store.listApiKeys(pool, 'alice', personal)).apiKeyAfterQuota, false)
 
-    // #3315 Daybreak refresh: catalogue metadata + Responses capability probe + failure preservation + key rotation reset.
+    // Daybreak grants belong to the exact key and come only from its catalogue.
     const openaiSecret = fakeKey('openai-daybreak')
-    const openaiKey = await store.addApiKey(pool, 'alice', { provider: 'openai', apiKey: openaiSecret }, { env, fetch: async () => models(['gpt-6-cyber', 'gpt-6.1-sol']) })
+    const opaqueId = `lab/${randomUUID()}`
+    const openaiKey = await store.addApiKey(pool, 'alice', { provider: 'openai', apiKey: openaiSecret },
+      { env, fetch: async () => models([opaqueId, 'gpt-6-cyber', 'gpt-6.1-sol']) })
     assert.equal(openaiKey.daybreak, undefined)
 
-    // 1. Explicit catalogue metadata (`available_access_programs`) grants without calling /responses.
     const catalogueCalls: string[] = []
-    const catalogueRefreshed = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      now: new Date('2026-11-26T12:00:00.000Z'),
-      fetch: (async (input: RequestInfo | URL) => {
-        catalogueCalls.push(String(input))
-        return Response.json({
-          data: [
-            { id: 'gpt-6-cyber', available_access_programs: { cyber: ['daybreak_blue', 'daybreak_red'] } },
-            { id: 'gpt-6.1-sol', available_access_programs: { cyber: ['daybreak_blue'] } },
-            { id: 'gpt-5', available_access_programs: { cyber: ['daybreak_blue'], daybreak_availability: 'unavailable' } },
-          ],
-        })
-      }) as typeof fetch,
+    const refreshAccess = (now: string, data: unknown[]) => store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
+      env, now: new Date(now),
+      fetch: async (input, init) => {
+        const request = new Request(input, init)
+        catalogueCalls.push(`${request.method} ${request.url}`)
+        return Response.json({ data })
+      },
     })
-    assert.deepEqual(catalogueCalls, ['https://api.openai.com/v1/models'])
+    const catalogueRefreshed = await refreshAccess('2026-11-26T12:00:00.000Z', [
+      { id: opaqueId, available_access_programs: { cyber: ['daybreak_blue', 'daybreak_red'] } },
+      { id: 'gpt-6-cyber', available_access_programs: { cyber: ['daybreak_blue'] } },
+      { id: 'disabled', available_access_programs: { cyber: ['daybreak_red'], daybreak_availability: 'unavailable' } },
+    ])
     assert.equal(catalogueRefreshed.failure, undefined)
     assert.deepEqual(catalogueRefreshed.access, {
-      granted: ['gpt-6-cyber', 'gpt-6.1-sol'],
+      granted: [opaqueId, 'gpt-6-cyber'],
       tiers: ['blue', 'red'],
       grants: [
-        { tier: 'blue', granted: ['gpt-6-cyber', 'gpt-6.1-sol'] },
-        { tier: 'red', granted: ['gpt-6-cyber'] },
+        { tier: 'blue', granted: [opaqueId, 'gpt-6-cyber'] },
+        { tier: 'red', granted: [opaqueId] },
       ],
       checkedAt: '2026-11-26T12:00:00.000Z',
     })
     assert.deepEqual((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, catalogueRefreshed.access)
 
-    // 2. Transient 503 preserves prior Daybreak grant without wiping stored access.
-    const transient = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      fetch: (async () => new Response('down', { status: 503 })) as typeof fetch,
-    })
-    assert.equal(transient.failure, 'unavailable')
-    assert.deepEqual(transient.access, catalogueRefreshed.access)
+    for (const [status, failure] of [[429, 'unavailable'], [503, 'unavailable'], [401, 'invalid'], [403, 'invalid']] as const) {
+      const failed = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
+        env, fetch: async () => new Response(null, { status }),
+      })
+      assert.equal(failed.failure, failure)
+      assert.deepEqual(failed.access, catalogueRefreshed.access)
+    }
 
-    // 3. When /v1/models omits available_access_programs, bounded /v1/responses probes classify blue vs red.
-    const probedBodies: Record<string, unknown>[] = []
-    const probed = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      now: new Date('2026-11-26T12:05:00.000Z'),
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).endsWith('/models')) return models(['gpt-6.1-sol'])
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
-        probedBodies.push(body)
-        const cyber = (body.access_programs as { cyber?: string } | undefined)?.cyber
-        return cyber === 'daybreak_blue' ? Response.json({ id: 'resp_ok' }) : new Response('forbidden', { status: 403 })
-      }) as typeof fetch,
-    })
-    assert.equal(probedBodies.length, 2)
-    assert.deepEqual(probed.access, {
-      granted: ['gpt-6.1-sol'],
-      tiers: ['blue'],
-      grants: [{ tier: 'blue', granted: ['gpt-6.1-sol'] }],
-      checkedAt: '2026-11-26T12:05:00.000Z',
-    })
+    // A successful list replaces old grants. Denials win even across duplicate entries.
+    const denied = await refreshAccess('2026-11-26T12:10:00.000Z', [
+      { id: 'gpt-6-cyber' },
+      { id: 'gpt-6.1-sol' },
+      { id: opaqueId, available_access_programs: { cyber: ['daybreak_red'], daybreak_availability: 'enrollment_required' } },
+      { id: opaqueId, available_access_programs: { cyber: ['daybreak_red'] } },
+      { id: 'restricted', available_access_programs: { cyber: ['daybreak_blue'] } },
+      { id: 'restricted', available_access_programs: { daybreak_availability: 'unavailable_for_model' } },
+    ])
+    assert.deepEqual(catalogueCalls, ['GET https://api.openai.com/v1/models', 'GET https://api.openai.com/v1/models'])
+    assert.equal(denied.failure, undefined)
+    assert.deepEqual(denied.access, { granted: [], checkedAt: '2026-11-26T12:10:00.000Z' })
+    assert.deepEqual((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, denied.access)
 
-    // 4. Explicit denials (`enrollment_required`, `unavailable_for_model`, `unavailable`) override cyber tier lists
-    // and `*-cyber` model-name fallback; mixed catalogues only probe models without explicit metadata.
-    const mixedProbes: string[] = []
-    const deniedRefreshed = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      now: new Date('2026-11-26T12:10:00.000Z'),
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).endsWith('/models')) {
-          return Response.json({
-            data: [
-              { id: 'gpt-6-cyber', available_access_programs: { cyber: ['daybreak_red'], daybreak_availability: 'enrollment_required' } },
-              { id: 'gpt-6-cyber-beta', available_access_programs: { cyber: ['daybreak_blue'], daybreak_availability: 'unavailable_for_model' } },
-              { id: 'gpt-6-cyber-off', available_access_programs: { cyber: ['daybreak_red'], daybreak_availability: 'unavailable' } },
-              { id: 'gpt-6.1-sol' },
-            ],
-          })
-        }
-        const body = JSON.parse(String(init?.body)) as { model?: string; access_programs?: { cyber?: string } }
-        mixedProbes.push(`${body.model}:${body.access_programs?.cyber}`)
-        return body.access_programs?.cyber === 'daybreak_blue' ? Response.json({ id: 'resp_mixed' }) : new Response('forbidden', { status: 403 })
-      }) as typeof fetch,
-    })
-    assert.deepEqual(mixedProbes, ['gpt-6.1-sol:daybreak_blue', 'gpt-6.1-sol:daybreak_red'], 'explicitly denied cyber models are never probed')
-    assert.deepEqual(deniedRefreshed.access, {
-      granted: ['gpt-6.1-sol'],
-      tiers: ['blue'],
-      grants: [{ tier: 'blue', granted: ['gpt-6.1-sol'] }],
-      checkedAt: '2026-11-26T12:10:00.000Z',
-    })
-
-    // 5. 401 returns invalid failure without mutating stored access.
-    const invalid = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      fetch: (async () => new Response('unauthorized', { status: 401 })) as typeof fetch,
-    })
-    assert.equal(invalid.failure, 'invalid')
-    assert.deepEqual(invalid.access, deniedRefreshed.access)
-
-    // 6. Even a failed refresh may only return grants for the current credential.
+    // Even a failed refresh may only return grants for the current credential.
     const interrupted = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
       env,
       fetch: async () => {
@@ -654,7 +608,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.equal(interrupted.key.daybreak, undefined)
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, undefined)
 
-    // 7. Concurrent key rotation during refreshApiKeyDaybreak fences the stale write so the rotated key stays clean.
+    // Concurrent key rotation during refreshApiKeyDaybreak fences the stale write so the rotated key stays clean.
     const staleRefresh = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
       env,
       now: new Date('2026-11-26T12:15:00.000Z'),

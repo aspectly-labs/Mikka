@@ -262,7 +262,7 @@ export interface ApiKeyDaybreakRefreshResult {
   key: ApiKeyView
 }
 
-/** Only an owned OpenAI key may be probed. Never publish stale grants if the
+/** Only the owner can refresh an OpenAI key. Never publish stale grants if the
  * key rotates during provider IO. */
 export async function refreshApiKeyDaybreak(
   query: Query, ownerId: string, id: string, options: Pick<ProviderOptions, 'env' | 'fetch'> & { now?: Date } = {},
