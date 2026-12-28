@@ -5,7 +5,6 @@ import { getTranslations } from '@/lib/intl/i18n-server'
 import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import { WorkspaceError } from '@/lib/workspace-error'
-import { db } from '@/lib/db'
 import { captureDatabaseQuery } from '@/lib/db/commit-effects'
 import { issueListChanged } from '@/lib/live/lists'
 import { reviewTaskChanged } from '@/lib/coding-workspace/review-sessions'
@@ -82,7 +81,7 @@ export async function updateIssueRelation(input: z.input<typeof relationSchema>)
     if (target && target.userId !== issue.userId) return { error: 'issueCrossOwner' }
     if (!target && value.kind !== 'parent') return { error: 'issueTargetRequired' }
     try {
-      const result = await withIssueWorkspace(user, issue.workspaceId, { issueId: issue.id, action: 'canSteer', relatedIssueIds: target ? [target.id] : [] }, () => db.transaction(async tx => {
+      const result = await withIssueWorkspace(user, issue.workspaceId, { issueId: issue.id, action: 'canSteer', relatedIssueIds: target ? [target.id] : [] }, async (_workspace, tx) => {
         await tx.execute(sql`select pg_advisory_xact_lock(hashtextextended(${issue.userId}, 0))`)
         // The owner advisory lock serializes graph edits, including disjoint edges
         // that would jointly close a cycle. Only the two rows we may update need
@@ -163,7 +162,7 @@ export async function updateIssueRelation(input: z.input<typeof relationSchema>)
         // Both ends, and any task an edit disconnected (its old parent): their lists change.
         await issueRelationsChanged(tx, [...patches.keys()].flatMap(id => [id, ...relationIds(rows.find(row => row.id === id)!.content)]))
         return { issue: await issueView(savedCurrent, tx) }
-      }))
+      })
       return result
     } catch (error) {
       if (error instanceof ActionFailureError) throw error
@@ -282,7 +281,7 @@ export async function toggleIssuePreference(input: { id: string; kind: 'favorite
     if (!parsed.success) return { error: 'issueOperationInvalid' }
     const { issue, user } = await requireIssueAccess(input.id)
     try {
-      return await withIssueWorkspace(user, issue.workspaceId, { issueId: issue.id, action: 'canReadContent' }, () => db.transaction(async tx => {
+      return await withIssueWorkspace(user, issue.workspaceId, { issueId: issue.id, action: 'canReadContent' }, async (_workspace, tx) => {
         const [latest] = await tx.select().from(issues).where(and(eq(issues.id, issue.id), eq(issues.userId, issue.userId))).for('update')
         requireLockedIssueScope(latest, user.id, issue.scopeVersion, issue.workspaceId)
         if (!latest || readIssueMetadata(latest.content).deletedAt) return { error: 'issueUnavailable' }
@@ -297,7 +296,7 @@ export async function toggleIssuePreference(input: { id: string; kind: 'favorite
         const [saved] = await tx.update(issues).set({ content: withIssueMetadata(latest.content, metadata), revision: latest.revision + 1 }).where(and(eq(issues.id, issue.id), eq(issues.userId, issue.userId))).returning()
         await issueListChanged(tx, saved.id)
         return { issue: await issueView(saved, tx) }
-      }))
+      })
     } catch (error) {
       if (error instanceof ActionFailureError) throw error
       return { error: 'generic' }
@@ -325,7 +324,7 @@ export async function setIssueDeleted(input: { id: string; revision?: number; re
     const { issue, user } = await requireIssueAccess(input.id, Boolean(input.restore))
     if (issue.userId !== user.id) return { error: 'issueOwnerOnly' }
     try {
-      const result = await withIssueWorkspace(user, issue.workspaceId, { issueId: issue.id, action: 'canManageAccess' }, () => db.transaction(async tx => {
+      const result = await withIssueWorkspace(user, issue.workspaceId, { issueId: issue.id, action: 'canManageAccess' }, async (_workspace, tx) => {
         const [latest] = await tx.select().from(issues).where(and(eq(issues.id, issue.id), eq(issues.userId, user.id))).for('update')
         requireLockedIssueScope(latest, user.id, issue.scopeVersion, issue.workspaceId)
         if (!latest || (!input.restore && latest.revision !== input.revision)) return { error: 'issueOutdated' }
@@ -342,7 +341,7 @@ export async function setIssueDeleted(input: { id: string; revision?: number; re
         reviewTaskChanged(tx, latest, saved)
         await issueListChanged(tx, saved.id, true)
         return { issue: await issueView(saved, tx) }
-      }))
+      })
       // A deleted task's running work stops now; nothing rechecks it later (decision 2026-11-17-2215).
       if (!input.restore && 'issue' in result) await (await import('@/lib/run-authority-stop')).stopRunsWithoutAuthority({ issueId: issue.id })
       return result

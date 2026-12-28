@@ -2,8 +2,8 @@
 
 import { withFreshSession } from '@/lib/fresh-session'
 import { getLocale, getTranslations } from '@/lib/intl/i18n-server'
-import { createHash, randomBytes } from 'node:crypto'
-import { and, eq, ne } from 'drizzle-orm'
+import { hashInvitationToken } from '@/lib/invitation-preview-token'
+import { and, eq, inArray, ne, sql } from 'drizzle-orm'
 import { cookies, headers } from '@/lib/server-runtime/headers'
 import { auth, type DeviceSessionSummary } from '@/lib/auth'
 import { z } from 'zod'
@@ -15,7 +15,7 @@ import { slugIsReserved } from '@/lib/workspace-admin/general'
 import { isReservedWorkspaceSlug, WORKSPACE_SLUG_PATTERN } from '@/lib/workspace-slug'
 import { transferOnSuspend } from '@/lib/workspace-admin/members'
 import { auditRequestContext } from '@/lib/audit/record'
-import { enqueueWorkspaceAudit } from '@/lib/audit/delivery'
+import { enqueueWorkspaceAudit, enqueueWorkspaceAudits } from '@/lib/audit/delivery'
 import { ensurePersonalWorkspace } from '@/lib/personal-workspace'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { ownerWorkspaceListsChanged, workspaceListChanged, workspaceListScopesBeforeChange, workspaceListScopeChanged } from '@/lib/live/lists'
@@ -31,12 +31,6 @@ import { envExact } from '@/lib/env/server'
 const roleSchema = z.enum(['admin', 'member'])
 const tokenSchema = z.string().regex(/^[a-f0-9]{64}$/)
 const workspaceSlug = z.string().trim().min(3).max(64).regex(WORKSPACE_SLUG_PATTERN)
-const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
-
-/** One address of an invitation batch: the link it got, or why it was skipped (ALE-28). */
-type InvitationOutcome =
-  | { email: string; created: true; path: string }
-  | { email: string; created: false; reason: 'alreadyMember' | 'duplicate' }
 
 const PRESERVED_WORKSPACE_ERROR_CODES = new Set([
   'workspaceAccessDenied',
@@ -147,11 +141,7 @@ export async function switchWorkspace(input: string | { workspaceId?: string; ac
   }))
 }
 
-/**
- * One outcome per address (ALE-28). A batch of up to 20 addresses reports which
- * ones got a link and which were skipped, instead of failing all of them for one
- * address that is already a member: the person can correct exactly those.
- */
+/** Inviting again renews a stale link. Only members and same-batch repeats are skipped (ALE-28). */
 export async function createWorkspaceInvitation(input: { workspaceId: string; emails: string[]; role: string }) {
   const batch = await withFreshSession(() => result(async () => {
     const user = await requireUser()
@@ -162,28 +152,29 @@ export async function createWorkspaceInvitation(input: { workspaceId: string; em
       const { workspace } = await requireWorkspace(tx, input.workspaceId, user.id, true)
       // A personal workspace has exactly one member (decision 2026-10-31-2130).
       if (workspace.kind === 'personal') throw new WorkspaceError('workspacePersonal')
-      const members = new Set((await tx.select({ email: workspaceMembers.email }).from(workspaceMembers).where(eq(workspaceMembers.workspaceId, input.workspaceId))).map(member => member.email.toLowerCase()))
-      const results: InvitationOutcome[] = []
-      for (const outcome of planInvitations(emails, members)) {
-        if (!outcome.used) { results.push({ email: outcome.item, created: false, reason: outcome.reason }); continue }
-        const email = outcome.item
-        const token = randomBytes(32).toString('hex')
-        const tokenHash = hashToken(token)
-        const expiresAt = new Date(Date.now() + 7 * 86400000)
-        await tx.insert(workspaceInvitations).values({ id: crypto.randomUUID(), workspaceId: input.workspaceId, userId: user.id, email, role, tokenHash, expiresAt })
-          .onConflictDoUpdate({ target: [workspaceInvitations.workspaceId, workspaceInvitations.email], set: { userId: user.id, role, tokenHash, status: 'pending', expiresAt, createdAt: new Date() } })
-        await enqueueWorkspaceAudit(tx, { workspaceId: input.workspaceId, actor: { type: 'user', id: user.id, name: user.name }, action: 'member.invited', target: { type: 'invitation', label: email }, metadata: { role }, ...request })
-        results.push({ email, created: true, path: `/invite/${token}` })
-      }
-      // A batch with nothing to create wrote nothing; its outcomes still say why,
-      // which is the answer the person needs, so it is not read as a failure.
-      if (results.some(result => result.created)) await workspaceListChanged(tx, input.workspaceId, ['workspace_settings'])
-      return results
+      const workspaceId = workspace.id
+      const memberEmail = sql<string>`lower(${workspaceMembers.email} COLLATE "C")`
+      const members = await tx.selectDistinct({ email: memberEmail }).from(workspaceMembers)
+        .where(and(eq(workspaceMembers.workspaceId, workspaceId), inArray(memberEmail, emails)))
+      const { hashes, response } = planInvitations(emails, new Set(members.map(member => member.email)))
+      if (!hashes.size) return response
+
+      const createdAt = new Date()
+      const invitation = { userId: user.id, role, createdAt, expiresAt: new Date(createdAt.getTime() + 7 * 86_400_000) }
+      const rows = Array.from(hashes, ([email, tokenHash]) => ({ id: crypto.randomUUID(), workspaceId, email, tokenHash, ...invitation }))
+      await tx.insert(workspaceInvitations).values(rows).onConflictDoUpdate({
+        target: [workspaceInvitations.workspaceId, workspaceInvitations.email],
+        set: { ...invitation, status: 'pending', tokenHash: sql`EXCLUDED."tokenHash"` },
+      })
+      await enqueueWorkspaceAudits(tx, rows.map(({ email }) => ({
+        workspaceId, actor: { type: 'user', id: user.id, name: user.name }, action: 'member.invited',
+        target: { type: 'invitation', label: email }, metadata: { role }, ...request,
+      })))
+      await workspaceListChanged(tx, workspaceId, ['workspace_settings'])
+      return response
     })
   }))
-  if (!batch.ok) return batch
-  const outcomes = batch.data
-  return { ok: true as const, data: outcomes.flatMap(outcome => outcome.created ? [{ email: outcome.email, path: outcome.path }] : []), outcomes }
+  return batch.ok ? { ok: true as const, ...batch.data } : batch
 }
 
 /**
@@ -250,7 +241,7 @@ export async function acceptWorkspaceInvitation(token: string) {
     const request = auditRequestContext(await headers())
     await ensurePersonalFirst(user)
     const admitted = await workspaceDb.transaction(async tx => {
-      const admission = await acceptHumanInvitation(tx, user, hashToken(token))
+      const admission = await acceptHumanInvitation(tx, user, hashInvitationToken(token))
       if (admission.joined) await enqueueWorkspaceAudit(tx, { workspaceId: admission.workspaceId, actor: { type: 'user', id: user.id, name: user.name }, action: 'member.joined', target: { type: 'member', id: user.id }, metadata: { role: admission.role }, ...request })
       await workspaceListChanged(tx, admission.workspaceId, ['workspace_settings', 'issue_list'])
       await ownerWorkspaceListsChanged(tx, user.id, ['workspace_settings'])

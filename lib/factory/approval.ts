@@ -19,8 +19,6 @@ import {
   approvalEvidence,
   blockFactoryApprovalWithoutEvidence,
   digest,
-  readFactoryArtifact,
-  redactArtifact,
 } from "./evidence";
 import type {
   FactoryAuthorize,
@@ -629,16 +627,8 @@ export function createFactoryApprovals(
     },
     async artifact(actor: FactoryActor, taskId: string, artifact: string) {
       return withTask(actor, taskId, async (tx, task) => {
-        const current = await approvalEvidence(tx, task);
-        const ref = current.evidence.find((e) => e.artifact === artifact);
-        if (!ref) fail("factoryArtifactMissing");
-        const source = await readFactoryArtifact(tx, task, ref);
-        return {
-          ...ref,
-          ...source,
-          raw: redactArtifact(source.raw),
-          sourceSha256: digest(source.raw),
-        };
+        const { selected } = await approvalEvidence(tx, task, artifact);
+        return selected ?? fail("factoryArtifactMissing");
       }, true);
     },
     /** A current evidence capture, behind the same ownership and source fences as every acceptance read. */
@@ -672,9 +662,8 @@ export function createFactoryApprovals(
             !["pending", "waiting", "passed"].includes(task.status))
         )
           fail("factoryTransition");
-        const current = await approvalEvidence(tx, task);
-        const { view, captures: _captures, ...bound } = current;
-        return { binding: factoryBinding(task), ...bound, manifest: view };
+        const { view, evidenceDigest, evidence } = await approvalEvidence(tx, task);
+        return { binding: factoryBinding(task), manifest: view, evidenceDigest, evidence };
       });
     },
     async approve(actor: FactoryActor, input: unknown) {

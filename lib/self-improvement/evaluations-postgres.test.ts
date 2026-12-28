@@ -8,8 +8,7 @@ import { Pool } from 'pg'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { improvementTestDatabase } from './test-database'
 import { createSkillAssignments } from './assignments'
-import { createSkillComparisonCollector } from './comparison-collector'
-import { createRegisteredSkillEvaluator } from './registered-evaluation'
+import { createConfiguredSkillEvaluator } from './registered-evaluation'
 import { syntheticDecision } from '../../tests/support/self-improvement/evaluation-fixture'
 import { createSkillEvaluations, type EvaluationSettings } from './evaluations'
 import { assertFactoryTransaction } from '../factory/transaction'
@@ -52,8 +51,7 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
       'the accepted legacy source has no frozen model, so fallback selection needs the real transaction owner')
     const settings:EvaluationSettings={harness:'codex',model:'synthetic-model',policyDigest:'b'.repeat(64),fixtureDigest:'c'.repeat(64),verifyCommand:REPORT_BENCHMARK.verifyCommand}
     let queueCalls=0,failSelection=false
-    const loadComparison=createSkillComparisonCollector(pool,authorize,async()=>{throw Error('No stored object in this synthetic fixture')})
-    const assess=createRegisteredSkillEvaluator({loadComparison,modelEvaluationEnabled:true,invokeDecision:syntheticDecision('improved')})
+    const assess=createConfiguredSkillEvaluator(syntheticDecision('improved'), {MIKKA_SKILL_MODEL_EVALUATION:'1'})
     service=createSkillEvaluations(pool,{authorize,assess,settings:async()=>settings,
       queue:async(tx,u,input)=>{
         assertFactoryTransaction(tx)
@@ -184,9 +182,12 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
       await settle(next.runId,index>=REPORT_BENCHMARK.evaluationCaseIds.length)
     }
     assert.equal((await service.dispatchNext(userId,evaluation.id)).complete,true)
-    const result=await service.compare(userId,evaluation.id)
+    // PostgreSQL accepts mixed-case UUIDs. Their spelling must not change an immutable judgment.
+    const mixedCaseId = evaluation.id.replace(/[a-f]/, digit => digit.toUpperCase())
+    const result=await service.compare(userId,mixedCaseId)
     assert.equal(result.passed,true)
     assert.deepEqual(await service.compare(userId,evaluation.id),result)
+    assert.equal(result.evaluationId,evaluation.id)
     // Reorder heap rows physically: replay identities remain ordered by immutable case identity.
     await pool.query('CREATE INDEX evaluation_reorder_fixture ON improvement_benchmark_runs("caseId" DESC,arm DESC)')
     await pool.query('CLUSTER improvement_benchmark_runs USING evaluation_reorder_fixture')
