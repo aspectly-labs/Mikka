@@ -241,6 +241,11 @@ Keep pull requests cohesive, reviewable, and runner-efficient:
 
 **Wave 12 readiness (Alex, 2026-12-27; #4626 only).** For a seriously flawed module, do not use a local patch as a standalone delivery or as grounds to close the issue. Rewrite or retire the full obsolete path with caller migration, verified retained contracts, and deletion of the obsolete mechanism. A small repair is appropriate only for a genuinely local issue that does not warrant a rewrite and does not increase maintenance complexity. Keep undersized major candidates out of Ready and Mergify while the complete rewrite is in progress. The owner suggested 1,000 lines as a scale check for major cases; never pad, merge unrelated changes, or treat line count as proof of a complete retirement. Record production additions/deletions and net reduction separately from tests, docs, formatting, dependencies and generated output.
 
+**Independent review has two gates for Wave 12:**
+
+1. **Scope, before implementation is accepted as on track.** The reviewer traces the real product entry points, current and shipped callers, and the old implementation slated for removal. Record the verdict in the issue: pass for a complete retirement/replacement (including a bounded caller migration and removal condition where needed), or fail and return it immediately. A genuinely local repair may pass with evidence that it does not need a rewrite. Do not wait for a PR to flag a patch-only plan, an unbounded compatibility path, or increased complexity. Technical test results do not pass this gate.
+2. **Implementation, before Ready.** Review the exact candidate SHA independently. Verify the old chain is gone (or that the approved migration step demonstrably moves toward its removal), retained callers and permissions still work, and user-entry runtime evidence and required checks support the claim. Keep the architectural issue open until the legacy path is actually retired. A reviewable migration PR is not completion of the retirement.
+
 ### Review risk triage
 
 For every actionable review finding, estimate real-world `occurrence (1–10) × impact (1–10)` with a concrete failure path:
