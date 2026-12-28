@@ -36,16 +36,8 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   if(!resumed)await promisify(execFile)(process.execPath,['scripts/migrate.mjs'],{env:{...process.env,MIGRATE:'1',VERCEL_ENV:''},maxBuffer:4<<20})
   const app=new Pool({connectionString:appUrl.toString(),max:5}), workspace=new Pool({connectionString:workspaceUrl.toString(),max:6})
   const originalFetch=globalThis.fetch;let externalCalls=0
-  const originalFlagKey=process.env.MIKKA_PUBLIC_POSTHOG_KEY,flagKey=`synthetic-team-flag-${randomUUID()}`
-  process.env.MIKKA_PUBLIC_POSTHOG_KEY=flagKey
-  t.after(()=>{if(originalFlagKey===undefined)delete process.env.MIKKA_PUBLIC_POSTHOG_KEY;else process.env.MIKKA_PUBLIC_POSTHOG_KEY=originalFlagKey})
   globalThis.fetch=(async(input,init)=>{
     const target=new URL(typeof input==='string'?input:input instanceof URL?input.href:input.url)
-    // Exercise the real on-state gate before the task scope/target checks.
-    if(target.href==='https://us.i.posthog.com/flags?v=2') {
-      assert.equal(JSON.parse(String(init?.body)).api_key,flagKey)
-      return Response.json({errorsWhileComputingFlags:false,flags:{'mikka-linear-sync':{enabled:true}}})
-    }
     if(target.hostname==='127.0.0.1') return originalFetch(input,init)
     externalCalls++;throw new Error('Real provider requests prohibited')
   }) as typeof fetch
@@ -133,7 +125,7 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   const {teamIssueCreateRequests}=await import('../lib/db/schema')
   const {createIssueForUserInTransaction}=await import('../lib/issue-create')
   const {issueForUser}=await import('../lib/issue-access')
-  const {createIssueForTeam,promoteIssueToTeam,setIssueScope,saveIssue}=await import('../app/actions/issues')
+  const {createIssueForTeam,promoteIssueToTeam,getIssue,saveIssue}=await import('../app/actions/issues')
   const {exchangeDocument}=await import('../app/actions/collaboration')
   const {createRequestScope,runRequestScope}=await import('../apps/api/src/context')
   const {RouteRequest}=await import('../lib/server-runtime/server')
@@ -302,15 +294,13 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
       }
     } finally { await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve())) }
   })
-  await scopeSubtest(t, 'save, legacy scope click, title/document writes and manual retry keep personal data out of Linear',async()=>{
-    const created=await withAfter(()=>actAs(owner,()=>saveIssue({title:'Legacy UI task',content,status:'todo',priority:'normal'})))
+  await scopeSubtest(t, 'a stale Team link cannot expose a personal task or publish its edits to Linear',async()=>{
+    const created=await withAfter(()=>actAs(owner,()=>saveIssue({title:'Personal task',content,status:'todo',priority:'normal'})))
     assert.ok('issue' in created && created.issue);const id=created.issue.id
     await workspace.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)',[id,teamId,workspaceId,owner])
-    assert.deepEqual(await actAs(owner,()=>setIssueScope({id,revision:created.issue.revision,scope:'workspace'})),{error:'issueNotFound',params:undefined},'a stale Team link cannot override the persisted personal tenant')
+    assert.deepEqual(await actAs(owner,()=>getIssue(id)),{error:'issueNotFound',params:undefined},'a stale Team link cannot override the persisted personal tenant')
     assert.equal((await app.query('select "workspaceId" from issues where id=$1',[id])).rows[0].workspaceId,personalWorkspaceId)
     await workspace.query('delete from mikka_team_issues where "issueId"=$1',[id])
-    // The real legacy UI passes only these three fields, no explicit target.
-    assert.deepEqual(await actAs(owner,()=>setIssueScope({id,revision:created.issue.revision,scope:'workspace'})),{error:'issueScopeTeamRequired'})
     const updated=await withAfter(()=>actAs(owner,()=>saveIssue({id,revision:created.issue.revision,title:'Private revised title',content,status:'todo',priority:'normal'})))
     assert.ok('issue' in updated && updated.issue);assert.equal(updated.issue.scope,'personal')
     const ydoc=new Y.Doc()
@@ -482,13 +472,11 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
     for(const table of ['linear_sync_outbox','linear_issue_publications','linear_issue_links']) assert.equal((await app.query(`select count(*)::int n from ${table} where "issueId"=$1`,[created.id])).rows[0].n,0)
     assert.equal(externalCalls,0)
   })
-  await scopeSubtest(t, 'legacy scope UI/action cannot promote even when a team relation or active Linear team exists',async()=>{
+  await scopeSubtest(t, 'a Team relation alone cannot grant access to an unbound task or authorize promotion',async()=>{
     const id=randomUUID()
     await app.query('insert into issues (id,"userId",title,content,status,priority,scope) values ($1,$2,\'Legacy scope action\',$3,\'todo\',\'normal\',\'personal\')',[id,owner,JSON.stringify(content)])
-    // An existing association is context, not proof that this call explicitly
-    // selected and authorized a destination.
     await workspace.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)',[id,teamId,workspaceId,owner])
-    assert.deepEqual(await actAs(owner,()=>setIssueScope({id,revision:1,scope:'workspace'})),{error:'issueNotFound',params:undefined})
+    assert.deepEqual(await actAs(owner,()=>getIssue(id)),{error:'issueNotFound',params:undefined})
     assert.deepEqual((await app.query('select scope,"linearSyncBlocked" from issues where id=$1',[id])).rows[0],{scope:'personal',linearSyncBlocked:false})
     assert.equal((await app.query('select count(*)::int n from linear_sync_outbox where "issueId"=$1',[id])).rows[0].n,0)
     assert.equal((await app.query('select count(*)::int n from linear_issue_publications where "issueId"=$1',[id])).rows[0].n,0)

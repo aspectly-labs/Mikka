@@ -237,7 +237,6 @@ export const desktopActionSchemas = {
   'issues.listIssueVersions': s.oneId,
   'issues.pollIssueActivityPage': s.tuple(s.uuid, s.version.optional()),
   'issues.loadEarlierIssueActivity': s.tuple(s.uuid, s.positive, s.uuid),
-  'issues.setIssueScope': s.tuple(s.object({ id: s.uuid, revision: s.positive, scope: z.enum(['personal', 'workspace']) })),
   'linear-sync.startLinearOAuth': s.none,
   'linear-sync.disconnectLinearAccount': s.none,
   'memory.getMemory': s.none,
