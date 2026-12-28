@@ -16,7 +16,6 @@ import { issues, issueVersions } from '@/lib/db/schema'
 import { requireIssueAccessWithoutBody, requireUser } from '@/lib/issue-access'
 import { blockFlagSchema } from '@/lib/issue-metadata'
 import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction } from '@/lib/issue-scope-authorization'
-import { disableIssueSync } from '@/lib/issue-scope-store'
 import { readIssueState } from '@/lib/issue-states-store'
 import { issueVisibilityPredicate } from '@/lib/issue-visibility-policy'
 import { readListPositions, type ListPosition } from '@/lib/list-poll'
@@ -202,17 +201,4 @@ export async function pollIssueActivityPage(id: string, known?: string) {
  * are rechecked on every request; the cursor only bounds ordering, never access. */
 export async function loadEarlierIssueActivity(id: string, beforeRevision: number, beforeId: string) {
   return cacheReadAction(() => withDatabaseOperation('/actions/issues/activity-earlier', () => readEarlierIssueActivity(id, beforeRevision, beforeId)))
-}
-
-// The client calls this setting personal. It stops Linear sync without moving the task.
-export async function setIssueScope(input: { id: string; revision: number; scope: 'personal' | 'workspace' }): Promise<ActionResult<{ issue: IssueView }>> {
-  return runAction(async () => {
-    const { issue, user } = await requireIssueAccessWithoutBody(input.id, { projection: 'lock' })
-    if (issue.userId !== user.id) return { error: 'issueScopeOwnerOnly' }
-    // This legacy action has no team target or team permission check. It must
-    // not infer the owner's active Linear team or publish an unassigned task.
-    if (input.scope !== 'personal') return { error: 'issueScopeTeamRequired' }
-    if (!issue.workspaceId) return { error: 'issueNotFound' }
-    return disableIssueSync(user, issue.workspaceId, input)
-  })
 }

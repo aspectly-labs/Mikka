@@ -249,7 +249,7 @@ test('the server rejects retired methods, other module exports and inherited pro
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
     'bots.setBotEffort', 'bots.setBotAccess', 'bots.followBot',
     'bots.transferBot', 'bots.saveBotInstructions',
-    'agents.pollTaskDetail', 'issues.pollIssueVersionSummaries', 'desktop.desktopConfig', 'account.constructor', 'toString',
+    'agents.pollTaskDetail', 'issues.setIssueScope', 'issues.pollIssueVersionSummaries', 'desktop.desktopConfig', 'account.constructor', 'toString',
   ]) {
     const response = await handle(request(name))
     assert.equal(response.status, 404, name)

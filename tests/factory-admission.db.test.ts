@@ -50,7 +50,6 @@ test('real Factory admission preserves host scope, policy and transaction owners
   const { beginFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../lib/factory/transaction')
   const { recordPushGrant } = await import('./support/github-app-stub')
   const { promoteExistingIssueForUser } = await import('../lib/team-issue-promotion')
-  const { disableIssueSync } = await import('../lib/issue-scope-store')
   const fixtures: Fixture[] = []
 
   async function transaction<T>(f: Fixture, work: (tx: PoolClient) => Promise<T>) {
@@ -120,14 +119,13 @@ test('real Factory admission preserves host scope, policy and transaction owners
     const promoted = await promoteExistingIssueForUser(f.userId, { requestId: randomUUID(), issueId: f.issueId, revision: current.revision, teamId, expectedTeamId: null })
     assert.ok('error' in promoted)
     assert.equal(promoted.error, 'teamIssueAccessDenied', 'a Team in another workspace cannot move the task')
-    // A historical explicit publication policy is a separate generation from
-    // task tenancy. Keep publication blocked, then use the real local disable
-    // action; the test performs no provider I/O and never moves the tenant.
-    await pool.query('UPDATE issues SET "linearSyncPolicy"=\'explicit\',"linearSyncBlocked"=true WHERE id=$1', [f.issueId])
-    const retired = await disableIssueSync({ id: f.userId }, f.workspaceId, { id: f.issueId, revision: current.revision })
-    assert.ok('issue' in retired && retired.issue?.linearSyncPolicy === 'disabled', JSON.stringify(retired))
-    assert.deepEqual((await pool.query('SELECT "workspaceId",scope FROM issues WHERE id=$1', [f.issueId])).rows,
-      [{ workspaceId: f.workspaceId, scope: 'workspace' }], 'publication policy changes retain the task tenant')
+    // Advance the historical provider generation without moving the task or starting a publication.
+    const params = [f.issueId, f.workspaceId, current.revision]
+    const [explicit] = (await pool.query(`UPDATE issues SET "linearSyncPolicy"='explicit',"linearSyncBlocked"=true
+      WHERE id=$1 AND "workspaceId"=$2 AND revision=$3 RETURNING "scopeVersion"`, params)).rows
+    const retired = await pool.query(`UPDATE issues SET "linearSyncPolicy"='disabled'
+      WHERE id=$1 AND "workspaceId"=$2 AND revision=$3 RETURNING "workspaceId",scope,"scopeVersion"`, params)
+    assert.deepEqual(retired.rows, [{ workspaceId: f.workspaceId, scope: 'workspace', scopeVersion: explicit.scopeVersion + 1 }])
   }
 
   try {

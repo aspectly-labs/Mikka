@@ -53,7 +53,7 @@ test('actual action writer matrix records acting member/agent/system, ignores fo
   const { actAs } = await import('../lib/acting-user')
   const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
   const { agentActor } = await import('../lib/activity-actor')
-  const { saveIssue, listIssueVersions, setIssueScope, promoteIssueToTeam } = await import('../app/actions/issues')
+  const { saveIssue, listIssueVersions, promoteIssueToTeam } = await import('../app/actions/issues')
   const { updateIssueMetadata } = await import('../app/actions/issue-metadata')
   const { readIssueMetadata } = await import('../lib/issue-metadata')
   const { createLinkedIssue, updateIssueRelation } = await import('../app/actions/issue-operations')
@@ -95,7 +95,6 @@ test('actual action writer matrix records acting member/agent/system, ignores fo
     // Keep the legacy invitation still required by nonowner write actions.
     const share = async (id: string) => {
       const revision = (await latest(id)).revision
-      assert.deepEqual(await actInWorkspace(owner, () => setIssueScope({ id, revision, scope: 'workspace' })), { error: 'issueScopeTeamRequired' })
       const result = await withActivitySession(owner, () => promoteIssueToTeam({ requestId: randomUUID(), issueId: id, revision, teamId: workspaceTeam, expectedTeamId: null }), workspace)
       const promoted = expectIssue(result)
       assert.equal(promoted.scope, 'workspace')
@@ -137,11 +136,8 @@ test('actual action writer matrix records acting member/agent/system, ignores fo
     assert.equal(readIssueMetadata((await latest(root.id)).content).assignee?.id, member)
     assert.deepEqual(await actInWorkspace(owner, () => removeMember(root.id, member)), { success: true })
     await history(root.id, 'user', owner)
-    // Scope changes only the Linear publication policy. History remains in the
-    // frozen workspace until authoritative workspace membership is revoked.
-    saved = expectIssue(await actInWorkspace(owner, async () => setIssueScope({ id: root.id, revision: (await latest(root.id)).revision, scope: 'personal' })))
-    await history(root.id, 'user', owner)
-    assert.equal(saved.workspaceId, workspace)
+    // Task history remains readable until workspace membership is revoked.
+    assert.equal((await latest(root.id)).workspaceId, workspace)
     assert.ok((await actInWorkspace(member, () => listIssueVersions(root.id))).length > 0)
     await pool.query(`UPDATE mikka_workspace_members SET status='removed' WHERE "workspaceId"=$1 AND "userId"=$2`, [workspace, member])
     await assert.rejects(actAs(member, () => listIssueVersions(root.id)), { code: 'issueNotFound' })

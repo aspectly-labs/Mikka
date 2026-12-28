@@ -307,24 +307,16 @@ test('panel notifications follow actual committed writes and persisted owner/wor
       })
     })
 
-    await t.test('disabling sync preserves the tenant; a committed document change rechecks members and never publishes in the personal workspace', async () => {
-      const { disableIssueSync } = await import('../issue-scope-store')
+    await t.test('a committed document change on a sync-disabled task rechecks members and stays in its workspace', async () => {
       const { actAs } = await import('../acting-user')
       const { tokenWorkspace } = await import('../tokens/principal')
       const { exchangeDocument } = await import('../../app/actions/collaboration')
       const { issueDocumentBytes } = await import('../../tests/support/issue-document')
       const id = await issue('owner', a)
-      await databasePool.query(`UPDATE issues SET "linearSyncPolicy"='explicit',"linearSyncBlocked"=false WHERE id=$1`, [id])
-      const before = (await databasePool.query('SELECT revision FROM issues WHERE id=$1', [id])).rows[0].revision
+      await databasePool.query(`UPDATE issues SET "linearSyncPolicy"='disabled',"linearSyncBlocked"=true WHERE id=$1 AND "workspaceId"=$2`, [id, a])
       const seed = issueDocumentBytes({ type: 'doc', content: [] })
       await scope.run(async () => {
         await db.transaction(outer => withDatabaseTransaction(outer, async () => {
-          const result = await disableIssueSync({ id: 'owner' }, a, { id, revision: before })
-          assert.ok('issue' in result && result.issue)
-          assert.equal(result.issue.workspaceId, a)
-          assert.equal(result.issue.scope, 'workspace')
-          assert.equal(result.issue.linearSyncPolicy, 'disabled')
-          assert.equal(pending.length, 0)
           await actAs({ id: 'owner', [tokenWorkspace]: a }, () => exchangeDocument({ id, seed: Buffer.from(seed).toString('base64') }))
           assert.equal(pending.length, 0)
           await databasePool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "workspaceId"=$1 AND "userId"='peer'`, [a])
