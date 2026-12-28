@@ -598,7 +598,7 @@ cp -R "$SRC/Default/Local Storage" "$DST/Default/"
 - AskUserQuestion 的问题和选项也算"对话"，必须用简体中文。
 
 ## 2026-11-19 · Figma 对照稿
-- 画 Mikka 设计稿前，先去「Mikka 三栏布局草图 v0」（zPe5LKycb2XuT1ivCLRw07）找现有约定和已接入的 shadcn 库，不要新建文件、自建组件。`get_libraries` 显示为空不代表没有库：直接 `search_design_system` 搜 "Button - Nova"，就能命中 Obra shadcn/ui kit 与 ReUI shadcn。
+- 画 Mikka 的 Web 和 Electron 界面前，先按[前端设计索引](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md#product-design-in-figma)打开唯一的产品设计文件，核对对应状态和共享组件。第 22 页的实跑截图只用于对照。
 - 抓竞品页面只用内置浏览器，不要切到 chrome-devtools 或别的浏览器。内置浏览器截图的分辨率受面板宽度限制，要高清图就请用户把面板拉宽，不要往页面里注入外部脚本。
 
 ## 2026-11-19 · Figma 对照稿要画交互，并以 main 的实际界面为准
