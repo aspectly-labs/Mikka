@@ -14,7 +14,7 @@ const updated = mock.fn(async () => ({ id: 'updated' }))
 const dispatched = mock.fn(async () => ({ runId: 'queued' }))
 const readIssue = mock.fn(async (..._args: unknown[]) => ({ id: 'read-issue' }))
 const scheduled = mock.fn(async (..._args: unknown[]) => ({ id: 'schedule' }))
-mock.module('@/workflows/coordinator/steps', { namedExports: { createIssue: created, updateIssue: updated, dispatchRun: dispatched, getIssue: readIssue, scheduleCommand: scheduled } })
+mock.module('@/workflows/coordinator/steps', { namedExports: { createIssue: created, updateIssue: updated, dispatchRun: dispatched, dispatchComputerThread: dispatched, getIssue: readIssue, scheduleCommand: scheduled } })
 mock.module('@/workflows/coordinator/agent-kit-steps', { namedExports: {} })
 mock.module('@/lib/composio-actions', { namedExports: { createComposioAITools: () => ({}), createGoogleAITools: () => ({}) } })
 let registry: typeof import('@/workflows/coordinator/tools')
@@ -143,10 +143,12 @@ test('ordinary issue creation receives the original host request; model input ca
 
 test('dispatch uses the same host event as task creation and exposes no event argument to the model', async () => {
   const eventId = 'b4000000-0000-4000-8000-000000000004'
-  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { taskEventId: eventId })
+  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { taskEventId: eventId, computerEnabled: true })
   const input = { issueId: 'b4000000-0000-4000-8000-000000000005', agentId: 'b4000000-0000-4000-8000-000000000006', repo: 'example/repository' }
   await tools.dispatch_run!.execute!(input, { toolCallId: 'dispatch', messages: [], context: {} })
   assert.deepEqual(dispatched.mock.calls.at(-1)!.arguments, ['owner', {...input,requestKey:'dispatch:dispatch'}, undefined, COORDINATOR_BOT, undefined, eventId])
+  await tools.dispatch_bot_computer!.execute!({ issueId: input.issueId, harness: 'codex' }, { toolCallId: 'desktop', messages: [], context: {} })
+  assert.deepEqual(dispatched.mock.calls.at(-1)!.arguments, ['owner', { issueId: input.issueId, harness: 'codex', botId: COORDINATOR_BOT, sourceEventId: eventId }, 'desktop', undefined, undefined, COORDINATOR_BOT])
   assert.equal(tools.request_repository_push_approval, undefined, 'agents push with the person\'s own GitHub credential; Mikka asks for no approval')
 })
 

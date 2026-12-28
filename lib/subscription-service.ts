@@ -1,3 +1,4 @@
+import { subscriptionModelId } from './hosted-model-selection'
 import { wrapLanguageModel } from 'ai'
 import { APP_BUILD } from './app-build'
 import { createSubscriptionChatModel, createSubscriptionSearchModel } from './model-gateway/litellm-client'
@@ -286,7 +287,7 @@ export class SubscriptionService {
   async nativeRequest(use: SubscriptionUse, request: NativeBrokerRequest, signal?: AbortSignal) {
     return measureSubscriptionNative('request', use.runId, async timing => {
       const binding=await timing.measure('binding', () => this.repository.binding(use.ownerId,use.bindingId))
-      if(!request.body || typeof request.body!=='object' || Array.isArray(request.body) || !('model' in request.body) || typeof request.body.model!=='string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(request.body.model))throw new SubscriptionRefusal('binding_mismatch', { detail: 'model_field_invalid' })
+      if(!request.body || typeof request.body!=='object' || Array.isArray(request.body) || !('model' in request.body) || typeof request.body.model!=='string' || !subscriptionModelId.safeParse(request.body.model).success)throw new SubscriptionRefusal('binding_mismatch', { detail: 'model_field_invalid' })
       const selected = await timing.measure('selection', () => this.nativeRunSelection(use, binding.modelId))
       if (selected.modelId !== undefined && request.body.model!==selected.modelId) throw new SubscriptionRefusal('binding_mismatch', { detail: 'model_not_selected' })
       if(binding.route==='codex_cli'?request.path!=='/responses':binding.route!=='claude_code_cli'||!['/v1/messages','/v1/messages?beta=true','/v1/messages/count_tokens'].includes(request.path))throw new SubscriptionRefusal('backend_unavailable', { detail: 'route_not_allowed_for_binding' })
@@ -382,7 +383,7 @@ export class SubscriptionService {
     if (!Array.isArray(result) || result.length > 500) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_response_invalid' })
     const options = new Map<string, SubscriptionCatalogueModel & { name: string }>()
     for (const item of result) {
-      if (!item || typeof item !== 'object' || typeof item.id !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(item.id) || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 200 || Array.from(item.name as string).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_entry_invalid' })
+      if (!item || typeof item !== 'object' || !subscriptionModelId.safeParse(item.id).success || typeof item.name !== 'string' || !item.name.trim() || item.name.length > 200 || Array.from(item.name as string).some(character => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127)) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_entry_invalid' })
       if ([item.prioritySupported, item.ultrafastSupported, item.fastSupported].some(flag => flag !== undefined && typeof flag !== 'boolean')) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_priority_flag_invalid' })
       if (item.webSearchSupported !== undefined && typeof item.webSearchSupported !== 'boolean') throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_web_search_flag_invalid' })
       if (item.efforts !== undefined && (!Array.isArray(item.efforts) || item.efforts.length > 12 || item.efforts.some((level: unknown) => typeof level !== 'string' || !EFFORT_NAME.test(level)))) throw new SubscriptionRefusal('backend_unavailable', { detail: 'catalogue_effort_invalid' })

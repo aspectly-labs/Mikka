@@ -4,7 +4,7 @@ import { z } from 'zod'
 import type { UsableApiKey } from './model-api-keys'
 import type { ExecutionSettings } from './execution-settings'
 import { apiKeyCapabilities } from './model-capabilities-server'
-import { gatewayKeyHarnesses } from './model-api-key-providers'
+import { gatewayKeyHarnesses, liteLlmByokRoute } from './model-api-key-providers'
 import type { ModelCapabilities } from './model-capabilities'
 import {
   MODEL_ROUTING_EFFORTS,
@@ -68,7 +68,7 @@ function apiKeyCandidate(key: UsableApiKey, model: string, harness: OrderHarness
     harness, model, name: key.modelInfo?.[model]?.name ?? model,
     source: { kind: 'api_key', keyId: key.id },
     provider: key.provider, credentialOwnerId: key.ownerId,
-    capabilities: apiKeyCapabilities(key, model),
+    capabilities: apiKeyCapabilities(key, model, liteLlmByokRoute(key, harness)?.provider),
   }
 }
 

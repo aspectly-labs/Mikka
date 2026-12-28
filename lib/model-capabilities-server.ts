@@ -1,6 +1,7 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import type { CatalogModel } from './model-catalog'
+import { wireTier, type CatalogModel } from './model-catalog'
+import { apiKeyChatProvider } from './model-gateway/provider-config'
 import type { UsableApiKey } from './model-api-keys'
 import { providerSupportsOpenAIModes } from './model-catalog-metadata'
 import { daybreakTierFor, resolveModelCapabilities, type DaybreakTier, type ModelCapabilities } from './model-capabilities'
@@ -45,12 +46,15 @@ export function creditsCapabilities(model: CatalogModel): ModelCapabilities {
   })
 }
 
-export function apiKeyCapabilities(key: Pick<UsableApiKey, 'provider' | 'responsesApi' | 'daybreak' | 'modelInfo' | 'modelSpeedModes'>, modelId: string): ModelCapabilities {
+export function apiKeyCapabilities(
+  key: Pick<UsableApiKey, 'provider' | 'protocol' | 'responsesApi' | 'daybreak' | 'modelInfo' | 'modelSpeedModes'>,
+  modelId: string, provider = apiKeyChatProvider(key),
+): ModelCapabilities {
   const info = key.modelInfo?.[modelId]
   const openai = providerSupportsOpenAIModes(key.provider)
   return resolveModelCapabilities({
     advertisedEfforts: info?.reasoning ?? [], contextWindow: info?.contextWindow,
-    speedModes: key.modelSpeedModes?.[modelId],
+    speedModes: key.modelSpeedModes?.[modelId]?.filter(tier => wireTier(provider, tier)),
     pro: openai && key.responsesApi && info?.pro === true,
     daybreak: openai ? daybreakTierFor(key.daybreak, modelId) : undefined,
   })

@@ -94,6 +94,21 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
 
   const runs = async () => (await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [userId])).rows[0].n as number
 
+  await t.test('both dispatch tools refuse unlisted IDs from the owner or the tool before queueing', async () => {
+    const issueId = await seedIssue(pool, userId, ws.id)
+    const { db } = await import('../lib/db')
+    const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+    for (const [id, offered] of [['fx-not-offered', 'fx-codex-a'], ['fx-codex-a', 'fx-not-offered']]) {
+      const { eventId: sourceEventId } = await recordPersonalSubmission(db, userId, 'Use my selection.', { botId: coordinator,
+        submissionId: randomUUID(), threadRunSettings: { model: { id } } })
+      const model = { harness: 'codex', model: offered } as const
+      const repository = await steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model, sourceEventId }, undefined, coordinator)
+      const desktop = await steps.dispatchComputerThread(userId, { issueId, botId: coordinator, ...model, sourceEventId }, randomUUID())
+      for (const result of [repository, desktop]) assert.equal('error' in result && result.error, 'modelNotAllowed')
+    }
+    assert.equal(await runs(), 0)
+  })
+
   await t.test('dispatch_run: a model outside the list, even one an account offers, is refused and nothing is queued', async () => {
     const issueId = await seedIssue(pool, userId, ws.id)
     // A numbered task, so its thread gets a publication branch.

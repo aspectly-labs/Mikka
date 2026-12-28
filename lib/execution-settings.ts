@@ -8,6 +8,7 @@ import { z } from "zod";
 import { creditsOptionId, parseCreditsOption } from "./bot-model-menu-view";
 import { creditsModel } from "./credits-models";
 import { subscriptionRouteReady } from "./subscription-routes";
+import { subscriptionModelId } from "./hosted-model-selection";
 import { executionBinding, executionModelOptions } from "./execution-model-options";
 import { afterJob } from "./background";
 import { databaseCommitScope } from "./db/commit-effects";
@@ -26,26 +27,6 @@ type DiscoverModels = (ownerId: string, connectionId: string, signal?: AbortSign
 
 export class ExecutionSettings {
   constructor(readonly pool: Pool) {}
-  /** The owner's connected subscriptions, from any workspace: a subscription belongs to the account,
-   * and its owner may always use it here (decision 2026-11-01-2240). Membership is the caller's check. */
-  private async connectedBindings(
-    scope: ExecutionSettingsScope,
-    bindingId?: string,
-    query: Pick<PoolClient, "query"> = this.pool,
-  ) {
-    return this.bindingsOf(scope.ownerId, scope.workspaceId, bindingId, query);
-  }
-  private async bindingsOf(
-    ownerId: string,
-    workspaceId: string,
-    bindingId?: string,
-    query: Pick<PoolClient, "query"> = this.pool,
-  ) {
-    const scope = { ownerId, workspaceId };
-    if (!bindingId) return executionModelOptions(query, scope);
-    const binding = await executionBinding(query, scope, bindingId);
-    return binding ? [binding] : [];
-  }
   /** Public model identities only: quota is read once per connection by credentialStates. */
   async modelCandidates(scope: ExecutionSettingsScope, query: Pick<PoolClient, "query"> = this.pool) {
     return executionModelOptions(query, scope, true);
@@ -57,7 +38,7 @@ export class ExecutionSettings {
   }
   /** Execution resolves its saved binding independently of the deduplicated catalogue. */
   async botBinding(scope: ExecutionSettingsScope, bindingId: string) {
-    return (await this.connectedBindings(scope, bindingId))[0];
+    return executionBinding(this.pool, scope, bindingId);
   }
   /** The binding exists but under another owner — a stored borrow, not a
    * missing model. A gone binding answers false so callers keep their fallback. */
@@ -84,15 +65,7 @@ export class ExecutionSettings {
     scope: ExecutionSettingsScope,
     query: Pick<PoolClient, "query"> = this.pool,
   ) {
-    const seen = new Set<string>();
-    return (await this.connectedBindings(scope, undefined, query)).filter(
-      (row) => {
-        const key = JSON.stringify([row.connectionId, row.modelId]);
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      },
-    );
+    return executionModelOptions(query, scope);
   }
   /** Missing models are refreshed for every consumer; menu/settings reads may also request optional Fast metadata. */
   async connectedSubscriptions(ownerId: string, missingOnly = false, requirements: CatalogueRequirements = {}): Promise<string[]> {
@@ -178,7 +151,7 @@ export class ExecutionSettings {
       if (!current.rowCount) throw new ActionFailureError("executionAccountUnavailable");
       for (const model of unique) {
         signal?.throwIfAborted();
-        if (!z.string().trim().min(1).max(128).safeParse(model.id).success) throw new ActionFailureError("executionModelUnknown");
+        if (!subscriptionModelId.safeParse(model.id).success) throw new ActionFailureError("executionModelUnknown");
         // Account-level catalogue: the id leaves out the workspace, and the row keeps the connection's own workspace.
         const { id } = stableIdentity(JSON.stringify([scope.ownerId, connectionId, connection.epoch, model.id]));
         await client.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`, [id,scope.ownerId,connection.workspaceId,id,connectionId,connection.epoch,route,model.id]);
@@ -251,9 +224,7 @@ export class ExecutionSettings {
       throw new ActionFailureError("executionAutoNotAllowed");
     if (!z.uuid().safeParse(bindingId).success)
       throw new ActionFailureError("executionModelUnknown");
-    const choice = (await this.connectedBindings(scope, bindingId)).find(
-      (row) => row.bindingId === bindingId,
-    );
+    const choice = await this.botBinding(scope, bindingId);
     // A subscription serves its owner only (decision 2026-11-17): only this person's own binding is a choice.
     if (!choice) throw new ActionFailureError("executionModelUnknown");
     bindingId = await this.bindingForBot(scope, botId, bindingId);
@@ -276,9 +247,7 @@ export class ExecutionSettings {
     botId: string | null,
     bindingId: string,
   ): Promise<string> {
-    const source = (await this.connectedBindings(scope, bindingId)).find(
-      (row) => row.bindingId === bindingId,
-    );
+    const source = await this.botBinding(scope, bindingId);
     if (!source) {
       // A member re-sending an owner's subscription-bound run holds someone
       // else's binding: refuse it as theirs-not-yours, not an unknown model

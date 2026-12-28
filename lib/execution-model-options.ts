@@ -1,3 +1,5 @@
+import { ActionFailureError } from './action-error'
+import { subscriptionModelId } from './hosted-model-selection'
 import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 import { memberCredentialsAllowedSql } from './member-credentials-sql'
@@ -19,7 +21,9 @@ const connected = `FROM byos_bindings b JOIN byos_connections c ON c.id=b."conne
 /** Saved binding lookup is exact and independent of catalogue deduplication. */
 export async function executionBinding(query: Query, scope: Scope, bindingId: string) {
   // The owner's own subscription serves here only while the team switch allows members' own credentials (decision 2026-11-27-1740).
-  return (await query.query(`SELECT ${fullColumns} ${connected} AND b.id=$2 AND ${memberCredentialsAllowedSql('$3')} LIMIT 1`, [scope.ownerId, bindingId, scope.workspaceId])).rows[0]
+  const binding = (await query.query(`SELECT ${fullColumns} ${connected} AND b.id=$2 AND ${memberCredentialsAllowedSql('$3')} LIMIT 1`, [scope.ownerId, bindingId, scope.workspaceId])).rows[0]
+  if (binding && !subscriptionModelId.safeParse(binding.modelId).success) throw new ActionFailureError('executionModelUnknown')
+  return binding
 }
 
 /**
@@ -46,7 +50,9 @@ export async function executionModelOptions(query: Query, scope: Scope, catalogu
       ORDER BY "_preferred" DESC,"_at"::timestamptz DESC,"_id" LIMIT $6`,
     [scope.ownerId, scope.workspaceId, cursor?.preferred ?? null, cursor?.at ?? null, cursor?.id ?? null, EXECUTION_MODEL_PAGE_SIZE,
       ...(selected ? [selected.connectionId, selected.model] : [])])).rows
-    for (const { _preferred, _at, _id, ...row } of page) rows.push(row)
+    for (const { _preferred, _at, _id, ...row } of page) {
+      if (subscriptionModelId.safeParse(row.modelId).success) rows.push(row)
+    }
     if (page.length < EXECUTION_MODEL_PAGE_SIZE) return rows
     const last = page.at(-1)!
     // PostgreSQL text retains microseconds; converting through JS Date would
