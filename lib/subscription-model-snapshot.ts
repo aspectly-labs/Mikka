@@ -5,7 +5,7 @@ import type { SubscriptionService } from './subscription-service'
 
 export { hostedApiKeySnapshotSchema, hostedModelSelectionSchema, selectionScope } from './hosted-model-selection'
 export type { HostedSubscriptionSnapshot, HostedApiKeySnapshot, HostedModelSelection, HostedRuntimeSnapshot, HostedModelScope } from './hosted-model-selection'
-import { hostedSubscriptionSnapshotSchema, hostedApiKeySnapshotSchema, selectionScope, type HostedSubscriptionSnapshot, type HostedRuntimeSnapshot, type HostedModelScope } from './hosted-model-selection'
+import { hostedSubscriptionSnapshotSchema, hostedModelSelectionSchema, matchesSelectionScope, type HostedSubscriptionSnapshot, type HostedRuntimeSnapshot, type HostedModelScope } from './hosted-model-selection'
 
 export interface HostedModelDependencies {
   service(): SubscriptionService
@@ -14,10 +14,6 @@ export interface HostedModelDependencies {
 const refuse = () => new SubscriptionRefusal('binding_mismatch')
 function cancelled(signal?: AbortSignal) {
   if (signal?.aborted) throw new DOMException('Model resolution cancelled', 'AbortError')
-}
-function checkScope(scope: HostedModelScope, value: HostedSubscriptionSnapshot) {
-  // A subscription serves its owner only (decision 2026-11-17): a snapshot frozen on a teammate's subscription is refused.
-  if (scope.ownerId !== value.ownerId || value.runOwnerId !== undefined || (scope.botId === null ? value.coordinator !== true : scope.botId !== value.consumerId || value.coordinator === true) || scope.workspaceId !== value.workspaceId) throw refuse()
 }
 /** Called only inside first execution reservation, never before replay lookup. */
 export async function freezeHostedModelSelection(scope: HostedModelScope, runtime: HostedRuntimeSnapshot, selection: unknown, dependencies: HostedModelDependencies): Promise<HostedRuntimeSnapshot & { modelSelection?: HostedSubscriptionSnapshot }> {
@@ -34,7 +30,7 @@ export async function freezeHostedModelSelection(scope: HostedModelScope, runtim
     connectionId: binding.connectionId, connectionRevision: binding.connectionRevision,
     modelId: binding.modelId, route: binding.route,
   })
-  checkScope(scope, value)
+  if (!matchesSelectionScope(scope, value)) throw refuse()
   await dependencies.workspace(scope.ownerId, value.workspaceId)
   const connection = await service.repository.connection(value.ownerId, value.connectionId)
   // The connection is the subscription owner's, from any workspace; the binding carries the run's workspace.
@@ -48,17 +44,13 @@ export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime:
   const tier = runtime.serviceTier === 'fast' || runtime.serviceTier === 'ultrafast' ? runtime.serviceTier : undefined
   if (runtime.pro && (tier || runtime.effort || runtime.modelSelection?.type === 'subscription')) throw new Error('model_pro_unavailable')
   if (runtime.modelSelection === undefined) return resolveDefaultHostedModel(scope, runtime.model, tier, runtime.effort, runtime.pro)
-  if (runtime.modelSelection.type === 'api_key') {
-    const frozen = hostedApiKeySnapshotSchema.parse(runtime.modelSelection)
-    const expected = selectionScope(frozen)
-    if (expected.ownerId !== scope.ownerId || expected.botId !== scope.botId || expected.workspaceId !== scope.workspaceId || runtime.model !== frozen.modelId) throw refuse()
+  const frozen = hostedModelSelectionSchema.parse(runtime.modelSelection)
+  if (!matchesSelectionScope(scope, frozen) || runtime.model !== frozen.modelId) throw refuse()
+  if (frozen.type === 'api_key') {
     cancelled(signal)
     const { resolveApiKeyChatModel } = await import('./model-api-key-chat')
     return resolveApiKeyChatModel(frozen, tier, runtime.pro, runtime.cyberAccessProgram)
   }
-  const frozen = hostedSubscriptionSnapshotSchema.parse(runtime.modelSelection)
-  checkScope(scope, frozen)
-  if (runtime.model !== frozen.modelId) throw refuse()
   const service = dependencies.service()
   const verify = async () => {
     cancelled(signal)

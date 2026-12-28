@@ -7,7 +7,7 @@ import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
 import type { HostedRuntimeSnapshot } from '../subscription-model-snapshot'
 import { HostedWorkflowModel } from '../abuse/workflow-model'
 import { WORKFLOW_SERIALIZE } from '@workflow/serde'
-import type { EveScope } from './scope'
+import { eveEventAuth, scopeAuth, type EveScope } from './scope'
 import { eveEventSubscriptionsEnabled } from './subscription-release'
 
 test('only preview enables Eve subscriptions by default and an explicit setting takes precedence', () => {
@@ -23,7 +23,8 @@ const scope: EveScope = {
   workspaceId: '00000000-0000-4000-8000-000000000002', surface: 'web',
 }
 const serverId = '00000000-0000-4000-8000-000000000003'
-const planIssuer = 'urn:mikka:bot:plan:fixture-source'
+const selection = { type: 'subscription' as const, bindingId: serverId, ownerId: scope.ownerId, consumerId: scope.botId,
+  workspaceId: scope.workspaceId, connectionId: serverId, connectionRevision: 7, modelId: 'fixture-model', route: 'codex_cpa' as const }
 let runtime: HostedRuntimeSnapshot = { harness: 'ai_sdk', model: 'fixture-model' }
 let definition = { ...DEFAULT_AGENT_DEFINITION, instructions: 'Bot guidance', tools: ['web_search'] as typeof DEFAULT_AGENT_DEFINITION.tools }
 let modelReads = 0, policyReads = 0, pluginReads = 0, sourceReads = 0, scheduleReads = 0
@@ -34,12 +35,6 @@ const instructionCalls: unknown[] = [], rpcCalls: unknown[] = [], modelCalls: un
 let principal: EveScope | null = null
 const plugins = () => ({ servers: [{ id: serverId, name: 'Fixture MCP', revision: 1 }], skills: [], toolkits: [] })
 
-mock.module(new URL('./scope.ts', import.meta.url).href, { namedExports: {
-  evePlanIssuer: () => planIssuer,
-  scopeAuth: (value: EveScope) => ({ authenticator: 'mikka', principalType: 'user', principalId: value.ownerId, attributes: value }),
-  scopeFromAuth: (auth: { attributes: { surface: EveScope['surface'] } }) => ({ ...scope, surface: auth.attributes.surface }),
-  async registerSession() {},
-} })
 mock.module(new URL('./product-rpc.ts', import.meta.url).href, { namedExports: {
   productRpc: async (currentScope: EveScope, operation: unknown) => {
     rpcCalls.push({ scope: currentScope, operation })
@@ -186,10 +181,10 @@ const readConnections = connections as unknown as (ctx: DynamicModelContext) => 
 const readSkills = skills as unknown as (ctx: DynamicModelContext) => Promise<unknown>
 
 function context({ turnId = 'turn_1', parent = false, evaluated = false, surface = 'web' as EveScope['surface'] } = {}): DynamicModelContext {
+  const auth = parent ? scopeAuth({ ...scope, surface }) : eveEventAuth({ ...scope, surface }, 'fixture-source', turnId === 'plan-turn')
+  const current = evaluated ? { ...auth, attributes: { ...auth.attributes, evaluationBindingId: 'fixture-evaluation' } } : auth
   return {
-    session: { id: parent ? 'fixture-child' : 'fixture-session', auth: { current: {
-      authenticator: 'mikka', ...(turnId === 'plan-turn' ? { issuer: planIssuer } : {}), attributes: { ...scope, surface, ...parent ? {} : { sourceEventId: 'fixture-source' }, ...evaluated ? { evaluationBindingId: 'fixture-evaluation' } : {} },
-    } }, ...parent ? { parent: { sessionId: 'fixture-parent', turn: { id: 'parent-turn' } } } : {} },
+    session: { id: parent ? 'fixture-child' : 'fixture-session', auth: { current }, ...parent ? { parent: { sessionId: 'fixture-parent', turn: { id: 'parent-turn' } } } : {} },
     turn: { id: turnId }, position: { line: 7, index: 0 }, view: emptySessionView(),
   } as unknown as DynamicModelContext
 }
@@ -305,16 +300,24 @@ test('the native turn hook chooses business capabilities once and definitions al
   })
 })
 
-test('shared subscription references survive native state restoration and keep their original owner', async () => {
-  const selection = { type: 'subscription' as const, bindingId: serverId, ownerId: 'subscription-owner', consumerId: scope.botId,
-    workspaceId: scope.workspaceId, connectionId: serverId, connectionRevision: 7, modelId: 'shared-model', route: 'codex_cpa' as const }
-  runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection }
+test('Eve refuses a restored subscription outside the authenticated owner, workspace or Bot before model construction', async () => {
+  await contextStorage.run(new ContextContainer(), async () => {
+    for (const changed of [{ ownerId: 'other-owner' }, { workspaceId: serverId }, { consumerId: serverId }, { coordinator: true as const }, { modelId: 'other-model' }]) {
+      turnModel.update(() => ({ harness: 'ai_sdk', model: selection.modelId, modelSelection: { ...selection, ...changed } }))
+      await assert.rejects(modelForSession(context()), /subscription_model_unavailable/)
+    }
+    assert.equal(modelCalls.length, 0)
+  })
+})
+
+test('owned subscriptions survive native state restoration, child sessions and scheduled reads', async () => {
+  runtime = { harness: 'ai_sdk', model: selection.modelId, modelSelection: selection }
   const original = new ContextContainer()
   await contextStorage.run(original, () => started({ data: { turnId: 'turn_1' } }, context()))
   const restored = new ContextContainer()
   for (const [key, value] of original.entries()) restored.set(key, structuredClone(value))
   await contextStorage.run(restored, async () => {
-    assert.equal((await modelForSession(context())).modelId, 'shared-model')
+    assert.equal((await modelForSession(context())).modelId, selection.modelId)
     assert.deepEqual(modelCalls, [{ selection, requestPolicy: { codexServiceTier: 'priority' } }])
     await modelForSession(context({ parent: true }))
     assert.deepEqual(modelCalls[1], { selection, requestPolicy: undefined })
@@ -465,30 +468,28 @@ test('Eve freezes paid speed only on an interactive hosted turn and keeps the sa
 })
 
 test('explicit standard serviceTier omits Codex priority while fast and ultrafast forward exact policies', async () => {
-  const selection = { type: 'subscription' as const, bindingId: serverId, ownerId: 'subscription-owner', consumerId: scope.botId,
-    workspaceId: scope.workspaceId, connectionId: serverId, connectionRevision: 7, modelId: 'shared-model', route: 'codex_cpa' as const }
   await contextStorage.run(new ContextContainer(), async () => {
-    runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection, serviceTier: 'standard' }
+    runtime = { harness: 'ai_sdk', model: selection.modelId, modelSelection: selection, serviceTier: 'standard' }
     await started({ data: { turnId: 'turn_std' } }, context({ turnId: 'turn_std' }))
     await modelForSession(context({ turnId: 'turn_std' }))
     assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: undefined })
 
-    runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection, serviceTier: 'ultrafast' }
+    runtime = { harness: 'ai_sdk', model: selection.modelId, modelSelection: selection, serviceTier: 'ultrafast' }
     await started({ data: { turnId: 'turn_ultra' } }, context({ turnId: 'turn_ultra' }))
     await modelForSession(context({ turnId: 'turn_ultra' }))
     assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexServiceTier: 'ultrafast' } })
 
-    runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection, serviceTier: 'fast' }
+    runtime = { harness: 'ai_sdk', model: selection.modelId, modelSelection: selection, serviceTier: 'fast' }
     await started({ data: { turnId: 'turn_fast' } }, context({ turnId: 'turn_fast' }))
     await modelForSession(context({ turnId: 'turn_fast' }))
     assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexServiceTier: 'priority' } })
 
-    runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection, serviceTier: 'standard', cyberAccessProgram: 'daybreak_blue' }
+    runtime = { harness: 'ai_sdk', model: selection.modelId, modelSelection: selection, serviceTier: 'standard', cyberAccessProgram: 'daybreak_blue' }
     await started({ data: { turnId: 'turn_daybreak_std' } }, context({ turnId: 'turn_daybreak_std' }))
     await modelForSession(context({ turnId: 'turn_daybreak_std' }))
     assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexCyberAccessProgram: 'daybreak_blue' } })
 
-    runtime = { harness: 'ai_sdk', model: 'shared-model', modelSelection: selection, serviceTier: 'fast', cyberAccessProgram: 'daybreak_red' }
+    runtime = { harness: 'ai_sdk', model: selection.modelId, modelSelection: selection, serviceTier: 'fast', cyberAccessProgram: 'daybreak_red' }
     await started({ data: { turnId: 'turn_daybreak_fast' } }, context({ turnId: 'turn_daybreak_fast' }))
     await modelForSession(context({ turnId: 'turn_daybreak_fast' }))
     assert.deepEqual(modelCalls.at(-1), { selection, requestPolicy: { codexServiceTier: 'priority', codexCyberAccessProgram: 'daybreak_red' } })

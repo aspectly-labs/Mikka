@@ -3,7 +3,7 @@ import { defineState } from 'eve/context'
 import { scopeFromAuth } from './scope'
 import { subscriptionCommand, subscriptionCommandModel } from './subscription-command'
 import type { DefinitionSnapshot } from '../agent-kit/definition'
-import type { HostedRuntimeSnapshot } from '../subscription-model-snapshot'
+import { matchesSelectionScope, type HostedRuntimeSnapshot } from '../hosted-model-selection'
 import type { ScheduledRead } from '../schedules/contract'
 
 // The turn.started hook selects the person's model and Bot capabilities.
@@ -40,6 +40,7 @@ export async function modelForSession(ctx: DynamicModelContext) {
   const runtime = turnModel.get()
   if (!runtime || runtime.harness !== 'ai_sdk' || !runtime.model) throw new Error('subscription_model_unavailable')
   if (runtime.modelSelection !== undefined && runtime.modelSelection?.modelId !== runtime.model) throw new Error('subscription_model_unavailable')
+  if (runtime.modelSelection?.type === 'subscription' && !matchesSelectionScope(scope, runtime.modelSelection)) throw new Error('subscription_model_unavailable')
   if (runtime.pro && (runtime.effort || (runtime.serviceTier && runtime.serviceTier !== 'standard') || runtime.modelSelection?.type === 'subscription'))
     throw new Error('model_pro_unavailable')
   if (turnRequest.get().goal && ctx.turn) {
