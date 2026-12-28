@@ -31,11 +31,11 @@ export async function probeEvePreviewStore(env, expected, aliases, challenge, re
       !challenge.every(n=>Number.isInteger(n) && n>0 && n<=0x7fffffff)) return false
   try {
     const direct=new URL(env.MIKKA_DATABASE_URL);direct.hostname=expected
-    const response=await read('https://'+expected+'/sql',{method:'POST',redirect:'error',signal:AbortSignal.timeout(6000),
+    const response=await read('https://'+expected+'/sql',{method:'POST',redirect:'manual',signal:AbortSignal.timeout(6000),
       headers:{'content-type':'application/json','Neon-Connection-String':direct.href,
         'Neon-Raw-Text-Output':'true','Neon-Array-Mode':'true'},
       body:JSON.stringify({query:previewStoreQuery,params:challenge})})
-    if (!response.ok)return false
+    if (response.status!==200)return false
     const rows=(await response.json()).rows
     return Array.isArray(rows)&&rows.length===1&&rows[0]?.length===1&&rows[0][0]==='verified'
   } catch {
