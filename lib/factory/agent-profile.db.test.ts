@@ -608,8 +608,20 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
       // the source binding or its enclosing run before the real owner commits.
       await tx.query(`INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId",status,prompt,"agentDefinition") VALUES ($1,$2,$3,$4,$5,'queued','Outer transaction fixture',$6)`, [randomUUID(), who.ownerId, agentId, device, taskIssue, JSON.stringify({ agentProfile: selected.agentProfile })])
     }
-    return { who, sourceId, profile, taskIssue, select, bindings, runs, queueMarker }
+    return { who, sourceId, profile, taskIssue, agentId, select, bindings, runs, queueMarker }
   }
+
+  await t.test('an unavailable request on a named Agent cannot bind the preferred model', async () => {
+    const { who, taskIssue, agentId, bindings } = await outerFixture('unavailable')
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [who.ownerId])
+    const request = { issueId: taskIssue, agentId, requestedModel: { id: 'vendor/removed-model' } }
+    const { target, selectionMode } = await profiles.resolveAgentProfileDispatch(pool, who, request)
+    assert.equal(target.kind, 'none')
+    assert.equal(target.reason, 'notOffered')
+    assert.equal(selectionMode, 'picked')
+    assert.equal(await bindings(), 0)
+    assert.deepEqual(await profiles.agentProfileDispatchAvailability(pool, who, request), { available: false, reason: 'notOffered' })
+  })
 
   await t.test('fresh dispatch ignores a stored Profile effort and freezes the task or workspace effort', async () => {
     const { workerModelDispatchFromTarget } = await import('../agent-kit/worker')

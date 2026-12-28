@@ -5,6 +5,7 @@ import { deploymentSwitch } from '@/lib/deployment-switches'
 import { cloudComputerRunsEnabled } from '@/lib/cloud-computer-flag'
 import { runInvalidDetail } from '@/lib/run-invalid-reason'
 import { taskDestinationSchema } from '@/lib/task-destination'
+import { isCatalogId } from '@/lib/model-catalog'
 import type { TaskRunSettings } from '@/lib/task-run-settings-schema'
 import { FatalError } from 'workflow'
 import { issueMutationsEnabled } from '@/lib/coordinator/issue-tools-enabled'
@@ -378,6 +379,14 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
   if (commanded && request.model?.harness !== commanded) request.model = { harness: commanded }
   const { withBotDispatchDefaults } = await import('@/lib/bot-settings')
   const initial = withBotDispatchDefaults({ place: target, model: request.model, profileId: request.profileId, agentId: request.agentId }, botDefaults)
+  const ownedAgent = async (id: string) => (await pool.query<{ deviceId: string | null; harness: 'codex' | 'claude_code' }>(
+    'SELECT a."deviceId",a.harness FROM agents a WHERE a.id=$1 AND a."userId"=$2', [id, userId])).rows[0]
+  // A raw ID needs the named Agent's harness for the allowlist before a thread can be replaced.
+  if (requestedModel && !initial.model && initial.agentId && !isCatalogId(requestedModel.id)) {
+    const agent = await ownedAgent(initial.agentId)
+    if (!agent) return { error: 'agentProfileUnavailable' as const, issueId: request.issueId }
+    initial.model = { harness: agent.harness }
+  }
   if (requestedModel && initial.model) initial.model = { harness: initial.model.harness, model: requestedModel.id }
   const { modelNotAllowed } = await import('@/lib/model-dispatch')
   const refused = await modelNotAllowed(pool, { ownerId: userId, workspaceId }, initial.model, input.model)
@@ -451,7 +460,7 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
       } else if (previous?.remoteUrl) {
         let localModel = threadModel
         if (replacement) {
-          const { rows: [device] } = await pool.query<{ deviceId: string | null; harness: 'codex' | 'claude_code' }>('SELECT a."deviceId",a.harness FROM agents a WHERE a.id=$1 AND a."userId"=$2', [previous.agentId, userId])
+          const device = await ownedAgent(previous.agentId)
           if (!device?.deviceId) return unavailable
           const named = await chooseLocalRunModel(pool, { ownerId: userId, workspaceId, botId }, { id: previous.agentId, deviceId: device.deviceId, harness: device.harness }, replacement)
           if ('error' in named || !named.modelDispatch?.entry) return unavailable

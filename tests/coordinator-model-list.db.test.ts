@@ -61,10 +61,10 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
   await order.changeOrder(pool, scope, { kind: 'preferred', harness: 'codex' })
   await order.changeOrder(pool, scope, { kind: 'location', location: 'local' })
   // A computer whose Codex reported fx-codex-a and fx-codex-b.
-  const deviceId = randomUUID()
+  const deviceId = randomUUID(), agentId = randomUUID()
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,$2,'Fixture Mac','local','laptop',true,now(),$3,now())`,
     [deviceId, userId, JSON.stringify([{ harness: 'codex', installed: true, subscriptionBroker: true, modelSlots: [{ slot: 'a', model: 'fx-codex-a', name: 'A' }, { slot: 'b', model: 'fx-codex-b', name: 'B' }] }])])
-  await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex',$4)`, [randomUUID(), userId, deviceId, `codex-${deviceId.slice(0, 8)}`])
+  await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex',$4)`, [agentId, userId, deviceId, `codex-${deviceId.slice(0, 8)}`])
   // A legacy computer without subscription injection still needs an update.
   const oldId = randomUUID()
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"createdAt","sessionOpenedAt") VALUES ($1,$2,'Old Mac','local','laptop',true,now(),$3,now()-interval '1 day',now())`,
@@ -94,13 +94,17 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
 
   const runs = async () => (await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [userId])).rows[0].n as number
 
+  const { db } = await import('../lib/db')
+  const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+  const pick = (id: string) => recordPersonalSubmission(db, userId, 'Use my selection.', { botId: coordinator,
+    submissionId: randomUUID(), threadRunSettings: { model: { id } } })
+  const dispatchByAgent = async (issueId: string, id: string, agent = agentId) =>
+    steps.dispatchRun(userId, { issueId, repo: 'octo/repo', agentId: agent, sourceEventId: (await pick(id)).eventId }, undefined, coordinator)
+
   await t.test('both dispatch tools refuse unlisted IDs from the owner or the tool before queueing', async () => {
     const issueId = await seedIssue(pool, userId, ws.id)
-    const { db } = await import('../lib/db')
-    const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
     for (const [id, offered] of [['fx-not-offered', 'fx-codex-a'], ['fx-codex-a', 'fx-not-offered']]) {
-      const { eventId: sourceEventId } = await recordPersonalSubmission(db, userId, 'Use my selection.', { botId: coordinator,
-        submissionId: randomUUID(), threadRunSettings: { model: { id } } })
+      const { eventId: sourceEventId } = await pick(id)
       const model = { harness: 'codex', model: offered } as const
       const repository = await steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model, sourceEventId }, undefined, coordinator)
       const desktop = await steps.dispatchComputerThread(userId, { issueId, botId: coordinator, ...model, sourceEventId }, randomUUID())
@@ -121,6 +125,9 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
     const view = await order.orderView(pool, scope)
     await order.changeOrder(pool, scope, { kind: 'remove', id: view.entries.find(entry => entry.model === 'fx-codex-b')!.id })
     assert.equal((await dispatch({ harness: 'codex', model: 'fx-codex-b' }) as { error: string }).error, 'modelNotAllowed')
+    const removed = await dispatchByAgent(issueId, 'fx-codex-b')
+    assert.equal('error' in removed && removed.error, 'modelNotAllowed')
+    assert.deepEqual('asked' in removed && removed.asked, { harness: 'codex', model: 'fx-codex-b' })
     assert.equal(await runs(), 0, 'nothing is queued')
     // A listed model runs.
     const queued = await dispatch({ harness: 'codex', model: 'fx-codex-a' }) as { status?: string; error?: string }
@@ -134,6 +141,18 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
     const admitted = (await pool.query(`SELECT "agentDefinition"->>'model' AS model,"deviceId" FROM agent_runs WHERE id=$1`, [unreported.runId])).rows[0]
     assert.deepEqual(admitted, { model: 'fx-codex-c', deviceId })
     assert.equal(await runs(), 2)
+  })
+
+  await t.test('an Agent ID without a tool model keeps the authenticated thread pick ahead of preferences', async () => {
+    const issueId = await seedIssue(pool, userId, ws.id)
+    const missing = await dispatchByAgent(issueId, 'fx-codex-c', randomUUID())
+    assert.equal('error' in missing && missing.error, 'agentProfileUnavailable')
+    const result = await dispatchByAgent(issueId, 'fx-codex-c')
+    assert.ok('runId' in result, JSON.stringify(result))
+    const { rows: [run] } = await pool.query('SELECT "agentId","agentDefinition" FROM agent_runs WHERE id=$1', [result.runId])
+    const { model, modelDispatch } = run.agentDefinition
+    assert.deepEqual([run.agentId, model, modelDispatch.mode, modelDispatch.entry.source],
+      [agentId, 'fx-codex-c', 'picked', { kind: 'subscription', connectionId: codex }])
   })
 
   await t.test('dispatch_bot_computer: a model outside the list is refused before anything is queued', async () => {
