@@ -70,7 +70,7 @@ function siblingAdmissionScope(
 export async function acceptLocalRun(input: {
   id: string; userId: string; issueId: string; agentId: string; deviceId: string; deviceRepoId: string
   source?: 'mcp' | null; /** Evidence-only entry provenance; required for every new run (lib/run-origin.ts). */ origin: RunOrigin; originRef?: RunOriginRef | null; botId: string | null; prompt: string; /** Code-point task range; initial briefs start at zero. */ promptTaskStart?: number | null; promptTaskLength?: number | null; definition: WorkerDefinitionSnapshot; requestEventId?: string
-  dispatch?: DispatchInput & DispatchCredential; continuation?: boolean; sourceRunId?: string; profileSourceRunId?: string
+  dispatch?: DispatchInput & DispatchCredential; continuation?: boolean; sourceRunId?: string; profileSourceRunId?: string; threadSubmissionId?: string
   /** #2939: this run is a sub-agent of `parentRunId`; the card shows name, mark and the parent's brief. */
   subagent?: { parentRunId: string; name?: string | null; profile?: { icon: string; color: string } | null; brief?: string | null }
   /** Non-destructive user Fork (#4073): independent sibling thread exempt from primary Task single-flight conflict. */
@@ -175,7 +175,8 @@ export async function acceptLocalRun(input: {
     const questionSource = input.definition.agentProfile && input.sourceRunId
       ? await (await import('./factory/questions/execution-continuation')).questionExecutionQueueSource(client,
         { userId: input.userId, issueId: task.id, botId: input.botId, sourceRunId: input.sourceRunId }) : null
-    const profileOriginRunId = await admitProfileSelection(client, { ownerId: input.userId, workspaceId: executionIdentity.workspaceId, issueId: task.id, harness: input.definition.harness, model: input.definition.model, apiKeyId: input.definition.apiKey?.keyId, subscriptionBindingId: input.definition.subscription?.bindingId, selection: input.definition.agentProfile, sourceRunId: questionSource ?? input.profileSourceRunId, factoryContext: input.factoryContext })
+    const profileOriginRunId = await admitProfileSelection(client, { ownerId: input.userId, workspaceId: executionIdentity.workspaceId, issueId: task.id,
+      threadSubmissionId: input.threadSubmissionId, harness: input.definition.harness, model: input.definition.model, apiKeyId: input.definition.apiKey?.keyId, subscriptionBindingId: input.definition.subscription?.bindingId, selection: input.definition.agentProfile, sourceRunId: questionSource ?? input.profileSourceRunId, factoryContext: input.factoryContext })
     // A question's host receipt grants the same native execution. Its origin,
     // child and wake receipt must keep the exact original definition digest.
     const [source] = sourceId ? await tx.select(admissionColumns).from(agentRuns)

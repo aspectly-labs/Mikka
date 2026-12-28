@@ -4,6 +4,7 @@ import { CodedError, type CodedErrorOptions } from '@mikka/protocol/coded-error'
 import type { Pool, PoolClient } from 'pg'
 import type { WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
 import { credentialStates, orderCandidates, selectedOrderCandidates } from '@/lib/model-order'
+import { threadModelKey } from '@/lib/thread-model-choice'
 import { executionIdentityForRun, ExecutionIdentityError } from '@/lib/execution-identity'
 import { assertProfileTarget, assertProfileSelection, BUILTIN_AGENT_PROFILE_ID, isBuiltinAgentProfileSelection, type AgentProfileSelection } from './agent-profile'
 import { profileFixedModel } from './agent-profile-definition'
@@ -76,7 +77,7 @@ export async function refreshProfileQuota(pool: Pool, input: {
 export async function admitProfileSelection(query: Query, input: {
   ownerId: string; workspaceId: string; issueId: string; harness: string
   selection?: AgentProfileSelection; sourceRunId?: string; model?: string; apiKeyId?: string; subscriptionBindingId?: string
-  factoryContext?: ProfileFactoryContext
+  factoryContext?: ProfileFactoryContext; threadSubmissionId?: string
 }): Promise<string | undefined> {
   if (input.selection) {
     if ((input.selection.profileId === BUILTIN_AGENT_PROFILE_ID || input.selection.source === 'default') && (!isBuiltinAgentProfileSelection(input.selection) || input.selection.scope.ownerId !== input.ownerId || input.selection.scope.workspaceId !== input.workspaceId)) throw new AgentProfileAdmissionError({ detail: 'snapshot_invalid' })
@@ -108,21 +109,34 @@ export async function admitProfileSelection(query: Query, input: {
     }
   }
   if (input.sourceRunId) {
-    const { rows: [source] } = await query.query<{ agentDefinition: WorkerDefinitionSnapshot; startedAt: Date | null; sessionId: string | null; status: string; stopReason: string | null; stopRequestedAt: Date | null }>(
-      `SELECT "agentDefinition","startedAt","sessionId",status,"stopReason","stopRequestedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3
+    const { rows: [source] } = await query.query<{ agentDefinition: WorkerDefinitionSnapshot; threadRelation: string | null; startedAt: Date | null; sessionId: string | null; status: string; stopReason: string | null; stopRequestedAt: Date | null }>(
+      `SELECT "agentDefinition","threadRelation","startedAt","sessionId",status,"stopReason","stopRequestedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3
         AND "agentDefinition"->'executionIdentity'->>'workspaceId'=$4 FOR SHARE`,
       [input.sourceRunId, input.ownerId, input.issueId, input.workspaceId])
     if (source?.agentDefinition?.agentProfile) {
-      const same = input.selection && isDeepStrictEqual(source.agentDefinition.agentProfile, input.selection) &&
+      const prior = source.agentDefinition.agentProfile
+      const same = input.selection && isDeepStrictEqual(prior, input.selection) &&
         source.agentDefinition.harness === input.harness && source.agentDefinition.model === input.model &&
         source.agentDefinition.subscription?.bindingId === input.subscriptionBindingId && source.agentDefinition.apiKey?.keyId === input.apiKeyId
-      const unclaimedStartup = input.selection && source.status === 'failed' && source.stopReason === 'device_lost' &&
-        !source.startedAt && !source.sessionId && !source.stopRequestedAt &&
-        isDeepStrictEqual({ ...source.agentDefinition.agentProfile, targetEntry: undefined }, { ...input.selection, targetEntry: undefined })
-      if (!same && !unclaimedStartup && (!input.selection || !isBuiltinAgentProfileSelection(input.selection) || !isBuiltinAgentProfileSelection(source.agentDefinition.agentProfile))) throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
-      // Only an unchanged role can reuse its native session. Unclaimed startup
-      // retries and new default choices must pass current admission below.
       if (same && source.startedAt && source.sessionId) return input.sourceRunId
+      if (!same && !(input.selection && isBuiltinAgentProfileSelection(input.selection) && isBuiltinAgentProfileSelection(prior))) {
+        const entry = input.selection?.targetEntry
+        if (!entry || !isDeepStrictEqual({ ...prior, targetEntry: entry }, input.selection)) throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
+        const unclaimedStartup = source.status === 'failed' && source.stopReason === 'device_lost' &&
+          !source.startedAt && !source.sessionId && !source.stopRequestedAt
+        // An owner's pending reply can change the exact offer on this Agent.
+        // The role and target still pass fresh admission below, without the prior SID.
+        const eventId = input.factoryContext?.sourceEventId ?? (source.threadRelation === 'fork' ? input.threadSubmissionId : undefined)
+        const fresh = unclaimedStartup || (eventId && !profileFixedModel(prior) && entry.source.kind !== 'credits' &&
+          source.agentDefinition.harness === input.harness && prior.targetEntry.harness === input.harness &&
+          (await query.query(`SELECT 1 FROM coordinator_events
+            WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 AND kind='user_message'
+              AND payload->>'source'='thread_continuation' AND payload->>'previousRunId'=$4
+              AND payload#>>'{threadSubmission,mode}'='continuation' AND payload#>>'{threadSubmission,modelActor}'='human'
+              AND payload#>>'{threadSubmission,modelKey}'=$5 AND payload#>'{threadSubmission,result}' IS NULL FOR SHARE`,
+          [eventId, input.ownerId, input.issueId, input.sourceRunId, threadModelKey({ model: entry.model, source: entry.source })])).rowCount)
+        if (!fresh) throw new AgentProfileAdmissionError({ detail: 'continuation_mismatch' })
+      }
     }
   }
   if (!input.selection) return undefined
