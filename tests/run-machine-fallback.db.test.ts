@@ -13,6 +13,7 @@ import test from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
 import { templateModelsFixture } from './support/template-models'
+import { cleanGitHubThreadDispatch } from './support/local-run-fixture'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { threadPromptView } from '../lib/thread-prompt'
 
@@ -47,19 +48,8 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     restoreModels.restore()
     await pool.query('DELETE FROM factory_agent_profiles WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM thread_machines WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM cloud_machines WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM github_repository_installations WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM account WHERE "userId" = ANY($1)', [users])
+    await cleanGitHubThreadDispatch(pool, users)
     await builtinGateway()?.stop()
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })

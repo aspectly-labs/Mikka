@@ -12,7 +12,7 @@ import { MODEL_CREDENTIAL_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { dbUrl, seedBoundBot, seedWorkspace } from './support/workspace-admin-db'
-import { localRunFixture } from './support/local-run-fixture'
+import { cleanLocalRunFixture, localRunFixture } from './support/local-run-fixture'
 import { enterprisePrincipal } from '../lib/enterprise/principal'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
 import { seedRunProjectResources } from './helpers/run-project-resources'
@@ -70,28 +70,10 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     await pool.query('DELETE FROM mikka_workspace_entitlements WHERE "workspaceId" = ANY($1::uuid[])', [cloudWorkspaces])
     await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM thread_machines WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM computer_run_bindings WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM "session" WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM model_api_key_runs m USING agent_runs r WHERE r.id=m."runId" AND r."userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_native_runs n USING agent_runs r WHERE r.id=n."runId" AND r."userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM run_publications WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM run_tokens t USING agent_runs r WHERE r.id=t."runId" AND r."userId" = ANY($1)', [users]).catch(() => undefined)
-    await pool.query('UPDATE agent_runs SET "retryOf"=NULL WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM bot_model_choices WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM user_e2b_keys WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM device_tokens WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM bot_cloud_runtimes WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM bot_desktops WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM cloud_machines WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM device_repos WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM devices WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
+    await cleanLocalRunFixture(pool, users)
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
 

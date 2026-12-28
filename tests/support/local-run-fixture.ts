@@ -3,12 +3,13 @@ import type { Pool } from 'pg'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import type { ApiKeyHarness, ApiKeyPreset } from '../../lib/model-api-key-providers'
+import { cleanAllowedModels } from './allowed-model'
 import { recordPushGrant } from './github-app-stub'
 import { seedBoundBot, seedIssue, seedUser, seedWorkspace } from './workspace-admin-db'
 
 type ListedModel = string | { id: string; capabilities: unknown }
 
-/** One online laptop with both Agents. The suite owns entitlements and cleanup. */
+/** One online laptop with both Agents. The suite owns workspace entitlements. */
 export async function localRunFixture(pool: Pool, users: string[], repoPrefix: string) {
   const { hashDeviceToken } = await import('../../lib/device-link')
   const { addApiKey } = await import('../../lib/model-api-keys')
@@ -55,4 +56,28 @@ export async function localRunFixture(pool: Pool, users: string[], repoPrefix: s
     addApiKey(pool, ownerId, { provider, apiKey: `sk-${randomBytes(16).toString('hex')}` }, { env: process.env, fetch: models(listed) })
 
   return { person, task, subscribe, models, addKey }
+}
+
+export async function cleanLocalRunFixture(pool: Pool, users: string[]) {
+  // API-key claims have no run FK. Native subscription claims cascade with the run.
+  await pool.query('DELETE FROM model_api_key_runs m USING agent_runs r WHERE r.id=m."runId" AND r."userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM bot_model_choices WHERE "ownerId" = ANY($1)', [users])
+  await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
+  await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
+  await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
+  await pool.query('DELETE FROM device_tokens WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM devices WHERE "ownerId" = ANY($1)', [users])
+  await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
+}
+
+export async function cleanGitHubThreadDispatch(pool: Pool, users: string[]) {
+  await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
+  await cleanAllowedModels(pool, users)
+  await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM github_repository_installations WHERE "userId" = ANY($1)', [users])
+  await pool.query('DELETE FROM account WHERE "userId" = ANY($1)', [users])
 }

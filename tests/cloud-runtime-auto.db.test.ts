@@ -9,6 +9,7 @@ import test, { mock } from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedBoundBot, seedIssue, seedUser, seedPersonalWorkspace } from './support/workspace-admin-db'
 import { connectGitHub, githubAppStub, recordPushGrant } from './support/github-app-stub'
+import { cleanAllowedModels } from './support/allowed-model'
 import { fakeThreadMachines } from './support/thread-machine-fake'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 import { addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
@@ -69,24 +70,16 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     github.restore()
     threadMachines.restore()
     delete process.env.MIKKA_CLOUD_COMPUTER_TASKS
-    await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM factory_agent_profiles WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM coordinator_bots WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM computer_run_bindings WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM thread_machines WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM run_publications WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM bot_model_choices WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
-    await pool.query('DELETE FROM bot_desktops WHERE "ownerId" = ANY($1)', [users])
+    await cleanAllowedModels(pool, users)
     await pool.query('DELETE FROM cloud_machines WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
-    await pool.query('DELETE FROM device_repos WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM devices WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])

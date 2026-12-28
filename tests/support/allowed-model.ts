@@ -46,8 +46,8 @@ export async function refreshAllowedModelQuota(pool: Pool, ownerId: string, work
 
 /** Removes what seedAllowedModel wrote for these people. */
 export async function cleanAllowedModels(pool: Pool, userIds: string[]) {
-  await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [userIds]).catch(() => undefined)
-  await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [userIds]).catch(() => undefined)
+  await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [userIds])
+  await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [userIds])
   await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [userIds])
   await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [userIds])
 }

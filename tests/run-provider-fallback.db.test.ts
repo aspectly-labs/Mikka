@@ -14,7 +14,7 @@ import type { ProviderFailure } from '@mikka/protocol/provider-failure'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { emptyRunReport } from '@mikka/protocol/run'
 import { dbUrl, seedBoundBot, seedPersonalWorkspace, seedProjectTasks, seedWorkspace } from './support/workspace-admin-db'
-import { localRunFixture } from './support/local-run-fixture'
+import { cleanLocalRunFixture, localRunFixture } from './support/local-run-fixture'
 import { ALLOWED_MODEL, codexWithModel, seedAllowedModel } from './support/allowed-model'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 import { addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
@@ -64,26 +64,11 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     try {
       await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
       await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
-      await pool.query('DELETE FROM model_api_key_runs m USING agent_runs r WHERE r.id=m."runId" AND r."userId" = ANY($1)', [users])
-      await pool.query('DELETE FROM byos_native_runs n USING agent_runs r WHERE r.id=n."runId" AND r."userId" = ANY($1)', [users])
-      await pool.query('DELETE FROM run_publications WHERE "userId" = ANY($1)', [users])
-      await pool.query('DELETE FROM run_tokens t USING agent_runs r WHERE r.id=t."runId" AND r."userId" = ANY($1)', [users])
       await pool.query('DELETE FROM run_messages WHERE "userId" = ANY($1)', [users])
-      await pool.query('UPDATE agent_runs SET "retryOf"=NULL,"continuesRunId"=NULL WHERE "userId" = ANY($1)', [users])
-      await pool.query('DELETE FROM agent_runs WHERE "userId" = ANY($1)', [users])
       await pool.query('DELETE FROM model_order_entries WHERE "ownerId" = ANY($1)', [users])
       await pool.query('DELETE FROM model_order_settings WHERE "ownerId" = ANY($1)', [users])
-      await pool.query('DELETE FROM factory_agent_profile_versions WHERE "ownerId" = ANY($1)', [users])
       await pool.query('DELETE FROM factory_agent_profiles WHERE "ownerId" = ANY($1)', [users])
-      await pool.query('DELETE FROM bot_model_choices WHERE "ownerId" = ANY($1)', [users])
-      await pool.query('DELETE FROM model_api_keys WHERE "ownerId" = ANY($1)', [users])
-      await pool.query('DELETE FROM byos_bindings WHERE "ownerId" = ANY($1)', [users])
-      await pool.query('DELETE FROM byos_connections WHERE "ownerId" = ANY($1)', [users])
-      await pool.query('DELETE FROM device_tokens WHERE "userId" = ANY($1)', [users])
-      await pool.query('DELETE FROM agents WHERE "userId" = ANY($1)', [users])
-      await pool.query('DELETE FROM device_repos WHERE "userId" = ANY($1)', [users])
-      await pool.query('DELETE FROM devices WHERE "ownerId" = ANY($1)', [users])
-      await pool.query('DELETE FROM repository_settings WHERE "userId" = ANY($1)', [users])
+      await cleanLocalRunFixture(pool, users)
     } finally {
       await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
     }
