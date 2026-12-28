@@ -15,7 +15,6 @@ export const IPC = {
   /** main -> renderer: a native menu command (DesktopMenuCommand), so ⌘W/⌘T work with focus in a text field. */
   appMenuCommand: "mikka:app:menu-command",
   quotaGet: "mikka:quota:get",
-  previewHtml: "mikka:preview:html",
   notificationsShow: "mikka:notifications:show",
   notificationsSetBadge: "mikka:notifications:set-badge",
   /** The renderer subscribed; main hands over a click it stored. */

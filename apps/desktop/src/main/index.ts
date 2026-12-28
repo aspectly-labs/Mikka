@@ -27,7 +27,6 @@ import { desktopTrayState } from '@mikka/protocol/bridge'
 import { windowAppearance } from './window-appearance'
 import { windowKindArgument } from '../window-kind'
 import { RENDERER_ORIGIN, RENDERER_URL } from './bundled-policy'
-import { PREVIEW_SCHEME } from '@mikka/protocol/preview'
 import { bundledProtocol } from './bundled-protocol'
 import { BundledAuth } from './bundled-auth'
 import { notifyBundledSessionChange } from './bundled-session-change'
@@ -38,7 +37,6 @@ import { ServerDirectory } from './server-directory'
 import { BundledServers } from './bundled-servers'
 import { AppLinks, appLinkFromArgv, appLinkScheme } from './app-link'
 import { pickRepo } from './repo-picker'
-import { previewProtocol, PreviewStore } from './preview'
 import { openBundledWebPage } from './bundled-web'
 import { applicationMenu, unresponsiveChoice, unresponsiveCopy } from './window-menu'
 import type { DesktopMenuCommand, DesktopNotificationAccess, DesktopTrayState } from '@mikka/protocol/bridge'
@@ -61,7 +59,6 @@ const PAGE_ORIGIN = BUNDLED ? RENDERER_ORIGIN : APP_ORIGIN
 // cache across launches, as the hosted http(s) renderer already does.
 protocol.registerSchemesAsPrivileged([
   { scheme: 'mikka', privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true, codeCache: true } },
-  { scheme: 'mikka-preview', privileges: { standard: true, secure: true, supportFetchAPI: false, corsEnabled: false, stream: false, codeCache: false } },
 ])
 
 app.setName(FLAVOR === 'dev' ? 'Mikka Dev' : 'Mikka')
@@ -84,7 +81,6 @@ let authTimer: NodeJS.Timeout | null = null
 let bundledAuth: BundledAuth | null = null
 let telemetry: DesktopTelemetry | null = null
 let bundledLive: BundledLive | null = null
-const previewStore = new PreviewStore()
 /** The server the open page was loaded for; its preload reads `app.serverUrl` once. */
 let shownServer: string | null = null
 let gateWindow: BrowserWindow | null = null
@@ -761,7 +757,6 @@ async function start(): Promise<void> {
     }), telemetry)
     session.fromPartition(PARTITION).protocol.handle('mikka', bundledProtocol(join(__dirname, 'renderer'), bundledAuth, failure => reporter.apiFailure(failure)))
   }
-  session.fromPartition(PARTITION).protocol.handle(PREVIEW_SCHEME, previewProtocol(previewStore))
   appSettings = new AppSettings(join(app.getPath('userData'), 'app-settings.json'), {
     loginSupported: process.platform === 'darwin' || process.platform === 'win32',
     getLogin: () => app.getLoginItemSettings().openAtLogin,
@@ -792,7 +787,6 @@ async function start(): Promise<void> {
     claudeCallback: url => catchClaudeCallback(url, page => shell.openExternal(page)),
     localDevice: localDeviceStatus,
     pickRepo,
-    previewHtml: html => previewStore.add(html),
     quota: localQuota,
     notifications,
     openNotificationSettings,
