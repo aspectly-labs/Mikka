@@ -32,6 +32,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
   delete process.env.MIKKA_FACTORY_ROUTING_ENABLED
   const next = await import('@/lib/server-runtime/server')
   mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest: next.RouteRequest, RouteResponse: next.RouteResponse, after: () => {} } })
+  await (await import('./support/coordinator-wake')).isolateCoordinatorWakes(t)
   const { Client, Pool } = await import('pg')
   const query = Client.prototype.query
   let resourceReads = 0
@@ -65,6 +66,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     templates.restore()
     for (const [name, value] of [['WORKSPACE_SECRETS_KEY', saved.key], ['MIKKA_BYOS_ENABLED', saved.byos], ['MIKKA_LITELLM_URL', saved.liteLLMUrl], ['MIKKA_LITELLM_MASTER_KEY', saved.liteLLMKey], ['E2B_API_KEY', saved.e2b]] as const) if (value === undefined) delete process.env[name]; else process.env[name] = value
     await pool.query('DELETE FROM mikka_workspace_entitlements WHERE "workspaceId" = ANY($1::uuid[])', [cloudWorkspaces])
+    await pool.query('DELETE FROM factory_tasks WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM coordinator_events WHERE "userId" = ANY($1)', [users])
     await pool.query('DELETE FROM thread_machines WHERE "ownerId" = ANY($1)', [users])
     await pool.query('DELETE FROM computer_run_bindings WHERE "ownerId" = ANY($1)', [users])
@@ -126,11 +128,30 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,$4,$5,1,'claude_code_cli','subscription-model')`, [binding, p.id, p.workspaceId, p.agents.claude_code, connection])
     return { connection, binding }
   }
-  /** A run dispatched the ordinary way, then running on the device with a session, as a claim leaves it. */
-  const running = async (p: Person, harness: 'claude_code' | 'codex', model?: string, issueId?: string) => {
-    const { runId } = await queueRun(p.id, { issueId: issueId ?? await task(p.id, p.workspaceId), agentId: p.agents[harness], repo: p.remote, model: model ?? (harness === 'claude_code' ? 'subscription-model' : 'gpt-fixture') }, p.botId)
+  const start = async ({ runId }: { runId: string }) => {
     await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"worktreePath"='/tmp/wt',"startedAt"=now(),"leaseExpiresAt"=now()+interval '5 minutes' WHERE id=$1`, [runId, `session-${runId}`])
     return runId
+  }
+  const running = async (p: Person, harness: 'claude_code' | 'codex', model?: string, issueId?: string) =>
+    start(await queueRun(p.id, { issueId: issueId ?? await task(p.id, p.workspaceId), agentId: p.agents[harness], repo: p.remote, model: model ?? (harness === 'claude_code' ? 'subscription-model' : 'gpt-fixture') }, p.botId))
+  // An explicit model without dispatch metadata takes quota recovery. Ordered
+  // subscription runs take the separate provider-failure path.
+  const factorySubscription = async (p: Person) => {
+    const { queueTaskRun } = await import('../lib/factory/queue-local')
+    const { builtinAgentProfileSelection } = await import('../lib/factory/agent-profile-definition')
+    const { binding, connection } = await subscribe(p)
+    const entry = { id: randomUUID(), harness: 'claude_code', model: 'subscription-model', source: { kind: 'subscription', connectionId: connection } } as const
+    const agentProfile = builtinAgentProfileSelection({ ownerId: p.id, workspaceId: p.workspaceId }, entry)
+    await pool.query('UPDATE byos_connections SET "modelCatalog"=$2,quota=$3 WHERE id=$1', [connection, { revision: '1', models: [entry.model] },
+      { vendor: 'claude_code', source: 'official', status: 'ok', plan: null, observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .1, resetsAt }] }])
+    await pool.query(`INSERT INTO byos_bindings(id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+      VALUES ($1,$2,$3,'catalogue',$4,1,'claude_cpa',$5)`, [randomUUID(), p.id, p.workspaceId, connection, entry.model])
+    return start(await queueTaskRun(p.id, { issueId: await task(p.id, p.workspaceId), agentId: p.agents.claude_code, repo: p.remote,
+      model: entry.model, subscriptionBindingId: binding, agentProfile }, p.botId))
+  }
+  const assertAdopted = async (runId: string) => {
+    const current = await pool.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE a."runId"=$1 AND t.status='running'`, [runId])
+    assert.equal(current.rowCount, 1, 'Factory adopted the authorized retry')
   }
   const quotaEnd = (p: Person, runId: string, resetsAt: string | null) =>
     persistRunCompletion(p.id, runId, { stopReason: 'quota_exhausted', report: { ...emptyRunReport('Stopped on the usage limit.'), resetsAt } })
@@ -342,10 +363,9 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     assert.deepEqual(await continuations(runId), [])
   })
 
-  await t.test('automatic subscription quota fallback requires the same frozen model, regardless of the chat Key', async () => {
+  await t.test('Factory quota fallback requires the exact frozen model and claims the replacement key', async () => {
     const p = await person('quota-same-model')
-    await subscribe(p)
-    const runId = await running(p, 'claude_code', 'subscription-model')
+    const runId = await factorySubscription(p)
     assert.deepEqual([(await row(runId)).agentDefinition.cliModelSelection, (await row(runId)).agentDefinition.model], ['explicit', 'subscription-model'], 'a local run is frozen with its model, never left to the CLI')
     const chatKey = await keys.addApiKey(pool, p.id, { provider: 'deepseek', apiKey: `fixture-chat-${randomUUID()}` }, { fetch: models(['deepseek-chat']) })
     await keys.setBotApiKeyChoice(pool, { ownerId: p.id, workspaceId: p.workspaceId }, p.botId, chatKey.id, 'deepseek-chat')
@@ -360,6 +380,12 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     assert.deepEqual(frozen.apiKey, { keyId: same.id, model: 'subscription-model' })
     assert.equal(frozen.model, 'subscription-model')
     assert.notEqual(frozen.apiKey.keyId, chatKey.id)
+    assert.deepEqual(frozen.agentProfile.targetEntry.source, { kind: 'api_key', keyId: same.id })
+    await assertAdopted(retry.runId)
+    const response = await claim(p, retry.runId)
+    assert.equal(response.status, 200)
+    const assignment = await response.json()
+    assert.deepEqual([assignment.model, assignment.resumeSessionId, assignment.modelCredential.protocol], [frozen.model, undefined, 'anthropic'])
   })
 
   await t.test('a local quota retry stays on the fork without displacing the primary task run', async () => {
@@ -531,14 +557,12 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
   }
   const credits = 'anthropic/credits-fixture'
   await t.test('credits recovery replaces legacy routing through the desktop action, device claim and gateway grant', async t => {
-    const p = await person('quota-credits'), { connection } = await subscribe(p)
-    const runId = await running(p, 'claude_code')
+    const p = await person('quota-credits')
+    const runId = await factorySubscription(p)
     await quotaEnd(p, runId, resetsAt)
     await addKey(p.id, 'anthropic', [credits])
-    const { builtinAgentProfileSelection } = await import('../lib/factory/agent-profile-definition')
     const { agentDefinition } = await row(runId)
-    const entry = { id: randomUUID(), harness: 'claude_code', model: 'subscription-model', source: { kind: 'subscription', connectionId: connection } } as const
-    agentDefinition.agentProfile = builtinAgentProfileSelection({ ownerId: p.id, workspaceId: p.workspaceId }, entry)
+    const entry = agentDefinition.agentProfile.targetEntry
     agentDefinition.modelDispatch = { mode: 'preference', entry, effort: 'high', serviceTier: 'fast', pro: true, cyberAccessProgram: 'daybreak_blue',
       routing: { version: 2, model: entry.model, harness: entry.harness, tier: 'light', required: 'light', reason: 'difficulty_fit', effort: 'low' } }
     agentDefinition.definitionDigest = workerDefinitionDigest(agentDefinition)
@@ -562,6 +586,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     offers.length = 0
     assert.deepEqual(await quota.resumeQuotaPausedRunOnCredits(p.id, runId, credits), result)
     assert.equal((await continuations(runId)).length, 1)
+    await assertAdopted(result.runId)
     const response = await claim(p, result.runId)
     assert.equal(response.status, 200)
     const assignment = await response.json()
@@ -590,6 +615,8 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
       targetEntry: { id: randomUUID(), harness: 'claude_code', model: 'subscription-model', source: { kind: 'subscription', connectionId: connection } } }
     agentDefinition.definitionDigest = workerDefinitionDigest(agentDefinition)
     await pool.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [blocked, JSON.stringify(agentDefinition)])
+    await addKey(p.id, 'anthropic', [agentDefinition.model])
+    await failsWith(quota.resumeQuotaPausedRunOnApiKey(p.id, blocked), 'apiKeyNotFound')
     const before = await quotaState(p.id), offers = ['anthropic/other-offer']
     gatewayCatalog(t, offers)
     const resume = () => quota.resumeQuotaPausedRunOnCredits(p.id, runId, credits)

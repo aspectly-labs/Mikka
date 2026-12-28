@@ -254,6 +254,7 @@ test(
                 freezeWorkerDefinition({
                   harness: "codex",
                   instructions: "Frozen fixture",
+                  model: "fixture-model",
                   prompt: run.prompt,
                   parent: null,
                   executionId: null,
@@ -1586,7 +1587,7 @@ test(
         const original = await start(pending.task);
         const { rows: [prior] } = await db.query('SELECT * FROM agent_runs WHERE id=$1',[original.runId]);
         const childId = randomUUID();
-        const definition = (await import('../agent-kit/worker')).apiKeyWorkerDefinition(prior.agentDefinition, prior.prompt, { keyId: randomUUID(), model: prior.agentDefinition.model ?? 'gpt-5' });
+        const definition = (await import('../agent-kit/worker')).quotaWorkerDefinition(prior.agentDefinition, prior.prompt, { keyId: randomUUID(), model: prior.agentDefinition.model });
         const originalThreadId = randomUUID();
         await db.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [originalThreadId,prior.workspaceId,prior.issueId]);
         await db.query(`UPDATE agent_runs SET thread_id=$2,status='failed',"stopReason"='quota_exhausted',"finishedAt"=now(),"sessionId"='paused-check-session' WHERE id=$1`,[prior.id,originalThreadId]);

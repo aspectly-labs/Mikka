@@ -1,7 +1,7 @@
 import 'server-only'
 import type { Pool } from 'pg'
 import { ensureBotCloudRuntime } from './auto-runtime'
-import { runCredentialSource, type RunApiKey } from '@/lib/run-credential-source'
+import { runCredentialSource } from '@/lib/run-credential-source'
 import { nativeRunBinding } from './native-run-binding'
 import type { RunModel } from './run-model'
 import { computerPermission } from './permission'
@@ -11,14 +11,13 @@ type Actor = { userId: string; workspaceId: string }
 type CloudSelection = Pick<RunModel, 'subscriptionBindingId' | 'apiKeyId' | 'modelDispatch'> & { agentId: string }
 
 /** Check the selected account before wake and again inside the queue transaction. */
-export async function cloudRunCredentials(query: Pick<Pool, 'query'>, actor: Actor, input: CloudSelection & { apiKey?: RunApiKey },
+export async function cloudRunCredentials(query: Pick<Pool, 'query'>, actor: Actor, input: CloudSelection,
   harness: string, model: string) {
-  const binding = input.apiKeyId || input.apiKey ? null
+  const binding = input.apiKeyId ? null
     : await nativeRunBinding(query, actor.userId, input.agentId, harness, actor.workspaceId, input.subscriptionBindingId)
   if (input.subscriptionBindingId && (!binding || binding.id !== input.subscriptionBindingId || model !== binding.modelId)) throw new ComputerError(409, 'Bot subscription unavailable')
-  const { subscription, apiKey, credits } = input.apiKey ? { subscription: null, apiKey: input.apiKey, credits: undefined }
-    : await runCredentialSource(query, { ownerId: actor.userId, workspaceId: actor.workspaceId, harness, model,
-        keyId: input.apiKeyId, selection: input, subscription: binding })
+  const { subscription, apiKey, credits } = await runCredentialSource(query, { ownerId: actor.userId, workspaceId: actor.workspaceId, harness, model,
+    keyId: input.apiKeyId, selection: input, subscription: binding })
   // A key selected before runtime preparation can be withdrawn during wake.
   if (input.apiKeyId && apiKey?.keyId !== input.apiKeyId) throw new ComputerError(409, 'Bot subscription unavailable')
   if (!subscription && !apiKey && !credits) throw new ComputerError(409, 'Bot subscription unavailable')

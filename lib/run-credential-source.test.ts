@@ -46,7 +46,7 @@ test('a missing explicit model cannot turn into a key’s first model', async ()
 test('a run skips rejected keys before matching the model for quota fallback', async () => {
   const model = 'claude-sonnet-fixture'
   keys = [{ ...key(3, [model]), modelsError: 'invalid' }, key(4, [model])]
-  assert.deepEqual(await quotaFallbackApiKey(query, { ...scope, model }), { keyId: id(4), model })
+  assert.deepEqual(await quotaFallbackApiKey(query, { ...scope, model }), { keyId: id(4), provider: 'anthropic', name: null, last4: '1234', model })
   keys[1] = { ...keys[1], modelsError: 'invalid' }
   assert.equal(await quotaFallbackApiKey(query, { ...scope, model }), undefined)
 })
@@ -90,7 +90,7 @@ test('a named subscription keeps a catalogue-shaped model off Mikka 额度', asy
   assert.notDeepEqual((await runCredentialSource(query, { ...scope, model: 'anthropic/claude-opus-5.5', subscription: pinned })).credits, { model: 'anthropic/claude-opus-5.5' })
 })
 test('quota fallback requires the literal frozen model', async () => {
-  assert.deepEqual(await quotaFallbackApiKey(query, { ...scope, model: 'claude-sonnet-fixture' }), { keyId: id(4), model: 'claude-sonnet-fixture' })
+  assert.deepEqual(await quotaFallbackApiKey(query, { ...scope, model: 'claude-sonnet-fixture' }), { keyId: id(4), provider: 'anthropic', name: null, last4: '1234', model: 'claude-sonnet-fixture' })
   assert.equal(await quotaFallbackApiKey(query, { ...scope, model: 'missing-fixture' }), undefined)
   assert.equal(await quotaFallbackApiKey(query, { ...scope, model: 'deepseek/deepseek-chat' }), undefined)
   assert.equal(await quotaFallbackApiKey(query, scope), undefined, 'an unknown actual model cannot authorize another model')
@@ -106,7 +106,7 @@ test('an exhausted Opus window does not send Sonnet to a paid key', async () => 
 
 test('Codex quota fallback requires Responses API support for the same model', async () => {
   keys = [{ ...key(5, ['gpt-fixture'], 'custom'), protocol: 'openai', responsesApi: false }, key(6, ['gpt-fixture'], 'openai')]
-  assert.deepEqual(await quotaFallbackApiKey(query, { ...scope, harness: 'codex', model: 'gpt-fixture' }), { keyId: id(6), model: 'gpt-fixture' })
+  assert.deepEqual(await quotaFallbackApiKey(query, { ...scope, harness: 'codex', model: 'gpt-fixture' }), { keyId: id(6), provider: 'openai', name: null, last4: '1234', model: 'gpt-fixture' })
   keys.pop()
   assert.equal(await quotaFallbackApiKey(query, { ...scope, harness: 'codex', model: 'gpt-fixture' }), undefined)
 })

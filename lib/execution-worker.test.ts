@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  apiKeyWorkerDefinition,
+  quotaWorkerDefinition,
   freezeWorkerDefinition,
   providerContinuationDefinition,
   retryWorkerDefinition,
@@ -49,7 +49,7 @@ test("a fallback uses only the newly admitted route’s Pro and Daybreak grants"
   const apiKey = { keyId: "10000000-0000-4000-8000-000000000002", model: "gpt-6.2-astra" };
   const entry = { id: "initial", model: apiKey.model, harness: "codex" as const, source: { kind: "api_key" as const, keyId: apiKey.keyId } };
   const source = freezeWorkerDefinition({ ...base, apiKey, modelDispatch: { mode: "preference", entry, pro: true, cyberAccessProgram: "daybreak_blue" } });
-  const next = apiKeyWorkerDefinition(source, base.prompt, { ...apiKey, model: "other" });
+  const next = quotaWorkerDefinition(source, base.prompt, { ...apiKey, model: "other" });
   assert.equal(next.modelDispatch?.pro, undefined);
   assert.equal(next.modelDispatch?.cyberAccessProgram, undefined);
   const away = providerContinuationDefinition(source, next, base.prompt).modelDispatch;
@@ -67,14 +67,14 @@ test("quota retries keep the model and leave old route options on the original r
     const routing = { ...shape, model, harness: base.harness, tier: "strongest", effort: "xhigh", reason: "difficulty_fit" } as const;
     const source = freezeWorkerDefinition({ ...base, model, subscription, modelDispatch: { mode: "preference", entry, routing, effort: "high", serviceTier: "fast" } });
     const before = structuredClone(source);
-    const next = apiKeyWorkerDefinition(source, "resume", key);
+    const next = quotaWorkerDefinition(source, "resume", key);
     assert.equal(next.modelDispatch?.routing, undefined);
     assert.equal(next.modelDispatch?.effort, undefined);
     assert.equal(next.modelDispatch?.serviceTier, undefined);
     assert.equal(next.modelDispatch?.entry?.source.kind, "api_key");
-    assert.equal(apiKeyWorkerDefinition(source, "replay", key).definitionDigest, next.definitionDigest);
+    assert.equal(quotaWorkerDefinition(source, "replay", key).definitionDigest, next.definitionDigest);
     const other = { ...key, model: "other-model" };
-    assert.throws(() => apiKeyWorkerDefinition(source, "resume", other), /agentWorkerApiKeyMismatch/);
+    assert.throws(() => quotaWorkerDefinition(source, "resume", other), /agentWorkerApiKeyMismatch/);
     assert.throws(() => freezeWorkerDefinition({ ...base, apiKey: other, modelDispatch: { mode: "preference", routing } }), /agentWorkerApiKeyMismatch/);
     assert.deepEqual(source, before);
   }

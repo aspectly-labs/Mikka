@@ -204,19 +204,28 @@ export function retryWorkerDefinition(snapshot: WorkerDefinitionSnapshot | null 
   return snapshot ? { ...structuredClone(snapshot),promptDigest:digest(prompt) } : null
 }
 
-/**
- * A quota continuation's definition: the same Agent and parent, frozen on the
- * person's API key instead of the subscription whose quota ran out.
- */
-export function apiKeyWorkerDefinition(snapshot: WorkerDefinitionSnapshot, prompt: string, apiKey: { keyId: string; model: string }): WorkerDefinitionSnapshot {
-  const { subscription: _subscription, apiKey: _apiKey, ...rest } = structuredClone(snapshot)
-  const key = { keyId: z.uuid().parse(apiKey.keyId), model: z.string().trim().min(1).max(128).parse(apiKey.model) }
-  const modelDispatch = apiKeyModelDispatch(rest.modelDispatch, key)
-  return {
-    ...rest, model: key.model, cliModelSelection: 'explicit', modelSource: 'api_key', apiKey: key, promptDigest: digest(prompt),
+/** Switch only the credential and its route. A new source grants neither
+ * the previous native session's Profile exception nor its paid options. */
+export function quotaWorkerDefinition(snapshot: WorkerDefinitionSnapshot, prompt: string, target: { keyId: string; model: string } | { credits: string }): WorkerDefinitionSnapshot {
+  const { subscription: _binding, apiKey: _key, credits: _credits, profileOriginRunId: _origin, modelDispatch: previous, ...standing } = structuredClone(snapshot)
+  const { harness, agentProfile } = standing
+  if (harness !== 'codex' && harness !== 'claude_code') throw new Error('agentWorkerApiKeyMismatch')
+  const model = 'credits' in target ? target.credits : z.string().trim().min(1).max(128).parse(target.model)
+  const key = 'keyId' in target ? { keyId: z.uuid().parse(target.keyId), model } : undefined
+  const entry: OrderEntry = key ? apiKeyEntry(harness, key) : { id: `credits:${harness}:${model}`, harness, model, source: { kind: 'credits' } }
+  const modelDispatch = key ? apiKeyModelDispatch(previous, key) : workerModelDispatchFromTarget({ entry }, { mode: 'picked', location: previous?.location })
+  if (agentProfile) agentProfile.targetEntry = entry
+  const definition: WorkerDefinitionSnapshot = {
+    ...standing, model, cliModelSelection: 'explicit', promptDigest: digest(prompt),
+    ...(key ? { modelSource: 'api_key', apiKey: key } : { modelSource: 'credits', credits: { model } }),
     ...(modelDispatch ? { modelDispatch } : {}),
-    definitionDigest: workerDefinitionDigest({ ...rest, model: key.model, modelDispatch, subscription: undefined, apiKey: key }),
   }
+  definition.definitionDigest = workerDefinitionDigest(definition)
+  return definition
+}
+
+function apiKeyEntry(harness: OrderEntry['harness'], key: { keyId: string; model: string }): OrderEntry {
+  return { id: `api_key:${harness}:${key.model}:${key.keyId}`, harness, model: key.model, source: { kind: 'api_key', keyId: key.keyId } }
 }
 
 /** A quota switch retains the person's choice policy, but names the key actually used. */
@@ -228,7 +237,7 @@ function apiKeyModelDispatch(dispatch: WorkerModelDispatch | undefined, key: { k
   // A new credential has not authorized the original route's effort, speed or paid modes.
   return {
     mode, ...(location ? { location } : {}), ...(followed ? { followed } : {}),
-    ...(entry ? { entry: { ...entry, id: `api_key:${entry.harness}:${key.model}:${key.keyId}`, model: key.model, source: { kind: 'api_key', keyId: key.keyId } } } : {}),
+    ...(entry ? { entry: apiKeyEntry(entry.harness, key) } : {}),
   }
 }
 

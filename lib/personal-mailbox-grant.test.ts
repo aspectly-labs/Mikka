@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { makeSnapshot, digest } from './agent-kit/definition'
 import { DEFAULT_AGENT_DEFINITION } from './agent-kit/builtin'
-import { freezeWorkerDefinition, retryWorkerDefinition, apiKeyWorkerDefinition } from './agent-kit/worker'
+import { freezeWorkerDefinition, retryWorkerDefinition, quotaWorkerDefinition } from './agent-kit/worker'
 import { personalWorkerMailboxTools, personalWorkerMailboxScopeMatches, snapshotMailboxTools } from './personal-mailbox-capability'
 import { mailboxGrantTools } from './personal-mailbox-grant'
 import { SessionMailbox } from './session-mailbox'
@@ -65,7 +65,7 @@ test('mailbox admission validates the full frozen model, credential, device and 
     const worker = freezeWorkerDefinition({ ...input, ...credential })
     assert.deepEqual(personalWorkerMailboxTools('codex', worker), ['mailbox_inbox'])
     assert.deepEqual(personalWorkerMailboxTools('codex', retryWorkerDefinition(worker, 'retry')), ['mailbox_inbox'])
-    assert.deepEqual(personalWorkerMailboxTools('codex', apiKeyWorkerDefinition(worker, 'quota fallback', { keyId: revision, model: 'deepseek-flash' })), ['mailbox_inbox'])
+    assert.deepEqual(personalWorkerMailboxTools('codex', quotaWorkerDefinition(worker, 'quota fallback', { keyId: revision, model: 'deepseek-flash' })), ['mailbox_inbox'])
     for (const patch of [{ model: 'changed' }, { pinnedDeviceId: executionId }, { readOnly: undefined }, { apiKey: { keyId: executionId, model: 'changed' } }, { instructions: 'changed' }]) {
       assert.deepEqual(personalWorkerMailboxTools('codex', { ...worker, ...patch }), [], `Tampered ${Object.keys(patch)[0]} was accepted`)
     }

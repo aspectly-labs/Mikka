@@ -20,7 +20,7 @@ import { checkStartForRecovery, assertRecoveredCheck, type FactoryCheckStartReco
 import { candidateRecheckForRecovery, candidateRecheckRound, refreshRecheckSource, admitRecheckSource } from './candidate-recheck'
 import { retainedDeliverableForRecovery, type ObserveRetainedDeliverable, type RetainedDeliverableScope } from './deliverable-recovery'
 import { snapshotMatchesScope } from './deliverable-snapshot'
-import { apiKeyWorkerDefinition } from "../agent-kit/worker";
+import { quotaContinuationMatches } from "../run-quota-continuation";
 import { runPolicySchema } from '@mikka/protocol/agent-policy';
 import { intersectRunPolicy } from '../run-assignment-policy';
 import { factoryRunBotMatches } from './run-scope'
@@ -394,19 +394,13 @@ async function applyAdoptRetryChange(
   const providerRetry = prior.stopReason === "provider_failure" && prior.status === "failed";
   const quotaRetry = prior.stopReason === "quota_exhausted" && ["failed", "paused"].includes(prior.status);
   if ((providerRetry || quotaRetry) && await candidateRecheckRound(tx, task)) fail('factoryRunMismatch');
-  let expected = prior.agentDefinition;
-  if (quotaRetry && retry.agentDefinition?.apiKey && expected) {
-    const routing = expected.modelDispatch?.routing;
-    if (routing && routing.model !== retry.agentDefinition.apiKey.model) fail("factoryRunMismatch");
-    expected = apiKeyWorkerDefinition(expected, retry.prompt, retry.agentDefinition.apiKey);
-  }
   if (
     (!providerRetry && !quotaRetry && (prior.stopReason !== "device_lost" || prior.status !== "failed")) ||
     retry.retryOf !== prior.id ||
     (providerRetry ? !(await (await import('../run-provider-fallback')).providerContinuationMatches(prior, retry)) || !(await providerRepositoryRetryMatches(tx, prior, retry))
       : retry.agentId !== prior.agentId && !(await (await import('../run-admission-store')).admittedRepositoryRetryMatches(tx, prior, retry))) ||
     retry.kind !== prior.kind || retry.baseBranch !== prior.baseBranch ||
-    (!providerRetry && retry.agentDefinition?.definitionDigest !== expected?.definitionDigest)
+    (!providerRetry && (quotaRetry ? !quotaContinuationMatches(prior, retry) : retry.agentDefinition?.definitionDigest !== prior.agentDefinition?.definitionDigest))
   )
     fail("factoryRunMismatch");
   await tx.query(
