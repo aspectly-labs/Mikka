@@ -5,7 +5,7 @@ import { serverRunFailure } from './run-failure-details'
 import { CodedError } from '@mikka/protocol/coded-error'
 import 'server-only'
 import type { PoolClient } from 'pg'
-import { and, asc, eq } from 'drizzle-orm'
+import { and, asc, eq, isNull, or, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { ActionFailureError } from '@/lib/action-error'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
@@ -17,6 +17,10 @@ import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { borrowTaskWorkspaceMembership, withTaskWorkspace } from '@/lib/task-workspace'
 import { agentRuns, issues } from '@/lib/db/schema'
+import { factoryEventId } from './factory/event-id'
+import { afterRunEnded, lockFactoryCompletionTasks } from './run-completion-effects'
+import { wakeCoordinatorAfterCommit } from './coordinator/wake-after-commit'
+import type { RunApiKey } from './run-credential-source'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runCredentialSwitchedEvent, runQuotaPausedEvent, type QuotaApiKey, type QuotaSubscription } from '@/lib/coordinator-events'
 import { assertRunProjectResources, isProjectExecutionRefusal, type ProjectExecutionRefusal } from './project-resources/run-lease'
@@ -155,88 +159,44 @@ async function queueDeviceContinuation(tx: Pick<Tx, 'insert'>, query: Query, run
   return id
 }
 
-/** A cloud run's continuation goes through the cloud queue (like a lost run's), keyed so a repeat finds the same run. */
-export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding, choice: QuotaChoice): Promise<string> {
-  if (!hint.workspaceId || cloud.workspaceId !== hint.workspaceId) throw new ActionFailureError('executionAccountUnavailable')
-  return withQuotaRunWorkspace(hint.userId, hint.id, async workspaceId => {
-    if (workspaceId !== hint.workspaceId || workspaceId !== cloud.workspaceId) throw new ActionFailureError('executionAccountUnavailable')
-    const client = await pool.connect()
-    try {
-      await client.query('BEGIN')
-      const result = await withDatabaseClient(client, async () => {
-        // Match cloud/Factory cancellation order before freezing the source.
-        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
-        const { rows: [request] } = await client.query<{ sourceEventId: string }>(`SELECT t."sourceEventId" FROM factory_tasks t
-          JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id
-          WHERE t."userId"=$1 AND a."runId"=$2 AND t."workspaceId"=$3 FOR UPDATE OF t`, [hint.userId, hint.id, workspaceId])
-        const locked = await lockPaused(db, hint.userId, hint.id, workspaceId)
-        if ('continuation' in locked) return locked.continuation
-        const run = locked.run
-        const scope = await quotaScope(client, run)
-        if (!scope?.cloud || scope.cloud.workspaceId !== workspaceId || scope.cloud.botId !== cloud.botId)
-          throw new ActionFailureError('executionAccountUnavailable')
-        // A queued cloud child commits before its paused parent is settled.
-        // Opposing resume modes must still return that one existing child.
-        const [prior] = await db.select({ id: agentRuns.id }).from(agentRuns)
-          .where(and(eq(agentRuns.retryOf, run.id), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId)))
-          .orderBy(asc(agentRuns.createdAt)).limit(1)
-        if (prior) return prior.id
-        if (!run.deviceRepoId) throw new ActionFailureError('runInvalid')
-        const selected = (await quotaTarget(client, run, scope, choice))?.target
-        if (!selected) throw new ActionFailureError('apiKeyNotFound')
-        if (!run.issueId) {
-          // A standalone retry needs its original journal. Only transfer a
-          // machine bound to the same coordinator, tenant and checkout.
-          const { canReuseStandaloneMachine } = await import('./cloud-computer/thread-machines')
-          if (!await canReuseStandaloneMachine(client, { userId: run.userId, workspaceId }, run.id, 'quota'))
-            throw new ActionFailureError('runInvalid')
-          const runId = await queueDeviceContinuation(db, client, run, selected)
-          const { bindCloudMachine } = await import('@/lib/computer/queue-run')
-          await bindCloudMachine(client, { userId: run.userId, workspaceId }, runId, cloud.botId, null)
-          return runId
-        }
-        const [issue] = await db.select({ title: issues.title, content: issues.content }).from(issues)
-          .where(and(eq(issues.id, run.issueId), eq(issues.workspaceId, workspaceId), eq(issues.ownershipState, 'bound'))).limit(1)
-        if (!issue) throw new ActionFailureError('issueNotFound')
-        const [{ queueCloudRun }, { threadRunModel }] = await Promise.all([import('@/lib/computer/queue-run'), import('@/lib/computer/run-model')])
-        const actor = { userId: run.userId, workspaceId }
-        const { rows: [target] } = await pool.query(`SELECT runtime."agentId",runtime."repoId",a."deviceId",repo."remoteUrl"
-          FROM bot_cloud_runtimes runtime JOIN agents a ON a.id=runtime."agentId" JOIN device_repos repo ON repo.id=$4 AND repo."userId"=$2
-          WHERE runtime."botId"=$1 AND runtime."ownerId"=$2 AND runtime.harness=$3`, [cloud.botId, run.userId, run.agentDefinition!.harness, run.deviceRepoId])
-        if (!target) throw new ActionFailureError('runInvalid')
-        const repoId = target.remoteUrl ? (await (await import('@/lib/device-repositories')).ensureDeviceRepository(run.userId, target.deviceId, target.remoteUrl, client)).id : target.repoId
-        const model = threadRunModel(selected)
-        if (!model) throw new ActionFailureError('runModelMissing')
-        const { runId } = await queueCloudRun(pool, actor, { botId: cloud.botId, issueId: run.issueId, agentId: target.agentId, deviceRepoId: repoId, readOnly: run.agentDefinition?.readOnly, title: issue.title, body: tiptapToText(issue.content),
-          // The quota continuation keeps the paused run's entry; a legacy run
-          // keeps the host's automatic recovery as its origin, never 'web'.
-          ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
-          allowLocalRecovery: run.agentDefinition?.allowLocalRecovery, sourceEventId: run.agentDefinition?.allowLocalRecovery ? request?.sourceEventId : undefined,
-          executionNote: quotaContinuationNote(), withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${choice ? selected.modelSource : 'original'}`,
-          ...(choice ? { frozenSourceRunId: run.id } : { threadRunId: run.id }), retry: { attempt: run.attempt },
-          // Preserve the selected model and credential; tenant admission grants neither.
-          ...model }, client)
-        const [queued] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId))).limit(1)
-        if (!queued) throw new ActionFailureError('runNotFound')
-        await db.update(agentRuns).set({ kind: run.kind, baseBranch: run.baseBranch,
-          agentDefinition: await continuationDefinition(run, queued.prompt, selected, queued), updatedAt: new Date() }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId)))
-        await runListChanged(client, runId)
-        await runChanged(client, runId)
-        return runId
-      })
-      await client.query('COMMIT')
-      return result
-    } catch (error) { await client.query('ROLLBACK'); throw error }
-    finally { client.release() }
-  })
-}
-
-/** Ends a quota-paused run once its continuation exists; false when something else ended it first. */
-async function endPausedRun(tx: Tx, runId: string, userId: string, workspaceId: string): Promise<Run | undefined> {
-  const [ended] = await tx.update(agentRuns).set({ status: 'failed', pauseReason: null, failureDetails: serverRunFailure(runId, new Date(), new CodedError('run_quota_exceeded')), finishedAt: new Date(), updatedAt: new Date() })
-    .where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId), eq(agentRuns.status, 'paused'), eq(agentRuns.pauseReason, 'quota_exhausted'))).returning()
-  if (ended) { await runListChanged(tx, runId); await runChanged(tx, runId) }
-  return ended
+async function queueCloudContinuation(client: PoolClient, run: Run, cloud: CloudBinding, selected: QuotaTarget, switched: boolean, sourceEventId?: string) {
+  const { workspaceId } = cloud
+  const actor = { userId: run.userId, workspaceId }
+  if (!run.deviceRepoId) throw new ActionFailureError('runInvalid')
+  if (!run.issueId) {
+    // A standalone retry needs its original journal. Only transfer a
+    // machine bound to the same coordinator, tenant and checkout.
+    const { canReuseStandaloneMachine } = await import('./cloud-computer/thread-machines')
+    if (!await canReuseStandaloneMachine(client, actor, run.id, 'quota'))
+      throw new ActionFailureError('runInvalid')
+    const runId = await queueDeviceContinuation(db, client, run, selected)
+    const { bindCloudMachine } = await import('@/lib/computer/queue-run')
+    await bindCloudMachine(client, actor, runId, cloud.botId, null)
+    return runId
+  }
+  const [issue] = await db.select({ title: issues.title, content: issues.content }).from(issues)
+    .where(and(eq(issues.id, run.issueId), eq(issues.workspaceId, workspaceId), eq(issues.ownershipState, 'bound'))).limit(1)
+  if (!issue) throw new ActionFailureError('issueNotFound')
+  const [{ queueCloudRun }, { threadRunModel }] = await Promise.all([import('@/lib/computer/queue-run'), import('@/lib/computer/run-model')])
+  const { rows: [target] } = await client.query(`SELECT runtime."agentId",runtime."repoId",a."deviceId",repo."remoteUrl"
+    FROM bot_cloud_runtimes runtime JOIN agents a ON a.id=runtime."agentId" JOIN device_repos repo ON repo.id=$4 AND repo."userId"=$2
+    WHERE runtime."botId"=$1 AND runtime."ownerId"=$2 AND runtime.harness=$3`, [cloud.botId, run.userId, run.agentDefinition!.harness, run.deviceRepoId])
+  if (!target) throw new ActionFailureError('runInvalid')
+  const repoId = target.remoteUrl ? (await (await import('@/lib/device-repositories')).ensureDeviceRepository(run.userId, target.deviceId, target.remoteUrl, client)).id : target.repoId
+  const model = threadRunModel(selected)
+  if (!model) throw new ActionFailureError('runModelMissing')
+  const { runId } = await queueCloudRun(pool, actor, { botId: cloud.botId, issueId: run.issueId, agentId: target.agentId, deviceRepoId: repoId, readOnly: run.agentDefinition?.readOnly, title: issue.title, body: tiptapToText(issue.content),
+    ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
+    allowLocalRecovery: run.agentDefinition?.allowLocalRecovery, sourceEventId: run.agentDefinition?.allowLocalRecovery ? sourceEventId : undefined,
+    executionNote: quotaContinuationNote(), withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${switched ? selected.modelSource : 'original'}`,
+    ...(switched ? { frozenSourceRunId: run.id } : { threadRunId: run.id }), retry: { attempt: run.attempt },
+    // Preserve the selected model and credential; tenant admission grants neither.
+    ...model }, client)
+  const [queued] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId))).limit(1)
+  if (!queued) throw new ActionFailureError('runNotFound')
+  await db.update(agentRuns).set({ kind: run.kind, baseBranch: run.baseBranch,
+    agentDefinition: await continuationDefinition(run, queued.prompt, selected, queued), updatedAt: new Date() }).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId)))
+  return runId
 }
 
 /**
@@ -259,113 +219,129 @@ export async function settleQuotaExhausted(tx: Tx, run: Run, plan: QuotaPlan, re
   return { cloud: false }
 }
 
-/** After the completion commit: a paused cloud run goes on with its key, or stays paused with its card. */
-export async function continueCloudQuotaRun(run: Run, plan: QuotaPlan, resetsAt: string | null) {
-  if (!plan.key || !plan.cloud) return
-  const key = plan.key, cloud = plan.cloud
-  try {
-    await withQuotaRunWorkspace(run.userId, run.id, async workspaceId => {
-      if (run.workspaceId !== workspaceId || cloud.workspaceId !== workspaceId) throw new ActionFailureError('executionAccountUnavailable')
-      try {
-        const retryRunId = await queueCloudQuotaContinuation(run, cloud, key)
-        await db.transaction(async tx => {
-          const ended = await endPausedRun(tx, run.id, run.userId, workspaceId)
-          if (ended) await recordCoordinatorEvent(tx, runCredentialSwitchedEvent(ended, plan.from, key, retryRunId, resetsAt))
-        })
-        await (await import('@/lib/run-completion-effects')).afterRunEnded(run.userId, run.id)
-        await (await import('@/lib/run-leases')).startThreadMachine({ userId: run.userId, workspaceId }, retryRunId)
-      } catch (error) {
-        // A genuine queue failure keeps the existing paused card. Recheck its
-        // locked source; a denied tenant or a stopped run creates no new event.
-        const client = await pool.connect()
-        try {
-          await withDatabaseClient(client, () => db.transaction(async tx => {
-            const locked = await lockPaused(tx, run.userId, run.id, workspaceId)
-            if ('continuation' in locked) return
-            const current = await quotaScope(client, locked.run)
-            if (!current?.cloud || current.cloud.workspaceId !== workspaceId || current.cloud.botId !== cloud.botId) return
-            if (isProjectExecutionRefusal(error)) {
-              await recordCoordinatorEvent(tx, buildQuotaResourcesBlockedEvent(locked.run, error.code, resetsAt))
-            } else {
-              await recordCoordinatorEvent(tx, runQuotaPausedEvent(locked.run, current.from, resetsAt, 'noApiKey'))
-            }
-          }))
-        } finally { client.release() }
-      }
-    })
-  } catch (error) {
-    if (!(error instanceof ActionFailureError) || !['workspaceAccessDenied', 'runNotFound', 'runNotActive', 'runInvalid', 'executionAccountUnavailable'].includes(error.code)) throw error
+// Factory review and verification retries become independent checks. Their
+// adoption receipt outlives both retryOf and the task's current attempt.
+async function quotaAttempt(client: PoolClient, run: Run) {
+  const { rows: [attempt] } = await client.query<{ sourceEventId: string; current: boolean; revoked: boolean; adoptedId: string | null }>(`
+    SELECT t."sourceEventId",adopted."runId" AS "adoptedId",t.status IN ('cancelled','revoked') AS revoked,
+      t.status='running' AND t."attemptId"=prior.id
+        AND COALESCE(prior.output->>'requestEpoch',t."sourceEventId"::text)=t."sourceEventId"::text AS current
+    FROM factory_attempts prior JOIN factory_tasks t ON t.id=prior."taskId"
+    LEFT JOIN factory_events e ON e."taskId"=t.id AND e."eventId"=$5 AND e.request->>'priorRunId'=prior."runId"::text
+      AND prior.stage IN ('review','verify')
+    LEFT JOIN factory_attempts adopted ON adopted."taskId"=t.id AND adopted.stage=prior.stage
+      AND adopted."candidateId" IS NOT DISTINCT FROM prior."candidateId" AND e.result->>'runId'=adopted."runId"::text
+    WHERE prior."runId"=$1 AND t."userId"=$2 AND t."workspaceId"=$3 AND t."issueId"=$4`,
+  [run.id, run.userId, run.workspaceId, run.issueId, factoryEventId('quota-check-continuation', run.id)])
+  return attempt
+}
+
+async function switchHistory(client: PoolClient, run: Run, key: RunApiKey | null) {
+  if (!key) return null
+  // The frozen child proves the switch, even after a key was disabled or removed.
+  const { rows: [display] } = await client.query<Pick<QuotaApiKey, 'provider' | 'name' | 'last4'>>(
+    'SELECT provider,name,last4 FROM model_api_keys WHERE id=$1 AND ("ownerId"=$2 OR "workspaceId"=$3)',
+    [key.keyId, run.userId, run.workspaceId])
+  return { ...key, provider: display?.provider ?? '', name: display?.name ?? null, last4: display?.last4 ?? '' }
+}
+
+type Automatic = { cloud: CloudBinding; resetsAt: string | null }
+
+async function settlePausedRun(tx: Tx, client: PoolClient, userId: string, runId: string, workspaceId: string,
+  choice: QuotaChoice | 'apiKey', automatic?: Automatic) {
+  // Match cancellation order before freezing the source, including prior Factory attempts.
+  await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`computer-policy:${workspaceId}`])
+  const factory = await lockFactoryCompletionTasks(client, userId, runId)
+  const owner = and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId))
+  const [run] = await tx.select().from(agentRuns).where(owner).for('update')
+  if (!run || run.deletedAt) throw new ActionFailureError('runNotFound')
+  const attempt = factory ? await quotaAttempt(client, run) : undefined
+  const [prior] = await tx.select({
+    id: agentRuns.id, apiKey: sql<RunApiKey | null>`${agentRuns.agentDefinition}->'apiKey'`,
+    queued: sql<boolean>`${agentRuns.status}='queued' AND ${agentRuns.stopRequestedAt} IS NULL AND ${agentRuns.deletedAt} IS NULL`,
+  }).from(agentRuns).where(and(eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId),
+    run.issueId ? eq(agentRuns.issueId, run.issueId) : isNull(agentRuns.issueId),
+    or(eq(agentRuns.retryOf, runId), attempt?.adoptedId ? and(isNull(agentRuns.retryOf), eq(agentRuns.id, attempt.adoptedId)) : undefined),
+  )).orderBy(asc(agentRuns.createdAt)).limit(1)
+  if (run.status !== 'paused' || run.pauseReason !== 'quota_exhausted') {
+    if (prior && run.stopReason === 'quota_exhausted') return { runId: prior.id }
+    throw new ActionFailureError('runNotActive')
+  }
+  if (run.stopRequestedAt || attempt?.revoked || (!prior && attempt && !attempt.current)) throw new ActionFailureError('runNotActive')
+  const scope = await quotaScope(client, run)
+  if (!scope) throw new ActionFailureError('runInvalid')
+  if (automatic && (automatic.cloud.workspaceId !== workspaceId || automatic.cloud.botId !== scope.cloud?.botId))
+    throw new ActionFailureError('executionAccountUnavailable')
+  const resetsAt = run.quotaResetsAt?.toISOString() ?? automatic?.resetsAt ?? null
+  const settle = async (writer: Tx) => {
+    let childId: string, key: QuotaApiKey | null
+    if (prior) {
+      childId = prior.id
+      key = await switchHistory(client, run, prior.apiKey)
+    } else {
+      const selected = await quotaTarget(client, run, scope, choice)
+      if (!selected) throw new ActionFailureError('apiKeyNotFound')
+      key = selected.key
+      childId = scope.cloud
+        ? await queueCloudContinuation(client, run, scope.cloud, selected.target, choice !== null, attempt?.sourceEventId)
+        : await queueDeviceContinuation(writer, client, run, selected.target)
+    }
+    const now = new Date()
+    const ended = await writer.update(agentRuns).set({ status: 'failed', pauseReason: null, finishedAt: now, updatedAt: now,
+      failureDetails: serverRunFailure(runId, now, new CodedError('run_quota_exceeded')) })
+      .where(and(owner, eq(agentRuns.status, 'paused'), eq(agentRuns.pauseReason, 'quota_exhausted')))
+    if (!ended.rowCount) throw new ActionFailureError('runNotActive')
+    await runListChanged(writer, runId)
+    await runChanged(writer, runId)
+    if (key) await recordCoordinatorEvent(writer, runCredentialSwitchedEvent(run, scope.from, key, childId, resetsAt))
+    else if (!automatic) wakeCoordinatorAfterCommit(writer, userId)
+    return { runId: childId, queued: prior?.queued ?? true, cloud: scope.cloud, deviceId: run.deviceId }
+  }
+  if (!automatic || prior) return settle(tx)
+  // A failed automatic admission rolls back to the still-locked paused
+  // source. Only a matching live binding may publish the pause card.
+  try { return await tx.transaction(settle) }
+  catch (error) {
+    if (error instanceof ActionFailureError && error.code === 'workspaceAccessDenied') throw error
+    const current = await quotaScope(client, run)
+    if (current?.cloud?.botId !== automatic.cloud.botId) return
+    await recordCoordinatorEvent(tx, isProjectExecutionRefusal(error)
+      ? buildQuotaResourcesBlockedEvent(run, error.code, resetsAt)
+      : runQuotaPausedEvent(run, current.from, resetsAt, 'noApiKey'))
   }
 }
 
-/** The run, locked, when it is the owner's and paused on its quota; else its existing continuation, or an error. */
-async function lockPaused(tx: Pick<Tx, 'select' | 'execute'>, userId: string, runId: string, workspaceId: string): Promise<{ run: Run } | { continuation: string }> {
-  const [run] = await tx.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId))).for('update')
-  if (!run) throw new ActionFailureError('runNotFound')
-  if (run.status === 'paused' && run.pauseReason === 'quota_exhausted') return { run }
-  // Already resumed or retried: the same answer again.
-  const [next] = await tx.select({ id: agentRuns.id }).from(agentRuns).where(and(eq(agentRuns.retryOf, runId), eq(agentRuns.userId, userId), eq(agentRuns.workspaceId, workspaceId))).orderBy(asc(agentRuns.createdAt)).limit(1)
-  if (next && run.stopReason === 'quota_exhausted') return { continuation: next.id }
-  if (run.stopReason === 'quota_exhausted') {
-    const { sql } = await import('drizzle-orm')
-    const eventId = (await import('@/lib/factory/event-id')).factoryEventId('quota-check-continuation',run.id)
-    const receipt = await tx.execute(sql`SELECT child.id FROM factory_events e JOIN factory_tasks t ON t.id=e."taskId" JOIN agent_runs child ON child.id::text=e.result->>'runId' AND child."userId"=t."userId" AND child."workspaceId"=t."workspaceId" WHERE t."userId"=${userId} AND t."workspaceId"=${workspaceId}::uuid AND e."eventId"=${eventId}::uuid`)
-    if (receipt.rows[0]?.id) return { continuation: String(receipt.rows[0].id) }
-  }
-  throw new ActionFailureError('runNotActive')
-}
-
-// A missing offer refuses a new credits switch, never an already committed child.
-async function continuePausedRun(userId: string, runId: string, mode: 'apiKey' | 'original' | { credits: string }): Promise<{ runId: string }> {
-  const credits = typeof mode === 'object' ? { credits: await creditsModel(mode.credits) } : null
+function continuePausedRun(userId: string, runId: string, choice: QuotaChoice | 'apiKey'): Promise<{ runId: string }>
+function continuePausedRun(userId: string, runId: string, choice: QuotaApiKey, automatic: Automatic): Promise<{ runId: string } | undefined>
+async function continuePausedRun(userId: string, runId: string, choice: QuotaChoice | 'apiKey', automatic?: Automatic) {
   return withQuotaRunWorkspace(userId, runId, async workspaceId => {
     const client = await pool.connect()
-    let pending
+    let result
     try {
-      pending = await withDatabaseClient(client, () => db.transaction(async tx => {
-        const locked = await lockPaused(tx, userId, runId, workspaceId)
-        if ('continuation' in locked) return locked
-        const { run } = locked
-        const scope = await quotaScope(client, run)
-        if (!scope) throw new ActionFailureError('runInvalid')
-        const selected = await quotaTarget(client, run, scope, mode === 'apiKey' ? mode : scope.cloud ? null : credits)
-        if (!selected) throw new ActionFailureError('apiKeyNotFound')
-        const { key, target } = selected
-        if (scope.cloud) return { run, cloud: scope.cloud, from: scope.from, key }
-        if (!await endPausedRun(tx, run.id, userId, workspaceId)) throw new ActionFailureError('runNotActive')
-        const continuation = await queueDeviceContinuation(tx, client, run, target)
-        if (key) await recordCoordinatorEvent(tx, runCredentialSwitchedEvent(run, scope.from, key, continuation, run.quotaResetsAt?.toISOString() ?? null))
-        return { continuation, wake: run.deviceId }
-      }))
-    } finally { client.release() }
-    if (pending.continuation !== undefined) {
-      if ('wake' in pending && pending.wake) notifyDeviceWork(pending.wake)
-      return afterContinue(userId, { runId: pending.continuation })
-    }
-    const { run, cloud, from, key } = pending
-    let retryRunId: string
-    try { retryRunId = await queueCloudQuotaContinuation(run, cloud, key ?? credits) }
-    catch (cause) {
-      if (cause instanceof ActionFailureError) throw cause
+      result = await withDatabaseClient(client, () => db.transaction(tx =>
+        settlePausedRun(tx, client, userId, runId, workspaceId, choice, automatic)))
+    } catch (cause) {
+      if (automatic || cause instanceof ActionFailureError) throw cause
       throw new ActionFailureError('runInvalid', undefined, undefined, { cause })
+    } finally { client.release() }
+    if (!result) return
+    if ('queued' in result) {
+      await afterRunEnded(userId, runId)
+      if (result.queued && result.cloud) await (await import('@/lib/run-leases')).startThreadMachine({ userId, workspaceId }, result.runId)
+      else if (result.queued && result.deviceId) notifyDeviceWork(result.deviceId)
     }
-    await db.transaction(async tx => {
-      const ended = await endPausedRun(tx, run.id, userId, workspaceId)
-      if (ended && key)
-        await recordCoordinatorEvent(tx, runCredentialSwitchedEvent(ended, from, key, retryRunId, ended.quotaResetsAt?.toISOString() ?? null))
-    })
-    return afterContinue(userId, { runId: retryRunId }, workspaceId)
+    return { runId: result.runId }
   })
 }
 
-async function afterContinue(userId: string, result: { runId: string }, cloudWorkspaceId?: string) {
-  const [next] = await db.select({ retryOf: agentRuns.retryOf }).from(agentRuns).where(and(eq(agentRuns.id, result.runId),eq(agentRuns.userId,userId))).limit(1)
-  if (next?.retryOf) await (await import('@/lib/run-completion-effects')).afterRunEnded(userId, next.retryOf)
-  if (cloudWorkspaceId) await (await import('@/lib/run-leases')).startThreadMachine({ userId, workspaceId: cloudWorkspaceId }, result.runId)
-  const { wakeCoordinator } = await import('@/lib/coordinator/wake')
-  // boundary-fallback: coordinator wake is non-blocking after quota continuation has committed
-  await wakeCoordinator(userId).catch(() => undefined)
-  return result
+/** After completion, reauthorize the exact selected key against the locked source. */
+export async function continueCloudQuotaRun(run: Run, plan: QuotaPlan, resetsAt: string | null) {
+  if (!plan.key || !plan.cloud || plan.cloud.workspaceId !== run.workspaceId) return
+  try {
+    await continuePausedRun(run.userId, run.id, plan.key, { cloud: plan.cloud, resetsAt })
+  } catch (error) {
+    if (!(error instanceof ActionFailureError) || !['workspaceAccessDenied', 'runNotFound', 'runNotActive', 'runInvalid', 'executionAccountUnavailable'].includes(error.code)) throw error
+  }
 }
 
 /** For the quota card: resume a quota-paused run on the person's key, after they added one. */
@@ -375,12 +351,12 @@ export function resumeQuotaPausedRunOnApiKey(userId: string, runId: string) {
 
 /** For the quota card: retry a quota-paused run with its original credential (after the reset). */
 export function retryQuotaPausedRun(userId: string, runId: string) {
-  return continuePausedRun(userId, runId, 'original')
+  return continuePausedRun(userId, runId, null)
 }
 
 /** For the quota card: move a quota-paused run onto a Mikka 额度 model. */
-export function resumeQuotaPausedRunOnCredits(userId: string, runId: string, model: string) {
-  return continuePausedRun(userId, runId, { credits: model })
+export async function resumeQuotaPausedRunOnCredits(userId: string, runId: string, model: string) {
+  return continuePausedRun(userId, runId, { credits: await creditsModel(model) })
 }
 
 /** #2938 (5): every quota-paused run the owner has — the bulk switch's candidates. */
