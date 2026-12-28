@@ -348,3 +348,193 @@ dbTest('a chat tail never reads back the private tool data or bodies of its prov
     assert.ok(!('after' in resumed), 'a valid prefix cannot skip more than a window of appended messages')
   })
 })
+
+dbTest('chatView, chatUpdate tail, and chatVersionState agree on factoryFlow across the full Bot Home Chat lifecycle', { timeout: 30_000 }, async t => {
+  const [{ createRequestDatabaseScope, db, pool }, schema, store, { userMessageEvent }, { and, eq, sql }, { captureRunFailure }] = await Promise.all([
+    import('../db'), import('../db/schema'), import('./store'), import('../coordinator-events'), import('drizzle-orm'), import('@mikka/protocol/run-failure'),
+  ])
+  const scope = createRequestDatabaseScope(databaseUrl!)
+  const owner = `test-chat-factory-flow-${randomUUID()}`, botId = randomUUID()
+  const mine = and(eq(schema.coordinatorMessages.userId, owner), eq(schema.coordinatorMessages.botId, botId))
+  const mySession = and(eq(schema.coordinatorSessions.userId, owner), eq(schema.coordinatorSessions.botId, botId))
+  const myEvents = and(eq(schema.coordinatorEvents.userId, owner), eq(schema.coordinatorEvents.botId, botId))
+  t.after(async () => {
+    await scope.run(async () => {
+      await db.delete(schema.coordinatorEvents).where(eq(schema.coordinatorEvents.userId, owner))
+      await db.delete(schema.coordinatorMessages).where(eq(schema.coordinatorMessages.userId, owner))
+      await db.delete(schema.coordinatorSessions).where(eq(schema.coordinatorSessions.userId, owner))
+      await db.delete(schema.bots).where(eq(schema.bots.ownerId, owner))
+      await db.execute(sql`delete from "user" where id = ${owner}`)
+    })
+    await scope.close()
+  })
+
+  async function assertAllAgree(
+    expected: unknown,
+    label: string,
+    options: { enabled?: boolean; continuation?: Awaited<ReturnType<typeof store.chatView>>['continuation'] } = {},
+  ) {
+    const enabledOpt = options.enabled === undefined ? {} : { enabled: options.enabled }
+    const full = await store.chatView(owner, 200, botId, enabledOpt)
+    const compact = await store.chatVersionState(owner, 200, botId, enabledOpt)
+    const compactRepeat = await store.chatVersion(owner, 200, botId, enabledOpt)
+    assert.deepEqual(full.factoryFlow, expected, `${label}: chatView`)
+    assert.deepEqual(compact.factoryFlow, expected, `${label}: chatVersionState`)
+    assert.deepEqual(compactRepeat.factoryFlow, expected, `${label}: deterministic repeat chatVersion`)
+    if (expected === undefined) {
+      assert.equal('factoryFlow' in full, false, `${label}: chatView omits undefined key`)
+      assert.equal('factoryFlow' in compact, false, `${label}: chatVersionState omits undefined key`)
+    }
+    if (options.continuation) {
+      const tail = await store.chatUpdate(owner, botId, options.continuation, enabledOpt)
+      assert.ok('after' in tail, `${label}: expected bounded tail read`)
+      assert.deepEqual(tail.factoryFlow, expected, `${label}: chatUpdate tail`)
+    }
+    return full
+  }
+
+  await scope.run(async () => {
+    await db.execute(sql`insert into "user" (id, name, email, "emailVerified", "createdAt", "updatedAt") values (${owner}, 'Factory flow fixture', ${`${owner}@example.invalid`}, false, now(), now())`)
+    await db.insert(schema.bots).values({ id: botId, ownerId: owner, workspaceId: await seedFixtureWorkspace(pool, owner), name: 'Factory flow bot' })
+
+    // 1. Empty chat omits factoryFlow.
+    await assertAllAgree(undefined, 'empty chat')
+
+    // 2. Pending user message: working when enabled, omitted when disabled.
+    const eventId = randomUUID()
+    const eventAt = new Date('2026-12-28T11:00:00.000Z')
+    await db.insert(schema.coordinatorEvents).values({ id: eventId, ...userMessageEvent(owner, 'Summarize PR #58', { botId }), createdAt: eventAt })
+    await assertAllAgree({ stage: 'triage', stages: ['triage'], workStatus: 'working' }, 'pending input enabled')
+    await assertAllAgree(undefined, 'pending input disabled', { enabled: false })
+
+    // 3. Failed wake without session error uses persisted event timestamp.
+    await db.update(schema.coordinatorEvents).set({ wakeAttempts: 8, wakeLastError: 'wake_exhausted', wakeLeaseUntil: null }).where(myEvents)
+    await assertAllAgree({
+      stage: 'triage',
+      stages: ['triage'],
+      needsYou: { kind: 'failed', since: eventAt.toISOString() },
+      workStatus: 'blocked',
+    }, 'wake exhausted')
+
+    // 4. Claimed active lease supersedes wake failure -> working.
+    await db.update(schema.coordinatorEvents).set({ deliveredAt: new Date('2026-12-28T11:01:00.000Z') }).where(myEvents)
+    const msg1At = new Date('2026-12-28T11:01:00.000Z')
+    await db.insert(schema.coordinatorMessages).values({ id: randomUUID(), userId: owner, botId, position: 1, createdAt: msg1At, message: { role: 'user', content: 'Summarize PR #58' } })
+    await db.insert(schema.coordinatorSessions).values({ userId: owner, botId, leaseHolder: 'wrun_flow_1', leaseUntil: new Date(Date.now() + 600_000) })
+    await assertAllAgree({ stage: 'triage', stages: ['triage'], workStatus: 'working' }, 'active lease')
+
+    // 5. Silent lease expiry on trailing user message -> honest failed when enabled, omitted when disabled.
+    await db.update(schema.coordinatorSessions).set({ leaseHolder: null, leaseUntil: null }).where(mySession)
+    await assertAllAgree({
+      stage: 'triage',
+      stages: ['triage'],
+      needsYou: { kind: 'failed', since: msg1At.toISOString() },
+      workStatus: 'blocked',
+    }, 'unanswered trailing user message enabled')
+    await assertAllAgree(undefined, 'unanswered trailing user message disabled', { enabled: false })
+
+    // 6. Clean answered reply with trailing tool result AND trailing event row (tail read omits assistant row from tail.items!).
+    const replyAt = new Date('2026-12-28T11:02:00.000Z')
+    const eventRowAt = new Date('2026-12-28T11:03:00.000Z')
+    await db.insert(schema.coordinatorMessages).values([
+      {
+        id: randomUUID(), userId: owner, botId, position: 2, createdAt: replyAt,
+        message: { role: 'assistant', mikkaStreamId: 'wrun_flow_1:0', content: [{ type: 'text', text: 'PR #58 adds Warp Factory projection.' }, { type: 'tool-call', toolCallId: 'c-1', toolName: 'read_file', input: {} }] },
+      },
+      {
+        id: randomUUID(), userId: owner, botId, position: 3, createdAt: new Date('2026-12-28T11:02:01.000Z'),
+        message: { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c-1', toolName: 'read_file', output: { type: 'text', value: 'ok' } }] },
+      },
+    ])
+    const answered = await assertAllAgree({
+      stage: 'completed',
+      stages: ['triage', 'completed'],
+      completion: 'answered',
+      workStatus: 'done',
+    }, 'answered reply with trailing tool row')
+    await db.insert(schema.coordinatorMessages).values({
+      id: randomUUID(), userId: owner, botId, position: 4, createdAt: eventRowAt,
+      message: { role: 'user', content: '[Event] Run finished', mikkaDisplay: { version: 1, kind: 'event', line: { kind: 'runFinished', runId: null, issueId: null, status: 'succeeded', title: 'CI' } } },
+    })
+    const withTrailingEvent = await assertAllAgree({
+      stage: 'completed',
+      stages: ['triage', 'completed'],
+      completion: 'answered',
+      workStatus: 'done',
+    }, 'answered reply followed by event row', { continuation: answered.continuation })
+    // Even a tail read whose continuation starts at the event row (excluding pos 2 assistant) still preserves answered!
+    await assertAllAgree({
+      stage: 'completed',
+      stages: ['triage', 'completed'],
+      completion: 'answered',
+      workStatus: 'done',
+    }, 'tail read containing only trailing event row', { continuation: withTrailingEvent.continuation })
+
+    // Historical pagination (through) omits live factoryFlow.
+    const older = await store.chatView(owner, 200, botId, { through: 2 })
+    assert.equal('factoryFlow' in older, false, 'historical pages omit live factoryFlow')
+
+    // 7. Stopped/cancelled turn (including trailing tool row).
+    const stoppedAt = new Date('2026-12-28T11:04:00.000Z')
+    await db.insert(schema.coordinatorMessages).values([
+      { id: randomUUID(), userId: owner, botId, position: 5, createdAt: new Date('2026-12-28T11:03:30.000Z'), message: { role: 'user', content: 'Cancel this one' } },
+      { id: randomUUID(), userId: owner, botId, position: 6, createdAt: stoppedAt, message: { role: 'assistant', mikkaStopped: true, mikkaStreamId: 'eve:s1:t2', content: [{ type: 'text', text: 'Partial' }, { type: 'tool-call', toolCallId: 'c-2', toolName: 'read_file', input: {} }] } },
+      { id: randomUUID(), userId: owner, botId, position: 7, createdAt: new Date('2026-12-28T11:04:01.000Z'), message: { role: 'tool', content: [{ type: 'tool-result', toolCallId: 'c-2', toolName: 'read_file', output: { type: 'json', value: { error: 'cancelled' } } }] } },
+    ])
+    const cancelled = await assertAllAgree({
+      stage: 'cancelled',
+      stages: ['triage', 'cancelled'],
+      workStatus: 'done',
+    }, 'stopped turn with trailing tool row', { continuation: withTrailingEvent.continuation })
+
+    // 8. Blocked failure via hosted refusal and via structured quota failureDetails (compact uses failureCategory).
+    const errAt = new Date('2026-12-28T11:05:00.000Z')
+    const quotaFailure = captureRunFailure({ statusCode: 429, error: { code: 'insufficient_quota', message: 'Quota used.' } }, { runId: 'wrun_quota' })
+    await db.update(schema.coordinatorSessions).set({ lastError: 'points_exhausted', lastErrorAt: errAt, lastFailure: null }).where(mySession)
+    await assertAllAgree({
+      stage: 'triage',
+      stages: ['triage'],
+      needsYou: { kind: 'blocked', since: errAt.toISOString() },
+      workStatus: 'blocked',
+    }, 'hosted points_exhausted blocked', { continuation: cancelled.continuation })
+
+    await db.update(schema.coordinatorSessions).set({ lastError: 'turn_failed', lastErrorAt: errAt, lastFailure: quotaFailure }).where(mySession)
+    await assertAllAgree({
+      stage: 'triage',
+      stages: ['triage'],
+      needsYou: { kind: 'blocked', since: errAt.toISOString() },
+      workStatus: 'blocked',
+    }, 'structured quota failureDetails blocked in both full and compact', { continuation: cancelled.continuation })
+
+    await db.update(schema.coordinatorSessions).set({ lastError: 'model_tool_unavailable', lastErrorAt: errAt, lastFailure: null }).where(mySession)
+    await assertAllAgree({
+      stage: 'triage',
+      stages: ['triage'],
+      needsYou: { kind: 'failed', since: errAt.toISOString() },
+      workStatus: 'blocked',
+    }, 'non-blocked turn error failed', { continuation: cancelled.continuation })
+
+    // 9. Quiet native outcome (empty assistant after mikkaEveAccepted user row) -> undefined (never crashed, never fake answered).
+    await db.update(schema.coordinatorSessions).set({ lastError: null, lastErrorAt: null, lastFailure: null }).where(mySession)
+    await db.insert(schema.coordinatorMessages).values([
+      { id: randomUUID(), userId: owner, botId, position: 8, createdAt: new Date('2026-12-28T11:06:00.000Z'), message: { role: 'user', content: 'Quiet ping', mikkaEveAccepted: true } },
+      { id: randomUUID(), userId: owner, botId, position: 9, createdAt: new Date('2026-12-28T11:06:05.000Z'), message: { role: 'assistant', content: [], mikkaStreamId: 'eve:s1:t3' } },
+    ])
+    await assertAllAgree(undefined, 'quiet native outcome')
+
+    // 10. Welcome failure -> blocked/failed, never answered.
+    await db.delete(schema.coordinatorMessages).where(mine)
+    const welcomeErrAt = new Date('2026-12-28T11:07:00.000Z')
+    await db.insert(schema.coordinatorMessages).values({
+      id: randomUUID(), userId: owner, botId, position: 1, createdAt: welcomeErrAt,
+      message: { role: 'user', content: '[Welcome] First greeting', mikkaFailure: 'executionModelUnknown' },
+    })
+    await assertAllAgree({
+      stage: 'triage',
+      stages: ['triage'],
+      needsYou: { kind: 'blocked', since: welcomeErrAt.toISOString() },
+      workStatus: 'blocked',
+    }, 'welcome failure')
+  })
+})
+

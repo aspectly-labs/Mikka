@@ -91,8 +91,8 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
 
     try {
       const botId = await openChatBotId(user, null)
-      const current = await chatStore.chatVersion(user.id, 200, botId)
       const enabled = await coordinatorEnabled(user.id, botId)
+      const current = await chatStore.chatVersion(user.id, 200, botId, { enabled })
       const state = { ...current, working: enabled && current.working, enabled, botId }
       const etag = `"${createHash('sha256').update(JSON.stringify([user.id, botId, state])).digest('hex')}"`
       const headers = { 'Cache-Control': 'private, no-store', ETag: etag, Vary: 'Cookie, Authorization' }
@@ -103,9 +103,10 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
         return RouteResponse.json({ unchanged: true, ...state }, { headers })
       }
       const chat = query.cursor
-        ? await chatStore.chatUpdate(user.id, botId, query.cursor)
-        : await chatView(user.id, 200, botId)
-      return RouteResponse.json({ ...chat, ...state }, { headers })
+        ? await chatStore.chatUpdate(user.id, botId, query.cursor, { enabled })
+        : await chatView(user.id, 200, botId, { enabled })
+      const { factoryFlow: _chatFlow, ...chatBody } = chat
+      return RouteResponse.json({ ...chatBody, ...state }, { headers })
     } catch (error) {
       if (error instanceof WorkspaceError) throw error
       if (error && typeof error === 'object' && (error as { code?: unknown }).code === 'workspaceAccessDenied') {

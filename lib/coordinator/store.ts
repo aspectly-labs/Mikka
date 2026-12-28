@@ -34,8 +34,9 @@ import { ActionFailureError } from '@/lib/action-error'
 import type { TaskReviewSummary } from '../coding-workspace/task-review/projection'
 import { taskReviewSourceHint } from '../coding-workspace/task-review/summary-selection'
 import { nativePendingForChat } from '../eve/pending'
+import type { BotChatLatestTurn, ThreadFactoryFlow } from '@/lib/factory/thread-turn'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
-import { chatPrefix, chatVersion } from './chat-version-store'
+import { botChatFactoryFlow, chatPrefix, chatVersion, latestBotTurnSubquery, parseLatestBotTurn, type LatestBotTurnRow } from './chat-version-store'
 
 export { editMemory, sendRetryOf } from './triage-store'
 export { chatVersion, chatVersionState } from './chat-version-store'
@@ -59,6 +60,8 @@ export interface ChatView {
   cause?: string
   /** Safe persisted diagnostics; available without a second read. */
   failureDetails?: RunFailure
+  /** Warp Factory flow projection for the chat's latest turn. */
+  factoryFlow?: ThreadFactoryFlow
   /** The issues and runs the replies cite, by id, that this person can see. */
   sources: Record<string, CitationSource>
   /** The artifacts shown as cards, by id. */
@@ -162,9 +165,31 @@ export async function citationSources(reader: IssueReader, texts: readonly strin
   return sources
 }
 
+function latestTurnFromItems(items: readonly ChatItem[]): BotChatLatestTurn | null {
+  const item = items.findLast(entry => entry.from !== 'event')
+  if (!item) return null
+  if (item.from === 'coordinator') {
+    if (item.welcome) return item.failure ? { kind: 'welcome_failed', createdAt: item.createdAt, failure: item.failure } : null
+    return { kind: 'reply', createdAt: item.createdAt, ...(item.stopped ? { stopped: true } : {}) }
+  }
+  return {
+    kind: 'person',
+    createdAt: item.createdAt,
+    ...(item.pending ? { pending: true } : {}),
+    ...(item.native ? { native: true } : {}),
+    ...(item.failure ? { failure: item.failure } : {}),
+  }
+}
+
 /** The latest of the conversation for the chat, oldest first. */
-export async function chatView(userId: string, limit = 200, botId: string, window: { after?: number; through?: number } = {}): Promise<ChatView> {
+export async function chatView(
+  userId: string,
+  limit = 200,
+  botId: string,
+  window: { after?: number; through?: number; enabled?: boolean } = {},
+): Promise<ChatView> {
   const reader = await chatReader(userId, botId)
+  const enabled = window.enabled ?? true
   const sessionRead = db.select({ leaseHolder: coordinatorSessions.leaseHolder, leaseUntil: coordinatorSessions.leaseUntil, lastError: coordinatorSessions.lastError, lastErrorAt: coordinatorSessions.lastErrorAt, lastFailure: coordinatorSessions.lastFailure,
     // Read alongside the session so the context figure measures the same fold boundary the prompt uses.
     summary: coordinatorSessions.summary, summaryThrough: coordinatorSessions.summaryThrough })
@@ -188,6 +213,7 @@ export async function chatView(userId: string, limit = 200, botId: string, windo
   const [snapshot] = await db.select({ nativePending: nativePendingForChat(userId, botId), leaseHolder: sessionRead.leaseHolder, leaseUntil: sessionRead.leaseUntil, lastError: sessionRead.lastError, lastErrorAt: sessionRead.lastErrorAt, lastFailure: sessionRead.lastFailure,
     summary: sessionRead.summary, summaryThrough: sessionRead.summaryThrough, rows: storedRead.rows,
     waiting: sql<WaitingRow[]>`coalesce((select jsonb_agg(to_jsonb(${sql.identifier('chat_waiting')}) order by ${waitingRead.createdAt}) from ${waitingRead}), '[]'::jsonb)`,
+    latestTurn: window.through === undefined ? latestBotTurnSubquery(userId, botId) : sql<LatestBotTurnRow | null>`null`,
   }).from(storedRead).leftJoin(sessionRead, sql`true`)
   const rows = await projectMessageDisplays(db, userId, snapshot.rows.map(row => ({ ...row, createdAt: new Date(row.createdAt) })))
   const hasMore = rows.length > limit
@@ -212,12 +238,18 @@ export async function chatView(userId: string, limit = 200, botId: string, windo
   const sourceIds = citedIds(sourceTexts)
   const after = Math.max(0, (items.findLast(item => !item.pending)?.position ?? 1) - 1)
   const now = new Date()
+  const state = coordinatorChatState(snapshot, waiting, now, lastMessage)
+  const factoryFlow = window.through === undefined
+    ? botChatFactoryFlow({ enabled, state, session: snapshot, waiting, now, lastMessage, latestTurn: latestTurnFromItems(items) ?? parseLatestBotTurn(snapshot.latestTurn) })
+    : undefined
   const chat: ChatView = {
     items,
     cursor: last,
     persistedStreamIds: [...new Set(rows.flatMap(({ message }) => message.role === 'assistant' && typeof message.mikkaStreamId === 'string' ? [message.mikkaStreamId] : []))],
     ...(coordinatorLeaseActive(snapshot) && snapshot.leaseHolder?.startsWith('wrun_') ? { streamRunId: snapshot.leaseHolder } : {}),
-    ...coordinatorChatState(snapshot, waiting, now, lastMessage),
+    ...state,
+    working: enabled && state.working,
+    ...(factoryFlow ? { factoryFlow } : {}),
     sources: await citationSources(reader, sourceTexts, sourceThreads),
     artifacts: await artifactSummaries(reader, items.flatMap(item => [...item.artifacts, ...(item.quote ? [item.quote.artifactId] : [])])),
     continuation: { after, prefix: await chatPrefix(userId, botId, after), cursor: last },
@@ -243,17 +275,22 @@ export async function chatView(userId: string, limit = 200, botId: string, windo
 const CHAT_FIRST_PAGE = 50
 
 /** Replay the last rendered item too, so tool results and multi-step replies merge exactly as a full read. */
-export async function chatUpdate(userId: string, botId: string, continuation?: ChatView['continuation']) {
+export async function chatUpdate(
+  userId: string,
+  botId: string,
+  continuation?: ChatView['continuation'],
+  options: { enabled?: boolean } = {},
+) {
   if (continuation && continuation.after <= continuation.cursor
     && continuation.prefix === await chatPrefix(userId, botId, continuation.after)) {
-    const latest = await chatVersion(userId, 200, botId)
+    const latest = await chatVersion(userId, 200, botId, options)
     if (continuation.cursor <= latest.cursor) {
-      const tail = await chatView(userId, 200, botId, { after: continuation.after })
+      const tail = await chatView(userId, 200, botId, { after: continuation.after, enabled: options.enabled })
       // A reconnect after a long absence must not silently skip a window of messages.
       // The tail carries its own coherent state. The earlier version read may
       // predate an inbox claim and must not overwrite a now-running tail.
       if (!tail.historyBefore) return { ...tail, after: continuation.after, baseCursor: continuation.cursor }
     }
   }
-  return chatView(userId, CHAT_FIRST_PAGE, botId)
+  return chatView(userId, CHAT_FIRST_PAGE, botId, { enabled: options.enabled })
 }
