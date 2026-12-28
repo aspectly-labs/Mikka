@@ -20,7 +20,6 @@ export type TaskStateRun = BlockRun & {
   threadReplacedBy?: string | null
 }
 export type TaskStateContext = {
-  settledSkillReview?: boolean
   block?: TaskBlock | null
   schedule?: { nextAt: string | null } | null
   /** The caller supplies only the currently authorized Factory projection. */
@@ -74,8 +73,6 @@ export function taskStateOf(issue: BlockIssue, run?: TaskStateRun | null, contex
     if (run.outcome === 'needs_input') return view('waiting', 'needs_input')
     if (run.outcome === 'failed' || run.status === 'failed') return view('failed')
   }
-  // The activated work is complete, not a closed issue or a merged PR.
-  if (context.settledSkillReview) return context.block || context.schedule?.nextAt ? relation(context.schedule?.nextAt ? 'queued' : 'todo') : view('done')
   if (issue.status === TASK_REVIEW_STATUS || issue.metadata.pullRequests.some(pr => OPEN_TASK_PR_STATES.some(state => state === pr.state))) return view('waiting', 'pr_review')
   return relation(context.schedule?.nextAt ? 'queued' : 'todo')
 }

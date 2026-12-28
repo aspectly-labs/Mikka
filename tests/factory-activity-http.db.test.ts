@@ -201,25 +201,20 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
       return value.evidenceDigest as string
     }
     const active=await evaluatedFactorySkill(pool,owner,workspace.id),{issueId:approvalIssueId,command,registered,evaluation}=active
-    // Persist the data left by finishResult and settlePublication, not just Factory's
-    // PR-media receipt: the Issue has the projected public fields; the producer
-    // alone carries the GitHub head. These writes are confined to this disposable DB.
+    // The issue contains the same typed public PR fields persisted by finishResult;
+    // activation must not consume this separate, still-open human obligation.
     const {readIssueMetadata,withIssueMetadata,pullRequestSchema}=await import('../lib/issue-metadata')
     const {rows:[producer]}=await pool.query('SELECT "pullRequest" AS pr FROM run_publications WHERE "runId"=$1 AND "issueId"=$2 AND "userId"=$3',[active.executeRunId,approvalIssueId,owner])
     const pull={...producer.pr,headSha:command.input.candidate.sha}
-    const {rows:[original]}=await pool.query('SELECT content FROM issues WHERE id=$1',[approvalIssueId])
-    async function versionIssue(status:string,pulls:unknown[],actorType:'user'|'system',actorId:string,initial=false) {
-      const content=withIssueMetadata(original.content,{...readIssueMetadata(original.content),pullRequests:pulls.map(pr=>pullRequestSchema.parse(pr))})
-      await withPoolTransaction(pool,async tx=>{
-        if(!initial)await tx.query('UPDATE issues SET content=$2::jsonb,status=$3,revision=revision+1,"updatedAt"=clock_timestamp() WHERE id=$1',[approvalIssueId,JSON.stringify(content),status])
-        await tx.query(`INSERT INTO issue_versions(id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
-          SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,$2,$3 FROM issues WHERE id=$1
-          ON CONFLICT ("issueId",revision) DO NOTHING`,[approvalIssueId,actorType,actorId])
-      })
-    }
-    await versionIssue('todo',[],'user',owner,true)
-    await pool.query('UPDATE run_publications SET "pullRequest"=$2::jsonb WHERE "runId"=$1',[active.executeRunId,JSON.stringify(pull)])
-    await versionIssue('review',[pull],'system','run-result')
+    const {rows:[issue]}=await pool.query('SELECT content FROM issues WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3',[approvalIssueId,owner,workspace.id])
+    const content=withIssueMetadata(issue.content,{...readIssueMetadata(issue.content),pullRequests:[pullRequestSchema.parse(pull)]})
+    await withPoolTransaction(pool,async tx=>{
+      await tx.query('UPDATE run_publications SET "pullRequest"=$2 WHERE "runId"=$1 AND "issueId"=$3 AND "userId"=$4',[active.executeRunId,JSON.stringify(pull),approvalIssueId,owner])
+      await tx.query(`WITH saved AS (
+        UPDATE issues SET status='review',content=$4::jsonb,revision=revision+1 WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3 RETURNING *)
+        INSERT INTO issue_versions(id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
+        SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,'system','run-result' FROM saved`,[approvalIssueId,owner,workspace.id,JSON.stringify(content)])
+    })
     const taskId=await taskFromThread(active.issueId,active.executeRunId);assert.equal(taskId,active.taskId)
     const unselected=await addFactoryVisualEvidence(pool,active.executeRunId),taskPath='/api/factory/tasks/'+taskId
     const frozen=await selectedMedia(taskPath,active.media,unselected)
@@ -229,17 +224,20 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
       const response=await ownerRequest(flowPath);assert.equal(response.status,200);return response.json()
     }
     const waiting=await openTask();assert.equal(waiting.needsYou.kind,'pr_review')
-    const inboxApproval=async()=>{const res=await ownerRequest('/api/inbox?workspaceId='+workspace.id);assert.equal(res.status,200);return (await res.json()).items.find((item:{id:string})=>item.id===approvalIssueId)}
-    async function board(){
-      const res=await ownerRequest('/api/rpc',{method:'POST',headers:{'content-type':'application/json','x-mikka-rpc':'1'},
-        body:JSON.stringify({version:DESKTOP_RPC_VERSION,action:'task-domain.getTaskPresentations',
-          args:encode([{workspaceId:workspace.id,issueIds:[approvalIssueId],includeInboxReason:true,includePullRequests:true}])})})
-      const envelope=await res.json();assert.equal(res.status,200);assert.equal(envelope.ok,true,JSON.stringify(envelope.error))
-      const view=(decode(envelope.result) as {items:Record<string,{state:string;reason:string|null;primaryStatus:string;inboxReason:string|null;pullRequests:{url:string;state:string}[]}>}).items[approvalIssueId]
-      assert.ok(view);return view
+    const inboxEntry=async(issueId:string)=>{const res=await ownerRequest('/api/inbox?workspaceId='+workspace.id);assert.equal(res.status,200);return (await res.json()).items.find((item:{id:string})=>item.id===issueId)}
+    async function productRpc<T>(action:string,args:unknown[],mutating=false){
+      const response=await ownerRequest('/api/rpc',{method:'POST',headers:{'content-type':'application/json','x-mikka-rpc':'1',...(mutating?{'Idempotency-Key':randomUUID()}:{})},
+        body:JSON.stringify({version:DESKTOP_RPC_VERSION,action,args:encode(args)})})
+      const envelope=await response.json();assert.equal(response.status,200);assert.equal(envelope.ok,true,JSON.stringify(envelope.error))
+      const body=decode(envelope.result) as T & {error?:string};assert.equal(body.error,undefined,body.error);return body
     }
-    assert.equal((await inboxApproval())?.reason,'review','the outstanding approval is visible to its owner')
-    assert.equal((await board()).reason,'pr_review')
+    async function taskDetailPresentation(issueId:string){
+      type View={factoryTaskId?:string;factoryStage:string;needsAction:string|null;completion:string|null;state:string;reason:string|null;primaryStatus:string}
+      const batch=await productRpc<{items:Record<string,View>}>('task-domain.getTaskPresentations',[{workspaceId:workspace.id,issueIds:[issueId],includeFactoryIdentity:true}])
+      const view=batch.items[issueId];assert.ok(view);return view
+    }
+    assert.equal((await inboxEntry(approvalIssueId))?.reason,'review')
+    assert.equal((await taskDetailPresentation(approvalIssueId)).reason,'pr_review')
     assert.deepEqual(waiting.skillHandoff,{kind:'activate',candidate:command.input.candidate})
     // The same explicit input as the official shared renderer: this is a live activation of the task scope, never a dry run.
     const input={...command.input,candidate:waiting.skillHandoff.candidate,targetEnvironment:'production'}
@@ -257,7 +255,6 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     assert.deepEqual(life.rows,[{publicationId:result.publicationId,versionId:registered.versionId}])
     await selectedMedia(taskPath,active.media,unselected,frozen)
     const terminal=await openTask()
-    assert.equal(await inboxApproval(),undefined,'a received activation is no longer an outstanding review')
     assert.deepEqual(terminal.skillHandoff,{kind:'activated',at:ledger.publications[0].finishedAt});assert.equal(terminal.stage,'completed');assert.equal(terminal.workStatus,'done')
     assert.equal(terminal.needsYou,undefined);assert.equal(terminal.completion,undefined,'not reported as PR merge or delivered artifact')
     const current=(await pool.query('SELECT id,stage,status,route FROM factory_tasks WHERE id=$1',[taskId])).rows[0]
@@ -266,26 +263,30 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     assert.equal(card.stage,'completed');assert.equal(card.workStatus,'done');assert.equal(card.needsYou,undefined)
     const timeline=await (await ownerRequest('/api/factory/tasks/'+taskId+'/activity')).json()
     assert.equal(timeline.task.endedAt,ledger.publications[0].finishedAt)
-    const settled=await board()
-    assert.deepEqual([settled.state,settled.reason,settled.inboxReason,settled.primaryStatus],['done',null,null,'review'])
-    assert.deepEqual(settled.pullRequests.map(p=>[p.url,p.state]),[[pull.url,'open']],'no Issue or GitHub closure is fabricated')
-    const stillReview=async()=>{assert.equal((await inboxApproval())?.reason,'review');assert.equal((await board()).reason,'pr_review')}
-    // Same URL, different (or missing) provider-confirmed head is not the accepted code.
-    for(const headSha of ['e'.repeat(40),null]){
-      await pool.query('UPDATE run_publications SET "pullRequest"=$2::jsonb WHERE "runId"=$1',[active.executeRunId,JSON.stringify({...pull,headSha})])
-      await stillReview()
+    const hasOpenReview=async()=>{
+      assert.equal((await inboxEntry(approvalIssueId))?.reason,'review','the still-open PR requires human review')
+      const v=await taskDetailPresentation(approvalIssueId)
+      assert.deepEqual([v.factoryTaskId,v.factoryStage,v.completion,v.state,v.reason,v.primaryStatus],[taskId,'completed',null,'waiting','pr_review','review'])
     }
-    await pool.query('UPDATE run_publications SET "pullRequest"=$2::jsonb WHERE "runId"=$1',[active.executeRunId,JSON.stringify(pull)])
-    await versionIssue('review',[pull,{url:command.input.candidate.repository+'/pull/2',state:'draft'}],'user',owner)
-    await stillReview()
-    await versionIssue('doing',[pull],'user',owner)
-    await versionIssue('review',[pull],'user',owner)
-    await stillReview()
+    await hasOpenReview()
+    const openPull=await pool.query('SELECT url,receipt FROM task_pull_links WHERE "issueId"=$1',[approvalIssueId])
+    assert.deepEqual(openPull.rows.map(row=>[row.url,row.receipt.state]),[[pull.url,'open']])
+    // Use the same product mutator as the task drawer: two different custom/default
+    // states in the same category cannot be overwritten or dismissed by a Skill.
+    const {rows:[initial]}=await pool.query('SELECT state_id,revision FROM issues WHERE id=$1',[approvalIssueId])
+    const {id:manualState}=await productRpc<{id:string}>('issue-states.createWorkspaceIssueState',
+      [{workspaceId:workspace.id,name:'Manual candidate review',category:'review',icon:'hand',color:'yellow'}],true)
+    let revision=initial.revision
+    for(const stateId of [manualState,initial.state_id]){
+      const moved=await productRpc<{issue:{stateId:string;status:string;revision:number}}>('issues.moveIssue',[{id:approvalIssueId,revision,stateId,status:'review'}],true)
+      assert.equal(moved.issue.stateId,stateId);assert.equal(moved.issue.status,'review')
+      revision=moved.issue.revision;await hasOpenReview()
+    }
     // A later human request wins over both an activated skill and a related PR.
     const nextRun=randomUUID()
     const {seedWorkRun}=await import('./support/workspace-admin-db')
     await seedWorkRun(pool,{id:nextRun,userId:owner,issueId:approvalIssueId,workspaceId:workspace.id,agentId:active.agentId,status:'waiting_input',outcome:'needs_input'})
-    assert.equal((await inboxApproval())?.reason,'needsReply');assert.equal((await board()).reason,'needs_input')
+    assert.equal((await inboxEntry(approvalIssueId))?.reason,'needsReply');assert.equal((await taskDetailPresentation(approvalIssueId)).reason,'needs_input')
     const failed=await evaluatedFactorySkill(pool,owner,workspace.id,{outcome:'regressed',beforeAssessment:async id=>{
       const flow=await(await ownerRequest('/api/factory/tasks/'+id+'/flow')).json()
       assert.deepEqual(flow.skillHandoff,{kind:'assessment_pending'})
@@ -392,8 +393,15 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
         assert.equal((await effects()).rowCount,0)
         continue
       }
+      // This independent archived grant has no open Task PR or human review.
+      // The candidate PR is evidence in the immutable Factory receipt only.
+      assert.equal((await pool.query('SELECT url FROM task_pull_links WHERE "issueId"=$1',[old.issueId])).rowCount,0)
+      assert.equal((await inboxEntry(old.issueId))?.reason,'review')
       const done=await read('/approval',recover),accepted=await done.json();assert.equal(done.status,200,JSON.stringify(accepted));assert.equal(accepted.publicationId,publicationId)
       assert.equal(accepted.receipt.verifiedTarget.skill.evaluationId,old.evaluation.id)
+      assert.equal(await inboxEntry(old.issueId),undefined,'no remaining Factory or independent task review')
+      const detail=await taskDetailPresentation(old.issueId)
+      assert.deepEqual([detail.factoryTaskId,detail.factoryStage,detail.needsAction,detail.completion],[old.taskId,'completed',null,null])
       assert.deepEqual(await (await read('/approval',recover)).json(),accepted)
       const historical=await (await read('/approval?view=ledger')).json()
       assert.deepEqual(historical.approvals,prior.approvals);assert.equal(historical.publications.length,1)

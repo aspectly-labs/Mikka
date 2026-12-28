@@ -7,7 +7,7 @@ import { issues } from '@/lib/db/schema'
 import { readTaskAttention } from '@/lib/inbox/store'
 import { readTaskDispatches } from '@/lib/task-dispatches'
 import { teamIssues } from '@/lib/db/team-schema'
-import { factorySkillReviewSettled, factorySourceAllowed, readFactoryFlowStates } from '@/lib/factory/public-flow'
+import { factorySourceAllowed, readFactoryFlowStates } from '@/lib/factory/public-flow'
 import { factoryEvidenceFolderCounts } from '@/lib/factory/evidence-folder-index'
 import { factoryScopeAllows } from '@/lib/factory/scope'
 import { FactoryError } from '@/lib/factory/contract'
@@ -53,7 +53,7 @@ async function taskRows(reader: Reader, workspaceId: string, ids: readonly strin
   return rows.map(row => ({ ...row, metadata: readIssueMetadata(row.content) })).filter(row => !row.metadata.deletedAt)
 }
 
-type FactoryStateRow = Pick<FactoryTask, 'id' | 'issueId' | 'userId' | 'workspaceId' | 'stage' | 'status'> & { sourceAllowed: boolean; settledSkillReview: boolean }
+type FactoryStateRow = Pick<FactoryTask, 'id' | 'issueId' | 'userId' | 'workspaceId' | 'stage' | 'status'> & { sourceAllowed: boolean }
 
 /** One bounded read for a visible list. APP reads share a read-only snapshot;
  * live tenant membership stays locked through its commit in the separate WS DB.
@@ -148,16 +148,13 @@ async function readPresentationBatch(user: Reader, input: TaskPresentationsInput
         // the Factory reader, with the canonical Bot tenant checked explicitly.
         const { rows: factories } = await client.query<FactoryStateRow>(`
           SELECT DISTINCT ON (t."issueId") t.id,t."issueId",t."userId",t."workspaceId",t.stage,t.status,
-            ${factorySourceAllowed} AS "sourceAllowed", ${factorySkillReviewSettled} AS "settledSkillReview"
-          FROM factory_tasks t JOIN issues i ON i.id=t."issueId"
-          LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
-          WHERE t."issueId"=ANY($1::uuid[]) AND t."userId"=$2 AND t."workspaceId"=$3
+            ${factorySourceAllowed} AS "sourceAllowed"
+          FROM factory_tasks t WHERE t."issueId"=ANY($1::uuid[]) AND t."userId"=$2 AND t."workspaceId"=$3
           ORDER BY t."issueId",t."updatedAt" DESC,t.id DESC`, [ids, reader.id, workspaceId])
         const authorized = factories.filter(task => task.sourceAllowed && factoryScopeAllows(task, byId.get(task.issueId)))
         if (requireFactoryAccess && authorized.length !== factories.length) throw new FactoryError('factoryNotFound')
         const flows = await readFactoryFlowStates(client, authorized)
         const flowByIssue = new Map(authorized.map(task => [task.issueId, flows.get(task.id)]))
-        const settledSkillReviews = new Set(authorized.filter(task => task.settledSkillReview).map(task => task.issueId))
         const factoryByIssue = new Map(authorized.map(task => [task.issueId, task.id]))
         const counts = parsed.folderStoredIds ? await factoryEvidenceFolderCounts(client, workspaceId, reader.id,
           authorized.map(task => task.id), parsed.folderStoredIds) : undefined
@@ -166,7 +163,7 @@ async function readPresentationBatch(user: Reader, input: TaskPresentationsInput
             status: z.enum(ISSUE_STATUS_CODES).parse(task.status), metadata: task.metadata,
           }, runByIssue.get(task.id), flowByIssue.get(task.id) ?? null,
           id => !['done', 'canceled', 'duplicate'].includes(status.get(id) ?? 'todo'),
-          { schedule: task.schedule, settledSkillReview: settledSkillReviews.has(task.id), blockerIdentifier: id => identifiers.get(id) ?? null })
+          { schedule: task.schedule, blockerIdentifier: id => identifiers.get(id) ?? null })
           return [task.id, {
             ...presentation,
             workStatus: userWorkStatusFromTaskState(presentation),
