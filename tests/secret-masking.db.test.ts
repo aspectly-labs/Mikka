@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import test from 'node:test'
 import { dbUrl, seedBot, seedIssue, seedUser, seedWorkRun, seedWorkspace } from './support/workspace-admin-db'
-import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
+import { mailboxChat, mailboxWorker } from './support/mailbox'
 
 test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
   const saved = { key: process.env.WORKSPACE_SECRETS_KEY, flag: process.env.MIKKA_BYO_E2B_KEY, edition: process.env.MIKKA_EDITION }
@@ -469,39 +469,21 @@ test('#438 masking write-then-read-back', { skip: !dbUrl }, async t => {
     for (const { event } of events) assert.match(String(event.data.task), /\[secret:API_TOKEN\]/)
   })
 
-  await t.test('mailbox: a run\'s peer message is masked in run_messages and coordinator_events', async () => {
-    // The write goes to a throwaway local _e2e database built from the tracked migrations, never to the shared test DB.
-    const { maskWorkerMailboxInput } = await import('../lib/personal-mailbox-runtime')
-    const { SessionMailbox } = await import('../lib/session-mailbox')
-    const { execFileSync } = await import('node:child_process')
-    const base = new URL(dbUrl!)
-    const name = `mailbox_mask_${randomBytes(8).toString('hex')}_e2e`
-    const throwaway = new URL(base); throwaway.pathname = `/${name}`
-    await createTestDatabase(pool, name)
-    const mailboxPool = new Pool({ connectionString: throwaway.toString(), max: 3 })
-    try {
-      execFileSync(process.execPath, ['scripts/setup-e2e-db.mjs'], { env: { ...process.env, E2E_DATABASE_URL: throwaway.toString() }, stdio: 'ignore' })
-      const runId = await newRun()
-      const input = await maskWorkerMailboxInput(runId, { to: '', key: randomUUID(), text: `use ${SECRET} for the deploy` }) as { to: string; key: string; text: string }
-      // Same ids in the throwaway DB, so the run is live there too.
-      await mailboxPool.query('insert into "user" (id,name,email,"emailVerified","createdAt","updatedAt") values($1,$1,$2,false,now(),now())', [admin, `${admin}@example.invalid`])
-      await (await import('./helpers/task-workspace')).seedFixtureWorkspace(mailboxPool, admin, 'team', ws.id)
-      await mailboxPool.query(`insert into devices (id,name,"ownerId",kind,enabled) values ($1,'cloud',$2,'cloud',true)`, [device, admin])
-      await mailboxPool.query(`insert into device_tokens (id,"userId","tokenHash","boundDeviceId","boundWorkspaceId","expiresAt") values ($1,$2,$3,$4,$5,now()+interval '1 hour')`, [claimTokenId, admin, hashDeviceToken(token), device, ws.id])
-      await mailboxPool.query(`insert into agents (id,"userId",harness,name) values ($1,$2,'codex','a')`, [agent, admin])
-      await mailboxPool.query(`insert into agent_runs (id,"agentId","userId","deviceId","deviceTokenId","workspaceId",status,"leaseExpiresAt") values ($1,$2,$3,$4,$5,$6,'running',now()+interval '10 minutes')`, [runId, agent, admin, device, claimTokenId, ws.id])
-      const mailbox = new SessionMailbox(mailboxPool, ws.id)
-      const sender = await mailbox.run(admin, runId)
-      const coordinator = await mailbox.conversation(admin, 'coordinator')
-      await mailbox.send(sender, { ...input, to: coordinator.mailboxId })
-      const { rows: messages } = await mailboxPool.query(`select text from run_messages where "senderMailboxId"=$1`, [sender.mailboxId])
-      assert.equal(messages.length, 1)
-      noPlain('run_messages', JSON.stringify(messages))
-      assert.equal(messages[0].text, 'use [secret:API_TOKEN] for the deploy')
-      const { rows: events } = await mailboxPool.query(`select payload from coordinator_events where "runId"=$1`, [runId])
-      noPlain('coordinator_events', JSON.stringify(events))
-    } finally {
-      await dropTestDatabase(pool, name, mailboxPool)
-    }
+  await t.test('mailbox: a run\'s peer message is masked in run_messages and coordinator_events', async t => {
+    const { coordinatorWakeTransport } = await import('../lib/coordinator/wake-after-commit')
+    coordinatorWakeTransport.wake = async () => {}
+    t.after(() => { delete coordinatorWakeTransport.wake })
+    const sender = await mailboxWorker(t, pool, await mailboxChat(pool, admin, ws.id))
+    const to = randomUUID(), key = randomUUID()
+    await pool.query(`insert into session_mailboxes (id,"userId","workspaceId",kind,"sessionKey")
+      values ($1,$2,$3,'coordinator','coordinator')`, [to, admin, ws.id])
+    const result = await sender.call({ action: 'send', to, key, text: `use ${SECRET} for the deploy` })
+    assert.equal(result.status, 200)
+    const { rows: messages } = await pool.query(`select text from run_messages where "mailboxId"=$1 and "dedupeKey"=$2`, [to, key])
+    assert.deepEqual(messages, [{ text: 'use [secret:API_TOKEN] for the deploy' }])
+    const { rows: events } = await pool.query('select payload from coordinator_events where "runId"=$1', [sender.runId])
+    assert.equal(events.length, 1)
+    noPlain('coordinator_events', JSON.stringify(events))
+    assert.equal(JSON.parse(events[0].payload.text).untrustedData.body, messages[0].text)
   })
 })
