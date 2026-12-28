@@ -122,10 +122,6 @@ export class SubscriptionRepository {
       order by bot.name,bot.id limit 200`, [ownerId, workspaceId])
     return rows
   }
-  async defaultModelBinding(ownerId: string, consumerId: string): Promise<string | null> {
-    const { rows } = await this.pool.query('select id from byos_bindings where "ownerId"=$1 and "consumerId"=$2 and route in (\'codex_cpa\',\'claude_cpa\') order by "createdAt" desc limit 1', [ownerId, consumerId])
-    return rows[0]?.id ?? null
-  }
   async nativeBinding(ownerId: string, consumerId: string, harness: string, bindingId?: string, workspaceId?: string, options: { currentConnection?: true } = {}) {
     if (harness !== 'codex' && harness !== 'claude_code') return null
     const route = harness === 'codex' ? 'codex_cli' : 'claude_code_cli'
