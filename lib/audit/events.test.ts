@@ -16,6 +16,7 @@ test('every action maps to a known category and security is reachable', () => {
   assert.equal(auditCategory('token.rotated'), 'security')
   assert.equal(auditCategory('secret.replaced'), 'secret')
   assert.equal(auditCategory('member.role_changed'), 'member')
+  assert.equal(auditCategory('task.comment_deleted'), 'member')
   assert.deepEqual(Object.keys(AUDIT_ACTIONS).filter(action => auditCategory(action as keyof typeof AUDIT_ACTIONS) === 'permission').sort(), ['agent.policy_changed', 'bot.permissions_changed', 'integration.permission_changed', 'model.policy_changed', 'skill.registered', 'skill.reviewed', 'skill.withdrawn', 'team.access_changed'])
   assert.deepEqual(new Set(Object.values(AUDIT_ACTIONS)), new Set(AUDIT_CATEGORIES))
 })

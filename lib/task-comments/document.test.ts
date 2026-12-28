@@ -1,99 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import * as Y from 'yjs'
-import { addThread, replyToThread } from '@/lib/rich-text/comments-model'
-import { readDocumentThreads } from '@/lib/task-activity-wake'
 import { sniffTaskFileMediaType, taskFileDisplayPath, taskFileDownloadPath, taskInlineFileUploadPath } from '@/lib/task-attachments/contract'
-import { editTaskCommentInput, isDeletedMessage, setTaskCommentReactionInput } from './contract'
-import { deleteThreadMessage, editThreadMessage, findThreadMessage, referencedTaskFileIds } from './document'
+import { referencedTaskFileIds } from './document'
 
 const AT = '2026-11-25T10:00:00.000Z'
-const LATER = '2026-11-25T11:00:00.000Z'
 const FILE = '0f8c7b1e-5d2a-4c3b-9a1f-2e3d4c5b6a79'
 const OTHER_FILE = '1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d'
-
-function discussion() {
-  const doc = new Y.Doc()
-  addThread(doc, { id: 'discussion-1', author: 'Ann', authorUserId: 'ann', createdAt: AT, messages: [{ author: 'Ann', authorUserId: 'ann', body: 'First', at: AT }] }, 'test')
-  return doc
-}
-const thread = (doc: Y.Doc) => readDocumentThreads(doc).find(item => item.id === 'discussion-1')
-
-test('an edit replaces the body in place, stamps editedAt and keeps the message id and position', () => {
-  const doc = discussion()
-  replyToThread(doc, 'discussion-1', { id: 'reply-1', author: 'Bo', authorUserId: 'bo', body: 'Reply', at: AT })
-  const located = findThreadMessage(doc, 'discussion-1', 'discussion-1-1')!
-  assert.equal(located.index, 0)
-  const saved = editThreadMessage(doc, located, { body: 'First, edited' }, LATER)
-  assert.deepEqual([saved.id, saved.body, saved.editedAt], ['discussion-1-1', 'First, edited', LATER])
-  assert.deepEqual(thread(doc)!.messages.map(message => message.id), ['discussion-1-1', 'reply-1'])
-  // The same content again changes nothing (no new update, no new stamp).
-  let updates = 0
-  doc.on('update', () => { updates++ })
-  editThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'discussion-1-1')!, { body: 'First, edited' }, '2026-11-26T00:00:00.000Z')
-  assert.equal(updates, 0)
-  assert.equal(findThreadMessage(doc, 'discussion-1', 'missing'), null)
-  assert.equal(findThreadMessage(doc, 'missing', 'discussion-1-1'), null)
-  doc.destroy()
-})
-
-test('deleting a comment with replies leaves a tombstone; deleting the last live message removes the thread', () => {
-  const doc = discussion()
-  replyToThread(doc, 'discussion-1', { id: 'reply-1', author: 'Bo', authorUserId: 'bo', body: 'Reply', at: AT })
-  editThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'discussion-1-1')!, { body: 'With file', attachments: [{ id: FILE, name: 'a.png', size: 3, mediaType: 'image/png' }] }, LATER)
-  const root = deleteThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'discussion-1-1')!, 'ann', LATER)
-  assert.deepEqual(root, { result: 'tombstone', threadRemoved: false, messageIds: ['discussion-1-1'] })
-  const [tombstone, reply] = thread(doc)!.messages
-  assert.deepEqual([tombstone.body, tombstone.deletedAt, tombstone.deletedBy, tombstone.attachments, tombstone.editedAt], ['', LATER, 'ann', undefined, undefined])
-  assert.equal(reply.body, 'Reply')
-  assert.deepEqual(thread(doc)!.messages.map(message => message.id), ['discussion-1-1', 'reply-1'])
-  assert.deepEqual(thread(doc)!.messages.filter(message => !isDeletedMessage(message)).map(message => message.id), ['reply-1'])
-  assert.deepEqual(referencedTaskFileIds(null, readDocumentThreads(doc)), [])
-  // The last live message goes with its whole thread, tombstones included.
-  const last = deleteThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'reply-1')!, 'bo', LATER)
-  assert.deepEqual(last, { result: 'removed', threadRemoved: true, messageIds: ['discussion-1-1', 'reply-1'] })
-  assert.ok(thread(doc)!.messages.every(isDeletedMessage))
-  doc.destroy()
-})
-
-test('a reply written offline survives concurrent deletion of the only saved comment', () => {
-  const server = discussion()
-  const offline = new Y.Doc()
-  Y.applyUpdate(offline, Y.encodeStateAsUpdate(server))
-  const before = Y.encodeStateVector(offline)
-  replyToThread(offline, 'discussion-1', { id: 'reply', author: 'Bo', body: 'Reply', at: LATER })
-  deleteThreadMessage(server, findThreadMessage(server, 'discussion-1', 'discussion-1-1')!, 'ann', LATER)
-  assert.ok(thread(server)!.messages.every(isDeletedMessage))
-  Y.applyUpdate(server, Y.encodeStateAsUpdate(offline, before))
-  Y.applyUpdate(offline, Y.encodeStateAsUpdate(server, Y.encodeStateVector(offline)))
-  for (const peer of [server, offline]) {
-    assert.deepEqual(thread(peer)!.messages.map(message => [message.id, message.body]),
-      [['discussion-1-1', ''], ['reply', 'Reply']])
-  }
-  assert.equal(thread(server)!.resolved, false)
-  server.destroy()
-  offline.destroy()
-})
-
-test('a deleted reply keeps its index and references from live messages', () => {
-  const doc = discussion()
-  replyToThread(doc, 'discussion-1', { id: 'reply-1', author: 'Bo', authorUserId: 'bo', body: 'Question', at: AT })
-  replyToThread(doc, 'discussion-1', { id: 'reply-2', author: 'Cy', authorUserId: 'cy', body: 'Answer', at: AT, replyToMessageId: 'reply-1' })
-  replyToThread(doc, 'discussion-1', { id: 'reply-3', author: 'Bo', authorUserId: 'bo', body: 'Aside', at: AT })
-  deleteThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'reply-1')!, 'bo', LATER)
-  deleteThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'reply-3')!, 'bo', LATER)
-  assert.deepEqual(thread(doc)!.messages.map(message => message.id), ['discussion-1-1', 'reply-1', 'reply-2', 'reply-3'])
-  assert.deepEqual(thread(doc)!.messages[2].replyToMessageId, 'reply-1')
-  doc.destroy()
-})
-
-test('a persisted edit keeps the edit time and attachments', () => {
-  const doc = discussion()
-  editThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'discussion-1-1')!, { body: 'Now', attachments: [{ id: FILE, name: 'a.txt', size: 1, mediaType: null }] }, LATER)
-  const [message] = thread(doc)!.messages
-  assert.deepEqual([message.body, message.editedAt, message.attachments?.map(file => file.id)], ['Now', LATER, [FILE]])
-  doc.destroy()
-})
 
 test('inline files are referenced by taskFile nodes, task-file links and live comments only', () => {
   const content = { type: 'doc', content: [{ type: 'paragraph', content: [
@@ -108,17 +20,6 @@ test('inline files are referenced by taskFile nodes, task-file links and live co
     { id: 'm2', author: 'a', body: '', at: AT, deletedAt: AT, attachments: [{ id: '4d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f7a', name: 'c', size: 1, mediaType: null }] },
   ] }]
   assert.deepEqual(referencedTaskFileIds(null, threads), [third])
-})
-
-test('reactions take exactly one emoji; edits and reactions validate their input', () => {
-  const ref = { taskId: FILE, threadId: 'discussion-1', messageId: 'discussion-1-1' }
-  const accepts = (emoji: unknown) => setTaskCommentReactionInput.safeParse({ ...ref, emoji, reacted: true }).success
-  for (const emoji of ['👍', '❤️', '👍🏽', '👩‍💻', '🇨🇳', '1️⃣', '🎉', '🚀']) assert.equal(accepts(emoji), true, emoji)
-  for (const value of ['', 'a', '👍👍', ' 👍', '👍 ', 'ok👍', '<script>', '😀'.repeat(20), 42, null]) assert.equal(accepts(value), false, String(value))
-  assert.equal(editTaskCommentInput.parse({ ...ref, body: '  hi  ' }).body, 'hi')
-  for (const bad of [{ ...ref, body: '   ' }, { ...ref, body: 'x'.repeat(2001) }, { ...ref, body: 'ok', extra: 1 },
-    { ...ref, body: 'ok', attachments: [{ id: FILE, name: 'a', size: 1, mediaType: null }, { id: FILE, name: 'b', size: 1, mediaType: null }] },
-    { ...ref, taskId: 'nope', body: 'ok' }]) assert.equal(editTaskCommentInput.safeParse(bad).success, false, JSON.stringify(bad).slice(0, 80))
 })
 
 test('inline task files: image types come from the bytes, and their paths share the task route', () => {

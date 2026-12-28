@@ -125,11 +125,10 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   const {teamIssueCreateRequests}=await import('../lib/db/schema')
   const {createIssueForUserInTransaction}=await import('../lib/issue-create')
   const {issueForUser}=await import('../lib/issue-access')
-  const {createIssueForTeam,promoteIssueToTeam,getIssue,saveIssue}=await import('../app/actions/issues')
-  const {exchangeDocument}=await import('../app/actions/collaboration')
+  const {createIssueForTeam,promoteIssueToTeam,getIssue,pollIssue,saveIssue}=await import('../app/actions/issues')
+  const {loadIssueDocument,encodedIssueDocument,upsertThreadMessage}=await import('../lib/task-comments/issue-document')
   const {createRequestScope,runRequestScope}=await import('../apps/api/src/context')
   const {RouteRequest}=await import('../lib/server-runtime/server')
-  const Y=await import('yjs')
   async function withAfter<T>(fn:()=>Promise<T>) {
     const scope=createRequestScope(new RouteRequest('http://127.0.0.1/mikka'))
     return runRequestScope(scope,async()=>{
@@ -297,17 +296,24 @@ test('explicit team task creation across two real PostgreSQL databases', { skip:
   await scopeSubtest(t, 'a stale Team link cannot expose a personal task or publish its edits to Linear',async()=>{
     const created=await withAfter(()=>actAs(owner,()=>saveIssue({title:'Personal task',content,status:'todo',priority:'normal'})))
     assert.ok('issue' in created && created.issue);const id=created.issue.id
+    const document=loadIssueDocument(null,created.issue.content)
+    let state:string
+    try {
+      upsertThreadMessage(document,{threadId:'private',messageId:'stage',author:'Bot',body:'Private progress',at:new Date().toISOString()})
+      state=encodedIssueDocument(document)
+    } finally {document.destroy()}
+    await app.query('insert into issue_documents ("issueId","userId",state) values ($1,$2,$3)',[id,owner,state])
+    const before=await actAs(owner,()=>pollIssue(id))
+    assert.ok('issue' in before && before.issue)
     await workspace.query('insert into mikka_team_issues ("issueId","teamId","workspaceId","userId") values ($1,$2,$3,$4)',[id,teamId,workspaceId,owner])
     assert.deepEqual(await actAs(owner,()=>getIssue(id)),{error:'issueNotFound',params:undefined},'a stale Team link cannot override the persisted personal tenant')
+    assert.equal((await actAs(owner,()=>pollIssue(id,before.version))).error,'issueNotFound')
+    assert.equal((await actAs({id:racer,[tokenWorkspace]:workspaceId},()=>pollIssue(id))).error,'issueNotFound')
     assert.equal((await app.query('select "workspaceId" from issues where id=$1',[id])).rows[0].workspaceId,personalWorkspaceId)
     await workspace.query('delete from mikka_team_issues where "issueId"=$1',[id])
     const updated=await withAfter(()=>actAs(owner,()=>saveIssue({id,revision:created.issue.revision,title:'Private revised title',content,status:'todo',priority:'normal'})))
     assert.ok('issue' in updated && updated.issue);assert.equal(updated.issue.scope,'personal')
-    const ydoc=new Y.Doc()
-    try {
-      const seed=Buffer.from(Y.encodeStateAsUpdate(ydoc)).toString('base64')
-      await withAfter(()=>actAs(owner,()=>exchangeDocument({id,seed})))
-    } finally {ydoc.destroy()}
+    assert.equal((await app.query('select state from issue_documents where "issueId"=$1',[id])).rows[0].state,state)
     assert.equal((await app.query('select scope from issues where id=$1',[id])).rows[0].scope,'personal')
     for(const table of ['linear_sync_outbox','linear_issue_publications','linear_issue_links']) {
       assert.equal((await app.query(`select count(*)::int n from ${table} where "issueId"=$1`,[id])).rows[0].n,0)

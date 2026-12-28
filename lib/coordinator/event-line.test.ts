@@ -66,7 +66,7 @@ test('a task assigned to a Bot wakes it with the task and who assigned it, and r
   assert.deepEqual(eventLine('issue_assigned', assigned), { kind: 'issueAssigned', runId: null, issueId, status: 'Alex', title: '登录页在 Safari 17 上白屏' })
 })
 
-test('a comment on or a mention in an assigned task wakes the Bot with its text and reads back as its own line', () => {
+test('stored task comments and mentions retain their text and distinct chat lines', () => {
   const commented = eventPrompt({ kind: 'issue_activity', issueId, runId: null, payload: { activity: 'comment', title: 'Fix login', identifier: 'MIKKA-3', actorName: 'Alex', actorId: 'owner-1', byOwner: true, text: 'Use the new token' } })
   assert.match(commented, /^\[Event\] Alex commented on task MIKKA-3 "Fix login"\. Issue: /)
   assert.match(commented, /written by your owner, Alex/)
