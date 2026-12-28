@@ -124,24 +124,19 @@ export class SubscriptionRepository {
   }
   async nativeBinding(ownerId: string, consumerId: string, harness: string, bindingId?: string, workspaceId?: string, options: { currentConnection?: true } = {}) {
     if (harness !== 'codex' && harness !== 'claude_code') return null
-    const route = harness === 'codex' ? 'codex_cli' : 'claude_code_cli'
-    // The task's Agent belongs to the caller, and so must the subscription (decision 2026-11-17).
-    const { rows: [row] } = await this.pool.query<{ id: string; ownerId: string; workspaceId: string }>(
-      `SELECT b.id,b."ownerId",b."workspaceId" FROM byos_bindings b JOIN agents a ON a.id::text=b."consumerId" AND a."userId"=$1
-        WHERE b."consumerId"=$2 AND b.route=$3 AND ($4::uuid IS NULL OR b.id=$4) AND ($5::text IS NULL OR b."workspaceId"=$5)
-          AND ${runMayUseCredentialSql('b."ownerId"', '$1', 'b."workspaceId"')}
-        ORDER BY b."createdAt" DESC,b.id DESC LIMIT 1`, [ownerId, consumerId, route, bindingId ?? null, workspaceId ?? null])
-    if (!row || row.ownerId !== ownerId) return null
-    if (!options.currentConnection) return this.binding(row.ownerId, row.id)
-    // Re-read this exact binding, its original scope and its current connection
-    // together; never fall through to an older binding if the selected one was revoked.
-    const { rows: [current] } = await this.pool.query(`SELECT b.id,b."ownerId",b."workspaceId",b."consumerId",b."connectionId",b."connectionRevision",b.route,b."modelId"
+    const [route, provider] = harness === 'codex' ? ['codex_cli', 'codex'] : ['claude_code_cli', 'claude']
+    // Select before checking availability so a revoked choice never revives an older binding.
+    const { rows: [current] } = await this.pool.query(`WITH selected AS (
+      SELECT b.id,b."ownerId",b."workspaceId",b."consumerId",b."connectionId",b."connectionRevision",b.route,b."modelId"
       FROM byos_bindings b JOIN agents a ON a.id::text=b."consumerId" AND a."userId"=$1
-      JOIN byos_connections c ON c.id=b."connectionId" AND c."ownerId"=b."ownerId"
+      WHERE b."consumerId"=$2 AND b.route=$3 AND ($4::uuid IS NULL OR b.id=$4) AND ($5::text IS NULL OR b."workspaceId"=$5)
+        AND ${runMayUseCredentialSql('b."ownerId"', '$1', 'b."workspaceId"')}
+      ORDER BY b."createdAt" DESC,b.id DESC LIMIT 1
+    )
+    SELECT b.* FROM selected b WHERE NOT $6::boolean OR EXISTS (
+      SELECT 1 FROM byos_connections c WHERE c.id=b."connectionId" AND c."ownerId"=b."ownerId"
         AND c.state='connected' AND c.paused=false AND c.epoch=b."connectionRevision" AND c.provider=$7
-      WHERE b."consumerId"=$2 AND b.route=$3 AND b.id=$4 AND b."workspaceId"=$5 AND b."ownerId"=$6
-        AND ${runMayUseCredentialSql('b."ownerId"', '$1', 'b."workspaceId"')}`,
-    [ownerId, consumerId, route, row.id, row.workspaceId, row.ownerId, harness === 'codex' ? 'codex' : 'claude'])
+    )`, [ownerId, consumerId, route, bindingId ?? null, workspaceId ?? null, options.currentConnection ?? false, provider])
     if (!current) return null
     const { modelId, ...binding } = current
     return { ...subscriptionBindingSchema.parse({ ...binding, connectionRevision: Number(current.connectionRevision) }), modelId: String(modelId) }
