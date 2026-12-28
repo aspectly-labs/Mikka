@@ -9,6 +9,7 @@ import { observePoolCommits } from '../db/commit-effects'
 import { ownLiveRuntime } from '../../tests/support/live-runtime'
 import { dbUrl, seedBot, seedTeam, seedUser, seedWorkspace } from '../../tests/support/workspace-admin-db'
 import { SubscriptionRepository } from '../subscription-repository'
+import { authorizeSubscriptionUse, authorizeSubscriptionWorkspace } from '../subscription-runtime'
 import { SubscriptionService } from '../subscription-service'
 import { subscriptionNativeHTTP } from '../subscription-native-http'
 import { freezeHostedModelSelection, resolveFrozenHostedModel } from '../subscription-model-snapshot'
@@ -36,7 +37,9 @@ test('managed subscription routes authorize the existing service and native HTTP
   }
   await set(one.id, [rule('codex_cpa'), rule('claude_cpa')])
   await set(two.id, [])
-  const repository = new SubscriptionRepository(pool)
+  let repositoryReads = 0
+  const query = ((text: string, values?: unknown[]) => { repositoryReads++; return pool.query(text, values) }) as Pool['query']
+  const repository = new SubscriptionRepository({ query })
   const connections: string[] = []
   const bind = async (workspaceId: string, consumerId: string, route: 'codex_cpa' | 'claude_cpa' | 'codex_cli') => {
     const provider = route.startsWith('codex') ? 'codex' : 'claude'
@@ -93,7 +96,7 @@ test('managed subscription routes authorize the existing service and native HTTP
   }
   const service: SubscriptionService = new SubscriptionService(
     repository, () => worker as never, { ready: () => true, nativeIsolation: 'verified_runtime' }, undefined,
-    async (ownerId, workspaceId) => { await store.read({ ownerId, workspaceId }) },
+    authorizeSubscriptionUse,
     undefined, undefined, async (use, model, payload, signal) => {
       const admitted = await service.openLiteLLMChat(use, model, JSON.parse(payload), signal)
       return new Response(admitted.start(), { headers: { 'content-type': 'text/event-stream' } })
@@ -112,16 +115,25 @@ test('managed subscription routes authorize the existing service and native HTTP
       const botId = await seedBot(pool, one.id, ownerId)
       const scope = { ownerId, botId, workspaceId: one.id }
       const bindingId = await bind(one.id, botId, route)
-      const deps = { service: () => service, workspace: async (ownerId: string, workspaceId: string) => { await store.read({ ownerId, workspaceId }) } }
+      const deps = { service: () => service, workspace: authorizeSubscriptionWorkspace }
       const frozen = await freezeHostedModelSelection(scope, { harness: 'ai_sdk', model: null }, { type: 'subscription', bindingId }, deps)
+      repositoryReads = 0
       const model = await resolveFrozenHostedModel(scope, frozen, deps)
       const output = streamText({ model, prompt: 'isolated fixture', maxRetries: 0 })
       assert.equal(await output.text, 'permitted')
+      assert.ok(repositoryReads <= 6, `fresh quota took ${repositoryReads} repository reads from resolution through worker start`)
       const deniedBinding = await bind(two.id, botId, route)
       const before = workerCalls
       await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,false)', [one.id])
+      repositoryReads = 0
       await assert.rejects(async () => model.doStream({ prompt: [] }), { code: 'binding_required' })
+      assert.equal(repositoryReads, 1)
       await pool.query('DELETE FROM workspace_personal_policies WHERE "workspaceId"=$1', [one.id])
+      await set(one.id, [rule('codex_cpa'), rule('claude_cpa')], true)
+      await assert.rejects(async () => model.doGenerate({ prompt: [] }), { code: 'modelPolicyRevoked' })
+      await set(one.id, [rule('codex_cpa'), rule('claude_cpa')])
+      await pool.query('UPDATE bots SET "ownerId"=NULL WHERE id=$1', [botId])
+      await assert.rejects(async () => model.doGenerate({ prompt: [] }), { code: 'account_unavailable' })
       await assert.rejects(service.model({ ownerId, workspaceId: two.id, consumerId: botId, bindingId: deniedBinding, execution: 'model' }), /modelRouteDenied/)
       assert.equal(workerCalls, before)
     }

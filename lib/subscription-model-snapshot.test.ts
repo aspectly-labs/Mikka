@@ -1,12 +1,10 @@
 import assert from 'node:assert/strict'
 import { before,test,mock } from 'node:test'
-import { MockLanguageModelV4 } from 'ai/test'
+import { fixtureSubscriptionAccount } from '../tests/fixtures/subscription-chat'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
-import type { SubscriptionService } from './subscription-service'
+import { SubscriptionService } from './subscription-service'
 import type { HostedRuntimeSnapshot } from './subscription-model-snapshot'
 const defaults:Array<{scope:unknown;model:string;pro?:true;effort?:unknown}>=[]
-const admit = mock.fn(async () => {})
-mock.module(new URL('./model-admission/runtime.ts',import.meta.url).href,{namedExports:{assertSubscriptionModelTransport:admit}})
 mock.module(new URL('./abuse/resolve.ts',import.meta.url).href,{namedExports:{resolveDefaultHostedModel:async(scope:unknown,model:string,_tier?:unknown,effort?:unknown,pro?:true)=>{defaults.push({scope,model,pro,effort});return {modelId:model}}}})
 let freezeHostedModelSelection:typeof import('./subscription-model-snapshot')['freezeHostedModelSelection'],resolveFrozenHostedModel:typeof import('./subscription-model-snapshot')['resolveFrozenHostedModel']
 before(async()=>{({freezeHostedModelSelection,resolveFrozenHostedModel}=await import('./subscription-model-snapshot'))})
@@ -18,27 +16,15 @@ const saved = { harness:'ai_sdk', model:'fixture-model', modelSelection:{
   ...source, ownerId:'alice', consumerId:id(1), workspaceId:id(2), connectionId:id(4), connectionRevision:7, modelId:'fixture-model', route:'claude_cpa',
 } } as const
 function fixture() {
-  const binding = { id:id(3),ownerId:'alice',consumerId:id(1),workspaceId:id(2),connectionId:id(4),connectionRevision:7,modelId:'fixture-model',route:'claude_cpa' as const }
-  const connection = { id:id(4),ownerId:'alice',workspaceId:id(2),epoch:'7',state:'connected' }
-  let calls = 0
-  const reads = { binding: 0, connection: 0, pair: 0 }
-  const model = new MockLanguageModelV4({ doGenerate:async () => { calls++; throw new Error('synthetic model invoked') } })
-  const construct = mock.fn(async (..._args: Parameters<SubscriptionService['model']>) => model)
-  const service = { repository:{
-    binding:async (_owner:string,key:string) => { reads.binding++; assert.equal(key,id(3));return { ...binding } },
-    connection:async () => { reads.connection++; return { ...connection } },
-    bindingConnection:async (owner:string,key:string) => { reads.pair++; assert.equal(owner,'alice');assert.equal(key,id(3));return { binding:{ ...binding },connection:{ ...connection } } },
-  },model:construct } as unknown as SubscriptionService
-  const deps = { service:() => service,workspace:mock.fn(async (_owner:string,_workspace:string) => {}) }
-  return { binding,connection,deps,reads,construct,model,calls:() => calls }
+  const { binding, row: connection, repository } = fixtureSubscriptionAccount()
+  Object.assign(binding, { id:id(3), consumerId:id(1), workspaceId:id(2), connectionId:id(4), connectionRevision:7 })
+  Object.assign(connection, { id:id(4), workspaceId:id(5), epoch:'7' })
+  const workspace = mock.fn(async (_owner:string, _workspace:string, _consumer?:string) => {})
+  const admit = mock.fn(async (..._args: Parameters<SubscriptionService['admitModel']>) => {})
+  const worker = mock.fn(() => { throw new Error('unexpected worker or transport') })
+  const service = new SubscriptionService(repository, worker, { ready: () => true, nativeIsolation: 'none' }, undefined, workspace, admit, undefined, worker)
+  return { binding, connection, repository, admit, worker, deps: { service: () => service, workspace } }
 }
-test('an unverified managed subscription transport fails before model construction without default fallback',async()=>{
-  const f=fixture()
-  const frozen=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'default'},{type:'subscription',bindingId:id(3)},f.deps)
-  admit.mock.mockImplementationOnce(async () => { throw new Error('modelRouteDenied') })
-  await assert.rejects(resolveFrozenHostedModel(scope,frozen,f.deps),/modelRouteDenied/)
-  assert.equal(f.construct.mock.callCount(),0)
-})
 test('first selection freezes authoritative model, route, owner, consumer, workspace, connection and epoch', async () => {
   const f=fixture()
   const result=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'default'}, {type:'subscription',bindingId:id(3)},f.deps)
@@ -60,24 +46,25 @@ test('internal coordinator key, foreign scope and native route cannot become a h
   }
   await assert.rejects(freezeHostedModelSelection(scope,{harness:'codex',model:'default'},{type:'subscription',bindingId:id(3)},fixture().deps))
 })
-test('replay verifies the saved binding and refuses changed model, epoch, route, consumer or connection instead of reselecting', async () => {
-  for(const mutation of ['id','ownerId','workspaceId','modelId','connectionRevision','consumerId','connectionId','route'] as const) {
-    const f=fixture();const frozen=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'default'},{type:'subscription',bindingId:id(3)},f.deps)
-    Object.assign(f.binding,{[mutation]:mutation==='connectionRevision'?8:'changed'})
-    await assert.rejects(resolveFrozenHostedModel(scope,frozen,f.deps),{code:'binding_mismatch'})
-    assert.equal(f.construct.mock.callCount(),0)
-    assert.equal(f.calls(),0)
-  }
-})
-test('each cached model call rechecks saved authority after disconnect or reconnect', async () => {
-  for(const mode of ['disconnect','reconnect']) {
-    const f=fixture();const frozen=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'default'},{type:'subscription',bindingId:id(3)},f.deps)
-    const model=await resolveFrozenHostedModel(scope,frozen,f.deps)
-    assert.notEqual(typeof model,'string')
-    if(mode==='disconnect')f.connection.state='disconnected';else f.connection.epoch='8'
-    await assert.rejects(async () => (model as MockLanguageModelV4).doGenerate({prompt:[]}),{code:'binding_mismatch'})
-    await assert.rejects(async () => (model as MockLanguageModelV4).doStream({prompt:[]}),{code:'binding_mismatch'})
-    assert.equal(f.calls(),0)
+test('resolution and both cached SDK methods require the exact frozen binding and connected epoch', async () => {
+  for (const [mutation, change] of Object.entries({
+    id: { id: id(6) }, owner: { ownerId: 'other' }, workspace: { workspaceId: id(6) }, consumer: { consumerId: id(6) },
+    model: { modelId: 'another-model' }, route: { route: 'codex_cpa' }, account: { connectionId: id(6) },
+    revision: { connectionRevision: 8 }, disconnect: {}, reconnect: {},
+  })) {
+    const f = fixture()
+    const model = await resolveFrozenHostedModel(scope, saved, f.deps)
+    Object.assign(f.binding, change)
+    // A replacement can be internally valid and still differ from the frozen selection.
+    f.connection.id = f.binding.connectionId
+    f.connection.epoch = String(f.binding.connectionRevision)
+    if (mutation === 'route') { f.connection.provider = 'codex'; f.connection.quota.vendor = 'codex' }
+    if (mutation === 'disconnect') f.connection.state = 'disconnected'
+    if (mutation === 'reconnect') f.connection.epoch = '8'
+    await assert.rejects(resolveFrozenHostedModel(scope, saved, f.deps), { code:'binding_mismatch' }, mutation)
+    await assert.rejects(async () => model.doGenerate({ prompt: [] }), { code:'binding_mismatch' }, mutation)
+    await assert.rejects(async () => model.doStream({ prompt: [] }), { code:'binding_mismatch' }, mutation)
+    assert.equal(f.worker.mock.callCount(), 0)
   }
 })
 test('malformed or pre-cancelled selections never reach a backend or a paid default', async () => {
@@ -94,43 +81,43 @@ test('malformed or pre-cancelled selections never reach a backend or a paid defa
   }
   assert.equal(backend.mock.callCount(),0)
   assert.equal(defaults.length,before)
-  assert.equal(f.calls(),0)
 })
-test('backend, binding and workspace refusals stop replay before construction or fallback', async () => {
-  const before=defaults.length
-  const unavailable=fixture()
-  unavailable.deps.service=() => { throw new SubscriptionRefusal('backend_unavailable') }
-  await assert.rejects(resolveFrozenHostedModel(scope,saved,unavailable.deps),{code:'backend_unavailable'})
-  const missing=fixture()
-  missing.deps.service().repository.bindingConnection=async () => { throw new SubscriptionRefusal('binding_required') }
-  await assert.rejects(resolveFrozenHostedModel(scope,saved,missing.deps),{code:'binding_required'})
-  assert.equal(missing.deps.workspace.mock.callCount(),0)
-  assert.equal(missing.construct.mock.callCount(),0)
-  const denied=fixture()
+test('backend, binding, membership and route refusals stop replay without fallback', async () => {
+  const before = defaults.length
+  const unavailable = fixture()
+  unavailable.deps.service = () => { throw new SubscriptionRefusal('backend_unavailable') }
+  await assert.rejects(resolveFrozenHostedModel(scope, saved, unavailable.deps), { code: 'backend_unavailable' })
+  const missing = fixture()
+  missing.repository.bindingConnection = async () => { throw new SubscriptionRefusal('binding_required') }
+  await assert.rejects(resolveFrozenHostedModel(scope, saved, missing.deps), { code: 'binding_required' })
+  assert.equal(missing.deps.workspace.mock.callCount(), 0)
+  const denied = fixture()
   denied.deps.workspace.mock.mockImplementationOnce(async () => { throw new Error('workspaceAccessDenied') })
-  await assert.rejects(resolveFrozenHostedModel(scope,saved,denied.deps),/workspaceAccessDenied/)
-  assert.equal(denied.construct.mock.callCount(),0)
-  assert.equal(defaults.length,before)
+  await assert.rejects(resolveFrozenHostedModel(scope, saved, denied.deps), /workspaceAccessDenied/)
+  denied.admit.mock.mockImplementationOnce(async () => { throw new Error('modelRouteDenied') })
+  await assert.rejects(resolveFrozenHostedModel(scope, saved, denied.deps), /modelRouteDenied/)
+  assert.equal(denied.worker.mock.callCount(), 0)
+  assert.equal(defaults.length, before)
 })
-test('cancellation stops resolution at each authorization and construction step without fallback', async () => {
-  const before=defaults.length
-  for (const [stage,pairs,workspaces,models] of [
-    ['admission',0,0,0], ['binding',1,0,0], ['workspace',1,1,0], ['model',1,1,1], ['recheck',2,1,1],
-  ] as const) {
-    const f=fixture(), controller=new AbortController()
-    const repository=f.deps.service().repository, read=repository.bindingConnection.bind(repository)
-    repository.bindingConnection=async (...args) => {
-      const pair=await read(...args)
-      if (stage === (f.reads.pair===1 ? 'binding' : 'recheck')) controller.abort()
+test('cancellation stops resolution at each authorization step without fallback', async () => {
+  const before = defaults.length
+  for (const [stage, expectedReads] of [['admission', 0], ['binding', 1], ['workspace', 1], ['recheck', 2]] as const) {
+    const f = fixture(), controller = new AbortController()
+    if (stage === 'admission') f.admit.mock.mockImplementationOnce(async () => controller.abort())
+    if (stage === 'workspace') f.deps.workspace.mock.mockImplementationOnce(async () => controller.abort())
+    const read = f.repository.bindingConnection
+    let reads = 0
+    f.repository.bindingConnection = async (...args) => {
+      const pair = await read(...args)
+      if (stage === (++reads === 1 ? 'binding' : 'recheck')) controller.abort()
       return pair
     }
-    if (stage==='admission') admit.mock.mockImplementationOnce(async () => controller.abort())
-    if (stage==='workspace') f.deps.workspace.mock.mockImplementationOnce(async () => controller.abort())
-    if (stage==='model') f.construct.mock.mockImplementationOnce(async () => { controller.abort(); return f.model })
-    await assert.rejects(resolveFrozenHostedModel(scope,saved,f.deps,controller.signal),{name:'AbortError'},stage)
-    assert.deepEqual([f.reads.pair,f.deps.workspace.mock.callCount(),f.construct.mock.callCount()],[pairs,workspaces,models],stage)
+    await assert.rejects(resolveFrozenHostedModel(scope, saved, f.deps, controller.signal), { name:'AbortError' }, stage)
+    assert.equal(f.admit.mock.calls[0].arguments[3], controller.signal)
+    assert.equal(reads, expectedReads, stage)
+    assert.equal(f.worker.mock.callCount(), 0)
   }
-  assert.equal(defaults.length,before)
+  assert.equal(defaults.length, before)
 })
 test('Coordinator freezes an owned connected binding with distinct replay identity',async()=>{
   const f=fixture(),coordinatorScope={...scope,botId:null}
@@ -141,43 +128,18 @@ test('Coordinator freezes an owned connected binding with distinct replay identi
   await assert.rejects(resolveFrozenHostedModel({...coordinatorScope,workspaceId:id(99)},frozen,f.deps))
 })
 
-test('one fresh binding/connection projection is read at every existing frozen verification boundary', async () => {
-  const f=fixture()
-  const frozen=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'default'},{type:'subscription',bindingId:id(3)},f.deps)
-  Object.assign(f.reads,{binding:0,connection:0,pair:0})
-  f.deps.workspace.mock.resetCalls()
-  const signal=new AbortController().signal
-  const model=await resolveFrozenHostedModel(scope,frozen,f.deps,signal)
-  assert.deepEqual(f.deps.workspace.mock.calls.map(call => call.arguments),[['alice',id(2)]])
-  assert.equal(f.construct.mock.callCount(),1)
-  const [use,forwarded]=f.construct.mock.calls[0].arguments
-  assert.deepEqual(use,{ownerId:'alice',workspaceId:id(2),consumerId:id(1),bindingId:id(3),execution:'model'})
-  assert.equal(forwarded,signal)
-  assert.deepEqual(f.reads,{binding:0,connection:0,pair:2},'before and after resolution each get a fresh pair')
-  await assert.rejects(async () => (model as MockLanguageModelV4).doGenerate({prompt:[]}),/synthetic model invoked/)
-  assert.equal(f.reads.pair,3,'the real call boundary is a third fresh read, never the resolution snapshot')
-  f.connection.epoch='8'
-  await assert.rejects(async () => (model as MockLanguageModelV4).doGenerate({prompt:[]}),{code:'binding_mismatch'})
-  assert.equal(f.reads.pair,4)
-  assert.equal(f.calls(),1,'a later revoked call never invokes the model')
-})
-
 test('a binding mismatch retains precedence over a missing joined connection', async () => {
   const f=fixture()
   const frozen=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'default'},{type:'subscription',bindingId:id(3)},f.deps)
-  f.deps.service().repository.bindingConnection=async () => ({binding:{...f.binding,modelId:'changed'},connection:null})
+  f.repository.bindingConnection=async () => ({binding:{...f.binding,modelId:'changed'},connection:null})
   await assert.rejects(resolveFrozenHostedModel(scope,frozen,f.deps),{code:'binding_mismatch'})
-  f.deps.service().repository.bindingConnection=async () => ({binding:{...f.binding},connection:null})
+  f.repository.bindingConnection=async () => ({binding:{...f.binding},connection:null})
   await assert.rejects(resolveFrozenHostedModel(scope,frozen,f.deps),{code:'account_unavailable'})
-  assert.equal(f.calls(),0)
 })
 
-test('revocation during asynchronous model resolution is caught by the fresh post-resolution projection', async () => {
-  const f=fixture()
-  const frozen=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'default'},{type:'subscription',bindingId:id(3)},f.deps)
-  const service=f.deps.service(), construct=service.model.bind(service)
-  service.model=async (...args) => { const model=await construct(...args);f.connection.state='disconnected';return model }
-  await assert.rejects(resolveFrozenHostedModel(scope,frozen,f.deps),{code:'binding_mismatch'})
-  assert.equal(f.reads.pair,2)
-  assert.equal(f.calls(),0)
+test('a disconnect during the membership check stops asynchronous resolution', async () => {
+  const f = fixture()
+  f.deps.workspace.mock.mockImplementationOnce(async () => { f.connection.state = 'disconnected' })
+  await assert.rejects(resolveFrozenHostedModel(scope, saved, f.deps), { code: 'binding_mismatch' })
+  assert.equal(f.worker.mock.callCount(), 0)
 })

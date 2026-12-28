@@ -3,8 +3,7 @@ import { test } from 'node:test'
 import type { createMCPClient } from '@ai-sdk/mcp'
 import { createGitHubMcpRuntime } from './mcp'
 import { SubscriptionService } from '../subscription-service'
-import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
-import { fixtureSubscriptionChat } from '../../tests/fixtures/subscription-chat'
+import { fixtureSubscriptionAccount, fixtureSubscriptionChat } from '../../tests/fixtures/subscription-chat'
 import { withCoordinatorPresentation } from '../coordinator/native-prompt'
 
 // The retained production catalogue measured 53 tools / 152,260 JSON bytes.
@@ -32,12 +31,7 @@ test('GitHub discovery lets the same subscription continue within its existing r
   const transport = () => ({ fetch: (async () => { throw new Error('unexpected network') }) as typeof fetch, close: async () => {} })
   const github = createGitHubMcpRuntime(async () => ({ token: 'ghu_' + 'A'.repeat(36) }), { connect, transport })
 
-  const { use, access } = subscriptionFixture('claude_cpa')
-  access.connection!.quota.observedAt = new Date().toISOString()
-  const binding = { ...access.binding!, modelId: 'fixture-model' }
-  const connection = { id: access.connection!.id, ownerId: use.ownerId, workspaceId: use.workspaceId,
-    provider: 'claude', state: 'connected', epoch: '1', quota: access.connection!.quota }
-  const repository = { binding: async () => binding, connection: async () => connection, scope: () => ({}) } as unknown as SubscriptionService['repository']
+  const { use, repository } = fixtureSubscriptionAccount()
   const requestSizes: number[] = []
   const worker = {
     forUse() { return this },

@@ -217,7 +217,7 @@ test('MVP subscription boundary retains real service authorization, private work
  const row={id:connectionId,ownerId:owner,workspaceId,provider:'codex' as const,state:'connected',epoch:'1',quota:{vendor:'codex',source:'official',status:'ok',plan:null,observedAt:new Date().toISOString(),windows:[{kind:'five_hour',used:0.1,resetsAt:null}]}}
  const config={scope:{ownerId:owner,workspaceId,connectionId,provider:'codex' as const},databaseUrl:'postgresql://ci:fixture@127.0.0.1:5432/mikka_e2e',infisicalOrigin:MVP_SERVICES,project:'mvp-synthetic',environment:'test',path:'/custody',workloadToken:'mvp-synthetic-custody',accessPath:'/access',accessToken:'mvp-synthetic-access'}
  const worker=new SubscriptionWorkerClient({binary:fileURLToPath(new URL('./subscription-worker.mjs',import.meta.url))},config)
- const repository={binding:async(user:string,id:string)=>{assert.equal(user,owner);assert.equal(id,bindingId);return binding},connection:async(user:string,id:string)=>{assert.equal(user,owner);assert.equal(id,connectionId);return row},scope:()=>config.scope,saveQuota:async()=>undefined} as unknown as SubscriptionRepository
+ const repository={bindingConnection:async(user:string,id:string)=>{assert.equal(user,owner);assert.equal(id,bindingId);return {binding,connection:row}},scope:()=>config.scope,saveQuota:async()=>undefined} as unknown as SubscriptionRepository
  let scopeChecks=0
  const service: SubscriptionService = new SubscriptionService(
   repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined,
