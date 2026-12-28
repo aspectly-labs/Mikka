@@ -1,10 +1,8 @@
-import { randomUUID, createHash } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import {
   lockSkillPublication,
   probeSkillActivation,
 } from "../self-improvement/activation";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import type { PoolClient } from "pg";
 import { z } from "zod";
 import { factoryBinding, bindingSchema, FactoryError, type FactoryBinding } from "./contract";
@@ -12,21 +10,17 @@ import type { FactoryAuthorize, FactoryTask, FactoryAttempt } from "./store";
 import { digest } from "./evidence";
 import {
   readFactoryPublicationReceiptV2,
-  verifiedPublicationTarget,
   skillActivationProof,
 } from "./publication-receipt";
-import { configuredVercelMonitorProbes, FACTORY_HEALTH_PATH, MIKKA_PRODUCTION_ORIGIN } from "./vercel-monitor";
-import { configuredLocalPublicationAdapters } from "./local-publication";
 import { factoryEventId } from "./event-id";
-import { validateMonitorV2Observation } from "./monitor-v2-binding";
 
-export type MonitorPublication = Awaited<
+type MonitorPublication = Awaited<
   ReturnType<typeof readFactoryPublicationReceiptV2>
 >;
 const iso = z.iso.datetime();
 const monitorAuditSchema = z
   .object({
-    version: z.union([z.literal(1), z.literal(2)]),
+    version: z.literal(1),
     publicationId: z.uuid(),
     approvalId: z.uuid(),
     candidateId: z.uuid(),
@@ -43,22 +37,8 @@ const monitorAuditSchema = z
       "production-deployment",
       "skill-activation",
     ]),
-    provider: verifiedPublicationTarget.shape.provider,
     skill: skillActivationProof
       .extend({ runId: z.uuid(), mountReceiptId: z.uuid().nullable() })
-      .strict()
-      .optional(),
-    health: z
-      .object({
-        path: z.literal(FACTORY_HEALTH_PATH),
-        immutableStatus: z.number().int(),
-        immutableBodyValid: z.boolean().optional(),
-        aliasBodyValid: z.boolean().nullable().optional(),
-        aliasOrigin: z.string().nullable(),
-        aliasBefore: z.string().nullable(),
-        aliasAfter: z.string().nullable(),
-        aliasStatus: z.number().int().nullable(),
-      })
       .strict()
       .optional(),
     operationId: z.string(),
@@ -94,7 +74,7 @@ const proofSchema = z
 type MonitorProof = z.infer<typeof proofSchema>;
 type ProbeResult = Pick<MonitorAudit, "command" | "exitCode" | "signal" | "timedOut" | "observedSha" |
   "observedTarget" | "observedEnvironment" | "observedOperationId" | "observedReference" | "errorCode" |
-  "provider" | "health" | "skill"> & { stdout: string; stderr: string };
+  "skill"> & { stdout: string; stderr: string };
 
 export interface MonitorProbeAdapter {
   kind: "local-artifact" | "preview-deployment" | "production-deployment";
@@ -102,121 +82,6 @@ export interface MonitorProbeAdapter {
   environment: string;
   repository: string;
   execute(receipt: MonitorPublication): Promise<ProbeResult>;
-}
-// Static, trusted child program. Inputs choose neither code nor a path outside the registered root.
-const localProgram = String.raw`
-import {open,lstat,realpath} from 'node:fs/promises';
-import {constants} from 'node:fs';
-import {join,isAbsolute} from 'node:path';
-import {createHash} from 'node:crypto';
-const x=JSON.parse(process.argv[1]);
-let out={observedSha:'unknown',observedTarget:'unknown',observedEnvironment:'unknown',observedOperationId:'unknown',observedReference:'unknown',errorCode:null};
-const safe=(v,e)=>v===e?v:'mismatch:sha256:'+createHash('sha256').update(String(v)).digest('hex');
-try {
- if(!isAbsolute(x.root)||(await lstat(x.root)).isSymbolicLink()||!/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(x.operationId))throw Error('unsafe-target');
- const root=await realpath(x.root),path=join(root,x.operationId+'.json'),stat=await lstat(path);
- if(!stat.isFile()||stat.isSymbolicLink()||stat.size>131072)throw Error('unsafe-target');
- const handle=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);let raw;try{const buffer=Buffer.alloc(131073),read=await handle.read(buffer,0,buffer.length,0);if(read.bytesRead>131072)throw Error('unsafe-target');raw=buffer.subarray(0,read.bytesRead).toString('utf8');}finally{await handle.close();}
- const body=JSON.parse(raw),hash=createHash('sha256').update(raw).digest('hex');
- out={...out,observedSha:/^[a-f0-9]{40}$/.test(body.candidate?.sha)?body.candidate.sha:'unknown',
-  observedTarget:safe(body.target,x.target),observedEnvironment:safe(body.targetEnvironment,x.targetEnvironment),
-  observedOperationId:safe(body.idempotencyKey,x.operationId),observedReference:'local-artifact:'+x.operationId+':sha256:'+hash};
- const ok=out.observedSha===x.candidate.sha&&out.observedTarget===x.target&&out.observedEnvironment===x.targetEnvironment&&out.observedOperationId===x.operationId&&out.observedReference===x.reference&&['repository','environment','scope'].every(k=>body.candidate?.[k]===x.candidate[k]);
- out.errorCode=ok?null:'content-mismatch';console.log(JSON.stringify(out));process.exitCode=ok?0:1;
-}catch(e){out.errorCode=e.code==='ENOENT'?'missing':e.message==='unsafe-target'?'unsafe-target':'read-error';console.log(JSON.stringify(out));process.exitCode=1;}
-`;
-function createLocalMonitorProbe(config: {
-  root: string;
-  target: string;
-  environment: string;
-  repository: string;
-}): MonitorProbeAdapter {
-  if (!config.root.startsWith("/") || !/^local(?:-|$)/.test(config.environment))
-    throw new FactoryError("factoryMonitorTargetInvalid");
-  return {
-    kind: "local-artifact",
-    ...config,
-    async execute(receipt) {
-      const runFile = promisify(execFile);
-      const command = `node factory-local-artifact-readback:${createHash("sha256").update(localProgram).digest("hex")}`;
-      let stdout = "",
-        stderr = "",
-        exitCode: number | null = 0,
-        signal: string | null = null,
-        timedOut = false;
-      try {
-        const result = await runFile(
-          process.execPath,
-          [
-            "--input-type=module",
-            "-e",
-            localProgram,
-            JSON.stringify({
-              root: config.root,
-              operationId: receipt.verifiedTarget.operationId,
-              target: receipt.target,
-              targetEnvironment: receipt.targetEnvironment,
-              candidate: receipt.candidate,
-              reference: receipt.reference,
-            }),
-          ],
-          { timeout: 5000, maxBuffer: 32768, env: { NODE_ENV: "test" } },
-        );
-        stdout = result.stdout;
-        stderr = result.stderr;
-      } catch (value) {
-        const error = value as {
-          stdout?: string;
-          stderr?: string;
-          code?: number;
-          signal?: string;
-          killed?: boolean;
-        };
-        stdout = error.stdout ?? "";
-        stderr = error.stderr ? "Local probe child failed" : "";
-        exitCode = typeof error.code === "number" ? error.code : null;
-        signal = error.signal ?? null;
-        timedOut = Boolean(error.killed);
-      }
-      let observed: Record<string, string | null> = {};
-      try {
-        observed = JSON.parse(stdout);
-      } catch {
-        // boundary-fallback: killed or timed-out local probe child may emit empty or partial non-JSON stdout; defaults remain blocked
-      }
-      return {
-        command,
-        exitCode,
-        signal,
-        timedOut,
-        stdout,
-        stderr,
-        observedSha: observed.observedSha ?? "unknown",
-        observedTarget: observed.observedTarget ?? "unknown",
-        observedEnvironment: observed.observedEnvironment ?? "unknown",
-        observedOperationId: observed.observedOperationId ?? "unknown",
-        observedReference: observed.observedReference ?? "unknown",
-        errorCode:
-          observed.errorCode ?? (exitCode === 0 ? null : "probe-error"),
-      };
-    },
-  };
-}
-export function configuredMonitorProbes(
-  env: Record<string, string | undefined>,
-): MonitorProbeAdapter[] {
-  const publication = configuredLocalPublicationAdapters(env);
-  const cloud = configuredVercelMonitorProbes(env);
-  if (!publication.length) return cloud;
-  return [
-    ...cloud,
-    createLocalMonitorProbe({
-      root: env.FACTORY_LOCAL_PUBLICATION_ROOT!,
-      target: publication[0].target,
-      environment: publication[0].environment,
-      repository: env.FACTORY_LOCAL_PUBLICATION_REPOSITORY!,
-    }),
-  ];
 }
 
 function buildMonitorProof(
@@ -232,9 +97,10 @@ function buildMonitorProof(
 ) {
   const artifactId = randomUUID();
   const artifact = `run-chunk:${artifactId}`;
+  const defined = Object.fromEntries(Object.entries(observed).filter(([, value]) => value !== undefined));
   const audit = monitorAuditSchema.parse({
-    ...observed,
-    version: receipt.verifiedTarget.provider ? 2 : 1,
+    ...defined,
+    version: 1,
     publicationId: receipt.publicationId,
     approvalId: receipt.approvalId,
     candidateId,
@@ -353,8 +219,7 @@ export async function validatedMonitorProof(
     a.logArtifacts[0] !== proof.artifact
   )
     return;
-  if (v.provider && (!a.provider || a.version !== 2 || digest(a.provider) !== digest(v.provider) || !a.health)) return;
-  if (!v.provider && (a.version !== 1 || a.provider || a.health)) return;
+  if (v.provider || a.version !== 1) return;
   if (v.skill) {
     if (!skillAuditMatches(a, receipt)) return;
     const observed = await probeSkillActivation(tx, receipt, run.id, task.userId);
@@ -396,14 +261,8 @@ function skillAuditMatches(a: MonitorAudit, r: MonitorPublication) {
 }
 /** Only an established target fault triggers repair. Missing or uncertain evidence blocks. */
 export function monitorProbeOutcome(a: MonitorAudit, r: MonitorPublication): "passed" | "failed" | "blocked" {
-  if (a.timedOut || a.signal || !monitorPublicationSupported(r)) return "blocked";
+  if (a.timedOut || a.signal || !monitorPublicationSupported(r) || r.verifiedTarget.provider) return "blocked";
   const cleanExit = a.exitCode === 0 && !a.errorCode;
-  if (r.verifiedTarget.provider) {
-    const health = validateMonitorV2Observation(r, a, MIKKA_PRODUCTION_ORIGIN);
-    if (health === "healthy" && cleanExit) return "passed";
-    const fault = /^health-http-5\d\d$/.test(a.errorCode ?? "") || a.errorCode === "health-invalid";
-    return health === "unhealthy" && fault ? "failed" : "blocked";
-  }
   if (r.verifiedTarget.kind === "skill-activation") {
     if (!skillAuditMatches(a, r)) return "blocked";
     if (a.errorCode === "skill-run-failed") return "failed";

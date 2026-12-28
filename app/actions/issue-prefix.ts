@@ -1,7 +1,6 @@
 'use server'
 
 import { eq } from 'drizzle-orm'
-import { z } from 'zod'
 import { requireUser } from '@/lib/issue-access'
 import { db } from '@/lib/db'
 import { issuePrefixes, linearTeamSyncs } from '@/lib/db/schema'
@@ -25,8 +24,7 @@ export async function getIssuePrefixState() {
 
 export async function saveIssuePrefix(input: { prefix: string }) {
   const user = await requireUser()
-  const parsed = z.object({ prefix: z.string().max(20) }).safeParse(input)
-  const prefix = parsed.success ? normalizePersonalPrefix(parsed.data.prefix) : null
+  const prefix = normalizePersonalPrefix(input.prefix)
   if (!prefix) return { error: 'issuePrefixInvalid' as const }
   if (prefixCollides(prefix, await linearTeamKeys(user.id))) return { error: 'issuePrefixTaken' as const }
   await db.insert(issuePrefixes).values({ userId: user.id, prefix, updatedAt: new Date() })

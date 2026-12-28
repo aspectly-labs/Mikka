@@ -69,14 +69,11 @@ test('artifact links freeze defaults and enforce their scope at metadata and HTM
     assert.equal((await open(inheritedLink.token, null)).status, 200)
     await setDefault(null)
     assert.equal((await create(html.id)).source, 'default')
-    const invalid = await as(owner, () => actions.shareArtifact(html.id, 'public' as ShareVisibility))
-    assert.equal('error' in invalid && invalid.error, 'validationGeneric')
-    const invalidId = await as(owner, () => actions.shareArtifact('not-a-uuid'))
-    assert.equal('error' in invalidId && invalidId.error, 'validationGeneric')
     const { desktopActionSchemas } = await import('../lib/desktop-rpc/schemas')
     const schema = desktopActionSchemas['artifacts.shareArtifact']
     assert.equal(schema.safeParse([html.id]).success, true)
     assert.equal(schema.safeParse([html.id, 'workspace']).success, true)
+    assert.equal(schema.safeParse(['not-a-uuid']).success, false)
     assert.equal(schema.safeParse([html.id, 'public']).success, false)
   })
 

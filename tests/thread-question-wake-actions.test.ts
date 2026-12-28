@@ -3,14 +3,12 @@ import { afterEach, before, beforeEach, mock, test } from 'node:test'
 import { z } from 'zod'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
 import { workspaceMembers } from '../lib/db/workspace-schema'
 import { ActionFailureError } from '../lib/action-error'
-import { RpcConflictError } from '../lib/desktop-rpc/conflict'
 import { createDesktopRpc } from '../lib/desktop-rpc/handler'
 import { desktopActionSchemas } from '../lib/desktop-rpc/schemas'
 import { desktopActionOutputSchemas } from '../lib/desktop-rpc/output-schemas'
-import { withDesktopSession } from '../lib/desktop-rpc/session'
+import { withDesktopReadSession } from '../lib/desktop-rpc/session'
 import { createBrowserRpc } from '../lib/browser-rpc/handler'
 import { FactoryError } from '../lib/factory/contract'
 
@@ -20,7 +18,6 @@ const OWNER = 'fixture-owner', ISSUE = '41500000-0000-4000-8000-000000000001'
 const ORIGIN = '41500000-0000-4000-8000-000000000002', CHILD = '41500000-0000-4000-8000-000000000003'
 const GENERATION = '41500000-0000-4000-8000-000000000004'
 const THREAD = '41500000-0000-4000-8000-000000000008'
-const FOREIGN = '41500000-0000-4000-8000-000000000007'
 const WORKSPACE = '41500000-0000-4000-8000-000000000005'
 const REPOSITORY = '41500000-0000-4000-8000-000000000006'
 const dialect = new PgDialect()
@@ -29,18 +26,11 @@ let viewer = OWNER, requestHeaders = new Headers({ cookie: 'fixture-session' })
 let currentStatus = 'queued', selectedRun = CHILD, hostError: Error | null = null
 let memberIds: string[] = [], factoryEnabled = true
 let questionState: 'resuming' | 'waiting' | null = 'resuming', wakeFailure: typeof failure | null = failure
-let gitHistoryFailure: Error | null = null
-let gitTurnDiffEnabled = false
 let selectedWorkspace: string | null = null
-const wakes: unknown[][] = [], reads: unknown[][] = [], ordinary: unknown[][] = [], gitTurnDiffCalls: unknown[][] = []
+const wakes: unknown[][] = [], reads: unknown[][] = [], ordinary: unknown[][] = []
 const revisionFailures: unknown[] = []
 afterEach(() => assert.deepEqual(revisionFailures.splice(0), [], 'Live revision SQL cannot fail silently in the wake fixture'))
-const pool = { query: async (statement?: string, values?: unknown[]) => {
-  if (!gitHistoryFailure && !gitTurnDiffEnabled) return { rows: [], rowCount: 0 }
-  assert.equal(statement, 'SELECT "deviceRepoId" FROM agent_runs WHERE id=$1')
-  assert.deepEqual(values, [CHILD])
-  return { rows: [{ deviceRepoId: REPOSITORY }], rowCount: 1 }
-} }
+const pool = { query: async () => ({ rows: [], rowCount: 0 }) }
 const fixtureRun = () => ({ id: selectedRun, issueId: ISSUE, userId: OWNER, workspaceId: WORKSPACE,
   status: selectedRun === ORIGIN ? 'stopped' : currentStatus, prompt: 'Fixture task', sessionId: null,
   deviceRepoId: null, report: null, error: null, createdAt: new Date(0), finishedAt: null,
@@ -73,7 +63,7 @@ before(async () => {
         const { prompt, report: _report, error: _error, ...row } = fixtureRun()
         return selection([{ ...row, name: prompt, summary: null }])
       }
-      if ((gitHistoryFailure || gitTurnDiffEnabled) && 'userId' in fields && 'workspaceId' in fields) return selection([fixtureRun()])
+      if ('deviceRepoId' in fields) return selection([{ ...fixtureRun(), deviceRepoId: REPOSITORY }])
       return selection('id' in fields ? memberIds.map(id => ({ id })) : [])
     },
   } })
@@ -99,26 +89,17 @@ before(async () => {
     } }
   } }) }, workspacePool: pool })
   stub('../lib/workspace-access.ts', { loadWorkspaceContext: () => {
-    assert.ok(gitHistoryFailure || gitTurnDiffEnabled || selectedWorkspace, 'workspace selection outside a scoped thread fixture')
-    return { workspace: { id: selectedWorkspace ?? WORKSPACE } }
+    assert.ok(selectedWorkspace, 'workspace selection outside a scoped thread fixture')
+    return { workspace: { id: selectedWorkspace } }
   } })
   stub('../lib/api-auth.ts', {
-    getApiSession: () => {
-      assert.ok(gitHistoryFailure || gitTurnDiffEnabled, 'API session outside the Git history fixture')
-      return { user: { id: OWNER }, session: { id: 'fixture-human-session' } }
-    },
+    getApiSession: () => ({ user: { id: viewer }, session: { id: 'fixture-human-session' } }),
   })
-  stub('../lib/coding-workspace/git/service.ts', { listRunGitHistory: (_dependencies: unknown, actor: unknown, run: string, repo: string) => {
+  stub('../lib/coding-workspace/git/service.ts', { getRunGitStatus: async (_deps: unknown, actor: unknown, run: string, repo: string) => {
     assert.deepEqual(actor, { userId: OWNER, workspaceId: WORKSPACE, credential: { kind: 'session', id: 'fixture-human-session' } })
     assert.equal(run, CHILD)
     assert.equal(repo, REPOSITORY)
-    assert.ok(gitHistoryFailure)
-    throw gitHistoryFailure
-  } })
-  stub('../lib/coding-workspace/diff/service.ts', { diffPage: async (...args: unknown[]) => {
-    assert.ok(gitTurnDiffEnabled)
-    gitTurnDiffCalls.push(args)
-    return { ok: true, fixture: 'turn-diff' }
+    return { value: { ok: true } }
   } })
   stub('../lib/deployment-switches.ts', { deploymentSwitch: () => factoryEnabled })
   stub('../lib/issue-access.ts', { requireIssueAccessWithoutBody: async () => ({ issue: { id: ISSUE, userId: OWNER, workspaceId: WORKSPACE }, user: { id: viewer } }) })
@@ -161,65 +142,23 @@ before(async () => {
 beforeEach(() => {
   viewer = OWNER; requestHeaders = new Headers({ cookie: 'fixture-session' }); currentStatus = 'queued'; selectedRun = CHILD; hostError = null
   memberIds = []; factoryEnabled = true; questionState = 'resuming'; wakeFailure = failure
-  gitHistoryFailure = null; gitTurnDiffEnabled = false; selectedWorkspace = null; gitTurnDiffCalls.length = 0
+  selectedWorkspace = null
   wakes.length = reads.length = ordinary.length = 0
 })
-const retry = (extra: Record<string, unknown> = {}) => actions.sendIssueThreadMessage({ issueId: ISSUE, runId: CHILD,
-  text: 'Retry', retryOriginalSession: true, questionWakeGeneration: GENERATION, ...extra } as Parameters<typeof actions.sendIssueThreadMessage>[0])
+const retry = (extra: Record<string, unknown> = {}) => actions.sendIssueThreadReply({ issueId: ISSUE, runId: CHILD,
+  text: 'Retry', retryOriginalSession: true, questionWakeGeneration: GENERATION, ...extra } as Parameters<typeof actions.sendIssueThreadReply>[0])
 const refused = (code: string) => (error: unknown) => error instanceof ActionFailureError && error.code === code
 
-test('thread Git history exposes only an older cursor conflict as a typed action response', async () => {
-  const conflict = new CodingWorkspaceError('workspace_version_conflict')
-  gitHistoryFailure = conflict
-  await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD, { cursor: 'fixture-old-head:20' }), error =>
-    error instanceof RpcConflictError && error.code === conflict.code && error.cause === conflict)
-  await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD), error => error === conflict)
-  const unexpected = new Error('fixture transport failure')
-  gitHistoryFailure = unexpected
-  await assert.rejects(actions.getThreadGitHistory(ISSUE, CHILD, { cursor: 'fixture-old-head:20' }), error => error === unexpected)
-})
-
-test('thread Git turn diff admits only attempts of the same chain before reading diff content', async () => {
-  gitTurnDiffEnabled = true
-  assert.deepEqual(await actions.getThreadGitTurnDiff(ISSUE, CHILD, { turnRunId: ORIGIN }), { ok: true, fixture: 'turn-diff' })
-  assert.equal(gitTurnDiffCalls.length, 1)
-  assert.equal(gitTurnDiffCalls[0]?.[2], ORIGIN)
-  assert.deepEqual(gitTurnDiffCalls[0]?.[4], { selection: { source: 'checkpoint' }, limit: undefined })
-  gitTurnDiffCalls.length = 0
-  assert.equal(await actions.getThreadGitTurnDiff(ISSUE, CHILD, { turnRunId: FOREIGN }), null)
-  assert.deepEqual(gitTurnDiffCalls, [])
-})
-
-test('browser and desktop RPC answer the scoped Git history conflict with 409 and its public code', async () => {
-  const name = 'agents.getThreadGitHistory'
-  const routeOptions = {
-    scope: async (_owner: string, work: () => Promise<Response>) => work(),
-    actions: { [name]: {
-      args: desktopActionSchemas[name],
-      invoke: ([issueId, runId, input]: never[]) => actions.getThreadGitHistory(issueId, runId, input),
-    } },
-    error: () => ({ status: 500, code: 'desktop_rpc_failed' }),
-  }
-  const origin = 'https://app.example'
-  const request = (path: string, headers: Record<string, string>) => new Request(`${origin}/mikka/api/${path}`, {
-    method: 'POST', headers: { 'content-type': 'application/json', ...headers },
-    body: JSON.stringify({ version: 1, action: name, args: [ISSUE, CHILD, { cursor: 'fixture-old-head:20' }] }),
-  })
-  const bearer = 'A'.repeat(32)
-  const desktop = createDesktopRpc({ ...routeOptions, authenticate: async headers => headers.get('authorization') === `Bearer ${bearer}` ? OWNER : null })
-  const browser = createBrowserRpc({ ...routeOptions, trustedBaseURL: origin, authenticate: async headers => headers.get('cookie') === 'session=fixture' ? OWNER : null })
-  gitHistoryFailure = new CodingWorkspaceError('workspace_version_conflict')
-  const desktopResponse = await desktop(request('desktop/rpc', { authorization: `Bearer ${bearer}` }))
-  const browserResponse = await browser(request('rpc', { origin, 'x-mikka-rpc': '1', cookie: 'session=fixture' }))
-  for (const [response, vary] of [[desktopResponse, 'Authorization'], [browserResponse, 'Cookie']] as const) {
-    assert.equal(response.status, 409)
-    assert.equal(response.headers.get('vary'), vary)
-    assert.deepEqual(await response.json(), { version: 1, ok: false, error: { code: 'workspace_version_conflict' } })
-  }
+test('Git status resolves the repository together with the authorized run', async () => {
+  selectedWorkspace = WORKSPACE
+  assert.deepEqual(await actions.getThreadGitStatus(ISSUE, CHILD), { ok: true })
+  memberIds = ['fixture-peer']
+  viewer = 'fixture-peer'
+  await assert.rejects(actions.getThreadGitStatus(ISSUE, CHILD), refused('runNotFound'))
 })
 
 test('Owner Retry sends the observed generation to the same-child wake service without replaying a message', async () => {
-  assert.deepEqual(await retry(), { runId: CHILD, continued: false })
+  assert.deepEqual(await retry(), { sent: true, runId: CHILD, continued: false })
   assert.deepEqual(wakes, [[pool, { userId: OWNER, sessionId: 'fixture-human-session' }, CHILD, GENERATION]])
   assert.deepEqual(ordinary, [])
 })
@@ -236,7 +175,7 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
   const browser = createBrowserRpc({ actions: registry, trustedBaseURL: origin,
     scope: async (_owner: string, work) => work(), authenticate: async headers => headers.has('cookie') ? OWNER : null })
   const desktop = createDesktopRpc({ actions: registry, authenticate: async headers => headers.get('authorization') === `Bearer ${bearer}` ? OWNER : null,
-    scope: async (owner, work) => withDesktopSession({ session: { id: 'fixture-human-session' }, user: { id: owner } }, work) })
+    scope: async (owner, work) => withDesktopReadSession({ session: { id: 'fixture-human-session' }, user: { id: owner } }, { fresh: true, refresh: assert.fail }, work) })
   const objective = 'Verify the complete goal.'
   const goal = { tokenBudget: 1_000 }
   selectedWorkspace = WORKSPACE
@@ -267,24 +206,24 @@ test('the shared RPC admits an explicit Goal only for the authenticated thread o
 test('a wake generation cannot grant an ordinary Send or carry an unvalidated identifier', async () => {
   for (const extra of [{ retryOriginalSession: undefined }, { questionWakeGeneration: 'invalid' },
     { questionWakeGeneration: null }, { requestId: GENERATION }]) {
-    await assert.rejects(retry(extra), refused('validationGeneric'))
+    assert.equal((await retry(extra)).error, 'validationGeneric')
   }
   assert.deepEqual(wakes, []); assert.deepEqual(ordinary, [])
 })
 
 test('foreign readers and bearer-only callers cannot request the original-machine wake', async () => {
   viewer = 'someone-else'
-  await assert.rejects(retry(), refused('runNotFound'))
+  assert.equal((await retry()).error, 'runNotFound')
   viewer = OWNER; requestHeaders = new Headers({ authorization: 'Bearer fixture', cookie: 'fixture-session' })
-  await assert.rejects(retry(), refused('authRequired'))
+  assert.equal((await retry()).error, 'authRequired')
   requestHeaders = new Headers()
-  await assert.rejects(retry(), refused('authRequired'))
+  assert.equal((await retry()).error, 'authRequired')
   assert.deepEqual(wakes, []); assert.deepEqual(ordinary, [])
 })
 
 test('a stale generation refused by the host never falls through to ordinary dispatch or answer recovery', async () => {
   hostError = new FactoryError('factoryQuestionStale')
-  await assert.rejects(retry(), refused('threadRecoveryUnavailable'))
+  assert.equal((await retry()).error, 'threadRecoveryUnavailable')
   assert.equal(wakes.length, 1); assert.deepEqual(ordinary, [])
 })
 
@@ -314,7 +253,7 @@ test('claimed children and a foreign thread do not read or expose wake recovery 
 
 test('the task list and open detail show the same failed wake for the same queued child', async () => {
   selectedRun = ORIGIN
-  const [listed] = await actions.listIssueThreads(ISSUE)
+  const [listed] = (await actions.pollIssueThreads(ISSUE)).threads
   const detail = await actions.getIssueThread(ISSUE, ORIGIN)
   assert.deepEqual(listed.questionWake, detail.thread.questionWake)
   assert.equal(listed.latestRunId, detail.thread.latestRunId)
@@ -329,7 +268,7 @@ test('the task list and open detail show the same failed wake for the same queue
 
 test('an owner list keeps a queued question running when the host has no failed wake', async () => {
   selectedRun = ORIGIN; wakeFailure = null
-  const [listed] = await actions.listIssueThreads(ISSUE)
+  const [listed] = (await actions.pollIssueThreads(ISSUE)).threads
   assert.equal(listed.question, 'resuming')
   assert.equal(listed.continuation?.status, 'queued')
   assert.equal(listed.questionWake ?? null, null)
@@ -340,21 +279,21 @@ test('the list never reads a wake receipt for waiting, ordinary, claimed or disa
   selectedRun = ORIGIN
   for (const state of ['waiting', null] as const) {
     questionState = state
-    const [listed] = await actions.listIssueThreads(ISSUE)
+    const [listed] = (await actions.pollIssueThreads(ISSUE)).threads
     assert.equal(listed.questionWake ?? null, null)
     assert.deepEqual(reads, [])
   }
   questionState = 'resuming'; currentStatus = 'running'
-  assert.equal((await actions.listIssueThreads(ISSUE))[0].questionWake ?? null, null)
+  assert.equal((await actions.pollIssueThreads(ISSUE)).threads[0].questionWake ?? null, null)
   assert.deepEqual(reads, [])
   currentStatus = 'queued'; factoryEnabled = false
-  assert.equal((await actions.listIssueThreads(ISSUE))[0].questionWake ?? null, null)
+  assert.equal((await actions.pollIssueThreads(ISSUE)).threads[0].questionWake ?? null, null)
   assert.deepEqual(reads, [])
 })
 
 test('a collaborator may see the list row without receiving the owner wake receipt', async () => {
   selectedRun = ORIGIN; viewer = 'collaborator'; memberIds = [viewer]
-  const [listed] = await actions.listIssueThreads(ISSUE)
+  const [listed] = (await actions.pollIssueThreads(ISSUE)).threads
   assert.equal(listed.ownedByCurrentUser, false)
   assert.equal(listed.detail, null)
   assert.equal(listed.question, null)

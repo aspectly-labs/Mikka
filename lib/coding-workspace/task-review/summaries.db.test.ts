@@ -589,7 +589,7 @@ test('Task review summaries preserve current source and tenant boundaries on Pos
       const f = await fixture(); await publish(f, 4000)
       const { citationSources } = await import('../../coordinator/store')
       const { resolveMessageReferencesBatch } = await import('../../message-references')
-      const { getThreadName } = await import('../../../app/actions/agents')
+      const { getThreadName } = await import('../../../app/actions/_internal/agents-workspace')
       const { listThreads } = await import('../../../app/actions/task-runs')
       const { actAs } = await import('../../acting-user')
       const { enterprisePrincipal } = await import('../../enterprise/principal')

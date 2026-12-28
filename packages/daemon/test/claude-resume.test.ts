@@ -114,6 +114,25 @@ async function missingSession() {
   return { adapter, options, gate, liveChecks: () => liveChecks }
 }
 
+it("ends a blocked Claude continuation once without accepting any more prompts", async () => {
+  const { adapter, options, gate } = await missingSession()
+  const sessionId = randomUUID()
+  const session = await adapter.start({
+    ...options,
+    continueSession: { runId: "earlier-run", sessionId, message: "/login", followUpControl: { kind: "slash", name: "login" } },
+  })
+  const events: AgentEvent[] = []
+  for await (const event of session.events()) events.push(event)
+  expect(session.sessionId).toBe(sessionId)
+  expect(events).toContainEqual(expect.objectContaining({ chunk: expect.objectContaining({
+    type: "data-system-event", data: expect.objectContaining({ kind: "command_blocked", command: "login" }),
+  }) }))
+  expect(events.filter(event => event.type === "exit")).toEqual([{ type: "exit", outcome: "succeeded" }])
+  expect(gate.revoked).toBe(true)
+  await expect(session.send("late input")).rejects.toThrow("already ended")
+  await expect(session.compact?.()).rejects.toThrow("already ended")
+})
+
 it("rechecks the same live gate before replacing a missing Claude session with the full brief", async () => {
   const fixture = await missingSession()
   let session: AgentSession | undefined

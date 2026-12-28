@@ -8,7 +8,7 @@ type MessageRow = { id?: string; message: Record<string, unknown> }
 const UUID = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 const UUID_PATTERN = new RegExp(UUID,'i')
 
-/** One read-time audience boundary for full/history/delta and bot previews.
+/** The same audience rules apply to first, history and incremental reads.
  * Legacy human input is recovered only from an actual owner/chat-bound receipt.
  * Old welcome/user rows without a distinguishing receipt are not guessed at.
  */
