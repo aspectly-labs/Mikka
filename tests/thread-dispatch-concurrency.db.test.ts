@@ -162,6 +162,16 @@ test('task dispatch locks preserve concurrency, serialization and database owner
         VALUES ($1,$2,$3,$4,'user_message',$5,'{"text":"Start over on the laptop."}',now())`, [sourceEventId, userId, botId, issueId, sourceEventId])
       return { result, request: { ...input, sourceEventId, requestKey: `dispatch:${randomUUID()}`, note: 'Check the tests.' } }
     }
+    await t.test('a fresh command from another Bot cannot continue a failed task without a source event', async () => {
+      const { result: parent, request } = await begin()
+      const otherBot = await seedBoundBot(pool, workspaceId, userId)
+      await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE id=$1`, [parent.runId])
+      const deliver = (bot: string) => dispatchRun(userId, { ...request, sourceEventId: undefined }, undefined, bot)
+      assert.partialDeepStrictEqual(await deliver(otherBot), { error: 'factoryNotFound' })
+      await assertUntouched(parent.runId, 'failed', parent.threadId)
+      assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "issueId"=$1', [request.issueId])).rowCount, 1)
+      assert.partialDeepStrictEqual(await deliver(botId), { thread: 'continued', continuesRunId: parent.runId })
+    })
     await t.test('a legacy continuation replay delivers no duplicate message and queues no third run', async () => {
       const { result: parent, request } = await begin()
       const deliver = () => dispatchRun(userId, request, undefined, botId)

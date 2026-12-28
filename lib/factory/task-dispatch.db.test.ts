@@ -69,7 +69,8 @@ test('Factory admission and replay hold their real Workspace and APP locks in or
   const { factoryRunModel } = await import('../agent-runs-dispatch')
   const selection = await factoryRunModel(owner, botId, agentId, {}, undefined, undefined, 'spec', issueId)
   const queue = t.mock.fn((...args: Parameters<import('./dispatch').FactoryQueue>) => queueFactoryRun(...args, undefined, selection))
-  const request = { issueId, botId, sourceEventId, agentId, deviceRepoId: repoId, key: randomUUID(), needsSpec: true, selection, queue }
+  const command = { workspaceId, botId, eventId: sourceEventId, key: randomUUID(), creation: false as const, fingerprint: randomUUID() }
+  const request = { issueId, botId, sourceEventId, agentId, deviceRepoId: repoId, key: command.key, command, needsSpec: true, selection, queue }
   const first = await queueFactoryTask(pool, owner, request)
   const keys = [JSON.stringify(['factory-host-dispatch', owner, issueId]), JSON.stringify([owner, issueId])]
   const available = async (db: Pool, key: string) =>
@@ -90,7 +91,7 @@ test('Factory admission and replay hold their real Workspace and APP locks in or
     } finally {
       await blocker.query('COMMIT')
       blocker.release()
-      assert.deepEqual(await pending, first)
+      assert.deepEqual(await pending, { ...first, replayed: true, pending: false })
     }
     assert.equal(calls[0], 'BEGIN')
     assert.match(calls[1], /^SELECT pg_advisory_xact_lock.*factory-host-dispatch.*;\s+SELECT pg_advisory_xact_lock/s)
