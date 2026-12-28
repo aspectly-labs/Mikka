@@ -11,7 +11,6 @@ import * as billing from '@/app/actions/billing'
 import * as bots from '@/app/actions/bots'
 import * as collaboration from '@/app/actions/collaboration'
 import * as coordinator from '@/app/actions/coordinator'
-import * as desktopNotifications from '@/app/actions/desktop-notifications'
 import * as enabledModels from '@/app/actions/enabled-models'
 import * as environments from '@/app/actions/environments'
 import * as executionSettings from '@/app/actions/execution-settings'
@@ -84,7 +83,6 @@ const modules: Record<string, Record<string, Handler>> = {
     session: desktopSession,
     workspaceLink: desktopWorkspaceLink,
   },
-  'desktop-notifications': desktopNotifications,
   'enabled-models': enabledModels,
   environments: {
     ...environments,

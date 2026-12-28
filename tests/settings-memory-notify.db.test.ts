@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { after, before, mock, test } from 'node:test'
-import { DND_DAYS, inDndWindow } from '@/lib/push-allowed'
+import { DND_DAYS } from '@/lib/push-allowed'
 import { SETTINGS_REGISTRY } from '@/lib/settings/registry'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 
@@ -77,11 +77,6 @@ before(async () => {
     auth: { api: { getSession: async () => currentUser ? { user: currentUser, session: { id: sessionId } } : null } },
   } })
   mock.module('workflow/api', { namedExports: { start: async () => {} } })
-  mock.module('@/lib/coordinator/decide', { namedExports: {
-    invokeDecision: async () => null,
-    decide: async (_kind: string, _source: string, questions: { name: string }[]) =>
-      new Map(questions.map(q => [q.name, { type: 'predicate', name: q.name, probability: 1 }])),
-  } })
 
   ;({ pool } = await import('@/lib/db'))
   ;({ workspacePool } = await import('@/lib/workspace-db'))
@@ -117,9 +112,6 @@ before(async () => {
 after(async () => {
   if (!available) return
   const workspaceIds = [workspaceA, workspaceB, foreignWorkspace, ...homes.values()]
-  await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [allUsers])
-  await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [allUsers])
-  await pool.query('DELETE FROM issues WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM user_fact_undo WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM user_facts WHERE "userId"=ANY($1)', [allUsers])
@@ -314,19 +306,14 @@ dbTest('memoryAutoApprove governs extracted facts while self-added facts stay ap
   assert.equal((await memory.readMemoryView(userB, workspaceA)).facts.length, 0)
 })
 
-dbTest('desktop notifications respect DND and overrides independently of personal sound, phone and invitation settings', async () => {
+dbTest('only verified addresses can suppress invitation emails and personal settings override legacy preferences', async () => {
   const { savePreferences } = await import('@/lib/preferences')
-  const { writeTimeZoneSetting } = await import('@/lib/suggestions/time-zone')
-  const { readDesktopNotificationRuntime } = await import('@/lib/settings/notification-preferences')
   const { sendOrganizationInvitationEmails } = await import('@/lib/governance/organization-invitation-mail')
-  const { chooseDesktopNotifications } = await import('@/app/actions/desktop-notifications')
 
   await pool.query('DELETE FROM personal_setting_values WHERE "userId"=ANY($1)', [allUsers])
   await pool.query('DELETE FROM user_preferences WHERE "userId"=ANY($1)', [allUsers])
-  await pool.query('DELETE FROM user_time_zones WHERE "userId"=ANY($1)', [allUsers])
 
-  // 1. Legacy fallback: userA sets legacy pushFinished=false & organizationInvitationEmails=false
-  await savePreferences(userA, { pushFinished: false, organizationInvitationEmails: false })
+  await savePreferences(userA, { organizationInvitationEmails: false })
   await savePreferences(unverifiedUser, { organizationInvitationEmails: false })
 
   // Email invitations: verified userA suppressed via legacy fallback; unverifiedUser cannot suppress
@@ -341,7 +328,7 @@ dbTest('desktop notifications respect DND and overrides independently of persona
   await sendOrganizationInvitationEmails(outcomes, 'https://app.example.test', async msg => { sentEmails.push(msg.to) })
   assert.deepEqual(sentEmails.sort(), [`${userB}@example.invalid`, `${unverifiedUser}@example.invalid`].sort())
 
-  // 2. Explicit notifyEmailInvitations override in personal_setting_values wins over legacy user_preferences
+  // A personal setting takes precedence over the legacy invitation preference.
   asUser(userA)
   await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ notifyEmailInvitations: true })))
   asUser(userB)
@@ -349,59 +336,34 @@ dbTest('desktop notifications respect DND and overrides independently of persona
   sentEmails.length = 0
   await sendOrganizationInvitationEmails(outcomes, 'https://app.example.test', async msg => { sentEmails.push(msg.to) })
   assert.deepEqual(sentEmails.sort(), [`${userA}@example.invalid`, `${unverifiedUser}@example.invalid`].sort())
+})
 
-  // Desktop notification overrides apply independently of stored mobile preferences.
+dbTest('personal settings persist full-day DND, sound and independent desktop and mobile overrides', async () => {
   asUser(userA)
-  const issueFinished = randomUUID()
-  const issueAwaiting = randomUUID()
-  const runFinished = randomUUID()
-  const runAwaiting = randomUUID()
-  const homeA = homes.get(userA)!
-  const agentId = randomUUID()
-  const botId = randomUUID()
-  await pool.query('INSERT INTO agents (id,"userId",name,harness) VALUES ($1,$2,\'Codex\',\'codex\')', [agentId, userA])
-  await pool.query('INSERT INTO bots (id,"ownerId","workspaceId",name) VALUES ($1,$2,$3,\'Notify Bot\')', [botId, userA, homeA])
-  for (const [issueId, runId, status] of [[issueFinished, runFinished, 'succeeded'], [issueAwaiting, runAwaiting, 'waiting_input']] as const) {
-    await pool.query('INSERT INTO issues (id,"userId","workspaceId",title,content,status,priority) VALUES ($1,$2,$3,\'Task\',\'{"type":"doc"}\',\'todo\',\'normal\')', [issueId, userA, homeA])
-    await pool.query('INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","botId",prompt,status) VALUES ($1,$2,$3,$4,$5,$6,\'Run\',$7)', [runId, userA, homeA, issueId, agentId, botId, status])
-  }
-
-  const desktopCandidates = [
-    { id: `run:${issueFinished}:finished:1`, issueId: issueFinished, kind: 'finished' as const },
-    { id: `run:${issueAwaiting}:awaiting:1`, issueId: issueAwaiting, kind: 'awaiting' as const },
-  ]
-  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [desktopCandidates[1]!.id] }, 'legacy finished=false and decide=true')
-  await savePreferences(userA, { pushDecide: false })
-  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [] }, 'legacy decide=false')
-
   const path = 'personal?workspaceId=' + workspaceA
-  await personalRoute.PATCH(request(path, 'PATCH', patch({
+  const initial = await personalRoute.PATCH(request(path, 'PATCH', patch({
     notifyDesktopFinished: true,
     notifyDesktopDecide: false,
     notifyMobileFinished: false,
     notifyMobileDecide: true,
     notificationSound: 'none',
   })))
-  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [desktopCandidates[0]!.id] })
+  assert.equal(initial.status, 200)
   const { values } = await (await personalRoute.GET(request(path))).json()
   assert.equal(values.notificationSound.value, 'none')
+  assert.equal(values.notifyDesktopFinished.value, true)
+  assert.equal(values.notifyDesktopDecide.value, false)
   assert.equal(values.notifyMobileFinished.value, false)
   assert.equal(values.notifyMobileDecide.value, true)
-  const updated = await personalRoute.PATCH(request(path, 'PATCH', patch({ notificationSound: 'chime', notifyDesktopDecide: true })))
+  const dnd = { dndEnabled: true, dndStart: '00:00', dndEnd: '00:00', dndDays: [...DND_DAYS] }
+  const updated = await personalRoute.PATCH(request(path, 'PATCH', patch({ ...dnd, notificationSound: 'chime', notifyDesktopDecide: true })))
+  assert.equal(updated.status, 200)
   assert.equal((await updated.json()).values.notificationSound.value, 'chime')
-  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: desktopCandidates.map(item => item.id) })
-
-  // Full-day DND follows the user’s manual time zone.
-  await writeTimeZoneSetting(userA, 'America/New_York')
-  await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({
-    dndEnabled: true,
-    dndStart: '00:00',
-    dndEnd: '00:00',
-    dndDays: [...DND_DAYS],
-  })))
-  const runtimeA = await readDesktopNotificationRuntime(userA)
-  assert.equal(runtimeA.timeZone, 'America/New_York')
-  assert.equal(inDndWindow(runtimeA.dnd, runtimeA.timeZone), true)
-
-  assert.deepEqual(await chooseDesktopNotifications(desktopCandidates), { show: [] }, 'active DND suppresses desktop notifications')
+  const { values: saved } = await (await personalRoute.GET(request(path))).json()
+  for (const [key, value] of Object.entries(dnd)) {
+    assert.deepEqual(saved[key], { value, source: 'personal' })
+  }
+  assert.equal(saved.notificationSound.value, 'chime')
+  assert.equal(saved.notifyDesktopDecide.value, true)
+  assert.equal(saved.notifyMobileFinished.value, false)
 })

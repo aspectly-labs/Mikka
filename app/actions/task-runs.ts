@@ -16,18 +16,9 @@ import {
 
 export type { TaskRun, Thread }
 
-export async function listTaskRuns(): Promise<TaskRun[]> {
-  return (await pollTaskRuns()).items
-}
-
-/** Same owner-wide reader, with server-observed scope and window expiry. */
+/** Owner-wide task runs with server-observed scope and window expiry. */
 export async function pollTaskRuns() {
   return withDatabaseOperation('/actions/task-runs/read', readTaskRunsImpl)
-}
-
-/** The right column's threads: every run the Coordinator or a bot started in the last 30 days, latest activity first. */
-export async function listThreads(): Promise<Thread[]> {
-  return (await readThreadsImpl()).items!
 }
 
 /** Authorization is checked even when an existing snapshot has not changed. */

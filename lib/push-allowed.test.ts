@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DEFAULT_DND_SCHEDULE, DND_DAYS, NOTIFICATION_SOUNDS, inDndWindow, type DndSchedule } from './push-allowed'
+import { DND_DAYS, NOTIFICATION_SOUNDS } from './push-allowed'
 import { SETTINGS_REGISTRY, parseSettingsPatch, resolveSettingValue, settingsSchema } from './settings/registry'
 
 const WS_C_KEYS = [
@@ -87,37 +87,4 @@ test('parseSettingsPatch validates HH:mm, weekday arrays, sound presets, and rej
     parseSettingsPatch('personal', { values: { dndEnabled: true, dndStart: '00:00', dndEnd: '23:59', dndDays: [...DND_DAYS], memoryAutoApprove: null } }),
     { dndEnabled: true, dndStart: '00:00', dndEnd: '23:59', dndDays: [...DND_DAYS], memoryAutoApprove: null },
   )
-})
-
-test('scheduled DND handles overnight and same-day windows in IANA time zones with UTC fallback', () => {
-  const overnightAllDays: DndSchedule = { enabled: true, start: '22:00', end: '08:00', days: DND_DAYS }
-  // America/New_York on 2026-11-20 (EST = UTC-5):
-  // 2026-11-21T02:59:00Z = Fri 21:59 EST (outside)
-  // 2026-11-21T03:00:00Z = Fri 22:00 EST (start inclusive -> inside)
-  // 2026-11-21T07:30:00Z = Sat 02:30 EST (overnight -> inside)
-  // 2026-11-21T13:00:00Z = Sat 08:00 EST (end exclusive -> outside)
-  assert.equal(inDndWindow(overnightAllDays, 'America/New_York', new Date('2026-11-21T02:59:00Z')), false)
-  assert.equal(inDndWindow(overnightAllDays, 'America/New_York', new Date('2026-11-21T03:00:00Z')), true)
-  assert.equal(inDndWindow(overnightAllDays, 'America/New_York', new Date('2026-11-21T07:30:00Z')), true)
-  assert.equal(inDndWindow(overnightAllDays, 'America/New_York', new Date('2026-11-21T13:00:00Z')), false)
-
-  // Overnight weekday boundary: Friday night only ('fri' 22:00 -> Sat 08:00)
-  const fridayNightOnly: DndSchedule = { enabled: true, start: '22:00', end: '08:00', days: ['fri'] }
-  assert.equal(inDndWindow(fridayNightOnly, 'America/New_York', new Date('2026-11-20T07:30:00Z')), false, 'Fri 02:30 EST belongs to Thu night')
-  assert.equal(inDndWindow(fridayNightOnly, 'America/New_York', new Date('2026-11-21T03:30:00Z')), true, 'Fri 22:30 EST belongs to Fri night')
-  assert.equal(inDndWindow(fridayNightOnly, 'America/New_York', new Date('2026-11-21T07:30:00Z')), true, 'Sat 02:30 EST belongs to Fri night')
-  assert.equal(inDndWindow(fridayNightOnly, 'America/New_York', new Date('2026-11-22T03:30:00Z')), false, 'Sat 22:30 EST belongs to Sat night')
-  assert.equal(inDndWindow(fridayNightOnly, 'America/New_York', new Date('2026-11-22T07:30:00Z')), false, 'Sun 02:30 EST belongs to Sat night')
-
-  // Same-day window in Asia/Shanghai (UTC+8): 12:00 -> 14:00 on Wednesday (2026-11-18)
-  const lunchBreak: DndSchedule = { enabled: true, start: '12:00', end: '14:00', days: ['wed'] }
-  assert.equal(inDndWindow(lunchBreak, 'Asia/Shanghai', new Date('2026-11-18T03:59:00Z')), false)
-  assert.equal(inDndWindow(lunchBreak, 'Asia/Shanghai', new Date('2026-11-18T04:00:00Z')), true)
-  assert.equal(inDndWindow(lunchBreak, 'Asia/Shanghai', new Date('2026-11-18T06:00:00Z')), false)
-
-  // Null / invalid timezone falls back to UTC cleanly; disabled or empty days never suppress.
-  assert.equal(inDndWindow(overnightAllDays, null, new Date('2026-11-21T23:00:00Z')), true)
-  assert.equal(inDndWindow(overnightAllDays, 'Invalid/Zone', new Date('2026-11-21T12:00:00Z')), false)
-  assert.equal(inDndWindow(DEFAULT_DND_SCHEDULE, 'UTC', new Date('2026-11-21T23:00:00Z')), false)
-  assert.equal(inDndWindow({ ...overnightAllDays, days: [] }, 'UTC', new Date('2026-11-21T23:00:00Z')), false)
 })

@@ -1,6 +1,5 @@
 import { z } from 'zod'
 import { snapshotInput } from '@/lib/project-resources/environment-snapshot-contract'
-import { candidatesSchema } from '@/lib/platform/desktop-notification-input'
 import { AVATAR_MAX_BYTES, isAvatarContentType } from '../account/avatar-file'
 import { threadModelChoice } from '@/lib/thread-model-choice'
 import { archiveIdleDays, conversationTargetInput, directoryInput } from '@/lib/conversation-directory-input'
@@ -162,7 +161,7 @@ export const rpcSchemaHelpers = {
   secret, scope, secretBase, importBase, document, metadata, orderChange, apiKey,
   testApiKeyInput, detectProtocolInput, updateApiKeyInput, preferences, listPositions,
   coordinatorRead, slug, avatar, createThreadReplyVersionInput, createBotInput,
-  snapshotInput, candidatesSchema, threadModelChoice,
+  snapshotInput, threadModelChoice,
   conversationTargetInput, directoryInput, projectPullAuthorInput,
   listProjectSetupVersionsInput, rollbackProjectSetupInput, saveEnvironmentInput,
   environmentShareInput, taskEnvironmentInput, taskEnvironmentsInput,
