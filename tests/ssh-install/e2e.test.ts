@@ -2,14 +2,13 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createRequire } from 'node:module'
-import { createSshBridge } from '@mikka/desktop/test/ssh-bridge'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
 import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
-import { SshInstaller, runProcess } from '@mikka/desktop/test/ssh-install'
+import { runProcess } from '@mikka/desktop/test/ssh-install'
 
 // The fixture speaks the device session protocol (decision 2026-11-17-2215):
 // a gateway ticket, one WebSocket that answers pings and pushes `work`, and
@@ -28,6 +27,7 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
   const home = await mkdtemp(join(tmpdir(), 'mikka-ssh-e2e-'))
   const key = join(home, 'id_ed25519')
   const deviceId = randomUUID(), workspaceId = randomUUID()
+  const grant = `orv_${'g'.repeat(43)}`
   const credential = `orv_${'t'.repeat(43)}`
   let enrollments = 0, registrations = 0, reports = 0, tickets = 0, commandReads = 0, deviceRequests = 0
   let reportedVersion = '', latestVersion = '1.0.0', registryQueries = 0, downloads = 0, failedDownloads = 0, pollsAskingForReleases = 0
@@ -71,7 +71,10 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
       const suffix = decodeURIComponent(route).split('/').at(-1)
       response.end(JSON.stringify(suffix === 'latest' ? versions[latestVersion] : { name: '@aspectlylabs/mikka', 'dist-tags': { latest: latestVersion }, versions })); return
     }
-    if (route.endsWith('/enroll')) { enrollments++; response.end(JSON.stringify({ credential })); return }
+    if (route.endsWith('/enroll')) {
+      if (request.headers.authorization !== `Bearer ${grant}`) { response.writeHead(401).end('{}'); return }
+      enrollments++; response.end(JSON.stringify({ credential })); return
+    }
     if (request.headers.authorization !== `Bearer ${credential}`) { response.writeHead(401).end('{}'); return }
     deviceRequests++
     // A removed device's credential reaches only its report, which carries the uninstall.
@@ -110,44 +113,44 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
     await runProcess('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', key])
     const pubkey = await readFile(`${key}.pub`, 'utf8')
     await runProcess('docker', ['exec', '-i', container, 'sh', '-c', 'mkdir -p /root/.ssh; chmod 700 /root/.ssh; cat > /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys'], pubkey)
-    const config = join(home, 'config')
-    await writeFile(config, `Host fixture\n HostName 127.0.0.1\n User root\n Port 22491\n IdentityFile ${key}\n IdentitiesOnly yes\n`)
+    const hostKey = await runProcess('docker', ['exec', container, 'cat', '/etc/ssh/ssh_host_ed25519_key.pub'])
+    const knownHosts = join(home, 'known_hosts')
+    await writeFile(knownHosts, `[127.0.0.1]:22491 ${hostKey}\n`)
+    const options = ['-F', '/dev/null', '-oBatchMode=yes', '-oIdentitiesOnly=yes', '-i', key, '-p', '22491',
+      '-oStrictHostKeyChecking=yes', '-oGlobalKnownHostsFile=none', `-oUserKnownHostsFile=${knownHosts}`]
+    const ssh = (script: string, input?: string, timeout?: number) => runProcess('ssh', [...options, 'root@127.0.0.1', script], input, timeout)
     server.on('upgrade', (request, socket, head) => {
       if (request.url !== '/socket') { socket.destroy(); return }
       sockets.handleUpgrade(request, socket, head, client => sockets.emit('connection', client, request))
     })
-    server.listen(0, '0.0.0.0')
+    server.listen(0, '127.0.0.1')
     await once(server, 'listening')
     const port = (server.address() as { port: number }).port
-    const installer = new SshInstaller('http://127.0.0.1:34991/mikka', async () => { return `orv_${'g'.repeat(43)}` }, () => {}, runProcess, home, process.env.MIKKA_SSH_TEST_INSTALL_COMMAND ?? 'npm install --global /tmp/mikka.tgz', config)
-    const { bridge, handlers } = await createSshBridge(installer)
-    assert.throws(() => handlers.get('mikka:ssh:begin')!({ senderFrame: { parent: null, url: 'https://evil.test' } }, 'fixture'), /untrusted/)
-    const hosts = await bridge.ssh!.hosts()
-    assert.deepEqual(hosts.map(host => ({ ...host })), [{ alias: 'fixture', user: 'root', hostName: '127.0.0.1', port: 22491 }])
-    const cancelled = await bridge.ssh!.begin('fixture')
-    assert.equal(cancelled?.keyType, 'ED25519')
-    assert.equal((await bridge.ssh!.cancel(cancelled!.id))?.reason, 'cancelled')
+    // The remote shell starts after OpenSSH confirms the reverse forward.
+    tunnel = spawn('ssh', [...options, '-oExitOnForwardFailure=yes', '-R', `34991:127.0.0.1:${port}`, 'root@127.0.0.1', 'echo ready; cat'], { stdio: ['pipe', 'pipe', 'inherit'] })
+    await Promise.race([
+      once(tunnel.stdout!, 'data'),
+      once(tunnel, 'exit').then(([code]) => { throw new Error(`SSH tunnel exited before forwarding (${code})`) }),
+    ])
+    const installService = "mikka daemon service install --server 'http://127.0.0.1:34991/mikka' --device-type server"
+    const cache = process.env.MIKKA_SSH_TEST_NPM_CACHE ? ' --offline --cache /tmp/cache' : ''
+    await ssh(`npm install --global${cache} /tmp/mikka.tgz`, undefined, 300_000)
+    await ssh(installService)
     assert.equal(enrollments, 0)
-    const initial = await bridge.ssh!.begin('fixture')
-    assert.equal(initial?.status, 'fingerprint')
-    assert.equal(enrollments, 0)
-    await bridge.ssh!.accept(initial!.id)
-    // Reverse forwarding also works when Docker runs on a separate VM.
-    tunnel = spawn('ssh', ['-F', config, '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', `-oUserKnownHostsFile=${join(home, '.ssh/known_hosts')}`, '-oExitOnForwardFailure=yes', '-N', '-R', `34991:127.0.0.1:${port}`, 'fixture'], { stdio: 'ignore' })
-    await waitUntil(() => installer.state()?.status !== 'running', 150_000)
-    assert.equal(installer.state()?.status, 'online', JSON.stringify(installer.state()))
-    assert.equal(installer.state()?.deviceId, deviceId)
+    await ssh("mikka daemon login --server 'http://127.0.0.1:34991/mikka' --registration-token-stdin", `${grant}\n`)
+    await waitUntil(() => registrations >= 1 && tickets >= 1 && reports >= 1, 150_000)
+    const status = JSON.parse(await ssh('mikka daemon status'))
+    assert.equal(status.server, 'online')
+    assert.equal(status.deviceId, deviceId)
     assert.equal(enrollments, 1)
-    assert.ok(registrations >= 1 && tickets >= 1 && reports >= 1)
     const ticketsBeforeReinstall = tickets
     const pidBefore = await runProcess('docker', ['exec', container, 'systemctl', '--user', '--machine=root@.host', 'show', 'mikka-daemon.service', '--property=MainPID', '--value'])
     // Reinstallation must replace an already-running service, including its server flags.
-    await runProcess('ssh', ['-F', config, '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', `-oUserKnownHostsFile=${join(home, '.ssh/known_hosts')}`, 'fixture', "mikka daemon service install --server 'http://127.0.0.1:34991/mikka' --device-type server"])
+    await ssh(installService)
     const reinstalledPid = await runProcess('docker', ['exec', container, 'systemctl', '--user', '--machine=root@.host', 'show', 'mikka-daemon.service', '--property=MainPID', '--value'])
     assert.notEqual(pidBefore, reinstalledPid)
     const service = (...args: string[]) => runProcess('docker', ['exec', container, 'systemctl', '--user', '--machine=root@.host', ...args])
     const pid = () => service('show', 'mikka-daemon.service', '--property=MainPID', '--value')
-    const ssh = (script: string) => runProcess('ssh', ['-F', config, '-oBatchMode=yes', '-oStrictHostKeyChecking=yes', `-oUserKnownHostsFile=${join(home, '.ssh/known_hosts')}`, 'fixture', script])
     const savedDevice = await runProcess('docker', ['exec', container, 'cat', '/root/.config/Mikka/device.json'])
     const savedUnit = await runProcess('docker', ['exec', container, 'cat', '/root/.config/systemd/user/mikka-daemon.service'])
     assert.equal(reportedVersion, '1.0.0')
@@ -180,7 +183,7 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
     assert.equal(registryQueries, queriesAfterUpdate, 'an up-to-date daemon reads nothing from the registry after its restart')
     assert.equal(downloads, downloadsAfterUpdate)
 
-    await ssh("mikka daemon service install --server 'http://127.0.0.1:34991/mikka' --device-type server --no-auto-update")
+    await ssh(`${installService} --no-auto-update`)
     const disabledPid = await pid(), queriesBeforeOptOut = registryQueries, readsBeforeOptOut = commandReads
     latestVersion = '1.0.2'
     await waitUntil(() => commandReads > readsBeforeOptOut || (push(), false), 40_000)
@@ -190,7 +193,7 @@ test('real SSH install → systemd → automatic npm update → opt-out/failure 
     assert.equal(await pid(), disabledPid, 'opt-out must not install/restart')
 
     // 1.0.2 has no tarball in the registry: the install fails.
-    await ssh("mikka daemon service install --server 'http://127.0.0.1:34991/mikka' --device-type server")
+    await ssh(installService)
     const failedPid = await pid()
     await waitUntil(() => failedDownloads > 0, 45_000)
     await waitUntil(() => updateFailure !== null, 40_000)

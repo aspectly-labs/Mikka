@@ -8,8 +8,7 @@ import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { improvementTestDatabase } from "./test-database";
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from "./builtin-skill";
-import { lockSkillPublication } from "./activation";
-import { currentSkillEligibility, resolveSkillVersion } from "./registry";
+import { currentSkillEligibility, lockSkillScope, resolveSkillVersion } from "./registry";
 
 const databaseURL = improvementTestDatabase(process.env);
 test(
@@ -141,7 +140,8 @@ test(
       for (const end of ["ROLLBACK", "COMMIT"]) {
         await tx.query("BEGIN");
         await tx.query("SELECT id FROM factory_tasks WHERE id=$1 FOR UPDATE", [taskId]);
-        await lockSkillPublication(tx, { action: "activate_skill", taskId, candidateId, issueId }, userId);
+        await tx.query("SELECT id FROM issues WHERE id=$1 FOR SHARE", [issueId]);
+        await lockSkillScope(tx, userId, issueId, repoId);
         await currentSkillEligibility(tx, userId, run, artifact);
         await tx.query(
           'UPDATE factory_approvals SET "revokedAt"=clock_timestamp() WHERE id=$1',

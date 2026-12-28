@@ -1697,8 +1697,6 @@
     "mcpServerKeyTaken": "Another server in this workspace already uses this key. Choose another key.",
     "mcpConnectionModeUnavailable": "Only a server that signs in with OAuth can ask each member to connect their own account.",
     "restoreExpired": "The restore window has passed.",
-    "chatRevisionUnavailable": "This message can no longer be edited or regenerated.",
-    "chatRevisionBusy": "Wait for the reply to finish, then try again.",
     "threadWorking": "The thread is still working. Stop it first.",
     "referenceBroken": "A reference in this message was deleted or you no longer have access to it. Remove it and send again.",
     "taskCommentNotFound": "This comment no longer exists.",
@@ -4662,11 +4660,6 @@
       "label": "Wake Agent on merge conflicts",
       "keywords": "Wake Agent on merge conflicts"
     }
-  },
-  "MobilePush": {
-    "verificationCode": "A verification code arrived",
-    "genericNotification": "New message",
-    "testNotification": "Test notification"
   },
   "Projects": {
     "form": {
