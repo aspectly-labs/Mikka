@@ -1,10 +1,8 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, mock, test } from 'node:test'
 import { HOSTED_API_FLOOR, HOSTED_API_VERSION } from '@mikka/protocol/version'
-import { ActionFailureError } from '@/lib/action-error'
 import { CloudServiceError } from '@/lib/cloud-services/errors'
 import { CLOUD_HEADERS } from '@/lib/cloud-services/http'
-import type { ConnectionModelEntry } from '@/lib/connection-models'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import {
   API_FLOOR_HEADER,
@@ -20,8 +18,6 @@ const ORIGIN = 'https://self.example'
 const EVIL_ORIGIN = 'https://evil.example'
 const WS_A = '11111111-1111-4111-8111-111111111111'
 const WS_B = '22222222-2222-4222-8222-222222222222'
-const CONN_1 = '55555555-5555-4555-8555-555555555555'
-const CONN_2 = '66666666-6666-4666-8666-666666666666'
 const CAP_1 = '77777777-7777-4777-8777-777777777777'
 const VALID_STATE = 'a'.repeat(43)
 const VALID_TEAM_KEY = `mkc_${'k'.repeat(43)}`
@@ -62,15 +58,6 @@ let cloudConnectHandler: (request: Request) => Promise<Response> = async () => R
 let cloudDisconnectHandler: (request: Request) => Promise<Response> = async () => Response.json(makeCloudView(), { headers: CLOUD_HEADERS })
 let cloudCallbackHandler: (request: Request) => Promise<Response> = async () =>
   new Response(null, { status: 303, headers: { ...CLOUD_HEADERS, Location: `${ORIGIN}/mikka/settings?section=account` } })
-
-let connectionModelsCalls = 0
-let setConnectionModelsCalls = 0
-let lastSetModelsUpdates: Record<string, boolean> | null = null
-let connectionModelsHandler: (user: unknown, id: string) => Promise<ConnectionModelEntry[]> = async () => [
-  { id: 'gpt-5', known: true, enabled: true },
-]
-let setConnectionModelsHandler: (user: unknown, id: string, updates: Record<string, boolean>) => Promise<ConnectionModelEntry[]> = async (_u, _id, updates) =>
-  Object.entries(updates).map(([id, enabled]) => ({ id, known: true, enabled }))
 
 let captureOutsideTokenResult = false
 let captureOutsideTokenThrows: Error | null = null
@@ -222,7 +209,6 @@ let cloudStatusRoute: typeof import('../app/api/cloud/status/route')
 let cloudConnectRoute: typeof import('../app/api/cloud/connect/route')
 let cloudDisconnectRoute: typeof import('../app/api/cloud/disconnect/route')
 let cloudCallbackRoute: typeof import('../app/api/cloud/callback/route')
-let connectionModelsRoute: typeof import('../app/api/connections/[id]/models/route')
 let captureRoute: typeof import('../app/api/captures/[captureId]/route')
 
 before(async () => {
@@ -274,19 +260,6 @@ before(async () => {
       },
     },
   })
-  mock.module('@/lib/connection-models', {
-    namedExports: {
-      connectionModels: async (user: unknown, id: string) => {
-        connectionModelsCalls++
-        return connectionModelsHandler(user, id)
-      },
-      setConnectionModels: async (user: unknown, id: string, updates: Record<string, boolean>) => {
-        setConnectionModelsCalls++
-        lastSetModelsUpdates = updates
-        return setConnectionModelsHandler(user, id, updates)
-      },
-    },
-  })
   mock.module('@/lib/tokens/scope', {
     namedExports: {
       captureOutsideToken: async () => {
@@ -310,14 +283,12 @@ before(async () => {
     cloudConnectRoute,
     cloudDisconnectRoute,
     cloudCallbackRoute,
-    connectionModelsRoute,
     captureRoute,
   ] = await Promise.all([
     import('../app/api/cloud/status/route'),
     import('../app/api/cloud/connect/route'),
     import('../app/api/cloud/disconnect/route'),
     import('../app/api/cloud/callback/route'),
-    import('../app/api/connections/[id]/models/route'),
     import('../app/api/captures/[captureId]/route'),
   ])
 })
@@ -349,13 +320,6 @@ beforeEach(() => {
   cloudDisconnectHandler = async () => Response.json(makeCloudView({ personal: { connected: false, revoked: false, scopes: [] } }), { headers: CLOUD_HEADERS })
   cloudCallbackHandler = async () =>
     new Response(null, { status: 303, headers: { ...CLOUD_HEADERS, Location: `${ORIGIN}/mikka/settings?section=account` } })
-
-  connectionModelsCalls = 0
-  setConnectionModelsCalls = 0
-  lastSetModelsUpdates = null
-  connectionModelsHandler = async () => [{ id: 'gpt-5', known: true, enabled: true }]
-  setConnectionModelsHandler = async (_u, _id, updates) =>
-    Object.entries(updates).map(([id, enabled]) => ({ id, known: true, enabled }))
 
   captureOutsideTokenResult = false
   captureOutsideTokenThrows = null
@@ -930,211 +894,6 @@ test('GET /api/cloud/callback preserves 303/302 redirects & cookies, allows cros
     500,
     'INTERNAL_ERROR',
     { forbidden: SECRET_CANARY },
-  )
-})
-
-// ---------------------------------------------------------------------------
-// 5. GET & PATCH /api/connections/[id]/models
-// ---------------------------------------------------------------------------
-test('GET & PATCH /api/connections/[id]/models enforce auth, CSRF, PAT scope, Zod/prototype guards, 413/415, and genuine Idempotency-Key', async () => {
-  const connCtx = { params: Promise.resolve({ id: CONN_1 }) }
-
-  // GET unauthenticated -> 401
-  apiSession = null
-  await assertAttachedContractError(
-    await connectionModelsRoute.GET(makeReq(`/api/connections/${CONN_1}/models`), connCtx),
-    401,
-    'authRequired',
-  )
-  apiSession = makeHumanSession()
-
-  // GET cross-site -> 403, unexpected query -> 400, invalid UUID -> 400
-  await assertAttachedContractError(
-    await connectionModelsRoute.GET(makeReq(`/api/connections/${CONN_1}/models`, { headers: { 'sec-fetch-site': 'cross-site' } }), connCtx),
-    403,
-    'originNotAllowed',
-  )
-  await assertRouteError(
-    await connectionModelsRoute.GET(makeReq(`/api/connections/${CONN_1}/models?bad=1`), connCtx),
-    400,
-    'VALIDATION_ERROR',
-    { param: 'bad' },
-  )
-  await assertRouteError(
-    await connectionModelsRoute.GET(makeReq('/api/connections/not-a-uuid/models'), { params: Promise.resolve({ id: 'not-a-uuid' }) }),
-    400,
-    'VALIDATION_ERROR',
-    { param: 'id' },
-  )
-  assert.equal(connectionModelsCalls, 0)
-
-  // GET success strips extra fields & propagates X-Request-Id
-  connectionModelsHandler = async () => [
-    { id: 'gpt-5', known: true, enabled: true, secret: SECRET_CANARY } as unknown as ConnectionModelEntry,
-  ]
-  const getOk = await connectionModelsRoute.GET(makeReq(`/api/connections/${CONN_1}/models`, {
-    headers: { [REQUEST_ID_HEADER]: 'req-models-get-1' },
-  }), connCtx)
-  assert.equal(getOk.status, 200)
-  assert.equal(connectionModelsCalls, 1)
-  assertStripeHeaders(getOk, 'req-models-get-1')
-  const getOkText = await getOk.text()
-  assert.equal(getOkText.includes(SECRET_CANARY), false)
-  assert.deepEqual(JSON.parse(getOkText), { models: [{ id: 'gpt-5', known: true, enabled: true }] })
-
-  // GET ActionFailureError -> 404, unexpected error -> 503 (zero secret leak)
-  connectionModelsHandler = async () => { throw new ActionFailureError('executionAccountUnavailable') }
-  await assertAttachedContractError(
-    await connectionModelsRoute.GET(makeReq(`/api/connections/${CONN_1}/models`), connCtx),
-    404,
-    'executionAccountUnavailable',
-  )
-  connectionModelsHandler = async () => { throw new Error(`db ${SECRET_CANARY}`) }
-  await assertAttachedContractError(
-    await connectionModelsRoute.GET(makeReq(`/api/connections/${CONN_1}/models`), connCtx),
-    503,
-    'connectionModelsUnavailable',
-    { forbidden: SECRET_CANARY },
-  )
-
-  // PATCH CSRF checks: cookie without Origin, foreign Origin, cross-site, same-site -> 403 (even on invalid body!)
-  for (const req of [
-    makeReq(`/api/connections/${CONN_1}/models`, { method: 'PATCH', origin: null, rawBody: '{invalid' }),
-    makeReq(`/api/connections/${CONN_1}/models`, { method: 'PATCH', origin: EVIL_ORIGIN, body: { models: { 'm-1': true } } }),
-    makeReq(`/api/connections/${CONN_1}/models`, { method: 'PATCH', headers: { 'sec-fetch-site': 'cross-site' }, body: { models: { 'm-1': true } } }),
-    makeReq(`/api/connections/${CONN_1}/models`, { method: 'PATCH', headers: { 'sec-fetch-site': 'same-site' }, body: { models: { 'm-1': true } } }),
-  ]) {
-    await assertAttachedContractError(await connectionModelsRoute.PATCH(req, connCtx), 403, 'originNotAllowed')
-  }
-  assert.equal(setConnectionModelsCalls, 0)
-
-  // PATCH validation: non-JSON -> 415, oversized -> 413, invalid JSON/empty/extra/prototype keys -> 400
-  const wrongType = await connectionModelsRoute.PATCH(
-    makeReq(`/api/connections/${CONN_1}/models`, { method: 'PATCH', contentType: 'text/plain', rawBody: '{"models":{"m-1":true}}' }),
-    connCtx,
-  )
-  await assertAttachedContractError(wrongType, 415, 'validationGeneric')
-
-  await assertRouteError(
-    await connectionModelsRoute.PATCH(
-      makeReq(`/api/connections/${CONN_1}/models`, { method: 'PATCH', rawBody: JSON.stringify({ models: { 'm-1': true }, pad: 'a'.repeat(33_000) }) }),
-      connCtx,
-    ),
-    413,
-    'MESSAGE_TOO_LONG',
-    { param: 'body', fromDefineRoute: true },
-  )
-
-  const invalidBodies = [
-    '',
-    '{bad json',
-    JSON.stringify({ models: {} }),
-    JSON.stringify({ models: { 'm-1': true }, extra: true }),
-    JSON.stringify({ models: { '  padded  ': true } }),
-    JSON.stringify({ models: { 'bad\x00key': true } }),
-    '{"models":{"__proto__":true}}',
-    '{"models":{"constructor":true}}',
-    '{"models":{"prototype":true}}',
-  ]
-  for (const rawBody of invalidBodies) {
-    await assertRouteError(
-      await connectionModelsRoute.PATCH(
-        makeReq(`/api/connections/${CONN_1}/models`, { method: 'PATCH', rawBody }),
-        connCtx,
-      ),
-      400,
-      'VALIDATION_ERROR',
-    )
-  }
-  assert.equal(({} as Record<string, unknown>).polluted, undefined)
-  assert.equal(setConnectionModelsCalls, 0)
-
-  // PATCH stateless Postgres-idempotent Idempotency-Key: validates malformed key, echoes valid key, converges identically on retry without volatile RAM cache.
-  await assertRouteError(
-    await connectionModelsRoute.PATCH(
-      makeReq(`/api/connections/${CONN_1}/models`, {
-        method: 'PATCH',
-        headers: { [IDEMPOTENCY_KEY_HEADER]: '   ' },
-        body: { models: { 'a-model': true } },
-      }),
-      connCtx,
-    ),
-    400,
-    'VALIDATION_ERROR',
-    { param: IDEMPOTENCY_KEY_HEADER, fromDefineRoute: true },
-  )
-
-  const idemKey = `models-patch-${Date.now()}`
-  const p1 = await connectionModelsRoute.PATCH(
-    makeReq(`/api/connections/${CONN_1}/models`, {
-      method: 'PATCH',
-      headers: { [IDEMPOTENCY_KEY_HEADER]: idemKey },
-      body: { models: { 'b-model': false, 'a-model': true } },
-    }),
-    connCtx,
-  )
-  assert.equal(p1.status, 200)
-  assertStripeHeaders(p1, undefined, idemKey)
-  const p1Body = await p1.json()
-  assert.equal(setConnectionModelsCalls, 1)
-  assert.deepEqual(lastSetModelsUpdates, { 'a-model': true, 'b-model': false })
-
-  // Retrying the same state-setter converges to the exact same payload and still runs live ownership checks.
-  const p2 = await connectionModelsRoute.PATCH(
-    makeReq(`/api/connections/${CONN_1}/models`, {
-      method: 'PATCH',
-      headers: { [IDEMPOTENCY_KEY_HEADER]: idemKey },
-      body: { models: { 'a-model': true, 'b-model': false } },
-    }),
-    connCtx,
-  )
-  assert.equal(p2.status, 200)
-  assertStripeHeaders(p2, undefined, idemKey)
-  assert.deepEqual(await p2.json(), p1Body)
-  assert.equal(setConnectionModelsCalls, 2)
-
-  // If ownership/connection is revoked before retry, stateless handler fails closed 404 (never serves stale RAM cache).
-  setConnectionModelsHandler = async () => { throw new ActionFailureError('executionAccountUnavailable') }
-  await assertAttachedContractError(
-    await connectionModelsRoute.PATCH(
-      makeReq(`/api/connections/${CONN_2}/models`, {
-        method: 'PATCH',
-        headers: { [IDEMPOTENCY_KEY_HEADER]: idemKey },
-        body: { models: { 'a-model': true, 'b-model': false } },
-      }),
-      { params: Promise.resolve({ id: CONN_2 }) },
-    ),
-    404,
-    'executionAccountUnavailable',
-  )
-  setConnectionModelsHandler = async (_u, _id, updates) =>
-    Object.entries(updates).map(([id, enabled]) => ({ id, known: true, enabled }))
-
-  // PAT without Origin succeeds inside its workspace, rejects cross-workspace header with 403.
-  apiSession = makePatSession(WS_A)
-  const patOk = await connectionModelsRoute.PATCH(
-    makeReq(`/api/connections/${CONN_1}/models`, {
-      method: 'PATCH',
-      origin: null,
-      cookie: null,
-      body: { models: { 'm-pat': true } },
-    }),
-    connCtx,
-  )
-  assert.equal(patOk.status, 200)
-  await assertAttachedContractError(
-    await connectionModelsRoute.PATCH(
-      makeReq(`/api/connections/${CONN_1}/models`, {
-        method: 'PATCH',
-        origin: null,
-        cookie: null,
-        headers: { 'x-mikka-workspace-id': WS_B },
-        body: { models: { 'm-pat': true } },
-      }),
-      connCtx,
-    ),
-    403,
-    'workspaceAccessDenied',
   )
 })
 

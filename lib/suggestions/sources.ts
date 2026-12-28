@@ -6,7 +6,7 @@ import { suggestionTriggerChecks } from '@/lib/db/schema'
 import { getComposio, runComposioAction } from '@/lib/composio'
 import { listComposioPages } from '@/lib/composio-pagination'
 import { githubCandidateIds, githubNotification, gmailNotification, type ExternalNotification } from './notification'
-import { ingestNotifications, keepEnabledSources, recordTimeZone, writeFirstBriefing } from './store'
+import { ingestNotifications, keepEnabledSources, recordTimeZone, todaysBriefing } from './store'
 import { manualTimeZone } from './time-zone'
 import { missingTriggers, TRIGGER_CHECK_INTERVAL_MS, TRIGGER_PATTERNS, triggerSlugs } from './triggers'
 
@@ -51,15 +51,13 @@ export async function ensureComposioTriggers(userId: string, { force = false } =
   const composio = getComposio()
   if (!composio) return []
   const now = new Date()
-  if (!force) {
-    // Claim the check first, so concurrent reads do not all call Composio.
-    const claimed = await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now })
-      .onConflictDoUpdate({ target: suggestionTriggerChecks.userId, set: { checkedAt: now }, setWhere: lt(suggestionTriggerChecks.checkedAt, new Date(now.getTime() - TRIGGER_CHECK_INTERVAL_MS)) })
-      .returning({ userId: suggestionTriggerChecks.userId })
-    if (!claimed.length) return []
-  } else {
-    await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now }).onConflictDoUpdate({ target: suggestionTriggerChecks.userId, set: { checkedAt: now } })
-  }
+  // Claim before contacting Composio. Reconnecting bypasses only the check interval.
+  const [claimed] = await db.insert(suggestionTriggerChecks).values({ userId, checkedAt: now })
+    .onConflictDoUpdate({
+      target: suggestionTriggerChecks.userId, set: { checkedAt: now },
+      setWhere: force ? undefined : lt(suggestionTriggerChecks.checkedAt, new Date(now.getTime() - TRIGGER_CHECK_INTERVAL_MS)),
+    }).returning({ userId: suggestionTriggerChecks.userId })
+  if (!claimed) return []
   const accounts = await activeComposioAccounts(composio, userId)
   const toolkits = [...new Set(accounts.map(account => account.toolkit.slug))]
   const watched = toolkits.filter(toolkit => TRIGGER_PATTERNS[toolkit])
@@ -105,8 +103,7 @@ async function currentGmail(userId: string): Promise<ExternalNotification[]> {
  * Coordinator one by one), and writes the first briefing, which the
  * Coordinator then delivers in its chat. Never throws; a source that fails just adds nothing.
  */
-export async function bootstrapSuggestions(userId: string, app: 'composio' | 'linear', timeZone: string | null) {
-  if (app === 'linear') return
+export async function bootstrapSuggestions(userId: string, timeZone: string | null) {
   const read = async <T,>(label: string, load: () => Promise<T[]>): Promise<T[]> => {
     try { return await load() } catch (error) {
       console.error(`First briefing could not read ${label}`, { causes: causeFields(error) })
@@ -121,7 +118,7 @@ export async function bootstrapSuggestions(userId: string, app: 'composio' | 'li
     const notifications = gmail ? await read('Gmail', () => currentGmail(userId)) : []
     // What was already there goes into the first briefing, not to the Coordinator one by one.
     await ingestNotifications(notifications, { route: false })
-    await writeFirstBriefing(userId, await manualTimeZone(userId) ?? timeZone)
+    await todaysBriefing(userId, await manualTimeZone(userId) ?? timeZone, 'first')
   } catch (error) {
     console.error('First briefing failed', { causes: causeFields(error) })
   }

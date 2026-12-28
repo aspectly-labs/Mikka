@@ -10,7 +10,7 @@ test('background precompilation is enabled by default and only explicit zero dis
   assert.equal(isPreviewWarmupEnabled({ PREVIEW_WARMUP: '0' }), false)
 })
 
-test('startup compiles chat, images, history and workspace with read-only HEAD requests', async () => {
+test('startup compiles page, history and workspace with read-only HEAD requests', async () => {
   const seen = []
   await warmPreview('http://127.0.0.1:3100', {
     fetcher: async (url, options) => {
@@ -23,7 +23,7 @@ test('startup compiles chat, images, history and workspace with read-only HEAD r
   })
   assert.deepEqual(seen, previewWarmupPaths.map(path => path === '/' ? '/mikka' : `/mikka${path}`))
   assert.ok(seen.includes('/mikka'))
-  assert.ok(seen.includes('/mikka/api/agent'))
+  assert.ok(seen.includes('/mikka/api/agent/sessions'))
 })
 
 test('startup begins every warmup without waiting for other routes', async () => {

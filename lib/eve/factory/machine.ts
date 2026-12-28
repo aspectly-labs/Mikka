@@ -3,12 +3,12 @@ import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { PaidResourceError } from '../../abuse/policy'
+import { lockQueuedFactoryMachine } from '../../tenant-data/thread-bindings'
 import { writeTransaction } from '../../operations/write-transaction'
 import { armDueTimerAfterCommit } from '../../due-timer'
 import { hostedSnapshot, verifiedMachineQuota, type TaskMachineActor } from '../../cloud-computer/sponsored-task'
 import { holdCloudflareCompute, settleCloudflareCompute } from '../../cloud-computer/cloudflare-compute-billing'
-import { fundMachineChunk } from '../../cloud-computer/machine-billing'
-import { DEFAULT_MACHINE_SIZE, isMachineSize, MACHINE_CHUNK_MS, machineSkuListPrice, provisionableMachineSize, type MachineSize } from '../../cloud-computer/machine-pricing'
+import { isMachineSize, MACHINE_CHUNK_MS, machineSkuListPrice, provisionableMachineSize } from '../../cloud-computer/machine-pricing'
 import { openOwnedCloudflareTaskMachine, releaseOwnedCloudflareTaskMachine } from '../cloudflare-task-bridge'
 import { jsonbFlagIsTrueSql, jsonbSafeIntSql } from '../../primitives/jsonb-predicates'
 import { eveFactoryRefusal } from './contract'
@@ -34,38 +34,14 @@ export async function openEveFactoryMachine(
 ): Promise<{ connection: SandboxConnection; operationId: string }> {
   const handoff = await writeTransaction(pool, async tx => {
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['eve-factory-machine:' + runId])
-    const { rows: [row] } = await tx.query<{
-      state: string; sandboxId: string | null; sponsoredUntil: Date | null; sponsoredChunks: number | null
-      sponsoredSize: string | null; operationId: string
-      taskComputeProvider: string | null; taskComputeSize: string | null; repositoryKey: string | null
-    }>(
-      `SELECT m.state,m."sandboxId",(m.lifecycle->>'sponsoredUntil')::timestamptz AS "sponsoredUntil",
-        ${jsonbSafeIntSql('m.lifecycle', 'sponsoredChunks')} AS "sponsoredChunks",m.lifecycle->>'sponsoredSize' AS "sponsoredSize",
-        m."operationId",
-        r."agentDefinition"#>>'{taskCompute,provider}' AS "taskComputeProvider",
-        r."agentDefinition"#>>'{taskCompute,size}' AS "taskComputeSize",
-        repo."repoPath" AS "repositoryKey"
-       FROM thread_machines m
-       JOIN agent_runs r ON r.id=m."runId" AND r."userId"=m."ownerId" AND r."workspaceId"=m."workspaceId" AND r."issueId"=m."issueId"
-       LEFT JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=r."userId" AND repo."deviceId"=r."deviceId"
-       WHERE m."runId"=$1 AND m."ownerId"=$2 AND m."workspaceId"=$3 AND m."snapshotId"=$4
-         AND r.status='queued' AND r."stopRequestedAt" IS NULL
-       FOR UPDATE OF m`,
-      [runId, actor.userId, actor.workspaceId, hostedSnapshot],
-    )
+    const row = await lockQueuedFactoryMachine(tx, actor, runId, hostedSnapshot)
     if (!row || (row.state === 'running' && row.sandboxId && row.sponsoredUntil && row.sponsoredUntil.getTime() > Date.now())) {
       return null
     }
-    const metered = row.taskComputeProvider === 'cloudflare'
-    const rawSize = row.sponsoredSize ?? row.taskComputeSize
-    const requestedSize: MachineSize = isMachineSize(rawSize) ? rawSize : DEFAULT_MACHINE_SIZE
-    const provision = provisionableMachineSize(requestedSize, verifiedMachineQuota())
-    if (metered && (provision.adjusted || !machineSkuListPrice({ provider: 'cloudflare', size: requestedSize }))) {
-      eveFactoryRefusal('eveFactoryComputeUnavailable')
-    }
-    const size: MachineSize = provision.size
-    // Every new metered DO operation initializes compute-meter at index 0.
-    const index = metered ? 0 : (row.sponsoredChunks ?? 0)
+    const size = row.taskComputeSize
+    if (row.taskComputeProvider !== 'cloudflare' || !isMachineSize(size) ||
+        (row.sponsoredSize && row.sponsoredSize !== size) || provisionableMachineSize(size, verifiedMachineQuota()).adjusted ||
+        !machineSkuListPrice({ provider: 'cloudflare', size })) eveFactoryRefusal('eveFactoryComputeUnavailable')
     const operationId = randomUUID()
     await tx.query(
       `UPDATE thread_machines SET state='starting',"operationId"=$2,"sandboxId"=NULL,
@@ -73,20 +49,20 @@ export async function openEveFactoryMachine(
         lifecycle=lifecycle||jsonb_build_object(
           'phase','eve_role_open',
           'sponsoredUntil',clock_timestamp()+make_interval(secs=>$4::double precision/1000),
-          'sponsoredChunks',$5::int,'sponsoredSize',$6::text,'portableCompute',$7::boolean
-        )||CASE WHEN $8::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sponsoredRepositoryKey',$8::text) END
+          'sponsoredChunks',1,'sponsoredSize',$5::text,'portableCompute',true
+        )||CASE WHEN $6::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('sponsoredRepositoryKey',$6::text) END
        WHERE "runId"=$1 AND "operationId"=$3`,
-      [runId, operationId, row.operationId, MACHINE_CHUNK_MS, metered ? 1 : index + 1, size, metered, row.repositoryKey],
+      [runId, operationId, row.operationId, MACHINE_CHUNK_MS, size, row.repositoryKey],
     )
     armDueTimerAfterCommit(tx, 'run-recovery')
-    return { operationId, index, size, metered }
+    return { operationId, size }
   })
   if (handoff) {
     const chunk = {
       provider: 'cloudflare' as const, ownerId: actor.userId, workspaceId: actor.workspaceId,
-      runId, operationId: handoff.operationId, index: handoff.index, size: handoff.size,
+      runId, operationId: handoff.operationId, index: 0, size: handoff.size,
     }
-    const funded = handoff.metered ? await holdCloudflareCompute(pool, chunk) : await fundMachineChunk(chunk)
+    const funded = await holdCloudflareCompute(pool, chunk)
     if (!funded) {
       await markMachineError(pool, runId, handoff.operationId).catch(cleanupError => {
         console.warn('[eve-factory-machine] failed to mark machine error after funding refusal', { runId, causes: causeFields(cleanupError) })
@@ -107,11 +83,9 @@ export async function openEveFactoryMachine(
       await markMachineError(pool, runId, handoff.operationId).catch(cleanupError => {
         console.warn('[eve-factory-machine] failed to mark machine error on open failure', { runId, causes: causeFields(cleanupError) })
       })
-      if (handoff.metered) {
-        await settleCloudflareCompute(pool, chunk, false).catch(cleanupError => {
-          console.warn('[eve-factory-machine] failed to settle Cloudflare compute on open failure', { runId, causes: causeFields(cleanupError) })
-        })
-      }
+      await settleCloudflareCompute(pool, chunk, false).catch(cleanupError => {
+        console.warn('[eve-factory-machine] failed to settle Cloudflare compute on open failure', { runId, causes: causeFields(cleanupError) })
+      })
       throw error
     }
   }

@@ -8,24 +8,22 @@ import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../t
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFile, readdir } from "node:fs/promises";
 import test from "node:test";
 import { Pool, type PoolClient } from "pg";
 import { orderMigrations } from "../../scripts/migration-order.mjs";
 import { FactoryError, factoryBinding as binding } from "./contract";
+import type { PublicationAdapter } from "./approval";
 import { type FactoryTask } from "./store";
 import { createFactoryDispatch as rawDispatch } from "./dispatch";
 import { authorizeFactoryDevice, resourceBoundDispatchConstructor } from '../../tests/helpers/factory-resource-boundary';
 import { overrideDeploymentSwitch } from '../deployment-switches';
 import { remoteKey } from '@mikka/protocol/repository';
 import { createFactoryTestAuthority } from "../../tests/helpers/factory-test-authority";
-import { createLocalPublicationAdapter } from "./local-publication";
 import { createFactoryMonitor, monitorGate } from "./monitor";
-import { configuredMonitorProbes } from "./monitor-probe";
+import type { MonitorProbeAdapter } from "./monitor-probe";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
 
 const local = process.env.FACTORY_MONITOR_DISPATCH_TEST_URL;
@@ -65,7 +63,6 @@ test(
     });
     const closeWorkspace = await bindFixtureWorkspaceDatabase(pool);
     const { queueFactoryRun } = await import("../agent-runs");
-    const root = await mkdtemp(join(tmpdir(), "factory-monitor-dispatch-"));
     const actor = { userId: "owner", sessionId: randomUUID() };
     const deviceId = randomUUID(),
       repoId = randomUUID(),
@@ -92,30 +89,37 @@ test(
       publish: publishGate,
       monitor: monitorGate,
     });
-    const service = createFactoryApprovals(pool, authorize, store, [
-      createLocalPublicationAdapter({
-        root,
-        target,
-        repository,
-        environment,
-        candidateEnvironment: `device:${deviceId}`,
-      }),
-    ]);
+    const artifacts = new Map<string, string>();
+    const stubPublisher: PublicationAdapter = {
+      action: "deploy_preview", target, environment,
+      async execute(input) {
+        const serialized = JSON.stringify({ target, targetEnvironment: environment, idempotencyKey: input.idempotencyKey, candidate: input.candidate }) + "\n";
+        artifacts.set(input.idempotencyKey, serialized);
+        const reference = `local-artifact:${input.idempotencyKey}:sha256:${createHash("sha256").update(serialized).digest("hex")}`;
+        return {
+          reference,
+          verifiedTarget: {
+            kind: "local-artifact", operationId: input.idempotencyKey, target, repository: input.candidate.repository,
+            environment, sha: input.candidate.sha, reference, observedAt: new Date().toISOString(),
+          },
+        };
+      },
+    };
+    const stubProbe: MonitorProbeAdapter = {
+      kind: "local-artifact", target, environment, repository,
+      async execute(receipt) {
+        const raw = artifacts.get(receipt.verifiedTarget.operationId);
+        if (!raw) return { command: "fixture-local-readback", exitCode: 1, signal: null, timedOut: false, observedSha: "unknown", observedTarget: "unknown", observedEnvironment: "unknown", observedOperationId: "unknown", observedReference: "unknown", errorCode: "missing", stdout: "", stderr: "" };
+        const body = JSON.parse(raw);
+        const observedReference = `local-artifact:${receipt.verifiedTarget.operationId}:sha256:${createHash("sha256").update(raw).digest("hex")}`;
+        const ok = body.candidate?.sha === receipt.candidate.sha && body.target === receipt.target && body.targetEnvironment === receipt.targetEnvironment && body.idempotencyKey === receipt.verifiedTarget.operationId && observedReference === receipt.reference;
+        return { command: "fixture-local-readback", exitCode: ok ? 0 : 1, signal: null, timedOut: false, observedSha: body.candidate?.sha ?? "unknown", observedTarget: body.target ?? "unknown", observedEnvironment: body.targetEnvironment ?? "unknown", observedOperationId: body.idempotencyKey ?? "unknown", observedReference, errorCode: ok ? null : "content-mismatch", stdout: raw, stderr: "" };
+      },
+    };
+    const service = createFactoryApprovals(pool, authorize, store, [stubPublisher]);
     const dispatch = createFactoryDispatch(pool, store, queueFactoryRun);
     const claim = claimFixtureFactoryCheck(pool, store);
-    const monitor = createFactoryMonitor(
-      pool,
-      store,
-      authorize,
-      async () => "personal:owner",
-      async () => {},
-      configuredMonitorProbes({
-        BETTER_AUTH_URL: "http://localhost:3100", FACTORY_PUBLICATION_MODE: "local-artifact",
-        FACTORY_LOCAL_PUBLICATION_ROOT: root, FACTORY_LOCAL_PUBLICATION_TARGET: target,
-        FACTORY_LOCAL_PUBLICATION_REPOSITORY: repository, FACTORY_LOCAL_PUBLICATION_ENVIRONMENT: environment,
-        FACTORY_LOCAL_PUBLICATION_CANDIDATE_ENVIRONMENT: `device:${deviceId}`,
-      }),
-    );
+    const monitor = createFactoryMonitor(pool, store, authorize, async () => "personal:owner", async () => {}, [stubProbe]);
     const input = (task: FactoryTask) => ({
       binding: binding(task),
       agentId,
@@ -677,7 +681,6 @@ test(
       await pool.end();
       await admin.query(`DROP SCHEMA "${schema}" CASCADE`);
       await admin.end();
-      await rm(root, { recursive: true, force: true });
     });
   },
 );

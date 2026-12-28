@@ -10,7 +10,7 @@ const methods = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIO
 const actions = new Set(['desktop.session', 'desktop.bootstrap', 'desktop.readBatch', 'workspace.switchWorkspace',
   'execution-settings.getBotModelMenu', 'preferences.getPreferences', 'agents.listDevices',
   'bots.pollBots', 'issues.syncIssueList', 'projects.listProjects', 'teams.listTeams', 'team-relations.listProjectTeams',
-  'task-runs.pollTaskRuns', 'task-runs.syncThreadList', 'coordinator.pollBotChatSummaries', 'coordinator.syncCoordinatorChat'])
+  'task-runs.pollTaskRuns', 'task-runs.syncThreadList', 'coordinator.syncCoordinatorChat'])
 const commands = new Set(['SELECT', 'WITH', 'INSERT', 'UPDATE', 'DELETE', 'BEGIN', 'COMMIT', 'ROLLBACK'])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const LIMITS = Object.freeze({ queries: 8192, contexts: 2048, statements: 512, sqlChars: 32768, bytes: 2 * 1024 * 1024 })

@@ -307,10 +307,10 @@ test('retired archive title hit locates owner history beyond the latest 100 with
   // Archive GET refreshes cookies; explicitly suppress the API context's cookie jar.
   expect((await request.get(endpoint, { headers: { cookie: '' } })).status()).toBe(401)
   const generated = await request.post('http://127.0.0.1:3210/mikka/api/agent', { headers: { cookie }, data: { prompt: 'synthetic retired generation must not execute' } })
-  expect(generated.status()).toBe(405)
+  expect(generated.status()).toBe(404)
   const retained = await pool.query('select completion from agent_turns where "sessionId"=$1', [archivedId])
   expect(retained.rows.map(row => row.completion)).toEqual([archivedCompletion])
-  console.log('search131 retired archive locator: title/id beyond recent100 -> owner GET 200, foreign/missing 404, unauthenticated 401, generation POST 405; selected title remains outside recent list')
+  console.log('search131 retired archive locator: title/id beyond recent100 -> owner GET 200, foreign/missing 404, unauthenticated 401, generation POST 404; selected title remains outside recent list')
 })
 
 test('searchable task grants no colleague thread content, old history or private DM authority', async ({ request }) => {

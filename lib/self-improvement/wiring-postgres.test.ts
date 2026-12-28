@@ -164,7 +164,9 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
   await t.test('atomic real queue/selection and immutable claim receipt; old worker denied',async()=>{
     const p=await prepare();firstRun=p.result.runId
     assert.equal((await pool.query('SELECT * FROM improvement_skill_receipts')).rowCount,0)
-    const replays=await Promise.all(Array.from({length:10},()=>post(p.req)))
+    const upper = { ...p.req.binding, taskId: p.req.binding.taskId.toUpperCase(), attemptId: p.req.binding.attemptId.toUpperCase() }
+    assert.equal((await post({ ...p.req, binding: { ...upper, role: 'owner' } })).status, 422)
+    const replays=await Promise.all(Array.from({length:10},()=>post({ ...p.req, binding: upper })))
     for(const response of replays){assert.equal(response.status,200);assert.equal((await response.json()).runId,firstRun)}
     await assert.rejects(assignments.preflight(userId,firstRun,false),/workerCapabilityRequired/)
     assert.equal((await pool.query('SELECT status FROM agent_runs WHERE id=$1',[firstRun])).rows[0].status,'queued')
@@ -221,6 +223,12 @@ test('PG17/HTTP assignment provenance and existing Factory gates', {skip:!databa
     assert.equal(proposal.proposal.candidate.diff,undefined)
     assert.equal((await factory.read(userId,task.id)).task.stage,'execute')
     const state=await bridge.status(userId,proposalId);assert.equal(state.productionEligible,false)
+    const replay = await post({ ...req, binding: { ...req.binding, issueId: issueId.toUpperCase() } })
+    assert.equal(replay.status, 200)
+    const receipt = await replay.json()
+    assert.equal(receipt.replayed, true)
+    assert.equal(receipt.runId, link.runId)
+    assert.deepEqual(receipt.binding, req.binding)
     // A lost response does not exempt replay from current source integrity or cancellation.
     await pool.query('UPDATE agent_runs SET report=$2 WHERE id=$1',[firstRun,JSON.stringify({...originalReport,summary:'mutated before replay'})])
     assert.equal((await post(req)).status,409)
