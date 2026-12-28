@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, beforeEach, mock, test } from 'node:test'
 import type { Pool } from 'pg'
-import type { BotSubscriptionChoice } from './bot-model-choice'
 import type { UsableApiKey } from './model-api-keys'
 import { creditsOptionId } from './bot-model-menu-view'
 import { SELF_HOSTED_DEFAULT_CATALOG_ID } from './model-gateway/config'
@@ -38,7 +37,8 @@ after(() => {
 })
 beforeEach(() => { fallback = null; fallbackReads = 0; offers = [offer, local]; process.env.MIKKA_EDITION = 'cloud' })
 
-const binding: BotSubscriptionChoice = {
+const binding = {
+  route: 'claude_cpa', workspaceId: '10000000-0000-4000-8000-000000000004', consumerId: '10000000-0000-4000-8000-000000000005',
   bindingId: '10000000-0000-4000-8000-000000000001',
   connectionId: '10000000-0000-4000-8000-000000000002',
   ownerId: 'alice', modelId: 'claude-haiku-5-5', provider: 'claude',
@@ -52,8 +52,7 @@ const key: UsableApiKey = {
 function fixture(ownerId = 'alice', flags: (boolean | Error)[] = [true]) {
   const scope = { ownerId, workspaceId: '10000000-0000-4000-8000-000000000004' }
   const calls: string[] = []
-  const state = { own: [] as BotSubscriptionChoice[], selected: undefined as BotSubscriptionChoice | undefined,
-    shared: undefined as BotSubscriptionChoice | undefined, pooled: [] as BotSubscriptionChoice[] }
+  const state: { own: typeof binding[]; selected?: typeof binding } = { own: [] }
   const query = { query: async (sql: string, values: unknown[]) => {
     // Exercise the real hostedModelEnabled SQL, not a mocked policy result.
     assert.match(sql, /SELECT COALESCE.*hostedModelEnabled.*FROM "user" u WHERE id=\$1/)
@@ -69,11 +68,6 @@ function fixture(ownerId = 'alice', flags: (boolean | Error)[] = [true]) {
       assert.deepEqual(actual, scope); calls.push('binding')
       return state.selected?.bindingId === id ? state.selected : undefined
     },
-    sharedChatBinding: async (actual: typeof scope, _botId: string, id: string) => {
-      assert.deepEqual(actual, scope); calls.push('shared')
-      return state.shared?.bindingId === id ? state.shared : undefined
-    },
-    pooledBindings: async () => { calls.push('pooled'); return state.pooled },
   }
   return { scope, query, settings, calls, state }
 }
