@@ -150,7 +150,6 @@ export const governanceMemberOutbox = pgTable('mikka_governance_member_outbox', 
 export type SharingRule = 'allow' | 'approval_required' | 'deny'
 export const organizationResourcePolicies = pgTable('mikka_organization_resource_policies', {
   organizationId: uuid('organizationId').primaryKey().references(() => organizations.id, { onDelete: 'cascade' }),
-  modelCredentialSharing: text('modelCredentialSharing').$type<SharingRule>().notNull().default('allow'),
   mcpSharing: text('mcpSharing').$type<SharingRule>().notNull().default('allow'),
   allowedModelProviders: jsonb('allowedModelProviders').$type<string[] | null>(),
   auditRetentionDays: integer('auditRetentionDays'),
@@ -159,12 +158,11 @@ export const organizationResourcePolicies = pgTable('mikka_organization_resource
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
 })
 
-export type SharedResourceKind = 'subscription' | 'api_key' | 'mcp' | 'skill'
 export const organizationResourceApprovals = pgTable('mikka_organization_resource_approvals', {
   id: uuid('id').primaryKey(),
   organizationId: uuid('organizationId').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
   workspaceId: uuid('workspaceId').notNull().references(() => workspaces.id, { onDelete: 'cascade' }),
-  kind: text('kind').$type<SharedResourceKind>().notNull(),
+  kind: text('kind').$type<'skill'>().notNull(),
   resourceId: text('resourceId').notNull(),
   ownerId: text('ownerId').notNull(),
   status: text('status').$type<'pending' | 'approved' | 'denied'>().notNull().default('pending'),
@@ -177,7 +175,7 @@ export const organizationPolicyOutbox = pgTable('mikka_organization_policy_outbo
   id: uuid('id').primaryKey(),
   organizationId: uuid('organizationId').notNull().references(() => organizations.id, { onDelete: 'cascade' }),
   workspaceIds: jsonb('workspaceIds').$type<string[]>().notNull(),
-  changes: jsonb('changes').$type<{ modelCredentials: boolean; mcp: boolean; modelProviders: boolean }>().notNull(),
+  changes: jsonb('changes').$type<{ mcp: boolean; modelProviders: boolean }>().notNull(),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
   deliveredAt: timestamp('deliveredAt', { withTimezone: true }),
 })

@@ -28,15 +28,6 @@ export async function workspaceMemberCredentialsAllowed(query: Query, workspaceI
   })
 }
 
-/**
- * The switch as the settings page shows it: exactly the value that governs runs.
- * The Organization's model-credential sharing rule governed only borrowed
- * credentials, which no longer exist, so it no longer turns this off (decision 2026-11-27-1740).
- */
-export async function memberSubscriptionsAllowed(query: Query, workspaceId: string): Promise<boolean> {
-  return workspaceMemberCredentialsAllowed(query, workspaceId)
-}
-
 export { memberCredentialsAllowedSql }
 
 /**
