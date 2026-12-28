@@ -165,8 +165,12 @@ test('duplicate cycles are independent of other relations and a committed duplic
   assert.equal((await persisted(a)).status, 'duplicate')
   await t.waitFor(async () => assert.equal((await pool.query('SELECT id FROM coding_review_sessions WHERE id=$1', [lease])).rowCount, 0), { timeout: 3000 })
   assert.deepEqual(close.mock.calls.map(call => call.arguments[1]), [[lease]])
-  assert.equal((await saved(a, 'duplicate', b, { revision: 2, remove: true })).duplicateOfId, null)
+  assert.equal((await saved(a, 'duplicate', target, { revision: 2, remove: true })).duplicateOfId, null)
   assert.equal((await persisted(a, 3)).status, 'todo')
+
+  const legacy = randomUUID(), reverse = await task({ duplicateOfId: legacy })
+  await task({ duplicateOfId: reverse }, { id: legacy })
+  assert.equal((await saved(legacy, 'duplicate', reverse, { remove: true })).duplicateOfId, null)
 })
 
 test('a member can relate tasks without invitations, but both ends require current steering rights', isolated, async t => {
