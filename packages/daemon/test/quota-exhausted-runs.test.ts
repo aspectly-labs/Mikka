@@ -4,7 +4,7 @@
 import { existsSync } from "node:fs"
 import { afterEach, expect, it } from "vitest"
 import { Daemon } from "../src/main"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 
 const DEVICE = "device-1"

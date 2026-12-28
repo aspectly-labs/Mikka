@@ -1,17 +1,18 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHash } from 'node:crypto'
+import { once } from 'node:events'
+import { createRequire } from 'node:module'
 import { attestDeployedTarget } from '../acceptance/deployed-target.mjs'
 import { encode, decode } from '../../lib/desktop-rpc/wire.ts'
 import { runMobileDaemonProof, newEnrollmentCredential } from './production-mobile-daemon.mjs'
-import { CORE_MODE, CORE_WORKFLOW, CORE_ISSUES, attestCoreProduction } from '../acceptance/self-hosted-production-target.mjs'
-import { liveReady } from '@mikka/protocol/live'
-import { recoverCoreCleanup } from './production-mobile-daemon-recovery.mjs'
+import { deviceGatewaySocket } from './production-mobile-daemon-gateway.mjs'
 
 const id = n => '30000000-0000-4000-8000-' + String(n).padStart(12, '0')
 const OWNER = id(1), WORKSPACE = id(2), OLD_DEVICE = id(3), NEW_DEVICE = id(4), OLD_TOKEN = id(5), NEW_TOKEN = id(6)
 const TEAM_WORKSPACE = id(8), SECOND_TEAM = id(9)
-const HISTORICAL_TOKEN = id(10), HISTORICAL_DEVICE = id(11)
+const gatewayUrl = 'wss://mikka-gateway.aspectlylabs.com/v1/devices/' + NEW_DEVICE + '/socket'
+const ticketProtocol = clock => 'mikka-ticket-' + Math.floor((clock + 299_000) / 1000) + '-' + 'a'.repeat(64)
 // Public Owner identity from comment #1504/6691409495; fixture data, never a login.
 // These cases select a fixture team by its admin's digest (the staging path); the
 // default temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
@@ -26,22 +27,18 @@ const ENV = { GITHUB_REPOSITORY: 'alexj11324/Mikka', GITHUB_REF: 'refs/heads/ops
 const response = (body, status = 200, headers) => Response.json(body, { status, headers })
 const storedToken = (tokenId, name = 'Existing token') => ({ id: tokenId, name,
   createdAt: '2026-11-06T12:00:00.000Z', lastUsedAt: null, expiresAt: null, revokedAt: null,
-  revokedBy: null, boundDeviceId: null, deviceIds: [] })
+  revokedBy: null, boundDeviceId: null })
 
 function fixture(options = {}) {
   let clock = Date.parse('2026-11-06T13:00:00.000Z'), activeSession = false, newDevice = null, removed = false
   const tokenRows = Array.from({ length: options.tokenCount ?? 1 }, (_, i) => storedToken(i === 0 ? OLD_TOKEN : id(100 + i)))
   const oldDevice = { id: OLD_DEVICE, name: 'Existing protected device', enabled: true, online: false,
     hostname: 'existing', platform: 'other', arch: 'other', harnesses: [], lastSeenAt: null, repos: [] }
-  const historicalDevice = options.historical ? { ...oldDevice, id: HISTORICAL_DEVICE, name: 'historical transient',
-    hostname: 'historical transient', enabled: false } : null
-  let historicalRemoved = false
-  if (historicalDevice) tokenRows.push({ ...storedToken(HISTORICAL_TOKEN, 'SSH'), deviceIds: [HISTORICAL_DEVICE] })
   const requests = []
   const sockets = []
-  const ticketProtocol = () => 'mikka-ticket-' + Math.floor((clock + 299_000) / 1000) + '-' + 'a'.repeat(64)
   const socketFactory = (url, protocol) => {
-    assert.equal(protocol, ticketProtocol())
+    assert.equal(url, gatewayUrl)
+    assert.equal(protocol, ticketProtocol(clock))
     const socket = new EventTarget()
     Object.assign(socket, { url, readyState: 0,
       send(value) { assert.equal(value, 'ping'); queueMicrotask(() => socket.dispatchEvent(new MessageEvent('message', { data: 'pong' }))) },
@@ -50,8 +47,7 @@ function fixture(options = {}) {
     sockets.push(socket)
     queueMicrotask(() => {
       socket.readyState = 1; socket.dispatchEvent(new Event('open'))
-      if (url.includes('/v1/live/')) socket.dispatchEvent(new MessageEvent('message', { data: JSON.stringify(liveReady()) }))
-      else if (options.gatewayCloses) socket.close()
+      if (options.gatewayCloses) socket.close()
     })
     return socket
   }
@@ -71,7 +67,7 @@ function fixture(options = {}) {
   const devices = () => {
     if (newDevice && clock - newDevice.seen >= 60_000) newDevice.online = false
     const own = newDevice && !removed ? [{ ...newDevice, seen: undefined }] : []
-    return [oldDevice, ...(historicalDevice && !historicalRemoved ? [historicalDevice] : []), ...own]
+    return [oldDevice, ...own]
   }
   async function fetchImpl(input, init = {}) {
     const url = new URL(input instanceof Request ? input.url : input)
@@ -122,20 +118,6 @@ function fixture(options = {}) {
           workspace: selected ? { id: TEAM_WORKSPACE, kind: 'team' } : { id: WORKSPACE, kind: 'personal' },
           members: selected ? members(TEAM_WORKSPACE) : [] })
       }
-      if (path.endsWith('/api/desktop/discovery')) {
-        assert.equal(options.core, true); assert.equal(method, 'GET')
-        return response({ version: ENV.GITHUB_SHA, edition: 'cloud', basePath: '/mikka', desktopProtocol: { min: 0, max: 1 },
-          cloud: { connected: false }, mobileReady: true, signIn: { email: true, google: true, github: true } })
-      }
-      if (path.endsWith('/api/live/ticket')) {
-        assert.equal(options.core, true); assert.equal(method, 'GET')
-        // Owner device lists use the personal channel, even after the normal
-        // cookie has selected the authorized shared team for business reads.
-        assert.equal(selectedTeam(headers), true); assert.equal(url.search, '?workspace=' + WORKSPACE)
-        const channel = createHash('sha256').update(JSON.stringify([OWNER, WORKSPACE])).digest('hex')
-        return response({ url: 'wss://mikka-gateway.aspectlylabs.com/v1/live/' + channel + '/socket',
-          protocol: ticketProtocol(), expiresAt: clock + 299_000 })
-      }
       if (path.endsWith('/renderer-manifest.json')) return response({ version: 1, target: 'web',
         usedActions: options.missingAction ? ['agents.pollDevices', 'agents.setDeviceEnabled']
           : ['agents.pollDevices', 'agents.setDeviceEnabled', 'agents.removeDevice'] })
@@ -150,11 +132,6 @@ function fixture(options = {}) {
         return response({ tokens: page.map(row => ({ ...row })), nextCursor })
       }
       if (path.endsWith('/api/devices/enrollment')) return response({ token: GRANT })
-      if (historicalDevice && path.endsWith('/api/device-tokens/' + HISTORICAL_TOKEN + '/revoke')) {
-        const token = tokenRows.find(row => row.id === HISTORICAL_TOKEN)
-        token.revokedAt = new Date(clock).toISOString(); token.revokedBy = OWNER
-        return response({ tokenId: token.id, revokedAt: token.revokedAt, revokedBy: token.revokedBy, unattributedActiveRuns: 0 })
-      }
       if (path.endsWith('/api/device-tokens/' + NEW_TOKEN + '/revoke')) {
         if (options.revokeReply) {
           const { body: failure, status } = options.revokeReply
@@ -180,8 +157,7 @@ function fixture(options = {}) {
           assert.deepEqual(args, [TEAM_WORKSPACE])
           assert.ok(selectedTeam(headers))
           result = { user: { id: options.foreignOwner ? id(90) : OWNER },
-            cacheWorkspace: { workspaceId: options.wrongWorkspace ? WORKSPACE : TEAM_WORKSPACE, role: 'member' }, edition: 'cloud',
-            emailEnabled: true, features: { cloudComputer: options.cloudComputer ?? true, flags: { 'mikka-computer-billing': false, 'mikka-computer-tab-off': false } } }
+            cacheWorkspace: { workspaceId: options.wrongWorkspace ? WORKSPACE : TEAM_WORKSPACE, role: 'member' } }
         } else if (body.action === 'agents.pollDevices') result = { devices: devices(), live: { ownerId: OWNER, workspaceId: WORKSPACE } }
         else if (body.action === 'agents.setDeviceEnabled') {
           assert.deepEqual(args, [{ deviceId: NEW_DEVICE, enabled: false }])
@@ -189,13 +165,6 @@ function fixture(options = {}) {
           newDevice.enabled = false
           result = { success: true }
         } else if (body.action === 'agents.removeDevice') {
-          if (historicalDevice && args[0] === HISTORICAL_DEVICE) {
-            assert.deepEqual(args, [HISTORICAL_DEVICE])
-            assert.equal(tokenRows.find(row => row.id === HISTORICAL_TOKEN)?.revokedBy, OWNER)
-            assert.equal(historicalDevice.online, false)
-            historicalRemoved = true
-            return response({ version: 1, ok: true, result: encode({ id: HISTORICAL_DEVICE, revokedTokens: 0, uninstall: 'not_possible' }) })
-          }
           assert.deepEqual(args, [NEW_DEVICE])
           assert.equal(tokenRows.find(row => row.id === NEW_TOKEN)?.revokedBy, OWNER)
           assert.equal(newDevice.online, false)
@@ -235,16 +204,12 @@ function fixture(options = {}) {
       newDevice = { id: NEW_DEVICE, name: options.wrongDeviceMarker ? 'Unconfirmed other device' : body.name,
         hostname: body.hostname, platform: body.platform,
         arch: body.arch, harnesses: [], online: true, enabled: true, seen: clock, repos: [] }
-      tokenRows.find(row => row.id === NEW_TOKEN).deviceIds = [NEW_DEVICE]
-      sockets.find(socket => socket.url.includes('/v1/live/'))?.dispatchEvent(new MessageEvent('message', {
-        data: JSON.stringify({ kind: 'device_list', id: WORKSPACE }),
-      }))
       if (options.lostRegisterReply) throw new Error('transport-error-' + CREDENTIAL + '-' + COOKIE)
       return response({ deviceId: NEW_DEVICE, workspaceId: WORKSPACE })
     }
     if (path === '/mikka/v1/devices/' + NEW_DEVICE + '/gateway') {
-      assert.ok(options.core || options.releaseSocket); assert.equal(method, 'GET'); assert.equal(newDevice.enabled, false)
-      return response({ url: 'wss://mikka-gateway.aspectlylabs.com/v1/devices/' + NEW_DEVICE + '/socket', protocol: ticketProtocol(),
+      assert.ok(options.releaseSocket); assert.equal(method, 'GET'); assert.equal(newDevice.enabled, false)
+      return response({ url: gatewayUrl, protocol: ticketProtocol(clock),
         runControl: 'push', computerReviews: 'push', coordinatorResults: 'push' })
     }
     if (path === '/mikka/v1/devices/' + NEW_DEVICE + '/report') {
@@ -257,23 +222,76 @@ function fixture(options = {}) {
     assert.fail('Unexpected path: ' + path)
   }
   return { requests, tokenRows, oldDevice, fetchImpl, socketFactory, sockets, now: () => clock,
-    get removed() { return removed }, get historicalRemoved() { return historicalRemoved }, get deviceName() { return newDevice?.name },
+    get removed() { return removed }, get deviceName() { return newDevice?.name },
     run: overrides => runMobileDaemonProof({ env: ENV, fetchImpl, now: () => clock,
       wait: async ms => { clock += ms }, deploymentGate: async () => {}, ...overrides }) }
 }
 
 function noSensitiveReport(report) {
   const value = JSON.stringify(report)
-  for (const secret of [CREDENTIAL, GRANT, COOKIE, OWNER, WORKSPACE, TEAM_WORKSPACE, SECOND_TEAM, OLD_TOKEN, NEW_TOKEN, OLD_DEVICE, NEW_DEVICE, HISTORICAL_TOKEN, HISTORICAL_DEVICE,
+  for (const secret of [CREDENTIAL, GRANT, COOKIE, OWNER, WORKSPACE, TEAM_WORKSPACE, SECOND_TEAM, OLD_TOKEN, NEW_TOKEN, OLD_DEVICE, NEW_DEVICE,
     ENV.SMOKE_OWNER_EMAIL, ENV.SMOKE_OWNER_PASSWORD, ENV.GH_TOKEN, POLICY_ADMIN_EMAIL, POLICY_ADMIN_ID,
-    'unrelated-admin@example.invalid', 'transport-error-'])
+    'unrelated-admin@example.invalid', 'transport-error-', 'mikka-ticket-'])
     assert.equal(value.includes(secret), false, 'closed report must omit identities, credentials and raw error')
 }
 
+const now = () => Date.parse('2026-11-07T12:00:00Z')
+const deviceTicket = { url: gatewayUrl, protocol: ticketProtocol(now()) }
+
+test('device tickets reject foreign gateways, other devices, URL credentials, invalid protocols and expiry', () => {
+  const options = { deviceId: NEW_DEVICE, now, socketFactory: () => assert.fail('Invalid ticket reached WebSocket') }
+  for (const patch of [
+    { url: 'wss://other.invalid/v1/devices/' + NEW_DEVICE + '/socket' },
+    { url: gatewayUrl.replace(NEW_DEVICE, OLD_DEVICE) },
+    { url: gatewayUrl + '?token=secret' },
+    { url: gatewayUrl.replace('wss://', 'wss://user:secret@') },
+    { url: gatewayUrl + '#secret' },
+    { protocol: 'arbitrary-secret' }, { expiresAt: now() },
+    { protocol: 'mikka-ticket-1-' + 'a'.repeat(64) },
+    { protocol: ticketProtocol(now() + 10_000) },
+  ]) assert.throws(() => deviceGatewaySocket({ ...deviceTicket, ...patch }, options), { code: 'core_ticket' })
+})
+
+test('a real loopback WebSocket exchanges the device ping and pong and closes', async t => {
+  // Reuse the WebSocket peer bundled by Nitro's Node adapter.
+  const nitroRequire = createRequire(createRequire(import.meta.url).resolve('nitro/package.json'))
+  const { WebSocketServer } = createRequire(nitroRequire.resolve('crossws/adapters/node'))('ws')
+  const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+  await once(server, 'listening')
+  t.after(() => new Promise(resolve => { for (const socket of server.clients) socket.terminate(); server.close(resolve) }))
+  server.on('connection', socket => {
+    socket.on('message', data => { if (data.toString() === 'ping') socket.send('pong') })
+  })
+  let client
+  const socketFactory = (_url, offered) => {
+    client = new WebSocket('ws://127.0.0.1:' + server.address().port, offered)
+    return client
+  }
+  const device = deviceGatewaySocket(deviceTicket, { deviceId: NEW_DEVICE, now, socketFactory, timeoutMs: 2_000 })
+  await device.ping()
+  await device.close()
+  assert.equal(client.readyState, WebSocket.CLOSED)
+})
+
+test('legacy ops and release-witness runs reject conflicting target modes before any request', async () => {
+  const releaseWitness = { provider: 'cloudflare', source: 'a'.repeat(40), overlay: 'b'.repeat(40), driver: 'c'.repeat(40) }
+  for (const [mode, witness] of [
+    ['unknown'], ['self-hosted-core'], ['self-hosted-core', releaseWitness], ['deployed-target', releaseWitness],
+  ]) {
+    const f = fixture()
+    const report = await f.run({ env: { ...ENV, MIKKA_ACCEPTANCE_TARGET_MODE: mode }, releaseWitness: witness })
+    assert.equal(report.status, 'fail')
+    assert.deepEqual(report.errors, [{ phase: 'configuration', code: 'configuration_invalid' }])
+    assert.equal(f.requests.length, 0)
+    noSensitiveReport(report)
+  }
+})
+
 test('externally pinned source, overlay and provider bracket the same authenticated device cleanup', async () => {
   for (const provider of ['vercel', 'cloudflare']) {
-    for (const mismatch of [null, 'source-before', 'provider-before', 'overlay-after']) {
-      const f = fixture({ releaseSocket:true })
+    for (const mismatch of [null, 'source-before', 'provider-before', 'overlay-after', 'gateway-refused']) {
+      const gatewayCloses = mismatch === 'gateway-refused'
+      const f = fixture({ releaseSocket: true, gatewayCloses })
       const releaseWitness = { provider, source:'a'.repeat(40), overlay:'b'.repeat(40), driver:'c'.repeat(40) }
       const env = {SMOKE_OWNER_EMAIL:ENV.SMOKE_OWNER_EMAIL, SMOKE_OWNER_PASSWORD:ENV.SMOKE_OWNER_PASSWORD}
       let reads = 0
@@ -292,7 +310,10 @@ test('externally pinned source, overlay and provider bracket the same authentica
         assert.equal(f.requests.length, 0)
       } else {
         assert.equal(reads, 2)
-        assert.equal(report.checks.deviceGateway, true)
+        assert.equal(report.checks.deviceGateway, !gatewayCloses)
+        if (gatewayCloses) assert.deepEqual(report.errors, [{ phase: 'core-device-gateway', code: 'core_socket', detail: 'closed' }])
+        assert.equal(f.requests.filter(row => row.path.endsWith('/register')).length, 1)
+        assert.equal(f.removed, true)
         assert.equal(f.sockets.length, 1)
         assert.equal(f.sockets[0].readyState, 3)
         assert.ok(Object.values(report.cleanup).every(Boolean))
@@ -683,192 +704,4 @@ test('daemon proof verifies the switched cookie and the desktop bootstrap agains
     }
     noSensitiveReport(report)
   }
-})
-
-function coreFixture(business, { changed = () => false, recover = false } = {}) {
-  const env = { ...ENV, MIKKA_ACCEPTANCE_TARGET_MODE: CORE_MODE, GITHUB_REPOSITORY: 'aspectly-labs/Mikka', GITHUB_REPOSITORY_OWNER: 'aspectly-labs',
-    GITHUB_EVENT_NAME: 'workflow_dispatch', GITHUB_REF: 'refs/heads/main', GITHUB_RUN_ATTEMPT: '1',
-    GITHUB_WORKFLOW_REF: 'aspectly-labs/Mikka/' + CORE_WORKFLOW + '@refs/heads/main' }
-  const repository = { full_name: 'aspectly-labs/Mikka', owner: { login: 'aspectly-labs' } }
-  const api = 'https://api.github.com/repos/aspectly-labs/Mikka'
-  const event = { repository }
-  const fetchImpl = async (input, init) => {
-    const url = new URL(input), headers = new Headers(init.headers)
-    if (url.origin === 'https://api.github.com') {
-      assert.equal(init.method, 'GET'); assert.equal(headers.has('cookie'), false)
-      assert.equal(headers.get('authorization'), 'Bearer ' + env.GH_TOKEN)
-      if (url.href === api + '/actions/runs/17') return response({ id: 17, run_attempt: 1, repository, head_repository: repository,
-        url: url.href, path: CORE_WORKFLOW, event: 'workflow_dispatch', head_branch: 'main', head_sha: env.GITHUB_SHA,
-        status: 'in_progress', conclusion: null })
-      if (url.pathname.includes('/issues/')) {
-        const number = Number(url.pathname.split('/').at(-1)); assert.ok(CORE_ISSUES.includes(number))
-        return response({ number, url: url.href, repository_url: api, state: number === 1826 && !recover ? 'closed' : 'open' })
-      }
-      if (url.href === api + '/git/ref/heads/main') return response({ ref: 'refs/heads/main', object: { type: 'commit', sha: changed() ? 'c'.repeat(40) : env.GITHUB_SHA } })
-      assert.fail('Unexpected core target metadata')
-    }
-    if (url.pathname === '/mikka/api/version') {
-      assert.equal(headers.has('authorization'), false); assert.equal(headers.has('cookie'), false)
-      return response({ build: env.GITHUB_SHA })
-    }
-    return business.fetchImpl(input, init)
-  }
-  return { env, event, fetchImpl, now: business.now, socketFactory: business.socketFactory,
-    proof: () => attestCoreProduction({ env, event, fetchImpl, now: business.now }) }
-}
-
-test('core main dispatch composes real source daemon HTTP, current target guards, both sockets and exact cleanup', async () => {
-  for (const cloudComputer of [false, true]) {
-    const f = fixture({ core: true, cloudComputer }), target = coreFixture(f)
-    const report = await f.run({ ...target, attestation: await target.proof() })
-    assert.equal(report.status, 'pass', JSON.stringify(report))
-    assert.equal(report.core.flags.cloudComputer, cloudComputer)
-    assert.equal(report.scope, 'mikka-cloud-core-compatibility'); assert.equal(report.targetMode, CORE_MODE)
-    assert.ok(Object.values(report.checks).every(Boolean)); assert.ok(Object.values(report.cleanup).every(Boolean))
-    assert.equal(report.core.billing.status, 'not_authorized')
-    assert.equal(report.boundaries.quotaEnforcementExercised, false)
-    assert.equal(report.boundaries.modelRequestsByDriver, 0)
-    assert.equal(f.sockets.length, 2); assert.ok(f.sockets.every(socket => socket.readyState === 3))
-    assert.equal(f.requests.filter(row => row.path.endsWith('/register')).length, 1)
-    assert.equal(f.requests.some(row => row.action?.startsWith('billing.')), false)
-    assert.equal(f.removed, true); noSensitiveReport(report)
-  }
-})
-
-test('core gateway refusal and later deployment drift still close sockets and clean only this attempt', async () => {
-  for (const gatewayCloses of [true, false]) {
-    const f = fixture({ core: true, cloudComputer: false, gatewayCloses }), target = coreFixture(f, { changed: () => !gatewayCloses && f.removed })
-    const report = await f.run({ ...target, attestation: await target.proof() })
-    assert.equal(report.status, 'fail'); assert.ok(Object.values(report.cleanup).every(Boolean), JSON.stringify(report))
-    assert.ok(f.sockets.every(socket => socket.readyState === 3)); assert.equal(f.removed, true)
-    assert.equal(f.requests.filter(row => row.path.endsWith('/register')).length, 1)
-    if (gatewayCloses) assert.ok(report.errors.some(error => error.phase === 'core-device-gateway' && error.code === 'core_socket'))
-    else assert.deepEqual(report.targetFailure, { code: 'core_target_changed', detail: 'main' })
-    noSensitiveReport(report)
-  }
-})
-
-const recoveryAnchor = { sourceRunId: 42612612253, sourceRevision: 'e'.repeat(40),
-  credentialId: createHash('sha256').update('device-token-id\0' + NEW_TOKEN).digest('hex'),
-  deviceId: createHash('sha256').update('device-id\0' + NEW_DEVICE).digest('hex') }
-
-function recoveryFixture(options = {}) {
-  const target = { ...storedToken(options.wrongToken ? id(91) : NEW_TOKEN, 'SSH'), deviceIds: [NEW_DEVICE] }
-  if (options.revoked) Object.assign(target, { revokedAt: '2026-11-06T12:01:00.000Z', revokedBy: OWNER })
-  if (options.unrelatedDevice) target.deviceIds = [id(92)]
-  if (options.multipleDevices) target.deviceIds.push(id(92))
-  const other = { ...storedToken(OLD_TOKEN), deviceIds: options.sharedCredential ? [NEW_DEVICE] : [] }
-  if (options.expiredOther) other.expiresAt = '2026-11-06T11:00:00.000Z'
-  const targetDevice = { id: NEW_DEVICE, name: 'transient fixture', hostname: 'transient fixture', platform: 'linux', arch: 'x64',
-    enabled: false, online: options.online ?? false, harnesses: [], repos: [] }
-  const protectedDevice = { id: OLD_DEVICE, name: 'protected fixture', hostname: 'protected fixture', platform: 'linux', arch: 'x64',
-    enabled: true, online: false, harnesses: [], repos: [] }
-  let rows = options.absentDevice ? [protectedDevice] : [targetDevice, protectedDevice]
-  const calls = { revoke: 0, remove: 0, target: 0 }
-  const parameters = { ownerId: OWNER, anchor: recoveryAnchor, now: () => Date.parse('2026-11-06T13:00:00.000Z'),
-    listTokens: async () => structuredClone([target, other]), listDevices: async () => structuredClone(rows),
-    verifyTarget: async () => { calls.target++; if (options.driftAt === calls.target) throw new Error('target changed') },
-    revokeToken: async tokenId => {
-      assert.equal(tokenId, NEW_TOKEN); calls.revoke++
-      if (options.revokeFailure) throw new Error(CREDENTIAL)
-      Object.assign(target, { revokedAt: '2026-11-06T13:00:00.000Z', revokedBy: OWNER })
-      return { tokenId: options.wrongReceipt ? OLD_TOKEN : tokenId, revokedAt: target.revokedAt, revokedBy: OWNER }
-    },
-    removeDevice: async deviceId => {
-      assert.equal(deviceId, NEW_DEVICE); assert.ok(target.revokedAt); calls.remove++
-      if (!options.keepDevice) rows = rows.filter(row => row.id !== deviceId)
-      if (options.changeBaseline) protectedDevice.name = 'changed unexpectedly'
-      return { id: deviceId, uninstall: 'not_possible', revokedTokens: 0 }
-    },
-  }
-  return { parameters, calls, target, other, run: () => recoverCoreCleanup(parameters) }
-}
-
-test('historical recovery uses exact token and recorded device fingerprints without pretending to possess the old bearer', async () => {
-  const f = recoveryFixture(), report = await f.run()
-  assert.equal(report.status, 'pass')
-  assert.equal(report.credentialDatabaseStateBefore, 'active')
-  assert.equal(report.credentialRevoked, true)
-  assert.equal(report.revokedByOwner, true)
-  assert.equal(report.deviceAssociationConfirmed, true)
-  assert.equal(report.deviceDisposition, 'removed_by_normal_owner')
-  assert.equal(report.originalBearerRejection, 'not_exercised_original_credential_unavailable')
-  assert.equal(report.originalCredentialsPreserved, true)
-  assert.equal(report.originalDevicesPreserved, true)
-  assert.deepEqual(f.calls, { revoke: 1, remove: 1, target: 4 })
-  noSensitiveReport(report)
-})
-
-test('historical recovery is idempotent for a revoked token and an already absent active device', async () => {
-  const f = recoveryFixture({ revoked: true, absentDevice: true }), report = await f.run()
-  assert.equal(report.status, 'pass')
-  assert.equal(report.credentialDatabaseStateBefore, 'revoked')
-  assert.equal(report.deviceDisposition, 'already_absent_from_active_owner_list')
-  assert.equal(f.calls.revoke, 0); assert.equal(f.calls.remove, 0)
-  noSensitiveReport(report)
-})
-
-test('historical cleanup cannot infer a token or device from a prefix, timestamp, or unrelated registration', async () => {
-  for (const options of [{ wrongToken: true }, { unrelatedDevice: true }, { multipleDevices: true }, { online: true }]) {
-    const f = recoveryFixture(options), report = await f.run()
-    assert.equal(report.status, 'fail')
-    assert.equal(f.calls.revoke, options.wrongToken ? 0 : 1, 'only the exact failed credential can be revoked, even if device cleanup remains blocked')
-    assert.equal(f.calls.remove, 0)
-    assert.equal(f.other.revokedAt, null)
-    noSensitiveReport(report)
-  }
-})
-
-test('historical device removal preserves every other unrevoked credential, including an expired one', async () => {
-  for (const expiredOther of [false, true]) {
-    const f = recoveryFixture({ sharedCredential: true, expiredOther }), report = await f.run()
-    assert.equal(report.status, 'fail')
-    assert.deepEqual(report.errors, [{ code: 'recovery_other_unrevoked_credential' }])
-    assert.equal(report.credentialRevoked, true)
-    assert.equal(f.calls.remove, 0); assert.equal(f.other.revokedAt, null)
-    noSensitiveReport(report)
-  }
-})
-
-test('historical recovery keeps version drift and mutation/readback failures failed without retrying', async () => {
-  for (const options of [{ driftAt: 1 }, { driftAt: 2 }, { driftAt: 3 }, { revokeFailure: true }, { wrongReceipt: true }, { keepDevice: true }, { changeBaseline: true }]) {
-    const f = recoveryFixture(options), report = await f.run()
-    assert.equal(report.status, 'fail')
-    assert.equal(report.errors.length, 1)
-    assert.ok(f.calls.revoke <= 1 && f.calls.remove <= 1)
-    if (options.driftAt === 1 || options.driftAt === 2) assert.equal(f.calls.revoke, 0)
-    if (options.driftAt || options.revokeFailure || options.wrongReceipt) assert.equal(f.calls.remove, 0)
-    noSensitiveReport(report)
-  }
-})
-
-test('Core refuses an unresolved historical cleanup before creating another credential and still signs out', async () => {
-  const f = fixture({ core: true }), target = coreFixture(f, { recover: true })
-  const report = await f.run({ ...target, recoveryAnchor, attestation: await target.proof() })
-  assert.equal(report.status, 'fail')
-  assert.deepEqual(report.historicalCleanup.errors, [{ code: 'recovery_token_not_unique' }])
-  assert.equal(report.resources.enrollmentAttempts, 0)
-  assert.equal(f.requests.some(row => row.path.endsWith('/devices/enroll') || row.path.endsWith('/register')), false)
-  assert.equal(report.cleanup.sessionClosed, true)
-  noSensitiveReport(report)
-})
-
-test('Core cleans the exact historical association through normal owner HTTP before its new credential baseline', async () => {
-  const f = fixture({ core: true, historical: true }), target = coreFixture(f, { recover: true })
-  const anchor = { ...recoveryAnchor,
-    credentialId: createHash('sha256').update('device-token-id\0' + HISTORICAL_TOKEN).digest('hex'),
-    deviceId: createHash('sha256').update('device-id\0' + HISTORICAL_DEVICE).digest('hex') }
-  const report = await f.run({ ...target, recoveryAnchor: anchor, attestation: await target.proof() })
-  assert.equal(report.status, 'pass', JSON.stringify(report))
-  assert.equal(report.historicalCleanup.status, 'pass')
-  assert.equal(report.historicalCleanup.originalBearerRejection, 'not_exercised_original_credential_unavailable')
-  assert.equal(report.cleanup.oldCredentialRejected, true, 'only the newly issued credential has a real typed 401 observation')
-  assert.equal(f.historicalRemoved, true); assert.equal(f.removed, true)
-  assert.equal(f.tokenRows.find(row => row.id === OLD_TOKEN).revokedAt, null)
-  const oldRevoke = f.requests.findIndex(row => row.path.endsWith('/' + HISTORICAL_TOKEN + '/revoke'))
-  const firstRemoval = f.requests.findIndex(row => row.action === 'agents.removeDevice')
-  const enrollment = f.requests.findIndex(row => row.path.endsWith('/api/devices/enrollment'))
-  assert.ok(oldRevoke >= 0 && oldRevoke < firstRemoval && firstRemoval < enrollment)
-  assert.equal(f.requests.filter(row => row.path.endsWith('/' + HISTORICAL_TOKEN + '/revoke')).length, 1)
-  noSensitiveReport(report)
 })

@@ -5,7 +5,6 @@ import { z } from 'zod'
 import { context, propagation, ROOT_CONTEXT, SpanKind, trace } from '@opentelemetry/api'
 import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base'
 import { CodedError } from '@mikka/protocol/coded-error'
-import { mobileTraceHeaders } from '@mikka/protocol/trace-context'
 import { hashUserId, noteLogUser, requestClientAttributes, withRequestLog } from '../request-log'
 import * as requestLog from '../request-log'
 import { dispatchRpc } from '../desktop-rpc/handler'
@@ -18,7 +17,11 @@ after(async () => { await provider.shutdown(); trace.disable(); context.disable(
 
 test('mobile API context joins the server and database spans with version attribution', async () => {
   memory.reset()
-  const headers = mobileTraceHeaders('1.2.3')
+  const headers = {
+    traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00',
+    'x-mikka-client-kind': 'mobile',
+    'x-mikka-app-version': '1.2.3',
+  }
   const request = new Request('https://mikka.test/mikka/api/issues', { headers })
   const tracer = provider.getTracer('client-propagation')
   await context.with(propagation.extract(ROOT_CONTEXT, headers), () => tracer.startActiveSpan('GET /api/issues', { kind: SpanKind.SERVER, attributes: { 'http.target': '/mikka/api/issues' } }, async span => {
@@ -45,24 +48,26 @@ test('mobile API context joins the server and database spans with version attrib
 test('mobile attribution stays in its request and cannot overwrite machine routes', async () => {
   memory.reset()
   const tracer = provider.getTracer('client-isolation')
+  const mobileHeaders = { 'x-mikka-client-kind': 'mobile', 'x-mikka-app-version': '1.0.0' }
   await Promise.all(['mobile', 'web'].map(kind => context.with(ROOT_CONTEXT, () => tracer.startActiveSpan(kind, { kind: SpanKind.SERVER, attributes: { 'http.target': '/api/issues' } }, async span => {
-    await withRequestLog('/api/issues', async () => { await Promise.resolve(); tracer.startSpan(`${kind}-query`).end(); return new Response('{}') }, () => {})(new Request('https://mikka.test/api/issues', { headers: kind === 'mobile' ? mobileTraceHeaders('1.0.0') : {} }))
+    await withRequestLog('/api/issues', async () => { await Promise.resolve(); tracer.startSpan(`${kind}-query`).end(); return new Response('{}') }, () => {})(new Request('https://mikka.test/api/issues', { headers: kind === 'mobile' ? mobileHeaders : {} }))
     span.end()
   }))))
   await provider.forceFlush()
   const spans = memory.getFinishedSpans()
+  assert.equal(spans.length, 4)
   for (const span of spans) {
     const mobile = span.name.startsWith('mobile')
     assert.equal(span.attributes['mikka.client_kind'], mobile ? 'mobile' : 'web')
     assert.equal(span.attributes['mikka.app.version'], mobile ? '1.0.0' : undefined)
   }
-  const request = new Request('https://mikka.test', { headers: mobileTraceHeaders('1.0.0') })
+  const request = new Request('https://mikka.test', { headers: mobileHeaders })
   for (const route of ['/v1/runs/[runId]/events', '/api/cron/recover', '/api/webhooks/github', '/api/runs/mcp/github']) assert.deepEqual(requestClientAttributes(request, route), {})
 })
 
 test('untrusted version and unrelated request headers never enter spans', async () => {
   memory.reset()
-  const privateValues = ['alice@example.com', '/Users/alex/private', '1.0.0-secret-token']
+  const privateValues = ['alice@example.com', '/Users/alex/private', '1.0.0-secret-token', '10000.0.0']
   const tracer = provider.getTracer('client-privacy')
   for (const version of privateValues) {
     await context.with(ROOT_CONTEXT, () => tracer.startActiveSpan('request', async span => {
@@ -71,9 +76,11 @@ test('untrusted version and unrelated request headers never enter spans', async 
     }))
   }
   await provider.forceFlush()
-  const payload = JSON.stringify(memory.getFinishedSpans().map(span => ({ attributes: span.attributes, name: span.name })))
+  const spans = memory.getFinishedSpans()
+  assert.equal(spans.length, privateValues.length)
+  const payload = JSON.stringify(spans.map(span => ({ attributes: span.attributes, name: span.name })))
   for (const value of [...privateValues, 'private-token', 'private-cookie']) assert.equal(payload.includes(value), false)
-  for (const span of memory.getFinishedSpans()) assert.equal(span.attributes['mikka.app.version'], undefined)
+  for (const span of spans) assert.equal(span.attributes['mikka.app.version'], undefined)
 })
 
 test('a failed request records its error code on the span, never the message', async () => {

@@ -9,7 +9,8 @@ import { ProviderFailureError, type ProviderFailure } from "@mikka/protocol/prov
 import { MockAdapter } from "../src/adapters/mock"
 import type { StartOptions } from "../src/adapters/types"
 import { Daemon } from "../src/main"
-import { MemoryServer, type ServerLink } from "../src/server-link"
+import type { ServerLink } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { WorktreeManager } from "../src/worktrees"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 
