@@ -164,21 +164,27 @@ async function attemptArtifacts(tx: PoolClient, task: FactoryTask, candidate: Fa
     throw new FactoryError("factoryEvidenceMismatch");
 
   const chunkIds: string[] = [], captureIds: string[] = [];
-  const refs = attempt.evidence.map(value => {
-    const parsed = evidenceSchema.safeParse(value);
-    if (!parsed.success) return null;
-    const ref = parsed.data;
-    if (ref.candidateId !== candidate.id || ref.sha !== candidate.sha || ref.environment !== candidate.environment ||
-        ref.runId !== attempt.runId || ref.sessionId !== attempt.sessionId) return null;
-    if (ref.kind === "log" && ref.artifact.startsWith("run-chunk:")) {
-      const id = ref.artifact.slice("run-chunk:".length);
-      if (artifactId.test(id)) chunkIds.push(id);
-    } else if (ref.kind === "screenshot" || ref.kind === "video") {
-      const id = captureIdOf(ref.artifact);
-      if (id && artifactId.test(id)) captureIds.push(id);
+  const refs: FactoryEvidence[] = [];
+  let failure: "factoryEvidenceMismatch" | "factoryArtifactMissing" | undefined;
+  // Don't wait on a later writer after a known error. Earlier sources still take precedence.
+  for (const value of attempt.evidence) {
+    const ref = evidenceSchema.safeParse(value).data;
+    if (!ref || ref.candidateId !== candidate.id || ref.sha !== candidate.sha || ref.environment !== candidate.environment ||
+        ref.runId !== attempt.runId || ref.sessionId !== attempt.sessionId) {
+      failure = "factoryEvidenceMismatch";
+      break;
     }
-    return ref;
-  });
+    if (ref.kind === "report" && ref.artifact === `run-report:${run.id}` && run.report) {
+      if (Date.parse(ref.recordedAt) < run.finishedAt.getTime()) failure = "factoryEvidenceMismatch";
+    } else {
+      const id = ref.kind === "log" && ref.artifact.startsWith("run-chunk:") ? ref.artifact.slice("run-chunk:".length)
+        : ref.kind === "screenshot" || ref.kind === "video" ? captureIdOf(ref.artifact) : null;
+      if (!id || !artifactId.test(id)) failure = "factoryArtifactMissing";
+      else (ref.kind === "log" ? chunkIds : captureIds).push(id);
+    }
+    if (failure) break;
+    refs.push(ref);
+  }
 
   const chunks = chunkIds.length ? await db.select({
     id: runChunks.id, chunk: runChunks.chunk, createdAt: runChunks.createdAt,
@@ -197,8 +203,7 @@ async function attemptArtifacts(tx: PoolClient, task: FactoryTask, candidate: Fa
   const media = new Map(captures.map(row => [captureArtifact(row.captureId), row]));
 
   const { startedAt, finishedAt } = run;
-  return refs.map(ref => {
-    if (!ref) throw new FactoryError("factoryEvidenceMismatch");
+  const sources = refs.map(ref => {
     let raw: unknown = run.report, sourceTime = finishedAt;
     let capture: FactoryCaptureEvidence | undefined;
     if (ref.kind === "log") {
@@ -215,12 +220,13 @@ async function attemptArtifacts(tx: PoolClient, task: FactoryTask, candidate: Fa
       raw = metadata;
       capture = kind === "video" ? { ...metadata, steps } : metadata;
       sourceTime = updatedAt;
-    } else if (ref.kind !== "report" || ref.artifact !== `run-report:${run.id}` || !run.report)
-      throw new FactoryError("factoryArtifactMissing");
-    if (Date.parse(ref.recordedAt) < sourceTime.getTime()) throw new FactoryError("factoryEvidenceMismatch");
+    }
+    if (ref.kind !== "report" && Date.parse(ref.recordedAt) < sourceTime.getTime()) throw new FactoryError("factoryEvidenceMismatch");
     return { ref, raw, capture, sourceTime: sourceTime.toISOString(),
       startedAt: startedAt.toISOString(), finishedAt: finishedAt.toISOString() };
   });
+  if (failure) throw new FactoryError(failure);
+  return sources;
 }
 
 const CAPTURE_PREFIX = "run-capture:";

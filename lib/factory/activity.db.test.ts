@@ -394,6 +394,9 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         const captures = await runCaptureEvidence(reader,{id:producer.runId,userId:owner},evidence)
         assert.deepEqual(captures.map(item=>item.artifact).sort(),
           [captureArtifact(screenshotId),captureArtifact(videoId)].sort())
+        await reader.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[producer.attemptId,JSON.stringify([null,...captures])])
+        await assert.rejects(approvalEvidence(reader,resumed!.task),{code:'factoryEvidenceMismatch'})
+        await pool.query('SELECT id FROM run_captures WHERE id=$1 FOR UPDATE NOWAIT',[screenshotId])
         await reader.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[producer.attemptId,JSON.stringify(captures)])
         await reader.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[reviewer.attemptId,JSON.stringify([{
           ...evidence,kind:'report',artifact:`run-report:${reviewer.runId}`,runId:reviewer.runId,
