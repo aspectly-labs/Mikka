@@ -2,6 +2,8 @@ import { mapColumnsInSQLToAlias, sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { issues } from '@/lib/db/schema'
 import { FACTORY_STAGES, type FactoryStage } from '../factory/contract'
+import { publicThreadTurn, type ThreadFactoryFlow, type ThreadTurnEvidence } from '../factory/thread-turn'
+import { jsonbTextSql } from '../primitives/jsonb-predicates'
 import { hasNativeThreadGoal, type ThreadGoalDefinition } from '@mikka/protocol/run'
 import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
 import { readCompactRunFailure, runFailureBrief, type CompactRunFailure } from '../run-failure-projection'
@@ -64,6 +66,7 @@ export interface RunChain {
   threadId: string
   rootRunId: string
   codexPlanEnabled?: true
+  factoryFlow?: ThreadFactoryFlow
   /** The chain's newest run: what status and send act on. */
   latestRunId: string
   attempts: RunAttempt[]
@@ -136,11 +139,17 @@ export async function readRunChain(q: ThreadQueryable, userId: string, runId: st
   if (!LIVE_ID.test(runId)) return null
   const { rows } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}
-    SELECT ${selectAttempts(true)}, root."codexPlanEnabled"
+    SELECT ${selectAttempts(true)}, root."codexPlanEnabled",
+      CASE WHEN x."issueId" IS NULL AND x."botId" IS NULL AND root."dispatchKey" LIKE 'standalone:%'
+        AND root."dispatchFingerprint" IS NOT NULL AND x."agentDefinition"#>>'{factoryExecution,entrypoint}'='thread'
+        THEN jsonb_build_object('outcome', ${jsonbTextSql('x.report', 'factoryOutcome')}, 'stopReason', x."stopReason",
+          'question', x.report ? 'question' OR x.report->'openQuestions' <> '[]'::jsonb) END AS "directTurn"
     FROM assigned a JOIN agent_runs x ON x.id = a.id JOIN agent_runs root ON root.id = a.root
     ORDER BY (a.id=a.root) DESC,x."createdAt",x.id`, [runId, userId])
   const [chain] = foldChains(rows)
   if (!chain) return null
+  const turn = rows.at(-1)?.directTurn as ThreadTurnEvidence | null
+  if (turn) chain.factoryFlow = publicThreadTurn(chain.attempts.at(-1)!, turn)
   return rows[0]?.codexPlanEnabled === true ? { ...chain, codexPlanEnabled: true } : chain
 }
 
