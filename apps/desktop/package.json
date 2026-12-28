@@ -41,7 +41,6 @@
     "./test/native-resources": "./test/native-resources.mjs",
     "./test/production-application": "./test/production-application.mjs",
     "./test/query-diagnostics": "./test/db-query-diagnostics.cjs",
-    "./test/ssh-bridge": "./test/ssh-bridge.ts",
     "./test/ssh-install": "./src/main/ssh-install.ts"
   }
 }

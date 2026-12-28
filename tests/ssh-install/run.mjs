@@ -23,22 +23,18 @@ try {
       } finally { rmSync(directory, { recursive: true, force: true }) }
     }
   } finally { writeFileSync(manifestPath, manifest) }
-  // SSH acceptance consumes the compiled preload, never a distributed desktop package.
-  run(process.execPath, ['apps/desktop/scripts/build.mjs', '--without-renderer'])
   run('docker', ['build', '-t', 'mikka-491-ssh-test', 'tests/ssh-install'], { stdio: 'inherit' })
   run('docker', ['run', '-d', '--rm', '--privileged', '--name', container, '--tmpfs', '/run', '--tmpfs', '/run/lock', '-p', '127.0.0.1:22491:22', 'mikka-491-ssh-test'])
   // systemd starts sshd asynchronously; wait for its actual readiness.
   run('docker', ['exec', container, 'sh', '-c', 'for i in $(seq 1 30); do systemctl is-active --quiet ssh && exit 0; sleep 1; done; exit 1'])
   run('docker', ['cp', tarballs['1.0.0'], `${container}:/tmp/mikka.tgz`])
   run('docker', ['exec', container, 'sh', '-c', 'printf "%s\\n" "@aspectlylabs:registry=http://127.0.0.1:34991/registry/" "fetch-retries=0" "prefer-online=true" > /root/.npmrc'])
-  let installCommand
   if (process.env.MIKKA_SSH_TEST_NPM_CACHE) {
     run('docker', ['exec', container, 'mkdir', '-p', '/tmp/cache'])
     run('docker', ['cp', join(process.env.MIKKA_SSH_TEST_NPM_CACHE, '_cacache'), `${container}:/tmp/cache/_cacache`])
-    installCommand = 'npm install --global --offline --cache /tmp/cache /tmp/mikka.tgz'
   }
-  run(process.execPath, ['--experimental-test-module-mocks', '--import', 'tsx', '--test', 'tests/ssh-install/e2e.test.ts'], {
-    env: { ...process.env, MIKKA_SSH_TEST_CONTAINER: container, MIKKA_SSH_TEST_INSTALL_COMMAND: installCommand, MIKKA_SSH_TEST_TARBALLS: JSON.stringify(tarballs) }, stdio: 'inherit',
+  run(process.execPath, ['--import', 'tsx', '--test', 'tests/ssh-install/e2e.test.ts'], {
+    env: { ...process.env, MIKKA_SSH_TEST_CONTAINER: container, MIKKA_SSH_TEST_TARBALLS: JSON.stringify(tarballs) }, stdio: 'inherit',
   })
 } finally {
   try { run('docker', ['stop', container]) } catch { /* fixture may not have started */ }

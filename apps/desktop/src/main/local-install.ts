@@ -1,4 +1,4 @@
-import type { SshInstallState } from '@mikka/protocol/bridge'
+import type { LocalInstallState } from '@mikka/protocol/bridge'
 
 /** Finder/login shells do not source nvm/fnm's interactive shell setup. */
 export function nodeDiscoveryScript(minimum: number, home: string, systemBins = ['/opt/homebrew/opt/node@*/bin', '/usr/local/opt/node@*/bin', '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin']) {
@@ -34,8 +34,8 @@ export function redactInstallLog(value: string, input?: string) {
   return clean
 }
 
-type Failure = NonNullable<SshInstallState['error']>
-export function installFailure(error: unknown, step: SshInstallState['step']): Failure {
+type Failure = NonNullable<LocalInstallState['error']>
+export function installFailure(error: unknown, step: LocalInstallState['step']): Failure {
   const text = error instanceof InstallProcessError ? `${error.message}\n${error.stderr}` : error instanceof Error ? error.message : ''
   let cause: Failure['cause'] = step === 'service' ? 'service_failed' : step === 'connect' ? 'connection_failed' : 'command_failed'
   let remedy: Failure['remedy'] = step === 'service' ? 'retry_service' : step === 'connect' ? 'retry_connection' : 'view_log'

@@ -128,12 +128,6 @@ export async function readClaimedSuggestion(userId: string, id: string, executor
   return row ?? null
 }
 
-/** Takes a suggestion off the person's list. False when it is not theirs. */
-export async function dismissSuggestion(userId: string, id: string, executor: Pick<typeof db, 'update'> = db) {
-  const rows = await executor.update(suggestions).set({ dismissedAt: new Date() }).where(and(eq(suggestions.id, id), eq(suggestions.userId, userId), isNull(suggestions.dismissedAt))).returning({ id: suggestions.id })
-  return rows.length > 0
-}
-
 type Schedule = NonNullable<ReturnType<typeof briefingSchedule>>
 type Recipient = { userId: string; name: string; schedule: Schedule }
 
