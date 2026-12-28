@@ -154,7 +154,7 @@ export async function factoryDispatchReceipt(pool: Pool, userId: string, issueId
   const sameSource = command?.eventId
     ? request.sourceEventId === command.eventId || (parent && request.sourceEventId === factoryEventId('thread-source', `${command.eventId}:${parent}`))
     : request.sourceEventId === factoryEventId('dispatch-source', `${userId}:${request.key}`)
-  if (!(command ? receipt.sameCommand ?? sameSource : request.digest === admission?.digest))
+  if (!(receipt.sameCommand ?? (admission ? request.digest === admission.digest : sameSource)))
     throw new FactoryError('factoryReplayMismatch')
   const read = async (tx: PoolClient) => {
     const task = await factoryRuntimeForBot(botId).store.lockTask(tx, userId, receipt.taskId)
