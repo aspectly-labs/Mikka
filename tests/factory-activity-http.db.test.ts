@@ -186,34 +186,62 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     assert.equal(ledger.publications[0].status,'succeeded');assert.equal(ledger.approvals.length,1)
     const life=await pool.query('SELECT "publicationId","versionId" FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[result.publicationId])
     assert.deepEqual(life.rows,[{publicationId:result.publicationId,versionId:registered.versionId}])
-    assert.deepEqual((await openTask()).skillHandoff,{kind:'activated'})
-    const old=ledger.publications[0],grant=ledger.approvals[0]
-    const attempt=(await pool.query('SELECT "publishAttemptId" FROM factory_approvals WHERE id=$1',[grant.id])).rows[0].publishAttemptId
-    const currentBinding=old.request.binding
-    for(const [oldState,keepEffect] of [['reserved',false],['uncertain',true]] as const){
-      // Construct only the pre-atomic binary state. The present application performs all continuation through real HTTP.
+    const terminal=await openTask()
+    assert.deepEqual(terminal.skillHandoff,{kind:'activated',at:ledger.publications[0].finishedAt});assert.equal(terminal.stage,'completed');assert.equal(terminal.workStatus,'done')
+    assert.equal(terminal.needsYou,undefined);assert.equal(terminal.completion,undefined,'not reported as PR merge or delivered artifact')
+    const current=(await pool.query('SELECT id,stage,status,route FROM factory_tasks WHERE id=$1',[taskId])).rows[0]
+    const {readFactoryFlowStates}=await import('../lib/factory/public-flow')
+    const card=(await readFactoryFlowStates(pool,[current])).get(taskId)!
+    assert.equal(card.stage,'completed');assert.equal(card.workStatus,'done');assert.equal(card.needsYou,undefined)
+    const timeline=await (await ownerRequest('/api/factory/tasks/'+taskId+'/activity')).json()
+    assert.equal(timeline.task.endedAt,ledger.publications[0].finishedAt)
+    const failed=await evaluatedFactorySkill(pool,owner,workspace.id,{outcome:'regressed',beforeAssessment:async id=>{
+      const flow=await(await ownerRequest('/api/factory/tasks/'+id+'/flow')).json()
+      assert.deepEqual(flow.skillHandoff,{kind:'assessment_pending'})
+    }})
+    const failedPath='/api/factory/tasks/'+failed.taskId
+    assert.deepEqual((await(await ownerRequest(failedPath+'/flow')).json()).skillHandoff,{kind:'assessment_not_passed'})
+    const refused=await ownerRequest(failedPath+'/approval',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':failed.command.input.eventId},body:JSON.stringify(failed.command)})
+    assert.equal(refused.status,409)
+    assert.equal((await pool.query('SELECT id FROM factory_publications WHERE "taskId"=$1',[failed.taskId])).rowCount,0)
+    const sessionId=(await pool.query('SELECT "humanSessionId" FROM factory_approvals WHERE id=$1',[result.approvalId])).rows[0].humanSessionId
+    for(const status of ['reserved','uncertain'] as const){
+      // A separate candidate/approval/publication for each real interruption; the append-only effect is never removed.
+      const old=await evaluatedFactorySkill(pool,owner,workspace.id), oldPath='/api/factory/tasks/'+old.taskId
+      const read=async (suffix:string, init:RequestInit={})=>ownerRequest(oldPath+suffix,init)
+      const evidence=await (await read('/approval')).json(), grantId=randomUUID(), publicationId=randomUUID(), publishId=randomUUID(), eventId=randomUUID()
+      const binding={...evidence.binding,attemptId:publishId,revision:evidence.binding.revision+2}
+      const request={approvalId:grantId,eventId,binding,action:'activate_skill',target:'mikka-builtin:run-report',targetEnvironment:'production'}
       await withPoolTransaction(pool,async tx=>{
-        await tx.query('DELETE FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2',[taskId,old.request.eventId])
-        await tx.query("UPDATE factory_tasks SET status='pending',revision=$2 WHERE id=$1",[taskId,currentBinding.revision])
-        await tx.query("UPDATE factory_attempts SET status='pending',output='{}',\"finishedAt\"=NULL WHERE id=$1",[attempt])
-        await tx.query('UPDATE factory_publications SET status=$2,receipt=NULL,result=NULL,"finishedAt"=NULL WHERE id=$1',[old.id,oldState])
-        if(!keepEffect)await tx.query('DELETE FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[old.id])
+        await tx.query(`UPDATE factory_attempts SET status='passed',output=jsonb_build_object('approvalId',$2::text),"finishedAt"=now() WHERE id=$1`,[evidence.binding.attemptId,grantId])
+        await tx.query(`INSERT INTO factory_attempts(id,"taskId","candidateId",stage,ordinal,position,status,reason)
+          SELECT $1,"taskId","candidateId",'publish',1,position+1,'pending','Interrupted old release' FROM factory_attempts WHERE id=$2`,[publishId,evidence.binding.attemptId])
+        await tx.query(`UPDATE factory_tasks SET stage='publish',status='pending',"attemptId"=$2,revision=$3 WHERE id=$1`,[old.taskId,publishId,binding.revision])
+        const expiresAt=new Date(Date.now()+3600000).toISOString(), original={...old.command.input,binding:evidence.binding,targetEnvironment:'production',expiresAt}
+        await tx.query(`INSERT INTO factory_approvals(id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'activate_skill','mikka-builtin:run-report',$11,$12,$13,$14,$15,$16)`,
+          [grantId,old.taskId,binding.candidateId,evidence.binding.attemptId,owner,'session:'+sessionId,sessionId,original.eventId,original,original.candidate,evidence.evidenceDigest,evidence.manifest,evidence.binding.revision,publishId,binding.revision,expiresAt])
+        await tx.query(`INSERT INTO factory_publications(id,"approvalId","taskId","candidateId",action,target,"eventId",request,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [publicationId,grantId,old.taskId,binding.candidateId,request.action,request.target,eventId,request,status])
+        if(status==='uncertain')await tx.query(`INSERT INTO improvement_skill_lifecycle(id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId")
+          VALUES ($1,$2,$3,$4,$5,'activate',$6,$7)`,[randomUUID(),owner,old.issueId,old.repoId,old.registered.versionId,publicationId,grantId])
       })
-      const before=await openTask(), resume=before.skillHandoff
-      assert.deepEqual(resume,{kind:'resume',approvalId:grant.id,eventId:old.request.eventId,targetEnvironment:'production'})
-      assert.equal((await peerRequest(flowPath)).status,404)
-      const afterRead=await pool.query('SELECT count(*)::int AS n FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[old.id]);assert.equal(afterRead.rows[0].n,keepEffect?1:0)
-      const continuation={action:'activate_skill',target:'mikka-builtin:run-report',targetEnvironment:resume.targetEnvironment,eventId:resume.eventId,approvalId:resume.approvalId,binding:{taskId,revision:before.revision}}
-      const recover={method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':resume.eventId},body:JSON.stringify({operation:'publish',input:continuation})}
-      assert.equal((await peerRequest(path,recover)).status,404)
-      assert.equal((await ownerRequest(path,{...recover,headers:{...recover.headers,[WORKSPACE_SELECTION_HEADER]:outsideWorkspace.id}})).status,404)
-      const done=await ownerRequest(path,recover);const accepted=await done.json();assert.equal(done.status,200,JSON.stringify(accepted));assert.equal(accepted.publicationId,old.id)
-      assert.equal(accepted.receipt.verifiedTarget.skill.evaluationId,evaluation.id)
-      assert.deepEqual(await (await ownerRequest(path,recover)).json(),accepted);assert.deepEqual((await openTask()).skillHandoff,{kind:'activated'})
-      const historical=await (await ownerRequest(path+'?view=ledger')).json()
-      assert.deepEqual(historical.approvals,[grant]);assert.equal(historical.publications.length,1)
-      assert.equal(historical.publications[0].createdAt,old.createdAt);assert.deepEqual(historical.publications[0].request,old.request)
-      assert.deepEqual((await pool.query('SELECT "publicationId","versionId" FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[old.id])).rows,life.rows)
+      const before=await (await read('/flow')).json(), resume=before.skillHandoff
+      const prior=await (await read('/approval?view=ledger')).json()
+      assert.deepEqual(resume,{kind:'resume',approvalId:grantId,eventId,targetEnvironment:request.targetEnvironment})
+      assert.equal((await peerRequest(oldPath+'/flow')).status,404)
+      const effects=()=>pool.query('SELECT "publicationId","versionId" FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[publicationId])
+      assert.equal((await effects()).rowCount,status==='uncertain'?1:0)
+      const recover={method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':eventId},body:JSON.stringify({operation:'publish',input:{...request,binding:{taskId:old.taskId,revision:before.revision}}})}
+      assert.equal((await peerRequest(oldPath+'/approval',recover)).status,404)
+      assert.equal((await read('/approval',{...recover,headers:{...recover.headers,[WORKSPACE_SELECTION_HEADER]:outsideWorkspace.id}})).status,404)
+      const done=await read('/approval',recover),accepted=await done.json();assert.equal(done.status,200,JSON.stringify(accepted));assert.equal(accepted.publicationId,publicationId)
+      assert.equal(accepted.receipt.verifiedTarget.skill.evaluationId,old.evaluation.id)
+      assert.deepEqual(await (await read('/approval',recover)).json(),accepted)
+      const historical=await (await read('/approval?view=ledger')).json()
+      assert.deepEqual(historical.approvals,prior.approvals);assert.equal(historical.publications.length,1)
+      assert.equal(historical.publications[0].createdAt,prior.publications[0].createdAt);assert.deepEqual(historical.publications[0].request,prior.publications[0].request)
+      assert.deepEqual((await effects()).rows,[{publicationId,versionId:old.registered.versionId}])
     }
   })
   const bot=await seedBot(pool,workspace.id,owner),agent=await seedAgent(pool,owner),team=await seedTeam(pool,workspace.id,owner)

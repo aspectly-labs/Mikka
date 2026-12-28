@@ -18,7 +18,7 @@ import { REPORT_BENCHMARK, freezeBenchmarkInstance } from '../../../lib/self-imp
 
 /** A disposable database is required: the comparison exercises immutable-row and rollback boundaries.
  * Harness, remote Git bytes and model decisions are synthetic; no approvals or lifecycle rows are seeded. */
-export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:string){
+export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:string,options:{outcome?:'improved'|'regressed';beforeAssessment?:(taskId:string)=>Promise<void>}={}){
     const issueId=randomUUID(),agentId=randomUUID(),deviceId=randomUUID(),repoId=randomUUID(),sourceRunId=randomUUID(),repository='https://github.com/example/public'
     await pool.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",title,content,status,priority) VALUES($1,$2,$3,'bound','Evaluation boundary fixture','{}','todo','normal')`,[issueId,userId,workspaceId])
     await pool.query(`INSERT INTO devices(id,"ownerId",name,enabled) VALUES($1,$2,'Synthetic device',true)`,[deviceId,userId])
@@ -39,7 +39,7 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
     const settings:EvaluationSettings={harness:'codex',model:'synthetic-model',policyDigest:'b'.repeat(64),fixtureDigest:'c'.repeat(64),verifyCommand:REPORT_BENCHMARK.verifyCommand}
     let queueCalls=0,failSelection=false
     const loadComparison=createSkillComparisonCollector(pool,authorize,async()=>{throw Error('No stored object in this synthetic fixture')})
-    const assess=createRegisteredSkillEvaluator({loadComparison,modelEvaluationEnabled:true,invokeDecision:syntheticDecision('improved')})
+    const assess=createRegisteredSkillEvaluator({loadComparison,modelEvaluationEnabled:true,invokeDecision:syntheticDecision(options.outcome??'improved')})
     service=createSkillEvaluations(pool,{authorize,assess,settings:async()=>settings,
       queue:async(tx,u,input)=>{
         assertFactoryTransaction(tx)
@@ -64,8 +64,8 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
     allowed=true
     failSelection=true
     await assert.rejects(service.dispatchNext(userId,instance.id,true),/injected assignment failure/)
-    assert.equal((await pool.query('SELECT * FROM improvement_benchmark_runs')).rowCount,0)
-    assert.equal((await pool.query('SELECT * FROM agent_runs')).rowCount,1)
+    assert.equal((await pool.query('SELECT * FROM improvement_benchmark_runs WHERE "instanceId"=$1',[instance.id])).rowCount,0)
+    assert.equal((await pool.query('SELECT * FROM agent_runs WHERE "issueId"=$1',[issueId])).rowCount,1)
     failSelection=false
     const dispatched=await service.dispatchNext(userId,instance.id,true)
     assert.ok(dispatched.runId)
@@ -163,7 +163,7 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
     assert.equal((await service.beginEvaluation(userId,instance.id,proposalId,candidateId)).id,evaluation.id)
     await assert.rejects(service.beginEvaluation(userId,instance.id,randomUUID(),candidateId),/sourceMismatch/)
     await assert.rejects(service.compare(userId,evaluation.id),/sourceRequired/)
-    assert.equal((await pool.query('SELECT * FROM improvement_evaluation_results')).rowCount,0)
+    assert.equal((await pool.query('SELECT * FROM improvement_evaluation_results WHERE "evaluationId"=$1',[evaluation.id])).rowCount,0)
     // A different preexisting source can never substitute for the proposal's frozen instance.
     const otherSourceId=randomUUID()
     await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status) VALUES($1,$2,$3,$4,$5,$6,'queued')`,[otherSourceId,userId,issueId,agentId,deviceId,repoId])
@@ -179,19 +179,6 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
       await settle(next.runId,index>=REPORT_BENCHMARK.evaluationCaseIds.length)
     }
     assert.equal((await service.dispatchNext(userId,evaluation.id)).complete,true)
-    const result=await service.compare(userId,evaluation.id)
-    assert.equal(result.passed,true)
-    assert.deepEqual(await service.compare(userId,evaluation.id),result)
-    // Reorder heap rows physically: replay identities remain ordered by immutable case identity.
-    await pool.query('CREATE INDEX evaluation_reorder_fixture ON improvement_benchmark_runs("caseId" DESC,arm DESC)')
-    await pool.query('CLUSTER improvement_benchmark_runs USING evaluation_reorder_fixture')
-    assert.deepEqual(await service.compare(userId,evaluation.id),result)
-    const activationTx=await pool.connect()
-    try {
-      await activationTx.query('BEGIN')
-      assert.equal((await service.passingEvaluation(activationTx,userId,proposalId,candidateId,evaluation.id)).result.passed,true)
-      await activationTx.query('ROLLBACK')
-    } finally {activationTx.release()}
     const reviewRunId=randomUUID(),approvalAttempt=randomUUID()
     const evidence=(runId:string,sessionId:string)=>({kind:'report',artifact:'run-report:'+runId,runId,sessionId,candidateId,sha,environment,recordedAt:new Date().toISOString()})
     await addFactoryVisualEvidence(pool,executeRunId)
@@ -206,5 +193,21 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
       [randomUUID(),taskId,candidateId,reviewRunId,JSON.stringify([evidence(reviewRunId,'synthetic-review')]),approvalAttempt])
     await pool.query(`UPDATE factory_tasks SET stage='approval',status='pending',"attemptId"=$2,revision=2 WHERE id=$1`,[taskId,approvalAttempt])
     const command={operation:'approve',input:{eventId:randomUUID(),binding:{taskId,revision:2},candidate:{sha,repository,environment,scope},action:'activate_skill',target:'mikka-builtin:run-report',targetEnvironment:'preview'}}
+    await options.beforeAssessment?.(taskId)
+    const result=await service.compare(userId,evaluation.id)
+    assert.equal(result.passed,options.outcome!=='regressed')
+    assert.deepEqual(await service.compare(userId,evaluation.id),result)
+    // Reorder heap rows physically: replay identities remain ordered by immutable case identity.
+    await pool.query('CREATE INDEX IF NOT EXISTS evaluation_reorder_fixture ON improvement_benchmark_runs("caseId" DESC,arm DESC)')
+    await pool.query('CLUSTER improvement_benchmark_runs USING evaluation_reorder_fixture')
+    assert.deepEqual(await service.compare(userId,evaluation.id),result)
+    const activationTx=await pool.connect()
+    try {
+      await activationTx.query('BEGIN')
+      const read=()=>service.passingEvaluation(activationTx,userId,proposalId,candidateId,evaluation.id)
+      if(options.outcome==='regressed')await assert.rejects(read,/sourceMismatch/)
+      else assert.equal((await read()).result.passed,true)
+      await activationTx.query('ROLLBACK')
+    } finally {activationTx.release()}
     return {command,issueId,taskId,agentId,deviceId,repoId,registered,evaluation,assignments,registry,service,authorize}
 }
