@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { withPoolTransaction } from '@/lib/db/pool-transaction'
+import { readPendingImprovementFailures } from '@/lib/tenant-data/improvement-evidence'
 import { digest, ImprovementError, type Feedback } from './contract'
 import { SCORER, SCORER_DIGEST, score } from './scorer'
-import { createGenerationRequest, failureQuality, type FailureQualityProvider, type FailureSource, SKILL_PATH, BASELINE } from './regression'
+import { createGenerationRequest, failureQuality, type FailureQualityProvider, SKILL_PATH, BASELINE } from './regression'
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
 import { assignedSkillForRun } from './assignments'
 import { decisionProposalJudge, PROPOSAL_CAP_HOURS, PROPOSAL_QUESTION, proposalInput, readProposalAnswer, type ProposalJudge } from './proposal-judgment'
@@ -101,17 +102,7 @@ async function recordFeedbackImpl(deps: ImprovementStoreDeps, userId: string, fe
 async function collectFailures(tx: PoolClient, userId: string, run: Run, bucket: string) {
   await ensureScorer(tx)
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`improvement-bucket:${userId}:${bucket}`])
-  // One immutable source per distinct run, not per feedback delivery. A
-  // previously proposed run cannot repeatedly fund new proposals. Read the
-  // bucket first so unscored runs never drive lookups into the score table.
-  const { rows: failures } = await tx.query<FailureSource & { createdAt: Date }>(`SELECT s.id,r.id AS "runId",s."createdAt",s.reason,s.snapshot,r.report
-    FROM (SELECT DISTINCT ON ("runId") id,"runId","createdAt",reason,snapshot FROM improvement_scores
-      WHERE "userId"=$1 AND bucket=$2 AND outcome='failure' ORDER BY "runId","createdAt",id) s
-    JOIN agent_runs r ON r.id=s."runId"
-    WHERE r."userId"=$1 AND r."issueId"=$3 AND r."agentId"=$4 AND r."deviceRepoId"=$5
-    AND r.status IN ('succeeded','failed') AND r."stopRequestedAt" IS NULL
-    AND NOT EXISTS (SELECT 1 FROM improvement_proposal_sources p WHERE p."userId"=$1 AND p.bucket=$2 AND p."runId"=r.id)
-    ORDER BY r.id FOR SHARE OF r`, [userId, bucket, run.issueId, run.agentId, run.deviceRepoId])
+  const failures = await readPendingImprovementFailures(tx, run, bucket)
   const { rows: [{ now, latest, capped }] } = await tx.query<{ now: Date; latest: { createdAt: string } | null; capped: boolean }>(`SELECT now(),row_to_json(p) AS latest,coalesce(p."createdAt" > now()-($3 * interval '1 hour'), false) AS capped
     FROM (SELECT 1) anchor LEFT JOIN LATERAL (SELECT * FROM improvement_proposals
       WHERE "userId"=$1 AND bucket=$2 ORDER BY "createdAt" DESC,id DESC LIMIT 1) p ON TRUE`, [userId, bucket, PROPOSAL_CAP_HOURS])

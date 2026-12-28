@@ -4,6 +4,7 @@ import { notifyQueuedLocalRun } from '../device-gateway-notify'
 import type { createFactoryStore } from '../factory/store'
 import type { createFactoryDispatch } from '../factory/dispatch'
 import { withFactoryTransaction } from '../factory/transaction'
+import { readImprovementHandoffRuns } from '../tenant-data/improvement-evidence'
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
 import { assignedSkillForRun } from './assignments'
 import { digest, ImprovementError, type ImprovementHandoff, type ImprovementRehearsal } from './contract'
@@ -26,6 +27,7 @@ export function createImprovementFactoryBridge(pool: Pool, factory: ReturnType<t
   async function lockExecution(userId: string, { binding }: ImprovementRehearsal | ImprovementHandoff, tx: PoolClient) {
     const task = await factory.lockForDispatch(userId, binding, binding.attemptId, tx)
     if (task.stage !== 'execute') throw new ImprovementError('runUnavailable')
+    return task
   }
 
   return {
@@ -47,32 +49,24 @@ export function createImprovementFactoryBridge(pool: Pool, factory: ReturnType<t
         if (previous && digest(previous.request) !== digest(req)) throw new ImprovementError('conflict')
         // Current Factory authorization/fence still applies on replay. This
         // service never routes a request, creates an approval or passes a gate.
-        await lockExecution(userId, req, tx)
+        const task = await lockExecution(userId, req, tx)
+        if (task.userId !== userId || task.issueId !== proposal.issueId) throw new ImprovementError('notFound')
         const { candidate, result: receipt } = proposal
         const quality = candidate?.signals?.reportQuality
         if (proposal.status !== 'awaiting_model_candidate' || candidate?.kind !== 'feedback_candidate_request_v1' ||
           digest([candidate.path, candidate.baseline, candidate.baselineArtifact, candidate.baselineDigest]) !==
           digest([SKILL_PATH, BASELINE_MARKDOWN, BASELINE_ARTIFACT, BASELINE_ARTIFACT.sha256]) ||
           digest(receipt) !== digest(UNEVALUATED_PROPOSAL) || !quality) throw new ImprovementError('sourceMismatch')
-        // The immutable candidate owns the complete set; hold and recheck the
-        // live rows rather than rebuilding the proposal from them.
-        const { rows: sources } = await tx.query(`SELECT r.*,s.snapshot,src."scoreId",coalesce(repo."remoteUrl",repo."repoPath") AS repository
-          FROM improvement_proposal_sources src JOIN improvement_scores s ON s.id=src."scoreId" AND s."userId"=src."userId" AND s."runId"=src."runId"
-          JOIN agent_runs r ON r.id=src."runId" AND r."userId"=src."userId"
-          JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=src."userId"
-          WHERE src."proposalId"=$1 AND src."userId"=$2 AND r."issueId"=$3 AND r."agentId"=$4 AND r."deviceRepoId"=$5
-            AND src.bucket=$6 AND s.bucket=$6 AND s."scorerDigest"=$7 AND s.outcome='failure'
-            AND r.status IN ('succeeded','failed') AND r."stopRequestedAt" IS NULL AND r."sessionId" IS NOT NULL AND r."finishedAt" IS NOT NULL
-          ORDER BY r.id FOR SHARE OF r,repo`, [req.proposalId,userId,proposal.issueId,req.agentId,req.deviceRepoId,proposal.bucket,proposal.scorerDigest])
+        const sources = await readImprovementHandoffRuns(tx, task, req, proposal)
         const { rows:[count] }=await tx.query('SELECT count(*)::int AS total FROM improvement_proposal_sources WHERE "proposalId"=$1',[req.proposalId])
         if (!sources.length || sources.length!==count.total) throw new ImprovementError('sourceRequired')
         if (digest(candidate.sourceIds) !== digest(sources.map(run => run.scoreId).sort())) throw new ImprovementError('sourceMismatch')
         for (const run of sources) {
           const snapshot = run.snapshot
-          if (snapshot?.runId !== run.id || snapshot.issueId !== run.issueId || snapshot.agentId !== run.agentId ||
+          if (!run.deviceId || snapshot?.runId !== run.id || snapshot.issueId !== run.issueId || snapshot.agentId !== run.agentId ||
             snapshot.deviceRepoId !== run.deviceRepoId || snapshot.sessionId !== run.sessionId || snapshot.repository !== run.repository ||
             snapshot.reportDigest !== digest(run.report) || snapshot.skillUsage !== 'assigned') throw new ImprovementError('sourceMismatch')
-          const provenance = await assignedSkillForRun(tx,userId,run)
+          const provenance = await assignedSkillForRun(tx,userId,{...run,deviceId:run.deviceId})
           if (provenance.skillUsage !== 'assigned' || digest(provenance.skillArtifact) !== digest(BASELINE_ARTIFACT) ||
             digest(snapshot.skillArtifact) !== digest(provenance.skillArtifact) ||
             snapshot.skillReceipt?.id !== provenance.skillReceipt.id) throw new ImprovementError('sourceMismatch')
