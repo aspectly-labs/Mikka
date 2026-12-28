@@ -37,12 +37,16 @@ export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: str
 export async function readBotTaskRequest(q: Query, scope: Owner & {botId: string}, eventId: string) {
   const { rows: [event] } = await rows<{
     payload: Record<string, unknown> & {taskCommand?: DispatchTaskIntent}
-    issueId: string | null; commandIssueId: string | null; defaultAgent: typeof bots.$inferSelect.defaultAgent
-  }>(q, sql`SELECT e.payload,e."issueId",c."taskId" AS "commandIssueId",b."defaultAgent" FROM coordinator_events e
-    LEFT JOIN task_creation_receipts c ON c."taskId"=e."issueId" AND c."userId"=e."userId"
-      AND c."workspaceId"=${scope.workspaceId} AND c."requestId"::text=e.payload->>'taskCreationRequestId' AND e."deliveredAt" IS NOT NULL
-    LEFT JOIN ${bots} b ON b.id=e."botId" AND b."ownerId"=c."userId" AND b."workspaceId"=c."workspaceId" AND b."archivedAt" IS NULL
-    WHERE e.id=${eventId} AND e."userId"=${scope.ownerId} AND e."botId"=${scope.botId} AND e.kind='user_message'`)
+    system: boolean; deliveredAt: Date | null; issueId: string | null; activeBot: boolean
+    commandIssueId: string | null; defaultAgent: typeof bots.$inferSelect.defaultAgent
+  }>(q, sql`SELECT e.payload,e.kind<>'user_message' AS system,e."deliveredAt",e."issueId",c."taskId" AS "commandIssueId",b."defaultAgent",b.id IS NOT NULL AS "activeBot"
+    FROM coordinator_events e
+    LEFT JOIN ${bots} b ON b.id=e."botId" AND b."ownerId"=e."userId" AND b."workspaceId"=${scope.workspaceId} AND b."archivedAt" IS NULL
+    LEFT JOIN task_creation_receipts c ON c."taskId"=e."issueId" AND c."userId"=e."userId" AND c."workspaceId"=b."workspaceId"
+      AND c."requestId"::text=e.payload->>'taskCreationRequestId' AND e."deliveredAt" IS NOT NULL AND e.kind='user_message'
+      AND c.fingerprint=encode(sha256(convert_to(((e.payload->'taskCommand') ||
+        jsonb_build_object('sourceEventId',e.id,'botId',e."botId"))::text,'UTF8')),'hex')
+    WHERE e.id=${eventId} AND e."userId"=${scope.ownerId} AND e."botId"=${scope.botId}`)
   return event
 }
 

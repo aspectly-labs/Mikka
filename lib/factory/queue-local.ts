@@ -9,9 +9,10 @@ import { ensureDeviceRepository } from '@/lib/device-repositories'
 import { ActionFailureError } from '@/lib/action-error'
 import { queueFactoryTask } from './task-dispatch'
 import type { ThreadReplacement } from '../thread-dispatch'
+import type { TaskDispatchCommand } from './profile-request'
 import { continuedRunPolicyCeiling } from '@/lib/computer/run-model'
 
-export async function queueTaskRun(userId: string, input: Parameters<typeof queueRun>[1] & { replacement?: ThreadReplacement; needsSpec?: boolean; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']; codexGoal?: CodexGoalIntent }, botId: string | null = null,
+export async function queueTaskRun(userId: string, input: Parameters<typeof queueRun>[1] & { command?: TaskDispatchCommand; replacement?: ThreadReplacement; needsSpec?: boolean; followUpControl?: import('@mikka/protocol/device').RunAssignment['followUpControl']; codexGoal?: CodexGoalIntent }, botId: string | null = null,
   execution?: Parameters<typeof queueRun>[3], sourceEventId?: string, dispatch: RunDispatchOrigin = {}) {
   // Entry provenance never enters the selection digest: a retry from another
   // entry is the same work, not a conflict. Production callers pass `origin`;
@@ -27,7 +28,7 @@ export async function queueTaskRun(userId: string, input: Parameters<typeof queu
   const previous = input.threadRunId ? (await pool.query(`SELECT t."botId",t.status FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId" WHERE a."runId"=$1 AND t."userId"=$2 ORDER BY a.position DESC LIMIT 1`, [input.threadRunId, userId])).rows[0] : undefined
   if (previous && !['cancelled','revoked'].includes(previous.status)) botId = previous.botId
   return queueFactoryTask(pool, userId, {
-    issueId: input.issueId, botId, agentId: input.agentId, deviceRepoId: repo.id, note: input.note,
+    command: input.command, issueId: input.issueId, botId, agentId: input.agentId, deviceRepoId: repo.id, note: input.note,
     ownerRequested: Boolean(sourceEventId) && source !== 'mcp',
     key: input.requestKey, sourceEventId, previousRunId: input.threadRunId, replacement: input.replacement, needsSpec: input.needsSpec,
     selection: [input.model, input.apiKeyId, input.subscriptionBindingId, input.pinnedDeviceId, Boolean(input.readOnly), execution?.id, source, ...(input.modelDispatch ? [{ modelDispatch: input.modelDispatch }] : []), ...(input.agentProfile ? [{ agentProfile: input.agentProfile }] : []), ...(input.policyCeiling ? [{ policyCeiling: input.policyCeiling }] : []), ...(input.followUpControl ? [{ followUpControl: input.followUpControl }] : []), ...(input.codexGoal ? [{ codexGoal: input.codexGoal }] : [])],

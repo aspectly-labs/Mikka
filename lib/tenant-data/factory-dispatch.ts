@@ -1,7 +1,7 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
-import { agents, agentRuns, devices, factoryAttempts, factoryTasks } from '../db/schema'
+import { agents, agentRuns, devices, factoryAttempts, factoryTasks, threads } from '../db/schema'
 
 const dialect = new PgDialect()
 const selection = sql`COALESCE(r."agentDefinition"->>'harness', ag.harness) AS harness,
@@ -28,4 +28,19 @@ export function lockResumableDispatches(tx: PoolClient, userId: string, deviceId
         WHERE e."runId"=r.id AND e."userId"=r."userId" AND e.kind='run_dispatch_failed'))
     ORDER BY r."createdAt", r.id FOR UPDATE OF r SKIP LOCKED`)
   return tx.query(query.sql, query.params)
+}
+
+/** The original turn can predate the current Factory request epoch. */
+export async function readDispatchRun(tx: PoolClient,
+  task: { userId: string; workspaceId: string; issueId: string; botId: string | null }, runId: string, eventId: string) {
+  const query = dialect.sqlToQuery(sql`SELECT w.id AS "threadId",
+      r.status='queued' AND r."leaseExpiresAt" IS NULL AND r."stopRequestedAt" IS NULL
+      AND m.state='starting' AND m.epoch=1 AND m."workerLeaseId" IS NULL AS pending
+    FROM ${agentRuns} r JOIN ${threads} w ON w.id=r.thread_id AND w.owner_id=r."userId" AND w.workspace_id=r."workspaceId" AND w.kind='work'
+    LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId"
+    JOIN coordinator_events s ON s.id=${eventId} AND s."userId"=r."userId" AND s."botId"=${task.botId} AND s.kind='user_message'
+      AND (s."issueId" IS NULL OR s."issueId"=r."issueId")
+    WHERE r.id=${runId} AND r."userId"=${task.userId} AND r."issueId"=${task.issueId} AND r."workspaceId"=${task.workspaceId}
+      AND r."deletedAt" IS NULL FOR SHARE OF r`)
+  return (await tx.query<{threadId: string; pending: boolean}>(query.sql, query.params)).rows[0]
 }

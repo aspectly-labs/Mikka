@@ -80,11 +80,7 @@ const starts: unknown[] = []
 const start = async (previous: unknown) => { starts.push(previous); latest = { threadId: 'new-thread' }; return { runId: 'run-2' } }
 
 test('a missing binding never turns a Run ID into a thread or starts a second dispatch', async () => {
-  const creation = { eventId: 'event', workspaceId: 'workspace', botId: 'bot' }
-  latest = run('done')
-  assert.deepEqual(await dispatchToTask('owner', 'task', { creation, start }), { thread: 'existing', runId: 'run-1', threadId: 'persisted' })
   latest = { ...run('running'), threadId: null }
-  await assert.rejects(dispatchToTask('owner', 'task', { creation, start }), { code: 'runNotFound' })
   await assert.rejects(dispatchToTask('owner', 'task', { note: 'follow up', start }), { code: 'threadCannotContinue' })
   latest = { ...run('done'), threadId: null }
   await assert.rejects(dispatchToTask('owner', 'task', { start }), { code: 'threadCannotContinue' })

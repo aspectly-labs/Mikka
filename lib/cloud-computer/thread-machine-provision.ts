@@ -108,7 +108,7 @@ async function checkExistingRunningMachine(
   return { machine }
 }
 
-export type ThreadMachineStartMode = StandaloneStartMode | PausedPlanner
+export type ThreadMachineStartMode = StandaloneStartMode | PausedPlanner | 'factoryPending'
 
 async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?: ThreadMachineStartMode, deadline?: number) {
   const { client, actor, runId, leaseId } = st
@@ -137,7 +137,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   let planner: PausedPlanner | undefined
   let reconnectAllocation = false
   if (typeof startMode === 'object' && !('epoch' in startMode)) planner = startMode
-  else if (startMode) reconnectAllocation = await admitStandaloneStart(client, actor, run, standalone, machine, startMode)
+  else if (startMode && startMode !== 'factoryPending') reconnectAllocation = await admitStandaloneStart(client, actor, run, standalone, machine, startMode)
   st.standalone = standalone
   st.reconnectAllocation = reconnectAllocation || Boolean(planner)
   if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
@@ -313,6 +313,7 @@ async function ensureThreadMachineInternal(
     await applyTxBudget(client, st.refreshBudget)
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
     if (initial.issueId) await lockTaskMachine(client, actor, initial.issueId)
+    if (startMode === 'factoryPending') await (await import('../computer/queued-thread-placeholder')).lockPendingFactoryStartup(client, actor, runId)
     const approval = initial.issueId && initial.kind === 'implement' && initial.status === 'queued'
       ? await lockApprovedHandoff(client, actor, runId) : undefined
     if (approval?.closed) throw new FactoryHandoffClosed()
@@ -406,7 +407,7 @@ export async function ensureThreadMachine(
         if (!compute) throw new ComputerError(409, 'Task machine placement is unavailable')
         if (compute.provider === 'cloudflare') {
           if (refreshRuntime) throw new ComputerError(409, 'Cloudflare task images are release-bound')
-          return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool, actor, runId)
+          return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool, actor, runId, startMode === 'factoryPending')
         }
         const result = await ensureThreadMachineInternal(pool, actor, run, provider, desktop, refreshRuntime, startMode)
         // Do this after the bootstrap client is released. A queued reply may
