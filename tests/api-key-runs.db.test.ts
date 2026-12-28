@@ -135,6 +135,11 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     return { connection, binding }
   }
 
+  const exhaust = async (connection: string) => {
+    const resetsAt = new Date(Date.now() + 3_600_000).toISOString()
+    await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [connection, JSON.stringify({ vendor: 'claude_code', source: 'official', status: 'ok', plan: null, windows: [{ kind: 'five_hour', used: 1, resetsAt }], observedAt: new Date().toISOString() })])
+  }
+
   /** A worker on E2B's claude or codex template (no desktop), and one with the desktop's computer broker. */
   const taskMachine = [{ harness: 'claude_code', installed: true, toolApproval: true, subscriptionBroker: true }]
   const desktopMachine = [{ ...taskMachine[0], computerBroker: true }]
@@ -653,8 +658,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.equal(first.subscription?.bindingId, binding)
     assert.equal(first.apiKey, undefined)
 
-    const resetsAt = new Date(Date.now() + 3_600_000).toISOString()
-    await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [connection, JSON.stringify({ vendor: 'claude_code', source: 'official', status: 'ok', plan: null, windows: [{ kind: 'five_hour', used: 1, resetsAt }], observedAt: new Date().toISOString() })])
+    await exhaust(connection)
     const exhausted = await queue()
     assert.equal(exhausted.subscription?.bindingId, binding, 'on a device the CLI login stays: a stored key is not turned into per-token billing')
     assert.equal(exhausted.apiKey, undefined)
@@ -713,6 +717,15 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       }
       assert.notEqual(frozen.apiKey?.keyId, chatKey.id)
     }
+    await exhaust(connection)
+    const fallback = await queueCloudRun(pool, { userId: p.id, workspaceId: p.workspaceId }, {
+      botId: p.botId, issueId: await task(p.id, p.workspaceId), agentId, deviceRepoId: repoId,
+      title: 'Exhausted subscription', body: '', model: 'subscription-model', subscriptionBindingId: cloudBinding,
+    })
+    const frozen = await definition(fallback.runId)
+    assert.deepEqual(frozen.apiKey, { keyId: threadKey.id, model: 'subscription-model' })
+    assert.equal(frozen.subscription, undefined)
+    assert.equal(frozen.executionIdentity.billingAccount.model.resourceId, threadKey.id)
   })
 
   await t.test('a reported CLI slot cannot replace the provider model from resolver through queue and native launch', { timeout: 20_000 }, async () => {
@@ -789,6 +802,15 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     const { runCredentialSource } = await import('../lib/run-credential-source')
     const selection = { ownerId: p.id, botId: p.botId, harness: 'claude_code', model: 'key-model-a', keyId: selected.id, botWorkspaceId: p.workspaceId, choiceWorkspaceId: p.workspaceId, subscription: null }
     assert.deepEqual((await runCredentialSource(pool, selection)).apiKey, { keyId: selected.id, model: 'key-model-a' })
+    const chosen = await queueCloudRun(pool, { userId: p.id, workspaceId: p.workspaceId }, {
+      botId: p.botId, issueId: await task(p.id, p.workspaceId), agentId, deviceRepoId: repoId,
+      title: 'Choose second key', body: '', model: 'key-model-a', apiKeyId: other.id, readOnly: true,
+    })
+    const frozen = await definition(chosen.runId)
+    assert.deepEqual(frozen.apiKey, { keyId: other.id, model: 'key-model-a' })
+    assert.equal(frozen.subscription, undefined)
+    assert.equal(frozen.executionIdentity.billingAccount.model.resourceId, other.id)
+    assert.partialDeepStrictEqual(frozen.projectExecution, { workspaceId: p.workspaceId, repositoryKey: normalizeRepository(p.remote).key })
     // Deterministic interleaving: preflight chooses A, the owner withdraws A
     // during wake, then the real queue reauthorizes with usable key B present.
     await keys.removeApiKey(pool, p.id, selected.id)
