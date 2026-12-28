@@ -2636,11 +2636,6 @@
       "033ad94e0aefda0dd4f4dde7": 1
     }
   },
-  "tests/fixtures/scope-store-runtime.mjs": {
-    "fingerprints": {
-      "02e3fe5aad80ca85ace4db35": 1
-    }
-  },
   "tests/helpers/factory-execution-claim.ts": {
     "fingerprints": {
       "32f020e41f40db4149d4ba23": 1,
