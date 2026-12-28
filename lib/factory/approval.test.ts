@@ -4,8 +4,8 @@ import { createLegacyFactoryStore as createFactoryStore } from '../../tests/help
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace';
 import { isolatedPostgresURL } from "../../tests/helpers/isolated-postgres.mjs";
 import assert from "node:assert/strict";
-import { randomUUID } from "node:crypto";
-import { readFile, readdir, mkdtemp, rm } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { mkdir, readFile, readdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -23,10 +23,10 @@ import {
 import { createFactoryTestAuthority } from "../../tests/helpers/factory-test-authority";
 import { handleFactoryApproval } from "./approval-http";
 import { approvalRequest } from "./approval-contract";
+import type { PublicationAdapter } from "./approval";
 import { type FactoryTask } from "./store";
 import { redactArtifact } from "./evidence";
 import { factoryBrowserHuman } from "./browser-human";
-import { createLocalPublicationAdapter } from "./local-publication";
 import { monitorPublicationSupported } from "./monitor-probe";
 import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { vercelProtocolFixture } from "../../tests/helpers/factory-vercel";
@@ -37,6 +37,32 @@ import {
 } from "../../tests/helpers/factory-vercel-publication";
 import { PublicationDeferred } from "./publication-operation";
 import { disposableDatabase } from '../../tests/helpers/e2e-target.mjs'
+
+function stubLocalPublicationAdapter(config: {
+  root: string; target: string; repository: string; environment: string; candidateEnvironment: string;
+}): PublicationAdapter {
+  return {
+    action: "deploy_preview", target: config.target, environment: config.environment,
+    async execute(input) {
+      if (input.candidate.repository !== config.repository || input.candidate.environment !== config.candidateEnvironment)
+        throw new FactoryError("factoryLocalTargetMismatch");
+      await mkdir(config.root, { recursive: true });
+      const serialized = JSON.stringify({ target: config.target, targetEnvironment: config.environment, idempotencyKey: input.idempotencyKey, candidate: input.candidate }) + "\n";
+      try { await writeFile(join(config.root, `${input.idempotencyKey}.json`), serialized, { flag: "wx" }); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      }
+      const reference = `local-artifact:${input.idempotencyKey}:sha256:${createHash("sha256").update(serialized).digest("hex")}`;
+      return {
+        reference,
+        verifiedTarget: {
+          kind: "local-artifact", operationId: input.idempotencyKey, target: config.target,
+          repository: input.candidate.repository, environment: config.environment,
+          sha: input.candidate.sha, reference, observedAt: new Date().toISOString(),
+        },
+      };
+    },
+  };
+}
 
 const binding = (task: FactoryTask): FactoryBinding => ({
   taskId: task.id,
@@ -122,7 +148,7 @@ test(
     });
     const service = createFactoryApprovals(pool, authorize, store);
     const local = createFactoryApprovals(pool, authorize, store, [
-      createLocalPublicationAdapter({
+      stubLocalPublicationAdapter({
         root: targetDirectory,
         target: "local-isolated-filesystem",
         repository: "fixture/Mikka",
@@ -342,7 +368,7 @@ test(
       });
 
       await t.test('confirmed publication failure returns the same candidate to approval and a new approval can retry', async () => {
-        const adapter = createLocalPublicationAdapter({ root: targetDirectory, target: 'local-isolated-filesystem', repository: 'fixture/Mikka', environment: 'local-contract', candidateEnvironment: 'local-contract' });
+        const adapter = stubLocalPublicationAdapter({ root: targetDirectory, target: 'local-isolated-filesystem', repository: 'fixture/Mikka', environment: 'local-contract', candidateEnvironment: 'local-contract' });
         const failing = createFactoryApprovals(pool, authorize, store, [{ ...adapter, execute: async input => { throw new PublicationDeferred(input.idempotencyKey, 'failed'); } }]);
         const state = await prepare(), req = await request(state);
         await assert.rejects(() => failing.approveAndPublish(actor, req), (error: unknown) => error instanceof PublicationDeferred && error.state === 'failed');
@@ -512,7 +538,7 @@ test(
           const a = await service.approve(actor, req),
             p = publication(a);
           const deviceTarget = createFactoryApprovals(pool, authorize, store, [
-            createLocalPublicationAdapter({
+            stubLocalPublicationAdapter({
               root: join(directory, "device-target"),
               target: p.target,
               environment: p.targetEnvironment,
@@ -1114,7 +1140,7 @@ test(
             p = publication(a);
           const uncertainPath = join(directory, "effect-before-rollback");
           const effect = createFactoryApprovals(pool, authorize, store, [
-            createLocalPublicationAdapter({
+            stubLocalPublicationAdapter({
               root: uncertainPath,
               target: p.target,
               repository: "fixture/Mikka",
