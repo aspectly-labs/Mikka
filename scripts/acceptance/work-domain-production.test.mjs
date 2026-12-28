@@ -76,7 +76,7 @@ test('useful titles remain clean while deterministic internal metadata binds SHA
 
 function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback = false,
   quotaCase, refuseCase, wrongRunModel = false, failMachine = false, changedBuild = false,
-  uncertainDispatch, keyCatalog, settledBusinessStatus = 'todo',
+  uncertainDispatch, keyCatalog, catalog = CASES, entries = [], settledBusinessStatus = 'todo',
   missingSource, chatModel = 'claude', foreignRun = false, foreignEpoch = false, changedEpoch = false,
   loseProfileResponse = false, failProfileRecovery = false, dispatchAdvanceMs = 0, foreignProducerProfile = false,
   missingDispatchReference = false, foreignDispatchEvent = false, requestKeyPreview = false, presentationOverride = {} } = {}) {
@@ -89,7 +89,7 @@ function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback =
       configuration: { runtime: 'cloud', harness: badEnvironment ? 'cursor' : 'any', setup: { approved: true, commands: ['PRIVATE_SETUP'] },
         variables: { PRIVATE_ENV: 'PRIVATE_ENV_VALUE' }, secretIds: ['PRIVATE_SECRET_REFERENCE'], repositoryKeys: [] } }]
   const resources = () => ({ policy: { mode: 'inherit', repositoryKeys: [], revision: 0 }, environments })
-  const management = () => ({ profiles: profiles.filter(row => !row.archivedAt), catalog: { models: CASES.map(item => ({
+  const management = () => ({ profiles: profiles.filter(row => !row.archivedAt), catalog: { models: catalog.map(item => ({
     harness: item.harness, model: item.model, source: fixed(item).source, available: quotaCase !== item.id,
   })) } })
   const thread = run => ({ id: run.id, status: 'succeeded', ownedByCurrentUser: true,
@@ -233,8 +233,8 @@ function fixture({ badEnvironment = false, unsafeProfile = false, paidFallback =
       if (action === 'bots.listBots') return rpc([{ id: botId, name: 'PRIVATE_BOT_NAME' }])
       if (action === 'model-api-keys.getApiKeys') return rpc({ apiKeyAfterQuota: paidFallback,
         keys: keyCatalog ?? [{ ...apiKey(paidFallback ? [CASES[0].model] : undefined, paidFallback ? 'anthropic' : undefined), token: 'PRIVATE_API_KEY' }] })
-      if (action === 'model-order.getModelOrder') return rpc({ candidates: CASES.filter(item => item.id !== missingSource).map(item => ({ harness: item.harness, model: item.model,
-        source: fixed(item).source, credentialOwnerId: ownerId })), entries: [] })
+      if (action === 'model-order.getModelOrder') return rpc({ candidates: catalog.filter(item => item.id !== missingSource).map(item => ({ harness: item.harness, model: item.model,
+        source: fixed(item).source, credentialOwnerId: ownerId })), entries })
       if (action === 'execution-settings.getBotModelMenu') return rpc({ current: { kind: 'subscription', chosen: true,
         provider: chatModel, modelId: CASES.find(item => item.id === chatModel).model, available: true,
         route: { source: 'subscription', connectionId: scope().models[chatModel].connectionId } } })
@@ -336,6 +336,16 @@ for (const [label, change, code, selection] of [
     assert.equal(f.issues.length, 0); assert.equal(f.runs.length, 0); assert.equal(f.profiles.length, 0)
   })
 }
+
+test('fixed profiles use the saved model for each connection and skip ambiguous selections', async () => {
+  const catalog = CASES.flatMap(item => [{ ...item, model: 'other-' + item.id }, item])
+  const f = fixture({ catalog, entries: catalog.toReversed().map(fixed) }), report = await f.run()
+  assert.equal(report.status, 'execution_observed_pending_snapshot_review', JSON.stringify(report))
+  assert.deepEqual(f.profiles.map(profile => profile.model), CASES.map(fixed))
+  const partial = fixture({ catalog, entries: [fixed(CASES[0])] })
+  assert.equal((await partial.run()).cases[1].failure?.code, 'source_missing')
+  assert.deepEqual(partial.profiles.map(profile => profile.model), [fixed(CASES[0])])
+})
 
 test('an unavailable subscription source does not stop the other approved case', async () => {
   const f = fixture({ missingSource: 'claude', chatModel: 'codex' }), report = await f.run()
