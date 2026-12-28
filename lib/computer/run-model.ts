@@ -46,17 +46,6 @@ export function threadRunModel(definition: Pick<WorkerDefinitionSnapshot, 'model
 }
 
 /**
- * The newest model a thread ran on: its latest run's, else the latest earlier run of the same
- * task on the same Agent that has one (runs frozen before models were required have none).
- */
-export async function latestThreadRunModel(pool: Pick<Pool, 'query'>, userId: string, issueId: string, agentId: string): Promise<RunModel | null> {
-  const { rows } = await pool.query<{ agentDefinition: WorkerDefinitionSnapshot }>(`SELECT "agentDefinition" FROM agent_runs
-    WHERE "userId"=$1 AND "issueId"=$2 AND "agentId"=$3 AND kind<>'group_chat' AND "threadRelation" IS DISTINCT FROM 'side' AND coalesce("agentDefinition"->>'model','')<>''
-    ORDER BY "createdAt" DESC,id DESC LIMIT 1`, [userId, issueId, agentId])
-  return threadRunModel(rows[0]?.agentDefinition)
-}
-
-/**
  * A new cloud run's model by 优先使用的模型 (decision 2026-11-02-1400): the first usable cloud entry for
  * this harness. A subscription entry is bound to the Agent so the run uses that account.
  */

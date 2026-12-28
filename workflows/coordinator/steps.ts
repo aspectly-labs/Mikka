@@ -418,8 +418,8 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
       if (!previous) return byRules(note, target, request.repo?.trim() || replaces?.remoteUrl || botDefaults?.repository, { replacement: replaces?.primary })
       // The thread's next run goes where the thread ran, so its session can be resumed; elsewhere it starts fresh with the note's context.
       // It keeps the thread's own model and account, or the one the person just named; never another one silently.
-      const { latestThreadRunModel, chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
-      const threadModel = await latestThreadRunModel(pool, userId, request.issueId, previous.agentId)
+      const { chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
+      const threadModel = previous.runModel
       if (request.profileId && request.profileId !== threadModel?.agentProfile?.profileId) return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
       const customProfile = threadModel?.agentProfile && threadModel.agentProfile.source !== 'default'
       if (request.model && (request.model.harness !== previous.harness || (customProfile && request.model.model && request.model.model !== threadModel?.model))) return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
@@ -669,17 +669,17 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
       if (!previous && !initial) return { error: 'agentRequired' as const, issueId: request.issueId }
       const refusal = await modelNotAllowed(pool, { ownerId: userId, workspaceId: bot.workspaceId }, choice)
       if (refusal) return { ...refusal, issueId: request.issueId }
-      const { latestThreadRunModel, chooseCloudRunModel } = await import('@/lib/computer/run-model')
       let harness: 'claude_code' | 'codex'
       let runModel: import('@/lib/computer/run-model').RunModel
       if (previous) {
         if (previous.harness !== 'claude_code' && previous.harness !== 'codex') return { error: 'threadModelUnavailable' as const }
-        const kept = await latestThreadRunModel(pool, userId, request.issueId, previous.agentId)
+        const kept = previous.runModel
         const customProfile = kept?.agentProfile && kept.agentProfile.source !== 'default'
         if ((request.harness && request.harness !== previous.harness) || (customProfile && offered && offered !== kept?.model) ||
           (request.profileId && request.profileId !== kept?.agentProfile?.profileId)) return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
         harness = previous.harness
         if (offered && !customProfile) {
+          const { chooseCloudRunModel } = await import('@/lib/computer/run-model')
           const runtime = (await pool.query<{ agentId: string }>(`SELECT "agentId" FROM bot_cloud_runtimes
             WHERE "botId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND harness=$4`, [request.botId, userId, bot.workspaceId, harness])).rows[0]
           if (!runtime) return { error: 'cloudComputerUnavailable' as const }

@@ -17,7 +17,6 @@ import { FactoryError } from '@/lib/factory/contract'
 import { admitEveFactoryProvider } from '@/lib/eve/factory/providers'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
 import { TaskProviderAdmissionUnavailable } from '@/lib/cloud-computer/task-provider-admission'
-import { latestThreadRunModel } from '@/lib/computer/run-model'
 import { queueFactoryCloudRun } from '@/lib/factory/queue-cloud'
 
 const inputSchema = z.object({ issueId: z.uuid(), harness: z.enum(['codex', 'claude_code']).optional(), profileId: agentProfileReferenceSchema.optional(), note: z.string().trim().max(10_000).optional(), needsSpec: z.boolean().optional(),
@@ -85,7 +84,7 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
         let harness: 'claude_code' | 'codex'
         if (previous) {
           if (!previous.cloud || previous.cloud.botId !== botId || (previous.harness !== 'claude_code' && previous.harness !== 'codex')) throw new ComputerError(409, 'threadModelUnavailable')
-          const kept = await latestThreadRunModel(pool, session.user.id, body.issueId, previous.agentId)
+          const kept = previous.runModel
           if (!kept || (body.harness && body.harness !== previous.harness) ||
             (body.profileId && body.profileId !== kept.agentProfile?.profileId)) throw new ComputerError(409, 'threadProfileMismatch')
           runModel = kept

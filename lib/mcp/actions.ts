@@ -18,7 +18,7 @@ import { addRunMessage,  requestRunStop } from '@/lib/agent-runs'
 import { forgetNotes, rememberNote } from '@/lib/coordinator/context'
 import { editMemory } from '@/lib/coordinator/store'
 import { chatBotId } from '@/lib/coordinator/coordinator-bot'
-import { db } from '@/lib/db'
+import { db, pool } from '@/lib/db'
 import { agentRuns, agents, coordinatorSessions, devices, issues, runChunks, teamIssuePromotions } from '@/lib/db/schema'
 import { deviceIsOnline } from '@/lib/device-presence'
 import { issueWithMetadata, readIssueMetadata } from '@/lib/issue-metadata'
@@ -232,13 +232,10 @@ export async function dispatchRun(userId: string, input: { issueId: string; agen
 }
 
 /** A thread's next run keeps its own model; a new one takes 优先使用的模型 on the named Agent's computer. */
-async function mcpRunModel(userId: string, input: { issueId: string; agentId: string }, previous: { id: string; agentId: string } | null) {
-  const { latestThreadRunModel } = await import('@/lib/computer/run-model')
-  const { pool } = await import('@/lib/db')
+async function mcpRunModel(userId: string, input: { issueId: string; agentId: string }, previous: import('@/lib/thread-dispatch').TaskThreadRun | null) {
   if (previous) {
-    const kept = await latestThreadRunModel(pool, userId, input.issueId, previous.agentId)
-    if (!kept) throw new ActionFailureError('threadModelUnavailable')
-    return kept
+    if (!previous.runModel) throw new ActionFailureError('threadModelUnavailable')
+    return previous.runModel
   }
   const [agent] = await db.select({ id: agents.id, deviceId: agents.deviceId, harness: agents.harness }).from(agents).where(and(eq(agents.id, input.agentId), eq(agents.userId, userId))).limit(1)
   if (!agent?.deviceId || (agent.harness !== 'codex' && agent.harness !== 'claude_code')) throw new ActionFailureError('agentNoDevice')

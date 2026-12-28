@@ -102,11 +102,10 @@ export async function resolveContinuationRunModel(
   previous: TaskThreadRun,
   modelChoice?: ThreadModelChoice,
 ) {
-  const issueId = run.issueId!
-  const { threadRunModel, latestThreadRunModel, chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
-  const prior = threadRunModel(run.agentDefinition) ?? await latestThreadRunModel(pool, userId, issueId, run.agentId)
+  const prior = previous.runModel
   let runModel = prior
   if (modelChoice) {
+    const { chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
     const harness = previous.harness
     if ((harness !== 'codex' && harness !== 'claude_code') || !run.workspaceId ||
       profileFixedModel(run.agentDefinition?.agentProfile) !== undefined ||

@@ -11,6 +11,7 @@ import { readRunChain } from '@/lib/threads/read'
 import { sendOwnedRunMessage } from '@/lib/run-control'
 import { continuationNote } from '@/lib/thread-continuation'
 import { withTaskDispatchLock } from '@/lib/task-dispatch-lock'
+import { threadRunModel, type RunModel } from './computer/run-model'
 import { jsonbFlagIsTrueSql } from './primitives/jsonb-predicates'
 import { currentTaskThreadRunSql } from './task-thread-run'
 
@@ -35,32 +36,44 @@ export type ThreadDispatch<R extends { runId: string }> =
   | { thread: 'message'; runId: string; threadId: string; status: 'messageSent' | 'alreadyWorking' }
   | (R & { thread: 'continued'; threadId: string; continuesRunId: string })
 
-/** The latest run of the person's thread on the task, with where it ran. */
+/** Placement and model belong to the same selected run, even when another thread uses its Agent. */
 export type TaskThreadRun = {
   threadId?: string | null
   id: string; status: string; stopRequestedAt: Date | null; agentId: string; deviceRepoId: string | null
   botId: string | null; remoteUrl: string | null; harness: string | null; readOnly: boolean
+  runModel: RunModel | null
   allowLocalRecovery?: boolean
   cloud: { workspaceId: string; botId: string } | null
   stopReason: string | null; error: string | null; summary: string | null; lastReply: string | null
 }
 
 type Query = Pick<PoolClient, 'query'>
+type TaskThreadRow = Omit<TaskThreadRun, 'cloud' | 'runModel'> & {
+  cloudWorkspaceId: string | null
+  cloudBotId: string | null
+  modelDefinition: Parameters<typeof threadRunModel>[0]
+}
 const dialect = new PgDialect()
 
 const TASK_THREAD_RUN_SELECT = `SELECT r.id,r.status,r."stopRequestedAt",r."agentId",r."deviceRepoId",r."botId",r."stopReason",r.error,
       r.thread_id AS "threadId",r.report->>'summary' AS summary,r."lastReply",d."remoteUrl",
       coalesce(r."agentDefinition"->>'harness',a.harness) AS harness,${jsonbFlagIsTrueSql('r."agentDefinition"', 'readOnly')} AS "readOnly",
       (r."agentDefinition"->>'allowLocalRecovery')='true' AS "allowLocalRecovery",
+      jsonb_build_object(
+        'model',r."agentDefinition"->'model','subscription',r."agentDefinition"->'subscription',
+        'apiKey',r."agentDefinition"->'apiKey','modelDispatch',r."agentDefinition"->'modelDispatch',
+        'agentProfile',r."agentDefinition"->'agentProfile','policyCeiling',r."agentDefinition"->'policyCeiling'
+      ) AS "modelDefinition",
       b."workspaceId" AS "cloudWorkspaceId",b."botId" AS "cloudBotId"
     FROM agent_runs r JOIN agents a ON a.id=r."agentId"
     LEFT JOIN device_repos d ON d.id=r."deviceRepoId"
     LEFT JOIN computer_run_bindings b ON b."runId"=r.id AND b."ownerId"=r."userId"`
 
-function mapTaskThreadRun(row: Record<string, unknown> | undefined): TaskThreadRun | null {
+function mapTaskThreadRun(row: TaskThreadRow | undefined): TaskThreadRun | null {
   if (!row) return null
-  const { cloudWorkspaceId, cloudBotId, ...rest } = row
-  return { ...rest, cloud: cloudWorkspaceId && cloudBotId ? { workspaceId: cloudWorkspaceId, botId: cloudBotId } : null } as TaskThreadRun
+  const { cloudWorkspaceId, cloudBotId, modelDefinition, ...rest } = row
+  const cloud = cloudWorkspaceId && cloudBotId ? { workspaceId: cloudWorkspaceId, botId: cloudBotId } : null
+  return { ...rest, cloud, runModel: threadRunModel(modelDefinition) }
 }
 
 /** Queue adapters return execution coordinates. Read back the committed binding
@@ -80,7 +93,7 @@ type ReplacementTarget = { remoteUrl: string | null; primary: ThreadReplacement 
 
 /** The newest run this person started on the task (a group chat's run is not a task thread). */
 export async function latestTaskRun(query: Query, userId: string, issueId: string): Promise<TaskThreadRun | null> {
-  const { rows: [run] } = await query.query(`${TASK_THREAD_RUN_SELECT}
+  const { rows: [run] } = await query.query<TaskThreadRow>(`${TASK_THREAD_RUN_SELECT}
     WHERE r."userId"=$1 AND r."issueId"=$2 AND ${currentTaskThreadRunSql}
     ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1`, [userId, issueId])
   return mapTaskThreadRun(run)
@@ -202,14 +215,14 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
 
 /** Read one owned run's placement/context for non-destructive Fork without touching the Task's primary thread. */
 export async function readTaskThreadRun(query: Query, userId: string, runId: string): Promise<TaskThreadRun | null> {
-  const { rows: [run] } = await query.query(`${TASK_THREAD_RUN_SELECT}
+  const { rows: [run] } = await query.query<TaskThreadRow>(`${TASK_THREAD_RUN_SELECT}
     WHERE r.id=$2 AND r."userId"=$1 AND r.kind<>'group_chat' AND r."deletedAt" IS NULL
     LIMIT 1`, [userId, runId])
   return mapTaskThreadRun(run)
 }
 
 async function readRelationTaskRun(query: Query, userId: string, issueId: string, runId: string, relation: 'side' | 'fork'): Promise<TaskThreadRun | null> {
-  const { rows: [run] } = await query.query(`${TASK_THREAD_RUN_SELECT}
+  const { rows: [run] } = await query.query<TaskThreadRow>(`${TASK_THREAD_RUN_SELECT}
     WHERE r.id=$3 AND r."userId"=$1 AND r."issueId"=$2 AND r.kind<>'group_chat' AND r."threadRelation"=$4 AND r."deletedAt" IS NULL
     LIMIT 1`, [userId, issueId, runId, relation])
   return mapTaskThreadRun(run)

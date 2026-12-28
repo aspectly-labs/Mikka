@@ -459,8 +459,7 @@ test('continuing a completed side thread preserves its side chain and leaves the
   assert.deepEqual(keyed.frozen.apiKey, { keyId, model: 'shared-model' })
   assert.equal(keyed.frozen.subscription, undefined)
   assert.equal(keyed.frozen.executionIdentity.billingAccount.model.resourceId, keyId)
-  const { latestThreadRunModel } = await import('../lib/computer/run-model.js')
-  assert.equal((await latestThreadRunModel(pool, owner.id, issueId, agentId))?.model, 'gpt-5.4')
+  assert.equal((await latestTaskRun(pool, owner.id, issueId))?.runModel?.model, 'gpt-5.4')
 })
 
 test('queued /compact preserves replay across jsonb key order, blocks Send Now without failing, and syncs control on edit', async () => {

@@ -279,8 +279,7 @@ async function dispatchStandaloneTask(userId:string,input:Parameters<GroupFactor
     const {bindAgentToConnection}=await import('@/lib/model-dispatch')
     const {resolveAgentProfileDispatch}=await import('@/lib/factory/agent-profile')
     const {ensureBotCloudRuntime}=await import('@/lib/computer/auto-runtime')
-    const {latestThreadRunModel}=await import('@/lib/computer/run-model')
-    const kept=previous ? await latestThreadRunModel(pool,userId,input.issueId,previous.agentId) : null
+    const kept=previous?.runModel
     if (previous && !kept) return {error:'threadModelUnavailable' as const}
     // A new thread runs on the Agent the message names; nothing picks one (decision 2026-11-17-1800).
     if (!previous && !input.agent) return {error:'agentRequired' as const}
