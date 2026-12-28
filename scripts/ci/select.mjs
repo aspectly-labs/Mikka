@@ -19,9 +19,9 @@ export const GLOBAL = /^(?:\.github\/(?!workflows\/README\.md$)|scripts\/|tests\
 export const DESKTOP_PATH = /^(?:apps\/desktop\/|app\/api\/desktop\/|lib\/desktop-auth-server\.ts$|\.github\/workflows\/desktop\.yml$|\.npmrc$)/
 // What the Desktop renderer build reads without an import the Nx graph can see: the application plugin's virtual
 // modules (apps/frontend/scripts/application-plugin.mjs: `mikka:application` is headless.ts without the official UI,
-// each `@/app/actions/<name>` is generated from that file, the RPC registry is read as text) and Vite's own inputs.
+// the client allowlist is read as text from the RPC input schemas) and Vite's own inputs.
 // Selected on pull requests and merge groups alike.
-export const DESKTOP_VIRTUAL_INPUT = /^(?:apps\/frontend\/(?:src\/headless\.ts|index\.html|vite\.config\.mjs)|app\/actions\/[\w-]+\.ts|lib\/desktop-rpc\/registry\.ts)$/
+export const DESKTOP_VIRTUAL_INPUT = /^(?:apps\/frontend\/(?:src\/headless\.ts|index\.html|vite\.config\.mjs)|app\/actions\/[\w-]+\.ts|lib\/desktop-rpc\/(?:registry|schemas)\.ts)$/
 // Root files Nx treats as touching every project; Desktop reads their content instead (desktop-inputs.mjs).
 const ROOT_INPUTS = { 'pnpm-lock.yaml': 'lockfile', 'package.json': 'manifest' }
 const IMPLICIT_ALL = new Set(['pnpm-lock.yaml', 'package.json', 'pnpm-workspace.yaml', 'nx.json'])

@@ -7,7 +7,7 @@ import { z } from 'zod'
 import { disposableDatabase } from './helpers/e2e-target.mjs'
 import { createDesktopRpc } from '../lib/desktop-rpc/handler'
 import { encode, decode } from '../lib/desktop-rpc/wire'
-import { withDesktopSession, safeDesktopSession } from '../lib/desktop-rpc/session'
+import { withDesktopReadSession, safeDesktopSession } from '../lib/desktop-rpc/session'
 import { withBasePath } from '../lib/base-path'
 import { DESKTOP_SESSION_CACHE_HEADER, validDesktopSessionCache } from '../lib/desktop-rpc/session-cache'
 
@@ -52,7 +52,7 @@ test('native RPC verifies real bearer sessions, tenant membership, expiry and on
     }
     const rpc = createDesktopRpc({
       authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-      scope: withDesktopSession,
+      scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
       actions: {
         'desktop.session': { args: z.tuple([]), invoke: async () => safeDesktopSession((await auth.api.getSession({ headers: new Headers() }))!) },
         // Uses the same real membership row/active-status boundary as workspace actions.

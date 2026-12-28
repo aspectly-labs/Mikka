@@ -1,17 +1,16 @@
 import { z } from 'zod'
 import { CodingWorkspaceError, workspaceReadRequest } from '@mikka/protocol/coding-workspace'
-import { loadWorkspaceContext, WorkspaceError } from '@/lib/workspace-access'
+import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
 import { requestWorkspaceRead } from '@/lib/coding-workspace/requests'
 import { writeRunFile, type FileWriteInput } from '@/lib/coding-workspace/files/write'
 import { gitEnvelope, gitHttp } from '@/lib/coding-workspace/git/http'
 import { workspaceReadResponse } from '@/lib/coding-workspace/response'
-import { workspaceErrorStatus, workspaceSessionStillValid } from '@/lib/coding-workspace/http'
+import { runWorkspaceFailure, runWorkspaceHeaders as headers, workspaceErrorStatus, workspaceSessionStillValid } from '@/lib/coding-workspace/http'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 export const maxDuration = 30
-const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 export const GET = defineRoute<'session', 'pat-scoped', { runId: string }>(
   {
     auth: 'session',
@@ -42,10 +41,7 @@ export const GET = defineRoute<'session', 'pat-scoped', { runId: string }>(
         { userId: user.id, workspaceId: workspace.workspace.id }, result, () => Response.json(result, { headers }))
       return Response.json(result, { status: workspaceErrorStatus(new CodingWorkspaceError(result.code)), headers })
     } catch (error) {
-      if (error instanceof z.ZodError) return Response.json({ ok: false, code: 'workspace_invalid_request' }, { status: 400, headers })
-      if (error instanceof WorkspaceError) return Response.json({ ok: false, code: 'workspace_not_found' }, { status: 404, headers })
-      if (error instanceof CodingWorkspaceError) return Response.json({ ok: false, code: error.code }, { status: workspaceErrorStatus(error), headers })
-      throw error
+      return runWorkspaceFailure(error)
     }
   },
 )

@@ -10,7 +10,7 @@ import { webConnectionURL } from '../lib/web-connection/policy'
 import { withBasePath } from '../lib/base-path'
 import { createWebTransport } from '../lib/web-connection/transport'
 import { createDesktopRpc } from '../lib/desktop-rpc/handler'
-import { safeDesktopSession, withDesktopSession } from '../lib/desktop-rpc/session'
+import { safeDesktopSession, withDesktopReadSession } from '../lib/desktop-rpc/session'
 
 const dbUrl = process.env.MIKKA_DATABASE_URL ?? process.env.DATABASE_URL
 let auth: typeof import('../lib/auth').auth
@@ -64,7 +64,7 @@ before(async () => {
   })
   const rpc = createDesktopRpc({
     authenticate: headers => auth.api.getSession({ headers, query: { disableCookieCache: true } }),
-    scope: (session, work) => withDesktopSession(session, work),
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions: { 'desktop.session': { args: z.tuple([]), invoke: async () => {
       const value = await auth.api.getSession({ headers: new Headers() })
       return value && safeDesktopSession(value)

@@ -70,14 +70,8 @@ export function readBatchOwnerScope(database: object, ownerId: string, read: () 
  * original refs leave the helper. Missing/failed counters remain no proof. */
 export async function readBatchOwnerRevisions(database: Database, refs: readonly LiveRef[], home?: LiveScope | null): Promise<LiveRevisions> {
   const scope = batches.getStore()
-  if (!scope?.active || !home || !scope.revisionKinds.length) return readBatchRevisions(database, refs)
-  const requested = new Set(refs.filter(ref => isLiveRevisionKind(ref.kind) && LIVE_ID.test(ref.id))
-    .map(ref => liveRevisionKey(ref.kind, ref.id.toLowerCase())))
-  // An entity read or another home cannot start this owner's list prefetch.
-  if (!scope.revisionKinds.some(kind => requested.has(liveRevisionKey(kind, home.workspaceId.toLowerCase()))))
-    return readBatchRevisions(database, refs)
-  const values = await readBatchRevisions(database, [...refs, ...scope.revisionKinds.map(kind => ({ kind, id: home.workspaceId }))])
-  return Object.fromEntries(Object.entries(values).filter(([key]) => requested.has(key)))
+  if (!scope?.active) return readLiveRevisions(database, refs)
+  return plannedRevisions(scope, database, refs, home, scope.revisionKinds)
 }
 
 /** The caller has already authorized this exact workspace. Only prepared
@@ -86,21 +80,27 @@ export async function readBatchOwnerRevisions(database: Database, refs: readonly
 export async function readBatchWorkspaceRevisions(database: Database, refs: readonly LiveRef[], workspace: LiveScope | null): Promise<LiveRevisions> {
   const scope = batches.getStore()
   if (!scope?.active || /^(?:after|cron|workflow):/.test(currentRoute() ?? '')) return readLiveRevisions(database, refs)
-  if (!workspace || !LIVE_ID.test(workspace.workspaceId) || !scope.revisionKinds.length) return readBatchRevisions(database, refs)
+  return plannedRevisions(scope, database, refs, workspace, scope.revisionKinds)
+}
+
+async function plannedRevisions(
+  scope: BatchContext, database: Database, refs: readonly LiveRef[],
+  target: LiveScope | null | undefined, kinds: readonly LiveRef['kind'][],
+) {
+  if (!kinds.length || !target || !LIVE_ID.test(target.workspaceId)) return readBatchRevisions(scope, database, refs)
   const requested = new Set(refs.filter(ref => isLiveRevisionKind(ref.kind) && LIVE_ID.test(ref.id))
     .map(ref => liveRevisionKey(ref.kind, ref.id.toLowerCase())))
-  if (!scope.revisionKinds.some(kind => requested.has(liveRevisionKey(kind, workspace.workspaceId.toLowerCase()))))
-    return readBatchRevisions(database, refs)
-  const values = await readBatchRevisions(database, [...refs, ...scope.revisionKinds.map(kind => ({ kind, id: workspace.workspaceId }))])
+  // An entity read or a different workspace cannot start this list prefetch.
+  if (!kinds.some(kind => requested.has(liveRevisionKey(kind, target.workspaceId.toLowerCase()))))
+    return readBatchRevisions(scope, database, refs)
+  const values = await readBatchRevisions(scope, database, [...refs, ...kinds.map(kind => ({ kind, id: target.workspaceId }))])
   return Object.fromEntries(Object.entries(values).filter(([key]) => requested.has(key)))
 }
 
 /** Each caller still awaits the revision before its data. Keys arriving in the
  * same microtask share one SQL statement; already observed keys keep the older
  * value, never a newer revision that could acknowledge unseen data. */
-export async function readBatchRevisions(database: Database, refs: readonly LiveRef[]): Promise<LiveRevisions> {
-  const scope = batches.getStore()
-  if (!scope?.active) return readLiveRevisions(database, refs)
+async function readBatchRevisions(scope: BatchContext, database: Database, refs: readonly LiveRef[]): Promise<LiveRevisions> {
   const executor = (database as { [COMMIT_EXECUTOR]?: object })[COMMIT_EXECUTOR] ?? database
   let queue = scope.revisions.get(executor)
   if (!queue) { queue = { values: new Map(), pending: new Map(), scheduled: false }; scope.revisions.set(executor, queue) }
