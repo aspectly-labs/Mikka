@@ -28,7 +28,7 @@ import type {
   FactoryTask,
   FactoryApprovalStore,
 } from "./approval-dependencies";
-import { skillReceipt, checkedSkillReceipt, type SkillReceipt } from "./publication-receipt";
+import { skillReceipt, checkedSkillReceipt } from "./publication-receipt";
 import { PublicationDeferred, type PublicationInput } from "./publication-operation";
 import { activateSkill, type SkillActivationDependencies } from "../self-improvement/activation";
 import { acceptedDeliverableFor, mergedFor } from "./merge";
@@ -155,7 +155,7 @@ async function boundApproval(
 
 type PublicationResult = {
   publicationId: string;
-  receipt: SkillReceipt;
+  receipt: unknown;
   binding: FactoryBinding;
 };
 
