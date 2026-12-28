@@ -23,7 +23,8 @@ mock.module(new URL('../model-api-keys.ts', import.meta.url).href, { namedExport
 mock.module(new URL('../model-api-key-chat.ts', import.meta.url).href, { namedExports: {
   apiKeyNativeSearchBackend: async () => nativeAvailable ? 'openai' : undefined,
 } })
-mock.module(new URL('../abuse/runtime.ts', import.meta.url).href, { namedExports: { hostedUsage: { metered: true } } })
+const hostedUsage = { metered: true }
+mock.module(new URL('../abuse/runtime.ts', import.meta.url).href, { namedExports: { hostedUsage } })
 mock.module(new URL('../abuse/model.ts', import.meta.url).href, { namedExports: {
   hostedModel: async (workspace: string, model: string) => {
     assert.equal(workspace, workspaceId)
@@ -65,6 +66,10 @@ test('paid BYOK search needs live opt-in, Bot scope, a usable key and no native 
   assert.equal((await managedByokSearch(input, request)).ok, false, 'withdrawn at admission')
   assert.equal(calls.length, 0)
   managedAvailable = true
+  hostedUsage.metered = false
+  assert.equal((await managedByokSearch(input, request)).ok, false, 'Community cannot spend hosted credits even with a configured search model')
+  assert.equal(calls.length, 0)
+  hostedUsage.metered = true
   const results = await managedByokSearch(input, request)
   assert.ok(results.ok)
   assert.deepEqual(results.results, [{ url: 'https://example.com/result', title: 'Public source', snippet: '' }])

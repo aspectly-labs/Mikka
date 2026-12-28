@@ -50,21 +50,17 @@ export type ModelDispatch =
   | DispatchTarget & { kind: 'cloud'; harness: OrderEntry['harness']; apiKey: boolean }
   | { kind: 'none'; reason: DispatchNothingReason; card: ReturnType<typeof modelUnavailableCard>; skipped?: SkippedEntry[] }
 
-/**
- * The Agent or model a Bot passed for a new thread must be one of 优先使用的模型: the same list its prompt shows
- * (lib/coordinator/execution-context.ts modelListText). A model only a credential offers, or an Agent with no entry,
- * is refused before anything is queued. Null when it is listed, or when nothing was named (the list's first runnable entry).
- */
-export async function modelNotAllowed(pool: Pool, scope: OrderScope, asked?: { harness: OrderEntry['harness']; model?: string } | null): Promise<{ error: 'modelNotAllowed'; asked: { harness: OrderEntry['harness']; model?: string }; allowed: { harness: OrderEntry['harness']; model: string }[] } | null> {
-  // The Agent alone is not a model: with nothing on its list, dispatch's own card says what to add.
-  if (!asked?.model) return null
-  // A qualified ID can also name a key or seat. Dispatch checks the actual source
-  // and reads the credits catalogue only if no connected account offers the model.
-  if (isCatalogId(asked.model)) return null
+type ModelRequest = { harness: OrderEntry['harness']; model?: string }
+
+/** Check raw IDs against one snapshot of the allowed list before a dispatch
+ * can replace a thread. Qualified IDs are verified against the actual source. */
+export async function modelNotAllowed(pool: Pool, scope: OrderScope, ...requests: (ModelRequest | null | undefined)[]) {
+  const named = requests.filter((request): request is ModelRequest => Boolean(request?.model && !isCatalogId(request.model)))
+  if (!named.length) return null
   await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
   const { entries } = await readOrder(pool, scope)
-  if (entries.some(entry => entry.harness === asked.harness && entry.model === asked.model)) return null
-  return { error: 'modelNotAllowed', asked, allowed: entries.map(entry => ({ harness: entry.harness, model: entry.model })) }
+  const asked = named.find(item => !entries.some(entry => entry.harness === item.harness && entry.model === item.model))
+  return asked ? { error: 'modelNotAllowed' as const, asked, allowed: entries.map(({ harness, model }) => ({ harness, model })) } : null
 }
 
 type DispatchOptions = {
@@ -89,7 +85,7 @@ type DispatchOptions = {
   requestedModel?: TaskRunSettings['model']
 }
 
-export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: { harness: OrderEntry['harness']; model?: string } | null, location?: RunLocation, deviceId?: string, dependencies: DispatchOptions = {}): Promise<ModelDispatch> {
+export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { botId: string | null }, asked?: ModelRequest | null, location?: RunLocation, deviceId?: string, dependencies: DispatchOptions = {}): Promise<ModelDispatch> {
   // A subscription never asked for its models offers none yet: ask it first (once per revision).
   if (!dependencies.skipCatalogueRefresh) await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
   const exact = dependencies.exactEntry

@@ -8,7 +8,7 @@ import type { HostedApiKeySnapshot } from './subscription-model-snapshot'
 import { apiKeyCapabilities } from './model-capabilities-server'
 import type { ModelSpeedMode } from './model-routing'
 import { observedModel } from './tracing/ai'
-import { API_KEY_PRESET_ENDPOINTS, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './model-gateway/provider-config'
+import { API_KEY_PRESET_ENDPOINTS, apiKeyChatProvider, nativeWebSearchBackendForTools, type NativeWebSearchBackend } from './model-gateway/provider-config'
 
 type V4Model = Extract<LanguageModel, { specificationVersion: 'v4' }>
 
@@ -23,15 +23,11 @@ export async function apiKeyNativeSearchBackend(frozen: HostedApiKeySnapshot): P
 async function open(frozen: HostedApiKeySnapshot, serviceTier?: ModelSpeedMode, pro = false, cyberAccessProgram?: CyberAccessProgram): Promise<V4Model> {
   const key = await openApiKeyForChat(pool, frozen.ownerId, frozen.workspaceId, frozen.keyId)
   const { apiKey, baseUrl, provider, protocol, customHeaders } = key
-  const capabilities = apiKeyCapabilities(key, frozen.modelId)
+  const credentialProvider = apiKeyChatProvider(key)
+  const capabilities = apiKeyCapabilities(key, frozen.modelId, credentialProvider)
   if (pro && !capabilities.pro) throw new Error('model_pro_unavailable')
   if (cyberAccessProgram && (!capabilities.daybreak || wireCyberProgram(capabilities.daybreak) !== cyberAccessProgram))
     throw new Error('model_daybreak_unavailable')
-  const credentialProvider = provider === 'anthropic'
-    ? 'anthropic'
-    : provider === 'custom' && protocol === 'gemini'
-      ? 'gemini'
-      : 'openai'
   return createLiteLLMModel(frozen.modelId, {
     ...(serviceTier && capabilities.speedModes.includes(serviceTier) ? { serviceTier } : {}),
     user: frozen.workspaceId,

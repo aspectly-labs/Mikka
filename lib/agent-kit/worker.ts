@@ -1,3 +1,4 @@
+import { subscriptionModelId } from '../hosted-model-selection'
 import { intersectRunPolicy } from '../run-assignment-policy'
 import type { ProjectExecutionSnapshot } from '../project-resources/contracts'
 import type { ExecutionIdentity } from '../execution-identity'
@@ -122,7 +123,7 @@ export interface WorkerDefinitionSnapshot {
 }
 
 export function workerSubscriptionSnapshot(binding: { id: string; modelId: string; route: string }) {
-  return { bindingId: z.uuid().parse(binding.id), modelId: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).parse(binding.modelId), route: binding.route }
+  return { bindingId: z.uuid().parse(binding.id), modelId: subscriptionModelId.parse(binding.modelId), route: binding.route }
 }
 
 /** Captured atomically with dispatch, not retroactively inferred from a renamed Agent. */

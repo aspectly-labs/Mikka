@@ -376,14 +376,12 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
   // task's, whatever the model passed; a command that named none is refused.
   if (commanded === null) return { error: 'agentRequired' as const, issueId: request.issueId }
   if (commanded && request.model?.harness !== commanded) request.model = { harness: commanded }
-  // The command's own model (an automation's) wins over one the Bot named.
-  if (commanded && requestedModel) request.model = { harness: commanded, model: requestedModel.id }
-  // The Agent or model the Bot named must be one of 优先使用的模型, the list its prompt shows; otherwise nothing is queued.
-  if (request.model) {
-    const { modelNotAllowed } = await import('@/lib/model-dispatch')
-    const refused = await modelNotAllowed(pool, { ownerId: userId, workspaceId }, request.model)
-    if (refused) return { ...refused, issueId: request.issueId }
-  }
+  const { withBotDispatchDefaults } = await import('@/lib/bot-settings')
+  const initial = withBotDispatchDefaults({ place: target, model: request.model, profileId: request.profileId, agentId: request.agentId }, botDefaults)
+  if (requestedModel && initial.model) initial.model = { harness: initial.model.harness, model: requestedModel.id }
+  const { modelNotAllowed } = await import('@/lib/model-dispatch')
+  const refused = await modelNotAllowed(pool, { ownerId: userId, workspaceId }, initial.model, input.model)
+  if (refused) return { ...refused, issueId: request.issueId }
   const { dispatchToTask, explicitNewThread } = await import('@/lib/thread-dispatch')
   const { movesThread, runPlacement } = await import('@/lib/dispatch-target')
   // The result says where the work actually runs, so the reply names that place and no other (decision 2026-11-01-1330).
@@ -394,7 +392,6 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
   }
   // A bare name ("Mikka_test") becomes the one repository this user authorized by that name, or a card; only a new run needs it.
   const { withResolvedRepository } = await import('@/lib/coordinator/repository-resolution')
-  const { withBotDispatchDefaults } = await import('@/lib/bot-settings')
   // A new thread runs in the repository named; the thread's next run only ever in the thread's own (never the one the model passed).
   // A new thread runs on the Agent the dispatch names; nothing picks one (decision 2026-11-17-1800).
   // The thread's next run keeps the thread's own Agent, never the other one.
@@ -405,7 +402,7 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
     // A new thread falls back on the Bot's defaults for what the task left open; a thread's next run keeps its own (never a move).
     const asked = previous
       ? { place, model: recovery && own ? { ...own, model: recovery.model } : request.model ?? own, profileId: request.profileId, agentId: request.agentId }
-      : withBotDispatchDefaults({ place, model: request.model, profileId: request.profileId, agentId: request.agentId }, botDefaults)
+      : initial
     if (!asked.model && !asked.agentId) return Promise.resolve({ error: 'agentRequired' as const, issueId: request.issueId })
     const sponsoredDefault = 'sponsored' in asked && asked.sponsored === true
     return withResolvedRepository(userId, request.issueId, named, repo => dispatchByRules(userId, { ...request, ...(asked.model ? { model: asked.model } : {}), ...(asked.profileId ? { profileId: asked.profileId } : {}), ...(asked.agentId ? { agentId: asked.agentId } : {}), repo, note, threadRunId: previous?.id, recovery, requestedModel: previous ? undefined : requestedModel, readOnly: Boolean(request.readOnly || previous?.readOnly),
@@ -667,7 +664,7 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
   await assertNativeToolScope(userId, scope)
   if (!(await import('@/lib/factory/runtime')).factoryLifecycleEnabled()) return { error: 'factoryLifecycleUnavailable' as const }
   if (!cloudComputerRunsEnabled() || !toolCallId || toolCallId.length > 200) return { error: 'cloudComputerUnavailable' as const }
-  const { newThread, sourceEventId, model: asked, brief, ...request } = input
+  const { newThread, sourceEventId, model: offered, brief, ...request } = input
   // Access precedes model catalogue/credential selection as well as the later
   // provider preparation. dispatchComputerTask rechecks it before waking.
   const bot = (await pool.query<{ workspaceId: string }>('SELECT "workspaceId" FROM bots WHERE id=$1 AND "ownerId"=$2 AND "archivedAt" IS NULL', [request.botId, userId])).rows[0]
@@ -675,24 +672,28 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
   try { await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, bot.workspaceId) } catch { return { error: 'cloudComputerUnavailable' as const } }
   if (!await issueForUser(userId, request.issueId)) return { error: 'issueNotFound' as const }
   let requestedModel: TaskRunSettings['model']
+  let commanded: typeof request.harness
   try {
     const selection = await (await import('@/lib/factory/profile-request')).requestedTaskSelection(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: chatBotId ?? request.botId, issueId: request.issueId }, sourceEventId, request.profileId)
+    if (selection.commandIssueId && selection.commandIssueId !== request.issueId) return { error: 'issueNotFound' as const }
     request.profileId = selection.profileId
     requestedModel = selection.model
+    commanded = selection.agent
   } catch (error) { if (error instanceof AgentProfileError) return { error: error.code }; throw error }
-  // A model the Bot named must be one of 优先使用的模型 of the computer Bot's workspace, the list its prompt shows; otherwise nothing is queued.
-  if (asked) {
-    if (!request.harness) return { error: 'modelNotAllowed' as const, issueId: request.issueId }
-    const { modelNotAllowed } = await import('@/lib/model-dispatch')
-    const refused = await modelNotAllowed(pool, { ownerId: userId, workspaceId: bot.workspaceId }, { harness: request.harness, model: asked })
-    if (refused) return { ...refused, issueId: request.issueId }
-  }
+  const initialAgent = commanded ?? request.harness
+  const initialModel = requestedModel?.id ?? (initialAgent === request.harness ? offered : undefined)
+  if (offered && !request.harness) return { error: 'modelNotAllowed' as const, issueId: request.issueId }
+  const { modelNotAllowed } = await import('@/lib/model-dispatch')
+  const refused = await modelNotAllowed(pool, { ownerId: userId, workspaceId: bot.workspaceId },
+    initialAgent && { harness: initialAgent, model: initialModel }, request.harness && { harness: request.harness, model: offered })
+  if (refused) return { ...refused, issueId: request.issueId }
   const { dispatchToTask, explicitNewThread } = await import('@/lib/thread-dispatch')
   return withDispatchBrief(userId, brief, await asToolResult(() => dispatchToTask(userId, request.issueId, {
     note: request.note, newThread, sourceEventId,
     explicit: () => explicitNewThread(userId, chatBotId ?? request.botId, sourceEventId),
     // Read-only sticks across the thread's runs, as on a computer.
     start: async (previous, note) => {
+      const asked = previous ? offered : initialModel
       const { latestThreadRunModel, chooseCloudRunModel } = await import('@/lib/computer/run-model')
       let harness: 'claude_code' | 'codex'
       let runModel: import('@/lib/computer/run-model').RunModel
@@ -716,12 +717,12 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
         }
       } else {
         // A new thread names its Agent; the host never picks one (decision 2026-11-17-1800).
-        if (!request.harness) return { error: 'agentRequired' as const, issueId: request.issueId }
+        if (!initialAgent) return { error: 'agentRequired' as const, issueId: request.issueId }
         request.needsSpec = await (await import('@/lib/factory/task-dispatch')).factoryTaskNeedsSpec(pool, userId, { issueId: request.issueId, botId: chatBotId ?? request.botId, needsSpec: request.needsSpec })
         const { resolveAgentProfileDispatch } = await import('@/lib/factory/agent-profile')
         const { target, agentProfile, selectionMode } = await resolveAgentProfileDispatch(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: request.botId }, {
           issueId: request.issueId, stage: request.needsSpec ? 'spec' : 'execute', note, profileId: request.profileId, location: 'cloud', cloudPurpose: 'desktop',
-          asked: { harness: request.harness, ...(asked ? { model: asked } : {}) }, requestedModel,
+          asked: { harness: initialAgent, ...(asked ? { model: asked } : {}) }, requestedModel,
         })
         if (target.kind !== 'cloud') return { error: 'machineUnavailable' as const, ...(target.kind === 'none' ? { reason: target.reason, card: target.card } : {}) }
         const runtime = await (await import('@/lib/computer/auto-runtime')).ensureBotCloudRuntime(pool, { userId, workspaceId: bot.workspaceId }, request.botId, { harness: target.harness })
@@ -731,7 +732,7 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
         const subscriptionBindingId = source.kind === 'subscription' ? await bindAgentToConnection(pool,
           { ownerId: userId, workspaceId: bot.workspaceId }, runtime.agentId, target.harness, source.connectionId, target.model) : undefined
         harness = target.harness
-        runModel = { model: target.model, agentProfile, modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? (request.harness ? 'picked' : 'preference'), location: 'cloud' }),
+        runModel = { model: target.model, agentProfile, modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? (asked ? 'picked' : 'preference'), location: 'cloud' }),
           ...(subscriptionBindingId ? { subscriptionBindingId } : {}), ...(source.kind === 'api_key' ? { apiKeyId: source.keyId } : {}) }
       }
       // A repository thread stays on its admitted repository even when its

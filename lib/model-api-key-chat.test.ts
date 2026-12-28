@@ -3,6 +3,7 @@ import { mock, test } from 'node:test'
 
 let allowed = true, opens = 0, calls = 0
 let keyProvider: 'openai' | 'anthropic' | 'custom' = 'custom'
+let protocol: 'anthropic' | 'openai' | 'gemini' = 'openai'
 let advertisedModels = ['gpt-5.5'], responsesApi = true, searchModel = 'gpt-5.5'
 let keySpeedModes: Record<string, readonly ('fast' | 'ultrafast')[]> | undefined
 let keyDaybreak: import('./model-capabilities').DaybreakAccess | undefined
@@ -18,7 +19,7 @@ mock.module(new URL('./model-api-keys.ts', import.meta.url).href, { namedExports
     return {
       apiKey: 'synthetic-key',
       baseUrl: keyProvider === 'openai' ? 'https://api.openai.com/v1' : 'https://provider.fixture.invalid/v1',
-      provider: keyProvider, responsesApi, modelInfo: { [searchModel]: { pro } },
+      provider: keyProvider, protocol, responsesApi, modelInfo: { [searchModel]: { pro } },
       ...(keySpeedModes ? { modelSpeedModes: keySpeedModes } : {}),
       ...(keyDaybreak ? { daybreak: keyDaybreak } : {}),
     }
@@ -60,6 +61,16 @@ test('API key chat routes through LiteLLM and reopens authorization at every cal
   if (typeof ultraModel !== 'object' || ultraModel.specificationVersion !== 'v4') throw Error('Expected a model')
   await ultraModel.doGenerate({ prompt: [] })
   assert.equal(credentials.at(-1)?.serviceTier, 'ultrafast')
+  keyProvider = 'anthropic'
+  protocol = 'anthropic'
+  await ultraModel.doGenerate({ prompt: [] })
+  assert.equal(credentials.at(-1)?.serviceTier, undefined, 'Anthropic has no ultrafast wire tier')
+  keyProvider = 'custom'
+  protocol = 'gemini'
+  const stale = await resolveApiKeyChatModel({ type: 'api_key', ownerId: 'owner', workspaceId: 'workspace', keyId: 'key', modelId: 'chosen-model' }, 'fast')
+  await stale.doGenerate({ prompt: [] })
+  assert.equal(credentials.at(-1)?.serviceTier, undefined, 'Gemini ignores stale speed metadata')
+  protocol = 'openai'
   keySpeedModes = { 'chosen-model': [] }
   await ultraModel.doGenerate({ prompt: [] })
   assert.equal(credentials.at(-1)?.serviceTier, undefined)

@@ -781,10 +781,20 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     // A bare model id is not a catalogue model: still only what a credential offers.
     const bare = await resolveModelDispatch(pool, scope, { harness: 'claude_code', model: 'deepseek-v4-pro' }, 'local')
     assert.deepEqual(bare.kind === 'none' && bare.reason, 'notOffered')
-    // A subscription that lists the same model id keeps that credential instead.
-    await subscribe(scope, 'claude', [asked.model])
-    const sub = await resolveModelDispatch(pool, scope, asked, 'local')
-    assert.equal(sub.kind === 'device' && sub.entry.source.kind, 'subscription')
+    // A custom endpoint can serve a qualified ID. A corrupt subscription cannot take it or switch to the key.
+    const key = await keys.addApiKey(pool, scope.ownerId, { provider: 'custom', name: 'Proxy', baseUrl: 'https://proxy.example.com/v1',
+      protocol: 'openai', apiKey: randomBytes(16).toString('hex') }, { fetch: async () => Response.json({ data: [{ id: asked.model }] }), resolve: async () => ['93.184.216.34'] })
+    const connectionId = await subscribe(scope, 'claude', ['valid-model'])
+    const { rows: [stale] } = await pool.query(`UPDATE byos_bindings SET "modelId"=$2 WHERE "connectionId"=$1 RETURNING id`, [connectionId, asked.model])
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"=NULL WHERE id=$1`, [connectionId])
+    const { ExecutionSettings } = await import('../lib/execution-settings')
+    const { resolveBotModelChoice } = await import('../lib/bot-model-choice')
+    await assert.rejects(resolveBotModelChoice(pool, new ExecutionSettings(pool), scope, null, { selected: stale.id }), { code: 'executionModelUnknown' })
+    const exactEntry = { ...asked, id: 'stale', source: { kind: 'subscription' as const, connectionId } }
+    const exact = await resolveModelDispatch(pool, scope, asked, 'local', undefined, { exactEntry, skipCatalogueRefresh: true })
+    assert.equal(exact.kind === 'none' && exact.reason, 'notOffered')
+    const byok = await resolveModelDispatch(pool, scope, asked, 'local', undefined, { skipCatalogueRefresh: true })
+    assert.deepEqual(byok.kind === 'device' && byok.entry.source, { kind: 'api_key', keyId: key.id })
     assert.equal(catalogue.mock.callCount(), 2)
   })
 
@@ -811,7 +821,11 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       })) as unknown as typeof fetch,
     })
     const customOpenAi = await keys.addApiKey(pool, scope.ownerId, { provider: 'custom', name: 'OpenRouter Proxy', baseUrl: 'https://openrouter.example.com/api/v1', protocol: 'openai', apiKey: `sk-${randomBytes(12).toString('hex')}` }, { fetch: (async () => Response.json({ data: [{ id: 'google/gemini-2.5-pro' }] })) as unknown as typeof fetch, resolve: async () => ['93.184.216.34'] })
+    await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: randomBytes(16).toString('hex') }, {
+      fetch: async () => Response.json({ data: [{ id: 'dual-route', service_tiers: ['priority', 'ultrafast'] }] }) })
     let view = await order.orderView(pool, scope)
+    assert.deepEqual(view.candidates.filter(c => c.model === 'dual-route').map(c => [c.harness, c.speedModes]),
+      [['claude_code', ['fast']], ['codex', ['fast', 'ultrafast']]])
     assert.equal(view.defaultEffort, 'medium')
     assert.equal(view.defaultServiceTier, 'standard')
     const openaiHarnesses = [...new Set(view.candidates.filter(c => c.source.kind === 'api_key' && c.source.keyId === openaiKey.id).map(c => c.harness))].sort()

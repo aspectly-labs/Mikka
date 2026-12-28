@@ -390,15 +390,24 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const { templateModelsFixture } = await import('./support/template-models')
     const models = templateModelsFixture(['gpt-5', 'gpt-5-next'])
     try {
-      await pool.query('UPDATE byos_connections SET "modelCatalog"=$2::jsonb WHERE id=$1', [who.connection, JSON.stringify({ revision: '2', models: ['gpt-5', 'gpt-5-next'] })])
+      await pool.query('UPDATE byos_connections SET "modelCatalog"=$2::jsonb WHERE id=$1', [who.connection, JSON.stringify({ revision: '1', models: ['gpt-5', 'gpt-5-next'], effortSupport: { 'gpt-5': ['high'] } })])
       await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','gpt-5-next')`, [randomUUID(), who.id, who.workspaceId, who.connection])
       await order.changeOrder(pool, { ownerId: who.id, workspaceId: who.workspaceId }, { kind: 'add', entries: [{ harness: 'codex', model: 'gpt-5-next', source: { kind: 'subscription', connectionId: who.connection } }] })
-      const first = await dispatch(who.id, who.issueId, who.botId) as { runId: string }
+      const { db } = await import('../lib/db')
+      const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+      const { eventId } = await recordPersonalSubmission(db, who.id, 'Work on this task.', { botId: who.botId, submissionId: randomUUID(),
+        threadRunSettings: { model: { id: 'gpt-5', effort: 'high' } } })
+      const first = await steps.dispatchRun(who.id, { issueId: who.issueId, repo: 'octo/repo', model: { harness: 'codex', model: 'gpt-5-next' },
+        sourceEventId: eventId }, undefined, who.botId)
+      assert.ok('runId' in first, JSON.stringify(first))
       const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [first.runId])).rows[0]
       const originalMachine = await machinePlacement(first.runId)
       assert.equal(originalMachine.remoteUrl, 'https://github.com/octo/repo.git')
       assert.equal(original.agentDefinition.agentProfile.source, 'default')
       assert.equal(original.agentDefinition.model, 'gpt-5')
+      const { mode, entry, effort } = original.agentDefinition.modelDispatch
+      assert.deepEqual([mode, entry.model, entry.source, effort], ['picked', 'gpt-5', { kind: 'subscription', connectionId: who.connection }, 'high'])
+      assert.equal(original.agentDefinition.subscription.modelId, 'gpt-5')
       await pool.query(`UPDATE agent_runs SET status='succeeded',"startedAt"=now(),"finishedAt"=now(),"sessionId"='native-default-original' WHERE id=$1`, [first.runId])
       await recordNativeExit(first.runId)
       const next = await (entryPoint === 'coordinator'

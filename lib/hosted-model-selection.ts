@@ -1,5 +1,8 @@
 import { z } from 'zod'
 
+/** Subscription IDs must be accepted by the CPA worker's modelIDPattern. */
+export const subscriptionModelId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/)
+
 /** Pure non-secret model descriptors shared with durable serialization.
  * Provider resolution and credential access stay in subscription-model-snapshot. */
 export const hostedSubscriptionSnapshotSchema = z.strictObject({
@@ -8,7 +11,7 @@ export const hostedSubscriptionSnapshotSchema = z.strictObject({
   consumerId: z.uuid(), workspaceId: z.uuid(), connectionId: z.uuid(),
   /** Retired (decision 2026-11-17: a subscription serves its owner only). Parsed for old snapshots, which are refused. */
   runOwnerId: z.string().min(1).optional(),
-  connectionRevision: z.number().int().positive(), modelId: z.string().min(1).max(128),
+  connectionRevision: z.number().int().positive(), modelId: subscriptionModelId,
   route: z.enum(['codex_cpa', 'claude_cpa', 'openai_siwc']),
   afterPoints: z.literal(true).optional(),
 })

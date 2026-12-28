@@ -45,7 +45,7 @@ const selectedLocations: (string | undefined)[] = []
 let preferLocal = false
 const hostSourceQueries: string[] = []
 const profileSourceQueries: string[] = []
-type RequestSource = { userId: string; botId: string; issueId: string | null; kind: string; deliveredAt: Date | null; payload: Record<string, unknown> }
+type RequestSource = { userId: string; botId: string; issueId: string | null; commandIssueId?: string; kind: string; deliveredAt: Date | null; payload: Record<string, unknown> }
 let requestSource: RequestSource | null = null
 let modelResolutions = 0, bindingSelections = 0, credentialReads = 0, factoryReadCalls = 0
 const queued = new Map<string, Record<string, unknown>>()
@@ -65,7 +65,7 @@ async function query(sql: string, values: unknown[] = []) {
       profileSourceQueries.push(sql)
       assert.deepEqual(values, [sourceEventId, owner, botId, workspaceId])
       const ownSource = requestSource?.userId === values[1] && requestSource?.botId === values[2] && requestSource?.kind === 'user_message'
-      return { rows: ownSource ? [{ payload: requestSource!.payload, issueId: requestSource!.issueId, commandIssueId: null }] : [], rowCount: Number(ownSource) }
+      return { rows: ownSource ? [{ payload: requestSource!.payload, issueId: requestSource!.issueId, commandIssueId: requestSource!.commandIssueId ?? null }] : [], rowCount: Number(ownSource) }
     }
     hostSourceQueries.push(sql)
     const projected = requestSource && sql.includes('"hasTaskDestination"')
@@ -165,7 +165,7 @@ stub('../lib/factory/agent-profile.ts', { ...profileDefinitions, assertProfileTa
   resolveAgentProfileDispatch: async (db: unknown, scope: unknown, request: import('../lib/factory/agent-profile').AgentProfileDispatchRequest) => {
     selectedStages.push(request.stage)
     selectedProfiles.push(request.profileId)
-    selectedModels.push(request.requestedModel)
+    selectedModels.push({ asked: request.asked, requestedModel: request.requestedModel })
     selectedLocations.push(request.location)
     const { resolveModelDispatch } = await import('../lib/model-dispatch')
     const selected = await resolveModelDispatch(db as never, scope as never, request.asked as never)
@@ -287,13 +287,25 @@ for (const refusal of ['missing', 'owner', 'bot', 'issue', 'unbound', 'kind', 'u
 test('ordinary existing-issue chat retains automatic placement and its selected Profile', async () => {
   const requested = { id: model, effort: 'high' }
   requestSource = { ...cloudTaskSource(), issueId: null, payload: { profileId, threadRunSettings: { model: requested } } }
-  const result = await dispatchRepository()
+  const tool = { harness: 'codex', model: 'other-model' } as const
+  const result = await dispatchRun(owner, { issueId, repo: 'owner/repository', requestKey: 'cloud-form-call', model: tool }, undefined, botId, undefined, sourceEventId)
   assert.ok('runId' in result, JSON.stringify(result))
-  assert.deepEqual(selectedProfiles, [profileId])
-  assert.deepEqual(selectedModels, [requested])
+  const desktop = await dispatchThread(owner, { botId, issueId, ...tool, sourceEventId }, 'desktop-call')
+  assert.ok('runId' in desktop, JSON.stringify(desktop))
+  assert.deepEqual(selectedProfiles, [profileId, profileId])
+  const intent = { asked: { harness: 'codex', model }, requestedModel: requested }
+  assert.deepEqual(selectedModels, [intent, intent])
   const input = queued.get('coordinator:rule:cloud-form-call')
   assert.equal((input?.modelDispatch as { location?: string })?.location, undefined)
   assert.equal(input?.allowLocalRecovery, true)
+})
+
+test('a desktop dispatch keeps the Agent and model of the bound task command', async () => {
+  const requestedModel = { id: model, effort: 'high' }
+  requestSource = { ...cloudTaskSource(), commandIssueId: issueId, payload: { taskCommand: { intent: 'create_and_dispatch', agent: 'codex', run: { model: requestedModel } } } }
+  const result = await dispatchThread(owner, { botId, issueId, harness: 'claude_code', model: 'other-model', sourceEventId }, 'desktop-command')
+  assert.ok('runId' in result, JSON.stringify(result))
+  assert.deepEqual(selectedModels, [{ asked: { harness: 'codex', model }, requestedModel }])
 })
 
 test('a new thread without an Agent is refused with agentRequired; the chat\'s own model is never a default', async () => {

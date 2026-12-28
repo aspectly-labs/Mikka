@@ -509,7 +509,8 @@ test('host settlement receipts preserve product publication across native RPC re
       const {db}=await import('../db')
       const sessionId=await nativeSession(),text='Original task\n\nQuoted text and browser notes'
       const images=[{dataUrl:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aWQAAAABJRU5ErkJggg=='}]
-      const first=await recordPersonalSubmission(db,ownerId,text,{botId,submissionId:randomUUID(),images,taskDestination:{kind:'cloud'},profileId:'default',taskTitle:'Original task title',humanSessionId:'original-fixture-session'})
+      const threadRunSettings={model:{id:'fixture-model',effort:'high' as const}}
+      const first=await recordPersonalSubmission(db,ownerId,text,{botId,submissionId:randomUUID(),images,threadRunSettings,taskDestination:{kind:'cloud'},profileId:'default',taskTitle:'Original task title',humanSessionId:'original-fixture-session'})
       await markEventAccepted(scope,first.eventId)
       await pool.query('INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id)VALUES($1,$2,$3)',[sessionId,'turn_retry',first.eventId])
       const events=[
@@ -548,6 +549,7 @@ test('host settlement receipts preserve product publication across native RPC re
       const payload=(await pool.query('SELECT payload FROM coordinator_events WHERE id=$1',[accepted.eventId])).rows[0].payload
       assert.equal(payload.text,text);assert.equal(payload.profileId,'default');assert.equal(payload.taskTitle,'Original task title')
       assert.deepEqual(payload.taskDestination,{kind:'cloud'});assert.equal(payload.images[0].dataUrl,images[0].dataUrl)
+      assert.deepEqual(payload.threadRunSettings,threadRunSettings)
       assert.equal(payload.humanSessionId,undefined,'original human session is never impersonated by the adapter')
       assert.equal(await eveTaskRequestSource(scope,accepted.eventId,payload),first.eventId)
       assert.notEqual(accepted.eventId,first.eventId,'a resend has fresh immutable user provenance and retains its original task intent')

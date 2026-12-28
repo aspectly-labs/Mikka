@@ -2954,11 +2954,12 @@
     "suite": "test:approved-writes"
   },
   "lib/search/managed-byok.ts": {
-    "mode": "operator-configured",
+    "mode": "optional-cloud",
     "environment": [
+      "MIKKA_EDITION",
       "MIKKA_NATIVE_RESPONSES_MODEL"
     ],
-    "behavior": "Opted-in search needs a priced native search offer for the deployed Responses model.",
+    "behavior": "Paid BYOK search is disabled in Community. Cloud requires opt-in and a priced native search offer for the configured Responses model.",
     "test": "lib/search/managed-byok.test.ts",
     "suite": "test:coordinator-native-scope"
   },

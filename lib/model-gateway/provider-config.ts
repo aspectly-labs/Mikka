@@ -1,8 +1,13 @@
 /** Provider metadata for LiteLLM routing and read-only credential/model discovery.
  * These addresses are never application model egress endpoints. */
-import type { ApiKeyPreset, ApiKeyProtocol } from '../model-api-key-providers'
+import type { ApiKeyPreset, ApiKeyProtocol, ApiKeyView } from '../model-api-key-providers'
 import type { LanguageModel } from 'ai'
 import { envString } from '../env/server'
+
+export function apiKeyChatProvider({ provider, protocol }: Pick<ApiKeyView, 'provider' | 'protocol'>) {
+  if (provider === 'anthropic') return 'anthropic'
+  return provider === 'custom' && protocol === 'gemini' ? 'gemini' : 'openai'
+}
 
 export type NativeWebSearchBackend = 'openai' | 'anthropic'
 type Tools = Parameters<Extract<LanguageModel, { specificationVersion: 'v4' }>['doStream']>[0]['tools']
