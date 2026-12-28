@@ -43,7 +43,7 @@ export type FactoryPublicStage = typeof FACTORY_PUBLIC_STAGES[number];
 export type FactoryNeedsYou = { kind: 'spec_review' | 'question' | 'pr_review' | 'blocked' | 'failed'; since: string };
 export type FactoryCompletion = 'merged' | 'accepted' | 'answered';
 /** A projection of the existing skill registry / publication, never write authority. */
-export type FactorySkillHandoff =
+type FactorySkillHandoff =
   | { kind: 'activate'; candidate: { sha: string; repository: string; environment: string; scope: string } }
   | { kind: 'resume'; approvalId: string; eventId: string; targetEnvironment: 'preview' | 'production' }
   | { kind: 'assessment_pending' | 'assessment_not_passed' | 'read_only' }

@@ -164,13 +164,15 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
   const peerRequest=(path:string,init:RequestInit={})=>selectedRequest(accounts!.peer,path,init)
   await t.test('human HTTP activation commits the registered evaluated skill; retry and ledger preserve its identity',async()=>{
     const {evaluatedFactorySkill}=await import('./support/self-improvement/evaluated-factory-skill')
-    const {taskId,command,registered,evaluation}=await evaluatedFactorySkill(pool,owner,workspace.id)
+    const {taskId,issueId:approvalIssueId,command,registered,evaluation}=await evaluatedFactorySkill(pool,owner,workspace.id)
     const path='/api/factory/tasks/'+taskId+'/approval'
     const flowPath='/api/factory/tasks/'+taskId+'/flow'
     async function openTask(){
       const response=await ownerRequest(flowPath);assert.equal(response.status,200);return response.json()
     }
     const waiting=await openTask();assert.equal(waiting.needsYou.kind,'pr_review')
+    const inboxApproval=async()=>{const res=await ownerRequest('/api/inbox?workspaceId='+workspace.id);assert.equal(res.status,200);return (await res.json()).items.find((item:{id:string})=>item.id===approvalIssueId)}
+    assert.equal((await inboxApproval())?.reason,'review','the outstanding approval is visible to its owner')
     assert.deepEqual(waiting.skillHandoff,{kind:'activate',candidate:command.input.candidate})
     // The same explicit input as the official shared renderer: this is a live activation of the task scope, never a dry run.
     const input={...command.input,candidate:waiting.skillHandoff.candidate,targetEnvironment:'production'}
@@ -187,6 +189,7 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     const life=await pool.query('SELECT "publicationId","versionId" FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[result.publicationId])
     assert.deepEqual(life.rows,[{publicationId:result.publicationId,versionId:registered.versionId}])
     const terminal=await openTask()
+    assert.equal(await inboxApproval(),undefined,'a received activation is no longer an outstanding review')
     assert.deepEqual(terminal.skillHandoff,{kind:'activated',at:ledger.publications[0].finishedAt});assert.equal(terminal.stage,'completed');assert.equal(terminal.workStatus,'done')
     assert.equal(terminal.needsYou,undefined);assert.equal(terminal.completion,undefined,'not reported as PR merge or delivered artifact')
     const current=(await pool.query('SELECT id,stage,status,route FROM factory_tasks WHERE id=$1',[taskId])).rows[0]

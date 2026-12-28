@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { Pool } from 'pg'
+import { and, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns } from '../../../lib/db/schema'
+import { seedIssue, seedRun } from '../workspace-admin-db'
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../helpers/factory-visual-evidence'
 import { createSkillRegistry } from '../../../lib/self-improvement/registry'
 import { createSkillAssignments } from '../../../lib/self-improvement/assignments'
@@ -19,22 +23,26 @@ import { REPORT_BENCHMARK, freezeBenchmarkInstance } from '../../../lib/self-imp
 /** A disposable database is required: the comparison exercises immutable-row and rollback boundaries.
  * Harness, remote Git bytes and model decisions are synthetic; no approvals or lifecycle rows are seeded. */
 export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:string,options:{outcome?:'improved'|'regressed';beforeAssessment?:(taskId:string)=>Promise<void>}={}){
-    const issueId=randomUUID(),agentId=randomUUID(),deviceId=randomUUID(),repoId=randomUUID(),sourceRunId=randomUUID(),repository='https://github.com/example/public'
-    await pool.query(`INSERT INTO issues(id,"userId","workspaceId","ownershipState",title,content,status,priority) VALUES($1,$2,$3,'bound','Evaluation boundary fixture','{}','todo','normal')`,[issueId,userId,workspaceId])
+    const issueId=await seedIssue(pool,userId,workspaceId),agentId=randomUUID(),deviceId=randomUUID(),repoId=randomUUID(),sourceRunId=randomUUID(),repository='https://github.com/example/public'
+    const db=drizzle(pool), runOwner=and(eq(agentRuns.userId,userId),eq(agentRuns.workspaceId,workspaceId),eq(agentRuns.issueId,issueId))
+    const ownedRun=(id:string)=>and(runOwner,eq(agentRuns.id,id))
+    const runInput={userId,issueId,workspaceId,agentId,deviceId,deviceRepoId:repoId}
+    const prepare=async(id:string,sessionId:string,lease:string)=>{const rows=await db.update(agentRuns).set({status:'preparing',startedAt:new Date(),leaseExpiresAt:new Date(lease),sessionId}).where(ownedRun(id)).returning({id:agentRuns.id});assert.deepEqual(rows,[{id}])}
+    const finish=async(id:string, report:Record<string,unknown>)=>{const rows=await db.update(agentRuns).set({status:'succeeded',finishedAt:new Date(),report}).where(ownedRun(id)).returning({id:agentRuns.id});assert.deepEqual(rows,[{id}])}
     await pool.query(`INSERT INTO devices(id,"ownerId",name,enabled) VALUES($1,$2,'Synthetic device',true)`,[deviceId,userId])
-    await pool.query(`INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES($1,$2,'Synthetic agent','codex',$3)`,[agentId,userId,deviceId])
+    await pool.query(`INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES($1,$2,$4,'codex',$3)`,[agentId,userId,deviceId,'Synthetic agent '+agentId])
     await pool.query(`INSERT INTO device_repos(id,"deviceId","userId","repoPath","remoteUrl") VALUES($1,$2,$3,'/synthetic/evaluation',$4)`,[repoId,deviceId,userId,repository])
-    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status) VALUES($1,$2,$3,$4,$5,$6,'queued')`,[sourceRunId,userId,issueId,agentId,deviceId,repoId])
+    await seedRun(pool,{...runInput,id:sourceRunId,status:'queued'})
     let allowed=true
     const authorize=async(u:string,i:string)=>allowed && u===userId && i===issueId
     let service:ReturnType<typeof createSkillEvaluations>
     const assignments=createSkillAssignments(pool,authorize,(...args)=>service.authorizeEvaluation(...args))
     await assignments.selectBaseline(userId,sourceRunId)
     const lease=new Date(Date.now()+60000).toISOString()
-    await pool.query(`UPDATE agent_runs SET status='preparing',"startedAt"=now(),"leaseExpiresAt"=$2,"sessionId"='synthetic-session' WHERE id=$1`,[sourceRunId,lease])
+    await prepare(sourceRunId,'synthetic-session',lease)
     await assignments.recordClaim(userId,deviceId,sourceRunId,lease,true)
-    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),report=$2 WHERE id=$1`,[sourceRunId,JSON.stringify({sourceCommit:'a'.repeat(40),summary:'Synthetic source fixture'})])
-    assert.equal((await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1',[sourceRunId])).rows[0].agentDefinition,null,
+    await finish(sourceRunId,{sourceCommit:'a'.repeat(40),summary:'Synthetic source fixture'})
+    assert.equal((await db.select({agentDefinition:agentRuns.agentDefinition}).from(agentRuns).where(ownedRun(sourceRunId)))[0].agentDefinition,null,
       'the accepted legacy source has no frozen model, so fallback selection needs the real transaction owner')
     const settings:EvaluationSettings={harness:'codex',model:'synthetic-model',policyDigest:'b'.repeat(64),fixtureDigest:'c'.repeat(64),verifyCommand:REPORT_BENCHMARK.verifyCommand}
     let queueCalls=0,failSelection=false
@@ -46,8 +54,8 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
         queueCalls++
         assert.equal(u,userId)
         const runId=randomUUID()
-        await tx.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status,"dispatchKey") VALUES($1,$2,$3,$4,$5,$6,'queued',$7)`,
-          [runId,u,input.issueId,input.agentId,deviceId,input.deviceRepoId,input.requestKey])
+        assert.equal(input.issueId,issueId)
+        await drizzle(tx).insert(agentRuns).values({...runInput,id:runId,agentId:input.agentId,deviceRepoId:input.deviceRepoId,status:'queued',dispatchKey:input.requestKey})
         return {runId,status:'queued',replayed:false}
       },selectVersion:(...args)=>assignments.selectVersion(...args),selectBaseline:async(u,r,tx)=>{
         if(failSelection)throw Error('injected assignment failure')
@@ -65,14 +73,14 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
     failSelection=true
     await assert.rejects(service.dispatchNext(userId,instance.id,true),/injected assignment failure/)
     assert.equal((await pool.query('SELECT * FROM improvement_benchmark_runs WHERE "instanceId"=$1',[instance.id])).rowCount,0)
-    assert.equal((await pool.query('SELECT * FROM agent_runs WHERE "issueId"=$1',[issueId])).rowCount,1)
+    assert.equal((await db.select({id:agentRuns.id}).from(agentRuns).where(runOwner)).length,1)
     failSelection=false
     const dispatched=await service.dispatchNext(userId,instance.id,true)
     assert.ok(dispatched.runId)
     const pending=await service.dispatchNext(userId,instance.id,true)
     assert.equal(pending.runId,dispatched.runId)
     assert.equal(queueCalls,2)
-    const {rows:[run]}=await pool.query('SELECT * FROM agent_runs WHERE id=$1',[dispatched.runId])
+    const [run]=await db.select().from(agentRuns).where(ownedRun(dispatched.runId))
     assert.equal(run.kind,'implement')
     assert.equal(run.baseBranch,instance.sourceCommit)
     const tx=await pool.connect()
@@ -93,7 +101,7 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
     async function settle(runId:string,correct:boolean) {
       const lease=new Date(Date.now()+60000).toISOString(),sessionId=randomUUID()
       await assignments.preflight(userId,runId,true)
-      await pool.query(`UPDATE agent_runs SET status='preparing',"startedAt"=now(),"leaseExpiresAt"=$2,"sessionId"=$3 WHERE id=$1`,[runId,lease,sessionId])
+      await prepare(runId,sessionId,lease)
       const claim=await assignments.recordClaim(userId,deviceId,runId,lease,true)
       assert.ok(claim.skillReceipt)
       const tx=await pool.connect()
@@ -113,7 +121,7 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
       const report={sourceCommit:context.sourceCommit,summary,verify:{status:'passed',command:context.verifyCommand,exitCode:0}}
       await pool.query(`INSERT INTO improvement_skill_mounts("runId","userId","deviceId","receiptId","versionId",sha256,"sessionId","mountedAt",execution)
         VALUES($1,$2,$3,$4,$5,$6,$7,now(),$8)`,[runId,userId,deviceId,claim.skillReceipt.id,claim.skillReceipt.artifact.versionId,claim.skillReceipt.artifact.sha256,sessionId,JSON.stringify(execution)])
-      await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),report=$2 WHERE id=$1`,[runId,JSON.stringify(report)])
+      await finish(runId,report)
       return report
     }
     // Actual SQL boundary fixtures are synthetic; this is not model acceptance.
@@ -132,9 +140,8 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
     const proposalId=randomUUID(),taskId=randomUUID(),attemptId=randomUUID(),candidateId=randomUUID(),eventId=randomUUID()
     await pool.query(`INSERT INTO improvement_scorers(digest,id,version,definition) VALUES($1,$2,$3,$4) ON CONFLICT DO NOTHING`,[SCORER_DIGEST,SCORER.id,SCORER.version,JSON.stringify(SCORER)])
     const executeRunId=randomUUID(),sha='d'.repeat(40),environment='device:'+deviceId,scope='issue:'+issueId
-    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId","workspaceId",status,"stopReason","sessionId","startedAt","finishedAt",report)
-      VALUES($1,$2,$3,$4,$5,$6,$7,'succeeded','submitted','synthetic-execute',now()-interval '1 minute',now(),$8)`,
-      [executeRunId,userId,issueId,agentId,deviceId,repoId,workspaceId,JSON.stringify({sourceCommit:instance.sourceCommit,publish:{commit:sha,pushed:true},verify:{status:'passed'}})])
+    await seedRun(pool,{...runInput,id:executeRunId,status:'succeeded',stopReason:'submitted',sessionId:'synthetic-execute',startedAt:new Date(Date.now()-60000),finishedAt:new Date(),
+      report:{sourceCommit:instance.sourceCommit,publish:{commit:sha,pushed:true},verify:{status:'passed'}}})
     await pool.query(`INSERT INTO improvement_proposals(id,"userId",bucket,fingerprint,"issueId","scorerDigest",candidate,result,status)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_model_candidate')`,[proposalId,userId,feedback.bucket,randomUUID(),issueId,SCORER_DIGEST,
       JSON.stringify({kind:'feedback_candidate_request_v1',path:SKILL_PATH,baseline:BASELINE_MARKDOWN,baselineDigest:BASELINE_ARTIFACT.sha256,baselineArtifact:BASELINE_ARTIFACT,sourceIds:[feedback.id],signals:{reportQuality:quality}}),
@@ -166,11 +173,11 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
     assert.equal((await pool.query('SELECT * FROM improvement_evaluation_results WHERE "evaluationId"=$1',[evaluation.id])).rowCount,0)
     // A different preexisting source can never substitute for the proposal's frozen instance.
     const otherSourceId=randomUUID()
-    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","deviceId","deviceRepoId",status) VALUES($1,$2,$3,$4,$5,$6,'queued')`,[otherSourceId,userId,issueId,agentId,deviceId,repoId])
+    await seedRun(pool,{...runInput,id:otherSourceId,status:'queued'})
     await assignments.selectBaseline(userId,otherSourceId)
-    await pool.query(`UPDATE agent_runs SET status='preparing',"startedAt"=now(),"leaseExpiresAt"=$2,"sessionId"='other-source' WHERE id=$1`,[otherSourceId,lease])
+    await prepare(otherSourceId,'other-source',lease)
     await assignments.recordClaim(userId,deviceId,otherSourceId,lease,true)
-    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now(),report=$2 WHERE id=$1`,[otherSourceId,JSON.stringify({sourceCommit:'a'.repeat(40),summary:'Synthetic other source'})])
+    await finish(otherSourceId,{sourceCommit:'a'.repeat(40),summary:'Synthetic other source'})
     const otherInstance=await service.freezeBenchmark(userId,otherSourceId)
     await assert.rejects(service.beginEvaluation(userId,otherInstance.id,proposalId,candidateId),/sourceMismatch/)
     for(let index=0;index<REPORT_BENCHMARK.evaluationCaseIds.length*2;index++) {
@@ -185,9 +192,8 @@ export async function evaluatedFactorySkill(pool:Pool,userId:string,workspaceId:
     await addFactoryPublicationEvidence(pool,taskId,{url:repository+'/pull/1'})
     await pool.query(`UPDATE factory_attempts SET evidence=$2 WHERE id=$1`,[attemptId,JSON.stringify([evidence(executeRunId,'synthetic-execute')])])
     const independentAgent=randomUUID()
-    await pool.query(`INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES($1,$2,'Independent fixture reviewer','codex',$3)`,[independentAgent,userId,deviceId])
-    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","workspaceId","agentId","deviceId","deviceRepoId",status,"sessionId","startedAt","finishedAt","stopReason",report)
-      VALUES($1,$2,$3,$4,$5,$6,$7,'succeeded','synthetic-review',now()-interval '1 minute',now(),'submitted','{"summary":"Independent synthetic review"}')`,[reviewRunId,userId,issueId,workspaceId,independentAgent,deviceId,repoId])
+    await pool.query(`INSERT INTO agents(id,"userId",name,harness,"deviceId") VALUES($1,$2,$4,'codex',$3)`,[independentAgent,userId,deviceId,'Independent fixture reviewer '+independentAgent])
+    await seedRun(pool,{...runInput,id:reviewRunId,agentId:independentAgent,status:'succeeded',sessionId:'synthetic-review',startedAt:new Date(Date.now()-60000),finishedAt:new Date(),stopReason:'submitted',report:{summary:'Independent synthetic review'}})
     await pool.query(`INSERT INTO factory_attempts(id,"taskId","candidateId",stage,ordinal,position,status,"runId","sessionId",evidence,reason)
       VALUES($1,$2,$3,'review',1,2,'passed',$4,'synthetic-review',$5,'Synthetic reviewed candidate'),($6,$2,$3,'approval',1,3,'pending',null,null,'[]','Awaiting person')`,
       [randomUUID(),taskId,candidateId,reviewRunId,JSON.stringify([evidence(reviewRunId,'synthetic-review')]),approvalAttempt])
