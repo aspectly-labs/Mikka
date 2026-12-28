@@ -243,22 +243,22 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
 export async function bindAgentToConnection(pool: Pick<Pool, 'query'>, scope: OrderScope, agentId: string, harness: OrderEntry['harness'], connectionId: string, model: string) {
   const route = harness === 'codex' ? 'codex_cli' : 'claude_code_cli'
   const { runMayUseCredentialSql } = await import('./personal-policy')
-  const { rows: [connection] } = await pool.query<{ epoch: string; ownerId: string }>(
-    `SELECT c.epoch::text AS epoch,c."ownerId" FROM byos_connections c WHERE c.id::text=$1 AND c.state='connected' AND c.paused=false
-      AND c.provider=$4 AND ${runMayUseCredentialSql('c."ownerId"', '$2', '$3')}
-      AND EXISTS (SELECT 1 FROM agents a WHERE a.id::text=$5 AND a."userId"=$2 AND a.harness=$6)`,
-    [connectionId, scope.ownerId, scope.workspaceId, harness === 'codex' ? 'codex' : 'claude', agentId, harness])
+  const params = [scope.ownerId, scope.workspaceId, agentId, route, model, connectionId, harness === 'codex' ? 'codex' : 'claude', harness]
+  const eligible = `FROM byos_connections c WHERE c.id::text=$6 AND c.state='connected' AND c.paused=false
+    AND c.provider=$7 AND ${runMayUseCredentialSql('c."ownerId"', '$1', '$2')}
+    AND EXISTS (SELECT 1 FROM agents a WHERE a.id::text=$3 AND a."userId"=$1 AND a.harness=$8)`
+  const { rows: [connection] } = await pool.query<{ epoch: string; bindingId: string | null }>(
+    `SELECT c.epoch::text AS epoch,(SELECT CASE WHEN b."connectionId"=c.id AND b."connectionRevision"=c.epoch
+        AND b."workspaceId"=$2 AND b."modelId"=$5 THEN b.id END
+      FROM byos_bindings b WHERE b."ownerId"=$1 AND b."consumerId"=$3 AND b.route=$4
+      ORDER BY b."createdAt" DESC,b.id DESC LIMIT 1) AS "bindingId" ${eligible}`, params)
   if (!connection) throw new (await import('./action-error')).ActionFailureError('executionAccountUnavailable')
-  const { rows: [latest] } = await pool.query<{ id: string; connectionId: string; modelId: string; connectionRevision: string; workspaceId: string }>(
-    'SELECT id,"connectionId"::text AS "connectionId","modelId","connectionRevision"::text AS "connectionRevision","workspaceId" FROM byos_bindings WHERE "ownerId"=$1 AND "consumerId"=$2 AND route=$3 ORDER BY "createdAt" DESC,id DESC LIMIT 1',
-    [connection.ownerId, agentId, route])
-  if (latest && latest.connectionId === connectionId && latest.modelId === model && latest.connectionRevision === connection.epoch && latest.workspaceId === scope.workspaceId) return latest.id
-  const { id } = stableIdentity(JSON.stringify(['model-order-binding', connection.ownerId, scope.workspaceId, agentId, route, connectionId, connection.epoch, model]))
+  if (connection.bindingId) return connection.bindingId
+  const { id } = stableIdentity(JSON.stringify(['model-order-binding', scope.ownerId, scope.workspaceId, agentId, route, connectionId, connection.epoch, model]))
   const inserted = await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId","createdAt")
-    SELECT $1,$2,$3,$4,c.id,c.epoch,$5,$6,clock_timestamp() FROM byos_connections c WHERE c.id::text=$7 AND c."ownerId"=$2 AND c.state='connected' AND c.paused=false AND c.epoch::text=$8
-      AND ${runMayUseCredentialSql('c."ownerId"', '$9', '$3')}
+    SELECT $9,$1,$2,$3,c.id,c.epoch,$4,$5,clock_timestamp() ${eligible} AND c.epoch::text=$10
     ON CONFLICT (id) DO UPDATE SET "createdAt"=clock_timestamp() RETURNING id`,
-  [id, connection.ownerId, scope.workspaceId, agentId, route, model, connectionId, connection.epoch, scope.ownerId])
+  [...params, id, connection.epoch])
   if (!inserted.rowCount) throw new (await import('./action-error')).ActionFailureError('executionAccountUnavailable')
   return id
 }

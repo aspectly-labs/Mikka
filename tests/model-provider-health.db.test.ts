@@ -242,7 +242,7 @@ test('provider health persists across dispatches without changing credential own
     const source = { kind: 'api_key' as const, keyId: own.id }
     await run(scope, source, { kind: 'balance', retryable: false }, now - 5_000)
     const entry: StoredEntry = { id: 'switch-entry', harness: 'codex', model: 'fixture-switch', source }
-    const candidate = { ...entry, name: entry.model, provider: 'custom', credentialOwnerId: scope.ownerId }
+    const candidate = { ...entry, name: entry.model, provider: 'custom', keyOwnerId: scope.ownerId }
     const { providerHealthStates } = await import('../lib/model-provider-health')
     assert.deepEqual((await order.credentialStates(pool, scope, [entry], [candidate], now, { probe: false })).get(entry.id)?.credential, { usable: false, reason: 'balance' }, 'on: the own key is a source and its failure is remembered')
     assert.ok((await providerHealthStates(pool, scope, [candidate], now)).size > 0)
@@ -268,7 +268,7 @@ test('provider health persists across dispatches without changing credential own
     assert.ok([...allowed.states.values()].every(state => state.credential.usable))
     const foreign: StoredEntry = { id: 'forged', harness: 'codex', model: 'fixture-theirs', source: { kind: 'api_key', keyId: theirs.id } }
     await pool.query('UPDATE model_api_keys SET "modelsError"=\'invalid\' WHERE id=$1', [theirs.id])
-    for (const candidates of [allowed.candidates, [{ ...foreign, name: foreign.model, provider: 'custom' }], [{ ...foreign, name: foreign.model, provider: 'custom', credentialOwnerId: stranger.ownerId }]]) {
+    for (const candidates of [allowed.candidates, [{ ...foreign, name: foreign.model, provider: 'custom' }], [{ ...foreign, name: foreign.model, provider: 'custom', keyOwnerId: stranger.ownerId }]]) {
       const states = await order.credentialStates(pool, scope, [foreign], candidates, now, { probe: false })
       assert.deepEqual(states.get(foreign.id)?.credential, { usable: false, reason: 'missing' })
     }
@@ -277,6 +277,8 @@ test('provider health persists across dispatches without changing credential own
     const shared = await read(scope)
     const sharedEntry = shared.entries.find(entry => entry.source.kind === 'api_key' && entry.source.keyId === theirs.id)!
     assert.ok(shared.states.get(sharedEntry.id)?.credential.usable)
+    const view = await order.orderView(pool, scope, async () => [])
+    assert.equal(view.candidates.find(row => row.source.kind === 'api_key' && row.source.keyId === theirs.id)?.credentialOwnerId, scope.workspaceId)
     await run(scope, { kind: 'api_key', keyId: theirs.id }, { kind: 'balance', retryable: false }, now - 3_000, { snapshotWorkspace: false })
     assert.equal([...(await read(scope)).states.values()].some(state => !state.credential.usable && state.credential.reason === 'balance'), true, 'legacy snapshots use the owned bot workspace')
     await pool.query('UPDATE model_api_keys SET "workspaceId"=NULL,"ownerId"=$2 WHERE id=$1', [theirs.id, stranger.ownerId])
@@ -303,6 +305,10 @@ test('provider health persists across dispatches without changing credential own
     const blockedPlan = planDispatch({ entries: rejected.entries, location: 'local', devices: [], credential: entry => rejected.states.get(entry.id)!.credential, cloudReady: false })
     assert.equal(blockedPlan.kind, 'none')
     assert.ok(blockedPlan.kind === 'none' && blockedPlan.reason === 'unavailable')
+    await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,false)', [scope.workspaceId])
+    const stopped = await order.credentialStates(pool, scope, rejected.entries, rejected.candidates, now, { probe: false })
+    assert.deepEqual(stopped.get(rejected.entries[0].id)?.credential, { usable: false, reason: 'missing' }, 'a stale candidate cannot outlive the workspace switch')
+    await pool.query('DELETE FROM workspace_personal_policies WHERE "workspaceId"=$1', [scope.workspaceId])
     await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [connectionId])
     const paused = await order.credentialStates(pool, scope, rejected.entries, rejected.candidates, now, { probe: false })
     assert.deepEqual(paused.get(rejected.entries[0].id)?.credential, { usable: false, reason: 'paused' })

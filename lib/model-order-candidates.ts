@@ -51,7 +51,7 @@ const toEntry = (row: EntryRow): StoredEntry => ({
 
 type Candidate = OrderCandidate & {
   provider: string
-  credentialOwnerId: string
+  keyOwnerId?: string
   capabilities?: ModelCapabilities
 }
 
@@ -60,7 +60,7 @@ function subscriptionCandidate(row: QueryResultRow) {
   return {
     harness: (row.provider === 'codex' ? 'codex' : 'claude_code') as OrderHarness,
     model, name: model, source: { kind: 'subscription' as const, connectionId: String(row.connectionId) },
-    provider: String(row.provider), credentialOwnerId: String(row.ownerId),
+    provider: String(row.provider),
   }
 }
 
@@ -68,7 +68,7 @@ function apiKeyCandidate(key: UsableApiKey, model: string, harness: OrderHarness
   return {
     harness, model, name: key.modelInfo?.[model]?.name ?? model,
     source: { kind: 'api_key', keyId: key.id },
-    provider: key.provider, credentialOwnerId: key.ownerId,
+    provider: key.provider, keyOwnerId: key.ownerId,
     capabilities: apiKeyCapabilities(key, model, liteLlmByokRoute(key, harness)?.provider),
   }
 }
@@ -81,13 +81,12 @@ export async function orderCandidates(
 ): Promise<Candidate[]> {
   const { usableApiKeys } = await import('./model-api-keys')
   const rows = cached.rows ?? await executionModelOptions(query, scope, true)
-  // A subscription serves its owner only (decision 2026-11-17): no teammate's account is a candidate.
   // Binding timestamps can interleave accounts. Keep account order and rank each account's models together.
   const accounts = Map.groupBy(rows, row => String(row.connectionId))
   const connectionIds = [...accounts.keys()]
   const catalogRows = connectionIds.length ? (await query.query<{ id: string; models: unknown }>(
-    `SELECT id::text AS id,"modelCatalog"->'models' AS models FROM byos_connections WHERE id::text = ANY($1) AND "ownerId"=ANY($2::text[])`,
-    [connectionIds, [...new Set(rows.map(row => String(row.ownerId)))]])).rows : []
+    `SELECT id::text AS id,"modelCatalog"->'models' AS models FROM byos_connections WHERE id::text = ANY($1) AND "ownerId"=$2`,
+    [connectionIds, scope.ownerId])).rows : []
   const usableKeys = cached.keys ?? await usableApiKeys(query, scope.ownerId, scope.workspaceId)
   const listed = new Map(catalogRows.map(row => [row.id, Array.isArray(row.models) ? row.models.map(String) : []]))
   const rank = (connectionId: string, model: string) => { const at = listed.get(connectionId)?.indexOf(model) ?? -1; return at < 0 ? Number.MAX_SAFE_INTEGER : at }
@@ -162,7 +161,7 @@ export async function readOrder(
   }
   const { rows } = await query.query<EntryRow>(
     `SELECT e.id,e.harness,e.model,e."sourceKind",e."sourceId"::text AS "sourceId" FROM model_order_entries e
-      LEFT JOIN byos_connections c ON e."sourceKind"='subscription' AND c.id=e."sourceId"
+      LEFT JOIN byos_connections c ON e."sourceKind"='subscription' AND c.id=e."sourceId" AND c."ownerId"=e."ownerId"
       LEFT JOIN model_api_keys k ON e."sourceKind"='api_key' AND k.id=e."sourceId"
       WHERE e."ownerId"=$1 AND e."workspaceId"=$2
       AND ${jsonbFlagIsNotFalseSql(`COALESCE(to_jsonb(c)->'modelSettings',to_jsonb(k)->'modelSettings')->'models'->e.model`, 'enabled')}

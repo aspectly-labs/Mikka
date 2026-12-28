@@ -52,7 +52,7 @@ test('catalogue reads deduplicate in PostgreSQL, page without losing microsecond
     const fullBytes = reads.reduce((sum, read) => sum + read.bytes, 0)
     reads.length = 0
     const candidates = await executionModelOptions(measured, scope, true)
-    assert.deepEqual(candidates, expected.map(({ ownerId, modelId, connectionId, provider }) => ({ ownerId, modelId, connectionId, provider })))
+    assert.deepEqual(candidates, expected.map(({ modelId, connectionId, provider }) => ({ modelId, connectionId, provider })))
     assert.ok(reads.every(read => read.rows <= 128))
     const catalogueBytes = reads.reduce((sum, read) => sum + read.bytes, 0)
     const before = Buffer.byteLength(JSON.stringify(legacy))

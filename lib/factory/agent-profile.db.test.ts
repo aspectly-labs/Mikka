@@ -412,9 +412,9 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
       const dispatchWithUsage = (usage: () => Promise<void>) => profiles.resolveAgentProfileDispatch(pool, who,
         { ...request, profileId: 'default' }, {
           resolve: (query, scope, asked, location, requestedDevice, dependencies) => resolveModelDispatch(query, scope, asked, location, requestedDevice, {
-            ...dependencies, refreshQuota: async (requester, connectionId, _signal, credentialOwnerId) => {
+            ...dependencies, refreshQuota: async (requester, connectionId) => {
               assert.equal(requester.ownerId, who.ownerId); assert.equal(requester.workspaceId, who.workspaceId)
-              assert.equal(credentialOwnerId, who.ownerId); assert.equal(connectionId, claudeSource)
+              assert.equal(connectionId, claudeSource)
               calls.push(connectionId); await usage()
             },
           }),

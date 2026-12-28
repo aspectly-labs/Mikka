@@ -142,11 +142,13 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     const key = candidates.find(item => item.source.kind === 'api_key')
     assert.equal(key?.capabilities?.contextWindow, 85_000)
     assert.deepEqual(key?.capabilities?.efforts, ['high'])
-    assert.equal(candidates.find(item => item.source.kind === 'subscription')?.capabilities?.contextWindow, undefined)
+    const subscription = candidates.find(item => item.source.kind === 'subscription')
+    assert.equal(subscription?.credentialOwnerId, scope.ownerId)
+    assert.equal(subscription?.capabilities?.contextWindow, undefined)
     assert.equal(requests.mock.callCount(), 0)
   })
 
-  for (const allowed of [false, true]) await t.test(`prompt order facts omit Settings-only counts and capabilities when member sharing is ${allowed}`, async t => {
+  for (const allowed of [false, true]) await t.test(`prompt order facts omit Settings-only counts and capabilities when personal credential use is ${allowed}`, async t => {
     const gateway = gatewayCatalog(t)
     const scope = await person('order-context-count')
     await subscribe(scope, 'claude', ['claude-haiku-5-5'])
@@ -199,7 +201,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
       attempts.length = 0
       assert.deepEqual(await order.orderView(withoutCount, scope, async () => [], 'context'), context)
       assert.deepEqual(attempts, contextStatements, 'the prompt never attempts the failing count')
-      for (const required of ['FROM byos_bindings', 'FROM byos_connections c JOIN unnest']) {
+      for (const required of ['FROM byos_bindings', 'FROM byos_connections c']) {
         const reads: Statement[] = []
         await assert.rejects(order.orderView(tracked(reads, required), scope, async () => [], 'context'), error => error === failure, required)
         assert.equal(reads.some(row => row.sql.includes(countRead)), false)
@@ -280,7 +282,7 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal((await order.orderCandidates(pool, scope)).some(item => item.source.kind === 'subscription' && item.source.connectionId === own), false, 'stale credential bindings still grant nothing')
   })
 
-  await t.test('a new binding can dispatch before Settings is opened: probe null/stale quota once, and keep paid keys out after a failed check', async () => {
+  await t.test('a new binding can dispatch before Settings is opened: probe null/stale quota once, and keep paid keys out after a failed check', async t => {
     const scope = await person('order-first-dispatch')
     const ctx = { ...scope, botId: null }
     const connection = await subscribe(scope, 'claude', ['claude-opus-5-5', 'claude-sonnet-5-5'])
@@ -298,8 +300,15 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.equal(probes, 1)
     const candidates = await order.orderCandidates(pool, scope)
     const entries = candidates.map((candidate, at) => ({ ...candidate, id: String(at) }))
+    const trace = t.mock.method(pool, 'query')
+    const reads = () => trace.mock.calls.filter(call => call.arguments[0].includes('FROM byos_connections c')).length
+    await order.credentialStates(pool, ctx, entries, candidates, undefined, { refresh: refreshQuota })
+    assert.equal(reads(), 1, 'fresh allowance needs only one connection read')
+    trace.mock.resetCalls()
     await pool.query(`UPDATE byos_connections SET quota=jsonb_set(quota,'{observedAt}',to_jsonb((now()-interval '61 seconds')::text)) WHERE id=$1`, [connection])
     const states = await order.credentialStates(pool, ctx, entries, candidates, undefined, { refresh: refreshQuota })
+    assert.equal(reads(), 2, 'a provider refresh needs the current connection after the probe')
+    trace.mock.restore()
     assert.equal(probes, 2, 'two model entries refresh their one connection once')
     assert.ok([...states.values()].every(state => state.credential.usable))
     const key = await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: `sk-${randomBytes(12).toString('hex')}` }, { fetch: (async () => Response.json({ data: [{ id: 'key-fallback' }] })) as unknown as typeof fetch })
@@ -311,21 +320,23 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual([failed.kind, failed.kind === 'none' && failed.reason], ['none', 'checking'])
     assert.equal(probes, 3)
     assert.equal((await order.orderView(pool, scope)).entries[0].block?.reason, 'checking')
-    const checked = await order.checkOrderQuota(pool, scope, connection, async (checkedScope, id, _signal, owner) => {
+    const checked = await order.checkOrderQuota(pool, scope, connection, async (checkedScope, id) => {
       assert.deepEqual(checkedScope, scope)
-      assert.equal(owner, scope.ownerId)
+      assert.equal(id, connection)
       await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [id, allowance('claude')])
     })
     assert.equal(checked.entries[0].block, null, 'the explicit retry persists new allowance and returns the same real readiness projection')
     await pool.query('UPDATE byos_connections SET quota=NULL WHERE id=$1', [connection])
     const revoked = await order.credentialStates(pool, scope, entries, candidates, undefined, { refresh: async () => {
       await pool.query('UPDATE byos_connections SET paused=true,quota=$2 WHERE id=$1', [connection, allowance('claude')])
+      throw new Error('fixture response lost')
     } })
     assert.ok([...revoked.values()].every(state => !state.credential.usable && state.credential.reason === 'paused'), 'a pause during the provider read wins over its new quota')
     const stranger = await person('order-probe-stranger')
     const foreign = await subscribe(stranger, 'claude', ['claude-opus-5-5'])
     const forged = { id: 'foreign', harness: 'claude_code' as const, model: 'claude-opus-5-5', source: { kind: 'subscription' as const, connectionId: foreign } }
-    const denied = await order.credentialStates(pool, scope, [forged], [{ ...forged, provider: 'claude', name: forged.model }], undefined, { refresh: async () => { throw new Error('a foreign connection reached quota probe') } })
+    const denied = await order.credentialStates(pool, scope, [forged], await order.orderCandidates(pool, stranger), undefined, { probe: 'always', refresh: async () => { probes++ } })
+    assert.equal(probes, 3, 'even a forced probe cannot refresh another owner’s subscription')
     assert.deepEqual(denied.get(forged.id)?.credential, { usable: false, reason: 'missing' })
     await assert.rejects(order.checkOrderQuota(pool, scope, foreign, async () => { throw new Error('foreign retry reached quota probe') }), { code: 'executionAccountUnavailable' })
   })
