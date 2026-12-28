@@ -1323,7 +1323,7 @@ export function createFactoryStore(
         // The row lock prevents adoption until COMMIT. Clearing our lease in
         // this transaction lets normal stage admission see a paused source.
         const released = await tx.query(`UPDATE thread_machines SET "workerLeaseId"=NULL,"workerLeaseUntil"=NULL
-          WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5 AND "workerLeaseUntil">now() AND state='paused'`,
+          WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "sandboxId"=$4 AND "workerLeaseId"=$5 AND "workerLeaseUntil">clock_timestamp() AND state='paused'`,
         [checked.scope.machineRunId, userId, checked.scope.workspaceId, checked.scope.sandboxId, observation.leaseId]);
         if (released.rowCount !== 1) fail('factoryDeliverableSnapshotUnavailable');
         const start = next === 'review' ? await dispatch?.(tx, store, task, checked.review) : undefined;

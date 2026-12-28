@@ -124,8 +124,8 @@ export async function retainedDeliverableForRecovery(tx: DeliverableRecoveryQuer
       AND m.state='paused' AND m."sandboxId" IS NOT NULL
       AND (m."templateKind" IN ('desktop','codex','claude') OR (m."templateKind" IS NULL AND m."snapshotId" IN ('desktop','codex','claude')))
       AND (producer."questionContinuation"->>'requiredSandboxId' IS NULL OR producer."questionContinuation"->>'requiredSandboxId'=m."sandboxId")
-      AND (($9::uuid IS NULL AND ((m."workerLeaseId" IS NULL AND m."workerLeaseUntil" IS NULL) OR m."workerLeaseUntil"<=now())) OR
-        ($9::uuid IS NOT NULL AND m."workerLeaseId"=$9 AND m."workerLeaseUntil">now()))
+      AND (($9::uuid IS NULL AND ((m."workerLeaseId" IS NULL AND m."workerLeaseUntil" IS NULL) OR m."workerLeaseUntil"<=clock_timestamp())) OR
+        ($9::uuid IS NOT NULL AND m."workerLeaseId"=$9 AND m."workerLeaseUntil">clock_timestamp()))
       AND NOT EXISTS(SELECT 1 FROM agent_runs active WHERE active."deviceId"=d.id AND active.status NOT IN ('succeeded','completed','failed','stopped','cancelled'))
       AND NOT EXISTS(SELECT 1 FROM thread_machines other WHERE other."sandboxId"=m."sandboxId" AND other."runId"<>m."runId" AND other.state<>'ended')
       AND NOT EXISTS(SELECT 1 FROM factory_attempts done WHERE done."taskId"=t.id AND
