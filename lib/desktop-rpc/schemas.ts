@@ -255,7 +255,6 @@ export const desktopActionSchemas = {
   'review-settings.deleteCodeReviewRepository': s.tuple(s.uuid, z.strictObject({ repository: s.reviewRepositoryKey })),
   'settings.patchDeviceConcurrency': s.tuple(s.uuid, s.deviceConcurrencyInput, s.workspace),
   'thread-title-settings.getThreadTitleSettings': s.inWorkspace,
-  'thread-title-settings.saveThreadTitleSettings': s.tuple(s.object({ workspaceId: s.workspace, scope: z.enum(['workspace', 'mine']), instructions: s.text(1000).optional(), triggers: z.enum(['first_run_ended', 'pull_opened', 'either']).nullable().optional() })),
   'issues.listIssues': s.none,
   'issues.pollIssues': s.tuple(s.version.optional(), s.listPositions(100).optional()),
   'issues.syncIssueList': s.tuple(s.version.optional(), s.listPositions(100).optional()),

@@ -183,18 +183,6 @@ export const issuePrefixes = pgTable('issue_prefixes', {
   updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
 })
 
-/**
- * How conversations are named (Capy's "Thread titles"): `userId` '' is the workspace default, a member's row adds their
- * instructions and, unless `triggers` is null, their own choice of when a generated title is written again.
- */
-export const threadTitleSettings = pgTable('thread_title_settings', {
-  workspaceId: uuid('workspaceId').notNull(),
-  userId: text('userId').notNull().default(''),
-  instructions: varchar('instructions', { length: 1000 }).notNull().default(''),
-  triggers: text('triggers').$type<'first_run_ended' | 'pull_opened' | 'either'>(),
-  updatedAt: timestamp('updatedAt', { withTimezone: true }).notNull().defaultNow(),
-}, table => [primaryKey({ columns: [table.workspaceId, table.userId] })])
-
 /** A successful issue mutation and its Workflow retry identity commit together. */
 export const issueToolCalls = pgTable('issue_tool_calls', {
   userId: text('userId').notNull().references(() => users.id, { onDelete: 'cascade' }),
@@ -1575,7 +1563,6 @@ export const userPreferences = pgTable('user_preferences', {
   /** The chat composer's send key: Enter (Shift+Enter breaks the line) or ⌘/Ctrl+Enter (Enter breaks the line). */
   sendKey: text('sendKey').$type<SendKey>().notNull().default('enter'),
   /** The person's own instructions for the Coordinator and their Bots, at most 2000 characters. */
-  archiveIdleAfterDays: integer('archiveIdleAfterDays').notNull().default(30),
   personalInstructions: text('personalInstructions').notNull().default(''),
   /** 每日建议: the 08:00 briefing. Needs memoryEnabled. */
   dailySuggestions: boolean('dailySuggestions').notNull().default(true),

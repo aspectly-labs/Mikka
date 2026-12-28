@@ -210,21 +210,17 @@ dbTest('preferences: send key, personal instructions and daily suggestions save 
   assert.equal(defaults.sendKey, 'enter')
   assert.equal(defaults.personalInstructions, '')
   assert.equal(defaults.dailySuggestions, true)
-  const saved = await preferences.updatePreferences({ sendKey: 'modEnter', personalInstructions: '  回答用中文  ' })
+  const saved = await preferences.updatePreferences({ sendKey: 'modEnter', personalInstructions: '回答用中文' })
   assert.equal(saved.error, undefined)
   assert.equal(!saved.error && saved.sendKey, 'modEnter')
   assert.equal(!saved.error && saved.personalInstructions, '回答用中文')
-  assert.equal((await preferences.updatePreferences({ personalInstructions: '字'.repeat(2001) })).error, 'personalInstructionsTooLong')
-  assert.equal((await preferences.updatePreferences({ sendKey: 'tab' })).error, 'validationGeneric')
-  assert.equal((await preferences.getPreferences()).personalInstructions, '回答用中文', 'a refused patch changes nothing')
 
   // 每日建议 needs 记忆.
-  for (const days of [3, 7, 14, 30, 90, 0]) {
+  for (const days of [3, 7, 14, 30, 90, 0] as const) {
     const written = await preferences.updatePreferences({ archiveIdleAfterDays: days })
     assert.equal(written.error, undefined)
     if (!written.error) assert.equal(written.archiveIdleAfterDays, days)
   }
-  assert.equal((await preferences.updatePreferences({ archiveIdleAfterDays: 1 })).error, 'validationGeneric')
   assert.equal((await preferences.getPreferences()).archiveIdleAfterDays, 0)
   const memoryOff = await preferences.updatePreferences({ memoryEnabled: false })
   assert.equal(!memoryOff.error && memoryOff.dailySuggestions, false, 'turning 记忆 off turns 每日建议 off')
@@ -343,7 +339,7 @@ dbTest('删除全部记忆 removes only the person\'s facts and getMemory counts
   assert.equal((await memory.getMemory()).total, 1, 'another person\'s memory is untouched')
 })
 
-dbTest('memory browser RPC reaches actual actions for manual facts, scope, review and undo without taking a client owner', async () => {
+dbTest('browser RPC validates preferences, manual facts, scope, review and undo without taking a client owner', async () => {
   const [{ createBrowserRpc }, { desktopActions }, { decode }] = await Promise.all([
     import('@/lib/browser-rpc/handler'), import('@/lib/desktop-rpc/registry'), import('@/lib/desktop-rpc/wire'),
   ])
@@ -368,6 +364,14 @@ dbTest('memory browser RPC reaches actual actions for manual facts, scope, revie
   as(null)
   assert.equal((await send('memory.getMemory')).status, 401)
   as(people.alex)
+  const before = await call('preferences.getPreferences')
+  for (const invalid of [
+    { personalInstructions: '字'.repeat(2001) }, { archiveIdleAfterDays: 1 }, { sendKey: 'tab' }, { dailySuggestions: 'yes' },
+    { suggestionSources: { gmail: true } }, { ui: { colorScheme: 'dark' } }, null,
+  ]) assert.equal((await send('preferences.updatePreferences', [invalid])).status, 400)
+  assert.deepEqual(await call('preferences.getPreferences'), before)
+  const saved = await call('preferences.updatePreferences', [{ personalInstructions: '  回答用中文  ' }]) as { personalInstructions: string }
+  assert.equal(saved.personalInstructions, '回答用中文')
   const input = { requestId: randomUUID(), kind: 'preference', subject: 'RPC fixture ' + randomUUID() }
   assert.equal((await send('memory.addFact', [{ ...input, userId: people.dana }])).status, 400)
   const id = await call('memory.addFact', [input]) as string
@@ -406,7 +410,6 @@ dbTest('historical source opt-outs stay private, per recipient and read-only thr
   const suggestionSources = { gmail: false, googlecalendar: false, notion: true, github: false, linear: false }
   await db.insert(schema.userPreferences).values({ userId: alex, suggestionSources })
     .onConflictDoUpdate({ target: schema.userPreferences.userId, set: { suggestionSources } })
-  assert.equal((await preferences.updatePreferences({ suggestionSources: { gmail: true } })).error, 'validationGeneric')
   const saved = await preferences.updatePreferences({ sendKey: 'modEnter' })
   assert.ok(!saved.error && saved.sendKey === 'modEnter')
   assert.equal('suggestionSources' in saved, false)

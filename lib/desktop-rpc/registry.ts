@@ -240,7 +240,6 @@ const functions = {
   'issue-states.setDefaultWorkspaceIssueState': m.issueStateActions.setDefaultWorkspaceIssueState,
   'issue-states.deleteWorkspaceIssueState': m.issueStateActions.deleteWorkspaceIssueState,
   'thread-title-settings.getThreadTitleSettings': m.threadTitleSettings.getThreadTitleSettings,
-  'thread-title-settings.saveThreadTitleSettings': m.threadTitleSettings.saveThreadTitleSettings,
   'issues.listIssues': m.issues.listIssues,
   'issues.pollIssues': m.issues.pollIssues,
   'issues.syncIssueList': m.issues.syncIssueList,

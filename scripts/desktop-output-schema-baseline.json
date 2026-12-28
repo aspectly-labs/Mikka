@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 359,
+  "unfrozenCount": 358,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -399,7 +399,6 @@
     "teams.saveTeam",
     "telegram.createTelegramConnectLink",
     "telegram.disconnectTelegram",
-    "thread-title-settings.saveThreadTitleSettings",
     "tokens.createAccessToken",
     "tokens.revokeAccessToken",
     "usage.getUsage",

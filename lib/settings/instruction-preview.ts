@@ -2,6 +2,7 @@ import 'server-only'
 import { and, eq, sql } from 'drizzle-orm'
 import { z } from 'zod'
 import { db } from '@/lib/db'
+import { readRuntimeSettings } from './runtime'
 import { bots, coordinatorSessions } from '@/lib/db/schema'
 import { ActionFailureError } from '@/lib/action-error'
 import { readBotInstructions } from '@/lib/bot-instructions-store'
@@ -38,17 +39,6 @@ export interface InstructionContextPreview {
   botId: string | null
   layers: InstructionPreviewLayer[]
   mergedPreview: string
-}
-
-async function readOptionalWorkspaceInstructions(workspaceId: string): Promise<string> {
-  const { rows: [reg] } = await db.execute<{ tableName: string | null }>(
-    sql`SELECT to_regclass('public.workspace_instructions')::text AS "tableName"`,
-  )
-  if (!reg?.tableName) return ''
-  const { rows: [row] } = await db.execute<{ instructions: string }>(
-    sql`SELECT instructions FROM workspace_instructions WHERE "workspaceId" = ${workspaceId}::uuid LIMIT 1`,
-  )
-  return row?.instructions ?? ''
 }
 
 async function readPreviewMemory(
@@ -257,8 +247,8 @@ export async function readInstructionContextPreview(
       requestedEnvironmentId,
       botBoundEnvironmentId,
     )
-    const [workspaceRaw, preferences] = await Promise.all([
-      readOptionalWorkspaceInstructions(effectiveWorkspaceId),
+    const [settings, preferences] = await Promise.all([
+      readRuntimeSettings(db, ['workspaceInstructions'], { workspaceId: effectiveWorkspaceId }),
       readCoordinatorPromptPreferences(userId),
     ])
     const memoryContent = preferences.memoryEnabled
@@ -270,7 +260,7 @@ export async function readInstructionContextPreview(
       botId: botId ?? null,
       userId,
       ownedBotId,
-      workspaceRaw,
+      workspaceRaw: settings.workspaceInstructions.value,
       environmentInstructions,
       botInstructions,
       personalInstructions: preferences.personalInstructions,
