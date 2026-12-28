@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { existsSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { afterEach, describe, test } from "vitest"
 import type { SessionUpdate } from "@agentclientprotocol/sdk"
@@ -57,7 +57,9 @@ async function fixture() {
     runId: "cursor-contract", cwd: await makeRepo(), env: buildChildEnv(),
     log: createLogger({ level: "silent" }),
   }
-  return { adapter, options, pidFile: runPaths(stateDir, options.runId).pidFile }
+  const { runDir, pidFile } = runPaths(stateDir, options.runId)
+  const received = (id: string) => readFileSync(resolve(runDir, "cursor-home", "chats", id), "utf8")
+  return { adapter, options, pidFile, received }
 }
 
 async function collect(session: AgentSession, outcome: ExitEvent["outcome"] = "succeeded", progress = 0) {
@@ -118,15 +120,21 @@ test.each(["cancelled", "refusal"])("agent %s stops before queued work", async s
   assert.deepEqual(await collect(session, stopReason === "cancelled" ? "cancelled" : "failed"), [])
 })
 
-test("cancellation closes admission immediately and wins over pending prompts", async () => {
-  const { adapter, options, pidFile } = await fixture()
-  const session = await adapter.start({ ...options, prompt: "HANG" })
+test.each(["HANG", "HANG IGNORE_CANCEL"])("cancel reaches the CLI once and blocks queued and late work for %s", async prompt => {
+  const { adapter, options, pidFile, received } = await fixture()
+  const session = await adapter.start({ ...options, prompt })
   await session.send("must not run")
-  const stopped = session.cancel()
-  await assert.rejects(session.send("late"), /already ended/)
-  await Promise.all([stopped, session.cancel(), session.detach?.()])
-  const chunks = await collect(session, "cancelled")
-  assert.ok(!JSON.stringify(chunks).includes("must not run"))
+  const exits: ExitEvent[] = []
+  for await (const event of session.events()) {
+    if (event.type === "exit") exits.push(event)
+    if (event.type === "chunk" && event.chunk.type === "text-start") {
+      const stopped = session.cancel()
+      await assert.rejects(session.send("late"), /already ended/)
+      await Promise.all([stopped, session.cancel(), session.detach?.()])
+    }
+  }
+  assert.deepEqual(exits, [{ type: "exit", outcome: "cancelled" }])
+  assert.equal(received(session.sessionId), "prompt\ncancel\n")
   assert.equal(existsSync(pidFile), false)
 })
 

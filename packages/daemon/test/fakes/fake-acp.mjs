@@ -56,10 +56,12 @@ new acp.AgentSideConnection(
         return {}
       },
       async cancel(params) {
+        writeFileSync(join(chats, params.sessionId), "cancel\n", { flag: "a" })
         sessions.get(params.sessionId)?.abort?.()
       },
       async prompt(params) {
         const session = sessions.get(params.sessionId)
+        writeFileSync(join(chats, params.sessionId), "prompt\n", { flag: "a" })
         const text = params.prompt.map((p) => p.text ?? "").join("\n")
         const contract = text.split("\n").find(line => line.startsWith("ACP_CONTRACT "))
         if (contract) {
@@ -83,6 +85,9 @@ new acp.AgentSideConnection(
           await say(params.sessionId, JSON.stringify({ computer: server ? { command: server.command, args: server.args, env: Object.fromEntries(server.env.map(e => [e.name, e.value])) } : null }))
           return { stopReason: 'end_turn' }
         }
+        const cancellation = text.includes("HANG") ? new Promise(resolve => {
+          if (!text.endsWith("IGNORE_CANCEL")) session.abort = resolve
+        }) : null
         await say(params.sessionId, `heard: ${text} `)
         await say(params.sessionId, "thinking ")
         await say(params.sessionId, "about it")
@@ -104,8 +109,8 @@ new acp.AgentSideConnection(
             ] } })
           return { stopReason: "end_turn" }
         }
-        if (text.includes("HANG")) {
-          await new Promise((resolve) => (session.abort = resolve))
+        if (cancellation) {
+          await cancellation
           return { stopReason: "cancelled" }
         }
         if (text.includes("SUBMIT")) {

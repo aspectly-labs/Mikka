@@ -216,6 +216,7 @@ export async function startCursorSession(
 
   const { agent } = connection
   const pending: string[] = []
+  let activePrompt: Promise<acp.PromptResponse>
   let closing: Promise<void> | undefined
   type End = Omit<ExitEvent, "type"> | null
   const finish = (event: End, cancelId?: string) => closing ??= close(event, cancelId)
@@ -225,11 +226,11 @@ export async function startCursorSession(
     if (pending.length) log.warn({ dropped: pending.length }, "session ended with unsent messages")
     if (cancelId) {
       try {
-        // A stalled stdin must leave time for process-group teardown before the host detaches.
+        // ACP acknowledges cancellation by settling the current prompt. Bound both the write and the reply.
         const sent = agent.notify<acp.CancelNotification>("session/cancel", { sessionId: cancelId })
-        await untilReady(child, sent, "cursor session/cancel", 3000)
+        await untilReady(child, Promise.all([sent, activePrompt]), "cursor session/cancel", 3000)
       } catch (error) {
-        log.warn({ err: error }, "could not notify Cursor before stopping the CLI")
+        log.warn({ err: error }, "Cursor cancellation did not complete before shutdown")
       }
     }
     connection.close()
@@ -257,7 +258,7 @@ export async function startCursorSession(
   async function run() {
     while (pending.length) {
       const text = pending.shift()!
-      const response = await daemonTracer.span(
+      activePrompt = daemonTracer.span(
         "daemon.ai.turn",
         { "mikka.harness": "cursor", "mikka.ai.operation": "agent" },
         async span => {
@@ -273,6 +274,7 @@ export async function startCursorSession(
         },
         { traceContext: options.traceContext }
       )
+      const response = await activePrompt
       if (closing) return
       queue.endTurn(response.usage)
       const handoff = ctx.readHandoff(log)
