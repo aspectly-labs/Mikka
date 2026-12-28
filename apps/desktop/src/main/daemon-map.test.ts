@@ -5,7 +5,7 @@ import type { DaemonStatus } from '@mikka/protocol/daemon'
 
 import { OFFLINE_DEVICE, offlineLocalDevice, toLocalDevice } from './daemon-map'
 import { deviceEnrollment, localSetupController } from './local-setup'
-import { SshInstaller, type SshInstallState } from './ssh-install'
+import { LocalInstaller } from './ssh-install'
 import { localSetupAction } from '../../../../lib/local-device-setup'
 
 const status = (overrides: Partial<DaemonStatus> = {}): DaemonStatus => ({
@@ -109,52 +109,43 @@ test('setup admission reads only the fresh owner while daemon verification still
   await assert.rejects(deviceEnrollment(async () => Response.json({ deviceIds: [] }), app).localOwner())
 })
 
-test('the bridge setup follows A→B→A in one process, preserves a workspace switch, and only reports owned devices online', async () => {
+test('the bridge setup follows A→B→A in one process, preserves a workspace switch, and only reports owned devices online', async t => {
   let owner = 'a', daemonDevice = 'device-a', minted = 0
   const devices = new Map([['a', ['device-a']], ['b', [] as string[]]])
-  const events: SshInstallState[] = [], scripts: string[] = []
+  const scripts: string[] = []
   const account = async () => ({ ownerId: owner, deviceIds: devices.get(owner)! })
   const local = () => toLocalDevice(status({ deviceId: daemonDevice }))
-  let finish!: () => void
-  let done = new Promise<void>(resolve => { finish = resolve })
-  const installer = new SshInstaller('https://example.com/mikka', async () => { minted++; return `private-${owner}` }, state => {
-    events.push(state)
-    if (state.status === 'online' || state.status === 'failed') finish()
-  }, async (_command, args) => {
+  const installer = new LocalInstaller('https://example.com/mikka', async () => { minted++; return `private-${owner}` }, async (id, expectedOwner) => {
+    const current = await account()
+    return current.ownerId === expectedOwner && current.deviceIds.includes(id)
+  }, 'prod', async (_command, args) => {
     await Promise.resolve()
     const script = args[1]
     scripts.push(script)
     if (script.startsWith('mikka daemon login')) { daemonDevice = `device-${owner}`; devices.set(owner, [daemonDevice]) }
     if (script.startsWith('mikka daemon status')) return JSON.stringify({ server: 'online', deviceId: daemonDevice })
     return ''
-  }, '/home/nobody', undefined, undefined, 'prod', { command: '/bin/sh', args: script => ['-lc', script] }, async (id, expectedOwner) => {
-    const current = await account()
-    return current.ownerId === expectedOwner && current.deviceIds.includes(id)
-  })
+  }, '/home/nobody')
   const bridge = localSetupController(installer, account)
-  await bridge.automatic('repair')
-  await done
+  await bridge('repair')
+  await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
   assert.equal(installer.state()?.deviceId, 'device-a')
   assert.equal(minted, 0, 'repairing this account does not register it twice')
   const beforeWorkspaceSwitch = scripts.length
-  await Promise.all([bridge.automatic('repair'), bridge.automatic('repair')])
+  await Promise.all([bridge('repair'), bridge('repair')])
   assert.equal(scripts.length, beforeWorkspaceSwitch, 'the same account in another workspace is deduplicated')
   owner = 'b'
   assert.equal(localSetupAction(local(), devices.get(owner)!), 'install')
-  done = new Promise<void>(resolve => { finish = resolve })
-  const from = events.length
   // The daemon had been unreachable at the renderer check; restarting it
   // uncovers A's live identity. Main must verify it before declaring success.
-  await bridge.automatic('repair')
-  await done
+  await bridge('repair')
+  await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
   assert.equal(installer.state()?.deviceId, 'device-b')
-  assert.ok(events.slice(from).every(state => state.status !== 'online' || state.deviceId === 'device-b'))
   assert.equal(minted, 1)
   assert.equal(localSetupAction(local(), devices.get(owner)!), 'none')
   owner = 'a'
-  done = new Promise<void>(resolve => { finish = resolve })
-  await bridge.automatic('install')
-  await done
+  await bridge('install')
+  await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
   assert.equal(installer.state()?.deviceId, 'device-a')
   assert.equal(minted, 2, 'returning to A is a new account context, not the first launch latch')
 })

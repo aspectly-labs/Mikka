@@ -41,5 +41,5 @@ jobs:
         env:
           E2E_DATABASE_URL: postgres://postgres@127.0.0.1:55491/mikka_491_e2e
         run: pnpm test:device-enrollment-db
-      - name: Packaged daemon over real SSH and systemd through the preload IPC
+      - name: Packaged daemon CLI over real SSH and systemd
         run: node tests/ssh-install/run.mjs

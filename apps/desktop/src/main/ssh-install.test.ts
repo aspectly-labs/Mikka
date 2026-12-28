@@ -1,90 +1,27 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { LOCAL_RECONNECT, LOCAL_TARGET } from '@mikka/protocol/bridge'
-import { SshInstaller, loginShell, runProcess, type SshInstallState } from './ssh-install'
+import { LOCAL_TARGET } from '@mikka/protocol/bridge'
+import { LocalInstaller, loginShell, runProcess } from './ssh-install'
 
-test('SSH options, commands and invalid ports fail before host discovery', async t => {
-  const home = await mkdtemp(join(tmpdir(), 'mikka-ssh-invalid-'))
+test('local failures identify the exact step and stop setup', async t => {
+  const home = await mkdtemp(join(tmpdir(), 'mikka-install-'))
   t.after(() => rm(home, { recursive: true, force: true }))
-  const execute = t.mock.fn(async () => '')
-  const installer = new SshInstaller('https://example.com/mikka', async () => '', undefined, execute, home)
-  for (const bad of ['-oProxyCommand=bad', 'host;id', 'user@-host', 'host:0', 'host:65536', 'host:22 extra', 'x\ncommand']) {
-    const result = await installer.begin(bad)
-    assert.equal(result?.status, 'failed', bad)
-    assert.match(result?.reason ?? '', /Invalid SSH host/)
-  }
-  assert.equal(execute.mock.callCount(), 0)
-})
-
-test('first key requires explicit confirmation, then follows all steps without exposing the token', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'mikka-ssh-'))
-  const events: SshInstallState[] = []
-  const calls: { command: string; args: string[]; input?: string }[] = []
-  let minted = 0
-  let finish!: () => void
-  const done = new Promise<void>(resolve => { finish = resolve })
-  const installer = new SshInstaller('https://example.com/mikka', async () => { minted++; return 'private-token' }, state => {
-    events.push(state)
-    if (state.status === 'online' || state.status === 'failed') finish()
-  }, async (command, args, input) => {
-    calls.push({ command, args, input })
-    if (args.includes('-G')) return 'port 2222'
-    if (command === 'ssh-keygen') throw new Error('not found')
-    if (command === 'ssh-keyscan') return '[build-01]:2222 ssh-ed25519 YWJj'
-    if (args.at(-1) === 'mikka daemon status') return '{"server":"online","deviceId":"connected-device"}'
-    return ''
-  }, home)
-  try {
-    const first = await installer.begin('deploy@build-01:2222')
-    assert.deepEqual(calls[0].args, ['-G', '-p', '2222', 'deploy@build-01'])
-    assert.equal(calls.find(call => call.command === 'ssh-keyscan')?.args.at(-1), 'build-01')
-    assert.equal(first?.status, 'fingerprint')
-    assert.match(first!.fingerprint!, /^SHA256:/)
-    assert.equal(first!.keyType, 'ED25519')
-    assert.equal(minted, 0)
-    assert.equal(calls.some(call => call.args.at(-1)?.includes('npm install')), false)
-    await assert.rejects(installer.accept('wrong-id'))
-    await installer.accept(first!.id)
-    await done
-    assert.equal(installer.state()?.status, 'online')
-    assert.equal(installer.state()?.deviceId, 'connected-device')
-    assert.deepEqual([...new Set(events.map(state => state.step))], ['login', 'check', 'install', 'service', 'connect'])
-    assert.match(await readFile(join(home, '.ssh/known_hosts'), 'utf8'), /ssh-ed25519 YWJj/)
-    assert.equal(minted, 1)
-    assert.equal(calls.filter(call => call.input === 'private-token\n').length, 1)
-    assert.equal(JSON.stringify(events).includes('private-token'), false)
-    assert.equal(calls.some(call => call.args.join(' ').includes('private-token')), false)
-    assert.ok(calls.find(call => call.args.at(-1) === 'npm install --global @aspectlylabs/mikka'))
-  } finally { await rm(home, { recursive: true, force: true }) }
-})
-
-test('failures identify the exact installation step and never advance past it', async () => {
-  for (const failure of ['login', 'check', 'node_required', 'install', 'service', 'connect'] as const) {
-    const step = failure === 'node_required' ? 'check' : failure
-    let finish!: () => void
-    const done = new Promise<void>(resolve => { finish = resolve })
-    const events: SshInstallState[] = []
-    const installer = new SshInstaller('https://example.com/mikka', async () => { throw new Error('registration denied') }, state => {
-      events.push(state)
-      if (state.status === 'failed') finish()
-    }, async (command, args) => {
-      if (args.includes('-G')) return 'hostname example.com\nport 22'
-      if (command === 'ssh-keygen') return 'known key'
-      const remote = args.at(-1) ?? ''
-      if (step === 'check' && remote.includes('uname')) throw new Error(failure === 'node_required' ? 'Node.js >=22 required' : 'check rejected')
-      if ((step === 'login' && remote === 'true') || (step === 'install' && remote.startsWith('npm install')) || (step === 'service' && remote.includes('service install'))) throw new Error(`${step} rejected`)
+  const commandsByStep = { check: '/bin/sh -c', install: 'npm install', service: 'mikka daemon service install', connect: 'mikka daemon login' }
+  for (const [step, command] of Object.entries(commandsByStep)) {
+    const commands: string[] = []
+    const installer = new LocalInstaller('https://example.com/mikka', async () => 'synthetic-grant', async () => true, 'prod', async (_command, args) => {
+      commands.push(args[1])
+      if (args[1].startsWith(command)) throw new Error(`${step} rejected`)
       return ''
-    })
-    await installer.begin('example.com')
-    await done
+    }, home)
+    await installer.start('owner', 'install')
+    await t.waitFor(() => assert.equal(installer.state()?.status, 'failed'))
     assert.equal(installer.state()?.step, step)
-    assert.equal(installer.state()?.status, 'failed')
-    assert.equal(events.at(-1)?.retryable, true)
-    if (failure === 'node_required') assert.equal(installer.state()?.reason, 'Node.js >=22 required')
-    assert.equal(events.some(event => event.status === 'online'), false)
+    assert.equal(installer.state()?.retryable, true)
+    assert.ok(commands.at(-1)?.startsWith(command))
   }
 })
 
@@ -122,7 +59,7 @@ test('cancelled and timed out commands stop their own installer descendants', { 
       }
       assert.ok(heartbeat && Number.isSafeInteger(pid) && pid! > 1, 'The real descendant must be running before cancellation')
       if (mode === 'cancel') controller.abort()
-      await assert.rejects(running, { message: mode === 'cancel' ? 'cancelled' : 'SSH operation timed out' })
+      await assert.rejects(running, { message: mode === 'cancel' ? 'cancelled' : 'Installation timed out' })
       const stopped = await readFile(beatFile, 'utf8')
       await new Promise(done => setTimeout(done, 120))
       assert.equal(await readFile(beatFile, 'utf8'), stopped, 'A completed cancellation must leave no installer descendant writing')
@@ -140,53 +77,29 @@ test('cancelled and timed out commands stop their own installer descendants', { 
   }
 })
 
-test('host details use OpenSSH resolution, with explicit aliases only', async () => {
-  const home = await mkdtemp(join(tmpdir(), 'mikka-ssh-hosts-'))
-  try {
-    await mkdir(join(home, '.ssh'))
-    await writeFile(join(home, '.ssh/config'), '# Host fake\nHost build backup *.private !except\n  User alex\nHost build\nHost *\n')
-    const installer = new SshInstaller('https://example.com/mikka', async () => '', undefined, async (command, args) => {
-      assert.equal(command, 'ssh')
-      assert.equal(args[0], '-G')
-      return args.at(-1) === 'build'
-        ? 'user alex\nhostname 10.0.4.12\nport 2222\n'
-        : 'user alex\nhostname 10.0.4.13\nport 22'
-    }, home)
-    assert.deepEqual(await installer.hosts(), [
-      { alias: 'build', user: 'alex', hostName: '10.0.4.12', port: 2222 },
-      { alias: 'backup', user: 'alex', hostName: '10.0.4.13', port: 22 },
-    ])
-  } finally { await rm(home, { recursive: true, force: true }) }
-})
-
-test('cancel kills the in-flight process, preserves the step, and retry completes', async () => {
-  const events: SshInstallState[] = []
+test('cancel kills the in-flight process, preserves the step, and retry completes', async t => {
+  let serviceStarted = false
   let installStarted!: () => void
   const installing = new Promise<void>(resolve => { installStarted = resolve })
-  let online!: () => void
-  const done = new Promise<void>(resolve => { online = resolve })
   let mintCount = 0
   let block = true
   let killed = false
-  const installer = new SshInstaller('https://example.com/mikka', async () => { mintCount++; return 'synthetic-grant' }, state => {
-    events.push(state)
-    if (state.status === 'online') online()
-  }, async (command, args, input, timeout, signal) => {
-    if (args.includes('-G')) return 'hostname example.com\nport 22'
-    if (command === 'ssh-keygen') return 'known key'
+  const installer = new LocalInstaller('https://example.com/mikka', async () => { mintCount++; return 'synthetic-grant' }, async id => id === 'this-mac', 'prod', async (_command, args, input, timeout, signal) => {
+    if (args[1].startsWith('mikka daemon service install')) serviceStarted = true
     if (args.at(-1)?.startsWith('npm install') && block) {
       installStarted()
       try {
         await runProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], input, timeout, signal)
       } catch (error) { killed = signal?.aborted === true; throw error }
     }
-    if (args.at(-1) === 'mikka daemon status') return '{"server":"online"}'
+    if (args.at(-1) === 'mikka daemon status') return '{"server":"online","deviceId":"this-mac"}'
     return ''
   })
-  await installer.begin('example.com')
+  await installer.start('owner', 'install')
   await installing
   const id = installer.state()!.id
-  await assert.rejects(installer.cancel('foreign-id'))
+  await assert.rejects(installer.start('owner', 'repair'), /already active/)
+  await assert.rejects(installer.cancel('foreign-id'), /No active installation/)
   const cancelled = await installer.cancel(id)
   assert.equal(killed, true)
   assert.equal(cancelled?.reason, 'cancelled')
@@ -194,70 +107,35 @@ test('cancel kills the in-flight process, preserves the step, and retry complete
   assert.equal(cancelled?.status, 'failed')
   assert.equal(cancelled?.step, 'install')
   assert.equal(mintCount, 0)
-  assert.equal(events.some(event => event.step === 'service'), false)
+  assert.equal(serviceStarted, false)
   block = false
-  await installer.begin('example.com')
-  await done
+  await installer.start('owner', 'install')
+  await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
   assert.notEqual(installer.state()?.id, id)
-  assert.equal(installer.state()?.status, 'online')
   assert.equal(mintCount, 1)
-  assert.equal(events.filter(event => event.id === id).at(-1)?.reason, 'cancelled')
-})
-
-test('cancel during host discovery and fingerprint confirmation never installs', async () => {
-  for (const phase of ['discovery', 'fingerprint']) {
-    let discovered!: () => void
-    const discovery = new Promise<void>(resolve => { discovered = resolve })
-    let installed = false
-    const installer = new SshInstaller('https://example.com/mikka', async () => { throw new Error('must not mint') }, undefined, async (command, args, input, timeout, signal) => {
-      if (args.includes('-G')) {
-        discovered()
-        if (phase === 'discovery') await runProcess(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], input, timeout, signal)
-        return 'hostname example.com\nport 22'
-      }
-      if (command === 'ssh-keygen') throw new Error('unknown host')
-      if (command === 'ssh-keyscan') return 'example.com ssh-ed25519 YWJj'
-      installed = true
-      return ''
-    })
-    const starting = installer.begin('example.com')
-    await discovery
-    if (phase === 'fingerprint') await starting
-    await installer.cancel(installer.state()!.id)
-    await starting
-    assert.equal(installer.state()?.reason, 'cancelled')
-    assert.equal(installed, false)
-    await assert.rejects(installer.accept(installer.state()!.id))
-  }
+  assert.equal(serviceStarted, true)
 })
 
 function localInstaller(
   flavor: 'prod' | 'dev',
   execute?: (script: string) => string | void,
-  verify: (id: string, ownerId?: string) => Promise<boolean> = async () => true,
+  verify: (id: string, ownerId: string) => Promise<boolean> = async () => true,
 ) {
-  const events: SshInstallState[] = []
   const calls: { command: string; args: string[]; input?: string }[] = []
   let minted = 0
-  let finish!: () => void
-  const done = new Promise<void>(resolve => { finish = resolve })
-  const installer = new SshInstaller('https://example.com/mikka', async () => { minted++; return 'private-token' }, state => {
-    events.push(state)
-    if (state.status === 'online' || state.status === 'failed') finish()
-  }, async (command, args, input) => {
+  const installer = new LocalInstaller('https://example.com/mikka', async () => { minted++; return 'private-token' }, verify, flavor, async (command, args, input) => {
     calls.push({ command, args, input })
     const script = args[1]
     return execute?.(script) ?? (script.startsWith('mikka daemon status') ? '{"server":"online","deviceId":"this-mac"}' : '')
-  }, '/home/nobody', undefined, undefined, flavor, { command: '/bin/zsh', args: script => ['-lc', script] }, verify)
-  return { installer, events, calls, done, minted: () => minted }
+  }, '/home/nobody', { command: '/bin/zsh', args: script => ['-lc', script] })
+  return { installer, calls, minted: () => minted }
 }
 
-test('添加这台电脑 installs, starts and signs in the daemon here as a laptop, with no SSH', async () => {
+test('添加这台电脑 installs, starts and signs in the daemon here as a laptop, with no SSH', async context => {
   const t = localInstaller('prod')
-  const first = await t.installer.beginLocal()
+  const first = await t.installer.start('owner', 'install')
   assert.equal(first?.target, LOCAL_TARGET)
-  await t.done
-  assert.equal(t.installer.state()?.status, 'online')
+  await context.waitFor(() => assert.equal(t.installer.state()?.status, 'online'))
   assert.equal(t.installer.state()?.deviceId, 'this-mac')
   assert.ok(t.calls.every(call => call.command === '/bin/zsh' && call.args[0] === '-lc'), 'every step runs in the login shell')
   assert.equal(t.calls.some(call => ['ssh', 'ssh-keygen', 'ssh-keyscan'].includes(call.command)), false)
@@ -267,32 +145,28 @@ test('添加这台电脑 installs, starts and signs in the daemon here as a lapt
   assert.equal(t.minted(), 1)
   assert.equal(t.calls.filter(call => call.input === 'private-token\n').length, 1)
   assert.equal(JSON.stringify(t.calls.map(call => call.args)).includes('private-token'), false)
-  assert.deepEqual([...new Set(t.events.map(state => state.step))], ['check', 'install', 'service', 'connect'])
+  assert.equal(JSON.stringify(t.installer.state()).includes('private-token'), false)
 })
 
-test('a dev desktop adds its own dev daemon', async () => {
+test('a dev desktop adds its own dev daemon', async context => {
   const t = localInstaller('dev')
-  await t.installer.beginLocal()
-  await t.done
+  await t.installer.start('owner', 'install')
+  await context.waitFor(() => assert.equal(t.installer.state()?.status, 'online'))
   const scripts = t.calls.map(call => call.args[1])
   assert.ok(scripts.includes("mikka daemon service install --server 'https://example.com/mikka' --device-type laptop --dev"))
   assert.ok(scripts.includes("mikka daemon login --server 'https://example.com/mikka' --registration-token-stdin --dev"))
   assert.ok(scripts.includes('mikka daemon status --dev'))
 })
 
-for (const [action, target] of [['restartLocal', LOCAL_RECONNECT], ['repairLocal', LOCAL_TARGET]] as const) {
-  test(`${action} restarts a configured daemon without installing or signing in again`, async () => {
-    const t = localInstaller('prod')
-    const first = await t.installer[action]()
-    assert.equal(first?.target, target)
-    assert.equal(t.events[0]?.step, 'service')
-    await t.done
-    assert.equal(t.installer.state()?.status, 'online')
-    const scripts = t.calls.map(call => call.args[1])
-    assert.deepEqual(scripts.slice(1), ["mikka daemon service install --server 'https://example.com/mikka' --device-type laptop", 'mikka daemon status'])
-    assert.equal(t.minted(), 0)
-  })
-}
+test('repair restarts a configured daemon without installing or signing in again', async context => {
+  const t = localInstaller('prod')
+  const first = await t.installer.start('owner', 'repair')
+  assert.equal(first?.step, 'service')
+  await context.waitFor(() => assert.equal(t.installer.state()?.status, 'online'))
+  const scripts = t.calls.map(call => call.args[1])
+  assert.deepEqual(scripts.slice(1), ["mikka daemon service install --server 'https://example.com/mikka' --device-type laptop", 'mikka daemon status'])
+  assert.equal(t.minted(), 0)
+})
 
 test('the login shell is $SHELL when it is a plain path, else the platform default', () => {
   assert.equal(loginShell({ SHELL: '/opt/homebrew/bin/fish' }, 'darwin').command, '/opt/homebrew/bin/fish')
@@ -301,29 +175,27 @@ test('the login shell is $SHELL when it is a plain path, else the platform defau
   assert.deepEqual(loginShell({}, 'linux').args('mikka daemon status'), ['-lc', 'mikka daemon status'])
 })
 
-test('automatic repair never reports another account\'s recovered daemon as this person\'s device', async () => {
+test('automatic repair never reports another account\'s recovered daemon as this person\'s device', async context => {
   let deviceId = 'device-a'
   const t = localInstaller('prod', script => {
     if (script.startsWith('mikka daemon login')) deviceId = 'device-b'
     if (script.startsWith('mikka daemon status')) return JSON.stringify({ server: 'online', deviceId })
   }, async id => id === 'device-b')
-  await t.installer.repairLocal()
-  await t.done
+  await t.installer.start('owner', 'repair')
+  await context.waitFor(() => assert.equal(t.installer.state()?.status, 'online'))
   assert.equal(t.installer.state()?.deviceId, 'device-b')
   assert.equal(t.minted(), 1)
-  assert.ok(t.events.every(state => state.status !== 'online' || state.deviceId === 'device-b'))
 })
 
-test('an unconfirmed account fails repair without registering again or reporting online', async () => {
+test('an unconfirmed account fails repair without registering again or reporting online', async context => {
   const t = localInstaller('prod', undefined, async () => { throw new Error('session changed or unavailable') })
-  await t.installer.repairLocal('owner-a')
-  await t.done
-  assert.equal(t.installer.state()?.status, 'failed')
+  await t.installer.start('owner-a', 'repair')
+  await context.waitFor(() => assert.equal(t.installer.state()?.status, 'failed'))
   assert.equal(t.installer.state()?.error?.cause, 'connection_failed')
   assert.equal(t.minted(), 0)
 })
 
-test('automatic repair installs and signs in when the restart fails (first launch)', async () => {
+test('automatic repair installs and signs in when the restart fails (first launch)', async context => {
   let restartFailed = false
   const t = localInstaller('prod', script => {
     if (script.startsWith('mikka daemon service install') && !restartFailed) {
@@ -331,34 +203,24 @@ test('automatic repair installs and signs in when the restart fails (first launc
       throw new Error('zsh: command not found: mikka')
     }
   })
-  await t.installer.repairLocal()
-  await t.done
-  assert.equal(t.installer.state()?.status, 'online')
+  await t.installer.start('owner', 'repair')
+  await context.waitFor(() => assert.equal(t.installer.state()?.status, 'online'))
   const scripts = t.calls.map(call => call.args[1])
   assert.ok(scripts.some(script => script.startsWith('npm install --global --cache ') && script.includes('--prefix ')))
   assert.ok(scripts.some(script => script.startsWith('mikka daemon login')))
-  assert.equal(t.events.every(state => state.target === LOCAL_TARGET), true)
 })
 
-test('a failed automatic install keeps the reason and 重试 installs again', async () => {
+test('a failed automatic install keeps the reason and retry installs again', async t => {
   let attempt = 0
-  let settle!: (state: SshInstallState) => void
-  let settled = new Promise<SshInstallState>(resolve => { settle = resolve })
-  const installer = new SshInstaller('https://example.com/mikka', async () => 'private-token', state => {
-    if (state.status === 'online' || state.status === 'failed') settle(state)
-  }, async (_command, args) => {
-    if (args[1].startsWith('npm install --global --cache ') && attempt++ === 0) throw new Error('npm ERR! code EACCES')
-    if (args[1].startsWith('mikka daemon status')) return '{"server":"online","deviceId":"this-mac"}'
-    return ''
-  }, '/home/nobody', undefined, undefined, 'prod', { command: '/bin/zsh', args: script => ['-lc', script] }, async () => true)
-  await installer.beginLocal()
-  const failed = await settled
-  assert.equal(failed.status, 'failed')
+  const { installer } = localInstaller('prod', script => {
+    if (script.startsWith('npm install --global --cache ') && attempt++ === 0) throw new Error('npm ERR! code EACCES')
+  })
+  await installer.start('owner', 'install')
+  await t.waitFor(() => assert.equal(installer.state()?.status, 'failed'))
+  const failed = installer.state()!
   assert.equal(failed.step, 'install')
   assert.equal(failed.error?.cause, 'npm_permission')
   assert.match(failed.reason ?? '', /^Cannot write the Mikka install directory/)
-  settled = new Promise<SshInstallState>(resolve => { settle = resolve })
-  await installer.beginLocal()
-  assert.equal((await settled).status, 'online')
+  await installer.start('owner', 'install')
+  await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
 })
-

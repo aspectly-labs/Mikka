@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
 import { setImmediate } from 'node:timers/promises'
 import { test, type TestContext } from 'node:test'
-import { SshInstaller, type SshInstallState } from './ssh-install'
+import { LocalInstaller } from './ssh-install'
 
-async function settle(t: TestContext, installer: SshInstaller) {
+async function settle(t: TestContext, installer: LocalInstaller) {
   // Exercise the real async installer. Virtual time only avoids spending the
   // old thirty status sleeps before exposing its unnecessary second install.
   for (let attempt = 0; attempt < 40 && installer.state()?.status === 'running'; attempt++) {
@@ -16,16 +16,13 @@ async function settle(t: TestContext, installer: SshInstaller) {
 
 function recoveredUnregistered(options: { denied?: boolean; owned?: boolean } = {}) {
   const calls: { script: string; input?: string }[] = []
-  const events: SshInstallState[] = []
-  const verified: { deviceId: string; ownerId?: string }[] = []
+  const verified: { deviceId: string; ownerId: string }[] = []
   let serviceInstalls = 0, minted = 0, signedIn = false
-  let finish!: () => void
-  const done = new Promise<void>(resolve => { finish = resolve })
-  const installer = new SshInstaller('https://example.com/mikka', async () => {
+  const installer = new LocalInstaller('https://example.com/mikka', async () => {
     minted++
     if (options.denied) throw new Error('Sign in to register a device')
     return 'private-registration-token'
-  }, state => { events.push(state); if (state.status === 'online' || state.status === 'failed') finish() }, async (_command, args, input) => {
+  }, async (deviceId, ownerId) => { verified.push({ deviceId, ownerId }); return options.owned !== false }, 'dev', async (_command, args, input) => {
     const script = args[1]
     calls.push({ script, input })
     if (script.startsWith('mikka daemon service install')) {
@@ -36,17 +33,14 @@ function recoveredUnregistered(options: { denied?: boolean; owned?: boolean } = 
       ? { server: 'online', deviceId: 'current-device' }
       : { server: 'unregistered', deviceId: null, signedIn: false })
     return ''
-  }, '/home/nobody', undefined, undefined, 'dev',
-  { command: '/bin/zsh', args: script => ['-lc', script] },
-  async (deviceId, ownerId) => { verified.push({ deviceId, ownerId }); return options.owned !== false })
-  return { installer, calls, events, verified, done, serviceInstalls: () => serviceInstalls, minted: () => minted }
+  }, '/home/nobody')
+  return { installer, calls, verified, serviceInstalls: () => serviceInstalls, minted: () => minted }
 }
 
-test('repair registers an already running unregistered daemon without reinstalling it', { timeout: 5_000 }, async () => {
+test('repair registers an already running unregistered daemon without reinstalling it', { timeout: 5_000 }, async t => {
   const flow = recoveredUnregistered()
-  await flow.installer.repairLocal('current-owner')
-  await flow.done
-  assert.equal(flow.installer.state()?.status, 'online')
+  await flow.installer.start('current-owner', 'repair')
+  await t.waitFor(() => assert.equal(flow.installer.state()?.status, 'online'))
   assert.equal(flow.installer.state()?.deviceId, 'current-device')
   assert.equal(flow.serviceInstalls(), 1)
   assert.equal(flow.minted(), 1)
@@ -59,16 +53,15 @@ test('repair registers an already running unregistered daemon without reinstalli
     'mikka daemon status --dev',
   ])
   assert.deepEqual(flow.calls.filter(call => call.input).map(call => call.input), ['private-registration-token\n'])
-  assert.equal(JSON.stringify(flow.events).includes('private-registration-token'), false)
+  assert.equal(JSON.stringify(flow.installer.state()).includes('private-registration-token'), false)
   assert.equal(flow.calls.some(call => call.script.includes('private-registration-token')), false)
-  assert.deepEqual([...new Set(flow.events.map(state => state.step))], ['service', 'connect'])
+  assert.equal(flow.installer.state()?.step, 'connect')
 })
 
-test('recovered daemon registration denial fails without another install or credential attempt', { timeout: 5_000 }, async () => {
+test('recovered daemon registration denial fails without another install or credential attempt', { timeout: 5_000 }, async t => {
   const flow = recoveredUnregistered({ denied: true })
-  await flow.installer.repairLocal('current-owner')
-  await flow.done
-  assert.equal(flow.installer.state()?.status, 'failed')
+  await flow.installer.start('current-owner', 'repair')
+  await t.waitFor(() => assert.equal(flow.installer.state()?.status, 'failed'))
   assert.equal(flow.installer.state()?.step, 'connect')
   assert.equal(flow.installer.state()?.error?.cause, 'connection_failed')
   assert.match(flow.installer.state()?.reason ?? '', /Sign in to register a device/)
@@ -78,18 +71,17 @@ test('recovered daemon registration denial fails without another install or cred
   assert.deepEqual(flow.verified, [])
 })
 
-test('recovered daemon registration still rejects a device owned by another account', { timeout: 5_000 }, async () => {
+test('recovered daemon registration still rejects a device owned by another account', { timeout: 5_000 }, async t => {
   const flow = recoveredUnregistered({ owned: false })
-  await flow.installer.repairLocal('current-owner')
-  await flow.done
-  assert.equal(flow.installer.state()?.status, 'failed')
+  await flow.installer.start('current-owner', 'repair')
+  await t.waitFor(() => assert.equal(flow.installer.state()?.status, 'failed'))
   assert.equal(flow.installer.state()?.step, 'connect')
   assert.equal(flow.installer.state()?.error?.cause, 'connection_failed')
   assert.match(flow.installer.state()?.reason ?? '', /Device does not belong to the signed-in account/)
   assert.equal(flow.serviceInstalls(), 1)
   assert.equal(flow.minted(), 1)
   assert.deepEqual(flow.verified, [{ deviceId: 'current-device', ownerId: 'current-owner' }])
-  assert.equal(flow.events.some(state => state.status === 'online'), false)
+  assert.equal(flow.installer.state()?.deviceId, undefined)
 })
 
 test('repair does not replace a starting or unconfirmed credential based on the initial server state', async t => {
@@ -97,18 +89,16 @@ test('repair does not replace a starting or unconfirmed credential based on the 
   for (const signedIn of [true, undefined]) {
     const scripts: string[] = []
     let reads = 0, minted = 0
-    const installer = new SshInstaller('https://example.com/mikka', async () => {
+    const installer = new LocalInstaller('https://example.com/mikka', async () => {
       minted++; throw new Error('must not mint while a credential may exist')
-    }, undefined, async (_command, args) => {
+    }, async (deviceId, ownerId) => deviceId === 'current-device' && ownerId === 'current-owner', 'dev', async (_command, args) => {
       scripts.push(args[1])
       if (args[1].startsWith('mikka daemon status')) return JSON.stringify(++reads === 1
         ? { server: 'unregistered', signedIn, deviceId: 'current-device' }
         : { server: 'online', signedIn: true, deviceId: 'current-device' })
       return ''
-    }, '/home/nobody', undefined, undefined, 'dev',
-    { command: '/bin/zsh', args: script => ['-lc', script] },
-    async (deviceId, ownerId) => deviceId === 'current-device' && ownerId === 'current-owner')
-    await installer.repairLocal('current-owner')
+    }, '/home/nobody')
+    await installer.start('current-owner', 'repair')
     await settle(t, installer)
     assert.equal(installer.state()?.status, 'online')
     assert.equal(minted, 0)
