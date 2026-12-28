@@ -1,7 +1,7 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { restoreThread } from '@/lib/thread-lifecycle'
+import { restoreThread } from '@/lib/thread-lifecycle-owner'
 export const maxDuration = 60
 
 export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(

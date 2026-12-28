@@ -2967,7 +2967,7 @@
         "PATCH"
       ],
       "maxDuration": 60,
-      "sourceHash": "f0ef316e9e1a6e1525dde5adf79a97b450bd01ff030616effb43c60ae5a94ae3"
+      "sourceHash": "a0b19ef88bc0e1de98a9932019c9a4806b06454ff1e0c5956f8e19d53b9c49dd"
     },
     {
       "path": "/mikka/api/threads/[runId]/automation",
@@ -3066,7 +3066,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "7c076576c217dd9af1e23e6aa581a6c0c95246201a4b376842fd29bd72670f97"
+      "sourceHash": "4241a38f1243953758f830887856ed72b38b9994bdb0eace43f870900ea45fa6"
     },
     {
       "path": "/mikka/api/threads/[issueId]/panel",
@@ -3095,7 +3095,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "b73055c7ee930f8a1b2dcc8837f296e124d1ae6856241075cdf567b3914ba4e5"
+      "sourceHash": "4482e8f7a3e02f89cfa2e1d1ead6edd7747e45df7f7d76294818c904ffbcec84"
     },
     {
       "path": "/mikka/api/threads/[runId]/share",
@@ -3106,7 +3106,7 @@
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "9ca4ff385a930ac87b0755c39226e876d2c25ae4b3c887adde6ca43c52049af4"
+      "sourceHash": "c81d6e83b6292ebd9fafcc2e929899d8372fd11adc04ff82ca7548e7645e8141"
     },
     {
       "path": "/mikka/api/threads/[runId]/side-threads",

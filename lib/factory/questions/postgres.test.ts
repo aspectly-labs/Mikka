@@ -329,6 +329,86 @@ test(
           (SELECT count(*)::int FROM factory_events WHERE "taskId"=t.id) AS events,
           (SELECT to_jsonb(m) FROM thread_machines m WHERE "runId"=q."continuationRunId") AS machine
           FROM factory_questions q JOIN factory_tasks t ON t.id=q."taskId" WHERE q.id=$1`,[f.q.id])).rows[0];
+        await t.test('only explicit owner Retry recovers the original session and replays its receipt', async st => {
+          const { threadActionSession, inRequest } = await import('../../../tests/support/thread-action-request')
+          const { sendIssueThreadReply, getIssueThread } = await import('../../../app/actions/agents')
+          const { questionHost } = await import('../server')
+          const f = await failedContinuation()
+          const runId = f.first.continuationRunId
+          const owner = await threadActionSession(userId, f.workspaceId, 'questions@example.invalid')
+          const reply = (text: string, retryOriginalSession?: true, target = runId) =>
+            sendIssueThreadReply({ issueId: f.issueId, runId: target, text, retryOriginalSession })
+          const retry = () => reply('Translated button label', true)
+          let unavailable: Error | undefined
+          const prepare = st.mock.method(questionHost, 'beforeRecovery', async () => { if (unavailable) throw unavailable })
+          st.mock.method(questionHost, 'afterContinuation', async () => {})
+          const before = await recoverySnapshot(f)
+          const { seedUser } = await import('../../../tests/support/workspace-admin-db')
+          const member = await seedUser(pool, 'question-member')
+          await pool.query(`INSERT INTO mikka_workspace_members ("workspaceId","userId",name,email,role,status)
+            VALUES ($1,$2,$2,$3,'member','active')`, [f.workspaceId, member, member + '@example.invalid'])
+          const collaborator = await threadActionSession(member, f.workspaceId)
+          assert.equal((await collaborator.run(retry)).error, 'runNotFound')
+          const expired = await owner.signIn()
+          await pool.query('DELETE FROM "session" WHERE id=$1', [expired.sessionId])
+          assert.equal((await expired.run(retry)).error, 'authRequired')
+          const { auth } = await import('../../auth')
+          const stored = await (await auth.$context).internalAdapter.createSession(userId)
+          assert.ok(stored)
+          const api = new Request(owner.headers.origin, { headers: { ...owner.headers, authorization: 'Bearer ' + stored.token } })
+          assert.equal((await inRequest(api, retry)).error, 'authRequired')
+          for (const text of ['Retry', '重试', 'Continue the task.']) {
+            assert.equal((await owner.run(() => reply(text, undefined, f.runId))).error, 'threadCannotContinue')
+          }
+          await pool.query("UPDATE factory_attempts SET stage='review' WHERE \"runId\"=$1", [runId])
+          const detail = await owner.run(() => getIssueThread(f.issueId, f.runId))
+          assert.deepEqual([detail.thread.replyAvailable, detail.thread.retryAvailable], [false, false])
+          assert.equal((await owner.run(retry)).error, 'threadCannotContinue')
+          await pool.query("UPDATE factory_attempts SET stage='execute' WHERE \"runId\"=$1", [runId])
+          await pool.query("UPDATE factory_questions SET status='resuming' WHERE id=$1", [f.q.id])
+          assert.equal((await owner.run(retry)).error, 'threadCannotContinue')
+          await pool.query("UPDATE factory_questions SET status='blocked' WHERE id=$1", [f.q.id])
+          assert.equal(prepare.mock.callCount(), 0)
+          unavailable = new FactoryError('factoryQuestionContinuationUnavailable')
+          assert.deepEqual(await owner.run(retry), { error: 'threadRecoveryUnavailable', params: undefined })
+          unavailable = new FactoryError('factoryNotFound')
+          assert.equal((await owner.run(retry)).error, 'runNotFound')
+          unavailable = new Error('Unexpected provider failure')
+          await assert.rejects(owner.run(retry), error => error === unavailable)
+          assert.deepEqual(await recoverySnapshot(f), before)
+          unavailable = undefined
+          const result = await owner.run(retry)
+          assert.equal(result.error, undefined)
+          const after = await recoverySnapshot(f)
+          assert.deepEqual(prepare.mock.calls.at(-1)?.arguments, [userId, { runId, workspaceId: f.workspaceId }])
+          const preparationCount = prepare.mock.callCount()
+          assert.equal(after.machine.sandboxId, f.sandboxId)
+          assert.equal(after.runs, 3)
+          assert.deepEqual(result, { sent: true, continued: true, runId: after.question.continuationRunId })
+          assert.deepEqual(after.question.answer, before.question.answer)
+          assert.equal(after.task.sourceEventId, before.task.sourceEventId)
+          const requestId = factoryEventId('question-owner-retry', runId)
+          const eventId = factoryEventId('question-recover', requestId)
+          const { rows: [receipt] } = await pool.query('SELECT request,result FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, eventId])
+          assert.deepEqual(receipt.request, { kind: 'question_recover', userId, input: { ...f.recovery, requestId } })
+          assert.equal(receipt.result.continuationRunId, after.question.continuationRunId)
+          assert.deepEqual(await owner.run(() => reply('Another label', true)), result)
+          const { request } = receipt
+          for (const stale of [
+            { ...request, userId: member },
+            { ...request, input: { ...request.input, expectedFailedRunId: f.runId } },
+            { ...request, input: { ...request.input, reference: { ...request.input.reference, questionId: randomUUID() } } },
+          ]) {
+            await pool.query('UPDATE factory_events SET request=$3 WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, eventId, stale])
+            assert.equal((await owner.run(retry)).error, 'threadCannotContinue', 'a stale receipt must never steer the new continuation')
+          }
+          await pool.query('UPDATE factory_events SET request=$3 WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, eventId, request])
+          assert.equal(prepare.mock.callCount(), preparationCount, 'replay never prepares the VM again')
+          assert.deepEqual(await recoverySnapshot(f), after)
+          assert.equal((await f.service.answer(human, f.answer)).continuationRunId, runId)
+          assert.deepEqual((await pool.query(`SELECT m.id FROM run_messages m JOIN agent_runs r ON r.id=m."runId"
+            WHERE r."issueId"=$1`, [f.issueId])).rows, [{ id: f.answer.answerId }])
+        })
         const resourceState = async (f: Awaited<ReturnType<typeof cloudFixture>>) => (await pool.query(`SELECT
           (SELECT to_jsonb(q) FROM factory_questions q WHERE id=$1) AS question,
           (SELECT to_jsonb(t) FROM factory_tasks t WHERE id=$2) AS task,
