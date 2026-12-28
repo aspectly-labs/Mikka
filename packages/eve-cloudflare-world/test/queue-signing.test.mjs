@@ -47,14 +47,27 @@ test('the private preview marker joins an acknowledged first native Business Wor
   const api=createNodeQueue({deploymentId:revision,verificationKey:verify,workload:'business',fetchBound(){throw Error('Unexpected fetch')}})
   const body=JSON.stringify({messageId:'msg_dedicated',queueName:'__wkf_workflow_session',message:{runId:'fixture-owned'}})
   try {
-    await consumeWorldQueue({messages:[{body:{revision,dueAt:Date.now()-1,body},attempts:1,ack(){acks++},retry(){retries++}}]},{
+    const exercise=()=>consumeWorldQueue({messages:[{body:{revision,dueAt:Date.now()-1,body},attempts:1,ack(){acks++},retry(){retries++}}]},{
       WORLD_WORKLOAD:'business',EVE_WORLD_NAMESPACE:'mikka-eve-schedule-fixture',MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT:'fixture',
       WORLD_QUEUE_ED25519_PRIVATE_KEY:key,EVE_RELEASES:{[revision]:'TARGET'},TARGET:{async fetch(request){
         expected=await bodyDigest(request.headers.get('x-mikka-queue-signature'))
         return api.createQueueHandler('__wkf_workflow_',async()=>{seen=currentNativeDeliveryReceipt()})(request)
       }}
     })
+    await exercise()
     expect({acks,retries}).toEqual({acks:1,retries:0});expect(seen).toEqual({deliverySha256:expected,retries:0})
     expect(log).toHaveBeenCalledWith({msg:'scheduled_native_queue_ack',deliverySha256:expected,revision,attempts:1});expect(currentNativeDeliveryReceipt()).toBeUndefined()
+    log.mockImplementation(()=>{throw Error('sink unavailable')});await exercise();expect({acks,retries}).toEqual({acks:2,retries:0})
   } finally {log.mockRestore();vi.unstubAllEnvs()}
+})
+
+test('a failed diagnostic neither duplicates a successful SDK invocation nor swallows the original SDK error',async()=>{
+  const {withNativeDeliveryReceipt}=await import('@mikka/protocol/node-native-delivery-receipt')
+  let calls=0
+  const broken=()=>{throw Error('diagnostic missing')}
+  expect(await withNativeDeliveryReceipt(broken,()=>{calls++;return 202})).toBe(202)
+  for(const observe of [broken,()=>({retries:0})]){
+    await expect(withNativeDeliveryReceipt(observe,()=>{calls++;throw Error('actual business failure')})).rejects.toThrow('actual business failure')
+  }
+  expect(calls).toBe(3)
 })

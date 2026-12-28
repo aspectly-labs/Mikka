@@ -16,3 +16,13 @@ test('an unrelated request ahead of the signed clock is attributable even on the
   observeColdDemand({...stage,MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT:undefined},ctx)
   observeColdDemand(stage,{...ctx,container:{running:true}});assert.equal(records.length,2)
 })
+
+test('bad context and unavailable log sink never suppress or duplicate an SDK fetch or start',async t=>{
+  const env={EVE_ENV_MIKKA_DEPLOYMENT_STAGE:'preview',MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT:'synthetic'}
+  t.mock.method(console,'info',()=>{throw Error('sink failure')})
+  const ctx={container:{running:false},id:'f'.repeat(64)}, malformed={method:'POST',get url(){throw Error('diagnostic failure')}}
+  let calls=0
+  await assert.doesNotReject(withColdDemand(env,malformed,async()=>{calls++;observeColdDemand(env,ctx)}))
+  await assert.rejects(withColdDemand(env,new Request('https://eve.internal/x'),async()=>{calls++;throw Error('SDK failure')}),/SDK failure/)
+  assert.equal(calls,2)
+})

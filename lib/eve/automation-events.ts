@@ -34,8 +34,12 @@ export async function forwardAutomationDelivery<T>(input: AutomationDelivery): P
   const timestamp = String(Date.now())
   const proof = `${timestamp}.${signature(secret, timestamp, body).toString('hex')}`
   if (input.source === 'clock' && readEnv('MIKKA_DEPLOYMENT_STAGE') === 'preview' && readEnv('MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT')) {
-    const { observeScheduledDelivery } = await import('./scheduled-delivery-evidence')
-    await observeScheduledDelivery(input.occurrence.id, proof)
+    try {
+      const { observeScheduledDelivery } = await import('./scheduled-delivery-evidence')
+      await observeScheduledDelivery(input.occurrence.id, proof)
+    } catch {
+      // error-cause: missing observation must fail the private verifier, never the real clock dispatch.
+    }
   }
   const { proxyEveRequest } = await import('../eve-service-proxy')
   const response = await proxyEveRequest(new Request(new URL(AUTOMATION_DELIVERY_PATH, INTERNAL_PRODUCT_ORIGIN), {

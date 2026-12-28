@@ -1,4 +1,4 @@
-import { matchesEvePreviewStore } from '@mikka/protocol/eve-preview-store'
+import { probeEvePreviewStore } from '@mikka/protocol/eve-preview-store'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { Container } from '@cloudflare/containers'
 import { internalOnlyPath } from '@mikka/protocol/internal-api-routes'
@@ -103,10 +103,10 @@ BusinessApi.outboundHandlers = { taskMachine }
 export default class ApiIngress extends WorkerEntrypoint {
   // Service binding RPC only (not an HTTP method). Check the two immutable
   // Workers' effective databases without asking either Linux container to run.
-  async scheduledProofStore() {
+  async scheduledProofStore(challenge) {
     const runtime = applicationEnvironment(this.env)
-    if (!matchesEvePreviewStore(runtime, this.env.MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT, ['MIKKA_DATABASE_URL','DATABASE_URL'])) return false
-    return (await this.env.EVE_SERVICE?.scheduledProofStore()) === true
+    if (!await probeEvePreviewStore(runtime, this.env.MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT, ['MIKKA_DATABASE_URL','DATABASE_URL'], challenge)) return false
+    return (await this.env.EVE_SERVICE?.scheduledProofStore(challenge)) === true
   }
 
   fetch(request) {

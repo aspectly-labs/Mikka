@@ -107,7 +107,8 @@ async function deliver(message, env, ctx) {
   if (!response.ok || response.headers.get('x-mikka-eve-release') !== entry.revision) {
     throw new Error('Pinned Eve deployment did not acknowledge delivery')
   }
-  if (business && env.MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT && env.EVE_WORLD_NAMESPACE?.startsWith('mikka-eve-schedule-')) {
+  if (business) return async () => {
+    if (!env.MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT || !env.EVE_WORLD_NAMESPACE?.startsWith('mikka-eve-schedule-')) return
     console.info({ msg: 'scheduled_native_queue_ack', deliverySha256: await bodyDigest(headers['x-mikka-queue-signature']),
       attempts: message.attempts, revision: entry.revision })
   }
@@ -117,11 +118,15 @@ async function deliver(message, env, ctx) {
  * retry and configured DLQ. No request URL or current deployment is a fallback. */
 export async function consumeWorldQueue(batch, env, ctx) {
   await Promise.all(batch.messages.map(async message => {
+    let observe
     try {
-      await deliver(message, env, ctx)
+      observe=await deliver(message, env, ctx)
       message.ack()
     } catch {
       message.retry({ delaySeconds: Math.min(60, 2 ** Math.min(6, message.attempts - 1)) })
+      return
     }
+    // Diagnostics run only AFTER the original decision. A broken sink can never retry an accepted job.
+    if (observe) await observe().catch(() => undefined)
   }))
 }

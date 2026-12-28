@@ -175,7 +175,7 @@ occurrence resumes on A, writes once to the original chat, and reaches idle. A n
 SDK's root-turn observation ID is not a replacement for an operation ID, lease, or
 the visible result. Do not replace the selected production World to claim a staging pass.
 
-For isolated staging only, the existing API and Eve service bindings expose a no-argument database equality check. It returns only a boolean, before any Linux container wake, when the release explicitly supplies the non-secret qualification endpoint. No public URL is added. Unset the endpoint to disable the checks; removing the two binding methods and their shared parser does not affect serving or scheduling.
+For isolated staging only, both deployed service bindings verify their effective database destination before any Linux container wakes. A private operator holds two random integer advisory keys in an authenticated, read-only PostgreSQL transaction. Each Worker uses its own configured Neon credentials and the provider’s SQL endpoint to look up that exact backend PID, database OID and lock keys. Both return only a boolean; the transaction rolls back before any fixture is written. There is no public route, caller-supplied SQL, persistent proof row or saved secret. Unset the endpoint to disable this check; removing the two private binding methods and their shared probe does not change serving or scheduling.
 
 
 The cold-start qualification is a removable observer, not an execution mechanism.
@@ -185,6 +185,6 @@ the same authenticated Node delivery carries a digest through the public Workflo
 run/step context to the existing signed clock request. The Cloudflare SDK's actual cold
 start and native Eve callback report bounded digests. No observer signs, claims, resumes
 or saves a task. An ordinary reconciliation, a concurrently prewarmed host, or a missing
-observation cannot qualify. Unset the marker to exercise the unchanged runtime without
+observation cannot qualify. Logging or diagnostic metadata failures must not change a native acknowledgment, retry, exception, or business result. Unset the marker to exercise the unchanged runtime without
 these diagnostics; no shim, fork or upstream-private API to upgrade. Treat this as a
 bounded staging experiment, not a replacement for the production Postgres World.

@@ -134,17 +134,19 @@ test('the existing API Container installs private redelivery interception withou
   assert.equal(unbound.envVars.NODE_EXTRA_CA_CERTS, undefined)
 })
 
-test('private staging equality check cannot wake containers, expose DSNs, or inspect public traffic', async () => {
+test('private staging equality check cannot wake containers, expose DSNs, or inspect public traffic', async t => {
   const { default: Ingress } = await ingressModule()
   const host='ep-isolated-qa.foo.neon.tech',dsn='postgresql://fixture:private@'+host+'/mikka_staging?sslmode=require'
+  const challenge=[901,456,78],f=t.mock.method(globalThis,'fetch',async (url,init)=>{assert.equal(url,'https://'+host+'/sql');assert.deepEqual(JSON.parse(init.body).params,challenge);return Response.json({rows:[['verified']]})})
   let checked=0
   const env={MIKKA_DEPLOYMENT_STAGE:'preview',MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT:host,DATABASE_URL:dsn,MIKKA_DATABASE_URL:dsn,
-    EVE_SERVICE:{ scheduledProofStore:async()=>{checked++;return true}},BUSINESS_API:{getByName(){throw Error('must not wake')}}}
-  const run=changes=>new Ingress({}, {...env,...changes}).scheduledProofStore()
+    EVE_SERVICE:{ scheduledProofStore:async c=>{assert.deepEqual(c,challenge);checked++;return true}},BUSINESS_API:{getByName(){throw Error('must not wake')}}}
+  const run=changes=>new Ingress({}, {...env,...changes}).scheduledProofStore(challenge)
   assert.equal(await run({}),true)
   for(const delta of [{MIKKA_DEPLOYMENT_STAGE:'production'},{MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT:undefined},{DATABASE_URL:dsn+'&host=shared'},
     {MIKKA_DATABASE_URL:dsn.replace(host,'ep-shared.foo.neon.tech')},{DATABASE_URL:dsn.replace('mikka_staging','live')}])
     assert.equal(await run(delta),false)
-  assert.equal(checked,1)
+  assert.equal(checked,1);assert.equal(f.mock.callCount(),1)
   assert.equal(await run({EVE_SERVICE:{scheduledProofStore:async()=>false}}),false)
+  f.mock.mockImplementation(async()=>Response.json({rows:[['different']]}));assert.equal(await run({}),false);assert.equal(checked,1)
 })

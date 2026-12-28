@@ -80,10 +80,10 @@ export function createNodeQueue({ deploymentId, fetchBound, signingKey, verifica
         const execute = () => handle(new Request(url, { method: 'POST', headers: request.headers, body }))
         // Only after the signed Business World delivery verifies. The SDK still solely owns execution.
         const observe = workload === 'business' && process.env.MIKKA_DEPLOYMENT_STAGE === 'preview' && process.env.MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT
-        const response = observe ? await withNativeDeliveryReceipt({
+        const response = observe ? await withNativeDeliveryReceipt(async () => ({
           deliverySha256: await bodyDigest(request.headers.get('x-mikka-queue-signature')),
           retries: Number(request.headers.get('cf-queue-retry-count')),
-        }, execute) : await execute()
+        }), execute) : await execute()
         const receipt = new Response(response.body, response)
         receipt.headers.set('x-mikka-eve-release', deploymentId)
         return receipt
