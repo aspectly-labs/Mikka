@@ -210,7 +210,6 @@
     "export::lib/composio-config.ts::composioCallbackVerifierURL",
     "export::lib/composio-connect.ts::reconnectHandover",
     "export::lib/composio.ts::resolveActionAccount",
-    "export::lib/computer/auto-runtime.ts::botRuntimeProvisioner",
     "export::lib/computer/bootstrap-broker.ts::WORKER_BROKER_SHA256",
     "export::lib/computer/bootstrap-broker.ts::workerBrokerCommand",
     "export::lib/computer/desktop-github.ts::DESKTOP_GITHUB_HELPER_SOURCE",

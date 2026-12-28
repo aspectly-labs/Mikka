@@ -351,10 +351,7 @@ test('run machine fallback: 本地 a computer that takes part, 云端 own E2B, e
     await runAt(c, 'cloud')
     // With no named selection, route to this same authorized Bot. A refused
     // start has a failed infrastructure receipt, never an active worker.
-    const { botRuntimeProvisioner } = await import('../lib/computer/auto-runtime')
-    const provision = botRuntimeProvisioner.provision
-    botRuntimeProvisioner.provision = async () => { throw new Error('E2B refused') }
-    const unnamed = await dispatch(c.id, c.issueId).finally(() => { botRuntimeProvisioner.provision = provision }) as unknown as NoMachine
+    const unnamed = await dispatch(c.id, c.issueId) as unknown as NoMachine
     assert.equal(unnamed.error, 'machineUnavailable')
     const ended = async () => (await pool.query(`SELECT r."botId",r.status,r."stopReason",r."stopRequestedAt",m.state FROM agent_runs r JOIN thread_machines m ON m."runId"=r.id WHERE r."userId"=$1`, [c.id])).rows
     const failure = { botId, status: 'failed', stopReason: 'device_lost', stopRequestedAt: null, state: 'ended' }
