@@ -5,6 +5,10 @@ import { runCaptureEvidence } from './evidence'
 import { factoryEventId } from './event-id'
 import type { createFactoryStore, FactoryTask } from './store'
 
+export function executionEvidenceEnvironment(deviceId: string | null, isAnswer: boolean) {
+  return deviceId ? `device:${deviceId}` : isAnswer ? 'answer' : null
+}
+
 /** Consume the persisted successful execution through the canonical candidate and evidence gates. */
 export async function completeFactoryExecution(tx: PoolClient, store: Pick<ReturnType<typeof createFactoryStore>, 'apply'>, task: FactoryTask, run: Record<string, any>): Promise<FactoryTask> {
   const userId = task.userId
@@ -13,7 +17,7 @@ export async function completeFactoryExecution(tx: PoolClient, store: Pick<Retur
   const sha = run.report?.publish?.commit ?? ((run.agentDefinition?.readOnly || !run.remoteUrl) ? run.report?.sourceCommit : undefined);
   const repository = run.remoteUrl ?? run.repoPath;
   const deliverable = !run.remoteUrl && typeof run.repoPath === 'string' && run.repoPath.startsWith('/home/user/.mikka/bot-workspaces/');
-  const environment = run.deviceId ? `device:${run.deviceId}` : isAnswer ? 'answer' : null;
+  const environment = executionEvidenceEnvironment(run.deviceId, isAnswer);
   if (
     !run.sessionId ||
     !run.report ||
