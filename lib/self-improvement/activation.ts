@@ -9,89 +9,17 @@ import {
 } from "../factory/publication-operation";
 import type { PublicationAdapterReceipt } from "../factory/publication-receipt";
 import { digest } from "./contract";
-import { isModelEvaluationResult } from "./evaluation-comparison";
-import { lockSkillScope, resolveSkillVersion } from "./registry";
+import type { createSkillEvaluations } from "./evaluations";
+import { type createSkillRegistry, resolveSkillVersion } from "./registry";
 
 const SKILL_ACTIVATION_TARGET = "mikka-builtin:run-report";
-type Registered = Awaited<ReturnType<typeof resolveSkillVersion>>;
+type Registered = Awaited<ReturnType<SkillActivationDependencies["readRegisteredCandidate"]>>;
 export type SkillActivationDependencies = {
-  readRegisteredCandidate(
-    tx: PoolClient,
-    userId: string,
-    taskId: string,
-    candidateId: string,
-  ): Promise<Registered>;
-  passingEvaluation(
-    tx: PoolClient,
-    userId: string,
-    proposalId: string,
-    versionId: string,
-    evaluationId: string,
-  ): Promise<{ evaluationId: string; digest: string; result: unknown }>;
+  readRegisteredCandidate: ReturnType<typeof createSkillRegistry>["readRegisteredCandidate"];
+  passingEvaluation: ReturnType<typeof createSkillEvaluations>["passingEvaluation"];
 };
 function fail(): never {
   throw new FactoryError("factorySkillActivationEvidenceRequired");
-}
-
-/** Bind the exact immutable bytes/result into the existing authenticated evidence read. */
-export async function readSkillApprovalEvidence(
-  tx: PoolClient,
-  task: Pick<FactoryTask, "id" | "userId" | "issueId" | "candidateId">,
-) {
-  const {
-    rows: [metadata],
-  } = await tx.query(
-    'SELECT * FROM improvement_skill_candidates WHERE "factoryTaskId"=$1 AND "candidateId"=$2 AND "userId"=$3',
-    [task.id, task.candidateId, task.userId],
-  );
-  if (!metadata) return undefined;
-  if (metadata.issueId !== task.issueId) fail();
-  await tx.query("SELECT id FROM issues WHERE id=$1 FOR SHARE", [task.issueId]);
-  await lockSkillScope(tx, task.userId, task.issueId, metadata.repoId);
-  const version = await resolveSkillVersion(
-    tx,
-    task.userId,
-    {
-      issueId: task.issueId,
-      agentId: metadata.agentId,
-      deviceRepoId: metadata.repoId,
-    },
-    metadata.versionId,
-  );
-  const {
-    rows: [evaluation],
-  } = await tx.query(
-    `SELECT e.id,e.scope,r.result,r.digest FROM improvement_skill_evaluations e
-    JOIN improvement_evaluation_results r ON r."evaluationId"=e.id
-    WHERE e."userId"=$1 AND e."proposalId"=$2 AND e."candidateVersionId"=$3 ORDER BY e."createdAt" DESC,e.id DESC LIMIT 1`,
-    [task.userId, metadata.proposalId, metadata.versionId],
-  );
-  if (
-    !evaluation ||
-    !isModelEvaluationResult(evaluation.result) ||
-    evaluation.result.passed !== true ||
-    evaluation.digest !== digest(evaluation.result) ||
-    evaluation.result.evaluationId !== evaluation.id ||
-    evaluation.result.proposalId !== metadata.proposalId ||
-    evaluation.result.candidateVersionId !== metadata.versionId ||
-    evaluation.scope?.factoryTaskId !== task.id ||
-    evaluation.scope?.candidateId !== task.candidateId ||
-    evaluation.scope?.issueId !== task.issueId ||
-    evaluation.scope?.agentId !== metadata.agentId ||
-    evaluation.scope?.repoId !== metadata.repoId ||
-    digest(evaluation.scope) !== digest(evaluation.result.scope)
-  )
-    fail();
-  return {
-    artifact: version.artifact,
-    markdown: version.markdown,
-    metadata: version.metadata!,
-    evaluation: {
-      evaluationId: evaluation.id as string,
-      digest: evaluation.digest as string,
-      result: evaluation.result as unknown,
-    },
-  };
 }
 
 type ActivationEnvironment = "preview" | "production";
@@ -121,20 +49,24 @@ async function verifyActivationEvidence(
   auth: ActivationAuth,
   task: FactoryTask,
 ) {
-  const evidence = await readSkillApprovalEvidence(tx, task);
-  if (!evidence) fail();
   const registered = await dependencies.readRegisteredCandidate(tx, auth.ownerId, task.id, task.candidateId!);
-  const metadata = registered.metadata;
-  if (!metadata || metadata.commitSha !== input.candidate.sha || metadata.repository !== input.candidate.repository
-    || metadata.candidateId !== task.candidateId || digest(registered.artifact) !== digest(evidence.artifact)
-    || registered.markdown !== evidence.markdown) fail();
-  const evaluation = await dependencies.passingEvaluation(tx, auth.ownerId, metadata.proposalId, metadata.versionId, evidence.evaluation.evaluationId);
-  if (digest(evaluation) !== digest(evidence.evaluation)) fail();
-  const { rows: [withdrawn] } = await tx.query(
-    `SELECT id FROM improvement_skill_lifecycle WHERE "versionId"=$1 AND operation='withdraw'`,
-    [metadata.versionId],
+  const { metadata, artifact } = registered;
+  if (metadata.commitSha !== input.candidate.sha || metadata.repository !== input.candidate.repository ||
+    metadata.factoryTaskId !== task.id || metadata.candidateId !== task.candidateId ||
+    metadata.userId !== auth.ownerId || metadata.issueId !== task.issueId || metadata.versionId !== artifact.versionId) fail();
+
+  // Select the latest assessed evaluation, including failures. Never fall back to an older pass.
+  const { rows: [latest] } = await tx.query<{ id: string }>(
+    `SELECT e.id FROM improvement_skill_evaluations e JOIN improvement_evaluation_results r ON r."evaluationId"=e.id
+    WHERE e."userId"=$1 AND e."proposalId"=$2 AND e."candidateVersionId"=$3
+    ORDER BY e."createdAt" DESC,e.id DESC LIMIT 1`,
+    [auth.ownerId, metadata.proposalId, metadata.versionId],
   );
-  if (withdrawn) fail();
+  if (!latest) fail();
+  const evaluation = await dependencies.passingEvaluation(tx, auth.ownerId, metadata.proposalId, metadata.versionId, latest.id);
+  const { scope, semantic } = evaluation.result;
+  if (scope.factoryTaskId !== task.id || scope.candidateId !== task.candidateId || scope.issueId !== task.issueId ||
+    scope.agentId !== metadata.agentId || scope.repoId !== metadata.repoId || semantic.artifactCandidateSha256 !== artifact.sha256) fail();
   return { registered, metadata, evaluation };
 }
 
@@ -143,7 +75,7 @@ async function recordAndVerifyActivation(
   input: PublicationInput,
   auth: ActivationAuth,
   registered: Registered,
-  metadata: NonNullable<Registered["metadata"]>,
+  metadata: Registered["metadata"],
   readOnly: boolean,
 ) {
   if (!readOnly) {

@@ -10,22 +10,22 @@ read in `lib/self-improvement/registered-evaluation.ts`; default off).
 
 The files below are in `lib/self-improvement/`.
 
-- `comparison-collector.ts`: read-only `loadComparison({userId, issueId,
-  proposalId, evaluationId})` reads existing Skill case/arm/run/session/mount/
-  version/settings rows and actual artifact_versions/storage. Missing, stale or
-  ambiguous provenance returns null. Raw mounted SHA256, source commit, candidate
-  commit and proposal document digests are distinct values. Markdown/HTML is
-  text evidence; linked images are not fetched or claimed as visual acceptance.
+- `evaluations.ts` reads the authorized evaluation, frozen slots, execution
+  receipts, mounts, settings and document versions together. It rejects stale
+  or ambiguous evidence before requesting a judgment. `comparison-collector.ts`
+  checks the observations and reads referenced objects outside the transaction.
+  Raw mounted SHA256, source commit, candidate commit and proposal document
+  digests remain distinct. Linked images are never fetched or assessed.
 - `registered-evaluation.ts` and `semantic-assessment.ts`: dependency-injected
   existing #331 invokeDecision transport returns structured improved /
   not_improved / regressed / unknown plus a host request/response receipt. The
   scorer definition/version is fixed by code, outside candidate Skill content.
   Provider receipts and pixels do not prove semantic understanding or permission.
-- `evaluation-comparison.ts` and `evaluations.ts`: short mechanical snapshot
-  transaction, release, collector/model await, then short revalidation/commit
-  transaction. Pending/unknown does not consume the immutable final-result slot.
-  First assessed result is immutable and replayed. SQL mechanical-snapshot and
-  collector full-snapshot evidence digests are stored separately.
+- `evaluation-comparison.ts` checks the stored result against the frozen
+  snapshot. The evaluation owner rechecks the binding after external storage
+  reads and again after assessment. Pending results leave the final slot free.
+  Replay returns the first immutable result without storage or model calls.
+  The SQL snapshot and full assessment keep separate evidence digests.
 - `activation.ts`: existing #193/#194 evidence/approval/activation route consumes
   a prior model-assessed result and rechecks current lineage without initiating
   provider or storage work while holding publication locks. Existing human
