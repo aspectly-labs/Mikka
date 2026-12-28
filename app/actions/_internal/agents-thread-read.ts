@@ -253,10 +253,7 @@ async function loadThreadAuxiliaries(args: {
 }
 
 export async function readIssueThreadImpl(
-  deps: {
-    readHistory: ReadHistory
-    readRootOrg: (rootRunId: string, userId: string) => Promise<{ tags: string[] | null; folder: string | null } | undefined>
-  },
+  readHistory: ReadHistory,
   issueId: string | null,
   runId: string,
   after?: ThreadChunkCursor | ThreadHistoryInput | null,
@@ -269,12 +266,13 @@ export async function readIssueThreadImpl(
   const revisions = await readRevisions([{ kind: 'thread', id: runId }, { kind: 'run', id: runId },
     ...(threadId ? [{ kind: 'thread' as const, id: threadId }] : [])])
   const { row, user, issue } = resuming ? await readableThread(issueId, runId, threadCursorColumns) : await readableThread(issueId, runId, threadColumns)
-  if (row.id !== runId.toLowerCase()) return readIssueThreadImpl(deps, issueId, row.id, after, runId)
+  if (row.id !== runId.toLowerCase()) return readIssueThreadImpl(readHistory, issueId, row.id, after, runId)
   const named = resuming ? row : { ...row, prompt: threadPromptView(row.prompt, row.promptTaskStart, row.promptTaskLength).task }
-  const chain = await deps.readHistory(row.userId, row.id)
+  const chain = await readHistory(row.userId, row.id)
   let namedWithRootOrg = named
   if (chain.rootRunId !== row.id) {
-    const rootOrg = await deps.readRootOrg(chain.rootRunId, row.userId)
+    const [rootOrg] = await db.select({ tags: agentRuns.tags, folder: agentRuns.folder })
+      .from(agentRuns).where(and(eq(agentRuns.id, chain.rootRunId), eq(agentRuns.userId, row.userId))).limit(1)
     if (rootOrg) namedWithRootOrg = { ...named, tags: rootOrg.tags ?? named.tags, folder: rootOrg.folder }
   }
   const [projected] = projectIssueThreads([namedWithRootOrg], row.issueId, user.id, new Set([user.id]))

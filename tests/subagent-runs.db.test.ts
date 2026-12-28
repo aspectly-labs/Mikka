@@ -1,52 +1,36 @@
+import { withActivitySession } from './fixtures/activity-runtime.mjs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { pool } from '../lib/db'
-import { listSubagentRuns } from '../lib/subagent-runs'
-import { seedAgent, seedRun, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { tokenWorkspace } from '../lib/tokens/principal'
+import { createRequestScope, runRequestScope } from '../apps/api/src/context'
+import { dbUrl, seedAgent, seedUser, seedWorkspace, seedWorkRun } from './support/workspace-admin-db'
 
-// #2939 (F): the parent's sub-agent cards — every stored field plus the shared ProfileMark state.
-
-async function parentWithChildren() {
-  const user = { id: await seedUser(pool, 'subagent'), [tokenWorkspace]: '' }
-  const workspace = await seedWorkspace(pool, user.id, [{ userId: user.id, role: 'admin' }])
-  user[tokenWorkspace] = workspace.id
-  const agentId = await seedAgent(pool, user.id)
-  const parent = await seedRun(pool, { userId: user.id, agentId, workspaceId: workspace.id, status: 'running' })
-  const mkChild = async (name: string, brief: string, status: string, finishedAt: Date | null = null) => {
-    const id = await seedRun(pool, { userId: user.id, agentId, workspaceId: workspace.id, status, finishedAt })
-    await pool.query(
-      `UPDATE agent_runs SET "parentRunId"=$1,"threadRelation"='subagent',name=$2,profile=$3::jsonb,brief=$4 WHERE id=$5`,
-      [parent, name, JSON.stringify({ icon: 'lens', color: 'teal' }), brief, id])
-    return id
-  }
-  const finishedAt = new Date('2026-11-24T10:05:00.000Z')
-  const running = await mkChild('检索子代理', '把线索找出来', 'running')
-  const paused = await mkChild('修复子代理', '按结论改代码', 'paused')
-  const finished = await mkChild('复核子代理', '读 diff 给结论', 'completed', finishedAt)
-  // A sibling thread (no parent link) and another owner's child stay invisible.
-  await seedRun(pool, { userId: user.id, agentId, workspaceId: workspace.id, status: 'running' })
-  return { user, parent, running, paused, finished, finishedAt }
-}
-
-test('listSubagentRuns returns every card field with the shared mark state', async () => {
-  const { user, parent, running, paused, finished, finishedAt } = await parentWithChildren()
-  const cards = await listSubagentRuns(user as never, parent)
-  assert.deepEqual(cards.map(card => card.id), [running, paused, finished])
-  const [first, second, third] = cards
-  assert.equal(first.name, '检索子代理')
-  assert.deepEqual(first.profile, { icon: 'lens', color: 'teal' })
-  assert.equal(first.brief, '把线索找出来')
-  assert.equal(first.mark, 'working')
-  assert.equal(first.finishedAt, null)
-  // A paused run waits on its owner (Figma 1356:5208, lib/factory/agent-profile-mark.ts runMarkStatusOf).
-  assert.equal(second.mark, 'needs-you')
-  assert.equal(third.mark, 'idle')
-  assert.equal(third.finishedAt, finishedAt.toISOString())
-})
-
-test('listSubagentRuns hides other threads and rejects other owners', async () => {
-  const { parent } = await parentWithChildren()
-  const outsider = { id: await seedUser(pool, 'subagent-out'), [tokenWorkspace]: '' }
-  await assert.rejects(() => listSubagentRuns(outsider as never, parent))
+test('the subagent action follows the latest child and checks owner and selected workspace', { skip: !dbUrl }, async () => {
+  const { pool } = await import('../lib/db')
+  const { readSubagentRuns } = await import('../app/actions/task-runs')
+  const owner = await seedUser(pool, 'subagent')
+  const peer = await seedUser(pool, 'crew-member')
+  const shared = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: peer, role: 'member' }])
+  const other = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
+  const base = { userId: owner, workspaceId: shared.id, agentId: await seedAgent(pool, owner) }
+  const parent = await seedWorkRun(pool, { ...base, status: 'running' })
+  const child = await seedWorkRun(pool, { ...base, parentRunId: parent, threadRelation: 'subagent', brief: 'Check the patch' })
+  const { rows: [row] } = await pool.query('SELECT thread_id FROM agent_runs WHERE id=$1', [child])
+  const next = await seedWorkRun(pool, {
+    ...base, threadId: row.thread_id, continuesRunId: child, status: 'paused',
+    createdAt: new Date(Date.now() + 1_000),
+  })
+  const read = (userId: string, workspaceId: string) => withActivitySession(userId, () => {
+    const request = new Request('http://localhost/mikka/api/rpc', { headers: { 'x-mikka-workspace-id': workspaceId } })
+    return runRequestScope(createRequestScope(request), () => readSubagentRuns(parent))
+  }, workspaceId)
+  const result = await read(owner, shared.id)
+  assert.ok(Array.isArray(result))
+  assert.equal(result.length, 1)
+  assert.equal(result[0].id, child)
+  assert.equal(result[0].latestRunId, next)
+  assert.equal(result[0].status, 'paused')
+  assert.equal(result[0].finishedAt, null)
+  assert.equal(result[0].subagent.brief, 'Check the patch')
+  assert.deepEqual(await read(peer, shared.id), { error: 'runNotFound' })
+  assert.deepEqual(await read(owner, other.id), { error: 'runNotFound' })
 })

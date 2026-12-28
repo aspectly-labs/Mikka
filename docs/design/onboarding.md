@@ -1,6 +1,6 @@
 # 首次引导（Onboarding）
 
-- **Status:** 当前实现，内容与交互对齐 Capy 桌面端居中单栏分步引导（决定 [2026-11-15-1900](decisions/2026-11-15-1900-models-on-gateway-like-capy.md) 第 8 条；调研 [2026-11-15-capy-onboarding](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/research/2026-11-15-capy-onboarding.md)）。官方构建使用独立居中单栏引导壳（`mikka-hosted-ui/features/onboarding/onboarding.tsx` 与 `inline-api-key-dialog.tsx`；决定 [2026-11-27-1409](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md)）。
+- **状态**　以下记录旧版分步引导和设置清单的设计。当前客户端已停用这两部分。桌面启动仍读取个人完成标记，登录用户可通过 `onboarding.completeOnboarding` 和 `onboarding.resetOnboarding` 设置或重置自己的标记。
 - **历史：** 2026-10-30 的对话式引导（Bot 一句句说、背景光、建第一个 Bot）见本文件在 `caa5145c` 及以前的版本；公开构建只保留无头入口。
 
 ## 1. 什么时候出现

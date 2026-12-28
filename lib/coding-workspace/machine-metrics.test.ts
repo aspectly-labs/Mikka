@@ -18,8 +18,8 @@ class AuthorityFailure extends Error {
   code = 'review_binding_changed'
   status = 409
 }
-mock.module('./review-authority', { namedExports: {
-  ReviewAuthorityError: AuthorityFailure,
+mock.module('./review-authority', { namedExports: { ReviewAuthorityError: AuthorityFailure } })
+mock.module('./http', { namedExports: {
   taskReviewAuthority: async (_request: Request, id: string, expected?: object) => {
     assert.equal(id, fixture.taskId)
     if (expected) {

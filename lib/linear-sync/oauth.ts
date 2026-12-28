@@ -18,16 +18,6 @@ export function stateCookieOptions(maxAge: number) {
   return { httpOnly: true, sameSite: 'lax' as const, secure: true, path: LINEAR_OAUTH_CALLBACK_PATH, maxAge }
 }
 
-export function linearOAuthConfigured() {
-  try {
-    oauthCredentials()
-    linearRedirectUrl()
-    return /^[a-f\d]{64}$/i.test(readEnv('LINEAR_TOKEN_ENCRYPTION_KEY') ?? '')
-  } catch {
-    return false
-  }
-}
-
 function linearRedirectUrl() {
   const fallback = readEnv('VERCEL_ENV') === 'preview'
     ? ''
