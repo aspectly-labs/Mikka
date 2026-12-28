@@ -7,7 +7,7 @@ import { ActionFailureError } from "./action-error";
 import type { ExecutionSettings, ExecutionSettingsScope } from "./execution-settings";
 import { apiKeyChatBaseUrl } from "./model-api-key-providers";
 import { subscriptionAvailability } from "./subscription-quota";
-import { botModelPreference, hostedModels, resolveBotModelChoice } from "./bot-model-choice";
+import { botModelPreference, hostedModels, resolveBotModelChoice, type BotModelChoice } from "./bot-model-choice";
 import { isCloudEdition } from "./edition";
 import { modelKeyOf, modesFor, modesFromTier, supportedModes, tierForModes, type ModelCapabilities, type ModelModes } from "./model-capabilities";
 import { modelEnabled, type ModelSettings } from "./enabled-models-policy";
@@ -70,7 +70,13 @@ export async function botModelMenu(
     ? new Map([[scope.workspaceId, await workspaceName(scope.workspaceId)]])
     : new Map<string, string>());
   const choiceRead = Promise.all([subscriptionsRead, keysRead, preferenceRead]).then(([{ allRows, rows }, { allKeys }, preference]) =>
-    resolveBotModelChoice(pool, settings, scope, botId, preference, { allRows, rows, keys: allKeys, now, hosted: catalogueRead }));
+    resolveBotModelChoice(pool, settings, scope, botId, preference, { allRows, rows, keys: allKeys, now, hosted: catalogueRead })
+      .catch((error: unknown): BotModelChoice => {
+        // A refused saved binding must leave the picker open for an explicit replacement.
+        if (preference.selected && error instanceof ActionFailureError && error.code === "executionModelUnknown")
+          return { kind: "none", chosen: true };
+        throw error;
+      }));
   const [{ rows }, { keys }, { points }, preference, catalogue, ownerNames, choice] = await Promise.all([
     subscriptionsRead, keysRead, pointsRead, preferenceRead, catalogueRead, ownerNamesRead, choiceRead,
   ]);

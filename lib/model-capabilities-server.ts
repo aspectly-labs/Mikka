@@ -53,7 +53,7 @@ export function apiKeyCapabilities(
   const info = key.modelInfo?.[modelId]
   const openai = providerSupportsOpenAIModes(key.provider)
   return resolveModelCapabilities({
-    advertisedEfforts: info?.reasoning ?? [], contextWindow: info?.contextWindow,
+    advertisedEfforts: info?.reasoning, contextWindow: info?.contextWindow,
     speedModes: key.modelSpeedModes?.[modelId]?.filter(tier => wireTier(provider, tier)),
     pro: openai && key.responsesApi && info?.pro === true,
     daybreak: openai ? daybreakTierFor(key.daybreak, modelId) : undefined,
