@@ -7,6 +7,7 @@ import test from 'node:test'
 import type { RunCompleteRequest } from '@mikka/protocol/run'
 import type { RunFailure } from '@mikka/protocol/run-failure'
 import { APP_BUILD } from '../lib/app-build'
+import { buildFactoryExecutionEnvelope } from '../lib/factory/execution-envelope'
 import { measured, readMetrics } from './helpers/read-metrics'
 import type { PublishedPullRequest } from '../lib/run-publication-result'
 import type { OwnerPullRequestOpener } from '../lib/run-publications'
@@ -594,7 +595,20 @@ test('run result publication commits one owner-scoped result through retries and
       assert.deepEqual(saved, { status: 'succeeded', report })
       assert.equal((await event(f)).payload.summary, report.summary)
       assert.equal((await counts(f)).events, 1)
+      assert.equal((await task(f)).status, 'review', 'read-only alone does not identify an answer')
       assert.equal(await receipt(f), undefined)
+    })
+
+    await t.test('a side answer publishes its report without moving the parent task', async () => {
+      const f = await fixture()
+      const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: 'side_thread', hasQuestion: true })
+      await pool.query(`UPDATE agent_runs SET "threadRelation"='side',"agentDefinition"=$2 WHERE id=$1`, [f.runId, { readOnly: true, factoryExecution }])
+      const report = { summary: 'The worker forwards the request.', filesChanged: [], verify: { status: 'not_run' as const }, openQuestions: [], nextStep: null }
+      const result = await persistRunCompletion(f.userId, f.runId, { stopReason: 'submitted', report })
+      assert.equal(result?.review, null)
+      assert.equal((await event(f)).payload.summary, report.summary)
+      assert.equal((await task(f)).status, 'todo')
+      assert.deepEqual(await counts(f), { versions: 0, events: 1 })
     })
 
     for (const outcome of ['ready', 'failed'] as const) await t.test(`completion waits for its recording to become ${outcome} before the Factory evidence gate`, async () => {

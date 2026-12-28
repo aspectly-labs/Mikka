@@ -14,6 +14,8 @@ import { executionMatchesCandidate } from './execution-receipt'
 import type { RunReport } from '@mikka/protocol/run'
 import { isDeepStrictEqual } from 'node:util'
 import { completeFactoryExecution, executionEvidenceEnvironment } from './completed-execution'
+import { completeFactoryIssue } from './merge'
+import { currentTaskThreadRunSql } from '../task-thread-run'
 import { enforceSourceFactoryExecution } from './execution-envelope'
 import { completedRunForRecovery } from './completion-recovery'
 import { checkStartForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
@@ -475,6 +477,24 @@ async function applyCandidateChange(
   if (!recovering) await tx.query('UPDATE factory_attempts SET "candidateId"=$2 WHERE id=$1', [attempt.id, candidateId]);
 }
 
+const answering = (task: FactoryTask) => task.stage === 'execute' && factoryOutcome(task) === 'answer';
+
+/** A question about another task must not close it. Only the original request
+ * and its own primary attempts can finish the board item. */
+async function completeAnswerIssue(tx: PoolClient, task: FactoryTask, runId: string) {
+  if (task.route.sourceEventId !== task.sourceEventId) return;
+  const { rows: [owned] } = await tx.query<{ createdAt: Date }>(`WITH primary_runs AS (
+    SELECT r.id FROM agent_runs r WHERE r."issueId"=$1 AND ${currentTaskThreadRunSql}
+      AND r."threadRelation" IS DISTINCT FROM 'subagent'
+  )
+  SELECT t."createdAt" FROM factory_tasks t WHERE t.id=$2
+    AND EXISTS (SELECT 1 FROM primary_runs WHERE id=$3)
+    AND NOT EXISTS (SELECT 1 FROM factory_tasks sibling WHERE sibling."issueId"=$1 AND sibling.id<>t.id)
+    AND NOT EXISTS (SELECT id FROM primary_runs EXCEPT SELECT "runId" FROM factory_attempts WHERE "taskId"=t.id)`,
+  [task.issueId, task.id, runId]);
+  if (owned) await completeFactoryIssue(tx, task, owned.createdAt);
+}
+
 async function verifyPassedFinish(
   tx: PoolClient,
   task: FactoryTask,
@@ -484,7 +504,7 @@ async function verifyPassedFinish(
   run: FinishRun | undefined,
 ) {
   if (task.stage === "monitor") fail("factoryConsumerGateRequired");
-  const answer = task.stage === "execute" && factoryOutcome(task) === "answer";
+  const answer = answering(task);
   if (run) {
     if (answer && attempt.sessionId !== null && attempt.sessionId !== run.sessionId) fail("factoryRunMismatch");
     attempt.sessionId = run.sessionId;
@@ -540,7 +560,7 @@ async function verifyPassedFinish(
     if (id && (kind === "screenshot" || kind === "video") && media.get(id) === (kind === "video" ? "video" : "image")) continue;
     fail("factoryArtifactMissing");
   }
-  return { runId: run.id, sessionId: run.sessionId, requiresVisualEvidence: task.stage === "execute" && !answer };
+  return { runId: run.id, sessionId: run.sessionId, answer, requiresVisualEvidence: task.stage === "execute" && !answer };
 }
 
 async function applyFinishChange(
@@ -591,6 +611,7 @@ async function applyFinishChange(
        "finishedAt"=CASE WHEN $2<>'waiting' THEN clock_timestamp() END WHERE id=$1`,
     [attempt.id, task.status, task.reason, attempt.sessionId, JSON.stringify(finishedOutput), JSON.stringify(change.evidence)],
   );
+  if (producer?.answer) await completeAnswerIssue(tx, task, producer.runId);
 }
 
 async function applyRetryOrRepairChange(
@@ -662,7 +683,7 @@ export function createFactoryStore(
         : 'SELECT * FROM factory_tasks WHERE id=$1 AND "userId"=$2',
       [taskId, userId],
     );
-    const issue = task ? await lockedIssue(tx, task.issueId) : undefined;
+    const issue = task ? await lockedIssue(tx, task.issueId, lock && answering(task)) : undefined;
     if (
       !task ||
       (task.botId !== botId && (lock || readScope === "bot")) ||
@@ -673,14 +694,10 @@ export function createFactoryStore(
       fail("factoryNotFound");
     return task;
   }
-  async function lockedIssue(tx: PoolClient, issueId: string) {
-    // No row lock: a task apply may UPDATE this issue (e.g. cancel marks it
-    // canceled), and any share-mode lock held here (FOR SHARE or FOR KEY
-    // SHARE) conflicts with that write's implicit NO KEY UPDATE — two sibling
-    // tasks on one issue would each hold the share lock and then block on the
-    // other's, deadlocking. The unlocked snapshot feeds scope checks only;
-    // apply re-reads and the UPDATE's own row lock serializes the siblings.
-    const { rows: [issue] } = await tx.query<FactoryIssueScope>('SELECT "userId",scope,"scopeVersion","workspaceId","ownershipState" FROM issues WHERE id=$1', [issueId]);
+  async function lockedIssue(tx: PoolClient, issueId: string, forUpdate = false) {
+    // Answer completion takes task → issue → run before checking successors.
+    // Other paths keep a snapshot so sibling writes never upgrade shared locks.
+    const { rows: [issue] } = await tx.query<FactoryIssueScope>(`SELECT "userId",scope,"scopeVersion","workspaceId","ownershipState" FROM issues WHERE id=$1 ${forUpdate ? 'FOR UPDATE' : ''}`, [issueId]);
     return issue;
   }
   async function snapshot(

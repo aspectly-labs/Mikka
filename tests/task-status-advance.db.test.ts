@@ -9,6 +9,7 @@ import { createTestDatabase, dropTestDatabase } from './support/drop-test-databa
 import { observePoolCommits } from '../lib/db/commit-effects'
 import { advanceIssueStatus } from '../lib/task-status-advance'
 import { advanceTaskForStartedRun } from '../lib/task-status-run-start'
+import { buildFactoryExecutionEnvelope } from '../lib/factory/execution-envelope'
 import { refreshPublishedPullRequest } from '../lib/github/publication-webhook'
 
 const base = process.env.E2E_DATABASE_URL
@@ -106,6 +107,15 @@ test('a task status advances forward only, once, as a versioned system change, a
     const loose = randomUUID()
     await pool.query(`INSERT INTO agent_runs (id,"userId","agentId",status,prompt,"startedAt") VALUES ($1,'owner',$2,'running','No task',now())`, [loose, agentId])
     assert.equal(await advanceTaskForStartedRun(pool, loose), null, 'a run with no task moves nothing')
+
+    for (const relation of ['side', 'fork'] as const) {
+      const parent = await task('todo'), child = randomUUID()
+      const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: relation === 'side' ? 'side_thread' : 'fork', requestedOutcome: 'answer' })
+      await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId",status,"startedAt","threadRelation","agentDefinition")
+        VALUES ($1,'owner',$2,$3,'running',now(),$4,$5)`, [child, parent, agentId, relation, { readOnly: true, factoryExecution }])
+      assert.equal(await advanceTaskForStartedRun(pool, child), null, `a ${relation} answer does not start its parent task`)
+      assert.deepEqual(await read(parent), { status: 'todo', revision: 1 })
+    }
 
     // A merge updates the pull request without deciding whether the task is complete.
     const url = 'https://github.com/o/r/pull/7', other = 'https://github.com/o/r/pull/8'
