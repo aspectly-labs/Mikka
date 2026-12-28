@@ -13,15 +13,13 @@ import { nativePendingForChat } from '../eve/pending'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
 
 const ARTIFACT_CITATION_PATTERN = '\\[\\[artifact:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\]\\]'
+// PostgreSQL 1-arg btrim strips only 0x20; strip ASCII whitespace matching JS .trim().
+const TRIM_WHITESPACE = ' \t\n\r'
 
-export type LatestBotTurnRow = {
-  kind: 'reply' | 'person' | 'welcome_failed'
-  createdAt: string
-  stopped?: boolean
-  native?: boolean
-  error?: string
-  failureCategory?: string
-}
+export type LatestBotTurnRow =
+  | { kind: 'reply'; createdAt: string; stopped?: boolean }
+  | { kind: 'welcome_failed'; createdAt: string; error: string; failureCategory?: string }
+  | { kind: 'person'; createdAt: string; native?: boolean; error?: string; failureCategory?: string }
 
 function latestBotTurnKindSql(message: SQLWrapper): SQL<string | null> {
   const notSuperseded = jsonbUnsetOrFalse(message, 'mikkaSuperseded')
@@ -42,23 +40,23 @@ function latestBotTurnKindSql(message: SQLWrapper): SQL<string | null> {
     or ${message}->'content' in ('null'::jsonb, '[]'::jsonb, '""'::jsonb)
   )`
   const assistantVisible = sql`(${stopped}
-    or (jsonb_typeof(${message}->'content') = 'string' and btrim(${message}->>'content') not in ('', ${QUIET_REPLY}))
-    or (jsonb_typeof(${message}->'content') = 'array' and exists (
+    or (jsonb_typeof(${message}->'content') = 'string' and btrim(${message}->>'content', ${TRIM_WHITESPACE}) not in ('', ${QUIET_REPLY}))
+    or case when jsonb_typeof(${message}->'content') = 'array' then exists (
       select 1 from jsonb_array_elements(${message}->'content') part
-      where (part->>'type' = 'text' and btrim(coalesce(part->>'text', '')) not in ('', ${QUIET_REPLY}))
+      where (part->>'type' = 'text' and btrim(coalesce(part->>'text', ''), ${TRIM_WHITESPACE}) not in ('', ${QUIET_REPLY}))
         or part->>'type' = 'reasoning'
         or (part->>'type' = 'tool-call'
           and coalesce(part->>'toolName', '') not in ('record_attention', 'list_agents')
           and coalesce(part->'mikkaInvalidToolCall', 'false'::jsonb) is distinct from 'true'::jsonb)
-    )))`
+    ) else false end)`
   return sql<string | null>`case
     when not (${notSuperseded}) then null
     when ${message} ? 'mikkaDisplay' then case
       when ${displayKind} = 'person' and ${jsonbFlagIsNotTrue(message, 'mikkaRetried')} then 'person'
-      when ${displayKind} = 'reply' and (${stopped} or btrim(coalesce(${message}#>>'{mikkaDisplay,text}', '')) not in ('', ${QUIET_REPLY})) then 'reply'
+      when ${displayKind} = 'reply' and (${stopped} or btrim(coalesce(${message}#>>'{mikkaDisplay,text}', ''), ${TRIM_WHITESPACE}) not in ('', ${QUIET_REPLY})) then 'reply'
       when ${displayKind} = 'welcome' and ${hasFailure} then 'welcome_failed'
       when ${displayKind} = 'event' and (
-        (jsonb_typeof(${message}#>'{mikkaDisplay,artifacts}') = 'array' and jsonb_array_length(${message}#>'{mikkaDisplay,artifacts}') > 0)
+        (case when jsonb_typeof(${message}#>'{mikkaDisplay,artifacts}') = 'array' then jsonb_array_length(${message}#>'{mikkaDisplay,artifacts}') > 0 else false end)
         or (${message}#>>'{mikkaDisplay,line,kind}' = 'artifact' and split_part(coalesce(${message}->>'content', ''), chr(10), 1) ~* ${ARTIFACT_CITATION_PATTERN})
       ) then 'reply'
       else null end
@@ -81,16 +79,35 @@ function latestBotTurnKindSql(message: SQLWrapper): SQL<string | null> {
     else null end`
 }
 
+function latestTurnJsonSql(fields: {
+  kind: SQLWrapper
+  createdAt: SQLWrapper
+  stopped: SQLWrapper
+  native: SQLWrapper
+  error: SQLWrapper
+  failureCategory: SQLWrapper
+}): SQL<LatestBotTurnRow> {
+  return sql<LatestBotTurnRow>`jsonb_strip_nulls(jsonb_build_object(
+    'kind', ${fields.kind},
+    'createdAt', ${fields.createdAt},
+    'stopped', case when ${fields.stopped} then true end,
+    'native', case when ${fields.native} then true end,
+    'error', ${fields.error},
+    'failureCategory', ${fields.failureCategory}
+  ))`
+}
+
 /** Compact latest non-event turn snapshot for tail/windowed chatView reads inside the same SQL statement. */
 export function latestBotTurnSubquery(userId: string, botId: string, limit = 200): SQL<LatestBotTurnRow | null> {
-  return sql<LatestBotTurnRow | null>`(select jsonb_strip_nulls(jsonb_build_object(
-    'kind', latest_turn."turnKind",
-    'createdAt', latest_turn."createdAt",
-    'stopped', case when latest_turn.stopped then true end,
-    'native', case when latest_turn.native then true end,
-    'error', latest_turn.error,
-    'failureCategory', latest_turn."failureCategory"
-  )) from (
+  const payload = latestTurnJsonSql({
+    kind: sql`latest_turn."turnKind"`,
+    createdAt: sql`latest_turn."createdAt"`,
+    stopped: sql`latest_turn.stopped`,
+    native: sql`latest_turn.native`,
+    error: sql`latest_turn.error`,
+    failureCategory: sql`latest_turn."failureCategory"`,
+  })
+  return sql<LatestBotTurnRow | null>`(select ${payload} from (
     select ${latestBotTurnKindSql(coordinatorMessages.message)} as "turnKind",
       ${coordinatorMessages.createdAt} as "createdAt",
       ${jsonbFlagIsTrue(coordinatorMessages.message, 'mikkaStopped')} as stopped,
@@ -114,7 +131,7 @@ export function parseLatestBotTurn(row: LatestBotTurnRow | null | undefined): Bo
     return {
       kind: 'welcome_failed',
       createdAt: row.createdAt,
-      error: row.error ?? 'turn_failed',
+      error: row.error,
       ...(row.failureCategory ? { failureCategory: row.failureCategory } : {}),
     }
   }
@@ -139,13 +156,15 @@ type BotChatFlowSnapshot = {
 
 /** Shared Warp Factory projection across chatVersionState, chatView, and chatUpdate tails. */
 export function botChatFactoryFlow(input: BotChatFlowSnapshot): ThreadFactoryFlow | undefined {
+  // coordinatorChatState derives wake errors from waiting only when state.working is false;
+  // when state.working is true (including disabled bots), state.error always comes from session.lastError.
   const failed = input.state.error !== null && !input.state.working
     ? failedWaitingEvent(input.waiting, input.now, input.lastMessage)
     : undefined
   const errorFromSession = !failed || Boolean(input.state.cause)
   const errorSince = errorFromSession
-    ? input.session.lastErrorAt ?? failed?.createdAt ?? input.latestTurn?.createdAt ?? input.waiting[0]?.createdAt ?? null
-    : failed.createdAt ?? input.latestTurn?.createdAt ?? input.session.lastErrorAt ?? null
+    ? input.session.lastErrorAt ?? failed?.createdAt ?? input.latestTurn?.createdAt ?? null
+    : failed.createdAt
   const failureCategory = errorFromSession
     ? input.state.failureDetails?.category ?? input.session.failureCategory ?? null
     : null
@@ -168,7 +187,7 @@ export async function chatPrefix(userId: string, botId: string, through: number)
 
 /** What a chat poll needs to know without reading the conversation: its version and live state. */
 interface ChatVersionRecord {
-  /** Changes whenever the chat's stored messages (the latest `limit`) or its waiting inbox change. */
+  /** Changes whenever the chat's stored messages (the latest `limit`), waiting inbox, or live factoryFlow change. */
   version: string
   cursor: number
   streamRunId?: string
@@ -212,14 +231,14 @@ export async function chatVersionState(
     createdAt: coordinatorMessages.createdAt,
     turnKind: latestBotTurnKindSql(coordinatorMessages.message).as('turnKind'),
   }).from(coordinatorMessages).where(messagesOf(userId, botId)).orderBy(desc(coordinatorMessages.position)).limit(limit).as('latest')
-  const latestTurnJson = sql`jsonb_strip_nulls(jsonb_build_object(
-    'kind', ${latest.turnKind},
-    'createdAt', ${latest.createdAt},
-    'stopped', case when ${jsonbFlagIsTrue(latest.message, 'mikkaStopped')} then true end,
-    'native', case when ${jsonbFlagIsTrue(latest.message, 'mikkaEveAccepted')} then true end,
-    'error', nullif(${latest.message}->>'mikkaFailure', ''),
-    'failureCategory', nullif(${latest.message}#>>'{mikkaFailureDetails,category}', '')
-  ))`
+  const latestTurnJson = latestTurnJsonSql({
+    kind: latest.turnKind,
+    createdAt: latest.createdAt,
+    stopped: jsonbFlagIsTrue(latest.message, 'mikkaStopped'),
+    native: jsonbFlagIsTrue(latest.message, 'mikkaEveAccepted'),
+    error: sql`nullif(${latest.message}->>'mikkaFailure', '')`,
+    failureCategory: sql`nullif(${latest.message}#>>'{mikkaFailureDetails,category}', '')`,
+  })
   const storedRead = db.select({
     last: sql<number>`coalesce(max(${latest.position}), 0)::int`.as('last'),
     hash: sql<string>`md5(coalesce(string_agg(${latest.id}::text || ':' || md5(${latest.message}::text), ',' order by ${latest.position}), ''))`.as('hash'),
@@ -269,7 +288,7 @@ export async function chatVersionState(
     : parseLatestBotTurn(stored.latestTurn)
   const factoryFlow = botChatFactoryFlow({ enabled, state, session: snapshot, waiting, now, lastMessage, latestTurn })
   return {
-    version: chatProjectionHash(`${limit}|${stored.hash}|${snapshot.failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}`),
+    version: chatProjectionHash(`${limit}|${stored.hash}|${snapshot.failureVersion ?? ''}|${waiting.map(event => `${event.id}:${event.payloadVersion}`).join(',')}|${JSON.stringify(factoryFlow ?? null)}`),
     cursor: stored.last,
     ...(active && snapshot.leaseHolder?.startsWith('wrun_') ? { streamRunId: snapshot.leaseHolder } : {}),
     ...state,

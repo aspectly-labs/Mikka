@@ -33,6 +33,9 @@ function causeOf(session: Session | undefined, event: WaitingEvent): string | un
 /** The waiting inbox row whose wake failure currently governs the chat, if any. */
 export function failedWaitingEvent<T extends WaitingEvent>(waiting: readonly T[], now = new Date(), last?: LastMessage): T | undefined {
   const pending = waiting.filter(event => event.tier !== 'background' && event.kind !== 'matter_handoff')
+  if (pending.some(event => event.wakeAttempts === 0 || (event.wakeAttempts === 1 && event.wakeLeaseUntil && event.wakeLeaseUntil > now))) {
+    return undefined
+  }
   // A reply stored after a waiting row answered the chat since: that row's failed wakes are not the chat's
   // current state. An untriaged runtime row (tier null, not the person's) is never taken by a turn
   // (store.wakingEvent), so once its wakes ran out it would otherwise read 回复重试已停止 for good.

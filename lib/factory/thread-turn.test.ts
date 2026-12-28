@@ -114,6 +114,33 @@ test('publicBotChatTurn classifies hosted, balance, quota, subscription, cloud a
         failureCategory: 'quota',
       },
     },
+    {
+      label: 'Eve wake_exhausted with hosted points_exhausted cause and null lastFailure',
+      input: {
+        state: { working: false, error: 'wake_exhausted', cause: 'points_exhausted' },
+        latestTurn: null,
+        errorSince: t1,
+        failureCategory: null,
+      },
+    },
+    {
+      label: 'Eve wake_exhausted with executionModelUnknown cause and null lastFailure',
+      input: {
+        state: { working: false, error: 'wake_exhausted', cause: 'executionModelUnknown' },
+        latestTurn: null,
+        errorSince: t1,
+        failureCategory: null,
+      },
+    },
+    {
+      label: 'Eve wake_exhausted with Insufficient Balance cause and null lastFailure',
+      input: {
+        state: { working: false, error: 'wake_exhausted', cause: 'Insufficient Balance' },
+        latestTurn: null,
+        errorSince: t1,
+        failureCategory: null,
+      },
+    },
   ]
 
   for (const { label, input } of cases) {
@@ -124,6 +151,22 @@ test('publicBotChatTurn classifies hosted, balance, quota, subscription, cloud a
       workStatus: 'blocked',
     }, label)
   }
+
+  assert.deepEqual(
+    publicBotChatTurn({
+      state: { working: false, error: 'wake_exhausted', cause: 'turn_failed' },
+      latestTurn: null,
+      errorSince: t1,
+      failureCategory: null,
+    }),
+    {
+      stage: 'triage',
+      stages: ['triage'],
+      needsYou: { kind: 'failed', since: t1.toISOString() },
+      workStatus: 'blocked',
+    },
+    'wake_exhausted with non-blocked cause stays failed',
+  )
 })
 
 test('publicBotChatTurn never fabricates answered on welcome failures, unanswered trailing user messages, or disabled bots', () => {

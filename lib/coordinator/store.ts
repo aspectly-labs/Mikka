@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { conversationUsage, type ConversationUsage } from './context-usage'
-import { type RunFailure } from '@mikka/protocol/run-failure'
+import { readRunFailure, type RunFailure } from '@mikka/protocol/run-failure'
 import { sourcedEventMessage } from './message-safety'
 import { visibleRuns } from '@/lib/agent-runs'
 import { threadNamePrompt } from '@/lib/run-bot-name'
@@ -169,7 +169,7 @@ function latestTurnFromItems(items: readonly ChatItem[]): BotChatLatestTurn | nu
   const item = items.findLast(entry => entry.from !== 'event')
   if (!item) return null
   if (item.from === 'coordinator') {
-    if (item.welcome) return item.failure ? { kind: 'welcome_failed', createdAt: item.createdAt, failure: item.failure } : null
+    if (item.welcome) return { kind: 'welcome_failed', createdAt: item.createdAt, failure: item.failure! }
     return { kind: 'reply', createdAt: item.createdAt, ...(item.stopped ? { stopped: true } : {}) }
   }
   return {
@@ -207,13 +207,14 @@ export async function chatView(
     .where(and(eventsOf(userId, botId), isNull(coordinatorEvents.deliveredAt), window.through === undefined ? undefined : sql`false`))
     .orderBy(asc(coordinatorEvents.createdAt)).limit(INBOX_BATCH).as('chat_waiting')
   type WaitingRow = Pick<typeof coordinatorEvents.$inferSelect, 'kind' | 'tier' | 'wakeAttempts' | 'wakeLastError' | 'issueId' | 'runId' | 'payload'> & { wakeLeaseUntil: string | null; createdAt: string }
+  const needsLatestTurnFallback = window.through === undefined && (window.after !== undefined || limit < 200)
   // Claiming an inbox atomically changes all three tables. A session read from
   // before that commit with messages/inbox from after it invents a failed turn.
   // One bounded statement keeps their snapshot together without a held lock.
   const [snapshot] = await db.select({ nativePending: nativePendingForChat(userId, botId), leaseHolder: sessionRead.leaseHolder, leaseUntil: sessionRead.leaseUntil, lastError: sessionRead.lastError, lastErrorAt: sessionRead.lastErrorAt, lastFailure: sessionRead.lastFailure,
     summary: sessionRead.summary, summaryThrough: sessionRead.summaryThrough, rows: storedRead.rows,
     waiting: sql<WaitingRow[]>`coalesce((select jsonb_agg(to_jsonb(${sql.identifier('chat_waiting')}) order by ${waitingRead.createdAt}) from ${waitingRead}), '[]'::jsonb)`,
-    latestTurn: window.through === undefined ? latestBotTurnSubquery(userId, botId) : sql<LatestBotTurnRow | null>`null`,
+    latestTurn: needsLatestTurnFallback ? latestBotTurnSubquery(userId, botId) : sql<LatestBotTurnRow | null>`null`,
   }).from(storedRead).leftJoin(sessionRead, sql`true`)
   const rows = await projectMessageDisplays(db, userId, snapshot.rows.map(row => ({ ...row, createdAt: new Date(row.createdAt) })))
   const hasMore = rows.length > limit
@@ -239,8 +240,9 @@ export async function chatView(
   const after = Math.max(0, (items.findLast(item => !item.pending)?.position ?? 1) - 1)
   const now = new Date()
   const state = coordinatorChatState(snapshot, waiting, now, lastMessage)
+  const sessionMeta = { lastErrorAt: snapshot.lastErrorAt, failureCategory: readRunFailure(snapshot.lastFailure)?.category ?? null }
   const factoryFlow = window.through === undefined
-    ? botChatFactoryFlow({ enabled, state, session: snapshot, waiting, now, lastMessage, latestTurn: latestTurnFromItems(items) ?? parseLatestBotTurn(snapshot.latestTurn) })
+    ? botChatFactoryFlow({ enabled, state, session: sessionMeta, waiting, now, lastMessage, latestTurn: latestTurnFromItems(items) ?? parseLatestBotTurn(snapshot.latestTurn) })
     : undefined
   const chat: ChatView = {
     items,

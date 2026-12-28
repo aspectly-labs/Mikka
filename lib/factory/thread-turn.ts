@@ -11,8 +11,9 @@ export type ThreadFactoryFlow = Pick<FactoryFlowView, 'stage' | 'stages' | 'comp
 
 export type BotChatLatestTurn =
   | { kind: 'reply'; createdAt: Date | string; stopped?: boolean }
-  | { kind: 'welcome_failed'; createdAt: Date | string; failure?: ChatFailure; error?: string; failureDetails?: unknown; failureCategory?: string | null }
-  | { kind: 'person'; createdAt: Date | string; pending?: boolean; native?: boolean; failure?: ChatFailure; error?: string | null; failureDetails?: unknown; failureCategory?: string | null }
+  | { kind: 'welcome_failed'; createdAt: Date | string; failure: ChatFailure }
+  | { kind: 'welcome_failed'; createdAt: Date | string; error: string; failureCategory?: string | null }
+  | { kind: 'person'; createdAt: Date | string; pending?: boolean; native?: boolean; failure?: ChatFailure; error?: string; failureCategory?: string | null }
 
 type BotChatTurnInput = {
   enabled?: boolean
@@ -75,6 +76,10 @@ function isBlockedChatFailure(failure: ChatFailure, failureCategory?: string | n
   return Boolean(category && BLOCKED_FAILURE_CATEGORIES.has(category))
 }
 
+function failureStatus(failure: ChatFailure | null, failureCategory?: string | null): Extract<FactoryStatus, 'blocked' | 'failed'> {
+  return failure && isBlockedChatFailure(failure, failureCategory) ? 'blocked' : 'failed'
+}
+
 function botChatFailureFlow(
   status: Extract<FactoryStatus, 'blocked' | 'failed'>,
   since: Date | string | null | undefined,
@@ -83,6 +88,13 @@ function botChatFailureFlow(
   const at = since ?? new Date(0)
   const flow = publicFactoryState({ stage: 'clarify', status }, { createdAt: at, finishedAt: at })
   return { ...flow, stages: ['triage'] }
+}
+
+function turnFailureFlow(
+  turn: { createdAt: Date | string; failure?: ChatFailure; error?: string; failureCategory?: string | null },
+): ThreadFactoryFlow {
+  const failure = turn.failure ?? chatFailure({ working: false, error: turn.error ?? null })
+  return botChatFailureFlow(failureStatus(failure, turn.failureCategory), turn.createdAt)
 }
 
 /** Bot Home Chat converges on the same Warp Factory projection as direct threads:
@@ -100,16 +112,19 @@ export function publicBotChatTurn(input: BotChatTurnInput): ThreadFactoryFlow | 
       cause: input.state.cause,
       failureDetails: input.state.failureDetails,
     })
-    const status = failure && isBlockedChatFailure(failure, input.failureCategory) ? 'blocked' : 'failed'
+    // Eve clears lastFailure when persisting lastError, so wake errors with a blocked cause must inspect cause directly.
+    const causeFailure = input.state.cause
+      ? chatFailure({ working: false, error: input.state.cause, failureDetails: input.state.failureDetails })
+      : null
+    const status = failureStatus(failure, input.failureCategory) === 'blocked'
+      || failureStatus(causeFailure, input.failureCategory) === 'blocked'
+      ? 'blocked'
+      : 'failed'
     return botChatFailureFlow(status, input.errorSince ?? input.latestTurn?.createdAt)
   }
   const latest = input.latestTurn
   if (!latest) return undefined
-  if (latest.kind === 'welcome_failed') {
-    const failure = latest.failure ?? (latest.error ? chatFailure({ working: false, error: latest.error, failureDetails: latest.failureDetails }) : null)
-    const status = failure && isBlockedChatFailure(failure, latest.failureCategory) ? 'blocked' : 'failed'
-    return botChatFailureFlow(status, latest.createdAt)
-  }
+  if (latest.kind === 'welcome_failed') return turnFailureFlow(latest)
   if (latest.kind === 'reply') {
     if (latest.stopped) {
       const flow = publicFactoryState({ stage: 'clarify', status: 'cancelled' })
@@ -122,11 +137,7 @@ export function publicBotChatTurn(input: BotChatTurnInput): ThreadFactoryFlow | 
     return { ...flow, stages: ['triage', flow.stage] }
   }
   if (latest.pending) return undefined
-  if (latest.failure || latest.error) {
-    const failure = latest.failure ?? chatFailure({ working: false, error: latest.error ?? null, failureDetails: latest.failureDetails })
-    const status = failure && isBlockedChatFailure(failure, latest.failureCategory) ? 'blocked' : 'failed'
-    return botChatFailureFlow(status, latest.createdAt)
-  }
+  if (latest.failure || latest.error) return turnFailureFlow(latest)
   if (latest.native || !enabled) return undefined
   return botChatFailureFlow('failed', latest.createdAt)
 }

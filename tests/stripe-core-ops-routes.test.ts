@@ -87,6 +87,7 @@ let messagesError: unknown = null
 let currentChatVersion = 'v1-abc'
 let currentChatWorking = true
 let currentChatFactoryFlow: Record<string, unknown> | undefined
+let currentChatBodyFactoryFlow: Record<string, unknown> | undefined
 let currentCoordinatorEnabled = true
 
 // Coordinator attention state
@@ -331,16 +332,18 @@ before(async () => {
       }),
       chatView: async (...args: unknown[]) => {
         chatViewCalls.push(args)
+        const flow = currentChatBodyFactoryFlow ?? currentChatFactoryFlow
         return {
           messages: [{ id: 'm1', role: 'assistant', text: 'ready' }],
-          ...(currentChatFactoryFlow ? { factoryFlow: currentChatFactoryFlow } : {}),
+          ...(flow ? { factoryFlow: flow } : {}),
         }
       },
       chatUpdate: async (...args: unknown[]) => {
         chatUpdateCalls.push(args)
+        const flow = currentChatBodyFactoryFlow ?? currentChatFactoryFlow
         return {
           messages: [{ id: 'm2', role: 'assistant', text: 'delta' }],
-          ...(currentChatFactoryFlow ? { factoryFlow: currentChatFactoryFlow } : {}),
+          ...(flow ? { factoryFlow: flow } : {}),
         }
       },
     },
@@ -422,6 +425,7 @@ beforeEach(() => {
   currentChatVersion = 'v1-abc'
   currentChatWorking = true
   currentChatFactoryFlow = undefined
+  currentChatBodyFactoryFlow = undefined
   currentCoordinatorEnabled = true
   attentionBudgetCalls = []
   setAttentionCalls = []
@@ -928,6 +932,15 @@ test('coordinator/messages GET & POST: fail-fast cursor validation before DB, ET
   assert.equal(delta.status, 200)
   assert.deepEqual((await delta.json()).factoryFlow, currentChatFactoryFlow)
   assert.equal(chatUpdateCalls.length, 1)
+
+  // Raced body factoryFlow is stripped when state (chatVersion + ETag) omits factoryFlow
+  currentChatFactoryFlow = undefined
+  currentChatBodyFactoryFlow = { stage: 'triage', stages: ['triage'], workStatus: 'working' }
+  const racedRes = await coordinatorMessagesRoute.GET(new Request(`${ORIGIN}/api/coordinator/messages`))
+  assert.equal(racedRes.status, 200)
+  const racedBody = await racedRes.json() as Record<string, unknown>
+  assert.equal('factoryFlow' in racedBody, false)
+  currentChatBodyFactoryFlow = undefined
 
   // Error boundaries map cleanly without leaking secrets
   messagesError = Object.assign(new Error('workspaceAccessDenied'), { code: 'workspaceAccessDenied' })
