@@ -4,9 +4,8 @@ import { DESKTOP_SESSION_ACTIVE_HEADER, HOSTED_API_HEADERS } from '@mikka/protoc
 import { remoteBase, safeAppNext } from './bundled-policy'
 import { startBundledLoopback } from './bundled-loopback'
 import type { LoopbackAuthServer } from './loopback'
-import { publicSession, responseSessionCache, SESSION_CACHE_HEADER, storedSession, type SessionVault, type StoredSession } from './session-vault'
+import { MAX_STORED_ACCOUNTS, publicSession, responseSessionCache, SESSION_CACHE_HEADER, storedSession, type SessionVault, type StoredSession } from './session-vault'
 import { accountChoice, responseWorkspace, rpcEnvelope } from './bundled-accounts'
-import { openBundledWebPage } from './bundled-web'
 import { canonicalServerUrl } from './server-discovery'
 import { markStartup } from '../startup'
 import type { BundledSessionChange } from './bundled-session-change'
@@ -27,7 +26,7 @@ export function sameUrlPath(serialized: string, path: string): boolean {
 }
 
 export class BundledAuth {
-  private current: StoredSession | null = null
+  private activeUserId: string | null = null
   private readonly saved = new Map<string, StoredSession>()
   private generation = 0
   /** One re-validation per session at a time: a burst of 401s asks the server once. */
@@ -57,6 +56,14 @@ export class BundledAuth {
     this.target = options.target ? canonicalServerUrl(options.target) : this.home
   }
 
+  private get current(): StoredSession | null {
+    return this.activeUserId ? this.saved.get(this.activeUserId) ?? null : null
+  }
+  private setCurrent(account: StoredSession): void {
+    this.activeUserId = account.identity.user.id
+    this.saved.set(this.activeUserId, account)
+  }
+
   /** An account's own server; exact canonical spelling, compared as a string. */
   serverOf(account: StoredSession): string { return account.server ?? this.home }
   /** The server the window talks to: the current account's, or the sign-in target. */
@@ -71,7 +78,7 @@ export class BundledAuth {
   /** Points the next sign-in at another server. A sign-in already open in the
    * browser is abandoned, so its code can never land on the new server. */
   async setTarget(url: string): Promise<void> {
-    await this.whenRestored()
+    await this.restore()
     const next = canonicalServerUrl(url)
     if (next === this.target) return
     this.cancel(); this.generation++
@@ -91,14 +98,12 @@ export class BundledAuth {
     return this.restoration ??= this.options.vault.loadAccounts().then(stored => {
       this.saved.clear()
       for (const account of stored?.accounts ?? []) this.saved.set(account.identity.user.id, account)
-      this.current = stored?.activeUserId ? this.saved.get(stored.activeUserId) ?? null : null
+      this.activeUserId = stored?.activeUserId ?? null
       if (this.current) this.follow(this.current)
     })
   }
-  whenRestored(): Promise<void> { return this.restoration ?? Promise.resolve() }
   private snapshot() {
-    if (this.current) this.saved.set(this.current.identity.user.id, this.current)
-    return this.saved.size ? { activeUserId: this.current?.identity.user.id ?? null, accounts: [...this.saved.values()] } : null
+    return this.saved.size ? { activeUserId: this.activeUserId, accounts: [...this.saved.values()] } : null
   }
   private serializeStorage<T>(work: () => Promise<T>): Promise<T> {
     const result = this.pendingStorage.then(work)
@@ -106,7 +111,6 @@ export class BundledAuth {
     return result
   }
   private persist(): Promise<void> {
-    if (this.current) this.saved.set(this.current.identity.user.id, this.current)
     // Read state when the queued operation starts, so an older read's cache
     // update cannot overwrite a newly committed account on disk.
     return this.serializeStorage(() => this.options.vault.saveAccounts(this.snapshot()))
@@ -128,8 +132,7 @@ export class BundledAuth {
       }
       const latest = this.saved.get(account.identity.user.id)
       if (inheritedCache && latest?.token === account.token) account = { ...account, sessionCache: latest.sessionCache }
-      this.saved.set(account.identity.user.id, account)
-      this.current = account
+      this.setCurrent(account)
       this.follow(account)
       // Preserve concurrent revocations and cache updates of other accounts.
       const current = this.snapshot()
@@ -142,11 +145,14 @@ export class BundledAuth {
     if (value === undefined || retained?.token !== account.token || retained.sessionCache === (value || undefined)) return
     if (value) retained.sessionCache = value
     else delete retained.sessionCache
-    if (this.current?.token === account.token && this.current.identity.user.id === account.identity.user.id) {
-      if (value) this.current.sessionCache = value
-      else delete this.current.sessionCache
-    }
     await this.persist()
+  }
+  private async expire(token: string): Promise<void> {
+    if (this.current?.token !== token) return
+    this.saved.delete(this.current.identity.user.id)
+    this.activeUserId = null
+    await this.persist()
+    this.options.changed()
   }
   /**
    * The credentials main holds for any signed-in account: bearer tokens and
@@ -155,9 +161,9 @@ export class BundledAuth {
    */
   credentials(): string[] {
     const values = new Set<string>()
-    for (const account of [this.current, ...this.saved.values()]) {
-      if (account?.token) values.add(account.token)
-      if (account?.sessionCache) values.add(account.sessionCache)
+    for (const account of this.saved.values()) {
+      values.add(account.token)
+      if (account.sessionCache) values.add(account.sessionCache)
     }
     return [...values].filter(value => value.length >= 16)
   }
@@ -234,7 +240,7 @@ export class BundledAuth {
 
   /** Main-only primitive; callers supply known routes. Never accepts renderer credentials. */
   async request(path: string, init: RequestInit = {}, authenticated = true): Promise<Response> {
-    await this.whenRestored()
+    await this.restore()
     const rpc = path === '/api/desktop/rpc' ? rpcEnvelope(init.body) : null
     const switchInput = rpc?.action === 'workspace.switchWorkspace' && rpc.args.length === 1 && rpc.args[0] && typeof rpc.args[0] === 'object' ? rpc.args[0] as { accountId?: unknown } : null
     if (authenticated && typeof switchInput?.accountId === 'string' && switchInput.accountId !== this.current?.identity.user.id) return this.switchAccount(path, init, switchInput.accountId, rpc?.version ?? 1)
@@ -252,7 +258,7 @@ export class BundledAuth {
         const workspace = selected || undefined
         if (workspace !== this.current.workspace) {
           this.cancel(); this.generation++
-          this.current = { ...this.current, workspace }
+          this.setCurrent({ ...this.current, workspace })
           this.options.scopeChanged?.()
           await this.persist()
         }
@@ -266,12 +272,7 @@ export class BundledAuth {
       const definitive = path.split('?')[0] === '/api/auth/get-session'
       const verdict = definitive ? 'expired' : await this.sessionVerdict(account)
       if (verdict === 'expired') {
-        if (this.current?.token === token) {
-          this.saved.delete(this.current.identity.user.id)
-          this.current = null
-          await this.persist()
-          this.options.changed()
-        }
+        await this.expire(token)
       } else if (this.current?.token === token) {
         if ((!init.method || init.method === 'GET' || init.method === 'HEAD') && !init.signal?.aborted) {
           // A read can safely be asked once more; a write's 401 goes back to its caller.
@@ -289,19 +290,19 @@ export class BundledAuth {
     // Password changes can rotate the current session. This private header is
     // never forwarded by the protocol and is accepted only for this exact RPC.
     const rotated = response.headers.get('x-mikka-session-token')
-    if (response.ok && token && this.current?.token === token && rotated && rotated !== token && rpc) {
+    if (response.ok && token && this.current?.token === token && rotated && rotated !== token && rpc?.action === 'account.changePassword') {
       const replacement = storedSession({ ...this.current, token: rotated, sessionCache: undefined })
-      if (rpc.action === 'account.changePassword' && replacement) {
+      if (replacement) {
         this.cancel(); this.generation++
-        this.current = replacement
+        this.setCurrent(replacement)
         await this.persist()
         try {
           const refreshed = await this.request('/api/auth/get-session', { signal: AbortSignal.timeout(15_000) })
           const identity = refreshed.ok ? publicSession(await refreshed.json()) : null
-          if (!identity) throw new Error('Session refresh failed')
-          if (this.current?.token === rotated) { this.current = { ...this.current, identity }; await this.persist(); this.options.changed() }
+          if (!identity || identity.user.id !== replacement.identity.user.id) throw new Error('Session refresh failed')
+          if (this.current?.token === rotated) { this.setCurrent({ ...this.current, identity }); await this.persist(); this.options.changed() }
         } catch {
-          if (this.current?.token === rotated) { this.saved.delete(this.current.identity.user.id); this.current = null; await this.persist(); this.options.changed() }
+          await this.expire(rotated)
         }
       }
     }
@@ -315,7 +316,7 @@ export class BundledAuth {
       // projection so a later session() read cannot put an older avatar/name
       // back into the UI. This is neither an owner switch nor a new auth read.
       if (identity && this.current && identity.user.id === this.current.identity.user.id && identity.session.id === this.current.identity.session.id && JSON.stringify(identity) !== JSON.stringify(this.current.identity)) {
-        this.current = { ...this.current, identity }
+        this.setCurrent({ ...this.current, identity })
         await this.persist()
       }
       if (token !== this.current?.token || profileScope !== this.scope()) return Response.json({ version: rpc.version, ok: false, error: { code: 'desktop_session_changed' } }, { status: 409 })
@@ -331,7 +332,7 @@ export class BundledAuth {
     const previous = this.current?.token
     const response = await this.fetchAs(path, init, target)
     if (response.status === 401) {
-      if (this.saved.get(id)?.token === target.token) { this.saved.delete(id); await this.persist() }
+      if (this.activeUserId !== id && this.saved.get(id)?.token === target.token) { this.saved.delete(id); await this.persist() }
       return Response.json({ version, ok: false, error: { code: 'desktop_rpc_request_rejected' } }, { status: 403 })
     }
     const body = response.ok ? await response.clone().json().catch(() => null) as { ok?: unknown; result?: { ok?: unknown } } | null : null
@@ -370,23 +371,21 @@ export class BundledAuth {
     return this.options.describe?.(url) ?? { url, cloud: url === this.home, name: null }
   }
 
-  private async accept(value: unknown, generation: number, sessionCache?: string, change?: BundledSessionChange): Promise<void> {
-    const input = value as { token?: unknown }
-    const identity = publicSession(value)
-    const parsed = storedSession({ token: input?.token, identity, sessionCache, ...(this.target !== this.home ? { server: this.target } : {}) })
+  private async accept(token: unknown, identity: unknown, generation: number, sessionCache?: string, change?: BundledSessionChange): Promise<void> {
+    const parsed = storedSession({ token, identity, sessionCache, ...(this.target !== this.home ? { server: this.target } : {}) })
     if (!parsed || generation !== this.generation) throw new Error('Sign-in expired / 登录已过期')
     // One user id names one account; the same id from another server is refused, never merged.
     const prior = this.saved.get(parsed.identity.user.id)
     if (prior && this.serverOf(prior) !== this.serverOf(parsed)) throw new Error('desktop_account_conflict')
     // Same-account reauthentication replaces only that account; add-account
     // retains the other encrypted sessions, bounded like the web switcher.
-    if (!this.saved.has(parsed.identity.user.id) && this.saved.size >= 5) throw new Error('desktop_account_limit_reached')
+    if (!prior && this.saved.size >= MAX_STORED_ACCOUNTS) throw new Error('desktop_account_limit_reached')
     if (!await this.commitAccount(parsed, generation)) return
     this.options.changed(change)
   }
 
   async signIn(input: unknown): Promise<void> {
-    await this.whenRestored()
+    await this.restore()
     const value = (input ?? {}) as BundledSignIn
     if (typeof input !== 'object' || !input || (value.provider !== undefined && !['google', 'github'].includes(value.provider)) || (value.locale !== undefined && !['zh-CN', 'en'].includes(value.locale)) || (value.mode !== undefined && !['sign-in', 'sign-up'].includes(value.mode)) || (value.addAccount !== undefined && typeof value.addAccount !== 'boolean')) throw new Error('Invalid sign-in request / 登录请求无效')
     this.cancel()
@@ -406,7 +405,8 @@ export class BundledAuth {
           body: JSON.stringify({ state, code, verifier, client: 'bundled' }), signal: AbortSignal.timeout(30_000),
         }, false)
         if (!response.ok) throw new Error('Sign-in exchange failed')
-        await this.accept(await response.json(), generation, responseSessionCache(response.headers), { pendingReturn: true })
+        const handoff = await response.json() as { token?: unknown } | null
+        await this.accept(handoff?.token, handoff, generation, responseSessionCache(response.headers), { pendingReturn: true })
         // Navigation replaces the main document. Await a failure so the current
         // generation alone can fall back to its ordinary session notification.
         if (generation === this.generation) await this.options.returned(next)
@@ -433,7 +433,7 @@ export class BundledAuth {
   }
 
   async signInEmail(input: unknown): Promise<{ code?: string; status?: number } | null> {
-    await this.whenRestored()
+    await this.restore()
     if (!input || typeof input !== 'object') return { code: 'INVALID_EMAIL_OR_PASSWORD', status: 400 }
     const { email, password } = input as { email?: unknown; password?: unknown }
     if (typeof email !== 'string' || email.length > 320 || !email.includes('@') || typeof password !== 'string' || password.length < 1 || password.length > 4096) return { code: 'INVALID_EMAIL_OR_PASSWORD', status: 400 }
@@ -458,50 +458,20 @@ export class BundledAuth {
       redirect: 'error', cache: 'no-store', credentials: 'omit', signal: AbortSignal.timeout(15_000),
     })
     if (!identityResponse.ok) return { code: 'INVALID_EMAIL_OR_PASSWORD', status: 401 }
-    const identity = publicSession(await identityResponse.json())
-    await this.accept({ ...identity, token: body.token }, generation, responseSessionCache(identityResponse.headers) ?? initialCache)
+    await this.accept(body.token, await identityResponse.json(), generation, responseSessionCache(identityResponse.headers) ?? initialCache)
     return null
   }
 
-  async signOut(): Promise<void> {
-    await this.whenRestored()
-    this.generation++; this.cancel()
-    const revocation = Promise.all([...this.saved.values()].map(account => this.fetchAs('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10_000) }, account).catch(() => null)))
-    this.current = null
-    this.saved.clear()
-    await this.persist()
-    this.options.changed()
-    await revocation
-  }
-  async accounts(): Promise<{ providerId: string }[]> {
-    await this.whenRestored()
-    if (!this.current) return []
-    const response = await this.request('/api/auth/list-accounts', { signal: AbortSignal.timeout(15_000) })
-    if (!response.ok) return []
-    const value: unknown = await response.json()
-    return Array.isArray(value) ? value.flatMap(item => item && typeof item === 'object' && typeof item.providerId === 'string' ? [{ providerId: item.providerId.slice(0, 100) }] : []) : []
-  }
-  async linkAccount(provider: unknown): Promise<void> {
-    await this.whenRestored()
-    if (provider !== 'google' && provider !== 'github') throw new Error('Invalid account provider')
-    if (!this.current) throw new Error('Sign in first / 请先登录')
-    // Linking requires the browser's explicit authenticated account confirmation.
-    const base = remoteBase(this.serverOf(this.current))
-    const url = new URL(`${base.pathname.replace(/\/$/, '')}/settings?section=account`, base.origin)
-    if (!await openBundledWebPage(url.href, { serverUrl: base.href, auth: this, openExternal: this.options.openExternal })) throw new Error('Invalid account link target')
-  }
-
-  /** Disconnect: signs out every account on one server. The window moves to an
-   * account on another server, or to the sign-in page. */
-  async signOutServer(url: string): Promise<void> {
-    await this.whenRestored()
-    const server = canonicalServerUrl(url)
-    const leaving = [...this.saved.values()].filter(account => this.serverOf(account) === server)
+  /** Sign out everywhere, or disconnect one server and follow a retained account. */
+  async signOut(url?: string): Promise<void> {
+    await this.restore()
+    const server = url === undefined ? null : canonicalServerUrl(url)
+    const leaving = [...this.saved.values()].filter(account => server === null || this.serverOf(account) === server)
     this.generation++; this.cancel()
     const revocation = Promise.all(leaving.map(account => this.fetchAs('/api/auth/sign-out', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: AbortSignal.timeout(10_000) }, account).catch(() => null)))
     for (const account of leaving) this.saved.delete(account.identity.user.id)
-    if (this.current && this.serverOf(this.current) === server) {
-      this.current = this.saved.values().next().value ?? null
+    if (this.activeUserId && !this.saved.has(this.activeUserId)) {
+      this.activeUserId = this.saved.keys().next().value ?? null
       if (this.current) this.follow(this.current)
     }
     if (!this.current && this.target === server) { this.target = this.home; this.options.targetChanged?.(this.home) }

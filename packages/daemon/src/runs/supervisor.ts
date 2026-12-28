@@ -944,7 +944,7 @@ export class RunSupervisor {
 
   /**
    * The only way into a terminal state: the terminal patch, then exactly one
-   * completion for the server, then the outbox is compacted.
+   * completion for the server.
    */
   private finish(
     runId: string,
@@ -977,9 +977,6 @@ export class RunSupervisor {
       try { removeRunCredentials(this.deps.adapterStateDir, runId) }
       catch (err) { this.deps.log.warn({ run_id: runId, err }, "run credential cleanup failed") }
     }
-    this.deps.outbox.compact(runId).catch((err: unknown) => {
-      this.deps.log.error({ run_id: runId, err }, "outbox compaction failed")
-    })
     return recorded
   }
 

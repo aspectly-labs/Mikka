@@ -161,6 +161,7 @@ export const changeSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("revoke"), reason }).strict(),
 ]);
 export type FactoryChange = z.infer<typeof changeSchema>;
+export type FactoryFinish = Extract<FactoryChange, { action: "finish" }>;
 export class FactoryError extends CodedError {
   constructor(code: string, options?: CodedErrorOptions) {
     super(code, options);

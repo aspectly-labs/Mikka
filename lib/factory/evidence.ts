@@ -1,5 +1,5 @@
 import { factoryFlowVersion } from './contract'
-import { repositoryExecutionMatches } from './execution-receipt'
+import { executionMatchesCandidate } from './execution-receipt'
 import { createHash } from "node:crypto";
 import type { PoolClient } from "pg";
 import { CAPTURE_MAX_BYTES } from '@mikka/protocol/capture';
@@ -21,8 +21,8 @@ export const factoryEvidenceBlockReason = (code: string) => code === FACTORY_PUB
 /** The producer's stored media, never a reviewer capture, text claim or an old
  * candidate's evidence. Upload completion owns byte validation and storage. */
 export async function hasFactoryVisualEvidence(tx: PoolClient, task: Pick<FactoryTask, 'id' | 'userId' | 'issueId' | 'candidateId'>,
-  /** Only the store's private completed-run recovery authority supplies this,
-   * before its immutable owner receipt is written in the same transaction. */
+  /** The store supplies the locked producer before recording its finish or
+   * immutable recovery receipt in the same transaction. */
   completedProducer?: { runId: string; sessionId: string }): Promise<boolean> {
   if (!task.candidateId) return false;
   const { rows: [producer] } = await tx.query(`SELECT c.*,r.report,r."sessionId",
@@ -34,11 +34,7 @@ export async function hasFactoryVisualEvidence(tx: PoolClient, task: Pick<Factor
       AND r."startedAt" IS NOT NULL AND r."finishedAt" IS NOT NULL
       AND EXISTS (SELECT 1 FROM factory_attempts a WHERE a."taskId"=c."taskId" AND a."runId"=r.id AND a.stage='execute') FOR SHARE OF c,r`,
   [task.candidateId, task.id, task.userId, task.issueId]);
-  if (!producer || (producer.kind === 'report'
-    ? !/^[a-f0-9]{40}$/.test(producer.sha ?? '') || producer.report?.sourceCommit !== producer.sha
-    : producer.kind === 'deliverable'
-      ? producer.sha !== null || !/^[a-f0-9]{40}$/.test(producer.report?.sourceCommit ?? '')
-      : !repositoryExecutionMatches(producer.report, producer.sha))) return false;
+  if (!producer || !executionMatchesCandidate(producer.report, producer)) return false;
   if (!producer.sessionMatches && !(completedProducer && completedProducer.runId === producer.runId && completedProducer.sessionId === producer.sessionId)) {
     const recovered = await recoveredExecutionEvidence(tx, task, producer);
     if (!recovered || recovered.sessionId !== producer.sessionId) return false;
@@ -142,28 +138,32 @@ export function redactArtifact(value: unknown): unknown {
     .replace(/(https?:\/\/)[^\s/@]+:[^\s/@]+@/g, "$1[REDACTED]@");
 }
 
-/** Access only existing artifacts. A URL/model claim cannot create evidence. */
-export async function readFactoryArtifact(
-  tx: PoolClient,
-  task: FactoryTask,
-  ref: FactoryEvidence,
-) {
+async function evidenceRun(tx: PoolClient, task: FactoryTask, source: Pick<FactoryEvidence, "runId" | "sessionId">) {
   const {
     rows: [run],
   } = await tx.query(
     'SELECT id,"sessionId",status,"stopRequestedAt",report,"startedAt","finishedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR SHARE',
-    [ref.runId, task.userId, task.issueId],
+    [source.runId, task.userId, task.issueId],
   );
   if (
     !run ||
     run.status !== "succeeded" ||
     run.stopRequestedAt ||
     !run.sessionId ||
-    run.sessionId !== ref.sessionId ||
+    run.sessionId !== source.sessionId ||
     !run.startedAt ||
     !run.finishedAt
   )
     throw new FactoryError("factoryEvidenceMismatch");
+  return run;
+}
+
+/** Access only existing artifacts. A URL/model claim cannot create evidence. */
+export async function readFactoryArtifact(tx: PoolClient, task: FactoryTask, ref: FactoryEvidence) {
+  return readArtifact(tx, task, ref, await evidenceRun(tx, task, ref));
+}
+
+async function readArtifact(tx: PoolClient, task: FactoryTask, ref: FactoryEvidence, run: Awaited<ReturnType<typeof evidenceRun>>) {
   let raw: unknown;
   let sourceTime: Date = run.finishedAt;
   let capture: FactoryCaptureEvidence | undefined;
@@ -338,6 +338,7 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
   )
     throw new FactoryError("factoryIndependentEvidenceRequired");
   const artifacts = [];
+  const evidence: FactoryEvidence[] = [];
   // Screenshots and recordings, shown to the reviewer. Approval binds the
   // candidate commit (a new commit voids it); like Factory.ai, Warp, Devin
   // and Codex, it does not bind capture files, so these stay out of the
@@ -347,6 +348,17 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
   for (const attempt of latest) {
     if (!attempt.evidence.length)
       throw new FactoryError("factoryEvidenceRequired");
+    const run = await evidenceRun(tx, task, attempt);
+    if (attempt.stage === "execute") {
+      // Use only the owner- and issue-scoped row locked by evidenceRun.
+      const { rows: [submission] } = await tx.query(
+        'SELECT report,"stopReason" FROM agent_runs WHERE id=$1',
+        [run.id],
+      );
+      if (submission?.stopReason !== "submitted" ||
+          (candidate.kind === "deliverable" ? candidate.sha !== null : !executionMatchesCandidate(run.report, candidate)))
+        throw new FactoryError("factoryEvidenceMismatch");
+    }
     for (const value of attempt.evidence) {
       const parsed = evidenceSchema.safeParse(value);
       if (!parsed.success) throw new FactoryError("factoryEvidenceMismatch");
@@ -359,25 +371,7 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
         ref.sessionId !== attempt.sessionId
       )
         throw new FactoryError("factoryEvidenceMismatch");
-      const source = await readFactoryArtifact(tx, task, ref);
-      if (attempt.stage === "execute") {
-        const {
-          rows: [run],
-        } = await tx.query(
-          'SELECT report,"stopReason" FROM agent_runs WHERE id=$1',
-          [ref.runId],
-        );
-        if (
-          run.stopReason !== "submitted" ||
-          (candidate.kind === 'report'
-            ? run.report?.sourceCommit !== candidate.sha
-            : candidate.kind === 'deliverable'
-              ? candidate.sha !== null
-              : !repositoryExecutionMatches(run.report,candidate.sha))
-        )
-          throw new FactoryError("factoryEvidenceMismatch");
-      }
-      const { raw, capture, ...timestamps } = source;
+      const { raw, capture, ...timestamps } = await readArtifact(tx, task, ref, run);
       // `sha256` is the digest of the record read back, as for every entry;
       // for a capture that is its metadata, never the file.
       const entry = {
@@ -398,6 +392,7 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
         continue;
       }
       artifacts.push(entry);
+      evidence.push(ref);
       shown.push(entry);
     }
   }
@@ -413,26 +408,6 @@ export async function approvalEvidence(tx: PoolClient, task: FactoryTask) {
     /** What the reviewer sees: the manifest's entries plus the run-capture ones, in order. */
     view: { ...manifest, artifacts: shown },
     captures,
-    evidence: artifacts.map(
-      ({
-        artifact,
-        kind,
-        runId,
-        sessionId,
-        candidateId,
-        sha,
-        environment,
-        recordedAt,
-      }) => ({
-        artifact,
-        kind,
-        runId,
-        sessionId,
-        candidateId,
-        sha,
-        environment,
-        recordedAt,
-      }),
-    ),
+    evidence,
   };
 }

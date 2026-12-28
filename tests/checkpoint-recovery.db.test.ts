@@ -135,9 +135,10 @@ test('checkpoint recovery availability persists through the actual authenticated
     }
   })
 
-  for (const evidence of ['current receipt', 'replaced receipt', 'no receipt'] as const)
+  for (const evidence of ['current receipt', 'replaced receipt', 'no receipt', 'reopened task', 'checkpoint removed after observation'] as const)
     await t.test(`automatic retirement follows the real upload with ${evidence}`, async () => {
-      const { CLOSED_TASK_RETENTION_MS, reconcileThreadMachine } = await import('../lib/cloud-computer/thread-lifecycle')
+      const { reconcileThreadMachine } = await import('../lib/cloud-computer/thread-lifecycle')
+      const { CLOSED_TASK_RETENTION_MS } = await import('../lib/cloud-computer/thread-lifecycle-decision')
       const { parkThreadMachine, threadMachineAction, threadMachineProvider } = await import('../lib/cloud-computer/thread-machines')
       const { persistRunCompletion } = await import('../lib/run-publications')
       const id = randomUUID(), issueId = randomUUID(), cloudDevice = randomUUID(), cloudAgent = randomUUID()
@@ -161,8 +162,8 @@ test('checkpoint recovery availability persists through the actual authenticated
         ? { session: 'exited' as const, checkpoint: 'ready' as const, checkpointTakenAt: acknowledged.takenAt, observedAt: acknowledged.takenAt }
         : { session: 'exited' as const, checkpoint: 'unavailable' as const, observedAt: new Date().toISOString() } }
       assert.ok(await persistRunCompletion(userId, id, { stopReason: 'turn_ended', report }))
-      let pauses = 0, kills = 0, retirementCalls = 0
-      await parkThreadMachine(pool, actor, id, async owned => { assert.equal(owned, sandboxId); pauses++ }, async () => null)
+      let pauses = 0, kills = 0
+      await parkThreadMachine(pool, actor, id, async owned => { assert.equal(owned, sandboxId); pauses++ })
       assert.equal(pauses, 1)
       await pool.query(`UPDATE issues SET status='done' WHERE id=$1`, [issueId])
       await pool.query(`UPDATE thread_machines SET lifecycle=jsonb_set(lifecycle,'{pausedAt}',to_jsonb($2::bigint)),"lifecycleAt"=now() WHERE "runId"=$1`,
@@ -172,37 +173,35 @@ test('checkpoint recovery availability persists through the actual authenticated
       threadMachineProvider.kill = async (owned, owner) => { assert.equal(owned, sandboxId); assert.equal(owner, userId); kills++ }
       try {
         const reconcile = () => reconcileThreadMachine(pool, actor, id, {
-          provider: { info: async owned => { assert.equal(owned, sandboxId); return { state: 'paused', endAt: null } },
-            keepAlive: async () => { assert.fail('terminal work must not renew its provider lease') } },
-          end: async (p, a, run, fence) => {
-            retirementCalls++
-            assert.equal(fence.requireClosedTask, true)
-            assert.equal(fence.requireArchived, true)
-            return threadMachineAction(p, a, run, 'end', fence)
-          },
+          provider: { info: async owned => {
+            assert.equal(owned, sandboxId)
+            if (evidence === 'reopened task') await pool.query(`UPDATE issues SET status='doing' WHERE id=$1`, [issueId])
+            if (evidence === 'checkpoint removed after observation')
+              await pool.query(`DELETE FROM run_checkpoints WHERE "runId"=$1`, [id])
+            return { state: 'paused', endAt: null }
+          } },
         })
         await reconcile()
         const machine = (await pool.query('SELECT state,"sandboxId",lifecycle FROM thread_machines WHERE "runId"=$1', [id])).rows[0]
         if (evidence === 'current receipt') {
-          assert.equal(retirementCalls, 1)
           assert.equal(kills, 1)
           assert.equal(machine.state, 'ended')
           assert.equal(machine.sandboxId, null)
           assert.equal(await reconcile(), false)
           assert.equal(kills, 1)
         } else {
-          assert.equal(retirementCalls, 0)
           assert.equal(kills, 0)
           assert.equal(machine.state, 'paused')
           assert.equal(machine.sandboxId, sandboxId)
-          assert.equal(machine.lifecycle.reason, 'checkpoint_unverified')
+          assert.equal(machine.lifecycle.reason, evidence === 'reopened task' || evidence === 'checkpoint removed after observation'
+            ? 'retirement_guard_refused' : 'checkpoint_unverified')
           const fence = (await pool.query('SELECT epoch,"sandboxId" FROM thread_machines WHERE "runId"=$1', [id])).rows[0]
           assert.equal((await threadMachineAction(pool, actor, id, 'end', { ...fence, requireClosedTask: true, requireArchived: true })).state, 'paused')
           assert.equal(kills, 0, 'the final lock rechecks the same archive proof')
         }
-        assert.deepEqual(await stored(id), before, 'retirement preserves the actual uploaded snapshot')
+        assert.deepEqual(await stored(id), evidence === 'checkpoint removed after observation' ? undefined : before, 'retirement preserves checkpoint storage')
         assert.deepEqual((await pool.query('SELECT report FROM agent_runs WHERE id=$1', [id])).rows[0].report, report)
-        assert.equal((await pool.query('SELECT status FROM issues WHERE id=$1', [issueId])).rows[0].status, 'done')
+        assert.equal((await pool.query('SELECT status FROM issues WHERE id=$1', [issueId])).rows[0].status, evidence === 'reopened task' ? 'doing' : 'done')
       } finally { threadMachineProvider.kill = originalKill }
     })
 })

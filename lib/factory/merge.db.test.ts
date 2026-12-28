@@ -758,8 +758,7 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       const dependencies: NonNullable<Parameters<typeof reconcileThreadMachine>[3]> = {
         provider: { info: async id => { assert.equal(id, sandboxId); return { state: providerState, endAt: null }; }, keepAlive: forbidden('keepAlive') },
         park: (database, owner, id, fence) => parkThreadMachine(database, owner, id,
-          async vm => { assert.equal(vm, sandboxId); calls.pause++; providerState = 'paused'; }, async () => null, undefined, fence),
-        end: forbidden('kill'), stop: async () => { assert.fail('terminal PR wait cannot request a new stop'); },
+          async vm => { assert.equal(vm, sandboxId); calls.pause++; providerState = 'paused'; }, undefined, fence),
         recover: async () => { assert.fail('terminal PR wait cannot recover a run'); },
       };
       const reconcile = () => reconcileThreadMachine(pool, machineActor, runId, dependencies);

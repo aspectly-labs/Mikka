@@ -121,7 +121,7 @@ async function fixture(mode: 'valid' | 'missing' | 'tampered' | 'wrong-session' 
       if (item.kind === 'run' && item.patch?.state === 'running') runningPatch ??= item.patch
       if (item.kind === 'run' && item.patch?.observedModel) models.push(item.patch.observedModel)
     },
-      compact: async () => {}, lastChunkSeq: () => 0 },
+      lastChunkSeq: () => 0 },
     revalidateSkillAssignment: async () => {
       revalidations++
       if(team==='withdrawn')throw new Error('Team Skill withdrawn')
