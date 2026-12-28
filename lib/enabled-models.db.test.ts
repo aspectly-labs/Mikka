@@ -3,6 +3,8 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { gatewayCatalog } from '../tests/support/gateway-catalog'
+import { SELF_HOSTED_DEFAULT_CATALOG_ID } from './model-gateway/config'
 import { assertE2eTarget } from '../tests/helpers/e2e-target.mjs'
 import { changeEnabledModels, readEnabledModels, hostedModelEnabled } from './enabled-models'
 import { executionModelOptions, executionBinding } from './execution-model-options'
@@ -11,9 +13,9 @@ import { setBotApiKeyChoice, usableApiKeys } from './model-api-keys'
 const url = process.env.E2E_DATABASE_URL
 if (url || process.env.REQUIRE_DB === '1') assertE2eTarget(url)
 test('migration, toggles, source ownership, fresh keys, dispatch filters and row-lock refresh', { skip: !url }, async t => {
-  t.mock.module(new URL('./model-catalog-server.ts', import.meta.url).href, { namedExports: {
-    modelCatalog: async () => [{ id: 'anthropic/claude-opus-4.6', pricing: { input: 1, output: 2 } }],
-  } })
+  const cloud = 'anthropic/claude-opus-4.6', local = SELF_HOSTED_DEFAULT_CATALOG_ID
+  const offers = [cloud, local]
+  const gateway = gatewayCatalog(t, offers)
   const schema = 'enabled_' + randomUUID().replaceAll('-', '')
   const admin = new Pool({ connectionString: url, max: 1 })
   await admin.query(`CREATE SCHEMA "${schema}"`)
@@ -38,6 +40,16 @@ test('migration, toggles, source ownership, fresh keys, dispatch filters and row
     assert.deepEqual(view.sources.find(item => item.id === source)?.models.map(({ id, family, known }) => [id, family, known]), [
       ['claude-opus-4-5', null, true], ['claude-opus-4-6', null, true],
     ])
+    const hostedIds = (page: typeof view) => page.sources.find(source => source.id === 'hosted')!.models.map(model => model.id)
+    assert.deepEqual(hostedIds(view), [cloud])
+    process.env.MIKKA_EDITION = 'community'
+    assert.deepEqual(hostedIds(await readEnabledModels(pool, scope)), [local])
+    gateway.mock.mockImplementationOnce(async () => Response.json({ data: [{ id: local, owned_by: 'mikka', type: 'language', tags: ['tool-use'] }] }))
+    assert.deepEqual(hostedIds(await readEnabledModels(pool, scope)), [], 'an unpriced operator alias cannot be picked')
+    offers.length = 0
+    assert.deepEqual(hostedIds(await readEnabledModels(pool, scope)), [])
+    offers.push(cloud, local)
+    process.env.MIKKA_EDITION = 'cloud'
     assert.equal(await hostedModelEnabled(pool, scope.ownerId), true)
     await assert.rejects(changeEnabledModels(pool, { ...scope, ownerId: 'other' }, source, { kind: 'all', enabled: false }), /executionModelUnknown/)
     // Decision 2026-11-27-1740: the workspace's own key is listed and changed by its admins only.

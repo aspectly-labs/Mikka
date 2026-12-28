@@ -383,6 +383,64 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(deepseekView.entries.map(entry => [entry.model, entry.source]), [['key-deepseek-first', { kind: 'api_key', keyId: key.id }]])
   })
 
+  await t.test('Bot choice follows the saved source and preferred order during a hosted policy outage', async t => {
+    const { botModelPreference, resolveBotModelChoice } = await import('../lib/bot-model-choice')
+    const { creditsOptionId } = await import('../lib/bot-model-menu-view')
+    const { ExecutionSettings } = await import('../lib/execution-settings')
+    const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../lib/model-gateway/config')
+    const gateway = gatewayCatalog(t, [creditsModel, SELF_HOSTED_DEFAULT_CATALOG_ID])
+    const scope = await person('order-choice')
+    const { botId } = await coordinatorBot(scope.ownerId, scope.workspaceId, { backfill: false })
+    // Shadow the policy relation only in this session. A missing toggle alone defaults to enabled.
+    const db = new Pool({ connectionString: dbUrl, max: 1, idleTimeoutMillis: 0 })
+    t.after(() => db.end())
+    const settings = new ExecutionSettings(db)
+    const choose = (rows?: Awaited<ReturnType<typeof settings.chatModels>>) => resolveBotModelChoice(db, settings, scope, botId, undefined, { rows })
+    await db.query('CREATE TEMP TABLE "user" ()')
+    for (const edition of ['community', 'cloud']) {
+      process.env.MIKKA_EDITION = edition
+      assert.deepEqual(await choose(), { kind: 'none', chosen: false })
+    }
+    const key = await keys.addApiKey(pool, scope.ownerId, { provider: 'deepseek', apiKey: randomUUID() },
+      { fetch: async () => Response.json({ data: [{ id: 'key-choice' }] }) })
+    const [authorized] = await keys.usableApiKeys(pool, scope.ownerId, scope.workspaceId)
+    assert.equal(authorized.id, key.id)
+    const keyChoice = { kind: 'apiKey', key: authorized, model: 'key-choice' }
+    const before = await botModelPreference(pool, scope, botId)
+    assert.deepEqual(await choose(), { ...keyChoice, chosen: false, fallback: 'preference' })
+    // Reservation may read an empty catalogue just before a new connection becomes available.
+    const empty = await settings.chatModels(scope)
+    assert.deepEqual(empty, [])
+    const first = await subscribe(scope, 'claude', ['default-seat'])
+    const preferred = await subscribe(scope, 'codex', ['preferred-seat'])
+    const { entries } = await order.readOrder(pool, scope)
+    await order.changeOrder(pool, scope, { kind: 'reorder', ids: entries.map(entry => entry.id).reverse() })
+    const bindings = await settings.chatModels(scope)
+    const ordered = bindings.find(row => row.connectionId === preferred)!
+    const alternative = { kind: 'subscription', binding: ordered, chosen: false, fallback: 'preference' }
+    assert.deepEqual(await choose(empty), alternative)
+    assert.deepEqual(await choose(), { kind: 'subscription', binding: bindings.find(row => row.connectionId === first), chosen: false })
+    assert.deepEqual(await botModelPreference(pool, scope, botId), before)
+
+    await keys.setBotApiKeyChoice(pool, scope, botId, key.id, keyChoice.model)
+    assert.deepEqual(await choose(), { ...keyChoice, chosen: true })
+    await pool.query(`UPDATE model_api_keys SET models='[]' WHERE id=$1`, [key.id])
+    assert.deepEqual(await choose(), alternative)
+    assert.deepEqual((await botModelPreference(pool, scope, botId)).key, { keyId: key.id, model: keyChoice.model })
+    await settings.setBotModel(scope, botId, ordered.bindingId)
+    const saved = await botModelPreference(pool, scope, botId)
+    assert.deepEqual(await choose(), { kind: 'subscription', binding: { ...ordered, bindingId: saved.selected, consumerId: botId }, chosen: true })
+    assert.equal(gateway.mock.callCount(), 0)
+
+    await settings.setBotModel(scope, botId, creditsOptionId(creditsModel))
+    await assert.rejects(choose(), { code: '42703' })
+    await db.query('DROP TABLE IF EXISTS pg_temp."user"; CREATE TEMP TABLE byos_bindings (); CREATE TEMP TABLE model_api_keys ()')
+    await pool.query(`INSERT INTO workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId") VALUES ($1,$2,'purchased',100,'pack',$3)`, [randomUUID(), scope.workspaceId, `points-${randomUUID()}`])
+    assert.partialDeepStrictEqual(await choose(), { kind: 'hosted', model: { id: creditsModel }, chosen: true })
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [scope.ownerId])
+    assert.deepEqual(await choose(), { kind: 'none', chosen: true })
+  })
+
   await t.test('no points for Mikka 默认: the next allowed model a chat can run on, in the person\'s order', async t => {
     const { hostedPointsRefusal, pointsFallback, hostedPointsHere } = await import('../lib/points-fallback')
     const scope = await person('order-points')
