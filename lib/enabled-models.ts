@@ -11,7 +11,7 @@ type ModelSourceKind = 'subscription' | 'api_key' | 'hosted'
 export interface EnabledModelsSource {
   id: string; kind: ModelSourceKind
   /** Each source reports its own models. */
-  models: { id: string; enabled: boolean; fresh: boolean; known: boolean }[]
+  models: { id: string; family: string | null; enabled: boolean; fresh: boolean; known: boolean }[]
   enabledCount: number; total: number; freshCount: number; autoEnable?: boolean
   refreshedAt: string | null; refreshError: 'invalid' | 'unavailable' | null
 }
@@ -22,7 +22,7 @@ async function hostedModelIds() {
 }
 const project = (row: SourceRow): EnabledModelsSource => {
   const models = row.ids.map(id => ({
-    id, known: !row.refreshError,
+    id, family: null, known: !row.refreshError,
     enabled: row.settings?.models[id]?.enabled ?? true, fresh: row.settings?.models[id]?.fresh ?? false,
   }))
   return { id: row.id, kind: row.kind, models, total: models.length, enabledCount: models.filter(item => item.enabled).length,
@@ -104,7 +104,7 @@ export async function changeEnabledModels(pool: Pool, scope: Scope, sourceId: st
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
 }
 
-export async function hostedModelEnabled(query: Pick<Pool | PoolClient, 'query'>, ownerId: string) {
-  const { rows: [row] } = await query.query<{ enabled: boolean }>(`SELECT ${jsonbFlagIsNotFalseSql('to_jsonb(u)', 'hostedModelEnabled')} AS enabled FROM "user" u WHERE id=$1`, [ownerId])
+export async function hostedModelEnabled(query: Pick<Pool | PoolClient, 'query'>, ownerId: string, lock?: 'share') {
+  const { rows: [row] } = await query.query<{ enabled: boolean }>(`SELECT ${jsonbFlagIsNotFalseSql('to_jsonb(u)', 'hostedModelEnabled')} AS enabled FROM "user" u WHERE id=$1${lock === 'share' ? ' FOR SHARE' : ''}`, [ownerId])
   return row?.enabled ?? true
 }

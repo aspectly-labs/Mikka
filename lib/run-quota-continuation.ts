@@ -1,73 +1,78 @@
 import 'server-only'
 import { pool } from '@/lib/db'
 import { ActionFailureError } from '@/lib/action-error'
-import { agentRuns } from '@/lib/db/schema'
-import { apiKeyWorkerDefinition, retryWorkerDefinition, type WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
+import type { agentRuns } from '@/lib/db/schema'
+import { apiKeyWorkerDefinition, retryWorkerDefinition, workerModelDispatchFromTarget, type WorkerDefinitionSnapshot } from '@/lib/agent-kit/worker'
 import { workerDefinitionDigest } from '@/lib/agent-kit/worker-digest'
 import { runBlockedEvent } from '@/lib/coordinator-events'
 import { freezeExecutionIdentity, revalidateExecutionIdentity } from './execution-identity'
 import type { ProjectExecutionRefusal } from './project-resources/run-lease'
+import type { PoolClient } from 'pg'
+import type { CatalogModel } from './model-catalog'
+import type { OrderHarness } from './model-order-plan'
+import { creditsCapabilities } from './model-capabilities-server'
+import { hostedModelEnabled } from './enabled-models'
 import type { RunApiKey } from '@/lib/run-credential-source'
 
 type Run = typeof agentRuns.$inferSelect
 
-/** The continuation's definition: on the key, or (null key) on the run's own credential. */
+export type QuotaChoice = RunApiKey | { credits: CatalogModel | undefined } | null
+
+/** The Gateway offer is read before taking APP locks. Bind it only to the
+ * locked source and its owner's current setting, after replay detection. */
+export async function quotaTarget(query: Pick<PoolClient, 'query'>, run: Run, { harness, workspaceId }: { harness: OrderHarness; workspaceId: string }, choice: QuotaChoice) {
+  if (!choice || 'keyId' in choice) return choice
+  const offer = choice.credits, profile = run.agentDefinition?.agentProfile
+  if (!offer || !await hostedModelEnabled(query, run.userId, 'share') ||
+      (profile?.effort && !creditsCapabilities(offer).efforts.includes(profile.effort))) throw new ActionFailureError('executionModelUnknown')
+  const model = offer.id
+  const entry = { id: `credits:${harness}:${model}`, harness, model, source: { kind: 'credits' as const } }
+  const modelDispatch = workerModelDispatchFromTarget({ entry }, { mode: 'picked', location: run.agentDefinition?.modelDispatch?.location })
+  const agentProfile = profile && { ...profile, targetEntry: entry }
+  if (agentProfile) {
+    if (!run.issueId) throw new ActionFailureError('runInvalid')
+    const { assertProfileSelection } = await import('./factory/agent-profile')
+    await assertProfileSelection(query, { ownerId: run.userId, workspaceId }, agentProfile)
+  }
+  return { model, modelDispatch, agentProfile }
+}
+export type QuotaTarget = Awaited<ReturnType<typeof quotaTarget>>
+
+/** Keep the parent's policy, replacing only the authorized route and placement. */
 export async function continuationDefinition(
   run: Run,
   prompt: string,
-  key: RunApiKey | null,
+  target: QuotaTarget,
   queued?: Run,
 ): Promise<WorkerDefinitionSnapshot | null> {
   if (!run.workspaceId || (queued && queued.workspaceId !== run.workspaceId)) {
     throw new ActionFailureError('executionAccountUnavailable')
   }
   const snapshot = run.agentDefinition!
-  await revalidateExecutionIdentity(pool, run)
-  const definition = key ? apiKeyWorkerDefinition(snapshot, prompt, key) : retryWorkerDefinition(snapshot, prompt)
+  const prior = await revalidateExecutionIdentity(pool, run)
+  let definition = target && 'keyId' in target ? apiKeyWorkerDefinition(snapshot, prompt, target) : retryWorkerDefinition(snapshot, prompt)
   if (!definition) return null
+  if (target && 'modelDispatch' in target) {
+    const { subscription: _binding, apiKey: _key, profileOriginRunId: _origin, ...standing } = definition
+    definition = { ...standing, ...target, modelSource: 'credits', cliModelSelection: 'explicit', credits: { model: target.model } }
+  }
 
   // Cloud continuations are queued on the Bot's parent device before a new child is provisioned.
   // Copy standing instructions from the source, but retain the new host-admitted placement.
   if (queued) {
-    delete definition.repositoryAdmission
-    if (queued.agentDefinition?.repositoryAdmission) {
-      definition.repositoryAdmission = structuredClone(queued.agentDefinition.repositoryAdmission)
-    }
-    delete definition.taskCompute
-    delete definition.taskMachine
-    if (queued.agentDefinition?.taskCompute) {
-      definition.taskCompute = structuredClone(queued.agentDefinition.taskCompute)
-    }
-    if (queued.agentDefinition?.taskMachine) {
-      definition.taskMachine = structuredClone(queued.agentDefinition.taskMachine)
-    }
-    if (definition.allowLocalRecovery && !queued.agentDefinition?.allowLocalRecovery) {
-      delete definition.allowLocalRecovery
-    }
-    definition.definitionDigest = workerDefinitionDigest(definition)
+    const placement = queued.agentDefinition
+    definition.repositoryAdmission = placement?.repositoryAdmission
+    definition.taskCompute = placement?.taskCompute
+    definition.taskMachine = placement?.taskMachine
+    if (!placement?.allowLocalRecovery) delete definition.allowLocalRecovery
   }
-  definition.executionIdentity = await freezeExecutionIdentity(
-    pool,
-    { ...(queued ?? run), agentDefinition: definition },
-    undefined,
-    run.workspaceId,
-  )
-  const current = definition.executionIdentity
-  if (current.workspaceId !== run.workspaceId) {
+  if (queued || target && 'modelDispatch' in target) definition.definitionDigest = workerDefinitionDigest(definition)
+  const current = await freezeExecutionIdentity(pool, { ...(queued ?? run), agentDefinition: definition }, undefined, run.workspaceId)
+  const authority = ['requester', 'executionPrincipal', 'outputOwner', 'botId', 'botOwner', 'workspaceId'] as const
+  if (current.workspaceId !== run.workspaceId || prior && authority.some(field => prior[field] !== current[field])) {
     throw new ActionFailureError('executionAccountUnavailable')
   }
-  if (
-    snapshot.executionIdentity && (
-      current.requester !== snapshot.executionIdentity.requester
-      || current.executionPrincipal !== snapshot.executionIdentity.executionPrincipal
-      || current.outputOwner !== snapshot.executionIdentity.outputOwner
-      || current.botId !== snapshot.executionIdentity.botId
-      || current.botOwner !== snapshot.executionIdentity.botOwner
-      || current.workspaceId !== snapshot.executionIdentity.workspaceId
-    )
-  ) {
-    throw new ActionFailureError('executionAccountUnavailable')
-  }
+  definition.executionIdentity = current
   return definition
 }
 

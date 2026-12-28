@@ -327,6 +327,8 @@ export async function stopThread({ threadId, expectedLatestRunId }: { threadId: 
 export async function stopRun(runId: string): Promise<{ stoppedRunIds: string[] }> { return withOwnWorkspaceRun(runId, requestRunStop) }
 export async function resumeQuotaPausedRunOnApiKey(runId: string): Promise<{ runId: string }> { return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).resumeQuotaPausedRunOnApiKey(userId, target)) }
 export async function retryQuotaPausedRun(runId: string): Promise<{ runId: string }> { return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).retryQuotaPausedRun(userId, target)) }
+export async function resumeQuotaPausedRunOnCredits(runId: string, model: string): Promise<{ runId: string }> { return withOwnWorkspaceRun(runId, async (userId, target) => (await import('@/lib/run-quota')).resumeQuotaPausedRunOnCredits(userId, target, model)) }
+export async function resumeAllQuotaPausedOnCredits(model: string): Promise<{ runId: string; continued: string | null }[]> { return (await import('@/lib/run-quota')).resumeAllQuotaPausedOnCredits(await getUserId(), model) }
 export async function sendDeviceCommand(input: { deviceId: string; kind: DeviceCommandKind }): Promise<ActionResult<{ id: string }>> {
   return runAction(async () => {
     const userId = await getUserId()
