@@ -58,7 +58,7 @@ export async function readDispatchRun(tx: PoolClient,
   task: { userId: string; workspaceId: string; issueId: string; botId: string | null }, runId: string, eventId: string) {
   const query = dialect.sqlToQuery(sql`SELECT w.id AS "threadId",
       r.status='queued' AND r."leaseExpiresAt" IS NULL AND r."stopRequestedAt" IS NULL
-      AND m.state='starting' AND m.epoch=1 AND m."workerLeaseId" IS NULL AS pending
+      AND m."runId" IS NOT NULL AND m.state='starting' AND m.epoch=1 AND m."workerLeaseId" IS NULL AS pending
     FROM ${agentRuns} r JOIN ${threads} w ON w.id=r.thread_id AND w.owner_id=r."userId" AND w.workspace_id=r."workspaceId" AND w.kind='work'
     LEFT JOIN thread_machines m ON m."runId"=r.id AND m."ownerId"=r."userId" AND m."workspaceId"=r."workspaceId"
     JOIN coordinator_events s ON s.id=${eventId} AND s."userId"=r."userId" AND s."botId"=${task.botId} AND s.kind='user_message'

@@ -142,6 +142,7 @@ export async function factoryDispatchReceipt(pool: Pool, userId: string, issueId
   TaskDispatchCommand | { tx: PoolClient; key: string; digest: string; previousRunId?: string; command?: TaskDispatchCommand }) {
   const admission = 'tx' in input ? input : undefined
   const command = 'tx' in input ? input.command : input
+  if (command && command.botId !== botId) throw new FactoryError('factoryNotFound')
   const key = input.key
   const lookup = admission?.previousRunId ? undefined : command
   const keys = lookup ? [lookup.key, `coordinator:rule:${lookup.key}`, key] : [key]
@@ -159,7 +160,7 @@ export async function factoryDispatchReceipt(pool: Pool, userId: string, issueId
     const task = await factoryRuntimeForBot(botId).store.lockTask(tx, userId, receipt.taskId)
     if (task.status === 'cancelled' || task.status === 'revoked') throw new FactoryError('factoryStopped')
     if (!command) return { runId: result.runId as string, threadId: undefined, pending: false }
-    if (task.workspaceId !== command.workspaceId || task.botId !== command.botId) throw new FactoryError('factoryNotFound')
+    if (task.workspaceId !== command.workspaceId) throw new FactoryError('factoryNotFound')
     const run = await readDispatchRun(tx, { userId, issueId, ...command }, result.runId, command.eventId ?? request.sourceEventId)
     if (!run) throw new ActionFailureError('runNotFound')
     if (run.pending && !request.command && !command.creation && command.suggestionId && request.key === command.key)
