@@ -76,9 +76,9 @@ test('either independent model or request cancellation stops a cached call befor
   for (const stage of ['model', 'request']) {
     const fixture = controlledSubscription(), request = new AbortController()
     const model = await fixture.service.model(fixture.use, fixture.stop.signal)
-    if (stage === 'model') fixture.stop.abort()
-    else request.abort()
-    await assert.rejects(async () => model.doStream({ prompt: [], abortSignal: request.signal }), { name: 'AbortError' }, stage)
+    const stop = stage === 'model' ? fixture.stop : request
+    stop.abort('private cancellation reason')
+    await assert.rejects(async () => model.doStream({ prompt: [], abortSignal: request.signal }), { name: 'AbortError', message: 'Model resolution cancelled' }, stage)
     assert.equal(fixture.starts, 0)
   }
 })

@@ -30,6 +30,8 @@ test('first selection freezes authoritative model, route, owner, consumer, works
   const result=await freezeHostedModelSelection(scope,{harness:'ai_sdk',model:'default'}, {type:'subscription',bindingId:id(3)},f.deps)
   await assert.rejects(resolveFrozenHostedModel(scope,{...result,pro:true},f.deps),/model_pro_unavailable/)
   assert.deepEqual(result,saved)
+  f.deps.workspace.mock.mockImplementationOnce(async () => { f.connection.epoch = '8' })
+  await assert.rejects(freezeHostedModelSelection(scope, { harness: 'ai_sdk', model: null }, source, f.deps), { code: 'binding_mismatch' })
 })
 test('default stays frozen and never constructs a subscription backend', async () => {
   const f=fixture();f.deps.service=() => {throw new Error('backend called')}
@@ -103,16 +105,16 @@ test('cancellation stops resolution at each authorization step without fallback'
   const before = defaults.length
   for (const [stage, expectedReads] of [['admission', 0], ['binding', 1], ['workspace', 1], ['recheck', 2]] as const) {
     const f = fixture(), controller = new AbortController()
-    if (stage === 'admission') f.admit.mock.mockImplementationOnce(async () => controller.abort())
-    if (stage === 'workspace') f.deps.workspace.mock.mockImplementationOnce(async () => controller.abort())
+    if (stage === 'admission') f.admit.mock.mockImplementationOnce(async () => controller.abort('private cancellation reason'))
+    if (stage === 'workspace') f.deps.workspace.mock.mockImplementationOnce(async () => controller.abort('private cancellation reason'))
     const read = f.repository.bindingConnection
     let reads = 0
     f.repository.bindingConnection = async (...args) => {
       const pair = await read(...args)
-      if (stage === (++reads === 1 ? 'binding' : 'recheck')) controller.abort()
+      if (stage === (++reads === 1 ? 'binding' : 'recheck')) controller.abort('private cancellation reason')
       return pair
     }
-    await assert.rejects(resolveFrozenHostedModel(scope, saved, f.deps, controller.signal), { name:'AbortError' }, stage)
+    await assert.rejects(resolveFrozenHostedModel(scope, saved, f.deps, controller.signal), { name: 'AbortError', message: 'Model resolution cancelled' }, stage)
     assert.equal(f.admit.mock.calls[0].arguments[3], controller.signal)
     assert.equal(reads, expectedReads, stage)
     assert.equal(f.worker.mock.callCount(), 0)
