@@ -177,12 +177,14 @@ it('starts a fresh hosted Claude Plan without a prewarmed execution process', as
 
 it('keeps checkout tools available throughout gateway prewarm and binds them to the final Git worktree', async () => {
   const f = await fixture({ checkoutTools: true })
+  f.assignment.repositorySkills = ['tdd']
   f.supervisor.start(f.assignment)
   await f.cloneEntered.promise; await f.parked.promise
-  expect(await f.mikkaCatalogue.promise).toEqual(expect.arrayContaining(['submit', 'switch_repository']))
+  expect(await f.mikkaCatalogue.promise).toEqual(expect.arrayContaining(['submit', 'switch_repository', 'load_skill', 'submit_capture']))
   expect(existsSync(f.worktrees.pathFor(f.assignment.runId))).toBe(false)
   f.cloneRelease.resolve()
-  await f.user.promise
+  await Promise.race([f.user.promise, f.supervisor.idle()])
+  expect(f.supervisor.get(f.assignment.runId).error).toBeNull()
   expect(await f.mikkaTool.promise).toMatchObject({
     result: { content: [{ type: 'text', text: expect.stringContaining('Repository selection recorded') }] },
   })

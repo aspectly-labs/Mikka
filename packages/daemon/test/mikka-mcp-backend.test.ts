@@ -3,12 +3,12 @@ import { createSdkMcpServer } from '@anthropic-ai/claude-agent-sdk'
 import { createRequire } from 'node:module'
 import { spawn, execFileSync } from 'node:child_process'
 import { createServer, type ServerResponse } from 'node:http'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { once } from 'node:events'
 import { mikkaMcpToolCatalogue, prepareMikkaMcpBackend } from '../src/agents/mikka-mcp-backend.mjs'
+import { cleanupTempDirs, tempDir } from './helpers'
 
 // Exercise the actual MCP implementation installed with the official SDK.
 const sdkRequire = createRequire(createRequire(import.meta.url).resolve('@anthropic-ai/claude-agent-sdk'))
@@ -17,7 +17,7 @@ const { InMemoryTransport } = sdkRequire('@modelcontextprotocol/sdk/inMemory.js'
 const { CallToolRequestSchema, ListToolsRequestSchema, McpError } = sdkRequire('@modelcontextprotocol/sdk/types.js')
 
 const cleanups: Array<() => void | Promise<void>> = []
-afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean() })
+afterEach(async () => { for (const clean of cleanups.splice(0).reverse()) await clean(); cleanupTempDirs() })
 const token = 'mkw_' + 'A'.repeat(43)
 const catalogue = JSON.stringify({ version: 1, tool: {
   name: 'record_decision', title: 'Record a decision', description: 'Canonical synthetic catalogue',
@@ -29,21 +29,17 @@ function deferred<T = void>() {
   const promise = new Promise<T>(done => { resolve = done })
   return { promise, resolve }
 }
-function directory() {
-  const root = mkdtempSync(join(tmpdir(), 'mikka-shared-mcp-'))
-  cleanups.push(() => rmSync(root, { recursive: true, force: true }))
-  return root
-}
-function fixture() {
-  const root = directory(), repo = join(root, 'repo'), captures = join(root, 'captures')
+function fixture(profileSkills = false) {
+  const root = tempDir('mikka-shared-mcp-'), repo = join(root, 'repo'), captures = join(root, 'captures')
   mkdirSync(repo); mkdirSync(captures)
   execFileSync('git', ['init', '--quiet', repo])
   execFileSync('git', ['-C', repo, '-c', 'user.name=Local Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '--quiet', '-m', 'fixture'])
   execFileSync('git', ['-C', repo, 'remote', 'add', 'origin', 'https://github.com/example/project.git'])
   const config = { handoffFile: join(root, 'handoff.json'), repositoryRoot: repo, capturesDir: captures, captureRoots: [repo],
+    profileSkillsDir: profileSkills ? tempDir('mikka-profile-skills-') : undefined,
     artifactRoot: repo, factoryVerify: { cwd: repo, command: process.execPath + ' --version', infer: false },
     decisionUrl: 'http://127.0.0.1:1/not-requested', decisionToken: token, decisionCatalogue: catalogue, env: { PATH: process.env.PATH } }
-  const profile = { repositorySelection: true, captures: true, artifactInspection: true, factoryVerify: true, decisionCatalogue: catalogue }
+  const profile = { repositorySelection: true, profileSkills, captures: true, artifactInspection: true, factoryVerify: true, decisionCatalogue: catalogue }
   return { root, repo, captures, config, profile }
 }
 function authority() {
@@ -59,6 +55,7 @@ function call(name: string, args: unknown = {}) {
 async function stdio(config: ReturnType<typeof fixture>['config']) {
   const child = spawn(process.execPath, [resolve(import.meta.dirname, '../src/agents/mikka-mcp.mjs'),
     '--handoff', config.handoffFile, '--captures', config.capturesDir, '--capture-root', config.captureRoots[0],
+    ...(config.profileSkillsDir ? ['--profile-skills', config.profileSkillsDir] : []),
     '--factory-artifacts', config.artifactRoot, '--factory-verify', JSON.stringify(config.factoryVerify),
     '--repository-selection', config.repositoryRoot], { stdio: ['pipe', 'pipe', 'pipe'], env: {
       PATH: process.env.PATH, MIKKA_DECISION_MCP_URL: config.decisionUrl, MIKKA_DECISION_MCP_TOKEN: config.decisionToken,
@@ -121,13 +118,14 @@ async function httpServer(reply?: (id: number, response: ServerResponse) => void
   return { url: 'http://127.0.0.1:' + address.port + '/mikka/api/mcp', calls, entered, closed }
 }
 
-it('keeps every canonical field identical through the real stdio and official SDK transports', async () => {
-  const f = fixture(), pipe = await stdio(f.config), backend = prepareMikkaMcpBackend(f.profile), client = await sdk(backend)
+it.each([false, true])('keeps the real stdio and official SDK catalogues identical with profileSkills=%s', async profileSkills => {
+  const f = fixture(profileSkills), pipe = await stdio(f.config), backend = prepareMikkaMcpBackend(f.profile), client = await sdk(backend)
   const old = await pipe.request('tools/list')
   const actual = await client.listTools()
   expect(actual.tools).toEqual(old.result!.tools)
   expect(actual.tools.map((tool: { name: string }) => tool.name)).toEqual(['submit', 'request_help', 'ask_human', 'report_blocked',
-    'record_decision', 'pr_status', 'delegate_subagent', 'watch_pr', 'stop_pr_watch', 'switch_repository', 'submit_capture', 'verify_command', 'inspect_artifact', 'inspect_repository'])
+    'record_decision', 'pr_status', 'delegate_subagent', 'watch_pr', 'stop_pr_watch', 'switch_repository',
+    ...(profileSkills ? ['load_skill'] : []), 'submit_capture', 'verify_command', 'inspect_artifact', 'inspect_repository'])
   await backend.bind(f.config, authority())
   expect((await client.listTools()).tools).toEqual(actual.tools)
   expect(existsSync(f.config.handoffFile)).toBe(false)
