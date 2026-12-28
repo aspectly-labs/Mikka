@@ -20,7 +20,7 @@ import { createCaptureDownloads } from '../captures/private-download'
 import { readArtifactContent } from '../artifacts/store'
 import { tokenWorkspace } from '../tokens/principal'
 import { loadIssueDocument, readIssueThreads } from '../task-comments/issue-document'
-import { captureArtifact, readFactoryArtifact, runCaptureEvidence } from './evidence'
+import { approvalEvidence, captureArtifact, runCaptureEvidence } from './evidence'
 import type { FactoryEvidence } from './contract'
 import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding, type FactoryQueue } from './dispatch'
 import { factoryCheckGates } from './checks'
@@ -367,7 +367,8 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       try {
         await tx.query('BEGIN')
         const task = await evidenceStore.lockTask(tx,owner,evidenceTask.task.id)
-        await assert.rejects(()=>readFactoryArtifact(tx,task,evidence),{code:'factoryArtifactMissing'},
+        await tx.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[producer.attemptId,JSON.stringify([evidence])])
+        await assert.rejects(()=>approvalEvidence(tx,task),{code:'factoryArtifactMissing'},
           'the evidence reader refuses a capture that names another issue')
         assert.deepEqual(await runCaptureEvidence(tx,{id:producer.runId,userId:owner},evidence),[],
           'automatic completion collection cannot introduce a misbound capture')
@@ -389,11 +390,18 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
       assert.equal(resumed?.task.status,'pending')
       const reader = await pool.connect()
       try {
-        assert.deepEqual((await runCaptureEvidence(reader,{id:producer.runId,userId:owner},evidence)).map(item=>item.artifact).sort(),
+        await reader.query('BEGIN')
+        const captures = await runCaptureEvidence(reader,{id:producer.runId,userId:owner},evidence)
+        assert.deepEqual(captures.map(item=>item.artifact).sort(),
           [captureArtifact(screenshotId),captureArtifact(videoId)].sort())
-        const source = await readFactoryArtifact(reader,resumed!.task,{...evidence,artifact:captureArtifact(screenshotId),recordedAt:new Date().toISOString()})
-        assert.equal(source.capture?.captureId,screenshotId)
-      } finally {reader.release()}
+        await reader.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[producer.attemptId,JSON.stringify(captures)])
+        await reader.query('UPDATE factory_attempts SET evidence=$2 WHERE id=$1',[reviewer.attemptId,JSON.stringify([{
+          ...evidence,kind:'report',artifact:`run-report:${reviewer.runId}`,runId:reviewer.runId,
+          sessionId:`activity-review-${reviewer.runId}`,recordedAt:reviewer.finish.toISOString(),
+        }])])
+        const source = await approvalEvidence(reader,resumed!.task)
+        assert.deepEqual(source.captures.map(c=>c.captureId).sort(),[screenshotId,videoId].sort())
+      } finally {await reader.query('ROLLBACK');reader.release()}
       assert.equal(await evidenceStore.resumeEvidenceHandoff(owner,producer.runId),null,'the same evidence event cannot repeat handoff')
       const response = await handleFactoryTaskView(readFactoryActivity, pool,evidenceStore,{userId:owner,taskId:evidenceTask.task.id})
       assert.equal(response.status,200)
