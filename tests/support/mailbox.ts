@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
+import { afterCommit } from '../../lib/db/commit-effects'
 import type { TestContext } from 'node:test'
 import { seedAgent, seedBoundBot, seedWorkRun } from './workspace-admin-db'
 
@@ -37,4 +38,27 @@ export async function mailboxWorker(t: TestContext, pool: Pool, chat: Awaited<Re
   const { token } = await issueRunToken({ id: runId, userId })
   t.after(() => revokeRunTokens(runId))
   return { runId, agentId, token, deviceId, call: (request: unknown, signal?: AbortSignal) => personalWorkerMailbox(userId, runId, request, token, signal) }
+}
+
+/** Interrupt the actual mailbox transaction at COMMIT, once. Either abort
+ * PostgreSQL instead of sending COMMIT, or lose WS as the positive ACK arrives. */
+export async function interruptMailboxCommit(outcome: 'committed' | 'unconfirmed') {
+  const { pool } = await import('../../lib/db')
+  const { workspacePool } = await import('../../lib/workspace-db')
+  let app: PoolClient
+  const capture = (client: PoolClient) => { app = client }
+  pool.on('acquire', capture)
+  workspacePool.once('acquire', lease => {
+    pool.off('acquire', capture)
+    if (outcome === 'committed') {
+      afterCommit(app, 'lose-lease', () => { lease.emit('error', Error('Lost membership witness')) })
+      return
+    }
+    const query = app.query
+    app.query = ((...args: unknown[]) => {
+      if (args[0] !== 'COMMIT') return Reflect.apply(query, app, args)
+      app.query = query
+      return app.query('ROLLBACK').then(() => { throw Error('Missing COMMIT response') })
+    }) as PoolClient['query']
+  })
 }

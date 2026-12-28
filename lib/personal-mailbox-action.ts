@@ -13,9 +13,11 @@ export type MailboxToolRequest = z.infer<typeof personalMailboxRequest>
 export async function personalMailboxAction(
   input: unknown,
   execute: (command: MailboxToolRequest) => Promise<unknown>,
+  signal?: AbortSignal,
 ): Promise<{ status: number; body: unknown }> {
   const parsed = personalMailboxRequest.safeParse(input)
   if (!parsed.success) return { status: 400, body: { error: 'Invalid mailbox request' } }
+  if (signal?.aborted) return { status: 403, body: { error: 'Mailbox authorization cancelled' } }
   try {
     return { status: 200, body: await execute(parsed.data) }
   } catch (error) {

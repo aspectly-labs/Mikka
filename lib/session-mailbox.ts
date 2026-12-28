@@ -4,7 +4,8 @@ import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { PoolClient } from 'pg'
 import { pool, withDatabaseClient } from './db'
-import { agentRuns, bots } from './db/schema'
+import { agentRuns, bots, runMessages } from './db/schema'
+import { afterCommit } from './db/commit-effects'
 import { applyExecutionDeadline } from './db/execution-deadline'
 import { workspacePool } from './workspace-db'
 import { acquireWorkspaceMembership } from './workspace-membership-guard'
@@ -31,7 +32,7 @@ type Host = Worker | (Identity & { scope?: PersonalNativeScope })
 type Mailbox = { id: string; userId: string; workspaceId: string; kind: 'run' | 'coordinator' | 'bot'; sessionKey: string; latestRunId: string | null; disabled: boolean }
 type Send = Extract<MailboxToolRequest, { action: 'send' }>
 type Receipt = { id: string; queued: true; duplicate: boolean; failure: string | null; continuationRunId?: string }
-type Delivery = { receipt: Receipt; wake?: string; resume?: { ownerId: string; runId: string; messageId: string } }
+type Delivery = { receipt: Receipt; resume?: () => Promise<void> }
 const TERMINAL = ['succeeded', 'failed', 'stopped', 'cancelled']
 
 /** One host command owns parent, grant, membership, address and effect through COMMIT. */
@@ -49,7 +50,8 @@ export async function sessionMailbox(host: Host, command: MailboxToolRequest, si
       if (!result.rowCount) throw new MailboxError('Worker mailbox scope is no longer authorized')
     }
   }
-  let delivery: Delivery | undefined
+  let resume: Delivery['resume']
+  let committedFailure: MailboxError | undefined
   const body = await writeTransaction<unknown>(pool, async client => {
     await applyExecutionDeadline(client, 'mailboxTransaction')
     if (native) await native(client)
@@ -80,16 +82,19 @@ export async function sessionMailbox(host: Host, command: MailboxToolRequest, si
         command.text = await withDatabaseClient(client, () => maskForRun(host.runId, command.text))
         if (command.text.length > 4000) throw new MailboxError('Invalid mailbox request', 400)
       }
-      delivery = await sendEnvelope(client, host, box, target, senders, command)
+      const delivery = await sendEnvelope(client, host, box, target, senders, command)
+      resume = delivery.resume
       return delivery.receipt
     },
     authorizeCommit: checkTime,
+  }).catch(error => {
+    if (!(error instanceof MailboxError) || error.commitState !== 'committed') throw error
+    committedFailure = error
   })
-  if (delivery?.wake) notifyDeviceWork(delivery.wake)
-  if (delivery?.resume && command.action === 'send') {
-    const continuationRunId = await resumeEnded(delivery.resume, command.text)
-    if (continuationRunId) return { ...delivery.receipt, continuationRunId }
-  }
+  // Resume only on a positive ACK, after APP and WS release. A failed final
+  // lease check still reports its original committed outcome to the caller.
+  await resume?.().catch(error => { throw committedFailure ?? error })
+  if (committedFailure) throw committedFailure
   return body
 }
 
@@ -243,9 +248,10 @@ async function sendEnvelope(client: PoolClient, host: Host, box: Mailbox, target
         if (!root || !await hasExplicitContinuationGrant(client, root, [{ kind: 'account', id: host.userId }, ...(subject ? [subject] : [])]))
           throw new MailboxError('Continuing an ended run needs its owner\'s explicit grant')
       }
-      return { receipt, resume: { ownerId: target.userId, runId: target.latestRunId, messageId: id } }
+      const runId = target.latestRunId
+      return { receipt, resume: () => resumeEnded(target.userId, runId, input.text, receipt) }
     }
-    return { receipt, wake: latest?.deviceId }
+    if (latest?.deviceId) afterCommit(client, `mailbox:${id}`, () => notifyDeviceWork(latest.deviceId))
   } else if (target.kind !== 'run' && wakeDepth < MAILBOX_NOTIFICATION_LIMIT) {
     const runId = 'runId' in host ? host.runId : null
     const bot = target.kind === 'bot'
@@ -282,16 +288,18 @@ async function reachablePeers(client: PoolClient, host: Host, target?: Mailbox) 
   return rows
 }
 /** Continue an ended run's thread with a peer message (sendThreadMessage, source peer). A refusal is recorded on the envelope. */
-async function resumeEnded(resume: NonNullable<Delivery['resume']>, text: string): Promise<string | undefined> {
+async function resumeEnded(ownerId: string, runId: string, text: string, receipt: Receipt) {
   const { sendThreadMessage } = await import('./thread-continue')
   const { ActionFailureError } = await import('./action-error')
   try {
-    const result = await sendThreadMessage(resume.ownerId, resume.runId, `[Mailbox message ${resume.messageId}]\n${text}`, 'peer')
-    return result.continued ? result.runId : undefined
+    const result = await sendThreadMessage(ownerId, runId, `[Mailbox message ${receipt.id}]\n${text}`, 'peer')
+    if (result.continued) receipt.continuationRunId = result.runId
   } catch (error) {
     if (!(error instanceof ActionFailureError)) throw error
-    await pool.query('update run_messages set failure=coalesce(failure,$1) where id=$2', [`resume_${error.code}`.slice(0, 100), resume.messageId])
-    return undefined
+    const failure = `resume_${error.code}`.slice(0, 100)
+    const { rows: [failed] } = await drizzle(pool).execute<{ failure: string }>(sql`update ${runMessages}
+      set failure=coalesce(failure,${failure}) where id=${receipt.id} and "userId"=${ownerId} returning failure`)
+    receipt.failure = failed?.failure ?? null
   }
 }
 

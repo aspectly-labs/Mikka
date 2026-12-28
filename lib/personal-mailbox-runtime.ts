@@ -67,7 +67,7 @@ export async function personalWorkerMailbox(userId: string, runId: string, rawIn
     const tokenHash = createHash('sha256').update(verifiedToken).digest('hex')
     return sessionMailbox({ userId, botId: run.botId, workspaceId, executionId: run.agentDefinition.parent!.executionId,
       worker: run.agentDefinition, runId, tokenHash, deviceId: run.deviceId, agentId: run.agentId, tenantId: run.tenantId }, command, signal)
-  })
+  }, signal)
 }
 
 /** The host supplies the conversation and optional native turn, never the model. */
@@ -82,5 +82,5 @@ export async function personalConversationMailbox(userId: string, botId: string 
       workspaceId = bot.workspaceId
     }
     return sessionMailbox({ userId, botId, workspaceId, executionId, scope }, command, signal)
-  })
+  }, signal)
 }

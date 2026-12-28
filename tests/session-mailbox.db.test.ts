@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { mailboxChat, mailboxWorker } from './support/mailbox'
+import { interruptMailboxCommit, mailboxChat, mailboxWorker } from './support/mailbox'
 import { dbUrl, seedUser, seedWorkspace, seedIssue } from './support/workspace-admin-db'
 
 test('personal mailbox through authenticated worker and conversation commands', { skip: !dbUrl }, async t => {
@@ -96,7 +96,14 @@ test('personal mailbox through authenticated worker and conversation commands', 
     const [sent] = (await worker.call({ action: 'sent' })).body as {id: string; acknowledgedAt: string}[]
     assert.equal(sent.id, id)
     assert.ok(sent.acknowledgedAt)
-    assert.deepEqual(wakes, [peer, peer], 'consumed events and reads do not schedule a wake')
+    await interruptMailboxCommit('unconfirmed')
+    const staged = { ...send, key: randomUUID() }
+    const rolledBack = await worker.call(staged)
+    assert.equal(rolledBack.status, 409)
+    assert.equal((rolledBack.body as { commitState: string }).commitState, 'unconfirmed')
+    assert.equal((await pool.query('select id from run_messages where "dedupeKey"=$1', [staged.key])).rowCount, 0)
+    assert.equal((await pool.query('select id from coordinator_events where "runId"=$1', [worker.runId])).rowCount, 1, 'only the original event')
+    assert.deepEqual(wakes, [peer, peer], 'rollback, consumed events and reads do not schedule a wake')
   })
 
   await t.test('worker HTTP and MCP use the same frozen identity, live grants and strict tool schemas', async t => {
@@ -245,7 +252,8 @@ test('personal mailbox through authenticated worker and conversation commands', 
     const note = { action: 'send', to: target, text: 'reply to ended run', key: randomUUID() }
     const receipt = await sender.call(note)
     assert.equal(receipt.status, 200)
-    assert.deepEqual((await sender.call(note)).body, { ...(receipt.body as object), duplicate: true, failure: 'resume_runNotFound' })
+    assert.equal((receipt.body as { failure: string }).failure, 'resume_runNotFound')
+    assert.deepEqual((await sender.call(note)).body, { ...(receipt.body as object), duplicate: true })
   })
 
   await t.test('private Coordinator and worker use the exact null-Bot grant and refuse another frozen namespace', async t => {
@@ -253,7 +261,15 @@ test('personal mailbox through authenticated worker and conversation commands', 
     const privateWorker = await mailboxWorker(t, pool, chat)
     const aborted = new AbortController()
     aborted.abort()
-    assert.equal((await privateWorker.call(inbox, aborted.signal)).status, 403)
+    let checkouts = 0
+    const count = () => { checkouts++ }
+    pool.on('acquire', count)
+    try {
+      assert.equal((await privateWorker.call(inbox, aborted.signal)).status, 403)
+      const { personalConversationMailbox } = await import('../lib/personal-mailbox-runtime')
+      assert.equal((await personalConversationMailbox(owner, sender.botId, inbox, undefined, sender.execution.id, aborted.signal)).status, 403)
+    } finally { pool.off('acquire', count) }
+    assert.equal(checkouts, 0)
     assert.equal((await pool.query('select "mailboxId" from agent_runs where id=$1', [privateWorker.runId])).rows[0].mailboxId, null)
     const coordinator = await address(chat)
     const send = { action: 'send', to: coordinator, key: randomUUID(), text: 'hello' }
@@ -261,6 +277,16 @@ test('personal mailbox through authenticated worker and conversation commands', 
     const { rows: [event] } = await pool.query('select kind,payload from coordinator_events where "runId"=$1', [privateWorker.runId])
     assert.equal(event.kind, 'run_report')
     assert.equal(JSON.parse(event.payload.text).untrustedData.body, send.text)
+    const target = await address(privateWorker)
+    const { id } = (await chat.call({ ...send, to: target, key: randomUUID() })).body as { id: string }
+    const pending = new AbortController()
+    workspacePool.on('acquire', count)
+    try {
+      const cancelled = await holdDelivery(id, () => privateWorker.call(inbox, pending.signal), async () => pending.abort())
+      assert.equal(cancelled.status, 403)
+    } finally { workspacePool.off('acquire', count) }
+    assert.equal(checkouts, 0, 'the private command never checks out WS')
+    assert.equal((await pool.query('select "deliveredAt" from run_messages where id=$1', [id])).rows[0].deliveredAt, null)
     assert.equal((await receiver.call(send)).status, 403)
     const rebound = await mailboxWorker(t, pool, sender)
     await pool.query('update agent_runs set "botId"=null where id=$1', [rebound.runId])
