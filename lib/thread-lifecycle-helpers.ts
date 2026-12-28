@@ -1,43 +1,23 @@
 import 'server-only'
-import { sql } from 'drizzle-orm'
-import { drizzle } from 'drizzle-orm/node-postgres'
-import { PgDialect } from 'drizzle-orm/pg-core'
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
-import { agentRuns, issues, threads } from './db/schema'
-import { rootMembersSql } from './threads/history-sql'
-import { admitWorkThread } from './threads/store'
 import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
-import { schedules } from '@/lib/schedules/runtime'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from './computer/store'
 import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-admission'
 import { workerDefinitionDigest } from './agent-kit/worker-digest'
-import { factoryEventId } from './factory/event-id'
 import type { FactoryExecutionEnvelope } from './factory/execution-envelope'
-
-export const SHARE_PREFIX = 'mkt_'
-export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
 type Run = Record<string, any>
 
-export function isMovedE2BThread(run: Run) {
+function isMovedE2BThread(run: Run) {
   const definition = run.agentDefinition
   if (definition?.taskCompute?.provider !== 'e2b' || definition.taskMachine) return false
   const runtime = run.agentDefinition?.executionIdentity?.billingAccount?.runtime
   return runtime?.kind === 'local_device' && runtime.resourceId === run.deviceId && runtime.ownerId === run.userId
-}
-
-export async function hasSourceRepository(deviceRepoId: unknown, userId: string): Promise<boolean> {
-  if (!deviceRepoId) return false
-  const { rows } = await pool.query(
-    'SELECT 1 FROM device_repos WHERE id=$1 AND "userId"=$2 AND "remoteUrl" IS NOT NULL LIMIT 1',
-    [deviceRepoId, userId],
-  )
-  return rows.length > 0
 }
 
 export function buildSpawnDispatchFingerprint(args: {
@@ -79,39 +59,34 @@ export async function buildSpawnPrompt(
 
 export async function queueCloudThreadRun(
   client: PoolClient,
-  ownerId: string,
   source: Run,
-  binding: { botId: string; remoteUrl: string },
-  input: {
-    prompt: string
-    readOnly?: boolean
-    allowGitHubWrite?: boolean
-    factoryExecution?: FactoryExecutionEnvelope
-  },
+  input: { prompt: string; factoryExecution: FactoryExecutionEnvelope },
 ): Promise<string> {
+  const { userId, workspaceId, boundBotId, remoteUrl, issueId } = source
+  if (!issueId || !boundBotId || !remoteUrl || source.agentDefinition?.executor === 'eve_factory')
+    throw new ComputerError(409, 'Cloud thread authority unavailable')
   const [{ ensureRecordedBotHarnessRuntime }, { threadRunModel }, { queueCloudRun }] = await Promise.all([
     import('./computer/bot-runtime-records'),
     import('./computer/run-model'),
     import('./computer/queue-run'),
   ])
-  const actor = { userId: ownerId, workspaceId: String(source.workspaceId) }
+  const actor = { userId, workspaceId }
   const model = threadRunModel(source.agentDefinition)
   const harness = source.agentDefinition?.harness
   if (!model || (harness !== 'codex' && harness !== 'claude_code')) throw new ComputerError(409, 'Cloud thread model unavailable')
-  const runtime = await ensureRecordedBotHarnessRuntime(client, actor, binding.botId, harness, { freshTask: true })
+  const runtime = await ensureRecordedBotHarnessRuntime(client, actor, boundBotId, harness, { freshTask: true })
   if (!runtime) throw new ComputerError(409, 'Cloud thread runtime unavailable')
-  const repo = await ensureDeviceRepository(ownerId, runtime.deviceId, binding.remoteUrl, client)
+  const repo = await ensureDeviceRepository(userId, runtime.deviceId, remoteUrl, client)
   const { runId } = await queueCloudRun(pool, actor, {
     ...model,
-    botId: binding.botId,
-    issueId: source.issueId,
+    botId: boundBotId,
+    issueId,
     agentId: runtime.agentId,
     deviceRepoId: repo.id,
     title: '',
     body: '',
     forkPrompt: input.prompt,
-    readOnly: Boolean(input.readOnly || source.agentDefinition?.readOnly),
-    allowGitHubWrite: input.allowGitHubWrite,
+    readOnly: input.factoryExecution.readOnly,
     factoryExecution: input.factoryExecution,
     withoutBot: source.botId === null,
     threadRunId: source.id,
@@ -121,27 +96,15 @@ export async function queueCloudThreadRun(
   return runId
 }
 
-export async function admitLocalChildThread(client: PoolClient, userId: string, root: string, source: Run) {
-  const tx = drizzle(client)
-  const { rows: [parent] } = await tx.execute<Run>(sql`
-    SELECT "userId","workspaceId","issueId","botId","deviceId","agentDefinition" - 'codexGoal' AS "agentDefinition"
-    FROM ${agentRuns} WHERE id=${root} AND "userId"=${userId} AND "workspaceId"=${source.workspaceId}
-      AND "issueId" IS NOT DISTINCT FROM ${source.issueId}::uuid FOR SHARE`)
-  if (!parent) return null
-  const threadId = await admitWorkThread(tx, {
-    ownerId: userId, workspaceId: parent.workspaceId, issueId: parent.issueId, botId: parent.botId,
-    environmentId: parent.agentDefinition?.projectExecution?.environment?.id ?? null,
-  })
-  return { parent, threadId }
-}
-
-export function sealSpawnAgentDefinition(run: Run, cloudChild: boolean, factoryExecution: FactoryExecutionEnvelope) {
-  const baseDefinition = run.agentDefinition && typeof run.agentDefinition === 'object' && !Array.isArray(run.agentDefinition)
-    ? { ...run.agentDefinition }
-    : {}
+export function localSpawnDefinition(run: Run, factoryExecution: FactoryExecutionEnvelope) {
+  const baseDefinition = { ...run.agentDefinition }
+  delete baseDefinition.codexGoal
   // A terminal cloud thread can be explicitly moved to a local device.
   // Its old provider remains historical evidence. The new local child has no cloud SKU.
-  const movedE2B = !cloudChild && isMovedE2BThread(run)
+  const movedE2B = isMovedE2BThread(run)
+  if (run.boundBotId || (run.deviceId && run.deviceKind !== 'local') ||
+      ((baseDefinition.taskCompute || baseDefinition.taskMachine) && !movedE2B))
+    throw new ComputerError(409, 'Cloud thread authority unavailable')
   if (movedE2B) delete baseDefinition.taskCompute
   baseDefinition.factoryExecution = factoryExecution
   if (factoryExecution.readOnly) baseDefinition.readOnly = true
@@ -157,10 +120,9 @@ export function sealSpawnAgentDefinition(run: Run, cloudChild: boolean, factoryE
 export async function wakeSpawnedChild(
   userId: string,
   run: Run,
-  replayed: boolean,
-  cloudChild: boolean,
+  route: 'replay' | 'cloud' | 'local',
 ): Promise<Run> {
-  if (replayed) {
+  if (route === 'replay') {
     const provider = run.agentDefinition?.taskCompute?.provider
     if (provider && run.status === 'failed' && run.error === taskProviderUnavailableMessage(provider)) {
       throw new ComputerError(503, run.error)
@@ -169,7 +131,7 @@ export async function wakeSpawnedChild(
     return run
   }
   // Wake the child's execution: a device run pings its device; a cloud run gets a machine claim.
-  if (run.workspaceId && (cloudChild || !run.deviceId)) {
+  if (run.workspaceId && (route === 'cloud' || !run.deviceId)) {
     const { startThreadMachine } = await import('@/lib/run-leases')
     const started = await startThreadMachine({ userId, workspaceId: String(run.workspaceId) }, String(run.id))
     if (started?.state === 'unavailable' && started.reason === 'provider_unavailable') {
@@ -186,103 +148,4 @@ export async function wakeSpawnedChild(
   await runListChanged(pool, String(run.id))
   await runChanged(pool, String(run.id))
   return run
-}
-
-export async function retargetThreadTaskChain(args: {
-  root: string
-  taskId: string | null
-  userId: string
-  workspaceId: string | null
-  previousIssueId: string | null
-}): Promise<true | null | 'forbidden'> {
-  // Authorize both ends and check the current Factory lock in the statement that moves the chain.
-  const taskCount = new Set([args.previousIssueId, args.taskId?.toLowerCase()].filter(Boolean)).size
-  const moveQuery = new PgDialect().sqlToQuery(sql`WITH access AS (
-       SELECT count(*)=$7 AS allowed FROM ${issues}
-       WHERE id IN ($6::uuid,$2::uuid) AND "workspaceId"=$4 AND "ownershipState"='bound'
-         AND coalesce(content #>> '{attrs,mikka,deletedAt}', content #>> '{attrs,orvilo,deletedAt}') IS NULL
-         AND mikka_resource_acl_allowed('account',$3,"workspaceId",'task',id,'canSteer')
-     ), chain AS (
-       ${sql.raw(rootMembersSql)}
-       WHERE root.id=$1 AND root."userId"=$3 AND root."workspaceId"=$4
-         AND root."issueId" IS NOT DISTINCT FROM $6::uuid AND root."deletedAt" IS NULL
-     ), eligible AS (
-       SELECT id FROM chain
-       WHERE (SELECT allowed FROM access) AND NOT EXISTS (
-         SELECT 1 FROM factory_attempts a LEFT JOIN factory_tasks t ON t.id=a."taskId"
-         WHERE a."runId" IN (SELECT id FROM chain) AND (
-           a.stage IN ('review','verify','monitor') OR (t."attemptId"=a.id AND
-             (a.status IN ('pending','running','waiting') OR t.status IN ('pending','running','waiting')))
-         )
-       )
-     ), moved AS (
-       UPDATE ${agentRuns} SET "issueId"=$2
-       WHERE id IN (SELECT id FROM eligible) AND "userId"=$3 AND "workspaceId"=$4 AND "deletedAt" IS NULL
-       RETURNING id, thread_id
-     ), synced_thread AS (
-       UPDATE ${threads} SET issue_id=$2, updated_at=now()
-       WHERE workspace_id=$4 AND owner_id=$3 AND id IN (SELECT thread_id FROM moved)
-     ), synced_policy AS (
-       UPDATE resource_access_policies SET "parentKind"=$5,"parentId"=$2::uuid
-       WHERE kind='thread' AND id=$1 AND "workspaceId" IS NOT DISTINCT FROM $4::uuid
-         AND ("parentKind" IS NULL OR "parentKind"='task')
-         AND EXISTS (SELECT 1 FROM moved WHERE id=$1)
-       RETURNING id
-     )
-     SELECT allowed, EXISTS (SELECT 1 FROM moved WHERE id=$1) AS moved FROM access`)
-  const { rows: [move] } = await pool.query<{ allowed: boolean; moved: boolean }>(moveQuery.sql, [
-    args.root,
-    args.taskId,
-    args.userId,
-    args.workspaceId,
-    args.taskId ? 'task' : null,
-    args.previousIssueId,
-    taskCount,
-  ])
-  if (!move.allowed) return 'forbidden'
-  return move.moved || null
-}
-
-export async function createThreadShareForRoot(userId: string, root: string): Promise<{ shareId: string; token: string }> {
-  const token = `${SHARE_PREFIX}${randomBytes(24).toString('base64url')}`
-  const shareId = randomUUID()
-  await pool.query(`INSERT INTO run_thread_shares(id,"runId","tokenHash","createdBy") VALUES($1,$2,$3,$4)`, [shareId, root, hashToken(token), userId])
-  return { shareId, token }
-}
-
-export async function revokeThreadSharesForRoot(userId: string, root: string): Promise<number> {
-  const { rowCount } = await pool.query(`UPDATE run_thread_shares SET "revokedAt"=now() WHERE "runId"=$1 AND "createdBy"=$2 AND "revokedAt" IS NULL`, [root, userId])
-  return rowCount ?? 0
-}
-
-export async function bindSlackThreadForRoot(userId: string, root: string, input: { linkId: string; channelId: string; threadTs: string }): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    `UPDATE slack_thread_bots SET "boundRunId"=$4 WHERE "linkId"=$1 AND "channelId"=$2 AND "threadTs"=$3 AND "ownerId"=$5`,
-    [input.linkId, input.channelId, input.threadTs, root, userId],
-  )
-  return Boolean(rowCount)
-}
-
-export async function createThreadAutomationForRoot(
-  userId: string,
-  root: string,
-  source: Run,
-  definition: Record<string, unknown>,
-  idempotencyKey?: string | null,
-): Promise<Record<string, unknown> | 'forbidden'> {
-  const normalizedKey = idempotencyKey?.trim() || null
-  const requestId = normalizedKey
-    ? factoryEventId('thread-automation', `${userId}:${root}:${normalizedKey}`)
-    : randomUUID()
-  const store = schedules()
-  const result = await store.command(
-    { ownerId: userId, workspaceId: source.workspaceId ?? null, botId: source.botId ?? null, direct: true },
-    { action: 'create', requestId, definition },
-  )
-  const schedule = (result as { schedule?: { id: string }; replayed?: boolean })?.schedule
-  if (!schedule) return 'forbidden'
-  if (!(result as { replayed?: boolean }).replayed) {
-    await pool.query(`UPDATE user_schedules SET source_run_id=$1 WHERE id=$2 AND source_run_id IS NULL`, [root, schedule.id])
-  }
-  return result as Record<string, unknown>
 }

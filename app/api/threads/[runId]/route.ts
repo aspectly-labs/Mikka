@@ -1,8 +1,7 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { normalizeThreadFolder } from '@/lib/thread-lifecycle-owner'
-import { deleteThread, patchThread } from '@/lib/thread-lifecycle'
+import { deleteThread, normalizeThreadFolder, patchThread, THREAD_RESTORE_DAYS } from '@/lib/thread-lifecycle-owner'
 
 export const maxDuration = 60
 
@@ -41,7 +40,7 @@ export const DELETE = defineRoute<'session', 'pat-scoped', { runId: string }>(sp
     const runId = z.uuid().parse(params.runId)
     const deleted = await deleteThread(user, runId)
     if (deleted === null) return respond({ error: 'threadNotFound' }, 404)
-    return respond({ deleted, recoveryDays: 30 }, 200)
+    return respond({ deleted, recoveryDays: THREAD_RESTORE_DAYS }, 200)
   } catch (error) {
     if (error instanceof z.ZodError) return respond({ error: 'Invalid request' }, 400)
     return respond({ error: 'Thread delete unavailable' }, 503)

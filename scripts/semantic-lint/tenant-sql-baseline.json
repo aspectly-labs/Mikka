@@ -2082,28 +2082,12 @@
       "e2a66130a6fab7f8d1dc9338": 1
     }
   },
-  "lib/thread-lifecycle-owner.ts": {
-    "fingerprints": {
-      "0026f9b1322bf804768bb9eb": 1,
-      "0bfa4cd7565d00e70464898f": 1,
-      "19c8edeb1b795288468f583e": 1,
-      "34edeec06544324507c7400c": 1,
-      "5bcb21d7ae415b13cc7ff280": 1,
-      "6d4c88542bc2fdcd61579045": 1,
-      "998369f502a87b41fbc39fe5": 1,
-      "a52f5c482efb993c4908934d": 1,
-      "b997bf19ce7cd53059009abd": 1
-    }
-  },
   "lib/thread-lifecycle.ts": {
     "fingerprints": {
       "15c4fcd7768ddb4d022ab2eb": 1,
       "255504b1595da23dbebfc163": 1,
       "5efbdb90cb061b906f394913": 1,
-      "6d3d2ac8f474f062181fac01": 1,
-      "73ab8f72e5d8e56a7258ba9e": 1,
       "a63ff156d1fde8c4dc07af51": 1,
-      "f134f2dfe382763d1f065ca4": 1,
       "fb6031ff697d74c9bebcc068": 1
     }
   },
