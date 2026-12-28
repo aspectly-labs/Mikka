@@ -471,6 +471,21 @@ describe("mock runs", () => {
     expect(existsSync(join(repo, "MIKKA_MOCK.md"))).toBe(false)
   })
 
+  it("rejects a fixed acceptance assignment with a writable policy before preparing its tree", async () => {
+    const { server, dataDir, repo } = await setup()
+    const daemon = await boot(server, dataDir)
+    const runId = server.queueRun(DEVICE, {
+      issueId: "issue-fixed-candidate", repoId: "repo-1", baseBranch: git(repo, "rev-parse", "HEAD"),
+      harness: "mock", prompt: "Check candidate", kind: "acceptance", fixture: "check-pass",
+      policy: { ...runPolicy(undefined), readOnly: false },
+    })
+    const run = await runToEnd(daemon, server, runId)
+    expect(run.state).toBe("failed")
+    expect(run.error).toContain("read-only policy")
+    expect(run.worktree).toBeFalsy()
+    expect(server.runs.get(runId)?.completion?.report?.check).toBeUndefined()
+  })
+
   it("checks the fixed candidate in its cache after the remote default branch advances", async () => {
     const { server, dataDir, repo } = await setup()
     writeFileSync(join(repo, "acceptance.mjs"), "console.log('pinned candidate checked')\n")

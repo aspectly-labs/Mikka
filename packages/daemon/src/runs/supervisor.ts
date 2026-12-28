@@ -114,7 +114,7 @@ import type { RunDrive } from '../run-drive'
 import { daemonTracer, runIdHash, type DaemonStartupTiming, type SpanHandle } from '../tracing'
 import { runDiagnosticsEnabled, runRuntimeTimings, type RunRuntimeObservation, type RunRuntimeTiming } from '../run-runtime-timing'
 
-import { baseReport, finishRun, fixedCandidateCheck, verifyAndPublish, type PublicationDeps } from './publication'
+import { baseReport, finishRun, fixedCandidateSha, verifyAndPublish, type PublicationDeps } from './publication'
 import { WorkspaceWaitCancelledError, type WorkspaceControl } from './workspace-control'
 import { EnvironmentCheckoutCancelled } from '../environment-repositories'
 
@@ -1083,7 +1083,7 @@ export class RunSupervisor {
   ): Promise<string> {
     // Factory checks and benchmark replays use an immutable commit, never a
     // remote branch named after that SHA or a later issue-branch head.
-    const fixed = fixedCandidateCheck(assignment) ? assignment.baseBranch : assignment.benchmark?.sourceCommit
+    const fixed = fixedCandidateSha(assignment) ?? assignment.benchmark?.sourceCommit
     if (fixed) {
       if (!/^[a-f0-9]{40}$/.test(fixed) || !await hasCommit(repo.path, fixed))
         throw new Error("Fixed execution commit is unavailable in the repository cache")
@@ -1533,7 +1533,7 @@ export class RunSupervisor {
       }))
     const restoredPortable = !entry.worktree && Boolean(assignment.portableTaskWorkspace)
     if (restoredPortable && assignment.portableTaskWorkspace) {
-      if (!portableCheckoutBase || continued || assignment.requireSessionResume || assignment.resumeFrom || fixedCandidateCheck(assignment))
+      if (!portableCheckoutBase || continued || assignment.requireSessionResume || assignment.resumeFrom || fixedCandidateSha(assignment))
         throw new CheckpointRecoveryError('Portable task workspace conflicts with the original worktree or recovery snapshot.')
       await this.deps.worktrees.restorePortableWorkspace(runId, assignment.portableTaskWorkspace, portableCheckoutBase)
     }
@@ -1610,8 +1610,8 @@ export class RunSupervisor {
     }
     if (this.stopping || (run.prelaunch && run.cancelRequested)) return
 
-    if (fixedCandidateCheck(assignment))
-      await fixedCheckSnapshot(repo.path, worktree, assignment.baseBranch)
+    const checkSha = fixedCandidateSha(assignment)
+    if (checkSha) await fixedCheckSnapshot(repo.path, worktree, checkSha)
     const preparedSession = await run.sessionPreparing
     const mailbox = await run.mailboxPreparing
     // A STOP/lease transition may win the handshake's final Promise handoff.
