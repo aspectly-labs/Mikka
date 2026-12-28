@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { sniffTaskFileMediaType, taskFileDisplayPath, taskFileDownloadPath, taskInlineFileUploadPath } from '@/lib/task-attachments/contract'
+import { sniffTaskFileMediaType } from '@/lib/task-attachments/contract'
 import { referencedTaskFileIds } from './document'
 
 const AT = '2026-11-25T10:00:00.000Z'
@@ -10,7 +10,7 @@ const OTHER_FILE = '1a2b3c4d-5e6f-4a1b-8c2d-3e4f5a6b7c8d'
 test('inline files are referenced by taskFile nodes, task-file links and live comments only', () => {
   const content = { type: 'doc', content: [{ type: 'paragraph', content: [
     { type: 'taskFile', attrs: { id: FILE.toUpperCase(), name: 'a.png' } },
-    { type: 'text', text: 'link', marks: [{ type: 'link', attrs: { href: `/mikka${taskFileDownloadPath('t', OTHER_FILE)}&disposition=inline` } }] },
+    { type: 'text', text: 'link', marks: [{ type: 'link', attrs: { href: `/mikka/api/tasks/t/attachments?id=${OTHER_FILE}&disposition=inline` } }] },
     { type: 'text', text: 'elsewhere', marks: [{ type: 'link', attrs: { href: 'https://example.com/?id=2b3c4d5e-6f7a-4b8c-9d0e-1f2a3b4c5d6e' } }] },
   ] }] }
   assert.deepEqual(referencedTaskFileIds(content, []).sort(), [FILE, OTHER_FILE].sort())
@@ -22,7 +22,7 @@ test('inline files are referenced by taskFile nodes, task-file links and live co
   assert.deepEqual(referencedTaskFileIds(null, threads), [third])
 })
 
-test('inline task files: image types come from the bytes, and their paths share the task route', () => {
+test('inline task files: image types come from the bytes', () => {
   assert.equal(sniffTaskFileMediaType(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])), 'image/png')
   assert.equal(sniffTaskFileMediaType(new Uint8Array([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg')
   assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('GIF8')), null)
@@ -31,6 +31,4 @@ test('inline task files: image types come from the bytes, and their paths share 
   assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('RIFF\0\0\0\0WEBPVP8 ')), 'image/webp')
   assert.equal(sniffTaskFileMediaType(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"/>')), null)
   assert.equal(sniffTaskFileMediaType(new Uint8Array([])), null)
-  assert.equal(taskFileDisplayPath('t', FILE), `/api/tasks/t/attachments?id=${FILE}&disposition=inline`)
-  assert.equal(taskInlineFileUploadPath('t', FILE), `/api/tasks/t/attachments?id=${FILE}&placement=inline`)
 })

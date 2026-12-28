@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1017,
+  "count": 1014,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -789,9 +789,6 @@
     "export::lib/task-activity-timeline.ts::taskActivityThreads",
     "export::lib/task-activity-timeline.ts::taskDiscussionEvents",
     "export::lib/task-activity-wake.ts::textMentions",
-    "export::lib/task-attachments/contract.ts::taskFileDisplayPath",
-    "export::lib/task-attachments/contract.ts::taskFileDownloadPath",
-    "export::lib/task-attachments/contract.ts::taskInlineFileUploadPath",
     "export::lib/task-comments/contract.ts::isReactionEmoji",
     "export::lib/task-comments/document.ts::liveMessageIds",
     "export::lib/task-identifier.ts::FALLBACK_PERSONAL_PREFIX",
