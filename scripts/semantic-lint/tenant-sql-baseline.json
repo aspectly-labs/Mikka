@@ -521,11 +521,6 @@
       "849e91650701c477f5adb8df": 1
     }
   },
-  "lib/cloud-computer/retained-deliverable.ts": {
-    "fingerprints": {
-      "606f3a47486d16809979f25f": 1
-    }
-  },
   "lib/cloud-computer/sponsored-lifecycle.ts": {
     "fingerprints": {
       "2246db4b0e9c9f3ddae0e209": 1,
@@ -1225,11 +1220,6 @@
       "37c8a2f36f330ff5f6a7bcd0": 1,
       "5490a650a1a1da43ee18196d": 1,
       "58426d62accd2f966754aa70": 1
-    }
-  },
-  "lib/factory/deliverable-recovery.ts": {
-    "fingerprints": {
-      "816aa366cb0d3daeab8f1166": 1
     }
   },
   "lib/factory/deliverable-snapshot.ts": {

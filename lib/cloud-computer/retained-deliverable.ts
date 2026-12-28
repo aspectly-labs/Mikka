@@ -4,10 +4,13 @@ import { randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
+import { and, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Sandbox } from 'e2b'
 import type { Pool, PoolClient } from 'pg'
 import { writeTransaction } from '@/lib/operations/write-transaction'
 import { computerPermission } from '../computer/permission'
+import { agentRuns } from '../db/schema'
 import { FactoryError } from '../factory/contract'
 import { retainedDeliverableForRecovery, type ObserveRetainedDeliverable, type RetainedDeliverableScope, type RetainedDeliverableSnapshot } from '../factory/deliverable-recovery'
 import { snapshotMatchesScope } from '../factory/deliverable-snapshot'
@@ -93,10 +96,13 @@ async function verifyCustody(ctx: CustodyContext, budget: Budget, action?: 'acqu
     if (computerPermission(policy?.permission) !== 'allow') throw unavailable()
     // Session history's FK checks this run. Keep run→machine order
     // before taking custody, as the normal lifecycle writers do.
-    const run = await tx.query('SELECT id FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "issueId"=$3 FOR KEY SHARE', [scope.machineRunId, task.userId, task.issueId])
+    const [run] = await drizzle(tx).select({ id: agentRuns.id }).from(agentRuns).where(and(
+      eq(agentRuns.id, scope.machineRunId), eq(agentRuns.userId, task.userId), eq(agentRuns.issueId, task.issueId),
+    )).for('key share')
+    if (!run) throw unavailable()
     const machine = await tx.query(`SELECT "runId" FROM thread_machines
       WHERE "runId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "issueId"=$4 FOR UPDATE`, [scope.machineRunId, task.userId, scope.workspaceId, task.issueId])
-    if (!run.rowCount || !machine.rowCount) throw unavailable()
+    if (!machine.rowCount) throw unavailable()
     // Rebuild the full scope only once both locks have been acquired. Any
     // question, checkpoint or lease can have changed while waiting for them.
     const eligible = await retainedDeliverableForRecovery(tx, task, action === 'acquire' ? undefined : leaseId)
