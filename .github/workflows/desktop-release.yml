@@ -40,7 +40,6 @@ on:
       - 'packages/daemon/**'
       - 'packages/protocol/**'
       - 'packages/renderer-build/**'
-      - 'lib/daemon-commands.ts'
       - 'lib/local-device-setup.ts'
       - 'package.json'
       - 'pnpm-lock.yaml'
