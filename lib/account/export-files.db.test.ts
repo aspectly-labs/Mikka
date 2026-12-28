@@ -12,7 +12,7 @@ import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import test, { mock } from 'node:test'
-import { Pool } from 'pg'
+import { Pool, type PoolClient } from 'pg'
 import { dbUrl, seedAgent, seedPersonalWorkspace, seedRun, seedUser } from '../../tests/support/workspace-admin-db'
 
 const hash = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex')
@@ -67,13 +67,11 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   // Drive the files generator directly: contents parse as one JSON array, the
   // generator return value is the manifest the full export serializes.
   type Manifest = { complete: boolean; files: number; exported: number; unavailable: number; bytes: number }
-  async function collectFiles(userId: string, options: { assertCurrent?: () => Promise<void>; signal?: AbortSignal } = {}) {
+  async function collectFiles(userId: string, options: { assertCurrent?: () => Promise<void>; signal?: AbortSignal; onChunk?: (chunk: Uint8Array) => void } = {}) {
     const scope = createTenantScope({ id: userId }, 'account-export')
-    const authorization = await startExportAuthorization(scope, database, options.assertCurrent ?? (async () => {}))
-    const generator = streamExportFiles(scope, database, {
-      authorization,
-      signal: options.signal ?? new AbortController().signal,
-    })
+    const signal = options.signal ?? new AbortController().signal
+    const authorization = await startExportAuthorization(scope, database, options.assertCurrent ?? (async () => {}), signal, assert.fail)
+    const generator = streamExportFiles(authorization, signal)
     const parts: Uint8Array[] = []
     for (;;) {
       const next = await generator.next()
@@ -81,6 +79,7 @@ test('portable account files preserve owned bytes/versions and abort missing, al
         const text = Buffer.concat(parts.map(part => Buffer.from(part))).toString('utf8')
         return { files: JSON.parse(`[${text}]`) as Array<Record<string, unknown>>, manifest: next.value as Manifest }
       }
+      options.onChunk?.(next.value)
       parts.push(next.value)
     }
   }
@@ -184,9 +183,44 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     (gen_random_uuid(),$1,$3,'second','2026-01-01T00:01Z'), (gen_random_uuid(),$1,$3,'first','2026-01-01T00:00Z'),
     (gen_random_uuid(),$2,$4,'peer','2026-01-01T00:00Z')`, [ownerRun, peerRun, owner, peer])
 
-  // The metadata seam the account sections already share: one streaming parse.
-  const exportOptions = { database, signal: new AbortController().signal, assertCurrent: async () => {} }
+  // Observe the actual transactions for a complete export, including nested messages and file state.
+  const observe = (source: Pool) => {
+    const reads: string[][] = []
+    const acquire = (client: PoolClient) => {
+      const trace = t.mock.method(client, 'query')
+      const release = (_error: Error, returned: PoolClient) => {
+        if (returned !== client) return
+        source.off('release', release)
+        reads.push(trace.mock.calls.map(call => call.arguments[0]))
+        trace.mock.restore()
+      }
+      source.on('release', release)
+    }
+    source.on('acquire', acquire)
+    return () => { source.off('acquire', acquire); return reads }
+  }
+  const appReads = observe(database), workspaceReads = observe(workspacePool)
+  let released = 0
+  const exportOptions = {
+    database, signal: new AbortController().signal, assertCurrent: async () => {},
+    transfer: { assertFresh() {}, async renewIfDue() {}, release() { released++ } },
+  }
   const data = JSON.parse(await new Response(streamAccountExport(createTenantScope({ id: owner }, 'account-export'), new Date(), exportOptions)).text())
+  const app = appReads(), workspace = workspaceReads().filter(read => read.some(query => /"joinedAt"/i.test(query)))
+  assert.equal(workspace.length, 1)
+  assert.ok(app.some(read => read.some(query => /artifact_versions/i.test(query))))
+  for (const read of [...app, ...workspace]) {
+    assert.match(read[0], /^BEGIN .*READ ONLY$/i)
+    assert.match(read[1], /statement_timeout/i)
+    assert.equal(read.at(-1), 'COMMIT')
+  }
+  assert.equal(released, 1)
+  assert.equal(data.format, 'mikka-account-export')
+  assert.equal(data.version, 1)
+  assert.equal(data.profile.id, owner)
+  assert.equal(data.fileManifest.complete, true)
+  assert.equal(data.fileManifest.exported, 4)
+  assert.equal(data.files.find((row: { id: string }) => row.id === own.versionIds[0]).content, first.toString('base64'))
   const thread = (id: string) => data.threads.find((row: { id?: string }) => row.id === id)
   assert.deepEqual(thread(ownerRun)?.messages.map((row: { text: string }) => row.text), ['first', 'second'])
   assert.deepEqual(thread(emptyRun)?.messages, [])
@@ -222,8 +256,8 @@ test('portable account files preserve owned bytes/versions and abort missing, al
   await t.test('all owned versions, binary capture and masked checkpoint round-trip; peer object IDs never reach storage', async () => {
     const rows: Array<{ id: string }> = []
     const scope = createTenantScope({ id: owner }, 'account-export')
-    const authorization = await startExportAuthorization(scope, database, async () => {})
-    for await (const row of scopedAccountExportFileRows(scope, database, authorization)) rows.push(row)
+    const authorization = await startExportAuthorization(scope, database, async () => {}, new AbortController().signal, assert.fail)
+    for await (const row of scopedAccountExportFileRows(authorization)) rows.push(row)
     assert.equal(rows.length, 4)
     assert.equal(rows.some(file => foreign.versionIds.includes(file.id)), false)
     assert.equal(rows.some(file => file.id === peerRun), false)
@@ -269,16 +303,14 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     objects.set(key, saved)
   })
   await t.test('canonical access is checked again after storage I/O; revoked access never finishes the file', async () => {
-    // One tenant-bound artifact on a fresh account keeps the checkpoint count exact:
-    // open recheck is call 1, the completion recheck call 2 mutates ownership before
-    // the completion ownership verification reads it.
     const solo = await seedUser(database, 'portable-solo')
     const soloPersonal = await seedPersonalWorkspace(database, solo)
     const soloArtifact = await artifact(solo, soloPersonal, [Buffer.from('solo bytes')], true)
-    let checks = 0
+    const key = `owned-object-${soloArtifact.versionIds[0]}`
     await assert.rejects(collectFiles(solo, { assertCurrent: async () => {
-      if (++checks === 2) await database.query("UPDATE resource_access_policies SET visibility='quarantined' WHERE kind='artifact' AND id=$1", [soloArtifact.id])
+      if (fetched.includes(key)) await database.query("UPDATE resource_access_policies SET visibility='quarantined' WHERE kind='artifact' AND id=$1", [soloArtifact.id])
     } }), /authorization changed|resource access revoked/)
+    assert.ok(fetched.includes(key))
     await database.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='artifact' AND id=$1", [soloArtifact.id])
   })
 
@@ -345,11 +377,13 @@ test('portable account files preserve owned bytes/versions and abort missing, al
     await collectFiles(solo, { assertCurrent: async () => { fullExportChecks++ } })
     assert.ok(fullExportChecks >= Math.ceil(largeBytes.length / (64 * 1024)),
       `protected output must be checkpointed per 64 KiB chunk (observed ${fullExportChecks})`)
-    // The revocation lands deterministically during the large-file stream.
-    let checks = 0
-    await assert.rejects(collectFiles(solo, { assertCurrent: async () => {
-      if (++checks === 3) throw Error('Export link revoked')
-    } }), /Export link revoked/)
+    const prefix = largeBytes.subarray(0, 3).toString('base64')
+    let delivered = 0
+    await assert.rejects(collectFiles(solo, {
+      onChunk(chunk) { if (Buffer.from(chunk).toString().startsWith(prefix)) delivered++ },
+      assertCurrent: async () => { if (delivered) throw Error('Export link revoked') },
+    }), /Export link revoked/)
+    assert.equal(delivered, 1, 'the next protected chunk must wait for renewed authority')
     // Consumer-side abortion and cancellation travel the same signal the route
     // wires to the browser connection.
     const controller = new AbortController()
