@@ -402,8 +402,8 @@ export class RunSupervisor {
   }
 
   private closeMailbox(run: ActiveRun): Promise<void> {
-    if (!run.mailboxPreparing) return Promise.resolve()
-    if (!run.mailboxClosing) {
+    if (run.mailboxPreparing === undefined) return Promise.resolve()
+    if (run.mailboxClosing === undefined) {
       // Own even a late handoff, and publish the drain before abort can re-enter.
       run.mailboxClosing = run.mailboxPreparing.then(mailbox => mailbox?.close(), () => undefined)
       run.mailboxAbort?.abort()
