@@ -8,8 +8,7 @@ import { Pool } from 'pg'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
 import { improvementTestDatabase } from './test-database'
 import { createSkillAssignments } from './assignments'
-import { createSkillComparisonCollector } from './comparison-collector'
-import { createRegisteredSkillEvaluator } from './registered-evaluation'
+import { createConfiguredSkillEvaluator } from './registered-evaluation'
 import { syntheticDecision } from '../../tests/support/self-improvement/evaluation-fixture'
 import { createSkillEvaluations, type EvaluationSettings } from './evaluations'
 import { assertFactoryTransaction } from '../factory/transaction'
@@ -52,8 +51,7 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
       'the accepted legacy source has no frozen model, so fallback selection needs the real transaction owner')
     const settings:EvaluationSettings={harness:'codex',model:'synthetic-model',policyDigest:'b'.repeat(64),fixtureDigest:'c'.repeat(64),verifyCommand:REPORT_BENCHMARK.verifyCommand}
     let queueCalls=0,failSelection=false
-    const loadComparison=createSkillComparisonCollector(pool,authorize,async()=>{throw Error('No stored object in this synthetic fixture')})
-    const assess=createRegisteredSkillEvaluator({loadComparison,modelEvaluationEnabled:true,invokeDecision:syntheticDecision('improved')})
+    const assess=createConfiguredSkillEvaluator(syntheticDecision('improved'), {MIKKA_SKILL_MODEL_EVALUATION:'1'})
     service=createSkillEvaluations(pool,{authorize,assess,settings:async()=>settings,
       queue:async(tx,u,input)=>{
         assertFactoryTransaction(tx)
