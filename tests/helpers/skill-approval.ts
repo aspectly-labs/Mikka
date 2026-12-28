@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import type { TestContext } from 'node:test'
+import { and, eq } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Pool } from 'pg'
+import { issues, runCaptures } from '../../lib/db/schema'
 import { withPoolTransaction } from '../../lib/db/pool-transaction'
 import { createFactoryApprovals } from '../../lib/factory/approval'
 import type { FactoryAuthorize, FactoryTask } from '../../lib/factory/approval-dependencies'
@@ -29,6 +32,7 @@ interface ApprovalFixture {
 export async function exerciseSkillApproval(t: TestContext, fixture: ApprovalFixture) {
   const { pool, actor, agentId, issueId, authorize, store, prepare } = fixture
   const { userId } = actor
+  const db = drizzle(pool)
   const repoId = randomUUID()
   const skills: SkillActivationDependencies = {
     async readRegisteredCandidate(tx, owner, taskId, candidateId) {
@@ -113,8 +117,9 @@ export async function exerciseSkillApproval(t: TestContext, fixture: ApprovalFix
   })
 
   await t.test('missing visual evidence commits the blocked outcome without an activation', async () => {
-    const { task, approve, activations } = await candidate()
-    await pool.query(`UPDATE run_captures SET status='failed' WHERE "runId" IN (SELECT "runId" FROM factory_candidates WHERE id=$1)`, [task.candidateId])
+    const { task, approve, activations, evidence } = await candidate()
+    await db.update(runCaptures).set({ status: 'failed' })
+      .where(and(eq(runCaptures.userId, userId), eq(runCaptures.runId, evidence[0].runId)))
     assert.deepEqual((await approve()).body, { error: 'factory_visual_evidence_required' })
     const row = await pool.query('SELECT status FROM factory_tasks WHERE id=$1', [task.id])
     assert.equal(row.rows[0].status, 'blocked')
@@ -155,9 +160,10 @@ export async function exerciseSkillApproval(t: TestContext, fixture: ApprovalFix
   await t.test('an existing reservation may finish once with the original key, even after legacy expiry', async () => {
     const { task, request, publish, publicationId, approve, activations } = await reserved('reserved')
     const retry = (input: unknown) => post(task.id, 'publish', input)
-    await pool.query(`UPDATE issues SET content='{"attrs":{"mikka":{"deletedAt":"2026-11-01"}}}' WHERE id=$1`, [issueId])
+    const ownedIssue = and(eq(issues.userId, userId), eq(issues.id, issueId))
+    await db.update(issues).set({ content: { attrs: { mikka: { deletedAt: new Date().toISOString() } } } }).where(ownedIssue)
     try { assert.equal((await approve()).status, 404) }
-    finally { await pool.query(`UPDATE issues SET content='{}' WHERE id=$1`, [issueId]) }
+    finally { await db.update(issues).set({ content: {} }).where(ownedIssue) }
     assert.deepEqual((await retry({ ...publish, eventId: request.eventId })).body, { error: 'factoryReplayMismatch' })
     assert.deepEqual((await retry({ ...publish, targetEnvironment: 'production' })).body, { error: 'factoryApprovalInvalid' })
     assert.equal((await activations()).length, 0)
