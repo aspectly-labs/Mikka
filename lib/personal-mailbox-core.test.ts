@@ -40,10 +40,10 @@ test('host capability controls both catalog and instructions; public schemas car
 test('AI SDK and native relay reject source metadata before evaluating a command', async () => {
   const tools = personalMailboxTools(true, request => personalMailboxAction(request, async command => command))
   const send = tools.mailbox_send as Tool
-  const request = { to: '00000000-0000-4000-8000-000000000001', key: '00000000-0000-4000-8000-000000000004', text: '  Hello  ' }
+  const request = { to: '00000000-0000-4000-8000-000000000001', key: 'abcde000-0000-4000-8000-000000000004', text: '  Hello  ' }
   const schema = asSchema(send.inputSchema)
   assert.equal((await schema.validate?.({ ...request, origin: 'owner', userId: 'victim' }))?.success, false)
   const invoke = (input: unknown) => send.execute!(input, { toolCallId: 'synthetic-call', messages: [], context: undefined })
   assert.deepEqual(await invoke({ ...request, origin: 'owner' }), { status: 400, body: { error: 'Invalid mailbox request' } })
-  assert.deepEqual(await invoke(request), { status: 200, body: { ...request, action: 'send', text: 'Hello' } })
+  assert.deepEqual(await invoke({ ...request, key: request.key.toUpperCase() }), { status: 200, body: { ...request, action: 'send', text: 'Hello' } })
 })

@@ -188,6 +188,16 @@ test('personal mailbox through authenticated worker and conversation commands', 
     const call = await rpc({})
     assert.equal(call.result.isError, false)
     assert.equal(JSON.parse(call.result.content[0].text).self, self)
+    const from = await address(sender)
+    const incoming = await sender.call({ action: 'send', to: self, key: randomUUID(), text: 'Ready?' })
+    const replyTo = (incoming.body as { id: string }).id
+    const reply = { action: 'send', to: from, key: randomUUID(), replyTo, text: 'Ready.' }
+    const first = await request({ ...reply, to: from.toUpperCase() })
+    assert.equal(first.status, 200, 'the HTTP endpoint accepts uppercase recipient UUIDs')
+    const receipt = await first.json()
+    const retry = await request({ ...reply, key: reply.key.toUpperCase(), replyTo: replyTo.toUpperCase() })
+    assert.deepEqual(await retry.json(), { ...receipt, duplicate: true })
+    assert.deepEqual((await pool.query('select id,"replyTo" from run_messages where "dedupeKey"=$1', [reply.key])).rows, [{ id: receipt.id, replyTo }])
     const defaults = agentKitDefaults()
     const limited = await agentKitStore.save(chat.scope, { ...defaults, tools: ['mailbox_inbox'] }, chat.execution.snapshot.revision, randomUUID(), defaults)
     assert.deepEqual(await tools(), ['mailbox_inbox'])
@@ -200,6 +210,20 @@ test('personal mailbox through authenticated worker and conversation commands', 
     await revokeRunTokens(run.runId)
     assert.equal((await request(inbox)).status, 401)
     assert.equal((await request({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }, true)).status, 401)
+  })
+
+  await t.test('a Bot grant cannot expose a recipient in a different workspace shared by both users', async () => {
+    const other = await seedWorkspace(pool, peer, [{ userId: peer, role: 'admin' }, { userId: owner, role: 'member' }])
+    const foreign = await mailboxChat(pool, peer, other.id)
+    const target = await address(foreign)
+    await pool.query(`insert into resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+      values ('bot',$1,'bot',$2,'{canSteer}')`, [foreign.botId, sender.botId])
+    const { recipients } = (await sender.call({ action: 'recipients' })).body as { recipients: { id: string }[] }
+    assert.ok(!recipients.some(row => row.id === target))
+    const key = randomUUID()
+    assert.deepEqual(await sender.call({ action: 'send', to: target, key, text: 'Other workspace' }),
+      { status: 403, body: { error: 'Recipient unavailable' } })
+    assert.equal((await pool.query('select id from run_messages where "dedupeKey"=$1', [key])).rowCount, 0)
   })
 
   await t.test('failed device retries share a key, preserve historical addresses and reject ambiguity or changed lineage', async t => {

@@ -3,7 +3,10 @@ import { mailboxAck, mailboxSend } from '@mikka/protocol/mailbox'
 import { MailboxError } from './mailbox-error'
 
 const personalMailboxRequest = z.discriminatedUnion('action', [
-  z.object({ action: z.literal('send'), ...mailboxSend.shape }).strict(),
+  // Match PostgreSQL UUIDs for address comparisons, replay and advisory locks.
+  mailboxSend.extend({ action: z.literal('send') }).transform(({ to, key, replyTo, ...command }) => ({
+    ...command, to: to.toLowerCase(), key: key.toLowerCase(), ...(replyTo && { replyTo: replyTo.toLowerCase() }),
+  })),
   z.object({ action: z.literal('ack'), ...mailboxAck.shape }).strict(),
   z.object({ action: z.enum(['recipients', 'inbox', 'sent']) }).strict(),
 ])
