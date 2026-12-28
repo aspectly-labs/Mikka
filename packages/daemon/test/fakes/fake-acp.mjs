@@ -63,8 +63,8 @@ new acp.AgentSideConnection(
         const text = params.prompt.map((p) => p.text ?? "").join("\n")
         const contract = text.split("\n").find(line => line.startsWith("ACP_CONTRACT "))
         if (contract) {
-          const { updates = [], permissions = [] } = JSON.parse(contract.slice("ACP_CONTRACT ".length))
-          const { sessionId } = params
+          const { updates = [], permissions = [], foreign, stopReason = "end_turn" } = JSON.parse(contract.slice("ACP_CONTRACT ".length))
+          const sessionId = foreign ? "other-session" : params.sessionId
           for (const update of updates) await conn.sessionUpdate({ sessionId, update })
           const results = []
           for (const { command, kinds } of permissions) {
@@ -75,8 +75,8 @@ new acp.AgentSideConnection(
             })
             results.push(outcome)
           }
-          if (results.length) await say(sessionId, JSON.stringify(results))
-          return { stopReason: "end_turn" }
+          if (results.length) await say(params.sessionId, JSON.stringify(results))
+          return { stopReason }
         }
         if (text.includes('COMPUTER_CONFIG_TEST')) {
           const server = session.mcp.find(s => s.name === 'mikka_computer')
@@ -86,6 +86,7 @@ new acp.AgentSideConnection(
         await say(params.sessionId, `heard: ${text} `)
         await say(params.sessionId, "thinking ")
         await say(params.sessionId, "about it")
+        if (text.endsWith("ACP_CRASH")) process.exit(1)
         if (text.includes("MODEL")) {
           const at = argv.indexOf("--model")
           await say(
