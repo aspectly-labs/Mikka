@@ -445,7 +445,7 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
         if (!runModel || 'error' in runModel) return unavailable
         const cloud = await dispatchComputerTask(userId, { command, botId: previous.cloud.botId, factoryBotId: botId, sourceEventId: requestEventId, issueId: request.issueId, harness: previous.harness, note, ...runModel, threadRunId: previous.id, ...(previous.remoteUrl ? { repo: previous.remoteUrl } : {}), ...(request.readOnly || previous.readOnly ? { readOnly: true } : {}), ...(request.origin ? { origin: request.origin } : {}), ...(request.originRef ? { originRef: request.originRef } : {}) }, `thread:${previous.id}:${request.requestKey ?? requestEventId ?? crypto.randomUUID()}`, scope, execution, target === undefined && previous.allowLocalRecovery === true ? true : undefined)
         if (!('error' in cloud)) return cloud
-        if (cloud.error !== 'cloudComputerUnavailable') return { ...cloud, issueId: request.issueId }
+        if (cloud.error !== 'cloudComputerUnavailable' || cloudRecoveryBlocked(cloud)) return { ...cloud, issueId: request.issueId }
         if ('billingRefusal' in cloud && cloud.billingRefusal && cloud.failedRunId) {
           const receipt = { billingRefusal: cloud.billingRefusal, failedRunId: cloud.failedRunId, model: runModel.model }
           if (customProfile || target !== undefined) return { error: receipt.billingRefusal, issueId: request.issueId, failedRunId: receipt.failedRunId }
@@ -470,6 +470,10 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
       return byRules(note, target, previous.remoteUrl, { previous })
     },
   })))
+}
+
+function cloudRecoveryBlocked(cloud: Awaited<ReturnType<typeof dispatchComputerTask>>) {
+  return 'recoveryBlocked' in cloud && cloud.recoveryBlocked
 }
 
 /** Whether the person's own message (host-supplied event) names this repository: their words, not the model's, grant a move. */
@@ -576,7 +580,7 @@ async function dispatchByRules(userId: string, { followed, sponsoredDefault, rec
     if (!('error' in cloud) || cloud.error !== 'cloudComputerUnavailable') return cloud
     // 云端 could not start it (the key refused, a limit, the template, E2B down, the worker never came up;
     // the queued cloud run is already ended): a server, else a computer, unless the person asked for the cloud.
-    if (place !== 'cloud' && !('recoveryBlocked' in cloud && cloud.recoveryBlocked)) {
+    if (place !== 'cloud' && !cloudRecoveryBlocked(cloud)) {
       // Retry a pick under its admitted provider ID, even when the request used a qualified catalogue ID.
       const exactEntry = selectionMode === 'picked' ? target.entry : undefined
       const effort = requestedModel?.id === (target.matchedCatalogId ?? target.model) ? requestedModel.effort : target.effort

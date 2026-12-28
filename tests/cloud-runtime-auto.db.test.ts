@@ -1041,6 +1041,17 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     } finally { models.restore() }
   })
 
+  const addServer = async (id: string) => {
+    const server = randomUUID()
+    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"sessionOpenedAt")
+      VALUES ($1,$2,'Server','local','server',true,now(),$3,now())`, [server, id, JSON.stringify([
+      { harness: 'codex', installed: true, subscriptionBroker: true, modelSlots: [{ slot: 'gpt-5', model: 'gpt-5', name: 'gpt-5' }] },
+    ])])
+    await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex',$4)`,
+      [randomUUID(), id, server, `codex-${server.slice(0, 8)}`])
+    return server
+  }
+
   await t.test('no E2B key of their own: no cloud runtime; with no computer the card offers one or a key, and 云端 then runs on the person\'s own server', async () => {
     const n = await person('no-key', false)
     const result = await dispatch(n.id, n.issueId, n.botId) as unknown as { error: string; reason: string; card: { title: string; options: { action: string }[] } }
@@ -1049,9 +1060,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(await desktops(n.botId), 0)
     assert.equal(await count('SELECT count(*)::int AS n FROM bot_cloud_runtimes WHERE "botId"=$1', [n.botId]), 0)
     // 运行位置 云端 (the default) with no key, and their own server online (参与调度 on), its Codex reporting gpt-5: it takes the run.
-    const server = randomUUID()
-    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,$2,'Server','local','server',true,now(),$3,now())`, [server, n.id, JSON.stringify([{ harness: 'codex', installed: true, subscriptionBroker: true, modelSlots: [{ slot: 'gpt-5', model: 'gpt-5', name: 'gpt-5' }] }])])
-    await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex',$4)`, [randomUUID(), n.id, server, `codex-${server.slice(0, 8)}`])
+    const server = await addServer(n.id)
     const queued = await dispatch(n.id, n.issueId, n.botId) as unknown as { runId: string; status: string }
     assert.equal(queued.status, 'queued')
     assert.equal((await pool.query('SELECT "deviceId" FROM agent_runs WHERE id=$1', [queued.runId])).rows[0].deviceId, server)
@@ -1093,7 +1102,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       await pool.query(`INSERT INTO coordinator_events (id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt")
         VALUES ($1,$2,$3,$4,'user_message',$1::uuid::text,'{"text":"Run this repository task."}',now())`,
       [event, fixture.id, fixture.botId, fixture.issueId])
-      const server = randomUUID()
+      let server: string | undefined
       let previousRunId: string | undefined
       if (withServer) {
         delete process.env.MIKKA_CLOUDFLARE_TASK_WORKSPACES
@@ -1103,12 +1112,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
         previousRunId = previous.runId
         await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [previousRunId])
         await pool.query('DELETE FROM thread_machines WHERE "runId"=$1', [previousRunId])
-        await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"sessionOpenedAt")
-          VALUES ($1,$2,'Server','local','server',true,now(),$3,now())`, [server, fixture.id, JSON.stringify([
-          { harness: 'codex', installed: true, subscriptionBroker: true, modelSlots: [{ slot: 'gpt-5', model: 'gpt-5', name: 'gpt-5' }] },
-        ])])
-        await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex',$4)`,
-          [randomUUID(), fixture.id, server, `codex-${server.slice(0, 8)}`])
+        server = await addServer(fixture.id)
       }
       process.env.MIKKA_CLOUDFLARE_TASK_WORKSPACES = fixture.workspaceId
       const requestKey = randomUUID()
@@ -1174,10 +1178,36 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     } finally { delete process.env.MIKKA_CLOUD_COMPUTER_TASKS }
   })
 
+  const refuseStartup = async () => { throw new Error('synthetic capacity refusal') }
+  for (const location of ['local', 'cloud'] as const) await t.test(`a cloud-only continuation stops after refused startup under ${location} scheduling`, async () => {
+    const { id, workspaceId, botId, issueId } = await person('blocked-recovery')
+    await addServer(id)
+    await order.changeOrder(pool, { ownerId: id, workspaceId }, { kind: 'location', location })
+    const refusedTurn = async (text: string) => {
+      const { eventId } = await recordPersonalSubmission(db, id, text, { botId, submissionId: randomUUID() })
+      await markEventAccepted({ ownerId: id, workspaceId, botId, surface: 'web' }, eventId)
+      threadMachines.beforeNextCreate(refuseStartup)
+      return coordinatorTools(id, botId, undefined, { sourceEventId: eventId, computerEnabled: true }).dispatch_run!
+    }
+    const first = await refusedTurn('Review this repository in the cloud.')
+    assert.partialDeepStrictEqual(await first.execute!({ ...repository, issueId, readOnly: true, target: 'cloud' }, toolCall()), { error: 'machineUnavailable' })
+    const next = await refusedTurn('Please continue.')
+    const call = toolCall()
+    const deliver = () => next.execute!({ issueId, model: repository.model, note: 'Please continue.' }, call)
+    const result = await deliver()
+    const replay = await deliver()
+    const { rows } = await pool.query(`SELECT r.id,r."continuesRunId",r.status,r."stopReason",d.kind,r."agentDefinition"->'allowLocalRecovery' AS grant
+      FROM agent_runs r JOIN devices d ON d.id=r."deviceId" WHERE r."issueId"=$1 ORDER BY r."createdAt"`, [issueId])
+    assert.equal(rows.length, 2, JSON.stringify({ result, replay, rows }))
+    assert.partialDeepStrictEqual(rows[1], { continuesRunId: rows[0].id, status: 'failed', stopReason: 'device_lost', kind: 'cloud', grant: null })
+    assert.partialDeepStrictEqual(result, { error: 'cloudComputerUnavailable', recoveryBlocked: true })
+    assert.partialDeepStrictEqual(replay, { thread: 'existing', runId: rows[1].id })
+  })
+
   await t.test('a cloud startup refusal with an existing E2B key does not say the key is missing', async () => {
     const a = await person('cloud-start-refused')
     const starts = lifecycleStarts, workers = threadMachines.publications
-    threadMachines.beforeNextCreate(async () => { throw new Error('synthetic capacity refusal') })
+    threadMachines.beforeNextCreate(refuseStartup)
     const result = await dispatch(a.id, a.issueId, a.botId) as unknown as { error: string; reason: string; card: { description: string; options: { action: string }[] } }
     assert.equal(result.reason, 'cloudTemporarilyUnavailable')
     assert.equal(result.card.description, '云端暂时无法启动')
