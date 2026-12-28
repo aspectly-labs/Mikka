@@ -673,21 +673,25 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
   if (!bot) return { error: 'cloudComputerUnavailable' as const }
   try { await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, bot.workspaceId) } catch { return { error: 'cloudComputerUnavailable' as const } }
   if (!await issueForUser(userId, request.issueId)) return { error: 'issueNotFound' as const }
+  let creation: { eventId: string; botId: string; workspaceId: string } | undefined
   let requestedModel: TaskRunSettings['model']
   let initialAgent = request.harness
   try {
     const selection = await (await import('@/lib/factory/profile-request')).requestedTaskSelection(pool, { ownerId: userId, workspaceId: bot.workspaceId, botId: chatBotId ?? request.botId, issueId: request.issueId }, sourceEventId, request.profileId)
-    if (selection.commandIssueId && selection.commandIssueId !== request.issueId) return { error: 'issueNotFound' as const }
+    if (selection.commandIssueId && sourceEventId) {
+      if (selection.commandIssueId !== request.issueId) return { error: 'issueNotFound' as const }
+      initialAgent = selection.agent
+      creation = { eventId: sourceEventId, botId: chatBotId ?? request.botId, workspaceId: bot.workspaceId }
+    }
     request.profileId = selection.profileId
     requestedModel = selection.model
-    if (selection.commandIssueId) initialAgent = selection.agent
   } catch (error) { if (error instanceof AgentProfileError) return { error: error.code }; throw error }
   const initial = initialAgent && { harness: initialAgent, model: requestedModel?.id ?? (initialAgent === request.harness ? offered : undefined) }
   const proposal = request.harness && { harness: request.harness, model: offered }
   const { modelNotAllowed, bindAgentToConnection } = await import('@/lib/model-dispatch')
   const { dispatchToTask, explicitNewThread } = await import('@/lib/thread-dispatch')
   return withDispatchBrief(userId, brief, await asToolResult(() => dispatchToTask(userId, request.issueId, {
-    note: request.note, newThread, sourceEventId,
+    note: request.note, newThread, sourceEventId, creation,
     explicit: () => explicitNewThread(userId, chatBotId ?? request.botId, sourceEventId),
     beforeStart: async previous => {
       const choice = previous ? proposal : initial
