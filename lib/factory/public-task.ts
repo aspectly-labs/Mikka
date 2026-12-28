@@ -1,7 +1,7 @@
 import type { Pool, PoolClient } from 'pg'
 import { withDatabaseClient } from '@/lib/db'
 import { writeTransaction } from '@/lib/operations/write-transaction'
-import { factoryBinding, factoryFlowVersion, type FactoryBinding } from './contract'
+import { factoryBinding, factoryFlowVersion, factoryOutcome, type FactoryBinding } from './contract'
 import { maskFactoryNote } from './note-mask'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import type { Masker } from '@/lib/secrets/mask'
@@ -75,12 +75,16 @@ export async function readFactoryTaskView(pool: Pool, store: Pick<ReturnType<typ
     // to the weaker built-in patterns (AGENTS.md "Keep error causes").
     const mask = await withDatabaseClient(tx, () => secretMaskerFor({ workspaceId: task.workspaceId, ownerId: task.userId }))
     const flow = await readFactoryFlow(tx, task)
+    const outcome = factoryOutcome(task)
     const { rows } = await tx.query<Pick<FactoryAttempt, 'id' | 'stage' | 'status' | 'candidateId' | 'runId' | 'position' | 'reason' | 'evidence'> & { total: string }>(
       `SELECT id,stage,status,"candidateId","runId",position,reason,evidence,count(*) OVER() AS total
-       FROM factory_attempts WHERE "taskId"=$1 AND "runId" IS NOT NULL ORDER BY position DESC LIMIT $2`, [task.id, HISTORY_LIMIT])
-    const attempts = rows.reverse().filter(attempt => flow.stages.includes(publicFactoryStage(attempt.stage, 'pending', false)))
-      .map(attempt => ({ id: attempt.id, stage: publicFactoryStage(attempt.stage, 'pending', false), status: attempt.status,
-        candidateId: attempt.candidateId, runId: attempt.runId, position: attempt.position, reason: text(attempt.reason, 1000, mask), evidence: evidenceReferences(attempt.evidence, mask) }))
+       FROM factory_attempts WHERE "taskId"=$1 AND "runId" IS NOT NULL AND ($3::text IS NULL OR output->>'requestEpoch'=$3)
+       ORDER BY position DESC LIMIT $2`, [task.id, HISTORY_LIMIT, outcome === 'answer' ? task.sourceEventId : null])
+    const attempts = rows.reverse().flatMap(attempt => {
+      const stage = publicFactoryStage(attempt.stage, 'pending', false, outcome)
+      return flow.stages.includes(stage) ? [{ id: attempt.id, stage, status: attempt.status,
+        candidateId: attempt.candidateId, runId: attempt.runId, position: attempt.position, reason: text(attempt.reason, 1000, mask), evidence: evidenceReferences(attempt.evidence, mask) }] : []
+    })
     const candidateIds = [...new Set([task.candidateId, ...attempts.map(attempt => attempt.candidateId)].filter((id): id is string => id !== null))]
     const { rows: candidates } = await tx.query<FactoryCandidate>(`SELECT id,"taskId",sha,kind,repository,environment,scope,"runId" FROM factory_candidates
       WHERE "taskId"=$1 AND id=ANY($2::uuid[]) ORDER BY "createdAt",id LIMIT $3`, [task.id, candidateIds, HISTORY_LIMIT + 1])

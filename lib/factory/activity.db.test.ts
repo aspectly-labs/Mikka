@@ -10,6 +10,8 @@ import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-t
 import { seedUser, seedWorkspace, seedBot, seedAgent, seedIssue } from '../../tests/support/workspace-admin-db'
 import { createFactoryStore } from './store'
 import { readFactoryActivity } from './activity'
+import { readFactoryTaskView } from './public-task'
+import { withPoolTransaction } from '../db/pool-transaction'
 import { handleFactoryTaskView } from './http'
 import { observePoolCommits } from '../db/commit-effects'
 import { createRequestDatabaseScope } from '../db'
@@ -21,7 +23,7 @@ import { readArtifactContent } from '../artifacts/store'
 import { tokenWorkspace } from '../tokens/principal'
 import { loadIssueDocument, readIssueThreads } from '../task-comments/issue-document'
 import { approvalEvidence, captureArtifact, runCaptureEvidence } from './evidence'
-import type { FactoryEvidence } from './contract'
+import type { FactoryEvidence, FactoryOutcome } from './contract'
 import { createFactoryDispatch, defaultFactoryDispatchAdapters, factoryBinding, type FactoryQueue } from './dispatch'
 import { factoryCheckGates } from './checks'
 import { factoryCheckIndependent } from './check-independence'
@@ -59,11 +61,11 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
     const authorize = async (userId: string, issueId: string, tx: { query: Pool['query'] }) =>
       (await tx.query(`SELECT id FROM issues WHERE id=$1 AND "userId"=$2 AND content #>> '{attrs,mikka,deletedAt}' IS NULL`, [issueId, userId])).rowCount === 1
     const store = createFactoryStore(pool, authorize, bot)
-    const fixture = async () => {
+    const fixture = async (outcome?: FactoryOutcome) => {
       const issueId = await seedIssue(pool, owner, workspace.id), source = randomUUID()
       await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
         VALUES($1::uuid,$2,$3,'user_message',$1::text,'{"text":"Synthetic sidebar task"}')`, [source, owner, bot])
-      const task = (await store.route(owner, { issueId, sourceEventId: source, eventId: randomUUID(),
+      const task = (await store.route(owner, { issueId, sourceEventId: source, eventId: randomUUID(), outcome,
         rationale: 'Synthetic task', missingInformation: [], missingPermissions: [], needsSpec: false })).task
       return { task, issueId, source }
     }
@@ -98,6 +100,49 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         [id,owner,runId,issueId,`fixture/${id}.png`,png,png.length,createHash('sha256').update(png).digest('hex'),createdAt])
       return id
     }
+    await t.test('answer progress stays in triage until answered and a follow-up only shows its own attempts', async () => application.run(async () => {
+      const question = await fixture('answer'), { id } = question.task
+      const present = () => withPoolTransaction(pool, async tx => syncFactoryPresentation(tx, await store.lockTask(tx, owner, id)))
+      const detail = () => readFactoryTaskView(pool, store, owner, id)
+      const [pending] = (await store.listPublicForIssue(owner, question.issueId)).tasks
+      assert.equal(pending.stage, 'triage')
+      await present()
+      const answer = await run(question, 1)
+      await present()
+      const view = await detail()
+      if (view.contractVersion !== 2) assert.fail('expected a public v2 answer')
+      assert.deepEqual(view.task.stages, ['triage', 'completed'])
+      assert.equal(view.task.completion, 'answered')
+      assert.deepEqual([view.task.review, view.task.acceptance, view.task.pullRequest], [null, null, null])
+      assert.equal(view.task.workStatus, 'done')
+      assert.deepEqual(view.attempts.map(item => [item.runId, item.stage]), [[answer.runId, 'triage']])
+      const image = await capture(question.issueId, answer.runId)
+      const activity = await readFactoryActivity(pool, store, owner, id)
+      assert.equal(activity.task.endedAt, answer.finish.toISOString())
+      assert.deepEqual(activity.agents.map(agent => [agent.stage, agent.role]), [['triage', null]])
+      assert.deepEqual(activity.events.filter(event => event.kind === 'factory_gate').map(event => event.stage), ['triage'])
+      assert.deepEqual(activity.artifacts.map(artifact => artifact.id), [image])
+      const { rows: [saved] } = await pool.query('SELECT state FROM issue_documents WHERE "issueId"=$1', [question.issueId])
+      const doc = loadIssueDocument(saved.state, { type: 'doc', content: [] })
+      try {
+        assert.deepEqual(readIssueThreads(doc).flatMap(thread => thread.messages.map(message => message.body)), ['分诊', '已回答'])
+      } finally { doc.destroy() }
+
+      const next = randomUUID()
+      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
+        VALUES($1::uuid,$2,$3,$4,'user_message',$1::text,$5)`, [next, owner, bot, question.issueId,
+        { source: 'thread_continuation', previousRunId: answer.runId, text: 'A follow-up question' }])
+      const followUp = await store.route(owner, { issueId: question.issueId, sourceEventId: next, eventId: randomUUID(), rationale: 'Follow up' })
+      const current = await detail()
+      if (current.contractVersion !== 2) assert.fail('expected a public v2 follow-up')
+      assert.deepEqual(current.task.stages, ['triage'])
+      assert.deepEqual(current.attempts, [])
+      assert.equal(current.history.total, 0)
+      const resumed = await readFactoryActivity(pool, store, owner, id)
+      assert.deepEqual(resumed.timeline.attempts.map(item => item.id), [followUp.task.attemptId])
+      assert.ok(!JSON.stringify(resumed).includes(answer.runId))
+    }))
+
     const f = await fixture(), first = await run(f, 1), review = await run(f, 2, 'review', 'advance')
     const fix = await run(f, 3, 'execute', 'repair'), retry = await run(f, 4, 'execute', 'adopt_retry')
     for (let i = 5; i <= 24; i++) await run(f, i, 'execute', 'retry')
