@@ -56,15 +56,17 @@ new acp.AgentSideConnection(
         return {}
       },
       async cancel(params) {
+        writeFileSync(join(chats, params.sessionId), "cancel\n", { flag: "a" })
         sessions.get(params.sessionId)?.abort?.()
       },
       async prompt(params) {
         const session = sessions.get(params.sessionId)
+        writeFileSync(join(chats, params.sessionId), "prompt\n", { flag: "a" })
         const text = params.prompt.map((p) => p.text ?? "").join("\n")
         const contract = text.split("\n").find(line => line.startsWith("ACP_CONTRACT "))
         if (contract) {
-          const { updates = [], permissions = [] } = JSON.parse(contract.slice("ACP_CONTRACT ".length))
-          const { sessionId } = params
+          const { updates = [], permissions = [], foreign, stopReason = "end_turn" } = JSON.parse(contract.slice("ACP_CONTRACT ".length))
+          const sessionId = foreign ? "other-session" : params.sessionId
           for (const update of updates) await conn.sessionUpdate({ sessionId, update })
           const results = []
           for (const { command, kinds } of permissions) {
@@ -75,17 +77,21 @@ new acp.AgentSideConnection(
             })
             results.push(outcome)
           }
-          if (results.length) await say(sessionId, JSON.stringify(results))
-          return { stopReason: "end_turn" }
+          if (results.length) await say(params.sessionId, JSON.stringify(results))
+          return { stopReason }
         }
         if (text.includes('COMPUTER_CONFIG_TEST')) {
           const server = session.mcp.find(s => s.name === 'mikka_computer')
           await say(params.sessionId, JSON.stringify({ computer: server ? { command: server.command, args: server.args, env: Object.fromEntries(server.env.map(e => [e.name, e.value])) } : null }))
           return { stopReason: 'end_turn' }
         }
+        const cancellation = text.includes("HANG") ? new Promise(resolve => {
+          if (!text.endsWith("IGNORE_CANCEL")) session.abort = resolve
+        }) : null
         await say(params.sessionId, `heard: ${text} `)
         await say(params.sessionId, "thinking ")
         await say(params.sessionId, "about it")
+        if (text.endsWith("ACP_CRASH")) process.exit(1)
         if (text.includes("MODEL")) {
           const at = argv.indexOf("--model")
           await say(
@@ -103,9 +109,9 @@ new acp.AgentSideConnection(
             ] } })
           return { stopReason: "end_turn" }
         }
-        if (text.includes("HANG")) {
-          await new Promise((resolve) => (session.abort = resolve))
-          return { stopReason: "cancelled" }
+        if (cancellation) {
+          await cancellation
+          return { stopReason: "cancelled", usage: { totalTokens: 17, inputTokens: 14, outputTokens: 3 } }
         }
         if (text.includes("SUBMIT")) {
           await conn.sessionUpdate({
