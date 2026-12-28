@@ -1,4 +1,5 @@
 // Private model egress reached only through the API Worker's LITELLM binding.
+import { createHash } from 'node:crypto'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { Container, getContainer } from '@cloudflare/containers'
 export { ContainerProxy } from '@cloudflare/containers'
@@ -6,7 +7,10 @@ import { converterCompatibilityRequest, converterRequest } from './request.mjs'
 import { subscriptionChatRequest } from './subscription-chat.mjs'
 import { subscriptionChatHost, subscriptionChatUrl } from '@mikka/protocol/subscription-chat-route'
 
+const modelsDigestKey = 'litellm.models.sha256'
+
 export class LiteLlm extends Container {
+  #modelsDigest
   defaultPort = 4000
   // Stateless: it sleeps when idle and the next request wakes it.
   sleepAfter = '5m'
@@ -25,6 +29,15 @@ export class LiteLlm extends Container {
       ...(env.SUBSCRIPTION_API && { MIKKA_SUBSCRIPTION_CPA_CHAT_URL: subscriptionChatUrl,
         MIKKA_LITELLM_PRIVATE_CA_FILE: '/etc/cloudflare/certs/cloudflare-containers-ca.crt' }),
     }
+
+    // A healthy container can outlive the Worker that supplied its startup environment.
+    this.#modelsDigest = createHash('sha256').update(this.envVars.MIKKA_LITELLM_MODELS ?? '').digest('hex')
+    ctx.blockConcurrencyWhile(async () => {
+      if (ctx.container.running && ctx.storage.kv.get(modelsDigestKey) === this.#modelsDigest) return
+      // If the replacement fails readiness, rollback must not trust the previous digest.
+      ctx.storage.kv.delete(modelsDigestKey)
+      if (ctx.container.running) await this.destroy()
+    })
   }
 
   async startAndWaitForPorts(ports, cancellationOptions, startOptions) {
@@ -32,7 +45,8 @@ export class LiteLlm extends Container {
       await this.ctx.container.interceptOutboundHttps(subscriptionChatHost, this.ctx.exports.SubscriptionChatOutbound)
 
     // LiteLLM can take longer than the SDK's 20-second port deadline on a cold instance.
-    return super.startAndWaitForPorts(ports, { portReadyTimeoutMS: 50_000, ...cancellationOptions }, startOptions)
+    await super.startAndWaitForPorts(ports, { portReadyTimeoutMS: 50_000, ...cancellationOptions }, startOptions)
+    this.ctx.storage.kv.put(modelsDigestKey, this.#modelsDigest)
   }
 }
 
