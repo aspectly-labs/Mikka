@@ -19,7 +19,7 @@ import {
 import { dirname, join, resolve } from "node:path"
 
 import type { Harness, RunKind } from "@mikka/protocol"
-import { runQuestion, runRepositorySelection, runVisualEvidence, type RunQuestion } from "@mikka/protocol/run"
+import { runQuestion, runRepositorySelection, runVisualEvidence, runReport } from "@mikka/protocol/run"
 import { planHandoff, planSplitProblem } from "@mikka/protocol/plan"
 import {
   MAX_PROFILE_SKILL_INSTRUCTIONS_LENGTH,
@@ -125,24 +125,7 @@ export interface RunContextOptions extends RunMcpOptions {
 }
 
 /** Recorded by `mikka-mcp.mjs`. */
-interface HandoffFile {
-  repositorySelection?: unknown
-  verificationCommand?: AgentReport['verificationCommand']
-  kind: "submit" | "ask" | "blocked"
-  summary?: string
-  nextStep?: string | null
-  openQuestions?: string[]
-  question?: RunQuestion
-  blockedOn?: string
-  awaitingCi?: unknown
-  /** A planning hand-in; see `planFromHandoff`. */
-  plan?: unknown
-  /** Per acceptance criterion, with the evidence the agent saw. */
-  criteria?: unknown
-  visualEvidence?: AgentReport["visualEvidence"]
-  reviewVerdict?: AgentReport["reviewVerdict"]
-  previewDatabaseBranch?: unknown
-}
+type HandoffFile = AgentReport & { kind: "submit" | "ask" | "blocked" }
 
 /** Where one run's daemon-side files live under an adapter's state dir. */
 export function runPaths(stateDir: string, runId: string) {
@@ -253,8 +236,12 @@ type ProfileSkillManifestEntry = {
   reason?: string
 }
 
+function allowsRepositorySelection(options: RunContextOptions) {
+  return !options.factoryCheck && (options.kind === "implement" || options.kind === "fix")
+}
+
 export function runMcpProfile(options: RunContextOptions) {
-  const repositorySelection = !options.factoryCheck && ['implement', 'fix'].includes(options.kind ?? '')
+  const repositorySelection = allowsRepositorySelection(options)
   const readOnlyInspection = !options.factoryCheck && ['implement', 'fix', 'plan'].includes(options.kind ?? '') && runPolicy(options.policy).readOnly === true
   return {
     captures: true, repositorySelection,
@@ -488,55 +475,38 @@ export class RunContext {
       log?.warn({ err: error }, "unreadable handoff file; ignoring it")
       return null
     }
+    if (file?.kind !== "submit" && file?.kind !== "ask" && file?.kind !== "blocked") return null
     // Only a `plan` run hands in a spec; another kind that attaches one is
     // dropped rather than passed up as if the daemon had asked for it.
     const plan =
       this.options.kind === "plan" ? planFromHandoff(file.plan, log) : null
     const visualEvidence = runVisualEvidence.safeParse(file.visualEvidence)
     const question = runQuestion.safeParse(file.question)
-    const repositorySelection = !this.options.factoryCheck && ['implement', 'fix'].includes(this.options.kind ?? '')
+    const awaitingCi = runReport.shape.awaitingCi.safeParse(file.awaitingCi)
+    const repositorySelection = file.kind === "blocked" && allowsRepositorySelection(this.options)
       ? runRepositorySelection.safeParse(file.repositorySelection) : null
     const report: AgentReport = {
-      ...(file.kind === 'blocked' && repositorySelection?.success ? { repositorySelection: repositorySelection.data } : {}),
+      ...(repositorySelection?.success ? { repositorySelection: repositorySelection.data } : {}),
       ...(question.success ? { question: question.data } : {}),
       summary: file.summary ?? "",
       openQuestions: file.openQuestions ?? [],
       nextStep: file.nextStep ?? null,
       ...(file.blockedOn ? { blockedOn: file.blockedOn } : {}),
-      ...(typeof file.awaitingCi === 'string' && /^[a-f0-9-]{36}$/i.test(file.awaitingCi) ? { awaitingCi: file.awaitingCi } : {}),
+      ...(awaitingCi.success && awaitingCi.data ? { awaitingCi: awaitingCi.data } : {}),
       ...(plan ? { plan } : {}),
       ...(typeof file.previewDatabaseBranch === "string" ? { previewDatabaseBranch: file.previewDatabaseBranch } : {}),
       ...(Array.isArray(file.criteria) ? { criteria: file.criteria } : {}),
       ...(visualEvidence.success ? { visualEvidence: visualEvidence.data } : {}),
       ...(file.reviewVerdict ? { reviewVerdict: file.reviewVerdict } : {}),
       ...(file.verificationCommand ? { verificationCommand: file.verificationCommand } : {}),
-      ...(runQuestion.safeParse(file.question).success
-        ? { question: runQuestion.parse(file.question) }
-        : {}),
     }
-    if (file.kind === "submit")
-      return {
-        type: "exit",
-        outcome: "succeeded",
-        stopReason: "submitted",
-        report,
-      }
-    if (file.kind === "ask")
-      return {
-        type: "exit",
-        outcome: "succeeded",
-        stopReason: "asked_human",
-        report,
-      }
     if (file.kind === "blocked")
       return {
-        type: "exit",
-        outcome: "failed",
-        stopReason: "blocked",
+        type: "exit", outcome: "failed", stopReason: "blocked",
         error: `Blocked on ${file.blockedOn ?? "an external condition"}`,
         report,
       }
-    return null
+    return { type: "exit", outcome: "succeeded", stopReason: file.kind === "ask" ? "asked_human" : "submitted", report }
   }
 }
 

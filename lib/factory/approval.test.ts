@@ -27,8 +27,6 @@ import type { PublicationAdapter } from "./approval";
 import { type FactoryTask } from "./store";
 import { redactArtifact } from "./evidence";
 import { factoryBrowserHuman } from "./browser-human";
-import { monitorPublicationSupported } from "./monitor-probe";
-import { readFactoryPublicationReceiptV2 } from "./publication-receipt";
 import { vercelProtocolFixture } from "../../tests/helpers/factory-vercel";
 import {
   createVercelPublicationAdapter,
@@ -559,33 +557,18 @@ test(
             published?.receipt.verifiedTarget.environment,
             req.targetEnvironment,
           );
-          const tx = await pool.connect();
-          try {
-            const handoff = await readFactoryPublicationReceiptV2(
-              tx,
-              actor.userId,
-              s.task.id,
-              s.task.candidateId!,
-            );
-            assert.equal(handoff.version, 2);
-            assert.equal(handoff.candidate.environment, deviceEnvironment);
-            assert.equal(handoff.targetEnvironment, req.targetEnvironment);
-            assert.equal(
-              handoff.verifiedTarget.environment,
-              req.targetEnvironment,
-            );
-            sources.push({
-              taskId: s.task.id,
-              candidateId: s.task.candidateId,
-              publicationId: published?.publicationId,
-              candidateEnvironment: deviceEnvironment,
-              targetEnvironment: req.targetEnvironment,
-              layer:
-                "#193 device shape fixture, real local target write/readback",
-            });
-          } finally {
-            tx.release();
-          }
+          const ledger = await deviceTarget.ledger(actor, s.task.id);
+          assert.equal(ledger.approvals[0].candidate.environment, deviceEnvironment);
+          assert.equal(ledger.publications[0].targetEnvironment, req.targetEnvironment);
+          sources.push({
+            taskId: s.task.id,
+            candidateId: s.task.candidateId,
+            publicationId: published?.publicationId,
+            candidateEnvironment: deviceEnvironment,
+            targetEnvironment: req.targetEnvironment,
+            layer:
+              "#193 device shape fixture, real local target write/readback",
+          });
         },
       );
       await t.test(
@@ -921,6 +904,7 @@ test(
             "passed",
           );
           const replay = await local.publish(actor, p);
+          assert.ok(replay);
           const published = JSON.parse(
             await readFile(
               join(targetDirectory, `${replay?.publicationId}.json`),
@@ -930,47 +914,18 @@ test(
           assert.deepEqual(published.candidate, approvalReq.candidate);
           assert.equal(published.target, p.target);
           assert.ok(
-            replay?.receipt.reference.startsWith(
+            replay.receipt.reference.startsWith(
               `local-artifact:${replay.publicationId}:sha256:`,
             ),
           );
-          const tx = await pool.connect();
-          try {
-            await tx.query("BEGIN");
-            const handoff = await readFactoryPublicationReceiptV2(
-              tx,
-              actor.userId,
-              s.task.id,
-              s.task.candidateId!,
-            );
-            assert.equal(handoff.publicationId, replay?.publicationId);
-            assert.equal(handoff.action, p.action);
-            assert.equal(handoff.target, p.target);
-            assert.equal(handoff.targetEnvironment, p.targetEnvironment);
-            assert.deepEqual(handoff.candidate, approvalReq.candidate);
-            assert.equal(handoff.verifiedTarget.kind, "local-artifact");
-            assert.equal(
-              handoff.verifiedTarget.environment,
-              approvalReq.candidate.environment,
-            );
-            await rejects(
-              () =>
-                readFactoryPublicationReceiptV2(
-                  tx,
-                  "foreign",
-                  s.task.id,
-                  s.task.candidateId!,
-                ),
-              "factoryPublicationReceiptRequired",
-            );
-            await tx.query("COMMIT");
-          } finally {
-            tx.release();
-          }
-          assert.equal(
-            replay?.publicationId,
-            (await service.ledger(actor, s.task.id)).publications[0].id,
-          );
+          const recorded = (await service.ledger(actor, s.task.id)).publications[0];
+          assert.equal(recorded.id, replay.publicationId);
+          assert.equal(recorded.action, p.action);
+          assert.equal(recorded.target, p.target);
+          assert.equal(recorded.targetEnvironment, p.targetEnvironment);
+          assert.equal(recorded.receipt.verifiedTarget.kind, "local-artifact");
+          assert.equal(recorded.receipt.verifiedTarget.environment, approvalReq.candidate.environment);
+          await rejects(() => service.ledger({ ...actor, userId: "foreign" }, s.task.id), "factoryNotFound");
           await rejects(
             () => local.publish(actor, { ...p, approvalId: randomUUID() }),
             "factoryStale",
@@ -987,46 +942,26 @@ test(
             ).value.publicationId,
             eventId: p.eventId,
           });
-          // Real #192 repair/new-candidate transitions; the old approval cannot be
-          // rebound to either the new SHA or the new scope.
-          let repaired = await store.read(actor.userId, s.task.id);
-          repaired = await store.apply(
-            actor.userId,
-            binding(repaired.task),
-            randomUUID(),
-            {
-              action: "advance",
-              stage: "monitor",
-              reason: "Contract fixture monitoring",
-            },
+          await rejects(
+            () => store.apply(actor.userId, replay.binding, randomUUID(), {
+              action: "advance", stage: "monitor", reason: "Publication is terminal",
+            }),
+            "factoryTransition",
           );
-          const monitorRunId = randomUUID();
+          // A repair of a historical failure cannot reuse the old approval.
           await pool.query(
-            `INSERT INTO agent_runs (id,"userId","issueId","agentId",kind,status,"sessionId","startedAt") VALUES ($1,$2,$3,$4,'acceptance','running',$5,clock_timestamp())`,
-            [monitorRunId, actor.userId, issueId, agentId, `fixture-monitor-${randomUUID()}`],
+            `WITH historical AS (
+               INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason)
+               SELECT $1,"taskId",'monitor',1,position+1,'failed',"candidateId",'Historical failure'
+               FROM factory_attempts WHERE id=$2 RETURNING id,"taskId"
+             ) UPDATE factory_tasks t SET stage='monitor',status='failed',"attemptId"=h.id,revision=revision+1
+               FROM historical h WHERE t.id=h."taskId"`,
+            [randomUUID(), replay.binding.attemptId],
           );
-          repaired = await store.apply(actor.userId, binding(repaired.task), randomUUID(), {
-            action: "bind_run", runId: monitorRunId,
-          });
-          await pool.query(
-            `UPDATE agent_runs SET status='failed',"stopReason"='error',"finishedAt"=clock_timestamp() WHERE id=$1`,
-            [monitorRunId],
-          );
-          repaired = await store.apply(
+          const historical = await store.read(actor.userId, s.task.id);
+          let repaired = await store.apply(
             actor.userId,
-            binding(repaired.task),
-            randomUUID(),
-            {
-              action: "finish",
-              status: "failed",
-              reason: "Contract fixture fault",
-              evidence: [],
-              output: {},
-            },
-          );
-          repaired = await store.apply(
-            actor.userId,
-            binding(repaired.task),
+            binding(historical.task),
             randomUUID(),
             { action: "repair", reason: "Fresh implementation candidate" },
           );
@@ -1304,29 +1239,14 @@ test(
                   (await store.read(actor.userId, s.task.id)).task.status,
                   "passed",
                 );
-                const tx = await pool.connect();
-                try {
-                  const receipt = await readFactoryPublicationReceiptV2(
-                    tx,
-                    actor.userId,
-                    s.task.id,
-                    p.binding.candidateId!,
-                  );
-                  assert.equal(receipt.version, 2);
-                  assert.equal(receipt.action, action);
-                  assert.equal(receipt.targetEnvironment, environment);
-                  assert.ok(
-                    Date.parse(receipt.verifiedTarget.observedAt) <= Date.parse(receipt.publishedAt),
-                    "the real publication commit follows its target observation",
-                  );
-                  assert.equal(
-                    receipt.verifiedTarget.provider?.publicationId,
-                    operation.id,
-                  );
-                  assert.ok(monitorPublicationSupported(receipt));
-                } finally {
-                  tx.release();
-                }
+                const recorded = (await reconnect.ledger(actor, s.task.id)).publications[0];
+                assert.equal(recorded.action, action);
+                assert.equal(recorded.targetEnvironment, environment);
+                assert.equal(recorded.receipt.verifiedTarget.provider.publicationId, operation.id);
+                assert.ok(
+                  Date.parse(recorded.receipt.verifiedTarget.observedAt) <= recorded.finishedAt.getTime(),
+                  "the real publication commit follows its target observation",
+                );
               } finally {
                 await f.close();
               }

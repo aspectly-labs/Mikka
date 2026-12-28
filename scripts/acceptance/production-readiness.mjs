@@ -5,12 +5,13 @@ import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
 import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import {
-  CASES, ORIGIN, REPOSITORY, matchingReleases, verifyWorkerReleaseCandidate, workerReleaseProof, publicFailure as acceptanceFailure,
+  CASES as subscriptions, ORIGIN, REPOSITORY, matchingReleases, verifyWorkerReleaseCandidate, workerReleaseProof, publicFailure as acceptanceFailure,
 } from './project-decisions.mjs'
-import { assertWorkspaceBotsIdle, caseOrderPlan, orderFingerprint, ownedSource } from './model-order-cases.mjs'
-import { discoverRpcActions, releaseHeaders, releaseVersionGuard } from './rpc-actions.mjs'
+import { WORKSPACE_READS, assertWorkspaceBotsIdle, caseOrderPlan, entryKey, orderFingerprint, ownedSource, sourceId } from './model-order-cases.mjs'
+import { discoverRpcActions, releaseHeaders, releaseVersionGuard, RPC_HEADERS, rpcBody, rpcResult } from './rpc-actions.mjs'
 import { isValidDeploymentId } from '@mikka/protocol/deployment-id'
 
+const CASES = [{ id: 'api_deepseek', provider: 'deepseek', harness: 'claude_code', kind: 'api_key' }, ...subscriptions]
 export const ACCEPTANCE_BRANCH = 'refs/heads/acceptance/proactive-1157-1163'
 export const READINESS_ACTIONS = Object.freeze(['saveIssue', 'getIssueThread', 'changeModelOrder'])
 // Prospective task actions only. Discovery never grants an HTTP write capability.
@@ -117,16 +118,17 @@ function webDeploymentPin(url) {
   return entries.length === 1 && entries[0][0] === 'dpl' && isValidDeploymentId(entries[0][1]) ? entries[0][1] : null
 }
 /** A strict HTTP allowlist makes this runner incapable of dispatching or changing preferences. */
-export function requestAllowed(url, method) {
+export function requestAllowed(url, method, body) {
   if (url.origin !== ORIGIN || url.username || url.password || url.hash) return false
   const path = url.pathname, search = url.search
+  if (method === 'POST' && path === '/mikka/api/rpc') return !search && Object.values(WORKSPACE_READS).includes(body?.action)
+    && Array.isArray(body.args) && body.args.length === 1 && uuid(body.args[0])
   if (method === 'POST') return !search && ['/mikka/api/auth/sign-in/email', '/mikka/api/auth/sign-out'].includes(path)
   if (method !== 'GET') return false
-  if (['/mikka/api/version', '/mikka/api/auth/get-session', '/mikka/api/bots', '/mikka/api/settings/workspace-bots',
-    '/mikka/en'].includes(path)) return !search
+  if (['/mikka/api/version', '/mikka/api/auth/get-session', '/mikka/api/bots', '/mikka/en'].includes(path)) return !search
   if (path === '/mikka/en/settings') return search === '?section=models'
   if (['/mikka/renderer-manifest.json', '/mikka/renderer-actions.json'].includes(path)) return webDeploymentPin(url) !== null
-  if (['/mikka/api/settings/model-order', '/mikka/api/settings/api-keys', '/mikka/api/subscriptions'].includes(path))
+  if (path === '/mikka/api/subscriptions')
     return [...url.searchParams.keys()].length === 1 && url.searchParams.has('workspace') && uuid(url.searchParams.get('workspace'))
   return false
 }
@@ -175,20 +177,23 @@ export async function runReadiness({ env = process.env, event, plan, attestation
   async function request(path, body) {
     const url = new URL(path.startsWith('/mikka/') ? path : '/mikka' + path, ORIGIN)
     const method = body === undefined ? 'GET' : 'POST'
-    check(requestAllowed(url, method), 'request_denied')
+    check(requestAllowed(url, method, body), 'request_denied')
     const logout = url.pathname === '/mikka/api/auth/sign-out'
     check(logout || now() < deadline, 'readiness_timeout')
     try { return await fetchImpl(url, { method, redirect: 'error', signal: AbortSignal.timeout(logout ? 30000 : Math.max(1, Math.min(30000, deadline - now()))),
       headers: { origin: ORIGIN, 'cache-control': 'no-store', ...(cookie ? { cookie } : {}),
-        ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...releaseHeaders(url.pathname, deploymentId) },
+        ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...releaseHeaders(url.pathname, deploymentId),
+        ...(url.pathname === '/mikka/api/rpc' ? RPC_HEADERS : {}) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }) }) }
     catch { throw new ReadinessError('request_failed') }
   }
-  async function json(path) {
-    const response = await request(path), value = await response.json().catch(() => null)
-    check(response.ok && value !== null && !value?.error, 'http_refused', response.status)
+  async function json(path, body) {
+    const response = await request(path, body), data = await response.json().catch(() => null)
+    const value = body ? rpcResult(data).result : data
+    check(response.ok && value != null && !value.error, 'http_refused', response.status)
     return value
   }
+  const rpc = action => json('/api/rpc', rpcBody(action, [workspaceId]))
   const sameRelease = releaseVersionGuard(guard.applicationSha)
   const pin = async () => check(sameRelease(await json('/api/version')), 'build_mismatch')
   const botsScope = bots => check(Array.isArray(bots) && bots.length > 0
@@ -206,7 +211,7 @@ export async function runReadiness({ env = process.env, event, plan, attestation
     report.normalSessionObserved = true
     const bots = await json('/api/bots'); botsScope(bots); workspaceId = bots[0].workspaceId
     report.scope = { ownerId, workspaceId, normalSession: true, existingOwnerBots: bots.length }
-    const originalOrder = await json('/api/settings/model-order?workspace=' + workspaceId)
+    const originalOrder = await rpc(WORKSPACE_READS.getModelOrder)
     check(Array.isArray(originalOrder.entries) && typeof originalOrder.customized === 'boolean', 'response_invalid')
     const before = orderFingerprint(originalOrder)
     report.order = { beforeSha256: digest(before), entries: originalOrder.entries.length, customized: originalOrder.customized }
@@ -215,22 +220,19 @@ export async function runReadiness({ env = process.env, event, plan, attestation
       const result = { case: item.id, model: item.model, harness: item.harness, credentialType: item.kind, taskState: 'not_requested' }
       try {
         await pin()
-        const keys = item.kind === 'api_key' ? await json('/api/settings/api-keys?workspace=' + workspaceId) : { keys: [] }
+        const keys = item.kind === 'api_key' ? await rpc(WORKSPACE_READS.getApiKeys) : { keys: [] }
         const connections = item.kind === 'subscription' ? await json('/api/subscriptions?workspace=' + workspaceId) : { connections: [] }
         const source = ownedSource(item, { order: originalOrder, keys, connections, ownerId })
-        const sourceId = item.kind === 'api_key' ? source.source.keyId : source.source.connectionId
-        check(uuid(sourceId), 'response_invalid')
-        Object.assign(result, { source: { kind: item.kind, id: sourceId }, ownSource: true,
+        Object.assign(result, { model: source.model, source: { kind: item.kind, id: sourceId(source) }, ownSource: true,
           cloudReady: true, reportedAvailabilityOnly: true })
-        const currentEntry = originalOrder.entries.find(entry => entry.harness === item.harness && entry.model === item.model
-          && (item.kind === 'api_key' ? entry.source?.keyId : entry.source?.connectionId) === sourceId)
+        const currentEntry = originalOrder.entries.find(entry => entryKey(entry) === entryKey(source))
         check(currentEntry?.block?.reason !== 'checking', 'source_checking')
-        const single = caseOrderPlan(originalOrder, [source], ownerId)
+        const single = caseOrderPlan(originalOrder, source, ownerId)
         Object.assign(result, { status: 'ready', singleSourceAlreadySelected: single.already })
       } catch (error) { Object.assign(result, publicFailure(error)) }
       report.cases.push(result)
     }
-    const workspace = await json('/api/settings/workspace-bots')
+    const workspace = await rpc(WORKSPACE_READS.listWorkspaceBots)
     report.activity = activityView(workspace)
     try {
       assertWorkspaceBotsIdle(workspace)
@@ -239,7 +241,7 @@ export async function runReadiness({ env = process.env, event, plan, attestation
     report.actionDiscovery = await discoverReadinessActions(request)
     // The closing reads go to the release whose action list was just read.
     deploymentId = report.actionDiscovery.deploymentId ?? ''
-    const current = await json('/api/settings/model-order?workspace=' + workspaceId)
+    const current = await rpc(WORKSPACE_READS.getModelOrder)
     const after = orderFingerprint(current)
     Object.assign(report.order, { afterSha256: digest(after), unchanged: after === before })
     check(after === before, 'order_changed')

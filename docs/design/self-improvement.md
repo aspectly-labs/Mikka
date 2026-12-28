@@ -83,8 +83,8 @@ Model text cannot supply trusted provenance or change the evaluator.
 
 `activation.ts` plugs `activate_skill` into the existing Factory publication
 adapters. It requires the exact candidate, immutable artifact, passing evaluation,
-current scope and candidate-bound human approval. Factory monitoring reads the
-activation and subsequent adoption evidence. Withdrawal invalidates eligibility
+current scope and candidate-bound human approval. The publication receipt records
+activation. Later runs record mount evidence in `skill-mounts.ts`. Withdrawal invalidates eligibility
 for the withdrawn version. A proposal, synthetic comparison or model report
 cannot authorize activation.
 

@@ -20,6 +20,13 @@
     "test": "lib/billing/hosted-usage.test.ts",
     "suite": "test:hosted-usage"
   },
+  "lib/tenant-data/bot-ownership.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "The local PostgreSQL database binds Telegram replies to the original user message, committed turn, Bot, owner and workspace.",
+    "test": "lib/eve/outcome-delivery.db.test.ts",
+    "suite": "test:eve-db"
+  },
   "lib/tenant-data/export-readers.ts": {
     "mode": "built-in",
     "environment": [],
@@ -441,20 +448,6 @@
     "test": "tests/mobile-handoff.test.ts",
     "suite": "test:mobile"
   },
-  "drizzle/20261116201620_mobile_push_installation_label.sql": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Adds an optional personal display label to the current mobile installation and clears it when the row changes owners, including through older registration clients.",
-    "test": "tests/mobile-push-workspace.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "app/api/mobile/push-tokens/[id]/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The active native session can name or unregister its own push installation by ID using the local application database.",
-    "test": "tests/mobile-push-workspace.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "lib/drive/organization-read.ts": {
     "mode": "built-in",
     "environment": [],
@@ -496,20 +489,6 @@
     "behavior": "Reads current organization and workspace membership, attachment and project source rows in the Workspace database, then filters shared Files metadata with the installation database in a read-only snapshot.",
     "test": "lib/drive/server.db.test.ts",
     "suite": "test:drive-db"
-  },
-  "lib/mobile-push-session.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Rechecks and locks the current session row before reading or removing one of its existing push bindings.",
-    "test": "tests/mobile-push-workspace.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "app/api/mobile/push-tokens/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "The current authenticated session lists or revokes its existing native push bindings in PostgreSQL.",
-    "test": "tests/mobile-push-workspace.db.test.ts",
-    "suite": "test:visibility-db"
   },
   "app/api/organization-invitations/accept/route.ts": {
     "mode": "built-in",
@@ -2208,13 +2187,6 @@
     "behavior": "Resolve bound, undeleted task IDs in the application database and their active recipients in the workspace database. Personal task notifications reach only the owner.",
     "test": "lib/live/notify-workspace.db.test.ts",
     "suite": "test:live-db"
-  },
-  "lib/legacy-chat-content.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Project historical stored OpenUI replies into read-only Markdown or plain text locally without any external OpenUI runtime dependency.",
-    "test": "lib/legacy-chat-content.test.ts",
-    "suite": "test:agent"
   },
   "lib/preferences.ts": {
     "mode": "built-in",
@@ -4390,7 +4362,7 @@
   "lib/factory/questions/store.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Resume a Factory question with the original task's check or monitor assignment in PostgreSQL.",
+    "behavior": "Resume a Factory question with the original task's check assignment in PostgreSQL.",
     "test": "lib/factory/questions/postgres.test.ts",
     "suite": "test:factory"
   },

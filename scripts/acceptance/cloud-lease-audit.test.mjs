@@ -142,12 +142,12 @@ test('live issuance and model claims cannot stand in for natural daemon renewal'
   }
   assert.equal(naturalRenewalEvidence({ ...sample, leaseAudit: { ...sample.leaseAudit, status: 'outside_natural_window' } }), false)
 })
-test('task instruction rejects injected markers and binds the original small model harness', async () => {
+test('task instruction rejects injected markers and binds the run assignment and native harness', async () => {
   await assert.rejects(() => leaseAuditInstructions("x'); print('leak')", 'codex'))
   await assert.rejects(() => leaseAuditInstructions('sample', 'unknown'))
   const prompt = await leaseAuditInstructions('sample', 'codex')
   assert.ok(prompt.includes('STARTUP_OK_sample'))
-  assert.ok(prompt.includes('gpt-6-luna'))
+  assert.ok(prompt.includes("value['modelId'] == run['model']"))
   assert.ok(prompt.includes('NoRedirect'))
 })
 test('VM probe scopes its journal and never prints credential or lease bodies', () => {
@@ -156,7 +156,7 @@ import importlib.util, pathlib, json, io, contextlib
 from unittest.mock import patch
 spec=importlib.util.spec_from_file_location('probe','scripts/acceptance/cloud-lease-probe.py')
 module=importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
-assignment={'runId':'${runId}','deviceId':'own-device','harness':'codex','prompt':'STARTUP_OK_sample'}
+assignment={'runId':'${runId}','deviceId':'own-device','harness':'codex','model':'remote-elm','prompt':'STARTUP_OK_sample'}
 device={'deviceId':'own-device','credential':'PRIVATE_DEVICE'}
 def read(path):
     return json.dumps(device if path.name=='device.json' else {'runs':{'one':{'state':'running','assignment':assignment}}})
@@ -164,7 +164,7 @@ class Response:
     status=200
     def __enter__(self): return self
     def __exit__(self,*args): pass
-    def read(self): return json.dumps({'expiresAt':'2099-01-01T00:00:00Z','modelId':'gpt-6-luna','route':'codex_cli','accountId':'PRIVATE_ACCOUNT','revision':1,'accessToken':'PRIVATE_PROVIDER'}).encode()
+    def read(self): return json.dumps({'expiresAt':'2099-01-01T00:00:00Z','modelId':'remote-elm','route':'codex_cli','accountId':'PRIVATE_ACCOUNT','revision':1,'accessToken':'PRIVATE_PROVIDER'}).encode()
 class Client:
     def open(self, request, timeout):
         assert request.full_url.endswith('/v1/devices/own-device/runs/${runId}/subscription-lease')
@@ -176,6 +176,8 @@ with patch.object(pathlib.Path,'read_text',read), patch.object(module.urllib.req
     result=out.getvalue()
     assert 'PRIVATE' not in result
     assert json.loads(result.split('=',1)[1])['status']=='outside_natural_window'
+    assignment['model']='changed'
+    assert module.probe('STARTUP_OK_sample','codex')['status']=='lease_refused'
     assignment['deviceId']='foreign-device'
     assert module.probe('STARTUP_OK_sample','codex')['status']=='scope_refused'
 print('probe guards passed')

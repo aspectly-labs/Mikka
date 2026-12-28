@@ -106,7 +106,7 @@ async function supervisorFixture(f: ReturnType<typeof fixture>, failingClose = f
     repository(assignment: RunAssignment) { assert.equal(assignment.repoId, repo.repoId); return repo },
     async prepareRepository() {},
   } satisfies Pick<SupervisorDeps, 'repository' | 'prepareRepository'>
-  const supervisor = new RunSupervisor({ journal, outbox: { push(_id: string, record: { kind: string }) { records.push(record) }, async compact() {}, lastChunkSeq() { return 0 } },
+  const supervisor = new RunSupervisor({ adapterStateDir: join(retained, 'adapters'), journal, outbox: { push(_id: string, record: { kind: string }) { records.push(record) }, async compact() {}, lastChunkSeq() { return 0 } },
     worktrees: { pathFor: () => supervisorWorktree, async changedFiles() { return [] } }, adapters: new Map([['mock', adapter]]), ...repositoryDeps, log: createLogger({ level: 'silent' }),
     prepareRunMailbox: async (assignment: RunAssignment, signal: AbortSignal, check: () => void) => {
       const mailbox = await createRunMailbox({ assignment, endpoint, signal, check, fetch: f.transport })

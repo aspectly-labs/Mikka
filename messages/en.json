@@ -4661,11 +4661,6 @@
       "keywords": "Wake Agent on merge conflicts"
     }
   },
-  "MobilePush": {
-    "verificationCode": "A verification code arrived",
-    "genericNotification": "New message",
-    "testNotification": "Test notification"
-  },
   "Projects": {
     "form": {
       "privateVisibility": "Only me",

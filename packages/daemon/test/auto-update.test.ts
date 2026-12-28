@@ -59,11 +59,11 @@ function maintenanceDaemon() {
   const daemon = new Daemon({ dataDir: join(stateFile(), '..'), flavor: 'prod', link: {} as never, log: log as never })
   const internal = daemon as unknown as {
     supervisor: { activeRunIds: () => unknown[]; sessionClosed?: () => void }
-    claimsInFlight: number; stopped: boolean; updating: boolean
+    stopped: boolean; updating: boolean
     maintenance: Promise<void> | null; updateVersion?: string
     options: { autoUpdate?: { install(version: string): Promise<void>; latest?(): Promise<string | undefined> } }
     startMaintenance(work: () => Promise<void>): void; checkAutoUpdate(): void
-    claimAndStart(id: string): Promise<unknown>; claimAndStartInternal(id: string): Promise<unknown>; offerUpdate(latest: string | undefined): void
+    claimAndStart(id: string): Promise<unknown>; offerUpdate(latest: string | undefined): void
     enterUpdateRequired(latest?: string): void; findRequiredUpdate(latest?: string): Promise<void>
     knownLatest?: string; paths: { dataDir: string }
     handlers(): { 'daemon.update'(params: object): Promise<{ state: string }> }
@@ -71,17 +71,14 @@ function maintenanceDaemon() {
   internal.supervisor = { activeRunIds: () => [], sessionClosed: () => {} }
   return { daemon, internal, log }
 }
-it('waits for runs and in-flight claims, then blocks admissions during background installation', async () => {
+it('waits for runs, then blocks admissions during background installation', async () => {
   const { internal } = maintenanceDaemon()
   let finish!: () => void
   const work = vi.fn(() => new Promise<void>(resolve => { finish = resolve }))
   internal.supervisor.activeRunIds = () => [{}]
   internal.startMaintenance(work)
-  internal.supervisor.activeRunIds = () => []
-  internal.claimsInFlight = 1
-  internal.startMaintenance(work)
   expect(work).not.toHaveBeenCalled()
-  internal.claimsInFlight = 0
+  internal.supervisor.activeRunIds = () => []
   internal.startMaintenance(work)
   expect(work).toHaveBeenCalledOnce()
   await expect(internal.claimAndStart('new-run')).rejects.toThrow('draining')
@@ -147,10 +144,8 @@ it('counts the whole run claim and start before allowing an update', async () =>
   const claim = internal.claimAndStart('run-1')
   const install = vi.fn(async () => {})
   internal.startMaintenance(install)
-  expect(internal.claimsInFlight).toBe(1)
   expect(install).not.toHaveBeenCalled()
   finishClaim({ runId: 'run-1' }); await claim
-  expect(internal.claimsInFlight).toBe(0)
   internal.startMaintenance(install)
   expect(install).not.toHaveBeenCalled()
   active.length = 0
