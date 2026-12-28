@@ -1247,7 +1247,7 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Store task discussions in the Yjs threads map, preserving explicit message identifiers and assigning stable positional identifiers to new messages.",
-    "test": "lib/task-comments/document.test.ts",
+    "test": "lib/rich-text/comments-model.test.ts",
     "suite": "test:issues"
   },
   "lib/server-only.ts": {
@@ -2450,9 +2450,9 @@
   "lib/task-discussion.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "A typed discussion carries the author, creation time, resolution state and messages into the shared activity view.",
-    "test": "lib/task-activity-wake.test.ts",
-    "suite": "test:coordinator-events"
+    "behavior": "Saved discussions retain their author, creation time, resolution state and messages when read from the task document.",
+    "test": "lib/rich-text/comments-model.test.ts",
+    "suite": "test:issues"
   },
   "lib/task-dispatch-lock.ts": {
     "mode": "built-in",
@@ -3392,22 +3392,8 @@
   "lib/coordinator-events.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Coordinator event inputs, including the task assignment and task activity wakes, are pure values stored in the installation's own PostgreSQL.",
+    "behavior": "Coordinator event inputs, including task assignment wakes, are pure values stored in the installation's own PostgreSQL.",
     "test": "lib/coordinator-events.test.ts",
-    "suite": "test:coordinator-events"
-  },
-  "lib/task-activity-wake-store.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "A task document save records Bot wakes for new comments and Bot mentions in the installation's own PostgreSQL, in the same transaction.",
-    "test": "tests/task-create-only.db.test.ts",
-    "suite": "test:coordinator-issue-create-db"
-  },
-  "lib/task-activity-wake.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Pure rules for which Bots a task comment or mention wakes; no external service.",
-    "test": "lib/task-activity-wake.test.ts",
     "suite": "test:coordinator-events"
   },
   "lib/task-create-properties.ts": {

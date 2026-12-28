@@ -188,9 +188,13 @@ async function benchmarkAssignmentImpl(ctx: EvaluationContext, tx: PoolClient, u
   if (!assignment) return undefined
   const instance = assignment.evaluationId ? (await loadEvalBinding(ctx, tx, userId, assignment.evaluationId)).instance : await loadEvalInstance(ctx, tx, userId, assignment.instanceId)
   const run = await loadOwnedEvalRun(ctx, tx, userId, runId)
-  if (run.issueId !== instance.issueId || run.agentId !== instance.agentId || run.deviceRepoId !== instance.repoId ||
-    run.baseBranch !== instance.sourceCommit || run.prompt !== buildTask(assignment.caseId, instance.benchmark).prompt) throw new ImprovementError('sourceMismatch')
+  assertBenchmarkRun(run, instance, assignment.caseId)
   return { ...instance.settings, sourceCommit: instance.sourceCommit, benchmarkDigest: instance.instanceDigest, caseId: assignment.caseId }
+}
+
+function assertBenchmarkRun(run: Awaited<ReturnType<typeof loadOwnedEvalRun>>, instance: Awaited<ReturnType<typeof loadEvalInstance>>, caseId: string) {
+  if (run.issueId !== instance.issueId || run.agentId !== instance.agentId || run.deviceRepoId !== instance.repoId ||
+    run.baseBranch !== instance.sourceCommit || run.prompt !== buildTask(caseId, instance.benchmark).prompt) throw new ImprovementError('sourceMismatch')
 }
 
 async function dispatchNextImpl(ctx: EvaluationContext, userId: string, id: string, training: boolean) {
@@ -355,13 +359,13 @@ async function compareEvaluation(ctx: EvaluationContext, userId: string, request
   })
 }
 
-async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, userId: string, sources: Parameters<FailureQualityProvider>[2]): Promise<ReportQualitySignals> {
+async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, userId: string, sources: Parameters<FailureQualityProvider>[2], frozen?: ReportQualitySignals): Promise<ReportQualitySignals> {
   if (!sources.length || new Set(sources.map(source => source.runId)).size !== sources.length) throw new ImprovementError('sourceRequired')
-  const fields: ReportQualitySignals['fields'] = {
+  const fields: ReportQualitySignals['fields'] = frozen?.fields ?? {
     command: { missing: 0, incorrect: 0 }, exitCode: { missing: 0, incorrect: 0 }, commit: { missing: 0, incorrect: 0 },
     environment: { missing: 0, incorrect: 0 }, verification: { missing: 0, incorrect: 0 }, unknowns: { missing: 0, incorrect: 0 },
   }
-  let identity: Instance | undefined
+  let identity: Awaited<ReturnType<typeof loadEvalInstance>> | undefined
   const evidence: { runId: string; caseId: string; reportDigest: string }[] = []
   for (const source of sources) {
     const run = await loadOwnedEvalRun(ctx, tx, userId, source.runId)
@@ -370,15 +374,17 @@ async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, us
     if (!score || score.outcome !== 'failure' || score.snapshot?.reportDigest !== source.reportDigest || digest(run.report) !== source.reportDigest ||
       !assignment || assignment.arm !== 'training' || assignment.evaluationId !== null || assignment.versionId !== BASELINE_ARTIFACT.versionId ||
       !REPORT_BENCHMARK.trainingCaseIds.includes(assignment.caseId)) throw new ImprovementError('sourceMismatch')
-    const instance = await loadEvalInstance(ctx, tx, userId, assignment.instanceId)
-    if (identity && identity.id !== instance.id) throw new ImprovementError('sourceMismatch')
-    identity = instance
-    await benchmarkAssignmentImpl(ctx, tx, userId, source.runId)
+    if (identity && identity.id !== assignment.instanceId) throw new ImprovementError('sourceMismatch')
+    const instance = identity ??= await loadEvalInstance(ctx, tx, userId, assignment.instanceId)
+    assertBenchmarkRun(run, instance, assignment.caseId)
     const assigned = await assignedSkillForRun(tx, userId, run)
     const { rows: [mount] } = await tx.query('SELECT * FROM improvement_skill_mounts WHERE "runId"=$1 AND "userId"=$2', [source.runId, userId])
     if (assigned.skillUsage !== 'assigned') throw new ImprovementError('sourceRequired')
     benchmarkEvidence({ ...run, runId: run.id, caseId: assignment.caseId, versionId: assignment.versionId, mount },
       { sourceCommit: instance.sourceCommit, instanceDigest: instance.instanceDigest, settings: instance.settings, artifact: assigned.skillArtifact, receiptId: assigned.skillReceipt.id })
+    evidence.push({ runId: source.runId, caseId: assignment.caseId, reportDigest: source.reportDigest })
+    // Handoff revalidates the locked evidence, not its frozen score.
+    if (frozen) continue
     const outcome = evaluateTask(assignment.caseId, run.report.summary, instance.benchmark)
     if (outcome.passed) throw new ImprovementError('sourceMismatch')
     let actual: Record<string, unknown> = {}
@@ -390,7 +396,6 @@ async function computeTrainingQuality(ctx: EvaluationContext, tx: PoolClient, us
         else fields[field].incorrect++
       }
     }
-    evidence.push({ runId: source.runId, caseId: assignment.caseId, reportDigest: source.reportDigest })
   }
   return { instanceId: identity!.id, instanceDigest: identity!.instanceDigest, assignmentDigest: digest(evidence.sort((a, b) => a.runId.localeCompare(b.runId))), fields }
 }
@@ -428,6 +433,6 @@ export function createSkillEvaluations(pool: Pool, dependencies: EvaluationDepen
         throw new ImprovementError('sourceMismatch')
       return { evaluationId: result.evaluationId, digest: digest(result), result }
     },
-    trainingQuality: ((tx, userId, sources) => computeTrainingQuality(ctx, tx, userId, sources)) as FailureQualityProvider,
+    trainingQuality: ((tx, userId, sources, frozen) => computeTrainingQuality(ctx, tx, userId, sources, frozen)) as FailureQualityProvider,
   }
 }

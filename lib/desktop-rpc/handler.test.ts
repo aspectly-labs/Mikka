@@ -249,6 +249,8 @@ test('the server rejects retired methods, other module exports and inherited pro
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
     'bots.setBotEffort', 'bots.setBotAccess', 'bots.followBot',
     'bots.transferBot', 'bots.saveBotInstructions',
+    'collaboration.exchangeDocument', 'task-comments.getTaskCommentState',
+    'task-comments.editTaskComment', 'task-comments.deleteTaskComment', 'task-comments.setTaskCommentReaction',
     'agents.pollTaskDetail', 'issues.setIssueScope', 'issues.pollIssueVersionSummaries', 'desktop.desktopConfig', 'account.constructor', 'toString',
   ]) {
     const response = await handle(request(name))
@@ -288,6 +290,7 @@ test('issue thread lists normalize the 2513 fallback and current requests to one
 })
 
 test('collaboration normalizes invite addresses and bounds member IDs before dispatch', () => {
+  assert.deepEqual(desktopActionSchemas['collaboration.listMembers'].parse([owner]), [owner])
   assert.deepEqual(desktopActionSchemas['collaboration.inviteMember'].parse([owner, 'Name@EXAMPLE.COM']), [owner, 'name@example.com'])
   for (const [action, args] of [['removeMember', []], ['setMemberRole', ['owner']], ['setMemberSubscribed', [true]]] as const) {
     const member = desktopActionSchemas[`collaboration.${action}`]

@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 281,
+  "unfrozenCount": 276,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -168,7 +168,6 @@
     "bots.listWorkspaceBots",
     "bots.pollBots",
     "bots.updateBot",
-    "collaboration.exchangeDocument",
     "collaboration.inviteMember",
     "collaboration.listMembers",
     "collaboration.removeMember",
@@ -284,10 +283,6 @@
     "settings-activity.listSavedLogins",
     "settings-activity.replaceSavedLoginPassword",
     "settings-activity.saveSavedLogin",
-    "task-comments.deleteTaskComment",
-    "task-comments.editTaskComment",
-    "task-comments.getTaskCommentState",
-    "task-comments.setTaskCommentReaction",
     "task-domain.getTaskPresentation",
     "task-domain.getTaskPresentations",
     "task-list.setTaskUnread",

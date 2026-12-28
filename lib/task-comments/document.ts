@@ -1,65 +1,6 @@
-import * as Y from 'yjs'
 import type { JSONContent } from '@tiptap/core'
-import type { ThreadMessage, ThreadRecord } from '@/lib/task-discussion'
-import { threadMap } from '@/lib/rich-text/comments-model'
-import { isDeletedMessage, TASK_FILE_NODE, type TaskCommentAttachment } from './contract'
-
-// Edits to a task document's discussions made by the server (lib/task-comments/store.ts).
-// A thread's messages are plain values in a Y.Array; a message keeps its index for
-// good, because wake keys (lib/task-activity-wake.ts) and Linear mappings name it by
-// position or id. So a message is never spliced out of a thread that stays: it becomes
-// a tombstone, and a thread is hidden once no live message is left in it.
-
-/** Origin of the server's discussion edits; the editor's undo skips it. */
-const TASK_COMMENT_ORIGIN = 'task-comment'
-
-export type LocatedMessage = { thread: Y.Map<unknown>; messages: Y.Array<ThreadMessage>; index: number; message: ThreadMessage }
-
-export function findThreadMessage(doc: Y.Doc, threadId: string, messageId: string): LocatedMessage | null {
-  const thread = threadMap(doc).get(threadId)
-  if (!(thread instanceof Y.Map) || thread.get('id') !== threadId) return null
-  const messages = thread.get('messages')
-  if (!(messages instanceof Y.Array)) return null
-  const list = messages.toArray() as ThreadMessage[]
-  const index = list.findIndex(message => message?.id === messageId)
-  return index < 0 ? null : { thread, messages: messages as Y.Array<ThreadMessage>, index, message: list[index] }
-}
-
-function replace(located: LocatedMessage, next: ThreadMessage) {
-  located.messages.delete(located.index, 1)
-  located.messages.insert(located.index, [next])
-}
-
-/** The author's new body and files, stamped as edited. Unchanged content changes nothing. */
-export function editThreadMessage(doc: Y.Doc, located: LocatedMessage, change: { body: string; attachments?: TaskCommentAttachment[] }, at: string): ThreadMessage {
-  const { message } = located
-  const attachments = change.attachments ?? message.attachments
-  const sameFiles = JSON.stringify(attachments ?? []) === JSON.stringify(message.attachments ?? [])
-  if (message.body === change.body && sameFiles) return message
-  const { attachments: _previous, ...rest } = message
-  const next: ThreadMessage = { ...rest, body: change.body, editedAt: at, ...(attachments?.length ? { attachments } : {}) }
-  doc.transact(() => replace(located, next), TASK_COMMENT_ORIGIN)
-  return next
-}
-
-export type DeletedMessage = { result: 'tombstone' | 'removed'; threadRemoved: boolean; messageIds: string[] }
-
-/**
- * Deletes one message. While another live message stays in its thread the
- * message becomes a tombstone without a body or files,
- * otherwise the whole thread is hidden. `messageIds` are every message that no
- * longer carries content, for their reactions.
- */
-export function deleteThreadMessage(doc: Y.Doc, located: LocatedMessage, by: string, at: string): DeletedMessage {
-  const list = located.messages.toArray()
-  const othersLive = list.some((message, index) => index !== located.index && !isDeletedMessage(message))
-  const { attachments: _files, editedAt: _edited, ...kept } = located.message
-  doc.transact(() => replace(located, { ...kept, body: '', deletedAt: at, deletedBy: by }), TASK_COMMENT_ORIGIN)
-  // Offline replies reference this shared array. Removing the parent map would
-  // discard those inserts when their client reconnects.
-  if (!othersLive) return { result: 'removed', threadRemoved: true, messageIds: list.map(message => message.id) }
-  return { result: 'tombstone', threadRemoved: false, messageIds: [located.message.id] }
-}
+import type { ThreadRecord } from '@/lib/task-discussion'
+import { isDeletedMessage, TASK_FILE_NODE } from './contract'
 
 const TASK_FILE_HREF = /\/api\/tasks\/[^/?#]+\/attachments\?(?:[^#]*&)?id=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[&#]|$)/i
 const TASK_FILE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -80,7 +21,7 @@ function collectDescriptionFileIds(content: JSONContent | null | undefined, incl
   return ids
 }
 
-/** The files represented by atoms an older editor may discard when it saves. */
+/** File atoms that would lose their task-scoped attachments in a duplicate. */
 export function taskFileNodeIds(content: JSONContent | null | undefined): Set<string> {
   return collectDescriptionFileIds(content, false)
 }

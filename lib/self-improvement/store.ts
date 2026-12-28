@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { withPoolTransaction } from '@/lib/db/pool-transaction'
+import { readPendingImprovementFailures } from '@/lib/tenant-data/improvement-evidence'
 import { digest, ImprovementError, type Feedback } from './contract'
 import { SCORER, SCORER_DIGEST, score } from './scorer'
 import { createGenerationRequest, failureQuality, type FailureQualityProvider, SKILL_PATH, BASELINE } from './regression'
@@ -31,7 +32,7 @@ async function runWithOwnedRun<T>(
   deps: ImprovementStoreDeps,
   userId: string,
   runId: string,
-  work: (tx: PoolClient, run: Run, bucket: string) => Promise<T>,
+  work: (tx: PoolClient, run: Run, bucket: string, provenance: Awaited<ReturnType<typeof assignedSkillForRun>>) => Promise<T>,
 ) {
   if (!userId) throw new ImprovementError('notFound')
   return withPoolTransaction(deps.pool, async tx => {
@@ -55,7 +56,7 @@ async function runWithOwnedRun<T>(
       scorer: SCORER_DIGEST, skill: SKILL_PATH, baseline: digest(BASELINE),
       ...(provenance.skillUsage === 'assigned' ? { assignedArtifact: provenance.skillArtifact } : {}),
     })
-    return work(tx, run, bucket)
+    return work(tx, run, bucket, provenance)
   })
 }
 
@@ -66,7 +67,7 @@ async function ensureScorer(tx: PoolClient) {
 }
 
 async function recordFeedbackImpl(deps: ImprovementStoreDeps, userId: string, feedback: Feedback) {
-  return runWithOwnedRun(deps, userId, feedback.runId, async (tx, run, bucket) => {
+  return runWithOwnedRun(deps, userId, feedback.runId, async (tx, run, bucket, provenance) => {
     await ensureScorer(tx)
     // Event lock also serializes conflicting replays targeting different runs.
     await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`improvement-event:${userId}:${feedback.eventId}`])
@@ -87,7 +88,7 @@ async function recordFeedbackImpl(deps: ImprovementStoreDeps, userId: string, fe
       sessionId: run.sessionId, attempt: run.attempt, retryOf: run.retryOf,
       repository: run.repository, deviceRepoId: run.deviceRepoId, environment: `device:${run.deviceId}`, status: run.status,
       finishedAt: run.finishedAt, reportDigest: digest(run.report), reportedCommit: commit,
-      commitTrust: 'worker_report', ...await assignedSkillForRun(tx, userId, run), scorer: SCORER,
+      commitTrust: 'worker_report', ...provenance, scorer: SCORER,
       feedbackTrust: assessment.feedbackTrust, independentVerification: false,
     }
     await tx.query(`INSERT INTO improvement_feedback(id,"userId","eventId","runId","issueId",fingerprint,verdict,note)
@@ -101,27 +102,11 @@ async function recordFeedbackImpl(deps: ImprovementStoreDeps, userId: string, fe
 async function collectFailures(tx: PoolClient, userId: string, run: Run, bucket: string) {
   await ensureScorer(tx)
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`improvement-bucket:${userId}:${bucket}`])
-  // One immutable source per distinct run, not per feedback delivery. A
-  // previously proposed run cannot repeatedly fund new proposals.
-  const { rows: failures } = await tx.query(`SELECT DISTINCT ON (s."runId") s.id,s."runId",s."createdAt",s.reason,s.snapshot
-    FROM improvement_scores s JOIN agent_runs r ON r.id=s."runId"
-    WHERE s."userId"=$1 AND s.bucket=$2 AND s.outcome='failure'
-    AND r."userId"=$1 AND r."issueId"=$3 AND r."agentId"=$4 AND r."deviceRepoId"=$5
-    AND r.status IN ('succeeded','failed') AND r."stopRequestedAt" IS NULL
-    AND NOT EXISTS (SELECT 1 FROM improvement_proposal_sources p WHERE p."userId"=$1 AND p.bucket=$2 AND p."runId"=s."runId")
-    ORDER BY s."runId",s."createdAt",s.id`, [userId, bucket, run.issueId, run.agentId, run.deviceRepoId])
-  // Lock all source runs and recheck cancellation/binding after any writer
-  // that raced the discovery query commits. Lock order is stable by run ID.
-  const { rows: sources } = await tx.query(`SELECT id,report FROM agent_runs
-    WHERE id=ANY($1::uuid[]) AND "userId"=$2 AND "issueId"=$3 AND "agentId"=$4 AND "deviceRepoId"=$5
-    AND status IN ('succeeded','failed') AND "stopRequestedAt" IS NULL
-    ORDER BY id FOR SHARE`, [failures.map(row => row.runId), userId, run.issueId, run.agentId, run.deviceRepoId])
-  const eligible = new Map(sources.map(row => [row.id, row.report]))
-  const current = failures.filter(row => eligible.has(row.runId)).map(row => ({ ...row, report: eligible.get(row.runId) }))
-  const { rows: [latest] } = await tx.query('SELECT * FROM improvement_proposals WHERE "userId"=$1 AND bucket=$2 ORDER BY "createdAt" DESC,id DESC LIMIT 1', [userId, bucket])
-  // Database time, so the cap and the ages do not depend on this host's clock.
-  const { rows: [clock] } = await tx.query(`SELECT now() AS now, coalesce($1::timestamptz > now()-($2 * interval '1 hour'), false) AS capped`, [latest?.createdAt ?? null, PROPOSAL_CAP_HOURS])
-  return { failures: current, latest: latest ?? null, now: clock.now as Date, capped: clock.capped as boolean }
+  const failures = await readPendingImprovementFailures(tx, run, bucket)
+  const { rows: [{ now, latest, capped }] } = await tx.query<{ now: Date; latest: { createdAt: string } | null; capped: boolean }>(`SELECT now(),row_to_json(p) AS latest,coalesce(p."createdAt" > now()-($3 * interval '1 hour'), false) AS capped
+    FROM (SELECT 1) anchor LEFT JOIN LATERAL (SELECT * FROM improvement_proposals
+      WHERE "userId"=$1 AND bucket=$2 ORDER BY "createdAt" DESC,id DESC LIMIT 1) p ON TRUE`, [userId, bucket, PROPOSAL_CAP_HOURS])
+  return { failures, now, capped, latest: latest ? {...latest, createdAt: new Date(latest.createdAt)} : null }
 }
 
 /**
@@ -137,7 +122,7 @@ async function proposeImpl(deps: ImprovementStoreDeps, userId: string, runId: st
   if (first.capped) return { proposal: first.latest, pendingDistinctFailures: first.failures.length, trigger: 'proposal_cap' }
   const answer = readProposalAnswer(await deps.proposalJudge(userId, proposalInput({
     now: first.now, lastProposalAt: first.latest?.createdAt ?? null,
-    failures: first.failures.map(row => ({ reason: row.reason, createdAt: row.createdAt, report: row.report ?? null })),
+    failures: first.failures,
   }), [PROPOSAL_QUESTION]))
   if (answer !== true) return { proposal: first.latest, pendingDistinctFailures: first.failures.length, trigger: answer === null ? 'decision_unavailable' : 'decision_not_ready' }
   return runWithOwnedRun(deps, userId, runId, async (tx, run, bucket) => {
@@ -145,16 +130,19 @@ async function proposeImpl(deps: ImprovementStoreDeps, userId: string, runId: st
     // A concurrent call may have proposed these sources meanwhile.
     if (!currentFailures.length) return { proposal: latest, pendingDistinctFailures: 0, trigger: 'no_pending_failures' }
     if (capped) return { proposal: latest, pendingDistinctFailures: currentFailures.length, trigger: 'proposal_cap' }
-    const { candidate, result } = createGenerationRequest(currentFailures, BASELINE_MARKDOWN, BASELINE_ARTIFACT, await failureQuality(deps.qualityProvider, tx, userId, currentFailures))
+    // Bind the answer to the evidence that was judged. Other arrivals remain
+    // available for a later decision; edited or missing judged sources cannot stand in.
+    const judged = new Set(first.failures.map(source => source.id))
+    const sources = currentFailures.filter(source => judged.has(source.id))
+    if (digest(sources) !== digest(first.failures)) throw new ImprovementError('sourceMismatch')
+    const { candidate, result } = createGenerationRequest(sources, BASELINE_MARKDOWN, BASELINE_ARTIFACT, await failureQuality(deps.qualityProvider, tx, userId, sources))
     const fingerprint = digest({ bucket, kind: candidate.kind, sourceIds: candidate.sourceIds, baselineDigest: candidate.baselineDigest })
-    const { rows: [existing] } = await tx.query('SELECT * FROM improvement_proposals WHERE "userId"=$1 AND fingerprint=$2', [userId, fingerprint])
-    if (existing) return { proposal: existing, pendingDistinctFailures: currentFailures.length, trigger: 'existing_source_proposal' }
     const id = randomUUID()
     const { rows: [proposal] } = await tx.query(`INSERT INTO improvement_proposals(id,"userId",bucket,fingerprint,"issueId","scorerDigest",candidate,result,status)
       VALUES($1,$2,$3,$4,$5,$6,$7,$8,'awaiting_model_candidate') RETURNING *`,
     [id, userId, bucket, fingerprint, run.issueId, SCORER_DIGEST, JSON.stringify(candidate), JSON.stringify(result)])
-    for (const source of currentFailures) await tx.query(`INSERT INTO improvement_proposal_sources("proposalId","scoreId","userId",bucket,"runId") VALUES($1,$2,$3,$4,$5)`, [id, source.id, userId, bucket, source.runId])
-    return { proposal, pendingDistinctFailures: 0, trigger: 'decision' }
+    for (const source of sources) await tx.query(`INSERT INTO improvement_proposal_sources("proposalId","scoreId","userId",bucket,"runId") VALUES($1,$2,$3,$4,$5)`, [id, source.id, userId, bucket, source.runId])
+    return { proposal, pendingDistinctFailures: currentFailures.length - sources.length, trigger: 'decision' }
   })
 }
 

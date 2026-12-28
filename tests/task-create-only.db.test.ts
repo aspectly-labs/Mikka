@@ -38,9 +38,11 @@ test('a create-only command has one durable Task receipt and no dispatch or infe
     assert.equal(outputSchema?.safeParse(result).success, true)
     assert.equal(outputSchema?.safeParse(conflict).success, true)
     assert.equal((await send({ ...input, workspaceId: other.workspaceId })).error, 'workspaceAccessDenied')
-    const invalid = { ...input, requestId: randomUUID(), content: { type: 'unknown' } }
-    assert.equal((await send(invalid)).error, 'issueCreateFailed')
-    assert.equal((await pool.query('SELECT 1 FROM task_creation_receipts WHERE "requestId"=$1', [invalid.requestId])).rowCount, 0)
+    for (const content of [{ type: 'unknown' }, { type: 'doc', content: [{ type: 'mystery' }] }]) {
+      const invalid = { ...input, requestId: randomUUID(), content }
+      assert.equal((await send(invalid)).error, 'issueCreateFailed')
+      assert.equal((await pool.query('SELECT 1 FROM task_creation_receipts WHERE "requestId"=$1', [invalid.requestId])).rowCount, 0)
+    }
     const state = await withActivitySession(user, () => getTaskPresentation(result.taskId), workspaceId)
     assert.equal(state.state, 'todo')
     for (const table of ['issues', 'issue_versions', 'task_creation_receipts']) {
@@ -264,52 +266,5 @@ test('the create window properties land in one create: assignee, due date, label
     await pool.query('delete from issues where "userId"=any($1::text[])', [[owner, teammate, outsider]])
     await pool.query('DELETE FROM workspace_issue_labels l USING mikka_workspaces w WHERE l.workspace_id=w.id AND w."userId"=ANY($1::text[])', [[owner, teammate, outsider]])
     await pool.query('delete from "user" where id=any($1::text[])', [[owner, teammate, outsider]])
-  }
-})
-
-test('a comment on a task wakes its assigned Bot, an @-mention wakes the writer’s named Bot, and a replayed save wakes neither again', { skip: !enabled }, async () => {
-  const Y = await import('yjs')
-  const { pool } = await import('../lib/db')
-  const { createTaskOnly } = await import('../app/actions/issues')
-  const { exchangeDocument } = await import('../app/actions/collaboration')
-  const { issueDocumentBytes } = await import('./support/issue-document')
-  const { addThread } = await import('../lib/rich-text/comments-model')
-  const { seedUser, seedWorkspace, seedBot } = await import('./support/workspace-admin-db')
-  const encode = (bytes: Uint8Array) => Buffer.from(bytes).toString('base64')
-  const owner = await seedUser(pool, 'Comment-wake owner')
-  try {
-    const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
-    const captain = await seedBot(pool, workspace.id, owner, 'Captain'), helper = await seedBot(pool, workspace.id, owner, 'Helper')
-    const as = <T,>(work: () => Promise<T>) => withActivitySession(owner, work, workspace.id)
-    const content = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Look at it' }] }] }
-    const created = await as(() => createTaskOnly({ version: 1, intent: 'create_only', workspaceId: workspace.id, requestId: randomUUID(), title: 'Comment wake',
-      content, status: 'todo', priority: 'normal', assignee: { kind: 'bot', id: captain } }))
-    assert.ok('taskId' in created && created.taskId, JSON.stringify(created))
-    const id = created.taskId
-    const seed = issueDocumentBytes(content)
-    assert.ok(seed)
-    const client = new Y.Doc()
-    const first = await as(() => exchangeDocument({ id, seed: encode(seed), vector: encode(Y.encodeStateVector(client)) }))
-    Y.applyUpdate(client, Buffer.from(first.update!, 'base64'))
-    const activity = async () => (await pool.query(`select "botId",payload,"dedupeKey" from coordinator_events where kind='issue_activity' and "issueId"=$1 order by "dedupeKey"`, [id])).rows
-    assert.deepEqual(await activity(), [])
-
-    addThread(client, { id: 'discussion-1', author: 'Synthetic', authorUserId: owner, createdAt: new Date().toISOString(),
-      messages: [{ author: 'Synthetic', authorUserId: owner, body: 'Can @Helper check the token too?', at: new Date().toISOString() }] }, 'test')
-    const update = encode(Y.encodeStateAsUpdate(client))
-    await as(() => exchangeDocument({ id, update, vector: encode(Y.encodeStateVector(client)) }))
-    await as(() => exchangeDocument({ id, update, vector: encode(Y.encodeStateVector(client)) }))
-    const rows = await activity()
-    assert.deepEqual(rows.map(row => [row.botId, row.payload.activity, row.payload.text]).sort(), [
-      [captain, 'comment', 'Can @Helper check the token too?'],
-      [helper, 'mention', 'Can @Helper check the token too?'],
-    ].sort())
-    assert.ok(rows.every(row => row.payload.title === 'Comment wake' && row.payload.identifier === created.identifier))
-    // The wake names its author's account and that the author owns these Bots, for the prompt's untrusted-content framing.
-    assert.ok(rows.every(row => row.payload.actorId === owner && row.payload.byOwner === true))
-    assert.equal((await pool.query('select 1 from agent_runs where "issueId"=$1', [id])).rowCount, 0)
-  } finally {
-    await pool.query('delete from issues where "userId"=$1', [owner])
-    await pool.query('delete from "user" where id=$1', [owner])
   }
 })
