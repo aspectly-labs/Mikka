@@ -1,3 +1,4 @@
+import { measured } from '../tests/helpers/read-metrics'
 import { seedFixtureWorkspace } from '../tests/helpers/task-workspace'
 import { runMessagePrompt } from './run-message-prompt'
 import assert from 'node:assert/strict'
@@ -88,7 +89,8 @@ dbTest('one read of a device\'s runs finds its stops, messages and queued runs',
     await pool.query(`update agent_runs set "leaseExpiresAt"=now()-interval '1 second' where id=$1`, [ended])
     await pool.query(`update agent_runs set "leaseExpiresAt"=now()-interval '2 seconds',"stopReason"='device_lost' where id=$1`, [reclaimed])
     await pool.query(`update agent_runs set "leaseExpiresAt"=now()-interval '1 hour',"stopReason"='device_lost' where id=$1`, [longAgo])
-    const back = await deviceWork(other, [ids.elsewhere], { queued: true })
+    const { value: back, statements } = await measured(() => deviceWork(other, [ids.elsewhere], { queued: true }))
+    assert.equal(statements, 1, 'taken-back runs without an offer need only the run lookup')
     assert.deepEqual(new Set(back.commands), new Set([{ kind: 'stop', runId: ended }, { kind: 'stop', runId: reclaimed }]))
     assert.deepEqual(back.commands.map(command => command.runId).sort(), [ended, reclaimed].sort(), 'only recent lease ends; nothing else for the taken-back runs')
 
