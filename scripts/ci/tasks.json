@@ -69,11 +69,6 @@
     "kind": "core",
     "env": {}
   },
-  "core-19": {
-    "command": "pnpm test:factory-monitor",
-    "kind": "core",
-    "env": {}
-  },
   "core-20": {
     "command": "pnpm test:execution-rules",
     "kind": "core",
