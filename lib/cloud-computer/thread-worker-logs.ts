@@ -4,20 +4,18 @@ import { runChanged } from '../live/panels'
 // The worker starts as an E2B background command. Its output is streamed to
 // the server's logs through onStdout/onStderr
 // (https://docs.e2b.dev/commands/background.md) and also tee'd into a file in
-// the sandbox. The stream only lives as long as the serverless invocation that
-// started the worker; anything later is read back from the file
-// (https://docs.e2b.dev/filesystem/read-write.md) when the machine is parked,
-// fails to provision or ends, and kept with the machine row (logTail).
+// the sandbox. A registration timeout can recover the tail from that same
+// sandbox. Parking never reconnects a machine just to read its logs.
 import type { Pool } from 'pg'
+import { THREAD_WORKER_LOG } from '../computer/registration-command'
 import { runListChanged } from '../live/lists'
 import { isRuntimeGuardPhase, isRuntimeRefreshCode } from '../computer/runtime-refresh-refusal'
 import { e2bErrorStatus } from './machine-types'
 
 type Mask = (text: string) => string
 
-export const WORKER_LOG = '/home/user/.mikka/thread-bootstrap.log'
 const DAEMON_LOGS = '/home/user/.mikka/worker/logs'
-export const TAIL_MAX = 8000
+const TAIL_MAX = 8000
 
 export type RuntimeRefreshPhase = 'admission' | 'execution_identity' | 'question_machine' | 'question_source' |
   'provider_state' | 'connect' | 'record_sandbox' | 'post_connect_admission' |
@@ -36,7 +34,7 @@ const REFRESH_ERROR_CODES = new Set(['ENOENT', 'EACCES', 'EINVAL', 'ETIMEDOUT', 
  * fixed classifications and bounded numbers leave this boundary, never the
  * provider's message, stack, command, output, URL or credential-bearing cause. */
 export function logRuntimeRefreshFailure(runId: string, phase: RuntimeRefreshPhase, error: unknown,
-  log: (line: string) => void = line => console.warn(line), operation: 'refresh' | 'start' = 'refresh') {
+  operation: 'refresh' | 'start' = 'refresh') {
   try {
     const value = error && typeof error === 'object' ? error as { name?: unknown; code?: unknown; exitCode?: unknown; runtimePhase?: unknown } : {}
     const name = value.name, code = value.code
@@ -45,7 +43,7 @@ export function logRuntimeRefreshFailure(runId: string, phase: RuntimeRefreshPha
     const errorCode = runtimeCode || typeof code === 'string' && REFRESH_ERROR_CODES.has(code) ? code : 'unknown'
     const runtimePhase = runtimeCode ? value.runtimePhase : undefined
     const status = e2bErrorStatus(error), exitCode = value.exitCode
-    log(JSON.stringify({ event: operation === 'start' ? 'thread_runtime_start_failed' : 'thread_runtime_refresh_failed', runId, phase, errorClass, errorCode,
+    console.warn(JSON.stringify({ event: operation === 'start' ? 'thread_runtime_start_failed' : 'thread_runtime_refresh_failed', runId, phase, errorClass, errorCode,
       ...(isRuntimeGuardPhase(runtimePhase) ? { runtimePhase } : {}),
       ...(status !== undefined && Number.isInteger(status) && status >= 100 && status <= 599 ? { status } : {}),
       ...(typeof exitCode === 'number' && Number.isInteger(exitCode) && exitCode >= 0 && exitCode <= 255 ? { exitCode } : {}),
@@ -55,20 +53,15 @@ export function logRuntimeRefreshFailure(runId: string, phase: RuntimeRefreshPha
   }
 }
 
-/** The command that appends the worker's output to its file while still streaming it. */
-export function workerCommand(start: string) {
-  return `{ ${start}; } 2>&1 | tee -a ${WORKER_LOG}`
-}
-
 type TailSandbox = { commands: { run(cmd: string, opts: { user: 'root'; timeoutMs: number }): Promise<{ stdout: string }> } }
 
 /** The last lines of the worker and daemon logs, or null. Never throws, never waits past the timeout. */
-export async function readWorkerTail(sandbox: () => Promise<TailSandbox>, timeoutMs = 8000): Promise<string | null> {
+export async function readWorkerTail(sandbox: TailSandbox): Promise<string | null> {
+  const timeoutMs = 8_000
   let timer: ReturnType<typeof setTimeout> | undefined
   const read = (async () => {
-    const box = await sandbox()
-    const { stdout } = await box.commands.run(
-      `tail -n 200 ${WORKER_LOG} 2>/dev/null; for f in ${DAEMON_LOGS}/*; do [ -f "$f" ] && echo "--- $f" && tail -n 200 "$f"; done 2>/dev/null; true`,
+    const { stdout } = await sandbox.commands.run(
+      `tail -n 200 ${THREAD_WORKER_LOG} 2>/dev/null; for f in ${DAEMON_LOGS}/*; do [ -f "$f" ] && echo "--- $f" && tail -n 200 "$f"; done 2>/dev/null; true`,
       { user: 'root', timeoutMs },
     )
     const text = stdout.trim()

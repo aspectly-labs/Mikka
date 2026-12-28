@@ -133,7 +133,8 @@ export async function runThreadLifecycleAcceptance({ checkOnly = false } = {}) {
     for (const name of APPLICATION_DATABASE_URLS) process.env[name] = target.toString()
     assert.equal((await pool.query('SELECT current_database() AS name')).rows[0].name, database)
     appPool = (await import('../../lib/db')).pool
-    const { reconcileThreadMachine, CLOSED_TASK_RETENTION_MS, THREAD_MACHINE_RETENTION_MS } = await import('../../lib/cloud-computer/thread-lifecycle')
+    const { reconcileThreadMachine } = await import('../../lib/cloud-computer/thread-lifecycle')
+    const { CLOSED_TASK_RETENTION_MS, THREAD_MACHINE_RETENTION_MS } = await import('../../lib/cloud-computer/thread-lifecycle-decision')
     const { parkThreadMachine, threadMachineAction, threadMachineProvider } = await import('../../lib/cloud-computer/thread-machines')
     const owned = (id: string) => { assert.ok(ownedIds.has(id), 'Provider operations are restricted to this acceptance VM'); cancelled.signal.throwIfAborted() }
     const info = async (id: string): Promise<ThreadProviderInfo> => {
@@ -203,7 +204,7 @@ export async function runThreadLifecycleAcceptance({ checkOnly = false } = {}) {
         if (fault === 'refuse') throw Object.assign(new Error('injected_provider_refusal'), { status: 503 })
         counters.pause++; await Sandbox.pause(id, connection)
         if (fault === 'lose-response') throw new Error('injected_lost_pause_response')
-      }, async () => null, undefined, expected)
+      }, undefined, expected)
     const dependencies = { provider, park }
     const reconcile = () => { cancelled.signal.throwIfAborted(); return reconcileThreadMachine(pool!, actor, runId, dependencies) }
     // Simulate the durable timer becoming due in this disposable DB fixture.

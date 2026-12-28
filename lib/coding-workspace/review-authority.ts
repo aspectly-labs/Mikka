@@ -218,7 +218,7 @@ async function verifyLockedReviewAuthority(
  * Never call this per output chunk, websocket frame or static resource.
  * Workspace/member locks precede APP task/run locks, matching deletion.
  * The caller repeats with expected binding after asynchronous installation. */
-type ReviewAuthorityWork<T> = (authority: TaskReviewAuthority, client: PoolClient) => Promise<T>
+export type ReviewAuthorityWork<T> = (authority: TaskReviewAuthority, client: PoolClient) => Promise<T>
 export function resolveTaskReviewAuthority(database: Pool, membership: Pool, session: ApiSession,
   taskId: string, expected?: ReviewAuthorityExpectation): Promise<TaskReviewAuthority>
 export function resolveTaskReviewAuthority<T>(database: Pool, membership: Pool, session: ApiSession,
@@ -268,35 +268,4 @@ export async function resolveTaskReviewAuthority<T>(database: Pool, membership: 
     }
     workspace.release(workspaceDiscard)
   }
-}
-
-function requestScope(request: Request, expected: ReviewAuthorityExpectation): ReviewAuthorityExpectation {
-  // An explicit native workspace wins over the saved browser selection, as
-  // elsewhere in the app. Neither can grant access; both only narrow it.
-  const selected = request.headers.get('x-mikka-workspace-id')
-    ?? request.headers.get('cookie')?.match(/(?:^|;\s*)mikka-workspace=([^;]*)/)?.[1]
-  if (selected !== undefined && selected !== null) {
-    if (!z.uuid().safeParse(selected).success || (expected.workspaceId && expected.workspaceId !== selected)) throw denied()
-    return { ...expected, workspaceId: selected }
-  }
-  return expected
-}
-
-async function resolveFromRequest<T>(request: Request, taskId: string, expected: ReviewAuthorityExpectation, work?: ReviewAuthorityWork<T>) {
-  const [{ getApiSession }, { pool }, { workspacePool }] = await Promise.all([import('../api-auth'), import('../db'), import('../workspace-db')])
-  const session = await getApiSession({ headers: request.headers, query: { disableCookieCache: true, disableRefresh: true } })
-  if (!session) throw new ReviewAuthorityError('review_auth_required')
-  const scoped = requestScope(request, expected)
-  return work ? resolveTaskReviewAuthority(pool, workspacePool, session, taskId, scoped, work)
-    : resolveTaskReviewAuthority(pool, workspacePool, session, taskId, scoped)
-}
-
-export function taskReviewAuthority(request: Request, taskId: string, expected: ReviewAuthorityExpectation = {}) {
-  return resolveFromRequest(request, taskId, expected) as Promise<TaskReviewAuthority>
-}
-
-/** Record a capability atomically with the last fresh authority check. */
-export function withTaskReviewAuthority<T>(request: Request, taskId: string,
-  work: ReviewAuthorityWork<T>, expected: ReviewAuthorityExpectation = {}) {
-  return resolveFromRequest(request, taskId, expected, work) as Promise<T>
 }

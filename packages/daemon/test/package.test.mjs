@@ -8,7 +8,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { test } from 'node:test'
 import { promisify } from 'node:util'
 import { tsImport } from 'tsx/esm/api'
-import { serveDaemonRun } from '../../../tests/fakes/daemon-http.mjs'
+import { serveDaemonRun } from './daemon-http.mjs'
 
 const root = fileURLToPath(new URL('../', import.meta.url))
 

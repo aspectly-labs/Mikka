@@ -2,8 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ownerLiveReadScope, ownerLiveScope } from '../live/owner-scope'
-import { readBatchOwnerRevisions, readBatchRevisions, withReadBatchContext } from './read-batch-context'
-import * as readContext from './read-batch-context'
+import { readBatchOwnerRevisions, readBatchWorkspaceRevisions as workspaceRevisions, withReadBatchContext } from './read-batch-context'
 import { readPendingWorkspaceChoices } from './workspace-choices'
 import { COMMIT_EXECUTOR } from '../db/commit-effects'
 import { routeScope } from '../tracing/labels'
@@ -35,11 +34,11 @@ test('different Live kinds share one revision query before either consumer reads
     queries++
     await barrier
     return { rows: values[0].map((kind, index) => ({ kind, id: values[1][index], revision: kind === 'thread_list' ? '7' : '9' })) }
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   const events: string[] = []
   const pending = withReadBatchContext(() => Promise.all([
-    readBatchRevisions(database, [{ kind: 'thread_list', id: workspace }]).then(value => { events.push('thread-data'); return value }),
-    readBatchRevisions(database, [{ kind: 'task_run_list', id: workspace }]).then(value => { events.push('task-data'); return value }),
+    readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }]).then(value => { events.push('thread-data'); return value }),
+    readBatchOwnerRevisions(database, [{ kind: 'task_run_list', id: workspace }]).then(value => { events.push('task-data'); return value }),
   ]))
   await Promise.resolve(); await Promise.resolve()
   assert.deepEqual(events, [], 'data must wait for its revision observation')
@@ -75,14 +74,14 @@ test('later reads in one batch keep the earlier revision, while the next batch r
   const database = { query: async (_sql: string, values: string[][]) => {
     queries++
     return { rows: values[0].map((kind, index) => ({ kind, id: values[1][index], revision: String(revision) })) }
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   await withReadBatchContext(async () => {
-    assert.deepEqual(await readBatchRevisions(database, [{ kind: 'thread_list', id: workspace }]), { [threadKey]: 7 })
+    assert.deepEqual(await readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }]), { [threadKey]: 7 })
     revision = 12
-    assert.deepEqual(await readBatchRevisions(database, [{ kind: 'thread_list', id: workspace }, { kind: 'task_run_list', id: workspace }]), { [threadKey]: 7, [taskKey]: 12 })
+    assert.deepEqual(await readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }, { kind: 'task_run_list', id: workspace }]), { [threadKey]: 7, [taskKey]: 12 })
     assert.equal(queries, 2, 'only the newly requested kind needs another query')
   })
-  assert.deepEqual(await withReadBatchContext(() => readBatchRevisions(database, [{ kind: 'thread_list', id: workspace }])), { [threadKey]: 12 })
+  assert.deepEqual(await withReadBatchContext(() => readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }])), { [threadKey]: 12 })
   assert.equal(queries, 3)
 })
 
@@ -93,30 +92,30 @@ test('a missing or failed revision never becomes fabricated proof and does not p
     queries++
     if (unavailable) throw failure
     return { rows: [] }
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   const results = await withReadBatchContext(() => Promise.allSettled([
-    readBatchRevisions(database, [{ kind: 'thread_list', id: workspace }]),
-    readBatchRevisions(database, [{ kind: 'task_run_list', id: workspace }]),
+    readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }]),
+    readBatchOwnerRevisions(database, [{ kind: 'task_run_list', id: workspace }]),
   ]))
   assert.equal(queries, 1)
   for (const result of results) { assert.equal(result.status, 'rejected'); if (result.status === 'rejected') assert.equal(result.reason, failure) }
   unavailable = false
-  assert.deepEqual(await withReadBatchContext(() => readBatchRevisions(database, [{ kind: 'thread_list', id: workspace }])), {})
+  assert.deepEqual(await withReadBatchContext(() => readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }])), {})
   assert.equal(queries, 2)
-  assert.deepEqual(await withReadBatchContext(() => readBatchRevisions(database, [])), {})
+  assert.deepEqual(await withReadBatchContext(() => readBatchOwnerRevisions(database, [])), {})
   assert.equal(queries, 2, 'empty refs never issue SQL')
 })
 
 test('ordinary revision readers and different database scopes remain independent', async () => {
   let queries = 0
-  const database = { query: async () => { queries++; return { rows: [{ kind: 'thread_list', id: workspace, revision: '3' }] } } } as unknown as Parameters<typeof readBatchRevisions>[0]
-  const otherDatabase = { query: async () => { queries++; return { rows: [{ kind: 'thread_list', id: workspace, revision: '8' }] } } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  const database = { query: async () => { queries++; return { rows: [{ kind: 'thread_list', id: workspace, revision: '3' }] } } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
+  const otherDatabase = { query: async () => { queries++; return { rows: [{ kind: 'thread_list', id: workspace, revision: '8' }] } } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   const refs = [{ kind: 'thread_list' as const, id: workspace }]
   assert.deepEqual(await withReadBatchContext(() => Promise.all([
-    readBatchRevisions(database, refs), readBatchRevisions(otherDatabase, refs),
+    readBatchOwnerRevisions(database, refs), readBatchOwnerRevisions(otherDatabase, refs),
   ])), [{ [threadKey]: 3 }, { [threadKey]: 8 }])
   assert.equal(queries, 2)
-  await Promise.all([readBatchRevisions(database, refs), readBatchRevisions(database, refs)])
+  await Promise.all([readBatchOwnerRevisions(database, refs), readBatchOwnerRevisions(database, refs)])
   assert.equal(queries, 4)
 })
 
@@ -151,7 +150,7 @@ test('planned owner readers share one earlier observation without exposing each 
   const database = { query: async (_sql: string, values: string[][]) => {
     calls.push(values)
     return { rows: values[0].map((kind, index) => ({ kind, id: values[1][index], revision: String(revision) })) }
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   const home = { ownerId: owner, workspaceId: workspace }, issueKey = `issue_list:${workspace}`
   await withReadBatchContext(async () => {
     assert.deepEqual(await readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }], home), { [threadKey]: 7 })
@@ -168,7 +167,7 @@ test('an undeclared batch keeps ordinary per-reader observations', async () => {
   const database = { query: async (_sql: string, values: string[][]) => {
     queries++; assert.equal(values[0].length, 1)
     return { rows: [{ kind: values[0][0], id: values[1][0], revision: String(revision) }] }
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   const home = { ownerId: owner, workspaceId: workspace }
   await withReadBatchContext(async () => {
     assert.deepEqual(await readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }], home), { [threadKey]: 7 })
@@ -185,7 +184,7 @@ test('a selected team key stays late and total requested and returned keys stay 
     const database = { query: async (_sql: string, values: string[][]) => {
       calls.push(values); returned.push(values[0].length)
       return { rows: values[0].map((kind, index) => ({ kind, id: values[1][index], revision: '7' })) }
-    } } as unknown as Parameters<typeof readBatchRevisions>[0]
+    } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
     const values = await withReadBatchContext(async () => {
       const home = { ownerId: owner, workspaceId: workspace }
       const thread = await readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }], home)
@@ -209,7 +208,7 @@ test('owner homes and database authorities do not borrow another planned observa
   const database = (index: number) => ({ query: async (_sql: string, values: string[][]) => {
     counts[index]++
     return { rows: values[0].map((kind, i) => ({ kind, id: values[1][i], revision: String((index ? 20 : 0) + (values[1][i] === workspace ? 7 : 12)) })) }
-  } }) as unknown as Parameters<typeof readBatchRevisions>[0]
+  } }) as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   const first = database(0), second = database(1)
   await withReadBatchContext(async () => {
     const a = await ownerLiveReadScope(homes, owner), b = await ownerLiveReadScope(homes, peer)
@@ -226,7 +225,7 @@ test('absent homes and invalid or nonrevision refs never trigger an owner prefet
   const database = { query: async (_sql: string, values: string[][]) => {
     queries++; assert.deepEqual(values[0], ['thread_list'])
     return { rows: [{ kind: 'thread_list', id: workspace, revision: '7' }] }
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   await withReadBatchContext(async () => {
     for (const refs of [[], [{ kind: 'device_list' as const, id: workspace }], [{ kind: 'thread_list' as const, id: 'invalid' }]])
       assert.deepEqual(await readBatchOwnerRevisions(database, refs, { ownerId: owner, workspaceId: workspace }), {})
@@ -242,7 +241,7 @@ test('an entity or another owner key does not start the resolved home\'s list pr
   const database = { query: async (_sql: string, values: string[][]) => {
     calls.push(values)
     return { rows: values[0].map((kind, index) => ({ kind, id: values[1][index], revision: '7' })) }
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   await withReadBatchContext(async () => {
     const home = { ownerId: owner, workspaceId: workspace }
     assert.deepEqual(await readBatchOwnerRevisions(database, [{ kind: 'bot_chat', id: peer }], home), { [`bot_chat:${peer}`]: 7 })
@@ -258,7 +257,7 @@ test('missing and failed prefetched revisions remain unknown until another reque
   const database = { query: async (_sql: string, values: string[][]) => {
     queries++; if (unavailable) throw failure
     return { rows: values[0].map((kind, index) => ({ kind, id: values[1][index], revision: kind === 'thread_list' ? '7' : 'invalid' })) }
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   const read = async () => {
     assert.deepEqual(await readBatchOwnerRevisions(database, [{ kind: 'thread_list', id: workspace }], home), { [threadKey]: 7 })
     assert.deepEqual(await readBatchOwnerRevisions(database, [{ kind: 'issue_list', id: workspace }], home), {})
@@ -285,7 +284,7 @@ test('throw and cancellation release the plan as well as its earlier observation
     const database = { query: async (_sql: string, values: string[][]) => {
       calls.push(values)
       return { rows: values[0].map((kind, index) => ({ kind, id: values[1][index], revision: String(revision) })) }
-    } } as unknown as Parameters<typeof readBatchRevisions>[0]
+    } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
     const home = { ownerId: owner, workspaceId: workspace }, refs = [{ kind: 'thread_list' as const, id: workspace }]
     await assert.rejects(withReadBatchContext(async () => {
       await readBatchOwnerRevisions(database, refs, home)
@@ -299,10 +298,6 @@ test('throw and cancellation release the plan as well as its earlier observation
   }
 })
 
-// The old source executes its real per-reader queue for RED comparison, so a
-// failed count is behavioral rather than a missing new export.
-const workspaceRevisions: typeof readContext.readBatchWorkspaceRevisions =
-  readContext.readBatchWorkspaceRevisions ?? ((database, refs) => readBatchRevisions(database, refs))
 const workspacePlan = ['task-runs.syncThreadList', 'task-runs.pollTaskRuns', 'issues.syncIssueList'] as const
 const selectedTeam = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc'
 
@@ -312,7 +307,7 @@ function workspaceRevisionFixture(initial = 7) {
   const database = { query: async (_sql: string, values: string[][]) => {
     calls.push(values)
     return { rows: values[0].map((kind, index) => ({ kind, id: values[1][index], revision: String(revision) })) }
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   return { database, calls, setRevision: (next: number) => { revision = next } }
 }
 
@@ -358,11 +353,11 @@ test('entities, unresolved scopes and mismatched workspace refs never start a Te
 
 test('workspace revision observations use the actual executor behind one request proxy', async () => {
   const first = workspaceRevisionFixture(7), second = workspaceRevisionFixture(12)
-  const executors = new AsyncLocalStorage<Parameters<typeof readBatchRevisions>[0]>()
+  const executors = new AsyncLocalStorage<Parameters<typeof readBatchOwnerRevisions>[0]>()
   const proxy = {
     get [COMMIT_EXECUTOR]() { return executors.getStore() },
     query(...args: unknown[]) { return Reflect.apply(executors.getStore()!.query, executors.getStore(), args) },
-  } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   const scope = { ownerId: owner, workspaceId: selectedTeam }, refs = [{ kind: 'thread_list' as const, id: selectedTeam }]
   await withReadBatchContext(async () => {
     assert.deepEqual(await executors.run(first.database, () => workspaceRevisions(proxy, refs, scope)), { [`thread_list:${selectedTeam}`]: 7 })
@@ -396,7 +391,7 @@ test('workspace plan failure and completed lifetimes never fabricate or retain r
     reads++
     if (unavailable) throw failure
     return Reflect.apply(f.database.query, f.database, args)
-  } } as unknown as Parameters<typeof readBatchRevisions>[0]
+  } } as unknown as Parameters<typeof readBatchOwnerRevisions>[0]
   const scope = { ownerId: owner, workspaceId: selectedTeam }, refs = [{ kind: 'thread_list' as const, id: selectedTeam }]
   await assert.rejects(withReadBatchContext(async () => {
     after = AsyncLocalStorage.bind(() => workspaceRevisions(database, refs, scope))

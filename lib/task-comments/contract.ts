@@ -3,7 +3,7 @@ import type { ThreadMessage } from '@/lib/task-discussion'
 
 // A task's comments (the discussions in its document, lib/task-discussion.ts):
 // edit, delete, reactions and inline files. Shared by the server actions
-// (app/actions/task-comments.ts) and the UI; no server-only imports.
+// (lib/task-comments/store.ts) and the UI; no server-only imports.
 
 /** What this server supports, so a client can show an action only when it exists. */
 export const TASK_COMMENT_FEATURES = { version: 1, edit: true, delete: true, reactions: true, inlineFiles: true } as const
@@ -34,7 +34,7 @@ const segmenter = typeof Intl !== 'undefined' && 'Segmenter' in Intl ? new Intl.
 const PICTOGRAPH = /^(?:\p{Extended_Pictographic}|\p{Regional_Indicator}{2}|[#*0-9]️?⃣)/u
 
 /** One emoji: a single grapheme that starts with a pictograph, a flag or a keycap (skin tones and ZWJ sequences included). */
-export function isReactionEmoji(value: unknown): value is string {
+function isReactionEmoji(value: unknown): value is string {
   if (typeof value !== 'string' || !value || value.length > 32 || value !== value.trim()) return false
   if (!PICTOGRAPH.test(value)) return false
   if (!segmenter) return [...value].length <= 8

@@ -38,7 +38,6 @@ import { ServerDirectory } from './server-directory'
 import { BundledServers } from './bundled-servers'
 import { AppLinks, appLinkFromArgv, appLinkScheme } from './app-link'
 import { pickRepo } from './repo-picker'
-import { agentLogins } from './agent-logins'
 import { previewProtocol, PreviewStore } from './preview'
 import { openBundledWebPage } from './bundled-web'
 import { applicationMenu, unresponsiveChoice, unresponsiveCopy } from './window-menu'
@@ -781,7 +780,7 @@ async function start(): Promise<void> {
       ? bundledAuth.request(path, init)
       : session.fromPartition(PARTITION).fetch(APP_URL.replace(/\/$/, '') + path, init), APP_ORIGIN),
     openExternal: async url => {
-      await bundledAuth?.whenRestored()
+      await bundledAuth?.restore()
       const server = currentServer()
       const target = appExternalUrl(url, server)
       if (!target) throw new Error('openExternal accepts only app-origin HTTP(S) URLs')
@@ -793,7 +792,6 @@ async function start(): Promise<void> {
     claudeCallback: url => catchClaudeCallback(url, page => shell.openExternal(page)),
     localDevice: localDeviceStatus,
     pickRepo,
-    agentLogins,
     previewHtml: html => previewStore.add(html),
     quota: localQuota,
     notifications,

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { DESKTOP_SESSION_CACHE_HEADER as header, DESKTOP_SESSION_CACHE_MAX as maximum, desktopSessionCacheFromHeaders, nativeSessionHeaders, validDesktopSessionCache, withDesktopSessionCache } from './session-cache'
+import { DESKTOP_SESSION_CACHE_HEADER as header, desktopSessionCacheFromHeaders, nativeSessionHeaders, validDesktopSessionCache, withDesktopSessionCache } from './session-cache'
 import { recordNativeSessionCache, withNativeSessionCache } from './session-cache-context'
 
+const maximum = 16_384
 const cookieName = 'better-auth.session_data'
 
 test('the native cache is bounded opaque base64url, with no caller cookies or identity headers', () => {

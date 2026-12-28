@@ -8,7 +8,7 @@ import { defaultRunPolicy } from "@mikka/protocol/agent-policy"
 import { execa } from "execa"
 import { describe, expect, it } from "vitest"
 
-import { serveDaemonRun } from "../../../tests/fakes/daemon-http.mjs"
+import { serveDaemonRun } from "./daemon-http.mjs"
 import { connectDaemonInDataDir, type DaemonClient } from "../src/rpc/client"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 import { MemoryServer } from "./memory-server"

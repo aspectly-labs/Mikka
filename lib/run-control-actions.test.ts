@@ -319,7 +319,7 @@ before(async () => {
       return ids.map(id => ({ id, workspaceId: null }))
     },
     documentLiveWorkspace: async (_database: unknown, _workspace: unknown, id: string, ownerId: string) => {
-      assert.equal(id, issueId); assert.equal(ownerId, 'owner'); return null
+      assert.equal(id, issueId); assert.equal(ownerId, viewer); return null
     },
   } })
   mock.module('@/lib/issue-access', { namedExports: {
@@ -351,7 +351,7 @@ test('actual thread actions preserve owner detail/Bot display and attribute an a
   assert.equal(detail.thread.detail?.agentName, 'Owned Bot')
   assert.deepEqual(detail.delivery, { modes: [], queued: [] })
   assert.deepEqual(detail.live?.revisions, { [`run:${runId}`]: 7, [`thread:${runId}`]: 7 })
-  await actions.sendIssueThreadMessage({ issueId, runId, text: '  continue  ' })
+  assert.deepEqual(await actions.sendIssueThreadReply({ issueId, runId, text: '  continue  ' }), { sent: true, runId, continued: false })
   assert.deepEqual(current.messages.map(({ runId: run, userId, text }) => ({ run, userId, text })), [{ run: runId, userId: 'owner', text: 'continue' }])
   assert.equal(current.transactions, 1)
   assert.deepEqual(current.epochReads,[[runId,'owner']])
@@ -360,10 +360,10 @@ test('actual thread actions preserve owner detail/Bot display and attribute an a
 test('actual actions deny member/Bot-ID authority for content, messages and stop while retaining metadata', async () => {
   for (const identity of ['member', botId]) {
     current = fixture(); viewer = identity
-    const [metadata] = await actions.listIssueThreads(issueId)
+    const [metadata] = (await actions.pollIssueThreads(issueId)).threads
     assert.equal(metadata.detail, null); assert.equal(metadata.ownerName, 'Owner')
     await assert.rejects(actions.getIssueThread(issueId, runId), rejected('runNotFound'))
-    await assert.rejects(actions.sendIssueThreadMessage({ issueId, runId, text: 'forged' }), rejected('runNotFound'))
+    assert.equal((await actions.sendIssueThreadReply({ issueId, runId, text: 'forged' })).error, 'runNotFound')
     await assert.rejects(actions.stopRun(runId), rejected('runNotFound'))
     assert.equal(current.messages.length + current.updates, 0)
     assert.equal(current.epochReads.length,0,'a collaborator cannot reach the owner target probe')
@@ -373,14 +373,14 @@ test('actual actions deny member/Bot-ID authority for content, messages and stop
 test('actual thread actions refuse revoked collaborators before sending or returning detail', async () => {
   current = fixture(); viewer = 'owner'; current.members.delete('owner')
   await assert.rejects(actions.getIssueThread(issueId, runId), rejected('issueNotFound'))
-  await assert.rejects(actions.sendIssueThreadMessage({ issueId, runId, text: 'revoked' }), rejected('issueNotFound'))
+  assert.equal((await actions.sendIssueThreadReply({ issueId, runId, text: 'revoked' })).error, 'issueNotFound')
   assert.equal(current.transactions, 0); assert.equal(current.messages.length, 0)
 })
 
 test('actual send rechecks completion after the first readable-thread snapshot', async () => {
   current = fixture(); viewer = 'owner'
   current.beforeLock = () => { current.run.status = 'succeeded' }
-  await assert.rejects(actions.sendIssueThreadMessage({ issueId, runId, text: 'late' }), rejected('runNotFound'))
+  assert.equal((await actions.sendIssueThreadReply({ issueId, runId, text: 'late' })).error, 'runNotFound')
   assert.equal(current.transactions, 1); assert.equal(current.messages.length, 0)
 })
 
@@ -395,11 +395,11 @@ test('actual stop action is idempotent for the owner and rejects ended/stopping 
   const detail = await actions.getIssueThread(issueId, runId)
   assert.equal(detail.thread.stopping, true)
   assert.equal(detail.thread.stopRequestedAt, stoppedAt)
-  const [listed] = await actions.listIssueThreads(issueId)
+  const [listed] = (await actions.pollIssueThreads(issueId)).threads
   assert.equal(listed.stopping, true)
   assert.deepEqual(await actions.stopRun(runId), { stoppedRunIds: [runId] })
   assert.equal(current.run.stopRequestedAt, stoppedAt); assert.equal(current.updates, 1)
-  await assert.rejects(actions.sendIssueThreadMessage({ issueId, runId, text: 'after stop' }), rejected('runNotFound'))
+  assert.equal((await actions.sendIssueThreadReply({ issueId, runId, text: 'after stop' })).error, 'runNotFound')
   current.run.status = 'succeeded'
   assert.equal((await actions.getIssueThread(issueId, runId)).thread.stopping, false)
   // BE-18: an owned chain with nothing unfinished is a 409 runChainEnded with latestRunId, not a silent no-op.
@@ -412,10 +412,10 @@ test('actual actions preserve auth/validation and unknown database failures with
   await assert.rejects(actions.stopRun(runId), rejected('authRequired'))
   viewer = 'owner'
   await assert.rejects(actions.stopRun('invalid'), rejected('runNotFound'))
-  await assert.rejects(actions.sendIssueThreadMessage({ issueId, runId, text: ' ' }), rejected('messageRequired'))
+  assert.equal((await actions.sendIssueThreadReply({ issueId, runId, text: ' ' })).error, 'messageRequired')
   const fault = new Error('synthetic lock failure'); current.fault = fault
   await assert.rejects(actions.stopRun(runId), error => error === fault)
-  await assert.rejects(actions.sendIssueThreadMessage({ issueId, runId, text: 'retry' }), error => error === fault)
+  await assert.rejects(actions.sendIssueThreadReply({ issueId, runId, text: 'retry' }), error => error === fault)
   assert.equal(current.messages.length + current.updates, 0)
 })
 
@@ -428,7 +428,7 @@ test('running UI messages require a fresh matching browser session without an AP
       if (mode === 'authorization') requestHeaders.set('authorization', 'Bearer synthetic')
       freshSession = mode !== 'expired'
       sessionUser = mode === 'other-user' ? 'other' : null
-      await assert.rejects(actions.sendIssueThreadMessage({issueId, runId, text: 'Must remain unsent'}), rejected('authRequired'))
+      assert.equal((await actions.sendIssueThreadReply({issueId, runId, text: 'Must remain unsent'})).error, 'authRequired')
       assert.equal(current.transactions, 0); assert.equal(current.messages.length, 0)
     }
   } finally {
@@ -447,14 +447,14 @@ test('a question reaches only its owner, only on an ended run, and only behind t
     process.env.MIKKA_FACTORY_ROUTING_ENABLED = '1'; process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '1'
     current = fixture(); viewer = 'owner'; current.run.status = 'succeeded'; current.questions.set(runId, 'waiting_user')
     assert.equal((await actions.getIssueThread(issueId, runId)).thread.question, 'waiting')
-    assert.equal((await actions.listIssueThreads(issueId))[0].question, 'waiting')
+    assert.equal((await actions.pollIssueThreads(issueId)).threads[0].question, 'waiting')
     current.questions.set(runId, 'resuming')
     assert.equal((await actions.getIssueThread(issueId, runId)).thread.question, 'resuming')
 
     // A question row owned by someone else never surfaces on the viewer's own run.
     current = fixture(); viewer = 'owner'; current.run.status = 'succeeded'; current.questions.set(runId, 'waiting_user'); current.questionOwners.set(runId, 'member')
     assert.equal((await actions.getIssueThread(issueId, runId)).thread.question, null)
-    assert.equal((await actions.listIssueThreads(issueId))[0].question, null)
+    assert.equal((await actions.pollIssueThreads(issueId)).threads[0].question, null)
     assert.equal(current.questionReads.length, 2)
 
     // A live run is already answering: no question, and no read for one.
@@ -464,7 +464,7 @@ test('a question reaches only its owner, only on an ended run, and only behind t
 
     // A teammate sees the row, never the question.
     current = fixture(); viewer = 'member'; current.run.status = 'succeeded'; current.questions.set(runId, 'waiting_user')
-    const [listed] = await actions.listIssueThreads(issueId)
+    const [listed] = (await actions.pollIssueThreads(issueId)).threads
     assert.equal(listed.question, null); assert.equal(listed.detail, null)
     assert.equal(current.questionReads.length, 0)
 
@@ -472,7 +472,7 @@ test('a question reaches only its owner, only on an ended run, and only behind t
     process.env.MIKKA_FACTORY_LIFECYCLE_ENABLED = '0'
     current = fixture(); viewer = 'owner'; current.run.status = 'succeeded'; current.questions.set(runId, 'waiting_user')
     assert.equal((await actions.getIssueThread(issueId, runId)).thread.question, null)
-    assert.equal((await actions.listIssueThreads(issueId))[0].question, null)
+    assert.equal((await actions.pollIssueThreads(issueId)).threads[0].question, null)
     assert.equal(current.questionReads.length, 0)
 
     // Flags off: no question, and the store is never asked.
@@ -480,7 +480,7 @@ test('a question reaches only its owner, only on an ended run, and only behind t
     process.env.MIKKA_FACTORY_ROUTING_ENABLED = '0'
     current = fixture(); viewer = 'owner'; current.run.status = 'succeeded'; current.questions.set(runId, 'waiting_user')
     assert.equal((await actions.getIssueThread(issueId, runId)).thread.question, null)
-    assert.equal((await actions.listIssueThreads(issueId))[0].question, null)
+    assert.equal((await actions.pollIssueThreads(issueId)).threads[0].question, null)
     assert.equal(current.questionReads.length, 0)
   } finally { restore() }
 })

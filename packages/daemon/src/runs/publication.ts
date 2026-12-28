@@ -279,7 +279,7 @@ async function collectReport(
     ...baseReport(error), ...agent, filesChanged: files.slice(0, MAX_REPORTED_FILES),
     ...(profileSkills ? { profileSkills } : {}),
   }
-  const fixed = fixedCandidateCheck(assignment) ? assignment.baseBranch : undefined
+  const fixed = fixedCandidateSha(assignment)
   const snapshot = async () => {
     if (!fixed) return deps.publisher?.snapshot({ worktree, repo, signal })
     const { sha, tree } = await fixedCheckSnapshot(repo.path, worktree, fixed, signal)
@@ -555,12 +555,11 @@ function skillPromptOf(assignment: RunAssignment): RunSkillPrompt | undefined {
   }
 }
 
-/** Existing acceptance runs remain compatible; Factory checks are exact-SHA read-only runs. */
-export function fixedCandidateCheck(assignment: RunAssignment): assignment is RunAssignment & { baseBranch: string } {
-  return (
-    assignment.kind === "acceptance" &&
-    runPolicy(assignment.policy).readOnly === true &&
-    typeof assignment.baseBranch === "string" &&
-    /^[a-f0-9]{40}$/.test(assignment.baseBranch)
-  )
+/** A fixed acceptance run checks one immutable commit under a read-only policy. */
+export function fixedCandidateSha(assignment: RunAssignment): string | undefined {
+  const sha = assignment.baseBranch
+  if (assignment.kind !== "acceptance" || !sha || !/^[a-f0-9]{40}$/.test(sha)) return
+  if (runPolicy(assignment.policy).readOnly !== true)
+    throw new Error("Check assignment is missing its read-only policy")
+  return sha
 }
