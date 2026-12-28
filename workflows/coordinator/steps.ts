@@ -720,13 +720,12 @@ export async function dispatchComputerTask(userId: string, input: { command?: Ta
   await assertNativeToolScope(userId, scope)
   if (!(await import('@/lib/factory/runtime')).factoryLifecycleEnabled()) return { error: 'factoryLifecycleUnavailable' as const }
   if (!cloudComputerRunsEnabled() || !toolCallId || toolCallId.length > 200) return { error: 'cloudComputerUnavailable' }
-  const readTarget = async () => (await pool.query<{ workspaceId: string; agentId: string; repoId: string; deviceId: string }>(`SELECT b."workspaceId",r."agentId",r."repoId",a."deviceId" FROM bots b
+  const target = (await pool.query<{ workspaceId: string; agentId: string; repoId: string; deviceId: string }>(`SELECT b."workspaceId",r."agentId",r."repoId",a."deviceId" FROM bots b
     JOIN bot_cloud_runtimes r ON r."botId"=b.id AND r."ownerId"=b."ownerId" AND r."workspaceId"=b."workspaceId"
     JOIN agents a ON a.id=r."agentId" AND a."userId"=b."ownerId" AND a.harness=r.harness
     JOIN devices d ON d.id=a."deviceId" AND d."ownerId"=b."ownerId" AND d.kind='cloud' AND d.enabled=true
     JOIN cloud_machines m ON m."deviceId"=d.id AND m."ownerId"=b."ownerId" AND m."workspaceId"=b."workspaceId"
     WHERE b.id=$1 AND b."ownerId"=$2 AND b."archivedAt" IS NULL AND r.harness=$3`, [input.botId, userId, input.harness])).rows[0]
-  let target = await readTarget()
   if (!target) return { error: 'cloudComputerUnavailable' }
   const { timedPhase } = await import('@/lib/dispatch-timing')
   try { await timedPhase('authorizeSubscriptionWorkspace', async () => (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, target.workspaceId)) } catch { return { error: 'cloudComputerUnavailable' } }
@@ -737,14 +736,9 @@ export async function dispatchComputerTask(userId: string, input: { command?: Ta
     if (input.suggestionId && !(await pool.query('SELECT 1 FROM suggestion_executions WHERE "suggestionId"=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND ("botId" IS NULL OR "botId"=$4)', [input.suggestionId, userId, target.workspaceId, input.botId])).rowCount) return { error: 'suggestionUnavailable' }
     const actor = { userId, workspaceId: target.workspaceId }
     const runtime = await timedPhase('ensureBotCloudRuntime', async () => (await import('@/lib/computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, actor, { ...input, agentId: target.agentId }))
-    if (!runtime || runtime.botId !== input.botId || runtime.harness !== input.harness || runtime.agentId !== target.agentId) return { error: 'cloudComputerUnavailable' }
-    // A wake may move this Bot's unchanged Agent to its replacement computer.
-    // Re-read its repository/device, but never borrow a different Agent or Bot.
-    const prepared = await readTarget()
-    if (!prepared || prepared.workspaceId !== target.workspaceId || prepared.agentId !== target.agentId) return { error: 'cloudComputerUnavailable' }
+    if (!runtime) return { error: 'cloudComputerUnavailable' }
     await (await import('@/lib/subscription-runtime')).authorizeSubscriptionWorkspace(userId, target.workspaceId)
-    target = prepared
-    const deviceRepoId = input.repo ? (await timedPhase('ensureDeviceRepository', async () => (await import('@/lib/device-repositories')).ensureDeviceRepository(userId,target.deviceId,input.repo!))).id : target.repoId
+    const deviceRepoId = input.repo ? (await timedPhase('ensureDeviceRepository', async () => (await import('@/lib/device-repositories')).ensureDeviceRepository(userId,runtime.deviceId,input.repo!))).id : runtime.repoId
     const result = await timedPhase('queueCloudRun', () => queueCloudRun(pool, { userId, workspaceId: target.workspaceId }, { command: input.command, suggestionId: input.suggestionId, botId: input.botId, factoryBotId: input.factoryBotId, sourceEventId: input.sourceEventId, replacement: input.replacement, issueId: issue.id, agentId: target.agentId, deviceRepoId, title: issue.title, body: tiptapToText(issue.content), note: input.note, model: input.model, needsSpec: input.needsSpec, origin: input.origin ?? 'web', originRef: input.originRef ?? null, ...(input.modelDispatch ? { modelDispatch: input.modelDispatch } : {}), ...(input.agentProfile ? { agentProfile: input.agentProfile } : {}), ...(input.policyCeiling ? { policyCeiling: input.policyCeiling } : {}), ...(input.threadRunId ? { threadRunId: input.threadRunId, refreshTaskEnvironment: input.refreshTaskEnvironment } : {}), ...(input.pinnedEnvironmentId !== undefined ? { pinnedEnvironmentId: input.pinnedEnvironmentId } : {}), ...(input.forkParentRunId ? { forkParentRunId: input.forkParentRunId } : {}), ...(input.apiKeyId ? { apiKeyId: input.apiKeyId } : {}), ...(input.subscriptionBindingId ? { subscriptionBindingId: input.subscriptionBindingId } : {}), ...(input.followUpControl ? { followUpControl: input.followUpControl } : {}), ...(input.withoutBot ? { withoutBot: true } : {}), idempotencyKey: computerDispatchKey(toolCallId, input.suggestionId), execution, ...(allowLocalRecovery === true ? { allowLocalRecovery } : {}), ...(input.readOnly ? { readOnly: true } : {}) }))
     if ('replayed' in result && result.replayed) return result
     queuedRunId = result.runId

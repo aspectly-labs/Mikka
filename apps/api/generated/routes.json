@@ -265,7 +265,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "2e64ec651fefdde0e491daaa4eaeef375765fed66fd673dfbd5c69f2e2fa32c1"
+      "sourceHash": "dc2489fc90b47c5de030e5b015c2c43f9c720c450074bb7ea96a40a24dd84d82"
     },
     {
       "path": "/mikka/api/bots/[botId]/computer/runtimes",

@@ -813,7 +813,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
   const starts: string[] = []
   t.mock.module('workflow/api', { namedExports: { start: async (_: unknown, [, child]: [unknown, string]) => { starts.push(child) } } })
 
-  const cloudPlacement = async (p: Person) => {
+  const cloudPlacement = async (p: Person, connectionId: string) => {
     cloudWorkspaces.push(p.workspaceId)
     await pool.query('INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,\'pro\',\'cloud\') ON CONFLICT DO NOTHING', [p.workspaceId])
     // Cloud admission requires the requester's own runtime account even when
@@ -823,21 +823,22 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
       [p.id,sealed.ciphertext,sealed.iv,sealed.keyVersion])
     // Production metadata registration allocates no VM and makes no provider call.
     const { ensureBotCloudRuntime } = await import('../lib/computer/auto-runtime')
-    const runtime = await ensureBotCloudRuntime(pool,{userId:p.id,workspaceId:p.workspaceId},p.botId,{harness:'claude_code',model:'subscription-model'})
+    const runtime = await ensureBotCloudRuntime(pool, { userId: p.id, workspaceId: p.workspaceId }, p.botId, { harness: 'claude_code' })
     assert.ok(runtime)
-    const target = (await pool.query('SELECT r."agentId",r."repoId",a."deviceId" FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" WHERE r."botId"=$1 AND r.harness=\'claude_code\'',[p.botId])).rows[0]
-    assert.ok(target)
+    assert.equal((await pool.query('SELECT 1 FROM byos_bindings WHERE "consumerId"=$1', [runtime.agentId])).rowCount, 0)
+    const { bindAgentToConnection } = await import('../lib/model-dispatch')
+    const subscriptionBindingId = await bindAgentToConnection(pool, { ownerId: p.id, workspaceId: p.workspaceId }, runtime.agentId, runtime.harness, connectionId, 'subscription-model')
     const { ensureDeviceRepository } = await import('../lib/device-repositories')
-    const repository = await ensureDeviceRepository(p.id,target.deviceId,p.remote)
-    return { agentId: target.agentId, deviceRepoId: repository.id }
+    const repository = await ensureDeviceRepository(p.id, runtime.deviceId, p.remote)
+    return { agentId: runtime.agentId, deviceRepoId: repository.id, subscriptionBindingId }
   }
 
   const pausedCloud = async (p: Person, fork = false) => {
-    await subscribe(p)
+    const { connection } = await subscribe(p)
     const { queueCloudRun } = await import('../lib/computer/queue-run')
     const actor = { userId: p.id, workspaceId: p.workspaceId }
     const input = {
-      botId: p.botId, issueId: await task(p.id, p.workspaceId), ...await cloudPlacement(p),
+      botId: p.botId, issueId: await task(p.id, p.workspaceId), ...await cloudPlacement(p, connection),
       title: 'Quota tenant continuation', body: 'Synthetic metadata-only continuation.', model: 'subscription-model', readOnly: true, withoutBot: true,
     }
     const forkParentRunId = fork ? (await queueCloudRun(pool, actor, input)).runId : undefined
@@ -845,6 +846,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted',"stopReason"='quota_exhausted',
       "sessionId"=$2,"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1`,[runId,`quota-cloud-${runId}`])
     const paused = await row(runId)
+    assert.equal(paused.agentDefinition.subscription.bindingId, input.subscriptionBindingId)
     assert.equal(paused.workspaceId,p.workspaceId)
     assert.equal(paused.agentDefinition.executionIdentity.workspaceId,p.workspaceId)
     assert.equal(paused.agentDefinition.executionIdentity.billingAccount.model.kind,'subscription')
@@ -964,12 +966,13 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
       evidence: [{ artifact: `run-report:${first.id}`, kind: 'report', runId: first.id, sessionId: first.sessionId,
         candidateId: state.task.candidateId, sha, environment, recordedAt: new Date().toISOString() }], output: {} })
     state = await store.apply(p.id, factoryBinding(state.task), randomUUID(), { action: 'advance', stage: 'review', reason: 'Independent review' })
-    const placement = await cloudPlacement(p)
+    const { subscriptionBindingId, ...placement } = await cloudPlacement(p, first.agentDefinition.agentProfile.targetEntry.source.connectionId)
     const dispatch = resourceBoundDispatchConstructor(createFactoryDispatch)(appPool, store, (tx, owner, input, bot, context) =>
       queueCloudRun(appPool, { userId: owner, workspaceId: p.workspaceId }, {
-        ...input, botId: bot!, title: 'Review', body: 'Inspect the candidate.', readOnly: true, model: first.agentDefinition.model,
+        ...input, botId: bot!, title: 'Review', body: 'Inspect the candidate.', readOnly: true, model: first.agentDefinition.model, subscriptionBindingId,
       }, tx, context))
     const runId = await start(await dispatch(p.id, { binding: factoryBinding(state.task), ...placement }))
+    assert.equal((await row(runId)).agentDefinition.subscription.bindingId, subscriptionBindingId)
     await quotaEnd(p, runId, resetsAt)
     crashAfterSettlement(p.id, runId)
     const [queued] = await continuations(runId), child = { runId: queued.id }, before = starts.length
