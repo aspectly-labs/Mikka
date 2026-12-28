@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { cloudServiceUrl, selfHostedAddress } from '@/lib/cloud-services/config'
-import { CloudServiceError, cloudErrorStatus, type CloudErrorCode } from '@/lib/cloud-services/errors'
+import { CLOUD_ERROR_STATUS, CloudServiceError, type CloudErrorCode } from '@/lib/cloud-services/errors'
 import { CLOUD_HEADERS } from '@/lib/cloud-services/http'
 import { cloudClient } from '@/lib/cloud-services/runtime'
 import { AVAILABLE_CLOUD_SCOPES, CLOUD_SCOPES } from '@/lib/cloud-services/types'
@@ -11,7 +11,7 @@ import { isProductionEnv } from '@/lib/env/public'
 import { hasPatAuthorizationHeader } from '@/lib/http-security'
 import { ownerSettingsChanged } from '@/lib/live/lists'
 import { routeError, routeJson } from '@/lib/primitives/define-route'
-import { attachErrorContract, toMikkaErrorContract, type MikkaErrorContract } from '@/lib/primitives/error-contract'
+import { attachErrorContract, toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { isServerAdmin, readServerSession } from '@/lib/server-admin'
 
 const CLOUD_RESPONSE_HEADERS = {
@@ -80,8 +80,9 @@ function internal(requestId: string) {
   return routeError(toMikkaErrorContract('INTERNAL_ERROR'), { requestId, headers: CLOUD_RESPONSE_HEADERS })
 }
 
-function cloudError(code: CloudErrorCode | 'authRequired', status: number, requestId: string) {
-  const contract = { ...toMikkaErrorContract(code, { status }), requestId } as MikkaErrorContract
+function cloudError(code: CloudErrorCode | 'authRequired', requestId: string) {
+  const status = code === 'authRequired' ? 401 : CLOUD_ERROR_STATUS[code]
+  const contract = { ...toMikkaErrorContract(code, { status }), requestId }
   return routeJson(attachErrorContract({ error: code }, contract), status, CLOUD_RESPONSE_HEADERS)
 }
 
@@ -120,7 +121,7 @@ async function parseMutation(operation: 'connect' | 'disconnect', { request, req
   const site = request.headers.get('sec-fetch-site')
   const mime = request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()
   if (request.headers.get('origin') !== origin || (site !== null && site !== 'same-origin' && site !== 'none') || mime !== 'application/json') {
-    return cloudError('cloud_access_denied', 403, requestId)
+    return cloudError('cloud_access_denied', requestId)
   }
   const key = new URL(request.url).searchParams.keys().next().value
   if (key !== undefined) return invalid(requestId, key)
@@ -145,20 +146,20 @@ export async function handleCloudRequest(operation: Operation, context: Context)
   try {
     if (isCloudEdition() || hasPatAuthorizationHeader(request)
       || (operation === 'status' && request.headers.get('sec-fetch-site') === 'cross-site')) {
-      return cloudError('cloud_access_denied', 403, requestId)
+      return cloudError('cloud_access_denied', requestId)
     }
     if (operation === 'status') {
       const key = new URL(request.url).searchParams.keys().next().value
       if (key !== undefined) return invalid(requestId, key)
     }
     const session = await readServerSession(request.headers)
-    if (!session?.user?.id || !session.session?.id) return cloudError('authRequired', 401, requestId)
+    if (!session?.user?.id || !session.session?.id) return cloudError('authRequired', requestId)
     const userId = session.user.id
     if (operation === 'callback') {
       const query = new URL(request.url).searchParams
       const key = callbackError(query)
       if (key !== undefined) return invalid(requestId, key)
-      if (query.has('error')) return cloudError('cloud_access_denied', 403, requestId)
+      if (query.has('error')) return cloudError('cloud_access_denied', requestId)
       const { origin, basePath } = selfHostedAddress()
       if (isProductionEnv() && !origin.startsWith('https://')) return internal(requestId)
       await cloudClient.completeBinding(userId, session.session.id, query.get('state')!, query.get('code')!)
@@ -173,7 +174,7 @@ export async function handleCloudRequest(operation: Operation, context: Context)
         const binding = bindSchema.safeParse(await cloudClient.beginBinding(userId, session.session.id, body.scopes))
         return binding.success ? routeJson(binding.data, 200, CLOUD_RESPONSE_HEADERS) : internal(requestId)
       }
-      if (body.action !== 'personal' && !administrator) return cloudError('cloud_access_denied', 403, requestId)
+      if (body.action !== 'personal' && !administrator) return cloudError('cloud_access_denied', requestId)
       if (body.action === 'register') await cloudClient.register(body.name)
       else if (body.action === 'server') await cloudClient.disconnectServer()
       else if (operation === 'connect' && 'key' in body) await cloudClient.connectTeamKey(body.key)
@@ -183,7 +184,7 @@ export async function handleCloudRequest(operation: Operation, context: Context)
     const view = cloudConnectionViewSchema.safeParse(await cloudClient.view(userId, administrator))
     return view.success ? routeJson(view.data, 200, CLOUD_RESPONSE_HEADERS) : internal(requestId)
   } catch (error) {
-    if (error instanceof CloudServiceError) return cloudError(error.code, cloudErrorStatus(error.code), requestId)
+    if (error instanceof CloudServiceError) return cloudError(error.code, requestId)
     console.error(`Cloud ${operation} failed`, {
       name: error instanceof Error ? error.name : 'UnknownError',
       requestId,

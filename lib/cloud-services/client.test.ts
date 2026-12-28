@@ -36,6 +36,12 @@ test('real HTTP token exchange is form-encoded and rejects redirects, unbounded 
   for (const invalid of [{ ...response, server_id: 'other' }, { ...response, expires_in: 7200 }, { ...response, scope: 'github root' }, { ...response, refresh_token: undefined }]) assert.throws(() => parseCloudToken(invalid, 'server'), { code: 'cloud_unavailable' })
 })
 
+test('provider errors reject inherited names and non-string codes', async () => {
+  for (const code of ['__proto__', 'constructor', 'toString', ['cloud_server_revoked']]) {
+    await assert.rejects(readCloudJson(Response.json({ code }, { status: 401 })), { code: 'cloud_unavailable', detail: 'response' })
+  }
+})
+
 test('provider errors retain causes without exposing upstream response text', async () => {
   const cause = new Error('secret-bearing provider failure')
   await assert.rejects(cloudJson('https://cloud.example', '/oauth/token', {}, async () => { throw cause }), (error: unknown) => {

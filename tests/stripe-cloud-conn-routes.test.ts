@@ -202,9 +202,8 @@ async function assertAttachedContractError(
   const parsed = JSON.parse(text) as { error: string; errorContract: MikkaErrorContract }
   assert.equal(parsed.error, expectedLegacyError)
   assert.equal(isMikkaErrorContract(parsed.errorContract), true)
-  if (parsed.errorContract.requestId !== undefined) {
-    assert.equal(parsed.errorContract.requestId, res.headers.get(REQUEST_ID_HEADER))
-  }
+  assert.equal(parsed.errorContract.requestId, res.headers.get(REQUEST_ID_HEADER))
+  assert.equal(parsed.errorContract.httpStatus, expectedLegacyError === 'cloud_quota_exhausted' ? 429 : expectedStatus)
 }
 
 let cloudStatusRoute: typeof import('../app/api/cloud/status/route')
@@ -837,15 +836,18 @@ test('GET /api/cloud/callback binds the exact session and redirects to local acc
   }
 
   assert.equal(cloudClient.completeBinding.mock.callCount(), 1)
-  cloudClient.completeBinding.mock.mockImplementationOnce(async () => {
-    throw new CloudServiceError('cloud_unavailable', 'network', new Error(SECRET_CANARY))
-  })
-  await assertAttachedContractError(
-    await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?state=${VALID_STATE}&code=valid_code`)),
-    503,
-    'cloud_unavailable',
-    { forbidden: SECRET_CANARY },
-  )
+  for (const [code, status] of [
+    ['cloud_not_connected', 401], ['cloud_server_revoked', 401],
+    ['cloud_scope_missing', 403], ['cloud_access_denied', 403],
+    ['cloud_invalid_request', 400], ['cloud_quota_exhausted', 402],
+    ['cloud_rate_limited', 429], ['cloud_unavailable', 503],
+  ] as const) {
+    cloudClient.completeBinding.mock.mockImplementationOnce(async () => {
+      throw new CloudServiceError(code, 'response', new Error(SECRET_CANARY))
+    })
+    const res = await cloudCallbackRoute.GET(makeReq(`/api/cloud/callback?state=${VALID_STATE}&code=valid_code`))
+    await assertAttachedContractError(res, status, code, { forbidden: SECRET_CANARY })
+  }
   assert.equal(settingsChanged.mock.callCount(), 1)
 })
 
