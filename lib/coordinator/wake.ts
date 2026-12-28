@@ -1,7 +1,7 @@
 import { defaultModelAvailable } from '@/lib/default-model'
 import 'server-only'
 import { releaseAttention } from '@/lib/attention/store'
-import { claimTriageAttempt, completeTriageAttempt, pendingEveDeliveryEvents, recordTriageFailure, setEventTier, untriagedEvents, wakingChats } from '@/lib/coordinator/store'
+import { claimTriageAttempt, completeTriageAttempt, pendingEveDeliveryEvents, recordTriageFailure, setEventTier, untriagedEvents, wakingChats } from './triage-store'
 import { invokeDecision } from '@/lib/coordinator/decide'
 import { decisionTimeoutMs } from './decision-timeout'
 import { tierFromDecision, triageQuestions, triageInput } from '@/lib/coordinator/triage'

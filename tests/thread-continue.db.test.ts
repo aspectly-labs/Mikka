@@ -1660,7 +1660,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal(event.payload.postedToChat, true)
     assert.equal(event.tier, 'background')
     assert.ok(event.deliveredAt, 'provenance only: never a second Bot inbox turn')
-    const { wakingChats } = await import('../lib/coordinator/store')
+    const { wakingChats } = await import('../lib/coordinator/triage-store')
     assert.ok(!(await wakingChats(b.id)).includes(b.botId), 'the current Coordinator does not wake for delivered provenance')
     const prompt = (await pool.query('SELECT prompt FROM agent_runs WHERE id=$1', [sent.runId])).rows[0].prompt
     assert.match(prompt, /Current owner request for this Factory task/)
