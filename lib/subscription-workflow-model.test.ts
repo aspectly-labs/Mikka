@@ -25,6 +25,7 @@ test('Workflow serde carries only the fixed non-secret binding descriptor',()=>{
   assert.equal(restored.modelId,'saved-model')
   assert.deepEqual(SubscriptionWorkflowModel[WORKFLOW_SERIALIZE](restored),selection)
   assert.throws(()=>SubscriptionWorkflowModel[WORKFLOW_DESERIALIZE]({...selection,accessToken:'synthetic-canary'}))
+  assert.throws(()=>SubscriptionWorkflowModel[WORKFLOW_DESERIALIZE]({...selection,runOwnerId:'bob'}))
 })
 test('unsupported non-streaming invocation refuses rather than calling a default provider',async()=>{
   await assert.rejects(new SubscriptionWorkflowModel(selection).doGenerate({prompt:[]}),/subscription_stream_required/)
