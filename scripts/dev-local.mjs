@@ -6,7 +6,7 @@ import { chmodSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import pg from 'pg'
-import { localModelEnvironment } from './dev-local/model-environment.mjs'
+import { FAKE_MODEL_KEY } from '../tests/fakes/litellm.mjs'
 import { stripInheritedObjectStorage } from './dev-local/object-storage-env.mjs'
 import { assertDevLocal } from './dev-local/guard.mjs'
 import { startLocalCron } from './dev-local/cron.mjs'
@@ -14,7 +14,7 @@ import { localSecretsKey } from './dev-local/secrets-key.mjs'
 import { refreshQueue } from './dev-local/refresh-queue.mjs'
 import { stopOwnedServices, waitForApiReady } from './dev-local/shutdown.mjs'
 import { prepareLocalHarnesses } from './dev-local/prepare-harnesses.mjs'
-import { grantLocalCredits, localServiceRoutes, LOCAL_CRON_SECRET, LOCAL_RESEND_KEY } from './dev-local/services.mjs'
+import { grantLocalCredits, localServiceRoutes, LOCAL_CRON_SECRET, LOCAL_LITELLM_KEY, LOCAL_LITELLM_URL, LOCAL_RESEND_KEY } from './dev-local/services.mjs'
 import { startMvpServices } from '../tests/mvp/services.mjs'
 import { MVP_SERVICES, REPOSITORY } from '../tests/mvp/isolated-env.mjs'
 
@@ -81,15 +81,14 @@ const secretsKey = process.env.WORKSPACE_SECRETS_KEY || localSecretsKey(join(roo
 // Preserve normal key validation/sealing/selection while the key is a public
 // placeholder. No secret-store lookup is needed for scripted development.
 const skipModelSetup = process.env.MIKKA_DEV_SKIP_MODEL_SETUP === '1'
-const modelEnvironment = localModelEnvironment(process.env)
-const deepseekKey = skipModelSetup ? undefined : modelEnvironment.DEEPSEEK_API_KEY
+const deepseekKey = skipModelSetup ? undefined : FAKE_MODEL_KEY
 for (const key of ['DEEPSEEK_API_KEY', 'OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'AI_GATEWAY_API_KEY']) {
   delete process.env[key]
   delete childEnv[key]
 }
-childEnv.MIKKA_LITELLM_URL = modelEnvironment.MIKKA_LITELLM_URL
-childEnv.MIKKA_LITELLM_MASTER_KEY = modelEnvironment.MIKKA_LITELLM_MASTER_KEY
-log(skipModelSetup ? 'model setup: not required by selected acceptance items' : process.env.MIKKA_LOCAL_LIVE_MODELS === '1' ? 'model setup: explicit manual LiteLLM configuration' : 'model setup: scripted LiteLLM with public placeholder key')
+childEnv.MIKKA_LITELLM_URL = LOCAL_LITELLM_URL
+childEnv.MIKKA_LITELLM_MASTER_KEY = LOCAL_LITELLM_KEY
+log(skipModelSetup ? 'model setup skipped' : 'model setup uses the loopback LiteLLM fixture')
 const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
 const preload = pathToFileURL(join(root, 'scripts/dev-local/preload.mjs')).href
 const apiProcess = watch(spawn(process.execPath, ['apps/api/scripts/dev.mjs', '--port', String(port)], {

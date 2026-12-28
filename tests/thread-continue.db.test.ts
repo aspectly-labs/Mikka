@@ -1881,16 +1881,15 @@ test('a message to an ended thread runs it again in the same thread; only its ow
   })
 
   await t.test('a deleted thread takes no more messages until it is restored', async () => {
-    const { deleteThread, restoreThread } = await import('../lib/thread-lifecycle')
-    const { tokenWorkspace } = await import('../lib/tokens/principal')
+    const { deleteThread, restoreThread } = await import('../lib/thread-lifecycle-owner')
     const owner = await person()
     const run = await steps.dispatchRun(owner.id, { model: { harness: 'codex' as const }, issueId: owner.issueId, repo: 'octo/repo', requestKey: `dispatch:${randomUUID()}` }, undefined, owner.botId) as unknown as { runId: string }
     await end(run.runId, 'succeeded')
     await observeFixtureAllowance(owner)
-    const user = { id: owner.id, [tokenWorkspace]: owner.ws.id }
-    assert.equal(await deleteThread(user, run.runId), true)
+    const deleted = await deleteThread(pool, { ownerId: owner.id, workspaceId: owner.ws.id, runId: run.runId })
+    assert.ok(deleted && deleted !== 'working')
     await assert.rejects(sendThreadMessage(owner.id, run.runId, 'Go on.'), { code: 'runNotFound' })
-    assert.equal(await restoreThread(user, run.runId), true)
+    assert.ok(await restoreThread(pool, { ownerId: owner.id, workspaceId: owner.ws.id, runId: run.runId }))
     assert.equal((await sendThreadMessage(owner.id, run.runId, 'Go on.')).continued, true)
   })
 })

@@ -12,7 +12,7 @@ import { ToolApprovalGate } from "../src/agents/tool-approval"
 import type { RunChunk } from "../src/chunks"
 import { Daemon } from "../src/main"
 import { RunJournal } from "../src/runs/journal"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 import { resolveAgentSettings, type RunPolicy } from "@mikka/protocol/agent-policy"
 
@@ -119,7 +119,7 @@ function texts(chunks: RunChunk[]) {
 
 it('advertises the run gate without any sandbox (decision 2026-11-01-2335), for any Codex version', async () => {
   const { server } = await setup()
-  const reported = server.devices.get(DEVICE)?.info.harnesses ?? []
+  const reported = server.registration?.info.harnesses ?? []
   expect(reported.filter(item => item.toolApproval === true).map(item => item.harness).sort()).toEqual(['claude_code', 'codex'])
 })
 

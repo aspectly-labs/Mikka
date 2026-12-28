@@ -15,14 +15,14 @@ function fixture() {
     botId: null, botOwner: null, personalResourcePolicy: 'requester_only',
     resourceBindings: [{ kind: 'device', id: 'A', ownerId: 'owner' }],
     billingAccount: { model: { kind: 'api_key', ownerId: 'owner', resourceId: 'key' }, runtime: { kind: 'local_device', ownerId: 'owner', resourceId: 'A' } } }
-  const original = { id: 'old', userId: 'owner', issueId: 'issue', deviceId: 'A', agentDefinition: { harness: 'claude_code', model: 'deepseek-flash',
+  const original = { id: 'old', userId: 'owner', issueId: 'issue', deviceId: 'A', agentDefinition: { harness: 'claude_code', model: 'opaque-owner-model',
     repositoryAdmission: { authority: 'owner_credential', deviceId: 'A', requestEventId: null }, executionIdentity: identity } }
   const rebound = structuredClone(identity)
   rebound.resourceBindings[0].id = 'B'; rebound.billingAccount.runtime.resourceId = 'B'
   const digest = 'a'.repeat(64)
   return { original, ownerId: 'owner', deviceB: 'B', marker: 'owner-target', task: { id: 'task', sourceEventId: 'epoch2' },
     retry: { id: 'retry', retryOf: 'old', userId: 'owner', issueId: 'issue', deviceId: 'B', startedAt: new Date(), sessionId: 'native-B',
-      prompt: `Host task handoff ${digest}`, agentDefinition: { model: 'deepseek-flash', executionIdentity: rebound } },
+      prompt: `Host task handoff ${digest}`, agentDefinition: { model: 'opaque-owner-model', executionIdentity: rebound } },
     receipt: { request: { kind: 'task_handoff', digest }, result: { taskId: 'task', requestEpoch: 'epoch2', ownerId: 'owner',
       goal: { sourceEventId: 'epoch2', text: 'owner-target' }, checkpoint: { runId: 'old', files: 1 }, completed: [], pending: { stage: 'execute' },
       constraints: { instruction: 'Keep existing permissions' }, nextAction: 'Resume', risks: ['Check receipts'], externalEffects: { effects: [], publications: [], operations: [] } } } }

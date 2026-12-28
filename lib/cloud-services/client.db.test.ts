@@ -50,10 +50,8 @@ test('PG17: independent clients serialize rotating refresh and protect callback 
   const first = new CloudClientStore(pool, env, fetcher), second = new CloudClientStore(pool, env, fetcher)
   const missing = await first.view('person', false)
   assert.equal(missing.registered, false)
-  assert.equal(missing.pushContent, 'full')
   await first.register('Test installation')
-  await t.test('status reads the verified registration once and keeps its push policy for each viewer', async t => {
-    await first.setPushContent('reminder')
+  await t.test('status verifies the registration once per viewer and hides server identity from members', async t => {
     const reads = t.mock.method(pool, 'query')
     const personal = await first.view('person', false)
     const admin = await first.view('person', true)
@@ -61,8 +59,6 @@ test('PG17: independent clients serialize rotating refresh and protect callback 
     reads.mock.restore()
     assert.equal(personal.serverId, null)
     assert.equal(admin.serverId, serverId)
-    assert.equal(personal.pushContent, 'reminder')
-    assert.equal(admin.pushContent, 'reminder')
     const wrongKey = new CloudClientStore(pool, { ...env, WORKSPACE_SECRETS_KEY: randomBytes(32).toString('base64') }, fetcher)
     await assert.rejects(wrongKey.view('person', false), { code: 'cloud_unavailable' })
     assert.equal(queries.filter(sql => sql.includes('FROM cloud_service_registration')).length, 2)

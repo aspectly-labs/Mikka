@@ -109,11 +109,6 @@ export const pollingAllowlist = {
     "bounded test waits while an explicitly created factory task runs; not background product polling",
     1,
   ),
-  "scripts/acceptance/inbox-production.mjs": {
-    kind: "keepalive",
-    reason: "heartbeat keeps the explicit live-inbox acceptance WebSocket open; no business state reads",
-    hits: 1,
-  },
   "scripts/acceptance/project-decisions.mjs": harness(
     "bounded integration acceptance observes its owned test request and protects its test order from mutation",
     1,
@@ -149,14 +144,6 @@ export const pollingAllowlist = {
   ),
   "scripts/device-gateway/deploy.mjs": external(
     "bounded deploy-time release-status checks for an explicit gateway deployment, not an idle app reader",
-    1,
-  ),
-  "scripts/ops/group-factory-acceptance.mjs": harness(
-    "bounded acceptance checks for explicitly created factory tasks, reports and stop outcome",
-    5,
-  ),
-  "scripts/ops/group-production-acceptance.mjs": harness(
-    "bounded production acceptance waits for its explicitly created group conversation result",
     1,
   ),
   "scripts/ops/posthog-export-evidence.mjs": external(

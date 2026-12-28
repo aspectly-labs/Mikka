@@ -1,7 +1,6 @@
 // The daemon's only view of the server. Everything the daemon needs from the
-// cloud goes through `ServerLink`, so tests use `MemoryServer` and the real
-// transport (`HttpServerLink`, apps/server routes) plugs in behind the same
-// interface. Every payload shape is owned by packages/protocol (`./device`,
+// cloud goes through `ServerLink`, implemented by `HttpServerLink`.
+// Every payload shape is owned by packages/protocol (`./device`,
 // `./run`); nothing is declared here (ADR 0016).
 //
 // Run output is appended per run with the daemon's producer sequence
@@ -10,13 +9,9 @@
 // The daemon never writes issue state. It reports how each run ended
 // (`completeRun`: stop reason + handoff report) and the server decides the
 // issue's next step.
-import { randomUUID } from "node:crypto"
-import { pathToFileURL } from "node:url"
 import type { SkillReceiptRevalidation } from '@mikka/protocol/skill'
 
 import {
-  isTerminalRunState,
-  SESSION_LEASE_MS,
   type DeviceGatewayTicket,
   type DeviceRegistration,
   type DeviceReport,
@@ -26,11 +21,9 @@ import {
   type RunCompletion,
   type RunCommand,
   type RunPatch,
-  type RunState,
   type RunCheckpoint,
   type RunCheckpointReceipt,
   type DaemonVersions,
-  runEventBatchSchema,
   type DeviceManagementCommand,
   type DeviceRegistered,
 } from "@mikka/protocol"
@@ -43,7 +36,6 @@ import type { RunDrive } from './run-drive'
 import type { WorkspaceReadCommand, WorkspaceReadReceipt } from '@mikka/protocol/coding-workspace'
 import type { DownloadedChatFile } from './agents/chat-files'
 import type { NativeBrokerContext } from '@mikka/protocol/subscription'
-import { DaemonError, DeviceGatewayRequiredError, DeviceSessionRequiredError, RunNotPinnedHereError, ServerUnreachableError } from "./errors"
 import type { DeviceGatewaySocket } from "./device-gateway"
 
 export type {
@@ -171,294 +163,4 @@ export interface FetchCommandsOptions {
    */
   updates?: { daemonLatest: string; skipDeviceCommands?: readonly string[] }
   onUpdates?: (updates: { daemonVersions?: DaemonVersions; deviceCommands: DeviceManagementCommand[] }) => void
-}
-
-/** The memory server's lease bound; like the real one, it lasts as long as the session. */
-export const DEFAULT_LEASE_MS = SESSION_LEASE_MS
-
-interface MemoryRun {
-  assignment: Omit<RunAssignment, "deviceId">
-  deviceId: string
-  state: RunState
-  patches: RunPatch[]
-  leaseExpiresAt?: number
-  completion?: RunCompletion
-  /** The latest checkpoint the daemon saved. */
-  checkpoint?: RunCheckpoint
-}
-
-type QueueRunInput = Omit<RunAssignment, "deviceId" | "runId"> & {
-  runId?: string
-}
-
-type MemorySocketEvent = { data?: unknown; code?: number }
-
-/** The memory server's device gateway socket: opens on the next turn, answers pings, carries `work`. */
-class MemoryGatewaySocket implements DeviceGatewaySocket {
-  readyState = 0
-  private readonly listeners = new Map<string, Set<(event: MemorySocketEvent) => void>>()
-  constructor(private readonly server: MemoryServer, readonly deviceId: string) {
-    setTimeout(() => {
-      if (this.readyState !== 0) return
-      if (!server.online) { this.readyState = 3; this.emit("error", {}); return }
-      this.readyState = 1
-      server.sockets.add(this)
-      this.emit("open", {})
-    }, 0)
-  }
-  send(data: string) {
-    if (this.readyState !== 1) throw new Error("socket not open")
-    if (data === "ping") queueMicrotask(() => this.message("pong"))
-  }
-  /** A frame from the server. */
-  message(data: string) { if (this.readyState === 1) this.emit("message", { data }) }
-  close(code?: number) {
-    if (this.readyState >= 2) return
-    this.readyState = 3
-    this.server.sockets.delete(this)
-    this.emit("close", { code })
-  }
-  addEventListener(type: string, listener: (event: MemorySocketEvent) => void) {
-    const set = this.listeners.get(type) ?? new Set()
-    set.add(listener)
-    this.listeners.set(type, set)
-  }
-  removeEventListener(type: string, listener: (event: MemorySocketEvent) => void) { this.listeners.get(type)?.delete(listener) }
-  private emit(type: string, event: MemorySocketEvent) { for (const listener of [...this.listeners.get(type) ?? []]) listener(event) }
-}
-
-/**
- * In-memory stand-in for the server: tests, and `--server memory` in dev
- * until the real link is wired. `online = false` simulates a network cut for
- * requests; `closeSessions` drops the device gateway sockets.
- */
-export class MemoryServer {
-  online = true
-  /** False: the ticket route refuses like a server without a device gateway. */
-  gateway = true
-  /** True: a claim needs an open session socket for the device, as on the real server. */
-  requireSession = false
-  readonly devices = new Map<
-    string,
-    { credential: string; info: DeviceInfo; reports: DeviceReport[] }
-  >()
-  /** Open device gateway sockets. */
-  readonly sockets = new Set<MemoryGatewaySocket>()
-
-  readonly repos = new Map<string, DeviceRepo[]>()
-  readonly runs = new Map<string, MemoryRun>()
-  /** Durable stream per run; the offset is the chunk count. */
-  readonly streams = new Map<string, RunChunk[]>()
-  /** Messages people sent a run, by message id (ADR 0018). */
-  readonly inputs = new Map<
-    string,
-    { runId: string; text: string; deliveredAt?: number }
-  >()
-  /** Runs a person asked to stop. */
-  readonly stopRequests = new Set<string>()
-  private readonly leaseMs: number
-
-  /** `fixedDeviceId` is handed out on registration (tests, dev). */
-  constructor(
-    private readonly fixedDeviceId?: string,
-    options: { leaseMs?: number } = {}
-  ) {
-    this.leaseMs = options.leaseMs ?? DEFAULT_LEASE_MS
-  }
-
-  /** Active runs without a fresh lease and terminal runs without a completion. */
-  unownedRuns(now = Date.now()): string[] {
-    return [...this.runs]
-      .filter(([, run]) => {
-        if (run.state === "queued") return false
-        if (!isTerminalRunState(run.state))
-          return (run.leaseExpiresAt ?? 0) < now
-        return !run.completion
-      })
-      .map(([runId]) => runId)
-  }
-
-  addRepo(deviceId: string, repo: DeviceRepo) {
-    this.repos.set(deviceId, [...(this.repos.get(deviceId) ?? []), repo])
-  }
-
-  queueRun(deviceId: string, run: QueueRunInput): string {
-    const runId = run.runId ?? randomUUID()
-    // Memory fixtures may identify an isolated source repo by path. The real
-    // HTTP server never supplies checkout paths for empty thread workspaces.
-    const fixturePath = run.issueId !== null && this.repos.get(deviceId)?.find(repo => repo.repoId === run.repoId)?.path
-    this.runs.set(runId, {
-      assignment: { ...run, runId, remoteUrl: run.remoteUrl ?? (fixturePath ? pathToFileURL(fixturePath).href : undefined) },
-      deviceId,
-      state: "queued",
-      patches: [],
-    })
-    this.pushWork(deviceId)
-    return runId
-  }
-
-  /** A person's message to a running agent; returns its message id. */
-  sendInput(runId: string, text: string): string {
-    const messageId = randomUUID()
-    this.inputs.set(messageId, { runId, text })
-    this.notifyCommands()
-    return messageId
-  }
-
-  requestStop(runId: string) {
-    this.stopRequests.add(runId)
-    this.notifyCommands()
-  }
-
-  private notifyCommands() {
-    const devices = new Set([...this.stopRequests, ...[...this.inputs.values()].map(input => input.runId)]
-      .flatMap(runId => this.runs.get(runId)?.deviceId ?? []))
-    for (const deviceId of devices) this.pushWork(deviceId)
-  }
-
-  /** The gateway's `work` signal to a device's open sockets. */
-  pushWork(deviceId: string) {
-    for (const socket of [...this.sockets]) if (socket.deviceId === deviceId) socket.message("work")
-  }
-
-  /** Whether a device holds an open session socket. */
-  sessionOpen(deviceId: string) {
-    return [...this.sockets].some(socket => socket.deviceId === deviceId)
-  }
-
-  /** Drops every open session socket, with a close code (4001: update required). */
-  closeSessions(code?: number) {
-    for (const socket of [...this.sockets]) socket.close(code)
-  }
-
-  private pendingCommands(
-    deviceId: string,
-    skip: ReadonlySet<string>
-  ): RunCommand[] {
-    const active = (runId: string) => {
-      const run = this.runs.get(runId)
-      return (
-        !skip.has(runId) &&
-        run?.deviceId === deviceId &&
-        run.state !== "queued" &&
-        !isTerminalRunState(run.state)
-      )
-    }
-    const commands: RunCommand[] = [...this.stopRequests]
-      .filter(active)
-      .map((runId) => ({ kind: "stop", runId }))
-    for (const [messageId, input] of this.inputs) {
-      if (input.deliveredAt || !active(input.runId)) continue
-      if (this.stopRequests.has(input.runId)) continue
-      commands.push({
-        kind: "input",
-        runId: input.runId,
-        messageId,
-        text: input.text,
-      })
-    }
-    return commands
-  }
-
-  chunksFor(runId: string): RunChunk[] {
-    return this.streams.get(runId) ?? []
-  }
-
-  private check() {
-    if (!this.online) throw new ServerUnreachableError()
-  }
-
-  link(): ServerLink {
-    return {
-      registerDevice: async (credential, info, knownDeviceId) => {
-        this.check()
-        const existing = [...this.devices].find(
-          ([id, d]) =>
-            d.credential === credential &&
-            (!knownDeviceId || id === knownDeviceId)
-        )
-        const deviceId = existing?.[0] ?? this.fixedDeviceId ?? randomUUID()
-        this.devices.set(deviceId, { credential, info, reports: this.devices.get(deviceId)?.reports ?? [] })
-        return { deviceId }
-      },
-      report: async (deviceId, report) => {
-        this.check()
-        this.devices.get(deviceId)?.reports.push(report)
-        return {}
-      },
-      deviceGateway: async (deviceId) => {
-        this.check()
-        if (!this.gateway) throw new DeviceGatewayRequiredError()
-        return { url: `memory://gateway/${encodeURIComponent(deviceId)}`, protocol: `mikka-ticket-1-${"0".repeat(64)}` }
-      },
-      openDeviceGateway: (url) => new MemoryGatewaySocket(this, decodeURIComponent(url.slice("memory://gateway/".length))),
-      listRepos: async (deviceId) => {
-        this.check()
-        return this.repos.get(deviceId) ?? []
-      },
-      pendingRuns: async (deviceId, skip) => {
-        this.check()
-        return [...this.runs]
-          .filter(([id, r]) => r.deviceId === deviceId && r.state === "queued" && !skip?.includes(id))
-          .map(([id]) => id)
-      },
-      claimRun: async (deviceId, runId) => {
-        this.check()
-        if (this.requireSession && !this.sessionOpen(deviceId)) throw new DeviceSessionRequiredError()
-        const run = this.runs.get(runId)
-        if (!run || run.deviceId !== deviceId)
-          throw new RunNotPinnedHereError(runId)
-        if (run.state === "queued") run.state = "preparing"
-        run.leaseExpiresAt = Date.now() + this.leaseMs
-        return {
-          ...run.assignment,
-          deviceId,
-          leaseExpiresAt: new Date(run.leaseExpiresAt).toISOString(),
-        }
-      },
-      appendRunChunks: async (runId, batch) => {
-        this.check()
-        if (!runEventBatchSchema.safeParse(batch).success) throw new DaemonError(400, "Invalid event batch")
-        const stream = this.streams.get(runId) ?? []
-        // Idempotent producer: skip chunks already applied.
-        // A fresh in-memory server (dev daemon restarted) has no prefix; accept the tail.
-        const skip = Math.max(0, stream.length - (batch.fromSeq - 1))
-        stream.push(...batch.chunks.slice(skip))
-        this.streams.set(runId, stream)
-        return { offset: String(stream.length) }
-      },
-      updateRun: async (runId, patch) => {
-        this.check()
-        const run = this.runs.get(runId)
-        if (!run) return
-        if (patch.observedModel === undefined) run.state = patch.state
-        run.patches.push(patch)
-      },
-      checkpointRun: async (runId, checkpoint) => {
-        this.check()
-        const run = this.runs.get(runId)
-        if (!run || isTerminalRunState(run.state)) return
-        const takenAt = new Date().toISOString()
-        run.checkpoint = { ...checkpoint, takenAt }
-        return { runId, takenAt }
-      },
-      completeRun: async (runId, completion) => {
-        this.check()
-        const run = this.runs.get(runId)
-        if (!run || run.completion) return // idempotent
-        run.completion = completion
-      },
-      fetchCommands: async (deviceId, _waitSeconds, options = {}) => {
-        this.check()
-        return this.pendingCommands(deviceId, new Set(options.skipRuns))
-      },
-      ackCommands: async (_deviceId, delivered) => {
-        this.check()
-        for (const id of delivered) {
-          const input = this.inputs.get(id)
-          if (input && !input.deliveredAt) input.deliveredAt = Date.now()
-        }
-      },
-    }
-  }
 }

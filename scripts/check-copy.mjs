@@ -185,7 +185,6 @@ const retryButtonKeys = new Set([
   'Auth.githubStartFailed',
   'Auth.googleStartFailed',
   'Auth.connectionFailed',
-  'Auth.testWorkspaceFailed',
   'Invite.signOutFailed',
   'Invite.acceptFailed',
   'Invite.errors.createFailed',

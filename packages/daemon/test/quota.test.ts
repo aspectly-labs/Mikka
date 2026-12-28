@@ -6,7 +6,7 @@ import type { QuotaSnapshot } from "@mikka/protocol"
 import { Daemon } from "../src/main"
 import { QuotaPoller, type QuotaSource } from "../src/quota/poller"
 import { connectDaemonInDataDir } from "../src/rpc/client"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, tempDir } from "./helpers"
 
 const SECRET = "sk-ant-api03-daemonheartbeatleak"
@@ -113,8 +113,8 @@ describe("quota on the daemon", () => {
     expect(reads).toBe(0)
     expect(lines.join("\n")).not.toContain("quota refresh failed")
     expect(lines.join("\n")).not.toContain(SECRET)
-    const sent = server.devices.get("device-1")?.reports.at(-1)
-    expect(JSON.stringify(server.devices.get("device-1")?.reports)).not.toContain(SECRET)
+    const sent = server.reports.at(-1)
+    expect(JSON.stringify(server.reports)).not.toContain(SECRET)
     const quotas = sent?.quotas ?? []
     expect(quotas).toHaveLength(3)
     expect(
