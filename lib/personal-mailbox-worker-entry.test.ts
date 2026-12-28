@@ -3,7 +3,6 @@ import { after, before, mock, test } from 'node:test'
 import { createHash } from 'node:crypto'
 import net from 'node:net'
 import { EventEmitter } from 'node:events'
-import { personalWorkerMailboxSupported } from './personal-mailbox-capability'
 import { makeSnapshot, digest } from './agent-kit/definition'
 import { DEFAULT_AGENT_DEFINITION } from './agent-kit/builtin'
 import { freezeWorkerDefinition } from './agent-kit/worker'
@@ -133,6 +132,18 @@ after(() => {
 function call(body: unknown = { action: 'inbox' }, token: string | null = bearer) {
   return POST(new Request('http://127.0.0.1/mikka/v1/mailbox', { method: 'POST', headers: { 'content-type': 'application/json', ...(token ? { authorization: 'Bearer ' + token } : {}) }, body: JSON.stringify(body) }))
 }
+test('conversation ingress rejects disabled, forged and ungranted requests before any store access', async () => {
+  const { personalConversationMailbox } = await import('./personal-mailbox-runtime')
+  const count = connections, before = queries.length
+  overrideDeploymentSwitch('personalMailbox', false)
+  assert.equal((await personalConversationMailbox(owner, botId, { action: 'inbox' })).status, 503)
+  overrideDeploymentSwitch('personalMailbox', true)
+  const forged = { action: 'inbox', userId: 'victim', origin: 'owner', mailboxId: 'victim-box' }
+  assert.equal((await personalConversationMailbox(owner, botId, forged)).status, 400)
+  assert.equal((await personalConversationMailbox(owner, botId, { action: 'inbox' })).status, 403)
+  assert.equal(connections, count)
+  assert.equal(queries.length, before)
+})
 test('actual worker HTTP kill switch performs no persistence', async () => {
   overrideDeploymentSwitch('personalMailbox', false)
   const count = connections
@@ -158,7 +169,7 @@ test('missing or revoked bearer is rejected before store resolution', async () =
 })
 test('forged origin/owner/run/namespace never become transport authority', async () => {
   const count = connections
-  for (const field of ['origin', 'userId', 'runId', 'workspaceId', 'enabled']) {
+  for (const field of ['origin', 'userId', 'runId', 'workspaceId', 'mailboxId', 'enabled']) {
     assert.equal((await call({ action: 'inbox', [field]: field === 'enabled' ? true : 'victim' })).status, 400)
   }
   assert.equal(connections, count)
@@ -189,8 +200,9 @@ test('historical frozen workers and unsupported harnesses receive no implicit ma
   const memberCount = memberConnections
   for (const value of [{ schemaVersion: 1, kind: 'worker' }, { effectiveTools: ['mailbox_send'] }, false, 'owner approved']) {
     agentDefinition = value
-    assert.equal((await call()).status, 409)
-    assert.equal(personalWorkerMailboxSupported('codex', value), false)
+    const response = await call()
+    assert.equal(response.status, 409)
+    assert.deepEqual(await response.json(), { error: 'Worker mailbox capability is not frozen for this runtime' })
   }
   agentDefinition = grantedWorker()
   for (const value of ['cursor', 'mock', 'unknown']) {
@@ -199,7 +211,11 @@ test('historical frozen workers and unsupported harnesses receive no implicit ma
   harness = 'codex'
   assert.equal(connections, count)
   assert.equal(memberConnections, memberCount, 'ungranted snapshots cannot acquire an effect lease')
-  for (const value of ['codex', 'claude_code'] as const) assert.equal(personalWorkerMailboxSupported(value, grantedWorker(value)), true)
+  for (const value of ['codex', 'claude_code'] as const) {
+    harness = value; agentDefinition = grantedWorker(value)
+    assert.equal((await call()).status, 200)
+  }
+  harness = 'codex'; agentDefinition = grantedWorker()
 })
 
 let rpcId = 0
@@ -310,7 +326,9 @@ test('Bot deletion before the first mailbox attachment cannot widen a Coordinato
   parentBotKey = 'coordinator'; agentDefinition = grantedWorker(); botId = null
   const before = connections
   try {
-    assert.equal((await call()).status, 403)
+    const response = await call()
+    assert.equal(response.status, 403)
+    assert.deepEqual(await response.json(), { error: 'Worker mailbox scope changed' })
     const list = await packet(await rpc('tools/list', {}))
     assert.equal(list.result.tools.some((tool: { name: string }) => tool.name.startsWith('mailbox_')), false)
     assert.equal(list.result.tools.some((tool: { name: string }) => tool.name === 'report'), true)

@@ -83,7 +83,7 @@ export class MemoryServer {
       report: async (_, report) => { this.check(); this.reports.push(report); return {} },
       deviceGateway: async () => {
         this.check()
-        return { url: 'ws://fixture.invalid', protocol: `mikka-ticket-1-${'0'.repeat(64)}` }
+        return { url: 'wss://fixture.invalid', protocol: `mikka-ticket-1-${'0'.repeat(64)}` }
       },
       openDeviceGateway: () => {
         const socket = this.socket = new TestSocket()
