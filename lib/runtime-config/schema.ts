@@ -114,4 +114,3 @@ export const RUNTIME_CONFIG_DEFINITIONS = {
 
 export type RuntimeConfigKey = keyof typeof RUNTIME_CONFIG_DEFINITIONS
 export type RuntimeConfigValue<K extends RuntimeConfigKey> = z.infer<(typeof RUNTIME_CONFIG_DEFINITIONS)[K]['schema']>
-export type RuntimeConfigInput<K extends RuntimeConfigKey> = z.input<(typeof RUNTIME_CONFIG_DEFINITIONS)[K]['schema']>
