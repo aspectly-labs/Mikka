@@ -34,7 +34,7 @@ import { promoteExistingIssueForUser } from '@/lib/team-issue-promotion'
 import { readIssueSnapshotImpl, type IssueSnapshotProjectDeps } from './_internal/task-snapshot'
 import {
   issueInputSchema, persistIssue, readEarlierIssueActivity,
-  readIssue, readIssueActivityPage, readIssueVersionSummaries,
+  readIssue, readIssueActivityPage,
   type IssuePoll, type IssueView, type SaveIssueInput,
 } from './_internal/task-mutations'
 
@@ -214,12 +214,6 @@ export async function listIssueVersions(id: string) {
     return tx.select().from(issueVersions).where(and(eq(issueVersions.issueId, id), eq(issueVersions.userId, userId))).orderBy(desc(issueVersions.revision)).limit(50)
   })
   return enrichActivityActors(versions, userId)
-}
-
-/** Activity reads metadata only. Complete historical bodies are loaded by
- * listIssueVersions when the person opens the description-history dialog. */
-export async function pollIssueVersionSummaries(id: string, known?: string, previous?: readonly ListPosition[]) {
-  return cacheReadAction(() => withDatabaseOperation('/actions/issues/activity', () => readIssueVersionSummaries(id, known, previous)))
 }
 
 /** Activity reads a bounded metadata page. Complete historical bodies are loaded separately. */

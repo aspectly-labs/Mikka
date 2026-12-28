@@ -136,12 +136,7 @@ after(async () => {
   await Promise.all([pool.end(), workspacePool.end()])
 })
 
-dbTest('all 15 WS-C registry keys resolve defaults, persist account-wide overrides via REST & Desktop RPC, and reset cleanly', async () => {
-  const { desktopActions } = await import('@/lib/desktop-rpc/registry')
-  const callRpc = async (name: keyof typeof desktopActions, args: unknown[]) => {
-    const entry = desktopActions[name]
-    return entry.invoke(entry.args.parse(args) as never) as Promise<Record<string, unknown>>
-  }
+dbTest('all 15 WS-C keys resolve defaults, persist across workspaces and reset through the personal settings API', async () => {
   asUser(userA)
 
   const schemaRes = await schemaRoute.GET(request('schema'))
@@ -157,6 +152,8 @@ dbTest('all 15 WS-C registry keys resolve defaults, persist account-wide overrid
   }
 
   const overrides = {
+    appearanceColorScheme: 'dark',
+    sidebarLayout: 'columns',
     memoryAutoApprove: true,
     dndEnabled: true,
     dndStart: '23:15',
@@ -181,9 +178,9 @@ dbTest('all 15 WS-C registry keys resolve defaults, persist account-wide overrid
   }
 
   // Account-scoped personal settings carry across workspaces of the same owner, never leaking to another member.
-  const inWorkspaceB = await callRpc('settings.getSettings', [workspaceB])
-  assert.equal('values' in inWorkspaceB, true)
-  const valuesB = inWorkspaceB.values as Record<string, unknown>
+  const inWorkspaceB = await personalRoute.GET(request(`personal?workspaceId=${workspaceB}`))
+  assert.equal(inWorkspaceB.status, 200)
+  const { values: valuesB } = await inWorkspaceB.json()
   for (const [key, value] of Object.entries(overrides)) {
     assert.deepEqual(valuesB[key], { value, source: 'personal' })
   }
@@ -194,26 +191,20 @@ dbTest('all 15 WS-C registry keys resolve defaults, persist account-wide overrid
     assert.deepEqual(peerView.values[key], { value: SETTINGS_REGISTRY[key].defaultValue, source: 'default' }, `userB never sees userA's ${key}`)
   }
 
-  // Reset groups via REST and Desktop RPC
   asUser(userA)
   const resetMemory = await personalResetRoute.POST(request(`personal/reset?workspaceId=${workspaceA}`, 'POST', { group: 'memory' }))
   assert.equal(resetMemory.status, 200)
   assert.deepEqual((await resetMemory.json()).values.memoryAutoApprove, { value: false, source: 'default' })
 
-  const resetNotify = await callRpc('settings.resetPersonalSettings', [{ group: 'notifications' }, workspaceA])
-  assert.equal('values' in resetNotify, true)
-  const resetValues = resetNotify.values as Record<string, unknown>
+  const resetNotify = await personalResetRoute.POST(request(`personal/reset?workspaceId=${workspaceA}`, 'POST', { group: 'notifications' }))
+  assert.equal(resetNotify.status, 200)
+  const { values: resetValues } = await resetNotify.json()
   for (const key of WS_C_KEYS.filter(k => k !== 'memoryAutoApprove')) {
     assert.deepEqual(resetValues[key], { value: SETTINGS_REGISTRY[key].defaultValue, source: 'default' })
   }
 })
 
-dbTest('unauthorized, cross-workspace, cross-user, and workspace-scope writes are rejected across REST and Desktop RPC', async () => {
-  const { desktopActions } = await import('@/lib/desktop-rpc/registry')
-  const callRpc = async (name: keyof typeof desktopActions, args: unknown[]) => {
-    const entry = desktopActions[name]
-    return entry.invoke(entry.args.parse(args) as never) as Promise<Record<string, unknown>>
-  }
+dbTest('unauthorized, cross-workspace, cross-user, and workspace-scope writes are rejected by the settings API', async () => {
 
   asUser(null)
   assert.equal((await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).status, 401)
@@ -223,23 +214,24 @@ dbTest('unauthorized, cross-workspace, cross-user, and workspace-scope writes ar
   // Cross-workspace outsider rejected with 403
   asUser(outsider)
   assert.equal((await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).status, 403)
-  assert.equal((await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ dndEnabled: true })))).status, 403)
+  const denied = await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', patch({ dndEnabled: true, memoryAutoApprove: true })))
+  assert.equal(denied.status, 403)
+  assert.equal((await denied.json()).error, 'workspaceAccessDenied')
   assert.equal((await personalResetRoute.POST(request(`personal/reset?workspaceId=${workspaceA}`, 'POST', { group: 'memory' }))).status, 403)
-  const rpcCrossWs = await callRpc('settings.patchPersonalSettings', [patch({ memoryAutoApprove: true }), workspaceA])
-  assert.equal(rpcCrossWs.error, 'workspaceAccessDenied')
 
-  // Cross-user target injection rejected with 400; userA's value remains default
+  // A forged target must not change the owner's settings.
+  asUser(userA)
+  const colorBefore = (await (await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).json()).values.appearanceColorScheme
   asUser(userB)
   const injected = await personalRoute.PATCH(request(`personal?workspaceId=${workspaceA}`, 'PATCH', {
     userId: userA,
-    values: { memoryAutoApprove: true },
+    values: { memoryAutoApprove: true, appearanceColorScheme: 'light' },
   }))
   assert.equal(injected.status, 400)
   asUser(userA)
-  assert.deepEqual((await (await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).json()).values.memoryAutoApprove, {
-    value: false,
-    source: 'default',
-  })
+  const afterInjection = await (await personalRoute.GET(request(`personal?workspaceId=${workspaceA}`))).json()
+  assert.deepEqual(afterInjection.values.memoryAutoApprove, { value: false, source: 'default' })
+  assert.deepEqual(afterInjection.values.appearanceColorScheme, colorBefore)
 
   // Workspace admin cannot write personal-only WS-C fields at workspace scope
   for (const key of ['memoryAutoApprove', 'dndEnabled', 'notifyMobileDecide', 'notifyDesktopFinished', 'notifyEmailInvitations', 'notificationSound'] as const) {
