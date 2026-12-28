@@ -20,13 +20,6 @@ import {
 } from './device-policy-contract'
 import { parseDeviceUuid, writeDeviceRepository, type DevicePolicyActor } from './device-repositories'
 
-export {
-  listDeviceRepositories,
-  patchDeviceRepository,
-  upsertDeviceRepository,
-  type DevicePolicyActor,
-} from './device-repositories'
-
 type WorkspaceTx = Parameters<Parameters<typeof workspaceDb.transaction>[0]>[0]
 interface WorkspacePolicyScope {
   ws: WorkspaceTx

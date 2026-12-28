@@ -149,23 +149,20 @@ export async function readThreadSummaryImpl(issueId: string | null, runId: strin
   const { row, user } = await readableThread(issueId, runId, threadIdentityColumns)
   if (row.userId !== user.id) return null
   const { runIds, latestRunId } = await requireThreadMembers(row.userId, row.id)
-  const [{ readThreadMachine }, { readThreadLocation }, { readThreadCost }] = await Promise.all([
-    import('@/lib/thread-machine-view'), import('@/lib/thread-summary'), import('@/lib/thread-cost')])
+  const [{ readThreadMachine }, { readThreadLocation }, { readThreadCost }, { readSummaryContext }] = await Promise.all([
+    import('@/lib/thread-machine-view'), import('@/lib/thread-summary'), import('@/lib/thread-cost'), import('@/lib/context-usage-read')])
   const [machine, context, location, threadCost] = await Promise.all([
     readThreadMachine(pool, user.id, runIds),
-    readContextUsage(runIds, row.id, latestRunId),
+    readSummaryContext(pool, runIds, row.id, latestRunId, user.id, row.workspaceId),
     readThreadLocation(pool, user.id, latestRunId),
     row.workspaceId === null ? Promise.resolve(null) : readThreadCost(pool, { ownerId: user.id, workspaceId: row.workspaceId, runId: row.id, groupBy: 'thread' })])
-  const { catalogIdFor, catalogModel } = await import('@/lib/model-catalog')
-  const windowModel = context.composerModel?.served ?? context.composerModel?.selected ?? context.model
-  const windowTokens = windowModel ? catalogModel(catalogIdFor(windowModel) ?? windowModel)?.contextWindow ?? null : null
   return {
     cost: threadCost?.totals ?? null,
     machine: machine ? { kind: machine.kind, size: location.machineSize, state: machine.state,
       ...(machine.cloud?.compute ? { e2bCompute: machine.cloud.compute } : {}) } : null,
     repository: location.repository,
     branch: location.branch,
-    context: { ...context, windowTokens },
+    context,
   }
 }
 
@@ -256,10 +253,7 @@ async function loadThreadAuxiliaries(args: {
 }
 
 export async function readIssueThreadImpl(
-  deps: {
-    readHistory: ReadHistory
-    readRootOrg: (rootRunId: string, userId: string) => Promise<{ tags: string[] | null; folder: string | null } | undefined>
-  },
+  readHistory: ReadHistory,
   issueId: string | null,
   runId: string,
   after?: ThreadChunkCursor | ThreadHistoryInput | null,
@@ -272,12 +266,13 @@ export async function readIssueThreadImpl(
   const revisions = await readRevisions([{ kind: 'thread', id: runId }, { kind: 'run', id: runId },
     ...(threadId ? [{ kind: 'thread' as const, id: threadId }] : [])])
   const { row, user, issue } = resuming ? await readableThread(issueId, runId, threadCursorColumns) : await readableThread(issueId, runId, threadColumns)
-  if (row.id !== runId.toLowerCase()) return readIssueThreadImpl(deps, issueId, row.id, after, runId)
+  if (row.id !== runId.toLowerCase()) return readIssueThreadImpl(readHistory, issueId, row.id, after, runId)
   const named = resuming ? row : { ...row, prompt: threadPromptView(row.prompt, row.promptTaskStart, row.promptTaskLength).task }
-  const chain = await deps.readHistory(row.userId, row.id)
+  const chain = await readHistory(row.userId, row.id)
   let namedWithRootOrg = named
   if (chain.rootRunId !== row.id) {
-    const rootOrg = await deps.readRootOrg(chain.rootRunId, row.userId)
+    const [rootOrg] = await db.select({ tags: agentRuns.tags, folder: agentRuns.folder })
+      .from(agentRuns).where(and(eq(agentRuns.id, chain.rootRunId), eq(agentRuns.userId, row.userId))).limit(1)
     if (rootOrg) namedWithRootOrg = { ...named, tags: rootOrg.tags ?? named.tags, folder: rootOrg.folder }
   }
   const [projected] = projectIssueThreads([namedWithRootOrg], row.issueId, user.id, new Set([user.id]))

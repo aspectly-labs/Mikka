@@ -597,12 +597,10 @@ async function applyRetryOrRepairChange(
     [task.id, attempt.id],
   );
   if (pendingQuestion.rows.length) fail("factoryQuestionPending");
-  // A failed strict question can only continue through owner recovery,
-  // which validates custody and transitions the question in this transaction.
-  const strictQuestion = await tx.query(`SELECT 1 FROM factory_questions q
-    JOIN agent_runs r ON r.id=q."continuationRunId" AND r."userId"=q."userId"
-    WHERE q."taskId"=$1 AND q.status='blocked' AND q."continuationRunId"=$2
-      AND r."questionContinuation"->>'requireSessionResume'='true' LIMIT 1`, [task.id, attempt.runId]);
+  // The blocked question survives deletion of the run. Only owner recovery
+  // verifies custody and returns it to answered in this same transaction.
+  const strictQuestion = await tx.query(`SELECT 1 FROM factory_questions
+    WHERE "taskId"=$1 AND status='blocked' AND "continuationRunId"=$2 LIMIT 1`, [task.id, attempt.runId]);
   if (strictQuestion.rowCount) fail("factoryQuestionContinuationUnavailable");
   // A completed monitor observation can open another observation of the
   // same candidate. freshAttempt retains the candidate, never run evidence.

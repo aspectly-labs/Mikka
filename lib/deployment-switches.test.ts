@@ -26,7 +26,6 @@ test('without PostHog a switch reads the old variable, then its default', () => 
   assert.equal(deploymentSwitch('cloudComputerTasks', { MIKKA_CLOUD_COMPUTER_TASKS: 'yes' }), true, 'only 0 turned it off')
   assert.equal(deploymentSwitch('proactiveProfile', { PROACTIVE_PROFILE_ENABLED: 'TRUE' }), true)
   assert.equal(deploymentSwitch('credentialVault', {}), true)
-  assert.equal(deploymentSwitch('factoryVercelPublication', { FACTORY_VERCEL_PUBLICATION: '1' }), true)
 })
 
 test('a switch whose flag exists decides by PostHog and its default only; its old variable is gone', () => {
@@ -63,12 +62,12 @@ test('the test override is unreachable in production: it throws in a deployment 
 })
 
 test('PostHog decides once it answers: a kill flag turns a shipped feature off, a gate flag turns one on', async () => {
-  const { fetcher, requests } = posthog({ 'mikka-issue-tools-off': flag(true), 'mikka-factory-routing-off': flag(false), 'mikka-factory-vercel-publication': flag(false) })
+  const { fetcher, requests } = posthog({ 'mikka-issue-tools-off': flag(true), 'mikka-factory-routing-off': flag(false), 'mikka-skill-model-evaluation': flag(false) })
   await refreshDeploymentSwitches('phc_test', fetcher)
   assert.equal(deploymentSwitch('issueTools', {}), false)
   assert.equal(deploymentSwitch('factoryRouting', {}), true)
   // An explicit false wins over the old variable that turned it on.
-  assert.equal(deploymentSwitch('factoryVercelPublication', { FACTORY_VERCEL_PUBLICATION: '1' }), false)
+  assert.equal(deploymentSwitch('skillModelEvaluation', { MIKKA_SKILL_MODEL_EVALUATION: '1' }), false)
   // A flag PostHog does not have leaves the old variable and default in charge.
   assert.equal(deploymentSwitch('factoryLifecycle', { MIKKA_FACTORY_LIFECYCLE_ENABLED: '1' }), true)
   assert.deepEqual(requests, [{ api_key: 'phc_test', distinct_id: 'mikka-deployment', flag_keys_to_evaluate: Object.values(DEPLOYMENT_SWITCHES).map(entry => entry.flag), person_properties: { deployment: deploymentName() } }])

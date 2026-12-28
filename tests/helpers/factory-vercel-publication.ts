@@ -6,11 +6,22 @@ import {
   publicationBindingHash,
   type PublicationInput,
 } from "../../lib/factory/publication-operation";
-import { vercelTarget } from "../../lib/factory/vercel-target";
 import { isLoopbackHost } from "../../lib/loopback";
 
-// Historical publication fixtures share the target checked by the read-only monitor.
-export { MIKKA_VERCEL, vercelTarget } from "../../lib/factory/vercel-target";
+// Historical publication fixtures share the target identity used by receipt tests.
+export const MIKKA_VERCEL = {
+  teamId: "team_C7lwxVVvnUicFli6112mvxpv",
+  projectId: "prj_VdNz3P0FmuRbZKeI40hbCqwR0NVH",
+  projectName: "mikka",
+  repository: "https://github.com/alexj11324/Mikka.git",
+  repoId: "1427517699",
+} as const;
+
+export const vercelTarget = (c: {
+  teamId: string;
+  projectId: string;
+  environment: "preview" | "production";
+}) => `vercel:${c.teamId}:${c.projectId}:${c.environment}`;
 const configSchema = z
   .object({
     teamId: z.string().regex(/^team_[\w]+$/),

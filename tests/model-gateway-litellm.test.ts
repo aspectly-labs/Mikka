@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { handleModelGateway, type GatewayDependencies } from '../lib/model-gateway/handler'
+import type { GatewayUsage } from '../lib/model-gateway/usage'
 import type { GatewayGrant } from '../lib/model-gateway/token'
 
 /*
@@ -15,17 +16,16 @@ import type { GatewayGrant } from '../lib/model-gateway/token'
 const url = process.env.MIKKA_LITELLM_TEST_URL, masterKey = process.env.MIKKA_LITELLM_TEST_MASTER_KEY, provider = process.env.MIKKA_LITELLM_TEST_PROVIDER
 const skip = !url || !masterKey || !provider
 
-function dependencies(grant: GatewayGrant, settled: (number | null)[], credits = false): GatewayDependencies {
+function dependencies(grant: GatewayGrant, settled: (GatewayUsage | null)[], credits = false): GatewayDependencies {
   return {
     fetch, verify: async token => token === 'mkg_litellm' ? grant : null,
     upstream: async () => ({ upstream: { url: url!, masterKey: masterKey!, ...(credits ? {} : { credential: { provider: 'openai' as const, apiBase: provider!, key: 'sk-person-key', chatCompletionsOnly: true } }) } }),
-    reserve: async () => {}, settle: async (_id, cost) => { settled.push(cost) },
-    catalogue: async () => [{ id: grant.model, vendor: 'zai', name: 'GLM', contextWindow: null, maxTokens: null, pricing: { input: 1, output: 2 }, tags: [], reasoning: [] }],
+    reserve: async () => {}, settle: async (_id, _cost, usage) => { settled.push(usage) },
   }
 }
 
 test('Claude Code reaches a Chat Completions–only provider through LiteLLM, tool calls included', { skip }, async () => {
-  const settled: (number | null)[] = []
+  const settled: (GatewayUsage | null)[] = []
   const grant: GatewayGrant = { runId: '10000000-0000-4000-8000-000000000001', ownerId: 'alice', workspaceId: '10000000-0000-4000-8000-000000000002', harness: 'claude_code', model: 'zai/glm-5', source: { kind: 'credits' } }
   const response = await handleModelGateway(new Request('https://mikka.test/api/model-gateway/anthropic/v1/messages', { method: 'POST',
     headers: { 'x-api-key': 'mkg_litellm', 'content-type': 'application/json', 'anthropic-version': '2023-06-01' },
@@ -35,11 +35,11 @@ test('Claude Code reaches a Chat Completions–only provider through LiteLLM, to
   const text = await response.text()
   assert.match(text, /"type": ?"tool_use"/)
   assert.match(text, /"stop_reason": ?"tool_use"/)
-  assert.deepEqual(settled, [20 * 1 + 5 * 2], 'settled from the usage LiteLLM converted')
+  assert.deepEqual(settled, [{ inputTokens: 20, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 }])
 })
 
 test('Codex reaches a Chat Completions–only provider through LiteLLM', { skip }, async () => {
-  const settled: (number | null)[] = []
+  const settled: (GatewayUsage | null)[] = []
   const grant: GatewayGrant = { runId: '10000000-0000-4000-8000-000000000001', ownerId: 'alice', workspaceId: '10000000-0000-4000-8000-000000000002', harness: 'codex', model: 'zai/glm-5', source: { kind: 'credits' } }
   const response = await handleModelGateway(new Request('https://mikka.test/api/model-gateway/openai/v1/responses', { method: 'POST',
     headers: { authorization: 'Bearer mkg_litellm', 'content-type': 'application/json' },
@@ -47,12 +47,12 @@ test('Codex reaches a Chat Completions–only provider through LiteLLM', { skip 
   assert.equal(response.status, 200)
   const text = await response.text()
   assert.match(text, /response\.completed/)
-  assert.deepEqual(settled, [11 * 1 + 2 * 2])
+  assert.deepEqual(settled, [{ inputTokens: 11, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 }])
 })
 
 for (const protocol of ['anthropic', 'openai'] as const) {
   test(`Mikka credits preserve vendor/model through the LiteLLM Vercel wildcard and ${protocol} bridge`, { skip }, async () => {
-    const settled: (number | null)[] = []
+    const settled: (GatewayUsage | null)[] = []
     const grant: GatewayGrant = { runId: '10000000-0000-4000-8000-000000000001', ownerId: 'alice', workspaceId: '10000000-0000-4000-8000-000000000002',
       harness: protocol === 'anthropic' ? 'claude_code' : 'codex', model: 'fixture/provider-model', source: { kind: 'credits' } }
     const body = protocol === 'anthropic'
@@ -63,7 +63,7 @@ for (const protocol of ['anthropic', 'openai'] as const) {
       protocol, protocol === 'anthropic' ? 'messages' : 'responses', dependencies(grant, settled, true))
     assert.equal(response.status, 200)
     assert.match(await response.text(), protocol === 'anthropic' ? /message_delta/ : /response\.completed/)
-    assert.deepEqual(settled, [11 * 1 + 2 * 2])
+    assert.deepEqual(settled, [{ inputTokens: 11, outputTokens: 2, cacheReadTokens: 0, cacheWriteTokens: 0 }])
   })
 }
 

@@ -71,7 +71,7 @@ async function acquireRunLease(ctx: AdmittedClaim) {
     if (policy.subscription && !await nativeRunBinding(tx, caller.userId, agent.id, harness, policy.subscription.workspaceId, policy.subscription.id)) return false
     if (deploymentSwitch('factoryRouting') && deploymentSwitch('factoryLifecycle')) {
       const { guardFactoryClaim } = await import('@/lib/factory/runtime')
-      try { factoryClaim = await guardFactoryClaim(tx, caller.userId, deviceId, runId, leaseExpiresAt) }
+      try { factoryClaim = await guardFactoryClaim(tx, caller.userId, deviceId, runId) }
       catch (error) { if (error instanceof FactoryError) return false; throw error }
     }
     if (portableTask) {

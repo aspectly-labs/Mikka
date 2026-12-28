@@ -5,7 +5,6 @@ import { randomUUID, randomBytes } from "node:crypto";
 import { writeFile } from "node:fs/promises";
 import test from "node:test";
 import { factoryBinding } from "../lib/factory/contract";
-import { questionReference } from "../lib/factory/questions/store";
 test(
   "real local question HTTP: owner, origin, replay, cancellation and isolation",
   { skip: process.env.FACTORY_QUESTION_LOCAL_HTTP !== "1", timeout: 120000 },
@@ -148,7 +147,7 @@ test(
       );
       assert.equal((await owner(path)).body.status, "open");
       const answer = {
-        reference: questionReference(f.q),
+        reference: f.q.reference,
         answerId: randomUUID(),
         text: "Keep the existing HTTP API",
       };
@@ -197,7 +196,7 @@ test(
         const waiting = await fixture("decision");
         const url = `/api/factory/questions/${waiting.questionId}`;
         const input = {
-          reference: questionReference(waiting.q),
+          reference: waiting.q.reference,
           answerId: randomUUID(),
           text: "Proceed",
         };
@@ -235,7 +234,7 @@ test(
       );
       const wrong = {
         reference: {
-          ...questionReference(independent.q),
+          ...independent.q.reference,
           originSessionId: "different-session",
         },
         answerId: randomUUID(),

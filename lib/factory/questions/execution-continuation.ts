@@ -1,20 +1,16 @@
 import type { PoolClient } from 'pg'
+import { and, eq, inArray } from 'drizzle-orm'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import { agentRuns as runs } from '../../db/schema'
 import type { FactoryTask } from '../store'
 import { FactoryError } from '../contract'
 import { factoryRunBotMatches } from '../run-scope'
 import { factoryEventId } from '../event-id'
 import { runMayUseCredentialSql } from '../../personal-policy'
-import { contextQuestionAnswerSchema, humanQuestionAnswerSchema, orchestratorMayAnswer, questionFingerprint, questionRecoverySchema } from './contract'
+import { type FactoryQuestion as Question, contextQuestionAnswerSchema, humanQuestionAnswerSchema, orchestratorMayAnswer, questionFingerprint, questionRecoverySchema } from './contract'
 
 type Query = Pick<PoolClient, 'query'>
 type Scope = Pick<FactoryTask, 'id' | 'userId' | 'issueId' | 'sourceEventId' | 'botId'>
-type Question = {
-  id: string; userId: string; issueId: string; taskId: string; attemptId: string; candidateId: string | null
-  stage: string; status: string; revision: number; kind: string; originRunId: string; originSessionId: string
-  waitingBinding: unknown; answerId: string | null; answerSource: string | null; answerSourceEventId: string | null
-  answer: { source?: string; userId?: string; input?: unknown } | null; answerFingerprint: string | null
-}
-
 function verifiedAnswer(q: Question, scope: Scope, ownerEventMatches: boolean) {
   const source = q.answerSource
   const parsed = source === 'orchestrator'
@@ -24,7 +20,7 @@ function verifiedAnswer(q: Question, scope: Scope, ownerEventMatches: boolean) {
     q.userId !== scope.userId || q.issueId !== scope.issueId || q.taskId !== scope.id ||
     q.answer?.source !== source || q.answer?.userId !== scope.userId ||
     !q.answerFingerprint || q.answerFingerprint !== questionFingerprint(q.answer) ||
-    (source === 'orchestrator' && !orchestratorMayAnswer(q.kind as Parameters<typeof orchestratorMayAnswer>[0]))) return null
+    (source === 'orchestrator' && !orchestratorMayAnswer(q.kind))) return null
   const answer = parsed.data, reference = answer.reference
   if (answer.answerId !== q.answerId || reference.questionId !== q.id || reference.questionRevision > q.revision ||
     reference.originRunId !== q.originRunId || reference.originSessionId !== q.originSessionId ||
@@ -189,9 +185,7 @@ async function readQuestionContinuation(tx: Query, scope: Scope, continuationAtt
     if (!(await factoryRunBotMatches(tx, scope, run))) return null
   const answer = verifiedAnswer(q, scope, row.ownerEventMatches)
   const saved = row.result?.task
-  const linkMatches = (value: Record<string, unknown> | null) => value?.questionId === q.id && value.originRunId === q.originRunId &&
-    value.originSessionId === q.originSessionId && value.requireSessionResume === true
-  if (!answer || !linkMatches(row.childContinuation) || row.request?.userId !== scope.userId ||
+  if (!answer || !questionLinkMatches(q, row.childContinuation) || row.request?.userId !== scope.userId ||
     row.result?.questionId !== q.id || row.result.continuationRunId !== row.childRunId ||
     row.result.originRunId !== q.originRunId || row.result.originSessionId !== q.originSessionId ||
     saved?.id !== scope.id || saved.userId !== scope.userId || saved.issueId !== scope.issueId || saved.botId !== scope.botId ||
@@ -205,7 +199,7 @@ async function readQuestionContinuation(tx: Query, scope: Scope, continuationAtt
       row.result.originAttemptId !== q.attemptId || saved.revision <= answer.reference.binding.revision) return null
   } else {
     const parsed = questionRecoverySchema.safeParse(row.request.input)
-    if (!parsed.success || !linkMatches(row.sourceContinuation)) return null
+    if (!parsed.success || !questionLinkMatches(q, row.sourceContinuation)) return null
     const recovery = parsed.data, reference = recovery.reference
     if (row.eventId !== factoryEventId('question-recover', recovery.requestId) ||
       recovery.expectedFailedRunId !== row.sourceRunId || row.result.historyRunId !== row.sourceRunId ||
@@ -296,7 +290,55 @@ export async function assertQuestionExecutionRetry(tx: PoolClient, task: Factory
   const q = row.question as Question, link = row.continuation
   if (!(await factoryRunBotMatches(tx, task, { id: row.runId, botId: row.runBotId })) ||
     !(await factoryRunBotMatches(tx, task, { id: q.originRunId, botId: row.originBotId }))) throw new FactoryError('factoryQuestionContinuationUnavailable')
-  if (row.runId !== q.originRunId && (link?.questionId !== q.id || link.originRunId !== q.originRunId || link.originSessionId !== q.originSessionId || link.requireSessionResume !== true))
+  if (row.runId !== q.originRunId && !questionLinkMatches(q, link))
     throw new FactoryError('factoryQuestionContinuationUnavailable')
   return row.runId as string
+}
+
+type QuestionLink = NonNullable<typeof runs.$inferSelect.questionContinuation>
+
+export function questionLinkMatches(q: Question, link: QuestionLink | null): link is QuestionLink {
+  return link?.questionId === q.id && link.originRunId === q.originRunId &&
+    link.originSessionId === q.originSessionId && link.requireSessionResume === true
+}
+
+/** After the task lock, lock only that task's tenant and issue, always by run ID. */
+export function questionRuns(tx: PoolClient, task: FactoryTask, ids: string[], lock: 'update' | 'share' = 'update') {
+  if (!task.workspaceId) throw new FactoryError('factoryNotFound')
+  return drizzle(tx).select({
+    id: runs.id, status: runs.status, stopReason: runs.stopReason, stopRequestedAt: runs.stopRequestedAt,
+    sessionId: runs.sessionId, report: runs.report, deviceId: runs.deviceId, deviceRepoId: runs.deviceRepoId,
+    agentId: runs.agentId, baseBranch: runs.baseBranch, agentDefinition: runs.agentDefinition,
+    questionContinuation: runs.questionContinuation,
+  }).from(runs).where(and(inArray(runs.id, ids), eq(runs.userId, task.userId),
+    eq(runs.workspaceId, task.workspaceId), eq(runs.issueId, task.issueId))).orderBy(runs.id).for(lock)
+}
+
+type QuestionRun = Awaited<ReturnType<typeof questionRuns>>[number]
+
+export function sameQuestionWorker(a: QuestionRun, b: QuestionRun) {
+  return a.deviceId === b.deviceId && a.deviceRepoId === b.deviceRepoId &&
+    a.agentId === b.agentId && a.baseBranch === b.baseBranch && a.agentDefinition && b.agentDefinition &&
+    a.agentDefinition.definitionDigest === b.agentDefinition.definitionDigest
+}
+
+/** Recovery and claim must authenticate the same failed predecessor. A failed
+ * plan with no native session needs its own immutable, unclaimed receipt. */
+export async function failedQuestionSource(tx: PoolClient, task: FactoryTask, q: Question,
+  failed: QuestionRun, peer: QuestionRun, cloud: boolean) {
+  if (!failed || failed.status !== 'failed' || failed.stopRequestedAt ||
+      !questionLinkMatches(q, failed.questionContinuation) || !sameQuestionWorker(failed, peer) ||
+      questionFingerprint(failed.agentDefinition?.subscription ?? null) !== questionFingerprint(peer.agentDefinition?.subscription ?? null))
+    throw new FactoryError('factoryQuestionContinuationUnavailable')
+  const unclaimed = failed.sessionId === null ? await unclaimedPlanQuestionContinuation(tx, task, failed.id) : null
+  if (failed.sessionId !== q.originSessionId && !unclaimed) throw new FactoryError('factoryQuestionContinuationUnavailable')
+  if (cloud) {
+    const { rowCount } = await tx.query(`SELECT 1 FROM computer_run_bindings source
+      JOIN computer_run_bindings peer ON peer."runId"=$2 AND peer."ownerId"=source."ownerId"
+        AND peer."workspaceId"=source."workspaceId" AND peer."botId"=source."botId"
+      WHERE source."runId"=$1 AND source."ownerId"=$3 AND source."workspaceId"=$4`,
+    [failed.id, peer.id, task.userId, task.workspaceId])
+    if (!rowCount) throw new FactoryError('factoryQuestionContinuationUnavailable')
+  }
+  return { link: failed.questionContinuation, unclaimed }
 }

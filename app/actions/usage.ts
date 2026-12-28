@@ -3,7 +3,7 @@
 import type { ActionResult } from '@/lib/action-result'
 import type { TurnUsage } from '@/lib/turn-usage'
 import type { UsageTurnRef } from '@/lib/usage-turn-ref'
-import { currentMonth, usageMonth } from '@/lib/usage/month'
+import { currentMonth } from '@/lib/usage/month'
 import { workspaceUsage, type WorkspaceUsage } from '@/lib/usage/read'
 import { workspaceAction } from '@/lib/workspace-admin/action'
 import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
@@ -12,7 +12,7 @@ import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
 export async function getUsage(month?: string, workspaceId?: string): Promise<ActionResult<WorkspaceUsage>> {
   return workspaceAction(async () => {
     const actor = await currentWorkspaceActor(workspaceId)
-    return workspaceUsage(actor.userId, actor.workspaceId, usageMonth.parse(month ?? currentMonth()))
+    return workspaceUsage(actor.userId, actor.workspaceId, month ?? currentMonth())
   })
 }
 

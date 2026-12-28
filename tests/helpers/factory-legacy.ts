@@ -32,9 +32,7 @@ export function createLegacyFactoryStore(...args: Parameters<typeof createFactor
 
 /** Drive the real check guard for schema-local review and monitor fixtures. */
 export function claimFixtureFactoryCheck(pool: Pool, store: ReturnType<typeof createFactoryStore>) {
-  const guard = createFactoryClaim(store, {
-    claimContinuation: async () => { throw new Error('Expected a Factory check in the fixture') },
-  }, (tx, task, runId) => task.stage === 'monitor'
+  const guard = createFactoryClaim(store, (tx, task, runId) => task.stage === 'monitor'
     ? factoryMonitorDispatchAssignment(tx, task.userId, runId)
     : factoryCheckAssignment(tx, task.userId, runId))
 
@@ -42,7 +40,7 @@ export function claimFixtureFactoryCheck(pool: Pool, store: ReturnType<typeof cr
     const tx = await pool.connect()
     try {
       await tx.query('BEGIN')
-      const assignment = await guard(tx, userId, deviceId, runId, leaseExpiresAt)
+      const assignment = await guard(tx, userId, deviceId, runId)
       await onClaim?.(tx)
       const policy = runPolicySchema.parse(assignment.policy)
       const baseBranch = z.string().parse(assignment.baseBranch)

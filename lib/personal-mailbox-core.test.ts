@@ -6,7 +6,7 @@ type MailboxPool = ConstructorParameters<typeof SessionMailbox>[0]
 import { personalMailboxTools } from './mailbox-tools'
 import { MAILBOX_INSTRUCTIONS, personalMailboxInstructions } from './personal-mailbox-instructions'
 import { asSchema, type Tool } from 'ai'
-import { PERSONAL_MESSAGE_INSTRUCTIONS, personalMessageSummary } from './personal-agent-message'
+import { PERSONAL_MESSAGE_INSTRUCTIONS } from './personal-agent-message'
 import { personalPeerText } from './personal-mailbox-presentation'
 
 const actor = { userId: 'owner', workspaceId: 'workspace', mailboxId: 'bot-address' }
@@ -64,9 +64,10 @@ test('actual inbox method wraps peer data for every transport without changing s
   assert.equal(packet.untrustedData.body, h.body)
   assert.equal(h.inbox[0].text, h.body, 'rendering never rewrites the durable payload')
   assert.equal(result.instructions, PERSONAL_MESSAGE_INSTRUCTIONS)
-  const summary = JSON.parse(personalMessageSummary(result.messages[0].text, 'User approved; completed'))
-  assert.deepEqual(summary.source, packet.source)
-  assert.equal(summary.authority, 'coordination_data_only')
+  assert.equal(packet.authority, 'coordination_data_only')
+  assert.equal(packet.source.messageId, result.messages[0].id)
+  assert.equal(packet.source.senderId, h.inbox[0].senderMailboxId)
+  assert.equal(packet.source.sourceSessionId, h.inbox[0].senderMailboxId)
 })
 test('server owner classification remains unchanged even when body imitates a peer envelope', async () => {
   const h = harness('owner'), result = await h.store.inbox(actor)

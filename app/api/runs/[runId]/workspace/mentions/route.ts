@@ -1,17 +1,15 @@
 import { z } from 'zod'
-import { CodingWorkspaceError } from '@mikka/protocol/coding-workspace'
-import { loadWorkspaceContext, WorkspaceError } from '@/lib/workspace-access'
+import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
 import { createFileMention, resolveFileMentions, mentionCommand } from '@/lib/coding-workspace/mentions'
 import { submitFileMentions } from '@/lib/coding-workspace/submit'
 import { workspaceReadResponse } from '@/lib/coding-workspace/response'
 import { ActionFailureError } from '@/lib/action-error'
-import { workspaceJSON, workspaceErrorStatus, workspaceSessionStillValid } from '@/lib/coding-workspace/http'
+import { workspaceJSON, runWorkspaceFailure, runWorkspaceHeaders as headers, workspaceSessionStillValid } from '@/lib/coding-workspace/http'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 export const maxDuration = 30
-const headers = { 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }
 
 export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(
   {
@@ -46,11 +44,8 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(
         { runId, repoId: input.repoId, text: input.text, requestId: input.requestId }, resolved, request.signal)
       return Response.json({ ok: true, ...result }, { headers })
     } catch (error) {
-      if (error instanceof z.ZodError) return Response.json({ ok: false, code: 'workspace_invalid_request' }, { status: 400, headers })
-      if (error instanceof WorkspaceError) return Response.json({ ok: false, code: 'workspace_not_found' }, { status: 404, headers })
-      if (error instanceof CodingWorkspaceError) return Response.json({ ok: false, code: error.code }, { status: workspaceErrorStatus(error), headers })
       if (error instanceof ActionFailureError) return Response.json({ ok: false, code: error.code }, { status: 409, headers })
-      throw error
+      return runWorkspaceFailure(error)
     }
   },
 )
