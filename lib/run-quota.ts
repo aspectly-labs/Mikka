@@ -384,9 +384,12 @@ export async function pausedQuotaRuns(userId: string): Promise<string[]> {
 
 /** #2938 (5): bulk-switch all quota-paused threads to Mikka 额度; per-run failures are skipped. */
 export async function resumeAllQuotaPausedOnCredits(userId: string, model: string): Promise<{ runId: string; continued: string | null }[]> {
+  const runIds = await pausedQuotaRuns(userId)
+  if (!runIds.length) return []
+  const offer = creditsModel(model)
   const results: { runId: string; continued: string | null }[] = []
-  for (const runId of await pausedQuotaRuns(userId)) {
-    try { results.push({ runId, continued: (await resumeQuotaPausedRunOnCredits(userId, runId, model)).runId }) }
+  for (const runId of runIds) {
+    try { results.push({ runId, continued: (await continuePausedRun(userId, runId, { credits: await offer })).runId }) }
     catch { results.push({ runId, continued: null }) }
   }
   return results
