@@ -1,11 +1,11 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import type { PoolClient } from 'pg'
+import { SYNTHETIC_PNG as png } from './browser-image'
 import { factoryEventId } from '../../lib/factory/event-id'
 import { publicationEvidenceDigest, type PublicationEvidence, type PublicCapture } from '../../lib/captures/publication-contract'
 
 type Query = Pick<PoolClient, 'query'>
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=', 'base64')
 
 /** Explicit synthetic stored media for a successful producer in DB fixtures.
  * The MP4 is a playable 0.2-second blue frame, not live acceptance evidence. */

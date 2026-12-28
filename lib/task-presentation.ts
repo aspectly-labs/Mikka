@@ -28,7 +28,7 @@ export type TaskPresentation = TaskStateView & {
   workStatus?: UserWorkStatus
 }
 
-type PresentationContext = Pick<TaskStateContext, 'schedule'> & { blockerIdentifier?: (id: string) => string | null }
+type PresentationContext = Pick<TaskStateContext, 'schedule' | 'settledSkillReview'> & { blockerIdentifier?: (id: string) => string | null }
 
 /** This projection describes work; it does not authorize approval or change
  * Task state. A successful Run alone never proves delivery or PR merge. */
@@ -38,7 +38,7 @@ export function taskPresentation(issue: BlockIssue & UserWorkStatusTask & { stat
   const closed = ['done', 'canceled', 'duplicate'].includes(issue.status)
   const block = taskBlock(issue, run, isOpen)
   if (block?.blockerId) block.blockerIdentifier = context.blockerIdentifier?.(block.blockerId) ?? null
-  const state = taskStateOf(issue, run, { block, schedule: context.schedule, factory: flow })
+  const state = taskStateOf(issue, run, { block, schedule: context.schedule, factory: flow, settledSkillReview: context.settledSkillReview })
   const factoryNeed = !closed && flow?.stage !== 'completed' && flow?.stage !== 'cancelled' ? flow?.needsYou?.kind : undefined
   let needsAction: TaskPresentation['needsAction'] = null
   let blockedReason: TaskPresentation['blockedReason'] = null

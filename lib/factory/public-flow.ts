@@ -19,6 +19,27 @@ export const factoryAccepted = `EXISTS(SELECT 1 FROM factory_deliverable_accepta
 export const factorySkillActivatedAt = `(SELECT p."finishedAt" FROM factory_publications p JOIN factory_approvals a ON a.id=p."approvalId" AND a."taskId"=p."taskId" AND a."candidateId"=p."candidateId"
   WHERE t.stage='publish' AND t.status='passed' AND p."taskId"=t.id AND p."candidateId"=t."candidateId" AND a."userId"=t."userId" AND a."publishAttemptId"=t."attemptId"
     AND p.status='succeeded' AND p.action='activate_skill' AND p.target='mikka-builtin:run-report' AND p.receipt#>>'{verifiedTarget,operationId}'=p.id::text LIMIT 1)`
+/** Only the original automatic review is settled. A user-owned review, another
+ * open PR, a changed/unknown head or a new producer remains real work. This is
+ * read-only: neither the issue status nor GitHub's still-open PR is rewritten.
+ * Caller selects the authorized current t, its candidate, and its bound issue i. */
+export const factorySkillReviewSettled = `CASE WHEN ${factorySkillActivatedAt} IS NULL THEN false ELSE (
+  SELECT NOT EXISTS (SELECT 1 FROM task_pull_links l WHERE l."issueId"=i.id AND l.receipt->>'state' IN ('open','draft')
+      AND l.url IS DISTINCT FROM rtrim(p."pullRequest"->>'url','/'))
+    AND COALESCE((SELECT CASE WHEN v.status<>i.status THEN false
+      WHEN v.status='review' THEN prev.revision IS NOT NULL AND v.actor_type='system' AND v.actor_id='run-result'
+        AND EXISTS (SELECT 1 FROM mikka_task_pull_rows(v.content) l WHERE l.url=rtrim(p."pullRequest"->>'url','/')
+          AND NOT EXISTS (SELECT 1 FROM mikka_task_pull_rows(prev.content) prior WHERE prior.url=l.url))
+      ELSE v.actor_type<>'user' OR v."createdAt"<=t."createdAt" END
+      FROM issue_versions v LEFT JOIN issue_versions prev ON prev."issueId"=v."issueId" AND prev.revision=v.revision-1
+      WHERE v."issueId"=i.id AND v.status IS DISTINCT FROM prev.status ORDER BY v.revision DESC LIMIT 1),i.status<>'review')
+  FROM (VALUES(1)) AS anchor(n)
+  LEFT JOIN run_publications p ON p."runId"=candidate."runId" AND p."userId"=t."userId" AND p."issueId"=i.id
+    AND p.status='published' AND p."pullRequest"->>'headSha'=candidate.sha AND p."errorCode" IS NULL
+    AND NOT EXISTS (SELECT 1 FROM run_publications newer WHERE newer."issueId"=i.id AND newer.status='published'
+      AND (newer."createdAt",newer."runId")>(p."createdAt",p."runId")
+      AND rtrim(newer."pullRequest"->>'url','/')=rtrim(p."pullRequest"->>'url','/'))
+) END`
 export const FACTORY_HANDOFF_STAGES = ['approval', 'publish', 'monitor'] as const
 
 interface FactoryReviewSummary {

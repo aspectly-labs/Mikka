@@ -24,9 +24,11 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
   t.after(async () => { await pool.end(); await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end() })
   // Actual migrated source columns, defaults and constraints. LIKE deliberately
   // omits foreign keys to public so every fixture stays in our private schema.
-  for (const table of ['"user"', 'issues', 'agent_runs', 'threads', 'bots', 'suggestions', 'run_messages', 'factory_tasks', 'factory_attempts', 'factory_questions', 'factory_approvals', 'factory_publications', 'factory_merges', 'attention_matters', 'coordinator_events', 'mikka_workspaces', 'mikka_workspace_members', 'mikka_teams', 'mikka_team_issues', 'resource_access_policies', 'resource_access_grants', 'run_publications', 'agent_tool_approvals', 'local_computer_reviews', 'factory_candidates', 'factory_deliverable_acceptances', 'devices']) {
+  for (const table of ['"user"', 'issues', 'issue_versions', 'agent_runs', 'threads', 'bots', 'suggestions', 'run_messages', 'factory_tasks', 'factory_attempts', 'factory_questions', 'factory_approvals', 'factory_publications', 'factory_merges', 'attention_matters', 'coordinator_events', 'mikka_workspaces', 'mikka_workspace_members', 'mikka_teams', 'mikka_team_issues', 'resource_access_policies', 'resource_access_grants', 'run_publications', 'agent_tool_approvals', 'local_computer_reviews', 'factory_candidates', 'factory_deliverable_acceptances', 'devices']) {
     await pool.query(`CREATE TABLE ${table} (LIKE public.${table} INCLUDING DEFAULTS INCLUDING CONSTRAINTS INCLUDING INDEXES)`)
   }
+  // Mirror the existing issue-owned PR link trigger, including historical visibility.
+  await pool.query(await readFile(new URL('../../drizzle/20261114132713_task_pull_links.sql', import.meta.url),'utf8'))
   // Exercise the function installed by the real ACL migrations against this
   // schema's isolated policy and grant rows, including inherited restrictions.
   const acl = await admin.query<{ definition: string }>(`
@@ -466,6 +468,44 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
       await pool.query('DELETE FROM resource_access_policies WHERE kind=\'task\' AND id=$1', [cleanIssue])
       await pool.query('DELETE FROM issues WHERE id=$1', [cleanIssue])
     }
+  })
+  await t.test('activated Skill settles just its own run-generated review at the same GitHub head',async()=>{
+    const db=await pool.connect(), id=randomUUID(), task=randomUUID(), candidate=randomUUID(), attempt=randomUUID(), producer=randomUUID(),
+      source=randomUUID(), grant=randomUUID(), publication=randomUUID(), sha='d'.repeat(40), pr={url:'https://github.com/example/product/pull/12',state:'open'}
+    const reason=async()=>(await readTaskAttention(db,owner,workspace,[id])).get(id)??null
+    const write=async(status:string,pulls:typeof pr[],actor:string,latestStatus=true)=>{
+      await db.query(`WITH saved AS (UPDATE issues SET content=jsonb_build_object('attrs',jsonb_build_object('mikka',jsonb_build_object('pullRequests',$3::jsonb))),
+        revision=revision+1,status=$2 WHERE id=$1 RETURNING *)
+        INSERT INTO issue_versions(id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
+        SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,$4,$5 FROM saved`,[id,status,JSON.stringify(pulls),actor==='run-result'?'system':'user',actor])
+      if(latestStatus)assert.equal((await db.query('SELECT status FROM issues WHERE id=$1',[id])).rows[0].status,status)
+    }
+    try {
+      await db.query('BEGIN')
+      await db.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,number,"workspaceId","ownershipState")
+        VALUES($1,$2,'Skill handoff','{}','todo','normal','personal',365,$3,'bound')`,[id,owner,workspace])
+      await db.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance) VALUES('task',$1,$2,$3,'private','created')`,[id,workspace,owner])
+      await db.query(`INSERT INTO agent_runs(id,"userId","issueId","agentId","workspaceId",status,outcome) VALUES($1,$2,$3,$4,$5,'succeeded','done')`,[producer,owner,id,randomUUID(),workspace])
+      await db.query(`INSERT INTO coordinator_events(id,"userId","issueId",kind,"dedupeKey",payload,tier) VALUES($1,$2,$3,'user_message',$4,'{}','background')`,[source,owner,id,'inbox-'+source])
+      await db.query(`INSERT INTO factory_tasks(id,"userId","issueId","sourceEventId",route,stage,status,"attemptId","candidateId",reason,"workspaceId")
+        VALUES($1,$2,$3,$4,'{}','approval','pending',$5,$6,'fixture',$7)`,[task,owner,id,source,attempt,candidate,workspace])
+      await db.query(`INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES($1,$2,$3,'https://github.com/example/product','test','test',$4)`,[candidate,task,sha,producer])
+      await db.query(`INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest") VALUES($1,$2,$3,'https://github.com/example/product','v2/github.com/example/product','published',$4)`,[producer,owner,id,JSON.stringify({...pr,headSha:sha})])
+      await write('todo',[],owner);await write('review',[pr],'run-result')
+      assert.equal(await reason(),'review')
+      await db.query(`INSERT INTO factory_approvals(id,"taskId","candidateId","attemptId","userId","eventId",request,candidate,action,target,evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt","principalId")
+        VALUES($1,$2,$3,$4,$5,$6,'{}','{}','activate_skill','mikka-builtin:run-report','{}',1,$4,1,now()+interval '1 day','human')`,[grant,task,candidate,attempt,owner,randomUUID()])
+      await db.query(`INSERT INTO factory_publications(id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt,"finishedAt")
+        VALUES($1,$2,$3,$4,'activate_skill','mikka-builtin:run-report',$5,'{}','succeeded',$6,now())`,[publication,grant,task,candidate,randomUUID(),JSON.stringify({verifiedTarget:{operationId:publication}})])
+      await db.query("UPDATE factory_tasks SET stage='publish',status='passed' WHERE id=$1",[task])
+      assert.equal(await reason(),null)
+      await db.query('UPDATE run_publications SET "pullRequest"=$2 WHERE "runId"=$1',[producer,JSON.stringify({...pr,headSha:'e'.repeat(40)})]);assert.equal(await reason(),'review')
+      await db.query('UPDATE run_publications SET "pullRequest"=$2 WHERE "runId"=$1',[producer,JSON.stringify(pr)]);assert.equal(await reason(),'review')
+      await db.query('UPDATE run_publications SET "pullRequest"=$2 WHERE "runId"=$1',[producer,JSON.stringify({...pr,headSha:sha})])
+      await write('review',[pr,{url:'https://github.com/example/product/pull/13',state:'draft'}],owner);assert.equal(await reason(),'review')
+      await write('doing',[pr],owner);await write('review',[pr],owner);assert.equal(await reason(),'review')
+      await db.query("UPDATE agent_runs SET status='waiting_input',outcome='needs_input' WHERE id=$1",[producer]);assert.equal(await reason(),'needsReply')
+    } finally {await db.query('ROLLBACK');db.release()}
   })
   await t.test('HTTP authentication, origin, workspace token scope and validation', async () => {
     const url = `https://mikka.test/api/inbox?workspaceId=${workspace}`

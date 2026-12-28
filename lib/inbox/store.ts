@@ -1,6 +1,6 @@
 import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
-import { factoryAccepted, factoryMerged, factorySkillActivatedAt, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
+import { factoryAccepted, factoryMerged, factorySkillActivatedAt, factorySkillReviewSettled, factorySourceAllowed, FACTORY_HANDOFF_STAGES } from '../factory/public-flow'
 import { runAwaitingApproval, runDeviceOffline } from '../task-state-query'
 import { latestThreadRunsSql } from '../threads/history-sql'
 import { threadNameHead } from '../run-bot-name'
@@ -82,7 +82,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
         THEN issue.metadata->'pullRequests' ELSE '[]'::jsonb END AS items) pull_requests
       LEFT JOIN LATERAL (
         SELECT t.id,t.stage,t.status,t."candidateId",(${factorySourceAllowed}) AS allowed,
-               (${factoryMerged} OR ${factoryAccepted} OR ${factorySkillActivatedAt} IS NOT NULL) AS completed
+               (${factoryMerged} OR ${factoryAccepted} OR ${factorySkillActivatedAt} IS NOT NULL) AS completed, ${factorySkillReviewSettled} AS "settledSkillReview"
         FROM factory_tasks t
         LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
         WHERE t."issueId"=i.id AND t."userId"=$1 AND t."workspaceId"=i."workspaceId"
@@ -105,7 +105,7 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
              AND (factory.stage=ANY($8::text[]) OR (factory.stage='spec' AND factory.status='passed')) THEN 'review'
         WHEN request.reason IS NOT NULL THEN request.reason
         WHEN r."threadReplacedBy" IS NULL AND r.status IN ('queued','preparing','running','finishing') THEN NULL
-        WHEN i.status=$6 OR EXISTS(SELECT 1 FROM jsonb_array_elements(pull_requests.items) pr WHERE pr->>'state'=ANY($7::text[])) THEN 'review'
+        WHEN NOT coalesce(factory.allowed AND factory."settledSkillReview",false) AND (i.status=$6 OR EXISTS(SELECT 1 FROM jsonb_array_elements(pull_requests.items) pr WHERE pr->>'state'=ANY($7::text[]))) THEN 'review'
         WHEN r.id IS NULL AND shared.id IS NOT NULL THEN 'needsReply'
         ELSE NULL END AS reason) attention
       WHERE ${taskIds ? 'i.id=ANY($9::uuid[]) AND' : ''} issue.metadata->>'deletedAt' IS NULL AND i."workspaceId"=$2 AND i."ownershipState"='bound'
