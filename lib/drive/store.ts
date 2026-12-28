@@ -89,7 +89,7 @@ export interface DriveVersionSummary {
   createdAt: Date
 }
 
-export interface DriveWriteResult {
+interface DriveWriteResult {
   headVersionId: string
   headDigest: string
   seq: number
@@ -158,44 +158,74 @@ async function blobSizes(client: Pick<PoolClient, 'query'>, ownerId: string, dig
   return new Map(rows.map(row => [row.sha256, row.sizeBytes]))
 }
 
-/**
- * Applies a write to a volume with a compare-and-swap on the tree digest.
- * Checks run in order: pure shape validation -> owner/scope lookup -> mutationId
- * replay check -> locked CAS digest comparison -> manifest validation & atomic commit.
- */
-export async function applyDriveWrite(
-  database: Database,
-  scope: { ownerId: string; volumeId: string; driveScope: DriveScope },
-  actor: DriveActor,
-  write: DriveWrite,
-): Promise<DriveWriteResult> {
+type VolumeScope = { ownerId: string; volumeId: string; driveScope?: DriveScope }
+type Restore = { versionId: string; expectedDigest: string; mutationId?: string }
+type Mutation = { kind: 'write'; input: DriveWrite } | { kind: 'restore'; input: Restore }
+
+/** Both commands admit one owner, lock one volume, and use the same version ledger.
+ * Their receipts and conflict paths retain their respective client contracts. */
+async function mutateVersion(database: Database, scope: VolumeScope, actor: DriveActor, mutation: Mutation) {
+  const { input } = mutation
+  const write = mutation.kind === 'write' ? mutation.input : null
+  const restoreId = mutation.kind === 'restore' ? mutation.input.versionId : null
+  const requestDigest = write ? driveRequestDigest(write) : sha256Hex(JSON.stringify(['restore', scope.volumeId, restoreId, input.expectedDigest]))
+  return withTransaction(database, async client => {
+    const { rows: [volume] } = await client.query<{
+      id: string; ownerId: string; workspaceId: string | null; driveScope: DriveScope; headVersionId: string; headDigest: string
+    }>('SELECT id,"ownerId","workspaceId","driveScope","headVersionId","headDigest" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL FOR UPDATE', [scope.volumeId])
+    if (!volume || volume.ownerId !== scope.ownerId || (write && volume.driveScope !== scope.driveScope))
+      throw new DriveError('drive_not_found', 404)
+
+    if (input.mutationId) {
+      const replayed = await findReplayedMutation(client, volume.id, input.mutationId, requestDigest)
+      if (replayed) return replayed
+    } else if (restoreId !== null) {
+      // Organization restores have no mutation ID. Only the head can acknowledge the exact lost response.
+      const { rows: [applied] } = await client.query<{ seq: number; fileCount: number; totalBytes: string }>(`
+        SELECT v.seq,v."fileCount",v."totalBytes" FROM drive_volume_versions v
+        JOIN drive_volume_versions prev ON prev."volumeId"=v."volumeId" AND prev.seq=v.seq-1
+        WHERE v.id=$1 AND v."volumeId"=$2 AND v.kind='restore' AND v."restoredFromVersionId"=$3 AND prev.digest=$4`,
+      [volume.headVersionId, volume.id, restoreId, input.expectedDigest])
+      if (applied) return { headVersionId: volume.headVersionId, headDigest: volume.headDigest, seq: applied.seq,
+        entryCount: applied.fileCount, totalBytes: Number(applied.totalBytes), replayed: true }
+    }
+    const source = restoreId === null ? undefined : (await client.query<{ manifest: DriveManifestEntry[] }>(
+      'SELECT manifest FROM drive_volume_versions WHERE id=$1 AND "volumeId"=$2', [restoreId, volume.id])).rows[0]
+    if (restoreId !== null && !source) throw new DriveError('drive_not_found', 404)
+    const current = await readEntries(client, volume.id)
+    const { headDigest, headVersionId } = volume
+    if (input.expectedDigest !== headDigest) {
+      const paths = write ? conflictedDrivePaths(current, write.changes) : restoreConflicts(current, source!.manifest)
+      throw new DriveError('drive_version_conflict', 409, { headDigest, headVersionId, paths })
+    }
+    let manifest = source?.manifest
+    if (write) {
+      const sizes = await blobSizes(client, volume.ownerId, write.changes.filter(change => change.op === 'put').map(change => change.sha256))
+      const applied = applyDriveChanges(current, write.changes, digest => sizes.get(digest))
+      if ('problem' in applied) throw new DriveError(applied.problem === 'blob_unknown' ? 'drive_blob_unknown' : 'drive_blob_size_mismatch', 422)
+      manifest = applied.manifest
+    }
+    return commitVersion(client, volume, current, manifest!, actor, write ? 'autosave' : 'restore', restoreId,
+      input.mutationId ?? null, requestDigest, input.expectedDigest)
+  })
+}
+
+function restoreConflicts(current: readonly DriveManifestEntry[], manifest: readonly DriveManifestEntry[]) {
+  const wanted = new Map(manifest.map(entry => [entry.path, entry]))
+  const paths: string[] = []
+  for (const entry of current) {
+    const target = wanted.get(entry.path)
+    if (!target || entry.sha256 !== target.sha256 || entry.mode !== target.mode) paths.push(entry.path)
+    wanted.delete(entry.path)
+  }
+  return [...paths, ...wanted.keys()].sort()
+}
+
+/** A normal write validates its change set before locking. */
+export async function applyDriveWrite(database: Database, scope: VolumeScope & { driveScope: DriveScope }, actor: DriveActor, write: DriveWrite) {
   const invalid = driveWriteProblem(write)
   if (invalid) throw new DriveError(invalid === 'no_changes' || invalid === 'too_many_changes' ? 'drive_limit_exceeded' : 'drive_write_invalid', 422)
-  const requestDigest = driveRequestDigest(write)
-
-  return withTransaction(database, async client => {
-    // The row lock serializes digest comparison and commit across concurrent writers.
-    const { rows: [volume] } = await client.query<{
-      id: string; ownerId: string; workspaceId: string | null; driveScope: DriveScope; headVersionId: string; headDigest: string; entryCount: number; totalBytes: string
-    }>('SELECT id,"ownerId","workspaceId","driveScope","headVersionId","headDigest","entryCount","totalBytes" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL FOR UPDATE', [scope.volumeId])
-    if (!volume || volume.ownerId !== scope.ownerId || volume.driveScope !== scope.driveScope) throw new DriveError('drive_not_found', 404)
-
-    const replayed = await findReplayedMutation(client, volume.id, write.mutationId, requestDigest)
-    if (replayed) return replayed
-
-    const current = await readEntries(client, volume.id)
-    if (write.expectedDigest !== volume.headDigest) {
-      throw new DriveError('drive_version_conflict', 409, {
-        headDigest: volume.headDigest, headVersionId: volume.headVersionId,
-        paths: conflictedDrivePaths(current, write.changes),
-      })
-    }
-    const sizes = await blobSizes(client, volume.ownerId, write.changes.filter(change => change.op === 'put').map(change => change.sha256))
-    const applied = applyDriveChanges(current, write.changes, digest => sizes.get(digest))
-    if ('problem' in applied) throw new DriveError(applied.problem === 'blob_unknown' ? 'drive_blob_unknown' : 'drive_blob_size_mismatch', 422)
-
-    return commitVersion(client, volume, current, applied.manifest, actor, 'autosave', null, write.mutationId, requestDigest, write.expectedDigest)
-  })
+  return mutateVersion(database, scope, actor, { kind: 'write', input: write })
 }
 
 /**
@@ -278,62 +308,43 @@ const nextVersionId = createUlidFactory()
 // recorded on the row, so the id never encodes them.
 const versionIdFor = () => `vver_${nextVersionId()}`
 
-/**
- * A volume's history, newest first (ALE-35).
- *
- * Every row carries `threadId` and `authorName`: a Drive history is read as
- * "which thread changed this, and who wrote it", and a version without that
- * provenance answers neither question.
- */
-export async function readDriveHistory(
-  database: Pick<Pool, 'query'>,
-  actor: { ownerId: string },
-  volumeId: string,
-  options: { limit?: number | null; beforeId?: string } = {},
-): Promise<DriveVersionSummary[]> {
-  const limit = options.limit === null ? null : Math.min(Math.max(options.limit ?? 50, 1), 200)
-  const { rows: [volume] } = await database.query<{ ownerId: string }>('SELECT "ownerId" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL', [volumeId])
-  if (!volume || volume.ownerId !== actor.ownerId) throw new DriveError('drive_not_found', 404)
-  // The volume lock serializes sequence numbers. Independent writers can generate
-  // ULIDs in a different order within the same millisecond.
-  const { rows } = await database.query<{
-    id: string; seq: number; kind: DriveVersionSummary['kind']; fileCount: number; totalBytes: string; digest: string
-    threadId: string | null; threadTitle: string | null; authorName: string; restoredFromVersionId: string | null; createdAt: Date
-  }>(`SELECT id,seq,kind,"fileCount","totalBytes",digest,"threadId","threadTitle","authorName","restoredFromVersionId","createdAt"
-      FROM drive_volume_versions
-      WHERE "volumeId"=$1 AND EXISTS (
-        SELECT 1 FROM drive_volumes WHERE id=$1 AND "ownerId"=$4 AND "archivedAt" IS NULL
-      ) AND ($2::text IS NULL OR seq < (
-        SELECT seq FROM drive_volume_versions WHERE "volumeId"=$1 AND id=$2
-      ))
-      ORDER BY seq DESC LIMIT $3`, [volumeId, options.beforeId ?? null, limit, actor.ownerId])
+type HistoryPage = { limit: number | null; beforeId?: string }
+type FileVersion = DriveVersionSummary & { file: DriveManifestEntry | null }
+
+async function readVersionHistory<T extends DriveVersionSummary>(database: Pick<Pool, 'query'>, actor: { ownerId: string },
+  volumeId: string, { limit, beforeId }: HistoryPage, path?: string): Promise<T[]> {
+  const file = path !== undefined
+  const owned = 'SELECT 1 FROM drive_volumes WHERE id=$1 AND "ownerId"=$2 AND "archivedAt" IS NULL'
+  const { rows } = await database.query<T>(`
+    SELECT v.id,v.seq,v.kind,v."fileCount",v."totalBytes",v.digest,v."threadId",v."threadTitle",
+      v."authorName",v."restoredFromVersionId",v."createdAt"${file ? ',entries.file' : ''}
+    FROM drive_volume_versions v
+    ${file ? `LEFT JOIN drive_volume_versions prev ON prev."volumeId"=v."volumeId" AND prev.seq=v.seq-1
+    CROSS JOIN LATERAL (
+      SELECT jsonb_path_query_first(v.manifest, '$[*] ? (@.path == $path)', jsonb_build_object('path', $5::text)) AS file,
+             jsonb_path_query_first(prev.manifest, '$[*] ? (@.path == $path)', jsonb_build_object('path', $5::text)) AS prior
+    ) entries` : ''}
+    WHERE v."volumeId"=$1 AND EXISTS (${owned}) ${file ? 'AND v."ownerId"=$2 AND entries.file IS DISTINCT FROM entries.prior' : ''}
+      AND ($3::text IS NULL OR v.seq < (SELECT seq FROM drive_volume_versions WHERE "volumeId"=$1 AND id=$3))
+    ORDER BY v.seq DESC LIMIT $4`, [volumeId, actor.ownerId, beforeId ?? null, limit, ...(file ? [path] : [])])
+  // Only an empty general page must distinguish an unavailable volume from a
+  // valid exhausted cursor. Keeping the ordered query outermost avoids sorting the entire Org journal.
+  if (!file && !rows.length && !(await database.query(owned, [volumeId, actor.ownerId])).rowCount)
+    throw new DriveError('drive_not_found', 404)
   return rows.map(row => ({ ...row, totalBytes: Number(row.totalBytes) }))
 }
 
-/** Compare the selected entry with the immediately preceding immutable snapshot.
- * A deletion is a change with a null file. Writes to other paths leave no row.
- */
-export async function readDriveFileHistory(
-  database: Pick<Pool, 'query'>,
-  actor: { ownerId: string },
-  volumeId: string,
-  path: string,
-  options: { limit: number | null; beforeId?: string },
-): Promise<(DriveVersionSummary & { file: DriveManifestEntry | null })[]> {
-  const { rows } = await database.query<DriveVersionSummary & { file: DriveManifestEntry | null }>(`
-    SELECT v.id, v.seq, v.kind, v."fileCount", v."totalBytes", v.digest, v."threadId", v."threadTitle",
-           v."authorName", v."restoredFromVersionId", v."createdAt", entries.file
-      FROM drive_volume_versions v
-      JOIN drive_volumes d ON d.id = v."volumeId" AND d."archivedAt" IS NULL
-      LEFT JOIN drive_volume_versions prev ON prev."volumeId" = v."volumeId" AND prev.seq = v.seq - 1
-      CROSS JOIN LATERAL (
-        SELECT jsonb_path_query_first(v.manifest, '$[*] ? (@.path == $path)', jsonb_build_object('path', $3::text)) AS file,
-               jsonb_path_query_first(prev.manifest, '$[*] ? (@.path == $path)', jsonb_build_object('path', $3::text)) AS prior
-      ) entries
-     WHERE v."volumeId" = $1 AND v."ownerId" = $2 AND entries.file IS DISTINCT FROM entries.prior
-       AND ($4::text IS NULL OR v.seq < (SELECT seq FROM drive_volume_versions WHERE id = $4 AND "volumeId" = $1))
-     ORDER BY v.seq DESC LIMIT $5`, [volumeId, actor.ownerId, path, options.beforeId ?? null, options.limit])
-  return rows.map(row => ({ ...row, totalBytes: Number(row.totalBytes) }))
+/** A volume's version journal, in commit-sequence order. */
+export function readDriveHistory(database: Pick<Pool, 'query'>, actor: { ownerId: string },
+  volumeId: string, options: { limit?: number | null; beforeId?: string } = {}) {
+  const limit = options.limit === null ? null : Math.min(Math.max(options.limit ?? 50, 1), 200)
+  return readVersionHistory<DriveVersionSummary>(database, actor, volumeId, { ...options, limit })
+}
+
+/** A deletion is a change with a null file; unrelated edits leave no row. */
+export function readDriveFileHistory(database: Pick<Pool, 'query'>, actor: { ownerId: string },
+  volumeId: string, path: string, options: HistoryPage) {
+  return readVersionHistory<FileVersion>(database, actor, volumeId, options, path)
 }
 
 /** One version and the tree it held, for a file diff or a preview of a restore. */
@@ -368,56 +379,8 @@ export async function readDriveVersion(
  * it was before. The write is still a CAS on `expectedDigest`, so a restore
  * cannot silently overwrite a change made since the caller last looked.
  */
-export async function restoreDriveVersion(
-  database: { connect: Pool['connect'] },
-  scope: { ownerId: string; volumeId: string },
-  actor: DriveActor,
-  input: { versionId: string; expectedDigest: string; mutationId?: string },
-): Promise<DriveWriteResult> {
-  const requestDigest = sha256Hex(JSON.stringify(['restore', scope.volumeId, input.versionId, input.expectedDigest]))
-  return withTransaction(database, async client => {
-    const { rows: [volume] } = await client.query<{
-      id: string; ownerId: string; workspaceId: string | null; headVersionId: string; headDigest: string
-    }>('SELECT id,"ownerId","workspaceId","headVersionId","headDigest" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL FOR UPDATE', [scope.volumeId])
-    if (!volume || volume.ownerId !== scope.ownerId) throw new DriveError('drive_not_found', 404)
-
-    if (input.mutationId) {
-      const replayed = await findReplayedMutation(client, volume.id, input.mutationId, requestDigest)
-      if (replayed) return replayed
-    } else {
-      // The Organization contract supplies a source version and an observed digest.
-      // Only the current head can acknowledge this exact restore after a lost response.
-      const { rows: [applied] } = await client.query<{ seq: number; fileCount: number; totalBytes: string }>(`
-        SELECT v.seq,v."fileCount",v."totalBytes" FROM drive_volume_versions v
-        JOIN drive_volume_versions prev ON prev."volumeId"=v."volumeId" AND prev.seq=v.seq-1
-        WHERE v.id=$1 AND v."volumeId"=$2 AND v.kind='restore' AND v."restoredFromVersionId"=$3 AND prev.digest=$4`,
-      [volume.headVersionId, volume.id, input.versionId, input.expectedDigest])
-      if (applied) return { headVersionId: volume.headVersionId, headDigest: volume.headDigest, seq: applied.seq,
-        entryCount: applied.fileCount, totalBytes: Number(applied.totalBytes), replayed: true }
-    }
-
-    const { rows: [source] } = await client.query<{ manifest: DriveManifestEntry[]; digest: string }>(
-      'SELECT manifest,digest FROM drive_volume_versions WHERE id=$1 AND "volumeId"=$2', [input.versionId, volume.id])
-    if (!source) throw new DriveError('drive_not_found', 404)
-
-    // The same CAS as a write: the caller's view must still be current.
-    const current = await readEntries(client, volume.id)
-    if (input.expectedDigest !== volume.headDigest) {
-      const wanted = new Map(source.manifest.map(entry => [entry.path, entry]))
-      const paths: string[] = []
-      for (const entry of current) {
-        const target = wanted.get(entry.path)
-        if (!target || entry.sha256 !== target.sha256 || entry.mode !== target.mode) paths.push(entry.path)
-        wanted.delete(entry.path)
-      }
-      for (const path of wanted.keys()) paths.push(path)
-      paths.sort()
-      throw new DriveError('drive_version_conflict', 409, { headDigest: volume.headDigest, headVersionId: volume.headVersionId, paths })
-    }
-    // The restored version is written forward as a new one that names its source.
-    return commitVersion(client, volume, current, source.manifest, actor, 'restore', input.versionId,
-      input.mutationId ?? null, requestDigest, input.expectedDigest)
-  })
+export function restoreDriveVersion(database: Database, scope: Omit<VolumeScope, 'driveScope'>, actor: DriveActor, input: Restore) {
+  return mutateVersion(database, scope, actor, { kind: 'restore', input })
 }
 
 export { type DriveManifestEntry, type DriveScope, type DriveWrite }

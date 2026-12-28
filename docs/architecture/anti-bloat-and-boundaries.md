@@ -100,9 +100,9 @@ Apply Standing Rules #8–#9 in [`AGENTS.md`](../../AGENTS.md): separate researc
 ### 7.1 Top-Down Target Selection & Pre-Dispatch Gate
 
 1. **Delegate discovery to read-only research subagents:** Audit whole business subsystems (daemon, desktop, protocol, archived mobile, Actions/RPC, Factory, billing, cloud execution) top-down to answer one question first: *is this entire capability or layer still needed by a real caller?*
-2. **Prefer whole-block retirement or clean replacement:** Delete whole unused route families, dead modules, obsolete adapters, and their dead tests together, or replace a patch-heavy chain cleanly from its minimal business contract.
+2. **Prefer whole-block retirement or clean replacement:** Delete unused route families, dead modules, obsolete adapters, and tests for the retired behavior together. Rewrite a hard-to-maintain module around its required behavior, move its real callers to the new implementation, and remove the obsolete path. Preserve supported contracts and hard boundaries; do not preserve the old internal structure just to make the rewrite smaller.
 3. **Never substitute syntax tinkering for architecture judgment:** Do not pick targets by sorting active files by line count or `catch` count, or by wrapping active handlers in callbacks/helpers that re-indent hundreds of lines to save a few dozen lines.
-4. **Pre-dispatch churn & yield gate:** Estimate net LOC reduction and `+`/`-` churn before launching any write subagent. Reject any slice with high insertion/deletion churn (for example, `+394 / -423` for `-29` net lines), code-golf, or file-splitting. Ship slices that clearly delete substantial dead code or obsolete layers with minimal insertion churn.
+4. **Pre-dispatch deletion test:** Identify which obsolete implementations, joins, guards, or compat branches can actually disappear, which callers change, and what proof will show the replacement works. Reject high-churn changes that leave the old complexity in place or transfer it to callers. For #4626, the churn estimate and net line count are reporting tools, not reasons to reject a complete small retirement or approve an incomplete rewrite.
 
 ### 7.2 Pre-Flight: Zero-Overlap Scoping
 
@@ -129,7 +129,7 @@ Use `pnpm test:knip` (`knip --production`) and cross-repo `rg` across `Mikka` an
 
 ### 7.4 Verification, Blind Review & Merge Gate
 
-1. **Prove real subtraction:** Confirm `pnpm check:anti-bloat` reports a negative production line delta (`totalProductionLinesDelta < 0`) and `git diff --numstat origin/main...HEAD` shows clean net deletion on both production source and total diff with low insertion churn.
+1. **Prove real subtraction:** Run `pnpm check:anti-bloat` and inspect `git diff --numstat origin/main...HEAD` separately for production source and total changes. For #4626, verify which obsolete production paths were removed and that their complexity disappeared or was reduced behind the replacement interface; report both net changes without requiring either to be negative as a Ready gate. Necessary regression tests may grow the total diff. A favorable line count cannot compensate for failing a real quality gate, moving complexity to callers, or leaving the obsolete implementation active.
 2. **Run local verification gates:** Run `pnpm typecheck`, `pnpm check:anti-bloat`, `pnpm test:knip`, `pnpm lint:code`, `pnpm lint:semantic`, `pnpm check:route-guard`, `pnpm check:architecture-boundaries`, `node apps/api/scripts/generate-routes.mjs --check`, `node --test scripts/self-hosted-source.test.mjs`, and targeted unit tests for the touched module.
 3. **Independent diff-only blind review:** Before pushing or opening a PR, hand only `git diff origin/main...HEAD` plus touched boundary files to a read-only reviewer subagent and resolve all blocking findings.
 4. **Land via Mergify:** Open one focused PR per module, verify CI is green on the latest head, and enqueue strictly via `@Mergifyio queue`.
