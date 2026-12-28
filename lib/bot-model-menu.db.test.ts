@@ -58,7 +58,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     const offer = { name: "Remote label", type: "language", tags: ["tool-use"], pricing: { input: "0.000001", output: "0.000002" } };
     const catalogue = [
       { ...offer, id: "anthropic/claude-sonnet-5.5", owned_by: "anthropic" },
-      { ...offer, id: "openai/gpt-6-luna", owned_by: "openai", capabilities: { pro: { supported: true } } },
+      { ...offer, id: "openai/gpt-6-luna", owned_by: "openai", service_tiers: ["priority"], capabilities: { pro: { supported: true } } },
     ];
     let readCatalogue = async () => catalogue;
     gatewayCatalog(t, () => readCatalogue());
@@ -272,31 +272,47 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         await pool.query("UPDATE byos_connections SET paused=false,state='connected' WHERE id=$1", [claude]);
       }
     });
-    await t.test("Pro mode applies on eligible credits routes and clears when switching to a subscription route", async () => {
+    await t.test("Cloud credits refuse advertised Pro and keep a saved Pro pick unavailable until explicitly replaced", async () => {
       const bot = randomUUID();
       await pool.query('INSERT INTO bots (id,"ownerId","workspaceId") VALUES ($1,$2,$3)', [bot, alice.ownerId, workspace]);
-      const pro = menu.groups.flatMap(group => group.options).find(route => route.route?.kind === "credits" && route.capabilities?.pro);
-      assert.ok(pro);
-      const modes = { fast: false, ultrafast: false, pro: true, daybreak: false as const };
-      await chooseBotModel(pool, settings, alice, bot, pro.id);
-      await setChatModelSettings(pool, alice, bot, { effort: "high", modes }, pro.capabilities);
-      const proMenu = await chooseBotModel(pool, settings, alice, bot, pro.id);
-      assert.equal(proMenu.chat?.modes?.pro, true);
-      assert.equal(proMenu.chat?.effort, null);
-      const dependencies = { service: () => assert.fail("unexpected subscription"), workspace: async () => {} };
-      const active = await freezeBotModel({ ...alice, botId: bot }, dependencies);
-      assert.deepEqual([active.pro, active.effort, active.serviceTier], [true, undefined, undefined]);
-      readCatalogue = async () => catalogue.map(model => ({ ...model, capabilities: { pro: { supported: false } } }));
+      const { creditsModels } = await import("./credits-models");
+      const model = (await creditsModels()).find(item => item.pro)?.id;
+      assert.ok(model, "the priced Gateway offer advertises Pro");
+      const route = credits.find(item => item.modelId === model)!;
+      assert.equal(route.capabilities?.pro, false);
+      const pick = () => chooseBotModel(pool, settings, alice, bot, route.id);
+      const freeze = () => freezeBotModel({ ...alice, botId: bot }, dependencies);
+      const modes = { fast: false, ultrafast: false, pro: true, daybreak: false };
+      const { capabilities } = (await pick()).current;
+      await assert.rejects(setChatModelSettings(pool, alice, bot, { modes }, capabilities), { code: "validationGeneric" });
+      assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, false);
+      await setChatModelSettings(pool, alice, bot, { serviceTier: "fast" }, capabilities);
+      assert.deepEqual(await freeze(), { harness: "ai_sdk", model, serviceTier: "fast" });
+
+      const restorePro = () => pool.query(`UPDATE bot_model_choices SET pro=true,"serviceTier"='standard'
+        WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3`, [alice.ownerId, workspace, bot]);
       try {
-        assert.equal((await botModelMenu(pool, settings, alice, bot)).current.kind, "none");
-        await assert.rejects(freezeBotModel({ ...alice, botId: bot }, dependencies), { code: "executionModelUnknown" });
-        assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, true);
-        const standard = await chooseBotModel(pool, settings, alice, bot, pro.id);
-        assert.equal(standard.current.id, pro.id);
-        assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, false);
-        assert.deepEqual(await freezeBotModel({ ...alice, botId: bot }, dependencies), { harness: "ai_sdk", model: pro.modelId, serviceTier: "standard" });
-      } finally { readCatalogue = async () => catalogue; }
-      await setChatModelSettings(pool, alice, bot, { modes }, pro.capabilities);
+        for (const supported of [false, true]) {
+          readCatalogue = async () => catalogue.map(item => item.id === model ? { ...item, capabilities: { pro: { supported } } } : item);
+          await restorePro();
+          const { current } = await botModelMenu(pool, settings, alice, bot);
+          assert.deepEqual([current.kind, current.chosen, current.available], ["none", true, false]);
+          await assert.rejects(freeze(), { code: "executionModelUnknown" });
+          const saved = await botModelPreference(pool, alice, bot);
+          assert.deepEqual([saved.selected, saved.chat.modes.pro], [route.id, true]);
+          assert.equal((await pick()).current.id, route.id);
+          assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, false);
+          assert.deepEqual(await freeze(), { harness: "ai_sdk", model, serviceTier: "standard" });
+        }
+        await restorePro();
+        hostedPoints = 0;
+        readFallback = async () => ({ kind: "subscription", bindingId: gpt, model: "gpt-fixture" });
+        await assert.rejects(freeze(), { code: "executionModelUnknown" });
+      } finally {
+        hostedPoints = 98;
+        readFallback = async () => pointsChoice;
+        readCatalogue = async () => catalogue;
+      }
       assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, true);
       await settings.setBotModel(alice, bot, gpt);
       assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, false, "saving the subscription clears Pro immediately");
@@ -316,10 +332,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       assert.notEqual(selected.current.id, route.id);
       assert.equal(selected.current.entryId, route.entryId);
       assert.deepEqual(selected.preferredRoutes, {});
-      const frozen = await freezeBotModel({ ...alice, botId: bot }, {
-        service: () => ({ repository: new SubscriptionRepository(pool) }) as never,
-        workspace: async () => {},
-      });
+      const frozen = await freezeBotModel({ ...alice, botId: bot }, dependencies);
       assert.equal(frozen.model, selected.current.modelId);
       assert.equal(frozen.modelSelection?.type === "subscription" && frozen.modelSelection.connectionId, codex);
     });
@@ -650,7 +663,6 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     assert.ok((await settings.botModels(alice)).length > 0, "on: her own subscriptions serve again");
     // #3315 Daybreak: Codex subscription & OpenAI BYOK only, never Mikka Credits; freezes cyberAccessProgram and resets when entitlement lapses.
     await t.test("Daybreak selection, persistence, freeze, and revocation on Codex subscription and OpenAI BYOK", async () => {
-      const { setChatModelSettings } = await import("./bot-model-menu");
       await chooseBotModel(pool, settings, alice, botA, CREDITS);
       const creditsMenu = await botModelMenu(pool, settings, alice, botA);
       await assert.rejects(
@@ -764,9 +776,15 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       const pick = () => chooseBotModel(pool, settings, bob, bobBot, option);
       const freeze = () => freezeBotModel({ ...bob, botId: bobBot }, dependencies);
       const modes = { fast: false, ultrafast: false, pro: true, daybreak: true };
-      await setChatModelSettings(pool, bob, bobBot, { modes }, (await pick()).current.capabilities);
-      assert.deepEqual((await pick()).chat?.modes, modes);
-      assert.equal((await freeze()).pro, true);
+      const selected = await pick();
+      assert.deepEqual(selected.models?.find(group => group.key === `openai/${model}`)?.routes.map(route => [route.route?.kind, route.capabilities?.pro]),
+        [["key", true], ["credits", false]]);
+      await setChatModelSettings(pool, bob, bobBot, { modes, effort: "high" }, selected.current.capabilities);
+      const active = await pick();
+      assert.deepEqual(active.chat?.modes, modes);
+      assert.equal(active.chat?.effort, null);
+      const frozen = await freeze();
+      assert.deepEqual([frozen.pro, frozen.effort, frozen.serviceTier], [true, undefined, undefined]);
       await refreshApiKeyModels(pool, bob.ownerId, key.id, { env, fetch: offered(false) });
       assert.equal((await botModelMenu(pool, settings, bob, bobBot)).current.kind, "none");
       await assert.rejects(freeze(), { code: "executionModelUnknown" });

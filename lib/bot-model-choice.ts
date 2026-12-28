@@ -146,7 +146,6 @@ export async function resolveBotModelChoice(
     if (isCloudEdition()) {
       const { hostedPointsRefusal } = await import('./points-fallback')
       if (await hostedPointsRefusal(scope.workspaceId)) {
-        if (pro) return { kind: 'none', chosen: true }
         const next = await alternative('points')
         if (next) return next
       }

@@ -1,5 +1,6 @@
 import 'server-only'
 import type { Pool } from 'pg'
+import { isCloudEdition } from './edition'
 import { wireTier, type CatalogModel } from './model-catalog'
 import { apiKeyChatProvider } from './model-gateway/provider-config'
 import type { UsableApiKey } from './model-api-keys'
@@ -42,7 +43,7 @@ interface ConnectionCatalogue {
 export function creditsCapabilities(model: CatalogModel): ModelCapabilities {
   return resolveModelCapabilities({
     advertisedEfforts: model.reasoning, contextWindow: model.contextWindow,
-    speedModes: model.speedModes, pro: model.pro,
+    speedModes: model.speedModes, pro: model.pro && !isCloudEdition(), // Cloud has no Pro token rate.
   })
 }
 
