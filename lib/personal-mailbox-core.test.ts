@@ -110,30 +110,6 @@ test('inbox preserves exact sequence order beyond Number safe integer range', as
   assert.deepEqual(result.messages.map(row => row.id), ['message', 'later'])
 })
 
-
-test('server actor boundary rejects body-supplied identity/origin, and disabled capability performs no store calls', async () => {
-  const h = harness(); let resolved = 0
-  const dependencies = { enabled: true, store: h.store, actor: async () => { resolved++; return actor } }
-  const fakeBody = { action: 'inbox', userId: 'victim', origin: 'owner', mailboxId: 'victim-box' }
-  assert.equal((await personalMailboxAction(fakeBody, dependencies)).status, 400)
-  assert.equal(resolved, 0)
-  assert.equal((await personalMailboxAction({ action: 'inbox' }, { ...dependencies, enabled: false })).status, 503)
-  assert.equal(h.queries.length, 0)
-  assert.equal(resolved, 0)
-})
-test('shared action dispatcher consumes an actual core send/retry and inbox using only its trusted actor', async () => {
-  const h = harness(), dependency = { enabled: true, store: h.store, actor: async () => actor }
-  const input = { action: 'send', to: '00000000-0000-4000-8000-000000000001', key: '00000000-0000-4000-8000-000000000002', text: h.body }
-  const first = await personalMailboxAction(JSON.parse(JSON.stringify(input)), dependency)
-  const retry = await personalMailboxAction(JSON.parse(JSON.stringify(input)), dependency)
-  assert.equal(first.status, 200); assert.equal(retry.status, 200)
-  assert.equal((first.body as { id: string }).id, (retry.body as { id: string }).id)
-  assert.equal(h.inserted.length, 1)
-  assert.equal(h.inserted[0].origin, 'peer')
-  assert.equal(h.inserted[0].senderMailboxId, actor.mailboxId)
-  assert.equal((await personalMailboxAction({ action: 'inbox' }, dependency)).status, 200)
-  assert.equal((await personalMailboxAction({ ...input, text: 'changed meaning' }, dependency)).status, 409)
-})
 test('current run stop, lease expiry, disabled address and wrong server namespace fail before inbox delivery', async () => {
   for (const reason of ['stop', 'expired', 'null-lease', 'invalid-lease', 'disabled', 'namespace', 'device', 'owner']) {
     const h = harness(); h.box.kind = 'run'
@@ -194,13 +170,15 @@ test('current Bot identity uses bots owner and server namespace, never a legacy 
 test('actual run identity and shared dispatcher reach run send/inbox/ACK with the verified token rechecked', async () => {
   const h = harness(); h.box.kind = 'run'; h.box.sessionKey = 'live-run'
   const tokenHash = 'a'.repeat(64)
-  const dependency = { enabled: true, store: h.store, actor: () => h.store.run('owner', 'live-run', tokenHash) }
+  const dispatch = (input: unknown) => personalMailboxAction(input, async () => ({
+    store: h.store, actor: await h.store.run('owner', 'live-run', tokenHash),
+  }), async userId => { assert.equal(userId, actor.userId) })
   const input = { action: 'send', to: '00000000-0000-4000-8000-000000000001', key: '00000000-0000-4000-8000-000000000003', text: 'authorized personal coordination' }
-  const firstResult = await personalMailboxAction(input, dependency)
+  const firstResult = await dispatch(input)
   assert.equal(firstResult.status, 200, JSON.stringify(firstResult.body))
-  assert.equal((await personalMailboxAction(input, dependency)).status, 200)
+  assert.equal((await dispatch(input)).status, 200)
   assert.equal(h.inserted.length, 1)
-  assert.equal((await personalMailboxAction({ action: 'inbox' }, dependency)).status, 200)
+  assert.equal((await dispatch({ action: 'inbox' })).status, 200)
   const initFence = h.queries.findIndex(sql => sql.startsWith('select pg_advisory_xact_lock'))
   const identityRead = h.queries.findIndex(sql => sql.startsWith('select "mailboxId" from agent_runs'))
   assert.ok(initFence >= 0 && initFence < identityRead)
@@ -262,9 +240,10 @@ test('host capability controls both catalog and instructions; public schemas car
   }
 })
 
-test('AI SDK and native-relay schemas execute the same personal dispatch; forged metadata never reaches storage', async () => {
-  const h = harness(), dependency = { enabled: true, store: h.store, actor: async () => actor }
-  const tools = personalMailboxTools(true, async request => (await personalMailboxAction(request, dependency)).body)
+test('AI SDK and native relay reject forged metadata and wake only for successful sends and retries', async () => {
+  const h = harness(), wakes: string[] = []
+  const dispatch = (input: unknown) => personalMailboxAction(input, async () => ({ store: h.store, actor }), async userId => { wakes.push(userId) })
+  const tools = personalMailboxTools(true, async request => (await dispatch(request)).body)
   const send = tools.mailbox_send as Tool
   const request = { to: '00000000-0000-4000-8000-000000000001', key: '00000000-0000-4000-8000-000000000004', text: h.body }
   const schema = asSchema(send.inputSchema)
@@ -283,4 +262,7 @@ test('AI SDK and native-relay schemas execute the same personal dispatch; forged
   assert.equal(first.id, replay.id); assert.equal(replay.duplicate, true)
   assert.equal(h.inserted.length, 1); assert.equal(h.inserted[0].origin, 'peer')
   assert.equal(h.inserted[0].senderMailboxId, actor.mailboxId)
+  assert.equal((await dispatch({ action: 'inbox' })).status, 200)
+  assert.equal((await dispatch({ ...request, action: 'send', text: 'changed meaning' })).status, 409)
+  assert.deepEqual(wakes, [actor.userId, actor.userId])
 })

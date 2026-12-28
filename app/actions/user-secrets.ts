@@ -13,21 +13,15 @@ import type { SecretDeliveryInput } from '@/lib/secrets/delivery'
 export async function listMySecrets(workspaceId?: string): Promise<SettingsActionResult<{ secrets: UserSecretView[] }>> {
   return settingsWorkspaceAction(async () => ({ secrets: await listUserSecrets((await currentWorkspaceActor(workspaceId)).userId) }))
 }
-async function createMySecretBody(input: { name: string; kind: 'secret' | 'env'; value: string; note?: string; overrideWorkspace?: boolean; delivery?: SecretDeliveryInput }, workspaceId?: string): Promise<SettingsActionResult<SavedUserSecretView>> {
-  return settingsWorkspaceAction(async () => { const actor = await currentWorkspaceActor(workspaceId); return createUserSecret(actor.userId, input, { workspaceId: actor.workspaceId }) })
+export async function createMySecret(input: { name: string; kind: 'secret' | 'env'; value: string; note?: string; overrideWorkspace?: boolean; delivery?: SecretDeliveryInput }, workspaceId?: string): Promise<SettingsActionResult<SavedUserSecretView>> {
+  return withFreshSession(() => settingsWorkspaceAction(async () => { const actor = await currentWorkspaceActor(workspaceId); return createUserSecret(actor.userId, input, { workspaceId: actor.workspaceId }) }))
 }
-async function replaceMySecretBody(input: { id: string; value?: string; note?: string; delivery?: SecretDeliveryInput }, workspaceId?: string): Promise<SettingsActionResult<SavedUserSecretView>> {
-  return settingsWorkspaceAction(async () => replaceUserSecret((await currentWorkspaceActor(workspaceId)).userId, input))
+export async function replaceMySecret(input: { id: string; value?: string; note?: string; delivery?: SecretDeliveryInput }, workspaceId?: string): Promise<SettingsActionResult<SavedUserSecretView>> {
+  return withFreshSession(() => settingsWorkspaceAction(async () => replaceUserSecret((await currentWorkspaceActor(workspaceId)).userId, input)))
 }
-async function deleteMySecretBody(input: { id: string }, workspaceId?: string): Promise<SettingsActionResult<{ id: string }>> {
-  return settingsWorkspaceAction(async () => deleteUserSecret((await currentWorkspaceActor(workspaceId)).userId, input))
+export async function deleteMySecret(input: { id: string }, workspaceId?: string): Promise<SettingsActionResult<{ id: string }>> {
+  return withFreshSession(() => settingsWorkspaceAction(async () => deleteUserSecret((await currentWorkspaceActor(workspaceId)).userId, input)))
 }
-async function importMySecretsBody(input: { text: string; masked: boolean; onConflict: 'replace' | 'skip'; overrideWorkspace?: boolean }, workspaceId?: string): Promise<SettingsActionResult<UserImportResult>> {
-  return settingsWorkspaceAction(async () => { const actor = await currentWorkspaceActor(workspaceId); return importUserSecrets(actor.userId, input, { workspaceId: actor.workspaceId }) })
+export async function importMySecrets(input: { text: string; masked: boolean; onConflict: 'replace' | 'skip'; overrideWorkspace?: boolean }, workspaceId?: string): Promise<SettingsActionResult<UserImportResult>> {
+  return withFreshSession(() => settingsWorkspaceAction(async () => { const actor = await currentWorkspaceActor(workspaceId); return importUserSecrets(actor.userId, input, { workspaceId: actor.workspaceId }) }))
 }
-
-// Credentials: the session is read from the database, not the cookie cache.
-export async function createMySecret(...args: Parameters<typeof createMySecretBody>) { return withFreshSession(() => createMySecretBody(...args)) }
-export async function replaceMySecret(...args: Parameters<typeof replaceMySecretBody>) { return withFreshSession(() => replaceMySecretBody(...args)) }
-export async function deleteMySecret(...args: Parameters<typeof deleteMySecretBody>) { return withFreshSession(() => deleteMySecretBody(...args)) }
-export async function importMySecrets(...args: Parameters<typeof importMySecretsBody>) { return withFreshSession(() => importMySecretsBody(...args)) }

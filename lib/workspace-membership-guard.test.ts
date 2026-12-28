@@ -295,11 +295,7 @@ test('transport preserves known/unknown commit state for explicit stable-key rec
   const { personalMailboxAction } = await import('./personal-mailbox-action')
   for (const commitState of ['committed', 'unconfirmed'] as const) {
     const error = new MailboxError('Synthetic commit requires reconciliation', 409, commitState)
-    const result = await personalMailboxAction({ action: 'inbox' }, {
-      enabled: true,
-      store: {} as Parameters<typeof personalMailboxAction>[1]['store'],
-      async actor() { throw error },
-    })
+    const result = await personalMailboxAction({ action: 'inbox' }, async () => { throw error }, assert.fail)
     assert.equal(result.status, 409)
     assert.deepEqual(result.body, { error: error.message, commitState })
   }
