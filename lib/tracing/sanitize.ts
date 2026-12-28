@@ -73,11 +73,11 @@ const ALLOWED = new Set([
 const STATEMENT_KEYS = new Set(['db.query.text', 'db.statement'])
 const RECONCILE_PREFIX = 'mikka.cron.suggestions_reconcile.'
 const RECONCILE_COUNTS = new Set([
-  'github_errors', 'factory_failed', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion',
+  'github_errors', 'failed_github', 'failed_composio', 'failed_gmail', 'failed_notion',
   'relay_claimed', 'relay_delivered', 'relay_failed', 'relay_deferred', 'relay_expired', 'relay_purged',
 ])
-const RECONCILE_FLAGS = new Set(['suggestions_failed', 'github_configured', 'factory_enabled', 'other_source_failed', 'relay_enabled'])
-const RECONCILE_SETTLEMENTS = new Set(['suggestions_settlement', 'factory_settlement', 'relay_settlement'])
+const RECONCILE_FLAGS = new Set(['suggestions_failed', 'github_configured', 'other_source_failed', 'relay_enabled'])
+const RECONCILE_SETTLEMENTS = new Set(['suggestions_settlement', 'relay_settlement'])
 const GMAIL_INGEST_FLAGS = new Set([
   'failed', 'invalid_response', ...DECISION_FAILURE_REASONS,
   ...DECISION_BILLING_FAILURE_CODES.map(code => 'billing_code_' + code),

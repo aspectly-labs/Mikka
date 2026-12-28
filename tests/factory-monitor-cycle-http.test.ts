@@ -9,7 +9,7 @@ import type { FactoryTask } from "../lib/factory/store";
 import type { FactoryStage } from "../lib/factory/contract";
 
 test(
-  "real isolated HTTP: passed monitor retry, replay, owner/revision/stop/access boundaries",
+  "real isolated HTTP: historical monitor reads, retry refusal, owner/revision/stop/access boundaries",
   {
     skip: process.env.FACTORY_CYCLE_LOCAL_HTTP !== "1",
     timeout: 120000,
@@ -131,24 +131,19 @@ test(
         task.revision,
         "a mismatched revision must leave the task unchanged",
       );
-      const next = await owner(path(task), "POST", request);
-      assert.equal(next.status, 200);
-      assert.equal(next.body.task.status, "pending");
-      assert.equal(next.body.task.candidateId, task.candidateId);
-      const current = next.body.attempts.find(
-        (attempt: { id: string }) => attempt.id === next.body.task.attemptId,
-      );
-      assert.equal(current.runId, null);
-      assert.equal(current.sessionId, null);
-      assert.deepEqual(current.output, { requestEpoch: next.body.task.sourceEventId });
-      assert.deepEqual(current.evidence, []);
+      const history = await owner(path(task));
+      assert.equal(history.status, 200);
+      assert.equal(history.body.task.candidateId, task.candidateId);
+      assert.deepEqual(history.body.attempts[0].evidence, [{ old: true }]);
+      for (const retry of [request, request, control(task)]) {
+        const denied = await owner(path(task), "POST", retry);
+        assert.equal(denied.status, 409);
+        assert.equal(denied.body.error, "factoryTransition");
+      }
+      assert.deepEqual((await owner(path(task))).body, history.body);
       assert.equal(
-        (await owner(path(task), "POST", request)).body.task.attemptId,
-        next.body.task.attemptId,
-      );
-      assert.equal(
-        (await owner(path(task), "POST", control(task))).status,
-        409,
+        (await pool.query('SELECT count(*)::int AS n FROM factory_attempts WHERE "taskId"=$1', [task.id])).rows[0].n,
+        1,
       );
       assert.deepEqual(
         (
@@ -162,7 +157,7 @@ test(
       assert.equal(
         (
           await owner(path(task), "POST", {
-            ...control(next.body.task),
+            ...control(task),
             action: "finish",
             status: "passed",
           })
@@ -172,20 +167,17 @@ test(
       for (const action of ["cancel", "revoke"]) {
         const fresh = await fixture(),
           cycle = control(fresh);
-        const result = await owner(path(fresh), "POST", cycle);
+        const result = await owner(path(fresh), "POST", control(fresh, action));
         assert.equal(result.status, 200);
-        assert.equal(
-          (await owner(path(fresh), "POST", control(result.body.task, action)))
-            .status,
-          200,
-        );
+        assert.equal(result.body.task.status, action === "cancel" ? "cancelled" : "revoked");
+        assert.deepEqual(result.body.attempts[0].evidence, [{ old: true }]);
         const denied = await owner(path(fresh), "POST", cycle);
         assert.equal(denied.status, 409);
         assert.equal(denied.body.error, "factoryStopped");
       }
       const revoked = await fixture(),
         cycle = control(revoked);
-      assert.equal((await owner(path(revoked), "POST", cycle)).status, 200);
+      assert.equal((await owner(path(revoked))).status, 200);
       await pool.query(`UPDATE mikka_workspace_members SET status='suspended' WHERE "userId"=$1 AND "workspaceId"=$2`, [ownerId, workspaceId]);
       assert.equal((await owner(path(revoked), "POST", cycle)).status, 404);
       assert.equal((await other(path(revoked), "POST", cycle)).status, 404);
@@ -215,13 +207,13 @@ test(
           JSON.stringify(
             {
               fixture: true,
-              environment: "local official Node24/Next16 + disposable PG17",
+              environment: "isolated built HTTP server + disposable PG17",
               requests,
               checked: [
                 "candidate retained",
-                "new evidence empty",
+                "no new attempt",
                 "old passed unchanged",
-                "idempotent replay",
+                "retry and replay refused",
                 "stale binding",
                 "owner",
                 "no worker bearer bypass",

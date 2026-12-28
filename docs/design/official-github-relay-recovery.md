@@ -116,8 +116,8 @@ earliest next timestamp. Existing kinds, ownership and intervals remain intact.
 ## 5. Recovery and ordering
 
 The hourly suggestions route runs relay recovery as an independent settled
-branch. A failed GitHub redelivery or Factory monitor branch cannot suppress it,
-and relay failure cannot hide the other branches' real results. The same
+branch. A failed GitHub redelivery cannot suppress it,
+and relay failure cannot hide the backfill result. The same
 processor owns both the durable timer and hourly fallback.
 
 After processing and its bounded next-due read, the optional fixed-kind arm hint

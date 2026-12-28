@@ -1,5 +1,7 @@
 # Factory monitor V2 production binding
 
+> Historical design. Factory retired monitor execution. See the [current flow contract](1276-flow-v2.md#historical-monitor-attempts) for retained operations.
+
 Monitor dispatch, probe recording and gate validation use the V2 publication
 receipt. A production probe requires a V2 receipt with a production deployment
 and a matching provider binding. The probe rejects a V1 receipt before making
