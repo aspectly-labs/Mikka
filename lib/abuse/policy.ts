@@ -30,6 +30,8 @@ export class PaidResourceError extends CodedError<PaidResourceCode> {
     this.name = 'PaidResourceError'
   }
 }
+/** The private converter rejected a stale reservation before contacting LiteLLM. */
+export class UnsentModelRoleError extends PaidResourceError {}
 const positive = (value: string | undefined, fallback: number) => {
   const n = Number(value)
   return Number.isInteger(n) && Number.isSafeInteger(n * 10_000) && n > 0

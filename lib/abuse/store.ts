@@ -134,7 +134,7 @@ export class HostedUsageStore {
     estimate = HOSTED_CALL_HOLD_MICRO_USD,
     prepaid: boolean | { machineMeter: Record<string, unknown> } = false,
     serviceTier?: string,
-  ) {
+  ): Promise<{ id: string; workspaceId: string; readonly roleSelector?: string }> {
     if (!this.metered) return { id, workspaceId }
     if (!Number.isSafeInteger(estimate) || estimate <= 0) throw new Error('invalid_usage_hold')
     const attribution = this.attribution(workspaceId)
@@ -205,7 +205,7 @@ export class HostedUsageStore {
         if (prepaid === true) await settleLockedUsage(tx, id, estimate, 0, 0, undefined, undefined, undefined, 'prepaid')
         else if (prepaid) await tx.query(`UPDATE hosted_usage SET state='unknown',"generationId"=$2,"machineCompute"=$3::jsonb,"machineComputeReviewAt"=now()+interval '5 minutes' WHERE id=$1`,
           [id, 'cf-cgroup:' + id, JSON.stringify(prepaid.machineMeter)])
-        return { id, workspaceId }
+        return { id, workspaceId, ...(target?.roleSelector && { roleSelector: target.roleSelector }) }
       }, 'admission')
     } finally { await quota?.close() }
   }

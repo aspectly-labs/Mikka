@@ -1,50 +1,6 @@
 import assert from 'node:assert/strict'
-import { registerHooks } from 'node:module'
 import test from 'node:test'
-
-const modules = {
-  'cloudflare:workers': 'export class WorkerEntrypoint {}',
-  '@cloudflare/containers': `
-    export class Container {
-      constructor(ctx, env) { this.ctx = ctx; this.env = env }
-      async destroy() {
-        await new Promise(resolve => setImmediate(resolve))
-        this.ctx.container.running = false
-      }
-      async startAndWaitForPorts(port, { abort, portReadyTimeoutMS = 20_000 }) {
-        assertPort(port)
-        const vm = this.ctx.container
-        if (!vm.running) Object.assign(vm, { running: true, ready: false, env: this.envVars })
-        abort.throwIfAborted()
-        if (portReadyTimeoutMS < 27_000) throw Error('fixture port did not open before its deadline')
-        vm.ready = true
-      }
-    }
-    function assertPort(port) { if (port !== 4000) throw Error('unexpected port') }
-    export function getContainer() {}
-    export class ContainerProxy {}
-  `,
-}
-const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
-  if (Object.hasOwn(modules, specifier)) return { url: 'data:text/javascript,' + encodeURIComponent(modules[specifier]), shortCircuit: true }
-  return nextResolve(specifier, context)
-}})
-const { LiteLlm } = await import('./worker.mjs')
-hooks.deregister()
-
-const masterKey = 'synthetic-key-for-isolated-test-only'
-
-function sharedContext() {
-  const kv = new Map()
-  kv.put = kv.set
-  return {
-    storage: { kv }, container: { running: false },
-    blockConcurrencyWhile(init) {
-      this.initialized = init()
-      return this.initialized
-    },
-  }
-}
+import { converter, LiteLlm, masterKey, sharedContext } from '../../tests/fakes/litellm-container.mjs'
 
 async function reload(ctx, models, abort = new AbortController().signal) {
   const worker = new LiteLlm(ctx, { LITELLM_MASTER_KEY: masterKey, MIKKA_LITELLM_MODELS: models })
@@ -106,4 +62,48 @@ test('LiteLLM intercepts the internal callback before the container starts', asy
   assert.equal(container.envVars.MIKKA_LITELLM_PRIVATE_CA_FILE, '/etc/cloudflare/certs/cloudflare-containers-ca.crt')
   await container.startAndWaitForPorts(4000, { abort: new AbortController().signal })
   assert.deepEqual(calls, [['subscription-chat.internal', outbound]])
+})
+
+const api_key = 'os.environ/AI_GATEWAY_API_KEY'
+const title = { model_name: 'mikka-title', litellm_params: { model: 'vercel_ai_gateway/fixture/one', api_key, reasoning_effort: 'none' } }
+const decision = { model_name: 'mikka-decision', litellm_params: { model: 'openai/fixture/judge-decisions', api_key,
+  api_base: 'os.environ/VERCEL_AI_GATEWAY_API_BASE' }, model_info: { mode: 'decisions', base_model: 'judge' } }
+const data = ['fixture/one', 'fixture/judge'].map(id => ({ id, pricing: { input: 1, output: 2 } }))
+const authorization = 'Bearer ' + masterKey
+
+async function catalog(rows, auth = authorization, status = 200, offers = data) {
+  const ctx = sharedContext()
+  ctx.fetch = () => Response.json({ data: offers, revision: 'untrusted', roles: { 'mikka-planning': 'fixture/one' } }, { status })
+  const worker = await converter(ctx, rows)
+  return worker.fetch(new Request('http://litellm/v1/mikka/catalog', { headers: { authorization: auth } }))
+}
+
+test('only the master can read verified Gateway assignments from the serving container', async () => {
+  const rows = [title, decision, { ...title, model_name: 'mikka-default' }, { ...title, model_name: 'mikka-planning' }]
+  const response = await catalog(rows)
+  const result = await response.json()
+  assert.equal(response.headers.get('cache-control'), 'no-store')
+  assert.match(result.revision, /^[0-9a-f]{64}$/)
+  assert.deepEqual(result, { data, revision: result.revision, roles: {
+    'mikka-title': 'fixture/one', 'mikka-decision': 'fixture/judge', 'mikka-default': 'fixture/one', 'mikka-planning': 'fixture/one',
+  } })
+  assert.equal((await catalog(rows, 'Bearer untrusted')).status, 403)
+  assert.equal((await catalog(rows, authorization, 502)).status, 502)
+})
+
+test('ambiguous, shadowed and non-Gateway roles have no Gateway quote', async () => {
+  for (const rows of ['[', null, [], [title, title], [title, { ...title, model_name: 'mikka-credits/fixture/one' }], [{ ...title, model_name: 'arbitrary' }],
+    [{ ...title, litellm_params: { ...title.litellm_params, custom_llm_provider: 'elsewhere' } }],
+    [{ ...title, litellm_params: { ...title.litellm_params, api_base: 'https://elsewhere.invalid' } }],
+    [{ ...title, litellm_params: { ...title.litellm_params, api_key: 'os.environ/NEON_AI_GATEWAY_TOKEN' } }],
+    [{ ...title, litellm_params: { ...title.litellm_params, model: 'openai/fixture/one' } }],
+    [{ ...decision, model_info: { mode: 'chat', base_model: 'judge' } }],
+    [{ ...decision, model_info: { mode: 'decisions', base_model: 'other/judge' } }],
+    [{ ...decision, litellm_params: { ...decision.litellm_params, api_base: 'os.environ/NEON_AI_GATEWAY_CHAT_URL' } }]]) {
+    const response = await (await catalog(rows)).json()
+    assert.deepEqual(response.roles, {})
+  }
+  for (const offers of [[], [{ id: 'fixture/one' }], [...data, { id: 'fixture/one' }]]) {
+    assert.deepEqual((await (await catalog([title], authorization, 200, offers)).json()).roles, {})
+  }
 })

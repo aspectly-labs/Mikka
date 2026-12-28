@@ -156,7 +156,7 @@ test('the private LiteLLM bridge forwards only the model routes with their auth 
   }
   assert.equal(await seen[2].text(), body)
   assert.equal((await liteLlmRequest(new Request('https://litellm.internal/v1/mikka/catalog', { headers }), binding)).status, 200)
-  for (const [url, method] of [['https://litellm.internal/v1/mikka/catalog', 'POST'], ['https://litellm.internal/v1/messages', 'GET'],
+  for (const [url, method] of [['https://litellm.internal/v1/model/info', 'GET'], ['https://litellm.internal/v1/mikka/catalog', 'POST'], ['https://litellm.internal/v1/messages', 'GET'],
     ['https://litellm.internal/v1/messages?x=1', 'POST'], ['https://other.internal/v1/messages', 'POST'], ['https://litellm.internal/key/generate', 'POST']]) {
     assert.equal((await liteLlmRequest(new Request(url, { method, body: method === 'POST' ? '{}' : undefined }), binding)).status, 404)
   }

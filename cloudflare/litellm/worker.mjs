@@ -8,9 +8,40 @@ import { subscriptionChatRequest } from './subscription-chat.mjs'
 import { subscriptionChatHost, subscriptionChatUrl } from '@mikka/protocol/subscription-chat-route'
 
 const modelsDigestKey = 'litellm.models.sha256'
+const roles = ['mikka-default', 'mikka-title', 'mikka-planning', 'mikka-decision']
+
+// Only the deployment list actually passed to LiteLLM can identify an alias.
+// Do not infer a Gateway tariff from another provider's model name.
+function roleAssignments(raw) {
+  let rows
+  try { rows = JSON.parse(raw) } catch {
+    // boundary-fallback: Malformed operator JSON cannot authorize a paid deployment.
+    return {}
+  }
+  if (!Array.isArray(rows) || rows.some(row => !roles.includes(row?.model_name))) return {}
+  const assignments = {}
+  for (const role of roles) {
+    const targets = rows.filter(row => row.model_name === role)
+    if (targets.length !== 1) continue
+    const { litellm_params: params, model_info: info } = targets[0]
+    if (params?.api_key !== 'os.environ/AI_GATEWAY_API_KEY' || typeof params.model !== 'string'
+      || Object.keys(params).some(key => !['model', 'api_key', 'api_base', 'reasoning_effort'].includes(key))) continue
+    if (role === 'mikka-decision') {
+      const namespace = /^openai\/([a-z0-9.-]+)\/[a-z0-9._:-]+$/.exec(params.model)?.[1]
+      if (!namespace || params.api_base !== 'os.environ/VERCEL_AI_GATEWAY_API_BASE' || info?.mode !== 'decisions'
+        || typeof info.base_model !== 'string') continue
+      const id = info.base_model.includes('/') ? info.base_model : namespace + '/' + info.base_model
+      if (id.startsWith(namespace + '/')) assignments[role] = id
+    } else if (!('api_base' in params) && (!info?.mode || info.mode === 'chat') && params.model.startsWith('vercel_ai_gateway/')) {
+      assignments[role] = params.model.slice('vercel_ai_gateway/'.length)
+    }
+  }
+  return assignments
+}
 
 export class LiteLlm extends Container {
   #modelsDigest
+  #roles
   defaultPort = 4000
   // Stateless: it sleeps when idle and the next request wakes it.
   sleepAfter = '5m'
@@ -32,12 +63,45 @@ export class LiteLlm extends Container {
 
     // A healthy container can outlive the Worker that supplied its startup environment.
     this.#modelsDigest = createHash('sha256').update(this.envVars.MIKKA_LITELLM_MODELS ?? '').digest('hex')
+    this.#roles = env.AI_GATEWAY_API_KEY ? roleAssignments(this.envVars.MIKKA_LITELLM_MODELS ?? '[]') : {}
     ctx.blockConcurrencyWhile(async () => {
       if (ctx.container.running && ctx.storage.kv.get(modelsDigestKey) === this.#modelsDigest) return
       // If the replacement fails readiness, rollback must not trust the previous digest.
       ctx.storage.kv.delete(modelsDigestKey)
       if (ctx.container.running) await this.destroy()
     })
+  }
+
+  async fetch(request) {
+    const path = new URL(request.url).pathname
+    const catalog = request.method === 'GET' && path === '/v1/mikka/catalog'
+    if (!catalog && (request.method !== 'POST' || request.headers.get('accept') !== 'application/vnd.mikka.role+json')) return super.fetch(request)
+    if (request.headers.get('authorization') !== 'Bearer ' + this.envVars.LITELLM_MASTER_KEY || request.headers.has('x-litellm-api-key'))
+      return new Response(null, { status: 403 })
+    if (catalog) {
+      const response = await super.fetch(request)
+      if (!response.ok) return response
+      const { data } = await response.json()
+      const roles = Object.fromEntries(Object.entries(this.#roles).filter(([, id]) => {
+        const matches = data.filter(item => item?.id === id)
+        return matches.length === 1 && matches[0].pricing
+      }))
+      return Response.json({ data, roles, revision: this.#modelsDigest }, { headers: { 'cache-control': 'no-store' } })
+    }
+    const body = await request.json()
+    const alias = Object.keys(this.#roles).find(name => body?.model === name + '@' + this.#modelsDigest)
+    if (!alias || path !== (alias === 'mikka-decision' ? '/v1/decisions' : '/v1/chat/completions'))
+      return new Response(null, { status: 412, headers: { 'x-mikka-role-unsent': '1' } })
+    const headers = new Headers(request.headers)
+    headers.delete('accept')
+    headers.delete('content-length')
+    body.model = alias
+    const response = await super.fetch(new Request(request.url, { method: 'POST', headers, body: JSON.stringify(body), signal: request.signal }))
+    // Only this pre-dispatch check can prove no provider received the request.
+    if (!response.headers.has('x-mikka-role-unsent')) return response
+    const clean = new Response(response.body, response)
+    clean.headers.delete('x-mikka-role-unsent')
+    return clean
   }
 
   async startAndWaitForPorts(ports, cancellationOptions, startOptions) {
