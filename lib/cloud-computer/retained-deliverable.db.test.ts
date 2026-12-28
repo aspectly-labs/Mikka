@@ -139,16 +139,18 @@ test('retained delivery observes only the authorized VM and records confirmed ma
     const f = await admitted(sub), before = await f.historical()
     const errors = [privateText, ...[privateText, 'retained_delivery_git_filter',
       'retained_delivery_journal_state_mismatch', 'retained_delivery_journal_binding_mismatch'].map(code => JSON.stringify({ ok: false, code, message: privateText }))]
-    const outputs = [
-      { ...f.output(), exitCode: 9 }, ...errors.map(stdout => ({ exitCode: 0, stdout })), { extra: privateText.repeat(1000) },
+    const invalid = [
+      { extra: privateText.repeat(1000) },
       { head: base }, { tree: 'untrusted' }, { diffSha256: 'd'.repeat(64) }, { diffBytes: 0 }, { clean: false },
       { producerRunId: randomUUID() }, { sessionId: 'other' }, { worktreePath: '/tmp/other' },
       { observedAt: new Date(Date.now() - 70_000) }, { observedAt: new Date(Date.now() + 600_000) },
       { journalUpdatedAt: new Date(Date.now() + 600_000) },
     ]
-    for (const [index, fault] of outputs.entries()) {
-      f.run.mock.mockImplementationOnce(async () => fault.exitCode === undefined ? f.output(fault) : fault)
-      await assert.rejects(f.inspect(), refused, JSON.stringify(fault).slice(0, 80))
+    const outputs = [() => ({ ...f.output(), exitCode: 9 }), ...errors.map(stdout => () => ({ exitCode: 0, stdout })),
+      ...invalid.map(change => () => f.output(change))]
+    for (const [index, output] of outputs.entries()) {
+      f.run.mock.mockImplementationOnce(async () => output())
+      await assert.rejects(f.inspect(), refused, `probe response ${index + 1}`)
       const current = await f.machine()
       assert.equal(current.state, 'paused')
       assert.equal(current.workerLeaseId, null)
