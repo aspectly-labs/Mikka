@@ -1,4 +1,6 @@
 import { defineDynamicSchedules, type ScheduleProvider } from 'eve/schedules'
+import { createHash } from 'node:crypto'
+import { readEnv } from '../../../../lib/env/server'
 import { scheduledOccurrence, SCHEDULE_CLOCK_AUTH } from '../../../../lib/eve/scheduled-occurrence'
 
 async function productOwned(): Promise<never> {
@@ -33,6 +35,23 @@ export default defineDynamicSchedules({
   tool: false,
   inputSchema: scheduledOccurrence,
   provider,
+  // A native callback receipt is not a model turn or a business result. Only staging needs
+  // this evidence; never log the schedule name (it contains a lease), contents or principal.
+  events: {
+    'occurrence.dispatched': ({ occurrence, sessionIds }) => {
+      try {
+        if (readEnv('MIKKA_DEPLOYMENT_STAGE') !== 'preview' || readEnv('MIKKA_EVE_SCHEDULE_OBSERVE') !== '1') return
+        const instance = readEnv('CLOUDFLARE_DURABLE_OBJECT_ID')
+        if (!instance || !/^[a-f0-9]{64}$/.test(instance)) return
+        console.info(JSON.stringify({ msg: 'eve_schedule_dispatched',
+          instanceSha256: createHash('sha256').update(instance).digest('hex'),
+          operationSha256: createHash('sha256').update(occurrence.executionId).digest('hex'),
+          startedSessions: sessionIds?.length ?? 0 }))
+      } catch {
+        // error-cause: the optional receipt cannot invalidate an occurrence Eve already dispatched.
+      }
+    },
+  },
   scope(context) {
     const auth = context.session.auth.current
     const occurrence = auth?.attributes.occurrence
