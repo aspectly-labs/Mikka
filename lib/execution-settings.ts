@@ -206,15 +206,15 @@ export class ExecutionSettings {
     if (!z.uuid().safeParse(bindingId).success)
       throw new ActionFailureError("executionModelUnknown");
     bindingId = await this.bindingForBot(scope, botId, bindingId, "save");
-    // A Bot binding can rotate without changing the account and model that own the opt-ins.
+    // Daybreak follows the same account and model across Bot binding rotations.
     await this.pool.query(
       `INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","bindingId") VALUES ($1,$2,$3,$4)
        ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
          "bindingId"=EXCLUDED."bindingId","apiKeyId"=NULL,"apiKeyModel"=NULL,"creditsModel"=NULL,
-         (pro,daybreak)=(SELECT c.pro AND count(*)>0, c.daybreak AND count(*)>0
+         pro=false,daybreak=c.daybreak AND EXISTS (SELECT 1
            FROM byos_bindings prior JOIN byos_bindings picked USING ("ownerId","connectionId","modelId")
            WHERE prior.id=c."bindingId" AND picked.id=EXCLUDED."bindingId" AND picked."ownerId"=$1)
-       WHERE c."bindingId" IS DISTINCT FROM EXCLUDED."bindingId"`,
+       WHERE c."bindingId" IS DISTINCT FROM EXCLUDED."bindingId" OR c.pro`,
       [scope.ownerId, scope.workspaceId, key, bindingId],
     );
   }
