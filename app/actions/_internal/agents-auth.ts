@@ -71,7 +71,7 @@ export interface IssueThreadDetail {
   /** Authorized scopes for every attempt; browser state never guesses them. */
   live?: { viewerId?: string; runs: import('@/lib/live/panels').ThreadLiveReference[]; issueWorkspaceId: string | null; questionDeadline: ThreadQuestionDeadline | null; revisions?: Record<string, number> }
   /** The owner sees the stop deadline too, so a reload does not reset the timeout. */
-  thread: IssueThread & { issueId: string | null; factoryTaskId: string | null; failureDetails: RunFailure | null; prompt: string; hasInstructions?: true; stopRequestedAt: Date | null; replyAvailable: boolean; retryAvailable: boolean; feedbackEligible: boolean; error: string | null; quota: import('@/lib/run-quota-view').ThreadQuotaView | null; modelFallback?: import('@/lib/run-model-fallback-view').ThreadModelFallbackView[] | null; modelFallbackPending?: boolean }
+  thread: IssueThread & { issueId: string | null; factoryTaskId: string | null; factoryFlow?: import('@/lib/factory/thread-turn').ThreadFactoryFlow; failureDetails: RunFailure | null; prompt: string; hasInstructions?: true; stopRequestedAt: Date | null; replyAvailable: boolean; retryAvailable: boolean; feedbackEligible: boolean; error: string | null; quota: import('@/lib/run-quota-view').ThreadQuotaView | null; modelFallback?: import('@/lib/run-model-fallback-view').ThreadModelFallbackView[] | null; modelFallbackPending?: boolean }
   historyPage?: ThreadHistoryPage
   messageUpdates?: IssueThreadDetail['messages']
   chunks: { chunk: Record<string, unknown>; at: Date }[]
