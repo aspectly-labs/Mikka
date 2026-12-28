@@ -95,4 +95,19 @@ test('contract rates gate dispatch, then one usage receipt survives an ambiguous
   assert.equal(await store.settle(partial, 999, 10, 0, 'missing-output', null), 'unknown')
   await deliverMeteredUsage(pool, client)
   assert.equal(sent.length, 3)
+
+  // Native search buys the inclusive provider receipt, even when the model uses a paid mode.
+  const search = randomUUID()
+  const reserve = (tier: string) => store.reserve(payer, model, search, undefined, undefined, false, tier)
+  await assert.rejects(reserve('pro'), { code: 'usage_cost_unavailable' })
+  await assert.rejects(reserve('native_search'), { code: 'usage_cost_unavailable' })
+  fields.splice(0, fields.length, 'receipt_micro_usd')
+  rejected = false
+  await reserve('native_search')
+  await store.settle(search, 999, 10, 2)
+  await deliverMeteredUsage(pool, client)
+  assert.equal(sent.length, 4)
+  assert.deepEqual(sent[3].map(event => [event.event_type, event.properties]), [['mikka-native-search', {
+    model, provider: 'fixture', context_tier: 'standard', service_tier: 'native_search', region: 'global', receipt_micro_usd: 999,
+  }]])
 })
