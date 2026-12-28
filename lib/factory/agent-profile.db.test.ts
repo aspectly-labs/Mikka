@@ -608,8 +608,29 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
       // the source binding or its enclosing run before the real owner commits.
       await tx.query(`INSERT INTO agent_runs (id,"userId","agentId","deviceId","issueId",status,prompt,"agentDefinition") VALUES ($1,$2,$3,$4,$5,'queued','Outer transaction fixture',$6)`, [randomUUID(), who.ownerId, agentId, device, taskIssue, JSON.stringify({ agentProfile: selected.agentProfile })])
     }
-    return { who, sourceId, profile, select, bindings, runs, queueMarker }
+    return { who, sourceId, profile, taskIssue, select, bindings, runs, queueMarker }
   }
+
+  await t.test('fresh dispatch ignores a stored Profile effort and freezes the task or workspace effort', async () => {
+    const { workerModelDispatchFromTarget } = await import('../agent-kit/worker')
+    const { who, sourceId, profile, taskIssue } = await outerFixture('effort', true)
+    assert.ok(profile)
+    const { entries: [entry] } = await (await import('../model-order')).readOrder(pool, who)
+    await legacyFixedRow(who, profile, definition(profile.name, entry.harness, sourceId, entry.model))
+    await pool.query(`UPDATE model_order_settings SET "defaultEffort"='high' WHERE "ownerId"=$1`, [who.ownerId])
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || $2::jsonb WHERE id=$1`,
+      [sourceId, JSON.stringify({ effortSupport: { [entry.model]: ['low', 'medium', 'high'] } })])
+    for (const effort of ['medium', undefined] as const) {
+      const { agentProfile, target, selectionMode } = await profiles.resolveAgentProfileDispatch(pool, who, {
+        issueId: taskIssue, profileId: profile.id, location: 'local', asked: entry,
+        requestedModel: effort && { id: entry.model, effort },
+      })
+      assert.equal(target.kind, 'device')
+      assert.deepEqual([agentProfile?.definition.effort, agentProfile?.contentOnly, agentProfile?.effort], ['low', true, undefined])
+      assert.equal(selectionMode, 'picked')
+      assert.equal(workerModelDispatchFromTarget(target, { mode: selectionMode }).effort, effort ?? 'high')
+    }
+  })
 
   for (const kind of ['default', 'custom'] as const) await t.test(`Factory ${kind} finalization shares the outer transaction and pins membership through its real COMMIT`, async () => {
     const f = await outerFixture(kind, kind === 'custom'), raw = await pool.connect(), writer = await pool.connect()

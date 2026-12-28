@@ -166,9 +166,9 @@ async function createProviderContinuationRun(
 ) {
   const policyCeiling = await providerContinuationPolicy(client, source.userId, source.id)
   const { location, followed } = source.agentDefinition!.modelDispatch!
-  const modelDispatch = workerModelDispatchFromTarget(target, {
-    mode: 'preference', location, followed, profileEffort: source.agentDefinition!.agentProfile?.effort,
-  })
+  // Claim reads dispatch effort first. A new workspace default must leave a frozen Profile effort intact.
+  const route = source.agentDefinition!.agentProfile?.effort ? { ...target, effort: undefined } : target
+  const modelDispatch = workerModelDispatchFromTarget(route, { mode: 'preference', location, followed })
   const selection = { model: target.model, modelDispatch, ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
     ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
   let runId: string

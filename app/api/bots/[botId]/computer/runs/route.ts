@@ -107,7 +107,7 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
           const { bindAgentToConnection } = await import('@/lib/model-dispatch')
           const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
           runModel = { model: target.model, agentProfile: picked.agentProfile,
-            modelDispatch: workerModelDispatchFromTarget(target, { mode: picked.selectionMode ?? (body.harness ? 'picked' : 'preference'), location: 'cloud', profileEffort: picked.agentProfile?.effort }),
+            modelDispatch: workerModelDispatchFromTarget(target, { mode: picked.selectionMode ?? (body.harness ? 'picked' : 'preference'), location: 'cloud' }),
             ...(source.kind === 'api_key' ? { apiKeyId: source.keyId } : source.kind === 'credits' ? {} : { subscriptionBindingId: await bindAgentToConnection(pool, scope, ready.agentId, harness, source.connectionId, target.model) }) }
         }
         const runtime = (await pool.query('SELECT r."agentId",r."repoId",a."deviceId" FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" WHERE r."botId"=$1 AND r."ownerId"=$2 AND r."workspaceId"=$3 AND r.harness=$4', [botId, session.user.id, context.workspace.id, harness])).rows[0]

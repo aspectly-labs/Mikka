@@ -107,7 +107,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const excluded = new Set(dependencies.excludeEntryKeys)
   const available = (entry: Parameters<typeof entryKey>[0]) => !excluded.has(entryKey(entry))
   if (exact && (exact.harness !== targetHarness || (model && model !== exact.model) || !available(exact)
-    || !offered.some(candidate => entryKey(candidate) === entryKey(exact)))) {
+    || (exact.source.kind !== 'credits' && !offered.some(candidate => entryKey(candidate) === entryKey(exact))))) {
     return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }
   }
   if (named && (!model || (dependencies.harness && dependencies.harness !== targetHarness))) {
@@ -125,10 +125,13 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const candidate = direct ?? preset
   const picked = listed ?? (candidate ? { id: `thread:${candidate.harness}:${candidate.model}`,
     harness: candidate.harness, model: candidate.model, source: candidate.source } : undefined)
-  // Only a current credits offer can supply a route outside the connected credentials.
-  // Keep that same offer for speed and effort, including the configured self-hosted alias.
-  const offer = model && !picked && isCatalogId(model) && await hostedModelEnabled(pool, scope.ownerId)
-    ? await creditsModel(model) : undefined
+  // A fresh explicit pick or a frozen credits route needs a current offer for both admission and capabilities.
+  const wanted = exact?.model ?? asked?.model
+  const offer = wanted && (!picked || picked.source.kind === 'credits') && isCatalogId(wanted) && await hostedModelEnabled(pool, scope.ownerId)
+    ? await creditsModel(wanted) : undefined
+  if (picked?.source.kind === 'credits' && !offer) {
+    return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[targetHarness], model: picked.model }) }
+  }
   const chosen = picked ?? (offer
     ? { id: `credits:${targetHarness}:${offer.id}`, harness: targetHarness, model: offer.id, source: { kind: 'credits' as const } } : undefined)
   if (named && !chosen) return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', named) }

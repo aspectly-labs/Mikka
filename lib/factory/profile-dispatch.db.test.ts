@@ -175,13 +175,13 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal((await resolve()).kind, 'none')
   })
 
-  await t.test('a qualified task keeps its authorized native key and effort through device recovery', async t => {
+  await t.test('qualified picks keep their authorized source and current capabilities through device recovery', async t => {
     const f = await fixture(false)
     const { runCredentialSource } = await import('../run-credential-source')
     const { modelDetails } = await import('../model-catalog')
     const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../model-gateway/config')
     const qualified = 'openai/future', personal = randomUUID(), workspace = randomUUID()
-    const gateway = gatewayCatalog(t, [SELF_HOSTED_DEFAULT_CATALOG_ID])
+    const gateway = gatewayCatalog(t, [SELF_HOSTED_DEFAULT_CATALOG_ID, qualified])
     process.env.MIKKA_EDITION = 'community'
     await seedFactoryDevice(pool, f.ownerId, f.workspaceId)
     await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [f.ownerId])
@@ -234,6 +234,32 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal(paid.kind, 'cloud')
     assert.equal(paid.entry.source.kind, 'credits')
     assert.equal(gateway.mock.callCount(), 1)
+    process.env.MIKKA_EDITION = 'cloud'
+    const choose = () => resolveModelDispatch(pool, f.scope, { harness: 'codex', model: qualified }, 'cloud', undefined,
+      { ...options, cloudPurpose: 'repository_admission' })
+    const cloud = await choose()
+    assert.equal(cloud.kind, 'cloud')
+    assert.equal(cloud.entry.source.kind, 'credits')
+    await pool.query('UPDATE model_api_keys SET "responsesApi"=true WHERE id=$1', [workspace])
+    const competing = await choose()
+    assert.equal(competing.kind, 'cloud')
+    assert.deepEqual(competing.entry.source, { kind: 'api_key', keyId: workspace })
+    const retryPaid = (asked?: typeof cloud.entry) => resolveModelDispatch(pool, f.scope, asked, undefined, undefined,
+      { ...options, exactEntry: cloud.entry, withoutCloud: true, requestedModel: { id: cloud.model, effort: 'low' } })
+    gateway.mock.mockImplementationOnce(async () => Response.json({ data: [{
+      id: cloud.model, owned_by: 'openai', type: 'language', tags: ['tool-use'], pricing: { input: 0.000001, output: 0.000002 },
+      reasoning_options: [{ values: ['low'] }], service_tiers: ['priority'],
+    }] }))
+    const recovered = await retryPaid(cloud.entry)
+    assert.equal(recovered.kind, 'device')
+    assert.deepEqual([recovered.entry, recovered.model, recovered.effort, recovered.serviceTier], [cloud.entry, cloud.model, 'low', 'fast'])
+    assert.equal(gateway.mock.callCount(), 3)
+    gateway.mock.mockImplementationOnce(async () => Response.json({ data: [] }))
+    assert.partialDeepStrictEqual(await retryPaid(), { kind: 'none', reason: 'notOffered' })
+    assert.equal(gateway.mock.callCount(), 4)
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [f.ownerId])
+    assert.partialDeepStrictEqual(await retryPaid(cloud.entry), { kind: 'none', reason: 'notOffered' })
+    assert.equal(gateway.mock.callCount(), 4)
   })
 
   for (const withProfile of [false, true]) await t.test(`group intent preserves stale allowance without admission or refresh (${withProfile ? 'fixed Profile' : 'Default'})`, async () => {

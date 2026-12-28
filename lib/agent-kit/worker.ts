@@ -24,7 +24,7 @@ export interface WorkerModelDispatch {
   /** The model was not named: the task followed the dispatching chat's own
    * (decision 2026-11-15-1630). Still pinned like a pick, never swapped silently. */
   followed?: true
-  /** The reasoning effort the request asked for (an automation's), host-checked against the model. */
+  /** Task or workspace reasoning effort verified against this model’s capabilities. */
   effort?: import('../model-routing').ModelRoutingEffort
   /** Responses Pro selected for this run. */
   pro?: true
@@ -33,11 +33,7 @@ export interface WorkerModelDispatch {
   cyberAccessProgram?: import('../model-capabilities').CyberAccessProgram
 }
 
-/**
- * Converts a resolved dispatch target into the frozen `WorkerModelDispatch` stored on the run.
- * Preserves server-verified `serviceTier` and applies workspace `defaultEffort` when neither
- * an explicit Agent Profile effort nor a per-task effort overrides it.
- */
+/** Freeze the options authorized for this exact route by the dispatcher. */
 export function workerModelDispatchFromTarget(
   target: {
     entry: OrderEntry
@@ -50,17 +46,14 @@ export function workerModelDispatchFromTarget(
     mode: WorkerModelDispatch['mode']
     location?: WorkerModelDispatch['location']
     followed?: WorkerModelDispatch['followed']
-    profileEffort?: import('../model-routing').ModelRoutingEffort
   },
 ): WorkerModelDispatch {
-  // Explicit profile effort wins over workspace defaultEffort (claim reads modelDispatch.effort ?? agentProfile.effort).
-  const effort = options.profileEffort ? undefined : target.effort
   return {
     mode: options.mode,
     ...(options.location ? { location: options.location } : {}),
     entry: target.entry,
     ...(options.followed ? { followed: options.followed } : {}),
-    ...(effort ? { effort } : {}),
+    ...(target.effort ? { effort: target.effort } : {}),
     ...(target.pro ? { pro: true } : {}),
     ...(target.serviceTier ? { serviceTier: target.serviceTier } : {}),
     ...(target.cyberAccessProgram ? { cyberAccessProgram: target.cyberAccessProgram } : {}),
