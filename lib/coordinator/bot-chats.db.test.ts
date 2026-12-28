@@ -147,7 +147,8 @@ dbTest('a bot and the Coordinator keep their own conversation, inbox and memory'
     await db.insert(schema.bots).values({ id: botId, ownerId: userId, workspaceId: await fixtureWorkspace(userId), name: 'Writer' })
     await recordCoordinatorEvent(db, userMessageEvent(userId, 'to the Coordinator', { botId: coordinator }))
     await recordCoordinatorEvent(db, userMessageEvent(userId, 'to Writer', { botId }))
-    assert.deepEqual((await store.wakingChats(userId)).sort(), [botId, coordinator].sort(), 'one wake per chat with waiting messages')
+    const { wakingChats } = await import('./triage-store')
+    assert.deepEqual((await wakingChats(userId)).sort(), [botId, coordinator].sort(), 'one wake per chat with waiting messages')
 
     await db.update(schema.coordinatorEvents).set({ deliveredAt: new Date() }).where(eq(schema.coordinatorEvents.userId, userId))
     await db.insert(schema.coordinatorMessages).values([
@@ -174,7 +175,7 @@ dbTest('a bot and the Coordinator keep their own conversation, inbox and memory'
 
 dbTest('durable attempts advance past one inbox batch and persist only a matching event receipt', async t => {
   const [{ createRequestDatabaseScope, db }, schema, store, { eq, and, isNull, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('./store'), import('drizzle-orm'),
+    import('../db'), import('../db/schema'), import('./triage-store'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!), owner = `test-triage-attempt-${randomUUID()}`
   t.after(async () => {
@@ -314,7 +315,7 @@ dbTest('重新发送 retries a failed message in place: marked once, left out of
 
 dbTest('own task completion returns to the original Bot with an exhausted team trial', async t => {
   const [{ createRequestDatabaseScope, db, pool }, schema, store, { runTriageBatch }, { HostedUsageStore }, { deliverRunCompletion }, { eq, sql }] = await Promise.all([
-    import('../db'), import('../db/schema'), import('./store'), import('./triage-batch'), import('../abuse/store'), import('./run-completion-delivery'), import('drizzle-orm'),
+    import('../db'), import('../db/schema'), import('./triage-store'), import('./triage-batch'), import('../abuse/store'), import('./run-completion-delivery'), import('drizzle-orm'),
   ])
   const scope = createRequestDatabaseScope(databaseUrl!), owner = `test-completion-${randomUUID()}`
   t.after(async () => { t.diagnostic(`Retained completion transport fixture ${owner}`); await scope.close() })

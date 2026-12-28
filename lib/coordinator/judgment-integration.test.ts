@@ -25,7 +25,7 @@ stub('../credit-shares.ts',{withSharedCredits:async(workspaceId:string,attempt:(
 stub('../model-admission/runtime.ts',{assertLiteLLMModelTransport:async()=>{}})
 stub('./run-completion-delivery.ts',{deliverRunCompletion:async()=>false})
 mock.method(hostedBillingScope, 'getStore', () => ({ workspaceId: 'fixture-workspace', ownerId: 'synthetic' }))
-stub('./store.ts',{
+stub('./triage-store.ts',{
  untriagedEvents:async(_userId:string,botId:string|null,priorityEventId?:string)=>events.filter(e=>e.tier===null&&(e.botId??null)===botId).sort((a,b)=>Number(b.id===priorityEventId)-Number(a.id===priorityEventId)).slice(0,50),
  claimTriageAttempt:async(event:typeof events[number],scope:unknown)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});event.lastTriageAttemptAt=new Date();return event.lastTriageAttemptAt},
  completeTriageAttempt:async(event:typeof events[number],scope:unknown,attemptedAt:Date,judgment:import('./triage-batch').TriageCompletion)=>{assert.deepEqual(scope,{userId:'synthetic',botId:event.botId??null});assert.equal(event.lastTriageAttemptAt,attemptedAt);event.triageDecision=triageDecisionReceipt(event,attemptedAt,judgment);event.tier=judgment.tier;return true},
