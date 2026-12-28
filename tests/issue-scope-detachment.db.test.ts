@@ -829,6 +829,7 @@ test('provider policy preserves task tenancy and independent membership gates on
       values('task',$1,'account',$2,ARRAY['canReadContent'])`, [id, member])
     const initial = await withRequestContext(() => inWorkspace(member, () => issueScopeActions.pollIssue(id)))
     assert.ok('issue' in initial && initial.issue)
+    assert.equal(initial.issue.canSteer, false)
     assert.deepEqual(initial.issue.readOnlyDiscussions, [])
     return initial.version
   }

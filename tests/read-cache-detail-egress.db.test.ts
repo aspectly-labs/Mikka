@@ -209,7 +209,10 @@ test('detail and activity revalidate current access and bound the history page t
     assert.ok(shared.issue?.canSteer)
     assert.deepEqual(shared.issue.content.content, createdShared.issue.content.content)
     assert.deepEqual(shared.issue.readOnlyDiscussions?.map(thread => thread.messages[0].body), ['Existing discussion', 'Review complete'])
-    assert.equal(successful(await readShared(() => pollIssue(sharedId, shared.version))).unchanged, true)
+    const warmShared = await measured(() => readShared(() => pollIssue(sharedId, shared.version)))
+    assert.equal(successful(warmShared.value).unchanged, true)
+    assert.ok(warmShared.resultBytes > 0 && warmShared.resultBytes < Buffer.byteLength(state),
+      `warm poll returned ${warmShared.resultBytes} database row bytes vs ${Buffer.byteLength(state)} stored discussion bytes`)
     const member = successful(await readShared(() => getIssue(sharedId))).issue
     assert.equal(member.canSteer, true)
     assert.equal(member.readOnlyDiscussions, undefined)
