@@ -64,8 +64,11 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
     return { subscription: null, credits: { model } }
   }
   const keys = await runKeys(query, ownerId, workspaceId, harness)
-  const named = keyId && keys.find(key => key.id === keyId && key.models.includes(model))
-  if (named) return { subscription: null, apiKey: { keyId: named.id, model } }
+  if (keyId) {
+    if (keys.some(key => key.id === keyId && key.models.includes(model))) return { subscription: null, apiKey: { keyId, model } }
+    // Admission already resolved any preset alias. A withdrawn key/model pair cannot be resolved again.
+    if (input.selection) return { subscription: null }
+  }
   const key = keys.find(key => key.models.includes(model))
   // A qualified ID can name a preset's native model only after literal matches.
   if (!subscription && isCatalogId(model) && (!key || keyId)) {
