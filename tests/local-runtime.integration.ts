@@ -15,8 +15,9 @@ test('device identity convergence, repository URL deduplication and history pres
   const { Pool } = await import('pg')
   const { readFile } = await import('node:fs/promises')
   const { ensureDeviceAgents } = await import('../lib/device-agents')
+  const { readAgents } = await import('../app/actions/_internal/agents-auth')
   const { ensureDeviceRepository, readRepositorySettings } = await import('../lib/device-repositories')
-  const { executionBotName, runBotName } = await import('../lib/run-bot-name')
+  const { runBotArtifactAuthors, runBotName } = await import('../lib/run-bot-name')
   const { enrichActivityActors } = await import('../lib/activity-actor-server')
   const { db, pool: applicationPool } = await import('../lib/db')
   const { agentRuns, agents } = await import('../lib/db/schema')
@@ -35,6 +36,11 @@ test('device identity convergence, repository URL deduplication and history pres
     const rows = (await pool.query(`SELECT id,name,"deviceId",harness FROM agents WHERE "userId"=$1 ORDER BY name`, [owner])).rows
     assert.equal(rows.length, 4)
     assert.equal(new Set(rows.map(row => row.name)).size, 4)
+    const choices = await readAgents(owner)
+    assert.deepEqual(
+      new Set(choices.map(({ id, deviceId, harness, name }) => [id, deviceId, harness, name])),
+      new Set(rows.map(({ id, deviceId, harness }) => [id, deviceId, harness, harness === 'codex' ? 'Codex' : 'Claude Code'])),
+    )
     const codex = rows.find(row => row.deviceId === first && row.harness === 'codex')!
 
     // Hold the exact reconciliation lock. An ordinary unchanged heartbeat
@@ -88,10 +94,9 @@ test('device identity convergence, repository URL deduplication and history pres
     assert.equal(await readRepositorySettings(owner, 'ssh://git.example.com/team/repo.git'), null, 'an invalid legacy endpoint cannot break device repo listing')
     assert.equal(await readRepositorySettings(owner, 'git.example.com:team/repo.git'), null)
     assert.equal((await readRepositorySettings(owner, aURL))?.push?.approved, true, 'healthy repository settings remain readable after invalid legacy entries')
-    const [display] = await db.select({ name: runBotName }).from(agentRuns).innerJoin(agents, eq(agentRuns.agentId, agents.id)).where(eq(agentRuns.id, run))
+    const [display] = await db.select({ name: runBotName, authors: runBotArtifactAuthors }).from(agentRuns).innerJoin(agents, eq(agentRuns.agentId, agents.id)).where(eq(agentRuns.id, run))
     assert.equal(display?.name, 'Coordinator')
-    const [identity] = await db.select({ name: executionBotName }).from(agents).where(eq(agents.id, codex.id))
-    assert.equal(identity?.name, 'Coordinator', 'standalone activity/directory projections hide the device identity too')
+    assert.deepEqual(display?.authors, ['Coordinator'], 'historical artifact attribution hides the device identity')
     const [activity] = await enrichActivityActors([{ actorType: 'agent' as const, actorId: codex.id }], owner)
     // R-78: a run's activity names its Agent; the device identity stays hidden.
     assert.equal(activity.actor?.name, 'Codex')
