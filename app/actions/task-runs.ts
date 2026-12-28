@@ -1,7 +1,7 @@
 'use server'
 
 import { z } from 'zod'
-import * as lifecycle from '@/lib/thread-lifecycle-owner'
+import type { ThreadDeletion } from '@/lib/thread-lifecycle-owner'
 import type { ConversationTarget, DirectoryInput } from '@/lib/conversation-directory-input'
 import type { ConversationOrganizationChange } from '@/lib/conversation-organization'
 import { ActionFailureError } from '@/lib/action-error'
@@ -175,31 +175,41 @@ export async function readSubagentRuns(runId: string): Promise<ActionResult<impo
   return runs ?? { error: 'runNotFound' }
 }
 
-export async function removeThread(runId: string): Promise<ActionResult<lifecycle.ThreadDeletion, 'runNotFound' | 'threadWorking'>> {
-  const result = await lifecycle.removeThread((await conversationActor()).reader, runId)
+async function threadLifecycle() {
+  const { reader } = await conversationActor()
+  return { reader, lifecycle: await import('@/lib/thread-lifecycle-owner') }
+}
+
+export async function removeThread(runId: string): Promise<ActionResult<ThreadDeletion, 'runNotFound' | 'threadWorking'>> {
+  const { reader, lifecycle } = await threadLifecycle()
+  const result = await lifecycle.removeThread(reader, runId)
   return result === 'working' ? { error: 'threadWorking' } : result ?? { error: 'runNotFound' }
 }
 
-export async function undoRemoveThread(runId: string): Promise<ActionResult<lifecycle.ThreadDeletion, 'runNotFound'>> {
-  return await lifecycle.undoRemoveThread((await conversationActor()).reader, runId) ?? { error: 'runNotFound' }
+export async function undoRemoveThread(runId: string): Promise<ActionResult<ThreadDeletion, 'runNotFound'>> {
+  const { reader, lifecycle } = await threadLifecycle()
+  return await lifecycle.undoRemoveThread(reader, runId) ?? { error: 'runNotFound' }
 }
 
 export async function restoreThread(runId: string): Promise<ActionResult<{ restored: true }, 'runNotFound' | 'restoreExpired'>> {
-  const restored = await lifecycle.restoreThread((await conversationActor()).reader, runId)
+  const { reader, lifecycle } = await threadLifecycle()
+  const restored = await lifecycle.restoreThread(reader, runId)
   return restored === null ? { error: 'runNotFound' } : restored ? { restored: true } : { error: 'restoreExpired' }
 }
 
 export async function shareThread(runId: string): Promise<ActionResult<{ shareId: string; url: string }, 'runNotFound'>> {
-  return await lifecycle.createThreadShare((await conversationActor()).reader, runId) ?? { error: 'runNotFound' }
+  const { reader, lifecycle } = await threadLifecycle()
+  return await lifecycle.createThreadShare(reader, runId) ?? { error: 'runNotFound' }
 }
 
 export async function revokeThreadShare(runId: string): Promise<ActionResult<{ revoked: number }, 'runNotFound'>> {
-  const revoked = await lifecycle.revokeThreadShares((await conversationActor()).reader, runId)
+  const { reader, lifecycle } = await threadLifecycle()
+  const revoked = await lifecycle.revokeThreadShares(reader, runId)
   return revoked === null ? { error: 'runNotFound' } : { revoked }
 }
 
 export async function updateThread(runId: string, input: { taskId?: string | null; tags?: string[]; folder?: string | null }): Promise<ActionResult<{ updated: true }, 'runNotFound' | 'taskNotFound' | 'validationGeneric'>> {
-  const { reader } = await conversationActor()
+  const { reader, lifecycle } = await threadLifecycle()
   const taskId = input?.taskId
   const folder = input?.folder === undefined ? undefined : lifecycle.normalizeThreadFolder(input.folder)
   if (!z.guid().safeParse(runId).success || (taskId != null && !z.guid().safeParse(taskId).success)
@@ -212,7 +222,7 @@ export async function updateThread(runId: string, input: { taskId?: string | nul
 }
 
 export async function threadTags(runId: string, tags?: string[]): Promise<ActionResult<{ threadId: string; tags: string[] }, 'runNotFound' | 'validationGeneric'>> {
-  const { reader } = await conversationActor()
+  const { reader, lifecycle } = await threadLifecycle()
   const normalized = tags === undefined ? undefined : lifecycle.normalizeThreadTags(tags)
   if (normalized === null) return { error: 'validationGeneric' }
   const row = await lifecycle.threadMetadata(reader, runId, { tags: normalized })
@@ -220,7 +230,7 @@ export async function threadTags(runId: string, tags?: string[]): Promise<Action
 }
 
 export async function threadFolder(runId: string, folder?: string | null): Promise<ActionResult<{ threadId: string; folder: string | null }, 'runNotFound' | 'validationGeneric'>> {
-  const { reader } = await conversationActor()
+  const { reader, lifecycle } = await threadLifecycle()
   const normalized = folder === undefined ? undefined : lifecycle.normalizeThreadFolder(folder)
   if (folder !== undefined && normalized === undefined) return { error: 'validationGeneric' }
   const row = await lifecycle.threadMetadata(reader, runId, { folder: normalized })
@@ -228,11 +238,13 @@ export async function threadFolder(runId: string, folder?: string | null): Promi
 }
 
 export async function listThreadFolders(): Promise<{ folders: string[] }> {
-  return { folders: await lifecycle.listWorkspaceThreadFolders((await conversationActor()).reader) }
+  const { reader, lifecycle } = await threadLifecycle()
+  return { folders: await lifecycle.listWorkspaceThreadFolders(reader) }
 }
 
 export async function threadAutomationSeed(runId: string): Promise<ActionResult<{ singleThreadId: string; title: string; prompt: string }, 'runNotFound' | 'threadCannotContinue'>> {
-  const seed = await lifecycle.threadAutomationSeed((await conversationActor()).reader, runId)
+  const { reader, lifecycle } = await threadLifecycle()
+  const seed = await lifecycle.threadAutomationSeed(reader, runId)
   return seed === 'noTask' ? { error: 'threadCannotContinue' } : seed ?? { error: 'runNotFound' }
 }
 
