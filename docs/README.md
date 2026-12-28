@@ -63,10 +63,8 @@ in [`AGENTS.md`](../AGENTS.md) and [the contribution guide](../CONTRIBUTING.md).
   Trigger-Evidence Rule, shrink-only AST and dead-code ratchets, and the
   subtraction-first blind review protocol across backend subsystems and
   `Mikka-frontend/`.
-- [Stripe Billing Meters & Credit Grants migration boundary](architecture/stripe-billing-meters.md)
-  defines the canonical Stripe-native usage metering and credit-grant adapter
-  (`lib/billing/stripe-meters.ts`) versus local PostgreSQL admission and thread-cost
-  attribution boundaries.
+- [Metronome usage billing](architecture/metronome-usage.md) covers the hosted
+  rate card, prepaid admission, delivery and the sandbox cutover checks.
 
 ## Connect and run Mikka
 

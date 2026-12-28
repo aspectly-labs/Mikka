@@ -1,5 +1,5 @@
 import { z } from 'zod'
-export const itemType = z.enum(['task', 'conversation', 'suggestion'])
+const itemType = z.enum(['task', 'conversation', 'suggestion'])
 export const inboxQuery = z.object({
   workspaceId: z.uuid(), tab: z.enum(['pending', 'snoozed', 'done']).default('pending'),
   limit: z.coerce.number().int().min(1).max(100).default(50),

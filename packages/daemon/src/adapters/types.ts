@@ -149,17 +149,15 @@ export interface SessionOptions extends ModelAccess, RunMcpOptions {
   canAskPlanQuestion?: boolean
 }
 
-export function sessionRunContext(options: SessionOptions) {
-  return {
-    kind: options.kind,
-    worktree: options.cwd,
-    policy: options.policy,
-    policyHash: options.policyHash,
-    skills: options.skills,
-    skillReceipt: options.skillReceipt,
-    profileSkills: options.profileSkills,
-    repositorySkills: options.repositorySkills,
-  }
+/** Forward only the execution context each CLI can use, never the whole session. */
+export function sessionRunContext(options: SessionOptions, harness: 'claude_code' | 'codex' | 'cursor') {
+  const { github, githubEnvironment, mcp, kind, cwd, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills } = options
+  const context = { harness, github, githubEnvironment, mcp, childPath: options.env.PATH, kind,
+    worktree: cwd, policy, policyHash, skills, skillReceipt, profileSkills, repositorySkills }
+  if (harness === 'cursor') return context
+  const { mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread, factoryCheck, verifyCommand } = options
+  return { ...context, mcpHttpObservationUrl, apps, githubRuntime, machineEnvironment, standaloneThread,
+    factoryCheck, verifyCommand, mailboxEnabled: Boolean(options.mailbox) }
 }
 
 export interface StartOptions extends SessionOptions {

@@ -1,6 +1,6 @@
 // Regression tests for legacy P0 security & auth-boundary fixes (#226):
 // - P0 #1: Workspace-scoped PAT rejection on account-global device & integration routes
-// - P0 #2: Origin / Sec-Fetch-Site CSRF enforcement on 6 cookie-mutating routes
+// - P0 #2: Origin / Sec-Fetch-Site CSRF enforcement on 4 cookie-mutating routes
 // - P0 #3: WorkspaceError -> 403/409 (never raw 500 or masked 503/409) across mobile,
 //          cloud-computer, and thread routes + enterprisePrincipal forwarding in computer-policy
 import assert from 'node:assert/strict'
@@ -42,8 +42,6 @@ let requireWorkspaceCalls: Array<{ workspaceId: string; userId: string; admin: b
 let disconnectGitHubCalls = 0
 let mintEnrollmentCalls = 0
 let enqueueCommandCalls = 0
-let setModelsCalls = 0
-let refreshModelsCalls = 0
 let createIntentCalls = 0
 let confirmIntentCalls = 0
 
@@ -166,7 +164,6 @@ before(async () => {
     namedExports: {
       getComposio: () => null,
       runComposioAction: async () => ({ ok: false }),
-      resolveActionAccount: async () => null,
       readComposioAccountEmail: async () => null,
       renameComposioAccount: async () => {},
       retireComposioAccount: async () => {},
@@ -203,13 +200,6 @@ before(async () => {
       confirmLoopbackIntent: async () => { confirmIntentCalls++; return { connected: true } },
     },
   })
-  mock.module('@/lib/connection-models', {
-    namedExports: {
-      connectionModels: async () => [],
-      setConnectionModels: async () => { setModelsCalls++; return [] },
-      refreshConnectionModels: async () => { refreshModelsCalls++; return [] },
-    },
-  })
   mock.module('@/lib/cloud-computer-flag', {
     namedExports: {
       cloudComputerRunsEnabled: () => cloudRunsEnabled,
@@ -224,7 +214,6 @@ before(async () => {
       requireIssueAccess: async () => ({ issue: { id: ISSUE_1, userId: 'user-1', title: 'Task', content: null } }),
       requireIssueAccessWithoutBody: async () => ({ issue: { id: ISSUE_1, userId: 'user-1', title: 'Task' } }),
       issueForUser: async () => ({ id: ISSUE_1, userId: 'user-1', title: 'Task', content: null }),
-      issueAccessForUser: async () => ({ issue: { id: ISSUE_1, userId: 'user-1', title: 'Task', content: null } }),
     },
   })
   mock.module('@/lib/tokens/scope', { namedExports: { artifactOutsideToken: async () => false } })
@@ -265,8 +254,6 @@ beforeEach(() => {
   disconnectGitHubCalls = 0
   mintEnrollmentCalls = 0
   enqueueCommandCalls = 0
-  setModelsCalls = 0
-  refreshModelsCalls = 0
   createIntentCalls = 0
   confirmIntentCalls = 0
 })
@@ -349,15 +336,12 @@ test('P0 #1: workspace-scoped PATs are refused on account-global device and inte
   }))).status, 403)
 })
 
-test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and accept valid callers', async () => {
-  const models = await import('../app/api/connections/[id]/models/route')
-  const refresh = await import('../app/api/connections/[id]/models/refresh/route')
+test('P0 #2: 4 cookie-mutating routes reject cross-site/missing-Origin CSRF and accept valid callers', async () => {
   const github = await import('../app/api/integrations/github/route')
   const intent = await import('../app/api/integrations/github/connect/intent/route')
   const confirm = await import('../app/api/integrations/github/connect/intent/confirm/route')
   const connection = await import('../app/api/integrations/github/connection/route')
 
-  const connParams = { params: Promise.resolve({ id: CONN_1 }) }
   const target = JSON.stringify({ viewerId: 'user-1', githubAccountId: '123' })
 
   const badBrowserHeaders: Record<string, string>[] = [
@@ -369,14 +353,6 @@ test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
   ]
 
   for (const hdrs of badBrowserHeaders) {
-    assert.equal((await models.PATCH(new Request(`${ORIGIN}/api/connections/${CONN_1}/models`, {
-      method: 'PATCH', headers: { ...hdrs, 'content-type': 'application/json' }, body: JSON.stringify({ models: { 'm-1': true } }),
-    }), connParams)).status, 403)
-
-    assert.equal((await refresh.POST(new Request(`${ORIGIN}/api/connections/${CONN_1}/models/refresh`, {
-      method: 'POST', headers: hdrs,
-    }), connParams)).status, 403)
-
     assert.equal((await github.DELETE(new Request(`${ORIGIN}/api/integrations/github`, {
       method: 'DELETE', headers: hdrs,
     }))).status, 403)
@@ -394,20 +370,12 @@ test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
     }))).status, 403)
   }
 
-  assert.equal(setModelsCalls, 0)
-  assert.equal(refreshModelsCalls, 0)
   assert.equal(disconnectGitHubCalls, 0)
   assert.equal(createIntentCalls, 0)
   assert.equal(confirmIntentCalls, 0)
 
-  // Valid same-origin cookie requests succeed on all 6 routes.
+  // Valid same-origin cookie requests succeed on all 4 routes.
   const okHeaders = { cookie: 'session=valid', origin: ORIGIN, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json' }
-  assert.equal((await models.PATCH(new Request(`${ORIGIN}/api/connections/${CONN_1}/models`, {
-    method: 'PATCH', headers: okHeaders, body: JSON.stringify({ models: { 'm-1': true } }),
-  }), connParams)).status, 200)
-  assert.equal((await refresh.POST(new Request(`${ORIGIN}/api/connections/${CONN_1}/models/refresh`, {
-    method: 'POST', headers: okHeaders,
-  }), connParams)).status, 200)
   assert.equal((await github.DELETE(new Request(`${ORIGIN}/api/integrations/github`, {
     method: 'DELETE', headers: okHeaders,
   }))).status, 200)
@@ -429,15 +397,6 @@ test('P0 #2: 6 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
   assert.equal((await confirm.POST(new Request(`${ORIGIN}/api/integrations/github/connect/intent/confirm`, {
     method: 'POST', headers: { origin: EVIL_ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ token: 't', verifier: 'v' }),
   }))).status, 403)
-
-  // Workspace-scoped PAT without Origin still works on connection models, while foreign Origin is rejected.
-  apiSession = makePatSession()
-  assert.equal((await models.PATCH(new Request(`${ORIGIN}/api/connections/${CONN_1}/models`, {
-    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ models: { 'm-1': false } }),
-  }), connParams)).status, 200)
-  assert.equal((await models.PATCH(new Request(`${ORIGIN}/api/connections/${CONN_1}/models`, {
-    method: 'PATCH', headers: { origin: EVIL_ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ models: { 'm-1': false } }),
-  }), connParams)).status, 403)
 })
 
 test('P0 #3: WorkspaceError returns 403/409 across guarded routes and computer-policy forwards enterprisePrincipal', async () => {

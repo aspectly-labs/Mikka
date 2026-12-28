@@ -3,7 +3,7 @@
 import { singleFlight } from '@/lib/single-flight'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'
 import { ownerListRead } from '@/lib/live/list-read-server'
-import { beginOwnerListRead, readRevisions } from '@/lib/live/revision-read'
+import { readRevisions } from '@/lib/live/revision-read'
 import { withReadOnlyPolicyObservation } from '@/lib/desktop-rpc/read-batch-context'
 import type { ListLiveRead } from '@/lib/live/list-read'
 
@@ -198,20 +198,6 @@ export async function coordinatorToolCall(botId: string | null, position: number
   const input = safe(call.input), output = safe(call.output)
   return { ...(input !== undefined ? { input, ...(call.inputCut ? { inputCut: true as const } : {}) } : {}),
     ...(output !== undefined ? { output, ...(call.outputCut ? { outputCut: true as const } : {}) } : {}) }
-}
-
-/** Owner-wide summaries, including the actual working-state deadline. */
-export async function pollBotChatSummaries() {
-  return withDatabaseOperation('/actions/coordinator/summaries', readBotChatSummaries)
-}
-
-async function readBotChatSummaries() {
-  const user = await getUser()
-  const ownerId = user.id
-  const context = await loadWorkspaceContext(undefined, user)
-  const begun = await beginOwnerListRead(ownerId, ['bot_chat_list'])
-  const snapshot = await chatStore.botChatSnapshot({ ...user, [tokenWorkspace]: context.workspace.id })
-  return { items: snapshot.items, live: await ownerListRead(ownerId, snapshot.expiries, snapshot.observedAt, begun) }
 }
 
 /**

@@ -1,6 +1,6 @@
 import 'server-only'
 import { Composio } from '@composio/core'
-import { COMPOSIO_ACTIONS, executeComposioAction, resolveComposioAccount, type ComposioActionName, type ComposioActionResult, type ComposioDispatchGate } from '@/lib/composio-actions'
+import { executeComposioAction, type ComposioActionName, type ComposioActionResult, type ComposioDispatchGate } from '@/lib/composio-actions'
 import { disconnectAndForgetAccount, providerAnswer, providerIdentity, SLACK_USER_INFO, sanitizeEmail, slackAnswer, slackUserEmail, slackUserId } from '@/lib/composio-accounts'
 import { chosenComposioDefault, forgetComposioAccount } from '@/lib/composio-account-store'
 import { readEnv } from '@/lib/env/server'
@@ -12,12 +12,6 @@ export function getComposio() {
 
 export function runComposioAction(userId: string, action: ComposioActionName, input: unknown, accountId?: string, gate?: ComposioDispatchGate, signal?:AbortSignal): Promise<ComposioActionResult> {
   return executeComposioAction(userId, action, input, getComposio(), toolkit => chosenComposioDefault(userId, toolkit), accountId, gate, signal)
-}
-
-export async function resolveActionAccount(userId: string, action: ComposioActionName, accountId?: string) {
-  const composio = getComposio()
-  if (!composio) return { accountId: null, accounts: [] }
-  return resolveComposioAccount(userId, COMPOSIO_ACTIONS[action].toolkit, composio, toolkit => chosenComposioDefault(userId, toolkit), accountId)
 }
 
 type ComposioClient = NonNullable<ReturnType<typeof getComposio>>

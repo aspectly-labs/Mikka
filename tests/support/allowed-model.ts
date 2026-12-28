@@ -2,7 +2,16 @@
 // subscription whose account lists gpt-5, and a computer whose Codex reports that model.
 // Every run (Factory runs included) is frozen with a model chosen from this list.
 import { randomUUID } from 'node:crypto'
+import type { TestContext } from 'node:test'
 import type { Pool } from 'pg'
+
+export function offerCreditsModel(t: TestContext) {
+  const id = 'fixture/credits'
+  t.mock.module(new URL('../../lib/model-catalog-server.ts', import.meta.url).href, { namedExports: {
+    modelCatalog: async () => [{ id, name: 'Credits', vendor: 'fixture', pricing: { input: 1, output: 2 }, tags: [], reasoning: [] }],
+  } })
+  return id
+}
 
 export const ALLOWED_MODEL = 'gpt-5'
 export const codexWithModel = [{ harness: 'codex', installed: true, subscriptionBroker: true, toolApproval: true, modelSlots: [{ slot: ALLOWED_MODEL, model: ALLOWED_MODEL, name: ALLOWED_MODEL }] }]

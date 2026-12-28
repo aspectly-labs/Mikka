@@ -67,7 +67,7 @@ type RouteErrorOptions = {
   headers?: HeadersInit
 }
 
-export type RouteHandlerParams = Record<string, string | string[] | undefined>
+type RouteHandlerParams = Record<string, string | string[] | undefined>
 type RouteAuthFailureReason = 'unauthenticated' | 'patNotAllowed' | 'humanSessionRequired'
 type RouteHandlerContext<P extends RouteHandlerParams = RouteHandlerParams> = {
   params: Promise<P>
@@ -468,7 +468,7 @@ export function isPatSession(session: ApiSession | null | undefined): boolean {
   )
 }
 
-/** Converts a `WorkspaceError` into a canonical 403/409 JSON response without echoing untrusted error text. */
+/** @public Converts a `WorkspaceError` into a canonical 403/409 JSON response without echoing untrusted error text. */
 export function workspaceErrorResponse(error: WorkspaceError): Response {
   const knownCode = ACTION_ERROR_CODE_SET.has(error.code) ? error.code : null
   if (FORBIDDEN_WORKSPACE_CODES.has(error.code)) {

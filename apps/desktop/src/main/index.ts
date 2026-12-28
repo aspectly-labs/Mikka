@@ -32,7 +32,6 @@ import { bundledProtocol } from './bundled-protocol'
 import { BundledAuth } from './bundled-auth'
 import { notifyBundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
-import { BundledViewer } from './bundled-viewer'
 import { registerBundledBridge } from './bundled-bridge'
 import { SessionVault } from './session-vault'
 import { ServerDirectory } from './server-directory'
@@ -86,7 +85,6 @@ let authTimer: NodeJS.Timeout | null = null
 let bundledAuth: BundledAuth | null = null
 let telemetry: DesktopTelemetry | null = null
 let bundledLive: BundledLive | null = null
-let bundledViewer: BundledViewer | null = null
 const previewStore = new PreviewStore()
 /** The server the open page was loaded for; its preload reads `app.serverUrl` once. */
 let shownServer: string | null = null
@@ -287,7 +285,6 @@ function closeBundledScope(): void {
   pendingClick = null
   resetTray()
   bundledLive?.closeAll()
-  bundledViewer?.closeAll()
   for (const preview of artifactWindows) preview.destroy()
 }
 
@@ -739,10 +736,6 @@ async function start(): Promise<void> {
       const contents = webContents.fromId(owner)
       if (contents && !contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(BUNDLED_IPC.liveEvent, event)
     })
-    bundledViewer = new BundledViewer(bundledAuth, (owner, event) => {
-      const contents = webContents.fromId(owner)
-      if (contents && !contents.isDestroyed() && isTrustedFrame(contents.getURL(), PAGE_URL)) contents.send(BUNDLED_IPC.viewerEvent, event)
-    })
     const auth = bundledAuth
     telemetry = new DesktopTelemetry({
       key: typeof __MIKKA_POSTHOG_KEY__ === 'string' ? __MIKKA_POSTHOG_KEY__ : '',
@@ -762,7 +755,7 @@ async function start(): Promise<void> {
     })
     app.on('render-process-gone', (_event, _contents, details) => reporter.processGone('renderer', details.reason))
     app.on('child-process-gone', (_event, details) => reporter.processGone(['GPU', 'Utility', 'Zygote', 'Sandbox helper', 'Pepper Plugin'].includes(details.type) ? details.type.toLowerCase().replace(' ', '-') : 'unknown', details.reason))
-    registerBundledBridge(bundledAuth, bundledLive, bundledViewer, new BundledServers(bundledAuth, directory, {
+    registerBundledBridge(bundledAuth, bundledLive, new BundledServers(bundledAuth, directory, {
       fetch: (url, init) => backend.fetch(url, init),
       appVersion: APP_VERSION,
       enforceMinimum: app.isPackaged && FLAVOR === 'prod',

@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { EventEmitter } from 'node:events'
 import { build } from 'esbuild'
 import { runInNewContext } from 'node:vm'
 import { fileURLToPath } from 'node:url'
@@ -19,19 +20,21 @@ async function fixture() {
   })
   const module = { exports: {} }
   runInNewContext(output.outputFiles[0].text, { module, exports: module.exports, URL,
-    fixtureIPC: { handle: (name, fn) => { handlers.set(name, fn) } },
+    fixtureIPC: { handle: (name, fn) => handlers.set(name, fn), on: () => {} },
   })
   let restore, reads = 0
   const restoring = new Promise(resolve => { restore = resolve })
-  const auth = { whenRestored: () => restoring, session: () => { reads++; return { user: { id: 'retained' }, session: { id: 'public-session' } } } }
-  const channels = { closeOwner: () => {} }
-  module.exports.registerBundledBridge(auth, channels, channels)
-  const sessionHandler = [...handlers.entries()].find(([key]) => key.includes('session') && !key.includes('changed'))?.[1]
-  assert.equal(typeof sessionHandler, 'function')
+  const calls = []
+  const auth = { whenRestored: () => restoring, signOut: () => calls.push('sign-out'), session: () => { reads++; return { user: { id: 'retained' }, session: { id: 'public-session' } } } }
+  const live = { closeOwner: id => calls.push(id), closeAll: () => calls.push('all') }
+  const servers = { select: () => calls.push('select'), disconnect: () => calls.push('disconnect') }
+  module.exports.registerBundledBridge(auth, live, servers, {})
+  const sessionHandler = handlers.get('bundled:session')
   const frame = { url: 'mikka://app/mikka', parent: null }
   let destroyed = false
-  const event = { senderFrame: frame, sender: { id: 1, once: () => {}, on: () => {}, isDestroyed: () => destroyed } }
-  return { sessionHandler, event, restore, state: () => ({ reads }), destroy: () => { destroyed = true } }
+  const sender = Object.assign(new EventEmitter(), { id: 1, isDestroyed: () => destroyed })
+  const event = { senderFrame: frame, sender }
+  return { handlers, calls, sessionHandler, event, restore, state: () => ({ reads }), destroy: () => { destroyed = true } }
 }
 
 test('bundled IPC does not return a false signed-out projection while the vault is restoring', async () => {
@@ -57,4 +60,18 @@ test('a destroyed or newly untrusted sender cannot run queued IPC after restorat
     await rejected
     assert.equal(state().reads, 0)
   })
+})
+
+test('live channels follow the owning document and close before account or server changes', async () => {
+  const { handlers, calls, sessionHandler, event, restore } = await fixture()
+  restore()
+  await sessionHandler(event)
+  await sessionHandler(event)
+  for (const [isMainFrame, isSameDocument] of [[false, false], [true, true], [true, false]])
+    event.sender.emit('did-start-navigation', { isMainFrame, isSameDocument })
+  assert.deepEqual(calls, [1])
+  for (const action of ['server-select', 'server-disconnect', 'sign-out'])
+    await handlers.get('bundled:' + action)(event)
+  event.sender.emit('destroyed')
+  assert.deepEqual(calls, [1, 'all', 'select', 'all', 'disconnect', 'all', 'sign-out', 1])
 })

@@ -48,7 +48,7 @@ The consumer increment depends on #192's single task/attempt/candidate store and
 #193's consumer functions retain these established interfaces:
 
 - `configureFactoryCheck(tx, task, runId)` freezes the read-only SHA, command and repository/device in the current attempt before transactional binding.
-- `factoryCheckAssignment(tx, userId, runId)` supplies the frozen review/verify assignment to #192's existing `createFactoryClaim(store, questions, validateCheck)`. Task/access/run locks, retry-lineage checks and token issuance remain in that single claim path; this increment adds no separate claim transaction. Unbound retry descendants cannot enter the ordinary claim path.
+- `factoryCheckAssignment(tx, userId, runId)` supplies the frozen review/verify assignment to #192's existing `createFactoryClaim(store, validateCheck, workspace)`. Task/access/run locks, retry-lineage checks and token issuance remain in that single claim path; this increment adds no separate claim transaction. Unbound retry descendants cannot enter the ordinary claim path.
 - `factoryCheckGates.review/verify` require the daemon receipt and persisted current-run evidence. Verification also requires paired actual verifier input/output chunks for the frozen command.
 - `reconcileFactoryCheck(tx, store, task, run)` uses the existing Coordinator transaction and retains original command/exit/report/chunk evidence on failure. It does not choose recovery or open an executor automatically. New candidates require fresh review and verification.
 - `factoryRepairBrief(tx, task, runId)` forwards the original failed attempt and artifact references to that repair run.

@@ -54,7 +54,6 @@ module.exports = Object.freeze([
   '/v1/runs/[runId]/screen',
   '/v1/runs/[runId]/skill-receipt',
   '/v1/runs/[runId]/tool-approval',
-  'after:agent-images.revalidate',
   'after:auth-email',
   'after:composio-triggers',
   'after:composio-webhook',

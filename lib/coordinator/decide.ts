@@ -33,10 +33,8 @@ async function reserveDecisionCredits(
   store: NonNullable<HostedModelBilling['usage']>,
   billingAdapter: HostedModelBilling | undefined,
   callId: string,
-  gate: <T>(key: string, load: () => Promise<T>) => Promise<T>,
-  forget: (key: string) => void,
 ) {
-  const [{ hostedBillingScope }, usage, { withSharedCredits }] = await Promise.all([
+  const [{ hostedBillingScope, cachedDecisionGate, forgetDecisionGate }, usage, { withSharedCredits }] = await Promise.all([
     import('@/lib/abuse/context'),
     import('@/lib/abuse/runtime'),
     import('@/lib/credit-shares'),
@@ -46,7 +44,7 @@ async function reserveDecisionCredits(
     await (billingAdapter?.admit ?? usage.canUseMikkaPaid)(payer)
     return { payer, organizationId: hostedBillingScope.getStore()?.billingOrganizationId ?? null }
   })
-  const billingPrincipal = await gate(principalKey, loadPrincipal)
+  const billingPrincipal = await cachedDecisionGate(principalKey, loadPrincipal)
   try {
     await withSharedCredits(scope.workspaceId, payer => store.reserve(payer, DECISION_MODEL, callId), billingPrincipal)
   } catch (firstFailure) {
@@ -54,8 +52,8 @@ async function reserveDecisionCredits(
     // batch; drop it once and let withSharedCredits pick a funded sharer.
     // Same principal reselected — the refusal is real, not staleness. The
     // organization is part of it: a payer under a new org still retries.
-    forget(principalKey)
-    const retryPrincipal = await gate(principalKey, loadPrincipal)
+    forgetDecisionGate(principalKey)
+    const retryPrincipal = await cachedDecisionGate(principalKey, loadPrincipal)
     if (retryPrincipal.payer === billingPrincipal.payer && retryPrincipal.organizationId === billingPrincipal.organizationId) throw firstFailure
     await withSharedCredits(scope.workspaceId, payer => store.reserve(payer, DECISION_MODEL, callId), retryPrincipal)
   }
@@ -86,14 +84,8 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
   let preparation: DecisionFailureReason = 'preparation_failed'
   try {
     if (signal?.aborted) return recordDecisionFailure(purpose, 'cancelled')
-    const { hostedBillingScope, cachedDecisionGate, forgetDecisionGate } = await import('@/lib/abuse/context')
+    const { hostedBillingScope, cachedDecisionGate } = await import('@/lib/abuse/context')
     const scope = hostedBillingScope.getStore()
-    // Tests mock the context module without the batch helper; degrade to direct
-    // loads there while production batches share the read-only gates.
-    const gate: typeof cachedDecisionGate = typeof cachedDecisionGate === 'function'
-      ? cachedDecisionGate
-      : <T,>(_key: string, load: () => Promise<T>) => load()
-    const forget = typeof forgetDecisionGate === 'function' ? forgetDecisionGate : () => {}
     if (!scope) return recordDecisionFailure(purpose, 'billing_scope_missing')
     const proxy = gatewayLiteLlm()
     const baseUrl = liteLLMBaseUrl(proxy?.url)
@@ -101,7 +93,7 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
     const endpoint = baseUrl + DECISIONS_PATH.slice('/v1'.length)
     const { assertLiteLLMModelTransport } = await import('@/lib/model-admission/runtime')
     preparation = 'admission_refused'
-    await gate(`admission:${scope.workspaceId}:${DECISION_MODEL}:${baseUrl}`,
+    await cachedDecisionGate(`admission:${scope.workspaceId}:${DECISION_MODEL}:${baseUrl}`,
       () => assertLiteLLMModelTransport(scope, DECISION_MODEL, baseUrl, signal))
     preparation = 'billing_refused'
     const usage = await import('@/lib/abuse/runtime')
@@ -109,7 +101,7 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
     const callId = randomUUID()
     // Like every hosted call (lib/abuse/model.ts): the workspace's own balance first, then shared credits.
     if (store && store.metered !== false) {
-      await reserveDecisionCredits(scope, store, billingAdapter, callId, gate, forget)
+      await reserveDecisionCredits(scope, store, billingAdapter, callId)
     }
     let requestStarted = false
     preparation = 'preparation_failed'
@@ -123,7 +115,7 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
         const imageDigests = decisionImageDigests(requestInput)
         const executionId = randomUUID(), startedAt = new Date().toISOString()
         preparation = 'admission_refused'
-        await gate(`admission:${scope.workspaceId}:${DECISION_MODEL}:${baseUrl}`,
+        await cachedDecisionGate(`admission:${scope.workspaceId}:${DECISION_MODEL}:${baseUrl}`,
           () => assertLiteLLMModelTransport(scope, DECISION_MODEL, baseUrl, signal))
         preparation = 'preparation_failed'
         if (signal?.aborted) throw new DOMException('Model request cancelled', 'AbortError')
@@ -148,17 +140,20 @@ export async function invokeDecision(purpose: string, input: DecisionInput, ques
         const cost = receipt.cost
         const tokens = decisionTokenUsage((payload as {usage?:unknown} | null)?.usage)
         report({ usage: tokens, totalCostUsd: cost === null ? null : cost / 1_000_000 })
-        // The receipt already carries the real counts; settle them instead of the
-        // zeros this used to record, which made every routing decision look free.
-        if (store) await store.settle(callId, cost, decisionTokenCount(tokens.inputTokens), decisionTokenCount(tokens.outputTokens),
-          receipt.generation,
-          { read: decisionTokenCountOrNull(tokens.inputTokenDetails.cacheReadTokens), write: decisionTokenCountOrNull(tokens.inputTokenDetails.cacheWriteTokens) })
+        const inputCount = decisionTokenCountOrNull(tokens.inputTokens)
+        const outputCount = decisionTokenCountOrNull(tokens.outputTokens)
+        const state = await store?.settle(callId, cost, inputCount ?? 0, outputCount ?? 0, receipt.generation,
+          inputCount === null || outputCount === null ? null : {
+            read: decisionTokenCountOrNull(tokens.inputTokenDetails.cacheReadTokens),
+            write: decisionTokenCountOrNull(tokens.inputTokenDetails.cacheWriteTokens),
+          })
         if (store && isCloudEdition()) await (await import('@/lib/abuse/alerts')).checkAbuseAlerts()
         const answers = validatedAnswers(payload, requestedQuestions)
         report({ metadata: decisionJudgmentMetadata(answers), invalid: !answers })
         // These fields come from the response envelope, not an answer or input.
         const generation = receipt.generation
-        if (signal?.aborted || !receipt.modelPresent || !generation || !/^[a-zA-Z0-9_-]{1,200}$/.test(generation) || receipt.cost === null) {
+        if (signal?.aborted || !receipt.modelPresent || !generation || !/^[a-zA-Z0-9_-]{1,200}$/.test(generation) ||
+            state === 'unknown' || (cost === null && state !== 'queued')) {
           report({ invalid: true })
           observeDecisionFailure(purpose, signal?.aborted ? 'cancelled' : 'invalid_response')
           return null
@@ -217,15 +212,6 @@ function decisionTokenUsage(value: unknown) {
     outputTokens: usage.outputTokens ?? usage.output_tokens ?? usage.completion_tokens,
     inputTokenDetails: { cacheReadTokens: details.cached_tokens, cacheWriteTokens: details.cache_write_tokens ?? usage.cache_creation_input_tokens },
   }
-}
-
-/**
- * A ledger token total, or 0 when the envelope carried no usable number. These
- * columns have always meant "this call ran", so an absent total stays 0 here.
- */
-function decisionTokenCount(value: unknown): number {
-  const count = decisionTokenCountOrNull(value)
-  return count ?? 0
 }
 
 /**
