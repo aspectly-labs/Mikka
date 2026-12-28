@@ -37,17 +37,7 @@ import { nativePendingForChat } from '../eve/pending'
 import { chatReader, eventsOf, INBOX_BATCH, messagesOf, sessionOf } from './triage-store'
 import { chatPrefix, chatVersion } from './chat-version-store'
 
-export {
-  claimTriageAttempt,
-  completeTriageAttempt,
-  editMemory,
-  pendingEveDeliveryEvents,
-  recordTriageFailure,
-  sendRetryOf,
-  setEventTier,
-  untriagedEvents,
-  wakingChats,
-} from './triage-store'
+export { editMemory, sendRetryOf } from './triage-store'
 export { chatVersion, chatVersionState } from './chat-version-store'
 
 // Product history projection, triage, personal memory and retry bookkeeping.

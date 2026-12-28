@@ -12,7 +12,7 @@ test('Bot Goals bind native deliveries, independent Bots, and exact operation re
   const { admitEveGoalTurn, pauseUnclaimedEveGoal, readEveBotGoal, readEveGoalRetryControl, recordEveGoalControl, recordEveGoalResult,
     settleEveGoalTurn } = await import('./goal-store')
   const { registerSession } = await import('./scope')
-  const { pendingEveDeliveryEvents } = await import('../coordinator/store')
+  const { pendingEveDeliveryEvents } = await import('../coordinator/triage-store')
   const { acceptEveMessage, commitEveIngress, deliverEveEvent, markEventAccepted } = await import('./submission')
   const ownerId = 'eve-goal-' + randomUUID()
   const workspaceId = randomUUID()

@@ -602,7 +602,8 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const folded = JSON.parse(promptMessages(session.summary, [], { key: SECRET, scope: JSON.stringify([p.id, coordinator.botId]) })[0].content as string)
     assert.equal(folded.untrustedData.summary, 'The person is planning a launch', 'the summary is signed again for the bot row, so the next turn keeps it')
     assert.deepEqual((await pool.query('SELECT "botId" FROM coordinator_events WHERE id=$1', [event])).rows, [{ botId: coordinator.botId }])
-    assert.deepEqual(await store.wakingChats(p.id), [coordinator.botId])
+    const { wakingChats } = await import('../lib/coordinator/triage-store')
+    assert.deepEqual(await wakingChats(p.id), [coordinator.botId])
     const runs = (await pool.query<{ id: string; botId: string | null }>('SELECT id,"botId" FROM agent_runs WHERE "userId"=$1 ORDER BY id', [p.id])).rows
     assert.deepEqual(Object.fromEntries(runs.map(row => [row.id, row.botId])), { [dispatched]: coordinator.botId, [mcp]: coordinator.botId }, 'every bot-less run of the person\'s (an MCP client\'s too) is the bot row\'s')
     assert.deepEqual((await pool.query('SELECT "botKey","bindingId" FROM bot_model_choices WHERE "ownerId"=$1', [p.id])).rows, [{ botKey: coordinator.botId, bindingId: null }])
