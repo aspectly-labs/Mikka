@@ -68,11 +68,27 @@ test('host settlement receipts preserve product publication across native RPC re
       const { createApiHandler } = await import('../../apps/api/src/application')
       const { beginRequestTrace } = await import('../../apps/api/runtime/request-trace')
       const { internalEveAuthorization } = await import('./auth')
-      const sessionId = await nativeSession(), eventId = randomUUID(), turnId = 'receipt_failure'
+      const { userMessageEvent } = await import('../coordinator-events')
+      const { db } = await import('../db')
+      const { coordinatorEvents, telegramLinks, telegramConversations } = await import('../db/schema')
+      const { seedCoordinator } = await import('../../tests/support/coordinator-bot')
+      const sessionId = 'wrun_' + randomUUID(), eventId = randomUUID(), turnId = 'receipt_failure'
       const canary = 'private_receipt_' + randomUUID().replaceAll('-', '')
       const constraint = 'private_constraint_' + randomUUID().replaceAll('-', '')
-      await pool.query(`INSERT INTO coordinator_events(id,"userId","botId",kind,"dedupeKey",payload)
-        VALUES($1,$2,$3,'user_message',($1::uuid)::text,$4)`, [eventId,ownerId,botId,{source:'person',text:canary}])
+      // Only a linked owner in a personal workspace gets a Telegram receipt.
+      const telegramUserId = 'tg-' + randomUUID(), threadId = 'telegram:' + telegramUserId
+      const personal = { ...scope, ...await seedCoordinator(ownerId) }
+      t.after(async () => {
+        await pool.query('DELETE FROM telegram_conversations WHERE "threadId"=$1', [threadId])
+        await pool.query('DELETE FROM telegram_links WHERE "userId"=$1', [ownerId])
+        await pool.query('DELETE FROM bots WHERE id=$1', [personal.botId])
+        await pool.query('DELETE FROM mikka_workspaces WHERE id=$1', [personal.workspaceId])
+      })
+      await registerSession(personal, sessionId)
+      await db.insert(telegramLinks).values({ userId: ownerId, telegramUserId })
+      await db.insert(telegramConversations).values({ userId: ownerId, threadId })
+      const event = userMessageEvent(ownerId, canary, { botId: personal.botId, telegram: { threadId, telegramUserId, messageId: 1 } })
+      await db.insert(coordinatorEvents).values({ id: eventId, ...event })
       await pool.query('INSERT INTO eve_turn_sources(session_id,turn_id,source_event_id)VALUES($1,$2,$3)', [sessionId,turnId,eventId])
       // A genuine PostgreSQL CHECK rejection, confined to this fixture's session.
       // Its arbitrary constraint identifier must not become exported metadata.
@@ -109,7 +125,7 @@ test('host settlement receipts preserve product publication across native RPC re
           disposed = Promise.withResolvers<void>()
           memory.reset();logMemory.reset()
           const response:Response = await fetch(`http://127.0.0.1:${address.port}/mikka/api/internal/eve/tools`, {
-            method:'POST',headers:{authorization:internalEveAuthorization(scope)},
+            method:'POST',headers:{authorization:internalEveAuthorization(personal)},
             body:JSON.stringify({operation:'finish',sessionId,turnId,outcome:'completed',messages:[{role:'assistant',content:canary,mikkaStreamId:`eve:${sessionId}:${turnId}`}]}),
           })
           assert.equal(response.status,503)
@@ -134,7 +150,7 @@ test('host settlement receipts preserve product publication across native RPC re
           assert.equal(record.attributes['mikka.error.code'],sqlstate)
           assert.equal(record.attributes['mikka.eve.receipt_phase'],'claim')
           const exported = JSON.stringify({span:{attributes:span.attributes,events:span.events,status:span.status},log:{body:record.body,attributes:record.attributes}})
-          for (const privateValue of [canary,constraint,sessionId,ownerId,botId,workspaceId]) assert.ok(!exported.includes(privateValue))
+          for (const privateValue of [canary,constraint,sessionId,ownerId,personal.botId,personal.workspaceId,telegramUserId,threadId]) assert.ok(!exported.includes(privateValue))
         }
       } finally {
         queries.mock.restore()

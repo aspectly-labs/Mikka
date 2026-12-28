@@ -222,7 +222,7 @@ test('the Settings choice is remembered, and turning it off sends nothing more',
   await settle()
   await restarted.flush()
   assert.equal(sent.length, 0)
-  await assert.rejects(restarted.setEnabled('yes' as never))
+  await assert.rejects(restarted.setEnabled('yes'))
 })
 
 test('a build without a PostHog key, or an account on a self-hosted server, sends nothing', async t => {

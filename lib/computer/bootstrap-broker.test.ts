@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { CommandInputHandle } from 'e2b'
 import { WORKER_BOOTSTRAP_BROKER_SOURCE } from '@mikka/protocol/node-cloud-bootstrap-broker'
 import { openWorkerBootstrapBroker, WORKER_BROKER_SHA256, workerBrokerCommand, type WorkerBrokerConfig } from './bootstrap-broker'
-import { REGISTRATION_COMPLETE, quoteShell } from './registration-command'
+import { REGISTRATION_COMPLETE, quoteShell, registrationCommand, threadWorkerPublication } from './registration-command'
 
 const hash = (data: string) => createHash('sha256').update(data).digest('hex')
 const runId = '11111111-1111-4111-8111-111111111111', leaseId = '22222222-2222-4222-8222-222222222222'
@@ -195,20 +195,10 @@ test('parked lifetime is bounded and command never contains the credential bytes
 test('actual E2B 2.61 wire retains three requests and reduces total same-task bytes', async () => {
   const { createServer } = await import('node:http')
   const { Sandbox } = await import('e2b')
-  const { registrationCommand } = await import('./registration-command')
-  const { CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT, CLOUD_WORKER_COMMAND } = await import('./worker-command')
-  const { workerCommand } = await import('../cloud-computer/thread-worker-logs')
   const f = fixture()
-  const directory = '/home/user/.mikka/worker', handoff = '/run/mikka-viewer/thread-' + leaseId + '.json'
-  // Take the exact existing publication expression from the real orchestration
-  // source, so bytes cover all four unchanged sidecars and the actual fallback.
-  const source = readFileSync(new URL('../cloud-computer/thread-machines.ts', import.meta.url), 'utf8')
-  const expression = source.split('\n').find(line => line.startsWith('    const publish = '))!.split(' = ').slice(1).join(' = ')
-  const publish = new Function('handoff', 'return ' + expression)(handoff) as string
-  const config: WorkerBrokerConfig = { runId, leaseId, workerSha: 'a'.repeat(40), handoff, directory,
-    prepare: 'install -d -o user -g user -m 700 /home/user/.mikka ' + directory,
-    publish, wake: 'runuser -u user -- sh -c ' + quoteShell(CLOUD_PRELOADER_WAKE_COMMAND),
-    wakeReceipt: CLOUD_PRELOADER_WAKE_RECEIPT, start: 'runuser -u user -- sh -c ' + quoteShell(workerCommand(CLOUD_WORKER_COMMAND)),
+  const publication = threadWorkerPublication(leaseId)
+  const { handoff, directory, publish } = publication
+  const config: WorkerBrokerConfig = { runId, leaseId, workerSha: 'a'.repeat(40), ...publication,
     timeoutMs: 40_000, registrationTimeoutMs: 30_000 }
   const oldCommand = config.prepare + ' && ' + registrationCommand({
     directory, deviceId, workspaceId, workerSha: config.workerSha, tokenSha256,

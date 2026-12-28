@@ -113,7 +113,7 @@ async function handleGET(request: RouteRequest) {
     }
     // Subscribe the new account's triggers and write the first briefing from what is there now.
     const timeZone = request.headers.get('x-vercel-ip-timezone')
-    afterJob('after:suggestions-bootstrap', () => bootstrapSuggestions(userId, 'composio', timeZone))
+    afterJob('after:suggestions-bootstrap', () => bootstrapSuggestions(userId, timeZone))
     const response = back(reconnectComplete ? 'connected' : 'callback-failed', attempt)
     clearSessionCookie(request, response)
     response.headers.set('Cache-Control', noStore['Cache-Control'])

@@ -1,6 +1,6 @@
 # 首次引导（Onboarding）
 
-- **Status:** 当前实现，内容与交互对齐 Capy 桌面端居中单栏分步引导（决定 [2026-11-15-1900](decisions/2026-11-15-1900-models-on-gateway-like-capy.md) 第 8 条；调研 [2026-11-15-capy-onboarding](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/research/2026-11-15-capy-onboarding.md)）。官方构建使用独立居中单栏引导壳（`mikka-hosted-ui/features/onboarding/onboarding.tsx` 与 `inline-api-key-dialog.tsx`；决定 [2026-11-27-1409](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-27-1409-top-products-over-paid-blocks.md)）。
+- **状态**　以下记录旧版分步引导和设置清单的设计。当前客户端已停用这两部分。桌面启动仍读取个人完成标记，登录用户可通过 `onboarding.completeOnboarding` 和 `onboarding.resetOnboarding` 设置或重置自己的标记。
 - **历史：** 2026-10-30 的对话式引导（Bot 一句句说、背景光、建第一个 Bot）见本文件在 `caa5145c` 及以前的版本；公开构建只保留无头入口。
 
 ## 1. 什么时候出现
@@ -29,7 +29,7 @@
 
 ## 4. 没做的
 
-- 桌面端探测本机已登录的 Claude Code / Codex（同 Capy：`claude auth status --json`、`codex login status`，桌面桥 `device.agentLogins`），订阅行写「已检测到：这台电脑的 Claude Code 已登录 Max」。只读登录方式和套餐名，不读凭据。
+- 探测这台电脑上 Claude Code 或 Codex 的登录状态，并在订阅行显示套餐名。
 - 「只有我 / 我的团队」：没有改工作区类型的写入，第 1 步不问。
 - 导入 Claude Code / Codex 历史：Mikka 还没有这个功能，推荐里不列。
 - 新建任务里的「新建 Bot」入口：清单里不放，侧栏照旧可以新建。

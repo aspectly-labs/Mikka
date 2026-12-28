@@ -174,6 +174,20 @@ Use a client with server selection. Enter the address shown on the server status
 
 The [native iOS client](design/mobile.md) is archived. The server no longer sends phone notifications. Existing clients still receive `clients.ios.url` set to `null` from `/mikka/api/server`.
 
+When upgrading an installation that sent iOS notifications, stop the old app
+and workers before cutover. The new release no longer expires receipts or
+revokes registrations. After the backup, have the database owner run this
+once on the application database to remove all stored phone delivery tokens
+and encrypted receipts. It leaves sign-in sessions and notification preferences
+intact.
+
+```sql
+BEGIN;
+DELETE FROM mobile_push_receipts;
+DELETE FROM mobile_push_tokens;
+COMMIT;
+```
+
 ### Official web transport
 
 The official browser discovers the exact server, then uses its own one-time PKCE handoff and bearer session. Server credentials stay in that browser; the official backend does not relay requests or store the self-hosted session. Discovery exposes `web.enabled` and protocol range 1. Set `MIKKA_OFFICIAL_WEB_ENABLED=0` to disable official-browser handoffs and existing cross-origin bearer access. The default exact allowed app URL is `https://app.aspectlylabs.com/mikka`; `MIKKA_OFFICIAL_WEB_URL` can select an explicit HTTPS deployment URL without wildcards. This does not widen cookie trusted origins.

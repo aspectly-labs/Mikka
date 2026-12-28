@@ -2,11 +2,11 @@ import { test as apiTest } from '@playwright/test'
 import { test, expect, register, app, openSearch } from './fixtures'
 import { seedLegacyHistory } from './legacy-chat-fixture'
 
-apiTest('旧生成 POST 已退役，共享配图 GET 仍执行认证', async ({ request }) => {
+apiTest('旧生成 POST 与配图 GET 均已退役', async ({ request }) => {
   const generated = await request.post(app('/api/agent'), { data: { prompt: 'must never reach a model' } })
-  expect(generated.status()).toBe(405)
+  expect(generated.status()).toBe(404)
   const image = await request.get(app('/api/agent?q=public-documentation'))
-  expect(image.status()).toBe(401)
+  expect(image.status()).toBe(404)
 })
 
 test('历史仅可读取，原始数据保留，新对话动作进入当前 Bot', async ({ page }, info) => {
@@ -64,7 +64,7 @@ test('历史仅可读取，原始数据保留，新对话动作进入当前 Bot'
   // The Coordinator's chat is the bare address (R-82).
   await expect(page).not.toHaveURL(/[?&](section|bot)=/)
   expect(generationRequests).toEqual([])
-  await info.attach('retirement-http-evidence', { body: JSON.stringify({ retiredPost: 405, ownerHistory: stored.status(), noGenerationRequests: generationRequests.length, computerRequests: computerRequests.length, archivedTextSelectable: true, allPanelsReadable: true, botInputVisible: true }), contentType: 'application/json' })
+  await info.attach('retirement-http-evidence', { body: JSON.stringify({ retiredPost: 404, ownerHistory: stored.status(), noGenerationRequests: generationRequests.length, computerRequests: computerRequests.length, archivedTextSelectable: true, allPanelsReadable: true, botInputVisible: true }), contentType: 'application/json' })
 })
 
 test('归档历史仍拒绝另一个账号读取', async ({ page, browser, baseURL }) => {

@@ -120,60 +120,6 @@ export const pickRepoResult = z.discriminatedUnion("status", [
 ])
 export type PickRepoResult = z.infer<typeof pickRepoResult>
 
-/**
- * What this computer's official CLIs are signed in with (as other desktop
- * agent apps read it): `claude auth status --json`, `codex login status`, and
- * read-only `--version` presence checks for other official local CLIs. Only
- * status, transport kind, short binary name, and optional plan label leave
- * main — never a credential, token, file path, or account id.
- */
-export const agentLoginKind = z.enum(["missing", "signed-out", "api-key", "subscription", "unknown"])
-export const agentLogin = z.object({ login: agentLoginKind, plan: z.string().max(60).nullable() })
-export const LOCAL_AGENT_IDS = [
-  "claude_code",
-  "codex",
-  "antigravity",
-  "grok",
-  "grok_build",
-  "opencode",
-  "github_copilot",
-  "qwen_code",
-  "devin",
-  "cline",
-  "kiro_cli",
-  "auggie",
-  "hermes",
-  "openclaw",
-  "fx",
-  "dsh",
-  "amp",
-  "qoder_cli",
-  "zcode",
-  "droid",
-  "omp",
-  "muse_code",
-] as const
-export type LocalAgentId = (typeof LOCAL_AGENT_IDS)[number]
-export const localAgentTransport = z.enum(["sdk", "rpc", "acp", "stream-json"])
-export type LocalAgentTransport = z.infer<typeof localAgentTransport>
-export const localAgentStatusKind = z.enum(["ready", "installed", "signed-out", "missing", "unknown"])
-export type LocalAgentStatusKind = z.infer<typeof localAgentStatusKind>
-export const localAgentProbe = z.object({
-  id: z.enum(LOCAL_AGENT_IDS),
-  status: localAgentStatusKind,
-  transport: localAgentTransport,
-  command: z.string().max(64).nullable(),
-  plan: z.string().max(60).nullable(),
-})
-export type LocalAgentProbe = z.infer<typeof localAgentProbe>
-export const agentLogins = z.object({
-  claudeCode: agentLogin,
-  codex: agentLogin,
-  localAgents: z.array(localAgentProbe).optional(),
-})
-export type AgentLogin = z.infer<typeof agentLogin>
-export type AgentLogins = z.infer<typeof agentLogins>
-
 /** The `target` of an install on this computer (添加这台电脑) rather than over SSH. */
 export const LOCAL_TARGET = "this-computer"
 /** The `target` while 重新连接 restarts this computer's daemon. */
@@ -304,8 +250,6 @@ export interface MikkaBridge {
     status(): Promise<LocalDevice>
     /** Native folder picker; main checks the folder is in a git repo. */
     pickRepo(): Promise<PickRepoResult>
-    /** Claude Code / Codex sign-in on this computer and the plan, for 已检测到. Optional on older shells. */
-    agentLogins?(): Promise<AgentLogins>
   }
   /** Subscription numbers from the local daemon. Never a vendor credential. */
   quota: {
@@ -317,4 +261,4 @@ export interface MikkaBridge {
     html(html: string): Promise<string>
   }
 }
-export type { BundledBridge, BundledSession, BundledSignIn, BundledLiveEvent, LivePrepareResult, BundledViewerInput, BundledViewerEvent, BundledViewerResult, BundledServer, BundledServerState, BundledServerProbe, BundledTelemetryState } from './bundled'
+export type { BundledBridge, BundledSession, BundledSignIn, BundledLiveEvent, LivePrepareResult, BundledServer, BundledServerState, BundledServerProbe, BundledTelemetryState } from './bundled'
