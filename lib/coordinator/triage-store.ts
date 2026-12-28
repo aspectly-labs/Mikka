@@ -1,5 +1,5 @@
 import 'server-only'
-import { and, asc, desc, eq, inArray, isNull, lt, lte, ne, or, sql } from 'drizzle-orm'
+import { and, asc, desc, eq, isNull, lt, lte, ne, or, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { bots, coordinatorEvents, coordinatorMessages, coordinatorSessions, type CoordinatorEventTier } from '@/lib/db/schema'
 import { visibleRuns } from '@/lib/agent-runs'
@@ -141,15 +141,4 @@ export async function editMemory<T>(userId: string, edit: (memory: string) => { 
     await tx.update(coordinatorSessions).set({ memory: maskCredentials(outcome.memory), updatedAt: new Date() }).where(sessionOf(userId, botId))
     return outcome.result
   })
-}
-
-/** The reasoning text of this person's stored messages at `positions` in one chat, in order; stored messages are already masked (appendMessages). */
-export async function storedReasoning(userId: string, botId: string, positions: readonly number[]): Promise<string[]> {
-  await chatReader(userId, botId)
-  if (!positions.length) return []
-  const rows = await db.select({ message: coordinatorMessages.message }).from(coordinatorMessages)
-    .where(and(messagesOf(userId, botId), inArray(coordinatorMessages.position, [...positions]))).orderBy(asc(coordinatorMessages.position))
-  return rows.flatMap(({ message }) => message.role === 'assistant' && Array.isArray(message.content)
-    ? (message.content as { type?: unknown; text?: unknown }[]).flatMap(part => part.type === 'reasoning' && typeof part.text === 'string' && part.text.trim() ? [part.text] : [])
-    : [])
 }

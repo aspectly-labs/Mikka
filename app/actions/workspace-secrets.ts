@@ -25,27 +25,27 @@ export async function listSecrets(workspaceId?: string): Promise<SettingsActionR
   return withActor(async (u, w) => { const [secrets, role] = await Promise.all([listWorkspaceSecrets(u, w), workspaceRole(u, w)]); return { secrets, role } }, workspaceId)
 }
 type ScopeInput = { type: 'workspace' } | { type: 'repository'; repository: string }
-async function createSecretBody(input: { name: string; kind: 'secret' | 'env'; value: string; note?: string; scope?: ScopeInput; delivery?: SecretDeliveryInput }, workspaceId?: string): Promise<SettingsActionResult<SavedSecretView>> {
-  return withActor((u, w, audit) => createWorkspaceSecret(u, w, input, audit), workspaceId)
+export async function createSecret(input: { name: string; kind: 'secret' | 'env'; value: string; note?: string; scope?: ScopeInput; delivery?: SecretDeliveryInput }, workspaceId?: string): Promise<SettingsActionResult<SavedSecretView>> {
+  return withFreshSession(() => withActor((u, w, audit) => createWorkspaceSecret(u, w, input, audit), workspaceId))
 }
-async function replaceSecretBody(input: { id: string; value?: string; note?: string; scope?: ScopeInput; delivery?: SecretDeliveryInput }, workspaceId?: string): Promise<SettingsActionResult<SavedSecretView>> {
-  return withActor((u, w, audit) => replaceWorkspaceSecret(u, w, input, audit), workspaceId)
+export async function replaceSecret(input: { id: string; value?: string; note?: string; scope?: ScopeInput; delivery?: SecretDeliveryInput }, workspaceId?: string): Promise<SettingsActionResult<SavedSecretView>> {
+  return withFreshSession(() => withActor((u, w, audit) => replaceWorkspaceSecret(u, w, input, audit), workspaceId))
 }
 /** Bulk add from a .env text (≤ 2 MB), one kind and scope for all of it. Returns names and line errors, never values. */
-async function importSecretsBody(input: { text: string; masked: boolean; scope: ScopeInput; onConflict: 'replace' | 'skip' }, workspaceId?: string): Promise<SettingsActionResult<ImportResult>> {
-  return withActor((u, w, audit) => importWorkspaceSecrets(u, w, input, audit), workspaceId)
+export async function importSecrets(input: { text: string; masked: boolean; scope: ScopeInput; onConflict: 'replace' | 'skip' }, workspaceId?: string): Promise<SettingsActionResult<ImportResult>> {
+  return withFreshSession(() => withActor((u, w, audit) => importWorkspaceSecrets(u, w, input, audit), workspaceId))
 }
-async function deleteSecretBody(input: { id: string }, workspaceId?: string): Promise<SettingsActionResult<{ id: string }>> {
-  return withActor((u, w, audit) => deleteWorkspaceSecret(u, w, input, audit), workspaceId)
+export async function deleteSecret(input: { id: string }, workspaceId?: string): Promise<SettingsActionResult<{ id: string }>> {
+  return withFreshSession(() => withActor((u, w, audit) => deleteWorkspaceSecret(u, w, input, audit), workspaceId))
 }
 export async function getE2BKey(workspaceId?: string): Promise<SettingsActionResult<E2BKeyStatus>> {
   return withActor((u, w) => getE2BKeyStatus(u, w), workspaceId)
 }
-async function saveE2BKeyBody(input: { apiKey: string }, workspaceId?: string): Promise<SettingsActionResult<E2BKeyStatus>> {
-  return withActor((u, w, audit) => setE2BKey(u, w, input, { audit }), workspaceId)
+export async function saveE2BKey(input: { apiKey: string }, workspaceId?: string): Promise<SettingsActionResult<E2BKeyStatus>> {
+  return withFreshSession(() => withActor((u, w, audit) => setE2BKey(u, w, input, { audit }), workspaceId))
 }
-async function deleteE2BKeyBody(workspaceId?: string): Promise<SettingsActionResult<{ removed: boolean }>> {
-  return withActor((u, w, audit) => removeE2BKey(u, w, audit), workspaceId)
+export async function deleteE2BKey(workspaceId?: string): Promise<SettingsActionResult<{ removed: boolean }>> {
+  return withFreshSession(() => withActor((u, w, audit) => removeE2BKey(u, w, audit), workspaceId))
 }
 
 /** Shared by settings and the first-run guide. */
@@ -55,11 +55,3 @@ export async function getE2BKeyCapability(workspaceId?: string) {
     return getE2BKeyCapabilityForUser(actor.userId, actor.workspaceId)
   })
 }
-
-// Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
-export async function createSecret(...args: Parameters<typeof createSecretBody>) { return withFreshSession(() => createSecretBody(...args)) }
-export async function replaceSecret(...args: Parameters<typeof replaceSecretBody>) { return withFreshSession(() => replaceSecretBody(...args)) }
-export async function importSecrets(...args: Parameters<typeof importSecretsBody>) { return withFreshSession(() => importSecretsBody(...args)) }
-export async function deleteSecret(...args: Parameters<typeof deleteSecretBody>) { return withFreshSession(() => deleteSecretBody(...args)) }
-export async function saveE2BKey(...args: Parameters<typeof saveE2BKeyBody>) { return withFreshSession(() => saveE2BKeyBody(...args)) }
-export async function deleteE2BKey(...args: Parameters<typeof deleteE2BKeyBody>) { return withFreshSession(() => deleteE2BKeyBody(...args)) }
