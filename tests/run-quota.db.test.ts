@@ -872,7 +872,9 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     }
   })
 
+  appPool.options.max = 3
   await t.test('the cloud quota lock checks current eligibility, pins credits over a duplicate key and replays the same child', async t => {
+    const singleSlot = t.mock.property(appPool.options, 'max', 1)
     const p = await person('quota-cloud-credits')
     const original = await pausedCloud(p), reader = await readerFor(p)
     await addKey(p.id, 'anthropic', [credits])
@@ -884,7 +886,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     }), 'executionModelUnknown')
     assert.deepEqual(await quotaState(p.id), before)
     await pool.query('UPDATE "user" SET "hostedModelEnabled"=true WHERE id=$1', [p.id])
-    appPool.options.max = 3
+    singleSlot.mock.restore()
     const child = await row((await queue()).runId), frozen = child.agentDefinition
     assert.deepEqual([frozen.modelSource, frozen.credits, frozen.modelDispatch.entry.source, frozen.apiKey, frozen.subscription],
       ['credits', { model: credits }, { kind: 'credits' }, undefined, undefined])
