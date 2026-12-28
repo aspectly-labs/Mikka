@@ -14,7 +14,7 @@ function source(payload?: Record<string, unknown>, onRead?: () => void) {
     }
     onRead?.()
     assert.match(sql, /kind='user_message'/)
-    assert.deepEqual(params, [id(4), scope.ownerId, scope.botId, scope.workspaceId])
+    assert.deepEqual(params, [scope.workspaceId, id(4), scope.ownerId, scope.botId])
     return { rows: payload ? [{ payload, issueId: scope.issueId, commandIssueId: payload.taskCommand && scope.issueId }] : [], rowCount: payload ? 1 : 0 }
   } } as unknown as Pick<Pool, 'query'>
 }

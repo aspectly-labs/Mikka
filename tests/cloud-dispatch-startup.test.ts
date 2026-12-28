@@ -63,8 +63,8 @@ async function query(sql: string, values: unknown[] = []) {
     // Its qualified payload projection is separate from destination admission.
     if (sql.startsWith('SELECT payload') || sql.startsWith('SELECT e.payload,e."issueId",c."taskId" AS "commandIssueId",b."defaultAgent" FROM coordinator_events e')) {
       profileSourceQueries.push(sql)
-      assert.deepEqual(values, [sourceEventId, owner, botId, workspaceId])
-      const ownSource = requestSource?.userId === values[1] && requestSource?.botId === values[2] && requestSource?.kind === 'user_message'
+      assert.deepEqual(values, [workspaceId, sourceEventId, owner, botId])
+      const ownSource = requestSource?.userId === values[2] && requestSource?.botId === values[3] && requestSource?.kind === 'user_message'
       return { rows: ownSource ? [{ payload: requestSource!.payload, issueId: requestSource!.issueId, commandIssueId: requestSource!.commandIssueId ?? null }] : [], rowCount: Number(ownSource) }
     }
     hostSourceQueries.push(sql)

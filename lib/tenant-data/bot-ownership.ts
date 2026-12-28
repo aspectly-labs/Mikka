@@ -4,6 +4,7 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient, QueryResultRow } from 'pg'
 import type { WorkVisibility } from '@mikka/protocol/work-visibility'
 import { agentRuns, bots, issues, coordinatorMessages, threads } from '../db/schema'
+import type { DispatchTaskIntent } from '../task-create-command'
 
 type Query = Pick<PoolClient, 'query'>
 type Actor = {userId: string; workspaceId: string}
@@ -31,6 +32,18 @@ export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: str
   const { rows: [bot] } = await rows<{environmentId: string | null}>(q, sql`SELECT "environmentId" FROM ${bots}
     WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid AND "archivedAt" IS NULL`)
   return bot
+}
+
+export async function readBotTaskRequest(q: Query, scope: Owner & {botId: string}, eventId: string) {
+  const { rows: [event] } = await rows<{
+    payload: Record<string, unknown> & {taskCommand?: DispatchTaskIntent}
+    issueId: string | null; commandIssueId: string | null; defaultAgent: typeof bots.$inferSelect.defaultAgent
+  }>(q, sql`SELECT e.payload,e."issueId",c."taskId" AS "commandIssueId",b."defaultAgent" FROM coordinator_events e
+    LEFT JOIN task_creation_receipts c ON c."taskId"=e."issueId" AND c."userId"=e."userId"
+      AND c."workspaceId"=${scope.workspaceId} AND c."requestId"::text=e.payload->>'taskCreationRequestId' AND e."deliveredAt" IS NOT NULL
+    LEFT JOIN ${bots} b ON b.id=e."botId" AND b."ownerId"=c."userId" AND b."workspaceId"=c."workspaceId" AND b."archivedAt" IS NULL
+    WHERE e.id=${eventId} AND e."userId"=${scope.ownerId} AND e."botId"=${scope.botId} AND e.kind='user_message'`)
+  return event
 }
 
 export function readDefaultBot(q: Query, actor: Actor) {
