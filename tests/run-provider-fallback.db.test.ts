@@ -48,6 +48,8 @@ test('provider failure continues the same task through its own Agent\'s authoriz
   const { resolveModelDispatch } = await import('../lib/model-dispatch')
   const { chooseLocalRunModel } = await import('../lib/computer/run-model')
   const { queueRun } = await import('../lib/agent-runs')
+  const { factoryRunModel } = await import('../lib/agent-runs-dispatch')
+  const { AgentProfileStore, assertProfileSelection, parseAgentProfile, agentProfileDigest } = await import('../lib/factory/agent-profile')
   const { persistRunCompletion } = await import('../lib/run-publications')
   const { recoverProviderFailure, providerContinuationMatches } = await import('../lib/run-provider-fallback')
   const { providerContinuationNote } = await import('../lib/run-retry')
@@ -104,33 +106,35 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     const stored = (await order.readOrder(pool, scope(p))).entries
     await order.changeOrder(pool, scope(p), { kind: 'reorder', ids: entries.map(item => stored.find(candidate => entryKey(candidate) === entryKey(item))!.id) })
   }
-  const running = async (p: Person, harness: Harness = 'claude_code', options: { asked?: string; pinned?: boolean } = {}) => {
+  const savedRole = async (p: Person, harness: Harness, issueId: string, kind: 'frozen' | 'contentOnly') => {
+    // Current writes strip routing fields. Restore an older definition and verify its selection before admission.
+    const definition = parseAgentProfile({ name: 'Saved role', harness, effort: 'high', instructions: 'Review carefully.' })
+    const profile = await new AgentProfileStore(pool).create(scope(p), definition)
+    await pool.query('UPDATE factory_agent_profiles SET definition=$2,digest=$3 WHERE id=$1', [profile.id, definition, agentProfileDigest(definition, [])])
+    const selection = await factoryRunModel(p.id, p.botId, p.agents[harness], {}, undefined, profile.id, 'execute', issueId)
+    assert.ok(selection.agentProfile)
+    if (kind === 'frozen') {
+      delete selection.agentProfile.contentOnly
+      selection.agentProfile.effort = 'high'
+    }
+    await assertProfileSelection(pool, scope(p), selection.agentProfile)
+    return selection
+  }
+  const running = async (p: Person, harness: Harness = 'claude_code', options: { asked?: string; pinned?: boolean; profile?: 'frozen' | 'contentOnly' } = {}) => {
+    const issueId = await task(p.id, p.workspaceId)
     // Omitting `asked` is what makes a normal chooser preference-driven. The
     // required model argument to queueRun alone would mean an explicit pick.
-    const selected = await chooseLocalRunModel(pool, scope(p), { id: p.agents[harness], deviceId: p.deviceId, harness }, options.asked)
+    const selected = options.profile ? await savedRole(p, harness, issueId, options.profile)
+      : await chooseLocalRunModel(pool, scope(p), { id: p.agents[harness], deviceId: p.deviceId, harness }, options.asked)
     assert.ok(!('error' in selected), JSON.stringify(selected))
     const { runId } = await queueRun(p.id, {
-      issueId: await task(p.id, p.workspaceId), agentId: p.agents[harness], repo: p.remote, ...selected,
+      issueId, agentId: p.agents[harness], repo: p.remote, ...selected,
       ...(options.pinned ? { pinnedDeviceId: p.deviceId } : {}),
     }, p.botId)
     // Device lifecycle fields are the only run fields seeded after admission.
     await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"worktreePath"=$3,
       "startedAt"=now(),"leaseExpiresAt"=now()+interval '5 minutes' WHERE id=$1`, [runId, `session-${runId}`, `/tmp/provider-${runId}`])
     return runId
-  }
-  const routedSelection = async (p: Person, model: string, issueId: string, profileId?: string, harness: Harness = 'claude_code') => {
-    const { resolveAgentProfileDispatch } = await import('../lib/factory/agent-profile')
-    const picked = await resolveAgentProfileDispatch(pool, scope(p), { issueId, stage: 'execute', location: 'local',
-      deviceId: p.deviceId, defaultHarness: harness, ...(profileId ? { profileId } : { defaultOnly: true }) })
-    const target = picked.target
-    assert.equal(target.kind, 'device')
-    if (target.kind !== 'device') assert.fail('The fixture must select its real local executor')
-    assert.equal(target.model, model)
-    assert.equal(target.entry.source.kind, 'api_key')
-    if (target.entry.source.kind !== 'api_key') assert.fail('The fixture must select its admitted key')
-    return { model: target.model,
-      apiKeyId: target.entry.source.keyId, agentProfile: picked.agentProfile,
-      modelDispatch: { mode: 'preference' as const, location: 'local' as const, entry: target.entry } }
   }
   const row = async (runId: string) => (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [runId])).rows[0]
   const children = async (runId: string) => (await pool.query('SELECT * FROM agent_runs WHERE "retryOf"=$1', [runId])).rows
@@ -329,37 +333,27 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     }
   })
 
-  const automaticFailure = async (label: string, options: { subscription?: boolean; onlyLight?: boolean } = {}) => {
-    const [{ AgentProfileStore }, { createFactoryStore }, { createFactoryDispatch: rawDispatch, factoryBinding }, { queueFactoryRun },
+  await t.test('same-target automatic repair preserves a started native session after its Profile is archived', async () => {
+    const [{ createFactoryStore }, { createFactoryDispatch: rawDispatch, factoryBinding }, { queueFactoryRun },
       { automaticFactoryDispatch }, { createFactoryReconciler: rawReconciler }, { factoryCheckGates }, { factoryCheckIndependent },
       { ensureDeviceRepository }] = await Promise.all([
-      import('../lib/factory/agent-profile'), import('../lib/factory/store'), import('../lib/factory/dispatch'), import('../lib/agent-runs'),
+      import('../lib/factory/store'), import('../lib/factory/dispatch'), import('../lib/agent-runs'),
       import('../lib/factory/automatic-dispatch'), import('../lib/factory/reconcile'), import('../lib/factory/checks'),
       import('../lib/factory/check-independence'), import('../lib/device-repositories'),
     ])
     const createFactoryDispatch = resourceBoundDispatchConstructor(rawDispatch)
     const createFactoryReconciler = resourceBoundReconcilerConstructor(rawReconciler)
-    const p = await person(label), issueId = await task(p.id, p.workspaceId), epoch = randomUUID()
-    const harness = options.subscription ? 'codex' : 'claude_code'
-    const light = options.subscription ? 'gpt-6-luna' : 'claude-haiku-5-5'
-    const standard = options.subscription ? 'gpt-6-sol' : 'claude-sonnet-5-5'
-    const credential = await addKey(p.id, options.subscription ? 'openai' : 'anthropic',
-      options.subscription || options.onlyLight ? [light] : [standard, light])
-    if (options.subscription) {
-      const { connectionId } = await seedAllowedModel(pool, p.id, { workspaceId: p.workspaceId })
-      await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1',
-        [connectionId, JSON.stringify({ revision: '1', models: [standard] })])
-      await pool.query('UPDATE byos_bindings SET "modelId"=$2 WHERE "connectionId"=$1', [connectionId, standard])
-      await pool.query('UPDATE devices SET harnesses=$2 WHERE id=$1', [p.deviceId, JSON.stringify([
-        { harness: 'codex', installed: true, subscriptionBroker: true, toolApproval: true,
-          modelSlots: [{ slot: standard, model: standard, name: standard }] },
-      ])])
-      await preferences(p, [{ harness, model: standard, source: { kind: 'subscription', connectionId } }, entry(harness, light, credential.id)])
-    } else await preferences(p, (options.onlyLight ? [light] : [standard, light]).map(model => entry(harness, model, credential.id)))
+    const p = await person('automatic-native-frozen-role'), issueId = await task(p.id, p.workspaceId), epoch = randomUUID()
+    const harness = 'claude_code', light = 'claude-haiku-5-5'
+    const credential = await addKey(p.id, 'anthropic', [light])
+    await preferences(p, [entry(harness, light, credential.id)])
     const profiles = new AgentProfileStore(pool)
-    const profile = await profiles.create(scope(p), { name: `Frozen ${label} role`, roles: ['implementation'],
+    const profile = await profiles.create(scope(p), { name: 'Native repair role', roles: ['implementation'],
       harness, model: { mode: 'inherit' }, effort: 'low', instructions: 'Keep this frozen responsibility through the existing repair path.' })
-    const selected = await routedSelection(p, light, issueId, profile.id, harness)
+    const selected = await factoryRunModel(p.id, p.botId, p.agents[harness], {}, undefined, profile.id, 'execute', issueId)
+    assert.equal(selected.model, light)
+    assert.equal(selected.apiKeyId, credential.id)
+    assert.equal(selected.modelDispatch?.entry?.source.kind, 'api_key')
     await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
       VALUES ($1,$2,$3,$4,'user_message',$5,'{"text":"Retry the existing implementation within its original authority"}')`,
     [epoch, p.id, p.botId, issueId, `cascade:${epoch}`])
@@ -375,30 +369,19 @@ test('provider failure continues the same task through its own Agent\'s authoriz
       "finishedAt"=now(),"sessionId"=$2,report=$3 WHERE id=$1`,
     [first.runId, `automatic-source-${first.runId}`, JSON.stringify(emptyRunReport('Synthetic terminal implementation failure'))])
     const original = await row(first.runId), automatic = automaticFactoryDispatch(pool)
-    const bindings = async () => (await pool.query(`SELECT id,"consumerId","connectionId","connectionRevision","modelId","createdAt"
-      FROM byos_bindings WHERE "ownerId"=$1 ORDER BY id`, [p.id])).rows
-    const currentRun = async (query: Pick<import('pg').PoolClient, 'query'> = pool) => {
-      const { rows: [run] } = await query.query(`SELECT r.* FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
-        JOIN agent_runs r ON r.id=a."runId" WHERE t.id=$1`, [routed.task.id])
-      return run
-    }
-    return { p, profile, profiles, factory, first, original, automatic, createFactoryReconciler, bindings, currentRun, light, standard }
-  }
-
-  await t.test('same-target automatic repair preserves a started native session after its Profile is archived', async () => {
-    const setup = await automaticFailure('automatic-native-frozen-role', { onlyLight: true })
-    await setup.profiles.archive(scope(setup.p), setup.profile.id, setup.profile.version)
-    const reconciler = setup.createFactoryReconciler(pool, setup.factory, undefined, {}, setup.p.botId, setup.automatic)
-    await reconciler.run(setup.p.id, setup.first.runId)
-    const repaired = await setup.currentRun()
-    assert.notEqual(repaired.id, setup.first.runId)
-    assert.equal(repaired.agentDefinition.model, setup.light)
-    assert.deepEqual(repaired.agentDefinition.agentProfile, setup.original.agentDefinition.agentProfile)
-    assert.equal(repaired.agentDefinition.profileOriginRunId, setup.first.runId, 'only the DB-validated exact native origin exempts the old role')
-    assert.equal(repaired.continuesRunId, setup.first.runId)
+    await profiles.archive(scope(p), profile.id, profile.version)
+    const reconciler = createFactoryReconciler(pool, factory, undefined, {}, p.botId, automatic)
+    await reconciler.run(p.id, first.runId)
+    const { rows: [repaired] } = await pool.query(`SELECT r.* FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
+      JOIN agent_runs r ON r.id=a."runId" WHERE t.id=$1`, [routed.task.id])
+    assert.notEqual(repaired.id, first.runId)
+    assert.equal(repaired.agentDefinition.model, light)
+    assert.deepEqual(repaired.agentDefinition.agentProfile, original.agentDefinition.agentProfile)
+    assert.equal(repaired.agentDefinition.profileOriginRunId, first.runId, 'only the DB-validated exact native origin exempts the old role')
+    assert.equal(repaired.continuesRunId, first.runId)
     const { profileNativeSessionMatches } = await import('../lib/factory/profile-native-session')
-    assert.equal(profileNativeSessionMatches(setup.original.agentDefinition, repaired.agentDefinition), true)
-    const assignment = await claim(setup.p, repaired.id)
+    assert.equal(profileNativeSessionMatches(original.agentDefinition, repaired.agentDefinition), true)
+    const assignment = await claim(p, repaired.id)
     assert.equal(assignment.effort, undefined, 'first claim still admits the frozen native role; a content-only Profile sets no effort')
   })
 
@@ -586,6 +569,42 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.deepEqual(await children(runId), [])
   })
 
+  for (const scenario of ['key', 'content only', 'current seat', 'stale seat'] as const) await t.test(`provider switch checks the frozen effort on each exact offer (${scenario})`, async () => {
+    const p = await person(`provider-effort-${scenario}`)
+    const offer = (id: string, high: boolean) => ({ id, capabilities: { effort: { supported: true, low: { supported: true }, high: { supported: high } } } })
+    const first = await addKey(p.id, 'deepseek', [offer('fixture-first', true), offer(ALLOWED_MODEL, false)])
+    const original = entry('codex', 'fixture-first', first.id), low = entry('codex', ALLOWED_MODEL, first.id)
+    const { connectionId } = await seedAllowedModel(pool, p.id, { workspaceId: p.workspaceId, deviceIds: [p.deviceId] })
+    const seat = { harness: 'codex', model: ALLOWED_MODEL, source: { kind: 'subscription', connectionId } } as const
+    const high = await addKey(p.id, 'openai', [offer(ALLOWED_MODEL, true)])
+    const contentOnly = scenario === 'content only', stale = scenario === 'stale seat'
+    const next = stale || scenario === 'current seat' ? seat : entry('codex', ALLOWED_MODEL, high.id)
+    await preferences(p, [original, low, next])
+    const runId = await running(p, 'codex', { profile: contentOnly ? 'contentOnly' : 'frozen' })
+    await pool.query('UPDATE byos_connections SET "modelCatalog"=$2 WHERE id=$1', [connectionId,
+      { revision: stale ? '0' : '1', models: [ALLOWED_MODEL], effortSupport: { [ALLOWED_MODEL]: ['high'] } }])
+    await order.changeOrder(pool, scope(p), { kind: 'effort', effort: 'low' })
+    await end(p, runId, { kind: 'model', retryable: false, status: 404, code: 'model_not_found' })
+    const receipt = (await row(runId)).report.modelFallback
+    const retries = await children(runId)
+    assert.equal((await pool.query('SELECT 1 FROM byos_bindings WHERE "consumerId"=$1', [p.agents.codex])).rowCount, scenario === 'current seat' ? 1 : 0)
+    if (stale) {
+      assert.equal(receipt.state, 'blocked')
+      assert.deepEqual(retries, [])
+      return
+    }
+    assert.equal(retries.length, 1)
+    const [child] = retries, expected = contentOnly ? low : next
+    assert.deepEqual(child.agentDefinition.modelDispatch.entry.source, expected.source)
+    assert.equal(child.agentDefinition.modelDispatch.effort, contentOnly ? 'low' : undefined)
+    assert.equal(child.agentDefinition.agentProfile.effort, contentOnly ? undefined : 'high')
+    assert.deepEqual(receipt.attempted, [original, expected].map(item => encodeURIComponent(entryKey(item))))
+    if (scenario === 'current seat') return // A native claim needs a connected subscription worker.
+    const assignment = await claim(p, child.id)
+    assert.equal(assignment.model, ALLOWED_MODEL)
+    assert.equal(assignment.effort, contentOnly ? 'low' : 'high')
+  })
+
   await t.test('a provider switch rechecks Pro support on the selected key after a catalogue refresh', async () => {
     const { setChatModelSettings } = await import('../lib/bot-model-menu')
     const { NO_MODES } = await import('../lib/model-capabilities')
@@ -604,7 +623,8 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     await setChatModelSettings(pool, scope(p), p.botId, { modes: { ...NO_MODES, pro: true } }, await capabilities())
     const runId = await running(p, 'codex')
     const pending = await running(p, 'codex')
-    for (const id of [runId, pending]) {
+    const frozen = await running(p, 'codex', { profile: 'frozen' })
+    for (const id of [runId, pending, frozen]) {
       const before = (await row(id)).agentDefinition.modelDispatch
       assert.deepEqual(before.entry.source, { kind: 'subscription', connectionId })
       assert.equal(before.pro, undefined)
@@ -618,6 +638,11 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.equal(after.effort, undefined)
     assert.equal(after.serviceTier, undefined)
     assert.ok(providerContinuationMatches(await row(runId), continuation))
+    await end(p, frozen, balance)
+    const [child] = await children(frozen)
+    assert.equal(child.agentDefinition.agentProfile.effort, 'high')
+    assert.equal(child.agentDefinition.modelDispatch.pro, true)
+    assert.equal((await claim(p, child.id)).effort, undefined)
 
     await keys.refreshApiKeyModels(pool, p.id, key.id, {
       env: process.env, fetch: async () => Response.json({ data: [{ id: model }] }),

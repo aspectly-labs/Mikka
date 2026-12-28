@@ -6,13 +6,14 @@ import { defaultAgentCopy } from './agent-copy'
 import messages from '@/messages/zh-CN.json'
 import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
+import { botModelPreference } from './bot-model-choice'
 import { creditsModel } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
 import { isCatalogId } from './model-catalog'
 import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
 import { effectiveAgentHarness, entriesForAgent, entryKey, pickedModelEntries, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
-import { cyberAccessProgram, daybreakTierFor, parseDaybreakAccess, type CyberAccessProgram } from './model-capabilities'
+import { cyberAccessProgram, daybreakTierFor, parseDaybreakAccess, type CyberAccessProgram, type ModelCapabilities } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
 import type { ModelRoutingEffort, ModelSpeedMode } from './model-routing'
 import { creditsCapabilities, subscriptionCapabilityReader } from './model-capabilities-server'
@@ -67,6 +68,8 @@ type DispatchOptions = {
   harness?: OrderEntry['harness']
   /** Host-only continuation fence: a task never cycles through failed entries again. */
   excludeEntryKeys?: readonly string[]
+  /** Host-only continuation constraint. Claim keeps the admitted Profile effort unless the target uses Pro. */
+  frozenEffort?: ModelRoutingEffort
   /** Host-selected profile source; still verified against authorized candidates. */
   exactEntry?: OrderEntry
   /** Candidate enumeration is read-only: bind only the selected Agent. */
@@ -95,13 +98,14 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const targetHarness = effectiveAgentHarness(stored.entries, stored.preferredHarness, asked?.harness ?? dependencies.harness ?? exact?.harness)
   const preferences = entriesForAgent(stored.entries, targetHarness)
   const offered = entriesForAgent(candidates, targetHarness)
+  const byKey = new Map(offered.map(candidate => [entryKey(candidate), candidate]))
   // A harness-only request pins the first preference, even when its credential has since failed.
   const model = asked && (asked.model || preferences[0]?.model || offered[0]?.model)
   const named = asked && { agent: HARNESS_NAMES[targetHarness], model: model || '' }
   const excluded = new Set(dependencies.excludeEntryKeys)
   const available = (entry: Parameters<typeof entryKey>[0]) => !excluded.has(entryKey(entry))
   if (exact && (exact.harness !== targetHarness || (model && model !== exact.model) || !available(exact)
-    || (exact.source.kind !== 'credits' && !offered.some(candidate => entryKey(candidate) === entryKey(exact))))) {
+    || (exact.source.kind !== 'credits' && !byKey.has(entryKey(exact))))) {
     return { kind: 'none', reason: 'notOffered', card: modelUnavailableCard('notOffered', { agent: HARNESS_NAMES[exact.harness], model: exact.model }) }
   }
   if (named && (!model || (dependencies.harness && dependencies.harness !== targetHarness))) {
@@ -133,8 +137,22 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   // later source. Keep the dispatch spending fence through that pending entry.
   const pendingAt = deferStaleQuota ? entries.findIndex(entry => states.get(entry.id)?.quotaCheckPending) : -1
   const plannedEntries = pendingAt < 0 ? entries : entries.slice(0, pendingAt + 1)
+  const { frozenEffort, requestedModel: request } = dependencies
+  const seats = frozenEffort ? await subscriptionCapabilityReader(pool, plannedEntries.flatMap(entry =>
+    entry.source.kind === 'subscription' && byKey.has(entryKey(entry)) ? [entry.source.connectionId] : [])) : undefined
+  const preference = frozenEffort && targetHarness === 'codex' ? await botModelPreference(pool, scope, scope.botId) : undefined
+  const proKey = preference?.chat.modes.pro ? preference.key : undefined
+  const supports = (capabilities: ModelCapabilities | undefined, pro: boolean) =>
+    pro ? capabilities?.pro : !frozenEffort || capabilities?.efforts.includes(frozenEffort)
   const plan = planDispatch({ entries: chosen ? [] : plannedEntries, harness: targetHarness, explicit: chosen ?? null, location: places, devices, credential: entry => {
     const state = states.get(entry.id)
+    if (frozenEffort && state?.credential.usable) {
+      const candidate = byKey.get(entryKey(entry))
+      const capabilities = candidate?.source.kind === 'subscription'
+        ? seats?.(candidate.source.connectionId, candidate.provider, candidate.model) : candidate?.capabilities
+      const pro = entry.source.kind === 'api_key' && proKey?.keyId === entry.source.keyId && proKey.model === entry.model
+      if (!supports(capabilities, pro)) return { usable: false, reason: 'modelGone' }
+    }
     return deferStaleQuota && state?.quotaCheckPending ? { usable: true } : state?.credential ?? { usable: false, reason: 'missing' }
   }, cloudReady: ready, cloudModel: entry => cloudModelSupport(entry, dependencies.cloudPurpose) })
   if (plan.kind === 'none' && deviceId && devices[0] && plan.reason === 'noDevice') {
@@ -162,8 +180,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   const quotaCheckPending = deferStaleQuota && states.get(plan.entry.id)?.quotaCheckPending ? { quotaCheckPending: true as const } : {}
   // A chat preference applies only to the exact route and model a task follows. Recheck the
   // actual key provider or subscription epoch before the run gets its immutable gateway grant.
-  const key = entryKey(plan.entry)
-  const selected = candidates.find(candidate => entryKey(candidate) === key)
+  const selected = byKey.get(entryKey(plan.entry))
   let capabilities = offer ? creditsCapabilities(offer) : selected?.capabilities
   let pro = false
   let cyberProgram: CyberAccessProgram | undefined
@@ -176,7 +193,8 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
           AND (($4::uuid IS NULL AND c."creditsModel"=$5) OR (k.id=$4 AND c."apiKeyModel"=$5))`,
       [scope.ownerId, scope.workspaceId, scope.botId ?? 'coordinator', keyId, plan.model])
     pro = row?.pro === true
-    if (pro && !capabilities?.pro) return { kind: 'none', reason: 'pickedUnavailable', card: modelUnavailableCard('pickedUnavailable', { agent: HARNESS_NAMES[plan.entry.harness], model: plan.model }) }
+    // A concurrent change to the exact Pro preference must not send the Profile effort to an incompatible key.
+    if (!supports(capabilities, pro)) return { kind: 'none', reason: 'pickedUnavailable', card: modelUnavailableCard('pickedUnavailable', { agent: HARNESS_NAMES[plan.entry.harness], model: plan.model }) }
     const tier = daybreakTierFor(parseDaybreakAccess(row?.daybreak), plan.model)
     if (tier) cyberProgram = cyberAccessProgram(tier)
   } else if (plan.entry.harness === 'codex' && plan.entry.source.kind === 'subscription') {
@@ -192,18 +210,17 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
     if (tier) cyberProgram = cyberAccessProgram(tier)
   }
   const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
-  const request = dependencies.requestedModel
   const matchedCatalogId = match && match.model !== model ? model : undefined
   const effort = (request?.id === (matchedCatalogId ?? plan.model) ? request.effort : undefined)
     ?? (stored.defaultEffort !== 'medium' ? stored.defaultEffort : undefined)
   const serviceTier = stored.defaultServiceTier !== 'standard' ? stored.defaultServiceTier : undefined
   if (selected && plan.entry.source.kind === 'subscription' && (effort || serviceTier)) {
     const { connectionId } = plan.entry.source
-    const read = await subscriptionCapabilityReader(pool, [connectionId])
+    const read = seats ?? await subscriptionCapabilityReader(pool, [connectionId])
     capabilities = read(connectionId, selected.provider, plan.model)
   }
   const options = pro ? { pro: true as const } : {
-    ...(effort && capabilities?.efforts.includes(effort) ? { effort } : {}),
+    ...(!frozenEffort && effort && capabilities?.efforts.includes(effort) ? { effort } : {}),
     ...(serviceTier && capabilities?.speedModes.includes(serviceTier) ? { serviceTier } : {}),
   }
   const target = { model: plan.model, entry: plan.entry, ...(matchedCatalogId ? { matchedCatalogId } : {}), ...options, ...daybreak, ...quotaCheckPending }

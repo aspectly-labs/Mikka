@@ -167,9 +167,7 @@ async function createProviderContinuationRun(
 ) {
   const policyCeiling = await providerContinuationPolicy(client, source.userId, source.id)
   const { location, followed } = source.agentDefinition!.modelDispatch!
-  // Claim reads dispatch effort first. A new workspace default must leave a frozen Profile effort intact.
-  const route = source.agentDefinition!.agentProfile?.effort ? { ...target, effort: undefined } : target
-  const modelDispatch = workerModelDispatchFromTarget(route, { mode: 'preference', location, followed })
+  const modelDispatch = workerModelDispatchFromTarget(target, { mode: 'preference', location, followed })
   const selection = { model: target.model, modelDispatch, ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
     ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
   let runId: string
@@ -382,7 +380,8 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
   const checkpointUnavailable = source.report?.providerCheckpoint === 'unavailable'
   for (let index = 0; index <= stored.entries.length; index++) {
     const selected: ModelDispatch = await resolveModelDispatch(pool, scope, null, location, source.agentDefinition.pinnedDeviceId ?? (checkpointUnavailable && origin.kind === 'local' ? source.deviceId ?? undefined : undefined),
-      { excludeEntryKeys: [...attempted].map(key => decodeURIComponent(key)), cloudPurpose: origin.remoteUrl ? 'task' : 'desktop', harness })
+      { excludeEntryKeys: [...attempted].map(key => decodeURIComponent(key)), frozenEffort: source.agentDefinition.agentProfile?.effort,
+        cloudPurpose: origin.remoteUrl ? 'task' : 'desktop', harness })
     if (selected.kind === 'none') return blocked(selected.skipped)
     attempted.add(attemptKey(selected.entry))
     const skip = (reason: 'missing' | 'noDevice' = 'noDevice') => { skipped.push({ entry: selected.entry, block: { usable: false, reason } }) }
