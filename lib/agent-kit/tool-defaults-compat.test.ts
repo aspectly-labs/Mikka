@@ -36,7 +36,7 @@ test('native Bot policy exposes configured write and mailbox schemas without all
   const definition = parseDefinition({ ...DEFAULT_AGENT_DEFINITION, tools: ['web_search', 'send_slack_message', 'mailbox_inbox'] })
   const submitted: unknown[] = []
   const tools = registry.coordinatorTools(owner, bot, undefined, {
-    policy: { definition, effectiveTools: definition.tools }, runtime: { harness: 'ai_sdk', model: 'openai/gpt-6-luna' },
+    policy: { definition, effectiveTools: definition.tools }, runtime: { harness: 'ai_sdk', model: 'mikka-planning' },
     writeEnabled: true, mailboxEnabled: true, mailboxTools: ['mailbox_inbox'],
     writeTools: { catalog: registry.coordinatorWriteCatalogue, submit: async call => { submitted.push(call) } },
   })
@@ -87,7 +87,7 @@ test('all exposed tool schemas have object roots and skill evaluation retains st
     for (const key of factoryGateKeys) process.env[key] = '1'
     const definition = builtinAgentDefinition({ computerEnabled: true })
     const run = execution(parseDefinition({ ...definition, tools: [...definition.tools, 'append_notion_paragraph'] }))
-    run.snapshot.runtime = { harness: 'ai_sdk', model: 'openai/gpt-6-luna' }
+    run.snapshot.runtime = { harness: 'ai_sdk', model: 'mikka-planning' }
     const tools = registry.coordinatorTools(owner, COORDINATOR_BOT, scope, { execution: run, computerEnabled: true, mailboxEnabled: true, writeEnabled: true })
     assert.equal(tools.skill_evaluation, undefined, 'owner-level evaluations are not Bot capabilities')
     assert.ok(tools.append_notion_paragraph)

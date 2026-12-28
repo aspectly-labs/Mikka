@@ -4,9 +4,8 @@ import Metronome from '@metronome/sdk'
 import type { Pool } from 'pg'
 import { PaidResourceError } from '@/lib/abuse/policy'
 import { parseMachineLedgerLabel } from '@/lib/cloud-computer/machine-pricing'
-import { isCatalogId } from '@/lib/model-catalog'
-import { modelCatalog } from '@/lib/model-catalog-server'
-import { gatewayLiteLlm } from '@/lib/model-gateway/config'
+import { isCatalogId, type CatalogModel } from '@/lib/model-catalog'
+import { modelQuote } from '@/lib/model-catalog-server'
 import { stripeConfig } from './stripe'
 
 export function metronome(secret = stripeConfig()?.secretKey) {
@@ -45,58 +44,44 @@ export function usageEvent(id: string, customerId: string, at: Date, properties:
 
 type ModelDimensions = Pick<MeteredTokens, 'model' | 'provider' | 'context_tier' | 'service_tier' | 'region'>
 export type Dimensions = ModelDimensions | Pick<MeteredCompute, 'provider' | 'size'>
-export type MeterTarget = { customer: string; contract: string; dimensions: Dimensions }
+type Meter = { dimensions: Dimensions; readonly roleSelector?: string }
+export type MeterTarget = Meter & { customer: string; contract: string }
 
-/** Resolve internal services on the same LiteLLM instance that will execute the call. */
-async function resolveAlias(alias: string) {
-  const gateway = gatewayLiteLlm()
-  if (!gateway) throw new PaidResourceError('usage_cost_unavailable')
-  const response = await fetch(gateway.url + '/v1/model/info', {
-    headers: { authorization: 'Bearer ' + gateway.masterKey }, redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(5000),
-  })
-  if (!response.ok) throw new PaidResourceError('usage_cost_unavailable')
-  const { data } = await response.json() as { data: { model_name: string; litellm_params: { model: string } }[] }
-  const targets = data.filter(item => item.model_name === alias)
-  if (targets.length !== 1) throw new PaidResourceError('usage_cost_unavailable')
-  const target = targets[0].litellm_params.model
-  return target.slice(target.indexOf('/') + 1)
-}
-
-async function meterFor(label: string, tier: string): Promise<{ dimensions: Dimensions; quantities: string[] }> {
-  const machine = parseMachineLedgerLabel(label)
+async function meterFor(offer: CatalogModel | string, tier: string): Promise<Meter & { quantities: string[] }> {
+  const machine = typeof offer === 'string' && parseMachineLedgerLabel(offer)
   if (machine) return {
     dimensions: machine,
     quantities: machine.provider === 'e2b' ? ['active_seconds'] : ['provisioned_ms', 'active_vcpu_ms'],
   }
   // Pro is a reasoning mode. It has no verified service-tier rate on this card.
   if (tier === 'pro') throw new PaidResourceError('usage_cost_unavailable')
-  const id = isCatalogId(label) ? label : await resolveAlias(label)
-  const model = (await modelCatalog()).find(entry => entry.id === id)
-  if (!model?.pricing || model.variableProvider) throw new PaidResourceError('usage_cost_unavailable')
+  const quote = typeof offer === 'string' ? await modelQuote(offer) : { model: offer, roleSelector: undefined }
+  const model = quote?.model
+  if (!model?.pricing || !isCatalogId(model.id) || model.variableProvider) throw new PaidResourceError('usage_cost_unavailable')
   const service = tier === 'fast' && model.vendor === 'openai' ? 'priority' : tier
-  const dimensions = { model: id, provider: model.vendor, context_tier: 'standard', service_tier: service, region: 'global' }
+  const dimensions = { model: model.id, provider: model.vendor, context_tier: 'standard', service_tier: service, region: 'global' }
   if (tier === 'native_search') return { dimensions, quantities: ['receipt_micro_usd'] }
   // The contract only covers standard context. Prompt length is unknown before dispatch.
   if (model.variableContext) throw new PaidResourceError('usage_cost_unavailable')
   const quantities = ['input_tokens', 'output_tokens']
   if (model.pricing.cacheRead !== undefined) quantities.push('cached_input_tokens')
   if (model.pricing.cacheWrite !== undefined) quantities.push('cache_write_tokens')
-  return { dimensions, quantities }
+  return { dimensions, quantities, roleSelector: quote?.roleSelector }
 }
 
 export async function authorizeUsage(
-  pool: Pick<Pool, 'query'>, payer: string, label: string, tier = 'standard', supplied?: Metronome,
+  pool: Pick<Pool, 'query'>, payer: string, label: CatalogModel | string, tier = 'standard', supplied?: Metronome,
 ): Promise<MeterTarget | null> {
   const { rows: [binding] } = await pool.query<{ customer: string; contract: string }>(
     `SELECT "metronomeCustomerId" AS customer, "metronomeContractId" AS contract
        FROM workspace_billing WHERE "workspaceId"=$1 AND "metronomeContractId" IS NOT NULL`, [payer])
   if (!binding) return null
   try {
-    const { dimensions, quantities } = await meterFor(label, tier)
+    const { quantities, ...meter } = await meterFor(label, tier)
     const client = supplied ?? metronome()
     const rates = await client.v1.contracts.retrieveRateSchedule({
       customer_id: binding.customer, contract_id: binding.contract, at: new Date().toISOString(),
-      selectors: [{ pricing_group_values: dimensions }],
+      selectors: [{ pricing_group_values: meter.dimensions }],
     })
     const covered = new Set<string>()
     for (const item of rates.data) {
@@ -109,7 +94,7 @@ export async function authorizeUsage(
     }
     if (rates.next_page || quantities.some(field => !covered.has(field)))
       throw new PaidResourceError('usage_cost_unavailable')
-    return { ...binding, dimensions }
+    return { ...binding, ...meter }
   } catch (cause) {
     if (cause instanceof PaidResourceError) throw cause
     throw new PaidResourceError('usage_cost_unavailable', { cause })

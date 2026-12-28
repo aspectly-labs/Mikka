@@ -60,6 +60,7 @@ test('unmatched aliases, request features and routes fail instead of fabricating
   }
   for (const [patch, status, code] of [
     [{ model: 'unregistered-model' }, 422, 'fixture_unknown_model'],
+    [{ model: 'mikka-title@' + 'f'.repeat(64) }, 422, 'fixture_unknown_model'],
     [{ messages: [{ role: 'user', content: 'Unregistered scenario' }] }, 422, 'fixture_unmatched_request'],
     [{ api_key: 'a-live-looking-value-that-must-not-appear-in-errors' }, 401, 'fixture_non_synthetic_provider_key'],
   ]) {
@@ -67,6 +68,7 @@ test('unmatched aliases, request features and routes fail instead of fabricating
     assert.equal(response.status, status)
     assert.deepEqual(await response.json(), { error: { type: 'fixture_error', code, message: code } })
   }
+  assert.equal((await fetch(`${server.url}/v1/model/info`, { headers })).status, 404)
   const unknown = await fetch(`${server.url}/v1/not-a-model-endpoint`, { method: 'POST', headers, body: '{}' })
   assert.equal(unknown.status, 404)
   const unauthenticated = await fetch(`${server.url}/v1/models`)

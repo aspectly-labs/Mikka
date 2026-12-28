@@ -108,8 +108,8 @@ test('an explicit automatic-destination dispatch is bound before execution and c
     assert.equal((await pool.query('select count(*)::int n from issues where "userId"=$1', [user])).rows[0].n, 1)
     assert.deepEqual((await pool.query('select "issueId" from factory_tasks where "userId"=$1', [user])).rows, [{ issueId: receipt.taskId }])
     const { requestedTaskSelection } = await import('../lib/factory/profile-request')
-    const selection = await requestedTaskSelection(pool, { ownerId: user, workspaceId, botId }, eventId, undefined)
-    assert.equal(selection.commandIssueId, receipt.taskId)
+    const selection = await requestedTaskSelection(pool, { ...scope, issueId: receipt.taskId }, eventId, undefined, {})
+    assert.equal(selection.dispatch?.creation, true)
     const { seedAgent, seedWorkRun } = await import('./support/workspace-admin-db')
     const agentId = await seedAgent(pool, user)
     const runId = await seedWorkRun(pool, { userId: user, agentId, workspaceId, botId, issueId: receipt.taskId, status: 'done' })
@@ -117,7 +117,7 @@ test('an explicit automatic-destination dispatch is bound before execution and c
     await pool.query('insert into factory_events ("taskId","eventId",request,result) values ($1,$2,$3,$4)', [boundFactory.id, randomUUID(),
       JSON.stringify({ key: 'fixture-physical-queue', digest: 'fixture', sourceEventId: eventId }), JSON.stringify({ runId })])
     const { dispatchToTask } = await import('../lib/thread-dispatch')
-    const again = () => dispatchToTask(user, receipt.taskId, { creation: { eventId, botId, workspaceId }, note: 'Regenerated tool note',
+    const again = () => dispatchToTask(user, receipt.taskId, { command: selection.dispatch, note: 'Regenerated tool note',
       start: async () => { throw new Error('must not run again') } })
     const replays = await Promise.all([again(), again()])
     const runs = await pool.query('select thread_id from agent_runs where "issueId"=$1', [receipt.taskId])
@@ -125,6 +125,9 @@ test('an explicit automatic-destination dispatch is bound before execution and c
     assert.ok(runs.rows[0].thread_id)
     for (const replay of replays) assert.deepEqual(replay, { thread: 'existing', runId, threadId: runs.rows[0].thread_id })
     await pool.query('delete from agent_runs where "userId"=$1', [user])
+    await assert.rejects(again(), { code: 'runNotFound' })
+    await pool.query(`UPDATE factory_tasks SET status='revoked' WHERE id=$1`, [boundFactory.id])
+    await assert.rejects(again(), { code: 'factoryStopped' })
     await pool.query('delete from factory_tasks where "userId"=$1', [user])
     // Deletion retains the command tombstone even if the owning user event cascades.
     await pool.query('delete from issues where id=$1', [receipt.taskId])

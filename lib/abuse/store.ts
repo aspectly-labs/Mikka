@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { isUsageTurnRef } from '../usage-turn-ref'
 import { hostedBillingScope } from './context'
+import type { CatalogModel } from '../model-catalog'
 import type { authorizeUsage } from '../billing/metronome'
 import { armDueTimerAfterCommit } from '../due-timer'
 import { withExecutionDeadlineTransaction } from '../db/execution-deadline'
@@ -127,18 +128,19 @@ export class HostedUsageStore {
 
   async reserve(
     workspaceId: string,
-    model: string,
+    offer: CatalogModel | string,
     id: string,
     env: EnvMap = runtimeEnv(),
     estimate = HOSTED_CALL_HOLD_MICRO_USD,
     prepaid: boolean | { machineMeter: Record<string, unknown> } = false,
     serviceTier?: string,
-  ) {
+  ): Promise<{ id: string; workspaceId: string; readonly roleSelector?: string }> {
     if (!this.metered) return { id, workspaceId }
     if (!Number.isSafeInteger(estimate) || estimate <= 0) throw new Error('invalid_usage_hold')
     const attribution = this.attribution(workspaceId)
     // Look up the actual payer and the effective contract before acquiring a DB lease.
-    const target = await this.authorizeUsage?.(this.pool, workspaceId, model, serviceTier)
+    const model = typeof offer === 'string' ? offer : offer.id
+    const target = await this.authorizeUsage?.(this.pool, workspaceId, offer, serviceTier)
     // Resolve WS identity before pinning either pool's transaction. WS and APP
     // can both have max=1; no cross-database JOIN or nested pool checkout occurs.
     // Pin plan authority before reserving an APP connection, matching the
@@ -203,7 +205,7 @@ export class HostedUsageStore {
         if (prepaid === true) await settleLockedUsage(tx, id, estimate, 0, 0, undefined, undefined, undefined, 'prepaid')
         else if (prepaid) await tx.query(`UPDATE hosted_usage SET state='unknown',"generationId"=$2,"machineCompute"=$3::jsonb,"machineComputeReviewAt"=now()+interval '5 minutes' WHERE id=$1`,
           [id, 'cf-cgroup:' + id, JSON.stringify(prepaid.machineMeter)])
-        return { id, workspaceId }
+        return { id, workspaceId, ...(target?.roleSelector && { roleSelector: target.roleSelector }) }
       }, 'admission')
     } finally { await quota?.close() }
   }

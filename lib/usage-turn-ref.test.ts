@@ -19,9 +19,14 @@ test('references are plain ids or nothing', () => {
 })
 
 test('the Bot model keeps its turn across durable steps', () => {
-  const model = new HostedWorkflowModel('owner', 'bot', 'claude-sonnet', 'eve:s:t')
+  const model = new HostedWorkflowModel('owner', 'bot', 'claude-sonnet', 'eve:s:t', 'fast', 'max')
   const copy = HostedWorkflowModel[WORKFLOW_DESERIALIZE](HostedWorkflowModel[WORKFLOW_SERIALIZE](model))
   assert.equal(copy.turnRef, 'eve:s:t')
+  assert.equal(copy.effort, 'max')
+  assert.equal(copy.serviceTier, 'fast')
+  const pro = new HostedWorkflowModel('owner', 'bot', 'fixture/pro', 'eve:s:t', undefined, undefined, true)
+  assert.equal(HostedWorkflowModel[WORKFLOW_DESERIALIZE](HostedWorkflowModel[WORKFLOW_SERIALIZE](pro)).pro, true)
+  assert.throws(() => HostedWorkflowModel[WORKFLOW_DESERIALIZE]({ ...HostedWorkflowModel[WORKFLOW_SERIALIZE](model), pro: true }), /model_pro_unavailable/)
   // A step serialized before turns were recorded still loads, with no turn.
   assert.equal(HostedWorkflowModel[WORKFLOW_DESERIALIZE]({ ownerId: 'owner', botId: null, modelId: 'm' }).turnRef, null)
 })

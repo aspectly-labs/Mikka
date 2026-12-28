@@ -57,6 +57,7 @@ export const coordinatorWriteCatalogue: readonly ModelWriteTool[] = [
 function createCoordinatorRegistry(userId: string, botId: string, scope?: NativeToolScope, options: CoordinatorToolOptions = {}): ToolSet {
   if (!options || typeof options !== 'object') throw new Error('agentToolOptionsInvalid')
   const { execution,computerEnabled = false,mailboxEnabled = false,sourceEventId,origin,originRef } = options
+  const requestEventId = options.taskEventId ?? sourceEventId
   const switches = options.switches ?? readCoordinatorSwitches()
   const factoryOn = switches.issueTools && switches.factoryRouting && switches.factoryLifecycle
   const id = z.uuid()
@@ -158,8 +159,7 @@ function createCoordinatorRegistry(userId: string, botId: string, scope?: Native
       description: 'Call one GitHub tool from github_tools as the person: read issues, pull requests and CI; comment; open or merge pull requests. Use its name and schema, only for the person’s task. An mcpOutcomeUnknown result must not be retried automatically.',
       inputSchema: z.object({ name: z.string().min(1).max(128), arguments: z.record(z.string(), z.unknown()) }).strict(),
       execute: input => {
-        const request = options.taskEventId ?? options.sourceEventId
-        return request ? steps.githubMcp(userId, input, scope, { botId, sourceEventId: request }) : steps.githubMcp(userId, input, scope)
+        return requestEventId ? steps.githubMcp(userId, input, scope, { botId, sourceEventId: requestEventId }) : steps.githubMcp(userId, input, scope)
       },
     }),
     ...(computerEnabled ? {
@@ -201,7 +201,7 @@ function createCoordinatorRegistry(userId: string, botId: string, scope?: Native
       dispatch_bot_computer: tool({
         description: `Give an existing issue's work that needs a screen (computer use, watching a front-end test run) to a Bot computer, or any work the person asked to run there; it runs on its own machine with a desktop. A standalone file or report with no repository also goes here, even without screen interaction. Repository work that needs no screen and was not explicitly requested on a Bot computer goes to dispatch_run. ${ONE_THREAD} The host wakes and prepares this Bot's existing computer after checking access and the selected subscription or API key. A separate wake call is not required. Follow the authoritative effective execution policy: allow executes, ask uses the existing wait, deny or revocation stops. Do not add another blanket confirmation.`,
         inputSchema: z.object({ botId: botInput, issueId: id, profileId: agentProfileReferenceSchema.optional().describe('An Agent 配置 (Factory Agent Profile) id from list_factory_agent_profiles: instructions and Skills only, never a model or machine. Pass one when the person chose it, or when one clearly fits the task. Omit for none; nothing is chosen automatically. A task-form choice always wins.'), harness: z.enum(['codex', 'claude_code']).optional().describe('The Agent that runs it. Required for a new thread: the one the person named; when they named none, ask (Claude Code or Codex) instead of picking one, or the call returns agentRequired. On a task with a thread, that thread\'s own Agent or omit it; the thread never switches Agent.'), note: z.string().max(10_000).optional(), suggestionId: id.optional(), readOnly: z.boolean().optional().describe('true when the task only reads and reports: no file changes, commit, push or PR.'), needsSpec: needsSpecInput, newThread: newThreadInput, brief: z.string().max(400).optional().describe('One short line, in the person\'s language, saying what this thread is asked to do (e.g. 「加空购物车的保护并补单测」). It is shown on the thread\'s card in this chat; omit it on a message to an existing thread.'), model: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).optional().describe('The model id for this harness, only when the person named one. Choose from the Allowed models (优先使用的模型) list in your instructions; omit to use the first entry that can run now. A model outside that list returns error modelNotAllowed with result.allowed, and nothing is queued.') }),
-        execute: (input, options) => { const target = targetBot(input.botId); return target ? steps.dispatchComputerThread(userId, { ...input, botId: target, ...(sourceEventId ? { sourceEventId } : {}), ...(origin ? { origin } : {}), ...(originRef ? { originRef } : {}) }, options.toolCallId, scope, execution ?? undefined, botId) : { error: 'botMismatch' } },
+        execute: (input, options) => { const target = targetBot(input.botId); return target ? steps.dispatchComputerThread(userId, { ...input, botId: target, ...(sourceEventId ? { sourceEventId } : {}), ...(origin ? { origin } : {}), ...(originRef ? { originRef } : {}) }, options.toolCallId, scope, execution ?? undefined, botId, requestEventId) : { error: 'botMismatch' } },
       }),
     } : {}),
     list_factory_agent_profiles: tool({

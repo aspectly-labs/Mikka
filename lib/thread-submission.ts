@@ -19,6 +19,7 @@ export type ThreadSubmissionResult = { runId: string; continued: boolean }
 type Input = {
   userId: string; requestId: string; rootRunId: string; requestedRunId: string
   previousRunId: string; issueId: string | null; botId: string | null; text: string; modelChoice?: ThreadModelChoice
+  modelActor?: 'human'
   expectedCodexPlan?: boolean
   delivery?: 'queue' | 'steer' | 'interrupt' | 'afterRun' | 'version'
   queueControl?: ThreadMessageControl
@@ -70,7 +71,7 @@ export async function submitThreadOnce(pool: Pool, input: Input,
 ): Promise<ThreadSubmissionResult> {
   const { requestId, dispatchId: id } = threadRequestIds(input.userId, z.uuid().parse(input.requestId))
   const kind = input.systemEvent ? 'thread_system_event' : 'user_message'
-  const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice) } : {}), ...(input.delivery ? { delivery: input.delivery } : {}),
+  const binding = { requestId, rootRunId: input.rootRunId, requestedRunId: input.requestedRunId, mode: input.mode, expectedCodexPlan: input.expectedCodexPlan, ...(input.modelChoice ? { modelKey: threadModelKey(input.modelChoice), modelActor: input.modelActor } : {}), ...(input.delivery ? { delivery: input.delivery } : {}),
     ...(input.delivery === 'queue' ? { queueControl: input.queueControl ?? null } : {}),
     ...(input.codexGoal ? { codexGoal: { id: input.codexGoal.id, tokenBudget: input.codexGoal.tokenBudget, resume: input.codexGoal.resume } } : {}) }
   // Queue and immediate delivery share one client request namespace. Acquire

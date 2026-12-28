@@ -4,8 +4,7 @@
  * and tests can read it.
  */
 
-import { modelKeyOf, type ModelModes } from './model-capabilities'
-import { modelDisplayName } from './model-display-name'
+import type { ModelModes } from './model-capabilities'
 import type { ModelRouteHealth } from './model-route-rejection'
 
 /** The menu's id for a catalogue model run on Mikka 额度: `credits:<vendor/model>`. */
@@ -122,23 +121,13 @@ export function pickerRouteKey(option: BotModelMenuOption): string {
 
 export interface ModelRouteGroup { key: string; name: string; routes: BotModelMenuOption[] }
 
-const routeOrder: Record<BotModelGroupKind, number> = { subscription: 0, apiKey: 1, shared: 2, hosted: 3 }
-
-export function orderedRouteGroups(groups: BotModelMenuGroup[]): BotModelMenuGroup[] {
-  return [...groups].sort((a, b) => routeOrder[a.kind] - routeOrder[b.kind])
-}
-
 export function groupModelOptions(groups: BotModelMenuGroup[]): ModelRouteGroup[] {
-  const byModel = new Map<string, ModelRouteGroup>()
-  for (const group of orderedRouteGroups(groups)) {
-    for (const option of group.options) {
-      const key = option.modelKey ?? modelKeyOf(option.modelId, option.provider, option.route?.label)
-      const model = byModel.get(key) ?? { key, name: option.name ?? modelDisplayName(key).name, routes: [] }
-      model.routes.push(option)
-      byModel.set(key, model)
-    }
-  }
-  return [...byModel.values()]
+  const options = groups.flatMap(group => group.options)
+  const byModel = Map.groupBy(options, option => option.modelKey ?? option.id)
+  return Array.from(byModel, ([key, routes]) => ({
+    key, routes,
+    name: routes.find(route => route.name && route.name !== route.modelId)?.name ?? routes[0].modelId,
+  }))
 }
 
 export interface BotModelMenu {

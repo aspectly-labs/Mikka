@@ -4,11 +4,12 @@ import { trace } from '@opentelemetry/api'
 import { db, pool } from '@/lib/db'
 import { PaidResourceError } from '@/lib/abuse/policy'
 import { requestGatewayToken, verifyGatewayToken, type GatewayGrant } from './token'
-import { upstreamRequest, type GatewayOperation, type GatewayUpstream } from './upstream'
+import { creditModeError, upstreamRequest, type GatewayOperation, type GatewayUpstream } from './upstream'
 import { readGatewayReceipt, type GatewayProtocol, type GatewayUsage } from './usage'
 import { withoutDisabledFeatures } from './features'
 import { runtimeEnv } from '@/lib/env/server'
 import { gatewayLiteLlm } from './config'
+import type { CatalogModel } from '../model-catalog'
 import { readExecutionThreadId } from '@/lib/thread-lifecycle-owner'
 import { executionBillingScope } from '@/lib/billing/execution-scope'
 import { claimSubscriptionUsage, finishSubscriptionUsage, recordExternalModelUsage, type ModelReceipt } from './ledger'
@@ -28,7 +29,8 @@ export interface GatewayDependencies {
   subscription?(grant: GatewayGrant, protocol: GatewayProtocol, operation: GatewayOperation, body: Record<string, unknown>, request: Request): Promise<Response>
   upstream(grant: GatewayGrant, protocol: GatewayProtocol): Promise<{ upstream: GatewayUpstream; features?: import('./features').GatewayFeatures; daybreakAllowed?: boolean }>
   /** Mikka 额度 only: holds a call's worth of credit; resolves to the hold's id. Throws `PaidResourceError` when nothing can pay. */
-  reserve(grant: GatewayGrant, id: string): Promise<void>
+  offer(id: string): Promise<CatalogModel | undefined>
+  reserve(grant: GatewayGrant, id: string, offer: CatalogModel): Promise<void>
   settle(id: string, cost: number | null, usage: GatewayUsage | null, generationId?: string, messageId?: string | null): Promise<void>
   recordExternal?(grant: GatewayGrant, id: string, receipt: ModelReceipt): Promise<void>
   beginSubscriptionReceipt?(grant: GatewayGrant, id: string): Promise<(receipt: ModelReceipt, complete: boolean) => Promise<void>>
@@ -58,6 +60,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
   const grant = token ? await dependencies.verify(token) : null
   if (!grant) return errorResponse(protocol, 401, 'model_gateway_token_invalid')
   if ((grant.harness === 'claude_code') !== (protocol === 'anthropic')) return errorResponse(protocol, 403, 'model_gateway_protocol_mismatch')
+  if (grant.pro && (operation !== 'responses' || grant.source.kind === 'subscription')) return errorResponse(protocol, 403, 'model_pro_unavailable')
   const length = Number(request.headers.get('content-length') ?? 0)
   if (length > MAX_BODY_BYTES) return errorResponse(protocol, 413, 'model_gateway_body_too_large')
   let body: Record<string, unknown>
@@ -67,6 +70,8 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
     const parsed: unknown = JSON.parse(text)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return errorResponse(protocol, 400, 'model_gateway_body_invalid')
     body = parsed as Record<string, unknown>
+    // Keep ordinary effort and summaries on both native paths.
+    if (body.reasoning && typeof body.reasoning === 'object') delete (body.reasoning as Record<string, unknown>).mode
   } catch { return errorResponse(protocol, 400, 'model_gateway_body_invalid') }
 
   let resolved: Awaited<ReturnType<GatewayDependencies['upstream']>> | undefined
@@ -77,10 +82,15 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
       throw new Error('model_gateway_upstream_unavailable', { cause: error })
     }
   }
-  const metered = grant.source.kind === 'credits' && operation !== 'count_tokens'
+  const credits = grant.source.kind === 'credits'
+  const metered = credits && operation !== 'count_tokens'
   const holdId = randomUUID()
-  if (metered) {
-    try { await dependencies.reserve(grant, holdId) }
+  const offer = credits ? await dependencies.offer(grant.model) : undefined
+  if (credits) {
+    if (!offer) return errorResponse(protocol, 503, 'model_gateway_model_unpriced')
+    const unavailable = creditModeError(offer, grant.serviceTier, grant.pro)
+    if (unavailable) return errorResponse(protocol, 403, unavailable)
+    try { if (metered) await dependencies.reserve(grant, holdId, offer) }
     catch (error) {
       if (error instanceof PaidResourceError) {
         if (error.code === 'usage_cost_unavailable') return errorResponse(protocol, 503, error.code)
@@ -98,7 +108,7 @@ export async function handleModelGateway(request: Request, protocol: GatewayProt
         protocol, operation, model: grant.model,
         body: withoutDisabledFeatures(body, resolved.features ?? {}),
         clientHeaders: request.headers, upstream: resolved.upstream,
-        ...(grant.pro ? { pro: true } : grant.serviceTier ? { serviceTier: grant.serviceTier } : {}),
+        creditVendor: offer?.vendor, pro: grant.pro, serviceTier: grant.serviceTier,
         ...(grant.cyberAccessProgram && resolved.daybreakAllowed !== false ? { cyberAccessProgram: grant.cyberAccessProgram } : {}),
       })
       response = await dependencies.fetch(outgoing.url, { method: 'POST', headers: outgoing.headers, body: JSON.stringify(outgoing.body), redirect: 'error', signal: request.signal })
@@ -155,7 +165,7 @@ export function modelGatewayDependencies(): GatewayDependencies {
     verify: token => verifyGatewayToken(pool, token),
     upstream: (grant, protocol) => resolveGatewayUpstream(grant, protocol),
     subscription: forwardNativeSubscription,
-    async reserve(grant, id) {
+    async reserve(grant, id, offer) {
       if (!grant.workspaceId) throw new PaidResourceError('free_allowance_used')
       const [{ hostedUsage }, { withSharedCredits }, { hostedBillingScope }] = await Promise.all([
         import('@/lib/abuse/runtime'), import('@/lib/credit-shares'), import('@/lib/abuse/context')])
@@ -163,7 +173,7 @@ export function modelGatewayDependencies(): GatewayDependencies {
       const scope = await executionBillingScope(pool, { ...grant, workspaceId })
       if (!scope) throw new PaidResourceError('billing_authorization_revoked')
       await hostedBillingScope.run(scope,
-        () => withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, grant.model, id, runtimeEnv(), undefined, false, grant.pro ? 'pro' : grant.serviceTier)))
+        () => withSharedCredits(workspaceId, payer => hostedUsage.reserve(payer, offer, id, runtimeEnv(), undefined, false, grant.pro ? 'pro' : grant.serviceTier)))
     },
     async settle(id, cost, usage, generationId, messageId) {
       const { hostedUsage } = await import('@/lib/abuse/runtime')
@@ -185,6 +195,7 @@ export function modelGatewayDependencies(): GatewayDependencies {
         runId: grant.runId, model: grant.model, threadId })
       return async (receipt, complete) => { if (claimed) await finishSubscriptionUsage(db, id, receipt, complete) }
     },
+    offer: async id => (await import('@/lib/credits-models')).creditsModel(id),
     async refused(grant, code) {
       const stopped = await pool.query(`UPDATE agent_runs SET "stopRequestedAt"=COALESCE("stopRequestedAt",now()),"stopReason"=COALESCE("stopReason",$2),
           error=COALESCE(error,$2),"updatedAt"=now() WHERE id=$1 AND status NOT IN ('succeeded','failed','stopped','cancelled') RETURNING id`, [grant.runId, code])
@@ -237,9 +248,7 @@ export async function forwardNativeSubscription(grant: GatewayGrant, protocol: G
 async function resolveGatewayUpstream(grant: GatewayGrant, protocol: GatewayProtocol, env: Readonly<Record<string, string | undefined>> = runtimeEnv()): Promise<{ upstream: GatewayUpstream; features?: import('./features').GatewayFeatures; daybreakAllowed?: boolean }> {
   const litellm = gatewayLiteLlm(env)
   if (!litellm) throw new GatewayRefusal(503, 'model_gateway_unconfigured')
-  if (grant.source.kind === 'credits') {
-    return { upstream: litellm, daybreakAllowed: false }
-  }
+  if (grant.source.kind === 'credits') return { upstream: litellm, daybreakAllowed: false }
   if (grant.source.kind !== 'api_key') throw new GatewayRefusal(403, 'model_gateway_protocol_mismatch')
   const { openGatewayApiKey } = await import('@/lib/model-api-keys')
   const opened = await openGatewayApiKey(pool, grant.source.keyId, env).catch((error: unknown) => {
@@ -248,6 +257,10 @@ async function resolveGatewayUpstream(grant: GatewayGrant, protocol: GatewayProt
   const { liteLlmByokRoute } = await import('@/lib/model-api-key-providers')
   const route = liteLlmByokRoute(opened.key, grant.harness)
   if (!route) throw new GatewayRefusal(400, 'model_gateway_protocol_unsupported')
+  if (grant.pro) {
+    const { apiKeyCapabilities } = await import('@/lib/model-capabilities-server')
+    if (!apiKeyCapabilities(opened.key, grant.model).pro) throw new GatewayRefusal(403, 'model_pro_unavailable')
+  }
   let daybreakAllowed = false
   if (grant.cyberAccessProgram && opened.key.provider === 'openai') {
     const { cyberAccessProgram, daybreakTierFor } = await import('@/lib/model-capabilities')

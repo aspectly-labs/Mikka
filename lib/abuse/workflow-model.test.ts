@@ -17,6 +17,11 @@ mock.module(new URL('../workflow-run-failure.ts', import.meta.url).href, { named
 } })
 const { HostedWorkflowModel } = await import('./workflow-model')
 
+test('a durable step recorded with the old Pro argument cannot become a standard paid request', async () => {
+  const { resolveDefaultHostedModel } = await import('./resolve')
+  await assert.rejects(resolveDefaultHostedModel({ ownerId: 'alice', botId: null, workspaceId: 'workspace' }, 'fixture/model', true), /model_pro_unavailable/)
+})
+
 test('native durable model calls retain their authenticated owner and actor without inventing resource UUIDs', async () => {
   observations.length = 0
   await Promise.all([

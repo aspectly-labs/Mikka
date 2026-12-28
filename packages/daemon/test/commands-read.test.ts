@@ -227,11 +227,10 @@ function withDesktopSnapshot(assignment: RunAssignment, changed?: 'ownerId' | 'r
   } })
 }
 
-it.each(['task-owner', 'shared-subscription-owner'])('starts an owned desktop task using the authorized subscription of %s', async subscriptionOwnerId => {
-  const assignment = desktopAssignment(subscriptionOwnerId)
+it.each([false, true])('starts a desktop task with its owner’s subscription (signed policy=%s)', async signed => {
+  const owned = desktopAssignment('task-owner')
+  const assignment = signed ? withDesktopSnapshot(owned) : owned
   const { claim, claimRun, start } = desktopClaimDaemon(assignment)
-  // The server authorizes the desktop for the task owner and a separately
-  // shared subscription for billing. The payer does not own the desktop.
   await expect(claim(assignment.runId)).resolves.toEqual({})
   expect(claimRun).toHaveBeenCalledExactlyOnceWith(assignment.deviceId, assignment.runId, expect.any(AbortSignal), undefined)
   expect(start).toHaveBeenCalledExactlyOnceWith(assignment)
@@ -248,11 +247,12 @@ it('starts a desktop API-key assignment from an older server without a policy sn
   expect(start).toHaveBeenCalledExactlyOnceWith(assignment)
 })
 
-it('starts a shared-subscription desktop task whose signed policy names the task owner', async () => {
-  const assignment = withDesktopSnapshot(desktopAssignment('shared-subscription-owner'))
+it.each([false, true])('refuses another owner’s subscription before desktop startup (signed policy=%s)', async signed => {
+  const foreign = desktopAssignment('another-owner')
+  const assignment = signed ? withDesktopSnapshot(foreign) : foreign
   const { claim, start } = desktopClaimDaemon(assignment)
-  await expect(claim(assignment.runId)).resolves.toEqual({})
-  expect(start).toHaveBeenCalledExactlyOnceWith(assignment)
+  await expect(claim(assignment.runId)).rejects.toThrow('Cloud computer runtime unavailable')
+  expect(start).not.toHaveBeenCalled()
 })
 
 it.each(['ownerId', 'runId', 'deviceId'] as const)('refuses a desktop grant whose signed policy names another %s', async changed => {

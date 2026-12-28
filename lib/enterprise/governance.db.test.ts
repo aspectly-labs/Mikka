@@ -22,8 +22,8 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
   const { workspaceDb, workspacePool } = await import('../workspace-db')
   const { pool: appPool } = await import('../db')
   const { requireWorkspace } = await import('../workspace-access')
-  const { configureOrganizationResourcePolicy, requestOrganizationResourceApproval, decideOrganizationResourceApproval } = await import('../governance/resource-policy')
-  const { organizationResourceAllowed } = await import('../governance/resource-access')
+  const { readOrganizationResourcePolicy, configureOrganizationResourcePolicy, requestOrganizationResourceApproval, decideOrganizationResourceApproval } = await import('../governance/resource-policy')
+  const { WorkspaceSkillStore } = await import('../plugins/workspace-skill')
   const { createOrganizationAuditExport, readOrganizationAuditExport, applyOrganizationAuditRetention } = await import('../governance/audit-export')
   const { commitIdentityChange, deliverIdentityAudits } = await import('./audit-outbox')
   const { provisionPlan } = await import('../governance/provisioning')
@@ -237,7 +237,7 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
     assert.deepEqual(summary.workspaceIds.sort(), [wsA, wsB].sort())
     await assert.rejects(org.archiveOrganization(organizationId, owner.id), error => (error as { detail?: string }).detail === 'workspace_attached')
   })
-  const policy = { modelCredentialSharing: 'approval_required', mcpSharing: 'approval_required', allowedModelProviders: null, auditRetentionDays: null, legalHold: false } as const
+  const policy = { mcpSharing: 'approval_required', allowedModelProviders: null, auditRetentionDays: null, legalHold: false } as const
   await t.test('the organization machine catalog membership filter admits active members only for a named live organization', async () => {
     assert.deepEqual((await org.listOrganizations(member.id, organizationId)).map(row => row.id), [organizationId])
     assert.deepEqual(await org.listOrganizations(outsider.id, organizationId), [])
@@ -377,48 +377,60 @@ test('Organization CRUD, resource approvals and audit export retain Workspace au
       await pool.query('update enterprise_org_policy set "allowMachineCredentials"=false where "organizationId"=$1', [organizationId])
     }
   })
-  await t.test('resource owners request explicit approval; an Org admin cannot bypass the Workspace source grant', async () => {
-    await configureOrganizationResourcePolicy(organizationId, owner.id, policy)
-    const approval = await requestOrganizationResourceApproval(organizationId, member.id, { workspaceId: wsA, kind: 'subscription', resourceId: member.id })
-    assert.equal(await organizationResourceAllowed(wsA, 'subscription', member.id, member.id), false)
-    await assert.rejects(decideOrganizationResourceApproval(organizationId, member.id, { id: approval.id, status: 'approved' }))
+  await t.test('Organization policy rejects subscription sharing and leaves historical requests untouched', async () => {
+    const input = { workspaceId: wsA, kind: 'subscription', resourceId: member.id }
+    await assert.rejects(requestOrganizationResourceApproval(organizationId, member.id, input), { name: 'ZodError' })
+    await assert.rejects(configureOrganizationResourcePolicy(organizationId, owner.id, { ...policy, modelCredentialSharing: 'deny' }), { name: 'ZodError' })
+    const id = randomUUID()
+    await pool.query(`insert into mikka_organization_resource_approvals (id,"organizationId","workspaceId",kind,"resourceId","ownerId")
+      values ($1,$2,$3,'subscription',$4,$4)`, [id, organizationId, wsA, member.id])
+    assert.deepEqual(await readOrganizationResourcePolicy(organizationId, owner.id), {
+      policy: { ...policy, mcpSharing: 'allow', revision: 0 }, approvals: [],
+    })
+    for (const status of ['approved', 'denied']) {
+      await assert.rejects(decideOrganizationResourceApproval(organizationId, admin.id, { id, status }), { detail: 'not_found' })
+    }
+    assert.equal((await pool.query('select status from mikka_organization_resource_approvals where id=$1', [id])).rows[0].status, 'pending')
+    assert.equal((await pool.query('select 1 from mikka_organization_audit_events where "targetId"=$1', [id])).rowCount, 0)
+    assert.equal((await pool.query('select 1 from mikka_organization_policy_outbox where "organizationId"=$1', [organizationId])).rowCount, 0)
+  })
+  await t.test('only a Skill owner can share it after approval and replay cannot erase a denial', async t => {
+    const configured = await configureOrganizationResourcePolicy(organizationId, owner.id, policy)
+    assert.ok(!('modelCredentialSharing' in configured.policy))
+    const skills = new WorkspaceSkillStore(appPool, workspacePool)
+    const skillId = randomUUID()
+    await pool.query(`insert into personal_skills (id,user_id,name,source,slug,source_kind,source_revision,source_path,body,sha256)
+      values ($1,$2,'Review notes','skills.sh','review-notes','skills.sh','rev-1','SKILL.md',$3,$4)`,
+      [skillId, member.id, 'Review notes', createHash('sha256').update('Review notes').digest('hex')])
+    t.after(async () => { await pool.query('delete from personal_skills where id=$1', [skillId]) })
+    const input = { workspaceId: wsA, kind: 'skill', resourceId: skillId }
+    const share = () => skills.share(member.id, { workspaceId: wsA, skillId, shared: true })
+    const visible = async () => (await skills.list(owner.id, wsA)).skills.some(skill => skill.id === skillId)
+    await assert.rejects(requestOrganizationResourceApproval(organizationId, owner.id, input), { detail: 'access_denied' })
+    const approval = await requestOrganizationResourceApproval(organizationId, member.id, input)
+    const { approvals } = await readOrganizationResourcePolicy(organizationId, admin.id)
+    assert.deepEqual(approvals.map(row => row.id), [approval.id])
+    await assert.rejects(share(), { detail: 'access_denied' })
+    await assert.rejects(decideOrganizationResourceApproval(organizationId, member.id, { id: approval.id, status: 'approved' }), { detail: 'access_denied' })
     await decideOrganizationResourceApproval(organizationId, admin.id, { id: approval.id, status: 'approved' })
-    assert.equal(await organizationResourceAllowed(wsA, 'subscription', member.id, member.id), true)
     await assert.rejects(workspaceDb.transaction(tx => requireWorkspace(tx, wsA, admin.id)))
+    assert.equal(await visible(), false, 'approval alone does not share the Skill')
+    await share()
+    assert.equal(await visible(), true)
     await decideOrganizationResourceApproval(organizationId, admin.id, { id: approval.id, status: 'denied' })
-    assert.equal(await organizationResourceAllowed(wsA, 'subscription', member.id, member.id), false)
+    assert.equal(await visible(), false)
     const prior = (await pool.query('select "updatedAt", "decidedBy" from mikka_organization_resource_approvals where id=$1', [approval.id])).rows[0]
-    const outboxCount = async () => (await pool.query('select count(*)::int as count from mikka_organization_policy_outbox where "organizationId"=$1', [organizationId])).rows[0].count
-    const before = await outboxCount()
     await Promise.all([admin, owner].map(actor => decideOrganizationResourceApproval(organizationId, actor.id, { id: approval.id, status: 'denied' })))
-    assert.equal(await outboxCount(), before)
     assert.deepEqual((await pool.query('select "updatedAt", "decidedBy" from mikka_organization_resource_approvals where id=$1', [approval.id])).rows[0], prior)
-    await requestOrganizationResourceApproval(organizationId, member.id, { workspaceId: wsA, kind: 'subscription', resourceId: member.id })
-    assert.equal(await organizationResourceAllowed(wsA, 'subscription', member.id, member.id), false, 'replay cannot erase a denial')
+    assert.deepEqual(await requestOrganizationResourceApproval(organizationId, member.id, input), approval)
+    await assert.rejects(share(), { detail: 'access_denied' })
+    const outbox = await pool.query('select changes from mikka_organization_policy_outbox where "organizationId"=$1', [organizationId])
+    assert.deepEqual(outbox.rows, [{ changes: { mcp: true, modelProviders: false } }], 'only the policy tightening schedules a stop')
     const events = await pool.query('select action,count(*)::int as count from mikka_organization_audit_events where "targetId"=$1 group by action order by action', [approval.id])
     assert.deepEqual(events.rows, [
       { action: 'organization.resource_decided', count: 2 },
       { action: 'organization.resource_requested', count: 1 },
     ])
-  })
-  await t.test('a member can request approval for their own installed Skill and an administrator can decide it', async () => {
-    const skillId = randomUUID()
-    await pool.query(`insert into personal_skills (id,user_id,name,source,slug,source_kind,source_revision,source_path,body,sha256)
-      values ($1,$2,'Review notes','skills.sh','review-notes','skills.sh','rev-1','SKILL.md',$3,$4)`,
-      [skillId, member.id, 'Review notes', createHash('sha256').update('Review notes').digest('hex')])
-    try {
-      const input = { workspaceId: wsA, kind: 'skill', resourceId: skillId }
-      await assert.rejects(requestOrganizationResourceApproval(organizationId, owner.id, input))
-      const approval = await requestOrganizationResourceApproval(organizationId, member.id, input)
-      assert.equal(await organizationResourceAllowed(wsA, 'skill', skillId, member.id), false)
-      await assert.rejects(decideOrganizationResourceApproval(organizationId, member.id, { id: approval.id, status: 'approved' }))
-      await decideOrganizationResourceApproval(organizationId, admin.id, { id: approval.id, status: 'approved' })
-      assert.equal(await organizationResourceAllowed(wsA, 'skill', skillId, member.id), true)
-      await decideOrganizationResourceApproval(organizationId, admin.id, { id: approval.id, status: 'denied' })
-      assert.equal(await organizationResourceAllowed(wsA, 'skill', skillId, member.id), false)
-    } finally {
-      await pool.query('delete from personal_skills where id=$1', [skillId])
-    }
   })
   await t.test('removing Org membership suspends only its Workspaces and revokes scoped PATs without deleting identity', async () => {
     const scoped = randomUUID(), other = randomUUID()

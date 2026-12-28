@@ -41,7 +41,6 @@ export async function checkModelOrderQuota(connectionId: string, workspaceId?: s
   return settingsWorkspaceAction(async () => {
     const target = await scope(workspaceId)
     const view = await checkOrderQuota(pool, target, connectionId)
-    // Other open pages (another tab, a teammate's shared list) show the new allowance too.
     await ownerSettingsChanged(pool, target.ownerId)
     return view
   })

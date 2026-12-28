@@ -6,7 +6,7 @@ import { memberCredentialsAllowedSql, runMayUseCredentialSql } from './personal-
 
 type Query = Pick<Pool | PoolClient, 'query'>
 type Scope = { ownerId: string; workspaceId: string }
-type Candidate = OrderCandidate & { credentialOwnerId?: string }
+type Candidate = OrderCandidate & { keyOwnerId?: string }
 export type ProviderHealthBlock = { usable: false; reason: 'balance' | 'keyRefused' | 'expired' | 'providerUnavailable'; resetsAt?: string }
 
 const UNAVAILABLE_RETRY_MS = 120_000
@@ -41,24 +41,19 @@ export function providerFailureBlock(kind: EntrySource['kind'], failure: unknown
  * cannot poison the refreshed key. Subscription bindings keep their revision.
  */
 export async function providerHealthStates(query: Query, scope: Scope, candidates: readonly Candidate[], now = Date.now()): Promise<Map<string, ProviderHealthBlock>> {
-  const requested = [...new Map(candidates.map(candidate => [entryKey(candidate), {
-    kind: candidate.source.kind,
-    id: candidate.source.kind === 'api_key' ? candidate.source.keyId : candidate.source.connectionId,
-    ownerId: candidate.credentialOwnerId ?? scope.ownerId,
-    harness: candidate.harness, model: candidate.model,
-  }])).values()]
+  const requested = [...new Map(candidates.map(candidate => [entryKey(candidate), candidate])).values()]
   const states = new Map<string, ProviderHealthBlock>()
   if (!requested.length) return states
   const { rows } = await query.query<{ kind: EntrySource['kind']; id: string; harness: OrderHarness | null; model: string | null; failure: unknown; observedAt: Date }>(`
     WITH requested AS (
-      SELECT * FROM unnest($3::text[],$4::text[],$5::text[],$6::text[],$7::text[]) AS allowed(kind,id,owner,harness,model)
+      SELECT * FROM unnest($3::text[],$4::text[],$5::text[],$6::text[],$7::text[]) AS allowed(kind,id,key_owner,harness,model)
     ), sources AS (
-      SELECT DISTINCT requested.kind,requested.id,requested.owner,k."updatedAt" AS "validAfter",NULL::bigint AS epoch
-      FROM requested JOIN model_api_keys k ON requested.kind='api_key' AND k.id::text=requested.id AND COALESCE(k."ownerId",k."workspaceId"::text)=requested.owner
+      SELECT DISTINCT requested.kind,requested.id,k."updatedAt" AS "validAfter",NULL::bigint AS epoch
+      FROM requested JOIN model_api_keys k ON requested.kind='api_key' AND k.id::text=requested.id AND COALESCE(k."ownerId",k."workspaceId"::text)=requested.key_owner
       WHERE (k."ownerId"=$1 AND ${memberCredentialsAllowedSql('$2')}) OR k."workspaceId"::text=$2
       UNION ALL
-      SELECT DISTINCT requested.kind,requested.id,requested.owner,NULL::timestamptz AS "validAfter",c.epoch
-      FROM requested JOIN byos_connections c ON requested.kind='subscription' AND c.id::text=requested.id AND c."ownerId"=requested.owner
+      SELECT DISTINCT requested.kind,requested.id,NULL::timestamptz AS "validAfter",c.epoch
+      FROM requested JOIN byos_connections c ON requested.kind='subscription' AND c.id::text=requested.id
       WHERE c.state='connected' AND NOT c.paused AND ${runMayUseCredentialSql('c."ownerId"', '$1', '$2')}
     ), observations AS (
       SELECT s.kind,s.id,r.id AS "runId",r.status,
@@ -77,7 +72,7 @@ export async function providerHealthStates(query: Query, scope: Scope, candidate
           AND s."validAfter"<=COALESCE(r."startedAt",r."createdAt"))
           OR (s.kind='subscription' AND EXISTS (
             SELECT 1 FROM byos_bindings b WHERE b.id::text=r."agentDefinition"->'subscription'->>'bindingId'
-              AND b."connectionId"::text=s.id AND b."ownerId"=s.owner AND b."workspaceId"=$2 AND b."connectionRevision"=s.epoch)))
+              AND b."connectionId"::text=s.id AND b."ownerId"=$1 AND b."workspaceId"=$2 AND b."connectionRevision"=s.epoch)))
     ), history AS (
       SELECT *,max("beganAt") FILTER (WHERE status='succeeded' AND failure IS NULL) OVER (PARTITION BY kind,id) AS "lastSourceSuccess",
         max("beganAt") FILTER (WHERE status='succeeded' AND failure IS NULL) OVER (PARTITION BY kind,id,harness,model) AS "lastEntrySuccess"
@@ -93,7 +88,9 @@ export async function providerHealthStates(query: Query, scope: Scope, candidate
       ORDER BY h.kind,h.id,h.harness,h.model,h."beganAt" DESC,h."observedAt" DESC,h."runId" DESC
     )
     SELECT * FROM permanent UNION ALL SELECT * FROM transient`,
-  [scope.ownerId, scope.workspaceId, requested.map(source => source.kind), requested.map(source => source.id), requested.map(source => source.ownerId), requested.map(source => source.harness), requested.map(source => source.model)])
+  [scope.ownerId, scope.workspaceId, requested.map(row => row.source.kind), requested.map(row => sourceId(row.source)),
+    requested.map(row => row.source.kind === 'api_key' ? row.keyOwnerId ?? scope.ownerId : null),
+    requested.map(row => row.harness), requested.map(row => row.model)])
   for (const row of rows) {
     const block = providerFailureBlock(row.kind, row.failure, row.observedAt, now)
     if (!block) continue

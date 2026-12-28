@@ -3,7 +3,6 @@ import type { Pool, PoolClient } from 'pg'
 import { z } from 'zod'
 import { WorkspaceError } from './workspace-error'
 import { reconcileSubscriptionModels, type ModelSettings } from './enabled-models-policy'
-import { modelDisplayName } from './model-display-name'
 import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 
 /** `manageWorkspaceKeys`: an admin of a team workspace, who also lists and changes the workspace's own keys (decision 2026-11-27-1740). */
@@ -17,13 +16,13 @@ export interface EnabledModelsSource {
   refreshedAt: string | null; refreshError: 'invalid' | 'unavailable' | null
 }
 type SourceRow = { id: string; kind: ModelSourceKind; ids: string[]; settings: ModelSettings | null; refreshedAt: string | null; refreshError: EnabledModelsSource['refreshError'] }
-async function hostedModelIds(ownerId: string) {
+async function hostedModelIds() {
   const { creditsModels } = await import('./credits-models')
-  return (await creditsModels(ownerId)).map(model => model.id)
+  return (await creditsModels()).map(model => model.id)
 }
 const project = (row: SourceRow): EnabledModelsSource => {
   const models = row.ids.map(id => ({
-    id, family: modelDisplayName(id).family, known: !row.refreshError,
+    id, family: null, known: !row.refreshError,
     enabled: row.settings?.models[id]?.enabled ?? true, fresh: row.settings?.models[id]?.fresh ?? false,
   }))
   return { id: row.id, kind: row.kind, models, total: models.length, enabledCount: models.filter(item => item.enabled).length,
@@ -46,7 +45,7 @@ async function sources(query: Pick<Pool | PoolClient, 'query'>, scope: Scope, ho
     refreshedAt: null, refreshError: null }]
 }
 export async function readEnabledModels(query: Pick<Pool | PoolClient, 'query'>, scope: Scope) {
-  const hostedIds = await hostedModelIds(scope.ownerId)
+  const hostedIds = await hostedModelIds()
   const rows = await sources(query, scope, hostedIds)
   return { sources: rows.map(project) }
 }
@@ -63,7 +62,7 @@ const changeInput = z.discriminatedUnion('kind', [
 export async function changeEnabledModels(pool: Pool, scope: Scope, sourceId: string, input: ModelSettingsChange) {
   const change = changeInput.parse(input)
   if (sourceId !== 'hosted') z.uuid().parse(sourceId)
-  const hostedIds = sourceId === 'hosted' ? await hostedModelIds(scope.ownerId) : []
+  const hostedIds = sourceId === 'hosted' ? await hostedModelIds() : []
   const client = await pool.connect()
   try {
     await client.query('BEGIN')
@@ -105,7 +104,7 @@ export async function changeEnabledModels(pool: Pool, scope: Scope, sourceId: st
   } catch (error) { await client.query('ROLLBACK'); throw error } finally { client.release() }
 }
 
-export async function hostedModelEnabled(query: Pick<Pool | PoolClient, 'query'>, ownerId: string) {
-  const { rows: [row] } = await query.query<{ enabled: boolean }>(`SELECT ${jsonbFlagIsNotFalseSql('to_jsonb(u)', 'hostedModelEnabled')} AS enabled FROM "user" u WHERE id=$1`, [ownerId])
+export async function hostedModelEnabled(query: Pick<Pool | PoolClient, 'query'>, ownerId: string, lock?: 'share') {
+  const { rows: [row] } = await query.query<{ enabled: boolean }>(`SELECT ${jsonbFlagIsNotFalseSql('to_jsonb(u)', 'hostedModelEnabled')} AS enabled FROM "user" u WHERE id=$1${lock === 'share' ? ' FOR SHARE' : ''}`, [ownerId])
   return row?.enabled ?? true
 }
