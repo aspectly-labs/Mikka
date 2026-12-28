@@ -192,8 +192,12 @@ async function completeDeliverableIssue(tx: PoolClient, task: FactoryTask, actor
       AND NOT EXISTS (SELECT 1 FROM agent_runs r WHERE r."issueId"=a."issueId"
         AND r.status IN ('queued','preparing','running','finishing','paused','waiting_input'))`,
   [task.id, task.userId, task.issueId, task.candidateId]);
-  if (accepted && await advanceIssueStatus(tx, { issueId: task.issueId, to: 'done', since: accepted.createdAt,
-    source: 'factory-acceptance', actor: userActor(actor.userId) })) {
+  if (accepted) await completeFactoryIssue(tx, task, accepted.createdAt, actor);
+}
+
+export async function completeFactoryIssue(tx: PoolClient, task: FactoryTask, since: Date, actor?: FactoryActor) {
+  if (await advanceIssueStatus(tx, { issueId: task.issueId, to: 'done', since,
+    source: 'factory-acceptance', actor: actor && userActor(actor.userId) })) {
     reviewSessionsRevoked(tx, { taskId: task.issueId }, 'task_changed');
     await issueListChanged(tx, task.issueId);
     await documentChanged(tx, task.issueId);
