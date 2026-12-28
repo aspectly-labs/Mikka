@@ -5,6 +5,7 @@ import { homedir } from 'node:os'
 import { join } from 'node:path'
 import daemonPackage from '@mikka/daemon/package.json' with { type: 'json' }
 import { LOCAL_TARGET, type LocalInstallState } from '@mikka/protocol/bridge'
+import type { LocalSetup } from '../../../../lib/local-device-setup'
 import { InstallProcessError, installFailure, INSTALL_FAILURE_REASON, nodeDiscoveryScript, redactInstallLog } from './local-install'
 
 export const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
@@ -61,14 +62,13 @@ class LocalAccountUnconfirmed extends Error {}
 
 export class LocalInstaller {
   private controller = new AbortController()
-  private beginning = false
   private pending: Promise<void> = Promise.resolve()
   private current?: LocalInstallState
   private ownerId!: string
   private nodeBin?: string
   constructor(
     private server: string | (() => string),
-    private mintToken: () => Promise<string>,
+    private mintToken: (signal: AbortSignal) => Promise<string>,
     private verifyLocalDevice: (deviceId: string, ownerId: string) => Promise<boolean>,
     private flavor: 'prod' | 'dev' = 'prod',
     private execute = runProcess,
@@ -81,18 +81,18 @@ export class LocalInstaller {
   /** Read at each step, so a daemon set up after a server switch registers with the new server. */
   private get appUrl(): string { return typeof this.server === 'function' ? this.server() : this.server }
   state() { return this.current ? { ...this.current } : null }
-  async start(ownerId: string, action: 'install' | 'repair') {
-    if (this.beginning || this.current?.status === 'running') throw new Error('Installation already active')
-    this.beginning = true
-    try {
-      await this.pending
-      this.controller = new AbortController()
-      this.nodeBin = undefined
-      this.ownerId = ownerId
-      this.current = { id: randomUUID(), target: LOCAL_TARGET, step: action === 'install' ? 'check' : 'service', status: 'running' }
-      this.pending = action === 'install' ? this.install() : this.repair()
-      return this.state()
-    } finally { this.beginning = false }
+  async start(ownerId: string, action: LocalSetup) {
+    // Cancellation reports failure before the old command has closed.
+    if (this.controller.signal.aborted) await this.pending
+    if (this.current?.status === 'running' && this.ownerId !== ownerId) await this.cancel(this.current.id)
+    if (action === 'none') return null
+    if (this.current?.status === 'running') return this.state()
+    this.controller = new AbortController()
+    this.nodeBin = undefined
+    this.ownerId = ownerId
+    this.current = { id: randomUUID(), target: LOCAL_TARGET, step: action === 'install' ? 'check' : 'service', status: 'running' }
+    this.pending = action === 'install' ? this.install() : this.repair()
+    return this.state()
   }
   async cancel(id: string) {
     if (this.current?.id !== id || this.current.status !== 'running') throw new Error('No active installation')
@@ -146,7 +146,7 @@ export class LocalInstaller {
   }
   private async connect() {
     this.report({ step: 'connect' })
-    const token = await this.mintToken()
+    const token = await this.mintToken(this.controller.signal)
     this.controller.signal.throwIfAborted()
     // Token travels only on stdin, never argv, logs or shell text.
     await this.run(`mikka daemon login --server ${quote(this.appUrl)} --registration-token-stdin${this.flags()}`, `${token}\n`)

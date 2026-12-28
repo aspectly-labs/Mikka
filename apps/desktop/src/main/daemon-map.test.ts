@@ -6,7 +6,6 @@ import type { DaemonStatus } from '@mikka/protocol/daemon'
 import { OFFLINE_DEVICE, offlineLocalDevice, toLocalDevice } from './daemon-map'
 import { deviceEnrollment, localSetupController } from './local-setup'
 import { LocalInstaller } from './ssh-install'
-import { localSetupAction } from '../../../../lib/local-device-setup'
 
 const status = (overrides: Partial<DaemonStatus> = {}): DaemonStatus => ({
   daemonVersion: '0.0.1',
@@ -114,38 +113,76 @@ test('the bridge setup follows A→B→A in one process, preserves a workspace s
   const devices = new Map([['a', ['device-a']], ['b', [] as string[]]])
   const scripts: string[] = []
   const account = async () => ({ ownerId: owner, deviceIds: devices.get(owner)! })
-  const local = () => toLocalDevice(status({ deviceId: daemonDevice }))
+  let offline = true
+  const localDevice = async () => offline ? OFFLINE_DEVICE : toLocalDevice(status({ deviceId: daemonDevice }))
   const installer = new LocalInstaller('https://example.com/mikka', async () => { minted++; return `private-${owner}` }, async (id, expectedOwner) => {
     const current = await account()
     return current.ownerId === expectedOwner && current.deviceIds.includes(id)
   }, 'prod', async (_command, args) => {
-    await Promise.resolve()
     const script = args[1]
     scripts.push(script)
     if (script.startsWith('mikka daemon login')) { daemonDevice = `device-${owner}`; devices.set(owner, [daemonDevice]) }
-    if (script.startsWith('mikka daemon status')) return JSON.stringify({ server: 'online', deviceId: daemonDevice })
+    if (script.startsWith('mikka daemon status')) {
+      offline = false
+      return JSON.stringify({ server: 'online', deviceId: daemonDevice })
+    }
     return ''
   }, '/home/nobody')
-  const bridge = localSetupController(installer, account)
-  await bridge('repair')
+  const setup = localSetupController(installer, { localDevice, localAccount: account, localOwner: account })
+  const initial = await setup()
   await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
   assert.equal(installer.state()?.deviceId, 'device-a')
   assert.equal(minted, 0, 'repairing this account does not register it twice')
   const beforeWorkspaceSwitch = scripts.length
-  await Promise.all([bridge('repair'), bridge('repair')])
+  assert.deepEqual(await Promise.all([setup(), setup()]), [null, null])
   assert.equal(scripts.length, beforeWorkspaceSwitch, 'the same account in another workspace is deduplicated')
+  offline = true
+  const repaired = await setup()
+  assert.equal(repaired?.step, 'service')
+  assert.notEqual(repaired?.id, initial?.id, 'offline after success must repair this computer')
+  await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
+  assert.equal(minted, 0)
   owner = 'b'
-  assert.equal(localSetupAction(local(), devices.get(owner)!), 'install')
-  // The daemon had been unreachable at the renderer check; restarting it
-  // uncovers A's live identity. Main must verify it before declaring success.
-  await bridge('repair')
+  // Restart uncovers A's identity. Main must verify it before declaring success.
+  offline = true
+  await setup()
   await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
   assert.equal(installer.state()?.deviceId, 'device-b')
   assert.equal(minted, 1)
-  assert.equal(localSetupAction(local(), devices.get(owner)!), 'none')
+  assert.equal(await setup(), null)
   owner = 'a'
-  await bridge('install')
+  await setup()
   await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
   assert.equal(installer.state()?.deviceId, 'device-a')
   assert.equal(minted, 2, 'returning to A is a new account context, not the first launch latch')
+  devices.set('a', [])
+  await setup()
+  await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
+  assert.equal(minted, 3, 'a removed device requires a new registration')
+})
+
+test('switching to the daemon owner aborts a pending enrollment before login', async t => {
+  let ownerId = 'a'
+  let request: RequestInit | undefined
+  const enrollment = deviceEnrollment(async (_path, init) => {
+    if (init.method !== 'POST') return Response.json({ ownerId, deviceIds: ownerId === 'a' ? [] : ['device-1'] })
+    request = init
+    return new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener('abort', () => reject(init.signal?.reason))
+    })
+  }, 'https://example.com')
+  const commands: string[] = []
+  const installer = new LocalInstaller('https://example.com', enrollment.mintEnrollment, async () => true, 'prod', async (_command, args) => {
+    commands.push(args[1])
+    return ''
+  })
+  const setup = localSetupController(installer, { ...enrollment, localDevice: async () => toLocalDevice(status()) })
+  await setup()
+  await t.waitFor(() => assert.equal(request?.method, 'POST'))
+  ownerId = 'b'
+  const switching = setup()
+  await t.waitFor(() => assert.equal(request?.signal?.aborted, true))
+  assert.equal(await switching, null)
+  assert.equal(installer.state()?.error?.cause, 'cancelled')
+  assert.equal(commands.some(command => command.includes('daemon login')), false)
 })

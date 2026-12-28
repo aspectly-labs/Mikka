@@ -4,8 +4,15 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { LOCAL_TARGET } from '@mikka/protocol/bridge'
+import { OFFLINE_DEVICE } from './daemon-map'
 import { localSetupController } from './local-setup'
 import { LocalInstaller, loginShell, runProcess } from './ssh-install'
+
+const unregistered = {
+  localDevice: async () => ({ ...OFFLINE_DEVICE, status: 'online' as const, server: 'unregistered' as const }),
+  localOwner: async () => ({ ownerId: 'owner' }),
+  localAccount: async () => ({ ownerId: 'owner', deviceIds: ['this-mac'] }),
+}
 
 test('local failures identify the exact step and stop setup', async t => {
   const home = await mkdtemp(join(tmpdir(), 'mikka-install-'))
@@ -96,12 +103,11 @@ test('cancel kills the in-flight process, preserves the step, and retry complete
     if (args.at(-1) === 'mikka daemon status') return '{"server":"online","deviceId":"this-mac"}'
     return ''
   })
-  const setup = localSetupController(installer, async () => ({ ownerId: 'owner' }))
-  await setup('install')
+  const setup = localSetupController(installer, unregistered)
+  await setup()
   await installing
   const id = installer.state()!.id
-  assert.equal((await setup('repair'))?.id, id)
-  await assert.rejects(installer.start('owner', 'repair'), /already active/)
+  assert.equal((await setup())?.id, id)
   await assert.rejects(installer.cancel('foreign-id'), /No active installation/)
   const cancelled = await installer.cancel(id)
   assert.equal(killed, true)
@@ -112,7 +118,7 @@ test('cancel kills the in-flight process, preserves the step, and retry complete
   assert.equal(mintCount, 0)
   assert.equal(serviceStarted, false)
   block = false
-  assert.notEqual((await setup('install'))?.id, id)
+  assert.notEqual((await setup())?.id, id)
   await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
   assert.equal(mintCount, 1)
   assert.equal(serviceStarted, true)
@@ -162,7 +168,8 @@ test('a dev desktop adds its own dev daemon', async context => {
 
 test('repair restarts a configured daemon without installing or signing in again', async context => {
   const t = localInstaller('prod')
-  const first = await t.installer.start('owner', 'repair')
+  const [first, duplicate] = await Promise.all([t.installer.start('owner', 'repair'), t.installer.start('owner', 'install')])
+  assert.equal(duplicate?.id, first?.id)
   assert.equal(first?.step, 'service')
   await context.waitFor(() => assert.equal(t.installer.state()?.status, 'online'))
   const scripts = t.calls.map(call => call.args[1])
@@ -217,13 +224,13 @@ test('a failed automatic install keeps the reason and retry installs again', asy
   const { installer } = localInstaller('prod', script => {
     if (script.startsWith('npm install --global --cache ') && attempt++ === 0) throw new Error('npm ERR! code EACCES')
   })
-  const setup = localSetupController(installer, async () => ({ ownerId: 'owner' }))
-  await setup('install')
+  const setup = localSetupController(installer, unregistered)
+  await setup()
   await t.waitFor(() => assert.equal(installer.state()?.status, 'failed'))
   const failed = installer.state()!
   assert.equal(failed.step, 'install')
   assert.equal(failed.error?.cause, 'npm_permission')
   assert.match(failed.reason ?? '', /^Cannot write the Mikka install directory/)
-  assert.notEqual((await setup('install'))?.id, failed.id)
+  assert.notEqual((await setup())?.id, failed.id)
   await t.waitFor(() => assert.equal(installer.state()?.status, 'online'))
 })
