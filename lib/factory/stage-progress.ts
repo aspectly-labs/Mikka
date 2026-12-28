@@ -26,7 +26,7 @@ export async function syncFactoryPresentation(tx: PoolClient, task: FactoryTask)
   if (!bot) return;
   const messages = bot.locale === 'en' ? englishMessages : chineseMessages;
   const copy = messages.FactoryFlow;
-  let body = flow.stage === 'completed' && flow.completion === 'accepted' ? messages.FactoryAcceptance.state.accepted : copy.stages[flow.stage];
+  let body = flow.completion ? messages.FactoryAcceptance.state[flow.completion] : copy.stages[flow.stage];
   if (flow.needsYou?.kind === 'spec_review') {
     body = copy.specReady;
     if (specArtifact) body += ` [${copy.stages.spec}](${withBasePath(workspaceLink({ artifact: specArtifact.artifactId }, task.workspaceId ?? undefined))})`;

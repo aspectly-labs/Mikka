@@ -971,7 +971,7 @@
       "review": "审阅",
       "cancelled": "已取消",
       "spec": "方案",
-      "completed": "已合并",
+      "completed": "已完成",
       "implement": "实现",
       "triage": "分诊",
       "handoff": "交给你"
@@ -2390,6 +2390,7 @@
       "revoked": "已撤销",
       "invalidated": "已失效",
       "accepted": "已验收",
+      "answered": "已回答",
       "merging": "合并中",
       "live": "已上线",
       "publishing": "发布中",
