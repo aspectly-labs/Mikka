@@ -13,6 +13,7 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { modelId, ownRunIdentity, ownSubscription, subscriptionOptions } from './model-order-cases.mjs'
 import { readRuntimeTiming, runtimeEvidence } from './cloud-startup-evidence.mjs'
 import { releaseTemporaryTeam, selectTeamWorkspace } from './team-workspace.mjs'
 import { PERSONAL_FAILURE_CODES, selectAcceptancePersonal, personalReadiness, personalFallbackPolicy } from './personal-workspace.mjs'
@@ -20,7 +21,6 @@ import { isSmokeAccountEmail } from '../../lib/smoke-account.ts'
 import { OWNED_CODEX_ACTOR, isOwnedCodexEmail, ownedCodexAccount, selectOwnedCodexWorkspace } from './owned-codex-actor.mjs'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
-const MODELS = { claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' }
 const ROUTES = { claude_code: 'claude_code_cli', codex: 'codex_cli' }
 const REPOSITORY = 'alexj11324/Mikka-handoff'
 const TERMINAL = new Set(['succeeded', 'completed', 'failed', 'stopped', 'cancelled'])
@@ -34,7 +34,7 @@ const PREPARATION_PHASES = new Set([...STARTUP_PHASES, 'daemon.adapter.cli_init.
 const sha = value => createHash('sha256').update(value).digest('hex')
 const fail = (code, cause) => { throw new Error(`startup_${code}`, cause ? { cause } : undefined) }
 export const STARTUP_FAILURE_PHASES = Object.freeze(['unknown', 'build_pin', 'sign_in', 'session_identity', 'workspace_identity',
-  'team_selection', 'workspace_selection', 'personal_selection', 'personal_readiness', 'bot_create', 'bot_identity', 'timing_configuration', 'profile_selection', 'model_order', 'profile_create', 'profile_validation',
+  'team_selection', 'workspace_selection', 'personal_selection', 'personal_readiness', 'bot_create', 'bot_identity', 'timing_configuration', 'profile_selection', 'profile_create', 'profile_validation',
   'chat_model_selection', 'issue_create', 'coordinator_submit', 'coordinator_stream', 'thread_lookup', 'coordinator_stop',
   'subscription_proof', 'execution_watch', 'execution_receipt', 'task_review', 'cleanup'])
 // These are driver-owned codes, never a prefix rule accepting arbitrary error
@@ -333,19 +333,20 @@ export async function acceptanceBot(client, botId, fixtureId, { issue = 1505, re
 
 /** The case's Bot chat takes the account's own subscription model: a
  * subscription serves its owner only (decision 2026-11-17). */
-export async function chooseOwnChatModel(client, botId, harness) {
+export async function chooseOwnChatModel(client, botId, harness, candidate) {
   const provider = harness === 'codex' ? 'codex' : 'claude'
   const menu = await client.rpc('execution-settings.getBotModelMenu', [botId])
-  const matches = (menu.groups ?? []).filter(group => group.kind === 'subscription' && group.provider === provider && group.owner === undefined)
-    .flatMap(group => group.options ?? [])
-    .filter(option => option.provider === provider && option.modelId === MODELS[harness] && UUID.test(option.id ?? ''))
-  assert(matches.length === 1, 'own_chat_model_ambiguous')
-  const chosen = await client.rpc('execution-settings.chooseBotModel', [botId, matches[0].id]), current = chosen.current
+  const matches = subscriptionOptions(menu, provider, candidate)
+  const selected = matches[0]
+  assert(selected && matches.filter(option => option.modelId === selected.modelId).length === 1, 'own_chat_model_ambiguous')
+  const chosen = await client.rpc('execution-settings.chooseBotModel', [botId, selected.id]), current = chosen.current
   // A successful choice creates a bot binding; catalogue de-duplication
   // may expose that clone's ID on readback.
   assert(current?.kind === 'subscription' && current.chosen === true && UUID.test(current.id ?? '') && current.fallback === undefined
-    && current.provider === provider && current.modelId === MODELS[harness]
+    && current.provider === provider && current.modelId === selected.modelId
+    && current.route?.source === 'subscription' && current.route.connectionId === selected.route.connectionId
     && (current.available === true || current.availability === 'checking'), 'own_chat_model_unavailable')
+  return current
 }
 
 async function verifyTaskFormIssue(client, scope, title, id) {
@@ -465,7 +466,7 @@ function readStartupTiming(value, record, names = STARTUP_PHASES) {
   const duration = number => Number.isFinite(number) && number >= 0 && number <= 3_600_000
   const outcome = text => text === 'ok' || text === 'error'
   if (value?.version !== 1 || !/^[a-f0-9]{16}$/.test(value.runIdHash ?? '') || value.runIdHash !== record.runIdHash
-    || value.harness !== record.harness || !Object.hasOwn(MODELS, value.harness) || !outcome(value.outcome)
+    || value.harness !== record.harness || !Object.hasOwn(ROUTES, value.harness) || !outcome(value.outcome)
     || !Number.isSafeInteger(value.startedAt) || value.startedAt <= 0 || !Number.isSafeInteger(value.endedAt) || value.endedAt < value.startedAt
     || !duration(value.ms) || typeof value.truncated !== 'boolean' || !Array.isArray(value.phases) || value.phases.length > 64) return null
   const phases = []
@@ -808,10 +809,10 @@ export async function subscriptionProof(client, record, scope, profile, { profil
   // A subscription serves its owner only (decision 2026-11-17): every case runs on the account's own.
   const payerId = scope.ownerId, access = 'owner'
   // The subscription the case chose: kept beside a content-only Agent 配置, or a legacy fixed profile's source.
-  const source = profile.subscriptionSource ?? profile.model?.source
-  const evidence = await client.json(`/api/runs/${record.runId}/evidence`), run = evidence.run
+  const { source, model } = profile.subscription ?? profile.model
+  const { run } = await client.json(`/api/runs/${record.runId}/evidence`)
   assert(UUID.test(source?.connectionId ?? '') && run?.id === record.runId && run.issueId === record.issueId && run.harness === record.harness
-    && run.model === MODELS[record.harness] && run.credentialType === 'subscription'
+    && modelId(model) && run.model === model && run.credentialType === 'subscription'
     && run.subscriptionRoute === ROUTES[record.harness] && run.agentProfile?.profileId === record.profileId,
   'subscription_provenance_mismatch')
   const identity = run.executionIdentity
@@ -826,9 +827,7 @@ export async function subscriptionProof(client, record, scope, profile, { profil
   }
   const subscriptions = identity.resourceBindings.filter(resource => resource.kind === 'subscription')
   const subscription = subscriptions[0], payer = identity.billingAccount.model
-  assert(identity.version === 1 && identity.requester === scope.ownerId && identity.executionPrincipal === scope.ownerId
-    && identity.botId === scope.botId && identity.botOwner === scope.ownerId && identity.outputOwner === scope.ownerId
-    && identity.workspaceId === scope.workspaceId && identity.personalResourcePolicy === 'requester_only'
+  assert(ownRunIdentity(identity, scope)
     && device.ownerId === scope.ownerId && device.access === 'owner'
     && identity.billingAccount.runtime.ownerId === (record.taskProvider === 'cloudflare' ? 'mikka-hosted' : scope.ownerId)
     && identity.billingAccount.runtime.resourceId === (record.taskProvider === 'cloudflare' ? scope.workspaceId : record.placement.kind === 'cloud' ? scope.ownerId : device.id)
@@ -844,6 +843,7 @@ export async function subscriptionProof(client, record, scope, profile, { profil
       workspaceHash: personal ? scope.evidence.personalWorkspaceHash : owned ? scope.evidence.workspaceHash : scope.evidence.teamWorkspaceHash, connectionHash: sha(source.connectionId).slice(0, 16),
       bindingHash: sha(subscription.id).slice(0, 16), connectionRevision: subscription.revision,
       profileVersion: profile.version, profileDigest: profile.digest, access } }
+  return run.status
 }
 
 export async function cleanupCase(client, record, target, { timeoutMs = 60000, WebSocketImpl = globalThis.WebSocket, now = Date.now, preserveIssue = false } = {}) {
@@ -958,7 +958,7 @@ export async function cleanupCase(client, record, target, { timeoutMs = 60000, W
  * {request, json, rpc}, a dedicated test Bot and an authorized fixed Profile.
  * Profiles, account sessions and candidate devices remain the caller's scope.
  * Returns sanitized evidence even on failure, after cleaning only this issue. */
-export async function runSubscriptionCase({ client, botId, profileId, profile, scope, harness, model = MODELS[harness],
+export async function runSubscriptionCase({ client, botId, profileId, profile, scope, harness,
   deviceId, agentId, sourceCommit, expectedBuild, taskProvider, repository = REPOSITORY, titlePrefix = '测试 1505',
   sampleId = randomUUID(), timeoutMs = 240000, requireReply = true, minToolCalls = deviceId ? 0 : 1,
   runtimeEvidence: runtimeEvidenceMode = 'optional', officialTiming = 'disabled', mode,
@@ -971,7 +971,8 @@ export async function runSubscriptionCase({ client, botId, profileId, profile, s
       : scope.adminId && scope.ownerId !== scope.adminId) && scope.botId === botId
     && UUID.test(scope.workspaceId ?? '') && profile?.id === profileId && /^[a-f0-9]{64}$/.test(profile.digest ?? ''),
   owned ? 'owned_workspace_mismatch' : 'shared_scope_required')
-  assert(Object.hasOwn(MODELS, harness) && model === MODELS[harness], 'model_invalid')
+  const model = profile.subscription?.model
+  assert(Object.hasOwn(ROUTES, harness) && modelId(model), 'model_invalid')
   assert(!owned || harness === 'codex', 'owned_actor_model_invalid')
   assert(repository === REPOSITORY && titlePrefix.includes('测试') && titlePrefix.length <= 80, 'fixture_scope_invalid')
   assert(/^[A-Za-z0-9_-]{1,80}$/.test(sampleId), 'sample_id_invalid')
@@ -1016,7 +1017,7 @@ export async function runSubscriptionCase({ client, botId, profileId, profile, s
       if (fallback.code) throw Error(fallback.code)
     }
     record.phase = 'chat_model_selection'
-    await chooseOwnChatModel(client, botId, harness)
+    await chooseOwnChatModel(client, botId, harness, profile.subscription)
     record.phase = 'issue_create'
     const leaseDriver = leaseAudit ? await import('./cloud-lease-audit.mjs') : null
     const leaseInstructions = leaseDriver ? await leaseDriver.leaseAuditInstructions(sampleId, harness) : ''
@@ -1144,7 +1145,7 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
     timingMethod: 'dispatch_run_entry to later of agent_start database receipt and actual official task acceptance; missing entry boundary is legacy lower-bound evidence only',
     executionGate: options.runtimeEvidence === 'required' ? 'later_of_agent_start_and_actual_official_cli_acceptance' : 'legacy_agent_start_actual_ack_unavailable',
     samples: [], cleanup: { errors: [] }, status: 'running', phase: 'build_pin' }
-  const profiles = new Map(), subscriptionSelectionFailures = new Map()
+  const profiles = new Map()
   let botId = options.botId, loggedIn = false, testBotValidated = false, timingVariableId, scope, originalWorkspaceId, ownerId
   const pin = async () => {
     const { build } = await client.json('/api/version')
@@ -1228,32 +1229,11 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
     for (const harness of harnesses) {
       let phase = 'profile_selection'
       try {
-        const candidates = (order.candidates ?? []).filter(item => item.harness === harness && item.model === MODELS[harness]
-          && item.source?.kind === 'subscription' && UUID.test(item.source.connectionId ?? ''))
-        // Keep only a driver-owned reason after the existing filter. API fields,
-        // candidate identities and profile responses never enter this diagnostic.
-        if (candidates.length !== 1 || candidates[0].credentialOwnerId !== scope.ownerId) {
-          subscriptionSelectionFailures.set(harness, candidates.length === 0 ? 'missing' : candidates.length !== 1 ? 'ambiguous' : 'owner_mismatch')
-        }
-        assert(candidates.length === 1 && candidates[0].credentialOwnerId === scope.ownerId,
-          personal ? 'personal_model_missing_or_ambiguous' : owned ? 'owned_subscription_model_missing_or_ambiguous' : 'own_subscription_model_missing_or_ambiguous')
-        const candidate = candidates[0]
-        // A candidate dispatch names its computer's Agent, and a named Agent takes
-        // the first 优先使用的模型 entry for its harness: keep this case's
-        // subscription model there (decision 2026-11-15-1630 made profiles content-only).
-        if (options.deviceId) {
-          phase = 'model_order'
-          const first = list => (list.entries ?? []).find(entry => entry.harness === harness)
-          const proven = entry => entry?.model === MODELS[harness] && entry.source?.kind === 'subscription'
-            && entry.source.connectionId === candidate.source.connectionId
-          if (!proven(first(order))) {
-            const existing = (order.entries ?? []).find(proven)
-            const change = existing
-              ? { kind: 'reorder', ids: [existing.id, ...order.entries.filter(entry => entry.id !== existing.id).map(entry => entry.id)] }
-              : { kind: 'add', entries: [{ harness, model: MODELS[harness], source: { kind: 'subscription', connectionId: candidate.source.connectionId } }], at: 0 }
-            assert(proven(first(await client.rpc('model-order.changeModelOrder', [change, scope.workspaceId]))), 'model_invalid')
-          }
-        }
+        // A named Agent runs the first entry for its harness. Never rewrite the account's preferences for a test.
+        const { candidate, failure } = ownSubscription(order, harness, scope.ownerId, Boolean(options.deviceId))
+        if (failure) profiles.set(harness, { subscriptionSelectionFailure: failure })
+        assert(candidate, personal ? 'personal_model_missing_or_ambiguous'
+          : owned ? 'owned_subscription_model_missing_or_ambiguous' : 'own_subscription_model_missing_or_ambiguous')
         phase = 'profile_create'
         // An Agent 配置 holds content only (decision 2026-11-15-1630): the run
         // follows the test chat's model, which runSubscriptionCase sets to this
@@ -1264,7 +1244,8 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
         } }))
         phase = 'profile_validation'
         assert(UUID.test(created.profile?.id ?? '') && Number.isInteger(created.profile.version) && created.profile.version > 0, 'profile_create_failed')
-        profiles.set(harness, { ...created.profile, subscriptionSource: candidate.source })
+        const { id, version, digest } = created.profile
+        profiles.set(harness, { id, version, digest, subscription: candidate })
         await onFixture?.({ kind: 'profile', id: created.profile.id, harness, workspaceId: scope.workspaceId })
         assert(/^[a-f0-9]{64}$/.test(created.profile.digest ?? '') && created.profile.model?.mode === 'inherit', 'profile_not_content_only')
       } catch (error) {
@@ -1276,9 +1257,9 @@ export async function runCloudStartup(options, { env = process.env, fetchImpl = 
       const harness = harnesses[index % harnesses.length], sampleId = `${fixtureId.slice(0, 8)}_${index + 1}`
       const profile = profiles.get(harness)
       if (profile?.error) {
-        const subscriptionSelectionFailure = subscriptionSelectionFailures.get(harness)
         report.samples.push({ sampleId, harness, status: 'failed', error: profile.error, failure: profile.failure,
-          ...(subscriptionSelectionFailure ? { subscriptionSelectionFailure } : {}), cleanup: { status: 'passed', errors: [] } })
+          ...(profile.subscriptionSelectionFailure && { subscriptionSelectionFailure: profile.subscriptionSelectionFailure }),
+          cleanup: { status: 'passed', errors: [] } })
         continue
       }
       report.phase = 'profile_validation'

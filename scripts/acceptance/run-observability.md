@@ -119,10 +119,8 @@ finally from running cannot guarantee restoration.
 
 ## What execution does
 
-Each selected case uses its exact existing subscription:
-
-- Claude Code: claude-haiku-5-5.
-- Codex: gpt-6-luna.
+Each case verifies the account's selected Claude Code or Codex subscription
+against its current model menu.
 
 Prepare a separate Bot in the demo account's personal workspace for each case.
 Use the exact names `Mikka observability claude` and `Mikka observability codex`
@@ -267,13 +265,13 @@ extra attempt triggers cancellation. This is an observation-based limit, not a
 server-side atomic spending fence: the API exposes neither a synchronous
 per-task native-attempt cap nor a hard dollar budget. A server-side continuation
 can start before its notification is read. The report explicitly records that
-limit. Deadlines, fixed small subscription models and no resubmission bound the
+limit. Deadlines, the selected subscriptions and no resubmission bound the
 driver's work.
 
 ## Evidence and cleanup
 
 production-run-observability-report/report.json contains only safe opaque IDs,
-the deployment SHA, timestamps, model/harness enums, stages/statuses, Artifact
+the deployment SHA, timestamps, selected model IDs and harnesses, stages/statuses, Artifact
 byte count/hash, cleanup results and the expected trace parent. Raw prompts,
 replies, tool contents, cookies, passwords, capability tickets, account email,
 provider responses and exception messages never enter the report or console.

@@ -50,7 +50,7 @@ export function taskSecretsChanged(files) {
 
 export function selectTaskRelease(expected, data, files) {
   const release = selectRelease(expected, data, [])
-  const relevant = taskSecretsChanged(files), published = release.runtime === 'validated_and_published'
+  const relevant = taskSecretsChanged(files), published = release.runtime === 'validated_and_published' && release.publication === 'build_time'
   return { selected: relevant && published, status: relevant && !published ? 'blocked' : relevant ? 'selected' : 'skipped',
     reason: !relevant ? 'unrelated_source' : published ? 'secret_source_and_published_runtime' : 'runtime_not_validated_and_published',
     runtime: release.runtime, publication: release.publication, jobs: release.jobs }
@@ -89,24 +89,17 @@ export async function verifyTaskRelease({ env, event, files, fetchImpl = fetch, 
   return proof
 }
 
-export function releasePins(bytes, expected, workerSha, publication = 'subscriptions') {
+export function releasePins(bytes, expected, workerSha, publication) {
   check(Buffer.isBuffer(bytes) && bytes.length > 0 && bytes.length <= MAX_REPORT_BYTES && SHA.test(workerSha ?? '')
-    && ['subscriptions', 'build_time'].includes(publication), 'report')
+    && publication === 'build_time', 'report')
   let report
   try {
     report = JSON.parse(bytes)
     assertReportIdentity(report, { sourceCommit: expected.sourceCommit, workerSha,
       runId: String(expected.runId), runAttempt: String(expected.runAttempt) })
   } catch (cause) { throw new SecretCIError('report', cause) }
-  check(TEMPLATE_KINDS.every(kind => report.templates[kind].public === true && report.templates[kind].buildStatus === 'ready'), 'report')
-  // Only the source-verified modern job contract retires this publication
-  // precondition. Product-driver subscription and native-tool proofs stay intact.
-  if (publication === 'subscriptions') for (const [kind, harness, model] of [['claude', 'claude_code', 'claude-haiku-5-5'], ['codex', 'codex', 'gpt-6-luna']]) {
-    const row = report.subscriptionAcceptance?.[kind]
-    check(row?.status === 'passed' && row.sourceCommit === expected.sourceCommit && row.workerSha === workerSha
-      && row.templateId === report.templates[kind].templateId && row.harness === harness && row.model === model
-      && row.credentialRoute === 'subscription' && row.replyVerified === true && row.replyVerifiedAfterTool === true, 'report')
-  }
+  check(report.subscriptionAcceptance === undefined
+    && TEMPLATE_KINDS.every(kind => report.templates[kind].public === true && report.templates[kind].buildStatus === 'ready'), 'report')
   return { workerSha, workerSourceCommit: expected.sourceCommit,
     templates: { claude_code: report.templates.claude.templateId, codex: report.templates.codex.templateId }, reportSha256: hash(bytes) }
 }
@@ -114,6 +107,7 @@ export function releasePins(bytes, expected, workerSha, publication = 'subscript
 export function assertDriverAttestation(env, proof) {
   context(env)
   check(env.GITHUB_EVENT_NAME === 'workflow_run' && proof?.kind === 'task-secret-ci-attestation' && proof.selected === true
+    && proof.publication === 'build_time'
     && proof.sourceCommit === env.EXPECTED_SOURCE_SHA && proof.sourceCommit === env.APPLICATION_SHA
     && proof.upstream?.runId === Number(env.EXPECTED_UPSTREAM_RUN_ID)
     && proof.upstream?.runAttempt === Number(env.EXPECTED_UPSTREAM_RUN_ATTEMPT)
@@ -203,7 +197,7 @@ export async function attestAcceptance(env, { fetchImpl = fetch } = {}) {
   check(selected.selected, 'not_selected')
   const saved = JSON.parse(readBounded(join(directory(env), 'prepared.json'), 32 * 1024))
   check(saved.sourceCommit === selected.sourceCommit && JSON.stringify(saved.upstream) === JSON.stringify(selected.upstream)
-    && (saved.publication ?? 'subscriptions') === selected.publication
+    && saved.publication === selected.publication
     && JSON.stringify(saved.artifact) === JSON.stringify(selected.artifact), 'attestation')
   const pins = releasePins(readBounded(join(directory(env), 'release.json'), MAX_REPORT_BYTES), expected, source.workerSha(), selected.publication)
   check(pins.reportSha256 === saved.reportSha256, 'attestation')

@@ -9,9 +9,8 @@ import type { RunMcp } from './agents/run-apps'
 type Harness = "claude_code" | "codex"
 type EventName = "claude_code.api_request" | "claude_code.api_error" | "claude_code.tool_result"
   | "codex.api_request" | "codex.websocket_request" | "codex.tool_result"
-type Model = "claude-haiku-5-5" | "gpt-6-luna" | "other"
 type TimingEvent = { name: EventName; kind: "provider" | "tool"; receivedAt: number; eventAt: number | null
-  durationMs: number; model: Model | null; outcome: "ok" | "error" | "unknown"; status: number | null
+  durationMs: number; outcome: "ok" | "error" | "unknown"; status: number | null
   attempt: number | null; sequence: number | null }
 
 /** Official exporters are best effort. Neither an empty collection nor a
@@ -29,7 +28,7 @@ export const OFFICIAL_TIMING_EVENT_LIMIT = 256
 const OFFICIAL_TIMING_BODY_LIMIT = 1_048_576
 const EVENTS = new Set<EventName>(["claude_code.api_request", "claude_code.api_error", "claude_code.tool_result",
   "codex.api_request", "codex.websocket_request", "codex.tool_result"])
-const KEYS = new Set(["event.name", "event.timestamp", "event.sequence", "duration_ms", "model", "success",
+const KEYS = new Set(["event.name", "event.timestamp", "event.sequence", "duration_ms", "success",
   "status_code", "http.response.status_code", "attempt"])
 const object = (value: unknown): Record<string, unknown> | undefined => value && typeof value === "object" && !Array.isArray(value)
   ? value as Record<string, unknown> : undefined
@@ -112,9 +111,8 @@ export class OfficialCliTimingCollector {
     const success = fields.success
     const outcome = name === "claude_code.api_error" || success === false || success === "false" || (status !== null && status >= 400)
       ? "error" : name === "claude_code.api_request" || success === true || success === "true" || (status !== null && status >= 200 && status < 300) ? "ok" : "unknown"
-    const model: Model | null = fields.model === undefined ? null : fields.model === "claude-haiku-5-5" || fields.model === "gpt-6-luna" ? fields.model : "other"
     this.events.push({ name, kind: name.endsWith(".tool_result") ? "tool" : "provider", receivedAt: this.now(), eventAt,
-      durationMs, model, outcome, status, attempt: number(fields.attempt, 1000), sequence })
+      durationMs, outcome, status, attempt: number(fields.attempt, 1000), sequence })
   }
 
   finish(cliExitObserved = false): OfficialCliTiming {
@@ -132,7 +130,7 @@ export class OfficialCliTimingCollector {
  * Sources: code.claude.com/docs/en/monitoring-usage and
  * openai/codex/codex-rs/otel/{src/config.rs,src/provider.rs,README.md}. */
 export async function startCliTimingCollector({ runId, harness, remoteMcpServerCount, decisionCatalogue }: {
-  runId: string; harness: Harness; model?: string; remoteMcpServerCount: number; decisionCatalogue?: RunMcp['decisionCatalogue']
+  runId: string; harness: Harness; remoteMcpServerCount: number; decisionCatalogue?: RunMcp['decisionCatalogue']
 }) {
   const collector = new OfficialCliTimingCollector(runId, harness)
   const expectedCatalogueSha256 = decisionCatalogue ? createHash('sha256').update(JSON.stringify(decisionCatalogue)).digest('hex') : null

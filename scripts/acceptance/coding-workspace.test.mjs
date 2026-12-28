@@ -18,7 +18,7 @@ const key = 'v2/github.com/alexj11324/mikka-handoff'
 function fixture(harness = 'claude_code', changes = {}) {
   const calls = [], scope = { ownerId: 'fixture-user', workspaceId: id(2), botId: id(3) }
   const record = { sampleId: `fixture_${harness}`, harness, runId: id(harness === 'codex' ? 11 : 1), issueId: id(harness === 'codex' ? 14 : 4), title: '测试 1721 fixture',
-    execution: { deviceId: id(5), credentialType: 'subscription', harness, model: models[harness], ownerScope: { verified: true } },
+    requestedModel: models[harness], execution: { deviceId: id(5), credentialType: 'subscription', harness, model: models[harness], ownerScope: { verified: true } },
     status: 'execution_proved_awaiting_server_timing', replyVerifiedAfterTool: true }
   const identity = { version: 1, runId: record.runId, repoId: id(6), deviceId: id(5), workspaceId: scope.workspaceId,
     ownerId: scope.ownerId, repositoryKey: key, bindingId: 'e'.repeat(64) }
@@ -288,7 +288,7 @@ test('abort stops new observation work but does not prevent release verification
   assert.equal(stopped.calls.length, 0)
 })
 
-test('entry uses exactly the two fixed ordinary subscription cases with no worker/secret configuration read', async () => {
+test('entry uses exactly the two remote subscription cases with no worker/secret configuration read', async () => {
   const report = await runCodingWorkspaceAcceptance(options, { env: {}, runStartup: async (input, hooks) => {
     assert.equal(input.origin, 'https://app.aspectlylabs.com')
     assert.equal(input.runs, 2); assert.equal(input.harness, 'both')

@@ -62,7 +62,7 @@ export async function attestCodingWorkspace(env = process.env, { fetchImpl = fet
     && await containsDesktopSource({ expectedBuild: expected.sourceCommit, publicCommit: options.sourceCommit, ...ancestry }))
   const jobs = await read(`/actions/runs/${expected.runId}/attempts/${expected.runAttempt}/jobs?per_page=100`)
   const selection = selectRelease(expected, jobs, [])
-  check(selection.runtime === 'validated_and_published' && selection.selected === true)
+  check(selection.runtime === 'validated_and_published' && selection.publication === 'build_time' && selection.selected === true)
   const artifact = await readReleaseArtifact(expected, run, { read, now })
   const pins = releasePins(await download({ selected: true, artifact }, { token: env.GITHUB_TOKEN, fetchImpl }),
     { ...expected, sourceCommit: options.workerSourceCommit }, options.workerSha, selection.publication)

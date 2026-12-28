@@ -112,9 +112,8 @@ async function adoptRetryChain(tx: PoolClient, store: FactoryStore, userId: stri
   let run = initialRun;
   const seen = new Set<string>();
   let transportRetries = 1;
-  while (["spec", "execute", "review", "verify", "monitor"].includes(task.stage) && run && !run.agentDefinition?.codexGoal && !run.stopRequestedAt && !seen.has(run.id)) {
+  while (["spec", "execute", "review", "verify"].includes(task.stage) && run && !run.agentDefinition?.codexGoal && !run.stopRequestedAt && !seen.has(run.id)) {
     const provider = run.stopReason === "provider_failure";
-    if (task.stage === "monitor" && !provider) break;
     const fallback = modelFallbackRecordSchema.safeParse(run.report?.modelFallback);
     if (provider ? !fallback.success || fallback.data.state !== "switched" || !fallback.data.retryRunId
       : !["device_lost", "quota_exhausted"].includes(run.stopReason) || transportRetries >= MAX_RUN_ATTEMPTS) break;
@@ -271,10 +270,6 @@ type ReconcileOutcome = { recovered: boolean; pendingStart?: () => Promise<void>
 
 async function reconcileTaskBody(tx: PoolClient, deps: ReconcilerDeps, userId: string, item: ReconcileItem): Promise<ReconcileOutcome> {
   const { pool, store, questions, consumers, dispatchNext } = deps;
-  // Monitor evidence updates the issue document. Take its owner lock
-  // before store.lockTask acquires issue SHARE locks to avoid upgrades
-  // deadlocking across concurrently reconciled Bot tasks.
-  await tx.query("SELECT pg_advisory_xact_lock(hashtextextended($1,0))", [JSON.stringify(["factory-monitor-owner", userId])]);
   let task = await store.lockTask(tx, userId, item.id);
   // A run completion is bound to the attempt that was current when it was
   // selected; if a reject/retry/repair replaced it meanwhile, that old
