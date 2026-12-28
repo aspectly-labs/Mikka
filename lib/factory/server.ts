@@ -23,10 +23,7 @@ import { factoryCheckIndependent } from './check-independence';
 import { approvalGate, publishGate, createFactoryApprovals } from "./approval";
 import { createFactoryMerges, githubMergeApi } from "./merge";
 import { factoryCheckGates } from "./checks";
-import { createFactoryMonitor, monitorGate } from "./monitor";
-import { appendMonitorEvidence } from "./monitor-evidence";
 import type { FactoryAuthorize } from "./store";
-import { monitorWorkspacePartition } from "./monitor-fingerprint";
 import { createFactoryMonitorIssueLinks } from "./monitor-issue-links";
 
 // Resolve the effective human tenant; background work uses persisted task authority.
@@ -54,7 +51,6 @@ export const factoryGates = {
   ...factoryCheckGates,
   approval: approvalGate,
   publish: publishGate,
-  monitor: monitorGate,
 };
 const humanStoreForBot = (botId: string | null) => createFactoryStore(pool, authorize, botId, { independent: factoryCheckIndependent, gates: factoryGates, onTransition: syncFactoryPresentation });
 export const dispatchCompletedFactoryTask = automaticFactoryDispatch(pool);
@@ -78,22 +74,6 @@ export const factoryApprovals = createFactoryApprovals(
 );
 export const factorySpecApproval = createFactorySpecApproval(pool, factoryHumanStore, dispatchCompletedFactoryTask);
 export const factoryMerges = createFactoryMerges(pool, authorize, factoryHumanStore, githubMergeApi());
-export const factoryMonitorWorkspaceKey: Parameters<typeof createFactoryMonitor>[3] = async (userId, issueId, tx) => {
-    const {
-      rows: [issue],
-    } = await tx.query(
-      'SELECT i.scope,i."workspaceId",l."teamSyncId" FROM issues i LEFT JOIN linear_issue_links l ON l."issueId"=i.id WHERE i.id=$1 AND i."ownershipState"=\'bound\'',
-      [issueId],
-    );
-    if (!issue?.workspaceId) throw new FactoryError('factoryNotFound');
-    return monitorWorkspacePartition({
-      userId,
-      issueId,
-      workspaceId: issue.workspaceId,
-      issueScope: issue.scope,
-      linearTeamSyncId: issue.teamSyncId ?? null,
-    });
-  };
 export const factoryMonitorIssueLinks = createFactoryMonitorIssueLinks(pool, authorize,
   async (...args) => (await import('../github/user-access')).readAuthorizedIssue(...args));
 
@@ -155,16 +135,6 @@ const dispatchFactoryRunWithinWorkspace = factoryDispatchForStore(factoryStore, 
 export const dispatchFactoryRun: typeof dispatchFactoryRunWithinWorkspace = (...args) =>
   backgroundWorkspace(args[0], factoryBackgroundReference(args[1], 'taskId'), () => dispatchFactoryRunWithinWorkspace(...args), args[2]);
 
-export const factoryMonitor = createFactoryMonitor(
-  pool,
-  factoryStore,
-  authorize,
-  factoryMonitorWorkspaceKey,
-  appendMonitorEvidence,
-  [],
-  null,
-  backgroundWorkspace,
-);
 export const factoryQuestions = bindFactoryQuestionsWorkspace(pool,
   createFactoryQuestions(pool, factoryStore, dispatchFactoryRun, questionHost), null);
 export function factoryRoutingEnabled() {
