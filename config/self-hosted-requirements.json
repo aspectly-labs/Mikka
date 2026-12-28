@@ -2988,8 +2988,8 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Self-hosted installations accept only their operator alias when the Gateway quotes it. Empty catalogues offer no models.",
-    "test": "lib/enabled-models-hosted.test.ts",
-    "suite": "test:execution-rules"
+    "test": "lib/enabled-models.db.test.ts",
+    "suite": "test:execution-settings-db"
   },
   "lib/factory/agent-profile-definition.ts": {
     "mode": "built-in",
