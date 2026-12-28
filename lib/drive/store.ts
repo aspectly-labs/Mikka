@@ -89,7 +89,7 @@ export interface DriveVersionSummary {
   createdAt: Date
 }
 
-export interface DriveWriteResult {
+interface DriveWriteResult {
   headVersionId: string
   headDigest: string
   seq: number

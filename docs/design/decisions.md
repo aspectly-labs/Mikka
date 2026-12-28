@@ -85,7 +85,7 @@ Newest first.
 | 2026-10-29 | Connect Linear sync to one PostHog feature flag and leave it off (Alex: 「那你Linear同步接一下posthog」「关掉这个feature」). Pausing covers backend intake, cron, dispatch, claims and settings polling; preserve connections, queued work and existing data. Settings show only the paused state | `../linear-sync.md`, R-40 | Per-team pause as a substitute for global disablement |
 | 2026-10-28 | Alex approved a manual, main-only GitHub Actions release with npm trusted publishing and provenance, per-repository push approval in the owner's conversation, and a draft PR marked unverified when no verification command ran. The initial `@mikka/daemon` package name was superseded by the single-install direction below. Source: “上面的请求全部允许”. Trusted publisher configuration and fixed-Preview acceptance remain outstanding. | | MVP proposals above and run-publication proposals below |
 | 2026-10-28 | Alex requested one installation and one `mikka` command, with the daemon as a subcommand: “如果说可以一起的话，最好一起吧，懒得弄两次”. The release candidate is `@aspectlylabs/mikka`; npm organization ownership and trusted publishing must be verified before publication. | | Initial `@mikka/daemon` public-name decision |
-| 2026-10-27 | A thread's owner stops it from the shared composer; the draft stays editable. Stop status appears immediately in the thread and the task's thread list. After about 30 seconds without acknowledgement, show an error and retry. Source: Alex's MVP core-loop brief, item 1 (#357). Existing accepted panel frames are `220:5314` / `220:5199`; [light/dark/narrow stop and timeout review](https://www.figma.com/design/zPe5LKycb2XuT1ivCLRw07?node-id=372-4786) is prepared. These new states remain **待 Alex 确认**; real Preview screenshots are still pending. | R-10, R-62 | PR #336's disabled composer while stopping and unbounded acknowledgement wait |
+| 2026-10-27 | A thread's owner stops it from the shared composer; the draft stays editable. Stop status appears immediately in the thread and the task's thread list. After about 30 seconds without acknowledgement, show an error and retry. Source: Alex's MVP core-loop brief, item 1 (#357). Existing accepted panel frames are `220:5314` / `220:5199`; light/dark/narrow stop and timeout review is prepared. These new states remain **待 Alex 确认**; real Preview screenshots are still pending. | R-10, R-62 | PR #336's disabled composer while stopping and unbounded acknowledgement wait |
 | 2026-10-28 | Status badges and status pickers have no stroke: a tinted fill only (`statusTones`), following the no-strokes request for secondary buttons. Covers `Badge tone=` (for example the PR state badges) and the `BadgeButton` status and priority pickers; neutral uses the grey control fill | R-31, R-34 | Tinted fill + tinted stroke |
 | 2026-10-28 | Secondary buttons are a grey fill with no border, app-wide, like the 「Add folder…」 button in Claude desktop's settings (light grey pill on a white panel, no outline). Applies everywhere, not only settings. Not inside paid blocks: superseded there by [2026-11-09-0050](decisions/2026-11-09-0050-paid-blocks-as-shipped.md). | R-31 | White-fill outline buttons with a border (shadcn `outline`) |
 | 2026-10-28 | UI v9 approved by Alex (brief and Figma frames F1–F10, page `395:15023`). Copy is Chinese-first; 「Artifact」 is never translated; 资料库 = library; the right panel's 任务 tab is renamed 线程. 浏览器 (local, app-wide, top-bar globe) is distinct from 电脑 (a bot's cloud computer, a panel tab) | R-43, R-57, R-72, glossary | 任务 as the panel's thread label |
@@ -182,7 +182,7 @@ Newest first.
 
 ## Accepted Figma frames
 
-Only these frames count as a source (file `zPe5LKycb2XuT1ivCLRw07`).
+These review outcomes belong to the retired design file. Its node IDs and approvals apply only to this historical snapshot.
 
 | Area | Section / frames | Accepted |
 | --- | --- | --- |
@@ -231,7 +231,7 @@ does not close or reopen it. Existing manually shared task links remain shared.
 ## MVP result closure · 2026-10-28
 
 R-66 implementation review frame, **待 Alex 确认** (not accepted):
-[Thread result cards, light/dark/narrow](https://www.figma.com/design/zPe5LKycb2XuT1ivCLRw07?node-id=356-4750).
+Thread result cards, light/dark/narrow.
 Status icon, thread title and real PR output chips only; no avatar or progress
 line. Show at most two PRs and fold additional or non-fitting outputs into `+N`.
 Use the existing Lucide icons and GitHub [Primer color states](https://primer.style/product/primitives/color/)
