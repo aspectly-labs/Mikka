@@ -28,7 +28,6 @@ export interface BridgeOptions {
   claudeCallback(authorizationUrl: unknown): Promise<string | null>
   localDevice(): Promise<LocalDevice>
   pickRepo?(): Promise<import('@mikka/protocol/bridge').PickRepoResult>
-  previewHtml(html: unknown): string
   localAccount(): Promise<LocalDeviceAccount>
   localOwner(): Promise<Pick<LocalDeviceAccount, 'ownerId'>>
   quota(): Promise<QuotaSnapshotReport>
@@ -84,7 +83,6 @@ export function registerBridge(options: BridgeOptions): void {
   handle(IPC.appRequireUpdate, () => options.requireUpdate())
   handle(IPC.deviceStatus, () => options.localDevice())
   handle(IPC.devicePickRepo, () => options.pickRepo?.() ?? { status: 'cancelled' })
-  handle(IPC.previewHtml, html => options.previewHtml(html))
   handle(IPC.quotaGet, () => options.quota())
   handle(IPC.notificationsShow, notification => options.notifications.show(notification))
   handle(IPC.notificationsSetBadge, count => options.notifications.setBadge(count))
