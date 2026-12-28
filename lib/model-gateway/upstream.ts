@@ -3,7 +3,7 @@ import { modelGatewayProtocolBody } from '@mikka/protocol/model-gateway-protocol
 import { parseCustomHeaders } from '../model-api-key-providers'
 import { managedLiteLlmModel } from './config'
 import type { GatewayProtocol } from './usage'
-import type { CatalogModel } from '../model-catalog'
+import { wireTier, type CatalogModel } from '../model-catalog'
 import type { ModelSpeedMode } from '../model-routing'
 
 export type GatewayOperation = 'messages' | 'count_tokens' | 'responses'
@@ -21,11 +21,6 @@ export interface UpstreamRequest { url: string; headers: Record<string, string>;
 const FORWARDED = ['anthropic-version', 'anthropic-beta', 'accept', 'openai-beta']
 
 const FAST_MODE_BETA = 'fast-mode-2026-02-01'
-
-function wireTier(vendor: string | undefined, tier?: ModelSpeedMode) {
-  if (vendor === 'openai') return tier === 'fast' ? 'priority' : tier
-  if (vendor === 'anthropic' && tier === 'fast') return tier
-}
 
 /** Never reserve a frozen paid mode the current offer or its transport cannot serve. */
 export function creditModeError(offer: CatalogModel | undefined, tier?: ModelSpeedMode, pro?: boolean) {

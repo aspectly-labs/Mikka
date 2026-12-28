@@ -25,8 +25,9 @@ test('a Gateway entry becomes a catalogue model with prices per million tokens; 
 test('the provider supplies its own label and vendor even when the ID looks familiar', () => {
   const entry = { id: 'openai/gpt-example', type: 'language', tags: ['tool-use'], name: 'Account label' }
   assert.equal(parseGatewayModel(entry), null)
-  const model = parseGatewayModel({ ...entry, owned_by: 'remote-lab' })
+  const model = parseGatewayModel({ ...entry, owned_by: 'remote-lab', speed_modes: ['fast'], pricing: { input: 1, output: 2 } })
   assert.deepEqual([model?.vendor, model?.name], ['remote-lab', 'Account label'])
+  assert.ok(model && !('speedModes' in model))
 })
 
 test('qualification and paid modes use the exact provider offer', () => {
@@ -38,6 +39,10 @@ test('qualification and paid modes use the exact provider offer', () => {
   assert.equal(parseGatewayModel(advertised)?.pro, true)
   assert.equal(parseGatewayModel({ ...advertised, pricing: null })?.pro, undefined)
   assert.equal(parseGatewayModel({ ...advertised, id: 'other/demo' })?.pro, undefined)
+  const speeds = { ...offer, service_tiers: ['priority', 'ultrafast'] }
+  assert.equal(parseGatewayModel(offer)?.speedModes, undefined)
+  assert.deepEqual(parseGatewayModel(speeds)?.speedModes, ['fast', 'ultrafast'])
+  assert.deepEqual(parseGatewayModel({ ...speeds, owned_by: 'anthropic' })?.speedModes, ['fast'])
 })
 
 test('a Mikka 额度 menu id carries exactly one catalogue id', () => {

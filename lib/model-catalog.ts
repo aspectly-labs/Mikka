@@ -18,7 +18,7 @@ export interface CatalogModel {
   tags: string[]
   /** Reasoning efforts the model takes, empty when it has none. */
   reasoning: string[]
-  /** Server-advertised speed modes (`fast`, `ultrafast`) from the Gateway catalogue. */
+  /** Advertised speed modes the Gateway can send to this vendor. */
   speedModes?: readonly ModelSpeedMode[]
   pro?: boolean
 }
@@ -72,27 +72,33 @@ export function modelDetails(entry: Record<string, unknown>) {
   }
 }
 
+export function wireTier(vendor: string | undefined, tier?: ModelSpeedMode) {
+  if (vendor === 'openai') return tier === 'fast' ? 'priority' : tier
+  if (vendor === 'anthropic' && tier === 'fast') return tier
+}
+
 /** Gateway `/v1/models` entry → catalogue entry, or null for a model a chat cannot use (not a language model, no tools). */
 export function parseGatewayModel(raw: unknown): CatalogModel | null {
   if (!raw || typeof raw !== 'object') return null
   const entry = raw as Record<string, unknown>
+  const vendor = entry.owned_by
   const id = typeof entry.id === 'string' ? entry.id : ''
   const tags = Array.isArray(entry.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string') : []
-  if (typeof entry.owned_by !== 'string' || !entry.owned_by || !isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
+  if (typeof vendor !== 'string' || !vendor || !isCatalogId(id) || entry.type !== 'language' || !tags.includes('tool-use') || id.endsWith('-batch')) return null
   const { name, contextWindow, pricing, reasoning, pro } = modelDetails(entry)
   const price = entry.pricing as Record<string, unknown> | undefined
   const variableContext = ['input', 'output', 'input_cache_read', 'input_cache_write'].some(field => {
     const tiers = price?.[`${field}_tiers`]
     return Array.isArray(tiers) && tiers.some(tier => tier.cost !== price?.[field])
   })
-  const speedModes = extractProviderSpeedModes(entry)
+  const speedModes = extractProviderSpeedModes(entry)?.filter(mode => wireTier(vendor, mode))
   return {
-    id, vendor: entry.owned_by, name: name ?? id,
+    id, vendor, name: name ?? id,
     contextWindow, maxTokens: tokenCount(entry.max_tokens), pricing, tags, reasoning,
     ...(pro && id.startsWith('openai/') && pricing ? { pro } : {}),
     ...(variableContext ? { variableContext } : {}),
     ...(price?.varies_by_provider === true ? { variableProvider: true } : {}),
-    ...(speedModes && speedModes.length ? { speedModes } : {}),
+    ...(speedModes?.length ? { speedModes } : {}),
   }
 }
 
