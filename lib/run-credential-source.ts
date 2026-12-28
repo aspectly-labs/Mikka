@@ -3,6 +3,8 @@ import type { Pool, PoolClient } from 'pg'
 import { apiKeyAfterQuota, botApiKeyChoice, usableApiKeys } from '@/lib/model-api-keys'
 import { gatewayKeyHarnesses, type ApiKeyView } from '@/lib/model-api-key-providers'
 import { isCatalogId, presetCatalogId } from '@/lib/model-catalog'
+import { ActionFailureError } from './action-error'
+import type { RunModel } from './computer/run-model'
 import { subscriptionAvailability } from './subscription-quota'
 
 type Query = Pick<Pool | PoolClient, 'query'>
@@ -94,6 +96,8 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
   ownerId: string; botId: string | null; harness: string; model?: string
   /** The key an entry of 优先使用的模型 names (decision 2026-11-02-1400); used only when the run may use it. */
   keyId?: string
+  /** Host selection already admitted by model dispatch, including replay. */
+  selection?: Pick<RunModel, 'modelDispatch' | 'subscriptionBindingId'>
   /** The bot's workspace (null with no bot), and where the bot's saved model choice lives. */
   botWorkspaceId: string | null; choiceWorkspaceId: string | null | (() => Promise<string | null>)
   subscription: S | null
@@ -102,6 +106,12 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
 }): Promise<{ subscription: S | null; apiKey?: RunApiKey; credits?: { model: string } }> {
   const kept = { subscription: input.subscription }
   if (input.harness !== 'codex' && input.harness !== 'claude_code') return kept
+  const entry = input.selection?.modelDispatch?.entry
+  if (entry?.source.kind === 'credits') {
+    if (input.keyId || input.selection?.subscriptionBindingId || entry.harness !== input.harness ||
+        entry.model !== input.model || !isCatalogId(entry.model)) throw new ActionFailureError('executionAccountUnavailable')
+    return { subscription: null, credits: { model: entry.model } }
+  }
   // The bot's workspace, or for the Coordinator the workspace it runs in, decides own versus workspace keys.
   const runWorkspaceId = input.botWorkspaceId ?? (typeof input.choiceWorkspaceId === 'function' ? await input.choiceWorkspaceId() : input.choiceWorkspaceId)
   const keys = await runKeys(query, input.ownerId, runWorkspaceId)

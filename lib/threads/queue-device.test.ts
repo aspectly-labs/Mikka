@@ -46,15 +46,20 @@ function admission(request: StandaloneAdmission, rows: unknown[][][]) {
 }
 
 test('a named model selects the matching CLI before the general preference', () => {
-  const entries = [{ harness: 'codex', model: 'first' }, { harness: 'claude_code', model: 'second' }] as const
+  const offer = (harness: 'codex' | 'claude_code', model: string) => ({
+    harness, model, provider: 'openai', source: { kind: 'api_key' as const, keyId: 'key' },
+  })
+  const entries = [{ ...offer('codex', 'first'), id: '1' }, { ...offer('claude_code', 'second'), id: '2' }]
   const order = { preferredHarness: 'codex', entries } as const
   assert.equal(threadModelHarness(order), 'codex')
   assert.equal(threadModelHarness(order, 'second'), 'claude_code')
   assert.equal(threadModelHarness({ ...order, preferredHarness: 'claude_code' }, 'first'), 'codex')
-  assert.equal(threadModelHarness(order, 'extra', [{ harness: 'claude_code', model: 'extra' }]), 'claude_code')
-  assert.equal(threadModelHarness(order, 'shared', [
-    { harness: 'claude_code', model: 'shared' }, { harness: 'codex', model: 'shared' },
-  ]), 'codex')
+  assert.equal(threadModelHarness(order, 'shared', [offer('claude_code', 'shared'), offer('codex', 'shared')]), 'codex')
+  const extra = offer('claude_code', 'extra')
+  assert.equal(threadModelHarness(order, 'extra', [extra]), 'claude_code')
+  assert.equal(threadModelHarness(order, 'openai/extra', [extra]), 'claude_code')
+  assert.equal(threadModelHarness(order, 'openai/second', [entries[1], offer('codex', 'second')]), 'claude_code')
+  assert.equal(threadModelHarness(order, 'openai/second', [entries[1], offer('codex', 'openai/second')]), 'codex')
 })
 
 test('first admission reserves an empty logical workspace for this device and thread', async () => {

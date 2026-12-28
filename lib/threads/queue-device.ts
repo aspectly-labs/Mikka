@@ -49,12 +49,13 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
   if (source.kind === 'subscription' && (!binding || binding.id !== target.subscriptionBindingId ||
       binding.connectionId !== source.connectionId || binding.modelId !== target.model)) throw new ActionFailureError('executionAccountUnavailable')
   const keyId = source.kind === 'api_key' ? source.keyId : undefined
+  const dispatch = workerModelDispatchFromTarget(target, { mode: model ? 'picked' : 'preference', location: 'local' })
   const credential = await runCredentialSource(client, {
+    selection: { modelDispatch: dispatch, subscriptionBindingId: target.subscriptionBindingId },
     ...scope, harness, model: target.model, keyId, botWorkspaceId: null, choiceWorkspaceId: workspaceId, subscription: binding, localLogin: true,
   })
   if ((keyId && credential.apiKey?.keyId !== keyId) || (binding && credential.subscription?.id !== binding.id) ||
       (!credential.subscription && !credential.apiKey && !credential.credits)) throw new ActionFailureError('executionAccountUnavailable')
-  const dispatch = workerModelDispatchFromTarget(target, { mode: model ? 'picked' : 'preference', location: 'local' })
   return freezeWorkerDefinition({
     harness, instructions: agent.instructions, prompt: input.message, parent: null, executionId: null,
     model: target.model, modelDispatch: dispatch, pinnedDeviceId: deviceId, ...credential,

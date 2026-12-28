@@ -312,12 +312,13 @@ type CloudActor = { userId: string; workspaceId: string }
 
 export async function cloudRunCredentials(client: PoolClient, actor: CloudActor, input: {
   agentId: string; subscriptionBindingId?: string; apiKeyId?: string; apiKey?: RunApiKey; credits?: { model: string }
+  modelDispatch?: WorkerModelDispatch
 }, runBotId: string | null, harness: WorkerHarness, model: string) {
   const binding = await (await import('./native-run-binding')).nativeRunBinding(client, actor.userId, input.agentId, harness, actor.workspaceId, input.subscriptionBindingId)
   if (input.subscriptionBindingId && (!binding || model !== binding.modelId)) throw new ComputerError(409, 'Bot subscription unavailable')
   const { subscription, apiKey, credits } = input.apiKey ? { subscription: null, apiKey: input.apiKey, credits: undefined }
     : input.credits ? { subscription: null, apiKey: undefined, credits: input.credits }
-    : await runCredentialSource(client, { ownerId: actor.userId, botId: runBotId, harness, model, keyId: input.apiKeyId,
+    : await runCredentialSource(client, { ownerId: actor.userId, botId: runBotId, harness, model, keyId: input.apiKeyId, selection: input,
     botWorkspaceId: runBotId ? actor.workspaceId : null, choiceWorkspaceId: actor.workspaceId, subscription: binding })
   // A key selected before runtime preparation can be withdrawn during wake.
   if (input.apiKeyId && apiKey?.keyId !== input.apiKeyId) throw new ComputerError(409, 'Bot subscription unavailable')

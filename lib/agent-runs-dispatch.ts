@@ -227,27 +227,3 @@ export async function factoryRunModel(
     ...(chosen.policyCeiling ? { policyCeiling: chosen.policyCeiling } : {}),
   }
 }
-
-/** A device run's credential source; the bot's workspace decides whose API keys it may use. */
-export async function localRunCredential<S extends { id: string; ownerId: string; connectionId: string; connectionRevision: number }>(
-  query: import('pg').Pool | import('pg').PoolClient,
-  userId: string,
-  botId: string | null,
-  workspaceId: string,
-  harness: string,
-  model: string | undefined,
-  subscription: S | null,
-  keyId?: string,
-) {
-  return (await import('@/lib/run-credential-source')).runCredentialSource(query, {
-    ownerId: userId,
-    botId,
-    harness,
-    model,
-    keyId,
-    botWorkspaceId: botId ? workspaceId : null,
-    choiceWorkspaceId: workspaceId,
-    subscription,
-    localLogin: true,
-  })
-}

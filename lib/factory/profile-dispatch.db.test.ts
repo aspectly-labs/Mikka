@@ -24,7 +24,7 @@ import { nativeBatchFixture } from '../../tests/support/native-review-batch'
 import { nativeFeedbackGitHub } from '../../tests/support/native-feedback-github'
 import type { NativeReviewBatch } from '../coding-workspace/diff/batch-store'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
-import type { OrderHarness } from '../model-order-plan'
+import { entryKey, type OrderHarness } from '../model-order-plan'
 import type { FactorySnapshot } from './store'
 import type { ReviewActor } from '../coding-workspace/diff/authority'
 import type { DiffFileMetadata, ReviewBatchRequest } from '@mikka/protocol/coding-workspace-review'
@@ -183,9 +183,9 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const qualified = 'openai/future', personal = randomUUID(), workspace = randomUUID()
     const gateway = gatewayCatalog(t, [SELF_HOSTED_DEFAULT_CATALOG_ID, qualified])
     process.env.MIKKA_EDITION = 'community'
-    await seedFactoryDevice(pool, f.ownerId, f.workspaceId)
+    const local = await seedFactoryDevice(pool, f.ownerId, f.workspaceId)
     await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [f.ownerId])
-    await pool.query(`UPDATE model_order_settings SET "defaultEffort"='high',"defaultServiceTier"='fast' WHERE "ownerId"=$1`, [f.ownerId])
+    await pool.query(`UPDATE model_order_settings SET "preferredHarness"='codex',"defaultEffort"='high',"defaultServiceTier"='fast' WHERE "ownerId"=$1`, [f.ownerId])
     const metadata = { autoEnable: true, models: {}, speedModes: { future: ['fast'] },
       modelInfo: { future: modelDetails({ reasoning_options: [{ values: ['high'] }] }) } }
     await pool.query(`INSERT INTO model_api_keys (id,"ownerId","workspaceId",provider,protocol,ciphertext,iv,"keyVersion",last4,models,"modelSettings","responsesApi")
@@ -215,11 +215,23 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       assert.deepEqual([device.entry, device.effort], [cloud.entry, cloud.effort])
     }
     await pool.query('UPDATE model_api_keys SET "responsesApi"=true WHERE id=$1', [workspace])
+    const savedId = randomUUID()
+    await pool.query(`INSERT INTO model_order_entries (id,"ownerId","workspaceId",position,harness,model,"sourceKind","sourceId")
+      VALUES ($1,$2,$3,2,'codex','future','api_key',$4)`, [savedId, f.ownerId, f.workspaceId, workspace])
     const direct = await resolve()
     assert.equal(direct.kind, 'cloud')
     assert.deepEqual([direct.entry.source, direct.model, direct.matchedCatalogId, direct.effort, direct.serviceTier],
       [{ kind: 'api_key', keyId: workspace }, qualified, undefined, undefined, undefined])
     await pool.query(`UPDATE model_api_keys SET models='["future"]' WHERE id=$1`, [workspace])
+    const native = await resolve('future'), named = await resolve()
+    assert.equal(native.kind, 'cloud')
+    assert.equal(named.kind, 'cloud')
+    assert.equal(native.entry.id, savedId)
+    assert.deepEqual([named.entry, named.matchedCatalogId], [native.entry, qualified])
+    const excluded = await resolveModelDispatch(pool, f.scope, { harness: 'codex', model: qualified }, 'cloud', undefined,
+      { ...options, excludeEntryKeys: [entryKey(named.entry)] })
+    assert.equal(excluded.kind, 'cloud')
+    assert.deepEqual(excluded.entry, target.entry)
     await pool.query(`UPDATE model_api_keys SET "modelSettings"='{"models":{"future":{"enabled":false}}}' WHERE id=$1`, [personal])
     assert.equal((await retry('high')).kind, 'none', 'another key cannot replace the withdrawn selection')
     const source = (choiceWorkspaceId: string | null) => runCredentialSource(pool, { ownerId: f.ownerId, botId: null,
@@ -228,6 +240,9 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal((await source(null)).apiKey, undefined)
     await pool.query('UPDATE model_api_keys SET "responsesApi"=false WHERE id=$1', [workspace])
     assert.equal((await resolve()).kind, 'none')
+    const { preferredThreadHarness } = await import('../threads/queue-admission')
+    const client = await pool.connect()
+    try { assert.equal(await preferredThreadHarness(client, f.scope, qualified), 'claude_code') } finally { client.release() }
     assert.equal(gateway.mock.callCount(), 0)
     await pool.query('UPDATE "user" SET "hostedModelEnabled"=true WHERE id=$1', [f.ownerId])
     const paid = await resolve(SELF_HOSTED_DEFAULT_CATALOG_ID)
@@ -254,6 +269,16 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal(recovered.kind, 'device')
     assert.deepEqual([recovered.entry, recovered.model, recovered.effort, recovered.serviceTier], [cloud.entry, cloud.model, 'low', 'fast'])
     assert.equal(gateway.mock.callCount(), 3)
+    const { queueFactoryRun } = await import('../agent-runs')
+    const { workerModelDispatchFromTarget } = await import('../agent-kit/worker')
+    const selection = { model: recovered.model, agentProfile: profiles.builtinAgentProfileSelection(f.scope, recovered.entry),
+      modelDispatch: workerModelDispatchFromTarget(recovered, { mode: 'picked', location: 'local' }) }
+    const dispatch = createFactoryDispatch(pool, f.store, (tx, owner, input, bot, context) =>
+      queueFactoryRun(tx, owner, input, bot, context, undefined, selection))
+    const { runId } = await dispatch(f.ownerId, { binding: factoryBinding(f.task), agentId: recovered.agentId, deviceRepoId: local.repoId })
+    const { rows: [{ agentDefinition: frozen }] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])
+    assert.deepEqual([frozen.modelSource, frozen.credits, frozen.apiKey, frozen.modelDispatch.entry], ['credits', { model: qualified }, undefined, cloud.entry])
+    await checkProfileUnderRunLock(pool, runId)
     gateway.mock.mockImplementationOnce(async () => Response.json({ data: [] }))
     assert.partialDeepStrictEqual(await retryPaid(), { kind: 'none', reason: 'notOffered' })
     assert.equal(gateway.mock.callCount(), 4)

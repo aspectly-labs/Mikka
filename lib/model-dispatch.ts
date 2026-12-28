@@ -8,9 +8,9 @@ import type { SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import { cloudReady } from './rule-dispatch'
 import { creditsModel } from './credits-models'
 import { hostedModelEnabled } from './enabled-models'
-import { isCatalogId, presetCatalogId } from './model-catalog'
+import { isCatalogId } from './model-catalog'
 import { credentialStates, orderCandidates, selectedOrderCandidates, poolDevices, readOrder, type OrderScope, type RefreshOrderQuota } from './model-order'
-import { effectiveAgentHarness, entriesForAgent, entryKey, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
+import { effectiveAgentHarness, entriesForAgent, entryKey, pickedModelEntries, planDispatch, whyNoDevice, type NoDeviceWhy, type NothingReason, type OrderEntry, type RunLocation, type SkippedEntry } from './model-order-plan'
 import { modelRouteRejection, type ModelRouteRejection } from './model-route-rejection'
 import { cyberAccessProgram, daybreakTierFor, parseDaybreakAccess, type CyberAccessProgram } from './model-capabilities'
 import { codexDaybreakSupport } from './subscription-service-tier'
@@ -115,16 +115,10 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   }
   const places = deviceId || dependencies.withoutCloud ? 'local' : location === 'cloud' ? 'cloudOnly' : location ?? stored.location
   const ordered = preferences.filter(available)
-  const listed = exact ?? (model ? ordered.find(entry => entry.model === model) : undefined)
-  const eligible = model && !listed ? offered.filter(available) : []
-  const direct = eligible.find(candidate => candidate.model === model)
-  // Only the authorized key's own enabled model can match a qualified request.
-  // Keep its native ID for credential checks, execution and replay.
-  const preset = model && !direct && isCatalogId(model) ? eligible.find(candidate =>
-    candidate.source.kind === 'api_key' && presetCatalogId(candidate.provider, candidate.model) === model) : undefined
-  const candidate = direct ?? preset
-  const picked = listed ?? (candidate ? { id: `thread:${candidate.harness}:${candidate.model}`,
-    harness: candidate.harness, model: candidate.model, source: candidate.source } : undefined)
+  const match = model && !exact ? pickedModelEntries(ordered, offered.filter(available), model)[0] : undefined
+  const picked = exact ?? (match && ('id' in match ? match : {
+    id: `thread:${match.harness}:${match.model}`, harness: match.harness, model: match.model, source: match.source,
+  }))
   // A fresh explicit pick or a frozen credits route needs a current offer for both admission and capabilities.
   const wanted = exact?.model ?? asked?.model
   const offer = wanted && (!picked || picked.source.kind === 'credits') && isCatalogId(wanted) && await hostedModelEnabled(pool, scope.ownerId)
@@ -205,7 +199,7 @@ export async function resolveModelDispatch(pool: Pool, scope: OrderScope & { bot
   }
   const daybreak = cyberProgram ? { cyberAccessProgram: cyberProgram } : {}
   const request = dependencies.requestedModel
-  const matchedCatalogId = preset ? model : undefined
+  const matchedCatalogId = match && match.model !== model ? model : undefined
   const effort = (request?.id === (matchedCatalogId ?? plan.model) ? request.effort : undefined)
     ?? (stored.defaultEffort !== 'medium' ? stored.defaultEffort : undefined)
   const serviceTier = stored.defaultServiceTier !== 'standard' ? stored.defaultServiceTier : undefined

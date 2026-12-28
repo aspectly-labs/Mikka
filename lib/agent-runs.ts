@@ -38,7 +38,6 @@ import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { resolveRunOrigin, type RunOrigin, type RunOriginRef } from '@/lib/run-origin'
 import {
   factoryRunModel,
-  localRunCredential,
   queueDelegatedRunWith,
   queueProviderFallbackRunWith,
   type FactoryRunSelection,
@@ -228,9 +227,11 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
   if (parsed.data.subscriptionBindingId && (!found || (parsed.data.model && parsed.data.model !== found.modelId))) throw new ActionFailureError('executionAccountUnavailable')
   const model = parsed.data.subscriptionBindingId ? found?.modelId : parsed.data.model
   if (!model) throw new ActionFailureError('runModelMissing')
-  // The run's credential, frozen now: the subscription, else the person's own API key (orchestration.md § 2).
-  // A subscription's identity is its provider model, including at the CLI boundary.
-  const { subscription, apiKey, credits } = await localRunCredential(internal?.client ?? pool, userId, botId, workspaceId, agent.harness, parsed.data.subscriptionBindingId ? found?.modelId : model, found, parsed.data.apiKeyId)
+  const { subscription, apiKey, credits } = await (await import('./run-credential-source')).runCredentialSource(query, {
+    ownerId: userId, botId, harness: agent.harness, model, keyId: parsed.data.apiKeyId, subscription: found,
+    selection: { modelDispatch: input.modelDispatch, subscriptionBindingId: parsed.data.subscriptionBindingId },
+    botWorkspaceId: botId ? workspaceId : null, choiceWorkspaceId: workspaceId, localLogin: true,
+  })
   const mailboxEnabled = personalMailboxEnabled()
   let mailboxScope: { botId: string | null; workspaceId: string } | undefined
   if (mailboxEnabled && snapshotMailboxTools(execution?.snapshot).length) {

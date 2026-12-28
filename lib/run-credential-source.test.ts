@@ -127,6 +127,17 @@ test('a run skips rejected keys before matching the model for quota fallback', a
   keys[1] = { ...keys[1], modelsError: 'invalid' }
   assert.equal(await quotaFallbackApiKey(query, { ...scope, model }), undefined)
 })
+test('a host-selected credits route survives ambient credentials and rejects conflicting selections', async () => {
+  const model = 'deepseek/deepseek-chat'
+  const entry = { id: 'chosen', harness: 'claude_code', model, source: { kind: 'credits' } } as const
+  const selection = { modelDispatch: { mode: 'picked', entry } } as const
+  const input = { ...scope, model, selection, subscription }
+  assert.deepEqual(await runCredentialSource(query, input), { subscription: null, credits: { model } })
+  for (const conflict of [{ model: 'other/model' }, { harness: 'codex' }, { keyId: id(3) },
+    { selection: { ...selection, subscriptionBindingId: subscription.id } }]) {
+    await assert.rejects(runCredentialSource(query, { ...input, ...conflict }), { code: 'executionAccountUnavailable' })
+  }
+})
 // Decision 2026-11-15-2000: a catalogue model runs on the person's key for that same model, else on Mikka 额度.
 test('a catalogue model runs on Mikka 额度 unless a key of its vendor offers the same model', async () => {
   assert.deepEqual(await runCredentialSource(query, { ...scope, model: 'anthropic/claude-opus-5.5', subscription: null }), { subscription: null, credits: { model: 'anthropic/claude-opus-5.5' } })

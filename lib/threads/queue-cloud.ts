@@ -143,8 +143,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
       runtime: 'cloud', harness, repositoryKey, targetRepositoryKey: repo.remoteUrl ? repo.repoPath : null,
       baseBranch: previous ? previous.run.baseBranch : repo.baseBranch, frozen: previous?.snapshot,
     })
-    const credits = selection.modelDispatch?.entry?.source.kind === 'credits' ? { model: selection.model } : undefined
-    const credentials = await cloudRunCredentials(client, input, { agentId: runtime.agentId, ...selection, credits }, null, harness, selection.model)
+    const credentials = await cloudRunCredentials(client, input, { agentId: runtime.agentId, ...selection }, null, harness, selection.model)
       .catch(error => {
         if (error instanceof ComputerError) throw new ActionFailureError('threadModelUnavailable', undefined, undefined, { cause: error })
         throw error
