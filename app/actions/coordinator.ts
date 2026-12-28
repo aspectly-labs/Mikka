@@ -15,7 +15,7 @@ import type { ActionResult } from '@/lib/action-result'
 import { auth } from '@/lib/auth'
 import { db, pool } from '@/lib/db'
 import { ExecutionSettings } from '@/lib/execution-settings'
-import { botModelPreference, resolveBotModelChoice } from '@/lib/bot-model-choice'
+import { resolveBotModelChoice } from '@/lib/bot-model-choice'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { userMessageEvent } from '@/lib/coordinator-events'
 import { chatVersionState, chatView, citationSources, type ChatView } from '@/lib/coordinator/store'
@@ -158,7 +158,7 @@ export async function welcomeCoordinator(botId: string | null = null): Promise<A
     const chat = await chatView(session.user.id, 1, bot.id)
     if (chat.items.length || chat.working || chat.error) return { queued: false }
     const scope = { ownerId: session.user.id, workspaceId: bot.workspaceId }
-    const choice = await resolveBotModelChoice(pool, new ExecutionSettings(pool), scope, bot.id, await botModelPreference(pool, scope, bot.id))
+    const choice = await resolveBotModelChoice(pool, new ExecutionSettings(pool), scope, bot.id)
     if (choice.kind === 'none') return { queued: false, reason: 'modelRequired' }
     const jar = await cookies()
     const locale = storedLocale((name) => jar.get(name)?.value) ?? 'zh-CN'

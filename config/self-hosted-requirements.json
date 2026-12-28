@@ -2967,8 +2967,8 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Selects an authorized workspace credential or an explicitly offered model. Empty offers leave the Bot unselected.",
-    "test": "lib/bot-model-selection.test.ts",
-    "suite": "test:agent-kit-model"
+    "test": "lib/bot-model-menu.db.test.ts",
+    "suite": "test:execution-settings-db"
   },
   "lib/model-order-candidates.ts": {
     "mode": "built-in",
@@ -3676,8 +3676,8 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Reads the Bot's saved reasoning effort beside its model choice in the installation PostgreSQL database; absent, the model's default applies.",
-    "test": "lib/bot-model-selection.test.ts",
-    "suite": "test:agent-kit-model"
+    "test": "lib/bot-model-menu.db.test.ts",
+    "suite": "test:execution-settings-db"
   },
   "app/api/v1/artifacts/[artifactId]/route.ts": {
     "mode": "built-in",

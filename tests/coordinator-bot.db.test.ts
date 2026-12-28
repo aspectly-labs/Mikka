@@ -1107,6 +1107,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const p = await person('model-choice')
     const { ExecutionSettings } = await import('../lib/execution-settings')
     const { creditsOptionId } = await import('../lib/bot-model-menu-view')
+    const { botModelPreference } = await import('../lib/bot-model-choice')
     const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../lib/model-gateway/config')
     const { botId, workspaceId } = await bots.coordinatorBot(p.id, null)
     const settings = new ExecutionSettings(appPool)
@@ -1115,7 +1116,7 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     const credits = creditsOptionId(SELF_HOSTED_DEFAULT_CATALOG_ID)
     await settings.setBotModel({ ownerId: p.id, workspaceId }, botId, credits)
     assert.deepEqual((await pool.query('SELECT "botKey","creditsModel" FROM bot_model_choices WHERE "ownerId"=$1', [p.id])).rows, [{ botKey: botId, creditsModel: SELF_HOSTED_DEFAULT_CATALOG_ID }], 'saved under the bot row, never \'coordinator\'')
-    assert.equal(await settings.botModel({ ownerId: p.id, workspaceId }, botId), credits)
+    assert.equal((await botModelPreference(appPool, { ownerId: p.id, workspaceId }, botId)).selected, credits)
   })
 
   await t.test('workspace app denies apply to the first Bot and its peer', async () => {

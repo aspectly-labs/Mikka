@@ -49,7 +49,6 @@ export async function retryEveTurn(ownerId:string,botId:string,requestHeaders:He
   if(!bot)return {queued:false as const,reason:'nothingToRetry' as const}
   // A resend frozen on another owner's binding would only refuse at
   // turn.started (#3057): answer up front, like the thread send path does.
-  // Read the saved row — botModel would write a default before eligibility.
   const saved=(await pool.query<{bindingId:string|null}>(
     'SELECT "bindingId" FROM bot_model_choices WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3',
     [ownerId,bot.workspaceId,botId])).rows[0]?.bindingId

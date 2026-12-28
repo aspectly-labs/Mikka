@@ -12,9 +12,9 @@ type Query = Pick<Pool | PoolClient, 'query'>
  * the person's own keys count, never a teammate's shared one: the key pays,
  * so it is theirs. Only a key serving the same model qualifies (decision 1700).
  */
-export async function quotaFallbackKey(query: Query, ownerId: string, workspaceId: string, modelId: string): Promise<{ key: UsableApiKey; model: string } | null> {
+export async function quotaFallbackKey(query: Query, ownerId: string, workspaceId: string, modelId: string, available?: UsableApiKey[]): Promise<{ key: UsableApiKey; model: string } | null> {
   if (!(await apiKeyAfterQuota(query, ownerId))) return null
-  const keys = await usableApiKeys(query, ownerId, workspaceId)
+  const keys = available ?? await usableApiKeys(query, ownerId, workspaceId)
   const key = keys.find(key => key.mine && key.modelsError !== 'invalid' && apiKeyChatBaseUrl(key) && key.models.includes(modelId))
   return key ? { key, model: modelId } : null
 }
