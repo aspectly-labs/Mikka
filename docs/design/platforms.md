@@ -26,6 +26,11 @@ and live-push tickets out of the renderer.
 | Quota snapshot from the local daemon (`quota.get`) | no | yes |
 | Native preferences (`appSettings.read`, `appSettings.write`) | no | yes, login on supported systems, tray visibility and sleep prevention |
 
+Both clients render HTML artifacts in a sandboxed frame through
+`ArtifactHtmlPreview` or `ArtifactWindow` in Mikka-frontend. The bundled
+renderer already uses these components. Custom renderers using the retired
+`window.mikka.preview.html` method must use the same artifact view.
+
 ## Rules
 
 - The preload exposes native methods to the app’s top-level page. Use the
