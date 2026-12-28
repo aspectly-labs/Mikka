@@ -78,21 +78,3 @@ inputs, rather than a second generic tool implementation.
 This record defines the implementation target. Passing source tests, deployment
 and real provider acceptance are recorded separately; this decision is not
 evidence that the migration has shipped.
-
-### Hosting and upgrades (#3078 / #3079)
-
-Keep the one schedule authority. The product clock owns the saved rule and its lease;
-Eve's public `eve/schedules` callback owns this firing. Cloudflare may wake the selected
-release; it does not own another copy of the rule, retry ledger or agent loop. A plain
-reminder has a schedule execution ID and a chat result, but does not start a model turn.
-
-The preview-only observer registers at `automation-clock.ts` → `events['occurrence.dispatched']`.
-Changing or removing that one observer changes evidence only, not dispatch, session
-authority or timing. Its provider contract is tested with the locked Eve 1.9.0; production
-emits nothing. For an upgrade, use the upstream public extension, tool, sandbox and
-Workflow World interfaces where they exist in the selected version. Preserve the lockfile
-and review the existing Eve, World and Graphile patches; this change adds none. Before
-switching, schedule on release A, introduce B, then independently verify the old
-occurrence resumes on A, writes once to the original chat, and reaches idle. A new
-SDK's root-turn observation ID is not a replacement for an operation ID, lease, or
-the visible result. Do not replace the selected production World to claim a staging pass.
