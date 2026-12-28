@@ -6,16 +6,14 @@ let session: { user: { id: string; email: string }; session: { id: string; creat
 let unavailable = false, soleAdmin = false, lastOwner = false, cancellable = true
 const calls: unknown[][] = [], id = randomUUID(), origin = 'https://mikka.example'
 let route: typeof import('./route')
-let deletionJobs: typeof import('@/lib/account/deletion-jobs')
 before(async () => {
   mock.module('@/lib/auth', { namedExports: { auth: { $context: Promise.resolve({ sessionConfig: { freshAge: 24 * 60 * 60 } }), api: { getSession: async () => session } } } })
   mock.module('@/lib/account/deletion-jobs', { namedExports: {
     requestAccountDeletion: async (...args: unknown[]) => { calls.push(args); if (lastOwner) throw new GovernanceError('last_owner'); return soleAdmin ? { ok: false, soleAdminOf: ['Team'] } : { ok: true, id } },
     readAccountDeletionReceipt: async (receipt: string) => { if (unavailable || receipt !== id) throw new Error('unavailable'); return { id, stage: 'storage_pending', remainingObjects: 1 } },
     cancelAccountDeletion: async (...args: unknown[]) => { calls.push(args); return cancellable },
-    sweepAccountDeletions: async () => { calls.push(['sweep']); return { scanned: 1, completed: 0, pending: 1 } },
   } })
-  route = await import('./route'); deletionJobs = await import('@/lib/account/deletion-jobs')
+  route = await import('./route')
 })
 beforeEach(() => { session = { user: { id: 'owner', email: 'Owner@example.invalid' }, session: { id: 'session', createdAt: new Date() } }; unavailable = false; soleAdmin = false; lastOwner = false; cancellable = true; calls.length = 0 })
 const request = (method: string, body?: unknown, headers: Record<string, string> = {}) => new Request(`${origin}/api/account/deletion`, { method, headers: { origin, 'content-type': 'application/json', ...headers }, ...(body ? { body: JSON.stringify(body) } : {}) })
@@ -46,10 +44,6 @@ test('cancel needs a session owner and cannot claim to undo an irreversible stag
   assert.equal((await route.DELETE(request('DELETE', undefined, { 'x-mikka-deletion-receipt': id }))).status, 200)
   assert.deepEqual(calls.at(-1), ['owner', id]); cancellable = false
   assert.equal((await route.DELETE(request('DELETE', undefined, { 'x-mikka-deletion-receipt': id }))).status, 409)
-})
-test('sweepAccountDeletions returns bounded sweep counts', async () => {
-  assert.deepEqual(await deletionJobs.sweepAccountDeletions(), { scanned: 1, completed: 0, pending: 1 })
-  assert.deepEqual(calls, [['sweep']])
 })
 
 test('stale sign-in cannot create or reauthorize a deletion even with a known receipt/request UUID', async () => {
