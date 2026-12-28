@@ -31,6 +31,13 @@ const PRESET_VENDOR: Readonly<Record<string, string>> = {
   anthropic: 'anthropic', openai: 'openai', deepseek: 'deepseek', kimi: 'moonshotai',
 } satisfies Record<ApiKeyPreset, string>
 
+const PICKER_VENDOR: Readonly<Record<string, string>> = { ...PRESET_VENDOR, claude: 'anthropic', codex: 'openai' }
+
+/** Picker grouping preserves the complete native ID, including any provider namespace. */
+export function nativeModelKey(provider: string, model: string): string | undefined {
+  if (Object.hasOwn(PICKER_VENDOR, provider)) return `${PICKER_VENDOR[provider]}/${model}`
+}
+
 /** Qualify only a preset's exact native ID. Display-name heuristics never authorize a route. */
 export function presetCatalogId(provider: string, model: string): string | undefined {
   if (!Object.hasOwn(PRESET_VENDOR, provider)) return

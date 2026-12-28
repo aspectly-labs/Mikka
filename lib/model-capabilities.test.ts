@@ -27,14 +27,11 @@ test('an unreported list supplies no levels or default', () => {
   }
 })
 
-test('route grouping normalizes provider ids and keeps custom endpoints under their own label', async () => {
-  const { modelKeyOf } = await import('./model-capabilities')
+test('route grouping keeps exact model keys and separates unprojected routes', async () => {
   const { groupModelOptions } = await import('./bot-model-menu-view')
-  assert.notEqual(modelKeyOf('team-a/chat', 'custom', 'Proxy'), modelKeyOf('team-b/chat', 'custom', 'Proxy'))
-  assert.notEqual(modelKeyOf('vendor/team-a/chat', 'mikka'), modelKeyOf('vendor/team-b/chat', 'mikka'))
-  const key = modelKeyOf('anthropic/claude-opus-4.6', 'mikka')
-  assert.equal(modelKeyOf('claude-opus-4-6', 'claude'), key)
-  assert.equal(modelKeyOf('anthropic/claude-opus-4.6', 'custom', 'Team inference'), 'team inference/anthropic/claude-opus-4.6')
+  const custom = ['a', 'b'].map(id => ({ id, modelId: 'team/chat', provider: 'custom' }))
+  assert.deepEqual(groupModelOptions([{ kind: 'apiKey', options: custom }]).map(model => model.key), ['a', 'b'])
+  const key = 'anthropic/claude-opus-4-6'
   const groups = (['subscription', 'apiKey', 'shared', 'hosted'] as const).map(kind => ({
     kind, options: [{ id: kind, modelId: 'claude-opus-4-6', modelKey: key, provider: 'anthropic' }],
   }))

@@ -1,5 +1,5 @@
 import "server-only";
-import type { CatalogModel } from "./model-catalog";
+import { nativeModelKey, type CatalogModel } from "./model-catalog";
 import { apiKeyCapabilities, creditsCapabilities, subscriptionCapabilityReader } from "./model-capabilities-server";
 import type { Pool } from "pg";
 import { z } from "zod";
@@ -9,7 +9,7 @@ import { apiKeyChatBaseUrl } from "./model-api-key-providers";
 import { subscriptionAvailability } from "./subscription-quota";
 import { botModelPreference, hostedModels, resolveBotModelChoice, type BotModelChoice } from "./bot-model-choice";
 import { isCloudEdition } from "./edition";
-import { modelKeyOf, modesFor, modesFromTier, supportedModes, tierForModes, type ModelCapabilities, type ModelModes } from "./model-capabilities";
+import { modesFor, modesFromTier, supportedModes, tierForModes, type ModelCapabilities, type ModelModes } from "./model-capabilities";
 import { modelEnabled, type ModelSettings } from "./enabled-models-policy";
 import { modelRouteRejection, ModelRouteUnavailable, type ModelRouteHealth } from "./model-route-rejection";
 
@@ -126,6 +126,7 @@ export async function botModelMenu(
   const hostedSource = local ? "self-hosted" as const : undefined;
   const creditsOption = (model: CatalogModel): BotModelMenuOption => ({
     capabilities: creditsCapabilities(model),
+    modelKey: model.id.startsWith(`${model.vendor}/`) ? model.id : creditsOptionId(model.id),
     id: creditsOptionId(model.id), modelId: model.id, provider: "mikka", ...(model.name ? { name: model.name } : {}),
     ...(model.pricing ? { price: { input: model.pricing.input, output: model.pricing.output } } : {}),
     ...(hostedSource ? { hostedSource } : {}),
@@ -172,12 +173,10 @@ export async function botModelMenu(
   }
   const subscription = await subscriptionCapabilityReader(pool, [...subscriptions.keys(),
     ...(choice.kind === "subscription" ? [choice.binding.connectionId] : [])]);
-  const keyById = new Map(keys.map(key => [key.id, key]));
   const withCapabilities = <T extends BotModelMenuOption>(option: T): T => {
     if (!option.modelId || !option.route) return option;
     const route = option.route;
-    const key = route.source === "byok" && route.connectionId ? keyById.get(route.connectionId) : undefined;
-    const modelKey = modelKeyOf(option.modelId, option.provider, key?.name || route.label);
+    const modelKey = option.modelKey ?? nativeModelKey(option.provider, option.modelId) ?? option.id;
     const name = option.name ?? option.modelId;
     const kind = route.source === "subscription" ? "plan" : route.source === "byok" ? "key" : "credits";
     const capabilities = route.source === "subscription" && route.connectionId

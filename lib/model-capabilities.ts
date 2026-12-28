@@ -32,25 +32,6 @@ export interface ModelCapabilities {
   daybreak?: DaybreakTier
 }
 
-import { catalogProviderLab } from './model-catalog-metadata'
-
-/**
- * One model, whatever runs it (Capy's `lab/id-without-prefix`): the routes of the same model — Mikka 额度, a plan, a
- * key — share this key, so the picker lists the model once. The lab is the
- * catalogue's vendor, else the provider's lab, else (a custom provider) the route's label, as Capy's; the id is the
- * bare model id as the CLIs name it.
- */
-export function modelKeyOf(modelId: string, provider: string, routeLabel = ''): string {
-  if (provider === 'custom') return `${routeLabel.trim().toLowerCase() || 'custom'}/${modelId.trim()}`
-  const id = modelId.trim().toLowerCase()
-  const slash = id.indexOf('/')
-  const name = id.slice(slash + 1)
-  const bare = name.startsWith('claude-') ? name.replace(/\./g, '-') : name
-  const vendor = slash >= 0 ? id.slice(0, slash) : undefined
-  const lab = catalogProviderLab(provider) ?? vendor ?? provider.toLowerCase()
-  return `${lab}/${bare}`
-}
-
 const RUNNABLE = new Set<string>(MODEL_ROUTING_EFFORTS)
 
 export function resolveModelCapabilities(input: {
