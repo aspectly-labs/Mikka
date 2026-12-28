@@ -34,7 +34,6 @@ Object.assign(process.env,isolatedEnv)
 // Use real Drizzle, repository preparation, device authentication, MCP tokens,
 // Skill's unassigned path and the final scope/lease response fence. Only the
 // browser session identity and unrelated mailbox capability are substituted.
-mock.module(new URL('../mcp/resource.ts', import.meta.url).href, { namedExports: { mcpResourceURL: null } })
 mock.module(new URL('../personal-mailbox-config.ts', import.meta.url).href, { namedExports: { personalMailboxEnabled: () => false } })
 mock.module(new URL('../auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async ({ headers }: { headers: Headers }) => ({ user: { id: headers.get('cookie') === 'owner=1' ? owner : 'other' }, session: { id: 'approval-fixture-session' } }) } } } })
 let server: Server, origin: string
