@@ -11,7 +11,7 @@ const entry = { id: randomUUID(), harness: 'codex' as const, model: 'fixture-mod
 const definition = parseAgentProfile({ name: 'Quota fixture', harness: 'codex', model: { mode: 'fixed', harness: entry.harness, model: entry.model, source: entry.source } })
 const selected: AgentProfileSelection = { profileId: randomUUID(), version: 1, digest: agentProfileDigest(definition, []), name: definition.name,
   source: 'explicit', reason: 'explicit', scope, definition, skills: [], instructions: agentProfileInstructions(definition, []), targetEntry: entry }
-const candidates = [{ ...entry, name: entry.model, provider: 'codex', credentialOwnerId: 'payor' }]
+const candidates = [{ ...entry, name: entry.model, provider: 'codex' }]
 const calls: string[] = []
 let selection = structuredClone(selected), bindingAvailable = true, identityAvailable = true
 let origin: string | undefined, question = false

@@ -47,7 +47,6 @@ export const PATCH = defineRoute<'session', 'pat-scoped', Record<string, string>
     workspace: 'pat-scoped',
     workspaceId: workspaceIdQuery,
     freshSession: true,
-    write: true,
     idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: personalSettingsPatchSchema,

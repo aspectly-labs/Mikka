@@ -17,7 +17,6 @@ export const REACT_TEST_FILES = [
   'lib/run-origin-writes.test.ts',
   'lib/device-report-body.test.ts',
   'lib/thread-machine.test.ts',
-  'lib/model-display-name.test.ts',
   'lib/single-flight.test.ts',
   'lib/auth-cookies.test.ts',
   'lib/server-runtime/runtime-entrypoints.test.ts',

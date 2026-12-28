@@ -69,6 +69,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     const gatewayMigration = await readFile(new URL('../drizzle/20261115204738_model_gateway_tokens.sql', import.meta.url), 'utf8')
     await pool.query(gatewayMigration)
     await pool.query(gatewayMigration)
+    await pool.query(await readFile(new URL('../drizzle/20261125234000_chat_model_modes_and_preferred_routes.sql', import.meta.url), 'utf8'))
     const daybreakMigration = await readFile(new URL('../drizzle/20261126165656_daybreak_access_and_choice.sql', import.meta.url), 'utf8')
     await pool.query(daybreakMigration)
     await pool.query(daybreakMigration)
@@ -255,17 +256,21 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.deepEqual((await store.usableApiKeys(pool, 'alice', team.id, anthropic.id)).map(key => [key.mine, key.models]), [[true, ['claude-opus-5-5']]], 'disabled models stay hidden')
     assert.deepEqual((await store.listApiKeys(pool, 'alice', team)).sharedKeys.map(key => key.models), [['team-model']])
     assert.deepEqual((await store.usableApiKeys(pool, 'alice', team.id, teamGateway.id)).map(key => key.models), [['team-model']], 'the workspace key gets the same enabled-model filter')
-    // An Organization that denies credential sharing has nothing left to deny: own and workspace keys are nobody's share.
+    // Allowing API keys as a model source keeps owner and workspace boundaries intact.
     const organization = randomUUID()
     await pool.query('INSERT INTO mikka_organizations(id,name,"createdBy") VALUES ($1,\'Fixture organization\',\'bob\')', [organization])
     await pool.query('INSERT INTO mikka_organization_workspaces("workspaceId","organizationId") VALUES ($1,$2)', [team.id, organization])
-    await pool.query('INSERT INTO mikka_organization_resource_policies("organizationId","modelCredentialSharing") VALUES ($1,\'deny\')', [organization])
+    await pool.query(`INSERT INTO mikka_organization_resource_policies("organizationId","allowedModelProviders") VALUES ($1,'["api-key"]')`, [organization])
     assert.deepEqual((await store.usableApiKeys(pool, 'alice', team.id)).map(key => key.id), [anthropic.id, teamGateway.id])
     await assert.rejects(store.setBotApiKeyChoice(pool, governedScope, null, teamGateway.id, disabledModel), { code: 'executionModelUnknown' })
     assert.deepEqual(await store.setBotApiKeyChoice(pool, governedScope, null, teamGateway.id, 'team-model'), { keyId: teamGateway.id, model: 'team-model', harnesses: ['claude_code', 'codex'] })
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, teamGateway.id, env)).keyOwnerId, team.id)
     await assert.rejects(store.openApiKeyForChat(pool, 'alice', team.id, gateway.id, env), { code: 'apiKeyNotFound' }, 'another member\'s personal key never opens for Alice')
     await assert.rejects(store.setBotApiKeyChoice(pool, governedScope, null, gateway.id, 'qwen-max'), { code: 'executionModelUnknown' })
+    await pool.query(`UPDATE mikka_organization_resource_policies SET "allowedModelProviders"='[]' WHERE "organizationId"=$1`, [organization])
+    for (const key of [anthropic, teamGateway]) {
+      await assert.rejects(store.openApiKeyForChat(pool, 'alice', team.id, key.id, env), { detail: 'access_denied' })
+    }
     await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organization])
 
     // A bot's saved model can be an API key's: usable here, reaching bot chats, a model the key lists.
@@ -276,23 +281,25 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     await assert.rejects(store.setBotApiKeyChoice(pool, scope, randomUUID(), anthropic.id, 'claude-opus-5-5'), { code: 'botNotFound' })
     assert.deepEqual(await store.setBotApiKeyChoice(pool, scope, aliceBot, teamGateway.id, 'team-model'), { keyId: teamGateway.id, model: 'team-model', harnesses: ['claude_code', 'codex'] })
     assert.deepEqual(await store.setBotApiKeyChoice(pool, scope, null, anthropic.id, 'claude-opus-5-5'), { keyId: anthropic.id, model: 'claude-opus-5-5', harnesses: ['claude_code'] })
-    assert.deepEqual(await store.botApiKeyChoice(pool, scope, aliceBot), { keyId: teamGateway.id, model: 'team-model', harnesses: ['claude_code', 'codex'] })
+    const savedChoice = async (botKey: string) => (await pool.query(`SELECT "apiKeyId","apiKeyModel" FROM bot_model_choices
+      WHERE "ownerId"=$1 AND "workspaceId"=$2 AND "botKey"=$3`, [scope.ownerId, scope.workspaceId, botKey])).rows[0]
+    assert.deepEqual(await savedChoice(aliceBot), { apiKeyId: teamGateway.id, apiKeyModel: 'team-model' })
     await assert.rejects(pool.query(`INSERT INTO bot_model_choices VALUES ('alice',$1,'both',$2,$3,'m')`, [team.id, randomUUID(), anthropic.id]), { code: '23514' }, 'a choice is a binding or a key, not both')
-    // The Coordinator (no bot) runs in its workspace: its saved workspace-key choice is used, and with the team
-    // switch off its own key gives way to the workspace's key instead of failing (decision 2026-11-27-1740).
+    // A run uses the chosen model in its own workspace even when chat names another key.
     const { runCredentialSource } = await import('../lib/run-credential-source')
-    const coordinator = (choice: string | null) => runCredentialSource(pool, { ownerId: 'alice', botId: null, harness: 'codex', botWorkspaceId: null, choiceWorkspaceId: choice, subscription: null })
+    const coordinator = (workspaceId: string) => runCredentialSource(pool, { ownerId: 'alice', workspaceId,
+      harness: 'codex', model: 'team-model', keyId: teamGateway.id, subscription: null })
     await store.setBotApiKeyChoice(pool, scope, null, teamGateway.id, 'team-model')
-    assert.deepEqual((await coordinator(team.id)).apiKey, { keyId: teamGateway.id, model: 'team-model' }, 'the Coordinator\'s saved workspace-key choice is used')
+    assert.deepEqual(await savedChoice('coordinator'), { apiKeyId: teamGateway.id, apiKeyModel: 'team-model' })
     await store.setBotApiKeyChoice(pool, scope, null, anthropic.id, 'claude-opus-5-5')
     await pool.query('UPDATE workspace_personal_policies SET subscriptions=false WHERE "workspaceId"=$1', [team.id])
-    assert.equal((await coordinator(team.id)).apiKey?.keyId, teamGateway.id, 'off: the Coordinator\'s own key gives way to the workspace key')
+    assert.deepEqual((await coordinator(team.id)).apiKey, { keyId: teamGateway.id, model: 'team-model' })
     await pool.query('UPDATE workspace_personal_policies SET subscriptions=true WHERE "workspaceId"=$1', [team.id])
-    assert.equal((await coordinator(null)).apiKey?.keyId === teamGateway.id, false, 'with no workspace there is no workspace key')
+    assert.equal((await coordinator(anotherWorkspace.id)).apiKey, undefined)
     // An Anthropic-only custom provider serves threads, not bot chats.
     await assert.rejects(store.setBotApiKeyChoice(pool, { ownerId: 'bob', workspaceId: team.id }, null, local.id, 'glm-5'), { code: 'executionModelUnknown' })
     // Each bot-chat model call opens the key again through the same rule.
-    assert.deepEqual(await store.openApiKeyForChat(pool, 'alice', team.id, teamGateway.id, env), { apiKey: teamKey, baseUrl: 'https://team.example.com/v1', keyOwnerId: team.id, provider: 'custom', protocol: 'openai' })
+    assert.deepEqual(await store.openApiKeyForChat(pool, 'alice', team.id, teamGateway.id, env), { apiKey: teamKey, baseUrl: 'https://team.example.com/v1', keyOwnerId: team.id, provider: 'custom', protocol: 'openai', responsesApi: true })
     await pool.query('UPDATE mikka_workspace_members SET status=\'suspended\' WHERE "workspaceId"=$1 AND "userId"=\'alice\'', [team.id])
     await assert.rejects(store.openApiKeyForChat(pool, 'alice', team.id, teamGateway.id, env), { code: 'apiKeyNotFound' }, 'a suspended member loses the workspace key')
     await pool.query('UPDATE mikka_workspace_members SET status=\'active\' WHERE "workspaceId"=$1 AND "userId"=\'alice\'', [team.id])
@@ -526,120 +533,74 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.equal(await stopped(loose), true, 'deleting a key stops the run that has it')
     // Deleting a key deletes the bot choices on it; those bots fall back to the usual order.
     await store.removeApiKey(pool, 'alice', anthropic.id)
-    assert.equal(await store.botApiKeyChoice(pool, scope, null), undefined)
-    assert.ok(await store.botApiKeyChoice(pool, scope, aliceBot), 'the workspace key choice stays')
+    assert.equal(await savedChoice('coordinator'), undefined)
+    assert.ok(await savedChoice(aliceBot), 'the workspace key choice stays')
     assert.equal(await stopped(run), true, 'removing her own Anthropic key stops its own run')
     assert.equal(await stopped(carolRun), false, 'other keys\' runs go on')
     assert.deepEqual(await store.removeApiKey(pool, workspaceOwner, teamGateway.id), { removed: true })
     assert.equal(await stopped(carolRun), true, 'removing the workspace key stops every member\'s run on it')
-    assert.equal(await store.botApiKeyChoice(pool, scope, aliceBot), undefined)
+    assert.equal(await savedChoice(aliceBot), undefined)
     assert.equal((await pool.query('SELECT count(*)::int AS n FROM model_api_key_shares')).rows[0].n, 0)
 
     await store.setApiKeyAfterQuota(pool, 'alice', false)
     assert.equal((await store.listApiKeys(pool, 'alice', personal)).apiKeyAfterQuota, false)
 
-    // #3315 Daybreak refresh: catalogue metadata + Responses capability probe + failure preservation + key rotation reset.
+    // Daybreak grants belong to the exact key and come only from its catalogue.
     const openaiSecret = fakeKey('openai-daybreak')
-    const openaiKey = await store.addApiKey(pool, 'alice', { provider: 'openai', apiKey: openaiSecret }, { env, fetch: async () => models(['gpt-6-cyber', 'gpt-6.1-sol']) })
+    const opaqueId = `lab/${randomUUID()}`
+    const openaiKey = await store.addApiKey(pool, 'alice', { provider: 'openai', apiKey: openaiSecret },
+      { env, fetch: async () => models([opaqueId, 'gpt-6-cyber', 'gpt-6.1-sol']) })
     assert.equal(openaiKey.daybreak, undefined)
 
-    // 1. Explicit catalogue metadata (`available_access_programs`) grants without calling /responses.
     const catalogueCalls: string[] = []
-    const catalogueRefreshed = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      now: new Date('2026-11-26T12:00:00.000Z'),
-      fetch: (async (input: RequestInfo | URL) => {
-        catalogueCalls.push(String(input))
-        return Response.json({
-          data: [
-            { id: 'gpt-6-cyber', available_access_programs: { cyber: ['daybreak_blue', 'daybreak_red'] } },
-            { id: 'gpt-6.1-sol', available_access_programs: { cyber: ['daybreak_blue'] } },
-            { id: 'gpt-5', available_access_programs: { cyber: ['daybreak_blue'], daybreak_availability: 'unavailable' } },
-          ],
-        })
-      }) as typeof fetch,
+    const refreshAccess = (now: string, data: unknown[]) => store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
+      env, now: new Date(now),
+      fetch: async (input, init) => {
+        const request = new Request(input, init)
+        catalogueCalls.push(`${request.method} ${request.url}`)
+        return Response.json({ data })
+      },
     })
-    assert.deepEqual(catalogueCalls, ['https://api.openai.com/v1/models'])
+    const catalogueRefreshed = await refreshAccess('2026-11-26T12:00:00.000Z', [
+      { id: opaqueId, available_access_programs: { cyber: ['daybreak_blue', 'daybreak_red'] } },
+      { id: 'gpt-6-cyber', available_access_programs: { cyber: ['daybreak_blue'] } },
+      { id: 'disabled', available_access_programs: { cyber: ['daybreak_red'], daybreak_availability: 'unavailable' } },
+    ])
     assert.equal(catalogueRefreshed.failure, undefined)
     assert.deepEqual(catalogueRefreshed.access, {
-      granted: ['gpt-6-cyber', 'gpt-6.1-sol'],
+      granted: [opaqueId, 'gpt-6-cyber'],
       tiers: ['blue', 'red'],
       grants: [
-        { tier: 'blue', granted: ['gpt-6-cyber', 'gpt-6.1-sol'] },
-        { tier: 'red', granted: ['gpt-6-cyber'] },
+        { tier: 'blue', granted: [opaqueId, 'gpt-6-cyber'] },
+        { tier: 'red', granted: [opaqueId] },
       ],
       checkedAt: '2026-11-26T12:00:00.000Z',
     })
     assert.deepEqual((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, catalogueRefreshed.access)
 
-    // 2. Transient 503 preserves prior Daybreak grant without wiping stored access.
-    const transient = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      fetch: (async () => new Response('down', { status: 503 })) as typeof fetch,
-    })
-    assert.equal(transient.failure, 'unavailable')
-    assert.deepEqual(transient.access, catalogueRefreshed.access)
+    for (const [status, failure] of [[429, 'unavailable'], [503, 'unavailable'], [401, 'invalid'], [403, 'invalid']] as const) {
+      const failed = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
+        env, fetch: async () => new Response(null, { status }),
+      })
+      assert.equal(failed.failure, failure)
+      assert.deepEqual(failed.access, catalogueRefreshed.access)
+    }
 
-    // 3. When /v1/models omits available_access_programs, bounded /v1/responses probes classify blue vs red.
-    const probedBodies: Record<string, unknown>[] = []
-    const probed = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      now: new Date('2026-11-26T12:05:00.000Z'),
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).endsWith('/models')) return models(['gpt-6.1-sol'])
-        const body = JSON.parse(String(init?.body)) as Record<string, unknown>
-        probedBodies.push(body)
-        const cyber = (body.access_programs as { cyber?: string } | undefined)?.cyber
-        return cyber === 'daybreak_blue' ? Response.json({ id: 'resp_ok' }) : new Response('forbidden', { status: 403 })
-      }) as typeof fetch,
-    })
-    assert.equal(probedBodies.length, 2)
-    assert.deepEqual(probed.access, {
-      granted: ['gpt-6.1-sol'],
-      tiers: ['blue'],
-      grants: [{ tier: 'blue', granted: ['gpt-6.1-sol'] }],
-      checkedAt: '2026-11-26T12:05:00.000Z',
-    })
+    // A successful list replaces old grants. Denials win even across duplicate entries.
+    const denied = await refreshAccess('2026-11-26T12:10:00.000Z', [
+      { id: 'gpt-6-cyber' },
+      { id: 'gpt-6.1-sol' },
+      { id: opaqueId, available_access_programs: { cyber: ['daybreak_red'], daybreak_availability: 'enrollment_required' } },
+      { id: opaqueId, available_access_programs: { cyber: ['daybreak_red'] } },
+      { id: 'restricted', available_access_programs: { cyber: ['daybreak_blue'] } },
+      { id: 'restricted', available_access_programs: { daybreak_availability: 'unavailable_for_model' } },
+    ])
+    assert.deepEqual(catalogueCalls, ['GET https://api.openai.com/v1/models', 'GET https://api.openai.com/v1/models'])
+    assert.equal(denied.failure, undefined)
+    assert.deepEqual(denied.access, { granted: [], checkedAt: '2026-11-26T12:10:00.000Z' })
+    assert.deepEqual((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, denied.access)
 
-    // 4. Explicit denials (`enrollment_required`, `unavailable_for_model`, `unavailable`) override cyber tier lists
-    // and `*-cyber` model-name fallback; mixed catalogues only probe models without explicit metadata.
-    const mixedProbes: string[] = []
-    const deniedRefreshed = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      now: new Date('2026-11-26T12:10:00.000Z'),
-      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
-        if (String(input).endsWith('/models')) {
-          return Response.json({
-            data: [
-              { id: 'gpt-6-cyber', available_access_programs: { cyber: ['daybreak_red'], daybreak_availability: 'enrollment_required' } },
-              { id: 'gpt-6-cyber-beta', available_access_programs: { cyber: ['daybreak_blue'], daybreak_availability: 'unavailable_for_model' } },
-              { id: 'gpt-6-cyber-off', available_access_programs: { cyber: ['daybreak_red'], daybreak_availability: 'unavailable' } },
-              { id: 'gpt-6.1-sol' },
-            ],
-          })
-        }
-        const body = JSON.parse(String(init?.body)) as { model?: string; access_programs?: { cyber?: string } }
-        mixedProbes.push(`${body.model}:${body.access_programs?.cyber}`)
-        return body.access_programs?.cyber === 'daybreak_blue' ? Response.json({ id: 'resp_mixed' }) : new Response('forbidden', { status: 403 })
-      }) as typeof fetch,
-    })
-    assert.deepEqual(mixedProbes, ['gpt-6.1-sol:daybreak_blue', 'gpt-6.1-sol:daybreak_red'], 'explicitly denied cyber models are never probed')
-    assert.deepEqual(deniedRefreshed.access, {
-      granted: ['gpt-6.1-sol'],
-      tiers: ['blue'],
-      grants: [{ tier: 'blue', granted: ['gpt-6.1-sol'] }],
-      checkedAt: '2026-11-26T12:10:00.000Z',
-    })
-
-    // 5. 401 returns invalid failure without mutating stored access.
-    const invalid = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
-      env,
-      fetch: (async () => new Response('unauthorized', { status: 401 })) as typeof fetch,
-    })
-    assert.equal(invalid.failure, 'invalid')
-    assert.deepEqual(invalid.access, deniedRefreshed.access)
-
-    // 6. Even a failed refresh may only return grants for the current credential.
+    // Even a failed refresh may only return grants for the current credential.
     const interrupted = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
       env,
       fetch: async () => {
@@ -653,7 +614,7 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.equal(interrupted.key.daybreak, undefined)
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, openaiKey.id, env)).daybreak, undefined)
 
-    // 7. Concurrent key rotation during refreshApiKeyDaybreak fences the stale write so the rotated key stays clean.
+    // Concurrent key rotation during refreshApiKeyDaybreak fences the stale write so the rotated key stays clean.
     const staleRefresh = await store.refreshApiKeyDaybreak(pool, 'alice', openaiKey.id, {
       env,
       now: new Date('2026-11-26T12:15:00.000Z'),

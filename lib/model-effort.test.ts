@@ -28,35 +28,21 @@ test('a supported effort is added to each call; the call\'s own options win', as
   assert.deepEqual(codex.calls[0].providerOptions?.openai, { reasoningEffort: 'xhigh' })
 })
 
-test('the frozen provider effort reaches the model unchanged', async () => {
+test('stream and generate preserve the provider-approved effort for the turn', async () => {
   const { model, calls } = recorder('gpt-5.5')
   assert.equal(withModelOptions(model, { effort: null }), model)
-  await withModelOptions(model, { effort: 'max' }).doGenerate({ prompt: [] })
-  assert.deepEqual(calls[0].providerOptions?.openai, { reasoningEffort: 'max' })
+  assert.equal(withModelOptions(model, { effort: undefined }), model)
+  const wrapped = withModelOptions(model, { effort: 'max' })
+  await wrapped.doGenerate({ prompt: [] })
+  await wrapped.doStream({ prompt: [] })
+  assert.deepEqual(calls.map(call => call.providerOptions?.openai?.reasoningEffort), ['max', 'max'])
 })
 
-test('speed capabilities come strictly from server evidence and withModelOptions maps fast/ultrafast', async () => {
+test('speed capabilities come strictly from server evidence', () => {
   assert.deepEqual(extractProviderSpeedModes({ service_tiers: [{ id: 'priority' }, { id: 'ultrafast' }] }), ['fast', 'ultrafast'])
   assert.deepEqual(extractProviderSpeedModes({ service_tiers: [{ id: 'priority' }] }), ['fast'])
   assert.deepEqual(extractProviderSpeedModes({ service_tiers: [] }), [])
   assert.deepEqual(extractProviderSpeedModes({ supports_fast_mode: true }), ['fast'])
   assert.deepEqual(extractProviderSpeedModes({ tags: ['fast', 'reasoning'] }), ['fast'])
   assert.equal(extractProviderSpeedModes({ id: 'gpt-6-astra' }), undefined)
-
-  const { model, calls } = recorder('openai/gpt-6-astra')
-  await withModelOptions(model, { serviceTier: 'ultrafast' }).doStream({ prompt: [] })
-  assert.deepEqual(calls[0].providerOptions, { openai: { serviceTier: 'ultrafast' }, openaiCompatible: { service_tier: 'ultrafast' } })
-  const fastRec = recorder('anthropic/claude-opus-5.5')
-  await withModelOptions(fastRec.model, { serviceTier: 'fast' }).doStream({ prompt: [] })
-  assert.deepEqual(fastRec.calls[0].providerOptions, { openai: { serviceTier: 'priority' }, openaiCompatible: { service_tier: 'priority' }, anthropic: { speed: 'fast' } })
-})
-
-test('combined model options preserve caller overrides and append the Claude beta only once', async () => {
-  const { model, calls } = recorder('anthropic/claude-haiku-5-5')
-  const wrapped = withModelOptions(model, { effort: 'high', serviceTier: 'fast' })
-  const beta = 'feature,fast-mode-2026-02-01'
-  await wrapped.doStream({ prompt: [], headers: { 'anthropic-beta': 'feature' }, providerOptions: { anthropic: { effort: 'low' } } })
-  await wrapped.doGenerate({ prompt: [], headers: { 'anthropic-beta': beta } })
-  assert.deepEqual(calls.map(call => call.headers), [{ 'anthropic-beta': beta }, { 'anthropic-beta': beta }])
-  assert.deepEqual(calls.map(call => call.providerOptions?.anthropic), [{ effort: 'low', speed: 'fast' }, { effort: 'high', speed: 'fast' }])
 })

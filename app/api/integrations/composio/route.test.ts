@@ -9,8 +9,7 @@ const authorized: { user: string; toolkit: string }[] = []
 const store = new Set(['gmail', 'hubspot', 'googlesheets', 'dcr_provider'])
 const stub = (path: string, exports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports: exports })
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest, RouteResponse, after: () => {} } })
-stub('../../../../lib/request-log.ts', { noteLogRpcAction: () => {}, noteLogUser: () => {}, withRequestLog: (_path: string, handler: unknown) => handler })
-stub('../../../../lib/api-auth.ts', { auth: { api: { getSession: async () => ({ user: { id: 'synthetic-user' } }) } } })
+stub('../../../../lib/api-auth.ts', { getApiSession: async () => ({ user: { id: 'synthetic-user' } }) })
 stub('../../../../lib/auth.ts', { authBaseURL: 'https://example.test' })
 stub('../../../../lib/composio.ts', {
   getComposio: () => ({ create: async (user: string) => ({ authorize: async (toolkit: string) => { authorized.push({ user, toolkit }); return { id: 'link_1', redirectUrl: 'https://connect.composio.dev/link_1' } } }) }),

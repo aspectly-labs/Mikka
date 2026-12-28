@@ -79,10 +79,10 @@ function isSafeDownloadRedirectUrl(raw: string): boolean {
 
 type P = { id: string }
 
-export const GET = defineRoute<'mobile-or-session', 'pat-scoped', P>(
+export const GET = defineRoute<'session', 'pat-scoped', P>(
   {
     route: '/api/chat/attachments/[id]',
-    auth: 'mobile-or-session',
+    auth: 'session',
     origin: 'any',
     workspace: 'pat-scoped',
     onWorkspaceError: () => fileNotFoundResponse(),
@@ -161,13 +161,12 @@ export const GET = defineRoute<'mobile-or-session', 'pat-scoped', P>(
   },
 )
 
-export const DELETE = defineRoute<'mobile-or-session', 'pat-scoped', P, unknown, undefined, 'optional'>(
+export const DELETE = defineRoute<'session', 'pat-scoped', P, unknown, undefined, 'optional'>(
   {
     route: '/api/chat/attachments/[id]',
-    auth: 'mobile-or-session',
+    auth: 'session',
     origin: 'native-mobile-allowed',
     workspace: 'pat-scoped',
-    write: true,
     idempotency: 'optional',
     onOriginFailure: () => routeJson(
       attachErrorContract({ error: 'originNotAllowed' }, toMikkaErrorContract('WORKSPACE_ACCESS_DENIED')),

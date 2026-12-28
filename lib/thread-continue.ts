@@ -101,6 +101,7 @@ export async function sendThreadMessage(
     const { submitThreadOnce } = await import('@/lib/thread-submission')
     return submitThreadOnce(pool, { userId, requestId: parsed.data.requestId, rootRunId: chain.rootRunId,
       requestedRunId: parsed.data.runId, previousRunId: chain.latestRunId, issueId: scope.issueId, botId: scope.botId, text: parsed.data.text, delivery: effectiveDelivery, modelChoice: parsed.data.modelChoice, expectedCodexPlan, systemEvent, codexGoal,
+      modelActor: typeof source === 'object' && source.source === 'human' ? source.source : undefined,
       queueControl: effectiveDelivery === 'queue' ? control : undefined,
       mode: !systemEvent && active ? 'message' : 'continuation', orchestrated },
     sourceEventId => {

@@ -1,12 +1,14 @@
 import 'server-only'
 import type { Pool } from 'pg'
-import type { CatalogModel } from './model-catalog'
+import { isCloudEdition } from './edition'
+import { wireTier, type CatalogModel } from './model-catalog'
+import { apiKeyChatProvider } from './model-gateway/provider-config'
 import type { UsableApiKey } from './model-api-keys'
 import { providerSupportsOpenAIModes } from './model-catalog-metadata'
-import { daybreakTierFor, modelKeyOf, PRO_MODELS, resolveModelCapabilities, type DaybreakTier, type ModelCapabilities } from './model-capabilities'
+import { daybreakTierFor, resolveModelCapabilities, type DaybreakTier, type ModelCapabilities } from './model-capabilities'
 import type { ModelSpeedMode } from './model-routing'
 
-export function jsonBoolMap(value: unknown): Record<string, boolean> | null {
+function jsonBoolMap(value: unknown): Record<string, boolean> | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null
   const out: Record<string, boolean> = {}
   for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
@@ -15,7 +17,7 @@ export function jsonBoolMap(value: unknown): Record<string, boolean> | null {
   return Object.keys(out).length ? out : null
 }
 
-export function subscriptionSpeedModes(
+function subscriptionSpeedModes(
   provider: string,
   model: string,
   cap: Pick<ConnectionCatalogue, 'current' | 'priority' | 'ultrafast' | 'fast'> | undefined,
@@ -40,17 +42,20 @@ interface ConnectionCatalogue {
 
 export function creditsCapabilities(model: CatalogModel): ModelCapabilities {
   return resolveModelCapabilities({
-    modelId: model.id, advertisedEfforts: model.reasoning, contextWindow: model.contextWindow,
-    speedModes: model.speedModes, pro: PRO_MODELS.has(modelKeyOf(model.id, 'mikka')),
+    advertisedEfforts: model.reasoning, contextWindow: model.contextWindow,
+    speedModes: model.speedModes, pro: model.pro && !isCloudEdition(), // Cloud has no Pro token rate.
   })
 }
 
-export function apiKeyCapabilities(key: UsableApiKey, modelId: string): ModelCapabilities {
+export function apiKeyCapabilities(
+  key: Pick<UsableApiKey, 'provider' | 'protocol' | 'responsesApi' | 'daybreak' | 'modelInfo' | 'modelSpeedModes'>,
+  modelId: string, provider = apiKeyChatProvider(key),
+): ModelCapabilities {
   const info = key.modelInfo?.[modelId]
   const openai = providerSupportsOpenAIModes(key.provider)
   return resolveModelCapabilities({
-    modelId, provider: key.provider, advertisedEfforts: info?.reasoning ?? [], contextWindow: info?.contextWindow,
-    speedModes: key.modelSpeedModes?.[modelId],
+    advertisedEfforts: info?.reasoning, contextWindow: info?.contextWindow,
+    speedModes: key.modelSpeedModes?.[modelId]?.filter(tier => wireTier(provider, tier)),
     pro: openai && key.responsesApi && info?.pro === true,
     daybreak: openai ? daybreakTierFor(key.daybreak, modelId) : undefined,
   })
@@ -94,7 +99,7 @@ export async function subscriptionCapabilityReader(query: Pick<Pool, 'query'>, c
   return function capabilities(connectionId: string, provider: string, model: string): ModelCapabilities {
     const connection = connections.get(connectionId)
     return resolveModelCapabilities({
-      modelId: model, provider, speedModes: subscriptionSpeedModes(provider, model, connection),
+      speedModes: subscriptionSpeedModes(provider, model, connection),
       advertisedEfforts: connection?.efforts && Object.hasOwn(connection.efforts, model) ? connection.efforts[model] : undefined,
       advertisedDefault: connection?.defaults?.[model],
       // A seat never offers Pro; Codex's account catalogue says which Daybreak tiers it offers the model.

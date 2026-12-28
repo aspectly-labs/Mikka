@@ -13,13 +13,14 @@ import { openSecret, sealSecret, SecretsKeyMissingError, type Sealed } from '@/l
 import { WorkspaceError } from '@/lib/workspace-error'
 import {
   API_KEY_PRESET_ENDPOINTS, addApiKeyInput, updateApiKeyInput, apiKeyChatBaseUrl, modelId, gatewayKeyHarnesses,
-  parseCustomHeaders, type ApiKeyHarness, type ApiKeyProtocol, type ApiKeyProvider, type ApiKeyView,
+  parseCustomHeaders, type ApiKeyHarness, type ApiKeyProvider, type ApiKeyView,
 } from './model-api-key-providers'
 import {
   checkBaseUrl, discoverDaybreak, keyView as view, usableKey, verifiedModels, verifyApiKey,
   type KeyMetadata as Row, type ApiKeyVerifyResult, type ProviderOptions,
 } from './model-api-key-catalogue'
 import type { DaybreakAccess } from './model-capabilities'
+import { apiKeyCapabilities } from './model-capabilities-server'
 
 /**
  * Model keys belong exclusively to one person or workspace (decision 2026-11-27-1740).
@@ -48,7 +49,7 @@ const keyAad = (id: string, owner: { ownerId: string | null; workspaceId: string
 const COLUMNS = `id,"ownerId","workspaceId",provider,name,"baseUrl",protocol,last4,models,
   "modelsError","responsesApi",features,"modelSettings","customHeaders",daybreak`
 
-const uuidOrNull = (value: string) => z.uuid().safeParse(value).success ? value : null
+const uuidOrNull = (value: string | null) => z.uuid().safeParse(value).success ? value : null
 /** The team admin switch for members' own keys in this workspace; a scope without a workspace has none. */
 const memberKeysAllowed = (query: Query, workspaceId: string | null) => workspaceId && uuidOrNull(workspaceId)
   ? workspaceMemberCredentialsAllowed(query, workspaceId) : Promise.resolve(true)
@@ -262,7 +263,7 @@ export interface ApiKeyDaybreakRefreshResult {
   key: ApiKeyView
 }
 
-/** Only an owned OpenAI key may be probed. Never publish stale grants if the
+/** Only the owner can refresh an OpenAI key. Never publish stale grants if the
  * key rotates during provider IO. */
 export async function refreshApiKeyDaybreak(
   query: Query, ownerId: string, id: string, options: Pick<ProviderOptions, 'env' | 'fetch'> & { now?: Date } = {},
@@ -328,7 +329,7 @@ export type UsableApiKey = ReturnType<typeof usableKey>
 
 /** Never another member's key. The admin switch affects only the person's own
  * keys. Dispatch reads these sequentially on its transaction's client. */
-export async function usableApiKeys(query: Query, userId: string, workspaceId: string, selectedKeyId?: string): Promise<UsableApiKey[]> {
+export async function usableApiKeys(query: Query, userId: string, workspaceId: string | null, selectedKeyId?: string): Promise<UsableApiKey[]> {
   const rows = await keyRows(query, userId, uuidOrNull(workspaceId), selectedKeyId)
   const ownAllowed = !rows.some(row => row.ownerId === userId) || await memberKeysAllowed(query, workspaceId)
   return rows.filter(row => ownAllowed || row.ownerId !== userId).map(usableKey)
@@ -341,7 +342,7 @@ export async function usableApiKeys(query: Query, userId: string, workspaceId: s
  */
 export async function openGatewayApiKey(query: Query, keyId: string, env?: Env) {
   const row = await readKey(query, z.uuid().parse(keyId), null)
-  const key = view(row)
+  const key = usableKey(row)
   return { key, apiKey: openKey(row, env, true), features: key.features ?? {}, customHeaders: key.customHeaders }
 }
 
@@ -358,13 +359,6 @@ export async function setApiKeyFeatures(query: Query, ownerInput: ApiKeyOwner, i
 
 /** A bot's saved API key model (bot_model_choices), with the Agents its threads can run on (§ 3). */
 export interface BotApiKeyChoice { keyId: string; model: string; harnesses: ApiKeyHarness[] }
-
-export async function botApiKeyChoice(query: Query, scope: { ownerId: string; workspaceId: string }, botId: string | null): Promise<BotApiKeyChoice | undefined> {
-  const { rows: [row] } = await query.query<{ apiKeyId: string; apiKeyModel: string; provider: ApiKeyProvider; protocol: ApiKeyProtocol; responsesApi: boolean; baseUrl: string | null }>(
-    `SELECT c."apiKeyId",c."apiKeyModel",k.provider,k.protocol,k."responsesApi",k."baseUrl" FROM bot_model_choices c JOIN model_api_keys k ON k.id=c."apiKeyId"
-    WHERE c."ownerId"=$1 AND c."workspaceId"=$2 AND c."botKey"=$3`, [scope.ownerId, scope.workspaceId, botId ?? 'coordinator'])
-  return row && { keyId: row.apiKeyId, model: row.apiKeyModel, harnesses: gatewayKeyHarnesses(row) }
-}
 
 /**
  * Saves a bot's model as one an API key serves. The key must be usable by
@@ -384,9 +378,13 @@ export async function setBotApiKeyChoice(query: Query, scope: { ownerId: string;
     if (!key.mine && !await executionMembersActive(scope.workspaceId, [scope.ownerId, key.ownerId])) throw new WorkspaceError('executionModelUnknown')
     throw new WorkspaceError('apiKeyInvalid')
   }
-  await query.query(`INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey","bindingId","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,NULL,$4,$5)
-    ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL`,
-  [scope.ownerId, scope.workspaceId, botId ?? 'coordinator', keyId, modelName])
+  await query.query(`INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,$4,$5)
+    ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
+      "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL,pro=false,
+      daybreak=c.daybreak AND (c."apiKeyId",c."apiKeyModel") IS NOT DISTINCT FROM (EXCLUDED."apiKeyId",EXCLUDED."apiKeyModel")
+    WHERE (c."apiKeyId",c."apiKeyModel") IS DISTINCT FROM (EXCLUDED."apiKeyId",EXCLUDED."apiKeyModel")
+       OR (c.pro AND NOT $6)`,
+  [scope.ownerId, scope.workspaceId, botId ?? 'coordinator', keyId, modelName, apiKeyCapabilities(key, modelName).pro === true])
   return { keyId, model: modelName, harnesses: gatewayKeyHarnesses(key) }
 }
 
@@ -400,9 +398,9 @@ export async function openApiKeyForChat(query: Query, userId: string, workspaceI
     ? await memberKeysAllowed(query, workspaceId)
     : await executionMembersActive(workspaceId, [userId])
   if (!baseUrl || !allowed) throw new WorkspaceError('apiKeyNotFound')
-  const { provider, protocol, modelSpeedModes, modelInfo, customHeaders, daybreak, ownerId } = usableKey(row)
+  const { provider, protocol, responsesApi, modelSpeedModes, modelInfo, customHeaders, daybreak, ownerId } = usableKey(row)
   return {
-    apiKey: openKey(row, env, true), baseUrl, keyOwnerId: ownerId, provider, protocol,
+    apiKey: openKey(row, env, true), baseUrl, keyOwnerId: ownerId, provider, protocol, responsesApi,
     ...(customHeaders ? { customHeaders } : {}),
     ...(modelSpeedModes ? { modelSpeedModes } : {}),
     ...(modelInfo ? { modelInfo } : {}),

@@ -15,7 +15,6 @@ export const PATCH = defineRoute<'human-session-only', 'none', { id: string }, u
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
-    write: true,
     idempotency: 'optional',
     maxBodyBytes: 16_000,
     bodySchema: mcpEnvironmentSettings,

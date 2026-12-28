@@ -28,7 +28,7 @@ async function readMenu(ownerId: string, workspaceId: string, issueId: string, r
     if (candidate.harness !== run.harness) continue
     const source = candidate.source
     const sourceId = source.kind === 'subscription' ? source.connectionId : source.keyId
-    const group: BotModelMenuGroup = groups.get(sourceId) ?? { kind: candidate.credentialOwnerId !== ownerId ? 'shared' : source.kind === 'subscription' ? 'subscription' : 'apiKey',
+    const group: BotModelMenuGroup = groups.get(sourceId) ?? { kind: source.kind === 'subscription' ? 'subscription' : candidate.keyOwnerId === ownerId ? 'apiKey' : 'shared',
       provider: candidate.provider, credentialLabel: '…' + sourceId.slice(-6), options: [] }
     const id = threadModelKey(candidate)
     if (!group.options.some(item => item.id === id)) group.options.push({ id, modelId: candidate.model, provider: candidate.provider,

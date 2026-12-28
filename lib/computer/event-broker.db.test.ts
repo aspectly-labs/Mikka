@@ -75,7 +75,7 @@ test('credential broker publishes only the committed session-resume event and ca
     mock.module('@mikka/protocol/credential-identity', { namedExports: {
       credentialRuntimeEnvironment: () => 'production', cloudflareCredentialToken: async () => 'synthetic-cloudflare-token',
     } }),
-    mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { auth: {} } }),
+    mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async () => null } }),
     mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool } }),
     mock.module(new URL('../workspace-access.ts', import.meta.url).href, { namedExports: { loadWorkspaceContext: () => { throw Error('unexpected actor lookup') } } }),
     mock.module(new URL('../cloud-computer/subagent-browser.ts', import.meta.url).href, {

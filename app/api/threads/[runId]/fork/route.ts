@@ -16,7 +16,6 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }, unkn
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
     idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema,

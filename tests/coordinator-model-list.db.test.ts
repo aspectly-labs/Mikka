@@ -61,10 +61,10 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
   await order.changeOrder(pool, scope, { kind: 'preferred', harness: 'codex' })
   await order.changeOrder(pool, scope, { kind: 'location', location: 'local' })
   // A computer whose Codex reported fx-codex-a and fx-codex-b.
-  const deviceId = randomUUID()
+  const deviceId = randomUUID(), agentId = randomUUID()
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,$2,'Fixture Mac','local','laptop',true,now(),$3,now())`,
     [deviceId, userId, JSON.stringify([{ harness: 'codex', installed: true, subscriptionBroker: true, modelSlots: [{ slot: 'a', model: 'fx-codex-a', name: 'A' }, { slot: 'b', model: 'fx-codex-b', name: 'B' }] }])])
-  await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex',$4)`, [randomUUID(), userId, deviceId, `codex-${deviceId.slice(0, 8)}`])
+  await pool.query(`INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,'codex',$4)`, [agentId, userId, deviceId, `codex-${deviceId.slice(0, 8)}`])
   // A legacy computer without subscription injection still needs an update.
   const oldId = randomUUID()
   await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,"deviceType",enabled,"lastSeenAt",harnesses,"createdAt","sessionOpenedAt") VALUES ($1,$2,'Old Mac','local','laptop',true,now(),$3,now()-interval '1 day',now())`,
@@ -94,11 +94,30 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
 
   const runs = async () => (await pool.query('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1', [userId])).rows[0].n as number
 
+  const { db } = await import('../lib/db')
+  const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+  const pick = (id: string) => recordPersonalSubmission(db, userId, 'Use my selection.', { botId: coordinator,
+    submissionId: randomUUID(), threadRunSettings: { model: { id } } })
+  const dispatchByAgent = async (issueId: string, id: string, agent = agentId) =>
+    steps.dispatchRun(userId, { issueId, repo: 'octo/repo', agentId: agent, sourceEventId: (await pick(id)).eventId }, undefined, coordinator)
+
+  const refuseModel = async (issueId: string, ownerPick: string, toolPick: string, expected: string) => {
+    const { eventId: sourceEventId } = await pick(ownerPick)
+    const model = { harness: 'codex', model: toolPick } as const
+    const repository = await steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model, sourceEventId }, undefined, coordinator)
+    const desktop = await steps.dispatchComputerThread(userId, { issueId, botId: coordinator, ...model, sourceEventId }, randomUUID())
+    for (const result of [repository, desktop]) {
+      assert.equal('error' in result && result.error, 'modelNotAllowed')
+      assert.deepEqual('asked' in result && result.asked, { harness: 'codex', model: expected })
+    }
+  }
+
   await t.test('dispatch_run: a model outside the list, even one an account offers, is refused and nothing is queued', async () => {
     const issueId = await seedIssue(pool, userId, ws.id)
     // A numbered task, so its thread gets a publication branch.
     await pool.query(`UPDATE issues SET content='{"type":"doc","attrs":{"mikka":{"number":7}}}' WHERE id=$1`, [issueId])
     const dispatch = (model: { harness: 'codex' | 'claude_code'; model?: string }) => steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model, requestKey: `dispatch:${randomUUID()}` }, undefined, coordinator)
+    await refuseModel(issueId, 'fx-not-offered', 'fx-codex-a', 'fx-not-offered')
     const unknown = await dispatch({ harness: 'codex', model: 'fx-not-offered' }) as { error: string; allowed: { harness: string; model: string }[] }
     assert.equal(unknown.error, 'modelNotAllowed')
     assert.deepEqual(unknown.allowed.map(item => `${item.harness}:${item.model}`), listed)
@@ -106,11 +125,17 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
     const view = await order.orderView(pool, scope)
     await order.changeOrder(pool, scope, { kind: 'remove', id: view.entries.find(entry => entry.model === 'fx-codex-b')!.id })
     assert.equal((await dispatch({ harness: 'codex', model: 'fx-codex-b' }) as { error: string }).error, 'modelNotAllowed')
+    const removed = await dispatchByAgent(issueId, 'fx-codex-b')
+    assert.equal('error' in removed && removed.error, 'modelNotAllowed')
+    assert.deepEqual('asked' in removed && removed.asked, { harness: 'codex', model: 'fx-codex-b' })
     assert.equal(await runs(), 0, 'nothing is queued')
     // A listed model runs.
     const queued = await dispatch({ harness: 'codex', model: 'fx-codex-a' }) as { status?: string; error?: string }
     assert.equal(queued.status, 'queued', JSON.stringify(queued))
     assert.deepEqual((await pool.query('SELECT "agentDefinition"->>\'model\' AS model,"deviceId" FROM agent_runs WHERE "userId"=$1', [userId])).rows, [{ model: 'fx-codex-a', deviceId }], 'only the computer with subscription injection')
+    // Run settings only apply to a new root. On a continuation the explicit replacement must itself be listed.
+    await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE "issueId"=$1`, [issueId])
+    await refuseModel(issueId, 'fx-codex-a', 'fx-codex-b', 'fx-codex-b')
     // An allowed model absent from CLI shortcuts runs exactly as selected.
     const other = await seedIssue(pool, userId, ws.id)
     await pool.query(`UPDATE issues SET content='{"type":"doc","attrs":{"mikka":{"number":8}}}' WHERE id=$1`, [other])
@@ -119,6 +144,39 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
     const admitted = (await pool.query(`SELECT "agentDefinition"->>'model' AS model,"deviceId" FROM agent_runs WHERE id=$1`, [unreported.runId])).rows[0]
     assert.deepEqual(admitted, { model: 'fx-codex-c', deviceId })
     assert.equal(await runs(), 2)
+  })
+
+  for (const route of ['repository', 'desktop']) await t.test(`${route} checks a named model before messaging an active thread`, async () => {
+    const issueId = await seedIssue(pool, userId, ws.id)
+    const model = { harness: 'codex', model: 'fx-codex-a' } as const
+    const first = await steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model }, undefined, coordinator)
+    assert.ok('runId' in first, JSON.stringify(first))
+    const note = 'Also cover the empty input.'
+    const send = (asked: { harness: 'codex' | 'claude_code'; model?: string }, sourceEventId?: string) => route === 'desktop'
+      ? steps.dispatchComputerThread(userId, { issueId, botId: coordinator, ...asked, note, sourceEventId }, randomUUID())
+      : steps.dispatchRun(userId, { issueId, model: asked, note, sourceEventId, requestKey: randomUUID() }, undefined, coordinator)
+    const { eventId } = await pick(model.model)
+    const asked = { ...model, model: 'fx-not-offered' }
+    assert.partialDeepStrictEqual(await send(asked, eventId), { error: 'modelNotAllowed', asked, issueId, allowed: [model] })
+    const mismatch = { error: 'threadProfileMismatch', issueId, threadRunId: first.runId }
+    assert.deepEqual(await send({ ...model, model: 'fx-codex-c' }, eventId), mismatch)
+    assert.deepEqual(await send({ harness: 'claude_code' }, eventId), mismatch)
+    assert.equal((await pool.query(`SELECT 1 FROM factory_events e JOIN factory_tasks t ON t.id=e."taskId"
+      WHERE t."issueId"=$1 AND e.request->>'kind'='request_epoch'`, [issueId])).rowCount, 0)
+    assert.partialDeepStrictEqual(await send(model), { status: 'messageSent', runId: first.runId })
+    assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [first.runId])).rows, [{ text: note }])
+  })
+
+  await t.test('an Agent ID without a tool model keeps the authenticated thread pick ahead of preferences', async () => {
+    const issueId = await seedIssue(pool, userId, ws.id)
+    const missing = await dispatchByAgent(issueId, 'fx-codex-c', randomUUID())
+    assert.equal('error' in missing && missing.error, 'agentProfileUnavailable')
+    const result = await dispatchByAgent(issueId, 'fx-codex-c')
+    assert.ok('runId' in result, JSON.stringify(result))
+    const { rows: [run] } = await pool.query('SELECT "agentId","agentDefinition" FROM agent_runs WHERE id=$1', [result.runId])
+    const { model, modelDispatch } = run.agentDefinition
+    assert.deepEqual([run.agentId, model, modelDispatch.mode, modelDispatch.entry.source],
+      [agentId, 'fx-codex-c', 'picked', { kind: 'subscription', connectionId: codex }])
   })
 
   await t.test('dispatch_bot_computer: a model outside the list is refused before anything is queued', async () => {

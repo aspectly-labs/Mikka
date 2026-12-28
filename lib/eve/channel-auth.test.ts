@@ -32,16 +32,14 @@ mock.module('eve/channels/eve', { namedExports: {
     return eveChannel(config)
   },
 } })
-mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: {
-  async getSession({ headers }: { headers: Headers }) {
+mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { async getApiSession({ headers }: { headers: Headers }) {
     sessionReads++
     await pauseAuthentication
     if (revoked) return null
     const bearer = headers.get('authorization')
     const owner = headers.get('cookie')?.replace('owner=', '') ?? (bearer === 'Bearer alice' ? 'alice' : bearer === 'Bearer bob' ? 'bob' : undefined)
     return owner ? { user: { id: owner }, session: { id: 'human-' + owner } } : null
-  },
-} } } })
+  } } })
 mock.module(new URL('./auth-bot.ts', import.meta.url).href, { namedExports: {
   resolveEveRequestBot: async (_request: Request, _session: unknown, expectedWorkspaceId?: string) =>
     expectedWorkspaceId && expectedWorkspaceId !== workspaceId ? null : { botId, workspaceId },

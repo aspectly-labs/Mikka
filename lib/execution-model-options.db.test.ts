@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { Pool } from 'pg'
+import { executionModelOptions } from './execution-model-options'
 import { ExecutionSettings } from './execution-settings'
 
 const url = process.env.E2E_DATABASE_URL
@@ -34,6 +35,7 @@ test('catalogue reads deduplicate in PostgreSQL, page without losing microsecond
       WHERE b."ownerId"=$1 AND b.route IN ('codex_cpa','claude_cpa','openai_siwc')
       AND (c."modelCatalog" IS NULL OR c."modelCatalog"->>'revision'<>c.epoch::text OR c."modelCatalog"->'models' ? b."modelId")
       ORDER BY (b."workspaceId"=$2) DESC,b."createdAt" DESC,b.id`, [scope.ownerId, scope.workspaceId])).rows
+    await pool.query(`INSERT INTO byos_bindings VALUES (gen_random_uuid(),'reader','malformed',$1,'.broken','codex_cpa',$2,1,'2026-11-06T00:00:00Z')`, [scope.workspaceId, connection])
     const seen = new Set<string>()
     const expected = legacy.filter(row => { const key = JSON.stringify([row.connectionId, row.modelId]); if (seen.has(key)) return false; seen.add(key); return true })
     const reads: { rows: number; bytes: number }[] = []
@@ -46,11 +48,11 @@ test('catalogue reads deduplicate in PostgreSQL, page without losing microsecond
     const options = await settings.botModels(scope)
     assert.deepEqual(options, expected, 'same preferred workspace, newest binding and stable tie order')
     assert.ok(reads.every(read => read.rows <= 128), 'each database result is a bounded page, including duplicate Bot copies')
-    assert.equal(reads.length, 2, '131 models require two bounded reads without truncating the catalogue')
+    assert.equal(reads.length, 2, 'invalid subscriptions do not truncate the second page')
     const fullBytes = reads.reduce((sum, read) => sum + read.bytes, 0)
     reads.length = 0
-    const candidates = await settings.modelCandidates(scope)
-    assert.deepEqual(candidates, expected.map(({ ownerId, modelId, connectionId, provider }) => ({ ownerId, modelId, connectionId, provider })))
+    const candidates = await executionModelOptions(measured, scope, true)
+    assert.deepEqual(candidates, expected.map(({ modelId, connectionId, provider }) => ({ modelId, connectionId, provider })))
     assert.ok(reads.every(read => read.rows <= 128))
     const catalogueBytes = reads.reduce((sum, read) => sum + read.bytes, 0)
     const before = Buffer.byteLength(JSON.stringify(legacy))

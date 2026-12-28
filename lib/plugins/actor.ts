@@ -1,5 +1,5 @@
 import { humanSessionHeaders } from '@/lib/desktop-rpc/handler'
-import { auth, type ApiSession } from '@/lib/api-auth'
+import { getApiSession, type ApiSession } from '@/lib/api-auth'
 import { noteLogUser } from '@/lib/request-log'
 import { PluginError } from './contracts'
 
@@ -13,7 +13,7 @@ export async function pluginActor(
     const headers = humanSessionHeaders(request)
     if (!headers) throw new PluginError('authRequired', 401)
     if (request.headers.has('authorization') || session.tokenId || session.tokenWorkspaceId) {
-      session = await auth.api.getSession({ headers, query: { disableCookieCache: true } })
+      session = await getApiSession({ headers, query: { disableCookieCache: true } })
     }
   }
   noteLogUser(session?.user?.id)

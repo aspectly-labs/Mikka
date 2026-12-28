@@ -30,7 +30,7 @@ try {
  for (const name of ['20261025043000_pending_actions.sql','20261028143920_operation_ledger.sql','20261028143921_approved_write_binding.sql','20261027164515_workspace_computer_policy.sql','20261029010447_workspace_computer_policy_allow.sql','20261029043646_agent_external_write_policy.sql','20261029043647_workspace_external_write_policy.sql','20261030204751_workspace_computer_policy_default_allow.sql']) await scopedPool.query(await readFile(new URL('../../drizzle/'+name,import.meta.url),'utf8'))
 const owner='fixture-owner', runId=randomUUID(), revision=randomUUID(), action='append_notion_paragraph', actor={userId:owner,sessionId:'fixture-session'}
 const definition={...DEFAULT_AGENT_DEFINITION,tools:[action]}
-const snapshot=makeSnapshot(revision,1,definition,'host',{harness:'ai_sdk',model:'openai/gpt-6-luna'})
+const snapshot=makeSnapshot(revision,1,definition,'host',{harness:'ai_sdk',model:'mikka-planning'})
 let writes=0, uncertain=false
 const provider:WriteProvider={name:'synthetic',prepare:async()=>({accountId:'account',version:'v1'}),execute:async ({beforeSend})=>{await beforeSend();writes++;if (uncertain) throw Error('synthetic transport lost');return {providerObjectId:'fixture',evidenceDigest:'a'.repeat(64)}},lookup:async()=>null}
 const input={page_id:randomUUID(),text:'fixture'}
@@ -85,7 +85,7 @@ const run={ownerId:owner,botId:null,workspaceId:null,runId}
  await service.writeFromRun(input,unknownKey);assert.equal(writes,3)
  assert.equal((await scopedPool.query('select status from pending_actions where "intentKey"=$1',[unknownKey])).rows[0].status,'running')
  const botId=randomUUID(),workspaceId=randomUUID(),botRun=randomUUID(),botRevision=randomUUID()
- const botSnapshot=makeSnapshot(botRevision,1,definition,'host',{harness:'ai_sdk',model:'openai/gpt-6-luna'})
+ const botSnapshot=makeSnapshot(botRevision,1,definition,'host',{harness:'ai_sdk',model:'mikka-planning'})
  await scopedPool.query('insert into agent_kit_heads(owner_id,bot_key,workspace_id,active_version,external_write_permissions) values($1,$2,$3,$4,$5)',[owner,botId,workspaceId,botRevision,{[action]:'allow'}])
  await scopedPool.query('insert into agent_kit_versions values($1,$2,$3,$4,$5)',[owner,botId,botRevision,definition,digest(definition)])
  await scopedPool.query('insert into agent_kit_executions values($1,$2,$3,$4,$5,$6)',[owner,botId,botRun,'running',botSnapshot,botRevision])

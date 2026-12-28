@@ -3,7 +3,7 @@ import { mock,test } from 'node:test';
 import { FactoryError } from '../contract';
 let enabled=true,owner:string|null='owner',sessionId:string|null='session',queries=0,calls=0;
 const verifiedUsers = new WeakSet<object>();
-mock.module('@/lib/api-auth',{namedExports:{auth:{api:{getSession:async()=>{if(!owner)return null;const user={id:owner};verifiedUsers.add(user);return {user,session:sessionId?{id:sessionId}:null};}}}}});
+mock.module('@/lib/api-auth',{namedExports:{getApiSession: async()=>{if(!owner)return null;const user={id:owner};verifiedUsers.add(user);return {user,session:sessionId?{id:sessionId}:null};}}});
 // This unit preserves the actual credential, origin and Factory adapters.
 // Workspace authorization and transaction ownership are covered by the real PG suite.
 mock.module("@/lib/factory/workspace-http", { namedExports: {

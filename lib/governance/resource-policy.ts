@@ -15,17 +15,21 @@ import { armDueTimerAfterCommit } from '@/lib/due-timer'
 import { getRuntimeConfig } from '@/lib/runtime-config'
 
 const organizationResourcePolicyInput = z.object({
-  modelCredentialSharing: z.enum(['allow', 'approval_required', 'deny']), mcpSharing: z.enum(['allow', 'approval_required', 'deny']),
+  mcpSharing: z.enum(['allow', 'approval_required', 'deny']),
   allowedModelProviders: z.array(z.enum(ORGANIZATION_MODEL_PROVIDERS)).max(ORGANIZATION_MODEL_PROVIDERS.length).nullable(),
   auditRetentionDays: z.number().int().min(1).max(36500).nullable(), legalHold: z.boolean(),
 }).strict()
+
+const skillApproval = eq(organizationResourceApprovals.kind, 'skill')
 
 export async function readOrganizationResourcePolicy(organizationId: string, userId: string) {
   return workspaceDb.transaction(async tx => {
     await requireOrganizationAdmin(tx, organizationId, userId)
     const [policy] = await tx.select().from(organizationResourcePolicies).where(eq(organizationResourcePolicies.organizationId, organizationId))
-    const approvals = await tx.select().from(organizationResourceApprovals).where(eq(organizationResourceApprovals.organizationId, organizationId)).orderBy(asc(organizationResourceApprovals.createdAt)).limit(1000)
-    return { policy: policy ?? { modelCredentialSharing: 'allow', mcpSharing: 'allow', allowedModelProviders: null, auditRetentionDays: null, legalHold: false, revision: 0 }, approvals }
+    const approvals = await tx.select().from(organizationResourceApprovals)
+      .where(and(eq(organizationResourceApprovals.organizationId, organizationId), skillApproval))
+      .orderBy(asc(organizationResourceApprovals.createdAt)).limit(1000)
+    return { policy: policy ?? { mcpSharing: 'allow', allowedModelProviders: null, auditRetentionDays: null, legalHold: false, revision: 0 }, approvals }
   })
 }
 
@@ -45,7 +49,7 @@ export async function configureOrganizationResourcePolicy(organizationId: string
     await tx.insert(organizationResourcePolicies).values({ organizationId, ...value, revision }).onConflictDoUpdate({ target: organizationResourcePolicies.organizationId, set: { ...value, revision, updatedAt: new Date() } })
     await enqueueOrganizationAudit(tx, { organizationId, actorId: userId, action: 'organization.policy_changed', metadata: { revision } })
     const rank = { allow: 2, approval_required: 1, deny: 0 }
-    const changes = { modelCredentials: rank[value.modelCredentialSharing] < rank[previous?.modelCredentialSharing ?? 'allow'],
+    const changes = {
       mcp: rank[value.mcpSharing] < rank[previous?.mcpSharing ?? 'allow'],
       modelProviders: value.allowedModelProviders !== null && JSON.stringify(value.allowedModelProviders) !== JSON.stringify(previous?.allowedModelProviders ?? null) }
     if (Object.values(changes).some(Boolean)) await tx.insert(organizationPolicyOutbox).values({ id: randomUUID(), organizationId, workspaceIds: await getOrganizationWorkspaceIds(tx, organizationId), changes })
@@ -55,17 +59,11 @@ export async function configureOrganizationResourcePolicy(organizationId: string
   return readOrganizationResourcePolicy(organizationId, userId)
 }
 
-// No 'mcp' or 'api_key': a personal MCP server or model key is never shared, so there is nothing to approve (decisions 2026-11-27-1700, 2026-11-27-1740).
-const approvalInput = z.object({ workspaceId: z.uuid(), kind: z.enum(['subscription', 'skill']), resourceId: z.string().min(1).max(200) }).strict()
+const approvalInput = z.object({ workspaceId: z.uuid(), kind: z.literal('skill'), resourceId: z.uuid() }).strict()
 export async function requestOrganizationResourceApproval(organizationId: string, userId: string, input: unknown) {
   const value = approvalInput.parse(input)
-  if (value.kind === 'subscription') {
-    if (value.resourceId !== userId) throw new GovernanceError('access_denied')
-  } else {
-    z.uuid().parse(value.resourceId)
-    const owned = await pool.query('select 1 from personal_skills where id=$1 and user_id=$2', [value.resourceId, userId])
-    if (!owned.rowCount) throw new GovernanceError('access_denied')
-  }
+  const owned = await pool.query('select 1 from personal_skills where id=$1 and user_id=$2', [value.resourceId, userId])
+  if (!owned.rowCount) throw new GovernanceError('access_denied')
   return workspaceDb.transaction(async tx => {
     await requireWorkspace(tx, value.workspaceId, userId)
     const [link] = await tx.select().from(organizationWorkspaces).where(and(eq(organizationWorkspaces.workspaceId, value.workspaceId), eq(organizationWorkspaces.organizationId, organizationId)))
@@ -78,7 +76,7 @@ export async function requestOrganizationResourceApproval(organizationId: string
     }
     const [existing] = await tx.select({ id: organizationResourceApprovals.id }).from(organizationResourceApprovals).where(and(
       eq(organizationResourceApprovals.organizationId, organizationId), eq(organizationResourceApprovals.workspaceId, value.workspaceId),
-      eq(organizationResourceApprovals.kind, value.kind), eq(organizationResourceApprovals.resourceId, value.resourceId), eq(organizationResourceApprovals.ownerId, userId)))
+      skillApproval, eq(organizationResourceApprovals.resourceId, value.resourceId), eq(organizationResourceApprovals.ownerId, userId)))
     if (!existing) throw new GovernanceError('not_found')
     return existing
   })
@@ -88,31 +86,27 @@ export async function decideOrganizationResourceApproval(organizationId: string,
   const value = z.object({ id: z.uuid(), status: z.enum(['approved', 'denied']) }).strict().parse(input)
   await workspaceDb.transaction(async tx => {
     await requireOrganizationAdmin(tx, organizationId, actorId)
-    const approval = and(eq(organizationResourceApprovals.id, value.id), eq(organizationResourceApprovals.organizationId, organizationId))
-    const [row] = await tx.select({ status: organizationResourceApprovals.status, workspaceId: organizationResourceApprovals.workspaceId, kind: organizationResourceApprovals.kind })
+    const approval = and(eq(organizationResourceApprovals.id, value.id), eq(organizationResourceApprovals.organizationId, organizationId), skillApproval)
+    const [row] = await tx.select({ status: organizationResourceApprovals.status })
       .from(organizationResourceApprovals).where(approval).for('update').limit(1)
     if (!row) throw new GovernanceError('not_found')
     if (row.status === value.status) return
     await tx.update(organizationResourceApprovals).set({ status: value.status, decidedBy: actorId, updatedAt: new Date() }).where(approval)
     await enqueueOrganizationAudit(tx, { organizationId, actorId, action: 'organization.resource_decided', targetId: value.id, metadata: { status: value.status } })
-    if (value.status === 'denied') await tx.insert(organizationPolicyOutbox).values({ id: randomUUID(), organizationId, workspaceIds: [row.workspaceId], changes: { modelCredentials: row.kind !== 'mcp', mcp: row.kind === 'mcp', modelProviders: false } })
     armDueTimerAfterCommit(tx, 'audit-retention')
   })
-  await retryOrganizationPolicyOutbox(organizationId)
 }
 
 /** The policy becomes authoritative in WS first. Stops are durable and run only after commit. */
 export async function retryOrganizationPolicyOutbox(organizationId?: string) {
   const { workspacePool } = await import('@/lib/workspace-db')
-  const { rows } = await workspacePool.query<{ id: string; organizationId: string; workspaceIds: string[]; changes: { modelCredentials: boolean; mcp: boolean; modelProviders: boolean } }>('select id,"organizationId","workspaceIds",changes from mikka_organization_policy_outbox where "deliveredAt" is null and ($1::uuid is null or "organizationId"=$1) order by "createdAt",id limit 50', [organizationId ?? null])
+  const { rows } = await workspacePool.query<Pick<typeof organizationPolicyOutbox.$inferSelect, 'id' | 'organizationId' | 'workspaceIds' | 'changes'>>('select id,"organizationId","workspaceIds",changes from mikka_organization_policy_outbox where "deliveredAt" is null and ($1::uuid is null or "organizationId"=$1) order by "createdAt",id limit 50', [organizationId ?? null])
   const { workspaceResourcePolicy } = await import('./resource-access')
   const { stopRunsForPolicyChange, notifyStoppedPolicyRuns } = await import('@/lib/run-policy-stop')
   for (const receipt of rows) {
     for (const workspaceId of receipt.workspaceIds) {
       const policy = await workspaceResourcePolicy(workspaceId).catch(() => null)
       if (!policy || policy.organizationId !== receipt.organizationId) continue
-      // receipt.changes.modelCredentials stops nothing: no run holds another member's
-      // API key since decision 2026-11-27-1740, and subscriptions serve their owner only.
       if (receipt.changes.mcp) {
         const stopped = await pool.query<{ id: string; deviceId: string; stopped: boolean }>(`update agent_runs r set "stopRequestedAt"=clock_timestamp(),"leaseExpiresAt"=least(r."leaseExpiresAt",clock_timestamp()),"updatedAt"=clock_timestamp()
         where r."workspaceId"=$1 and r."stopRequestedAt" is null and r.status in ('queued','preparing','running','paused','waiting_input','finishing')

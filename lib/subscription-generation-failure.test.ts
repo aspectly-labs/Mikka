@@ -5,8 +5,7 @@ import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 import { WorkerRefusal } from './subscription-worker-client'
 import { SubscriptionService } from './subscription-service'
 import { subscriptionStream } from './subscription-model'
-import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
-import { fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
+import { fixtureSubscriptionAccount, fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
 
 test('subscription warnings log only known refusal codes or SDK classes', async t => {
   const logs: string[] = []
@@ -55,11 +54,7 @@ test('subscription stream startup exposes only fixed, typed refusals', async () 
 test('the real AI SDK stream retains the fixed worker refusal without exposing upstream text', async t => {
   const logs: string[] = []
   t.mock.method(console, 'warn', (line: string) => logs.push(line))
-  const { use, access } = subscriptionFixture('claude_cpa')
-  access.connection!.quota.observedAt = new Date().toISOString()
-  const binding = { ...access.binding!, modelId: 'fixture-model' }
-  const connection = { id: access.connection!.id, ownerId: use.ownerId, workspaceId: use.workspaceId, provider: 'claude', state: 'connected', epoch: '1', quota: access.connection!.quota }
-  const repository = { binding: async () => binding, connection: async () => connection, scope: () => ({}) } as unknown as SubscriptionService['repository']
+  const { use, repository } = fixtureSubscriptionAccount()
   const sdkError = new APICallError({ message: 'fixture-private-provider-text', url: 'https://fixture.invalid/private', requestBodyValues: { secret: 'fixture-private-input' }, responseBody: 'fixture-private-body', responseHeaders: { authorization: 'fixture-private-header' }, statusCode: 503, cause: Object.assign(new Error('fixture-private-cause'), { code: 'ECONNRESET' }) })
   const frame = (code: string) => {
     const error = { type: 'mikka_subscription_failure', code, message: 'fixture-private-message' }
@@ -78,7 +73,7 @@ test('the real AI SDK stream retains the fixed worker refusal without exposing u
       else controller.error(source)
     } }) }
     const service = new SubscriptionService(repository, () => { throw new Error('unexpected probe') }, { ready: () => true, nativeIsolation: 'none' },
-      undefined, async () => {}, async () => {}, undefined, undefined, fixtureSubscriptionChat(worker))
+      undefined, async () => {}, async () => {}, undefined, fixtureSubscriptionChat(worker))
     const model = await service.model(use)
     assert.equal(model.specificationVersion, 'v4')
     const response = await model.doStream({ prompt: [{ role: 'user', content: [{ type: 'text', text: 'fixture' }] }] })
@@ -110,16 +105,10 @@ test('the real SDK enforces the bounded hosted-model budget before inference or 
     if (loggingFails) throw new Error('fixture-private-log-failure')
     logs.push(line)
   })
-  const { use, access } = subscriptionFixture('claude_cpa')
-  access.connection!.quota.observedAt = new Date().toISOString()
-  const binding = { ...access.binding!, modelId: 'fixture-model' }
-  const connection = { id: access.connection!.id, ownerId: use.ownerId, workspaceId: use.workspaceId, provider: 'claude', state: 'connected', epoch: '1', quota: access.connection!.quota }
+  const { use, repository } = fixtureSubscriptionAccount()
   let workerStarts = 0, admissions = 0, writes = 0
   let capturedPayload: unknown
-  const repository = {
-    binding: async () => binding, connection: async () => connection, scope: () => ({}),
-    saveQuota: async () => { writes++; throw new Error('unexpected fixture write') },
-  } as unknown as SubscriptionService['repository']
+  repository.saveQuota = async () => { writes++; throw new Error('unexpected fixture write') }
   const worker = {
     forUse() { return this },
     stream: (_revision: number, _model: string, payload: unknown) => {
@@ -129,7 +118,7 @@ test('the real SDK enforces the bounded hosted-model budget before inference or 
       return new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(chunk)}\n\ndata: ${JSON.stringify(finish)}\n\ndata: [DONE]\n\n`)); controller.close() } })
     },
   } as unknown as ReturnType<SubscriptionService['worker']>
-  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => { admissions++ }, undefined, undefined, fixtureSubscriptionChat(worker))
+  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => { admissions++ }, undefined, fixtureSubscriptionChat(worker))
   const model = await service.model(use)
   if (model.specificationVersion !== 'v4') throw new Error('expected current SDK model')
   const invoke = async (text: string) => {

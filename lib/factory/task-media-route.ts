@@ -1,4 +1,4 @@
-import { auth } from '../api-auth'
+import { getApiSession } from '../api-auth'
 import { pool } from '../db'
 import { readCapturePoster } from '../captures/poster-store'
 import { privateCaptureDownload } from '../captures/private-download'
@@ -12,7 +12,7 @@ import { causeFields } from '@mikka/protocol/coded-error'
 /** Task-detail session adapter, shared by originals and their derived covers.
  * Pin the complete principal and WS/member lease before any APP transaction. */
 export async function serveFactoryTaskMedia(request: Request, taskId: string, captureId: string, poster = false) {
-  const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } })
+  const session = await getApiSession({ headers: request.headers, query: { disableCookieCache: true } })
   const privateHeaders = { 'cache-control': 'private, no-store' }
   if (!session) return new Response(null,{ status: 401, headers: privateHeaders })
   return factoryHumanWorkspaceResponse(session.user,async () => {

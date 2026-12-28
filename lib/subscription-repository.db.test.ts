@@ -9,56 +9,68 @@ const databaseURL = process.env.E2E_DATABASE_URL
 const disposable = disposableDatabase(process.env, databaseURL)
 if (process.env.REQUIRE_DB === '1' && !disposable) throw new Error('Subscription selection tests require an isolated local database')
 
-test('native execution re-reads the owner\'s own binding and never falls back', { skip: !disposable }, async t => {
+test('native execution checks the selected owner binding and connection in one snapshot', { skip: !disposable }, async t => {
   const admin = new Pool({ connectionString: databaseURL })
   const schema = `native_binding_${randomUUID().replaceAll('-', '')}`
   await admin.query(`CREATE SCHEMA ${schema}`)
   const pool = new Pool({ connectionString: databaseURL, options: `-c search_path=${schema}` })
   const workspaceId = randomUUID(), agentId = randomUUID(), connectionId = randomUUID(), bindingId = randomUUID(), olderId = randomUUID()
-  let afterFirstRead: (() => Promise<void>) | undefined
+  const client = await pool.connect()
+  const expected = { id: bindingId, ownerId: 'owner', workspaceId, consumerId: agentId, connectionId, connectionRevision: 7, route: 'codex_cli', modelId: 'fixture-model' }
   try {
-    await pool.query(`CREATE TABLE agents (id uuid PRIMARY KEY,"userId" text);
+    await client.query(`CREATE TABLE agents (id uuid PRIMARY KEY,"userId" text);
       CREATE TABLE byos_connections (id uuid PRIMARY KEY,"ownerId" text,provider text,state text,epoch bigint,paused boolean);
       CREATE TABLE byos_bindings (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,"consumerId" text,"connectionId" uuid,"connectionRevision" bigint,route text,"modelId" text,"createdAt" timestamptz DEFAULT now());
       CREATE TABLE workspace_personal_policies ("workspaceId" uuid PRIMARY KEY,subscriptions boolean NOT NULL DEFAULT true)`)
-    await pool.query(`INSERT INTO agents VALUES ($1,'owner')`, [agentId])
-    await pool.query(`INSERT INTO byos_connections VALUES ($1,'owner','codex','connected',7,false)`, [connectionId])
-    const reset = async () => {
-      await pool.query(`UPDATE agents SET "userId"='owner'; UPDATE byos_connections SET state='connected',paused=false,epoch=7,"ownerId"='owner';
-        DELETE FROM byos_bindings`)
-      await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId","createdAt")
-        VALUES ($1,'owner',$2,$3,$4,7,'codex_cli','fixture-model',now()),($5,'owner',$2,$3,$4,8,'codex_cli','older-model',now()-interval '1 day')`,
-      [bindingId, workspaceId, agentId, connectionId, olderId])
-    }
+    const olderConnection = randomUUID(), claudeConnection = randomUUID(), claudeBinding = randomUUID()
+    await client.query(`INSERT INTO agents VALUES ($1,'owner')`, [agentId])
+    await client.query(`INSERT INTO byos_connections VALUES ($1,'owner','codex','connected',7,false),
+      ($2,'owner','codex','connected',6,false),($3,'owner','claude','connected',1,false)`, [connectionId, olderConnection, claudeConnection])
+    await client.query(`INSERT INTO byos_bindings VALUES
+      ($1,'owner',$2,$3,$4,7,'codex_cli','fixture-model',now()),
+      ($5,'owner',$2,$3,$6,6,'codex_cli','older-model',now()-interval '1 day'),
+      ($7,'owner',$2,$3,$8,1,'claude_code_cli','claude-model',now()+interval '1 second')`,
+    [bindingId, workspaceId, agentId, connectionId, olderId, olderConnection, claudeBinding, claudeConnection])
     let reads = 0
-    const query = (async (sql: string, params?: unknown[]) => {
-      const result = await pool.query(sql, params)
-      if (++reads === 1) await afterFirstRead?.()
-      return result
-    }) as unknown as Pool['query']
+    const query = ((text: string, values?: unknown[]) => { reads++; return client.query(text, values) }) as Pool['query']
+    const repository = new SubscriptionRepository({ query })
     const { nativeRunBinding } = await import('./computer/native-run-binding')
-    await reset(); afterFirstRead = undefined
-    const selected = await nativeRunBinding({ query }, 'owner', agentId, 'codex', workspaceId)
-    assert.equal(selected?.id, bindingId)
-    assert.equal(selected?.ownerId, 'owner')
-    assert.equal(reads, 2)
-    reads = 0
-    await pool.query(`UPDATE byos_bindings SET "ownerId"='someone-else'; UPDATE byos_connections SET "ownerId"='someone-else'`)
-    assert.equal(await nativeRunBinding({ query }, 'owner', agentId, 'codex', workspaceId), null, 'another person\'s subscription is never used')
+    assert.deepEqual(await nativeRunBinding({ query }, 'owner', agentId, 'codex', workspaceId), expected)
+    assert.equal(reads, 1)
+    assert.equal((await nativeRunBinding(client, 'owner', agentId, 'codex', workspaceId, olderId))?.id, olderId)
+    assert.equal((await nativeRunBinding(client, 'owner', agentId, 'claude_code', workspaceId))?.id, claudeBinding)
+    assert.equal(await repository.nativeBinding('owner', agentId, 'unknown'), null)
+
+    t.beforeEach(async () => { await client.query('BEGIN') })
+    t.afterEach(async () => { await client.query('ROLLBACK') })
     const mutations = {
-      agent: `UPDATE agents SET "userId"='foreign-owner'`,
-      scope: `UPDATE byos_bindings SET "workspaceId"='${randomUUID()}' WHERE id='${bindingId}'`,
-      pause: 'UPDATE byos_connections SET paused=true',
-      epoch: 'UPDATE byos_connections SET epoch=8',
-      deleted: `DELETE FROM byos_bindings WHERE id='${bindingId}'`,
+      'a reassigned agent': `UPDATE agents SET "userId"='other'`,
+      'a foreign subscription': `UPDATE byos_bindings SET "ownerId"='other'; UPDATE byos_connections SET "ownerId"='other'`,
+      'a different workspace': `UPDATE byos_bindings SET "workspaceId"='${randomUUID()}'`,
+      'disabled member credentials': `INSERT INTO workspace_personal_policies VALUES ('${workspaceId}',false)`,
+      'a deleted binding': `DELETE FROM byos_bindings WHERE id='${bindingId}'`,
     }
-    for (const [kind, sql] of Object.entries(mutations)) await t.test(`refuses ${kind} changed between reads`, async () => {
-      await reset(); reads = 0
-      afterFirstRead = async () => { await pool.query(sql) }
-      assert.equal(await nativeRunBinding({ query }, 'owner', agentId, 'codex', workspaceId), null)
-      assert.equal(reads, 2)
+    for (const [kind, sql] of Object.entries(mutations)) await t.test(`refuses a pin with ${kind}`, async () => {
+      await client.query(sql)
+      assert.equal(await nativeRunBinding(client, 'owner', agentId, 'codex', workspaceId, bindingId), null)
+      assert.equal(await repository.nativeBinding('owner', agentId, 'codex', bindingId, workspaceId), null)
+    })
+
+    for (const change of ['paused=true', 'epoch=8', "state='disconnected'", "provider='claude'", `"ownerId"='other'`]) {
+      await t.test(`never falls back to an older connection after ${change}`, async () => {
+        await client.query(`UPDATE byos_connections SET ${change} WHERE id=$1`, [connectionId])
+        assert.equal(await nativeRunBinding(client, 'owner', agentId, 'codex', workspaceId), null)
+      })
+    }
+
+    await t.test('local claim can still read the disconnected selection as metadata', async () => {
+      await client.query(`UPDATE byos_connections SET state='disconnected' WHERE id=$1`, [connectionId])
+      reads = 0
+      assert.deepEqual(await repository.nativeBinding('owner', agentId, 'codex'), expected)
+      assert.equal(reads, 1)
     })
   } finally {
+    client.release()
     await pool.end()
     await admin.query(`DROP SCHEMA ${schema} CASCADE`)
     await admin.end()
@@ -71,10 +83,12 @@ test('a frozen binding and its owner-scoped connection use one fresh query witho
   await admin.query(`CREATE SCHEMA ${schema}`)
   const pool = new Pool({ connectionString: databaseURL, options: `-c search_path=${schema}` })
   try {
-    await pool.query(`CREATE TABLE byos_connections (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,provider text,state text,epoch bigint,quota jsonb,"accountLabel" text,paused boolean,"custodyAccessRef" text);
-      CREATE TABLE byos_bindings (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,"consumerId" text,"connectionId" uuid,"connectionRevision" bigint,route text,"modelId" text)`)
+    await pool.query(`CREATE TABLE byos_connections (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,provider text,state text,epoch bigint,quota jsonb,"accountLabel" text,paused boolean,"custodyAccessRef" text,"modelCatalog" jsonb);
+      CREATE TABLE byos_bindings (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,"consumerId" text,"connectionId" uuid,"connectionRevision" bigint,route text,"modelId" text);
+      CREATE TABLE workspace_personal_policies ("workspaceId" uuid PRIMARY KEY,subscriptions boolean NOT NULL DEFAULT true)`)
     const workspace = randomUUID(), custodyWorkspace = randomUUID(), consumer = randomUUID(), bindingId = randomUUID(), connectionId = randomUUID()
-    await pool.query(`INSERT INTO byos_connections VALUES ($1,'alice',$2,'claude','connected',7,'{}','Fixture',false,'private-fixture-reference')`, [connectionId, custodyWorkspace])
+    const modelCatalog = { revision: '7', models: ['fixture-model'], fastSupport: { 'fixture-model': true } }
+    await pool.query(`INSERT INTO byos_connections VALUES ($1,'alice',$2,'claude','connected',7,'{}','Fixture',false,'private-fixture-reference',$3)`, [connectionId, custodyWorkspace, modelCatalog])
     await pool.query(`INSERT INTO byos_bindings VALUES ($1,'alice',$2,$3,$4,7,'claude_cpa','fixture-model')`, [bindingId, workspace, consumer, connectionId])
     let reads = 0
     const query = ((text: string, values?: unknown[]) => { reads++; return pool.query(text, values) }) as Pool['query']
@@ -84,9 +98,17 @@ test('a frozen binding and its owner-scoped connection use one fresh query witho
     assert.deepEqual(first.binding, { id: bindingId, ownerId: 'alice', workspaceId: workspace, consumerId: consumer, connectionId, connectionRevision: 7, route: 'claude_cpa', modelId: 'fixture-model' })
     assert.deepEqual(first.connection, { id: connectionId, ownerId: 'alice', workspaceId: custodyWorkspace, provider: 'claude', state: 'connected', epoch: '7', quota: {}, accountLabel: 'Fixture', paused: false })
 
+    await pool.query('INSERT INTO workspace_personal_policies VALUES ($1,false),($2,true)', [workspace, custodyWorkspace])
+    await assert.rejects(repository.bindingConnection('alice', bindingId), { code: 'binding_required' })
+    await pool.query('UPDATE workspace_personal_policies SET subscriptions=NOT subscriptions')
+    assert.deepEqual(await repository.bindingConnection('alice', bindingId), first)
+    assert.deepEqual(await repository.bindingConnection('alice', bindingId, true), {
+      binding: first.binding, connection: { ...first.connection, modelCatalog },
+    })
+
     await pool.query(`UPDATE byos_connections SET state='disconnected',epoch=8,paused=true WHERE id=$1`, [connectionId])
     const revoked = await repository.bindingConnection('alice', bindingId)
-    assert.equal(reads, 2)
+    assert.equal(reads, 5, 'one query per binding read across policy and connection changes')
     assert.equal(revoked.connection?.state, 'disconnected')
     assert.equal(revoked.connection?.epoch, '8')
     assert.equal(revoked.connection?.paused, true)

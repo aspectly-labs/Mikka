@@ -778,7 +778,6 @@
   "lib/computer/auto-runtime.ts": {
     "fingerprints": {
       "26875575d99cf21d0f3729c8": 1,
-      "a548392c1a5eed7e02695f5e": 1,
       "edcc5b348487f3f94ed58b08": 1
     }
   },
@@ -810,11 +809,6 @@
   "lib/computer/cloud-device.ts": {
     "fingerprints": {
       "1e3e08c48934506d749bc0cf": 1
-    }
-  },
-  "lib/computer/cloud-task-target.ts": {
-    "fingerprints": {
-      "16bd5f34ba54e1445328b4e4": 1
     }
   },
   "lib/computer/provision.ts": {
@@ -890,10 +884,8 @@
   },
   "lib/coordinator/group-factory.ts": {
     "fingerprints": {
-      "3b2c76d763502aad0489c7a0": 1,
       "c4c3d26264e2ab334ecf8ace": 1,
-      "eb9bb098e574439e24346a46": 1,
-      "ee46b3db3233291f94b55f8e": 1
+      "eb9bb098e574439e24346a46": 1
     }
   },
   "lib/coordinator/group-member-catalog.ts": {
@@ -904,14 +896,6 @@
   "lib/coordinator/group-runtime.ts": {
     "fingerprints": {
       "4006ff91cab025eee0927eca": 1
-    }
-  },
-  "lib/coordinator/group-turns.ts": {
-    "fingerprints": {
-      "81804e556973531ef4b0132a": 1,
-      "9dbc4941a194388bc47843a5": 1,
-      "a17dc79fcdd903692e852bb0": 1,
-      "b765bdd531697fe613717bb9": 1
     }
   },
   "lib/coordinator/issue-team.ts": {
@@ -940,11 +924,6 @@
   "lib/coordinator/wake.ts": {
     "fingerprints": {
       "3e59243e2bc4907b33bf8684": 1
-    }
-  },
-  "lib/credentials/route.ts": {
-    "fingerprints": {
-      "c6af1ecf1db8650743bc6dd9": 1
     }
   },
   "packages/credential-security/src/access.ts": {
@@ -1089,11 +1068,6 @@
       "75c2fbaf5db9ee0302b90cdc": 1
     }
   },
-  "lib/eve/submission.ts": {
-    "fingerprints": {
-      "0599f2398d35023becfe4b17": 1
-    }
-  },
   "lib/execution-identity.ts": {
     "fingerprints": {
       "307b63a839ed0e94861e8467": 1,
@@ -1103,8 +1077,6 @@
   },
   "lib/execution-settings.ts": {
     "fingerprints": {
-      "031d5bc4e49b0c90eeab9877": 1,
-      "89b08f76e29849e968cae36a": 1,
       "e9ab4e58bfc67333343e4d6f": 1,
       "f5912f58a6ed2828c7cc263a": 1
     }
@@ -1668,11 +1640,6 @@
       "c040a7f8dcedb06ae214d5e5": 1
     }
   },
-  "lib/mcp/actions.ts": {
-    "fingerprints": {
-      "bb5ae9b8137a61f665d32843": 1
-    }
-  },
   "lib/model-admission/store.ts": {
     "fingerprints": {
       "f7f88d2023b5c1fb06cfdc5b": 1
@@ -1805,7 +1772,6 @@
   },
   "lib/run-quota.ts": {
     "fingerprints": {
-      "05d920ebe11ccf7a7a6f2cd2": 1,
       "704c26e4718e3d8bd2876979": 1,
       "85cc85d1ade9d7d62a170923": 1
     }

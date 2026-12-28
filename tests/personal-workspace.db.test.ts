@@ -2,10 +2,12 @@
 // the kind backfill on existing data, invited sign-ups, and who pays for work
 // with no workspace of its own.
 import assert from 'node:assert/strict'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
-import { dbUrl, seedAbsentMembership, seedAgent, seedRun, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
+import { seedAllowedModel } from './support/allowed-model'
+import { gatewayCatalog } from './support/gateway-catalog'
+import { dbUrl, seedAbsentMembership, seedAgent, seedBot, seedRun, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 
 const uuidFrom = (seed: string) => {
   const hash = createHash('sha256').update(seed).digest('hex')
@@ -327,8 +329,41 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     }
   })
 
+  await t.test('hosted wakes require the owner’s current policy and a saved offer in this edition', async t => {
+    const { botModelReady } = await import('../lib/coordinator/model-ready')
+    const { ExecutionSettings } = await import('../lib/execution-settings')
+    const { creditsOptionId } = await import('../lib/bot-model-menu-view')
+    const { SELF_HOSTED_DEFAULT_CATALOG_ID: alias } = await import('../lib/model-gateway/config')
+    const offers = ['fixture/credits', alias]
+    gatewayCatalog(t, offers)
+    const owner = await seedUser(pool, 'hosted'), peer = await seedUser(pool, 'hosted-peer')
+    const { id: workspaceId } = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }, { userId: peer, role: 'member' }])
+    const bot = await seedBot(pool, workspaceId, owner), other = await seedBot(pool, workspaceId, peer)
+    const settings = new ExecutionSettings(pool)
+    const ready = () => botModelReady(owner, bot)
+    assert.equal(await ready(), false, 'a Gateway offer alone is no selection')
+    await settings.setBotModel({ ownerId: owner, workspaceId }, bot, creditsOptionId(offers[0]))
+    await settings.setBotModel({ ownerId: peer, workspaceId }, other, creditsOptionId(offers[0]))
+    for (const [enabled, disabled] of [[peer, owner], [owner, peer]]) {
+      await pool.query('UPDATE "user" SET "hostedModelEnabled"=(id=$1) WHERE id IN ($1,$2)', [enabled, disabled])
+      assert.deepEqual(await Promise.all([ready(), botModelReady(peer, other)]), [enabled === owner, enabled === peer])
+    }
+    process.env.MIKKA_EDITION = 'community'
+    await settings.setBotModel({ ownerId: owner, workspaceId }, bot, creditsOptionId(alias))
+    assert.equal(await ready(), true)
+    process.env.MIKKA_EDITION = 'cloud'
+    assert.equal(await ready(), false, 'Cloud cannot serve the saved alias')
+    process.env.MIKKA_EDITION = 'community'
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [owner])
+    assert.equal(await ready(), false, 'the operator alias respects a disabled source')
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=true WHERE id=$1', [owner])
+    assert.equal(await ready(), true)
+    offers.pop()
+    assert.equal(await ready(), false, 'the operator withdrew the alias')
+  })
+
   await t.test('community bot chats use only their available chosen credential without a server model or Decision key', async t => {
-    const names = ['MIKKA_EDITION', 'MIKKA_DEFAULT_MODEL_BASE_URL', 'MIKKA_DEFAULT_MODEL_API_KEY', 'MIKKA_DEFAULT_MODEL_ID', 'AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN', 'ZEROCAT_API_KEY', 'ZEROCAT_BASE_URL', 'DECISIONS_API_KEY', 'MIKKA_MVP_E2E', 'MIKKA_BYOS_VALIDATED_MODEL_ROUTES']
+    const names = ['MIKKA_EDITION', 'MIKKA_LITELLM_URL', 'MIKKA_LITELLM_MASTER_KEY', 'MIKKA_DEFAULT_MODEL_BASE_URL', 'MIKKA_DEFAULT_MODEL_API_KEY', 'MIKKA_DEFAULT_MODEL_ID', 'AI_GATEWAY_API_KEY', 'VERCEL_OIDC_TOKEN', 'ZEROCAT_API_KEY', 'ZEROCAT_BASE_URL', 'DECISIONS_API_KEY', 'MIKKA_MVP_E2E', 'MIKKA_BYOS_VALIDATED_MODEL_ROUTES']
     const before = Object.fromEntries(names.map(name => [name, process.env[name]]))
     t.after(() => { for (const name of names) { if (before[name] === undefined) delete process.env[name]; else process.env[name] = before[name] } })
     for (const name of names) delete process.env[name]
@@ -338,10 +373,11 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     const { defaultModelConfigured } = await import('../lib/default-model-config')
     const { defaultModelAvailable } = await import('../lib/default-model')
     const { ExecutionSettings } = await import('../lib/execution-settings')
-    const { seedBot } = await import('./support/workspace-admin-db')
     const owner = await seedUser(pool, 'community-chat'), other = await seedUser(pool, 'community-other')
     const workspace = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
     const bot = await seedBot(pool, workspace.id, owner), settings = new ExecutionSettings(appPool)
+    const scope = { ownerId: owner, workspaceId: workspace.id }
+    const ready = () => coordinatorEnabled(owner, bot)
     assert.equal(defaultModelConfigured(), false)
     assert.equal(await defaultModelAvailable(owner), false)
     assert.equal(await coordinatorEnabled(owner, bot), false, 'a bot with no credential remains disabled')
@@ -353,11 +389,17 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
       [connection, owner, workspace.id, `synthetic-${connection}`, 'a'.repeat(64), JSON.stringify(quota(0.2))])
     await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
       VALUES ($1,$2,$3,$4,$5,1,'claude_cpa','claude-readiness-fixture')`, [binding, owner, workspace.id, bot, connection])
-    await settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, binding)
-    const saved = (await pool.query('SELECT * FROM bot_model_choices WHERE "ownerId"=$1', [owner])).rows
+    await settings.setBotModel(scope, bot, binding)
+    const legacy = await seedBot(pool, workspace.id, owner)
+    await pool.query('INSERT INTO bot_model_choices ("ownerId","workspaceId","botKey") VALUES ($1,$2,$3)', [owner, workspace.id, legacy])
+    const choices = async () => (await pool.query('SELECT * FROM bot_model_choices WHERE "ownerId"=$1 ORDER BY "botKey"', [owner])).rows
+    const saved = await choices()
+    assert.equal(await coordinatorEnabled(owner, legacy), true, 'an all-null choice follows the connected seat')
     assert.equal(await coordinatorEnabled(owner, bot), true)
-    assert.deepEqual((await pool.query('SELECT * FROM bot_model_choices WHERE "ownerId"=$1', [owner])).rows, saved, 'checking readiness never changes the saved choice')
+    assert.equal((await pool.query('SELECT id FROM byos_bindings WHERE "ownerId"=$1', [owner])).rowCount, 1, 'no binding cloned')
+    assert.deepEqual(await choices(), saved, 'checking readiness never changes the saved choice')
     assert.equal(await coordinatorEnabled(other, bot), false, 'another owner cannot enable this bot')
+    assert.equal(await coordinatorEnabled(owner, randomUUID()), false, 'an absent Bot cannot use the owner’s subscription')
 
     // No Decision provider is configured. Actual user input still reaches the
     // attention tier; no classification result or provider call is invented.
@@ -379,13 +421,48 @@ test('personal workspaces', { skip: !dbUrl }, async t => {
     await pool.query(`UPDATE byos_bindings SET route='claude_cpa' WHERE "connectionId"=$1`, [connection])
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [connection, JSON.stringify(quota(1))])
     assert.equal(await coordinatorEnabled(owner, bot), false, 'a known exhausted selected model remains unavailable')
+    const { addApiKey, setApiKeyAfterQuota, setBotApiKeyChoice } = await import('../lib/model-api-keys')
+    const { readOrder, changeOrder } = await import('../lib/model-order')
+    // No ordered replacement can mask a refused credential.
+    await changeOrder(pool, scope, { kind: 'remove', id: (await readOrder(pool, scope)).entries[0].id })
+    const model = 'claude-readiness-fixture'
+    const key = await addApiKey(pool, owner, { provider: 'anthropic', apiKey: randomUUID() }, {
+      env: { WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') }, fetch: async () => Response.json({ data: [{ id: model }, { id: 'another' }] }),
+    })
+    assert.equal(await ready(), true, 'the configured same-model key covers exhaustion')
+    await setApiKeyAfterQuota(pool, owner, false)
+    assert.equal(await ready(), false)
+    await setApiKeyAfterQuota(pool, owner, true)
+    await pool.query(`UPDATE model_api_keys SET "modelsError"='invalid' WHERE id=$1`, [key.id])
+    assert.equal(await ready(), false)
+    await pool.query(`UPDATE model_api_keys SET "modelsError"=NULL, models='["another"]' WHERE id=$1`, [key.id])
+    assert.equal(await ready(), false, 'an unrelated model cannot cover exhaustion')
     await pool.query('UPDATE byos_connections SET quota=$2 WHERE id=$1', [connection, JSON.stringify(quota(0.2, 120_000))])
     assert.equal(await coordinatorEnabled(owner, bot), true, 'a stale official allowance can queue its normal authoritative execution check')
     // 「Mikka 默认」 is gone (decision 2026-11-15-1900), and with no server model Mikka 额度 offers nothing here.
     await assert.rejects(settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, '00000000-0000-0000-0000-000000000000'), { code: 'executionModelUnknown' })
     await assert.rejects(settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, 'credits:deepseek/deepseek-v4.1-flash'), { code: 'executionModelUnknown' })
     assert.equal(await coordinatorEnabled(owner, bot), true, 'the chosen subscription stays chosen')
-    await settings.setBotModel({ ownerId: owner, workspaceId: workspace.id }, bot, binding)
+    const { connectionId } = await seedAllowedModel(pool, owner, { workspaceId: workspace.id })
+    await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [connection])
+    assert.equal(await ready(), true, 'the withdrawn seat can fall back to Codex')
+    assert.deepEqual(await choices(), saved)
+    await settings.setBotModel(scope, bot, (await settings.chatModels(scope))[0].bindingId)
+    assert.equal(await ready(), true, 'Codex alone can wake its Bot')
+    await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [connectionId])
+    assert.equal(await ready(), false, 'no replacement seat remains')
+
+    await setBotApiKeyChoice(pool, scope, bot, key.id, 'another')
+    assert.equal(await ready(), true)
+    await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,false)', [workspace.id])
+    assert.equal(await ready(), false, 'the team withdrew access to personal keys')
+    await pool.query('UPDATE workspace_personal_policies SET subscriptions=true WHERE "workspaceId"=$1', [workspace.id])
+    assert.equal(await ready(), true, 'restoring access restores the same saved key')
+    await pool.query('UPDATE model_api_keys SET models=$2 WHERE id=$1', [key.id, JSON.stringify([model])])
+    assert.equal(await ready(), false, 'the key no longer serves the chosen model')
+
+    await pool.query('UPDATE byos_connections SET paused=false WHERE id=$1', [connection])
+    await settings.setBotModel(scope, bot, binding)
     await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [bot])
     assert.equal(await coordinatorEnabled(owner, bot), false, 'an archived bot remains disabled')
     await pool.query('UPDATE bots SET "archivedAt"=NULL WHERE id=$1', [bot])

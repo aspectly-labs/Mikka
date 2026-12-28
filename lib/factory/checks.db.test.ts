@@ -254,6 +254,7 @@ test(
                 freezeWorkerDefinition({
                   harness: "codex",
                   instructions: "Frozen fixture",
+                  model: "fixture-model",
                   prompt: run.prompt,
                   parent: null,
                   executionId: null,
@@ -1576,7 +1577,7 @@ test(
           assert.equal((failed.attempts.find(a => a.runId === review.runId)!.output.completion as {trustedFailureProvenance:boolean}).trustedFailureProvenance, true);
         } finally { await db.query('UPDATE device_repos SET "verifyCommand"=$2 WHERE id=$1',[repoId,command]); }
       });
-      for (const stage of ["review","verify"] as const) await t.test(`${stage} quota fallback restarts independently and preserves the exact candidate assignment`, async () => {
+      for (const stage of ["review","verify","conflict"] as const) await t.test(stage === "conflict" ? "a quota child with conflicting frozen routing is blocked" : `${stage} quota fallback restarts independently and preserves the exact candidate assignment`, async () => {
         let pending = await pendingReview();
         if (stage === "verify") {
           const review = await start(pending.task);
@@ -1586,14 +1587,28 @@ test(
         const original = await start(pending.task);
         const { rows: [prior] } = await db.query('SELECT * FROM agent_runs WHERE id=$1',[original.runId]);
         const childId = randomUUID();
-        const definition = (await import('../agent-kit/worker')).apiKeyWorkerDefinition(prior.agentDefinition, prior.prompt, { keyId: randomUUID(), model: prior.agentDefinition.model ?? 'gpt-5' });
+        const definition = (await import('../agent-kit/worker')).quotaWorkerDefinition(prior.agentDefinition, prior.prompt, { keyId: randomUUID(), model: prior.agentDefinition.model });
         const originalThreadId = randomUUID();
         await db.query(`INSERT INTO threads(id,workspace_id,owner_id,issue_id) VALUES ($1,$2,'owner',$3)`, [originalThreadId,prior.workspaceId,prior.issueId]);
         await db.query(`UPDATE agent_runs SET thread_id=$2,status='failed',"stopReason"='quota_exhausted',"finishedAt"=now(),"sessionId"='paused-check-session' WHERE id=$1`,[prior.id,originalThreadId]);
         await db.query(`INSERT INTO agent_runs (id,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,status,prompt,"baseBranch","agentDefinition","retryOf",thread_id)
           SELECT $2,"userId","workspaceId","issueId","agentId","deviceId","deviceRepoId","botId",kind,'queued',prompt,"baseBranch",$3,id,thread_id FROM agent_runs WHERE id=$1`,[prior.id,childId,JSON.stringify(definition)]);
+        if (stage === "conflict") {
+          const source = prior.agentDefinition;
+          source.modelDispatch = { mode: "preference", ...source.modelDispatch, routing: {
+            version: 2, harness: source.harness, model: "other-model", tier: "light", required: "light", reason: "difficulty_fit",
+          } };
+          source.definitionDigest = (await import('../agent-kit/worker-digest')).workerDefinitionDigest(source);
+          await db.query('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [prior.id, JSON.stringify(source)]);
+        }
         await reconcile("owner");
         const snapshot = await state(pending.task.id);
+        if (stage === "conflict") {
+          assert.equal(snapshot.task.status, "blocked");
+          assert.match(snapshot.task.reason ?? "", /factoryRunMismatch/);
+          assert.equal(snapshot.attempts.at(-1)!.runId, prior.id);
+          return;
+        }
         assert.equal(snapshot.task.stage,stage);assert.equal(snapshot.task.status,'running');
         assert.equal(snapshot.task.candidateId,pending.task.candidateId);
         assert.equal(snapshot.attempts.at(-1)!.runId,childId);

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { createServer } from 'node:http'
 import test from 'node:test'
-import { assertFixtureEnvironment, assertOfficialWebCors, chatObservation, fixtureHttp, handoffCode, mailpitObservation, officialWebFixture, socketEvents } from './self-hosted-services.mjs'
+import { assertFixtureEnvironment, assertOfficialWebCors, chatObservation, chooseFixtureModel, fixtureHttp, handoffCode, mailpitObservation, officialWebFixture, socketEvents } from './self-hosted-services.mjs'
 import { createModelFixture } from './self-hosted-model.mjs'
 
 const fixture = {
@@ -128,11 +128,38 @@ test('replica requests preserve the canonical authority, individual cookies and 
   assert.throws(() => fixtureHttp('https://example.test/mikka/'), /HTTP_FIXTURE_PROTOCOL/)
 })
 
+test('community chat explicitly selects the priced self-hosted offer through the Bot menu', async () => {
+  const bot = { id: 'bot', workspaceId: 'workspace' }
+  const offer = { id: 'menu-option', price: { input: 1, output: 1 } }
+  const options = []
+  const webRequest = async (path, { body, headers }) => {
+    assert.equal(path, '/mikka/api/desktop/rpc')
+    if (body.action === 'execution-settings.getBotModelMenu') {
+      assert.deepEqual(body.args, [bot.id, bot.workspaceId])
+      return Response.json({ ok: true, result: { groups: [{ kind: 'hosted', hostedSource: 'self-hosted', options }] } })
+    }
+    assert.equal(body.action, 'execution-settings.chooseBotModel')
+    assert.ok(headers['idempotency-key'])
+    assert.deepEqual(body.args, [bot.id, offer.id])
+    return Response.json({ ok: true, result: { current: { id: offer.id, chosen: true, available: true } } })
+  }
+  await assert.rejects(chooseFixtureModel(webRequest, bot), /SELF_HOSTED_MODEL_OFFER/)
+  options.push(offer)
+  await chooseFixtureModel(webRequest, bot)
+})
+
 test('the isolated model supports ordinary and streaming OpenAI requests with explicit synthetic receipts', async t => {
   const server = createModelFixture().listen(0, '127.0.0.1')
   await once(server, 'listening')
   t.after(() => { server.closeAllConnections(); server.close() })
   const base = `http://127.0.0.1:${server.address().port}`
+  const catalog = await fetch(`${base}/v1/models`, { headers: { authorization: 'Bearer synthetic-selfhost-only' } })
+  const { data: [model] } = await catalog.json()
+  assert.equal(model.id, 'mikka/default')
+  assert.equal(model.owned_by, 'fixture')
+  assert.equal(model.type, 'language')
+  assert.ok(model.tags.includes('tool-use'))
+  assert.deepEqual(model.pricing, { input: 0.000001, output: 0.000001 })
   const call = (body, authorization = 'Bearer synthetic-selfhost-only') => fetch(`${base}/v1/chat/completions`, {
     method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify(body),
   })

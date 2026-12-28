@@ -3,38 +3,30 @@ import { mock, test } from 'node:test'
 import { getTableColumns } from 'drizzle-orm'
 import { bots } from '@/lib/db/schema'
 
-class FakeWorkspaceError extends Error {
-  constructor(readonly code = 'workspaceAccessDenied') {
-    super(code)
-  }
-}
+import { WorkspaceError } from '@/lib/workspace-error'
 
 const OWNED_WS = '11111111-1111-4111-8111-111111111111'
 const FOREIGN_WS = '22222222-2222-4222-8222-222222222222'
 
 let signedIn = true
 let tokenWorkspaceId: string | undefined
+const UNAVAILABLE_WS = '33333333-3333-4333-8333-333333333333'
 const allowedWorkspaces = new Set([OWNED_WS])
 const queries: { sql: string; params: unknown[] }[] = []
 
 mock.module('@/lib/api-auth', {
   namedExports: {
-    auth: {
-      api: {
-        getSession: async () => (signedIn ? { user: { id: 'user-1', email: 'u@example.test', name: 'User' }, tokenWorkspaceId } : null),
-      },
-    },
-    apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string }, workspaceId: string) =>
-      !session.tokenWorkspaceId || session.tokenWorkspaceId === workspaceId,
+    getApiSession: async () => (signedIn ? { user: { id: 'user-1', email: 'u@example.test', name: 'User' }, tokenWorkspaceId } : null),
   },
 })
 
 mock.module('@/lib/workspace-access', {
   namedExports: {
-    WorkspaceError: FakeWorkspaceError,
+    WorkspaceError,
     loadWorkspaceContext: async (requestedId?: string) => {
+      if (requestedId === UNAVAILABLE_WS) throw new Error('private database details')
       if (!requestedId || !allowedWorkspaces.has(requestedId)) {
-        throw new FakeWorkspaceError('workspaceAccessDenied')
+        throw new WorkspaceError('workspaceAccessDenied')
       }
       return { workspace: { id: requestedId } }
     },
@@ -74,12 +66,26 @@ test('mentions rejects unauthenticated requests with 401 before querying workspa
 
 test('mentions denies non-member workspace bot and thread lookups with 403 and zero DB queries', async () => {
   queries.length = 0
+  for (const query of ['', 'workspaceId=', 'workspaceId=no', 'workspaceId=' + OWNED_WS + '&workspaceId=' + FOREIGN_WS]) {
+    const response = await GET(new Request('https://app.example.test/api/mentions?type=bot&' + query, { headers: { 'x-mikka-workspace-id': OWNED_WS } }))
+    assert.equal(response.status, 403)
+  }
   for (const type of ['bot', 'thread', 'pr', 'file']) {
     const response = await send(FOREIGN_WS, type)
     assert.equal(response.status, 403, `type=${type} must reject foreign workspace`)
     assert.deepEqual(await response.json(), { error: 'searchAccessDenied' })
   }
   assert.equal(queries.length, 0, 'pool.query must never run for a workspace the user does not belong to')
+})
+
+test('mentions keeps membership storage failures private and does not query results', async () => {
+  queries.length = 0
+  const response = await send(UNAVAILABLE_WS)
+  assert.equal(response.status, 500)
+  assert.equal(response.headers.get('cache-control'), 'private, no-store')
+  assert.equal(response.headers.get('vary'), 'Cookie, Authorization')
+  assert.deepEqual(await response.json(), { error: 'searchFailed' })
+  assert.equal(queries.length, 0)
 })
 
 test('mentions allows active workspace member bot search and returns scoped rows', async () => {

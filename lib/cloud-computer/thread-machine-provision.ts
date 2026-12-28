@@ -9,6 +9,7 @@ import { isCloudEdition } from '@/lib/edition'
 import { e2bCreateAccount } from '@/lib/secrets/e2b-resource'
 import { agentRuns } from '../db/schema'
 import { connectForCommitEffects } from '../db/commit-effects'
+import { lockPendingTaskStartup, type PendingTaskStartup } from '../computer/queued-thread-placeholder'
 import { lockApprovedHandoff, type PausedPlanner } from '../factory/approved-spec-handoff'
 import { taskActivityChanged } from '../factory/activity-live'
 import { cloudStartupSpan, cloudStartupPhases, cloudStartupRunAttributes } from '@/lib/computer/startup-tracing'
@@ -108,7 +109,8 @@ async function checkExistingRunningMachine(
   return { machine }
 }
 
-export type ThreadMachineStartMode = StandaloneStartMode | PausedPlanner
+export type ThreadMachineStartMode = StandaloneStartMode | PausedPlanner | PendingTaskStartup
+const pendingTask = (mode?: ThreadMachineStartMode): mode is PendingTaskStartup => mode === 'factoryPending' || mode === 'quotaPending'
 
 async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?: ThreadMachineStartMode, deadline?: number) {
   const { client, actor, runId, leaseId } = st
@@ -137,7 +139,7 @@ async function reserveProvisionLease(st: ProvisionContext, run: any, startMode?:
   let planner: PausedPlanner | undefined
   let reconnectAllocation = false
   if (typeof startMode === 'object' && !('epoch' in startMode)) planner = startMode
-  else if (startMode) reconnectAllocation = await admitStandaloneStart(client, actor, run, standalone, machine, startMode)
+  else if (startMode && !pendingTask(startMode)) reconnectAllocation = await admitStandaloneStart(client, actor, run, standalone, machine, startMode)
   st.standalone = standalone
   st.reconnectAllocation = reconnectAllocation || Boolean(planner)
   if (standalone && (!machine || machine.ownerId !== actor.userId || machine.workspaceId !== actor.workspaceId ||
@@ -313,6 +315,7 @@ async function ensureThreadMachineInternal(
     await applyTxBudget(client, st.refreshBudget)
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`thread-machine:${runId}`])
     if (initial.issueId) await lockTaskMachine(client, actor, initial.issueId)
+    if (pendingTask(startMode)) await lockPendingTaskStartup(client, actor, runId, startMode)
     const approval = initial.issueId && initial.kind === 'implement' && initial.status === 'queued'
       ? await lockApprovedHandoff(client, actor, runId) : undefined
     if (approval?.closed) throw new FactoryHandoffClosed()
@@ -406,7 +409,7 @@ export async function ensureThreadMachine(
         if (!compute) throw new ComputerError(409, 'Task machine placement is unavailable')
         if (compute.provider === 'cloudflare') {
           if (refreshRuntime) throw new ComputerError(409, 'Cloudflare task images are release-bound')
-          return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool, actor, runId)
+          return (await import('./sponsored-lifecycle')).ensureSponsoredTaskMachine(pool, actor, runId, pendingTask(startMode) ? startMode : undefined)
         }
         const result = await ensureThreadMachineInternal(pool, actor, run, provider, desktop, refreshRuntime, startMode)
         // Do this after the bootstrap client is released. A queued reply may

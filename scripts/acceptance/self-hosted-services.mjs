@@ -172,6 +172,20 @@ export function chatObservation(chat, expectedReply) {
   }
 }
 
+export async function chooseFixtureModel(webRequest, bot) {
+  const menu = await (await webRequest('/mikka/api/desktop/rpc', { method: 'POST',
+    body: { version: 1, action: 'execution-settings.getBotModelMenu', args: [bot.id, bot.workspaceId] },
+  })).json()
+  const options = menu.result?.groups?.find(group => group.kind === 'hosted' && group.hostedSource === 'self-hosted')?.options
+  check(menu.ok && options?.length === 1 && options[0].price && !options[0].unavailable, 'MODEL_OFFER')
+  const { id } = options[0]
+  const choice = await (await webRequest('/mikka/api/desktop/rpc', { method: 'POST', headers: { 'idempotency-key': randomUUID() },
+    body: { version: 1, action: 'execution-settings.chooseBotModel', args: [bot.id, id] },
+  })).json()
+  const current = choice.result?.current
+  check(choice.ok && current?.id === id && current.chosen && current.available, 'MODEL_CHOICE')
+}
+
 export async function runAcceptance(env = process.env) {
   assertFixtureEnvironment(env)
   const report = { kind: 'isolated-self-hosted-services', revision: env.MIKKA_EXPECTED_REVISION, origin,
@@ -332,6 +346,8 @@ export async function runAcceptance(env = process.env) {
     await live.next(value => value.kind === 'bot_list' && value.id === workspace.workspace.id)
     report.checks.live = { applications: 2, sharedPostgres: true, cloudflare: false, businessMutationReceivedAcrossReplicas: true }
 
+    report.stage = 'community-model-choice'
+    await chooseFixtureModel(webRequest, bot)
     report.stage = 'minio-upload-download'
     const bytes = Buffer.from('Self-hosted S3 interoperability fixture.\nUTF-8: 中文。\n')
     const upload = await (await webRequest('/mikka/api/chat/attachments', { method: 'POST', body: {

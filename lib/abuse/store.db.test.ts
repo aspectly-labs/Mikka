@@ -197,6 +197,7 @@ test('hosted controls on isolated PostgreSQL', { skip: !url }, async (t) => {
         fetch,
         verify: async () => ({ runId, ownerId: 'fixture-owner', workspaceId, harness: 'claude_code', model: 'fixture-model', source: { kind: 'api_key', keyId: randomUUID() } }),
         upstream: async () => ({ upstream: { url: `http://127.0.0.1:${address.port}`, masterKey: 'fixture-key' } }),
+        offer: async () => assert.fail('BYOK must not look up a hosted offer'),
         reserve: async () => assert.fail('BYOK must not reserve credits'),
         settle: async () => assert.fail('BYOK must not settle credits'),
         recordExternal: (grant, id, receipt) => recordExternalModelUsage(drizzle(pool), { ...receipt, id, runId: grant.runId, threadId, ownerId: grant.ownerId,

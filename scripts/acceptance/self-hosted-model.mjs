@@ -10,7 +10,12 @@ export function createModelFixture() {
     const json = (status, body) => { response.writeHead(status, { 'content-type': 'application/json' }); response.end(JSON.stringify(body)) }
     if (request.method === 'GET' && request.url === '/health') return json(200, { synthetic: true })
     if (request.method === 'GET' && request.url === '/evidence') return json(200, { synthetic: true, calls, turns: [...turns].sort() })
-    if (request.method !== 'POST' || request.url !== '/v1/chat/completions' || request.headers.authorization !== 'Bearer synthetic-selfhost-only') return json(400, { error: 'fixture_request_invalid' })
+    if (request.headers.authorization !== 'Bearer synthetic-selfhost-only') return json(400, { error: 'fixture_request_invalid' })
+    if (request.method === 'GET' && request.url === '/v1/models') return json(200, { data: [{
+      id: 'mikka/default', owned_by: 'fixture', name: 'Self-hosted fixture', type: 'language', tags: ['tool-use'],
+      pricing: { input: 0.000001, output: 0.000001 },
+    }] })
+    if (request.method !== 'POST' || request.url !== '/v1/chat/completions') return json(400, { error: 'fixture_request_invalid' })
     let bytes = 0, input
     try {
       const chunks = []

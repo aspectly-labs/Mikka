@@ -20,7 +20,6 @@ export const DELETE = defineRoute<'session', 'pat-scoped', { runId: string }>(
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
   },
   ({ request, params }) => handlers.close(request, params.runId),
 )

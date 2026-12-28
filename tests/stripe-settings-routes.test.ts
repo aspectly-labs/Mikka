@@ -158,17 +158,8 @@ before(async () => {
       withFreshSession: (fn: () => unknown) => fn(),
     },
   })
-  mock.module('@/lib/request-log', {
-    namedExports: {
-      withRequestLog: (_route: string, handler: unknown) => handler,
-      noteLogUser: () => {},
-      noteLogRpcAction: () => {},
-      currentRequestId: () => undefined,
-    },
-  })
   mock.module('@/lib/api-auth', {
     namedExports: {
-      auth: { api: { getSession: async () => activeSession } },
       getApiSession: async () => activeSession,
       apiWorkspaceAllowed: (session: TestSession, workspaceId: string) =>
         !session.tokenWorkspaceId || session.tokenWorkspaceId.toLowerCase() === workspaceId.toLowerCase(),

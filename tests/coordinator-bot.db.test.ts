@@ -12,6 +12,7 @@ import { normalizeRepository } from '@mikka/protocol/repository'
 import { dbUrl, seedAgent, seedBot, seedIssue, seedPersonalWorkspace, seedRun, seedUser, seedWorkspace, updateMemberAs } from './support/workspace-admin-db'
 import { ALLOWED_MODEL, seedAllowedModel } from './support/allowed-model'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
+import { gatewayCatalog } from './support/gateway-catalog'
 import { historicalTrust, launchSummary } from './fixtures/coordinator-summaries'
 import { isolateCoordinatorWakes } from './support/coordinator-wake'
 
@@ -1102,24 +1103,20 @@ test('the Coordinator is an ordinary bot row', { skip: !dbUrl }, async t => {
     await bots.backfillCoordinatorChat(appPool, p.id, coordinator)
   })
 
-  await t.test('model choice goes through the ordinary bot path', async () => {
+  await t.test('model choice goes through the ordinary bot path', async st => {
     const p = await person('model-choice')
     const { ExecutionSettings } = await import('../lib/execution-settings')
     const { creditsOptionId } = await import('../lib/bot-model-menu-view')
+    const { botModelPreference } = await import('../lib/bot-model-choice')
     const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../lib/model-gateway/config')
     const { botId, workspaceId } = await bots.coordinatorBot(p.id, null)
     const settings = new ExecutionSettings(appPool)
-    // A self-hosted server offers its managed LiteLLM default; the pick is saved like any other.
-    const names = ['MIKKA_EDITION', 'MIKKA_LITELLM_URL', 'MIKKA_LITELLM_MASTER_KEY'] as const
-    const before = Object.fromEntries(names.map(name => [name, process.env[name]]))
-    Object.assign(process.env, { MIKKA_EDITION: 'community', MIKKA_LITELLM_URL: 'https://litellm.example.invalid',
-      MIKKA_LITELLM_MASTER_KEY: 'synthetic-fixture-only' })
-    try {
-      const credits = creditsOptionId(SELF_HOSTED_DEFAULT_CATALOG_ID)
-      await settings.setBotModel({ ownerId: p.id, workspaceId }, botId, credits)
-      assert.deepEqual((await pool.query('SELECT "botKey","creditsModel" FROM bot_model_choices WHERE "ownerId"=$1', [p.id])).rows, [{ botKey: botId, creditsModel: SELF_HOSTED_DEFAULT_CATALOG_ID }], 'saved under the bot row, never \'coordinator\'')
-      assert.equal(await settings.botModel({ ownerId: p.id, workspaceId }, botId), credits)
-    } finally { for (const name of names) if (before[name] === undefined) delete process.env[name]; else process.env[name] = before[name] }
+    gatewayCatalog(st, [SELF_HOSTED_DEFAULT_CATALOG_ID])
+    process.env.MIKKA_EDITION = 'community'
+    const credits = creditsOptionId(SELF_HOSTED_DEFAULT_CATALOG_ID)
+    await settings.setBotModel({ ownerId: p.id, workspaceId }, botId, credits)
+    assert.deepEqual((await pool.query('SELECT "botKey","creditsModel" FROM bot_model_choices WHERE "ownerId"=$1', [p.id])).rows, [{ botKey: botId, creditsModel: SELF_HOSTED_DEFAULT_CATALOG_ID }], 'saved under the bot row, never \'coordinator\'')
+    assert.equal((await botModelPreference(appPool, { ownerId: p.id, workspaceId }, botId)).selected, credits)
   })
 
   await t.test('workspace app denies apply to the first Bot and its peer', async () => {

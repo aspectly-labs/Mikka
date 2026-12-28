@@ -1,20 +1,13 @@
 import type { z } from 'zod'
-import { auth } from '@/lib/auth'
-import { humanSessionHeaders } from '@/lib/desktop-rpc/handler'
 import { GitHubAccessError } from '@/lib/github/user-access'
 import { NO_STORE_PRIVATE_HEADERS as headers } from '@/lib/primitives/define-route'
 import type { RequestBudget } from '@/lib/request-budget'
-import { withRequestLog } from '@/lib/request-log'
 
-export function repositorySession(route: string, handle: (request: Request, user: { id: string }) => Promise<Response>) {
-  const logged = withRequestLog(route, async (request: Request) => {
-    const sessionHeaders = humanSessionHeaders(request)
-    const session = sessionHeaders && await auth.api.getSession({ headers: sessionHeaders, query: { disableCookieCache: true } })
-    if (!session?.user) return Response.json({ error: 'authRequired' }, { status: 401, headers })
-    return handle(request, session.user)
-  })
-  return ({ request }: { request: Request }) => logged(request)
-}
+export const githubSessionRequired = (reason: string) => reason === 'unauthenticated'
+  ? repositoryAuthRequired()
+  : Response.json({ error: 'sessionRequired' }, { status: 403, headers })
+
+export const repositoryAuthRequired = () => Response.json({ error: 'authRequired' }, { status: 401, headers })
 
 export function invalidInput() {
   return Response.json({ error: 'invalidInput' }, { status: 400, headers })
@@ -35,11 +28,10 @@ export function pullQuery<T>(schema: z.ZodType<T>) {
 }
 
 export function repositoryRead<T>(
-  route: string,
   parse: (params: URLSearchParams) => T | null,
   read: (userId: string, input: T, budget: RequestBudget) => Promise<unknown>,
 ) {
-  return repositorySession(route, async (request, user) => {
+  return async ({ request, user }: { request: Request; user: { id: string } }) => {
     const input = parse(new URL(request.url).searchParams)
     if (input === null) return invalidInput()
     try {
@@ -49,5 +41,5 @@ export function repositoryRead<T>(
       if (request.signal.aborted) throw error
       return githubFailure(error)
     }
-  })
+  }
 }

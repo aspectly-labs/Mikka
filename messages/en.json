@@ -231,15 +231,12 @@
         "label": "Allowed model sources",
         "note": "Runs in Organization workspaces can use only the checked sources."
       },
-      "description": "Decides whether members’ own subscriptions and API keys can serve runs in Organization workspaces. This policy can only make access stricter.",
+      "description": "Choose which model sources members can use and how they can share Skills.",
       "approvals": {
         "from": "{owner} · {workspace}",
         "description": "Pending organization resource requests appear here. Denying withdraws the request; confirming never bypasses the resource’s own permission.",
         "kinds": {
-          "api_key": "API key",
-          "skill": "Skill",
-          "subscription": "Model subscription",
-          "mcp": "MCP server"
+          "skill": "Skill"
         },
         "deniedDone": "Denied; the share was withdrawn.",
         "deny": "Deny",
@@ -255,15 +252,11 @@
         "title": "Sharing approvals",
         "empty": "No sharing requests",
         "withdraw": "Withdraw approval",
-        "emptyNote": "Requests appear when members share API keys or MCP into Organization workspaces."
+        "emptyNote": "Requests appear when members ask to share a Skill."
       },
       "legalHold": {
         "label": "Legal hold",
         "note": "While on, no Organization audit record is deleted and retention doesn't apply."
-      },
-      "modelCredentialSharing": {
-        "label": "Model credentials",
-        "note": "Members sharing API keys. Subscriptions serve their owner only."
       },
       "tightenNote": "When you tighten it, shares that no longer fit are withdrawn and their runs stop.",
       "mcpSharing": {

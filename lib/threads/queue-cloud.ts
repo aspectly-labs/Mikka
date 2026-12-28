@@ -17,12 +17,12 @@ import { ensureCoordinatorBot } from '@/lib/computer/auto-runtime'
 import { ensureBotTaskRuntime } from '@/lib/computer/task-runtime'
 import { ensureRecordedBotHarnessRuntime } from '@/lib/computer/bot-runtime-records'
 import { cloudTaskTarget } from '@/lib/computer/cloud-task-target'
-import { admitE2BCompute, bindCloudMachine, cloudRunCredentials } from '@/lib/computer/queue-run'
+import { admitE2BCompute, bindCloudMachine } from '@/lib/computer/queue-run'
+import { cloudRunCredentials } from '@/lib/computer/dispatch-runtime'
 import { threadRunModel, type RunModel } from '@/lib/computer/run-model'
 import { ComputerError } from '@/lib/computer/store'
 import { cloudReady } from '@/lib/rule-dispatch'
 import { bindAgentToConnection, resolveModelDispatch } from '@/lib/model-dispatch'
-import { withRequestedEffort } from '@/lib/task-run-settings'
 import { selectTaskProvider, taskComputeSku, taskMachinePlanLimit } from '@/lib/cloud-computer/task-provider-admission'
 import { projectRepositoryKey } from '@/lib/project-resources/contracts'
 import { repositorySeed } from '@/lib/project-resources/environment-snapshot-contract'
@@ -56,15 +56,15 @@ async function initialModel(client: PoolClient, input: StandaloneAdmission, repo
   const model = input.model?.id
   const asked = model ? { harness: await preferredThreadHarness(client, scope, model), model } : null
   const target = await resolveModelDispatch(pool, scope, asked, 'cloud', undefined, {
-    cloudPurpose: repositoryKey ? 'task' : 'desktop', skipCatalogueRefresh: true, probeQuota: false,
+    cloudPurpose: repositoryKey ? 'task' : 'desktop', requestedModel: input.model, skipCatalogueRefresh: true, probeQuota: false,
   })
-  if (target.kind !== 'cloud' || (model && target.model !== model)) throw new ActionFailureError('threadModelUnavailable')
+  if (target.kind !== 'cloud' || (model && (target.matchedCatalogId ?? target.model) !== model)) throw new ActionFailureError('threadModelUnavailable')
   const dispatch = workerModelDispatchFromTarget(target, { mode: asked ? 'picked' : 'preference', location: 'cloud' })
   return {
     harness: target.harness,
     async select(agentId: string): Promise<RunModel> {
       const source = target.entry.source
-      const selection: RunModel = { model: target.model, modelDispatch: withRequestedEffort(dispatch, { model: input.model }, target.model) }
+      const selection: RunModel = { model: target.model, modelDispatch: dispatch }
       if (source.kind === 'api_key') selection.apiKeyId = source.keyId
       if (source.kind === 'subscription') selection.subscriptionBindingId = await bindAgentToConnection(
         client, scope, agentId, target.harness, source.connectionId, target.model)
@@ -85,7 +85,6 @@ async function lockedSource(client: PoolClient, input: StandaloneAdmission, sour
   const definition = run?.agentDefinition, snapshot = definition?.projectExecution
   if (!run || !repo || !definition || !snapshot || definition.repositoryAdmission || (snapshot.environment?.id ?? null) !== input.environmentId ||
     (input.repositoryKey !== undefined && input.repositoryKey !== snapshot.repositoryKey) ||
-    (input.model && input.model.id !== definition.model) ||
     await standaloneRunBound(client, input.userId, input.workspaceId, sourceId) !== input.threadId ||
     snapshot.baseBranch !== run.baseBranch || definition.taskMachine ||
     (repo.remoteUrl ? !repositoryBindingMatches(repo.repoPath, repo.remoteUrl) || repo.repoPath !== snapshot.repositoryKey
@@ -145,8 +144,7 @@ export async function queueStandaloneCloud(client: PoolClient, input: Standalone
       runtime: 'cloud', harness, repositoryKey, targetRepositoryKey: repo.remoteUrl ? repo.repoPath : null,
       baseBranch: previous ? previous.run.baseBranch : repo.baseBranch, frozen: previous?.snapshot,
     })
-    const credits = selection.modelDispatch?.entry?.source.kind === 'credits' ? { model: selection.model } : undefined
-    const credentials = await cloudRunCredentials(client, input, { agentId: runtime.agentId, ...selection, credits }, null, harness, selection.model)
+    const credentials = await cloudRunCredentials(client, input, { agentId: runtime.agentId, ...selection }, harness, selection.model)
       .catch(error => {
         if (error instanceof ComputerError) throw new ActionFailureError('threadModelUnavailable', undefined, undefined, { cause: error })
         throw error

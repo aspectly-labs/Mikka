@@ -18,6 +18,7 @@
  */
 import type { HarnessInfo, SubscriptionPreflightFailure } from '@mikka/protocol/harness'
 import type { CloudModelState } from './cloud-template-models'
+import { isCatalogId, presetCatalogId } from './model-catalog'
 
 export type OrderHarness = 'claude_code' | 'codex'
 export type RunLocation = 'cloud' | 'local'
@@ -186,15 +187,25 @@ export function effectiveAgentHarness(
   return entries.some(entry => entry.harness === preferred) ? preferred : entries[0]?.harness ?? preferred
 }
 
-type ModelOffer = Pick<OrderCandidate, 'harness' | 'model'>
+type ModelOffer = Omit<StoredEntry, 'id'> & { provider: string }
+
+/** A literal ID wins across credentials. Only an authorized key's own native model
+ * can match a qualified ID, with the same saved source order as a native pick. */
+export function pickedModelEntries(entries: readonly StoredEntry[], candidates: readonly ModelOffer[], model: string) {
+  const listed = entries.filter(entry => entry.model === model)
+  if (listed.length) return listed
+  const direct = candidates.filter(candidate => candidate.model === model)
+  if (direct.length || !isCatalogId(model)) return direct
+  const aliases = candidates.filter(candidate => candidate.source.kind === 'api_key' && presetCatalogId(candidate.provider, candidate.model) === model)
+  const keys = new Set(aliases.map(entryKey))
+  const saved = entries.filter(entry => entry.source.kind === 'api_key' && keys.has(entryKey(entry)))
+  return saved.length ? saved : aliases
+}
 
 /** An explicitly selected model may be available outside the saved order. */
-export function threadModelHarness(order: { entries: readonly ModelOffer[]; preferredHarness: OrderHarness },
+export function threadModelHarness(order: { entries: readonly StoredEntry[]; preferredHarness: OrderHarness },
   model?: string, candidates: readonly ModelOffer[] = []) {
-  if (!model) return effectiveAgentHarness(order.entries, order.preferredHarness)
-  const selected = order.entries.filter(entry => entry.model === model)
-  return effectiveAgentHarness(selected.length ? selected : candidates.filter(entry => entry.model === model),
-    order.preferredHarness)
+  return effectiveAgentHarness(model ? pickedModelEntries(order.entries, candidates, model) : order.entries, order.preferredHarness)
 }
 
 export function planDispatch(input: {

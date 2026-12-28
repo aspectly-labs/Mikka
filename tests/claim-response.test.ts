@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import test, { mock, type TestContext } from 'node:test'
 import { gzipSync } from 'node:zlib'
 import { defaultRunPolicy } from '@mikka/protocol/agent-policy'
@@ -16,6 +16,7 @@ import { policyDistributionContext } from '../lib/agent-tool-approval/policy-dis
 import { verifyPolicySnapshot } from '@mikka/protocol/node-policy-snapshot'
 import { POST } from '../app/v1/devices/[deviceId]/runs/[runId]/claim/route'
 import { overrideDeploymentSwitch } from '../lib/deployment-switches'
+import { freezeWorkerDefinition } from '../lib/agent-kit/worker'
 import { AgentProfileAdmissionError } from '../lib/factory/profile-admission'
 import { AgentProfileError } from '../lib/factory/agent-profile-definition'
 import type { ProjectExecutionSnapshot } from '../lib/project-resources/contracts'
@@ -29,7 +30,8 @@ import type { ExecutionIdentity } from '../lib/execution-identity'
 const workspaceId = '53100000-0000-4000-8000-000000000002'
 const claimRequestURL = 'http://127.0.0.1/mikka/v1/devices/device/runs/run/claim'
 const preparedClaim = ['skill-preflight', 'policy', 'secrets', 'publication', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
-const preparedCloudClaim = ['skill-preflight', 'policy', 'model-admission', 'secrets', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
+const preparedLocalSubscription = ['skill-preflight', 'policy', 'model-admission', 'secrets', 'publication', 'claim', 'skill-claim', 'benchmark-claim', 'token', 'settings']
+const preparedCloudClaim = preparedLocalSubscription.filter(step => step !== 'publication')
 
 const fixtureGatewayToken = 'mkg_' + 'a'.repeat(43)
 const cloudEnvironment = { MIKKA_CLOUD_COMPUTER_TASKS: '1', MIKKA_BYOS_ENABLED: '1', MIKKA_BYO_E2B_KEY: '1' }
@@ -342,9 +344,9 @@ test('an earlier Goal-capable daemon cannot claim a Goal with prior usage', asyn
 })
 
 test('resource refusal leaves the queued run and history unchanged without reading secrets or claiming', async () => {
-  for (const denial of ['projectRepositoryDenied', 'projectEnvironmentUnavailable'] as const) {
+  for (const [runtime, denial] of [['local', 'projectRepositoryDenied'], ['cloud', 'projectRepositoryDenied'], ['local', 'projectEnvironmentUnavailable']] as const) {
     const probe = fixture()
-    selectEnvironment(probe)
+    selectEnvironment(probe, runtime)
     probe.environmentCapability = '1'
     probe.credentialCapability = true
     probe.projectAdmission.decision = denial
@@ -357,6 +359,7 @@ test('resource refusal leaves the queued run and history unchanged without readi
     assert.deepEqual(probe.environmentReads, [])
     assert.deepEqual(probe.secretReads, [])
     assert.deepEqual(probe.credentialOwners, [])
+    assert.deepEqual(probe.cloudGitHubLookups, [])
     assert.equal(probe.appCheckouts, 0)
   }
 })
@@ -424,6 +427,58 @@ test('revoked task access keeps issue_unavailable ahead of policy and claim prep
     assert.deepEqual(await response.json(), { error: 'The task is no longer available to this thread.', code: 'issue_unavailable' })
     assert.equal(probe.run.status, 'queued')
     assert.equal(probe.run.leaseExpiresAt, null)
+  }
+})
+
+function frozenSubscription(probe: ReturnType<typeof fixture>, selection: 'explicit' | 'auto' | 'historical' = 'explicit') {
+  const binding = { id: randomUUID(), ownerId: 'member', consumerId: 'agent', workspaceId, route: 'codex_cli', modelId: 'gpt-6-luna' }
+  const definition = freezeWorkerDefinition({ harness: 'codex', instructions: 'Review only', prompt: probe.run.prompt,
+    parent: null, executionId: null, subscription: binding, model: selection === 'explicit' ? binding.modelId : undefined })
+  if (selection === 'historical') delete definition.cliModelSelection
+  Object.assign(probe.run, { agentDefinition: definition })
+  probe.agent.harness = 'claude_code'
+  Object.assign(probe.device.harnesses[0], { subscriptionBroker: true })
+  probe.cloud = { subscription: binding }
+  return binding
+}
+
+test('a local subscription keeps its frozen harness and gateway model after Agent edits', async t => {
+  claimEnvironment(t, { MIKKA_BYOS_ENABLED: '1' })
+  for (const selection of ['explicit', 'auto', 'historical'] as const) {
+    const probe = fixture()
+    const { id: bindingId, modelId, route } = frozenSubscription(probe, selection)
+    const response = await claim(probe, preparedLocalSubscription)
+    assert.equal(response.status, 200, selection)
+    const body = await response.json()
+    assert.equal(body.harness, 'codex')
+    assert.equal(body.remoteUrl, 'https://github.com/synthetic/claim-fixture.git')
+    assert.equal(body.baseBranch, undefined)
+    assert.equal(body.model, 'gpt-6-luna')
+    assert.equal(body.modelCredential.key, fixtureGatewayToken)
+    assert.equal(body.subscriptionLease, undefined)
+    assert.deepEqual(body.subscriptionBinding, { bindingId, ownerId: 'member', workspaceId, consumerId: 'agent', route })
+    assert.deepEqual(probe.subscriptionAdmissionCalls, [{ scope: { workspaceId, ownerId: 'member' }, model: modelId, route }])
+    assert.deepEqual(probe.localBindingLookups, [])
+  }
+})
+
+test('missing, substituted and disabled subscription pins fail before leases or credentials', async t => {
+  claimEnvironment(t, { MIKKA_BYOS_ENABLED: '1' })
+  for (const change of ['missing', 'model', 'consumer', 'disabled']) {
+    const probe = fixture()
+    const binding = frozenSubscription(probe)
+    if (change === 'missing') binding.id = randomUUID()
+    if (change === 'model') binding.modelId = 'different-model'
+    if (change === 'consumer') binding.consumerId = 'other-agent'
+    process.env.MIKKA_BYOS_ENABLED = change === 'disabled' ? '0' : '1'
+    const response = await claim(probe, ['skill-preflight'])
+    assert.equal(response.status, 409, change)
+    assert.deepEqual(await response.json(), { error: 'Pinned subscription unavailable.' })
+    assert.equal(probe.run.status, 'queued')
+    assert.equal(probe.run.leaseExpiresAt, null)
+    assert.deepEqual(probe.localBindingLookups, [])
+    assert.deepEqual(probe.nativeContextCalls, [])
+    assert.deepEqual(probe.credentialOwners, [])
   }
 })
 
@@ -669,27 +724,39 @@ test('a local HTTP gateway claim tells an older daemon to upgrade before leasing
 test('every github.com run of a connected owner gets the owner credential endpoint, read-only and plan runs included', async () => {
   overrideDeploymentSwitch('personalMailbox', false)
   overrideDeploymentSwitch('byos', true)
-  try { for (const variant of ['implement', 'plan', 'readOnly'] as const) {
+  try { for (const variant of ['implement', 'plan', 'readOnly', 'legacy', 'draft'] as const) {
     const probe = fixture()
-    probe.customBranchCapability = true
+    probe.customBranchCapability = variant !== 'legacy'
+    Object.assign(probe.publication, { pushBranch: 'team/changes/mik-42', defaultDraft: variant === 'draft' })
+    probe.publication.policy.permissions.git_push = 'allow'
     if (variant === 'plan') probe.run.kind = 'plan'
     if (variant === 'readOnly') Object.assign(probe.run, { agentDefinition: { readOnly: true } })
-    probe.cliPolicy.policy.permissions.git_push = 'deny' as never
+    Object.assign(probe.cliPolicy.policy.permissions, { git_push: 'deny', network: 'deny', install_dependency: 'deny' })
+    probe.cliPolicy.policy.networkAllow = ['cli-policy.invalid']
     const response = await claim(probe, variant === 'readOnly' ? ['skill-preflight','policy','secrets','claim','skill-claim','benchmark-claim','token','settings'] : undefined)
     assert.equal(response.status, 200, variant)
-    const body = await response.json()
+    const body = await response.clone().json()
     assert.ok(body.mcp, JSON.stringify(Object.keys(body)))
     assert.equal(body.github?.endpoint, body.mcp.url.replace(/\/api\/mcp\/?$/, '/api/runs/github-token'), variant)
     assert.equal(body.github?.repository, 'synthetic/claim-fixture', variant)
     assert.equal(Object.hasOwn(body.github, 'token'), false, 'legacy daemons keep their original strict response schema')
-    assert.equal(body.github?.branch, variant === 'implement' ? 'synthetic-claim-branch' : undefined, variant)
+    assert.equal(body.github?.branch, variant === 'implement' ? 'team/changes/mik-42' : undefined, variant)
+    assert.equal(body.pushBranch, variant === 'readOnly' ? undefined : 'team/changes/mik-42', variant)
+    assert.equal(body.policy.permissions.git_push, variant === 'readOnly' ? 'deny' : 'allow')
+    assert.equal(body.defaultDraft, undefined)
+    assert.equal(body.policyRevision, probe.cliPolicy.revision)
+    assert.equal(body.policy.permissions.network, 'deny')
+    assert.equal(body.policy.permissions.install_dependency, 'deny')
+    assert.deepEqual(body.policy.networkAllow, ['cli-policy.invalid'])
     assert.deepEqual((probe as unknown as { githubLookups: string[] }).githubLookups, ['member'], 'only the run owner\'s connection is looked up')
     assert.deepEqual(probe.cloudGitHubLookups, ['member'])
     assert.deepEqual(probe.localBindingLookups, variant === 'readOnly' ? [] : [['member', 'agent', 'codex']], 'legacy unpinned runs read only their own subscription metadata')
-    if (variant === 'implement') {
-      const legacy = await claim(fixture())
-      assert.equal(legacy.status, 200)
-      assert.equal((await legacy.json()).github?.branch, undefined)
+    if (variant === 'legacy') {
+      const { HttpServerLink } = await import(new URL('../packages/daemon/test/fixtures/released-0.0.456/http-link.js', import.meta.url).href)
+      const released = new HttpServerLink('https://example.test', async () => response)
+      const decoded = await released.claimRun('device', 'run')
+      assert.equal(decoded.pushBranch, 'team/changes/mik-42')
+      assert.deepEqual(decoded.github, { endpoint: body.github.endpoint, repository: 'synthetic/claim-fixture' })
     }
   } } finally { overrideDeploymentSwitch('personalMailbox', undefined); overrideDeploymentSwitch('byos', undefined) }
 })
@@ -723,6 +790,27 @@ test('a capable daemon receives the owner GitHub credential once even without op
     assert.deepEqual(probe.credentialOwners, ['member'])
     assert.deepEqual(probe.cloudGitHubCredentials, [['member', probe.repo.repoPath]], 'the existing selector receives the exact Run repository before the OAuth fallback')
     assert.equal((probe.run as typeof probe.run & { machineAuthority: boolean }).machineAuthority, true)
+  }
+})
+
+test('a read-only local claim delivers the connected GitHub credential without a push branch', async () => {
+  for (const connected of [false, true]) {
+    const probe = fixture()
+    probe.credentialCapability = true
+    Object.assign(probe.run, { agentDefinition: { readOnly: true } })
+    if (!connected) Object.assign(probe, { githubAccountId: null })
+    const response = await claim(probe, preparedClaim.filter(step => step !== 'publication'))
+    assert.equal(response.status, 200)
+    const body = await response.json()
+    assert.equal(body.policy.readOnly, true)
+    assert.equal(body.policy.permissions.git_push, 'deny')
+    assert.equal(body.pushBranch, undefined)
+    assert.equal(body.github?.branch, undefined)
+    assert.equal(body.github?.repository, connected ? 'synthetic/claim-fixture' : undefined)
+    assert.equal(body.github?.token, connected ? 'fixture-claim-github-token' : undefined)
+    assert.equal(body.mcp.token, 'synthetic-only')
+    assert.deepEqual(probe.credentialOwners, connected ? ['member'] : [])
+    if (!connected) assert.equal(body.github, undefined)
   }
 })
 
@@ -1380,25 +1468,37 @@ test('a changed valid frozen workspace identity cannot release a grant prepared 
   }
 })
 
-test('cloud protected grants preserve native subscription and GitHub credentials, and revoked membership fences all three', async t => {
+test('Stop or lost membership during token issuance fences local and cloud subscription credentials and grants', async t => {
   claimEnvironment(t, { ...cloudEnvironment, MIKKA_BYO_E2B_KEY: '0', WORKSPACE_SECRETS_KEY: randomBytes(32).toString('hex') })
-  for (const revoked of [false, true]) {
+  for (const runtime of ['local', 'cloud', 'legacy-cloud']) for (const event of ['current', 'revoked', 'stop']) {
     const { probe, canary } = protectedFixture()
     probe.credentialCapability = true
     const nativeContext = { route: 'codex_cli', modelId: 'gpt-6-luna', revision: 1, accountId: 'fixture-account', expiresAt: '2030-01-01T00:00:00.000Z' }
     Object.assign(probe, { nativeContext })
-    bindCloud(probe, nativeContext)
-    probe.beforeToken = async () => { if (revoked) probe.workspaceMemberAllowed = false }
-    const response = await claim(probe, [...preparedCloudClaim, ...(revoked ? [] : ['secret-snapshot'])])
-    assert.equal(response.status, revoked ? 409 : 200)
+    if (runtime !== 'local') bindCloud(probe, nativeContext)
+    if (runtime !== 'legacy-cloud') frozenSubscription(probe)
+    const prepared = runtime === 'local' ? preparedLocalSubscription : preparedCloudClaim
+    probe.beforeToken = async () => {
+      if (event === 'revoked') probe.workspaceMemberAllowed = false
+      if (event === 'stop') probe.run.stopRequestedAt = new Date()
+    }
+    const allowed = event === 'current'
+    const response = await claim(probe, allowed ? [...prepared, 'secret-snapshot'] : prepared)
+    assert.equal(response.status, allowed ? 200 : 409)
     const wire = await response.text(), body = JSON.parse(wire)
     assert.equal(wire.includes(canary), false)
-    assert.deepEqual(probe.membershipReads, revoked ? [] : [[workspaceId, ['member']]])
+    assert.deepEqual(probe.membershipReads, allowed ? [[workspaceId, ['member']]] : [])
+    assert.equal(probe.appCheckouts, event === 'revoked' ? 0 : 1)
     assert.equal(probe.nativeContextCalls.length, 1)
+    assert.equal(probe.subscriptionGatewayGrants.length, 1)
     assert.deepEqual(probe.credentialOwners, ['member'])
-    if (revoked) {
-      for (const value of ['mikka-egress-v1.', fixtureGatewayToken, 'fixture-claim-github-token', probe.run.prompt]) assert.equal(wire.includes(value), false)
+    if (!allowed) {
+      assert.deepEqual(body, { error: 'Run access changed before claim response.' })
+      for (const value of ['mikka-egress-v1.', fixtureGatewayToken, 'fixture-claim-github-token', 'synthetic-only', probe.run.prompt]) assert.equal(wire.includes(value), false)
     } else {
+      assert.equal(body.prompt, probe.run.prompt)
+      assert.equal(body.mcp.token, 'synthetic-only')
+      assert.equal(body.subscriptionBinding.consumerId, 'agent')
       assert.deepEqual(body.subscriptionContext, nativeContext)
       assert.equal(body.subscriptionLease, undefined)
       assert.equal(body.modelCredential.key, fixtureGatewayToken)
@@ -1483,11 +1583,32 @@ test('the final Environment fence refuses changed metadata, removed references a
   }
 })
 
-test('persisted Task and Run ownership reject missing or conflicting scope before any claim preparation', async () => {
-  for (const mismatch of ['missing-thread', 'missing-root', 'pending-task', 'missing-run-workspace', 'foreign-task-workspace', 'frozen-null', 'frozen-workspace', 'claim-workspace'] as const) {
+test('device, Agent and repository identity are required before project admission', async () => {
+  for (const mismatch of ['scope', 'agent', 'repository', 'device', 'legacy-key', 'endpoint']) {
     const probe = fixture()
-    if (mismatch === 'missing-thread') probe.run.threadId = null
-    if (mismatch === 'missing-root') probe.rootRunId = null
+    if (mismatch === 'scope') Object.assign(probe, { caller: { userId: 'member', scopeDeviceId: 'other-device', scopeWorkspaceId: workspaceId } })
+    if (mismatch === 'agent') probe.agent.userId = 'other-owner'
+    if (mismatch === 'repository') probe.repo.userId = 'other-owner'
+    if (mismatch === 'device') probe.repo.deviceId = 'other-device'
+    if (mismatch === 'legacy-key') probe.repo.repoPath = 'github.com/synthetic/claim-fixture'
+    if (mismatch === 'endpoint') probe.repo.remoteUrl = 'https://github.com:8443/synthetic/claim-fixture.git'
+    const response = await claim(probe, [], false)
+    assert.equal(response.status, mismatch === 'scope' ? 404 : 409, mismatch)
+    const error = mismatch === 'scope' ? 'Unknown device.' : mismatch === 'legacy-key' || mismatch === 'endpoint'
+      ? 'Repository identity must be confirmed before scheduling a new thread.' : 'Run ownership unavailable.'
+    assert.deepEqual(await response.json(), { error }, mismatch)
+    assert.equal(probe.run.status, 'queued')
+    assert.equal(probe.run.leaseExpiresAt, null)
+    assert.deepEqual(probe.cloudGitHubLookups, [])
+  }
+})
+
+test('persisted Task and Run ownership reject missing or conflicting scope before any claim preparation', async () => {
+  for (const mismatch of ['missing-thread', 'missing-root', 'cloud-thread', 'cloud-root', 'pending-task', 'missing-run-workspace', 'foreign-task-workspace', 'frozen-null', 'frozen-workspace', 'claim-workspace'] as const) {
+    const probe = fixture()
+    if (mismatch.startsWith('cloud-')) bindCloud(probe)
+    if (mismatch.endsWith('-thread')) probe.run.threadId = null
+    if (mismatch.endsWith('-root')) probe.rootRunId = null
     if (mismatch === 'pending-task') probe.issue.ownershipState = 'pending'
     if (mismatch === 'missing-run-workspace') Object.assign(probe.run, { workspaceId: null })
     if (mismatch === 'foreign-task-workspace') probe.issue.workspaceId = '53100000-0000-4000-8000-000000000003'

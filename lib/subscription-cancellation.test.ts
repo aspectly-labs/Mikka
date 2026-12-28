@@ -2,15 +2,10 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { WorkerRefusal } from './subscription-worker-client'
 import { SubscriptionService } from './subscription-service'
-import { subscriptionFixture } from '@mikka/protocol/test-fixtures/subscription'
-import { fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
+import { fixtureSubscriptionAccount, fixtureSubscriptionChat } from '../tests/fixtures/subscription-chat'
 
 function controlledSubscription() {
-  const { use, access } = subscriptionFixture('claude_cpa')
-  access.connection!.quota.observedAt = new Date().toISOString()
-  const binding = { ...access.binding!, modelId: 'fixture-model' }
-  const connection = { id: access.connection!.id, ownerId: use.ownerId, workspaceId: use.workspaceId, provider: 'claude', state: 'connected', epoch: '1', quota: access.connection!.quota }
-  const repository = { binding: async () => binding, connection: async () => connection, scope: () => ({}) } as unknown as SubscriptionService['repository']
+  const { use, repository } = fixtureSubscriptionAccount()
   const stop = new AbortController()
   let body!: ReadableStreamDefaultController<Uint8Array>, workerSignal: AbortSignal | undefined
   let starts = 0, startFailure: unknown
@@ -26,7 +21,7 @@ function controlledSubscription() {
       } })
     },
   } as unknown as ReturnType<SubscriptionService['worker']>
-  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => {}, undefined, undefined, fixtureSubscriptionChat(worker))
+  const service = new SubscriptionService(repository, () => worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => {}, async () => {}, undefined, fixtureSubscriptionChat(worker))
   return {
     stop, service, use,
     fail(error: unknown) { body.error(error) },
@@ -75,6 +70,17 @@ test('the real SDK keeps requested worker cancellation as AbortError, with no pu
     })
   }
   assert.equal(logs.length, 0, 'requested cancellation is not a subscription generation failure')
+})
+
+test('either independent model or request cancellation stops a cached call before worker start', async () => {
+  for (const stage of ['model', 'request']) {
+    const fixture = controlledSubscription(), request = new AbortController()
+    const model = await fixture.service.model(fixture.use, fixture.stop.signal)
+    const stop = stage === 'model' ? fixture.stop : request
+    stop.abort('private cancellation reason')
+    await assert.rejects(async () => model.doStream({ prompt: [], abortSignal: request.signal }), { name: 'AbortError', message: 'Model resolution cancelled' }, stage)
+    assert.equal(fixture.starts, 0)
+  }
 })
 
 test('start cancellation retains its cause and does not become a generation failure or retry', async t => {

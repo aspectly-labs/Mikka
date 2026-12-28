@@ -187,13 +187,13 @@ const MAX_TIMER_MS = 2 ** 31 - 1
 /** What `daemon status` says about the device session (decision 2026-11-17-2215). */
 export type DaemonSessionState = "signed_out" | "connecting" | "open" | "update_required" | "gateway_required"
 
-/** The authenticated claim grants a computer to this run on this device.
- * A shared subscription can have a different payer. Existing signed policy
- * envelopes also bind the execution owner; their signature and freshness are
- * verified by verifyRunPolicy before worktree setup or agent work. Older
- * servers keep their authenticated claim contract without an envelope. */
+/**
+ * A subscription must belong to the desktop owner even on older claims without
+ * a policy envelope. verifyRunPolicy checks each envelope’s signature and freshness.
+ */
 function cloudComputerGrantMatches(assignment: RunAssignment | undefined, runId: string, deviceId: string | undefined): boolean {
   if (!assignment?.computer || !deviceId || assignment.runId !== runId || assignment.deviceId !== deviceId) return false
+  if (assignment.subscriptionBinding && assignment.subscriptionBinding.ownerId !== assignment.computer.ownerId) return false
   const snapshot = assignment.policySnapshot?.payload
   return !snapshot || (snapshot.runId === runId && snapshot.deviceId === deviceId && snapshot.ownerId === assignment.computer.ownerId)
 }

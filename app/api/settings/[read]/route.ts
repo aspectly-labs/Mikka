@@ -1,6 +1,7 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
 import type { ApiSession } from '@/lib/api-auth'
-import { defineRoute, isPatSession } from '@/lib/primitives/define-route'
+import { isPatSession } from '@/lib/http-security'
+import { defineRoute } from '@/lib/primitives/define-route'
 import { selectedWorkspaceId } from '@/lib/workspace-selection'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { withDatabaseOperation } from '@/lib/db/egress-sample'

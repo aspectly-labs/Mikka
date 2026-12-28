@@ -13,6 +13,7 @@ test('public LiteLLM POST and catalog routes require exact paths and no query st
     '/v1/mikka/managed-search/haiku/generate/language-model',
   ]) assert.equal(isLiteLlmRoute('POST', path), true, path)
   assert.equal(isLiteLlmRoute('GET', '/v1/mikka/catalog'), true)
+  assert.equal(isLiteLlmRoute('GET', '/v1/model/info'), false)
   assert.equal(isLiteLlmRoute('POST', '/v1/chat/completions', '?x=1'), false)
   assert.equal(isLiteLlmRoute('GET', '/v1/mikka/catalog', '?x=1'), false)
   assert.equal(isLiteLlmRoute('GET', '/v1/chat/completions'), false)

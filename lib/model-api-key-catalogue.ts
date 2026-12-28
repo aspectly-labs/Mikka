@@ -11,7 +11,7 @@ import {
 } from './model-api-key-providers'
 import { modelEnabled, type ModelSettings } from './enabled-models-policy'
 import { parseGatewayFeatures } from './model-gateway/features'
-import { cyberAccessProgram, DAYBREAK_TIERS, parseDaybreakAccess, type DaybreakAccess, type DaybreakTier } from './model-capabilities'
+import { cyberAccessProgram, DAYBREAK_TIERS, parseDaybreakAccess, type DaybreakAccess } from './model-capabilities'
 import { extractProviderSpeedModes, type ModelSpeedMode } from './model-routing'
 import { modelDetails } from './model-catalog'
 import { WorkspaceError } from './workspace-error'
@@ -79,38 +79,6 @@ export async function checkBaseUrl(raw: string, { env = runtimeEnv(), resolve = 
   return base
 }
 
-/** Providers may stream an unbounded error body. Stop the request as soon as
- * we have the status (or the bounded catalogue) without following redirects. */
-async function providerRequest(
-  url: string, headers: Record<string, string>, fetchImpl: typeof fetch,
-  probe?: { model: string; tier: DaybreakTier },
-) {
-  const controller = new AbortController()
-  try {
-    const response = await fetchImpl(url, {
-      headers, redirect: 'manual', cache: 'no-store',
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
-      ...(probe && {
-        method: 'POST',
-        body: JSON.stringify({
-          model: probe.model, input: '', max_output_tokens: 16, store: false,
-          access_programs: { cyber: cyberAccessProgram(probe.tier) },
-        }),
-      }),
-    })
-    if (response.status === 401 || (!probe && response.status === 403)) return { ok: false, code: 'invalid' } as const
-    if (response.status === 429 || response.status >= 500) return unavailable
-    if (probe) return { ok: true, granted: response.ok } as const
-    if (!response.ok) return unavailable
-    const body = await boundedJson(response, 2 * 1024 * 1024)
-    return { ok: true, body } as const
-  } catch {
-    return unavailable
-  } finally {
-    controller.abort()
-  }
-}
-
 function* modelEntries(items: unknown[], gemini: boolean) {
   for (const item of items) {
     if (!item || typeof item !== 'object') continue
@@ -132,13 +100,27 @@ async function catalogue(target: Target, apiKey: string, fetchImpl: typeof fetch
     ? { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' }
     : modelsAuth === 'gemini' ? { 'x-goog-api-key': apiKey } : { authorization: `Bearer ${apiKey}` }
   const headers = { ...parseCustomHeaders(target.customHeaders), ...auth, accept: 'application/json' }
-  const result = await providerRequest(modelsUrl, headers, fetchImpl)
-  if (!result.ok) return result
-  const body = result.body as { data?: unknown; models?: unknown } | null
+  // Stop even unbounded error responses as soon as the status is known.
+  const controller = new AbortController()
+  let raw: unknown
+  try {
+    const response = await fetchImpl(modelsUrl, {
+      headers, redirect: 'manual', cache: 'no-store',
+      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10_000)]),
+    })
+    if (response.status === 401 || response.status === 403) return { ok: false, code: 'invalid' } as const
+    if (!response.ok) return unavailable
+    raw = await boundedJson(response, 2 * 1024 * 1024)
+  } catch {
+    return unavailable
+  } finally {
+    controller.abort()
+  }
+  const body = raw as { data?: unknown; models?: unknown } | null
   const gemini = modelsAuth === 'gemini'
   const items = gemini ? body?.models : body?.data
   if (!Array.isArray(items)) return unavailable
-  return { ok: true, entries: modelEntries(items, gemini), headers, gemini } as const
+  return { ok: true, entries: modelEntries(items, gemini), gemini } as const
 }
 
 export type ApiKeyVerifyResult =
@@ -205,42 +187,22 @@ export async function detectApiKeyProtocol(input: unknown, options: ProviderOpti
 }
 
 const DENIED = new Set(['unavailable', 'enrollment_required', 'unavailable_for_model'])
-const CHAT_MODEL = /^gpt-[5-9](?:\.\d+)?(?:-[a-z0-9.-]+)?$/i
-const NON_CHAT = /(?:audio|realtime|image|tts|transcribe|search|embedding|moderation|instruct)/i
 
-/** Only the owner's explicit Daybreak refresh can issue Responses probes.
- * Catalogue declarations, including denials, take precedence over probing. */
+/** Only the key's catalogue can grant Daybreak. A denial covers every entry for that model. */
 export async function discoverDaybreak(apiKey: string, now: Date, fetchImpl = fetch): Promise<DaybreakAccess | Failure> {
   const result = await catalogue({ provider: 'openai', baseUrl: null, protocol: 'openai' }, apiKey, fetchImpl)
   if (!result.ok) return result
   const grants = { blue: new Set<string>(), red: new Set<string>() }
-  const explicit = new Set<string>()
-  const candidates = new Set<string>()
+  const deniedModels = new Set<string>()
   for (const { id, entry } of result.entries) {
     const raw = entry.available_access_programs
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      if (/(?:^|\/)gpt-[a-z0-9.-]+-cyber$/i.test(id)) grants.red.add(id)
-      if (CHAT_MODEL.test(id) && !NON_CHAT.test(id)) candidates.add(id)
-      continue
-    }
-    explicit.add(id)
+    if (deniedModels.has(id) || !raw || typeof raw !== 'object' || Array.isArray(raw)) continue
     const { cyber, daybreak_availability } = raw as Record<string, unknown>
     if (typeof daybreak_availability === 'string' && DENIED.has(daybreak_availability)) {
-      grants.blue.delete(id)
-      grants.red.delete(id)
-      continue
-    }
-    if (Array.isArray(cyber)) {
+      deniedModels.add(id)
+      for (const tier of DAYBREAK_TIERS) grants[tier].delete(id)
+    } else if (Array.isArray(cyber)) {
       for (const tier of DAYBREAK_TIERS) if (cyber.includes(cyberAccessProgram(tier))) grants[tier].add(id)
-    }
-  }
-  const url = API_KEY_PRESET_ENDPOINTS.openai.chatBaseUrl.replace(/\/+$/, '') + '/responses'
-  const headers = { ...result.headers, 'content-type': 'application/json' }
-  for (const model of [...candidates].filter(id => !explicit.has(id)).slice(0, 8)) {
-    for (const tier of DAYBREAK_TIERS) {
-      const probe = await providerRequest(url, headers, fetchImpl, { model, tier })
-      if (!probe.ok) return probe
-      if (probe.granted) grants[tier].add(model)
     }
   }
   const tiers = DAYBREAK_TIERS.filter(tier => grants[tier].size)

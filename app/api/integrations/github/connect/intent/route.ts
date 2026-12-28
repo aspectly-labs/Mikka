@@ -1,20 +1,22 @@
 import { pool } from '@/lib/db'
 import { createConnectIntent, loopbackStart, readConnectIntent } from '@/lib/github/connect-intent'
-import { connectIntentDenial, hasPatAuthorizationHeader, isPatSession } from '@/lib/http-security'
-import { defineRoute, routeJson } from '@/lib/primitives/define-route'
+import { sameOriginMutationAllowed } from '@/lib/http-security'
+import { githubSessionRequired } from '../../repositories/request'
+import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeJson } from '@/lib/primitives/define-route'
 
 /** The desktop app's Link GitHub: a one-time token naming the app's own account, for the browser it opens. */
 export const POST = defineRoute(
   {
     route: '/api/integrations/github/connect/intent',
-    auth: 'session',
+    auth: 'human-session-only',
+    onAuthFailure: githubSessionRequired,
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
+    maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
   },
   async ({ request, session }) => {
-    const error = connectIntentDenial(request, session)
-    if (error) return routeJson({ error }, 403)
+    if (!sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true })) return routeJson({ error: 'originNotAllowed' }, 403)
     // A desktop app with a loopback return sends where to return and S256 of its own verifier; an older one sends nothing.
     const body = await request.json().catch(() => null) as { loopback?: unknown } | null
     return routeJson(await createConnectIntent(pool, session.user.id, new Date(), loopbackStart(body?.loopback)))
@@ -25,12 +27,12 @@ export const POST = defineRoute(
 export const GET = defineRoute(
   {
     route: '/api/integrations/github/connect/intent',
-    auth: 'session',
+    auth: 'human-session-only',
+    onAuthFailure: githubSessionRequired,
     origin: 'any',
     workspace: 'none',
   },
   async ({ request, session }) => {
-    if (hasPatAuthorizationHeader(request) || isPatSession(session)) return routeJson({ error: 'sessionRequired' }, 403)
     const token = new URL(request.url).searchParams.get('token') ?? ''
     return routeJson(await readConnectIntent(pool, token, session.user.id))
   },

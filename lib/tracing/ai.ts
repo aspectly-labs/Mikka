@@ -99,7 +99,7 @@ function beginGeneration(options: ObservedModelOptions, args: Pick<CallArgs, 'ab
   const now = options.now ?? performance.now.bind(performance)
   const parent = context.active()
   const metadata: AiMetadata = { ...options, ...parent.getValue(metadataKey) as AiMetadata | undefined }
-  metadata.effort ??= providerEffort(args)
+  metadata.effort = 'effort' in options ? options.effort : metadata.effort ?? providerEffort(args)
   const modelId = label(options.modelId) ?? 'unknown'
   const started = now()
   const startedAt = new Date()

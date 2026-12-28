@@ -78,12 +78,9 @@ before(async () => {
   mock.module('@/lib/fresh-session', {
     namedExports: { withFreshSession: (fn: () => unknown) => fn() },
   })
-  mock.module('@/lib/request-log', {
-    namedExports: { withRequestLog: (_: string, handler: unknown) => handler, noteLogUser: () => {}, noteLogRpcAction: () => {} },
-  })
   mock.module('@/lib/api-auth', {
     namedExports: {
-      auth: { api: { getSession: async () => apiSession } },
+      getApiSession: async () => apiSession,
       apiWorkspaceAllowed: (session: TestSession, wsId: string) =>
         !session.tokenWorkspaceId || session.tokenWorkspaceId === wsId,
     },
@@ -93,17 +90,6 @@ before(async () => {
       auth: { api: { getSession: async () => browserSession } },
       authBaseURL: ORIGIN,
       MOBILE_APP_ORIGIN: 'mikka://',
-    },
-  })
-  mock.module('@/lib/mobile-api', {
-    namedExports: {
-      NO_STORE: { 'Cache-Control': 'private, no-store' },
-      json: (body: unknown, status = 200) =>
-        new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } }),
-      mobileUser: async () => apiSession?.user ?? null,
-      writeAllowed: () => true,
-      unauthorized: () => new Response(JSON.stringify({ error: 'authRequired' }), { status: 401 }),
-      forbiddenOrigin: () => new Response(JSON.stringify({ error: 'originNotAllowed' }), { status: 403 }),
     },
   })
   mock.module('@/lib/db', {
@@ -324,7 +310,7 @@ test('P0 #1: workspace-scoped PATs are refused on account-global device and inte
   }
 
   // 5. GET & DELETE /api/integrations/github and GET /api/integrations/github/connect/intent refuse PAT.
-  assert.equal((await github.GET(new Request(`${ORIGIN}/api/integrations/github`))).status, 403)
+  assert.equal((await github.GET(new Request(`${ORIGIN}/api/integrations/github`, { headers: { cookie: 'session=valid' } }))).status, 403)
   assert.equal((await github.DELETE(new Request(`${ORIGIN}/api/integrations/github`, {
     method: 'DELETE',
     headers: { origin: ORIGIN, authorization: `Bearer mkp_${'a'.repeat(43)}` },
@@ -392,8 +378,11 @@ test('P0 #2: 4 cookie-mutating routes reject cross-site/missing-Origin CSRF and 
 
   // Native cookie-less Desktop confirm (no Origin, no Cookie) still works, while foreign Origin is rejected.
   assert.equal((await confirm.POST(new Request(`${ORIGIN}/api/integrations/github/connect/intent/confirm`, {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 't', verifier: 'v' }),
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: 'Bearer ' + 'a'.repeat(48) }, body: JSON.stringify({ token: 't', verifier: 'v' }),
   }))).status, 200)
+  assert.equal((await confirm.POST(new Request(`${ORIGIN}/api/integrations/github/connect/intent/confirm`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 't', verifier: 'v' }),
+  }))).status, 401)
   assert.equal((await confirm.POST(new Request(`${ORIGIN}/api/integrations/github/connect/intent/confirm`, {
     method: 'POST', headers: { origin: EVIL_ORIGIN, 'content-type': 'application/json' }, body: JSON.stringify({ token: 't', verifier: 'v' }),
   }))).status, 403)
