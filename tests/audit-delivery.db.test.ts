@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { readFile } from 'node:fs/promises'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -174,7 +174,7 @@ test('workspace mutations retain and idempotently deliver audit intent across tw
     try {
       assert.equal((await actions.updateWorkspaceMember({ workspaceId: ws.id, userId: ws.peer, role: 'admin', status: 'active' })).ok, false)
       assert.equal((await workspace.query('SELECT role FROM mikka_workspace_members WHERE "workspaceId"=$1 AND "userId"=$2', [ws.id, ws.peer])).rows[0].role, 'member')
-      assert.equal((await actions.createWorkspaceInvitation({ workspaceId: ws.id, emails: ['new@example.invalid'], role: 'member' })).ok, false)
+      assert.equal((await actions.createWorkspaceInvitation({ workspaceId: ws.id, emails: ['new@example.invalid', 'second@example.invalid'], role: 'member' })).ok, false)
       assert.equal((await workspace.query('SELECT count(*)::int n FROM mikka_workspace_invitations WHERE "workspaceId"=$1', [ws.id])).rows[0].n, 0)
     } finally { await workspace.query(`DROP TRIGGER ${name} ON workspace_audit_outbox`); await workspace.query(`DROP FUNCTION ${name}()`) }
     await assert.rejects(workspaceDb.transaction(tx => enqueueWorkspaceAudit(tx, { workspaceId: ws.id, actor: { type: 'system' }, action: 'secret.created', metadata: { value: 'must-not-persist' } })))
@@ -208,6 +208,33 @@ test('workspace mutations retain and idempotently deliver audit intent across tw
     try { assert.equal((await actions.updateWorkspaceMember({ workspaceId: ws.id, userId: actor.id, role: 'member', status: 'active' })).ok, false) }
     finally { user = actor }
     assert.equal((await pending(ws.id)).length, 0)
+  })
+  await t.test('invitation batches skip suspended members and renew each link in place with its own audit receipt', async () => {
+    const ws = await seed(), emails = ['a@example.invalid', 'b@example.invalid']
+    const invite = (emails: string[], role: string) => actions.createWorkspaceInvitation({ workspaceId: ws.id, emails, role })
+    const stored = async () => (await workspace.query('SELECT * FROM mikka_workspace_invitations WHERE "workspaceId"=$1 ORDER BY email', [ws.id])).rows
+    await workspace.query(`UPDATE mikka_workspace_members SET email='IRIS@Example.Invalid',status='suspended' WHERE "workspaceId"=$1 AND "userId"=$2`, [ws.id, ws.peer])
+    const skipped = await invite([' iRis@Example.Invalid ', actor.email], 'member')
+    assert.deepEqual(skipped, { ok: true, data: [], outcomes: ['iris@example.invalid', actor.email].map(email => ({ email, created: false, reason: 'alreadyMember' })) })
+    assert.deepEqual(await pending(ws.id), [])
+    assert.ok((await invite(emails, 'member')).ok)
+    const before = await stored()
+    await workspace.query(`UPDATE mikka_workspace_invitations SET "userId"=$2,status='revoked',"createdAt"='2000-01-01',"expiresAt"='2000-01-08' WHERE id=$1`, [before[0].id, ws.peer])
+    const started = Date.now()
+    const renewed = await invite([' A@Example.Invalid ', emails[1], emails[0]], 'admin')
+    assert.ok(renewed.ok)
+    assert.deepEqual(renewed.data.map(link => link.email), emails)
+    const after = await stored(), receipts = await pending(ws.id)
+    assert.equal(receipts.length, 4)
+    for (const [index, { email, path }] of renewed.data.entries()) {
+      const token = path.split('/').at(-1)!
+      assert.partialDeepStrictEqual(after[index], { id: before[index].id, email, userId: actor.id, role: 'admin', status: 'pending', tokenHash: createHash('sha256').update(token).digest('hex') })
+      assert.notEqual(after[index].tokenHash, before[index].tokenHash)
+      assert.ok(after[index].createdAt.getTime() >= started)
+      assert.equal(after[index].expiresAt - after[index].createdAt, 7 * 86_400_000)
+      assert.equal(JSON.stringify(receipts).includes(token), false)
+      assert.ok(receipts.some(({ payload }) => payload.targetLabel === email && payload.metadata.role === 'admin' && payload.actorId === actor.id))
+    }
   })
   await t.test('accepted and revoked invitations commit exact lifecycle events without bearer tokens or duplicate membership events', async () => {
     const ws = await seed(), joiner = { id: `audit-joiner-${randomUUID()}`, name: 'New Member', email: 'joiner@example.invalid' }
