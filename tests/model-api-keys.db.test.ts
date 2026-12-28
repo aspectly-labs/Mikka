@@ -256,17 +256,21 @@ test('API keys: migration replay, sealed storage, workspace keys, picker order a
     assert.deepEqual((await store.usableApiKeys(pool, 'alice', team.id, anthropic.id)).map(key => [key.mine, key.models]), [[true, ['claude-opus-5-5']]], 'disabled models stay hidden')
     assert.deepEqual((await store.listApiKeys(pool, 'alice', team)).sharedKeys.map(key => key.models), [['team-model']])
     assert.deepEqual((await store.usableApiKeys(pool, 'alice', team.id, teamGateway.id)).map(key => key.models), [['team-model']], 'the workspace key gets the same enabled-model filter')
-    // An Organization that denies credential sharing has nothing left to deny: own and workspace keys are nobody's share.
+    // Allowing API keys as a model source keeps owner and workspace boundaries intact.
     const organization = randomUUID()
     await pool.query('INSERT INTO mikka_organizations(id,name,"createdBy") VALUES ($1,\'Fixture organization\',\'bob\')', [organization])
     await pool.query('INSERT INTO mikka_organization_workspaces("workspaceId","organizationId") VALUES ($1,$2)', [team.id, organization])
-    await pool.query('INSERT INTO mikka_organization_resource_policies("organizationId","modelCredentialSharing") VALUES ($1,\'deny\')', [organization])
+    await pool.query(`INSERT INTO mikka_organization_resource_policies("organizationId","allowedModelProviders") VALUES ($1,'["api-key"]')`, [organization])
     assert.deepEqual((await store.usableApiKeys(pool, 'alice', team.id)).map(key => key.id), [anthropic.id, teamGateway.id])
     await assert.rejects(store.setBotApiKeyChoice(pool, governedScope, null, teamGateway.id, disabledModel), { code: 'executionModelUnknown' })
     assert.deepEqual(await store.setBotApiKeyChoice(pool, governedScope, null, teamGateway.id, 'team-model'), { keyId: teamGateway.id, model: 'team-model', harnesses: ['claude_code', 'codex'] })
     assert.equal((await store.openApiKeyForChat(pool, 'alice', team.id, teamGateway.id, env)).keyOwnerId, team.id)
     await assert.rejects(store.openApiKeyForChat(pool, 'alice', team.id, gateway.id, env), { code: 'apiKeyNotFound' }, 'another member\'s personal key never opens for Alice')
     await assert.rejects(store.setBotApiKeyChoice(pool, governedScope, null, gateway.id, 'qwen-max'), { code: 'executionModelUnknown' })
+    await pool.query(`UPDATE mikka_organization_resource_policies SET "allowedModelProviders"='[]' WHERE "organizationId"=$1`, [organization])
+    for (const key of [anthropic, teamGateway]) {
+      await assert.rejects(store.openApiKeyForChat(pool, 'alice', team.id, key.id, env), { detail: 'access_denied' })
+    }
     await pool.query('DELETE FROM mikka_organizations WHERE id=$1', [organization])
 
     // A bot's saved model can be an API key's: usable here, reaching bot chats, a model the key lists.
