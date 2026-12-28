@@ -432,13 +432,15 @@ test('model order: default fill, edits, and dispatch in order', { skip: !dbUrl }
     assert.deepEqual(await choose(), { kind: 'subscription', binding: { ...ordered, bindingId: saved.selected, consumerId: botId }, chosen: true })
     assert.equal(gateway.mock.callCount(), 0)
 
-    await settings.setBotModel(scope, botId, creditsOptionId(creditsModel))
+    // Save through the healthy session, then resolve where the credits policy cannot be read.
+    await new ExecutionSettings(pool).setBotModel(scope, botId, creditsOptionId(creditsModel))
     await assert.rejects(choose(), { code: '42703' })
     await db.query('DROP TABLE IF EXISTS pg_temp."user"; CREATE TEMP TABLE byos_bindings (); CREATE TEMP TABLE model_api_keys ()')
     await pool.query(`INSERT INTO workspace_credit_grants (id,"workspaceId",bucket,points,reason,"externalId") VALUES ($1,$2,'purchased',100,'pack',$3)`, [randomUUID(), scope.workspaceId, `points-${randomUUID()}`])
     assert.partialDeepStrictEqual(await choose(), { kind: 'hosted', model: { id: creditsModel }, chosen: true })
     await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [scope.ownerId])
     assert.deepEqual(await choose(), { kind: 'none', chosen: true })
+    await assert.rejects(settings.setBotModel(scope, botId, creditsOptionId(creditsModel)), { code: 'executionModelUnknown' })
   })
 
   await t.test('no points for Mikka 默认: the next allowed model a chat can run on, in the person\'s order', async t => {

@@ -20,6 +20,7 @@ import {
   type KeyMetadata as Row, type ApiKeyVerifyResult, type ProviderOptions,
 } from './model-api-key-catalogue'
 import type { DaybreakAccess } from './model-capabilities'
+import { apiKeyCapabilities } from './model-capabilities-server'
 
 /**
  * Model keys belong exclusively to one person or workspace (decision 2026-11-27-1740).
@@ -379,9 +380,11 @@ export async function setBotApiKeyChoice(query: Query, scope: { ownerId: string;
   }
   await query.query(`INSERT INTO bot_model_choices AS c ("ownerId","workspaceId","botKey","apiKeyId","apiKeyModel") VALUES ($1,$2,$3,$4,$5)
     ON CONFLICT ("ownerId","workspaceId","botKey") DO UPDATE SET
-      "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL,pro=false,daybreak=false
-    WHERE (c."apiKeyId",c."apiKeyModel") IS DISTINCT FROM (EXCLUDED."apiKeyId",EXCLUDED."apiKeyModel")`,
-  [scope.ownerId, scope.workspaceId, botId ?? 'coordinator', keyId, modelName])
+      "bindingId"=NULL,"apiKeyId"=EXCLUDED."apiKeyId","apiKeyModel"=EXCLUDED."apiKeyModel","creditsModel"=NULL,pro=false,
+      daybreak=c.daybreak AND (c."apiKeyId",c."apiKeyModel") IS NOT DISTINCT FROM (EXCLUDED."apiKeyId",EXCLUDED."apiKeyModel")
+    WHERE (c."apiKeyId",c."apiKeyModel") IS DISTINCT FROM (EXCLUDED."apiKeyId",EXCLUDED."apiKeyModel")
+       OR (c.pro AND NOT $6)`,
+  [scope.ownerId, scope.workspaceId, botId ?? 'coordinator', keyId, modelName, apiKeyCapabilities(key, modelName).pro === true])
   return { keyId, model: modelName, harnesses: gatewayKeyHarnesses(key) }
 }
 
