@@ -1256,6 +1256,24 @@ test('actual CLI writes the fixed atomic 0600 recovery file and blocks before HT
   } finally { await rm(root, { recursive: true, force: true }) }
 })
 
+test('the CLI identifies a blocked preflight by case before it has selected a model', async t => {
+  const cwd = await mkdtemp(join(tmpdir(), 'mikka-observability-summary-'))
+  t.after(() => rm(cwd, { recursive: true, force: true }))
+  const preload = join(cwd, 'offline.mjs'), workspace = { id: workspaceId, kind: 'personal' }
+  const replies = {
+    '/mikka/api/version': { build: revision }, '/mikka/api/auth/sign-in/email': {}, '/mikka/api/auth/sign-out': {},
+    '/mikka/api/auth/get-session': { user: { id: ownerId, email: env.ACME_DEMO_EMAIL } },
+    '/mikka/api/workspace': { workspace, choices: [workspace], currentUserId: ownerId, role: 'admin',
+      members: [{ userId: ownerId, role: 'admin', status: 'active' }] },
+    '/mikka/api/bots': [],
+  }
+  await writeFile(preload, `const replies = ${JSON.stringify(replies)}; globalThis.fetch = async url => Response.json(replies[url.pathname])`)
+  const driver = fileURLToPath(new URL('./run-observability.mjs', import.meta.url))
+  const result = spawnSync(process.execPath, ['--import', preload, driver], { cwd, env, encoding: 'utf8', timeout: 10_000 })
+  assert.equal(result.status, 1, result.stderr)
+  assert.match(result.stdout, /- claude: blocked \(bot_configuration\)/)
+})
+
 test('the existing safe artifact includes only the fixed recovery filename alongside the reports', async () => {
   const workflow = await readFile(new URL('../../.github/workflows/run-trace-acceptance.yml', import.meta.url), 'utf8')
   assert.match(workflow, /if: always\(\)[\s\S]*production-run-observability-report\/report\.json\n\s+production-run-observability-report\/recovery\.json\n\s+production-run-observability-report\/browser-actor\.receipt\.json/)

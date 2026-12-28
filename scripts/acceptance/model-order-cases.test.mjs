@@ -66,6 +66,19 @@ test('the saved subscription wins over the catalog without moving a pinned sourc
   assert.deepEqual(ownSubscription(order, item.harness, OWNER, true), { failure: 'missing' })
 })
 
+test('without a matching saved entry only one distinct subscription model is selectable', () => {
+  const state = inventory(), { order } = state, item = { ...CASES[1], model: undefined }
+  const source = order.candidates[1]
+  order.entries[1].model = 'retired'
+  order.candidates.push({ ...source })
+  assert.deepEqual(ownSubscription(order, item.harness, OWNER).candidate, source)
+  assert.deepEqual(ownedSource(item, state), source)
+  order.candidates.push({ ...source, model: 'remote-fir' })
+  assert.throws(() => ownedSource(item, state), /source_ambiguous/)
+  assert.deepEqual(ownSubscription(order, item.harness, OWNER), { failure: 'ambiguous' })
+  assert.equal(ownedSource(CASES[1], state).model, source.model)
+})
+
 test('the order comparison includes identities, harness, order and location but not changing health projections', () => {
   const before = inventory().order
   const after = structuredClone(before)
