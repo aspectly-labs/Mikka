@@ -1,6 +1,7 @@
 import 'server-only'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
+import { lockPendingTaskStartup, type PendingTaskStartup } from '../computer/queued-thread-placeholder'
 import { withPoolTransaction } from '../db/pool-transaction'
 import { causeFields } from '@mikka/protocol/coded-error'
 import { assertRunProjectResources } from '../project-resources/run-lease'
@@ -69,7 +70,7 @@ async function resolveSponsoredRestoreCheckpoint(
   return requiredCheckpoint
 }
 
-async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, pending: boolean): Promise<Handoff | null> {
+async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, pending?: PendingTaskStartup): Promise<Handoff | null> {
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['thread-machine:' + runId])
   const parent = (
     await tx.query(`SELECT "issueId","questionContinuation",status,"startedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`, [
@@ -89,7 +90,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, p
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
     'thread-task-machine:' + actor.userId + ':' + actor.workspaceId + ':' + parent.issueId,
   ])
-  if (pending) await (await import('../computer/queued-thread-placeholder')).lockPendingFactoryStartup(tx, actor, runId)
+  if (pending) await lockPendingTaskStartup(tx, actor, runId, pending)
   const run = (
     await tx.query(
       `SELECT r.*,repo."repoPath",repo."remoteUrl",repo."verifyCommand" FROM agent_runs r
@@ -175,7 +176,7 @@ export async function recordSponsoredTaskAllocation(pool: Pool, actor: TaskMachi
   })
 }
 
-export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineActor, runId: string, pending = false) {
+export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineActor, runId: string, pending?: PendingTaskStartup) {
   const handoff = await writeTransaction(pool, async reservation => {
     const reserved = await reserve(reservation, actor, runId, pending)
     if (reserved) armDueTimerAfterCommit(reservation, 'run-recovery')

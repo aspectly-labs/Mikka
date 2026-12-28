@@ -5,6 +5,7 @@
 // PostgreSQL, the real dispatch, completion and claim. Provider, machine and
 // background workflow transports use isolated fixtures.
 import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
 import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
@@ -151,6 +152,30 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
       VALUES ($1,$2,$3,'catalogue',$4,1,'claude_cpa',$5)`, [randomUUID(), p.id, p.workspaceId, connection, entry.model])
     return start(await queueTaskRun(p.id, { issueId: await task(p.id, p.workspaceId), agentId: p.agents.claude_code, repo: p.remote,
       model: entry.model, subscriptionBindingId: binding, agentProfile }, p.botId))
+  }
+  // Kill the writer on PostgreSQL's COMMIT acknowledgement, before any run-end or machine wake.
+  const crashAfterSettlement = (userId: string, runId: string, publication = false) => {
+    const code = `
+      import { Client } from 'pg'
+      import { retryQuotaPausedRun } from './lib/run-quota.ts'
+      const query = Client.prototype.query, writers = new WeakSet()
+      Client.prototype.query = function (...args) {
+        const statement = typeof args[0] === 'string' ? args[0] : args[0]?.text
+        const result = Reflect.apply(query, this, args)
+        if (/insert into "agent_runs"/i.test(statement)) writers.add(this)
+        if (writers.has(this) && /^commit/i.test(statement)) return result.then(() => process.kill(process.pid, 'SIGKILL'))
+        return result
+      }
+      const [userId, runId, publication] = process.argv.slice(1)
+      if (publication === 'true') {
+        const { persistRunCompletion } = await import('./lib/run-publications.ts')
+        const { emptyRunReport } = await import('@mikka/protocol/run')
+        await persistRunCompletion(userId, runId, { stopReason: 'quota_exhausted', report: emptyRunReport('Stopped on the usage limit.') })
+      } else await retryQuotaPausedRun(userId, runId)
+      process.exit(1)`
+    const writer = spawnSync(process.execPath, ['--import', './scripts/server-test.mjs', '--import', 'tsx', '--input-type=module', '-e', code, userId, runId, String(publication)],
+      { timeout: 30_000, encoding: 'utf8' })
+    assert.equal(writer.signal, 'SIGKILL', writer.stderr)
   }
   const assertAdopted = async (runId: string) => {
     const current = await pool.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE a."runId"=$1 AND t.status='running'`, [runId])
@@ -389,40 +414,21 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     assert.equal(response.status, 200)
     const assignment = await response.json()
     assert.deepEqual([assignment.model, assignment.resumeSessionId, assignment.modelCredential.protocol], [frozen.model, undefined, 'anthropic'])
+    const claimed = await row(retry.runId)
+    assert.deepEqual(await quota.retryQuotaPausedRun(p.id, runId), retry)
+    assert.deepEqual(await row(retry.runId), claimed)
   })
 
-  await t.test('a Factory review receipt recovers a paused source and replays after adoption cleared retryOf', async () => {
-    const p = await person('quota-review')
-    const first = await row(await factorySubscription(p))
-    const { store } = (await import('../lib/factory/runtime')).factoryRuntimeForBot(p.botId)
-    const { factoryBinding, createFactoryDispatch } = await import('../lib/factory/dispatch')
-    const { resourceBoundDispatchConstructor } = await import('./helpers/factory-resource-boundary')
-    const { queueFactoryRun } = await import('../lib/agent-runs')
-    const { rows: [task] } = await pool.query('SELECT t.* FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE a."runId"=$1', [first.id])
-    const sha = 'c'.repeat(40), environment = `device:${p.deviceId}`
-    await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"finishedAt"=now(),report=$2 WHERE id=$1`,
-      [first.id, { ...emptyRunReport('Completed candidate'), sourceCommit: sha, publish: { commit: sha }, verify: { status: 'passed' } }])
-    await (await import('./helpers/factory-visual-evidence')).addFactoryVisualEvidence(pool, first.id)
-    let state = await store.apply(p.id, factoryBinding(task), randomUUID(), { action: 'candidate', runId: first.id,
-      candidate: { sha, repository: p.remote, environment, scope: `issue:${first.issueId}` } })
-    state = await store.apply(p.id, factoryBinding(state.task), randomUUID(), { action: 'finish', status: 'passed', reason: 'Candidate ready',
-      evidence: [{ artifact: `run-report:${first.id}`, kind: 'report', runId: first.id, sessionId: first.sessionId,
-        candidateId: state.task.candidateId, sha, environment, recordedAt: new Date().toISOString() }], output: {} })
-    state = await store.apply(p.id, factoryBinding(state.task), randomUUID(), { action: 'advance', stage: 'review', reason: 'Independent review' })
-    const dispatch = resourceBoundDispatchConstructor(createFactoryDispatch)(appPool, store, (tx, owner, input, bot, context) =>
-      queueFactoryRun(tx, owner, input, bot, context, undefined, { readOnly: true, model: first.agentDefinition.model,
-        subscriptionBindingId: first.agentDefinition.subscription.bindingId, agentProfile: first.agentDefinition.agentProfile }))
-    const runId = await start(await dispatch(p.id, { binding: factoryBinding(state.task), agentId: first.agentId, deviceRepoId: first.deviceRepoId }))
+  await t.test('a retry after a lost settlement acknowledgement adopts the queued child into Factory', async () => {
+    const p = await person('quota-factory-crash'), runId = await factorySubscription(p)
     await quotaEnd(p, runId, resetsAt)
-    const child = await quota.retryQuotaPausedRun(p.id, runId)
-    await assertAdopted(child.runId)
-    assert.equal((await row(child.runId)).retryOf, null)
-    // Recreate the old interruption after Factory adopted its independent check.
-    await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted',"finishedAt"=NULL WHERE id=$1`, [runId])
-    assert.deepEqual(await quota.resumeQuotaPausedRunOnApiKey(p.id, runId), child)
+    crashAfterSettlement(p.id, runId)
     assert.equal((await row(runId)).status, 'failed')
-    assert.deepEqual(await quota.retryQuotaPausedRun(p.id, runId), child)
-    assert.deepEqual(await continuations(runId), [])
+    const [child] = await continuations(runId)
+    assert.equal(child.status, 'queued')
+    await assertAdopted(runId)
+    assert.deepEqual(await quota.retryQuotaPausedRun(p.id, runId), { runId: child.id })
+    await assertAdopted(child.id)
   })
 
   await t.test('a revoked Factory attempt cannot launch a still-paused source', async () => {
@@ -807,8 +813,7 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
   const starts: string[] = []
   t.mock.module('workflow/api', { namedExports: { start: async (_: unknown, [, child]: [unknown, string]) => { starts.push(child) } } })
 
-  const pausedCloud = async (p: Person, fork = false) => {
-    await subscribe(p)
+  const cloudPlacement = async (p: Person) => {
     cloudWorkspaces.push(p.workspaceId)
     await pool.query('INSERT INTO mikka_workspace_entitlements ("workspaceId",plan,source) VALUES ($1,\'pro\',\'cloud\') ON CONFLICT DO NOTHING', [p.workspaceId])
     // Cloud admission requires the requester's own runtime account even when
@@ -824,10 +829,15 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     assert.ok(target)
     const { ensureDeviceRepository } = await import('../lib/device-repositories')
     const repository = await ensureDeviceRepository(p.id,target.deviceId,p.remote)
+    return { agentId: target.agentId, deviceRepoId: repository.id }
+  }
+
+  const pausedCloud = async (p: Person, fork = false) => {
+    await subscribe(p)
     const { queueCloudRun } = await import('../lib/computer/queue-run')
     const actor = { userId: p.id, workspaceId: p.workspaceId }
     const input = {
-      botId: p.botId, issueId: await task(p.id, p.workspaceId), agentId: target.agentId, deviceRepoId: repository.id,
+      botId: p.botId, issueId: await task(p.id, p.workspaceId), ...await cloudPlacement(p),
       title: 'Quota tenant continuation', body: 'Synthetic metadata-only continuation.', model: 'subscription-model', readOnly: true, withoutBot: true,
     }
     const forkParentRunId = fork ? (await queueCloudRun(pool, actor, input)).runId : undefined
@@ -934,6 +944,112 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     assert.deepEqual(await queue(), { runId: child.id })
     assert.deepEqual(await events(original.id), [])
     assert.equal((await continuations(original.id)).length, 1)
+  })
+
+  await t.test('a Factory review receipt recovers a paused source and replays after adoption cleared retryOf', async () => {
+    const p = await person('quota-review')
+    const first = await row(await factorySubscription(p))
+    const { store } = (await import('../lib/factory/runtime')).factoryRuntimeForBot(p.botId)
+    const { factoryBinding, createFactoryDispatch } = await import('../lib/factory/dispatch')
+    const { resourceBoundDispatchConstructor } = await import('./helpers/factory-resource-boundary')
+    const { queueCloudRun } = await import('../lib/computer/queue-run')
+    const { rows: [task] } = await pool.query('SELECT t.* FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId" WHERE a."runId"=$1', [first.id])
+    const sha = 'c'.repeat(40), environment = `device:${p.deviceId}`
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"stopReason"='submitted',"finishedAt"=now(),report=$2 WHERE id=$1`,
+      [first.id, { ...emptyRunReport('Completed candidate'), sourceCommit: sha, publish: { commit: sha }, verify: { status: 'passed' } }])
+    await (await import('./helpers/factory-visual-evidence')).addFactoryVisualEvidence(pool, first.id)
+    let state = await store.apply(p.id, factoryBinding(task), randomUUID(), { action: 'candidate', runId: first.id,
+      candidate: { sha, repository: p.remote, environment, scope: `issue:${first.issueId}` } })
+    state = await store.apply(p.id, factoryBinding(state.task), randomUUID(), { action: 'finish', status: 'passed', reason: 'Candidate ready',
+      evidence: [{ artifact: `run-report:${first.id}`, kind: 'report', runId: first.id, sessionId: first.sessionId,
+        candidateId: state.task.candidateId, sha, environment, recordedAt: new Date().toISOString() }], output: {} })
+    state = await store.apply(p.id, factoryBinding(state.task), randomUUID(), { action: 'advance', stage: 'review', reason: 'Independent review' })
+    const placement = await cloudPlacement(p)
+    const dispatch = resourceBoundDispatchConstructor(createFactoryDispatch)(appPool, store, (tx, owner, input, bot, context) =>
+      queueCloudRun(appPool, { userId: owner, workspaceId: p.workspaceId }, {
+        ...input, botId: bot!, title: 'Review', body: 'Inspect the candidate.', readOnly: true, model: first.agentDefinition.model,
+      }, tx, context))
+    const runId = await start(await dispatch(p.id, { binding: factoryBinding(state.task), ...placement }))
+    await quotaEnd(p, runId, resetsAt)
+    crashAfterSettlement(p.id, runId)
+    const [queued] = await continuations(runId), child = { runId: queued.id }, before = starts.length
+    await (await import('../lib/run-completion-effects')).reconcileFactoryAfterCompletion(appPool, p.id, runId)
+    await assertAdopted(child.runId)
+    assert.equal((await row(child.runId)).retryOf, null)
+    assert.deepEqual(await quota.retryQuotaPausedRun(p.id, runId), child)
+    assert.deepEqual(starts.slice(before), [child.runId])
+    // Recreate the old interruption after Factory adopted its independent check.
+    await pool.query(`UPDATE agent_runs SET status='paused',"pauseReason"='quota_exhausted',"finishedAt"=NULL WHERE id=$1`, [runId])
+    assert.deepEqual(await quota.resumeQuotaPausedRunOnApiKey(p.id, runId), child)
+    assert.equal((await row(runId)).status, 'failed')
+    assert.deepEqual(await quota.retryQuotaPausedRun(p.id, runId), child)
+    assert.deepEqual(await continuations(runId), [])
+    assert.deepEqual(starts.slice(before), [child.runId])
+  })
+
+  await t.test('a retry after the cloud settlement commit starts only the unanswered task allocation', async () => {
+    const p = await person('quota-cloud-crash'), run = await pausedCloud(p)
+    crashAfterSettlement(p.id, run.id)
+    assert.equal((await row(run.id)).status, 'failed')
+    const [child] = await continuations(run.id)
+    const machine = async () => (await pool.query('SELECT state,"sandboxId","operationId" FROM thread_machines WHERE "runId"=$1', [child.id])).rows[0]
+    const pending = await machine(), before = starts.length
+    assert.deepEqual([child.status, pending.state, pending.sandboxId], ['queued', 'starting', null])
+    const retry = () => quota.resumeQuotaPausedRunOnApiKey(p.id, run.id)
+    const creating = Promise.withResolvers<void>(), release = Promise.withResolvers<void>()
+    machines.beforeNextCreate(async () => { creating.resolve(); await release.promise })
+    workspacePool.options.max = 2
+    const launching = retry()
+    try {
+      await bounded(creating.promise, 'the pending machine never reserved its provider operation')
+      const reserved = await machine()
+      assert.deepEqual(await bounded(retry(), 'replay attempted to take over a live provider operation'), { runId: child.id })
+      assert.deepEqual(await machine(), reserved)
+    } finally {
+      release.resolve()
+      workspacePool.options.max = 1
+      assert.deepEqual(await launching, { runId: child.id })
+    }
+    const running = await machine()
+    assert.equal(running.state, 'running')
+    assert.deepEqual(await retry(), { runId: child.id })
+    assert.deepEqual(await machine(), running)
+    assert.deepEqual(starts.slice(before), [child.id])
+    assert.deepEqual(await events(run.id), [])
+  })
+
+  await t.test('a changed cloud binding or stopped child prevents startup from a delayed quota receipt', async () => {
+    const p = await person('quota-cloud-stopped'), run = await pausedCloud(p)
+    crashAfterSettlement(p.id, run.id)
+    const [child] = await continuations(run.id), before = starts.length
+    const changeBinding = (botId: string) => pool.query('UPDATE computer_run_bindings SET "botId"=$2 WHERE "runId"=$1', [run.id, botId])
+    await changeBinding(await seedBoundBot(pool, p.workspaceId, p.id))
+    assert.deepEqual(await quota.retryQuotaPausedRun(p.id, run.id), { runId: child.id })
+    assert.equal(starts.length, before, 'a different Bot cannot authorize the original machine')
+    await changeBinding(p.botId)
+    await (await import('../lib/agent-runs')).requestRunStop(p.id, child.id)
+    const stopped = await row(child.id)
+    assert.ok(stopped.stopRequestedAt || stopped.status === 'stopped')
+    assert.deepEqual(await quota.retryQuotaPausedRun(p.id, run.id), { runId: child.id })
+    assert.deepEqual(await row(child.id), stopped)
+    assert.equal(starts.length, before)
+  })
+
+  await t.test('a repeated worker completion recovers the cloud handoff on its committed key', async () => {
+    const p = await person('quota-publish-crash'), run = await pausedCloud(p)
+    const key = await addKey(p.id, 'anthropic', ['subscription-model'])
+    await pool.query('UPDATE agent_runs SET "pauseReason"=NULL,"stopReason"=NULL WHERE id=$1', [run.id])
+    await start({ runId: run.id })
+    crashAfterSettlement(p.id, run.id, true)
+    const [child] = await continuations(run.id), before = starts.length
+    assert.equal(child.agentDefinition.apiKey.keyId, key.id)
+    assert.equal((await row(run.id)).status, 'failed')
+    await persistRunCompletion(p.id, run.id, { stopReason: 'error', report: emptyRunReport('Unrelated late completion') })
+    assert.equal(starts.length, before)
+    await quotaEnd(p, run.id, null)
+    await quotaEnd(p, run.id, null)
+    assert.deepEqual(starts.slice(before), [child.id])
+    assert.deepEqual((await events(run.id)).map(event => event.payload.to?.keyId), [key.id])
   })
 
   // Old hosts could commit a cloud child before ending its source.
