@@ -22,6 +22,7 @@ export const REQUIRED_CODEOWNERS_PATHS = Object.freeze([
   '/scripts/compat-lifecycle-ledger.json',
   '/lib/desktop-rpc/output-schemas.ts',
   '/lib/desktop-rpc/registry.ts',
+  '/lib/desktop-rpc/schemas.ts',
   '/lib/desktop-rpc/version.ts',
   '/lib/desktop-rpc/wire.ts',
   '/scripts/desktop-output-schema-baseline.json',
@@ -42,6 +43,7 @@ const PACKAGE_VISIBILITY_EXCLUDED_RE = /(?:^|\/)(?:node_modules|dist|out|build|c
 export const DESKTOP_WIRE_CONTRACT_PATHS = new Set([
   'lib/desktop-rpc/output-schemas.ts',
   'lib/desktop-rpc/registry.ts',
+  'lib/desktop-rpc/schemas.ts',
   'lib/desktop-rpc/version.ts',
   'lib/desktop-rpc/wire.ts',
   'scripts/desktop-output-schema-baseline.json',

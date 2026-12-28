@@ -1,10 +1,17 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { outputSchemaViolations } from './check-desktop-output-schemas.mjs'
+import { actionNames, outputSchemaViolations } from './check-desktop-output-schemas.mjs'
 
 const baseline = { unfrozenCount: 1, frozenActions: ['good.action'], unfrozenActions: ['legacy.action'] }
-const registry = "const functions = {\n  'good.action': good,\n  'legacy.action': legacy,\n}\n"
+const registry = "export const desktopActionSchemas = {\n  'good.action': good,\n  'legacy.action': legacy,\n}\n"
 const outputs = "export const schemas = {\n  'good.action': schema,\n}\n"
+
+test('only literal RPC input names can be wired into builds and output checks', () => {
+  assert.deepEqual(actionNames('export const desktopActionSchemas = { "a.read": args } satisfies Map'), ['a.read'])
+  for (const value of ['{ ...unchecked }', '{ [name]: args }', 'getHandlers()']) {
+    assert.throws(() => actionNames(`export const desktopActionSchemas = ${value}`), /FRONTEND_RPC_REGISTRY_LITERAL_REQUIRED/)
+  }
+})
 
 test('a legal shrink-only output freeze ledger passes', () => {
   assert.deepEqual(outputSchemaViolations(registry, outputs, baseline), [])

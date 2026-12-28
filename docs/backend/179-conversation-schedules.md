@@ -304,7 +304,7 @@ Decision [2026-11-15-1930](../design/decisions/2026-11-15-1930-automation-linear
   `user` yields no event (`lib/schedules/linear-events.ts`).
 - `permission` asks the `linearTeams(owner)` seam (the person's own Linear connection's teams;
   null without one → `scheduleLinearUnavailable` 403, an authority loss; Linear unreachable →
-  `scheduleLinearUnreachable` 503, retried). Page action `automationLinearTeams`. On focus, the label filter reads `automationLinearLabels` with the shown workspace and the signed-in person’s own Linear connection. Suggestions include workspace-wide labels and labels for the selected teams. Comma-separated names can also be typed when suggestions are unavailable.
+  `scheduleLinearUnreachable` 503, retried).
 - `fireLinearAutomations(deliveryId, payload)` → `ScheduleStore.fireLinearEvents`: candidates are
   active automations with a matching Linear trigger whose creator has an unrevoked
   `linear_connections` row for the event's organization; then the shared `queueEvent`
@@ -322,11 +322,10 @@ Decision [2026-11-15-2010](../design/decisions/2026-11-15-2010-automation-slack-
 - `events[]` may hold `{ source: 'slack', event: 'message' | 'mention' | 'reaction_added', channels (1–20 IDs), authors?, reactions?, runWhen? }`.
   A message or `app_mention` with no `bot_id`/`bot_profile` and no subtype (or `thread_broadcast`), or a
   `reaction_added` on a message, by a user (`lib/schedules/slack-events.ts`).
-- An optional list of up to 20 member IDs filters events by the Slack author as well as the channel. The editor accepts IDs directly and reads a page of active human members when the current installation already has `users:read`.
+- An optional list of up to 20 member IDs filters events by the Slack author as well as the channel.
 - `permission` asks the `slackChannels(owner, workspace)` seam: the workspace's installation of `SLACK_APP_ID` the
   creator is a member of, its bot token's `conversations.list` (`lib/slack/automation-channels.ts`); null →
-  `scheduleSlackUnavailable` 403 (authority loss), Slack unreachable → `scheduleSlackUnreachable` 503. Page action
-  `automationSlackChannels`.
+  `scheduleSlackUnavailable` 403 (authority loss), Slack unreachable → `scheduleSlackUnreachable` 503.
 - `fireSlackAutomations(payload)` → `ScheduleStore.fireSlackEvents`: candidates join `mikka_slack_installations`
   (workspace, app, team, not revoking) and `mikka_slack_members` (the creator); operation `event:slack:<team>:<event_id>`.
 - Eve's Slack channel forwards signed `event_callback`s to `SLACK_AUTOMATIONS_FORWARD_URL` (Slack's body and

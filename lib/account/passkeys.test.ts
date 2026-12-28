@@ -49,7 +49,7 @@ test('toPasskeySummary omits credential secrets and resolves known authenticator
   assert.equal(anonymous.createdAt, null)
 })
 
-test('passkey schemas and Desktop RPC schemas enforce strict owner-free inputs', () => {
+test('passkey REST, service and Desktop list inputs reject caller-supplied owners', () => {
   assert.deepEqual(renamePasskeyInputSchema.parse({ id: 'pk_1', name: '  Touch ID  ' }), { id: 'pk_1', name: 'Touch ID' })
   assert.deepEqual(renamePasskeyBodySchema.parse({ name: 'Security Key' }), { name: 'Security Key' })
   assert.deepEqual(deletePasskeyInputSchema.parse({ id: 'pk_1' }), { id: 'pk_1' })
@@ -63,10 +63,10 @@ test('passkey schemas and Desktop RPC schemas enforce strict owner-free inputs',
     assert.equal(renamePasskeyInputSchema.safeParse(bad).success, false)
   }
 
+  assert.equal(renamePasskeyBodySchema.safeParse({ name: 'Key', userId: 'forged' }).success, false)
+  assert.equal(renamePasskeyBodySchema.safeParse({ name: 'Key', id: 'other' }).success, false)
+  assert.equal(deletePasskeyInputSchema.safeParse({ id: 'pk_1', userId: 'forged' }).success, false)
+  assert.equal(deletePasskeyInputSchema.safeParse({ id: '   ' }).success, false)
   assert.equal(desktopActionSchemas['passkeys.listPasskeys'].safeParse([]).success, true)
   assert.equal(desktopActionSchemas['passkeys.listPasskeys'].safeParse([{ userId: 'forged' }]).success, false)
-  assert.equal(desktopActionSchemas['passkeys.renamePasskey'].safeParse([{ id: 'pk_1', name: 'Key' }]).success, true)
-  assert.equal(desktopActionSchemas['passkeys.renamePasskey'].safeParse([{ id: 'pk_1', name: 'Key', userId: 'forged' }]).success, false)
-  assert.equal(desktopActionSchemas['passkeys.deletePasskey'].safeParse([{ id: 'pk_1' }]).success, true)
-  assert.equal(desktopActionSchemas['passkeys.deletePasskey'].safeParse([{ id: 'pk_1', userId: 'forged' }]).success, false)
 })

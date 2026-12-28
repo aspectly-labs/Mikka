@@ -106,6 +106,7 @@ test('desktop RPC wire contract changes require approval, including deletion', (
   for (const path of [
     'lib/desktop-rpc/output-schemas.ts',
     'lib/desktop-rpc/registry.ts',
+    'lib/desktop-rpc/schemas.ts',
     'lib/desktop-rpc/version.ts',
     'lib/desktop-rpc/wire.ts',
     'scripts/desktop-output-schema-baseline.json',

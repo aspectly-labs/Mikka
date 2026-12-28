@@ -1,4 +1,5 @@
-import { ReviewAuthorityError, withTaskReviewAuthority } from '@/lib/coding-workspace/review-authority'
+import { ReviewAuthorityError } from '@/lib/coding-workspace/review-authority'
+import { withTaskReviewAuthority } from '@/lib/coding-workspace/http'
 import { listReviewSessions } from '@/lib/coding-workspace/review-sessions'
 import { defineRoute } from '@/lib/primitives/define-route'
 

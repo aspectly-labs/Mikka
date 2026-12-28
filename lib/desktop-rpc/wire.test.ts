@@ -1,14 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Schema } from '@tiptap/pm/model'
-import { encode, encodeArgs, decode } from './wire'
+import { desktopActionSchemas } from './schemas'
+import { encode, decode } from './wire'
 
 test('dates, undefined and literal tag-shaped application objects round-trip', () => {
   const value = { at: new Date('2026-11-05T00:00:00.000Z'), absent: undefined, values: [null, false, 1, 'x', undefined], literal: { $mikka: 'date', value: 'not a date' } }
   assert.deepEqual(decode(JSON.parse(JSON.stringify(encode(value)))), value)
 })
 
-test('task autosave can send an edited ProseMirror document with dictionary attributes', async () => {
+test('task autosave can send an edited ProseMirror document with dictionary attributes', () => {
   const schema = new Schema({ nodes: {
     doc: { content: 'paragraph+' },
     paragraph: { content: 'text*', attrs: { textAlign: { default: null } } },
@@ -17,7 +18,7 @@ test('task autosave can send an edited ProseMirror document with dictionary attr
   const content = schema.node('doc', null, [schema.node('paragraph', { textAlign: 'center' }, schema.text('Updated'))]).toJSON()
   assert.equal(Object.getPrototypeOf(content.content[0].attrs), null)
   const args = [{ id: 'task', revision: 3, content }]
-  const encoded = await encodeArgs(args)
+  const encoded = encode(args)
   assert.deepEqual(decode(JSON.parse(JSON.stringify(encoded))), JSON.parse(JSON.stringify(args)))
   assert.throws(() => encode(Object.create({ inherited: true })), /desktop_rpc_value_invalid/)
 })
@@ -46,13 +47,20 @@ test('own __proto__ properties remain data without changing prototypes', () => {
   }
 })
 
-test('the avatar FormData round-trips its bytes and rejects oversized files', async () => {
-  const form = new FormData()
-  form.set('avatar', new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }), 'avatar.png')
-  const [result] = decode(JSON.parse(JSON.stringify(await encodeArgs([form])))) as FormData[]
-  const file = result.get('avatar') as File
-  assert.equal(file.type, 'image/png'); assert.equal(file.name, 'avatar.png')
+test('the avatar RPC decodes the wire form and enforces its file size limit', async () => {
+  const form = (data: string) => decode([{ $mikka: 'form', value: [
+    ['avatar', { name: 'avatar.png', type: 'image/png', data }],
+  ] }]) as FormData[]
+  const schema = desktopActionSchemas['account.uploadAvatar']
+  const args = form('iVBORw==')
+  assert.ok(schema.safeParse(args).success)
+  const file = args[0].get('avatar')
+  assert.ok(file instanceof File)
+  assert.equal(file.type, 'image/png')
+  assert.equal(file.name, 'avatar.png')
   assert.deepEqual(new Uint8Array(await file.arrayBuffer()), new Uint8Array([137, 80, 78, 71]))
-  form.set('avatar', new Blob([new Uint8Array(200 * 1024 + 1)]), 'large.png')
-  await assert.rejects(encodeArgs([form]))
+  const data = (size: number) => Buffer.alloc(size).toString('base64')
+  assert.ok(schema.safeParse(form(data(200 * 1024))).success)
+  assert.equal(schema.safeParse(form(data(200 * 1024 + 1))).success, false)
+  assert.throws(() => form('AAAA'.repeat(75_001)), /desktop_rpc_value_invalid/)
 })

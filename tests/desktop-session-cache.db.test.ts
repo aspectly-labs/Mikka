@@ -9,7 +9,7 @@ import { createDesktopRpc } from '../lib/desktop-rpc/handler'
 import { createBrowserRpc } from '../lib/browser-rpc/handler'
 import { browserAuthentication } from '../lib/browser-rpc/session'
 import { desktopAuthentication } from '../lib/desktop-rpc/authentication'
-import { safeDesktopSession, withDesktopSession } from '../lib/desktop-rpc/session'
+import { safeDesktopSession, withDesktopReadSession } from '../lib/desktop-rpc/session'
 import { DESKTOP_SESSION_CACHE_HEADER as cacheHeader, desktopSessionCacheAfter, desktopSessionCacheFromHeaders, validDesktopSessionCache, withDesktopSessionCache } from '../lib/desktop-rpc/session-cache'
 import { decode, encode } from '../lib/desktop-rpc/wire'
 import { withRequestLog } from '../lib/request-log'
@@ -112,7 +112,7 @@ test('native reads use the same signed cache and complete PostgreSQL budget as t
       }
       if (oldFreshTransport) return createDesktopRpc({ actions, error,
         authenticate: headers => instance.api.getSession({ headers, query: { disableCookieCache: true } }),
-        scope: (session, work, request) => withDatabaseClient(business!, () => runRequestScope(createRequestScope(request), () => withDesktopSession(session, work))),
+        scope: (session, work, request) => withDatabaseClient(business!, () => runRequestScope(createRequestScope(request), () => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work))),
       })
       return createDesktopRpc({ actions, error, authenticate: sessions.authenticate,
         scope: (session, work, request) => withDatabaseClient(business!, () => runRequestScope(createRequestScope(request), () => sessions.scope(session, work))),

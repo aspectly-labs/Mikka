@@ -1,10 +1,6 @@
 import { defineRoute, type RouteContext } from '@/lib/primitives/define-route'
-import {
-  deleteDeviceRepository,
-  listDeviceRepositories,
-  patchDeviceRepository,
-  upsertDeviceRepository,
-} from '@/lib/settings/device-policy'
+import { deleteDeviceRepository } from '@/lib/settings/device-policy'
+import { listDeviceRepositories, patchDeviceRepository, upsertDeviceRepository } from '@/lib/settings/device-repositories'
 import {
   assertCookieMutationOrigin,
   workspaceAccessDeniedResponse,
