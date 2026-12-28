@@ -11,7 +11,7 @@ let persistedAccountId: string | null = '42'
 const disconnects: Array<{ viewerId: string; githubAccountId?: string }> = []
 const token = 'synthetic-provider-token-canary'
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
-const auth = { api: { getSession: async () => owner ? { user: { id: owner } } : null } }
+const auth = { api: { getSession: async () => owner ? { user: { id: owner }, session: { id: 'owner-session' } } : null } }
 class GitHubAccessError extends Error {
   constructor(readonly code: string, readonly status: number) { super(code) }
 }

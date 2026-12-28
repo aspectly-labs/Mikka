@@ -1,7 +1,6 @@
 import { z } from 'zod'
 import { canonicalOrigin, CredentialError, secretText } from '@mikka/protocol/credential-contracts'
 import { checkCredentialRequest, credentialFailure, privateHeaders } from '@mikka/protocol/credential-http'
-import { workspaceSessionStillValid } from '@/lib/http-security'
 import { credentialActor, credentialStore } from '@/lib/credentials/runtime'
 import { defineRoute, routeError } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
@@ -85,7 +84,6 @@ export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string
       if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
         throw new CredentialError('credential_json_required', 415)
       }
-      if (!await workspaceSessionStillValid(request, session)) return credentialAuthRequired()
       const actor = await credentialActor(session, requestedWorkspaceId)
       // IDNA can expand the origin. Bound the canonical payload as well as the wire bytes.
       if (Buffer.byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) throw new CredentialError('credential_body_too_large', 413)

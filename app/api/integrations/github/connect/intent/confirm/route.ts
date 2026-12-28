@@ -3,7 +3,7 @@ import { confirmLoopbackIntent } from '@/lib/github/connect-intent'
 import { saveSealedGitHubConnection } from '@/lib/github/connection'
 import { sameOriginMutationAllowed } from '@/lib/http-security'
 import { githubSessionRequired } from '../../../repositories/request'
-import { defineRoute, routeJson } from '@/lib/primitives/define-route'
+import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeJson } from '@/lib/primitives/define-route'
 
 /**
  * The desktop app's loopback got GitHub's return, so it was this computer: it
@@ -18,6 +18,7 @@ export const POST = defineRoute(
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
+    maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
   },
   async ({ request, session }) => {
     if (!sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true })) return routeJson({ error: 'originNotAllowed' }, 403)

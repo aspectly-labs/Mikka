@@ -11,10 +11,9 @@ import * as cronAuth from '@/lib/cron-auth'
 import * as desktopAuth from '@/lib/desktop-auth'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import { withFreshSession } from '@/lib/fresh-session'
-import { hasPatAuthorizationHeader, isPatSession, nativeWriteAllowed } from '@/lib/http-security'
+import { extractTokenWorkspaceId, hasPatAuthorizationHeader, isPatSession, nativeWriteAllowed, sameWorkspaceSession } from '@/lib/http-security'
 import { isMikkaErrorContract, type MikkaErrorContract } from './error-contract'
 import * as requestLog from '@/lib/request-log'
-import { tokenWorkspace } from '@/lib/tokens/principal'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { selectedWorkspaceId, workspaceSelection } from '@/lib/workspace-selection'
 
@@ -109,7 +108,7 @@ type RouteSpecBase<
   route?: string
   /** Explicit origin / CSRF boundary. */
   origin: RouteOriginPolicy
-  /** Forces database-fresh session reads (`disableCookieCache: true` inside `withFreshSession`). */
+  /** Bypass the cookie cache and verify the same session again after a declared body is consumed. */
   freshSession?: boolean
   /** Prevents Better Auth from renewing/extending the session cookie on read (`disableRefresh: true`). */
   disableRefresh?: boolean
@@ -430,16 +429,11 @@ function wrapReplayedRequest(request: Request, bytes: Uint8Array<ArrayBuffer>): 
   })
 }
 
-function extractTokenWorkspaceId(session: ApiSession | null | undefined): string | undefined {
-  if (!session) return undefined
-  const principal = session.user[enterprisePrincipal]
-  return session.tokenWorkspaceId
-    ?? session.user[tokenWorkspace]
-    ?? (principal?.kind === 'pat' ? principal.workspaceId : undefined)
-}
-
-/** Converts a `WorkspaceError` into a canonical 403/409 JSON response without echoing untrusted error text. */
-function workspaceErrorResponse(error: WorkspaceError): Response {
+/**
+ * Converts a `WorkspaceError` into a canonical 403/409 JSON response without echoing untrusted error text.
+ * @public
+ */
+export function workspaceErrorResponse(error: WorkspaceError): Response {
   const knownCode = ACTION_ERROR_CODE_SET.has(error.code) ? error.code : null
   if (FORBIDDEN_WORKSPACE_CODES.has(error.code)) {
     return routeJson({ error: knownCode ?? 'workspaceAccessDenied' }, 403)
@@ -500,6 +494,7 @@ async function authenticateRoute<TWebhook>(
   spec: AnyRouteSpec<RouteHandlerParams, TWebhook>,
   sessionQuery: SessionQuery | undefined,
   deps: RouteGuardDependencies,
+  expected?: ApiSession,
 ): Promise<Response | { session: ApiSession | null; sessionHeaders?: Headers; webhook: TWebhook | undefined }> {
   if (spec.auth === 'public') return { session: null, webhook: undefined }
   if (spec.auth === 'cron-secret') {
@@ -546,8 +541,8 @@ async function authenticateRoute<TWebhook>(
     return guardCustomResponse(spec.onAuthError?.(error, 'session'), status => status >= 500 && status <= 599, () => { throw error })
   }
 
-  deps.noteLogUser(session?.user?.id)
-  if (!session?.user) return refuse('unauthenticated')
+  if (!expected) deps.noteLogUser(session?.user?.id)
+  if (!session?.user || (expected && !sameWorkspaceSession(session, expected))) return refuse('unauthenticated')
   if (spec.auth === 'human-session-only') {
     if (isPatSession(session)) return refuse('patNotAllowed')
     const principal = session.user[enterprisePrincipal]
@@ -556,12 +551,11 @@ async function authenticateRoute<TWebhook>(
   return { session, sessionHeaders: headers, webhook: undefined }
 }
 
-async function resolveRouteWorkspace<P extends RouteHandlerParams>(
+function selectRouteWorkspace<P extends RouteHandlerParams>(
   request: Request,
   params: P,
-  spec: Pick<AnyRouteSpec<P>, 'workspace' | 'workspaceId' | 'onAuthError'>,
+  spec: Pick<AnyRouteSpec<P>, 'workspace' | 'workspaceId'>,
   session: ApiSession | null,
-  loadWorkspace: RouteGuardDependencies['loadWorkspaceContext'],
 ) {
   const tokenWorkspaceId = extractTokenWorkspaceId(session)
   const normalizedTokenWorkspaceId = tokenWorkspaceId?.toLowerCase()
@@ -571,7 +565,7 @@ async function resolveRouteWorkspace<P extends RouteHandlerParams>(
     }
   }
   if (spec.workspace === 'none') {
-    return { tokenWorkspaceId, requestedWorkspaceId: null, workspace: null, assertWorkspaceAllowed }
+    return { tokenWorkspaceId, requestedWorkspaceId: null, selection: null, assertWorkspaceAllowed }
   }
 
   const selection = workspaceSelection(request.headers)
@@ -588,7 +582,15 @@ async function resolveRouteWorkspace<P extends RouteHandlerParams>(
   if (explicitWorkspaceId) assertWorkspaceAllowed(explicitWorkspaceId)
   if (selection.workspaceId) assertWorkspaceAllowed(selection.workspaceId)
 
-  let requestedWorkspaceId = explicitWorkspaceId ?? selection.workspaceId ?? null
+  return { tokenWorkspaceId, requestedWorkspaceId: explicitWorkspaceId ?? selection.workspaceId ?? null, selection, assertWorkspaceAllowed }
+}
+
+async function resolveRouteWorkspace(
+  { tokenWorkspaceId, requestedWorkspaceId, selection, assertWorkspaceAllowed }: ReturnType<typeof selectRouteWorkspace>,
+  spec: Pick<AnyRouteSpec, 'workspace' | 'onAuthError'>,
+  session: ApiSession | null,
+  loadWorkspace: RouteGuardDependencies['loadWorkspaceContext'],
+) {
   let workspace: ResolvedWorkspaceContext | null = null
 
   if (spec.workspace === 'member' || spec.workspace === 'admin') {
@@ -602,7 +604,7 @@ async function resolveRouteWorkspace<P extends RouteHandlerParams>(
     }
     assertWorkspaceAllowed(loaded.workspace.id)
     if (
-      selection.present
+      selection?.present
       && selection.workspaceId
       && !loaded.choices.some(choice => choice.id.toLowerCase() === selection.workspaceId)
     ) {
@@ -727,16 +729,19 @@ function createRouteExecutor<
       if (originDenied) return originDenied
 
       // 2. Authentication boundary.
-      const auth = await authenticateRoute<TWebhook>(request, requestId, spec as AnyRouteSpec<RouteHandlerParams, TWebhook>, sessionQuery, deps)
+      const authSpec = spec as AnyRouteSpec<RouteHandlerParams, TWebhook>
+      let auth = await authenticateRoute(request, requestId, authSpec, sessionQuery, deps)
       if (auth instanceof Response) return auth
 
-      // 3. Params, workspace resolution, PAT fencing, Stripe input guards, and handler execution.
+      // 3. Validate workspace selectors and fence PATs before reading any body.
       // Any WorkspaceError thrown during workspace resolution or inside the handler
       // becomes a canonical 403/409 JSON payload rather than an unhandled 500.
       try {
         const params = (context?.params ? await context.params : {}) as P
-        const ws = await resolveRouteWorkspace(request, params, spec, auth.session, deps.loadWorkspaceContext)
-        if (ws instanceof Response) return ws
+        const selection = selectRouteWorkspace(request, params, spec, auth.session)
+        const freshUpload = spec.freshSession && (spec.bodySchema !== undefined || spec.maxBodyBytes !== undefined)
+        const initial = freshUpload ? null : await resolveRouteWorkspace(selection, spec, auth.session, deps.loadWorkspaceContext)
+        if (initial instanceof Response) return initial
 
         // 4. First-class Idempotency-Key validation (when declared on route spec).
         if (spec.idempotency) {
@@ -751,6 +756,14 @@ function createRouteExecutor<
         // 5. Declarative raw byte limit and optional Zod body schema validation.
         const parsedBody = await parseRouteBody(request, spec, requestId)
         if (parsedBody instanceof Response) return parsedBody
+
+        // 6. An upload can outlive a session or membership. Resolve membership only once, after the stream.
+        if (freshUpload && auth.session && request.bodyUsed) {
+          auth = await authenticateRoute(request, requestId, authSpec, { disableCookieCache: true, disableRefresh: true }, deps, auth.session)
+          if (auth instanceof Response) return auth
+        }
+        const ws = initial ?? await resolveRouteWorkspace(selection, spec, auth.session, deps.loadWorkspaceContext)
+        if (ws instanceof Response) return ws
 
         return await handler({
           ...ws,

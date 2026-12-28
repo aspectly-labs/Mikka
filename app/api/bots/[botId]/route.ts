@@ -9,7 +9,6 @@ import { BOT_DEFAULT_AGENTS, botAliasSchema, botRunsOnSchema } from '@/lib/bot-s
 import { taskDestinationSchema } from '@/lib/task-destination'
 import { MODEL_ROUTING_EFFORTS } from '@/lib/model-routing'
 import { botFailure, botNotFound, botRequestError } from '@/lib/bot-route'
-import { workspaceSessionStillValid } from '@/lib/http-security'
 import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeError, routeJson, type RouteContext } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { withTaskWorkspace } from '@/lib/task-workspace'
@@ -37,7 +36,7 @@ const patchSchema = z.object({
 type BotPatchBody = z.infer<typeof patchSchema>
 
 /** The owner's Bot: its look and Captain settings (GET), or a change to them (PATCH). */
-async function handle({ request, requestId, params: { botId }, user, workspace, session, body: parsedPatch }:
+async function handle({ request, requestId, params: { botId }, user, workspace, body: parsedPatch }:
   RouteContext<'session', 'member', { botId: string }, unknown, BotPatchBody | undefined, 'optional' | undefined>) {
   if (workspaceIdQuery({ request }) === null) {
     return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
@@ -51,7 +50,6 @@ async function handle({ request, requestId, params: { botId }, user, workspace, 
     const access = await import('@/lib/bot-access')
     const actor = { userId, workspaceId }
     if (parsedPatch) {
-      if (!await workspaceSessionStillValid(request, session)) return routeJson({ error: 'authRequired' }, 401)
       const { effort, visibility, subscribers, ...fields } = parsedPatch
       // One change, one transaction: a refused part leaves the Bot as it was.
       await withTaskWorkspace(user, workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {

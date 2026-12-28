@@ -58,19 +58,19 @@ function request(body: unknown = { site }) {
 test('thread and subagent challenges resolve the request actor once and authorize the bound browser', async () => {
   calls.length = 0
   assert.equal((await thread.POST(request(), { params: Promise.resolve({ runId }) })).status, 200)
-  assert.deepEqual(calls, ['session', 'actor', 'run', 'authorize', 'browser', 'challenge'])
+  assert.deepEqual(calls, ['session', 'session', 'actor', 'run', 'authorize', 'browser', 'challenge'])
   calls.length = 0
   assert.equal((await subagent.POST(request(), { params: Promise.resolve({ botId, id: subagentId }) })).status, 200)
-  assert.deepEqual(calls, ['session', 'actor', 'authorize', 'browser', 'challenge'])
+  assert.deepEqual(calls, ['session', 'session', 'actor', 'authorize', 'browser', 'challenge'])
 })
 test('missing run or rejected current binding stops before browser resolution', async () => {
   try {
     owned = false; calls.length = 0
     assert.equal((await thread.POST(request(), { params: Promise.resolve({ runId }) })).status, 404)
-    assert.deepEqual(calls, ['session', 'actor', 'run'])
+    assert.deepEqual(calls, ['session', 'session', 'actor', 'run'])
     owned = true; allowed = false; calls.length = 0
     assert.equal((await thread.POST(request(), { params: Promise.resolve({ runId }) })).status, 404)
-    assert.deepEqual(calls, ['session', 'actor', 'run', 'authorize'])
+    assert.deepEqual(calls, ['session', 'session', 'actor', 'run', 'authorize'])
   } finally { owned = true; allowed = true }
 })
 

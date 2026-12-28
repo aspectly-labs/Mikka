@@ -227,7 +227,7 @@
         "GET",
         "PATCH"
       ],
-      "sourceHash": "8b43da906b723d5c8c9001082f7af984bbcda09e2cb0dd9537ea304212efa886"
+      "sourceHash": "75bec027cb0b37af4a7c0f716f4835637c531d8f42d986b5a767b2f087f25bef"
     },
     {
       "path": "/mikka/api/bots/[botId]/app-tools",
@@ -303,7 +303,7 @@
         "POST"
       ],
       "maxDuration": 300,
-      "sourceHash": "a3e07fa81447755a4e3f0ba7ba2701d5278367bf9ab90e8ef83022b3d1504678"
+      "sourceHash": "e2bb872973fc6b04b0058bd60b376bb23623a3e0a8a08af77481d0799988c277"
     },
     {
       "path": "/mikka/api/bots/[botId]/computer/wake",
@@ -353,7 +353,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "05dc49442539b241970823a97ae1ac8c2890bfe3db7d4a925fe4ef1d4413441f"
+      "sourceHash": "3483489b6d61cbcec4e02639ea50374058f9889af62e501006cbaa0643b5c897"
     },
     {
       "path": "/mikka/api/bots/[botId]/subagents/[id]",
@@ -676,7 +676,7 @@
         "DELETE",
         "GET"
       ],
-      "sourceHash": "bdd65b9d6f6fb14f6e01bbe96d0677e35c3a8b9c7d9d91b37e16017b6fda023e"
+      "sourceHash": "cfbcf4d92858df4983946f7311131a3b8c83404539c7b79f712bf401d1ff1e24"
     },
     {
       "path": "/mikka/api/credentials/oidc",
@@ -1410,7 +1410,7 @@
         "GET",
         "POST"
       ],
-      "sourceHash": "9a57ed70d722678c421155d589108e921d1cb3134899a37abdafe6ac8129dc72"
+      "sourceHash": "5529decdd5e1668e159f93119a5dda30a450512165fb7c8ce17b77e64a240d20"
     },
     {
       "path": "/mikka/api/integrations/github/connect/intent/confirm",
@@ -1419,7 +1419,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "3d75bddca87f080d89efe4e0973fae1225e6c86249efdb96d2a2e9bf657c6957"
+      "sourceHash": "c0a9ce4c59e91cf5eeb0cfb759b9e59f2417393073e489493692398cafad851d"
     },
     {
       "path": "/mikka/api/integrations/github/connection",

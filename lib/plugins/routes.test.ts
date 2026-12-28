@@ -8,7 +8,7 @@ let owner: string | null = 'owner'
 let installedForRefresh: { id: string; enabled: boolean; transport: string }[] = []
 let availableTools = ['list_issues']
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
-stub('../api-auth.ts', { getApiSession: async () => owner ? { user: { id: owner } } : null })
+stub('../api-auth.ts', { getApiSession: async () => owner ? { user: { id: owner }, session: { id: 'owner-session' } } : null })
 stub('./runtime.ts', { mcpConnections: { check: async (actor: string, serverId: string) => {
   assert.ok(sessionMustBeFresh())
   calls.push(['checkMcp', actor, serverId])

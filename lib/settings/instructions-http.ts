@@ -2,7 +2,6 @@ import 'server-only'
 import { RouteResponse } from '@/lib/server-runtime/server'
 import { z } from 'zod'
 import { actAs } from '@/lib/acting-user'
-import { workspaceSessionStillValid } from '@/lib/http-security'
 import type { ApiSession } from '@/lib/api-auth'
 import { ActionFailureError } from '@/lib/action-error'
 import { WorkspaceError } from '@/lib/workspace-access'
@@ -32,7 +31,6 @@ export async function runInstructionRoute({ request, session }: { request: Reque
     return instructionJson({ error: 'invalidOrigin' }, 403)
   }
   try {
-    if (request.method === 'PATCH' && !await workspaceSessionStillValid(request, session)) return instructionJson({ error: 'authRequired' }, 401)
     const result = await actAs(session.user, work)
     const code = result && typeof result === 'object' && 'error' in result && typeof (result as { error?: unknown }).error === 'string'
       ? (result as { error: string }).error

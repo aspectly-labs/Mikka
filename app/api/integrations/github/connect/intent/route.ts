@@ -2,7 +2,7 @@ import { pool } from '@/lib/db'
 import { createConnectIntent, loopbackStart, readConnectIntent } from '@/lib/github/connect-intent'
 import { sameOriginMutationAllowed } from '@/lib/http-security'
 import { githubSessionRequired } from '../../repositories/request'
-import { defineRoute, routeJson } from '@/lib/primitives/define-route'
+import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeJson } from '@/lib/primitives/define-route'
 
 /** The desktop app's Link GitHub: a one-time token naming the app's own account, for the browser it opens. */
 export const POST = defineRoute(
@@ -13,6 +13,7 @@ export const POST = defineRoute(
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
+    maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
   },
   async ({ request, session }) => {
     if (!sameOriginMutationAllowed(request, { allowNativeWithoutOrigin: true })) return routeJson({ error: 'originNotAllowed' }, 403)

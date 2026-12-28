@@ -17,7 +17,7 @@ const target = process.env.E2E_DATABASE_URL
 const available = Boolean(target && disposableDatabase(process.env, target))
 if (process.env.REQUIRE_DB === '1' && !available) throw new Error('Definition HTTP acceptance requires an isolated loopback *_e2e database')
 
-type Hooks = { afterScopeRead?: () => Promise<void>; afterAdmission?: () => void }
+type Hooks = { afterScopeRead?: () => Promise<void>; afterAdmission?: () => void; onBodyRead?: () => void }
 type Observation = Hooks & {
   authReads: number
   freshReads: number
@@ -103,6 +103,24 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
       return Reflect.apply(query, this, args)
     } as typeof client.query
   })
+  const { RouteRequest } = await import('../server-runtime/server')
+  mock.getter(RouteRequest.prototype, 'body', function (this: Request) {
+    const observation = active.getStore()
+    if (observation?.authReads) observation.onBodyRead?.()
+    return Reflect.get(Request.prototype, 'body', this)
+  })
+  // Keep external browser and provider operations offline. All authentication
+  // and workspace reads go to the real stores.
+  const remote = mock.fn(() => assert.fail('unexpected provider call'))
+  mock.module(new URL('../github/pull-merge.ts', import.meta.url).href,
+    { namedExports: { pullMergeDependencies: remote, mergePullRequest: remote } })
+  mock.module(new URL('../github/pull-review.ts', import.meta.url).href,
+    { namedExports: { pullReviewDependencies: remote, requestPullChanges: remote } })
+  const site = 'https://example.invalid'
+  mock.module(new URL('../cloud-computer/subagent-browser.ts', import.meta.url).href, { namedExports: {
+    resolveSubagentBrowserTarget: async () => ({ origin: site }),
+    resolveThreadBrowserTarget: async () => assert.fail('unexpected thread browser lookup'),
+  } })
   const { createApiHandler } = await import('../../apps/api/src/application')
   const { serve } = await import('srvx/node')
   const application = createApiHandler(routes)
@@ -167,6 +185,20 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
       const observation = observations.get(id); assert.ok(observation)
       return { status: response.status, headers: response.headers, body: value, observation }
     } finally { hooks.delete(id); observations.delete(id) }
+  }
+  async function stalledUpload(path: string, method: string, payload: unknown, headers: HeadersInit,
+    change: () => Promise<void>, checkpoint: 'afterAdmission' | 'onBodyRead' = 'afterAdmission') {
+    const entered = Promise.withResolvers<void>()
+    const stream = new TransformStream<Uint8Array, Uint8Array>()
+    const writer = stream.writable.getWriter()
+    const pending = dispatch(path, headers, method, stream.readable, { [checkpoint]: entered.resolve })
+    await writer.write(Buffer.from('{'))
+    try {
+      await Promise.race([entered.promise, pending.then(() => { throw new Error(`Missing ${checkpoint} on ${path}`) })])
+      await change()
+      await writer.write(Buffer.from(JSON.stringify(payload).slice(1)))
+    } finally { await writer.close() }
+    return pending
   }
   const call = async (botId: string, headers: HeadersInit = {}, body?: unknown, afterScopeRead?: Hooks['afterScopeRead']) => {
     const result = await dispatch(`bots/${botId}/definition`, headers, body === undefined ? 'GET' : 'POST', JSON.stringify(body), { afterScopeRead })
@@ -245,7 +277,7 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
     const result = await dispatch(path, headers, 'POST', JSON.stringify({ site: 'https://example.invalid' }))
     assert.equal(result.status, 404)
     assert.equal(result.body.error, 'credential_denied')
-    assert.equal(result.observation.authReads, 1)
+    assert.equal(result.observation.authReads, 2)
     assert.equal(result.observation.workspaceReads, 1)
     const invalid = await dispatch(path, credentials(alpha), 'POST', '{}')
     assert.equal(invalid.status, 403)
@@ -268,7 +300,11 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
     const oversized = await dispatch(path, { ...credentials(alpha), connection: 'close' }, 'POST', 'x'.repeat(262_145))
     assert.equal(oversized.status, 413)
   })
-  await t.test('revoking a session while a JSON upload is stalled prevents each write', async () => {
+  const { ComputerStore } = await import('../computer/store')
+  t.mock.method(ComputerStore.prototype, 'operate', remote)
+  await t.test('revoking a session while a JSON upload is stalled prevents each write', async t => {
+    const github = 'integrations/github'
+    const target = { repo: 'example/demo', number: 1, expectedHeadSha: 'a'.repeat(40) }
     for (const [path, method, payload, expected = 401] of [
       [bot, 'PATCH', { name: 'Revoked' }],
       [`${bot}/transfer`, 'POST', { ownerId: beta.userId }],
@@ -276,26 +312,59 @@ test('workspace HTTP reuses request admission and preserves fresh revocation che
       [`${bot}/subagents`, 'POST', { task: 'Revoked' }],
       ['credentials', 'DELETE', { origin: 'https://example.invalid', username: 'Revoked' }],
       [verification, 'PATCH', { repository: 'example/demo', verifyCommand: null }],
+      [`${bot}/computer/viewer`, 'POST', { mode: 'view' }],
+      [`${github}/repositories/pulls/merge`, 'POST', target],
+      [`${github}/repositories/pulls/review`, 'POST', { ...target, event: 'APPROVE' }],
+      [`${github}/connect/intent`, 'POST', {}],
+      [`${github}/connect/intent/confirm`, 'POST', { token: 'expired', verifier: 'invalid' }],
+      [`${github}/connection`, 'DELETE', { viewerId: alpha.userId, githubAccountId: '123' }],
+      [github, 'DELETE', {}],
+      ['integrations/slack', 'POST', { operation: 'unlink', viewerId: alpha.userId, workspaceId: alpha.workspaceId }],
       [`workspaces/${alpha.workspaceId}/computer-policy`, 'POST', { permission: 'deny' }, 403],
-    ] as const) {
+    ] as const) await t.test(path, async () => {
       const revocable = await session(alpha.userId)
-      const admitted = Promise.withResolvers<void>()
-      const stream = new TransformStream<Uint8Array, Uint8Array>()
-      const writer = stream.writable.getWriter()
-      const pending = dispatch(path, { cookie: revocable.cookie, 'x-mikka-credential': '1' }, method, stream.readable, { afterAdmission: admitted.resolve })
-      await writer.write(Buffer.from('{'))
-      try {
-        await Promise.race([admitted.promise, pending.then(() => { throw new Error(`Admission not reached on ${path}`) })])
+      const headers = new Headers({ cookie: revocable.cookie })
+      if (path === 'credentials') headers.set('x-mikka-credential', '1')
+      const result = await stalledUpload(path, method, payload, headers, async () => {
         await controls.query('DELETE FROM session WHERE id=$1', [revocable.id])
-        await writer.write(Buffer.from(JSON.stringify(payload).slice(1)))
-      } finally { await writer.close() }
-      const result = await pending
+      })
       assert.equal(result.status, expected, path)
       assert.equal(result.observation.authReads, 2, path)
       assert.equal(result.observation.sessionSelects, 2, path)
-    }
+    })
+    assert.equal(remote.mock.callCount(), 0)
+    assert.equal((await controls.query('SELECT count(*)::int AS n FROM github_connect_intents WHERE "userId"=$1', [alpha.userId])).rows[0].n, 0)
     assert.deepEqual((await controls.query('SELECT name,"ownerId" FROM bots WHERE id=$1', [alpha.botId])).rows[0],
       { name: 'Definition fixture', ownerId: alpha.userId })
+  })
+  await t.test('suspension during upload prevents storing a definition, issuing a credential challenge or starting a viewer', async t => {
+    const owner = await person('upload')
+    const base = `bots/${owner.botId}`, id = randomUUID()
+    await controls.query('INSERT INTO bot_subagents (id,"ownerId","workspaceId","botId",task,status) VALUES ($1,$2,$3,$4,$5,$6)',
+      [id, owner.userId, owner.workspaceId, owner.botId, 'Upload fixture', 'running'])
+    const current = await call(owner.botId, credentials(owner))
+    const command = { action: 'save', definition: { ...current.body.definition, instructions: 'Suspended' }, expectedVersion: current.body.version, requestId: randomUUID() }
+    const challenge = `${base}/subagents/${id}/credentials/challenge`
+    const count = async () => (await controls.query('SELECT count(*)::int AS n FROM credential_challenges WHERE user_id=$1', [owner.userId])).rows[0].n
+    assert.equal((await dispatch(challenge, credentials(owner), 'POST', '{')).status, 403)
+    const credentialHeaders = { ...credentials(owner), 'x-mikka-credential': '1' }
+    assert.equal((await dispatch('threads/invalid/credentials/challenge', credentialHeaders, 'POST', '{')).status, 404)
+    assert.equal((await dispatch(challenge, credentialHeaders, 'POST', JSON.stringify({ site }))).status, 200)
+    const membership = async (status: string) => {
+      await controls.query('UPDATE mikka_workspace_members SET status=$3 WHERE "workspaceId"=$1 AND "userId"=$2', [owner.workspaceId, owner.userId, status])
+    }
+    for (const [path, payload, headers, records, expected] of [
+      [`${base}/definition`, command, credentials(owner), () => versionCount(owner.userId), 404],
+      [challenge, { site }, credentialHeaders, count, 503],
+      [`${base}/computer/viewer`, { mode: 'view' }, credentials(owner), () => remote.mock.callCount(), 403],
+    ] as const) await t.test(path, async () => {
+      const before = await records()
+      try {
+        const result = await stalledUpload(path, 'POST', payload, headers, () => membership('suspended'), 'onBodyRead')
+        assert.equal(await records(), before, 'no write after suspension')
+        assert.equal(result.status, expected)
+      } finally { await membership('active') }
+    })
   })
   await t.test('GET executes one admission read and one post-scope revocation read', async () => {
     const result = await call(alpha.botId, credentials(alpha))

@@ -1,8 +1,9 @@
 import type { z } from 'zod'
 import { GitHubAccessError } from '@/lib/github/user-access'
-import { NO_STORE_PRIVATE_HEADERS as headers } from '@/lib/primitives/define-route'
+import { workspaceSessionStillValid } from '@/lib/http-security'
+import { NO_STORE_PRIVATE_HEADERS as headers, type RouteContext } from '@/lib/primitives/define-route'
 import type { RequestBudget } from '@/lib/request-budget'
-import { githubFailure, invalidInput } from '../request'
+import { githubFailure, invalidInput, repositoryAuthRequired } from '../request'
 
 export function reviewRefusalStatus(code: string) {
   return code === 'githubReviewAuthorizationRequired' || code === 'githubReviewForbidden' ? 403 : 409
@@ -18,7 +19,7 @@ export function pullMutation<T, Result>(
   status: (result: Result) => number,
   logMessage: string,
 ) {
-  return async ({ request, user }: { request: Request; user: { id: string } }) => {
+  return async ({ request, session, sessionHeaders }: RouteContext<'human-session-only', 'none'>) => {
     let body: unknown
     try {
       body = await request.json()
@@ -27,8 +28,9 @@ export function pullMutation<T, Result>(
     }
     const input = schema.safeParse(body)
     if (!input.success) return invalidInput()
+    if (!await workspaceSessionStillValid({ headers: sessionHeaders }, session)) return repositoryAuthRequired()
     try {
-      const result = await execute(user.id, input.data, { deadline: Date.now() + 55_000, signal: request.signal })
+      const result = await execute(session.user.id, input.data, { deadline: Date.now() + 55_000, signal: request.signal })
       return Response.json(result, { status: status(result), headers })
     } catch (error) {
       if (request.signal.aborted) throw error

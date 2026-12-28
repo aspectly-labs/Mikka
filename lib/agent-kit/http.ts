@@ -47,6 +47,8 @@ export function createAgentDefinitionHandler(deps: {
     try {
       const parsedId=scopeId.safeParse(botId)
       if (!parsedId.success) return response({ error:'agentScopeNotFound' },404)
+      // A stalled upload must finish before the owner and membership read.
+      const payload=request.method==='POST' ? await boundedJSON(request) : undefined
       const scope=await deps.scope(session,botId==='coordinator' ? null : botId,request)
       if (request.method==='GET') {
         const url=new URL(request.url)
@@ -67,7 +69,7 @@ export function createAgentDefinitionHandler(deps: {
         if (view==='export') return new Response(exportDefinition(current.definition),{ headers:{ 'Content-Type':'application/json','Content-Disposition':'attachment; filename="agent.json"','Cache-Control':'private, no-store' } })
         return response(current)
       }
-      const command=commandSchema.parse(await boundedJSON(request))
+      const command=commandSchema.parse(payload)
       switch(command.action) {
         case 'set_workspace_write_policy':
           if (!deps.writePolicy?.enabled()) return response({ error:'notEnabled' },404)

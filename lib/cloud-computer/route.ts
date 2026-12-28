@@ -3,7 +3,6 @@ import { RouteResponse } from '@/lib/server-runtime/server'
 import { afterJob } from '@/lib/background'
 import { z } from 'zod'
 import { start } from 'workflow/api'
-import { workspaceSessionStillValid } from '@/lib/http-security'
 import type { RouteContext } from '@/lib/primitives/define-route'
 import { pool } from '@/lib/db'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
@@ -32,7 +31,6 @@ export async function subagentRoute(context: SubagentRequest, action?: 'viewer' 
     if (!context.workspace) {
       const { task } = startSubagentSchema.parse(await request.json())
       const { idempotencyKey, requestedWorkspaceId } = context
-      if (!await workspaceSessionStillValid(request, session)) return response({ error: 'authRequired' }, 401)
       const { workspace } = await loadWorkspaceContext(requestedWorkspaceId ?? undefined, session.user)
       const actor = { userId: session.user.id, workspaceId: workspace.id }
       const deterministicId = idempotencyKey

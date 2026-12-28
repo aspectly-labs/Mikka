@@ -13,9 +13,20 @@ export async function workspaceSession(request: Pick<Request, 'headers'>) {
 
 /** A stream or remote read can outlive a revocation. Require the same session or scoped PAT. */
 export async function workspaceSessionStillValid(request: Pick<Request, 'headers'>, expected: ApiSession): Promise<boolean> {
-  const current = await workspaceSession(request)
-  return Boolean(current && current.user.id === expected.user.id && current.session.id === expected.session.id &&
-    current.tokenWorkspaceId === expected.tokenWorkspaceId)
+  return sameWorkspaceSession(await workspaceSession(request), expected)
+}
+
+export function extractTokenWorkspaceId(session: ApiSession | null | undefined): string | undefined {
+  if (!session) return undefined
+  const principal = session.user[enterprisePrincipal]
+  return session.tokenWorkspaceId
+    ?? session.user[tokenWorkspace]
+    ?? (principal?.kind === 'pat' ? principal.workspaceId : undefined)
+}
+
+export function sameWorkspaceSession(current: ApiSession | null, expected: ApiSession): boolean {
+  return Boolean(current?.session?.id && current.user.id === expected.user.id && current.session.id === expected.session.id &&
+    extractTokenWorkspaceId(current) === extractTokenWorkspaceId(expected))
 }
 
 type SessionLike = {

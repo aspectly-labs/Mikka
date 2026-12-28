@@ -267,6 +267,41 @@ test('freshSession: true sets sessionMustBeFresh and requests disableCookieCache
   assert.equal(sessionMustBeFresh(), false)
 })
 
+test('a fresh upload keeps the admitted user, session and PAT workspace before loading membership', async () => {
+  for (const [before, after] of [
+    [makeHumanSession(), makeHumanSession('user-2')],
+    [makeHumanSession(), makeHumanSession('user-1', 'sess-2')],
+    [makePatSession(), makePatSession(WS_B)],
+  ]) {
+    const harness = makeHarness()
+    harness.setSession(before)
+    const handler = harness.guard(
+      { auth: 'session', origin: 'any', workspace: 'member', freshSession: true,
+        bodySchema: z.strictObject({}).transform(() => harness.setSession(after)) },
+      () => assert.fail('changed authority reached the writer'),
+    )
+    const result = await handler(req('/api/test', { method: 'POST', body: '{}' }))
+    assert.equal(result.status, 401)
+    assert.equal(harness.sessionCalls.length, 2)
+    assert.deepEqual(harness.sessionCalls[1].query, { disableCookieCache: true, disableRefresh: true })
+    assert.equal(harness.workspaceCalls.length, 0)
+  }
+})
+
+test('an optional body only needs a second session read when uploaded', async () => {
+  const harness = makeHarness()
+  const handler = harness.guard(
+    { auth: 'session', origin: 'any', workspace: 'member', freshSession: true, maxBodyBytes: 32 },
+    async ({ request }) => routeJson({ text: await request.text() }),
+  )
+  for (const body of [undefined, 'payload']) {
+    const result = await handler(req('/api/test', { method: 'POST', body }))
+    assert.deepEqual(await result.json(), { text: body ?? '' })
+    assert.equal(harness.sessionCalls.splice(0).length, body ? 2 : 1)
+    assert.equal(harness.workspaceCalls.splice(0).length, 1)
+  }
+})
+
 test('auth: human-session-only refuses PAT bearers (even with cookie), PAT sessions, and delegated principals', async () => {
   const harness = makeHarness()
   let handlerCalls = 0
