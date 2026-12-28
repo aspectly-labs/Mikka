@@ -15,7 +15,7 @@ import type { RunReport } from '@mikka/protocol/run'
 import { isDeepStrictEqual } from 'node:util'
 import { completeFactoryExecution, executionEvidenceEnvironment } from './completed-execution'
 import { completeFactoryIssue } from './merge'
-import { currentTaskThreadRunSql } from '../task-thread-run'
+import { readAnswerIssueStart } from '../tenant-data/factory-progress'
 import { enforceSourceFactoryExecution } from './execution-envelope'
 import { completedRunForRecovery } from './completion-recovery'
 import { checkStartForRecovery, assertRecoveredCheck, type FactoryCheckStartRecovery, type FrozenFactoryCheck } from './check-start-recovery'
@@ -483,16 +483,8 @@ const answering = (task: FactoryTask) => task.stage === 'execute' && factoryOutc
  * and its own primary attempts can finish the board item. */
 async function completeAnswerIssue(tx: PoolClient, task: FactoryTask, runId: string) {
   if (task.route.sourceEventId !== task.sourceEventId) return;
-  const { rows: [owned] } = await tx.query<{ createdAt: Date }>(`WITH primary_runs AS (
-    SELECT r.id FROM agent_runs r WHERE r."issueId"=$1 AND ${currentTaskThreadRunSql}
-      AND r."threadRelation" IS DISTINCT FROM 'subagent'
-  )
-  SELECT t."createdAt" FROM factory_tasks t WHERE t.id=$2
-    AND EXISTS (SELECT 1 FROM primary_runs WHERE id=$3)
-    AND NOT EXISTS (SELECT 1 FROM factory_tasks sibling WHERE sibling."issueId"=$1 AND sibling.id<>t.id)
-    AND NOT EXISTS (SELECT id FROM primary_runs EXCEPT SELECT "runId" FROM factory_attempts WHERE "taskId"=t.id)`,
-  [task.issueId, task.id, runId]);
-  if (owned) await completeFactoryIssue(tx, task, owned.createdAt);
+  const since = await readAnswerIssueStart(tx, task, runId);
+  if (since) await completeFactoryIssue(tx, task, since);
 }
 
 async function verifyPassedFinish(

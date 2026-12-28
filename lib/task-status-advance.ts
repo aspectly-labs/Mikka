@@ -12,6 +12,7 @@
  */
 import { sql } from 'drizzle-orm'
 import type { ActivityActor } from './activity-actor'
+import { notAnswerAttemptSql, type TaskRunScope } from './tenant-data/factory-progress'
 
 export type AdvanceTarget = 'doing' | 'review' | 'done'
 const STATUS_ADVANCE_ORDER = ['backlog', 'todo', 'doing', 'review', 'done'] as const
@@ -51,20 +52,10 @@ export async function advanceIssueStatus(database: Query, input: { issueId: stri
   return rows.length > 0
 }
 
-// A bound answer belongs to Factory even if its adapter omitted the frozen
-// envelope. A late submit from a replaced attempt still belongs to that answer.
-const NOT_ANSWER_ATTEMPT = `NOT EXISTS (
-  SELECT 1 FROM factory_attempts a JOIN factory_tasks t ON t.id=a."taskId"
-  WHERE a."runId"=r.id AND t."userId"=r."userId" AND t."issueId"=r."issueId"
-    AND t."workspaceId"=r."workspaceId" AND t.route->>'outcome'='answer')`
-
 /** Completion already holds the issue and run rows and writes the result itself. */
-export function reviewableRun(runId: string) {
-  return sql`SELECT 1 FROM agent_runs r WHERE r.id=${runId} AND ${sql.raw(NOT_ANSWER_ATTEMPT)}
+export function reviewableRun(run: TaskRunScope & { createdAt: Date }) {
+  return sql`SELECT 1 FROM (VALUES (${run.id}::uuid, ${run.userId}::text, ${run.workspaceId}::uuid,
+    ${run.issueId}::uuid, ${run.createdAt.toISOString()}::timestamptz)) r(id,"userId","workspaceId","issueId","createdAt")
+    WHERE ${notAnswerAttemptSql}
     AND NOT ${sql.raw(PERSON_CHANGED('r."issueId"', 'r."createdAt"'))}`
 }
-
-/** 进行中 when the task's Agent starts: $1 run id. The run's creation is when the work was asked for. */
-export const ADVANCE_ON_RUN_START = `SELECT r."issueId", r."createdAt" FROM agent_runs r
-  WHERE r.id=$1 AND r."issueId" IS NOT NULL AND r."startedAt" IS NOT NULL
-    AND r."agentDefinition"#>>'{factoryExecution,outcome}' IS DISTINCT FROM 'answer' AND ${NOT_ANSWER_ATTEMPT}`

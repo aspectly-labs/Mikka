@@ -224,7 +224,7 @@ test("run completion enters review without the Coordinator; replays do not advan
 
     await t.test('a submitted read-only answer completes once with its run report and no candidate', async () => {
       const { task, runId, session } = await startOutcome('answer');
-      assert.equal(await advanceTaskForStartedRun(pool, runId), null);
+      assert.equal(await advanceTaskForStartedRun(pool, { id: runId, userId: task.userId, workspaceId, issueId: task.issueId }), null);
       await submitAnswer(runId);
       const result = await outcomeStore.read('owner', task.id);
       assert.equal(result.task.status, 'passed', result.task.reason);
@@ -251,7 +251,7 @@ test("run completion enters review without the Coordinator; replays do not advan
     await t.test('a bound answer without a frozen envelope cannot move the board before Factory accepts its evidence', async () => {
       const { task, runId } = await startOutcome('answer');
       await pool.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'factoryExecution',"sessionId"=NULL WHERE id=$1`, [runId]);
-      assert.equal(await advanceTaskForStartedRun(pool, runId), null);
+      assert.equal(await advanceTaskForStartedRun(pool, { id: runId, userId: task.userId, workspaceId, issueId: task.issueId }), null);
       await submitAnswer(runId);
       assert.equal((await outcomeStore.read('owner', task.id)).task.status, 'blocked');
       assert.deepEqual(await board(task.issueId), { status: 'todo', revision: 1 });

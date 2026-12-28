@@ -599,6 +599,16 @@ test('run result publication commits one owner-scoped result through retries and
       assert.equal(await receipt(f), undefined)
     })
 
+    await t.test('a submission keeps the status the person chose after dispatch', async () => {
+      const f = await fixture()
+      await pool.query(`WITH edited AS (UPDATE issues SET status='backlog',revision=revision+1 WHERE id=$1 RETURNING *)
+        INSERT INTO issue_versions(id,"issueId","userId",revision,title,content,status,priority,actor_type,actor_id)
+        SELECT gen_random_uuid(),id,"userId",revision,title,content,status,priority,'user',"userId" FROM edited`, [f.issueId])
+      assert.equal((await persistRunCompletion(f.userId, f.runId, completion(f)))?.review, null)
+      assert.equal((await task(f)).status, 'backlog')
+      assert.deepEqual(await counts(f), { versions: 1, events: 1 })
+    })
+
     await t.test('a side answer publishes its report without moving the parent task', async () => {
       const f = await fixture()
       const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: 'side_thread', hasQuestion: true })

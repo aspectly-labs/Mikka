@@ -93,27 +93,31 @@ test('a task status advances forward only, once, as a versioned system change, a
     const dispatched = await task('todo')
     const runId = randomUUID()
     await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId",status,prompt) VALUES ($1,'owner',$2,$3,'queued','Fix it')`, [runId, dispatched, agentId])
-    assert.equal(await advanceTaskForStartedRun(pool, runId), null, 'a queued run has not started')
+    const claim = { id: runId, userId: 'owner', workspaceId, issueId: dispatched }
+    assert.equal(await advanceTaskForStartedRun(pool, claim), null, 'a queued run has not started')
     assert.equal((await read(dispatched)).status, 'todo')
     await pool.query(`UPDATE agent_runs SET status='preparing',"startedAt"=now() WHERE id=$1`, [runId])
-    assert.equal(await advanceTaskForStartedRun(pool, runId), dispatched)
+    for (const mismatch of [{ userId: 'other' }, { workspaceId: randomUUID() }, { issueId: held }]) {
+      assert.equal(await advanceTaskForStartedRun(pool, { ...claim, ...mismatch }), null, 'the claim must still match its run')
+    }
+    assert.equal(await advanceTaskForStartedRun(pool, claim), dispatched)
     assert.equal((await read(dispatched)).status, 'doing')
-    assert.equal(await advanceTaskForStartedRun(pool, runId), null, 'a second claim of the same task changes nothing')
+    assert.equal(await advanceTaskForStartedRun(pool, claim), null, 'a second claim of the same task changes nothing')
     // The person moved the task back to 待办 after dispatching: a retry's start does not undo that.
     await personSets(dispatched, 'todo')
     await pool.query(`UPDATE agent_runs SET "startedAt"=now() WHERE id=$1`, [runId])
-    assert.equal(await advanceTaskForStartedRun(pool, runId), null)
+    assert.equal(await advanceTaskForStartedRun(pool, claim), null)
     assert.equal((await read(dispatched)).status, 'todo')
     const loose = randomUUID()
     await pool.query(`INSERT INTO agent_runs (id,"userId","agentId",status,prompt,"startedAt") VALUES ($1,'owner',$2,'running','No task',now())`, [loose, agentId])
-    assert.equal(await advanceTaskForStartedRun(pool, loose), null, 'a run with no task moves nothing')
+    assert.equal(await advanceTaskForStartedRun(pool, { ...claim, id: loose, issueId: null }), null, 'a run with no task moves nothing')
 
     for (const relation of ['side', 'fork'] as const) {
       const parent = await task('todo'), child = randomUUID()
       const factoryExecution = buildFactoryExecutionEnvelope({ entrypoint: relation === 'side' ? 'side_thread' : 'fork', requestedOutcome: 'answer' })
       await pool.query(`INSERT INTO agent_runs (id,"userId","issueId","agentId",status,"startedAt","threadRelation","agentDefinition")
         VALUES ($1,'owner',$2,$3,'running',now(),$4,$5)`, [child, parent, agentId, relation, { readOnly: true, factoryExecution }])
-      assert.equal(await advanceTaskForStartedRun(pool, child), null, `a ${relation} answer does not start its parent task`)
+      assert.equal(await advanceTaskForStartedRun(pool, { ...claim, id: child, issueId: parent }), null, `a ${relation} answer does not start its parent task`)
       assert.deepEqual(await read(parent), { status: 'todo', revision: 1 })
     }
 

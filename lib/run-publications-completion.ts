@@ -77,7 +77,7 @@ export async function finishResult(
     // this run was asked for (lib/task-status-advance.ts).
     const reaches = !report?.awaitingCi && run.status === 'succeeded' && run.stopReason === 'submitted' && reachesReview('submitted', report ?? undefined) && advancesTo(task.status, 'review')
     const status = reaches && readAgentDefinitionFactoryOutcome(run.agentDefinition) !== 'answer'
-      && (await tx.execute(reviewableRun(run.id))).rowCount ? 'review' : task.status
+      && (await tx.execute(reviewableRun(run))).rowCount ? 'review' : task.status
     if (status !== task.status || (content !== task.content && JSON.stringify(content) !== JSON.stringify(task.content))) {
       const [saved] = await tx.update(issues).set({ content, status, revision: task.revision + 1, updatedAt: new Date() }).where(eq(issues.id, task.id)).returning()
       await tx.insert(issueVersions).values({ id: crypto.randomUUID(), issueId: saved.id, userId: saved.userId, revision: saved.revision, title: saved.title, content: saved.content, status: saved.status, priority: saved.priority, ...systemActor('run-result') })
