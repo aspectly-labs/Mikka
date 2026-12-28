@@ -77,7 +77,14 @@ export const desktopActionSchemas = {
   'agents.setDeviceDescription': s.tuple(s.uuid, z.string().trim().max(s.DEVICE_DESCRIPTION_MAX)),
   'agents.removeDevice': s.oneId,
   'agents.listAgents': s.none,
-  'agents.pollIssueThreads': s.oneId,
+  // Remove the fallback tuple when the desktop floor excludes 2513 and all supported readers send only a task ID.
+  'agents.pollIssueThreads': z.union([
+    s.oneId,
+    z.tuple([s.uuid, z.literal(true), z.union([
+      s.object({ version: z.undefined().optional(), positions: z.undefined().optional() }),
+      s.object({ version: s.version.optional(), positions: s.listPositions(51) }),
+    ])]).transform(([id]) => [id]),
+  ]),
   'agents.findThreadIssue': s.oneId,
   'agents.getIssueThread': s.tuple(s.uuid.nullable(), s.uuid, z.union([s.object({ chain: s.text(s.THREAD_CHAIN_LIMIT), runId: s.uuid.nullable(), seq: s.count, runs: s.count, count: s.count }), s.threadHistoryInput]).nullish()),
   'agents.getIssueThreadContext': threadTarget,

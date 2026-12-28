@@ -77,11 +77,14 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
   await t.test('members see metadata only, including a member whose account ID equals the Bot ID', async () => {
     const { target, threadId, messages } = await thread()
     const { runId, issueId } = target
+    const issued = [issueId, true, { version: 'a'.repeat(32), positions: [{ id: runId, version: 'b'.repeat(32) }] }]
     for (const userId of [member, botId]) {
       const actor = await desktop(userId)
       for (const version of [DESKTOP_RPC_VERSION, DESKTOP_RPC_PREVIOUS_VERSION]) {
         const call = (name: string, args: unknown[], status = 200) => rpc(actor, name, args, status, version)
-        const { threads: [row] } = await call('pollIssueThreads', [issueId]) as Awaited<ReturnType<typeof actions.pollIssueThreads>>
+        const list = await call('pollIssueThreads', [issueId]) as Awaited<ReturnType<typeof actions.pollIssueThreads>>
+        assert.deepEqual(await call('pollIssueThreads', issued), list)
+        const [row] = list.threads
         assert.deepEqual([row.id, row.status, row.ownerName, row.detail, row.question], [runId, 'running', 'owner', null, null])
         assert.doesNotMatch(JSON.stringify(row), /Private thread|Owned Bot/)
         assert.equal(await call('getIssueThread', [issueId, runId], 400), 'runNotFound')
@@ -93,6 +96,8 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     }
     const other = await seedWorkspace(pool, owner, [{ userId: owner, role: 'admin' }])
     const elsewhere = { ...native, [WORKSPACE_SELECTION_HEADER]: other.id }
+    for (const args of [[issueId], issued])
+      assert.equal(await rpc(elsewhere, 'pollIssueThreads', args, 400), 'issueNotFound')
     assert.equal(await rpc(elsewhere, 'getIssueThread', [issueId, runId], 400), 'issueNotFound')
     assert.equal(await rpc(elsewhere, 'stopRun', [threadId], 400), 'runNotFound')
     assert.deepEqual(await rpc(elsewhere, 'replyToThread', [{ threadId, text: 'wrong workspace' }]), refused('runNotFound'))
@@ -107,6 +112,14 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     assert.equal(snapshot.thread.detail?.agentName, 'Owned Bot')
     assert.deepEqual(snapshot.delivery, { modes: [], queued: [] })
     assert.partialDeepStrictEqual(snapshot.live?.revisions, { ['run:' + runId]: 7, ['thread:' + runId]: 9 })
+    // Desktop 2513's first request on the wire, independent of the current encoder.
+    const issued = [issueId, true, { version: { $mikka: 'undefined' }, positions: { $mikka: 'undefined' } }]
+    for (const version of [DESKTOP_RPC_VERSION, DESKTOP_RPC_PREVIOUS_VERSION]) {
+      const list = await rpc(native, 'pollIssueThreads', [issueId], 200, version) as Awaited<ReturnType<typeof actions.pollIssueThreads>>
+      assert.deepEqual(await rpc(native, 'pollIssueThreads', issued, 200, version), list)
+      assert.deepEqual(list, { threads: list.threads, live: { workspaceId }, work: null })
+      assert.equal(list.threads[0].detail?.agentName, 'Owned Bot')
+    }
     const sent = { sent: true, runId, continued: false }
     assert.deepEqual(await rpc(browser, 'sendIssueThreadReply', [{ issueId, runId, text: '  continue  ' }]), sent)
     const reply = { threadId, expectedOwnerId: owner, expectedWorkspaceId: workspaceId, text: 'Retry', requestId: randomUUID() }
@@ -148,6 +161,8 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     assert.equal((await actAs(reader, detail)).thread.id, target.runId)
     await membership('suspended')
     try {
+      for (const args of [[target.issueId], [target.issueId, true, {}]])
+        assert.equal(await rpc(native, 'pollIssueThreads', args, 403), 'workspaceAccessDenied')
       assert.equal(await rpc(browser, 'getIssueThread', [target.issueId, target.runId], 403), 'workspaceAccessDenied')
       assert.equal(await rpc(browser, 'sendIssueThreadReply', [{ ...target, text: 'revoked' }], 403), 'workspaceAccessDenied')
       await assert.rejects(actAs(reader, detail), { code: 'issueNotFound' })

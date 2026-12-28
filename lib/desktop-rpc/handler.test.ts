@@ -264,12 +264,26 @@ test('machine moves accept the issued task and run tuple with a single device or
     assert.equal(move.safeParse(args).success, false)
 })
 
-test('issue thread lists accept only a task ID and refuse the retired work and activity arguments', () => {
+const held = (length: number) => Array.from({ length }, (_, index) => ({ id: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, '0')}`, version: 'a'.repeat(32) }))
+
+test('issue thread lists normalize the 2513 fallback and current requests to one task ID', () => {
   const schema = desktopActionSchemas['agents.pollIssueThreads']
+  const version = 'a'.repeat(32)
+  const position = { id: peer, version }
+  const positions = held(51)
   assert.deepEqual(schema.parse([owner]), [owner])
-  for (const args of [[], ['invalid'], [owner, true], [owner, false], [owner, true, { version: 'a'.repeat(32) }]]) {
-    assert.equal(schema.safeParse(args).success, false)
+  for (const cursor of [{}, { version: undefined, positions: undefined }, { positions: [] },
+    { version: undefined, positions: [position] }, { version, positions }]) {
+    assert.deepEqual(schema.parse([owner, true, cursor]), [owner])
   }
+  for (const args of [
+    [], ['invalid'], [owner, true], [owner, false], [owner, false, {}], ['invalid', true, {}],
+    [owner, true, null], [owner, true, undefined], [owner, true, {}, 1],
+    [owner, true, { version }], [owner, true, { version, positions: undefined }], [owner, true, { positions: [position, position] }],
+    [owner, true, { version: 'invalid', positions }], [owner, true, { positions: [...positions, position] }],
+    [owner, true, { positions: [{ id: 'invalid', version }] }], [owner, true, { positions: [{ id: peer, version: 'invalid' }] }],
+    [owner, true, { positions: [{ ...position, owner }] }], [owner, true, { positions, paged: true }],
+  ]) assert.equal(schema.safeParse(args).success, false)
 })
 
 test('collaboration normalizes invite addresses and bounds member IDs before dispatch', () => {
@@ -349,7 +363,6 @@ test('Coordinator history keeps the current bounded page size and previous two-a
 })
 
 test('cached list cursors retain each reader limit, old calls and unique bounded row proofs', () => {
-  const held = (length: number) => Array.from({ length }, (_, index) => ({ id: `aaaaaaaa-aaaa-4aaa-8aaa-${index.toString(16).padStart(12, '0')}`, version: 'a'.repeat(32) }))
   const readers = [
     ['issues.pollIssues', 100], ['issues.syncIssueList', 100],
     ['task-runs.pollThreads', 200], ['task-runs.syncThreadList', 200],
