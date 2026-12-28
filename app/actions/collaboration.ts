@@ -1,133 +1,20 @@
 'use server'
 
-import { createHash } from 'node:crypto'
-import { and, eq, sql } from 'drizzle-orm'
-import type { DocumentExchangeInput } from '@/lib/desktop-rpc/schemas'
-import * as Y from 'yjs'
-import { prosemirrorJSONToYXmlFragment, yXmlFragmentToProsemirrorJSON } from '@tiptap/y-tiptap'
-import type { JSONContent } from '@tiptap/core'
-import { ActionFailureError, runAction } from '@/lib/action-error'
+import { and, eq } from 'drizzle-orm'
+import { runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
 import { db, pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
-import { documentChanged, documentLiveWorkspace } from '@/lib/live/panels'
-import { issues, issueDocuments, issueMembers, issueVersions, users } from '@/lib/db/schema'
-import { requireIssueAccess, requireIssueAccessWithoutBody } from '@/lib/issue-access'
+import { documentLiveWorkspace } from '@/lib/live/panels'
+import { issues, issueMembers, issueVersions, users } from '@/lib/db/schema'
+import { requireIssueAccess } from '@/lib/issue-access'
 import { readIssueMetadata, withIssueMetadata } from '@/lib/issue-metadata'
-import { bindCommentAuthorship, snapshotCommentAuthorship } from '@/lib/task-comments/authorship'
 import { activityActor } from '@/lib/activity-actor'
-import { issueVersionActor } from '@/lib/activity-actor-server'
 import { requireCurrentIssueWorkspace, requireLockedIssueScope, withIssueReadTransaction, withIssueWorkspace } from '@/lib/issue-scope-authorization'
-import { readableIssueContentOnServer as readableIssueContent, serverIssueSchema } from '@/lib/issue-editor-schema-snapshot'
 import { issueListChanged } from '@/lib/live/lists'
-import { readDocumentThreads } from '@/lib/task-activity-wake'
-import { recordTaskActivityWakes } from '@/lib/task-activity-wake-store'
 import { issueMembersChanged } from '@/lib/live/issue-detail'
-import { discussionSaveEffects } from '@/lib/task-comments/save-effects'
-import { taskFileNodeIds } from '@/lib/task-comments/document'
-import { issueView } from '@/lib/task-identifier-server'
 import { mayGrantOwnerRole, mayManageMembers, mayMuteMember, maySetSubscription, type MembershipCaller } from '@/lib/issue-member-role'
 
-type IssueRow = typeof issues.$inferSelect
-type DocumentExchange = { update?: string; version: string; workspaceId: string | null; restored?: { versionId: string; issue: Awaited<ReturnType<typeof issueView<IssueRow>>> } }
-/** The stored document's version: md5 of its state, as Postgres md5(state) computes it. */
-const documentVersion = (state: string) => createHash('md5').update(state).digest('hex')
-/**
- * Sync the task body. A poll with no local edits passes the version it last
- * received (`known`); while the stored document still has that version, the
- * answer carries the version and authorized live workspace, never the body or state.
- */
-export async function exchangeDocument(input: DocumentExchangeInput): Promise<DocumentExchange> {
-  const restore = input.restore
-  if (restore && (input.update !== undefined || input.seed !== undefined || input.known !== undefined)) throw new ActionFailureError('validationGeneric')
-  const { issue, user } = await requireIssueAccessWithoutBody(input.id)
-  const workspaceId = await documentLiveWorkspace(pool, workspacePool, issue.id, user.id)
-  if (input.known && !input.update) {
-    const [current] = await db.select({ version: sql<string>`md5(${issueDocuments.state})` }).from(issueDocuments)
-      .where(and(eq(issueDocuments.issueId, issue.id), eq(issueDocuments.userId, issue.userId))).limit(1)
-    if (current?.version === input.known) {
-      await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
-      return { version: current.version, workspaceId }
-    }
-  }
-  const writing = restore !== undefined || input.update !== undefined || input.seed !== undefined
-  const exchange = (transaction: typeof db.transaction) => transaction(async tx => {
-    const [locked] = await tx.select({ id: issues.id, userId: issues.userId, scopeVersion: issues.scopeVersion, workspaceId: issues.workspaceId, content: issues.content, title: issues.title, status: issues.status, priority: issues.priority, revision: issues.revision, issuedIdentifier: issues.issuedIdentifier, scope: issues.scope, linearSyncPolicy: issues.linearSyncPolicy, linearSyncBlocked: issues.linearSyncBlocked }).from(issues).where(and(eq(issues.id, issue.id), eq(issues.userId, issue.userId))).for('update')
-    requireLockedIssueScope(locked, user.id, issue.scopeVersion, issue.workspaceId)
-    if (!writing) await requireCurrentIssueWorkspace(user, issue.workspaceId, issue.id)
-    const [stored] = await tx.select().from(issueDocuments).where(and(eq(issueDocuments.issueId, issue.id), eq(issueDocuments.userId, issue.userId))).limit(1)
-    if (restore && (!stored || documentVersion(stored.state) !== restore.documentVersion || locked.revision !== restore.revision)) {
-      throw new ActionFailureError('issueStale')
-    }
-    const doc = new Y.Doc()
-    try {
-      if (stored) Y.applyUpdate(doc, Buffer.from(stored.state, 'base64'))
-      const commentAuthors = snapshotCommentAuthorship(doc)
-      const threadsBefore = writing ? readDocumentThreads(doc) : []
-      // The first exchange seeds from issues.content. If that content fails the editor schema, any seed is an
-      // empty/lossy stand-in for it, so refuse instead of overwriting the body (the client stays read-only).
-      if (!stored && !readableIssueContent(locked.content, issue.id)) throw new Error('document content invalid')
-      if (!stored && input.seed) Y.applyUpdate(doc, Buffer.from(input.seed, 'base64'))
-      else if (!stored) throw new Error('document not initialized')
-      if (input.update) Y.applyUpdate(doc, Buffer.from(input.update, 'base64'))
-      if (restore) {
-        const [historical] = await tx.select({ content: issueVersions.content }).from(issueVersions).where(and(
-          eq(issueVersions.id, restore.versionId), eq(issueVersions.issueId, issue.id), eq(issueVersions.userId, issue.userId),
-        )).limit(1)
-        if (!historical) throw new ActionFailureError('issueNotFound')
-        const body = readableIssueContent(historical.content)
-        if (!body) throw new ActionFailureError('validationGeneric')
-        const fragment = doc.getXmlFragment('default')
-        doc.transact(() => {
-          fragment.delete(0, fragment.length)
-          prosemirrorJSONToYXmlFragment(serverIssueSchema(), body, fragment)
-        })
-      }
-      if (writing) bindCommentAuthorship(doc, commentAuthors, { id: user.id, name: user.name || user.email })
-      // A pure read never normalizes persisted Y state as a side effect. Its
-      // fresh membership check needs no WS lock while holding the APP row.
-      const state = !writing && stored ? stored.state : Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64')
-      if (state.length > 1_400_000) throw new Error('document exceeds 1 MB')
-      const body = yXmlFragmentToProsemirrorJSON(doc.getXmlFragment('default')) as JSONContent
-      const content = withIssueMetadata({ ...body, attrs: locked.content.attrs }, readIssueMetadata(locked.content))
-      if (JSON.stringify(content).length > 250000) throw new Error('content exceeds size limit')
-      const changed = writing && (!stored || state !== stored.state)
-      let restored: DocumentExchange['restored']
-      if (changed) {
-        // Legacy editors omit atoms they cannot parse. Accept their other writes,
-        // but require support for taskFile before saving a document that drops one.
-        if (!input.inlineFiles && !restore) {
-          const before = taskFileNodeIds(locked.content as JSONContent)
-          const after = taskFileNodeIds(content)
-          if ([...before].some(id => !after.has(id))) throw new ActionFailureError('taskInlineFilesEditorRequired')
-        }
-        const revision = restore ? locked.revision + 1 : undefined
-        await tx.insert(issueDocuments).values({ issueId: issue.id, userId: issue.userId, state }).onConflictDoUpdate({ target: issueDocuments.issueId, set: { state, updatedAt: new Date() } })
-        const write = tx.update(issues).set({ content, ...(revision !== undefined ? { revision } : {}), updatedAt: new Date() }).where(and(eq(issues.id, issue.id), eq(issues.userId, issue.userId)))
-        if (restore && revision !== undefined) {
-          const [saved] = await write.returning()
-          if (!saved) throw new ActionFailureError('issueNotFound')
-          const actor = await issueVersionActor(tx, user.id, issue.id, issue.workspaceId)
-          await tx.insert(issueVersions).values({ id: crypto.randomUUID(), issueId: issue.id, userId: issue.userId,
-            title: locked.title, status: locked.status, priority: locked.priority, content, revision, ...actor })
-          restored = { versionId: restore.versionId, issue: await issueView(saved, tx) }
-        } else await write
-        await documentChanged(tx, issue.id)
-        await issueListChanged(tx, issue.id)
-        const threadsAfter = readDocumentThreads(doc)
-        // A comment its author removed or deleted takes its reactions; inline files follow what still names them.
-        await discussionSaveEffects(tx, issue.id, { content: locked.content as JSONContent, threads: threadsBefore }, { content, threads: threadsAfter })
-        // Restore can bring back an old Bot chip. Only new activity wakes a Bot.
-        if (!restore) await recordTaskActivityWakes(tx, { task: { id: locked.id, workspaceId: locked.workspaceId, title: locked.title, identifier: locked.issuedIdentifier },
-          writer: { id: user.id, name: user.name }, before: { threads: threadsBefore, content: locked.content as JSONContent }, after: { threads: threadsAfter, content },
-          version: documentVersion(state) })
-      }
-      return { version: documentVersion(state), update: Buffer.from(Y.encodeStateAsUpdate(doc, input.vector ? Buffer.from(input.vector, 'base64') : undefined)).toString('base64'), ...(restored ? { restored } : {}) }
-    } finally { doc.destroy() }
-  })
-  const result = writing ? await withIssueWorkspace(user, issue.workspaceId, { issueId: issue.id, action: 'canSteer' }, () => exchange(db.transaction.bind(db))) : await exchange(withIssueReadTransaction)
-  return { ...result, workspaceId }
-}
 export async function listMembers(id: string) {
   const { issue, user } = await requireIssueAccess(id)
   const result = await withIssueReadTransaction(async tx => {
