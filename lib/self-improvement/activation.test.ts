@@ -8,12 +8,7 @@ import { syntheticModelResult } from "../../tests/support/self-improvement/evalu
 import { SKILL_PATH } from "./regression";
 import { canonicalSkill } from "./source";
 import {
-  monitorProbeOutcome,
-  type MonitorAudit,
-} from "../factory/monitor-probe";
-import {
   createSkillActivationAdapters,
-  probeSkillActivation,
   readSkillApprovalEvidence,
 } from "./activation";
 import { assertPublicationTarget } from "../factory/publication-receipt";
@@ -82,8 +77,7 @@ function fixture(environment = "preview") {
   const lifecycle: Array<Record<string, unknown>> = [];
   let before = 0,
     registered = true,
-    passing = true,
-    run: Record<string, unknown> | undefined;
+    passing = true;
   const input: PublicationInput = {
     idempotencyKey: randomUUID(),
     candidate: {
@@ -148,7 +142,6 @@ function fixture(environment = "preview") {
         return { rows: [metadata] };
       if (sql.includes("FROM improvement_skill_evaluations"))
         return { rows: [evaluation] };
-      if (sql.includes("FROM agent_runs")) return { rows: run ? [run] : [] };
       return { rows: [] };
     },
   } as unknown as PoolClient;
@@ -184,9 +177,6 @@ function fixture(environment = "preview") {
     },
     set passing(v: boolean) {
       passing = v;
-    },
-    set run(value: Record<string, unknown> | undefined) {
-      run = value;
     },
   };
 }
@@ -255,146 +245,6 @@ test("approval evidence binds canonical bytes and immutable model assessment", a
   await assert.rejects(
     readSkillApprovalEvidence(f.tx, f.task as never),
     /factorySkillActivation/,
-  );
-});
-
-test("monitor requires same-version post-publication host mount and sees failure and withdrawal", async () => {
-  const f = fixture(),
-    runId = randomUUID(),
-    receipt = await f.adapter.execute(f.input, f.tx);
-  const publication = {
-    version: 2 as const,
-    publicationId: f.input.idempotencyKey,
-    approvalId: f.input.authorization!.approvalId,
-    taskId: f.task.id,
-    issueId: f.task.issueId,
-    candidateId: f.task.candidateId,
-    candidate: f.input.candidate,
-    action: "activate_skill" as const,
-    target: "mikka-builtin:run-report",
-    targetEnvironment: "preview",
-    publishedAt: new Date(Date.now() - 1000).toISOString(),
-    ...receipt,
-  };
-  assert.equal(
-    (await probeSkillActivation(f.tx, publication, runId, f.task.userId))
-      .errorCode,
-    "skill-mount-unverified",
-  );
-  const receiptId = randomUUID(),
-    sessionId = "actual-session";
-  const run = {
-    issueId: f.task.issueId,
-    purpose: "active",
-    versionId: f.artifact.versionId,
-    sha256: f.artifact.sha256,
-    sessionId,
-    mountSessionId: sessionId,
-    receiptId,
-    receipt: { id: receiptId, artifact: f.artifact },
-    startedAt: new Date(),
-    mountedAt: new Date(),
-    status: "running",
-  };
-  f.run = run;
-  assert.equal(
-    (
-      await probeSkillActivation(f.tx, publication, runId, f.task.userId, {
-        verify: { status: "passed" },
-      })
-    ).errorCode,
-    null,
-  );
-  assert.equal(
-    (
-      await probeSkillActivation(f.tx, publication, runId, f.task.userId, {
-        verify: { status: "failed" },
-      })
-    ).errorCode,
-    "skill-run-failed",
-  );
-  f.run = { ...run, sha256: "f".repeat(64) };
-  assert.equal(
-    (await probeSkillActivation(f.tx, publication, runId, f.task.userId))
-      .errorCode,
-    "skill-mount-unverified",
-  );
-  f.run = run;
-  f.lifecycle.push({ ...f.lifecycle[0], id: randomUUID(), operation: "withdraw" });
-  assert.equal(
-    (await probeSkillActivation(f.tx, publication, runId, f.task.userId))
-      .errorCode,
-    "skill-withdrawn",
-  );
-});
-
-test("Skill monitor outcome checks require exact proof and distinguish real failure from unknown mount", async () => {
-  const f = fixture(),
-    runId = randomUUID(),
-    receipt = await f.adapter.execute(f.input, f.tx);
-  const publication = {
-    version: 2 as const,
-    publicationId: f.input.idempotencyKey,
-    approvalId: f.input.authorization!.approvalId,
-    taskId: f.task.id,
-    issueId: f.task.issueId,
-    candidateId: f.task.candidateId,
-    candidate: f.input.candidate,
-    action: "activate_skill" as const,
-    target: "mikka-builtin:run-report",
-    targetEnvironment: "preview",
-    publishedAt: new Date(Date.now() - 1000).toISOString(),
-    ...receipt,
-  };
-  const receiptId = randomUUID(),
-    sessionId = "actual-session";
-  f.run = {
-    issueId: f.task.issueId,
-    purpose: "active",
-    versionId: f.artifact.versionId,
-    sha256: f.artifact.sha256,
-    sessionId,
-    mountSessionId: sessionId,
-    receiptId,
-    receipt: { id: receiptId, artifact: f.artifact },
-    startedAt: new Date(),
-    mountedAt: new Date(),
-    status: "running",
-  };
-  const observed = await probeSkillActivation(
-    f.tx,
-    publication,
-    runId,
-    f.task.userId,
-    { verify: { status: "passed" } },
-  );
-  const audit = { ...observed, runId } as unknown as MonitorAudit;
-  assert.equal(monitorProbeOutcome(audit, publication), "passed");
-  assert.equal(
-    monitorProbeOutcome(
-      { ...audit, skill: { ...audit.skill!, sha256: "f".repeat(64) } },
-      publication,
-    ),
-    "blocked",
-  );
-  assert.equal(
-    monitorProbeOutcome(
-      { ...audit, errorCode: "skill-run-failed", exitCode: 1 },
-      publication,
-    ),
-    "failed",
-  );
-  assert.equal(
-    monitorProbeOutcome(
-      {
-        ...audit,
-        errorCode: "skill-mount-unverified",
-        exitCode: 1,
-        skill: { ...audit.skill!, mountReceiptId: null },
-      },
-      publication,
-    ),
-    "blocked",
   );
 });
 

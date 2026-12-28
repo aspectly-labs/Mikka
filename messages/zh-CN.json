@@ -4660,11 +4660,6 @@
       "keywords": "出现合并冲突时唤醒 Agent"
     }
   },
-  "MobilePush": {
-    "verificationCode": "收到一条验证码",
-    "genericNotification": "新消息",
-    "testNotification": "测试通知"
-  },
   "Projects": {
     "form": {
       "privateVisibility": "仅自己",

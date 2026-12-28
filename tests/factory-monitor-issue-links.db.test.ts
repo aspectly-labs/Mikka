@@ -75,7 +75,6 @@ test('monitor mappings use actual owner/scope authorization, GitHub readback and
   }
   const {saveGitHubConnection}=await import('../lib/github/connection')
   await saveGitHubConnection(owner,{githubAccountId:'42',githubLogin:'monitor-fixture'},{access_token:credential})
-  const {recordMonitorFailure}=await import('../lib/factory/monitor-incidents')
   const {withTaskWorkspace}=await import('../lib/task-workspace')
   const routes=await import('../app/api/factory/monitor-incidents/[incidentId]/links/route')
   const urlFor=(number=7)=>`https://github.com/mikka-ci/followup/issues/${number}`
@@ -97,10 +96,15 @@ test('monitor mappings use actual owner/scope authorization, GitHub readback and
       await tx.query('INSERT INTO factory_candidates(id,"taskId",sha,repository,environment,scope,"runId") VALUES($1,$2,repeat(\'a\',40),\'https://github.com/mikka-ci/followup.git\',\'device:fixture\',\'fixture\',$3)',[candidateId,taskId,randomUUID()])
       await tx.query('INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"candidateId",reason) VALUES($1,$2,\'monitor\',1,1,\'running\',$3,\'Trusted monitor fixture\')',[attemptId,taskId,candidateId])
       await tx.query('UPDATE factory_tasks SET "candidateId"=$2 WHERE id=$1',[taskId,candidateId])
-      const incident=await recordMonitorFailure(tx,{ownerId:owner,workspaceKey:imported?.workspaceKey??(workspace?`workspace:${workspaceId}`:`personal:${owner}`),fingerprint:createHash('sha256').update(randomUUID()).digest('hex'),checkKey:'c'.repeat(64),issueId,taskId,candidateId})
+      // Retained incidents can reference a separate owner follow-up or the original Linear issue.
+      const incidentId=randomUUID(),followupIssueId=imported?null:randomUUID()
+      if(followupIssueId)await tx.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,"workspaceId","ownershipState","linearSyncBlocked")
+        VALUES($1,$2,'Historical regression','{}','todo','normal',$3,$4,'bound',true)`,[followupIssueId,owner,workspace?'workspace':'personal',workspaceId])
+      await tx.query(`INSERT INTO factory_monitor_incidents(id,"userId","workspaceKey",fingerprint,"checkKey","issueId","taskId","candidateId",status,occurrences,"followupIssueId")
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8,'open',1,$9)`,[incidentId,owner,imported?.workspaceKey??(workspace?`workspace:${workspaceId}`:`personal:${owner}`),createHash('sha256').update(incidentId).digest('hex'),'c'.repeat(64),issueId,taskId,candidateId,followupIssueId])
       await tx.query('COMMIT')
-      incidentWorkspaces.set(String(incident.id),workspaceId)
-      return {incidentId:String(incident.id),sourceIssueId:issueId,issueId:String(incident.followupIssueId??incident.issueId),workspaceId,taskId}
+      incidentWorkspaces.set(incidentId,workspaceId)
+      return {incidentId,sourceIssueId:issueId,issueId:followupIssueId??issueId,workspaceId,taskId}
     }catch(error){await tx.query('ROLLBACK');throw error}finally{tx.release()}
     })
   }
@@ -130,6 +134,7 @@ test('monitor mappings use actual owner/scope authorization, GitHub readback and
     assert.ok(results.every(r=>r.status===200))
     const read=await(await call(f.incidentId)).json()
     assert.equal(read.issueId,f.issueId);assert.equal(read.sourceIssueId,f.sourceIssueId)
+    assert.notEqual(read.issueId,read.sourceIssueId)
     assert.equal(read.github.status,'mapped');assert.equal(read.github.url,urlFor());assert.equal(read.github.githubIssueId,'1007')
     assert.equal(read.github.remoteKey,'v2/github.com/mikka-ci/followup')
     assert.equal(read.linear.status,'unmapped','a personal follow-up never inherits the delivery Linear target')

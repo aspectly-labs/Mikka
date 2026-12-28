@@ -20,7 +20,7 @@ const workspace = id(1), botId = id(2), deviceId = id(3), agentId = id(4)
 const personalWorkspace = id(9), ownerId = 'PRIVATE_SMOKE_USER', adminId = 'PRIVATE_TEAM_ADMIN'
 const epoch = Date.parse('2026-11-06T12:00:00.000Z')
 const env = { SMOKE_OWNER_EMAIL: 'acceptance+mikka-smoke@example.invalid', SMOKE_OWNER_PASSWORD: 'PRIVATE_PASSWORD' }
-const models = { claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' }
+const models = { claude_code: 'remote-fir', codex: 'remote-oak' }
 const options = (extra = []) => parseOptions(['--workspace', workspace, '--timeout-ms', '1000', ...extra], {})
 const stage = (name, at, ok = true) => ({ at: new Date(epoch + at).toISOString(), chunk: { type: 'data-run-stage', data: { stage: name, ms: 300, ok } } })
 const delta = (text, at = 4000) => ({ at: new Date(epoch + at).toISOString(), chunk: { type: 'text-delta', delta: text } })
@@ -49,7 +49,7 @@ const runtimeTiming = sample => ({ version: 1, source: 'http_server_link', windo
     harness: sample.harness, startedAt: epoch + 2000, endedAt: epoch + 5500, collection: 'best_effort', flush: 'not_confirmed',
     cliExitObserved: true, batches: 1, recordsReceived: 1, duplicates: 0, rejectedBatches: 0, invalidEvents: 0, ignoredRecords: 0, truncated: false,
     events: [{ name: `${sample.harness}.api_request`, kind: 'provider', receivedAt: epoch + 4900, eventAt: epoch + 4000,
-      durationMs: 1000, model: models[sample.harness], outcome: 'ok', status: 200, attempt: 1, sequence: 2 }] } })
+      durationMs: 1000, outcome: 'ok', status: 200, attempt: 1, sequence: 2 }] } })
 
 test('v3 requires an exact observed claim catalogue before accepting zero physical startup sends', () => {
   const record = runtimeTiming({ runId: 'catalogue', harness: 'codex' })
@@ -168,12 +168,14 @@ function fixture({ candidate = false, badEvidence = false, badBot = false, failD
           if (missingSource) candidates.length = 0
           if (ambiguousSource) candidates.push({ ...candidates[ownedCodex ? 1 : 0], credentialOwnerId: adminId,
             source: { kind: 'subscription', connectionId: id(59) } })
+          candidates.push(...candidates.map(row => ({ ...row, model: row.model + '-second' })))
           return rpc({ candidates, entries: candidates.map((candidate, index) => ({ ...candidate, id: `entry-${index}` })) })
         }
         if (action === 'execution-settings.getBotModelMenu' || action === 'execution-settings.chooseBotModel') {
           assert.equal(args[0], botId)
           const groups = Object.entries(models).map(([harness, modelId], index) => ({ kind: 'subscription', provider: harness === 'codex' ? 'codex' : 'claude', owner: undefined,
-            options: [{ id: id(60 + index), modelId, provider: harness === 'codex' ? 'codex' : 'claude' }] }))
+            options: [{ id: id(60 + index), modelId, route: { source: 'subscription', connectionId: id(50 + index) }, provider: harness === 'codex' ? 'codex' : 'claude' }] }))
+          for (const group of groups) group.options.push({ ...group.options[0], modelId: group.options[0].modelId + '-second', id: id(99) })
           const sharedGroups = groups.map((group, index) => ({ ...group, owner: 'Shared member', options: [{ ...group.options[0], id: id(70 + index) }] }))
           const chatGroups = ownedChatMenu === 'shared' ? sharedGroups
             : ownedChatMenu === 'both' ? [...sharedGroups, ...groups] : groups
@@ -183,7 +185,8 @@ function fixture({ candidate = false, badEvidence = false, badBot = false, failD
             assert.ok(chosenModel)
           }
           return rpc({ groups: chatGroups,
-            current: chosenModel ? { ...chosenModel, ...(remapCurrentId ? { id: id(850) } : {}), ...(fallbackMenu ? { fallback: 'quota' } : {}),
+            current: chosenModel ? { ...chosenModel, ...(remapCurrentId ? { id: id(850) } : {}),
+              ...(ownedChatMenu === 'swapped' ? { route: { source: 'subscription', connectionId: id(997) } } : {}), ...(fallbackMenu ? { fallback: 'quota' } : {}),
               kind: 'subscription', chosen: true, available: !checkingMenu, availability: checkingMenu ? 'checking' : 'available' } : null })
         }
         if (action === 'issues.saveIssue') {
@@ -231,7 +234,7 @@ function fixture({ candidate = false, badEvidence = false, badBot = false, failD
           assert.equal(body.clientContext.profileId, input.profileId, 'the real human submission still selects the authorized profile')
           current.dispatchInput = input; current.harness = chosenModel?.provider === 'codex' ? 'codex' : 'claude_code'; current.profileId = input.profileId
           assert.equal(input.model, undefined)
-          assert.equal(chosenModel?.modelId, models[current.harness], 'the coordinator must use the same explicitly chosen small subscription model')
+          assert.equal(chosenModel?.modelId, models[current.harness], 'the coordinator must use the same selected subscription model')
           current.marker = input.note.match(/STARTUP_OK_([A-Za-z0-9_-]+)/)[1]
           assert.match(init.headers.traceparent, /^00-[a-f0-9]{32}-[a-f0-9]{16}-01$/)
           assert.equal(url.searchParams.get('botId'), botId)
@@ -323,7 +326,7 @@ const oneCodexCandidate = () => parseOptions(['--mode', 'candidate', '--runs', '
 const ownedEnv = { MIKKA_TEST_ACCOUNT_EMAIL: 'alexjiang20232024@gmail.com', MIKKA_TEST_ACCOUNT_PASSWORD: 'PRIVATE_OWNED_PASSWORD' }
 const ownedCase = { ...options(['--harness', 'codex']), workspace: undefined, runs: 1, actor: 'authorized_2023_codex' }
 
-test('the explicitly authorized Codex actor uses its own Luna and personal workspace without claiming a shared SMOKE proof', async () => {
+test('the explicitly authorized Codex actor uses its own model and personal workspace without claiming a shared SMOKE proof', async () => {
   const io = fixture({ ownedCodex: true })
   const fixtures = []
   const report = await runCloudStartup(ownedCase, { env: ownedEnv, ...io, onFixture: async row => fixtures.push(row) })
@@ -332,7 +335,7 @@ test('the explicitly authorized Codex actor uses its own Luna and personal works
   assert.equal(report.workspace.kind, 'personal')
   assert.equal(report.samples.length, 1)
   const sample = report.samples[0]
-  assert.equal(sample.execution.model, 'gpt-6-luna'); assert.equal(sample.execution.harness, 'codex')
+  assert.equal(sample.execution.model, models.codex); assert.equal(sample.execution.harness, 'codex')
   assert.equal(sample.execution.sharedScope, undefined)
   assert.equal(sample.execution.ownedScope.access, 'owner'); assert.equal(sample.execution.ownedScope.verified, true)
   assert.equal(sample.execution.ownedScope.requesterHash, sample.execution.ownedScope.payerHash)
@@ -355,7 +358,7 @@ test('the owned actor never invokes Claude or accepts another credential owner, 
   }
 })
 
-test('an owned native profile does not authorize a Coordinator call through shared-only Luna', async () => {
+test('an owned native profile does not authorize a Coordinator call through a shared-only model', async () => {
   const io = fixture({ ownedCodex: true, ownedChatMenu: 'shared' })
   const report = await runCloudStartup(ownedCase, { env: ownedEnv, ...io })
   assert.equal(io.calls.filter(call => call.path === '/api/factory/agent-profiles' && call.init.method === 'POST').length, 1, 'the native profile already selected an owned source')
@@ -368,7 +371,7 @@ test('an owned native profile does not authorize a Coordinator call through shar
   assert.equal(report.cleanup.workspaceRestored, true)
 })
 
-test('the owned actor selects its own Luna when a shared Luna is listed first', async () => {
+test('the owned actor selects its own model when a shared option is listed first', async () => {
   const io = fixture({ ownedCodex: true, ownedChatMenu: 'both' })
   const report = await runCloudStartup(ownedCase, { env: ownedEnv, ...io })
   assert.equal(report.status, 'awaiting_server_timings', JSON.stringify(report))
@@ -805,7 +808,7 @@ test('a valid subscription source keeps the existing execution path and has no f
 })
 
 test('wrong or ambiguous sources and sharing revoked during choice fail before dispatch without changing preferences', async () => {
-  for (const failure of [{ wrongSource: true }, { ambiguousSource: true }, { withdrawShare: true }, { fallbackMenu: true }]) {
+  for (const failure of [{ wrongSource: true }, { ambiguousSource: true }, { withdrawShare: true }, { fallbackMenu: true }, { ownedChatMenu: 'swapped' }]) {
     const io = fixture(failure), report = await runCloudStartup(options(), { env, ...io })
     assert.equal(report.status, 'failed')
     assert.equal(report.cleanup.workspaceRestored, true)
@@ -920,14 +923,14 @@ test('the scoped runtime receipt gates direct execution, preserves only closed e
   const sample = { runId: id(999), harness: 'codex', sampleId: 'proof', requireRuntimeReceipt: true, requireOfficialTiming: true }
   const value = runtimeTiming(sample)
   sample.runIdHash = value.runIdHash
-  value.private = 'PRIVATE'; value.requests[0].path = 'PRIVATE'; value.officialCliTiming.events[0].error = 'PRIVATE'
+  value.private = 'PRIVATE'; value.requests[0].path = 'PRIVATE'; Object.assign(value.officialCliTiming.events[0], { error: 'PRIVATE', model: 'PRIVATE' })
   assert.equal(observeChunks(sample, { chunks: [startedStage(sample), delta('STARTUP_OK_proof')] }, epoch + 4000), false)
   assert.equal(observeChunks(sample, { chunks: [startedStage(sample), delta('STARTUP_OK_proof'),
     { chunk: { type: 'finish', messageMetadata: { mikkaRuntimeTiming: value } } }] }, epoch + 6000), true)
   assert.equal(sample.runtimeEvidence.status, 'passed')
   assert.equal(sample.runtimeEvidence.extraRemoteCalls, 0)
   assert.equal(sample.runtimeEvidence.officialDelivery, 'best_effort_not_a_complete_call_count')
-  assert.doesNotMatch(JSON.stringify(sample), /PRIVATE|"(?:path|error)":/)
+  assert.doesNotMatch(JSON.stringify(sample), /PRIVATE|"(?:path|error|model)":/)
   const invalid = structuredClone(value); invalid.counts[0].started = 0
   assert.equal(readRuntimeTiming(invalid, sample), null)
   const missing = structuredClone(sample.runtimeTiming); delete missing.officialCliTiming

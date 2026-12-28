@@ -305,11 +305,9 @@ The `cron:suggestions-reconcile` span records the existing business result under
 `mikka.cron.suggestions_reconcile.*`. `result` is `ok` (200), `deferred` (202),
 `failed` (502) or `unconfigured` (503). A deferred GitHub scan has saved progress
 and omits `github_errors` because it has yet to attempt redelivery.
-`suggestions_settlement`,
-`factory_settlement` and `relay_settlement` report `fulfilled` or `rejected`.
+`suggestions_settlement` and `relay_settlement` report `fulfilled` or `rejected`.
 Fulfilled branches can report individual failures. `suggestions_failed`,
-`github_configured`, `github_errors`, `factory_enabled` and `factory_failed`
-identify the original failure branch. The four `failed_github`,
+`github_configured` and `github_errors` describe the backfill result. The four `failed_github`,
 `failed_composio`, `failed_gmail` and `failed_notion` counters retain the known
 source buckets; `other_source_failed` reports any other failing bucket without
 exporting its name. These are business buckets, not diagnoses of a provider.

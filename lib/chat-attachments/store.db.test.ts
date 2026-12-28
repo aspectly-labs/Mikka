@@ -625,7 +625,8 @@ test(
           text => createHash('sha256').update(text).digest('hex'))
         const blob = await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(24) })
         const put = (path: string) => ({ op: 'put' as const, path, mode: 0o644 as const, sha256: blob.sha256, sizeBytes: blob.sizeBytes })
-        const head = await applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+        const driveTarget = { ownerId: user, volumeId: volume.id, driveScope: volume.driveScope }
+        const head = await applyDriveWrite(database, driveTarget, driveActor, {
           expectedDigest: volume.headDigest, mutationId: 'quota-write-1', changes: [put('one.bin'), put('same.bin')],
         })
         const begin = (name: string, size = 20) => uploadOperations.beginChatFile(user, quotaScope, { name, size, mediaType: 'application/zip' })
@@ -640,7 +641,7 @@ test(
           chatAttachmentBytes: 20, driveBytes: 24, uploadedLast24hBytes: 44,
         })
         const extra = await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(20) })
-        await assert.rejects(applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+        await assert.rejects(applyDriveWrite(database, driveTarget, driveActor, {
           expectedDigest: head.headDigest, mutationId: 'quota-write-2',
           changes: [{ ...put('new.bin'), sha256: extra.sha256, sizeBytes: extra.sizeBytes }],
         }), { code: 'storageFull', detail: { usedBytes: 44, limitBytes: 50 } })
@@ -663,7 +664,7 @@ test(
           code: 'dailyQuotaExceeded', detail: { used24hBytes: 84, dailyLimitBytes: 84 },
         })
         assert.deepEqual(await uploadDriveBlob(database, { ownerId: user, workspaceId: tenant.id, bytes: new Uint8Array(24) }), blob)
-        const replay = await applyDriveWrite(database, { ownerId: user, volumeId: volume.id }, driveActor, {
+        const replay = await applyDriveWrite(database, driveTarget, driveActor, {
           expectedDigest: volume.headDigest, mutationId: 'quota-write-1', changes: [put('one.bin'), put('same.bin')],
         })
         assert.equal(replay.replayed, true)

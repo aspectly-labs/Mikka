@@ -23,6 +23,7 @@ test('package.json test:lib-units delegates to scripts/ci/run-lib-units.mjs', ()
 test('discoverLibUnitFiles covers every original test:lib-units file and excludes all DB and self-managed tests', () => {
   const discovered = new Set(discoverLibUnitFiles())
   const expected = [
+    'lib/loopback.test.ts',
     ...REACT_TEST_FILES,
     ...STRIP_TYPES_TEST_FILES,
     ...STANDARD_EXPLICIT_TEST_FILES,

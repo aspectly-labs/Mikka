@@ -143,7 +143,6 @@
     "tests/local-repository-migration.db.test.mjs": 1,
     "tests/message-references.db.test.ts": 1,
     "tests/migrate-empty-db.test.mjs": 1,
-    "tests/mobile-push-workspace.db.test.ts": 1,
     "tests/organization-invitations.db.test.ts": 1,
     "tests/organization-join-domains.db.test.ts": 1,
     "tests/organization-security.db.test.ts": 1,
