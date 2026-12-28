@@ -1,7 +1,6 @@
 import { resolveDefaultHostedModel } from './abuse/resolve'
 import { SubscriptionRefusal } from '@mikka/protocol/subscription'
 import { agentModelSourceSchema } from './agent-model'
-import { resolveAgentExecutionModel } from './agent-execution-model'
 import type { SubscriptionService } from './subscription-service'
 
 export { hostedApiKeySnapshotSchema, hostedModelSelectionSchema, selectionScope } from './hosted-model-selection'
@@ -64,7 +63,9 @@ export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime:
   const verify = async () => {
     cancelled(signal)
     const { assertSubscriptionModelTransport } = await import('./model-admission/runtime')
+    cancelled(signal)
     await assertSubscriptionModelTransport({ workspaceId: frozen.workspaceId, ownerId: scope.ownerId }, frozen.modelId, frozen.route, signal, false)
+    cancelled(signal)
     const { binding, connection } = await service.repository.bindingConnection(frozen.ownerId, frozen.bindingId)
     for (const [key, expected] of Object.entries({ id: frozen.bindingId, ownerId: frozen.ownerId, consumerId: frozen.consumerId, workspaceId: frozen.workspaceId, connectionId: frozen.connectionId, connectionRevision: frozen.connectionRevision, modelId: frozen.modelId, route: frozen.route })) {
       if (binding[key as keyof typeof binding] !== expected) throw refuse()
@@ -74,12 +75,15 @@ export async function resolveFrozenHostedModel(scope: HostedModelScope, runtime:
     cancelled(signal)
   }
   await verify()
-  const model = await resolveAgentExecutionModel({ ownerId: frozen.ownerId, consumerId: frozen.consumerId, source: { type: 'subscription', bindingId: frozen.bindingId }, signal }, {
-    defaultModel: () => { throw refuse() }, subscriptionService: () => service, workspace: dependencies.workspace,
-  })
+  await dependencies.workspace(frozen.ownerId, frozen.workspaceId)
+  cancelled(signal)
+  const model = await service.model({
+    ownerId: frozen.ownerId, workspaceId: frozen.workspaceId,
+    consumerId: frozen.consumerId, bindingId: frozen.bindingId, execution: 'model',
+  }, signal)
   await verify()
-  if (typeof model === 'string' || model.specificationVersion !== 'v4') throw refuse()
   const { observedModel } = await import('./tracing/ai')
+  cancelled(signal)
   return observedModel(new Proxy(model, { get(target, property) {
     const member = Reflect.get(target, property, target)
     if ((property === 'doStream' || property === 'doGenerate') && typeof member === 'function') {
