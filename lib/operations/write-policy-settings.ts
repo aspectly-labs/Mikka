@@ -2,9 +2,10 @@ import type { Pool } from 'pg'
 import { z } from 'zod'
 import { AgentKitError, type AgentScope } from '@/lib/agent-kit/store'
 import type { MailboxTransactionGuard } from '@/lib/mailbox-transaction-guard'
-import { storedWritePermissions, workspacePolicyVersion } from './write-policy'
+import { storedWritePermissions, workspacePolicyVersion, writeAction } from './write-policy'
 import { writeTransaction } from './write-transaction'
 
+const writePermissions = z.record(writeAction, z.enum(['allow', 'deny'])).refine(value => Object.keys(value).length <= 100)
 const storedPolicy = z.object({ permissions: storedWritePermissions, version: z.coerce.string().pipe(workspacePolicyVersion) })
 
 /** Host supplies workspace membership lease; model input cannot select identity. */
@@ -34,7 +35,7 @@ export function createWritePolicySettings(pool: Pool, membershipGuard: (scope: A
 
   return {
     readWorkspace: (scope: AgentScope) => workspace(scope),
-    setWorkspace: (scope: AgentScope, permissions: z.infer<typeof storedWritePermissions>, version: string) =>
-      workspace(scope, { permissions, version }),
+    setWorkspace: (scope: AgentScope, permissions: unknown, version: string) =>
+      workspace(scope, { permissions: writePermissions.parse(permissions), version }),
   }
 }

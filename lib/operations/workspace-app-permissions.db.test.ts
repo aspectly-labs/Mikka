@@ -37,7 +37,7 @@ test('workspace app permissions', { skip: !dbUrl }, async t => {
   await pool.query('insert into agent_kit_heads(owner_id,bot_key,bot_id,workspace_id) values($1,$2::text,$2::uuid,$3),($4,$5::text,$5::uuid,$3),($1,$6::text,$6::uuid,$7)',
     [admin, bot, ws.id, member, memberBot, otherBot, other.id])
   const workspaceScope = { ownerId: admin, botId: bot, workspaceId: ws.id }
-  const memberScope = { ownerId: member, botId: bot, workspaceId: ws.id }
+  const memberScope = { ownerId: member, botId: memberBot, workspaceId: ws.id }
   const otherScope = { ownerId: admin, botId: otherBot, workspaceId: other.id }
 
   await t.test('a member reads the workspace policy but cannot save it', async () => {
@@ -71,10 +71,10 @@ test('workspace app permissions', { skip: !dbUrl }, async t => {
       defaults: agentKitDefaults(),
       evaluate: async () => ({}),
     })
-    const command = (ownerId: string, botId: string, permissions: unknown, expectedVersion: string) => new Request(`https://fixture.invalid/api/bots/${botId}/definition`, {
+    const command = (ownerId: string, botId: string, permissions: unknown, expectedVersion: string, extra = {}) => new Request(`https://fixture.invalid/api/bots/${botId}/definition`, {
       method: 'POST',
       headers: { origin: 'https://fixture.invalid', 'content-type': 'application/json', 'x-test-owner': ownerId },
-      body: JSON.stringify({ action: 'set_workspace_write_policy', permissions, expectedVersion }),
+      body: JSON.stringify({ action: 'set_workspace_write_policy', permissions, expectedVersion, ...extra }),
     })
     const version = (await settings.readWorkspace(workspaceScope)).version
     await settings.setWorkspace(workspaceScope, { ...(await settings.readWorkspace(workspaceScope)).permissions, slack: 'deny' }, version)
@@ -83,10 +83,16 @@ test('workspace app permissions', { skip: !dbUrl }, async t => {
     assert.equal(denied.status, 403)
     assert.deepEqual(await denied.json(), { error: 'workspaceAccessDenied' })
     assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'deny')
-    // Allow or deny only (ADR 2026-11-27-1615): an ask is refused and changes nothing.
-    assert.equal((await handler(command(admin, bot, { slack: 'ask' }, before), bot)).status, 400)
+    const permissions = Object.fromEntries(Array.from({ length: 99 }, (_, i) => [`tool_${i}`, 'deny']))
+    const full = { ...permissions, slack: 'allow' }
+    for (const extra of [{ action: 'set_write_policy' }, { ownerId: member }, { expectedVersion: '00' }, { expectedVersion: 0 }])
+      assert.equal((await handler(command(admin, bot, full, before, extra), bot)).status, 400)
+    for (const invalid of [{ slack: 'ask' }, { browser_payment: 'ask' }, { github: 'permit' }, { 'Bad-Key': 'deny' }, { ...full, extra: 'deny' }]) {
+      assert.equal((await handler(command(admin, bot, invalid, before), bot)).status, 400)
+      await assert.rejects(async () => settings.setWorkspace(workspaceScope, invalid, before), { name: 'ZodError' })
+    }
     assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'deny')
-    const saved = await handler(command(admin, bot, { slack: 'allow' }, before), bot)
+    const saved = await handler(command(admin, bot, full, before), bot)
     assert.equal(saved.status, 200)
     assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'allow')
   })
