@@ -316,6 +316,10 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, true);
       await settings.setBotModel(alice, bot, gpt);
       assert.equal((await botModelPreference(pool, alice, bot)).chat.modes.pro, false, "saving the subscription clears Pro immediately");
+      await restorePro();
+      await assert.rejects(freeze(), { code: "executionModelUnknown" });
+      await settings.setBotModel(alice, bot, gpt);
+      assert.equal((await freeze()).model, "gpt-fixture", "reselecting the same subscription clears stale Pro");
       const seat = await botModelMenu(pool, settings, alice, bot);
       assert.equal(seat.current.kind, "subscription");
       await assert.rejects(setChatModelSettings(pool, alice, bot, { modes }, seat.current.capabilities), { code: "validationGeneric" });
