@@ -55,7 +55,7 @@ async function fixture(phase: Phase) {
     return publishRun({ runId, repoPath: repo, worktree, tree, summary: 'Ready', issueId: 'issue',
       pushBranch: 'mikka/task', push: { approved: true, remote: 'origin' }, signal })
   })
-  const supervisor = new RunSupervisor({ journal, worktrees, log: createLogger({ level: 'silent' }),
+  const supervisor = new RunSupervisor({ adapterStateDir: join(root, 'adapters'), journal, worktrees, log: createLogger({ level: 'silent' }),
     outbox: { push(_runId: string, item: OutboxItem) { if (item.kind === 'complete') completion = item.completion },
       async compact() {}, lastChunkSeq() { return 0 } } as unknown as SupervisorDeps['outbox'],
     adapters: new Map([['mock', adapter]]), repository: () => ({ repoId: 'repo', name: 'fixture', path: repo }),

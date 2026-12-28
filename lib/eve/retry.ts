@@ -17,16 +17,16 @@ const defaultServices:EveRetryServices={async open(scope,headers){
   return (await new Client({baseUrl:base.toString(),headers,redirect:'manual'}).sessions.create()).session
 }}
 
-export function eveRetryHeaders(requestHeaders:Headers,publicOrigin=readEnv('BETTER_AUTH_URL')) {
+function eveRetryHeaders(requestHeaders: Headers) {
   const headers:Record<string,string>={}
   for(const key of ['cookie','authorization','origin','sec-fetch-site','x-mikka-workspace-id','x-mikka-locale']) {
     const value=requestHeaders.get(key);if(value!==null)headers[key]=value
   }
   if(!headers.cookie&&!headers.authorization)throw new Error('authRequired')
-  // The product endpoint has authenticated this caller already. Native mobile
-  // requests omit Origin; supply the configured app origin on this server hop.
-  // Preserve an explicitly supplied value so the native CSRF guard can reject it.
-  if(!requestHeaders.has('origin'))headers.origin=new URL(publicOrigin??DEFAULT_LOCAL_APP_ORIGIN).origin
+  // Forward explicit origins unchanged for the upstream CSRF check.
+  if (!requestHeaders.has('origin')) {
+    headers.origin = new URL(readEnv('BETTER_AUTH_URL') ?? DEFAULT_LOCAL_APP_ORIGIN).origin
+  }
   return headers
 }
 

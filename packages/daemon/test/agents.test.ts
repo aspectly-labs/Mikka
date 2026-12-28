@@ -240,6 +240,12 @@ describe("mikka MCP server", () => {
       ctx.clearHandoff()
       expect(ctx.readHandoff()).toBeNull()
 
+      writeFileSync(ctx.handoffFile, "null")
+      expect(ctx.readHandoff()).toBeNull()
+      writeFileSync(ctx.handoffFile, JSON.stringify({ kind: "submit", awaitingCi: "-".repeat(36) }))
+      expect(ctx.readHandoff()?.report?.awaitingCi).toBeUndefined()
+      ctx.clearHandoff()
+
       // A read-only check hands in one verdict per criterion (ADR 0046).
       const criterionId = randomUUID()
       await client.request("tools/call", {

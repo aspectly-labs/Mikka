@@ -1,30 +1,13 @@
 import { spawn } from 'node:child_process'
-import { createHash, randomUUID } from 'node:crypto'
-import { readFile, mkdir, appendFile, writeFile } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
+import { mkdir, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import daemonPackage from '@mikka/daemon/package.json' with { type: 'json' }
-import { daemonCommands } from '../../../../lib/daemon-commands'
+import { LOCAL_TARGET, type LocalInstallState } from '@mikka/protocol/bridge'
+import type { LocalSetup } from '../../../../lib/local-device-setup'
 import { InstallProcessError, installFailure, INSTALL_FAILURE_REASON, nodeDiscoveryScript, redactInstallLog } from './local-install'
 
-export type { SshInstallState } from '@mikka/protocol/bridge'
-import { LOCAL_RECONNECT, LOCAL_TARGET, type SshInstallState } from '@mikka/protocol/bridge'
-
-function parseTarget(raw: string) {
-  const match = /^(?:([A-Za-z0-9_][A-Za-z0-9_.-]*)@)?([A-Za-z0-9_][A-Za-z0-9_.-]*)(?::([0-9]{1,5}))?$/.exec(raw.trim())
-  if (!match || (match[3] && (+match[3] < 1 || +match[3] > 65535))) throw new Error('Invalid SSH host')
-  return { destination: `${match[1] ? `${match[1]}@` : ''}${match[2]}`, host: match[2], port: match[3] }
-}
-function parseHosts(config: string): string[] {
-  return [...new Set(config.split(/\r?\n/).flatMap(line => {
-    const match = /^\s*Host\s+(.+?)(?:\s+#.*)?$/i.exec(line)
-    return match ? match[1].split(/\s+/).filter(host => /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(host)) : []
-  }))]
-}
-function parseHostDetails(config: string) {
-  const fields = Object.fromEntries(config.split(/\r?\n/).map(line => { const [key, ...value] = line.trim().split(/\s+/); return [key, value.join(' ')] }))
-  return { user: fields.user ?? '', hostName: fields.hostname ?? '', port: Number(fields.port ?? 22) }
-}
 export const quote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`
 
 /** The person's login shell, so a Finder-launched app sees the PATH where node and npm live. */
@@ -39,7 +22,7 @@ export function runProcess(command: string, args: string[], input?: string, time
     // those installers writing into the next attempt's package directory.
     // Own one POSIX process group; never signal an inherited/user service group.
     const grouped = process.platform !== 'win32'
-    const child = spawn(command, args, { detached: grouped, stdio: ['pipe', 'pipe', 'pipe'], env: { ...process.env, SSH_ASKPASS_REQUIRE: 'never' } })
+    const child = spawn(command, args, { detached: grouped, stdio: ['pipe', 'pipe', 'pipe'] })
     let output = ''; let error = ''
     let timedOut = false
     let stopped = false
@@ -66,9 +49,9 @@ export function runProcess(command: string, args: string[], input?: string, time
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
       if (signal?.aborted) { reject(new InstallProcessError('cancelled', redactInstallLog(output, input), redactInstallLog(error, input), code)); return }
-      if (timedOut) { reject(new InstallProcessError('SSH operation timed out', redactInstallLog(output, input), redactInstallLog(error, input), code)); return }
+      if (timedOut) { reject(new InstallProcessError('Installation timed out', redactInstallLog(output, input), redactInstallLog(error, input), code)); return }
       if (code === 0) resolve(output.slice(-65536).trim())
-      else reject(new InstallProcessError(redactInstallLog(error.trim(), input) || `Remote command failed (${code})`, redactInstallLog(output, input), redactInstallLog(error, input), code))
+      else reject(new InstallProcessError(redactInstallLog(error.trim(), input) || `Installation command failed (${code})`, redactInstallLog(output, input), redactInstallLog(error, input), code))
     })
     child.stdin.on('error', () => {})
     child.stdin.end(input)
@@ -77,151 +60,55 @@ export function runProcess(command: string, args: string[], input?: string, time
 
 class LocalAccountUnconfirmed extends Error {}
 
-export class SshInstaller {
+export class LocalInstaller {
   private controller = new AbortController()
-  private beginning = false
-  private pending: Promise<unknown> = Promise.resolve()
-  private current?: SshInstallState
-  private keyLine?: string
-  private options: string[] = []
-  private destination = ''
-  /** Set by beginLocal / restartLocal: the steps run on this computer, not over SSH. */
-  private local = false
-  private localOwnerId?: string
+  private pending: Promise<void> = Promise.resolve()
+  private current?: LocalInstallState
+  private ownerId!: string
   private nodeBin?: string
   constructor(
     private server: string | (() => string),
-    private mintToken: () => Promise<string>,
-    private onState: (state: SshInstallState) => void = () => {},
+    private mintToken: (signal: AbortSignal) => Promise<string>,
+    private verifyLocalDevice: (deviceId: string, ownerId: string) => Promise<boolean>,
+    private flavor: 'prod' | 'dev' = 'prod',
     private execute = runProcess,
     private home = homedir(),
-    private installCommand?: string,
-    private configFile?: string,
-    /** The desktop's flavor: a dev app talks to the dev daemon's data dir. */
-    private flavor: 'prod' | 'dev' = 'prod',
     private shell = loginShell(),
-    private verifyLocalDevice: (deviceId: string, ownerId?: string) => Promise<boolean> = async () => false,
   ) {}
-  private report(patch: Partial<SshInstallState>) {
+  private report(patch: Partial<LocalInstallState>) {
     this.current = { ...this.current!, ...patch }
-    this.onState(this.state()!)
   }
   /** Read at each step, so a daemon set up after a server switch registers with the new server. */
   private get appUrl(): string { return typeof this.server === 'function' ? this.server() : this.server }
   state() { return this.current ? { ...this.current } : null }
-  async hosts() {
-    const aliases = parseHosts(await readFile(this.configFile ?? join(this.home, '.ssh/config'), 'utf8').catch(() => ''))
-    return Promise.all(aliases.map(async alias => {
-      const config = await this.execute('ssh', ['-G', ...(this.configFile ? ['-F', this.configFile] : []), alias])
-      return { alias, ...parseHostDetails(config) }
-    }))
-  }
-  async begin(target: string) {
-    return this.launch(() => { this.local = false; return this.start(target) })
-  }
-  /**
-   * 添加这台电脑: the same install, run on this computer through the login
-   * shell, registered as a laptop. No SSH, no host key.
-   */
-  async beginLocal(ownerId?: string) {
-    return this.launchLocal(ownerId, LOCAL_TARGET, 'check', () => this.install('laptop'))
-  }
-  /**
-   * The automatic setup when its daemon does not answer: restart the service,
-   * and only if that fails install and sign in, so an existing device is not
-   * registered again. Reported as 添加这台电脑.
-   */
-  async repairLocal(ownerId?: string) {
-    return this.launchLocal(ownerId, LOCAL_TARGET, 'service', () => this.repair())
-  }
-  /** 重新连接 for this computer: restart its daemon service and wait until it is online. */
-  async restartLocal(ownerId?: string) {
-    return this.launchLocal(ownerId, LOCAL_RECONNECT, 'service', () => this.restart())
-  }
-  private launchLocal(
-    ownerId: string | undefined,
-    target: typeof LOCAL_TARGET | typeof LOCAL_RECONNECT,
-    step: 'check' | 'service',
-    run: () => Promise<void>,
-  ) {
-    return this.launch(async () => {
-      this.local = true
-      this.localOwnerId = ownerId
-      this.current = { id: randomUUID(), target, step, status: 'running' }
-      this.report({})
-      this.pending = run()
-    })
-  }
-  private async launch(run: () => Promise<void>) {
-    if (this.beginning || this.current?.status === 'running' || this.current?.status === 'fingerprint') throw new Error('Installation already active')
-    this.beginning = true
-    try {
-      await this.pending
-      this.controller = new AbortController()
-      this.nodeBin = undefined
-      const starting = run()
-      this.pending = starting
-      await starting
-      return this.state()
-    } finally { this.beginning = false }
-  }
-  private async start(target: string) {
-    this.current = { id: randomUUID(), target, step: 'login', status: 'running' }
-    this.keyLine = undefined
-    this.report({})
-    try {
-      const parsed = parseTarget(target)
-      this.destination = parsed.destination
-      const port = [...(this.configFile ? ['-F', this.configFile] : []), ...(parsed.port ? ['-p', parsed.port] : [])]
-      const config = await this.run('ssh', ['-G', ...port, this.destination])
-      const value = (key: string) => config.split('\n').find(line => line.startsWith(`${key} `))?.slice(key.length + 1)
-      const host = value('hostname') ?? parsed.host
-      const actualPort = value('port') ?? '22'
-      // ssh -G resolves aliases, users, key paths and ports through OpenSSH.
-      this.options = ['-oUserKnownHostsFile=' + join(this.home, '.ssh/known_hosts'), '-oBatchMode=yes', '-oPasswordAuthentication=no', '-oKbdInteractiveAuthentication=no', '-oStrictHostKeyChecking=yes', '-oConnectTimeout=15', ...port]
-      const knownName = actualPort === '22' ? host : `[${host}]:${actualPort}`
-      const known = await this.run('ssh-keygen', ['-F', knownName, '-f', join(this.home, '.ssh/known_hosts')]).catch(() => '')
-      if (!known) {
-        const scanned = await this.run('ssh-keyscan', ['-T', '10', '-p', actualPort, '-t', 'ed25519', host])
-        const key = scanned.split('\n').find(line => !line.startsWith('#') && line.split(' ').length === 3)
-        if (!key) throw new Error('No supported host key returned')
-        this.keyLine = key
-        const fingerprint = `SHA256:${createHash('sha256').update(Buffer.from(key.split(' ')[2], 'base64')).digest('base64').replace(/=+$/, '')}`
-        this.report({ status: 'fingerprint', fingerprint, keyType: key.split(' ')[1].replace(/^ssh-/, '').toUpperCase() })
-      } else {
-        this.pending = this.install()
-      }
-    } catch (error) { await this.fail(error) }
-  }
-  async accept(id: string) {
-    if (this.current?.id !== id || this.current.status !== 'fingerprint' || !this.keyLine) throw new Error('No pending fingerprint')
-    const signal = this.controller.signal
-    const keyLine = this.keyLine
-    this.report({ status: 'running' })
-    const confirming = (async () => {
-      try {
-        await mkdir(join(this.home, '.ssh'), { recursive: true, mode: 0o700 })
-        signal.throwIfAborted()
-        await appendFile(join(this.home, '.ssh/known_hosts'), `\n${keyLine}\n`, { mode: 0o600 })
-        signal.throwIfAborted()
-        this.pending = this.install()
-      } catch (error) { await this.fail(error) }
-    })()
-    this.pending = confirming
-    await confirming
+  async start(ownerId: string, action: LocalSetup) {
+    // Cancellation reports failure before the old command has closed.
+    if (this.controller.signal.aborted) await this.pending
+    if (this.current?.status === 'running' && this.ownerId !== ownerId) await this.cancel(this.current.id)
+    if (this.current?.status === 'running') return this.state()
+    if (action === 'none') {
+      this.current = undefined
+      return null
+    }
+    this.controller = new AbortController()
+    this.nodeBin = undefined
+    this.ownerId = ownerId
+    this.current = { id: randomUUID(), target: LOCAL_TARGET, step: action === 'install' ? 'check' : 'service', status: 'running' }
+    this.pending = action === 'install' ? this.install() : this.repair()
     return this.state()
   }
   async cancel(id: string) {
-    if (this.current?.id !== id || !['running', 'fingerprint'].includes(this.current.status)) throw new Error('No active installation')
+    if (this.current?.id !== id || this.current.status !== 'running') throw new Error('No active installation')
     this.controller.abort()
     this.report({ status: 'failed', reason: 'cancelled', retryable: true, error: { code: 'installer_failed', cause: 'cancelled', remedy: 'retry' } })
     await this.pending
     return this.state()
   }
-  private async run(command: string, args: string[], input?: string, timeout?: number) {
+  private async run(command: string, input?: string, timeout?: number) {
     const signal = this.controller.signal
     signal.throwIfAborted()
-    const output = await this.execute(command, args, input, timeout, signal)
+    const path = this.nodeBin ? `export PATH=${quote(join(this.home, '.mikka/npm/bin'))}:${quote(this.nodeBin)}:"$PATH"; ` : ''
+    const output = await this.execute(this.shell.command, this.shell.args(path + command), input, timeout, signal)
     signal.throwIfAborted()
     return output
   }
@@ -241,62 +128,48 @@ export class SshInstaller {
     const reason = summary + (diagnostic.trim() === summary ? '' : `\n\n${redactInstallLog(diagnostic)}`)
     if (!this.controller.signal.aborted) this.report({ status: 'failed', retryable: true, reason, error: failure })
   }
-  private remote(command: string, input?: string, timeout?: number) {
-    if (this.local) {
-      const path = this.nodeBin ? `export PATH=${quote(join(this.home, '.mikka/npm/bin'))}:${quote(this.nodeBin)}:"$PATH"; ` : ''
-      return this.run(this.shell.command, this.shell.args(path + command), input, timeout)
-    }
-    return this.run('ssh', [...this.options, this.destination, command], input, timeout)
-  }
-  /** `--dev` for a dev desktop's own daemon on this computer; a remote host runs the production one. */
   private flags() {
-    return this.local && this.flavor === 'dev' ? ' --dev' : ''
+    return this.flavor === 'dev' ? ' --dev' : ''
   }
-  private async install(deviceType: 'server' | 'laptop' = 'server') {
+  private installService() {
+    return this.run(`mikka daemon service install --server ${quote(this.appUrl)} --device-type laptop${this.flags()}`)
+  }
+  private async install() {
     try {
-      if (!this.local) await this.remote('true')
-      this.report({ step: 'check' })
       const engine = daemonPackage.engines.node
       const minimum = /^>=(\d+)$/.exec(engine)?.[1]
       if (!minimum) throw new Error('Unsupported daemon Node engine range')
-      if (this.local) await this.selectNode(Number(minimum))
-      else {
-      await this.remote(`case "$(uname -s)" in Linux|Darwin) ;; *) echo 'Linux or macOS required' >&2; exit 1;; esac; command -v node >/dev/null || { echo 'Node.js ${engine} required' >&2; exit 1; }; node -e 'if (+process.versions.node.split(".")[0] < ${minimum}) { console.error("Node.js ${engine} required"); process.exit(1) }'`)
-      }
+      await this.selectNode(Number(minimum))
       this.report({ step: 'install' })
-      const url = new URL(this.appUrl)
-      const commands = daemonCommands({ origin: url.origin, basePath: url.pathname.replace(/\/$/, ''), packageName: '@aspectlylabs/mikka' })
-      await this.remote(this.installCommand ?? (this.local
-        ? `npm install --global --cache ${quote(join(this.home, '.mikka/npm-cache'))} --prefix ${quote(join(this.home, '.mikka/npm'))} @aspectlylabs/mikka`
-        : commands.install), undefined, 300_000)
+      await this.run(`npm install --global --cache ${quote(join(this.home, '.mikka/npm-cache'))} --prefix ${quote(join(this.home, '.mikka/npm'))} @aspectlylabs/mikka`, undefined, 300_000)
       this.report({ step: 'service' })
-      await this.remote(`mikka daemon service install --server ${quote(this.appUrl)} --device-type ${deviceType}${this.flags()}`)
+      await this.installService()
       await this.connect()
     } catch (error) { await this.fail(error) }
   }
   private async connect() {
     this.report({ step: 'connect' })
-    const token = await this.mintToken()
+    const token = await this.mintToken(this.controller.signal)
     this.controller.signal.throwIfAborted()
-    // Token travels only on stdin (encrypted over SSH), never argv, logs or shell text.
-    await this.remote(`mikka daemon login --server ${quote(this.appUrl)} --registration-token-stdin${this.flags()}`, `${token}\n`)
+    // Token travels only on stdin, never argv, logs or shell text.
+    await this.run(`mikka daemon login --server ${quote(this.appUrl)} --registration-token-stdin${this.flags()}`, `${token}\n`)
     await this.waitOnline()
   }
   private async selectNode(minimum = 22) {
-    const result = await this.remote(`/bin/sh -c ${quote(nodeDiscoveryScript(minimum, this.home))}`)
+    const result = await this.run(`/bin/sh -c ${quote(nodeDiscoveryScript(minimum, this.home))}`)
     const selected = result.split('\n').find(line => line.startsWith('MIKKA_NODE_BIN='))?.slice('MIKKA_NODE_BIN='.length)
     if (selected?.startsWith('/') && !/[\r\n]/.test(selected)) this.nodeBin = selected
   }
   private async repair() {
     try {
       await this.selectNode()
-      await this.remote(`mikka daemon service install --server ${quote(this.appUrl)} --device-type laptop${this.flags()}`)
+      await this.installService()
       if (await this.waitOnline(true) === 'online') return
     } catch (error) {
       if (this.controller.signal.aborted) return
       if (error instanceof LocalAccountUnconfirmed) { this.report({ step: 'connect' }); await this.fail(error); return }
       this.report({ step: 'check' })
-      await this.install('laptop')
+      await this.install()
       return
     }
     // The installed daemon answered and explicitly has no credential. Sign it
@@ -304,32 +177,21 @@ export class SshInstaller {
     // service and needlessly bootstrap it a second time.
     try { await this.connect() } catch (error) { await this.fail(error) }
   }
-  /** Rewrites and restarts the service (`service install` restarts it), then waits until it is online. */
-  private async restart() {
-    try {
-      await this.selectNode()
-      await this.remote(`mikka daemon service install --server ${quote(this.appUrl)} --device-type laptop${this.flags()}`)
-      this.report({ step: 'connect' })
-      await this.waitOnline()
-    } catch (error) { await this.fail(error) }
-  }
   private async waitOnline(allowUnregistered = false): Promise<'online' | 'unregistered'> {
     for (let attempt = 0; attempt < 30; attempt++) {
       this.controller.signal.throwIfAborted()
-      const status = await this.remote(`mikka daemon status${this.flags()}`).catch(() => '')
-      let remote: { server?: string; deviceId?: string; signedIn?: boolean }
-      try { const parsed = JSON.parse(status); remote = parsed && typeof parsed === 'object' ? parsed : {} } catch { remote = {} }
-      if (allowUnregistered && remote.server === 'unregistered' && remote.signedIn === false) return 'unregistered'
-      if (remote.server === 'online') {
-        if (this.local) {
-          if (typeof remote.deviceId !== 'string' || !remote.deviceId) throw new Error('Device does not belong to the signed-in account')
-          let owned: boolean
-          try { owned = await this.verifyLocalDevice(remote.deviceId, this.localOwnerId) }
-          catch (error) { throw new LocalAccountUnconfirmed('Device account could not be confirmed', { cause: error }) }
-          if (!owned) throw new Error('Device does not belong to the signed-in account')
-        }
+      const status = await this.run(`mikka daemon status${this.flags()}`).catch(() => '')
+      let daemon: { server?: string; deviceId?: string; signedIn?: boolean }
+      try { const parsed = JSON.parse(status); daemon = parsed && typeof parsed === 'object' ? parsed : {} } catch { daemon = {} }
+      if (allowUnregistered && daemon.server === 'unregistered' && daemon.signedIn === false) return 'unregistered'
+      if (daemon.server === 'online') {
+        if (typeof daemon.deviceId !== 'string' || !daemon.deviceId) throw new Error('Device does not belong to the signed-in account')
+        let owned: boolean
+        try { owned = await this.verifyLocalDevice(daemon.deviceId, this.ownerId) }
+        catch (error) { throw new LocalAccountUnconfirmed('Device account could not be confirmed', { cause: error }) }
+        if (!owned) throw new Error('Device does not belong to the signed-in account')
         this.controller.signal.throwIfAborted()
-        this.report({ status: 'online', ...(typeof remote.deviceId === 'string' ? { deviceId: remote.deviceId } : {}) })
+        this.report({ status: 'online', deviceId: daemon.deviceId })
         return 'online'
       }
       await new Promise(resolve => setTimeout(resolve, 1000))

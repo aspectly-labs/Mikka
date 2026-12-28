@@ -14,7 +14,7 @@ export async function nativeDeviceSnapshot() {
     if (value === 'Device account could not be confirmed') return 'owner-unconfirmed'
     if (value === 'Device does not belong to the signed-in account') return 'owner-mismatch'
     if (value === 'Sign in to register a device') return 'registration-denied'
-    if (value === 'SSH operation timed out') return 'command-timeout'
+    if (value.startsWith('Installation timed out')) return 'command-timeout'
     if (/Node\.js >=[0-9]+ required/.test(value)) return 'node-required'
     if (/(?:command not found|mikka: not found)/.test(value)) return 'command-missing'
     if (/\b(?:EACCES|EPERM)\b|Permission denied/.test(value)) return 'permission-denied'
@@ -45,9 +45,9 @@ export async function nativeDeviceSnapshot() {
       deviceIdPresent: typeof device?.deviceId === 'string' && device.deviceId.length > 0,
       signedIn: device?.signedIn === true, server: select(device?.server, [null, 'offline', 'connecting', 'online', 'unregistered']) },
     installer: { read: results[1].status, present: Boolean(install && typeof install === 'object'),
-      status: install === null ? 'absent' : select(install?.status, ['fingerprint', 'running', 'online', 'failed']),
-      step: install === null ? 'absent' : select(install?.step, ['login', 'check', 'install', 'service', 'connect']),
-      target: install === null ? 'absent' : select(install?.target, ['this-computer', 'this-computer-reconnect']),
+      status: install === null ? 'absent' : select(install?.status, ['running', 'online', 'failed']),
+      step: install === null ? 'absent' : select(install?.step, ['check', 'install', 'service', 'connect']),
+      target: install === null ? 'absent' : select(install?.target, ['this-computer']),
       reason: reason(install?.reason), bootstrapErrorCode: bootstrapErrorCode(install?.reason), retryable: install?.retryable === true },
   }
 }

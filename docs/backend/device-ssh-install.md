@@ -1,67 +1,45 @@
-# Device SSH backend (#491)
+# Local device setup and CLI installation
 
-The contract sections describe the SSH integration. The dated acceptance and
-PR handoff sections preserve their original revisions and environments. Run new
-checks in cloud Linux through [the acceptance guide](../acceptance.md).
+## Desktop setup
 
-Scope: backend, Electron main/preload and daemon. React and visual acceptance
-belong to #504. This change adds no frontend screen or feature flag.
+After sign-in, the desktop calls `window.mikka.ssh.autoLocal()`. The existing
+namespace exposes only local setup, `state()` and `cancel(id)`. Only the trusted
+main frame can call these methods. Desktop never reads SSH config or host keys.
 
-## Desktop contract for #504
+Main reads the current account from the authenticated session. It skips a
+connecting daemon or one already owned by that account. For an offline daemon,
+it restarts the service first. An unregistered daemon can sign in without
+reinstalling. Switching accounts cancels active setup before the next install.
 
-The existing trusted-origin preload exposes optional `window.mikka.ssh`:
-
-- `hosts(): Promise<{ alias, user, hostName, port }[]>`: explicit host aliases from the desktop user's
-  `~/.ssh/config`; wildcards and negated patterns are excluded. OpenSSH resolves
-  each alias with `ssh -G`; `user` and `hostName` are strings and `port` is a number. Identity and other SSH options remain internal.
-- `begin(target)`: accepts `alias` or `[user@]hostname[:port]`; returns the
-  installation snapshot. Only one installation runs at a time.
-- `accept(id)`: accepts exactly the pending snapshot's host fingerprint,
-  records that key in the desktop user's `~/.ssh/known_hosts`, then continues.
-  Without this call, an unknown host receives no installation command or token.
-- `cancel(id)`: stops the active discovery or install child process and reports
-  `status: failed`, `reason: cancelled`, `retryable: true`. Completed remote steps
-  remain in place. A retry uses `begin` with a new id after cancellation settles.
-- `state()`: restores the latest snapshot after a view reload.
-- `onChange(listener)`: subscribes to snapshots; returns an unsubscribe function.
-
-Snapshots contain `id`, `target`, `step` (`login`, `check`, `install`, `service`,
-`connect`) and `status` (`fingerprint`, `running`, `online`, `failed`). A
-fingerprint snapshot contains `fingerprint` (SHA256 only) and `keyType` (e.g. ED25519); a failed snapshot includes `reason`
-and `retryable`. The online snapshot includes the registered `deviceId`. Retry calls `begin` again, obtaining a new registration grant.
-The event stream carries no credential. Only trusted app main frames may invoke
-IPC. Browser clients have no SSH bridge and keep the existing three commands.
-The obsolete server-side `/api/devices/ssh` installer now responds 410.
-
-Authentication is OpenSSH agent/key authentication, with password and
-keyboard-interactive authentication disabled. Host checking is strict, including
-on all commands after confirmation. Changed known keys are rejected.
+The installer runs in the user's login shell and selects Node using the daemon
+manifest. It installs `@aspectlylabs/mikka` under `~/.mikka/npm` with a private
+`~/.mikka/npm-cache`, installs the service as a laptop and passes `--dev` for
+development builds. Main verifies ownership before returning an online state.
+Cancellation waits for the installer process to close.
 
 ## Registration
 
-`POST /api/devices/enrollment` requires a same-origin, signed-in application
-session. Electron uses its existing session partition to call it from main.
-The returned grant expires in five minutes, is hashed at rest and is bound to
-the session's user. It is passed over SSH stdin, never argv or shell source.
+`POST /api/devices/enrollment` requires a fresh, same-origin signed-in session.
+Main passes the one-use grant to the daemon on stdin. The grant expires in five
+minutes, is hashed at rest and is bound to the session's user.
 
 `mikka daemon login --server <app-url> --registration-token-stdin` exchanges it
-at `POST <app-url>/v1/devices/enroll` for the normal `orv_` daemon credential.
-The database consumes the grant and issues the credential in one transaction;
-concurrent replays have exactly one winner. No browser code approval is used.
-Existing device authentication and registration remain in effect.
+at `POST <app-url>/v1/devices/enroll` for a device credential. The database
+consumes the grant and issues the credential in one transaction. Concurrent
+replays have exactly one winner.
 
-## Installation and service commands
+## Adding another machine
 
-The desktop and web both use `daemonCommands().install`, currently
-`npm install --global @aspectlylabs/mikka`. The host must already have Linux or
-macOS and a compatible Node installation. The engine requirement is read from
-the daemon source manifest and copied into the published manifest.
+Use the [daemon CLI](../../packages/daemon/README.md) on the target machine.
+Install `@aspectlylabs/mikka` and run `mikka daemon login --server <app-url>`.
+Use the full application URL, including its base path. The retired
+`POST /api/devices/ssh` endpoint returns HTTP 410.
 
 `mikka daemon service install --server <app-url> --device-type server` writes a
 systemd user unit on Linux or a launchd agent on macOS. The Linux path attempts
-`loginctl enable-linger` without prompting; policy may refuse linger while the
-user service still runs. Both managers restart failed processes. SSH-installed
-services set `MIKKA_DEVICE_TYPE=server`; registration stores this in
+`loginctl enable-linger` without prompting. Policy may refuse linger while the
+user service still runs. Both managers restart failed processes.
+`--device-type server` sets `MIKKA_DEVICE_TYPE=server`. Registration stores this in
 `devices.deviceType`. Existing registrations without a reported type default
 to laptop. `listDevices` exposes the stored type and detected harnesses.
 
@@ -70,69 +48,38 @@ to laptop. `listDevices` exposes the stored type and detected harnesses.
 or `update`. Both enforce ownership and exclude managed cloud devices.
 `GET` on that HTTP route returns the owner's recent command receipts, including
 `createdAt`, `completedAt` and `error`. An offline device leaves the command
-pending until it reconnects. SSH fallback is not implemented.
+pending until it reconnects.
 
-Commands are delivered serially on heartbeat. A daemon's commands long-poll
-(`GET /v1/devices/:id/commands` with `daemonLatest`) also ends within one idle
-check (2 s) when a command is pending, and the daemon runs its heartbeat at once
-to carry it out. Re-detection refreshes the
-reported agents. Restart/update wait until no threads are running. Update
-runs the same global npm install and then restarts through the existing service
-manager. The daemon persists a receipt before requesting restart, then reports
-it after startup, preventing replay. A failed update does not restart the
-service; failures become command receipts. `completedAt` records daemon
-acknowledgment, not a promise of subsequent service availability.
-
-Managed public npm installations update to the release the server names; the
-daemon never asks npm which release is latest. The server reads npm's `latest`
-at most every five minutes per instance and names it on every heartbeat, every
-commands long-poll answer and every `daemonUpgradeRequired` refusal. A waiting
-long-poll compares that cached release with the newest one the daemon says it
-knows (`daemonLatest`) at each idle check, in memory, and answers as soon as it
-is newer. Automatic updates wait for threads, Coordinator work and in-flight claims,
-then stop admitting work until installation and restart finish. npm uses the
-service's Node runtime and existing registry configuration to install that
-exact version. Installs run outside the heartbeat loop. `--no-auto-update` on `daemon service install`
-persists an opt-out; foreground, development and embedded daemons are excluded.
-Service installation preserves an explicit `--data-dir`. Updates preserve the
-device credential and server configuration. The release answers
-(`daemonVersions`) also carry the minimum (`MIN_DAEMON_VERSION`): a claim from an older released daemon is refused
-with `daemonUpgradeRequired` and the run ends so the Bot asks for an update; the
-daemon installs the release named in that refusal once idle. An older server
-names no release on the long-poll and the daemon does not update from it.
-Failed automatic installs back off (5 minutes, 30 minutes, then 2 hours) before
-retrying, are reported on the heartbeat by code (`devices.updateFailure`), and do
-not deliberately restart after installation failure;
-the existing in-place npm replacement does not provide rollback.
+The daemon reads commands when the device session opens and on each work
+push. It reports command receipts and update failures to the server.
+See [device sessions](../../packages/daemon/README.md#the-device-session)
+and [automatic updates](../../packages/daemon/README.md#updates) for restart,
+backoff and opt-out behavior.
 
 ## Verification
 
-- Desktop host validation, explicit key confirmation, all progress steps,
-  token secrecy and step-specific failures: `pnpm --filter @mikka/desktop test`.
-- Service generation, update/receipt/restart ordering, failed update and grant
-  exchange: daemon `service.test.ts` and `registration-login.test.ts`.
-- Real PostgreSQL: `pnpm test:device-enrollment-db`, with an isolated loopback
-  `E2E_DATABASE_URL` ending `_e2e`. Each run owns a disposable schema. The suite
-  covers user binding, expiry, concurrent replay, owner isolation, cloud
-  exclusion, command ordering and cross-device acknowledgment denial.
-- `node tests/ssh-install/run.mjs` builds and packs a fresh daemon and drives
-  the built preload through the real main IPC handlers. Electron's transport
-  is mocked; SSH, the container host, npm installation, daemon and systemd are
-  real. It checks untrusted-frame rejection, confirmation, online registration,
-  re-detection, restart, changed PID and reconnection. The protocol server is
-  a local test server; this is not production-account acceptance. The runner
-  removes its disposable container and fixture directory. CI runs this in
-  `.github/workflows/ssh-device-backend.yml`.
+- Run `pnpm check:desktop` for local install, repair, cancellation, ownership
+  checks, redaction and the main/preload build.
+- Daemon tests cover service generation, grant exchange and update ordering.
+- Run `pnpm test:device-enrollment-db` with an isolated PostgreSQL 17 loopback
+  `E2E_DATABASE_URL` ending in `_e2e` for user binding, expiry, replay,
+  command ordering and owner isolation.
+- Run `node tests/ssh-install/run.mjs` in a disposable Linux checkout with
+  Docker. The runner packs two daemon versions. It pins the container's SSH
+  host key and uses reverse forwarding to a local protocol server. The test
+  drives the CLI through real systemd installation, enrollment, updates,
+  opt-out, failure backoff, restart and uninstall. It checks that user files
+  remain in place. CI uses `.github/workflows/ssh-device-backend.yml`.
 
-The cloud environment blocks direct registry access from containers. Local
-acceptance can preload public npm package bytes with
-`MIKKA_SSH_TEST_NPM_CACHE=<cache directory>`; this only affects the disposable
-test runner. CI normally installs the packed tarball directly. The current public npm release flow is documented in
-[the daemon package](../../packages/daemon/README.md) and implemented by
-`.github/workflows/publish-daemon.yml`; the #491 setup request is historical.
+Set `MIKKA_SSH_TEST_NPM_CACHE` to a prepared npm cache directory if the
+container needs an offline initial install. For release instructions, see
+[the daemon package](../../packages/daemon/README.md#build-a-release-package).
 
-A real macOS launchd host, a successful update from the public npm release,
-frontend screenshots and #504's remove flow require separate acceptance.
+## Historical evidence
+
+The following records describe earlier revisions, including the former
+desktop SSH installer. Use [the acceptance guide](../acceptance.md) for
+current checks.
 
 ### Local acceptance record — 2026-10-30
 

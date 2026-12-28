@@ -244,7 +244,7 @@ it('real tool progress keeps a CI wait alive without disabling the watchdog or s
   }
   let now = Date.now()
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now)
-  const supervisor = new RunSupervisor({ journal, outbox: { push(_id: string, record: unknown) { records.push(record) }, lastChunkSeq() { return 0 }, async compact() {} },
+  const supervisor = new RunSupervisor({ adapterStateDir: join(tempDir(), 'adapters'), journal, outbox: { push(_id: string, record: unknown) { records.push(record) }, lastChunkSeq() { return 0 }, async compact() {} },
     worktrees: new WorktreeManager(tempDir()), repository: () => ({ repoId: 'repo', name: 'test', path: f.repo }), async prepareRepository() {},
     adapters: new Map([['mock', adapter]]), log: createLogger({ level: 'silent' }), stallMs: 1000, cancelGraceMs: 10,
   } as unknown as SupervisorDeps)
