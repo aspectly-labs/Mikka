@@ -6,9 +6,8 @@ import { readFile, readdir } from 'node:fs/promises';
 import { Pool } from 'pg';
 import { orderMigrations } from '../../scripts/migration-order.mjs';
 import { createFactoryStore } from './store';
-import { createFactoryApprovals, deferPublication, markPublicationSucceeded, reservePublication } from './approval';
+import { createFactoryApprovals } from './approval';
 import { handleFactoryApproval } from './approval-http';
-import { PublicationDeferred } from './publication-operation';
 import { FactoryError } from './approval-contract';
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database';
 
@@ -66,7 +65,7 @@ test('B2/B4: failed publications are terminal and a superseded candidate invalid
     await assert.rejects(pool.query(`UPDATE factory_publications SET status='bogus' WHERE id=$1`, [pub]), /factory_publications_status_v2_check/);
 
     const store = createFactoryStore(pool, async () => true, null, { independent: async () => true });
-    const ledgerService = createFactoryApprovals(pool, async () => true, store, []);
+    const ledgerService = createFactoryApprovals(pool, async () => true, store);
     const state = async () => {
       const approval = (await ledgerService.ledger({ userId: 'owner' }, taskId)).approvals.find((a: { id: string }) => a.id === approvalId);
       return { gone: approval.invalidationReason !== null, invalidationReason: approval.invalidationReason };
@@ -92,87 +91,29 @@ test('B2/B4: failed publications are terminal and a superseded candidate invalid
     const { rows: keys } = await pool.query(`SELECT c.relname, i.indisvalid, pg_get_expr(i.indpred, i.indrelid) AS pred FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid WHERE c.relname='factory_publications_active_key'`);
     assert.deepEqual(keys, [{ relname: 'factory_publications_active_key', indisvalid: true, pred: "(status <> 'failed'::text)" }]);
     assert.equal((await pool.query(`SELECT count(*)::int AS n FROM pg_constraint WHERE conname='factory_publications_taskId_candidateId_action_target_key'`)).rows[0].n, 0);
-    const [a2, a3, a4] = [randomUUID(), randomUUID(), randomUUID()];
-    for (const id of [a2, a3, a4]) await approve(id, candidateId, 'preview');
-    const row = (approvalId: string) => ({
-      approvalId, eventId: randomUUID(),
-      binding: { taskId, issueId, candidateId, attemptId: verifyAttempt, revision: 1 },
-      action: 'deploy_preview' as const, target: 'preview', targetEnvironment: 'preview',
-    });
-    const claimed = (e: unknown) => e instanceof FactoryError && e.code === 'factoryPublicationAlreadyClaimed';
-    const c1 = await pool.connect(), c2 = await pool.connect();
-    try {
-      await c1.query('BEGIN'); await c2.query('BEGIN');
-      // Both retries use the same logical key. The second waits for the first transaction.
-      const won = await reservePublication(c1, row(a2));
-      let settled = false;
-      const lost = reservePublication(c2, row(a3)).finally(() => { settled = true; });
-      lost.catch(() => {});
-      await new Promise(r => setTimeout(r, 300));
-      assert.equal(settled, false, 'second retry waits for the first');
-      await c1.query('COMMIT');
-      await assert.rejects(lost, claimed);
-      await c2.query('ROLLBACK');
-      const { rows: pubs } = await pool.query(`SELECT id,status FROM factory_publications WHERE "taskId"=$1 ORDER BY "createdAt"`, [taskId]);
-      assert.deepEqual(pubs.map(p => p.status), ['failed', 'reserved'], 'failed row kept, exactly one retry took effect');
-      assert.equal(pubs[1].id, won);
-    } finally { c1.release(); c2.release(); }
-    // A live (non-failed) row still blocks a fresh attempt.
-    const c3 = await pool.connect();
-    try { await assert.rejects(reservePublication(c3, row(a4)), claimed); } finally { c3.release(); }
-
     // ---- QA M3/M4/M6/M7/M8: a real failed row is terminal ----
     const snap = async (id: string) => (await pool.query(`SELECT to_jsonb(p) AS j FROM factory_publications p WHERE id=$1`, [id])).rows[0].j;
-    const isDeferred = (state: string) => (e: unknown) => e instanceof PublicationDeferred && e.state === state;
     const aF = randomUUID();
     await approve(aF, candidateId, 'preview');
     const req = { binding: await binding(), eventId: randomUUID(), approvalId: aF, action: 'deploy_preview', target: 'preview', targetEnvironment: 'preview' };
     const fpub = randomUUID();
     await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status,receipt) VALUES ($1,$2,$3,$4,'deploy_preview','preview',$5,$6,'failed','{"operationId":"dpl_err"}')`, [fpub, aF, taskId, candidateId, req.eventId, JSON.stringify(req)]);
     const failedRow = await snap(fpub);
-    let provider = 0;
-    const adapter = { action: 'deploy_preview' as const, target: 'preview', environment: 'preview',
-      execute: async () => { provider++; throw new Error('provider must not be called'); },
-      reconcile: async () => { provider++; throw new Error('provider must not be called'); } };
-    const service = createFactoryApprovals(pool, async () => true, store, [adapter]);
+    const service = createFactoryApprovals(pool, async () => true, store);
     // M4: reconcile reports the terminal failure, never asks the provider, never writes.
-    await assert.rejects(service.reconcile({ userId: 'owner' }, { ...req, publicationId: fpub }), isDeferred('failed'));
-    assert.equal(provider, 0, 'reconcile of a failed row does not call the provider');
+    await assert.rejects(service.reconcile({ userId: 'owner' }, { ...req, publicationId: fpub }), {code:'factoryPublicationFailed'});
     assert.deepEqual(await snap(fpub), failedRow, 'reconcile leaves the failed row unchanged');
     // M6: the browser route answers 409 factoryPublicationFailed with no next operation.
     const http = await handleFactoryApproval({ reconcile: (_a: unknown, input: unknown) => service.reconcile({ userId: 'owner' }, input) } as any, {
       actor: { userId: 'owner', sessionId: 's' }, authorization: null, method: 'POST', taskId, origin: 'https://app.example', url: 'https://app.example/x',
       body: { operation: 'reconcile', input: { ...req, publicationId: fpub } } });
     assert.deepEqual(http, { status: 409, body: { error: 'factoryPublicationFailed', publicationId: fpub, status: 'failed', nextOperation: null } });
-    assert.equal(provider, 0);
-    // M3: no deferred/uncertain/generic write overwrites failed.
-    for (const err of [new PublicationDeferred(fpub, 'uncertain', { x: 1 }), new PublicationDeferred(fpub, 'pending', { x: 2 }), new FactoryError('factoryVercelUnavailable'), new Error('boom')])
-      await assert.rejects(deferPublication(pool, fpub, err));
-    assert.deepEqual(await snap(fpub), failedRow, 'failed is never overwritten');
-    // M8: failed cannot become succeeded.
-    await assert.rejects(markPublicationSucceeded(pool, fpub, { operationId: 'dpl_ok' } as any), claimed);
-    assert.deepEqual(await snap(fpub), failedRow, 'failed never becomes succeeded');
-    // M7: a provider terminal failure on a live row is stored as failed, not uncertain.
-    const live = async (target: string, status: string) => {
-      const id = randomUUID(), aid = randomUUID();
-      await approve(aid, candidateId, target);
-      await pool.query(`INSERT INTO factory_publications (id,"approvalId","taskId","candidateId",action,target,"eventId",request,status) VALUES ($1,$2,$3,$4,'deploy_preview',$5,$6,'{}',$7)`, [id, aid, taskId, candidateId, target, randomUUID(), status]);
-      return id;
-    };
-    const u1 = await live('t-uncertain', 'uncertain');
-    await assert.rejects(deferPublication(pool, u1, new PublicationDeferred(u1, 'failed', { operationId: 'dpl_err', readyState: 'ERROR' })), isDeferred('failed'));
-    assert.equal((await snap(u1)).status, 'failed');
-    assert.deepEqual((await snap(u1)).receipt, { operationId: 'dpl_err', readyState: 'ERROR' });
-    const r1 = await live('t-reserved', 'reserved');
-    await assert.rejects(deferPublication(pool, r1, new PublicationDeferred(r1, 'failed')), isDeferred('failed'));
-    assert.equal((await snap(r1)).status, 'failed');
-    const g1 = await live('t-generic', 'reserved');
-    await assert.rejects(deferPublication(pool, g1, new FactoryError('factoryVercelUnavailable')), isDeferred('uncertain'));
-    assert.equal((await snap(g1)).status, 'uncertain', 'control: an unknown outcome stays uncertain');
-    // A live row can still succeed (control for M8).
-    await markPublicationSucceeded(pool, g1, { operationId: 'dpl_ok' } as any);
-    assert.equal((await snap(g1)).status, 'succeeded');
-
+    // Unknown legacy remote operations have no executor. They must not be relaunched or marked successful.
+    await pool.query("UPDATE factory_publications SET status='uncertain' WHERE id=$1",[fpub]);
+    const unknown=await snap(fpub);
+    await assert.rejects(service.reconcile({userId:'owner'},{...req,publicationId:fpub}),{code:'factoryPublicationUnavailable'});
+    await assert.rejects(service.publish({userId:'owner'},req),{code:'factoryPublicationUnavailable'});
+    assert.deepEqual(await snap(fpub),unknown);
     // ---- an approval of a superseded candidate is never selected ----
     await pool.query(`UPDATE factory_tasks SET stage='publish',status='passed',"candidateId"=$2 WHERE id=$1`, [taskId, candidateId]);
     const sBinding = await binding();
@@ -192,7 +133,7 @@ test('B2/B4: failed publications are terminal and a superseded candidate invalid
       };
       return c;
     } } as unknown as Pool;
-    const spied = createFactoryApprovals(spyPool, async () => true, store, [adapter]);
+    const spied = createFactoryApprovals(spyPool, async () => true, store);
     await spied.reconcile({ userId: 'owner' }, { ...sReq, publicationId: spub }).catch(() => {});
     assert.ok(approvalRows.length > 0 && approvalRows.every((n) => n === 1), 'control: the live approval is found');
     approvalRows.length = 0;
@@ -204,8 +145,6 @@ test('B2/B4: failed publications are terminal and a superseded candidate invalid
     await assert.rejects(spied.reconcile({ userId: 'owner' }, { ...sReq, publicationId: spub }), (e: unknown) => e instanceof FactoryError && e.code === 'factoryStale');
     const a5Row = (await ledgerService.ledger({ userId: 'owner' }, taskId)).approvals.find((a: { id: string }) => a.id === a5);
     assert.equal(a5Row.invalidationReason, 'candidateSuperseded');
-    assert.equal(provider, 0);
-    assert.equal(provider, 0);
   } finally {
     await dropTestDatabase(adminPool, name, pool);
     await adminPool.end();

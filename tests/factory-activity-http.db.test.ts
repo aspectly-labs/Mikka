@@ -245,6 +245,22 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     assert.equal(response.headers.get('cache-control'),'private, no-store')
   }
 
+  await t.test('credential-only humans can inspect their approval ledger; delegated identity and external-deploy inputs never gain a grant',async()=>{
+    const path=`/api/factory/tasks/${taskId}/approval`;
+    const entry=await ownerRequest(path+'?view=ledger');
+    assert.equal(entry.status,200);assert.equal(entry.headers.get('cache-control'),'private, no-store');
+    const ledger=await entry.json();
+    assert.deepEqual(ledger.approvals,[]);assert.deepEqual(ledger.publications,[]);
+    assert.equal((await peerRequest(path+'?view=ledger')).status,404);
+    assert.equal((await anonymous(path+'?view=ledger')).status,401);
+    assert.equal((await anonymous(path+'?view=ledger','synthetic-delegated-token')).status,401);
+    const body=JSON.stringify({operation:'approve',input:{binding:ledger.binding,candidate:{repository:'fixture/repository',
+      sha:'a'.repeat(40),environment:'fixture',scope:'fixture'},eventId:randomUUID(),action:'deploy_preview',target:'outside',targetEnvironment:'preview'}});
+    // Test accounts fix Origin to the authorized app. Cross-origin denials are exercised at the handler.
+    const denied=await ownerRequest(path,{method:'POST',headers:{'Content-Type':'application/json'},body});assert.equal(denied.status,409);
+    assert.deepEqual((await pool.query('SELECT id FROM factory_approvals WHERE "taskId"=$1',[taskId])).rows,[]);
+  });
+
   await t.test('real route manifest returns all 24 attempts and every submitted version with base-path-safe links',async()=>{
     const response=await ownerRequest(activityPath)
     assert.equal(response.status,200);assert.equal(response.headers.get('cache-control'),'private, no-store')

@@ -5,7 +5,7 @@ import { prepareCloudQuestionRecovery, queueCloudQuestionContinuation, wakeCloud
 import { queueLocalQuestionContinuation } from './questions/queue-local-continuation';
 import "server-only";
 import { deploymentSwitch } from '@/lib/deployment-switches'
-import { createSkillActivationAdapters } from "../self-improvement/activation";
+import { createSkillActivation } from "../self-improvement/activation";
 import { ImprovementError } from "../self-improvement/contract";
 import { FactoryError } from "./contract";
 import { factoryAuthorize } from "./authorize";
@@ -64,13 +64,12 @@ export const factoryApprovals = createFactoryApprovals(
   pool,
   authorize,
   factoryHumanStore,
-  createSkillActivationAdapters({
+  createSkillActivation({
     readRegisteredCandidate: async (...args) =>
       (await import("../self-improvement/server")).skillRegistry.readRegisteredCandidate(...args),
     passingEvaluation: async (...args) =>
       (await import("../self-improvement/server")).skillEvaluations.passingEvaluation(...args),
   }),
-  { codeCandidatesMerge: true },
 );
 export const factorySpecApproval = createFactorySpecApproval(pool, factoryHumanStore, dispatchCompletedFactoryTask);
 export const factoryMerges = createFactoryMerges(pool, authorize, factoryHumanStore, githubMergeApi());
