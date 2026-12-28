@@ -28,9 +28,9 @@ export function lockOwnedBot(q: Query, owner: Owner, botId: string) {
   return rows<{id: string}>(q, sql`SELECT id FROM ${bots} WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid FOR UPDATE`)
 }
 
-export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: string) {
+export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: string, lock?: 'share') {
   const { rows: [bot] } = await rows<{environmentId: string | null}>(q, sql`SELECT "environmentId" FROM ${bots}
-    WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid AND "archivedAt" IS NULL`)
+    WHERE id=${botId}::uuid AND "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid AND "archivedAt" IS NULL${lock === 'share' ? sql` FOR SHARE` : sql``}`)
   return bot
 }
 

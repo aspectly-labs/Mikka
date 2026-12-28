@@ -539,12 +539,36 @@ test('inbox PostgreSQL: workspace authority, receipts, undo and durable deadline
     assert.deepEqual(await store.pendingCounts(owner, workspace, foreignBot), { count: 0, suggestionCount: 0 })
     assert.equal((await handleInbox(new Request(`https://mikka.test/api/inbox?workspaceId=${workspace}&botId=not-a-uuid`), { id: owner }, store)).status, 422)
 
-    // Done tab with action='answered' projects workStatus='done' + attentionKind='answered_question'
+    // Done tab with action='answered' projects workStatus='done', attentionKind='answered_question', and needsYouKind=null
     const done = await store.list(owner, workspace, 'done', 50)
     const answered = done.items.find(i => i.completion?.action === 'answered')
     assert.ok(answered)
     assert.equal(answered.workStatus, 'done')
     assert.equal(answered.attentionKind, 'answered_question')
-    assert.equal(answered.needsYouKind, 'answered_question')
+    assert.equal(answered.needsYouKind, null)
+
+    // Privacy / Bot ACL: teammate cannot see or filter by a peer's private Bot on shared task runs
+    const privatePeerBot = randomUUID(), sharedIssue = randomUUID(), sharedRun = randomUUID()
+    await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES($1,$2,$3,\'Private Bot\')', [privatePeerBot, workspace, owner])
+    await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+      VALUES('bot',$1,$2,$3,'private','created')`, [privatePeerBot, workspace, owner])
+    await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority,scope,number,"workspaceId","ownershipState")
+      VALUES($1,$2,'Shared task with private bot','{"attrs":{"mikka":{}}}','todo','normal','workspace',903,$3,'bound')`, [sharedIssue, owner, workspace])
+    await pool.query(`INSERT INTO resource_access_policies(kind,id,"workspaceId","ownerId",visibility,provenance)
+      VALUES('task',$1,$2,$3,'shared','created')`, [sharedIssue, workspace, owner])
+    await pool.query(`INSERT INTO agent_runs(id,"userId","issueId","botId","agentId","workspaceId",status,outcome)
+      VALUES($1,$2,$3,$4,$5,$6,'waiting_input','needs_input')`, [sharedRun, owner, sharedIssue, privatePeerBot, randomUUID(), workspace])
+    const peerItems = (await store.list(peer, workspace, 'pending', 50)).items
+    const peerShared = peerItems.find(i => i.id === sharedIssue)
+    assert.ok(peerShared)
+    assert.equal(peerShared.botId, null, 'private Bot UUID must not leak to teammates via shared runs')
+    assert.deepEqual((await store.list(peer, workspace, 'pending', 50, undefined, privatePeerBot)).items, [])
+    assert.deepEqual(await store.pendingCounts(peer, workspace, privatePeerBot), { count: 0, suggestionCount: 0 })
+    // Once the Bot is discoverable (shared), the teammate sees its botId and can filter by it
+    await pool.query(`UPDATE resource_access_policies SET visibility='shared' WHERE kind='bot' AND id=$1`, [privatePeerBot])
+    const peerDiscoverable = await store.list(peer, workspace, 'pending', 50, undefined, privatePeerBot)
+    assert.deepEqual(peerDiscoverable.items.map(i => i.id), [sharedIssue])
+    assert.equal(peerDiscoverable.items[0].botId, privatePeerBot)
+    assert.deepEqual(await store.pendingCounts(peer, workspace, privatePeerBot), { count: 1, suggestionCount: 0 })
   })
 })

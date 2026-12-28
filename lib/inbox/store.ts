@@ -9,7 +9,7 @@ import { OPEN_TASK_PR_STATES, TASK_REVIEW_STATUS } from '../task-state'
 import type { Pool, PoolClient } from 'pg'
 import { randomUUID } from 'node:crypto'
 import { InboxError, isInboxId, type InboxCommand, type InboxSource, type InboxPage, type InboxEntry } from './contract'
-import { projectInboxWorkStatus, type WorkFactoryEvidence } from '../work-attention'
+import { needsYouKindOf, projectInboxWorkStatus, type WorkFactoryEvidence } from '../work-attention'
 
 // Same parameter-free DB facts as the Task presentation reader, with the
 // physical agent_runs table left unaliased for its correlated subqueries.
@@ -43,10 +43,7 @@ const runFacts = `id,"userId",thread_id,"botId",status,coalesce(outcome,CASE WHE
 const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
         SELECT t.id,t."botId",t.revision,t.stage,t.status,t.route,t."candidateId",(${factorySourceAllowed}) AS allowed,
                (${factoryMerged}) AS merged,(${factoryAccepted}) AS accepted,(${factoryMerged} OR ${factoryAccepted}) AS completed,
-               fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt",
-               EXISTS (SELECT 1 FROM factory_questions aq WHERE aq."taskId"=t.id AND aq."issueId"=i.id AND aq."userId"=$1
-                 AND aq."candidateId" IS NOT DISTINCT FROM t."candidateId"
-                 AND aq."answerId" IS NOT NULL AND aq.status IN ('answered','resuming')) AS "hasAnsweredQuestion"
+               fa."createdAt" AS "attemptCreatedAt",fa."finishedAt" AS "attemptFinishedAt"
         FROM factory_tasks t
         LEFT JOIN factory_attempts fa ON fa.id=t."attemptId" AND fa."taskId"=t.id
         LEFT JOIN factory_candidates candidate ON candidate.id=t."candidateId" AND candidate."taskId"=t.id
@@ -57,7 +54,6 @@ const inboxFactoryLateralSql = `LEFT JOIN LATERAL (
 const inboxFactoryMetaSql = `CASE WHEN factory.allowed THEN jsonb_build_object(
           'stage',factory.stage,'status',factory.status,'route',factory.route,
           'merged',factory.merged,'accepted',factory.accepted,'questionSince',questions."questionSince",
-          'hasAnsweredQuestion',factory."hasAnsweredQuestion",
           'createdAt',factory."attemptCreatedAt",'finishedAt',factory."attemptFinishedAt"
         ) END`
 
@@ -68,7 +64,7 @@ export type Changed = (userId: string, workspaceId: string) => Promise<void>
 type SourceRow = InboxSource & {
   snoozedUntil: Date | null; dismissalId: string | null; occurredAt: Date
   threadId: string | null; botId: string | null; factoryTaskId: string | null
-  factoryRevision: number | null; factoryMeta: WorkFactoryEvidence | null
+  factoryRevision: number | null; factoryMeta: Omit<WorkFactoryEvidence, 'hasAnsweredQuestion'> | null
 }
 const snoozes = 'SELECT * FROM inbox_snoozes UNION ALL SELECT * FROM inbox_conversation_snoozes'
 const key = (type: string, id: string) => `${type}:${id}`
@@ -87,7 +83,7 @@ function projectInboxEntry(s: SourceRow, done = false, completionAction?: string
     rejectedAt: s.rejectedAt?.toISOString() ?? null, status, snoozedUntil, actions,
     workStatus: projected.workStatus, attentionKind: projected.attentionKind,
     threadId: s.threadId ?? null, botId: s.botId ?? null, factoryTaskId: s.factoryTaskId ?? null,
-    factoryRevision: s.factoryRevision ?? null, factoryStage: projected.factoryStage, needsYouKind: projected.attentionKind,
+    factoryRevision: s.factoryRevision ?? null, factoryStage: projected.factoryStage, needsYouKind: needsYouKindOf(projected.attentionKind),
   }
 }
 
@@ -118,7 +114,11 @@ function sourceQuery(userId: string, workspaceId: string, scope: Scope, type?: s
       -- existence cannot replace the current reader's Task state or grant
       -- access to the peer's private tool approvals or execution details.
       LEFT JOIN LATERAL (
-        SELECT last.id,last."botId" FROM (
+        SELECT last.id,
+          CASE WHEN last."botId" IS NOT NULL
+            AND mikka_resource_acl_allowed('account', $1, i."workspaceId", 'bot', last."botId", 'canDiscover')
+            THEN last."botId" END AS "botId"
+        FROM (
           SELECT id,"botId",status,outcome,"threadReplacedBy" FROM agent_runs
           WHERE r.id IS NULL AND "issueId"=i.id AND "workspaceId"=i."workspaceId" AND "userId"<>$1
             AND "deletedAt" IS NULL AND COALESCE("threadRelation", '') NOT IN ('side', 'fork', 'subagent')

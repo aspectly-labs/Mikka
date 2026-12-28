@@ -1,5 +1,7 @@
 import type { FactoryStage, FactoryStatus } from './factory/contract'
-import { publicFactoryState, type FactoryPublicStage } from './factory/public-flow'
+import { publicFactoryState, type FactoryNeedsYou, type FactoryPublicStage } from './factory/public-flow'
+import type { CompactRunFailure } from './run-failure-view'
+import { attemptBlockReason, type TaskStateRun } from './task-state'
 import type { UserWorkStatus } from './user-work-status'
 
 const WORK_ATTENTION_KINDS = [
@@ -12,6 +14,11 @@ const WORK_ATTENTION_KINDS = [
 ] as const
 
 export type WorkAttentionKind = (typeof WORK_ATTENTION_KINDS)[number]
+
+/** Narrow a 6-value WorkAttentionKind to the 5-value FactoryNeedsYou['kind'] union. */
+export function needsYouKindOf(kind: WorkAttentionKind | null): FactoryNeedsYou['kind'] | null {
+  return kind && kind !== 'answered_question' ? kind : null
+}
 
 export interface WorkFactoryEvidence {
   stage: FactoryStage
@@ -33,10 +40,10 @@ export interface DirectoryWorkStatusMeta {
   pauseReason?: string | null
   stopReason?: string | null
   replaced?: boolean
+  fork?: boolean
   approval?: boolean
   offline?: boolean
-  failureCategory?: string | null
-  failureCode?: string | null
+  failureDetails?: CompactRunFailure | null
   factoryOutcome?: string | null
   factory?: WorkFactoryEvidence | null
 }
@@ -71,13 +78,11 @@ export interface InboxWorkStatusSource {
   pending: boolean
   reason?: InboxAttentionReason | null
   completionAction?: string | null
-  factory?: WorkFactoryEvidence | null
+  factory?: Omit<WorkFactoryEvidence, 'hasAnsweredQuestion'> | null
 }
 
 const CLOSED_TASK_STATUSES = new Set(['done', 'canceled', 'cancelled', 'duplicate'])
 const ACTIVE_RUN_STATUSES = new Set(['preparing', 'running', 'finishing'])
-const TERMINAL_DONE_RUN_STATUSES = new Set(['succeeded', 'stopped', 'cancelled'])
-const BLOCKED_FAILURE_CATEGORIES = new Set(['quota', 'subscription', 'api_key', 'access_denied'])
 const BLOCKED_INBOX_REASONS = new Set<InboxAttentionReason>([
   'offline',
   'quota',
@@ -87,7 +92,7 @@ const BLOCKED_INBOX_REASONS = new Set<InboxAttentionReason>([
   'blocked',
 ])
 
-function resolveFactoryFlow(factory: WorkFactoryEvidence | null | undefined) {
+function resolveFactoryFlow(factory: Omit<WorkFactoryEvidence, 'hasAnsweredQuestion'> | null | undefined) {
   if (!factory) return null
   return publicFactoryState(
     { stage: factory.stage, status: factory.status, route: factory.route },
@@ -99,13 +104,6 @@ function resolveFactoryFlow(factory: WorkFactoryEvidence | null | undefined) {
       finishedAt: factory.finishedAt,
     },
   )
-}
-
-function isRunBlocked(row: DirectoryWorkStatusMeta): boolean {
-  if (row.offline || row.stopReason === 'device_lost' || row.stopReason === 'quota_exhausted') return true
-  if (row.runStatus === 'paused' && row.pauseReason !== 'human_control') return true
-  if (row.failureCategory && BLOCKED_FAILURE_CATEGORIES.has(row.failureCategory)) return true
-  return row.failureCode === 'run_quota_exceeded' || row.runOutcome === 'blocked'
 }
 
 function isRunNeedsYou(row: DirectoryWorkStatusMeta): boolean {
@@ -121,10 +119,19 @@ function projectRunWorkStatus(
   row: DirectoryWorkStatusRow,
   factoryStage: FactoryPublicStage | null,
 ): WorkStatusProjection | null {
-  if (row.replaced || !row.runStatus) return null
-  if (isRunBlocked(row)) return { workStatus: 'blocked', attentionKind: 'blocked', factoryStage }
+  if (!row.runStatus) return null
+  const blocked = attemptBlockReason({
+    runId: '',
+    status: row.runStatus,
+    outcome: (row.runOutcome ?? null) as TaskStateRun['outcome'],
+    pauseReason: row.pauseReason === 'human_control' || row.pauseReason === 'quota_exhausted' ? row.pauseReason : null,
+    stopReason: row.stopReason ?? null,
+    failureDetails: row.failureDetails ?? null,
+    deviceOffline: Boolean(row.offline),
+  })
+  if (blocked) return { workStatus: 'blocked', attentionKind: 'blocked', factoryStage }
   if (isRunNeedsYou(row)) return { workStatus: 'needs_you', attentionKind: 'question', factoryStage }
-  const answered = row.factory?.hasAnsweredQuestion ? 'answered_question' : null
+  const answered = !row.fork && row.factory?.hasAnsweredQuestion ? 'answered_question' : null
   if (ACTIVE_RUN_STATUSES.has(row.runStatus)) return { workStatus: 'working', attentionKind: answered, factoryStage }
   if (row.runStatus === 'queued') return { workStatus: 'waiting', attentionKind: answered, factoryStage }
   if (row.runStatus === 'failed' || row.runStatus === 'timed_out' || row.runOutcome === 'failed') {
@@ -142,11 +149,12 @@ export function projectDirectoryWorkStatus(row: DirectoryWorkStatusRow): WorkSta
     if (row.state === 'failed') return { workStatus: 'blocked', attentionKind: 'failed', factoryStage: null }
     return { workStatus: 'done', attentionKind: null, factoryStage: null }
   }
+  if (row.replaced) return { workStatus: 'done', attentionKind: null, factoryStage: null }
   const normalizedIssue = row.issueStatus?.trim().toLowerCase() ?? null
-  if (normalizedIssue && CLOSED_TASK_STATUSES.has(normalizedIssue)) {
+  if (!row.fork && normalizedIssue && CLOSED_TASK_STATUSES.has(normalizedIssue)) {
     return { workStatus: 'done', attentionKind: null, factoryStage: null }
   }
-  const factoryFlow = resolveFactoryFlow(row.factory)
+  const factoryFlow = row.fork ? null : resolveFactoryFlow(row.factory)
   const factoryStage = factoryFlow?.stage ?? null
   if (factoryFlow) {
     if (factoryFlow.stage === 'completed' || factoryFlow.stage === 'cancelled') {
@@ -158,28 +166,17 @@ export function projectDirectoryWorkStatus(row: DirectoryWorkStatusRow): WorkSta
   }
   const fromRun = projectRunWorkStatus(row, factoryStage)
   if (fromRun) return fromRun
-  if (row.factory?.hasAnsweredQuestion) {
+  if (!row.fork && row.factory?.hasAnsweredQuestion) {
     return {
       workStatus: row.factory.status === 'running' ? 'working' : 'waiting',
       attentionKind: 'answered_question',
       factoryStage,
     }
   }
-  if (normalizedIssue === 'review' || row.hasOpenPull) {
+  if ((!row.fork && normalizedIssue === 'review') || row.hasOpenPull) {
     return { workStatus: 'needs_you', attentionKind: 'pr_review', factoryStage }
   }
   if (factoryFlow) return { workStatus: factoryFlow.workStatus, attentionKind: null, factoryStage }
-  if (
-    row.replaced
-    || row.factoryOutcome === 'answer'
-    || row.factoryOutcome === 'deliverable'
-    || (row.runStatus && TERMINAL_DONE_RUN_STATUSES.has(row.runStatus))
-  ) {
-    return { workStatus: 'done', attentionKind: null, factoryStage }
-  }
-  if (row.state === 'working') return { workStatus: 'working', attentionKind: null, factoryStage }
-  if (row.state === 'failed') return { workStatus: 'blocked', attentionKind: 'failed', factoryStage }
-  if (row.state === 'waiting') return { workStatus: 'waiting', attentionKind: null, factoryStage }
   return { workStatus: 'done', attentionKind: null, factoryStage }
 }
 
@@ -205,8 +202,7 @@ export function projectInboxWorkStatus(
       factoryStage,
     }
   }
-  const attentionKind: WorkAttentionKind | null = factoryFlow?.needsYou?.kind
-    ?? (source.factory?.hasAnsweredQuestion && !source.reason ? 'answered_question' : inboxAttentionKindFromReason(source.reason))
+  const attentionKind: WorkAttentionKind | null = factoryFlow?.needsYou?.kind ?? inboxAttentionKindFromReason(source.reason)
   if (status === 'snoozed') {
     return { workStatus: 'waiting', attentionKind, factoryStage }
   }

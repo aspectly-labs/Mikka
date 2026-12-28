@@ -93,11 +93,27 @@ test('Bot threads in the conversation directory', { skip: !dbUrl }, async t => {
       SELECT $7,id,'spec',1,1,'passed',$8,'Spec ready' FROM task`,
       [factoryTask, owner, ws.id, statusBot, statusIssue, sourceEvent, attempt, statusRun])
 
-    const readOne = async () => (await conversationDirectory(pool, owner, ws.id, { botId: statusBot, archived: 'any' })).items.find(row => row.id === statusRun)
+    const readById = async (id: string) => (await conversationDirectory(pool, owner, ws.id, { botId: statusBot, archived: 'any' })).items.find(row => row.id === id)
+    const readOne = () => readById(statusRun)
     assert.deepEqual(
       { workStatus: (await readOne())?.workStatus, attentionKind: (await readOne())?.attentionKind, needsYouKind: (await readOne())?.needsYouKind, factoryStage: (await readOne())?.factoryStage },
       { workStatus: 'needs_you', attentionKind: 'spec_review', needsYouKind: 'spec_review', factoryStage: 'spec' },
     )
+
+    // Fork and replaced threads on the same issue must never inherit its active factory_tasks
+    const forkRun = await seedWorkRun(pool, {
+      workspaceId: ws.id, userId: owner, agentId, botId: statusBot, issueId: statusIssue, status: 'succeeded', threadRelation: 'fork',
+    })
+    const replacedRun = await seedWorkRun(pool, {
+      workspaceId: ws.id, userId: owner, agentId, botId: statusBot, issueId: statusIssue, status: 'succeeded', threadReplacedBy: statusRun,
+    })
+    for (const isolatedId of [forkRun, replacedRun]) {
+      const item = await readById(isolatedId)
+      assert.deepEqual(
+        { workStatus: item?.workStatus, attentionKind: item?.attentionKind, needsYouKind: item?.needsYouKind, factoryStage: item?.factoryStage },
+        { workStatus: 'done', attentionKind: null, needsYouKind: undefined, factoryStage: undefined },
+      )
+    }
 
     // Answered Factory question waiting to resume -> workStatus='waiting', attentionKind='answered_question' (never leaked into needsYouKind)
     await pool.query(`UPDATE factory_tasks SET stage='execute',status='pending' WHERE id=$1`, [factoryTask])

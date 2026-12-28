@@ -194,8 +194,18 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: customBotId, environmentId: unboundEnvId }), { code: 'validationGeneric' })
     await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), environmentId: unboundEnvId }), { code: 'botNotFound' })
 
-    // Explicit botId binds both thread and run to that Bot and its Environment
-    const explicit = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: customBotId })
+    // Explicit botId binds both thread and run to that Bot and its Environment;
+    // fingerprint hashes actual caller inputs so switching to environmentId-only conflicts
+    const explicitKey = randomUUID()
+    const explicit = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId })
+    assert.deepEqual(
+      await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, botId: customBotId }),
+      { threadId: explicit.threadId, duplicate: true },
+    )
+    await assert.rejects(
+      startStandaloneThread(reader, ws.id, { ...baseInput, requestId: explicitKey, environmentId: customEnvId }),
+      { code: 'submissionConflict' },
+    )
     assert.deepEqual(
       (await pool.query('SELECT bot_id, environment_id FROM threads WHERE id=$1', [explicit.threadId])).rows,
       [{ bot_id: customBotId, environment_id: customEnvId }],
@@ -207,6 +217,22 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const explicitNext = await sendThreadMessage(id, explicitChain.rootRunId, 'Follow up on bound bot', 'user', randomUUID())
     assert.equal(explicitNext.continued, true)
     assert.equal((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [explicitNext.runId])).rows[0].botId, customBotId)
+
+    // Deleting a Bot (ON DELETE SET NULL) must never allow its standalone thread to masquerade as historical bot_id=NULL
+    const { deleteOwnedBot } = await import('../lib/bot-lifecycle')
+    const doomedBotId = await seedBoundBot(pool, ws.id, id, { name: 'Doomed Bot' })
+    const doomed = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: doomedBotId })
+    const doomedChain = await readOwnedThread(appPool, { ownerId: id, workspaceId: ws.id, threadId: doomed.threadId })
+    assert.ok(doomedChain)
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, doomedChain.rootRunId), doomed.threadId)
+    await end(doomedChain.rootRunId, 'succeeded')
+    await deleteOwnedBot({ ownerId: id, workspaceId: ws.id }, doomedBotId)
+    assert.deepEqual(
+      (await pool.query('SELECT bot_id FROM threads WHERE id=$1', [doomed.threadId])).rows,
+      [{ bot_id: null }],
+    )
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, doomedChain.rootRunId), undefined)
+    await assert.rejects(sendThreadMessage(id, doomedChain.rootRunId, 'Should fail after bot delete', 'user', randomUUID()))
 
     // Explicit environmentId without botId resolves the active owned Bot bound to that Environment
     const byEnv = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), environmentId: customEnvId })

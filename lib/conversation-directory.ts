@@ -5,6 +5,9 @@ import { PgDialect } from 'drizzle-orm/pg-core'
 import { sql } from 'drizzle-orm'
 import { linkedTasksForChats } from './group-task-links'
 import { directoryInput, type DirectoryInput, type DirectoryState, type DirectoryTaskLink, type ConversationDirectoryPage } from './conversation-directory-input'
+import { agentRuns } from './db/schema'
+import { correlatedColumn } from './db/correlated-column'
+import { runFailureBrief } from './run-failure-projection'
 import { runAwaitingApproval, runDeviceOffline } from './task-state-query'
 import { threadUnread } from './thread-read-query'
 import { latestThreadRunsSql } from './threads/history-sql'
@@ -12,10 +15,10 @@ import type { ThreadQueryable } from './threads/read'
 import { threadName } from './issue-threads'
 import { directoryPullSchema, type DirectoryPull } from './conversation-directory-input'
 import { factoryAccepted, factoryMerged, factorySourceAllowed } from './factory/public-flow'
-import { jsonbTextSql } from './primitives/jsonb-predicates'
+import { jsonbText } from './primitives/jsonb-predicates'
 import { threadTitle } from './short-title'
 import { resolvedSettingSql } from './settings/registry'
-import { projectDirectoryWorkStatus, type DirectoryWorkStatusMeta } from './work-attention'
+import { needsYouKindOf, projectDirectoryWorkStatus, type DirectoryWorkStatusMeta } from './work-attention'
 
 type Row = {
   kind: 'run' | 'chat'; pulls: unknown[]
@@ -29,7 +32,7 @@ type Row = {
 // Resolve exactly one authorized conversation per root. A pin or
 // live question survives the idle threshold. A manual restore restarts its clock.
 const dialect = new PgDialect()
-const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline`)
+const facts = dialect.sqlToQuery(sql`SELECT (${runAwaitingApproval}) AS approval, (${runDeviceOffline}) AS offline, (${runFailureBrief}) AS failure, (${jsonbText(correlatedColumn(agentRuns.report), 'factoryOutcome')}) AS "factoryOutcome", ${correlatedColumn(agentRuns.status)} AS "runStatus", ${correlatedColumn(agentRuns.outcome)} AS "runOutcome", ${correlatedColumn(agentRuns.pauseReason)} AS "pauseReason", ${correlatedColumn(agentRuns.stopReason)} AS "stopReason", ${correlatedColumn(agentRuns.threadReplacedBy)} IS NOT NULL AS "runReplaced", COALESCE(${correlatedColumn(agentRuns.threadRelation)}, '')='fork' AS "runFork"`)
 const unread = dialect.sqlToQuery(threadUnread)
 
 function directoryFactoryLateralSql(owner: string, workspace: string) {
@@ -48,19 +51,20 @@ function directoryFactoryLateralSql(owner: string, workspace: string) {
       LEFT JOIN LATERAL (SELECT "updatedAt" FROM factory_questions q WHERE q."taskId"=t.id AND q."userId"=t."userId"
         AND q."candidateId" IS NOT DISTINCT FROM t."candidateId" AND q.status IN ('open','waiting_user','blocked')
         AND q."answerId" IS NULL AND (q."expiresAt" IS NULL OR q."expiresAt">now()) ORDER BY q."updatedAt",q.id LIMIT 1) fq ON true
-      WHERE i.id IS NOT NULL AND t."issueId"=i.id AND t."userId"=${owner} AND t."workspaceId"=${workspace}
+      WHERE i.id IS NOT NULL
+        AND root."threadReplacedBy" IS NULL AND NOT f."runReplaced"
+        AND COALESCE(root."threadRelation", '') <> 'fork' AND NOT f."runFork"
+        AND t."issueId"=i.id AND t."userId"=${owner} AND t."workspaceId"=${workspace}
       ORDER BY t."updatedAt" DESC,t.id DESC LIMIT 1
     ) factory ON true`
 }
 
 const directoryWorkMetaSql = `jsonb_build_object(
-        'issueStatus',i.status,'runStatus',agent_runs.status,'runOutcome',agent_runs.outcome,
-        'pauseReason',agent_runs."pauseReason",'stopReason',agent_runs."stopReason",
-        'replaced',(root."threadReplacedBy" IS NOT NULL OR agent_runs."threadReplacedBy" IS NOT NULL),
-        'approval',f.approval,'offline',f.offline,
-        'failureCategory',${jsonbTextSql('agent_runs."failureDetails"', 'category')},
-        'failureCode',${jsonbTextSql('agent_runs."failureDetails"', 'code')},
-        'factoryOutcome',${jsonbTextSql('agent_runs.report', 'factoryOutcome')},
+        'issueStatus',i.status,'runStatus',f."runStatus",'runOutcome',f."runOutcome",
+        'pauseReason',f."pauseReason",'stopReason',f."stopReason",
+        'replaced',(root."threadReplacedBy" IS NOT NULL OR f."runReplaced"),
+        'fork',(COALESCE(root."threadRelation", '')='fork' OR f."runFork"),
+        'approval',f.approval,'offline',f.offline,'failureDetails',f.failure,'factoryOutcome',f."factoryOutcome",
         'factory',CASE WHEN factory.allowed THEN jsonb_build_object(
           'stage',factory.stage,'status',factory.status,'route',factory.route,
           'merged',factory.merged,'accepted',factory.accepted,'questionSince',factory."questionSince",
@@ -113,9 +117,9 @@ function conversationQuery(groups = false, references?: string) {
     LEFT JOIN issues i ON i.id=root."issueId" AND i."workspaceId"=root."workspaceId" AND i."ownershipState"='bound'
       AND coalesce(i.content->'attrs'->'mikka',i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL
       AND mikka_resource_acl_allowed('account',${owner},i."workspaceId",'task',i.id,'canReadContent')
-    ${directoryFactoryLateralSql(owner, workspace)}
     CROSS JOIN thread_settings settings
     CROSS JOIN LATERAL (${facts.sql}) f
+    ${directoryFactoryLateralSql(owner, workspace)}
       CROSS JOIN LATERAL (
         SELECT coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object(
           'url',pr->'url','title',pr->'title','state',pr->'state','additions',pr->'additions','deletions',pr->'deletions',
@@ -233,7 +237,7 @@ function item(row: Row, linkedTasks?: DirectoryTaskLink[]) {
     hasOpenPull: pulls.some(pull => pull.state === 'open' || pull.state === 'draft'),
     ...row.workMeta,
   })
-  const needsYouKind = projected.attentionKind && projected.attentionKind !== 'answered_question' ? projected.attentionKind : null
+  const needsYouKind = needsYouKindOf(projected.attentionKind)
   return {
     ...(linkedTasks?.length ? { linkedTasks } : {}),
     pulls,

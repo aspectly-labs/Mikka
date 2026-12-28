@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import type { FactoryPublicStage } from '../factory/public-flow'
+import type { FactoryNeedsYou, FactoryPublicStage } from '../factory/public-flow'
 import type { UserWorkStatus } from '../user-work-status'
 import type { InboxAttentionReason, WorkAttentionKind } from '../work-attention'
 
@@ -25,7 +25,7 @@ export type InboxEntry = Omit<InboxSource, 'rejectedAt'> & {
   rejectedAt: string | null; status: 'pending' | 'snoozed' | 'done'; snoozedUntil: string | null; actions: string[];
   workStatus: UserWorkStatus; attentionKind: WorkAttentionKind | null;
   threadId?: string | null; botId?: string | null; factoryTaskId?: string | null; factoryRevision?: number | null;
-  factoryStage?: FactoryPublicStage | null; needsYouKind?: WorkAttentionKind | null;
+  factoryStage?: FactoryPublicStage | null; needsYouKind?: FactoryNeedsYou['kind'] | null;
   completion?: { id: string; action: string; actorId: string; at: string; runId: string | null }
 }
 export type InboxPage = { items: InboxEntry[]; nextCursor: string | null; historySince: string }

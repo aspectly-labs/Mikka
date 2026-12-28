@@ -26,9 +26,9 @@ export function standaloneRunBinding(userId: string, workspaceId: string | { wor
       AND t.issue_id IS NULL AND t.archived_at IS NULL
       AND r."issueId" IS NULL AND r."botId" IS NOT DISTINCT FROM t.bot_id AND r."deletedAt" IS NULL
       AND r.kind='implement' AND r."threadRelation" IS NULL AND r."deviceRepoId" IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM factory_attempts f JOIN factory_tasks ft ON ft.id=f."taskId"
-        WHERE f."runId"=r.id AND ft."issueId" IS NOT NULL)
+      AND NOT EXISTS (SELECT 1 FROM factory_attempts f WHERE f."runId"=r.id)
       AND r."agentDefinition"#>>'{executionIdentity,workspaceId}'=t.workspace_id::text
+      AND r."agentDefinition"#>>'{executionIdentity,botId}' IS NOT DISTINCT FROM t.bot_id::text
       AND r."agentDefinition"#>>'{projectExecution,workspaceId}'=t.workspace_id::text
       AND r."agentDefinition"#>>'{projectExecution,environment,id}' IS NOT DISTINCT FROM t.environment_id::text
       AND EXISTS (SELECT 1 FROM ${agentRuns} root WHERE root.thread_id=t.id

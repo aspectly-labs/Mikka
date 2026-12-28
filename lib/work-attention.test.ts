@@ -1,11 +1,20 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  needsYouKindOf,
   projectDirectoryWorkStatus,
   projectInboxWorkStatus,
   type DirectoryWorkStatusRow,
   type WorkAttentionKind,
 } from './work-attention'
+
+test('needsYouKindOf narrows WorkAttentionKind to the 5-value FactoryNeedsYou union', () => {
+  for (const kind of ['question', 'spec_review', 'pr_review', 'blocked', 'failed'] as const) {
+    assert.equal(needsYouKindOf(kind), kind)
+  }
+  assert.equal(needsYouKindOf('answered_question'), null)
+  assert.equal(needsYouKindOf(null), null)
+})
 
 test('projectDirectoryWorkStatus covers all 6 UserWorkStatus states and 6 WorkAttentionKind values', () => {
   const seenStatuses = new Set<string>()
@@ -52,7 +61,7 @@ test('projectDirectoryWorkStatus covers all 6 UserWorkStatus states and 6 WorkAt
   check({ ...base, runStatus: 'running', factory: { stage: 'execute', status: 'running', hasAnsweredQuestion: true, createdAt: now } }, { workStatus: 'working', attentionKind: 'answered_question', factoryStage: 'implement' })
   check({ ...base, runStatus: 'failed', factory: { stage: 'execute', status: 'running', hasAnsweredQuestion: true, createdAt: now } }, { workStatus: 'blocked', attentionKind: 'failed', factoryStage: 'implement' })
 
-  // 6. direct & run-level states
+  // 6. direct & run-level states (reusing attemptBlockReason via CompactRunFailure)
   check({ ...base, state: 'working', runStatus: 'running' }, { workStatus: 'working', attentionKind: null, factoryStage: null })
   check({ ...base, state: 'working', runStatus: 'queued' }, { workStatus: 'waiting', attentionKind: null, factoryStage: null })
   check({ ...base, state: 'waiting', runStatus: 'waiting_input' }, { workStatus: 'needs_you', attentionKind: 'question', factoryStage: null })
@@ -60,11 +69,28 @@ test('projectDirectoryWorkStatus covers all 6 UserWorkStatus states and 6 WorkAt
   check({ ...base, state: 'waiting', runStatus: 'running', approval: true }, { workStatus: 'needs_you', attentionKind: 'question', factoryStage: null })
   check({ ...base, state: 'waiting', runStatus: 'paused', pauseReason: 'quota_exhausted' }, { workStatus: 'blocked', attentionKind: 'blocked', factoryStage: null })
   check({ ...base, state: 'waiting', runStatus: 'running', offline: true }, { workStatus: 'blocked', attentionKind: 'blocked', factoryStage: null })
-  check({ ...base, state: 'waiting', runStatus: 'failed', failureCategory: 'api_key' }, { workStatus: 'blocked', attentionKind: 'blocked', factoryStage: null })
+  check({
+    ...base, state: 'waiting', runStatus: 'failed',
+    failureDetails: { schemaVersion: 1, runId: '00000000-0000-4000-8000-000000000001', code: 'run_failed', category: 'api_key', occurredAt: now, appVersion: '1.0.0' },
+  }, { workStatus: 'blocked', attentionKind: 'blocked', factoryStage: null })
   check({ ...base, state: 'failed', runStatus: 'failed' }, { workStatus: 'blocked', attentionKind: 'failed', factoryStage: null })
   check({ ...base, state: 'idle', runStatus: 'succeeded', factoryOutcome: 'answer' }, { workStatus: 'done', attentionKind: null, factoryStage: null })
   check({ ...base, state: 'idle', runStatus: 'succeeded', hasOpenPull: true }, { workStatus: 'needs_you', attentionKind: 'pr_review', factoryStage: null })
   check({ ...base, state: 'idle', issueStatus: 'review', runStatus: 'succeeded' }, { workStatus: 'needs_you', attentionKind: 'pr_review', factoryStage: null })
+
+  // 7. replaced and fork threads never inherit issue-level factory_tasks or review state
+  check({
+    ...base, replaced: true, issueStatus: 'review', runStatus: 'running',
+    factory: { stage: 'spec', status: 'passed', createdAt: now, finishedAt: now },
+  }, { workStatus: 'done', attentionKind: null, factoryStage: null })
+  check({
+    ...base, fork: true, issueStatus: 'review', runStatus: 'succeeded',
+    factory: { stage: 'approval', status: 'pending', questionSince: now, hasAnsweredQuestion: true, createdAt: now },
+  }, { workStatus: 'done', attentionKind: null, factoryStage: null })
+  check({
+    ...base, fork: true, runStatus: 'running',
+    factory: { stage: 'spec', status: 'passed', hasAnsweredQuestion: true, createdAt: now },
+  }, { workStatus: 'working', attentionKind: null, factoryStage: null })
 
   assert.deepEqual([...seenStatuses].sort(), ['archived', 'blocked', 'done', 'needs_you', 'waiting', 'working'])
   assert.deepEqual([...seenKinds].sort(), ['answered_question', 'blocked', 'failed', 'pr_review', 'question', 'spec_review'])
