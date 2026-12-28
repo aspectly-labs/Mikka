@@ -595,23 +595,46 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     assert.deepEqual(await children(runId), [])
   })
 
-  await t.test('a retired Pro choice cannot authorize a provider switch', async () => {
+  await t.test('a provider switch rechecks Pro support on the selected key after a catalogue refresh', async () => {
+    const { setChatModelSettings } = await import('../lib/bot-model-menu')
+    const { NO_MODES } = await import('../lib/model-capabilities')
     const p = await person('provider-pro')
     const model = 'fixture-pro'
     const key = await addKey(p.id, 'openai', [{ id: model, capabilities: { pro: { supported: true } } }])
+    const route = entry('codex', model, key.id)
+    const capabilities = async () => (await order.orderCandidates(pool, scope(p)))
+      .find(candidate => entryKey(candidate) === entryKey(route))?.capabilities
     const { connectionId } = await seedAllowedModel(pool, p.id, { workspaceId: p.workspaceId, deviceIds: [p.deviceId] })
     await preferences(p, [
       { harness: 'codex', model: ALLOWED_MODEL, source: { kind: 'subscription', connectionId } },
-      entry('codex', model, key.id),
+      route,
     ])
     await keys.setBotApiKeyChoice(pool, scope(p), p.botId, key.id, model)
-    await pool.query('UPDATE bot_model_choices SET pro=true WHERE "botKey"=$1', [p.botId])
+    await setChatModelSettings(pool, scope(p), p.botId, { modes: { ...NO_MODES, pro: true } }, await capabilities())
     const runId = await running(p, 'codex')
-    const before = (await row(runId)).agentDefinition.modelDispatch
-    assert.equal(before.entry.source.kind, 'subscription')
-    assert.equal(before.pro, undefined)
+    const pending = await running(p, 'codex')
+    for (const id of [runId, pending]) {
+      const before = (await row(id)).agentDefinition.modelDispatch
+      assert.deepEqual(before.entry.source, { kind: 'subscription', connectionId })
+      assert.equal(before.pro, undefined)
+    }
     await end(p, runId, balance)
-    assert.deepEqual(await children(runId), [])
+    const [continuation] = await children(runId)
+    const after = continuation.agentDefinition.modelDispatch
+    assert.deepEqual(after.entry.source, route.source)
+    assert.equal(after.entry.model, model)
+    assert.equal(after.pro, true)
+    assert.equal(after.effort, undefined)
+    assert.equal(after.serviceTier, undefined)
+    assert.ok(providerContinuationMatches(await row(runId), continuation))
+
+    await keys.refreshApiKeyModels(pool, p.id, key.id, {
+      env: process.env, fetch: async () => Response.json({ data: [{ id: model }] }),
+    })
+    assert.equal((await capabilities())?.pro, false)
+    await end(p, pending, balance)
+    assert.equal((await row(pending)).report.modelFallback.state, 'blocked')
+    assert.deepEqual(await children(pending), [])
   })
 
   await t.test('an explicit model pick never switches automatically', async () => {
