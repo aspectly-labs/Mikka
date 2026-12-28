@@ -1,14 +1,13 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { sessionPreview } from '../lib/agent-history.ts'
 import { webUrlSchema } from '../lib/search/url-schema.ts'
 const source = path => readFile(new URL('../' + path, import.meta.url), 'utf8')
 
-test('Retired chat route exposes only the shared image GET, with no generation or credential/model imports', async () => {
-  const route = await source('app/api/agent/route.ts')
-  assert.match(route, /export \{ GET \} from '\.\/images\/route'/)
-  assert.doesNotMatch(route, /POST|HEAD|streamText|OPENCODE|createAgentWebTools|beginAgentTurn/)
+test('Retired chat and image routes are removed from app/api/agent', async () => {
+  await assert.rejects(access(new URL('../app/api/agent/route.ts', import.meta.url)), { code: 'ENOENT' })
+  await assert.rejects(access(new URL('../app/api/agent/images/route.ts', import.meta.url)), { code: 'ENOENT' })
 })
 
 test('Owner-scoped history stays readable; generation write helpers are retired and schema retained', async () => {

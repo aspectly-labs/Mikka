@@ -62,10 +62,3 @@ export async function listWorkspaceAudit(actorId: string, workspaceId: string, i
     nextCursor: rows.length > limit && last ? encodeAuditCursor({ micros: last.micros, id: last.id }) : null,
   }
 }
-
-/** Every event in a stable window. An oversized export is refused, never silently truncated. */
-export async function exportWorkspaceAudit(actorId: string, workspaceId: string, filter: unknown, now = new Date(), cap = 50_000): Promise<AuditEventView[]> {
-  const parsed = auditPageInput.parse({ filter })
-  const { createAuditExport } = await import('./export')
-  return (await createAuditExport(actorId, workspaceId, parsed.filter, now, cap)).events
-}

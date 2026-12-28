@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { Pool, PoolClient } from 'pg'
 import { withPoolTransaction } from '@/lib/db/pool-transaction'
-import { commandSchema, digest, ImprovementError, type Feedback } from './contract'
+import { digest, ImprovementError, type Feedback } from './contract'
 import { SCORER, SCORER_DIGEST, score } from './scorer'
 import { createGenerationRequest, failureQuality, type FailureQualityProvider, SKILL_PATH, BASELINE } from './regression'
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
@@ -33,7 +33,7 @@ async function runWithOwnedRun<T>(
   runId: string,
   work: (tx: PoolClient, run: Run, bucket: string) => Promise<T>,
 ) {
-  if (!userId || !commandSchema.options[1].shape.runId.safeParse(runId).success) throw new ImprovementError('notFound')
+  if (!userId) throw new ImprovementError('notFound')
   return withPoolTransaction(deps.pool, async tx => {
     const { rows: [source] } = await tx.query('SELECT "issueId" FROM agent_runs WHERE id=$1 AND "userId"=$2', [runId, userId])
     if (!source?.issueId) throw new ImprovementError('notFound')
@@ -65,10 +65,7 @@ async function ensureScorer(tx: PoolClient) {
   if (!row || digest(row.definition) !== SCORER_DIGEST) throw new ImprovementError('configurationDrift')
 }
 
-async function recordFeedbackImpl(deps: ImprovementStoreDeps, userId: string, input: Feedback) {
-  const parsed = commandSchema.safeParse(input)
-  if (!parsed.success || parsed.data.action !== 'feedback') throw new ImprovementError('invalid')
-  const feedback = parsed.data
+async function recordFeedbackImpl(deps: ImprovementStoreDeps, userId: string, feedback: Feedback) {
   return runWithOwnedRun(deps, userId, feedback.runId, async (tx, run, bucket) => {
     await ensureScorer(tx)
     // Event lock also serializes conflicting replays targeting different runs.

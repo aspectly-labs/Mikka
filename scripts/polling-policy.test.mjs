@@ -312,7 +312,7 @@ test("Cloudflare, API, subscription worker, all packages and scripts belong to s
     "cloudflare/eve-runtime/runtime/config.mjs",
     "apps/api/src/server.ts",
     "packages/subscription-worker/device_oauth.go",
-    "scripts/acceptance/wake-consumer-closeout.mjs",
+    "scripts/acceptance/cloud-startup.mjs",
   ])
     assert.ok(
       pollingRoots.some((root) => file.startsWith(root)),
@@ -321,7 +321,7 @@ test("Cloudflare, API, subscription worker, all packages and scripts belong to s
   const files = pollingPolicyFiles();
   assert.ok(files.includes("cloudflare/eve-runtime/runtime/config.mjs"));
   if (rendererRoot) assert.ok(files.includes(rendererRoot + "/packages/client/src/transport.ts"));
-  assert.ok(files.includes("scripts/acceptance/wake-consumer-closeout.mjs"));
+  assert.ok(files.includes("scripts/acceptance/cloud-startup.mjs"));
   assert.ok(files.includes("scripts/test-subscription-worker.mjs"));
 });
 

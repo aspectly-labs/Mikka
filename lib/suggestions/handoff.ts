@@ -13,11 +13,7 @@ import { suggestionInboxChanged } from '@/lib/inbox/live'
 import { suggestionMessage } from './card'
 import { claimSuggestion, readClaimedSuggestion } from './store'
 
-/**
- * Single owning writer for handing a suggestion to the person's Coordinator chat.
- * Used by both the web server action (`app/actions/coordinator.ts:sendSuggestion`)
- * and the mobile REST API (`POST /api/mobile/suggestions/:id`).
- */
+// A replay must match the original card and its stored Coordinator bot.
 export async function handoffSuggestionToCoordinator(
   userId: string,
   suggestionId: string,
@@ -32,20 +28,13 @@ export async function handoffSuggestionToCoordinator(
       if (!(await coordinatorEnabled(userId, item.botId))) {
         throw new ActionFailureError('coordinatorUnavailable')
       }
-      const text = suggestionMessage({
-        source: item.source,
-        action: item.action,
-        title: item.title,
-        actionTitle: item.actionTitle,
-        actor: item.actor,
-        url: item.url,
-      })
-      // The suggestion stored its Coordinator bot row when it was made (null only on an older one).
-      if (claimed) await recordPersonalSubmission(tx, userId, text, { submissionId: item.id, botId: item.botId })
-      else if (!(await personalSubmissionRecorded(tx, userId, text, item.id, item.botId))) {
+      const text = suggestionMessage(item)
+      if (claimed) {
+        await recordPersonalSubmission(tx, userId, text, { submissionId: item.id, botId: item.botId })
+        await suggestionInboxChanged(tx, userId, item.botId)
+      } else if (!(await personalSubmissionRecorded(tx, userId, text, item.id, item.botId))) {
         throw new ActionFailureError('suggestionNotFound')
       }
-      if (claimed) await suggestionInboxChanged(tx, userId, item.botId)
     })
   } catch (error) {
     if (error instanceof SubmissionConflictError) {

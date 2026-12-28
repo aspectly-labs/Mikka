@@ -15,14 +15,9 @@ mock.module('./oauth-revocation', { namedExports: {
   },
 } })
 
-test('retired cron authenticates and signed webhooks still deliver automations and revocations', async () => {
-  const cron = await import('../../app/api/cron/linear-sync/route')
+test('signed webhooks still deliver automations and revocations', async () => {
   const webhook = await import('../../app/api/webhooks/linear/route')
-  process.env.CRON_SECRET = 'test-cron'
   process.env.LINEAR_WEBHOOK_SECRET = 'test-webhook'
-  const cronRequest = (token: string) => new Request('https://app.invalid/mikka/api/cron/linear-sync', { headers: { authorization: `Bearer ${token}` } })
-  assert.equal((await cron.GET(cronRequest('wrong'))).status, 401)
-  assert.deepEqual(await (await cron.GET(cronRequest('test-cron'))).json(), { inbox: 0, outbox: 0, disabled: true })
   const makeRequest = (payload: Record<string, unknown>, eventType: string, signatureOverride?: string) => {
     const body = JSON.stringify(payload)
     const signature = signatureOverride ?? createHmac('sha256', 'test-webhook').update(body).digest('hex')

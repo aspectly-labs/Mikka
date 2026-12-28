@@ -147,13 +147,6 @@
     "test": "lib/thread-reads.db.test.ts",
     "suite": "test:conversation-reads"
   },
-  "app/api/devices/[deviceId]/active-threads/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "A signed-in owner can page through visible active thread roots on their local device in the current workspace, using the installation PostgreSQL database.",
-    "test": "lib/device-session.db.test.ts",
-    "suite": "test:device-revocation-db"
-  },
   "app/api/drive/scopes/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -574,20 +567,6 @@
     "test": "lib/enterprise/governance.db.test.ts",
     "suite": "test:enterprise-db"
   },
-  "app/api/service-identity/projects/[projectId]/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Read one live, explicitly granted Project and return its permitted repository and branch metadata without exposing local filesystem aliases.",
-    "test": "tests/workspace-service-identities.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "app/api/service-identity/projects/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "List live Projects explicitly granted to the service identity under its current organization policy and Project access rules.",
-    "test": "tests/workspace-service-identities.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "app/api/tasks/[taskId]/attachments/route.ts": {
     "mode": "built-in",
     "environment": [],
@@ -666,13 +645,6 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Let a current Workspace administrator inspect or revoke the credential and issue its replacement from a same-origin browser session.",
-    "test": "tests/workspace-service-identities.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "app/api/workspaces/[workspaceId]/service-identities/[identityId]/projects/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Workspace administrators can read and change explicit Project grants only on Projects they can manage.",
     "test": "tests/workspace-service-identities.db.test.ts",
     "suite": "test:visibility-db"
   },
@@ -1114,13 +1086,6 @@
     "test": "tests/resource-access.db.test.ts",
     "suite": "test:visibility-db"
   },
-  "app/api/workspaces/[workspaceId]/personal-default-project/route.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Stores a personal Organization Project choice in the Workspace database and reads it through existing Project access.",
-    "test": "tests/resource-access.db.test.ts",
-    "suite": "test:visibility-db"
-  },
   "lib/plugins/catalog.ts": {
     "mode": "built-in",
     "environment": [],
@@ -1134,13 +1099,6 @@
     "behavior": "Parse names and descriptions from local Markdown bytes without executing content or contacting a provider.",
     "test": "lib/drive/server.db.test.ts",
     "suite": "test:drive-db"
-  },
-  "lib/resource-access/personal-project-selection.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Stores a personal Organization Project choice in the Workspace database and reads it through existing Project access.",
-    "test": "tests/resource-access.db.test.ts",
-    "suite": "test:visibility-db"
   },
   "drizzle/20261116150500_personal_organization_default_project.sql": {
     "mode": "built-in",
@@ -2123,13 +2081,6 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Manage the Workspace service identity registry under a current administrator membership lease. Disabling an identity clears its credential and records the change in the Workspace audit.",
-    "test": "tests/workspace-service-identities.db.test.ts",
-    "suite": "test:visibility-db"
-  },
-  "lib/governance/service-project-access.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Replace explicit grants only with Project management authority and list only active Projects the administrator may both read and share.",
     "test": "tests/workspace-service-identities.db.test.ts",
     "suite": "test:visibility-db"
   },
