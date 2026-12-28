@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
-import { Client } from 'pg'
-import { drizzle } from 'drizzle-orm/node-postgres'
+import { drizzle } from 'drizzle-orm/pg-proxy'
 import { CredentialError } from '@mikka/protocol/credential-contracts'
 import type { BrowserCaller } from './actors'
 
@@ -15,13 +14,12 @@ const otpLease = mock.fn(async (_actor: BrowserCaller, _submission: { code: stri
 let owned = true, allowed = true
 const session = { user: { id: actor.userId }, session: { id: randomUUID() } }
 mock.module('@/lib/api-auth', { namedExports: { getApiSession: async () => { calls.push('session'); return session } } })
-const client = new Client()
-mock.method(client, 'query', async (_sql: unknown, values: unknown[]) => {
+const db = drizzle(async (_sql, values) => {
   assert.deepEqual(values, [runId, actor.userId, actor.workspaceId, 1])
   calls.push('run')
   return { rows: owned ? [[botId]] : [] }
 })
-mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { db: drizzle(client) } })
+mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { db } })
 mock.module(new URL('./runtime.ts', import.meta.url).href, { namedExports: {
   credentialActor: async (admitted: unknown) => { assert.equal(admitted, session); calls.push('actor'); return actor },
   credentialStore: {
