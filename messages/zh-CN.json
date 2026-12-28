@@ -231,15 +231,12 @@
         "label": "允许的模型来源",
         "note": "组织工作区里的运行只能使用勾选的来源。"
       },
-      "description": "决定成员的个人订阅和 API Key 能否在组织工作区中使用。策略只能进一步收紧。",
+      "description": "设置成员可用的模型来源和技能共享方式。",
       "approvals": {
         "from": "{owner} · {workspace}",
         "description": "等待处理的组织资源请求会显示在这里。拒绝会撤回该请求；通过不会绕过资源原有的授权。",
         "kinds": {
-          "api_key": "API 密钥",
-          "skill": "技能",
-          "subscription": "模型订阅",
-          "mcp": "MCP 服务"
+          "skill": "技能"
         },
         "deniedDone": "已拒绝，共享已撤回。",
         "deny": "拒绝",
@@ -255,15 +252,11 @@
         "title": "共享审批",
         "empty": "没有共享审批请求",
         "withdraw": "撤回批准",
-        "emptyNote": "成员在组织工作区共享 API Key 或 MCP 时会出现在这里。"
+        "emptyNote": "成员申请共享技能后，请求会显示在这里。"
       },
       "legalHold": {
         "label": "法律保留",
         "note": "开启后不删除任何组织审计记录，保留期限暂不生效。"
-      },
-      "modelCredentialSharing": {
-        "label": "模型凭证",
-        "note": "成员共享 API Key。订阅只给主人自己用。"
       },
       "tightenNote": "收紧后，已不符合策略的共享会被撤回，相关运行会停止。",
       "mcpSharing": {

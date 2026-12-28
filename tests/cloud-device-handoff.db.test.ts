@@ -88,7 +88,7 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       if (sourceEventId) await pool.query('INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt") VALUES($1::uuid,$2,$3,$4,\'user_message\',$1::text,$5,now())', [sourceEventId, userId, botId, issueId,
         JSON.stringify({ text: 'Keep the current goal and receipts.', ...(destination ? { taskDestination: { kind: destination } } : {}) })])
       const actor = { userId, workspaceId }
-      const { runId } = await queueFactoryCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, sourceEventId, forkParentRunId, ...(automatic ? { allowLocalRecovery: true } : {}), title: 'Cloud handoff task', body: 'Keep the current goal and receipts.', model: 'gpt-5', apiKey: { keyId, model: 'gpt-5' }, idempotencyKey: randomUUID() })
+      const { runId } = await queueFactoryCloudRun(pool, actor, { botId, issueId, agentId, deviceRepoId: repoId, sourceEventId, forkParentRunId, ...(automatic ? { allowLocalRecovery: true } : {}), title: 'Cloud handoff task', body: 'Keep the current goal and receipts.', model: 'gpt-5', apiKeyId: keyId, idempotencyKey: randomUUID() })
       const physical = await machines!.start(actor, runId)
       const now = new Date()
       await pool.query('UPDATE agent_runs SET status=\'running\',"startedAt"=$2,"leaseExpiresAt"=$3,"sessionId"=\'cloud-native-session\' WHERE id=$1', [runId, new Date(now.getTime() - 180_000), new Date(now.getTime() - 1_000)])
@@ -266,7 +266,7 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
         VALUES ($1,$2,$3,$4,$4,'historical-answer',$4,'rerun','Historical answer.',$5,$5,$6)`, [id, f.userId, f.workspaceId, f.runId, text, sourceEventId])
       const actor = { userId: f.userId, workspaceId: f.workspaceId }
       const input = { botId: f.botId, issueId: f.issueId, agentId: f.agentId, deviceRepoId: f.repoId, sourceEventId, threadRunId: f.runId,
-        title: 'Cloud handoff task', body: text, model: 'gpt-5', apiKey: { keyId: f.keyId, model: 'gpt-5' }, idempotencyKey: `coordinator:thread:${f.runId}:${sourceEventId}` }
+        title: 'Cloud handoff task', body: text, model: 'gpt-5', apiKeyId: f.keyId, idempotencyKey: `coordinator:thread:${f.runId}:${sourceEventId}` }
       const { runId } = await queueFactoryCloudRun(pool, actor, input)
       assert.notEqual(runId, f.runId)
       const { rows: [version] } = await pool.query(`SELECT v."resultRunId", r."continuesRunId", r.status FROM thread_reply_versions v
@@ -305,7 +305,7 @@ test('admitted Cloud tasks park their real binding before normal local recovery'
       await pool.query('INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload,"deliveredAt") VALUES($1::uuid,$2,$3,$4,\'user_message\',$1::text,$5,now())', [sourceEventId, f.userId, f.botId, f.issueId,
         JSON.stringify({ text: 'Continue under the latest owner request.', source: 'thread_continuation', previousRunId: f.runId, ...(explicitCloud ? { taskDestination: { kind: 'cloud' } } : {}) })])
       const input = { botId: f.botId, issueId: f.issueId, agentId: f.agentId, deviceRepoId: f.repoId, sourceEventId, threadRunId: f.runId, allowLocalRecovery: true as const,
-        title: 'Cloud handoff task', body: 'Continue under the latest owner request.', model: 'gpt-5', apiKey: { keyId: f.keyId, model: 'gpt-5' }, idempotencyKey: randomUUID() }
+        title: 'Cloud handoff task', body: 'Continue under the latest owner request.', model: 'gpt-5', apiKeyId: f.keyId, idempotencyKey: randomUUID() }
       const actor = { userId: f.userId, workspaceId: f.workspaceId }
       const continued = await queueFactoryCloudRun(pool, actor, input)
       const next = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [continued.runId])).rows[0]

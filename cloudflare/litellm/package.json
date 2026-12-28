@@ -2,6 +2,9 @@
   "name": "@mikka/cloudflare-litellm",
   "private": true,
   "type": "module",
+  "exports": {
+    "./testing": "./testing.mjs"
+  },
   "dependencies": {
     "@cloudflare/containers": "0.3.7"
   },

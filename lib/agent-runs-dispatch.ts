@@ -27,6 +27,8 @@ export type LocalDispatchInput = {
   policyCeiling?: RunModel['policyCeiling']
   /** The run this one continues, named when the model is missing. */
   threadRunId?: string
+  /** Local Fork replies have no Factory request epoch. Use their host submission receipt. */
+  threadSubmissionId?: string
   refreshTaskEnvironment?: true
   pinnedEnvironmentId?: string | null
   pinnedDeviceId?: string
@@ -221,33 +223,9 @@ export async function factoryRunModel(
   return {
     model: target.model,
     agentProfile,
-    modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? 'preference', location: 'local', profileEffort: agentProfile?.effort }),
+    modelDispatch: workerModelDispatchFromTarget(target, { mode: selectionMode ?? 'preference', location: 'local' }),
     ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
     ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}),
     ...(chosen.policyCeiling ? { policyCeiling: chosen.policyCeiling } : {}),
   }
-}
-
-/** A device run's credential source; the bot's workspace decides whose API keys it may use. */
-export async function localRunCredential<S extends { id: string; ownerId: string; connectionId: string; connectionRevision: number }>(
-  query: import('pg').Pool | import('pg').PoolClient,
-  userId: string,
-  botId: string | null,
-  workspaceId: string,
-  harness: string,
-  model: string | undefined,
-  subscription: S | null,
-  keyId?: string,
-) {
-  return (await import('@/lib/run-credential-source')).runCredentialSource(query, {
-    ownerId: userId,
-    botId,
-    harness,
-    model,
-    keyId,
-    botWorkspaceId: botId ? workspaceId : null,
-    choiceWorkspaceId: workspaceId,
-    subscription,
-    localLogin: true,
-  })
 }

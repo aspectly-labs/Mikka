@@ -99,17 +99,12 @@ export default defineHook({events:{
       let nativeSearch: typeof runtime.nativeWebSearchBackend
       if (canSearch && selected?.type === 'api_key') {
         nativeSearch = await (await import('../../../../lib/model-api-key-chat')).apiKeyNativeSearchBackend(selected)
-      } else if (canSearch && selected?.type === 'subscription' && selected.runOwnerId === undefined) {
+      } else if (canSearch && selected?.type === 'subscription') {
         const { subscriptionRuntime } = await import('../../../../lib/subscription-runtime')
         nativeSearch = await subscriptionRuntime().modelSearchBackend({ ...selected, execution: 'model' }, true)
       } else if (canSearch && !selected && runtime.model) {
-        const { managedSearchRoute } = await import('../../../../lib/model-gateway/provider-config')
-        const route = managedSearchRoute(runtime.model)
-        if (route) {
-          const { modelCatalog } = await import('../../../../lib/model-catalog-server')
-          const advertised = (await modelCatalog()).find(model => model.id === runtime.model && model.vendor === route.backend)
-          if (advertised?.tags.includes('web-search')) nativeSearch = route.backend
-        }
+        const { managedSearchBackend } = await import('../../../../lib/credits-models')
+        nativeSearch = await managedSearchBackend(runtime.model)
       }
       turnModel.update(() => nativeSearch ? { ...runtime, nativeWebSearchBackend: nativeSearch } : runtime)
       turnPolicy.update(() => policy)

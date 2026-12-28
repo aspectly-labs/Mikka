@@ -2944,12 +2944,52 @@
     "test": "lib/cloud-computer/machine-billing.test.ts",
     "suite": "test:cloud-limits"
   },
+  "lib/operations/write-planning-model.ts": {
+    "mode": "operator-configured",
+    "environment": [
+      "MIKKA_WRITE_PLANNING_MODEL"
+    ],
+    "behavior": "Only the dedicated planner alias and the exact operator allocation on a managed run can plan writes.",
+    "test": "lib/operations/write-planning-model.test.ts",
+    "suite": "test:approved-writes"
+  },
+  "lib/search/managed-byok.ts": {
+    "mode": "optional-cloud",
+    "environment": [
+      "MIKKA_EDITION",
+      "MIKKA_NATIVE_RESPONSES_MODEL"
+    ],
+    "behavior": "Paid BYOK search is disabled in Community. Cloud requires opt-in and a priced native search offer for the configured Responses model.",
+    "test": "lib/search/managed-byok.test.ts",
+    "suite": "test:coordinator-native-scope"
+  },
+  "lib/bot-model-choice.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Selects an authorized workspace credential or an explicitly offered model. Empty offers leave the Bot unselected.",
+    "test": "lib/bot-model-menu.db.test.ts",
+    "suite": "test:execution-settings-db"
+  },
+  "lib/model-order-candidates.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Uses reported account capabilities and exact Gateway IDs to describe authorized candidates.",
+    "test": "tests/model-order.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
+  "lib/model-order-mutations.ts": {
+    "mode": "built-in",
+    "environment": [],
+    "behavior": "Applies order changes only to the current workspace and admitted candidate identities.",
+    "test": "tests/model-order.db.test.ts",
+    "suite": "test:bot-threads-db"
+  },
   "lib/credits-models.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Lists the models Mikka credits can run: on a self-hosted server only its own configured model, never the hosted catalogue; a chat with nothing chosen uses that one model.",
-    "test": "lib/enabled-models-hosted.test.ts",
-    "suite": "test:execution-rules"
+    "behavior": "Self-hosted installations accept only their operator alias when the Gateway quotes it. Empty catalogues offer no models.",
+    "test": "lib/enabled-models.db.test.ts",
+    "suite": "test:execution-settings-db"
   },
   "lib/factory/agent-profile-definition.ts": {
     "mode": "built-in",
@@ -2966,16 +3006,19 @@
     "suite": "test:workspace-admin-db"
   },
   "lib/model-catalog-server.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Reads the public model catalogue when reachable and otherwise uses the shipped snapshot; works offline.",
+    "mode": "operator-configured",
+    "environment": [
+      "MIKKA_LITELLM_URL",
+      "MIKKA_LITELLM_MASTER_KEY"
+    ],
+    "behavior": "Reads offers and pricing from the operator Gateway. Concurrent readers share a request. A failed read yields no offers.",
     "test": "lib/model-catalog-server.test.ts",
     "suite": "test:agent-kit-model"
   },
   "lib/model-catalog.ts": {
     "mode": "built-in",
     "environment": [],
-    "behavior": "Pure catalogue ids, vendors and harness choice with a shipped snapshot; no service or environment input.",
+    "behavior": "Parses the Gateway response and matches provider IDs exactly for prices and capabilities.",
     "test": "lib/model-catalog.test.ts",
     "suite": "test:issues"
   },
@@ -3042,8 +3085,8 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Chooses a run's subscription, own key or credits source from the installation database.",
-    "test": "lib/run-credential-source.test.ts",
-    "suite": "test:subscription-usability"
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
   },
   "app/api/integrations/github/repositories/pulls/route.ts": {
     "mode": "built-in",
@@ -3406,11 +3449,14 @@
     "suite": "test:subscription-usability"
   },
   "lib/model-gateway/provider-config.ts": {
-    "mode": "built-in",
-    "environment": [],
-    "behavior": "Provides trusted preset endpoint metadata for LiteLLM request routing and read-only credential/model discovery; it does not make model requests or hold provider keys.",
-    "test": "lib/model-api-key-providers.test.ts",
-    "suite": "test:execution-rules"
+    "mode": "operator-configured",
+    "environment": [
+      "MIKKA_NATIVE_RESPONSES_MODEL",
+      "MIKKA_NATIVE_MESSAGES_MODEL"
+    ],
+    "behavior": "Selects the deployed native search protocols. An unset allocation disables that protocol for managed models.",
+    "test": "lib/model-gateway/litellm-client.test.ts",
+    "suite": "test:agent-kit-model"
   },
   "app/api/integrations/github/repositories/pulls/detail/route.ts": {
     "mode": "built-in",
@@ -3626,12 +3672,12 @@
     "test": "lib/model-effort.test.ts",
     "suite": "test:lib-units"
   },
-  "lib/bot-model-effort.ts": {
+  "lib/bot-model-selection.ts": {
     "mode": "built-in",
     "environment": [],
     "behavior": "Reads the Bot's saved reasoning effort beside its model choice in the installation PostgreSQL database; absent, the model's default applies.",
-    "test": "lib/bot-model-selection.test.ts",
-    "suite": "test:agent-kit-model"
+    "test": "lib/bot-model-menu.db.test.ts",
+    "suite": "test:execution-settings-db"
   },
   "app/api/v1/artifacts/[artifactId]/route.ts": {
     "mode": "built-in",

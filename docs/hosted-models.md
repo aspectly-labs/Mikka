@@ -1,18 +1,14 @@
 # Hosted model aliases
 
-These are the hosted LiteLLM aliases Mikka uses. The table is generated from deployment configuration; edit the source, then run `pnpm docs:generate`.
+Before upgrading the bundled converter, move the role deployments you use into the private LiteLLM service’s `MIKKA_LITELLM_MODELS` setting. Supply the JSON array from a native LiteLLM `model_list` as text, without the outer object. The converter loads this list alongside its [fixed routes](../deploy/litellm/config.yaml). A separately managed LiteLLM can keep its own configuration. Unassigned roles are unavailable.
 
-<!-- generated:hosted-models -->
-Source: `deploy/litellm/config.yaml`.
+Use `mikka-default` for the coordinator, `mikka-title` for titles, `mikka-planning` for planning and `mikka-decision` for Decisions. Keep each deployment’s `model_name`, `litellm_params` and `model_info` together. Set the approved upstream ID in `litellm_params.model` and reference credentials through `os.environ/`. Preserve the title allocation’s `reasoning_effort` and the Decisions deployment’s `api_base`, `model_info.mode` of `decisions` and billing `base_model`.
 
-| Alias | Upstream model |
-| --- | --- |
-| `mikka-default` | `vercel_ai_gateway/deepseek/deepseek-v4.1-flash` |
-| `mikka-title` | `vercel_ai_gateway/openai/gpt-6-luna` |
-| `mikka-planning` | `vercel_ai_gateway/openai/gpt-6-luna` |
-| `mikka-decision` | `openai/openai/gpt-6-luna-decisions` |
-| `mikka-native-responses/openai/gpt-6-luna` | `openai/openai/gpt-6-luna` |
-<!-- /generated:hosted-models -->
+For metered roles, the bundled converter binds the quoted catalog entry to one deployment in the serving list. Use `vercel_ai_gateway/<vendor>/<id>` for chat. For Decisions use `openai/<vendor>/<id>`, `api_base: os.environ/VERCEL_AI_GATEWAY_API_BASE` and a billing `base_model` from that same vendor. Both use `os.environ/AI_GATEWAY_API_KEY`. A role with multiple deployments or no matching priced offer cannot authorize a charge. Extra named deployments can coexist with these roles. Wildcards and overrides of the fixed credits, native, OpenAI and Anthropic routes are invalid.
+
+Upgrade the converter first. Verify that an authenticated catalog read exposes each paid assignment and its revision, then upgrade the caller. A list change between quote and dispatch requires a new quote. To roll back, restore the previous caller before the converter. A standalone catalog without assignment metadata cannot price paid role aliases.
+
+Supply numeric `input_cost_per_token`, `output_cost_per_token` and applicable cache and long-context rates in `model_info` from the current upstream tariff. Verify the call ID and response cost against a known usage receipt before enabling traffic. [The isolated conversion check](../deploy/litellm/conversion-check.sh) shows the binding format with synthetic assignments.
 
 ## Bot web access
 
@@ -22,7 +18,11 @@ Third-party API keys and Managed Models use LiteLLM. The native search route fol
 
 Third-party API keys use their provider's native search when available. The account-wide Mikka Web Search setting authorizes the managed fallback and starts disabled. A completed fallback with a cost receipt appears as Web Search under external accounts. Pending or interrupted calls with an unknown cost retain an unknown receipt. Managed Model native search settles with the model call, and official subscriptions record usage against the subscription.
 
-The approved Managed Model search routes are GPT-6 Luna over Responses and Claude Haiku 5.5 over Vercel Gateway TypeSafe. LiteLLM forwards Haiku's native Anthropic search using the existing Gateway credential. Haiku settlement reads the actual generation total, including native search charges. A pending receipt is retried briefly. If the receipt remains unavailable or the stream ends early, usage remains unknown and retains any Gateway generation ID received. [Vercel Gateway generation receipt](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#look-up-a-generation)
+Pass the same operator allocations to both runtimes. Use the names below in the Business API and prefix each name with `EVE_ENV_` in Eve. Set `MIKKA_NATIVE_RESPONSES_MODEL` and `MIKKA_NATIVE_MESSAGES_MODEL` to the exact Gateway IDs provisioned on the respective LiteLLM native routes. The API and Eve forward the verified ID to the converter. Roll out the matching private bridge and converter together. Leave a setting empty to disable that route. Both routes require a current catalogue entry with a price and the web search tag. Set `MIKKA_WRITE_PLANNING_MODEL` only for the managed allocation approved for tool and image planning. Configure `mikka-planning` for the dedicated planning path.
+
+Chat model selection uses the Gateway catalogue. A self-hosted deployment must advertise its `mikka/default` alias with a price before anyone can select it. A failed catalogue read gives an empty list.
+
+Anthropic settlement reads the actual generation total, including native search charges. A pending receipt is retried briefly. If the receipt remains unavailable or the stream ends early, usage remains unknown and retains any Gateway generation ID received. [Vercel Gateway generation receipt](https://vercel.com/docs/ai-gateway/sdks-and-apis/rest-api#look-up-a-generation)
 
 Firecrawl remains available on the remaining existing Coordinator search path until migration and acceptance finish.
 

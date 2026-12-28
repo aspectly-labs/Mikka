@@ -1,17 +1,17 @@
 import 'server-only'
-import type { Pool, PoolClient } from 'pg'
+import type { Pool, PoolClient, QueryResultRow } from 'pg'
 import { z } from 'zod'
 import type { UsableApiKey } from './model-api-keys'
 import type { ExecutionSettings } from './execution-settings'
-import { gatewayKeyHarnesses } from './model-api-key-providers'
-import { apiKeyCapabilities, jsonBoolMap, subscriptionSpeedModes } from './model-capabilities-server'
+import { executionModelOptions } from './execution-model-options'
+import { apiKeyCapabilities } from './model-capabilities-server'
+import { gatewayKeyHarnesses, liteLlmByokRoute } from './model-api-key-providers'
 import type { ModelCapabilities } from './model-capabilities'
 import {
   MODEL_ROUTING_EFFORTS,
   MODEL_SERVICE_TIERS,
   type ModelRoutingEffort,
   type ModelServiceTier,
-  type ModelSpeedMode,
 } from './model-routing'
 import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 import {
@@ -49,70 +49,50 @@ const toEntry = (row: EntryRow): StoredEntry => ({
   source: row.sourceKind === 'subscription' ? { kind: 'subscription', connectionId: row.sourceId } : { kind: 'api_key', keyId: row.sourceId },
 })
 
-function apiKeyCandidate(key: UsableApiKey, model: string, harness: OrderHarness) {
-  const capabilities = apiKeyCapabilities(key, model)
-  const { speedModes } = capabilities
+type Candidate = OrderCandidate & {
+  provider: string
+  keyOwnerId?: string
+  capabilities?: ModelCapabilities
+}
+
+function subscriptionCandidate(row: QueryResultRow) {
+  const model = String(row.modelId)
   return {
-    harness,
-    model,
-    name: key.modelInfo?.[model]?.name ?? model,
-    capabilities,
-    source: { kind: 'api_key' as const, keyId: key.id },
-    provider: key.provider,
-    responsesApi: key.responsesApi,
-    credentialOwnerId: key.ownerId,
-    ...(speedModes.length ? { speedModes } : {}),
+    harness: (row.provider === 'codex' ? 'codex' : 'claude_code') as OrderHarness,
+    model, name: model, source: { kind: 'subscription' as const, connectionId: String(row.connectionId) },
+    provider: String(row.provider),
   }
 }
 
-type AvailableCandidates = (OrderCandidate & { provider: string; credentialOwnerId: string; responsesApi?: boolean; capabilities?: ModelCapabilities; speedModes?: readonly ModelSpeedMode[] })[]
+function apiKeyCandidate(key: UsableApiKey, model: string, harness: OrderHarness): Candidate {
+  return {
+    harness, model, name: key.modelInfo?.[model]?.name ?? model,
+    source: { kind: 'api_key', keyId: key.id },
+    provider: key.provider, keyOwnerId: key.ownerId,
+    capabilities: apiKeyCapabilities(key, model, liteLlmByokRoute(key, harness)?.provider),
+  }
+}
 
 /** What the person can add here: their usable subscriptions' models and their usable keys' models. */
 export async function orderCandidates(
   query: Query,
   scope: OrderScope,
   cached: ModelCandidateSnapshot = {},
-): Promise<AvailableCandidates> {
-  const { ExecutionSettings } = await import('./execution-settings')
+): Promise<Candidate[]> {
   const { usableApiKeys } = await import('./model-api-keys')
-  const settings = new ExecutionSettings(query as Pool)
-  const rows = cached.rows ?? await settings.modelCandidates(scope, query)
-  // A subscription serves its owner only (decision 2026-11-17): no teammate's account is a candidate.
+  const rows = cached.rows ?? await executionModelOptions(query, scope, true)
   // Binding timestamps can interleave accounts. Keep account order and rank each account's models together.
   const accounts = Map.groupBy(rows, row => String(row.connectionId))
   const connectionIds = [...accounts.keys()]
-  const catalogRows = connectionIds.length ? (await query.query<{
-    id: string; models: unknown; epoch: string; revision: string | null
-    prioritySupport: unknown; ultrafastSupport: unknown; fastSupport: unknown
-  }>(
-    `SELECT id::text AS id,"modelCatalog"->'models' AS models,epoch::text AS epoch,"modelCatalog"->>'revision' AS revision,"modelCatalog"->'prioritySupport' AS "prioritySupport","modelCatalog"->'ultrafastSupport' AS "ultrafastSupport","modelCatalog"->'fastSupport' AS "fastSupport" FROM byos_connections WHERE id::text = ANY($1) AND "ownerId"=ANY($2::text[])`,
-    [connectionIds, [...new Set(rows.map(row => String(row.ownerId)))]])).rows : []
+  const catalogRows = connectionIds.length ? (await query.query<{ id: string; models: unknown }>(
+    `SELECT id::text AS id,"modelCatalog"->'models' AS models FROM byos_connections WHERE id::text = ANY($1) AND "ownerId"=$2`,
+    [connectionIds, scope.ownerId])).rows : []
   const usableKeys = cached.keys ?? await usableApiKeys(query, scope.ownerId, scope.workspaceId)
   const listed = new Map(catalogRows.map(row => [row.id, Array.isArray(row.models) ? row.models.map(String) : []]))
-  const currentEpochCatalog = new Map(catalogRows.map(row => [
-    row.id,
-    {
-      current: row.revision !== null && row.revision === row.epoch,
-      priority: jsonBoolMap(row.prioritySupport),
-      ultrafast: jsonBoolMap(row.ultrafastSupport),
-      fast: jsonBoolMap(row.fastSupport),
-    },
-  ]))
   const rank = (connectionId: string, model: string) => { const at = listed.get(connectionId)?.indexOf(model) ?? -1; return at < 0 ? Number.MAX_SAFE_INTEGER : at }
   const subscriptions = Array.from(accounts, ([id, bindings]) =>
     bindings.sort((a, b) => rank(id, String(a.modelId)) - rank(id, String(b.modelId))),
-  ).flat().map(row => {
-    const harness = (row.provider === 'codex' ? 'codex' : 'claude_code') as OrderHarness
-    const model = String(row.modelId)
-    const connId = String(row.connectionId)
-    const provider = String(row.provider)
-    const speedModes = subscriptionSpeedModes(provider, model, currentEpochCatalog.get(connId))
-    return {
-      harness, model, name: model,
-      source: { kind: 'subscription' as const, connectionId: connId }, provider, credentialOwnerId: String(row.ownerId),
-      ...(speedModes.length ? { speedModes } : {}),
-    }
-  })
+  ).flat().map(subscriptionCandidate)
   // Through LiteLLM, any OpenAI-compatible key serves both Claude Code and Codex; Anthropic-protocol keys serve Claude Code.
   const keys = usableKeys.flatMap(key => key.models.flatMap(model =>
     gatewayKeyHarnesses(key).map(harness => apiKeyCandidate(key, model, harness as OrderHarness))))
@@ -127,7 +107,7 @@ export async function selectedOrderCandidates(
   query: Query,
   scope: OrderScope,
   entry: OrderEntry,
-): Promise<AvailableCandidates> {
+): Promise<Candidate[]> {
   // Mikka 额度 is no connected credential; it has no candidates to select.
   if (entry.source.kind === 'credits') return []
   if (!z.uuid().safeParse(entrySourceId(entry.source)).success) return []
@@ -137,49 +117,9 @@ export async function selectedOrderCandidates(
       .filter(key => key.models.includes(entry.model) && gatewayKeyHarnesses(key).includes(entry.harness))
       .map(key => apiKeyCandidate(key, entry.model, entry.harness))
   }
-  const { runMayUseCredentialSql } = await import('./personal-policy')
-  // Derive the payor only from the exact source and its current workspace share.
-  // The source owner's active membership is still checked before its catalogue.
-  const { rows: [source] } = await query.query<{
-    ownerId: string; epoch: string; revision: string | null
-    prioritySupport: unknown; ultrafastSupport: unknown; fastSupport: unknown
-  }>(`SELECT c."ownerId", c.epoch::text AS epoch, c."modelCatalog"->>'revision' AS revision,
-       c."modelCatalog"->'prioritySupport' AS "prioritySupport",
-       c."modelCatalog"->'ultrafastSupport' AS "ultrafastSupport",
-       c."modelCatalog"->'fastSupport' AS "fastSupport"
-     FROM byos_connections c
-     WHERE c.id=$1 AND ${runMayUseCredentialSql('c."ownerId"', '$2', '$3')}`,
-  [entry.source.connectionId, scope.ownerId, scope.workspaceId])
-  if (!source) return []
-  if (source.ownerId !== scope.ownerId) {
-    const { authorizeSubscriptionWorkspace } = await import('./subscription-runtime')
-    try {
-      await authorizeSubscriptionWorkspace(source.ownerId, scope.workspaceId)
-    } catch {
-      // boundary-fallback: unauthorized shared-subscription workspace fails closed by returning no candidates
-      return []
-    }
-  }
-  const { executionModelOptions } = await import('./execution-model-options')
-  const cap = {
-    current: source.revision !== null && source.revision === source.epoch,
-    priority: jsonBoolMap(source.prioritySupport),
-    ultrafast: jsonBoolMap(source.ultrafastSupport),
-    fast: jsonBoolMap(source.fastSupport),
-  }
-  return (await executionModelOptions(query, { ...scope, ownerId: source.ownerId }, true,
+  return (await executionModelOptions(query, scope, true,
     { connectionId: entry.source.connectionId, model: entry.model }))
-    .map(row => {
-      const provider = String(row.provider)
-      const model = String(row.modelId)
-      const speedModes = subscriptionSpeedModes(provider, model, cap)
-      return {
-        harness: (row.provider === 'codex' ? 'codex' : 'claude_code') as OrderHarness,
-        model, name: model, source: { kind: 'subscription' as const, connectionId: String(row.connectionId) },
-        provider, credentialOwnerId: String(row.ownerId),
-        ...(speedModes.length ? { speedModes } : {}),
-      }
-    })
+    .map(subscriptionCandidate)
     .filter(candidate => entryKey(candidate) === entryKey(entry))
 }
 
@@ -221,7 +161,7 @@ export async function readOrder(
   }
   const { rows } = await query.query<EntryRow>(
     `SELECT e.id,e.harness,e.model,e."sourceKind",e."sourceId"::text AS "sourceId" FROM model_order_entries e
-      LEFT JOIN byos_connections c ON e."sourceKind"='subscription' AND c.id=e."sourceId"
+      LEFT JOIN byos_connections c ON e."sourceKind"='subscription' AND c.id=e."sourceId" AND c."ownerId"=e."ownerId"
       LEFT JOIN model_api_keys k ON e."sourceKind"='api_key' AND k.id=e."sourceId"
       WHERE e."ownerId"=$1 AND e."workspaceId"=$2
       AND ${jsonbFlagIsNotFalseSql(`COALESCE(to_jsonb(c)->'modelSettings',to_jsonb(k)->'modelSettings')->'models'->e.model`, 'enabled')}

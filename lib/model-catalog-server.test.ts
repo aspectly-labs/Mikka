@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, test } from 'node:test'
-import { modelCatalog } from './model-catalog-server'
+import { modelCatalog, modelQuote } from './model-catalog-server'
 
 const live = { data: [
   { id: 'acme/tool-model', owned_by: 'acme', name: 'Tool Model', type: 'language', tags: ['tool-use'], pricing: { input: '0.000001', output: '0.000002' } },
@@ -34,6 +34,30 @@ test('concurrent readers share the Gateway response in its order and later calls
   assert.equal(first, second)
   assert.deepEqual(first.map(model => model.id), ['acme/tool-model', 'anthropic/claude-opus-5.5'])
   assert.deepEqual(await modelCatalog(answer({ data: [] })), [])
+})
+
+test('a private role quote shares one catalog read without putting routing metadata on public offers', async () => {
+  const revision = 'a'.repeat(64)
+  const response = { ...live, roles: { 'mikka-title': live.data[0].id }, revision }
+  const [models, quote] = await Promise.all([modelCatalog(answer(response)), modelQuote('mikka-title')])
+  assert.equal(reads, 1)
+  assert.deepEqual(quote, { model: models[0], roleSelector: 'mikka-title@' + revision })
+  assert.doesNotMatch(JSON.stringify(models), /mikka-title|a{64}/)
+  assert.deepEqual(await modelCatalog(answer({ ...live, data: [...live.data, { id: live.data[0].id }] })), [models[1]])
+})
+
+test('missing, malformed, unpriced or ambiguous role quotes never authorize a model', async t => {
+  const model = live.data[0]
+  const response = { data: [model], roles: { 'mikka-title': model.id }, revision: 'b'.repeat(64) }
+  for (const patch of [{ roles: {} }, { revision: '' }, { roles: { 'mikka-title': 'other/missing' } },
+    { data: [{ ...model, pricing: null }] }, { data: [model, { ...model, pricing: null }] },
+    { data: [model, { ...model, owned_by: 'other' }] }, { data: [model, { id: model.id }] }]) {
+    const mock = t.mock.method(globalThis, 'fetch', answer({ ...response, ...patch }))
+    assert.equal(await modelQuote('mikka-title'), undefined)
+    mock.mock.restore()
+  }
+  t.mock.method(globalThis, 'fetch', answer({ ...response, roles: { 'unknown': model.id } }))
+  assert.equal(await modelQuote('unknown'), undefined)
 })
 
 test('catalog read failures log only cause name and code, never raw error messages', async () => {

@@ -17,12 +17,14 @@ import { isolateCoordinatorWakes } from '../../tests/support/coordinator-wake'
 import { dbUrl, seedUser, seedPersonalWorkspace, seedBoundBot, seedIssue } from '../../tests/support/workspace-admin-db'
 import { createTestDatabase, dropTestDatabase } from '../../tests/support/drop-test-database'
 import { templateModelsFixture } from '../../tests/support/template-models'
+import { gatewayCatalog } from '../../tests/support/gateway-catalog'
+import type { TaskRunSettings } from '../task-run-settings-schema'
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from '../../tests/helpers/factory-visual-evidence'
 import { nativeBatchFixture } from '../../tests/support/native-review-batch'
 import { nativeFeedbackGitHub } from '../../tests/support/native-feedback-github'
 import type { NativeReviewBatch } from '../coding-workspace/diff/batch-store'
 import { orderMigrations } from '../../scripts/migration-order.mjs'
-import type { OrderHarness } from '../model-order-plan'
+import { entryKey, type OrderHarness } from '../model-order-plan'
 import type { FactorySnapshot } from './store'
 import type { ReviewActor } from '../coding-workspace/diff/authority'
 import type { DiffFileMetadata, ReviewBatchRequest } from '@mikka/protocol/coding-workspace-review'
@@ -65,7 +67,6 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
   t.mock.module(new URL('../subscription-runtime.ts', import.meta.url).href, { namedExports: {
     ...subscriptionModule,
     subscriptionRuntime: () => useServiceUsage ? subscriptionModule.subscriptionRuntime() : ({
-      member: subscriptionModule.authorizeSubscriptionWorkspace,
       workspace: subscriptionModule.authorizeSubscriptionWorkspace,
       allowance: async (ownerId: string, connectionId: string, signal: AbortSignal) => {
         usageCalls.push({ ownerId, connectionId })
@@ -95,10 +96,10 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     import('../agent-kit/worker-digest'), import('../computer/bot-runtime-records'),
   ])
   appPool = modules[0].pool; workspacePool = modules[1].workspacePool
-  const [, , profiles, { bindAgentToConnection }, { queueCloudRun }, { createFactoryStore }, { createFactoryDispatch: rawDispatch, factoryBinding },
+  const [, , profiles, { bindAgentToConnection, resolveModelDispatch }, { queueCloudRun }, { createFactoryStore }, { createFactoryDispatch: rawDispatch, factoryBinding },
     { createFactoryReconciler: rawReconciler }, { automaticFactoryDispatch, factoryAutomaticRuntime }, { factoryCheckGates }, { factoryCheckIndependent },
     { workerDefinitionDigest }, { ensureRecordedBotHarnessRuntime }] = modules
-  const { resourceBoundFactoryDispatch, factoryResourceWorkspace } = await import('../../tests/helpers/factory-resource-boundary')
+  const { resourceBoundFactoryDispatch, factoryResourceWorkspace, seedFactoryDevice } = await import('../../tests/helpers/factory-resource-boundary')
   const { bindFactoryQuestionsWorkspace, bindFactoryStoreWorkspace } = await import('./background-workspace')
   const createFactoryDispatch: typeof rawDispatch = (...args) => resourceBoundFactoryDispatch(args[0], rawDispatch(...args))
   const createFactoryReconciler: typeof rawReconciler = (source, store, questions, consumers, botId, automatic, boundary) =>
@@ -149,6 +150,223 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const routed = await store.route(ownerId, { issueId, sourceEventId, eventId: randomUUID(), rationale: 'Synthetic subscription profile stage fixture', needsSpec })
     return { scope, actor, ownerId, workspaceId, botId, issueId, sourceEventId, deviceId, repoId, agents, connections, implement, review, store, task: routed.task }
   }
+  const { requestedTaskSelection } = await import('./profile-request')
+  await t.test('one authenticated task-form read supplies placement and overrides the offered Profile', async t => {
+    const f = await fixture(), scope = { ...f.scope, issueId: f.issueId }
+    const { sourceEventId, deviceId } = f, profileId = f.implement!.id, offered = f.review!.id
+    const setPayload = (payload: object) => pool.query('UPDATE coordinator_events SET payload=$2 WHERE id=$1', [sourceEventId, payload])
+    const select = (choice?: string) => requestedTaskSelection(pool, scope, sourceEventId, choice, {})
+    await (await import('../eve/submission')).markEventAccepted({ ...f.scope, surface: 'web' }, sourceEventId)
+    for (const pin of [profileId, 'default']) {
+      await setPayload({ profileId: pin })
+      for (const choice of [undefined, 'default', offered]) assert.deepEqual(await select(choice), { profileId: pin })
+    }
+    for (const payload of [{ text: 'Use the default Profile' }, { text: '{"profileId":"default"}' }, { profileId: 'Default' },
+      { text: '{"taskDestination":{"kind":"cloud"}}' }]) {
+      await setPayload(payload)
+      assert.deepEqual(await select(), {})
+      await assert.rejects(select('default'), { code: 'agentProfilePinConflict' })
+    }
+    for (const taskDestination of [null, { kind: 'cloud', deviceId }]) {
+      await setPayload({ taskDestination })
+      await assert.rejects(select(), { code: 'runInvalid', params: { reason: 'taskDestinationMismatch' } })
+    }
+    await setPayload({ text: 'Build this feature' })
+    assert.deepEqual(await select(), {})
+    assert.deepEqual(await select(offered), { profileId: offered })
+    await assert.rejects(select('not-a-profile'), { name: 'ZodError' })
+    await assert.rejects(select(randomUUID()), { code: 'agentProfileNotFound' })
+    for (const other of [{ ...scope, ownerId: randomUUID() }, { ...scope, workspaceId: randomUUID() }]) {
+      await assert.rejects(requestedTaskSelection(pool, other, undefined, offered, {}), { code: 'agentProfileNotFound' })
+    }
+    const client = await pool.connect()
+    const reads = t.mock.method(client, 'query')
+    t.after(() => {
+      reads.mock.restore()
+      client.release()
+    })
+    for (const taskDestination of [{ kind: 'cloud' }, { kind: 'device', deviceId }, { kind: 'device', deviceId, agentId: f.agents.codex }]) {
+      await setPayload({ profileId, taskDestination })
+      reads.mock.resetCalls()
+      assert.deepEqual(await requestedTaskSelection(client, scope, sourceEventId, offered, {}), { profileId, taskDestination })
+      assert.equal(reads.mock.callCount(), 1)
+    }
+    assert.deepEqual(await requestedTaskSelection(pool, scope, undefined, undefined, {}), {})
+    assert.deepEqual(await requestedTaskSelection(pool, scope, undefined, offered, {}), { profileId: offered })
+    await assert.rejects(requestedTaskSelection(pool, scope, undefined, 'default', {}), { code: 'agentProfilePinConflict' })
+    for (const choice of [undefined, offered, 'default'])
+      await assert.rejects(requestedTaskSelection(pool, scope, randomUUID(), choice, {}), { code: 'runInvalid' })
+    for (const other of [{ ...scope, ownerId: randomUUID() }, { ...scope, botId: randomUUID() }]) {
+      await assert.rejects(requestedTaskSelection(pool, other, sourceEventId, undefined, {}), { code: 'runInvalid' })
+    }
+    await pool.query("UPDATE coordinator_events SET kind='run_finished' WHERE id=$1", [sourceEventId])
+    await assert.rejects(select('default'), { code: 'runInvalid' })
+    await setPayload({ profileId })
+    assert.deepEqual(await select(), {})
+  })
+  await t.test('task models stay on their issue and explicit dispatch requires a delivered creation receipt in this workspace', async () => {
+    const { acceptEveMessage, commitEveIngress } = await import('../eve/submission')
+    const f = await fixture(false), model = { id: 'future', effort: 'high' }
+    await pool.query(`UPDATE bots SET "defaultAgent"='claude_code' WHERE id=$1`, [f.botId])
+    for (const agent of ['codex', undefined]) {
+      const requestId = randomUUID(), description = 'Check the release notes'
+      const request = new Request('http://localhost/agent', { headers: { 'x-mikka-submission-id': requestId } })
+      const taskCommand = { version: 1, intent: 'create_and_dispatch', description, agent, run: { model } }
+      const { eventId } = await acceptEveMessage({ ...f.scope, surface: 'web' }, description, { expectedWorkspaceId: f.workspaceId, taskCommand }, request)
+      const { rows: [receipt] } = await pool.query<{ taskId: string }>('SELECT "taskId" FROM task_creation_receipts WHERE "userId"=$1 AND "requestId"=$2', [f.ownerId, requestId])
+      const scope = { ...f.scope, issueId: receipt.taskId }
+      const read = (target = scope) => requestedTaskSelection(pool, target, eventId, undefined, {})
+      await assert.rejects(read(), { code: 'factorySourceMismatch' })
+      await commitEveIngress(request)
+      const dispatch = { workspaceId: f.workspaceId, botId: f.botId, eventId, key: `task-command:${eventId}`, creation: true }
+      assert.deepEqual(await read(), { dispatch, agent: agent ?? 'claude_code', model })
+      await assert.rejects(read({ ...scope, issueId: f.issueId }), { code: 'issueNotFound' })
+      await assert.rejects(read({ ...scope, workspaceId: randomUUID() }), { code: 'factorySourceMismatch' })
+      await pool.query('DELETE FROM task_creation_receipts WHERE "taskId"=$1', [receipt.taskId])
+      await assert.rejects(read(), { code: 'factorySourceMismatch' })
+    }
+    await pool.query('UPDATE coordinator_events SET payload=$2 WHERE id=$1', [f.sourceEventId, { threadRunSettings: { model } }])
+    for (const issueId of [f.issueId, randomUUID()]) {
+      const selection = await requestedTaskSelection(pool, { ...f.scope, issueId }, f.sourceEventId, undefined, {})
+      assert.deepEqual(selection, issueId === f.issueId ? { model } : {})
+    }
+  })
+  await t.test('a fixed seat uses its own current effort list and rechecks a pause', async () => {
+    const f = await fixture(false)
+    const { entries: [exactEntry] } = await (await import('../model-order')).readOrder(pool, f.scope)
+    await pool.query(`UPDATE model_order_settings SET "defaultEffort"='high' WHERE "ownerId"=$1`, [f.ownerId])
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || $2::jsonb WHERE id=$1`,
+      [f.connections.codex, JSON.stringify({ effortSupport: { [model.codex]: ['medium', 'high'] } })])
+    const resolve = (requestedModel?: TaskRunSettings['model']) => resolveModelDispatch(pool, f.scope, undefined, 'cloud', undefined,
+      { exactEntry, requestedModel, skipCatalogueRefresh: true, probeQuota: false })
+    const effort = async (request?: TaskRunSettings['model']) => {
+      const target = await resolve(request)
+      assert.equal(target.kind, 'cloud')
+      assert.deepEqual(target.entry, exactEntry)
+      return target.effort
+    }
+    assert.equal(await effort(), 'high')
+    assert.equal(await effort({ id: model.codex, effort: 'medium' }), 'medium')
+    assert.equal(await effort({ id: model.codex, effort: 'low' }), undefined)
+    assert.equal(await effort({ id: model.claude_code, effort: 'medium' }), 'high')
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"="modelCatalog" || '{"revision":"0"}' WHERE id=$1`, [f.connections.codex])
+    assert.equal(await effort(), undefined)
+    await pool.query('UPDATE byos_connections SET paused=true WHERE id=$1', [f.connections.codex])
+    assert.equal((await resolve()).kind, 'none')
+  })
+
+  await t.test('qualified picks keep their authorized source and current capabilities through device recovery', async t => {
+    const f = await fixture(false)
+    const { runCredentialSource } = await import('../run-credential-source')
+    const { modelDetails } = await import('../model-catalog')
+    const { SELF_HOSTED_DEFAULT_CATALOG_ID } = await import('../model-gateway/config')
+    const qualified = 'openai/future', personal = randomUUID(), workspace = randomUUID()
+    const gateway = gatewayCatalog(t, [SELF_HOSTED_DEFAULT_CATALOG_ID, qualified])
+    process.env.MIKKA_EDITION = 'community'
+    const local = await seedFactoryDevice(pool, f.ownerId, f.workspaceId)
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [f.ownerId])
+    await pool.query(`UPDATE model_order_settings SET "preferredHarness"='codex',"defaultEffort"='high',"defaultServiceTier"='fast' WHERE "ownerId"=$1`, [f.ownerId])
+    const metadata = { autoEnable: true, models: {}, speedModes: { future: ['fast'] },
+      modelInfo: { future: modelDetails({ reasoning_options: [{ values: ['high'] }] }) } }
+    await pool.query(`INSERT INTO model_api_keys (id,"ownerId","workspaceId",provider,protocol,ciphertext,iv,"keyVersion",last4,models,"modelSettings","responsesApi")
+      VALUES ($1,$2,NULL,'openai','openai','synthetic-unopened','synthetic-unopened',1,'test','["future"]',$3,true),
+             ($4,NULL,$5,'openai','openai','synthetic-unopened','synthetic-unopened',1,'test',$6,NULL,false)`,
+      [personal, f.ownerId, JSON.stringify(metadata), workspace, f.workspaceId, JSON.stringify(['future', qualified])])
+    const options = { skipCatalogueRefresh: true, probeQuota: false }
+    const resolve = (id = qualified, effort: 'high' | 'low' = 'high') => resolveModelDispatch(pool, f.scope,
+      { harness: 'codex', model: id }, 'cloud', undefined, { ...options, requestedModel: { id, effort } })
+    const target = await resolve()
+    assert.equal(target.kind, 'cloud')
+    assert.deepEqual([target.matchedCatalogId, target.entry.source, target.model, target.serviceTier],
+      [qualified, { kind: 'api_key', keyId: personal }, 'future', 'fast'])
+    assert.equal((await resolve('deepseek/future')).kind, 'none')
+    for (const model of [undefined, qualified]) {
+      const conflict = await resolveModelDispatch(pool, f.scope, { harness: 'codex', model }, 'cloud', undefined, { ...options, exactEntry: target.entry })
+      assert.equal(conflict.kind, 'none', 'an exact source cannot replace a different preferred or requested ID')
+    }
+    const retry = (effort: 'high' | 'low') => resolveModelDispatch(pool, f.scope, target.entry, undefined, undefined,
+      { ...options, exactEntry: target.entry, withoutCloud: true, requestedModel: { id: target.model, effort } })
+    for (const effort of ['high', 'low'] as const) {
+      const cloud = await resolve(qualified, effort)
+      const device = await retry(effort)
+      assert.equal(cloud.kind, 'cloud')
+      assert.equal(device.kind, 'device')
+      assert.equal(cloud.effort, effort === 'high' ? effort : undefined)
+      assert.deepEqual([device.entry, device.effort], [cloud.entry, cloud.effort])
+    }
+    await pool.query('UPDATE model_api_keys SET "responsesApi"=true WHERE id=$1', [workspace])
+    const savedId = randomUUID()
+    await pool.query(`INSERT INTO model_order_entries (id,"ownerId","workspaceId",position,harness,model,"sourceKind","sourceId")
+      VALUES ($1,$2,$3,2,'codex','future','api_key',$4)`, [savedId, f.ownerId, f.workspaceId, workspace])
+    const direct = await resolve()
+    assert.equal(direct.kind, 'cloud')
+    assert.deepEqual([direct.entry.source, direct.model, direct.matchedCatalogId, direct.effort, direct.serviceTier],
+      [{ kind: 'api_key', keyId: workspace }, qualified, undefined, undefined, undefined])
+    await pool.query(`UPDATE model_api_keys SET models='["future"]' WHERE id=$1`, [workspace])
+    const native = await resolve('future'), named = await resolve()
+    assert.equal(native.kind, 'cloud')
+    assert.equal(named.kind, 'cloud')
+    assert.equal(native.entry.id, savedId)
+    assert.deepEqual([named.entry, named.matchedCatalogId], [native.entry, qualified])
+    const excluded = await resolveModelDispatch(pool, f.scope, { harness: 'codex', model: qualified }, 'cloud', undefined,
+      { ...options, excludeEntryKeys: [entryKey(named.entry)] })
+    assert.equal(excluded.kind, 'cloud')
+    assert.deepEqual(excluded.entry, target.entry)
+    await pool.query(`UPDATE model_api_keys SET "modelSettings"='{"models":{"future":{"enabled":false}}}' WHERE id=$1`, [personal])
+    assert.equal((await retry('high')).kind, 'none', 'another key cannot replace the withdrawn selection')
+    const source = (workspaceId: string) => runCredentialSource(pool, { ownerId: f.ownerId, workspaceId,
+      harness: 'codex', model: qualified, subscription: null })
+    assert.deepEqual((await source(f.workspaceId)).apiKey, { keyId: workspace, model: 'future' })
+    assert.equal((await source(randomUUID())).apiKey, undefined)
+    await pool.query('UPDATE model_api_keys SET "responsesApi"=false WHERE id=$1', [workspace])
+    assert.equal((await resolve()).kind, 'none')
+    const { preferredThreadHarness } = await import('../threads/queue-admission')
+    const client = await pool.connect()
+    try { assert.equal(await preferredThreadHarness(client, f.scope, qualified), 'claude_code') } finally { client.release() }
+    assert.equal(gateway.mock.callCount(), 0)
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=true WHERE id=$1', [f.ownerId])
+    const paid = await resolve(SELF_HOSTED_DEFAULT_CATALOG_ID)
+    assert.equal(paid.kind, 'cloud')
+    assert.equal(paid.entry.source.kind, 'credits')
+    assert.equal(gateway.mock.callCount(), 1)
+    process.env.MIKKA_EDITION = 'cloud'
+    const choose = () => resolveModelDispatch(pool, f.scope, { harness: 'codex', model: qualified }, 'cloud', undefined,
+      { ...options, cloudPurpose: 'repository_admission' })
+    const cloud = await choose()
+    assert.equal(cloud.kind, 'cloud')
+    assert.equal(cloud.entry.source.kind, 'credits')
+    await pool.query('UPDATE model_api_keys SET "responsesApi"=true WHERE id=$1', [workspace])
+    const competing = await choose()
+    assert.equal(competing.kind, 'cloud')
+    assert.deepEqual(competing.entry.source, { kind: 'api_key', keyId: workspace })
+    const retryPaid = (asked?: typeof cloud.entry) => resolveModelDispatch(pool, f.scope, asked, undefined, undefined,
+      { ...options, exactEntry: cloud.entry, withoutCloud: true, requestedModel: { id: cloud.model, effort: 'low' } })
+    gateway.mock.mockImplementationOnce(async () => Response.json({ data: [{
+      id: cloud.model, owned_by: 'openai', type: 'language', tags: ['tool-use'], pricing: { input: 0.000001, output: 0.000002 },
+      reasoning_options: [{ values: ['low'] }], service_tiers: ['priority'],
+    }] }))
+    const recovered = await retryPaid(cloud.entry)
+    assert.equal(recovered.kind, 'device')
+    assert.deepEqual([recovered.entry, recovered.model, recovered.effort, recovered.serviceTier], [cloud.entry, cloud.model, 'low', 'fast'])
+    assert.equal(gateway.mock.callCount(), 3)
+    const { queueFactoryRun } = await import('../agent-runs')
+    const { workerModelDispatchFromTarget } = await import('../agent-kit/worker')
+    const selection = { model: recovered.model, agentProfile: profiles.builtinAgentProfileSelection(f.scope, recovered.entry),
+      modelDispatch: workerModelDispatchFromTarget(recovered, { mode: 'picked', location: 'local' }) }
+    const dispatch = createFactoryDispatch(pool, f.store, (tx, owner, input, bot, context) =>
+      queueFactoryRun(tx, owner, input, bot, context, undefined, selection))
+    const { runId } = await dispatch(f.ownerId, { binding: factoryBinding(f.task), agentId: recovered.agentId, deviceRepoId: local.repoId })
+    const { rows: [{ agentDefinition: frozen }] } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE id=$1', [runId])
+    assert.deepEqual([frozen.modelSource, frozen.credits, frozen.apiKey, frozen.modelDispatch.entry], ['credits', { model: qualified }, undefined, cloud.entry])
+    await checkProfileUnderRunLock(pool, runId)
+    gateway.mock.mockImplementationOnce(async () => Response.json({ data: [] }))
+    assert.partialDeepStrictEqual(await retryPaid(), { kind: 'none', reason: 'notOffered' })
+    assert.equal(gateway.mock.callCount(), 4)
+    await pool.query('UPDATE "user" SET "hostedModelEnabled"=false WHERE id=$1', [f.ownerId])
+    assert.partialDeepStrictEqual(await retryPaid(cloud.entry), { kind: 'none', reason: 'notOffered' })
+    assert.equal(gateway.mock.callCount(), 4)
+  })
+
   for (const withProfile of [false, true]) await t.test(`group intent preserves stale allowance without admission or refresh (${withProfile ? 'fixed Profile' : 'Default'})`, async () => {
     const f = await fixture(withProfile)
     const now = Date.now(), request = { location: 'cloud' as const, cloudPurpose: 'desktop' as const, ...(f.implement ? { profileId: f.implement.id } : {}) }
@@ -243,7 +461,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const originalRequest = 'ORIGINAL_IMPLEMENTATION_REQUEST: implement the backend; do not reinterpret this as the current review assignment.'
     await pool.query('UPDATE issues SET title=$2,content=$3 WHERE id=$1', [f.issueId, 'Build the requested backend deliverable', JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: originalRequest }] }] })])
     const profileId = explicitDefault
-      ? await (await import('./profile-request')).requestedAgentProfile(pool, f.scope, f.sourceEventId, f.implement!.id)
+      ? (await requestedTaskSelection(pool, { ...f.scope, issueId: f.issueId }, f.sourceEventId, f.implement!.id, {})).profileId
       : f.implement?.id
     if (explicitDefault) assert.equal(profileId, 'default')
     const selected = withProfiles ? await profiles.resolveAgentProfileDispatch(pool, f.scope, { issueId: f.issueId, profileId, location: 'cloud', cloudPurpose: 'desktop', ...(explicitDefault ? { asked: { harness: 'claude_code' as const, model: model.claude_code } } : {}) }) : null
@@ -1240,7 +1458,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal((await pool.query("SELECT 1 FROM bot_cloud_runtimes WHERE \"botId\"=$1 AND harness='codex'", [f.botId])).rowCount, 0)
   })
   const { claimCloudRun } = await import('../computer/claim')
-  const { AgentProfileAdmissionError } = await import('./profile-admission')
+  const { AgentProfileAdmissionError, admitProfileSelection } = await import('./profile-admission')
   const { rebindExecutionDevice } = await import('../execution-identity')
   const claimFixture = async (inherit = false) => {
     const f = await fixture(true, false, inherit)
@@ -1304,6 +1522,38 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal(rows[0].id, f.runId); assert.equal(rows[0].status, status)
     assert.deepEqual(rows[0].agentDefinition, f.definition, 'the exact Profile, model and credential remain frozen')
   }
+  await t.test('a previous routing tier cannot authorize a different model on a Factory retry', async () => {
+    const f = await claimFixture(true)
+    assert.ok(await claim(f))
+    const selection = f.definition.agentProfile!, harness = 'claude_code', nextModel = 'claude-sonnet-5-5'
+    const routing = { version: 2, required: 'light', tier: 'light', model: model.claude_code, harness, reason: 'difficulty_fit' }
+    const source = { ...f.definition, modelDispatch: { ...f.definition.modelDispatch, mode: 'preference', routing } }
+    await pool.query(`UPDATE agent_runs SET status='failed',"stopReason"='error',"finishedAt"=now(),"leaseExpiresAt"=NULL,
+      "sessionId"=$2,"agentDefinition"=$3 WHERE id=$1`, [f.runId, randomUUID(), { ...source, definitionDigest: workerDefinitionDigest(source) }])
+    const { task } = await f.store.read(f.ownerId, f.task.id)
+    const failed = await f.store.apply(f.ownerId, factoryBinding(task), randomUUID(), {
+      action: 'finish', status: 'failed', reason: 'Execution failed', evidence: [], output: { reasonCode: 'run_failed' },
+    })
+    const retry = await f.store.apply(f.ownerId, factoryBinding(failed.task), randomUUID(), { action: 'retry', reason: 'Retry execution' })
+    assert.deepEqual([retry.task.stage, retry.task.status, retry.task.sourceEventId], ['execute', 'pending', f.sourceEventId])
+    const origin = { sourceRunId: f.runId, factoryContext: { attemptId: retry.task.attemptId, sourceEventId: f.sourceEventId } }
+    const input = { ...f.scope, issueId: f.issueId, harness, model: model.claude_code, selection, subscriptionBindingId: f.subscriptionBindingId }
+    assert.equal(await admitProfileSelection(pool, { ...input, ...origin }), f.runId)
+    await assert.rejects(admitProfileSelection(pool, { ...input, ...origin, model: nextModel }), { detail: 'target_mismatch' })
+    await assert.rejects(admitProfileSelection(pool, { ...input, ...origin, subscriptionBindingId: randomUUID() }), { detail: 'binding_unavailable' })
+    await assert.rejects(admitProfileSelection(pool, { ...input, ...origin, selection: { ...selection, digest: 'changed' } }), { detail: 'continuation_mismatch' })
+
+    const connection = f.connections.claude_code
+    await pool.query(`UPDATE byos_connections SET "modelCatalog"=jsonb_set("modelCatalog",'{models}', $2) WHERE id=$1`,
+      [connection, JSON.stringify([model.claude_code, nextModel])])
+    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+      VALUES ($1,$2,$3,'catalogue',$4,1,'claude_cpa',$5)`, [randomUUID(), f.ownerId, f.workspaceId, connection, nextModel])
+    const subscriptionBindingId = await bindAgentToConnection(pool, f.scope, f.agents.claude_code, harness, connection, nextModel)
+    const switched = { ...input, model: nextModel, subscriptionBindingId, selection: { ...selection, targetEntry: { ...selection.targetEntry, model: nextModel } } }
+    assert.equal(await admitProfileSelection(pool, switched), undefined, 'the new model and binding are independently valid for fresh work')
+    await assert.rejects(admitProfileSelection(pool, { ...switched, ...origin, subscriptionBindingId: f.subscriptionBindingId }), { detail: 'binding_unavailable' })
+    await assert.rejects(admitProfileSelection(pool, { ...switched, ...origin }), { code: 'agentProfileUnavailable', detail: 'continuation_mismatch' })
+  })
   const planQuestionFixture = async () => {
     const [{ createFactoryQuestions }, { queueCloudQuestionContinuation }, { createFactoryClaim }, { factoryEventId }] = await Promise.all([
       import('./questions/store'), import('./questions/queue-continuation'), import('./claim'), import('./event-id'),
@@ -1406,6 +1656,11 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const { questionExecutionContinuation, questionPlanContinuation } = await import('./questions/execution-continuation')
     await f.expireQuota()
     await assert.rejects(profiles.assertProfileSelection(pool, f.scope, f.selected.agentProfile!), { code: 'agentProfileModelUnavailable', detail: 'checking' }, 'a fresh selection still cannot use the stale observation')
+    await pool.query('UPDATE agent_runs SET "questionContinuation"=NULL WHERE id=$1', [f.child.id])
+    await assert.rejects(checkProfileUnderRunLock(pool, f.child.id), error =>
+      error instanceof AgentProfileAdmissionError && error.code === 'agentProfileUnavailable' && error.detail === 'current_profile' &&
+      error.cause instanceof profiles.AgentProfileError && error.cause.code === 'agentProfileModelUnavailable' && error.cause.detail === 'checking')
+    await pool.query('UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1', [f.child.id, f.child.questionContinuation])
     assert.equal(await questionExecutionContinuation(pool, f.resumed.task, f.resumed.task.attemptId), null, 'a plan receipt is not implementation evidence')
     assert.equal((await questionPlanContinuation(pool, f.resumed.task, f.resumed.task.attemptId))?.questionOriginRunId, f.first.runId)
     await checkProfileUnderRunLock(pool, f.child.id)
@@ -1442,23 +1697,26 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       await pool.query(sql, values)
       return async () => { await pool.query(undo, previous) }
     }
-    const faults: [string, () => Promise<() => Promise<void>>][] = [
+    const faults: [name: string, mutate: () => Promise<() => Promise<void>>, claimCode?: string | null, profileDetail?: string][] = [
+      ['stop requested on child', change('UPDATE agent_runs SET "stopRequestedAt"=now() WHERE id=$1', [f.child.id], 'UPDATE agent_runs SET "stopRequestedAt"=NULL WHERE id=$1', [f.child.id]), 'factoryRunMismatch'],
+      ['origin without a native session', change('UPDATE agent_runs SET "sessionId"=NULL WHERE id=$1', [f.first.runId], 'UPDATE agent_runs SET "sessionId"=$2 WHERE id=$1', [f.first.runId, f.nativeSession]), 'factoryQuestionContinuationUnavailable'],
       ['missing host receipt', change('DELETE FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, f.receiptId], 'INSERT INTO factory_events ("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)', [f.task.id, f.receiptId, JSON.stringify(receipt.request), JSON.stringify(receipt.result)])],
       ['receipt owner mismatch', change('UPDATE factory_events SET result=$3 WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, f.receiptId, JSON.stringify({ ...receipt.result, task: { ...receipt.result.task, userId: 'foreign-owner' } })], 'UPDATE factory_events SET result=$3 WHERE "taskId"=$1 AND "eventId"=$2', [f.task.id, f.receiptId, JSON.stringify(receipt.result)])],
       ['stale request epoch', change('UPDATE factory_attempts SET output=$2 WHERE id=$1', [f.resumed.task.attemptId, JSON.stringify({ ...attempt.output, requestEpoch: randomUUID() })], 'UPDATE factory_attempts SET output=$2 WHERE id=$1', [f.resumed.task.attemptId, JSON.stringify(attempt.output)])],
-      ['different question origin', change('UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1', [f.child.id, JSON.stringify({ ...f.child.questionContinuation, originRunId: differentOrigin })], 'UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1', [f.child.id, JSON.stringify(f.child.questionContinuation)])],
+      ['different question origin', change('UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1', [f.child.id, JSON.stringify({ ...f.child.questionContinuation, originRunId: differentOrigin })], 'UPDATE agent_runs SET "questionContinuation"=$2 WHERE id=$1', [f.child.id, JSON.stringify(f.child.questionContinuation)]), 'factoryQuestionContinuationUnavailable'],
       ['writable plan', change('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify({ ...f.child.agentDefinition, readOnly: false })], 'UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify(f.child.agentDefinition)])],
       ['different model', change('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify({ ...f.child.agentDefinition, model: 'changed-model' })], 'UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify(f.child.agentDefinition)])],
-      ['different Profile snapshot', change('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify({ ...f.child.agentDefinition, agentProfile: { ...f.child.agentDefinition.agentProfile, digest: 'changed-role' } })], 'UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify(f.child.agentDefinition)])],
-      ['paused subscription', change('UPDATE byos_connections SET paused=true WHERE id=$1', [f.connections.codex], 'UPDATE byos_connections SET paused=false WHERE id=$1', [f.connections.codex])],
-      ['disconnected subscription', change("UPDATE byos_connections SET state='disconnected' WHERE id=$1", [f.connections.codex], "UPDATE byos_connections SET state='connected' WHERE id=$1", [f.connections.codex])],
-      ['revoked connection epoch', change('UPDATE byos_connections SET epoch=epoch+1 WHERE id=$1', [f.connections.codex], 'UPDATE byos_connections SET epoch=epoch-1 WHERE id=$1', [f.connections.codex])],
+      ['different Profile snapshot', change('UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify({ ...f.child.agentDefinition, agentProfile: { ...f.child.agentDefinition.agentProfile, digest: 'changed-role' } })], 'UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1', [f.child.id, JSON.stringify(f.child.agentDefinition)]), 'agentProfileUnavailable', 'continuation_mismatch'],
+      ['paused subscription', change('UPDATE byos_connections SET paused=true WHERE id=$1', [f.connections.codex], 'UPDATE byos_connections SET paused=false WHERE id=$1', [f.connections.codex]), null],
+      ['disconnected subscription', change("UPDATE byos_connections SET state='disconnected' WHERE id=$1", [f.connections.codex], "UPDATE byos_connections SET state='connected' WHERE id=$1", [f.connections.codex]), null],
+      ['revoked connection epoch', change('UPDATE byos_connections SET epoch=epoch+1 WHERE id=$1', [f.connections.codex], 'UPDATE byos_connections SET epoch=epoch-1 WHERE id=$1', [f.connections.codex]), null],
     ]
-    for (const [name, mutate] of faults) await t.test(name, async () => {
+    for (const [name, mutate, code = 'agentProfileUnavailable', detail = 'question_receipt'] of faults) await t.test(name, async () => {
       const restore = await mutate(), before = await f.rows()
       try {
-        try { assert.equal(await f.claimRun(f.child.id), null) }
-        catch (error) { assert.ok(error && typeof error === 'object' && 'code' in error && ['agentProfileUnavailable', 'factoryQuestionContinuationUnavailable'].includes(String(error.code)), `unexpected rejection for ${name}`) }
+        await assert.rejects(checkProfileUnderRunLock(pool, f.child.id), { code: 'agentProfileUnavailable', detail })
+        if (code === null) assert.equal(await f.claimRun(f.child.id), null, 'the claim refuses revoked credentials before admission')
+        else await assert.rejects(f.claimRun(f.child.id), { code })
         assert.deepEqual(await f.rows(), before, 'denied claim cannot consume a receipt, advance the task or allocate a native binding')
       } finally { await restore() }
     })
@@ -1567,8 +1825,8 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     assert.equal(f.queued.length, 1)
   })
   await t.test('task-form Default reaches real queue and claim, then the owner answer resumes the same frozen native Profile', async () => {
-    const [{ requestedAgentProfile }, { createFactoryQuestions }, { queueCloudQuestionContinuation }, { createFactoryClaim }, { factoryEventId }] = await Promise.all([
-      import('./profile-request'), import('./questions/store'), import('./questions/queue-continuation'), import('./claim'), import('./event-id'),
+    const [{ createFactoryQuestions }, { queueCloudQuestionContinuation }, { createFactoryClaim }, { factoryEventId }] = await Promise.all([
+      import('./questions/store'), import('./questions/queue-continuation'), import('./claim'), import('./event-id'),
     ])
     const f = await fixture(true, false, false, 'default'), beforeDecisions = decisionCounts()
     const producerContract = 'Produce the requested artifact, ask the Owner once, and submit it. Do not self-review: the host arranges a separate independent Review after submission.'
@@ -1576,7 +1834,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [f.issueId, JSON.stringify(contractDocument)])
     const originalEvent = (await pool.query('SELECT * FROM coordinator_events WHERE id=$1', [f.sourceEventId])).rows[0]
     assert.equal(originalEvent.kind, 'user_message'); assert.equal(originalEvent.payload.profileId, 'default')
-    const profileId = await requestedAgentProfile(pool, f.scope, f.sourceEventId, f.review!.id)
+    const profileId = (await requestedTaskSelection(pool, { ...f.scope, issueId: f.issueId }, f.sourceEventId, f.review!.id, {})).profileId
     assert.equal(profileId, 'default', 'the model cannot replace the actual task-form choice with the eligible review role')
     const selected = await profiles.resolveAgentProfileDispatch(pool, f.scope, {
       issueId: f.issueId, stage: 'execute', profileId, location: 'cloud', cloudPurpose: 'desktop',
@@ -1594,7 +1852,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     let firstQueues = 0, nativeQueues = 0
     const dispatch = createFactoryDispatch(pool, f.store, async (tx, owner, input, bot, context) => {
       assert.equal(context.sourceEventId, f.sourceEventId)
-      assert.equal(await requestedAgentProfile(tx, f.scope, context.sourceEventId, input.profileId), 'default')
+      assert.equal((await requestedTaskSelection(tx, { ...f.scope, issueId: f.issueId }, context.sourceEventId, input.profileId, {})).profileId, 'default')
       if (context.questionOriginRunId) {
         const continued = await queueCloudQuestionContinuation(tx, owner, input, bot, context)
         assert.ok(continued, 'the answer must use the original native session adapter')

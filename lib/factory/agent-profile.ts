@@ -23,6 +23,7 @@ export interface AgentProfileDispatchRequest {
   note?: string
   profileId?: string
   asked?: { harness: OrderHarness; model?: string } | null
+  requestedModel?: import('../task-run-settings-schema').TaskRunSettings['model']
   location?: RunLocation
   deviceId?: string
   agentId?: string
@@ -54,7 +55,9 @@ const requestConstraints = async (pool: Pool, scope: AgentProfileScope, request:
     if ((harness && harness !== agent.harness) || (deviceId && deviceId !== agent.deviceId)) throw new AgentProfileError('agentProfilePinConflict')
     harness = agent.harness; deviceId = agent.deviceId
   }
-  return { harness, deviceId }
+  harness ??= request.defaultHarness
+  const model = request.requestedModel?.id ?? request.asked?.model
+  return { harness, deviceId, asked: harness && model ? { harness, model } : undefined }
 }
 type Eligible = { row: ProfileRow; public: PublicAgentProfile }
 function publicProfile(row: ProfileRow, skills: ProfileRow['skills']): PublicAgentProfile {
@@ -109,8 +112,8 @@ export async function agentProfileDispatchAvailability(pool: Pool, scope: Dispat
       const { eligible, availability } = await eligibleProfiles(pool, scope, [explicit])
       if (!eligible.length) { await member.check(); return { available: false, reason: availability[explicit.id]?.reason ?? 'agentProfileUnavailable' } }
     }
-    const constraints = await requestConstraints(pool, scope, request)
-    const target = await resolveModelDispatch(pool, scope, request.asked?.model ? request.asked : undefined, request.location, constraints.deviceId, { harness: constraints.harness ?? request.defaultHarness, cloudPurpose: request.cloudPurpose, withoutCloud: request.withoutCloud, agentId: request.agentId, skipCatalogueRefresh: true, probeQuota: false, bindSubscription: false, ...(options.deferStaleQuota ? { deferStaleQuota: true } : {}) })
+    const { harness, deviceId, asked } = await requestConstraints(pool, scope, request)
+    const target = await resolveModelDispatch(pool, scope, asked, request.location, deviceId, { harness, cloudPurpose: request.cloudPurpose, withoutCloud: request.withoutCloud, agentId: request.agentId, skipCatalogueRefresh: true, probeQuota: false, bindSubscription: false, ...(options.deferStaleQuota ? { deferStaleQuota: true } : {}) })
     await member.check()
     return target.kind === 'none' ? { available: false, reason: target.reason } : { available: true, ...(target.quotaCheckPending ? { reason: 'quota_check_required' } : {}) }
   } finally { await member.close() }
@@ -229,7 +232,6 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   // Catalogue/credential refresh and model routing can outlive the 20-second
   // membership lease. Plan without holding that lease or writing a binding,
   // then acquire current authority again for the short admission transaction.
-  const selectionMode = request.asked?.model ? 'picked' as const : 'preference' as const
   if (request.defaultOnly && profileId) throw new AgentProfileError('agentProfilePinConflict')
   // A Profile is used only when someone names it: a person in the task form,
   // or the Coordinator by id. Nothing chooses one automatically.
@@ -237,10 +239,11 @@ export async function resolveAgentProfileDispatch(pool: Pool, scope: DispatchSco
   if (row && !row.definition.enabled) throw new AgentProfileError('agentProfileDisabled')
   if (row && !(await eligibleProfiles(pool, scope, [row])).eligible.length) throw new AgentProfileError('agentProfileUnavailable')
   // The model and machine come from the task, never from the Profile.
-  const constraints = await requestConstraints(pool, scope, request)
+  const { harness, deviceId, asked } = await requestConstraints(pool, scope, request)
+  const selectionMode = asked ? 'picked' as const : 'preference' as const
   // Every task dispatch names its Agent (decision 2026-11-17-1800); its entry
   // points refuse one without (agentRequired) before reaching this resolver.
-  let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, request.asked?.model ? request.asked : undefined, request.location, constraints.deviceId, { withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness: constraints.harness ?? request.defaultHarness, agentId: request.agentId, bindSubscription: false })
+  let target = await (deps.resolve ?? resolveModelDispatch)(pool, scope, asked, request.location, deviceId, { requestedModel: request.requestedModel, withoutCloud: request.withoutCloud, cloudPurpose: request.cloudPurpose, harness, agentId: request.agentId, bindSubscription: false })
   let agentProfile: AgentProfileSelection | undefined
   if (row) {
     if (target.kind === 'none') throw new AgentProfileError('agentProfileModelUnavailable')

@@ -350,11 +350,11 @@ test('group read routes advance actual group history without opening private DMs
         prepared.set(actor.id, (prepared.get(actor.id) ?? 0) + 1)
         const model = `fixture-selected-${actor.id}-${version}`
         initialModels.set(actor.id, model)
-        return { harness: 'ai_sdk', model, fixtureSecret: 'must-not-enter-modelSelections' }
+        return { harness: 'ai_sdk', model, effort: 'high', serviceTier: 'fast', fixtureSecret: 'must-not-enter-modelSelections' }
       },
       async generate(actor, input) {
         assert.equal(actor.memberType, 'bot')
-        assert.equal(input.modelRuntime?.model, initialModels.get(actor.id))
+        assert.deepEqual([input.modelRuntime?.model, input.modelRuntime?.effort, input.modelRuntime?.serviceTier], [initialModels.get(actor.id), 'high', 'fast'])
         if (actor.id === c) { assert.deepEqual(input.earlier, []); return { text: 'public Bot reply', mentions: [] } }
         if (!input.privatePeer) { entered(); await blocked; return { text: 'private Bot question', mentions: [], privateTo: b } }
         version = 2
@@ -391,7 +391,7 @@ test('group read routes advance actual group history without opening private DMs
     const saved = (await pool.query(`SELECT "modelSelections" FROM group_turns WHERE "messageId"=$1`, [rootId])).rows[0].modelSelections
     assert.equal(Object.keys(saved).length, 3)
     assert.equal(JSON.stringify(saved).includes('fixtureSecret'), false)
-    assert.equal(saved[a].model, `fixture-selected-${a}-1`)
+    assert.deepEqual(saved[a], { harness: 'ai_sdk', model: `fixture-selected-${a}-1`, effort: 'high', serviceTier: 'fast' })
     const publicMessages = (await pool.query(`SELECT "authorType","authorId",body FROM conversation_messages WHERE "conversationId"=$1 ORDER BY position`, [source])).rows
     assert.equal(publicMessages[1].authorType, 'bot')
     assert.equal(publicMessages[1].authorId, c)

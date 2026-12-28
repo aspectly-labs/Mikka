@@ -1,7 +1,15 @@
 import { seedFixtureWorkspace } from '../../tests/helpers/task-workspace'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
+import { createRequire } from 'node:module'
+import { dirname, join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import test from 'node:test'
+import { context, propagation, SpanStatusCode, trace } from '@opentelemetry/api'
+import { InMemorySpanExporter } from '@opentelemetry/sdk-trace-base'
+import { InMemoryLogRecordExporter } from '@opentelemetry/sdk-logs'
+import { createTracerProvider, SafeExporter } from '../tracing/node'
+import { createLogProvider } from '../tracing/logs'
 import { isE2eTarget } from '../../tests/helpers/e2e-target.mjs'
 import { ownLiveRuntime } from '../../tests/support/live-runtime'
 
@@ -192,9 +200,47 @@ dbTest('real tool failures and bounded full-input metadata survive the database 
     // Execute the actual registered read tool against this isolated PostgreSQL,
     // then pass its receipt through the persisted chat contract. No provider stub.
     const registry = coordinatorTools(owner, botId, undefined, { switches: { issueTools: true, factoryRouting: true, factoryLifecycle: true } })
-    const execute = registry.get_factory_task.execute as unknown as (input: { taskId: string }, options: { toolCallId: string; messages: [] }) => Promise<unknown>
-    const failure = await execute({ taskId: randomUUID() }, { toolCallId: 'factory', messages: [] })
+    const require = createRequire(import.meta.url), workflowRequire = createRequire(require.resolve('workflow'))
+    const sdk = await import(pathToFileURL(join(dirname(workflowRequire.resolve('@workflow/core')), 'telemetry.js')).href)
+    const memory = new InMemorySpanExporter(), logMemory = new InMemoryLogRecordExporter()
+    const logs = createLogProvider({ endpoint: 'https://unused.test/i/v1/traces', token: 'unused', environment: 'dev', exporter: logMemory })
+    const provider = createTracerProvider({ exporter: new SafeExporter(memory), sampleRate: 1, environment: 'dev', logger: logs.getLogger('test'), serverless: false })
+    const taskId = randomUUID()
+    const client = await pool.connect()
+    const reads = t.mock.method(client, 'query')
+    client.release()
+    provider.register()
+    t.after(async () => {
+      await provider.shutdown()
+      await logs.shutdown()
+      trace.disable()
+      context.disable()
+      propagation.disable()
+    })
+    const failure = await sdk.trace('step.execute readFactoryTask fixture', (step: { setAttribute(key: string, value: string): void }) => {
+      step.setAttribute('workflow.run.id', 'wrun_factory_refusal_fixture')
+      return registry.get_factory_task.execute!({ taskId }, { toolCallId: 'factory', messages: [], context: {} })
+    })
     assert.deepEqual(failure, { error: 'factoryNotFound' })
+    const commands = await Promise.all(reads.mock.calls.map(call => call.result as unknown as Promise<{ command: string }>))
+    reads.mock.restore()
+    assert.deepEqual(commands.map(result => result.command), ['BEGIN', 'SELECT', 'ROLLBACK'])
+    await provider.forceFlush()
+    await logs.forceFlush()
+    const spans = memory.getFinishedSpans(), children = spans.filter(span => span.name === 'coordinator.tool')
+    const parent = spans.find(span => span.name === 'step.execute')!
+    assert.equal(parent.status.code, SpanStatusCode.OK, 'the SDK step returned a refusal successfully')
+    assert.equal(children.length, 1)
+    const [child] = children
+    assert.equal(child.status.code, SpanStatusCode.ERROR)
+    assert.equal(child.attributes['mikka.error.code'], 'factoryNotFound')
+    assert.equal(child.parentSpanContext?.spanId, parent.spanContext().spanId)
+    assert.equal(child.spanContext().traceId, parent.spanContext().traceId)
+    const failures = logMemory.getFinishedLogRecords().filter(record => record.body === 'mikka.stage.failed' && record.attributes['mikka.stage'] === 'coordinator.tool')
+    assert.equal(failures.length, 1)
+    assert.equal(failures[0].spanContext?.spanId, child.spanContext().spanId)
+    assert.equal(failures[0].spanContext?.traceId, child.spanContext().traceId)
+    assert.doesNotMatch(JSON.stringify([spans.map(span => [span.attributes, span.status, span.events]), failures[0].attributes]), new RegExp([owner, taskId, botId].join('|')))
     const padding = 'p'.repeat(350)
     const cases = [
       { name: 'get_factory_task', input: { a: padding, title: 'ALEX-45' }, value: { a: padding, ...(failure as object) }, code: 'factoryNotFound', target: 'ALEX-45' },

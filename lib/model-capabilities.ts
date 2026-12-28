@@ -1,18 +1,7 @@
-/**
- * What one model can be asked for, wherever it is picked (the chat's model menu, 新建 Bot, Settings › Models,
- * the iOS app): its reasoning levels, the provider's default level and its serving speeds. One resolver, so
- * every picker adapts to the model the same way (public decision 2026-11-25-1700).
- *
- * Each route owns its evidence. API keys use the key's /models response, seats use
- * the account catalogue and credits use the Gateway. A level the provider lists
- * but a Mikka run cannot carry yet (Codex's `ultra`) is kept
- * apart as `providerOnly`, never offered.
- *
- * Pure and client-safe; lib/model-capabilities-server.ts reads the catalogues.
- */
-import { MODEL_ROUTING_EFFORTS, supportedModelEfforts, type ModelRoutingEffort, type ModelServiceTier, type ModelSpeedMode } from './model-routing'
-import type { OrderHarness } from './model-order-plan'
-import { catalogIdFor } from './model-catalog'
+/** Shared picker capabilities from each route's own catalogue. The server reads the
+ * subscription account, API key or Gateway offer for Mikka 额度. Unsupported reasoning
+ * levels remain in `providerOnly` for diagnostics (decision 2026-11-25-1700). */
+import { MODEL_ROUTING_EFFORTS, type ModelRoutingEffort, type ModelServiceTier, type ModelSpeedMode } from './model-routing'
 
 /** OpenAI's Trusted Access for Cyber tiers (「Daybreak」); a route carries at most one. */
 export const DAYBREAK_TIERS = ['blue', 'red'] as const
@@ -29,66 +18,30 @@ export interface ModelCapabilities {
   efforts: ModelRoutingEffort[]
   /** The provider's own default level, when it names one of `efforts`. */
   defaultEffort?: ModelRoutingEffort
-  /** Where `efforts` came from: the provider's catalogue, Mikka's built-in list, or nothing known. */
-  effortSource: 'provider' | 'builtin' | 'none'
+  /** An explicit empty provider list is distinct from missing capability data. */
+  effortSource: 'provider' | 'none'
   /** Levels the provider lists that a Mikka run cannot carry yet; shown nowhere, kept for diagnostics. */
   providerOnly?: string[]
   /** Serving speeds the provider advertises for this model on this route (`fast`, `ultrafast`). */
   speedModes: ModelSpeedMode[]
-  /** The model's context window in tokens, from the selected route; absent when no catalogue names it. */
+  /** The model's context window in tokens, from this credential's catalogue; absent when no catalogue names it. */
   contextWindow?: number
-  /** Pro (`reasoning.mode: "pro"`) can be asked for on this route: a supported Mikka credit route or an API key that advertises it. */
+  /** Only offered when the provider advertises Responses Pro on this model. */
   pro?: boolean
   /** The Daybreak tier this route grants for the model; absent when it grants none, and the picker shows no switch. */
   daybreak?: DaybreakTier
 }
 
-import { CATALOG_PRO_MODELS, catalogProviderHarness, catalogProviderLab } from './model-catalog-metadata'
-
-/** Credits routes supported by the hosted Pro transport. */
-export const PRO_MODELS: ReadonlySet<string> = CATALOG_PRO_MODELS
-
-/**
- * One model, whatever runs it (Capy's `lab/id-without-prefix`): the routes of the same model — Mikka 额度, a plan, a
- * key — share this key, so the picker lists the model once. The lab is the
- * catalogue's vendor, else the provider's lab, else (a custom provider) the route's label, as Capy's; the id is the
- * bare model id as the CLIs name it (`builtinKey`).
- */
-export function modelKeyOf(modelId: string, provider: string, routeLabel = ''): string {
-  if (provider === 'custom') return `${routeLabel.trim().toLowerCase() || 'custom'}/${modelId.trim()}`
-  const id = modelId.trim().toLowerCase()
-  const slash = id.indexOf('/')
-  const name = id.slice(slash + 1)
-  const bare = name.startsWith('claude-') ? name.replace(/\./g, '-') : name
-  const vendor = slash >= 0 ? id.slice(0, slash) : catalogIdFor(modelId)?.split('/')[0]
-  const lab = catalogProviderLab(provider) ?? vendor ?? provider.toLowerCase()
-  return `${lab}/${bare}`
-}
-
 const RUNNABLE = new Set<string>(MODEL_ROUTING_EFFORTS)
 
-/** Mikka's built-in list names models as their CLIs do (`claude-opus-5-5`, `gpt-6-sol`), without a vendor prefix. */
-function builtinKey(modelId: string): string {
-  const bare = modelId.trim().toLowerCase().split('/').pop() ?? ''
-  return bare.startsWith('claude-') ? bare.replace(/\./g, '-') : bare
-}
-
-/** The CLI family whose built-in list describes a model. */
-function capabilityHarness(modelId: string, provider?: string): OrderHarness {
-  return catalogProviderHarness(provider) ?? (/(^|\/)(gpt|o\d)/i.test(modelId) ? 'codex' : 'claude_code')
-}
-
 export function resolveModelCapabilities(input: {
-  modelId: string
-  provider?: string
+  pro?: boolean
   /** The provider's levels for this model; undefined or null when its catalogue said nothing. */
   advertisedEfforts?: readonly string[] | null
   advertisedDefault?: string | null
   speedModes?: readonly ModelSpeedMode[] | null
   /** The catalogue's context window in tokens; null or absent when it names none. */
   contextWindow?: number | null
-  /** Pro is offered on this route (see PRO_MODELS); false or absent: not offered. */
-  pro?: boolean
   /** The Daybreak tier the route's credential or seat was granted for this model. */
   daybreak?: DaybreakTier | null
 }): ModelCapabilities {
@@ -98,28 +51,21 @@ export function resolveModelCapabilities(input: {
     ...(input.contextWindow && input.contextWindow > 0 ? { contextWindow: input.contextWindow } : {}),
     ...(input.daybreak ? { daybreak: input.daybreak } : {}),
   }
-  if (input.advertisedEfforts) {
-    const efforts = MODEL_ROUTING_EFFORTS.filter(level => input.advertisedEfforts!.includes(level))
-    const providerOnly = input.advertisedEfforts.filter(level => !RUNNABLE.has(level))
-    const defaultEffort = efforts.find(level => level === input.advertisedDefault)
-    return {
-      efforts, effortSource: 'provider', speedModes, ...context,
-      ...(defaultEffort ? { defaultEffort } : {}),
-      ...(providerOnly.length ? { providerOnly } : {}),
-    }
+  const { advertisedEfforts } = input
+  if (!advertisedEfforts) return { efforts: [], effortSource: 'none', speedModes, ...context }
+  const efforts = MODEL_ROUTING_EFFORTS.filter(level => advertisedEfforts.includes(level))
+  const providerOnly = advertisedEfforts.filter(level => !RUNNABLE.has(level))
+  const defaultEffort = efforts.find(level => level === input.advertisedDefault)
+  return {
+    efforts, effortSource: 'provider', speedModes, ...context,
+    ...(defaultEffort ? { defaultEffort } : {}),
+    ...(providerOnly.length ? { providerOnly } : {}),
   }
-  const builtin = supportedModelEfforts(builtinKey(input.modelId), capabilityHarness(input.modelId, input.provider))
-  return { efforts: [...builtin], effortSource: builtin.length ? 'builtin' : 'none', speedModes, ...context }
 }
 
-/** Capy's modes on a model: at most one of fast, ultrafast and pro; daybreak beside any of them. */
 export interface ModelModes { fast: boolean; ultrafast: boolean; pro: boolean; daybreak: boolean }
 export const NO_MODES: ModelModes = Object.freeze({ fast: false, ultrafast: false, pro: false, daybreak: false })
 
-/**
- * Capy's `Qq`: the modes a setup keeps on a route. Pro wins and turns fast and ultrafast off; each mode stays only when
- * the route offers it. Without capabilities, the modes as asked (exclusion still applies).
- */
 export function modesFor(capabilities: Pick<ModelCapabilities, 'speedModes' | 'pro' | 'daybreak'> | undefined, asked: Partial<ModelModes> | null | undefined): ModelModes {
   const pro = asked?.pro === true && (capabilities ? capabilities.pro === true : true)
   return {

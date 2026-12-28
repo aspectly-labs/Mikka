@@ -5,13 +5,13 @@ import { DEFAULT_AGENT_DEFINITION } from '@/lib/agent-kit/builtin'
 import { digest, makeSnapshot } from '@/lib/agent-kit/definition'
 import { lockWritePolicy, type WritePolicyScope } from './write-policy-store'
 
-function fixture(overrides: Partial<WritePolicyScope> = {}) {
+function fixture(overrides: Partial<WritePolicyScope> = {}, model = 'mikka-planning') {
  const scope: WritePolicyScope = { ownerId: 'owner', botId: randomUUID(), workspaceId: randomUUID(), runId: randomUUID(), action: 'send_slack_message', ...overrides }
  const key = scope.botId ?? 'coordinator'
  const state = { workspace: scope.workspaceId, headPermissions: {} as unknown, headVersion: '0', workspacePermissions: {} as unknown, workspaceVersion: '0', status: 'running', currentTools: ['send_slack_message'] as typeof DEFAULT_AGENT_DEFINITION.tools, tools: ['send_slack_message'], queries: [] as string[] }
  const revision = randomUUID()
  const definition = { ...DEFAULT_AGENT_DEFINITION, tools: ['send_slack_message'] as typeof DEFAULT_AGENT_DEFINITION.tools }
- const snapshot = makeSnapshot(revision, 1, definition, 'host', { harness:'ai_sdk', model:'openai/gpt-6-luna' })
+ const snapshot = makeSnapshot(revision, 1, definition, 'host', { harness:'ai_sdk', model })
  const tx = { query: async (sql: string, args: unknown[]) => {
   state.queries.push(sql)
   if (sql.includes('agent_kit_heads')) return { rows: args[0] === scope.ownerId && args[1] === key ? [{ workspace_id: state.workspace, active_version: revision, external_write_permissions: state.headPermissions, external_write_policy_version: state.headVersion }] : [] }
@@ -75,6 +75,16 @@ test('foreign scope, inactive run, revoked tool and corrupt workspace policy fai
  f.state.workspacePermissions = { send_slack_message: 'yes' }; await assert.rejects(lockWritePolicy(f.tx, f.scope), /writePolicyUnavailable/)
 })
 
+
+test('direct writes recheck the deployment allocation for a running model', async t => {
+ const model = 'fixture/planner'
+ const env = { ...process.env, MIKKA_WRITE_PLANNING_MODEL: model }
+ t.mock.property(process, 'env', env)
+ const f = fixture({}, model)
+ assert.equal((await lockWritePolicy(f.tx, f.scope, { direct: true })).decision, 'allow')
+ env.MIKKA_WRITE_PLANNING_MODEL = 'fixture/replacement'
+ await assert.rejects(lockWritePolicy(f.tx, f.scope, { direct: true }), /writeRunUnavailable/)
+})
 
 test('direct app writes ignore old app preferences but still check the live run and its tool', async () => {
  const f = fixture()

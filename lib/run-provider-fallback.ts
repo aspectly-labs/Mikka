@@ -1,4 +1,5 @@
 import 'server-only'
+import { readBotRuntimeAgent } from './tenant-data/bot-ownership'
 import { runListChanged } from './live/lists'
 import { isDeepStrictEqual } from 'node:util'
 import type { Pool, PoolClient } from 'pg'
@@ -166,9 +167,7 @@ async function createProviderContinuationRun(
 ) {
   const policyCeiling = await providerContinuationPolicy(client, source.userId, source.id)
   const { location, followed } = source.agentDefinition!.modelDispatch!
-  const modelDispatch = workerModelDispatchFromTarget(target, {
-    mode: 'preference', location, followed, profileEffort: source.agentDefinition!.agentProfile?.effort,
-  })
+  const modelDispatch = workerModelDispatchFromTarget(target, { mode: 'preference', location, followed })
   const selection = { model: target.model, modelDispatch, ...(target.subscriptionBindingId ? { subscriptionBindingId: target.subscriptionBindingId } : {}),
     ...(target.entry.source.kind === 'api_key' ? { apiKeyId: target.entry.source.keyId } : {}) }
   let runId: string
@@ -324,28 +323,19 @@ async function prepareFallbackTarget(
     return { ...selected, deviceRepoId: repo.id, botId: scope.botId, workspaceId: scope.workspaceId }
   }
   if (selected.kind !== 'cloud' || checkpointUnavailable) return undefined
-  const botId = scope.botId ?? await (await import('./computer/auto-runtime')).ensureCoordinatorBot(pool, { userId, workspaceId: scope.workspaceId })
-  const { rows: [runtime] } = await pool.query<{ agentId: string; deviceId: string; repoId: string }>(`SELECT rt."agentId",a."deviceId",rt."repoId" FROM bot_cloud_runtimes rt
-    JOIN agents a ON a.id=rt."agentId" AND a."userId"=rt."ownerId"
-    WHERE rt."botId"=$1 AND rt."ownerId"=$2 AND rt."workspaceId"=$3 AND rt.harness=$4`, [botId, userId, scope.workspaceId, selected.harness])
-  if (!runtime) return undefined
-  const binding = selected.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, runtime.agentId, selected.harness, selected.entry.source.connectionId, selected.model) : undefined
-  const ready = await (await import('./computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, { userId, workspaceId: scope.workspaceId }, {
-    botId, agentId: runtime.agentId, harness: selected.harness, model: selected.model, withoutBot: source.botId === null,
+  const actor = { userId, workspaceId: scope.workspaceId }
+  const botId = scope.botId ?? await (await import('./computer/auto-runtime')).ensureCoordinatorBot(pool, actor)
+  const agentId = await readBotRuntimeAgent(pool, actor, botId, selected.harness)
+  if (!agentId) return undefined
+  const binding = selected.entry.source.kind === 'subscription' ? await bindAgentToConnection(pool, scope, agentId, selected.harness, selected.entry.source.connectionId, selected.model) : undefined
+  const ready = await (await import('./computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, actor, {
+    botId, agentId, harness: selected.harness, model: selected.model,
     ...(origin.remoteUrl ? { repo: origin.remoteUrl } : {}), ...(binding ? { subscriptionBindingId: binding } : {}),
     ...(selected.entry.source.kind === 'api_key' ? { apiKeyId: selected.entry.source.keyId } : {}) })
-  if (!ready || ready.agentId !== runtime.agentId) return undefined
-  // Waking a Bot may replace its cloud device and repository while retaining the Agent id. Use its newly authorized placement.
-  const { rows: [current] } = await pool.query<{ deviceId: string; repoId: string }>(`SELECT a."deviceId",rt."repoId" FROM bot_cloud_runtimes rt
-    JOIN agents a ON a.id=rt."agentId" AND a."userId"=rt."ownerId"
-    JOIN devices d ON d.id=a."deviceId" AND d."ownerId"=rt."ownerId" AND d.kind='cloud' AND d.enabled=true
-    JOIN device_repos repo ON repo.id=rt."repoId" AND repo."userId"=rt."ownerId" AND repo."deviceId"=d.id
-    WHERE rt."botId"=$1 AND rt."ownerId"=$2 AND rt."workspaceId"=$3 AND rt.harness=$4 AND rt."agentId"=$5`,
-  [botId, userId, scope.workspaceId, selected.harness, ready.agentId])
-  if (!current) return undefined
-  const repoId = origin.remoteUrl ? (await (await import('./device-repositories')).ensureDeviceRepository(userId, current.deviceId, origin.remoteUrl)).id : current.repoId
+  if (!ready) return undefined
+  const repoId = origin.remoteUrl ? (await (await import('./device-repositories')).ensureDeviceRepository(userId, ready.deviceId, origin.remoteUrl)).id : ready.repoId
   return {
-    ...selected, agentId: ready.agentId, deviceId: current.deviceId, deviceRepoId: repoId,
+    ...selected, agentId: ready.agentId, deviceId: ready.deviceId, deviceRepoId: repoId,
     subscriptionBindingId: binding, botId, workspaceId: scope.workspaceId,
   }
 }
@@ -390,7 +380,8 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
   const checkpointUnavailable = source.report?.providerCheckpoint === 'unavailable'
   for (let index = 0; index <= stored.entries.length; index++) {
     const selected: ModelDispatch = await resolveModelDispatch(pool, scope, null, location, source.agentDefinition.pinnedDeviceId ?? (checkpointUnavailable && origin.kind === 'local' ? source.deviceId ?? undefined : undefined),
-      { excludeEntryKeys: [...attempted].map(key => decodeURIComponent(key)), cloudPurpose: origin.remoteUrl ? 'task' : 'desktop', harness })
+      { excludeEntryKeys: [...attempted].map(key => decodeURIComponent(key)), frozenEffort: source.agentDefinition.agentProfile?.effort,
+        cloudPurpose: origin.remoteUrl ? 'task' : 'desktop', harness })
     if (selected.kind === 'none') return blocked(selected.skipped)
     attempted.add(attemptKey(selected.entry))
     const skip = (reason: 'missing' | 'noDevice' = 'noDevice') => { skipped.push({ entry: selected.entry, block: { usable: false, reason } }) }

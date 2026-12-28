@@ -38,7 +38,6 @@ import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { resolveRunOrigin, type RunOrigin, type RunOriginRef } from '@/lib/run-origin'
 import {
   factoryRunModel,
-  localRunCredential,
   queueDelegatedRunWith,
   queueProviderFallbackRunWith,
   type FactoryRunSelection,
@@ -224,13 +223,15 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
     if (!botWorkspaceId) throw new ActionFailureError('botNotFound')
     if (botWorkspaceId !== workspaceId) throw new ActionFailureError('runInvalid', { reason: 'botUnavailable' })
   }
-  const found = byosEnabled() ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, parsed.data.subscriptionBindingId) : null
+  const found = byosEnabled() && !parsed.data.apiKeyId ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, parsed.data.subscriptionBindingId) : null
   if (parsed.data.subscriptionBindingId && (!found || (parsed.data.model && parsed.data.model !== found.modelId))) throw new ActionFailureError('executionAccountUnavailable')
   const model = parsed.data.subscriptionBindingId ? found?.modelId : parsed.data.model
   if (!model) throw new ActionFailureError('runModelMissing')
-  // The run's credential, frozen now: the subscription, else the person's own API key (orchestration.md § 2).
-  // A subscription's identity is its provider model, including at the CLI boundary.
-  const { subscription, apiKey, credits } = await localRunCredential(internal?.client ?? pool, userId, botId, workspaceId, agent.harness, parsed.data.subscriptionBindingId ? found?.modelId : model, found, parsed.data.apiKeyId)
+  const { subscription, apiKey, credits } = await (await import('./run-credential-source')).runCredentialSource(query, {
+    ownerId: userId, workspaceId, harness: agent.harness, model, keyId: parsed.data.apiKeyId, subscription: found, localLogin: true,
+    selection: { modelDispatch: input.modelDispatch, subscriptionBindingId: parsed.data.subscriptionBindingId },
+  })
+  if (parsed.data.apiKeyId && apiKey?.keyId !== parsed.data.apiKeyId) throw new ActionFailureError('executionAccountUnavailable')
   const mailboxEnabled = personalMailboxEnabled()
   let mailboxScope: { botId: string | null; workspaceId: string } | undefined
   if (mailboxEnabled && snapshotMailboxTools(execution?.snapshot).length) {
@@ -248,6 +249,7 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
       .catch(rethrowIdentityFailure)
   }
   return (await import('@/lib/run-admission-store')).acceptLocalRun({ id: runId, userId, botId, issueId: issue.id, agentId: agent.id, deviceId: agent.deviceId,
+    threadSubmissionId: input.threadSubmissionId,
     deviceRepoId: repo.id, prompt, promptTaskLength, source: dispatch.source, origin: dispatch.origin, originRef: dispatch.originRef, definition: agentDefinition, profileSourceRunId: input.threadRunId, refreshTaskEnvironment: input.refreshTaskEnvironment, ...(input.pinnedEnvironmentId !== undefined ? { pinnedEnvironmentId: input.pinnedEnvironmentId } : {}), factoryContext: internal?.factoryContext, ...(requestEventId ? { requestEventId } : {}), ...(parsed.data.requestKey ? { dispatch: { issueId: issue.id, agentId: agent.id, deviceRepoId: repo.id, note: parsed.data.note, requestKey: parsed.data.requestKey, ...(parsed.data.subscriptionBindingId ? { subscriptionBindingId: parsed.data.subscriptionBindingId } : {}) } } : {}), ...(internal ? { continuation: true, sourceRunId: internal.sourceRunId, frozenSourceRunId: internal.frozenSourceRunId } : {}), ...(input.delegation ? { delegation: input.delegation, continuation: true } : {}), ...(input.fork ? { fork: input.fork } : {}) }, internal?.client)
 }
 
@@ -356,25 +358,31 @@ export async function requestRunStop(userId: string, runId: string, scope: 'chai
   const stoppedRunIds: string[] = []
   for (const id of scope === 'exact' ? [parsed.data] : target.runIds) {
     try {
-      if (await stopOwnedRun(db, userId, id, true)) await afterRunEnded(userId, id)
-      else {
-        // A refused startup may have no lifecycle/daemon to acknowledge this
-        // stop. Reuse the scoped host acknowledgement after the stop commits.
-        const binding = (await pool.query('SELECT "workspaceId" FROM computer_run_bindings WHERE "runId"=$1 AND "ownerId"=$2', [id, userId])).rows[0]
-        if (binding) await (await import('@/lib/cloud-computer/thread-machines')).acknowledgeQueuedThreadStop(pool, { userId, workspaceId: binding.workspaceId }, id)
-      }
+      await afterRunStop(userId, id, await stopOwnedRun(db, userId, id, true))
       stoppedRunIds.push(id)
     } catch (error) {
       if (!(error instanceof ActionFailureError && error.code === 'runNotFound')) throw error
     }
   }
   if (!stoppedRunIds.length) throw new ActionFailureError('runChainEnded', { latestRunId: target.latestRunId })
-  if (authorized.botId && authorized.issueId && (await import('./eve/integration-events')).eveEventSubscriptionsEnabled()) {
+  await stopThreadSubscription(userId, parsed.data, authorized)
+  return { stoppedRunIds }
+}
+
+/** Shared post-commit effects for owner stops and atomic thread replacement. */
+export async function afterRunStop(userId: string, id: string, ended: boolean) {
+  if (ended) return afterRunEnded(userId, id)
+  // A refused startup may have no lifecycle/daemon to acknowledge this stop.
+  const binding = (await pool.query('SELECT "workspaceId" FROM computer_run_bindings WHERE "runId"=$1 AND "ownerId"=$2', [id, userId])).rows[0]
+  if (binding) await (await import('@/lib/cloud-computer/thread-machines')).acknowledgeQueuedThreadStop(pool, { userId, workspaceId: binding.workspaceId }, id)
+}
+
+export async function stopThreadSubscription(userId: string, id: string, authorized: { workspaceId: string | null; issueId: string | null; botId: string | null }) {
+  if (authorized.workspaceId && authorized.botId && authorized.issueId && (await import('./eve/integration-events')).eveEventSubscriptionsEnabled()) {
     try {
       await (await import('./eve/thread-pr-subscriptions')).stopThreadPullRequest({
-        id: parsed.data, userId, workspaceId: authorized.workspaceId, botId: authorized.botId, issueId: authorized.issueId,
+        id, userId, workspaceId: authorized.workspaceId, botId: authorized.botId, issueId: authorized.issueId,
       })
     } catch (error) { console.warn('Eve PR subscription cleanup failed', { cause: error instanceof Error ? error.name : 'unknown' }) }
   }
-  return { stoppedRunIds }
 }

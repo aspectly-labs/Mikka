@@ -7,6 +7,7 @@ import { z } from 'zod'
 import { getTranslations } from '@/lib/intl/i18n-server'
 import { AGENT_NAMES, agentHasNoModel, MODEL_SETTINGS_HREF } from '@/lib/agent-no-model'
 import { pool } from '@/lib/db'
+import { readBotRuntimeAgent } from '@/lib/tenant-data/bot-ownership'
 import { issueForUser } from '@/lib/issue-access'
 import { tiptapToText } from '@/lib/tiptap-text'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
@@ -17,7 +18,6 @@ import { FactoryError } from '@/lib/factory/contract'
 import { admitEveFactoryProvider } from '@/lib/eve/factory/providers'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from '@/lib/computer/store'
 import { TaskProviderAdmissionUnavailable } from '@/lib/cloud-computer/task-provider-admission'
-import { latestThreadRunModel } from '@/lib/computer/run-model'
 import { queueFactoryCloudRun } from '@/lib/factory/queue-cloud'
 
 const inputSchema = z.object({ issueId: z.uuid(), harness: z.enum(['codex', 'claude_code']).optional(), profileId: agentProfileReferenceSchema.optional(), note: z.string().trim().max(10_000).optional(), needsSpec: z.boolean().optional(),
@@ -81,15 +81,20 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
         }
         const scope = { ownerId: session.user.id, workspaceId: context.workspace.id, botId }
         const needsSpec = !previous && await (await import('@/lib/factory/task-dispatch')).factoryTaskNeedsSpec(pool, session.user.id, { issueId: issue.id, botId, needsSpec: body.needsSpec })
+        const actor = { userId: session.user.id, workspaceId: context.workspace.id }
+        let agentId: string
         let runModel: import('@/lib/computer/run-model').RunModel
         let harness: 'claude_code' | 'codex'
         if (previous) {
           if (!previous.cloud || previous.cloud.botId !== botId || (previous.harness !== 'claude_code' && previous.harness !== 'codex')) throw new ComputerError(409, 'threadModelUnavailable')
-          const kept = await latestThreadRunModel(pool, session.user.id, body.issueId, previous.agentId)
+          const kept = previous.runModel
           if (!kept || (body.harness && body.harness !== previous.harness) ||
             (body.profileId && body.profileId !== kept.agentProfile?.profileId)) throw new ComputerError(409, 'threadProfileMismatch')
           runModel = kept
           harness = previous.harness
+          const existing = await readBotRuntimeAgent(pool, actor, botId, harness)
+          if (!existing) throw new ComputerError(409, 'Bot computer task is unavailable')
+          agentId = existing
         } else {
           // A new thread names its Agent; nothing picks one (decision 2026-11-17-1800).
           if (!body.harness) throw new ComputerError(409, 'agentRequired')
@@ -101,19 +106,18 @@ export const POST = defineRoute<'session', 'none', { botId: string }>(
           if (target.kind === 'none' && agentHasNoModel(target.reason)) throw new AgentNoModelError(body.harness)
           if (target.kind !== 'cloud') throw new ComputerError(409, 'agentProfileUnavailable')
           harness = target.harness
-          const ready = await (await import('@/lib/computer/auto-runtime')).ensureBotCloudRuntime(pool, { userId: session.user.id, workspaceId: context.workspace.id }, botId, { harness })
+          const ready = await (await import('@/lib/computer/auto-runtime')).ensureBotCloudRuntime(pool, actor, botId, { harness })
           if (!ready) throw new ComputerError(409, 'Bot computer task is unavailable')
+          agentId = ready.agentId
           const source = target.entry.source
           const { bindAgentToConnection } = await import('@/lib/model-dispatch')
           const { workerModelDispatchFromTarget } = await import('@/lib/agent-kit/worker')
           runModel = { model: target.model, agentProfile: picked.agentProfile,
-            modelDispatch: workerModelDispatchFromTarget(target, { mode: picked.selectionMode ?? (body.harness ? 'picked' : 'preference'), location: 'cloud', profileEffort: picked.agentProfile?.effort }),
-            ...(source.kind === 'api_key' ? { apiKeyId: source.keyId } : source.kind === 'credits' ? {} : { subscriptionBindingId: await bindAgentToConnection(pool, scope, ready.agentId, harness, source.connectionId, target.model) }) }
+            modelDispatch: workerModelDispatchFromTarget(target, { mode: picked.selectionMode ?? (body.harness ? 'picked' : 'preference'), location: 'cloud' }),
+            ...(source.kind === 'api_key' ? { apiKeyId: source.keyId } : source.kind === 'credits' ? {} : { subscriptionBindingId: await bindAgentToConnection(pool, scope, agentId, harness, source.connectionId, target.model) }) }
         }
-        const runtime = (await pool.query('SELECT r."agentId",r."repoId",a."deviceId" FROM bot_cloud_runtimes r JOIN agents a ON a.id=r."agentId" WHERE r."botId"=$1 AND r."ownerId"=$2 AND r."workspaceId"=$3 AND r.harness=$4', [botId, session.user.id, context.workspace.id, harness])).rows[0]
+        const runtime = await (await import('@/lib/computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, actor, { botId, agentId, harness, ...runModel, ...(previous?.remoteUrl ? { repo: previous.remoteUrl } : {}) })
         if (!runtime) throw new ComputerError(409, 'Bot computer task is unavailable')
-        const actor = { userId: session.user.id, workspaceId: context.workspace.id }
-        await (await import('@/lib/computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, actor, { botId, agentId: runtime.agentId, harness, ...runModel, ...(previous?.remoteUrl ? { repo: previous.remoteUrl } : {}) })
         const deviceRepoId = previous?.remoteUrl ? (await (await import('@/lib/device-repositories')).ensureDeviceRepository(session.user.id, runtime.deviceId, previous.remoteUrl)).id : runtime.repoId
         return queueFactoryCloudRun(pool, actor, { ownerRequested: session.user.id === issue.userId, issueId: body.issueId, note, botId, sourceEventId, needsSpec, agentId: runtime.agentId, deviceRepoId, ...(previous?.botId === null ? {withoutBot:true} : {}), title: issue.title, body: tiptapToText(issue.content), ...(previous?.readOnly ? { readOnly: true } : {}), ...(previous ? { idempotencyKey: `thread:${previous.id}:${sourceEventId ?? crypto.randomUUID()}` } : {}), ...runModel, ...(previous ? { threadRunId: previous.id } : {}) })
       },

@@ -40,7 +40,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   const workers = ['claude_code', 'codex'].map(harness => ({ harness, installed: true, subscriptionBroker: true, toolApproval: true }))
   const machines = await fakeThreadMachines(pool, workers)
   const { threadMachineProvider, ensureThreadMachine, threadMachineAction } = await import('../lib/cloud-computer/thread-machines')
-  const { botRuntimeProvisioner, ensureBotCloudRuntime } = await import('../lib/computer/auto-runtime')
+  const { ensureBotCloudRuntime } = await import('../lib/computer/auto-runtime')
   const { chooseCloudRunModel } = await import('../lib/computer/run-model')
   const { queueCloudRun } = await import('../lib/computer/queue-run')
   const { ensureDeviceRepository } = await import('../lib/device-repositories')
@@ -57,8 +57,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
   const resources = await import('../lib/project-resources/store')
   const { createOwnedBot } = await import('../lib/bot-create')
   const users: string[] = [], workspaces: string[] = []
-  const provisions = new Map<string, number>()
-  const realProvision = botRuntimeProvisioner.provision
   type Placement = { userId: string; botId: string; issueId: string; agentId: string; deviceId: string; deviceRepoId: string }
   const launchPlacements = new Map<string, Placement>()
   const createFixtureMachine = threadMachineProvider.create
@@ -70,31 +68,17 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     launchPlacements.set(metadata.runId, placement)
     return createFixtureMachine(template, operationId, metadata, ownerId)
   }
-  // Registration is the real metadata-only implementation. Count calls so a
-  // sleeping parent cannot silently trigger another registration or wake.
-  botRuntimeProvisioner.provision = async (database, actor, botId) => {
-    provisions.set(botId, (provisions.get(botId) ?? 0) + 1)
-    await realProvision(database, actor, botId)
-  }
   t.after(async () => {
-    botRuntimeProvisioner.provision = realProvision
     machines.restore()
     try {
       await pool.query('DELETE FROM coordinator_events WHERE "userId"=ANY($1)', [users])
-      await pool.query('DELETE FROM thread_machines WHERE "ownerId"=ANY($1)', [users])
-      await pool.query('DELETE FROM computer_run_bindings WHERE "ownerId"=ANY($1)', [users])
-      await pool.query('DELETE FROM run_publications WHERE "userId"=ANY($1)', [users])
-      await pool.query('UPDATE agent_runs SET "retryOf"=NULL WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM agent_runs WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM model_order_entries WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM model_order_settings WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM model_api_keys WHERE "ownerId"=ANY($1)', [users])
-      await pool.query('DELETE FROM bot_cloud_runtimes WHERE "ownerId"=ANY($1)', [users])
-      await pool.query('DELETE FROM bot_desktops WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM cloud_machines WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM device_tokens WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM agents WHERE "userId"=ANY($1)', [users])
-      await pool.query('DELETE FROM device_repos WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM devices WHERE "ownerId"=ANY($1)', [users])
       await pool.query('DELETE FROM issues WHERE "userId"=ANY($1)', [users])
       await pool.query('DELETE FROM bots WHERE "ownerId"=ANY($1)', [users])
@@ -618,7 +602,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
       assert.deepEqual((await pool.query('SELECT "runId" FROM thread_machines WHERE "ownerId"=$1 ORDER BY "runId"', [f.actor.userId])).rows, beforeMachineIds)
       assert.deepEqual(await parentSnapshot(f.actor), beforeParent)
       assert.equal(lifecycleStarts.length, beforeLaunches); assert.equal(launchPlacements.size, beforePlacements)
-      assert.equal(provisions.get(f.botId), 1)
       assert.equal(preparationCalls, 0, 'stopped recovery does not select or prepare another runtime on replay')
       assert.equal(networkAttempts, 0)
     } finally { observed.restore() }
@@ -684,7 +667,7 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
         error => error instanceof Error && 'status' in error && error.status === 404 && error.message === 'Thread unavailable')
       assert.deepEqual(await snapshot(), before, 'resource refusal preserves both historical Run rows, the receipt, tokens and VM custody')
       assert.equal(lifecycleStarts.length, beforeLaunches); assert.equal(launchPlacements.size, beforePlacements)
-      assert.equal(provisions.get(f.botId), 1); assert.equal(networkAttempts, 0)
+      assert.equal(networkAttempts, 0)
     } finally { park.mock.restore(); start.mock.restore(); connect.mock.restore() }
   })
 
@@ -808,7 +791,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(child.deviceRepoId, machine.repoId)
     assert.notEqual(child.deviceId, moved.deviceId, 'a task uses its own machine, not its parent\'s')
     assert.notEqual(child.deviceId, f.localDeviceId)
-    assert.equal(provisions.get(f.botId), 1, 'the parent is not reprovisioned for provider recovery')
     assert.equal(lifecycleStarts.filter(item => item.runId === child.id).length, 1, 'handoff does not start a second lifecycle')
     assert.equal(networkAttempts, 0)
   })
@@ -952,7 +934,6 @@ test('cloud provider recovery keeps the thread\'s Agent, preserves scope and use
     assert.equal(original.report.modelFallback.reasons.find((entry: { choice: { model: string } }) => entry.choice.model === 'fixture-claude-b')?.reason, 'noDevice')
     assert.deepEqual(await children(f.runId), [])
     assert.equal((await pool.query('SELECT count(*)::int AS count FROM agent_runs WHERE "userId"=$1 AND "deviceId"=$2', [f.actor.userId, f.localDeviceId])).rows[0].count, 0)
-    assert.equal(provisions.get(f.botId), 2, 'the real registration rejects the disabled identity')
     assert.deepEqual(await parentSnapshot(f.actor), beforeParent, 'refusal cannot rewrite disabled parent metadata')
     assert.equal(networkAttempts, 0)
   })

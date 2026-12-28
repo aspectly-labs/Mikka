@@ -71,7 +71,7 @@ test('product writes run without approval: one durable replay record and the exi
     deps.resolveAccount=async()=>({accountId:'account',accounts:[]})
 
     const action='append_notion_paragraph',runId=randomUUID(),revision=randomUUID(),definition={...DEFAULT_AGENT_DEFINITION,tools:[action]}
-    const snapshot=makeSnapshot(revision,1,definition,'host',{harness:'ai_sdk',model:'openai/gpt-6-luna'})
+    const snapshot=makeSnapshot(revision,1,definition,'host',{harness:'ai_sdk',model:'mikka-planning'})
     await pool.query('INSERT INTO agent_kit_heads(owner_id,bot_key,workspace_id,active_version) VALUES($1,$2,$3,$4)',[owner,bot,workspace,revision])
     await pool.query('INSERT INTO agent_kit_versions VALUES($1,$2,$3,$4,$5)',[owner,bot,revision,definition,digest(definition)])
     await pool.query('INSERT INTO agent_kit_executions VALUES($1,$2,$3,$4,$5,$6)',[owner,bot,runId,'running',snapshot,revision])

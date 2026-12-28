@@ -1,4 +1,7 @@
-import type { Pool, PoolClient, QueryResultRow } from 'pg'
+import { ActionFailureError } from './action-error'
+import { subscriptionModelId } from './hosted-model-selection'
+import type { Pool, PoolClient } from 'pg'
+import type { BotSubscriptionChoice } from './bot-model-choice'
 import { jsonbFlagIsNotFalseSql } from './primitives/jsonb-predicates'
 import { memberCredentialsAllowedSql } from './member-credentials-sql'
 
@@ -7,11 +10,14 @@ const EXECUTION_MODEL_PAGE_SIZE = 128
 type Query = Pick<Pool | PoolClient, 'query'>
 type Scope = { ownerId: string; workspaceId: string }
 type Cursor = { preferred: boolean; at: string; id: string }
-type PageRow = QueryResultRow & { _preferred: boolean; _at: string; _id: string }
+type Binding = BotSubscriptionChoice & { route: string; workspaceId: string; consumerId: string }
+type CatalogueRow = Pick<Binding, 'modelId' | 'connectionId' | 'provider'>
+type Selection = { connectionId: string; model: string }
+type PageRow = (Binding | CatalogueRow) & { _preferred: boolean; _at: string; _id: string }
 
 const fullColumns = `b.id AS "bindingId",b."ownerId",b."consumerId",b."workspaceId",b."modelId",b.route,
   c.id AS "connectionId",c.provider,c."accountLabel",c.quota->>'plan' AS plan,c.quota`
-const catalogueColumns = `b."ownerId",b."modelId",c.id AS "connectionId",c.provider`
+const catalogueColumns = `b."modelId",c.id AS "connectionId",c.provider`
 const connected = `FROM byos_bindings b JOIN byos_connections c ON c.id=b."connectionId" AND c."ownerId"=b."ownerId"
   AND c.epoch=b."connectionRevision" AND c.state='connected' AND c.paused=false AND c."removedAt" IS NULL
   WHERE ${jsonbFlagIsNotFalseSql(`to_jsonb(c)->'modelSettings'->'models'->b."modelId"`, 'enabled')} AND b."ownerId"=$1 AND b.route IN ('codex_cpa','claude_cpa','openai_siwc')`
@@ -19,17 +25,21 @@ const connected = `FROM byos_bindings b JOIN byos_connections c ON c.id=b."conne
 /** Saved binding lookup is exact and independent of catalogue deduplication. */
 export async function executionBinding(query: Query, scope: Scope, bindingId: string) {
   // The owner's own subscription serves here only while the team switch allows members' own credentials (decision 2026-11-27-1740).
-  return (await query.query(`SELECT ${fullColumns} ${connected} AND b.id=$2 AND ${memberCredentialsAllowedSql('$3')} LIMIT 1`, [scope.ownerId, bindingId, scope.workspaceId])).rows[0]
+  const binding = (await query.query<Binding>(`SELECT ${fullColumns} ${connected} AND b.id=$2 AND ${memberCredentialsAllowedSql('$3')} LIMIT 1`, [scope.ownerId, bindingId, scope.workspaceId])).rows[0]
+  if (binding && !subscriptionModelId.safeParse(binding.modelId).success) throw new ActionFailureError('executionModelUnknown')
+  return binding
 }
 
 /**
  * Choose the same first binding per account/model as the former JS filter,
  * before duplicate Bot copies and repeated quota cross the database connection.
- * Settings' candidate list needs only four public catalogue columns. Runtime
+ * Settings' candidate list needs only three public catalogue columns. Runtime
  * lookups and chat availability keep their full, exact subscription snapshot.
  */
-export async function executionModelOptions(query: Query, scope: Scope, catalogue = false, selected?: { connectionId: string; model: string }) {
-  const rows: QueryResultRow[] = []
+export function executionModelOptions(query: Query, scope: Scope): Promise<Binding[]>
+export function executionModelOptions(query: Query, scope: Scope, catalogue: true, selected?: Selection): Promise<CatalogueRow[]>
+export async function executionModelOptions(query: Query, scope: Scope, catalogue = false, selected?: Selection) {
+  const rows: CatalogueRow[] = []
   let cursor: Cursor | null = null
   for (;;) {
     const page: PageRow[] = (await query.query<PageRow>(`WITH choices AS (
@@ -46,7 +56,9 @@ export async function executionModelOptions(query: Query, scope: Scope, catalogu
       ORDER BY "_preferred" DESC,"_at"::timestamptz DESC,"_id" LIMIT $6`,
     [scope.ownerId, scope.workspaceId, cursor?.preferred ?? null, cursor?.at ?? null, cursor?.id ?? null, EXECUTION_MODEL_PAGE_SIZE,
       ...(selected ? [selected.connectionId, selected.model] : [])])).rows
-    for (const { _preferred, _at, _id, ...row } of page) rows.push(row)
+    for (const { _preferred, _at, _id, ...row } of page) {
+      if (subscriptionModelId.safeParse(row.modelId).success) rows.push(row)
+    }
     if (page.length < EXECUTION_MODEL_PAGE_SIZE) return rows
     const last = page.at(-1)!
     // PostgreSQL text retains microseconds; converting through JS Date would

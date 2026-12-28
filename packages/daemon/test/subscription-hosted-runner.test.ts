@@ -145,10 +145,9 @@ it.each([
   ['codex', 'api_key'], ['claude_code', 'api_key'],
 ] as const)('%s starts an owned desktop with %s credentials without changing the credential owner', async (harness, source) => {
   const f = await fixture(harness)
-  f.assignment.subscriptionBinding!.ownerId = 'shared-subscription-payer'
   const binding = structuredClone(f.assignment.subscriptionBinding!)
   f.assignment.policy = { ...defaultRunPolicy(), permissions: { ...defaultRunPolicy().permissions, computer_use: 'allow' } }
-  f.assignment.computer = { botId: randomUUID(), ownerId: 'task-owner', display: ':2' }
+  f.assignment.computer = { botId: randomUUID(), ownerId: 'fixture-owner', display: ':2' }
   if (source === 'api_key') {
     delete f.assignment.subscriptionBinding; delete f.assignment.subscriptionContext
     f.assignment.modelCredential = { kind: 'provider', protocol: harness === 'codex' ? 'openai' : 'anthropic',
@@ -185,11 +184,10 @@ it.each([
   } finally { await broker.close() }
 })
 
-it.each(['codex', 'claude_code'] as const)('%s refuses a shared-subscription desktop before CLI startup when its broker is missing', async harness => {
+it.each(['codex', 'claude_code'] as const)('%s refuses a subscription desktop before CLI startup when its broker is missing', async harness => {
   const f = await fixture(harness)
-  f.assignment.subscriptionBinding!.ownerId = 'shared-subscription-payer'
   f.assignment.policy = { ...defaultRunPolicy(), permissions: { ...defaultRunPolicy().permissions, computer_use: 'allow' } }
-  f.assignment.computer = { botId: randomUUID(), ownerId: 'task-owner', display: ':2' }
+  f.assignment.computer = { botId: randomUUID(), ownerId: 'fixture-owner', display: ':2' }
   await expect(f.runner.start(f.assignment, { ...f.options, policy: f.assignment.policy })).rejects.toMatchObject({
     code: 'subscription_hosted_runtime_unavailable', detail: 'computer_unavailable',
   })

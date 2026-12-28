@@ -1,5 +1,7 @@
 import 'server-only'
 import { createHash } from 'node:crypto'
+import { envString } from '../env/server'
+import { managedSearchRoute } from '../model-gateway/provider-config'
 import type { HostedApiKeySnapshot } from '../hosted-model-selection'
 import type { SearchResponse } from './types'
 import { webUrlSchema } from './url-schema'
@@ -22,14 +24,16 @@ export async function managedByokSearch(input: { query: string; limit?: number }
   const [key] = await usableApiKeys(pool, ownerId, selection.workspaceId, selection.keyId)
   if (!key || key.modelsError === 'invalid' || !key.models.includes(selection.modelId) || await apiKeyNativeSearchBackend(selection)) return unavailable
 
+  const modelId = envString('MIKKA_NATIVE_RESPONSES_MODEL')
+  if (!modelId || managedSearchRoute(modelId)?.backend !== 'openai') return unavailable
   const digest = createHash('sha256').update(JSON.stringify(['byok-web-search', ownerId, selection.workspaceId, botId, execution, callId])).digest('hex')
   const id = [digest.slice(0, 8), digest.slice(8, 12), digest.slice(12, 16), digest.slice(16, 20), digest.slice(20, 32)].join('-')
-  const [{ hostedBillingScope }, { hostedModel }, { MANAGED_WEB_SEARCH_MODEL }] = await Promise.all([
-    import('../abuse/context'), import('../abuse/model'), import('../model-gateway/provider-config'),
+  const [{ hostedBillingScope }, { hostedModel }] = await Promise.all([
+    import('../abuse/context'), import('../abuse/model'),
   ])
   signal?.throwIfAborted()
   const result = await hostedBillingScope.run({ workspaceId: selection.workspaceId, ownerId, actorId: ownerId, billingSource: 'credits', byokWebSearchId: id }, async () => {
-    const model = await hostedModel(selection.workspaceId, MANAGED_WEB_SEARCH_MODEL, undefined, ownerId, { operation: 'coordinator' })
+    const model = await hostedModel(selection.workspaceId, modelId, undefined, ownerId, { operation: 'coordinator' })
     return model.doGenerate({
       abortSignal: signal,
       maxOutputTokens: 500,
@@ -40,9 +44,12 @@ export async function managedByokSearch(input: { query: string; limit?: number }
       toolChoice: { type: 'required' },
       tools: [{ type: 'provider', id: 'openai.web_search', name: 'web_search', args: { searchContextSize: 'low' } }],
     })
+  }).catch(error => {
+    if (error instanceof Error && error.message === 'model_native_web_search_unavailable') return null
+    throw error
   })
   signal?.throwIfAborted()
-  if (!result.content.some(part => part.type === 'tool-result' && part.toolName === 'web_search')) return unavailable
+  if (!result?.content.some(part => part.type === 'tool-result' && part.toolName === 'web_search')) return unavailable
   const sources = new Map<string, { title: string; url: string; snippet: string }>()
   for (const part of result.content) {
     if (part.type !== 'source' || part.sourceType !== 'url' || !webUrlSchema.safeParse(part.url).success) continue

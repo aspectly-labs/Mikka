@@ -13,6 +13,7 @@ mock.module(new URL('../billing/organization-account.ts', import.meta.url).href,
 } })
 let verified = true,
   allow = true
+const reservationTiers: (string | undefined)[] = []
 const reservations: string[] = [],
   settlements: Array<{ id: string; cost: number | null; generationId?: string }> = [],
   generations: string[] = []
@@ -23,7 +24,7 @@ const admissions: unknown[][] = []
 let denyAt: 'prepare' | 'send' | null = null
 let beforeSettlement: ((cost: number | null) => Promise<void>) | undefined, generationFailure: Error | undefined
 const modelOptions: unknown[] = []
-const factories: Array<{ callId?: string }> = []
+const factories: Array<{ callId?: string; serviceTier?: string; creditVendor?: string; pro?: boolean }> = []
 let workflowIdentity: { workflowRunId: string; stepId: string; attempt: number } | undefined
 mock.module('workflow', { namedExports: {
   getStepMetadata: () => { if (!workflowIdentity) throw Error('not_in_step'); return workflowIdentity },
@@ -93,9 +94,10 @@ mock.module(new URL('./runtime.ts', import.meta.url).href, {
       if (!verified) throw Error('verification_required')
     },
     hostedUsage: {
-      reserve: async (_ws: string, _model: string, id: string) => {
+      reserve: async (...args: Parameters<import('./store').HostedUsageStore['reserve']>) => {
         if (!allow) throw Error('points_exhausted')
-        reservations.push(id)
+        reservations.push(args[2])
+        reservationTiers.push(args[6])
       },
       recordGeneration: async (_id: string, generationId: string) => { if (generationFailure) throw generationFailure; generations.push(generationId) },
       settle: async (id: string, cost: number | null, _input?: number, _output?: number, generationId?: string) => {
@@ -108,6 +110,7 @@ mock.module(new URL('./runtime.ts', import.meta.url).href, {
 mock.module(new URL('./alerts.ts', import.meta.url).href, {
   namedExports: { checkAbuseAlerts: async () => {} },
 })
+mock.module(new URL('../search/rate-limit.ts', import.meta.url).href, { namedExports: { admitWebRequest: async () => true } })
 let hostedModel: (typeof import('./model'))['hostedModel']
 before(async () => {
   ;({ hostedModel } = await import('./model'))
@@ -119,6 +122,7 @@ beforeEach(() => {
   generated = 0
   streamed = 0
   reservations.length = 0
+  reservationTiers.length = 0
   settlements.length = 0
   generations.length = 0
   modelOptions.length = 0
@@ -143,6 +147,34 @@ test('each actual reservation reaches its own LiteLLM call with the trusted nati
   assert.equal(new Set(bound).size, 2)
   assert.deepEqual(bound.sort(), reservations.map(id => `mikka-hosted:${id}:wrun_native:step_model:2`).sort())
   assert.deepEqual(settlements.map(row => row.cost), [2000, 2000])
+})
+
+test('hosted calls keep frozen effort and use the current priced offer for speed and vendor', async t => {
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud', MIKKA_LITELLM_URL: 'https://litellm.fixture.invalid', MIKKA_LITELLM_MASTER_KEY: 'fixture' })
+  const offer = { id: 'allocation/alias', owned_by: 'anthropic', type: 'language', tags: ['tool-use'], speed_modes: ['fast'],
+    reasoning_options: [{ values: ['max'] }], pricing: { input: '0.000002', output: '0.000004' } }
+  const reads = t.mock.method(globalThis, 'fetch', async () => Response.json({ data: [offer] }))
+  const wrapped = await hostedModel('workspace', offer.id, undefined, 'alice', {}, 'fast', 'max')
+  const request = { prompt: [], headers: { 'anthropic-beta': 'spoofed' }, providerOptions: { litellm: { service_tier: 'priority' }, openai: { reasoningEffort: 'low' }, gateway: { models: ['another'] } } }
+  await wrapped.doGenerate(request)
+  offer.owned_by = 'openai'
+  const streamed = await wrapped.doStream(request)
+  await streamed.stream.pipeTo(new WritableStream())
+  assert.deepEqual(captured.map(event => event.properties?.['mikka.ai.effort']), ['max', 'max'])
+  offer.speed_modes = ['ultrafast']
+  await assert.rejects(async () => wrapped.doGenerate(request), /model_service_tier_unavailable/)
+  offer.owned_by = 'other'
+  offer.speed_modes = ['fast']
+  await assert.rejects(async () => wrapped.doStream(request), /model_service_tier_unavailable/)
+  assert.equal(reads.mock.callCount(), 4)
+  assert.deepEqual(factories.filter(item => item.callId).map(item => [item.creditVendor, item.serviceTier]), [['anthropic', 'fast'], ['openai', 'fast']])
+  assert.deepEqual(reservationTiers, ['fast', 'fast'])
+  assert.equal(modelOptions.length, 2)
+  for (const options of modelOptions) {
+    assert.equal((options as { reasoning: unknown }).reasoning, 'max')
+    assert.equal((options as { headers: unknown }).headers, undefined)
+    assert.equal((options as { providerOptions: unknown }).providerOptions, undefined)
+  }
 })
 
 test('verification and zero balance prevent provider I/O, including another tool step', async () => {
@@ -192,6 +224,13 @@ test('stream finish settles before delivery; every call has its own ledger ident
     [2000, 2000],
   )
 })
+test('a rolled back receipt leaves the same reservation pending reconciliation', async () => {
+  beforeSettlement = async cost => { if (cost !== null) throw Error('write rolled back') }
+  const wrapped = await hostedModel('workspace', 'fixture-model')
+  await assert.rejects(Promise.resolve(wrapped.doGenerate({ prompt: [] })), /write rolled back/)
+  assert.deepEqual(settlements, [{ id: reservations[0], cost: null }])
+})
+
 test('missing provider cost is held for reconciliation, never silently free', async () => {
   cost = undefined
   await assert.rejects(
@@ -202,20 +241,48 @@ test('missing provider cost is held for reconciliation, never silently free', as
     ),
     /usage_cost_unavailable/,
   )
-  assert.equal(settlements[0].cost, null)
+  assert.deepEqual(settlements, [{ id: reservations[0], cost: null }])
 })
 
 test('caller routing and credential overrides never reach LiteLLM', async () => {
   const wrapped = await hostedModel('workspace', 'fixture-model', undefined, 'alice')
-  await wrapped.doGenerate({ prompt: [], headers: { authorization: 'synthetic-never-forward' },
+  await wrapped.doGenerate({ prompt: [], reasoning: 'high', headers: { authorization: 'synthetic-never-forward' },
     providerOptions: { gateway: { models: ['forbidden/model'], byok: { key: 'synthetic-never-forward' } } } })
   assert.equal(generated, 1)
   assert.equal((modelOptions[0] as { providerOptions: unknown }).providerOptions, undefined)
   assert.equal((modelOptions[0] as { headers: unknown }).headers, undefined)
+  assert.equal((modelOptions[0] as { reasoning: unknown }).reasoning, undefined)
   assert.deepEqual(admissions.map(row => row.slice(0, 3)), Array(2).fill([
     { workspaceId: 'workspace', ownerId: 'alice' }, 'fixture-model', 'https://litellm.fixture.invalid/v1',
   ]))
 })
+test('each paid call uses one fresh offer for Pro, pricing and native search before reserving', async t => {
+  const id = 'openai/proxy-search'
+  t.mock.property(process, 'env', { ...process.env, MIKKA_EDITION: 'cloud', MIKKA_LITELLM_URL: 'https://litellm.fixture.invalid',
+    MIKKA_LITELLM_MASTER_KEY: 'fixture', MIKKA_NATIVE_RESPONSES_MODEL: id })
+  const model = { id, owned_by: 'openai', type: 'language', tags: ['tool-use', 'web-search'] }
+  const offer = { ...model, pricing: { input: '0.000002', output: '0.000004' } }
+  let data: unknown[] = [{ ...offer, capabilities: { pro: { supported: true } } }]
+  const reads = t.mock.method(globalThis, 'fetch', async () => Response.json({ data }))
+  const upgraded = await hostedModel('workspace', id, undefined, 'alice', {}, undefined, undefined, true)
+  const tools = [{ type: 'provider' as const, name: 'web_search', id: 'openai.web_search' as const, args: {} }]
+  await upgraded.doGenerate({ prompt: [] })
+  await upgraded.doGenerate({ prompt: [], tools })
+  assert.equal(factories.at(-1)?.pro, true)
+  data = [offer]
+  await assert.rejects(async () => upgraded.doStream({ prompt: [] }), /model_pro_unavailable/)
+  const wrapped = await hostedModel('workspace', id, undefined, 'alice')
+  for (const offers of [[], [model], [{ ...offer, tags: ['tool-use'] }], [{ ...offer, id: 'openai/other' }]]) {
+    data = offers
+    await assert.rejects(async () => wrapped.doGenerate({ prompt: [], tools }), /model_native_web_search_unavailable/)
+  }
+  await assert.rejects(async () => wrapped.doStream({ prompt: [], tools }), /model_native_web_search_unavailable/)
+  await assert.rejects(async () => wrapped.doGenerate({ prompt: [] }), /usage_cost_unavailable/)
+  assert.equal(reads.mock.callCount(), 9)
+  assert.deepEqual(reservationTiers, ['pro', 'native_search'])
+  assert.equal(generated + streamed, 2)
+})
+
 test('managed refusal precedes budget reservation; revocation during reservation precedes provider I/O', async () => {
   const wrapped = await hostedModel('workspace', 'fixture-model', undefined, 'alice')
   denyAt = 'prepare'

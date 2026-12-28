@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { SubscriptionRepository, type ConnectionRow } from './subscription-repository'
+import { fixtureSubscriptionAccount } from '../tests/fixtures/subscription-chat'
 import { SubscriptionService } from './subscription-service'
 import { readSubscriptionQuota } from '@mikka/protocol/quota-decode'
 import { failedUsage, parseSubscriptionUsage, USAGE_FORCE_MS, usageCache, type SubscriptionUsage } from './subscription-usage'
@@ -179,10 +180,11 @@ test('a Claude plan comes only from the worker\'s known labels', () => {
 })
 
 test('a paused connection refuses use, while its usage stays readable', async () => {
-  const row = { id: 'c', ownerId: 'o', workspaceId: 'w', provider: 'claude', state: 'connected', epoch: '1', quota: null, paused: true }
-  const repository = { binding: async () => ({ workspaceId: 'w', consumerId: 'a', connectionId: 'c', connectionRevision: 1, route: 'claude_cpa', modelId: 'm' }), connection: async () => row, scope: () => ({}), saveAccountLabel: async () => undefined } as never
+  const { use, row, repository } = fixtureSubscriptionAccount()
+  row.paused = true
+  repository.saveQuota = async () => {}
   const worker = (() => ({ forUse: () => { throw new Error('a paused connection reached the worker') }, call: async () => ({ status: 200, body: { five_hour: { utilization: 10 } } }) })) as never
   const service = new SubscriptionService(repository, worker, { ready: () => true, nativeIsolation: 'none' }, undefined, async () => undefined)
-  await assert.rejects(service.access({ ownerId: 'o', workspaceId: 'w', bindingId: 'b', consumerId: 'a', execution: 'model' } as never), (error: { code?: string }) => error.code === 'account_unavailable')
-  assert.equal((await service.usage('o', 'c')).id, 'c')
+  await assert.rejects(service.check(use), { code: 'account_unavailable' })
+  assert.equal((await service.usage(use.ownerId, row.id)).status, 'ok')
 })
