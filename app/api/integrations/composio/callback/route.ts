@@ -7,7 +7,7 @@ import { getComposio, readComposioAccountEmail, renameComposioAccount, retireCom
 import { chooseComposioDefault, listComposioAccountRecords, noteComposioEmailAttempt, saveComposioAccountEmail } from '@/lib/composio-account-store'
 import { followUpComposioConnect } from '@/lib/composio-connect'
 import { COMPOSIO_FLOW_COOKIE, composioFlowCookieOptions, decodeComposioFlow } from '@/lib/composio-flow'
-import { composioConnectIntentByLink } from '@/lib/composio-connect-intent'
+import { consumeHostedComposioIntent, composioIntentReturn, readComposioConnectIntent, composioConnectIntentByLink, type ComposioIntent } from '@/lib/composio-connect-intent'
 import { pool } from '@/lib/db'
 import { listComposioPages } from '@/lib/composio-pagination'
 import { isComposioCallbackVerifierConfigured } from '@/lib/composio-config'
@@ -33,57 +33,51 @@ function integrationRedirect(request: RouteRequest, result: string) {
 }
 
 /** A desktop app's answer lands on its own loopback listener (RFC 8252 §7.3), not on a page. */
-function loopbackResult(intent: { returnTo: string; returnState: string }, result: 'connected' | 'failed') {
-  const url = new URL(intent.returnTo)
-  url.searchParams.set('state', intent.returnState)
-  url.searchParams.set('result', result)
-  return RouteResponse.redirect(url)
-}
-
 async function handleGET(request: RouteRequest) {
   if (!isComposioCallbackVerifierConfigured(authBaseURL, BASE_PATH)) {
     return new Response('Composio callback verifier is not configured.', { status: 503, headers: noStore })
   }
 
+  const token = request.routeUrl.searchParams.get('attempt')
   const sessionUri = request.routeUrl.searchParams.get('session_uri') ?? request.cookies.get(SESSION_COOKIE)?.value
-  if (!sessionUri || sessionUri.length > 4096) {
-    return new Response('Invalid Composio callback.', { status: 400, headers: noStore })
-  }
-
-  const session = await auth.api.getSession({ headers: request.headers })
+  if (!token && (!sessionUri || sessionUri.length > 4096)) return new Response('Invalid Composio callback.', { status: 400, headers: noStore })
+  const session = await auth.api.getSession({ headers: request.headers, ...(token ? { query: { disableCookieCache: true } } : {}) })
   const flow = decodeComposioFlow(request.cookies.get(COMPOSIO_FLOW_COOKIE)?.value)
-  // A desktop link names its account by intent: its callback needs no session
-  // of the browser's own, and its answer goes to the app's loopback.
-  const intent = flow?.link ? await composioConnectIntentByLink(pool, flow.link) : null
-
+  const intent = token ? await readComposioConnectIntent(pool, token) : flow?.link ? await composioConnectIntentByLink(pool, flow.link) : null
   noteLogUser(session?.user?.id)
+  if (token && (!intent?.authConfigId || !intent.linkId || !session || intent.userId !== session.user.id)) {
+    return new Response('Invalid Composio callback.', { status: 403, headers: noStore })
+  }
+  // The OAuth verifier is not proof for a credential-based Connect Link (and vice versa).
+  if (!token && intent?.authConfigId) return new Response('Invalid Composio callback.', { status: 400, headers: noStore })
   if (!session?.user && !intent) {
     const params = new URLSearchParams({ next: COMPOSIO_AUTH_CALLBACK_PATH })
     const response = RouteResponse.redirect(new URL(withBasePath(`/sign-in?${params}`), request.url))
-    response.cookies.set(SESSION_COOKIE, sessionUri, composioFlowCookieOptions(request.url, 600))
+    response.cookies.set(SESSION_COOKIE, sessionUri!, composioFlowCookieOptions(request.url, 600))
     response.headers.set('Cache-Control', noStore['Cache-Control'])
     response.headers.set('Referrer-Policy', noStore['Referrer-Policy'])
     return response
   }
-
-  const back = (result: 'connected' | 'callback-failed', attempt?: { returnTo: string; returnState: string } | null) =>
-    attempt ? loopbackResult(attempt, result === 'connected' ? 'connected' : 'failed') : integrationRedirect(request, result)
+  const back = (result: 'connected' | 'callback-failed', attempt?: ComposioIntent | null) =>
+    attempt ? RouteResponse.redirect(composioIntentReturn(attempt, result === 'connected' ? 'connected' : 'failed', new URL(withBasePath('/settings?section=integrations'), request.url).href)) : integrationRedirect(request, result)
 
   const composio = getComposio()
   if (!composio) {
     const response = back('callback-failed', intent)
-    clearSessionCookie(request, response)
+    if (!token) clearSessionCookie(request, response)
     response.headers.set('Cache-Control', noStore['Cache-Control'])
     return response
   }
 
   try {
-    const completed = await composio.connectedAccounts.completeAuth({ userId: intent?.userId ?? session!.user.id, sessionUri })
     const userId = intent?.userId ?? session!.user.id
+    const completed = token ? { connectedAccountId: intent!.linkId! }
+      : await composio.connectedAccounts.completeAuth({ userId, sessionUri: sessionUri! })
     // The flow cookie can drop; the connected account id Composio returned names the intent just as well.
     // Two same-toolkit links can overlap: the one that actually completed
     // names its own intent, not the cookie's latest link.
-    const attempt = await composioConnectIntentByLink(pool, completed.connectedAccountId) ?? intent
+    const attempt = token ? intent : await composioConnectIntentByLink(pool, completed.connectedAccountId) ?? intent
+    if (!token && attempt && (attempt.authConfigId || attempt.userId !== userId)) return new Response('Invalid Composio callback.', { status: 400, headers: noStore })
     const replaceId = attempt ? attempt.replaceAccountId ?? undefined : flow?.link === completed.connectedAccountId ? flow.replace : undefined
     let reconnectComplete = false
     try {
@@ -91,6 +85,13 @@ async function handleGET(request: RouteRequest) {
         listComposioPages(cursor => composio.connectedAccounts.list({ userIds: [userId], cursor })),
         listComposioAccountRecords(userId),
       ])
+      if (token && (!items.some(item => item.id === completed.connectedAccountId && item.toolkit.slug === intent!.toolkit &&
+        item.authConfig?.id === intent!.authConfigId && !item.isDisabled && item.status === 'ACTIVE') ||
+        !await consumeHostedComposioIntent(pool, token, userId, completed.connectedAccountId))) {
+        const denied = back('callback-failed', intent)
+        denied.headers.set('Cache-Control', 'no-store')
+        return denied
+      }
       // A reconnect retires the account it replaces only when this callback
       // completes the link that reconnect started; the old account's name and
       // default move to the new one. The email is read either way.
@@ -113,14 +114,14 @@ async function handleGET(request: RouteRequest) {
     }
     // Subscribe the new account's triggers and write the first briefing from what is there now.
     const timeZone = request.headers.get('x-vercel-ip-timezone')
-    afterJob('after:suggestions-bootstrap', () => bootstrapSuggestions(userId, timeZone))
+    if (!token || reconnectComplete) afterJob('after:suggestions-bootstrap', () => bootstrapSuggestions(userId, timeZone))
     const response = back(reconnectComplete ? 'connected' : 'callback-failed', attempt)
-    clearSessionCookie(request, response)
+    if (!token) clearSessionCookie(request, response)
     response.headers.set('Cache-Control', noStore['Cache-Control'])
     return response
   } catch {
     const response = back('callback-failed', intent)
-    clearSessionCookie(request, response)
+    if (!token) clearSessionCookie(request, response)
     response.headers.set('Cache-Control', noStore['Cache-Control'])
     return response
   }

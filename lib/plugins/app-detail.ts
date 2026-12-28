@@ -1,7 +1,7 @@
 import { isToolkitSlug, OWN_INTEGRATIONS } from '@/lib/composio-accounts'
 import { PluginError } from './contracts'
 import type { StoreCategory } from './catalog'
-import { connectKind, credentialForms, detailAuthSchemes, type ConnectKind, type CredentialForm } from './connect-kind'
+import { connectKind, credentialForms, detailAuthSchemes, isCredentialScheme, type ConnectKind, type CredentialForm, type CredentialScheme } from './connect-kind'
 
 // One store app's page (decision 2026-10-31, as Codex's app page): Composio's
 // own description, tool list and facts, shown whether or not the person has
@@ -18,7 +18,7 @@ export type AppDetail = {
   website: string | null
   version: string | null
   /** How it connects, and for the person's own credentials Composio's form for each scheme. */
-  auth: { kind: ConnectKind; forms: CredentialForm[]; guideUrl: string | null }
+  auth: { kind: ConnectKind; schemes: CredentialScheme[]; forms: CredentialForm[]; guideUrl: string | null }
   /** Split by Composio's MCP annotations: `readOnlyHint` reads; anything else (including no hint) writes, as in #658. */
   tools: { write: AppTool[]; read: AppTool[] }
 }
@@ -77,7 +77,7 @@ async function fetchAppDetail(source: AppDetailSource, slug: string): Promise<Ap
   return {
     id: slug, name: clean(toolkit.name, 200) || slug, description: clean(meta.description, 2000), iconUrl: publicUrl(meta.logo),
     categories, website: publicUrl(meta.app_url), version: clean(meta.version, 40) || null, tools,
-    auth: { kind: connectKind({ ...toolkit, auth_schemes: toolkit.auth_schemes ?? detailAuthSchemes(toolkit.auth_config_details) }), forms: credentialForms(toolkit.auth_config_details), guideUrl: publicUrl(toolkit.auth_guide_url) },
+    auth: { kind: connectKind({ ...toolkit, auth_schemes: toolkit.auth_schemes ?? detailAuthSchemes(toolkit.auth_config_details) }), schemes: (toolkit.auth_schemes ?? detailAuthSchemes(toolkit.auth_config_details)).filter(isCredentialScheme), forms: credentialForms(toolkit.auth_config_details), guideUrl: publicUrl(toolkit.auth_guide_url) },
   }
 }
 

@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { before, mock, test } from 'node:test'
+import { composioIntentReturn } from '@/lib/composio-connect-intent'
 import { RouteRequest, RouteResponse } from '@/lib/server-runtime/server'
 
 let followUpResult = true
@@ -12,7 +13,11 @@ mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest, Route
 stub('../../../../../lib/request-log.ts', { noteLogRpcAction: () => {}, noteLogUser: () => {}, withRequestLog: (_path: string, handler: unknown) => handler })
 stub('../../../../../lib/auth.ts', { auth: { api: { getSession: async () => sessionUser ? { user: { id: sessionUser } } : null } }, authBaseURL: 'https://example.test' })
 stub('../../../../../lib/composio.ts', { getComposio: () => ({ connectedAccounts: { completeAuth: async ({ userId }: { userId: string }) => { completedWith = userId; return { connectedAccountId: 'new' } }, list: async () => ({ items: [] }) } }), readComposioAccountEmail: () => {}, renameComposioAccount: () => {}, retireComposioAccount: () => {} })
-stub('../../../../../lib/composio-connect-intent.ts', { composioConnectIntentByLink: async () => linkIntent })
+stub('../../../../../lib/composio-connect-intent.ts', {
+  composioIntentReturn, composioConnectIntentByLink: async () => linkIntent,
+  readComposioConnectIntent: () => assert.fail('OAuth must not read a credential callback token'),
+  consumeHostedComposioIntent: () => assert.fail('OAuth must not consume a credential callback'),
+})
 stub('../../../../../lib/db/index.ts', { pool: {} })
 stub('../../../../../lib/composio-account-store.ts', { chooseComposioDefault: () => {}, listComposioAccountRecords: async () => [], noteComposioEmailAttempt: () => {}, saveComposioAccountEmail: () => {} })
 stub('../../../../../lib/composio-connect.ts', { followUpComposioConnect: async () => followUpResult })

@@ -14,7 +14,7 @@ type AuthConfigItem = { id?: string; name?: string; authScheme?: string; status?
 const configs = new Map<string, Promise<string>>()
 
 /** Mikka's auth config for a toolkit and scheme (no credentials of its own), found by name or created once per server. */
-function authConfigFor(client: Client, toolkit: string, scheme: CredentialScheme) {
+export function credentialAuthConfig(client: Client, toolkit: string, scheme: CredentialScheme) {
   const name = authConfigName(toolkit, scheme)
   const known = configs.get(name)
   if (known) return known
@@ -40,7 +40,7 @@ export function credentialConnectDeps(client: Client): CredentialConnectDeps {
       const detail = await readAppDetail(composioAppDetailSource(client), toolkit)
       return detail.auth.kind === 'credentials' ? detail.auth.forms.find(form => form.scheme === scheme) ?? null : null
     },
-    authConfig: (toolkit, scheme) => authConfigFor(client, toolkit, scheme),
+    authConfig: (toolkit, scheme) => credentialAuthConfig(client, toolkit, scheme),
     initiate: async (userId, authConfigId, scheme, values) => {
       // A second account on the same app (a new key, or another login) is allowed, as with OAuth.
       const request = await client.connectedAccounts.initiate(userId, authConfigId, { config: stateFor(scheme, values), allowMultiple: true } as never) as { id: string; status?: string }

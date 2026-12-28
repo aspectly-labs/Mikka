@@ -1345,7 +1345,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "3bf95b9d5785b7c786f6441c821c03241500da31446808ab153ad0ffb1b9b0e9"
+      "sourceHash": "3595fa29f334c19d18265213e688d5c68258da46e4c8131a53a6d8e4dc689a6b"
     },
     {
       "path": "/mikka/api/integrations/composio/catalog",
@@ -1372,7 +1372,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "67be71c8f93698edf076a4302bb599c380c6bd9190a20250c1d429c209da3a99"
+      "sourceHash": "eba798e9b92012de55fa8a955f1411c9a994d9766d775a6ba2907bfaab5de5d1"
     },
     {
       "path": "/mikka/api/integrations/composio/connect/intent",
@@ -1381,7 +1381,7 @@
       "methods": [
         "POST"
       ],
-      "sourceHash": "ce13b9e4619a240b13fe40809525ca233001296085ff28506a7162b9c042592e"
+      "sourceHash": "e40707ea490fa50b9a24b39d04c2fa9b2d3c3fcdaa3c7e528c6025e1e116ade0"
     },
     {
       "path": "/mikka/api/integrations/composio/credentials",

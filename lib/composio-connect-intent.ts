@@ -25,7 +25,9 @@ export type ComposioIntent = {
   toolkit: string
   replaceAccountId: string | null
   returnTo: string
-  returnState: string
+  returnState: string | null
+  authConfigId: string | null
+  linkId: string | null
   providerUrl: string | null
 }
 
@@ -41,14 +43,14 @@ export function composioLoopback(value: unknown): { returnTo: string; returnStat
 /** A new token for the signed-in app's own account and one link: a toolkit to connect, or an account to reconnect. */
 export async function createComposioConnectIntent(
   query: Query,
-  input: { userId: string; toolkit: string; replaceAccountId: string | null; returnTo: string; returnState: string },
+  input: { userId: string; toolkit: string; replaceAccountId: string | null; returnTo: string; returnState: string | null; authConfigId?: string | null },
   now = new Date(),
 ) {
   const token = `coi_${randomBytes(32).toString('base64url')}`
   await query.query('DELETE FROM composio_connect_intents WHERE "userId"=$1 AND "expiresAt" < $2', [input.userId, now])
   await query.query(
-    'INSERT INTO composio_connect_intents ("tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","expiresAt") VALUES ($1,$2,$3,$4,$5,$6,$7)',
-    [hash(token), input.userId, input.toolkit, input.replaceAccountId, input.returnTo, input.returnState, new Date(now.getTime() + COMPOSIO_INTENT_TTL_MS)],
+    'INSERT INTO composio_connect_intents ("tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","expiresAt","authConfigId") VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
+    [hash(token), input.userId, input.toolkit, input.replaceAccountId, input.returnTo, input.returnState, new Date(now.getTime() + COMPOSIO_INTENT_TTL_MS), input.authConfigId ?? null],
   )
   return { token }
 }
@@ -57,7 +59,7 @@ export async function createComposioConnectIntent(
 export async function readComposioConnectIntent(query: Query, token: unknown): Promise<ComposioIntent | null> {
   if (!isComposioIntentToken(token)) return null
   const { rows: [row] } = await query.query<ComposioIntent>(
-    'SELECT "tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","providerUrl" FROM composio_connect_intents WHERE "tokenHash"=$1',
+    'SELECT "tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","authConfigId","linkId","providerUrl" FROM composio_connect_intents WHERE "tokenHash"=$1',
     [hash(token)],
   )
   return row ?? null
@@ -67,7 +69,7 @@ export async function readComposioConnectIntent(query: Query, token: unknown): P
 export async function claimComposioConnectIntent(query: Query, token: unknown, now = new Date()): Promise<ComposioIntent | null> {
   if (!isComposioIntentToken(token)) return null
   const { rows: [row] } = await query.query<ComposioIntent>(
-    'UPDATE composio_connect_intents SET "usedAt"=$2 WHERE "tokenHash"=$1 AND "usedAt" IS NULL AND "expiresAt" > $2 RETURNING "tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","providerUrl"',
+    'UPDATE composio_connect_intents SET "usedAt"=$2 WHERE "tokenHash"=$1 AND "usedAt" IS NULL AND "expiresAt" > $2 RETURNING "tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","authConfigId","linkId","providerUrl"',
     [hash(token), now],
   )
   return row ?? null
@@ -86,7 +88,7 @@ export async function linkedComposioConnectIntent(query: Query, tokenHash: strin
   for (let attempt = 0; attempt < 4; attempt++) {
     if (attempt) await new Promise(resolve => setTimeout(resolve, 300))
     const { rows: [row] } = await query.query<ComposioIntent>(
-      'SELECT "tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","providerUrl" FROM composio_connect_intents WHERE "tokenHash"=$1 AND "linkId" IS NOT NULL AND "providerUrl" IS NOT NULL AND "usedAt" > $2',
+      'SELECT "tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","authConfigId","linkId","providerUrl" FROM composio_connect_intents WHERE "tokenHash"=$1 AND "linkId" IS NOT NULL AND "providerUrl" IS NOT NULL AND "usedAt" > $2',
       [tokenHash, new Date(now.getTime() - 60_000)],
     )
     if (row) return row
@@ -97,8 +99,26 @@ export async function linkedComposioConnectIntent(query: Query, tokenHash: strin
 /** The callback names the connected account it completed: the live intent it belongs to, if any. */
 export async function composioConnectIntentByLink(query: Query, linkId: string, now = new Date()): Promise<ComposioIntent | null> {
   const { rows: [row] } = await query.query<ComposioIntent>(
-    'SELECT "tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","providerUrl" FROM composio_connect_intents WHERE "linkId"=$1 AND "usedAt" IS NOT NULL AND "expiresAt" > $2',
+    'SELECT "tokenHash","userId","toolkit","replaceAccountId","returnTo","returnState","authConfigId","linkId","providerUrl" FROM composio_connect_intents WHERE "linkId"=$1 AND "usedAt" IS NOT NULL AND "expiresAt" > $2',
     [linkId, now],
   )
   return row ?? null
+}
+
+/** Claim the verified provider account once, before any default/name or old account changes. */
+export async function consumeHostedComposioIntent(query: Query, token: string, userId: string, accountId: string, now = new Date()) {
+  if (!isComposioIntentToken(token)) return false
+  const result = await query.query('DELETE FROM composio_connect_intents WHERE "tokenHash"=$1 AND "userId"=$2 AND "linkId"=$3 AND "authConfigId" IS NOT NULL AND "usedAt" IS NOT NULL AND "expiresAt">$4', [hash(token), userId, accountId, now])
+  return result.rowCount === 1
+}
+
+/** The browser target is a fixed in-app Settings page. Only the native path receives a loopback state. */
+export function composioIntentReturn(intent: Pick<ComposioIntent, 'returnTo'|'returnState'>, result: string, page: string) {
+  const target = intent.returnState === null ? new URL(page) : new URL(intent.returnTo)
+  if (intent.returnState === null) target.searchParams.set('composio', result)
+  else {
+    target.searchParams.set('state', intent.returnState)
+    target.searchParams.set('result', result)
+  }
+  return target
 }

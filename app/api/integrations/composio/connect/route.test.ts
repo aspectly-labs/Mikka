@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { before, mock, test } from 'node:test'
+import { composioCallbackVerifierURL } from '@/lib/composio-config'
 import { RouteRequest, RouteResponse } from '@/lib/server-runtime/server'
 
 /** Rows each pool query returns, by the statement it runs. */
@@ -19,7 +20,7 @@ mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest, Route
 stub('../../../../../lib/request-log.ts', { noteLogUser: () => {}, noteLogRpcAction: () => {}, withRequestLog: (_path: string, handler: unknown) => handler })
 stub('../../../../../lib/auth.ts', { auth: { api: { getSession: async () => sessionUser ? { user: { id: sessionUser } } : null } }, authBaseURL: 'https://example.test' })
 stub('../../../../../lib/composio.ts', { getComposio: () => composio })
-stub('../../../../../lib/composio-config.ts', { isComposioCallbackVerifierConfigured: () => true })
+stub('../../../../../lib/composio-config.ts', { isComposioCallbackVerifierConfigured: () => true, composioCallbackVerifierURL })
 stub('../../../../../lib/db/index.ts', { pool: { query: async (sql: string, params: unknown[]) => {
   if (sql.includes('SET "usedAt"')) return { rows: claimRows }
   if (sql.includes('SET "linkId"')) { linked.push(params); return { rows: [] } }
