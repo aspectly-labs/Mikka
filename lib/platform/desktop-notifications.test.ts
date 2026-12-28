@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 
-import { desktopNotifyQuestions, filterDesktopCandidates, readDesktopNotify, type DesktopCandidate } from './desktop-notifications'
+import { desktopNotifyQuestions, readDesktopNotify, type DesktopCandidate } from './desktop-notifications'
 
 test('whether a transition raises a notification is the Decisions API\'s answer, per candidate', () => {
   const candidates = [
@@ -18,13 +18,11 @@ test('whether a transition raises a notification is the Decisions API\'s answer,
   assert.deepEqual(readDesktopNotify(null, candidates), [])
 })
 
-test('mentions and merged pull requests ride the 等你 switch and get their own question', () => {
+test('mentions and merged pull requests get their own question', () => {
   const candidates: DesktopCandidate[] = [
     { id: 'a', kind: 'mentioned', title: 'Release crew', agent: 'Sam' },
     { id: 'b', kind: 'merged', title: 'Login fix', agent: 'Codex' },
   ]
-  assert.deepEqual(filterDesktopCandidates(candidates, { overrides: { decide: false } }), [])
-  assert.deepEqual(filterDesktopCandidates(candidates, { overrides: { decide: true } }), candidates)
   const [mentioned, merged] = desktopNotifyQuestions(candidates)
   assert.match(mentioned!.instructions, /Sam mentioned the person in the group chat "Release crew"/)
   assert.match(merged!.instructions, /pull request of the thread "Login fix" \(Codex\) was just merged/)

@@ -57,19 +57,12 @@ export function peerCoordinatorMessageEvent(userId: string, botId: string, text:
     payload: { text, source: 'oauth_agent_mcp' } }
 }
 
-/** Unique Telegram destinations for the user messages in one claimed batch. */
-export function telegramReplyTargets(events: ReadonlyArray<Pick<CoordinatorEventInput, 'kind' | 'payload'>>): TelegramReplyTarget[] {
-  const targets = new Map<string, TelegramReplyTarget>()
-  for (const event of events) {
-    if (event.kind !== 'user_message') continue
-    const value = event.payload.telegram
-    if (!value || typeof value !== 'object' || Array.isArray(value)) continue
-    const source = value as Record<string, unknown>
-    if (typeof source.threadId !== 'string' || !source.threadId || typeof source.telegramUserId !== 'string' || !source.telegramUserId || typeof source.messageId !== 'number' || !Number.isSafeInteger(source.messageId)) continue
-    const target = { threadId: source.threadId, telegramUserId: source.telegramUserId }
-    targets.set(JSON.stringify(target), target)
-  }
-  return [...targets.values()]
+/** Read the original Telegram destination from a stored user message. */
+export function telegramReplyTarget(value: unknown): TelegramReplyTarget | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const { threadId, telegramUserId, messageId } = value as Record<string, unknown>
+  if (typeof threadId !== 'string' || !threadId || typeof telegramUserId !== 'string' || !telegramUserId || !Number.isSafeInteger(messageId)) return null
+  return { threadId, telegramUserId }
 }
 
 /** A run ended. One event per run, however often the daemon reports it. */

@@ -6,21 +6,6 @@ export function answerDecision(input, observe = () => {}) {
   assert.equal(input.questions?.length, 1)
   const question = input.questions[0]
   assert.equal(question.type, 'choice')
-  if (question.name === 'push') {
-    // Push classification
-    // Whether a Coordinator reply also goes to the phone (lib/push-reasons.ts):
-    // the answered events and the reply, one per line, as plain text.
-    assert.deepEqual(question.choices?.map(choice => choice.value), ['decide', 'review', 'finished', 'briefing', 'none'])
-    assert.equal(typeof input.input, 'string')
-    const answersPerson = /^answeredEvents: .+\nanswersAMessageFromThePerson: (yes|no)\nreply: .+$/s.exec(input.input)?.[1]
-    assert.ok(answersPerson, 'Unexpected push evidence')
-    observe({ kind: 'push-request', answersPerson })
-    // The person is in the chat they just wrote in: no phone notification.
-    return ({ cost: 0.001,
-      model: input.model,
-      answers: [{ type: 'choice', name: 'push', choice: 'none' }],
-    })
-  }
   if (question.name === 'outcome') {
     // Outcome classification
     // run-outcome-judge passes outcomeText directly. decisionRequestInput

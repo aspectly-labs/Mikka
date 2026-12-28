@@ -53,7 +53,6 @@ test('background and handoff inbox rows stay quiet, and completed turns retain e
 
 test('once the turn holding the lease has stored its reply, the chat is no longer working', () => {
   const turn = { leaseHolder: 'wrun_turn', leaseUntil: future, lastError: null }
-  // After the reply is stored the workflow still finishes the execution, decides a phone push and releases the lease.
   assert.deepEqual(coordinatorChatState(turn, [], now, { role: 'assistant', streamId: 'wrun_turn:0' }), { working: false, error: null })
   assert.deepEqual(coordinatorChatState(turn, [], now, { role: 'assistant', streamId: 'wrun_turn:2' }), { working: false, error: null }, 'any round of this turn')
   // Still answering: the last stored message is the person's, or a reply from an earlier turn.

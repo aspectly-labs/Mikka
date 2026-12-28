@@ -9,7 +9,7 @@ import { armDueTimer, replaceStaleDueTimers } from '@/lib/due-timer'
 export const maxDuration = 300
 const headers = { 'cache-control': 'no-store' }
 
-const domains = ['wakes', 'schedules', 'deletions', 'audit', 'recovery', 'pushReceipts', 'workspaceEphemera', 'writeReceipts', 'artifactRetirements', 'billingEntitlements'] as const
+const domains = ['wakes', 'schedules', 'deletions', 'audit', 'recovery', 'workspaceEphemera', 'writeReceipts', 'artifactRetirements', 'billingEntitlements'] as const
 type Domain = typeof domains[number]
 type DomainOutcome = 'completed' | 'failed' | 'skipped' | 'deferred'
 
@@ -24,10 +24,9 @@ function logDomainFailure(domain: string, error: unknown) {
 
 /**
  * The single safety-net sweep (#1371), called every 15 minutes by the minute
- * Worker. Coordinator wakes, schedules, run recovery, account deletion and
- * audit retention and push receipts start from their writes and their durable timers; this recovers only work already due that none of
- * them picked up (a start lost between COMMIT and its wake, a timer that
- * failed). Worst case, such work runs 15 minutes after its due time. An idle
+ * Worker. Coordinator wakes, schedules, run recovery, account deletion
+ * and audit retention start from their writes and durable timers. This
+ * recovers work whose wake or timer failed. Worst case, such work runs 15 minutes after its due time. An idle
  * call costs two statements: one on the main database, one on the workspace
  * database for the audit outbox.
  */
@@ -121,10 +120,6 @@ const handleGET = defineRoute(
             return counts
           }))
         if (recoveryCounts !== undefined) counts.recoveryCounts = recoveryCounts
-      }
-      if (due.pushReceipts) {
-        const pushReceiptCounts = await runDomain('pushReceipts', null, async () => (await import('@/lib/mobile-push-delivery')).recoverPhonePushReceipts())
-        if (pushReceiptCounts !== undefined) counts.pushReceiptCounts = pushReceiptCounts
       }
       if (due.workspaceEphemera) {
         const workspaceCleanup = await runDomain('workspaceEphemera', null, async () => (await import('@/lib/coding-workspace/retention')).cleanupWorkspaceEphemera(pool))
