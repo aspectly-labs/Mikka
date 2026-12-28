@@ -262,7 +262,6 @@ export const desktopActionSchemas = {
   'model-api-keys.detectProtocol': s.tuple(s.detectProtocolInput, s.workspace),
   'model-api-keys.updateApiKey': s.tuple(s.uuid, s.updateApiKeyInput, s.workspace),
   'model-api-keys.deleteApiKey': s.tuple(s.uuid, s.workspace),
-  'model-api-keys.updateApiKeyShare': s.tuple(s.object({ id: s.uuid, shared: s.bool }), s.workspace),
   'model-api-keys.updateApiKeyFeatures': s.tuple(s.uuid, s.gatewayFeaturesSchema, s.workspace),
   'enabled-models.getEnabledModels': s.tuple(s.uuid),
   'enabled-models.setModelEnabled': s.tuple(s.uuid, z.union([s.uuid, z.literal('hosted')]), s.text(128).min(1), s.bool),

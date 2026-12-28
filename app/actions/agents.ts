@@ -108,14 +108,13 @@ export async function pollDevices() {
   return { devices: items, live: withDevicePresence(await ownerListRead(userId, [], observedAt), presenceDevices, runtimeEnv(), observedAt), presenceFallback: false }
 }
 
-async function createDeviceTokenBody(input: { name: string }): Promise<ActionResult<{ token: string }>> {
-  return runAction(async () => {
+export async function createDeviceToken(input: { name: string }): Promise<ActionResult<{ token: string }>> {
+  return withFreshSession(() => runAction(async () => {
     const userId = await getUserId()
     const parsed = z.object({ name: z.string().trim().max(60) }).safeParse(input)
     return parsed.success ? { token: await issueDeviceToken(userId, parsed.data.name) } : { error: 'deviceNameTooLong' }
-  })
+  }))
 }
-export async function createDeviceToken(...args: Parameters<typeof createDeviceTokenBody>) { return withFreshSession(() => createDeviceTokenBody(...args)) }
 
 export async function setDeviceEnabled(input: { deviceId: string; enabled: boolean }): Promise<ActionResult<{ success: true }>> {
   return runAction(async () => {

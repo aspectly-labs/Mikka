@@ -412,6 +412,7 @@ test('retired model RPCs are removed while model menu, route and option RPCs sta
     'execution-settings.removeModelFavorite',
     'execution-settings.reorderModelFavorites',
     'execution-settings.chooseModelFavorite',
+    'model-api-keys.updateApiKeyShare',
   ]
   for (const name of retired) {
     assert.equal(Object.hasOwn(desktopActionSchemas, name), false, `${name} must not have an RPC schema`)
