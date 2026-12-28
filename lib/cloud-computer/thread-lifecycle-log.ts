@@ -18,9 +18,10 @@ const finite = (value: unknown) => typeof value === 'number' && Number.isFinite(
 const hash = (kind: string, value: unknown) => typeof value === 'string' && value.length ? createHash('sha256').update(`${kind}:${value}`).digest('hex').slice(0, 12) : null
 
 /** Same privacy boundary as tracing/sanitize: fixed keys, bounded enums,
- * numeric measurements, and stable hashes instead of raw user/provider data. */
-export function threadLifecycleLogFields(identity: Identity, transition: Transition) {
-  return {
+ * numeric measurements, and stable hashes instead of raw user/provider data.
+ * Emit only after the state write has committed, and only for a transition. */
+export function logThreadLifecycle(identity: Identity, transition: Transition) {
+  console.info('thread_machine_lifecycle', {
     run: hash('run', identity.runId), task: hash('task', identity.issueId), vm: hash('vm', identity.sandboxId),
     epoch: Number.isSafeInteger(identity.epoch) ? finite(identity.epoch) : null,
     phase: field(PHASES, transition.phase, 'needs_reconciliation'), reason: field(REASONS, transition.reason, 'unknown'),
@@ -28,12 +29,7 @@ export function threadLifecycleLogFields(identity: Identity, transition: Transit
     computeSeconds: finite(Number(transition.computeSeconds)), computeSource: field(COMPUTE_SOURCES, transition.computeSource, 'database_estimate'),
     provider: field(PROVIDERS, transition.provider, 'not_observed'),
     observedAt: Date.now(),
-  }
-}
-
-/** Call only after the state write has committed, and only for a transition. */
-export function logThreadLifecycle(identity: Identity, transition: Transition) {
-  console.info('thread_machine_lifecycle', threadLifecycleLogFields(identity, transition))
+  })
 }
 
 export const threadLifecycleErrorKind = (error: unknown) => field(ERROR_KINDS, error instanceof Error ? error.name : undefined, 'UnknownError')
