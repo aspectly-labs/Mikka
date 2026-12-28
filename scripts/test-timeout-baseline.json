@@ -42,7 +42,6 @@
     "lib/factory/agent-profile-skills.db.test.ts": 1,
     "lib/factory/agent-profile.db.test.ts": 1,
     "lib/factory/approval.db.test.ts": 1,
-    "lib/factory/approval.test.ts": 1,
     "lib/factory/checks.db.test.ts": 1,
     "lib/factory/checks.test.ts": 1,
     "lib/factory/completion-reconcile.db.test.ts": 1,
