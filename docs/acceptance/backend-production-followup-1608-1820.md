@@ -1,5 +1,8 @@
 # Inbox production acceptance follow-up
 
+> Archived. This proposal records the #1856 follow-up to #1820. The release
+> window closed and the Inbox driver and workflow have retired.
+
 > **接线状态（2026-11-11 补记）：本文件描述的 Inbox 后续窗口接线未随本 PR 落地。**
 >
 > 原 PR #1856 同时改动了 `self-hosted-production.yml` 与 `scripts/acceptance/inbox-production.mjs`。

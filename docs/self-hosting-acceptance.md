@@ -47,23 +47,19 @@ hosted billing. Those remain separate acceptance cases. The desktop discovery
 and backend handoff suites also do not substitute for the packaged desktop
 application and real Google login required by #1556/#1557.
 
-## Existing Mikka cloud compatibility
+## Historical Mikka cloud compatibility receipts
 
-The separate `Mikka cloud core compatibility` workflow is dispatched on main
-after a release. Per-service releases publish no Web deploy run, so its guard
-verifies only the exact current main commit and that the public
-`/mikka/api/version` serves it. It runs only while at
-least one of #1560, #1561, #1562 or #1556 remains open. An all-closed result is an
-explicit skip, before owner credentials; a stale or unproven target cannot
-start the business checks. The target is checked again after cleanup.
+The separate `Mikka cloud core compatibility` workflow retired after its
+acceptance issues closed. The following checks describe its archived receipts.
 
-This job verifies the deployed Mikka Cloud application. The scope of its
-report is Mikka Cloud.
+A manual dispatch on main checked that `/mikka/api/version` served the exact
+main commit before owner access and again after cleanup. The Core checks
+covered #1560, #1561, #1562 and #1556, plus the one-time recovery for #1826.
 
-The existing GitHub OIDC identity delivers only `SMOKE_OWNER_EMAIL` and
-`SMOKE_OWNER_PASSWORD` from `prod:/`. GitHub's built-in read-only job token reads
-release and issue metadata. No Vercel, Worker, database or provider credential
-is delivered to this driver, and no identity or trust policy is created.
+The existing GitHub OIDC identity delivered only `SMOKE_OWNER_EMAIL` and
+`SMOKE_OWNER_PASSWORD` from `prod:/`. GitHub's built-in read-only job token read
+release and issue metadata. The driver received no Vercel, Worker, database or
+provider credentials and created no identity or trust policy.
 
 | Production check | Evidence required |
 | --- | --- |
@@ -84,8 +80,8 @@ cleanup checks and explicit coverage boundaries. It contains no raw account,
 device, billing, provider or WebSocket response, ticket, credential or cookie.
 The job log and step summary retain that report; optional artifact retention
 does not hide a business failure or turn a storage-quota failure into lost
-evidence. Offline guards and a real disposable loopback WebSocket test run on
-pull requests before the production entry can reach main.
+evidence. The device gateway loopback test remains in
+[`production-mobile-daemon.test.mjs`](../scripts/ops/production-mobile-daemon.test.mjs).
 
 ## Fixture provenance
 
