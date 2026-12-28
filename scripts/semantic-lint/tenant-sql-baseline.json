@@ -950,11 +950,6 @@
       "83d9b06a257da648d88e62af": 1
     }
   },
-  "lib/coordinator/turn-revisions.ts": {
-    "fingerprints": {
-      "0599f2398d35023becfe4b17": 1
-    }
-  },
   "lib/coordinator/wake.ts": {
     "fingerprints": {
       "3e59243e2bc4907b33bf8684": 1
@@ -1068,11 +1063,6 @@
   "lib/eve/factory/sandbox.ts": {
     "fingerprints": {
       "a9d3fa1dc02064f9edfbac3e": 1
-    }
-  },
-  "lib/eve/history.ts": {
-    "fingerprints": {
-      "95eb44ffa96bbd741b12a241": 1
     }
   },
   "lib/eve/outcome-delivery.ts": {
