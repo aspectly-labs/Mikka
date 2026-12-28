@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
 import type { Harness } from '@mikka/protocol/harness'
@@ -103,26 +103,28 @@ export async function billableExecution(q: Query, owner: Owner, runId: string) {
   return (await q.query(statement.sql, statement.params)).rows[0]
 }
 
-export async function threadAnchor(q: Query, owner: Owner, reference: string) {
-  const statement = dialect.sqlToQuery(sql`SELECT id FROM ${agentRuns}
-    WHERE ${ownedRuns(owner)} AND thread_id IS NOT NULL AND (id=${reference} OR thread_id=${reference})
-    ORDER BY (id=${reference}) DESC, id LIMIT 1`)
-  return (await q.query(statement.sql, statement.params)).rows[0]?.id
+/** Request reads intersect ownership with the same live parent Task as the directory. */
+export function threadParentVisible(userId: string, workspaceId: string, issue: SQLWrapper = agentRuns.issueId) {
+  return sql`(${issue} IS NULL OR EXISTS (SELECT 1 FROM ${issues}
+    WHERE ${issues.id}=${issue} AND ${issueVisibilityPredicate(userId, [workspaceId])}))`
 }
 
-/** All attempts must still belong to this owner and tenant. Reject a split or incomplete binding. */
-export async function uniqueThreadBinding(q: Query, owner: Owner, ids: string[], reference: string) {
-  const statement = dialect.sqlToQuery(sql`WITH binding AS (
-      SELECT thread_id AS id FROM ${agentRuns}
-      WHERE id=ANY(${sql.param(ids)}::uuid[]) AND ${ownedRuns(owner)} AND thread_id IS NOT NULL
-      GROUP BY thread_id HAVING count(*)=${ids.length}
-    )
-    SELECT binding.id FROM binding WHERE NOT EXISTS (
-      SELECT 1 FROM ${agentRuns} WHERE ${ownedRuns(owner)}
-        AND (thread_id=binding.id OR thread_id=${reference} OR ${agentRuns.id}=${reference})
-        AND ${agentRuns.id}<>ALL(${sql.param(ids)}::uuid[])
-    )`)
-  return (await q.query(statement.sql, statement.params)).rows[0]
+/** Select one execution to locate the chain. An ID naming two different
+ * bindings (or a non-work row in the same binding) is ambiguous. */
+export async function threadAnchor(q: Query, owner: Owner, reference: string) {
+  const statement = dialect.sqlToQuery(sql`WITH candidate AS (
+      SELECT id,thread_id,"userId","workspaceId","issueId" FROM ${agentRuns}
+      WHERE ${ownedRuns(owner)} AND thread_id IS NOT NULL AND (id=${reference} OR thread_id=${reference})
+      ORDER BY (id=${reference}) DESC,id LIMIT 1
+    ) SELECT r.id,r.thread_id AS "threadId",r."issueId" FROM candidate r
+    WHERE (r."issueId" IS NULL OR EXISTS (SELECT 1 FROM ${issues} i
+        WHERE i.id=r."issueId" AND i."workspaceId"=r."workspaceId" AND i."ownershipState"='bound'))
+      AND NOT EXISTS (SELECT 1 FROM ${agentRuns} other
+        WHERE other."userId"=r."userId" AND other."workspaceId"=r."workspaceId"
+          AND (other.thread_id=r.thread_id OR other.thread_id=${reference} OR other.id=${reference})
+          AND (other.thread_id IS DISTINCT FROM r.thread_id OR other.kind='group_chat'))`)
+  return (await q.query(statement.sql, statement.params)).rows[0] as
+    { id: string; threadId: string; issueId: string | null } | undefined
 }
 
 /** The authorized Factory task is already locked on this client. Premark and
