@@ -14,9 +14,9 @@ export async function handleInbox(request: Request, user: Exclude<InboxReader, s
       if (user[tokenWorkspace] && user[tokenWorkspace] !== q.workspaceId) throw new InboxError('workspaceAccessDenied', 403)
       if (q.count) {
         if (q.tab !== 'pending' || q.cursor) throw new InboxError('inboxInvalid', 422)
-        return Response.json(await store.pendingCounts(user, q.workspaceId), { headers })
+        return Response.json(await store.pendingCounts(user, q.workspaceId, q.botId), { headers })
       }
-      const result = await store.list(user, q.workspaceId, q.tab, q.limit, q.cursor)
+      const result = await store.list(user, q.workspaceId, q.tab, q.limit, q.cursor, q.botId)
       return Response.json({ ...result, live: { workspaceId: q.workspaceId, keys: ['issue_list', 'pending_actions', 'thread_list', 'task_run_list', 'bot_chat_list', 'bot_chat', 'factory_task'] }, historyBackfilled: false }, { headers })
     }
     if (request.headers.get('origin') !== new URL(request.url).origin) return Response.json({ error: 'originNotAllowed' }, { status: 403, headers })

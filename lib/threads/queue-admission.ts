@@ -34,9 +34,9 @@ export async function admitStandaloneExecution(input: StandaloneAdmission, optio
   runtime: 'cloud' | 'local'; harness: 'codex' | 'claude_code'; repositoryKey: string | null
   targetRepositoryKey?: string | null; baseBranch: string | null; frozen?: ProjectExecutionSnapshot
 }): Promise<ProjectExecutionSnapshot> {
-  const { userId, workspaceId, environmentId } = input
+  const { userId, workspaceId, botId, environmentId } = input
   const admitted = await withProjectExecution({
-    userId, workspaceId, issueId: null, botId: null, environmentId,
+    userId, workspaceId, issueId: null, botId, environmentId,
     repositoryKey: options.repositoryKey, baseBranch: options.baseBranch,
     runtime: options.runtime, harness: options.harness, frozenCheckout: Boolean(options.frozen),
   }, async snapshot => snapshot, true)
@@ -52,7 +52,7 @@ export async function sealStandaloneRun(client: PoolClient, input: StandaloneAdm
   agentId: string; deviceId: string; deviceRepoId: string; definition: WorkerDefinitionSnapshot
   execution: ProjectExecutionSnapshot; isContinuation: boolean; freezeIdentity: boolean
 }): Promise<string> {
-  const { userId, workspaceId, threadId, message } = input
+  const { userId, workspaceId, threadId, botId, message } = input
   const { agentId, deviceId, deviceRepoId, definition, execution, isContinuation, freezeIdentity } = options
   delete definition.traceContext
   definition.projectExecution = execution
@@ -66,14 +66,14 @@ export async function sealStandaloneRun(client: PoolClient, input: StandaloneAdm
   definition.definitionDigest = workerDefinitionDigest(definition)
   if (freezeIdentity) {
     definition.executionIdentity = await freezeExecutionIdentity(client,
-      { userId, botId: null, deviceId, agentDefinition: definition }, undefined, workspaceId)
+      { userId, botId, deviceId, agentDefinition: definition }, undefined, workspaceId)
   }
   if (definition.executionIdentity?.workspaceId !== workspaceId) throw new ActionFailureError('executionAccountUnavailable')
   const runId = randomUUID()
   const trace = captureTraceContext({ runId, threadId, posthogDistinctId: userId })
   if (trace) definition.traceContext = trace
   await db.insert(agentRuns).values({
-    id: runId, userId, workspaceId, threadId, issueId: null, botId: null, agentId,
+    id: runId, userId, workspaceId, threadId, issueId: null, botId, agentId,
     deviceId, deviceRepoId, baseBranch: execution.baseBranch, prompt: message,
     promptTaskStart: 0, promptTaskLength: Array.from(message).length, agentDefinition: definition,
     status: 'queued', origin: 'web', kind: 'implement',

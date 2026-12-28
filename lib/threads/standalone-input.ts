@@ -9,7 +9,7 @@ export const startThreadInput = z.strictObject({
   expectedOwnerId: z.string().min(1).max(256),
   expectedWorkspaceId: z.uuid(),
   requestId: z.uuid(),
-  botId: z.null().optional(),
+  botId: z.uuid().nullable().optional(),
   message: z.string().trim().min(1).max(10_000),
   environmentId: z.uuid().nullable().optional(),
   machine: taskDestinationSchema.optional(),
@@ -27,6 +27,7 @@ export type StandaloneAdmission = {
   userId: string
   workspaceId: string
   threadId: string
+  botId: string | null
   message: string
   environmentId: string | null
   machine: TaskDestination

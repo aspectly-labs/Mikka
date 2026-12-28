@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import { observePoolCommits } from '../lib/db/commit-effects'
 import { mock, test } from 'node:test'
 import { normalizeRepository } from '@mikka/protocol/repository'
-import { dbUrl, seedBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
+import { dbUrl, seedBot, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
 import { cleanGitHubThreadDispatch } from './support/local-run-fixture'
 import { connectGitHub, githubAppStub } from './support/github-app-stub'
 import { isolateQuestionWakes } from './support/question-wake'
@@ -101,7 +101,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const { startStandaloneThread } = await import('../lib/threads/standalone')
     const { standaloneRunBound } = await import('../lib/tenant-data/thread-bindings')
     const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
-    const { id, ws, deviceId, issueId } = await person()
+    const { id, ws, deviceId, issueId, botId } = await person()
     const reader = { id }
     const input = { expectedOwnerId: id, expectedWorkspaceId: ws.id, requestId: randomUUID(), message: 'Inspect the workspace',
       environmentId: null, machine: { kind: 'device' as const, deviceId } }
@@ -142,10 +142,10 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.deepEqual(await submit(), { threadId, duplicate: true })
     assert.deepEqual((await pool.query('SELECT id FROM issues WHERE "workspaceId"=$1', [ws.id])).rows, [{ id: issueId }])
     assert.deepEqual((await pool.query('SELECT id, issue_id, bot_id FROM threads WHERE workspace_id=$1 AND kind=\'work\'', [ws.id])).rows,
-      [{ id: threadId, issue_id: null, bot_id: null }])
+      [{ id: threadId, issue_id: null, bot_id: botId }])
     const runs = await pool.query('SELECT thread_id,"issueId","botId" FROM agent_runs WHERE "userId"=$1', [id])
     assert.equal(runs.rowCount, 2)
-    for (const row of runs.rows) assert.deepEqual(row, { thread_id: threadId, issueId: null, botId: null })
+    for (const row of runs.rows) assert.deepEqual(row, { thread_id: threadId, issueId: null, botId })
 
     const { persistRunCompletion } = await import('../lib/run-publications')
     const { retryQuotaPausedRun } = await import('../lib/run-quota')
@@ -170,12 +170,81 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     assert.equal((await pool.query('SELECT 1 FROM issues WHERE "workspaceId"=$1', [ws.id])).rowCount, 1)
   })
 
+  await t.test('startStandaloneThread binds explicit botId/environmentId, rejects mismatches, and preserves historical bot_id=NULL continuation', async () => {
+    const { startStandaloneThread } = await import('../lib/threads/standalone')
+    const { queueStandaloneDevice } = await import('../lib/threads/queue-device')
+    const { writeTransaction } = await import('../lib/operations/write-transaction')
+    const { standaloneRunBound } = await import('../lib/tenant-data/thread-bindings')
+    const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
+    const { id, ws, deviceId } = await person()
+    const reader = { id }
+    const customBotId = await seedBoundBot(pool, ws.id, id, { name: 'Feature Bot' })
+    const customEnvId = (await pool.query<{ environmentId: string }>('SELECT "environmentId" FROM bots WHERE id=$1', [customBotId])).rows[0].environmentId
+    const unboundEnvId = randomUUID()
+    await pool.query(`INSERT INTO workspace_environments (id,"workspaceId",name,configuration,"createdBy","updatedBy") VALUES ($1,$2,'Unbound Env','{}',$3,$3)`, [unboundEnvId, ws.id, id])
+    const envlessBotId = await seedBot(pool, ws.id, id, 'Legacy Unbound Bot')
+    const archivedBotId = await seedBoundBot(pool, ws.id, id, { name: 'Archived Bot' })
+    await pool.query('UPDATE bots SET "archivedAt"=now() WHERE id=$1', [archivedBotId])
+    const baseInput = { expectedOwnerId: id, expectedWorkspaceId: ws.id, message: 'Run with bot', machine: { kind: 'device' as const, deviceId } }
+
+    // Rejects archived bot, foreign bot, bot without environment, mismatched env, and env with no bound bot
+    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: archivedBotId }), { code: 'botNotFound' })
+    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: a.botId }), { code: 'botNotFound' })
+    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: envlessBotId }), { code: 'botEnvironmentUnavailable' })
+    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: customBotId, environmentId: unboundEnvId }), { code: 'validationGeneric' })
+    await assert.rejects(startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), environmentId: unboundEnvId }), { code: 'botNotFound' })
+
+    // Explicit botId binds both thread and run to that Bot and its Environment
+    const explicit = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), botId: customBotId })
+    assert.deepEqual(
+      (await pool.query('SELECT bot_id, environment_id FROM threads WHERE id=$1', [explicit.threadId])).rows,
+      [{ bot_id: customBotId, environment_id: customEnvId }],
+    )
+    const explicitChain = await readOwnedThread(appPool, { ownerId: id, workspaceId: ws.id, threadId: explicit.threadId })
+    assert.ok(explicitChain)
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, explicitChain.rootRunId), explicit.threadId)
+    await end(explicitChain.rootRunId, 'succeeded')
+    const explicitNext = await sendThreadMessage(id, explicitChain.rootRunId, 'Follow up on bound bot', 'user', randomUUID())
+    assert.equal(explicitNext.continued, true)
+    assert.equal((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [explicitNext.runId])).rows[0].botId, customBotId)
+
+    // Explicit environmentId without botId resolves the active owned Bot bound to that Environment
+    const byEnv = await startStandaloneThread(reader, ws.id, { ...baseInput, requestId: randomUUID(), environmentId: customEnvId })
+    assert.deepEqual(
+      (await pool.query('SELECT bot_id, environment_id FROM threads WHERE id=$1', [byEnv.threadId])).rows,
+      [{ bot_id: customBotId, environment_id: customEnvId }],
+    )
+
+    // Historical bot_id = NULL standalone thread continues cleanly without gaining a Bot
+    const legacy = await withProjectResourceLease(reader, ws.id, () => writeTransaction(appPool, async client => {
+      const { drizzle } = await import('drizzle-orm/node-postgres')
+      const { agentRuns } = await import('../lib/db/schema')
+      const { eq } = await import('drizzle-orm')
+      const tx = drizzle(client)
+      const thread = await createThread(tx, { workspaceId: ws.id, ownerId: id, botId: null, environmentId: null })
+      const { runId } = await queueStandaloneDevice(client, {
+        userId: id, workspaceId: ws.id, threadId: thread.id, botId: null, environmentId: null,
+        message: 'Legacy prompt', machine: { kind: 'device', deviceId },
+      })
+      await tx.update(agentRuns).set({
+        dispatchKey: `standalone:${randomUUID()}`, dispatchFingerprint: 'a'.repeat(64),
+      }).where(eq(agentRuns.id, runId))
+      return { threadId: thread.id, runId }
+    }))
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, legacy.runId), legacy.threadId)
+    await end(legacy.runId, 'succeeded')
+    const legacyNext = await sendThreadMessage(id, legacy.runId, 'Continue legacy null-bot thread', 'user', randomUUID())
+    assert.equal(legacyNext.continued, true)
+    assert.equal((await pool.query('SELECT "botId" FROM agent_runs WHERE id=$1', [legacyNext.runId])).rows[0].botId, null)
+    assert.equal(await standaloneRunBound(appPool, id, ws.id, legacyNext.runId), legacy.threadId)
+  })
+
   async function standaloneQueue() {
     const { startStandaloneThread } = await import('../lib/threads/standalone')
     const { readOwnedThread } = await import('../lib/thread-lifecycle-owner')
     const { threadReplyTarget } = await import('../lib/thread-submission')
     const { persistRunCompletion } = await import('../lib/run-publications')
-    const { id, ws, deviceId } = await person()
+    const { id, ws, deviceId, botId } = await person()
     const { threadId } = await startStandaloneThread({ id }, ws.id, {
       expectedOwnerId: id, expectedWorkspaceId: ws.id, requestId: randomUUID(), message: 'Inspect the workspace',
       environmentId: null, machine: { kind: 'device', deviceId },
@@ -196,7 +265,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
     const messages = async () => (await pool.query(`SELECT text,status,"claimRunId","sentRunId" FROM thread_queued_messages
       WHERE "rootRunId"=$1 ORDER BY "createdAt",id`, [run])).rows
     await start(run)
-    return { id, ws, threadId, run, deviceId, start, finish, chain, enqueue, messages }
+    return { id, ws, botId, threadId, run, deviceId, start, finish, chain, enqueue, messages }
   }
 
   await t.test('Factory finishes a direct answer and resolves each follow-up from its own evidence', async () => {
@@ -378,7 +447,7 @@ test('a message to an ended thread runs it again in the same thread; only its ow
       "claimRunId"=$1,"claimMode"='afterRun' WHERE "rootRunId"=$1 RETURNING id`, [run])
     await assert.rejects(submitThreadOnce(appPool, {
       userId: id, requestId: claim.id, rootRunId: run, requestedRunId: run, previousRunId: run,
-      issueId: null, botId: null, text, delivery: 'afterRun', mode: 'continuation',
+      issueId: null, botId: thread.botId, text, delivery: 'afterRun', mode: 'continuation',
     }, async () => { throw new Error('Interrupted before dispatch') }), /Interrupted before dispatch/)
     return { ...thread, text }
   }

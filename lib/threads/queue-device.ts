@@ -36,8 +36,8 @@ async function deviceAgent(client: PoolClient, input: StandaloneAdmission, devic
 type Agent = Awaited<ReturnType<typeof deviceAgent>>
 
 async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: Agent) {
-  const { userId, workspaceId, model } = input, { harness, deviceId } = agent
-  const scope = { ownerId: userId, workspaceId, botId: null }
+  const { userId, workspaceId, botId, model } = input, { harness, deviceId } = agent
+  const scope = { ownerId: userId, workspaceId, botId }
   const target = await resolveModelDispatch(pool, scope, model ? { harness, model: model.id } : null,
     'local', deviceId, { harness, agentId: agent.id, requestedModel: model, skipCatalogueRefresh: true })
   if (target.kind !== 'device' || target.deviceId !== deviceId || target.agentId !== agent.id ||
@@ -63,11 +63,11 @@ async function newWorker(client: PoolClient, input: StandaloneAdmission, agent: 
 }
 
 async function continueWorker(client: PoolClient, input: StandaloneAdmission, agent: Agent, previous: WorkerDefinitionSnapshot) {
-  const { userId, workspaceId } = input
+  const { userId, workspaceId, botId } = input
   if (previous.harness !== agent.harness || !previous.model) throw new ActionFailureError('threadCannotContinue')
   if (previous.subscription && (!byosEnabled() || !await nativeRunBinding(client, userId, agent.id,
     agent.harness, workspaceId, previous.subscription.bindingId))) throw new ActionFailureError('executionAccountUnavailable')
-  const identity = await revalidateExecutionIdentity(client, { userId, botId: null, deviceId: agent.deviceId, agentDefinition: previous })
+  const identity = await revalidateExecutionIdentity(client, { userId, botId, deviceId: agent.deviceId, agentDefinition: previous })
   if (identity?.workspaceId !== workspaceId) throw new ActionFailureError('executionAccountUnavailable')
   return retryWorkerDefinition(previous, input.message)!
 }

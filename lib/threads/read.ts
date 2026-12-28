@@ -140,7 +140,7 @@ export async function readRunChain(q: ThreadQueryable, userId: string, runId: st
   const { rows } = await q.query(`
     WITH RECURSIVE ${selectedChainSql()}
     SELECT ${selectAttempts(true)}, root."codexPlanEnabled",
-      CASE WHEN x."issueId" IS NULL AND x."botId" IS NULL AND root."dispatchKey" LIKE 'standalone:%'
+      CASE WHEN x."issueId" IS NULL AND root."dispatchKey" LIKE 'standalone:%'
         AND root."dispatchFingerprint" IS NOT NULL AND x."agentDefinition"#>>'{factoryExecution,entrypoint}'='thread'
         THEN jsonb_build_object('outcome', ${jsonbTextSql('x.report', 'factoryOutcome')}, 'stopReason', x."stopReason",
           'question', x.report ? 'question' OR x.report->'openQuestions' <> '[]'::jsonb) END AS "directTurn"

@@ -55,7 +55,7 @@ async function claimResponseTransaction(userId: string, hint: Pick<Run, 'id' | '
       if (!row) return null
       const run = row.run
       if (run.workspaceId !== workspaceId || run.issueId !== hint.issueId || run.deviceId !== hint.deviceId || run.agentId !== hint.agentId || run.deviceRepoId !== hint.deviceRepoId || run.status !== 'preparing' || run.stopRequestedAt || !run.leaseExpiresAt || run.leaseExpiresAt.toISOString() !== leaseExpiresAt || run.leaseExpiresAt.getTime() <= Date.now()) return null
-      if (threadId && (run.threadId !== threadId || run.botId || run.deletedAt ||
+      if (threadId && (run.threadId !== threadId || run.deletedAt ||
         await standaloneRunBound(client, userId, workspaceId, run.id) !== threadId)) { refused?.('revoked'); return null }
       // Scheduling was turned off on the device: the run waits, queued, until it is on again.
       if (!row.enabled) { refused?.('requeue'); return null }

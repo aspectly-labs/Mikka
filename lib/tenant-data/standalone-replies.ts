@@ -15,12 +15,12 @@ const standaloneReplyCandidates = sql`
   JOIN LATERAL (
     SELECT r.status,r."stopRequestedAt" FROM ${agentRuns} r
     WHERE r.thread_id=root.thread_id AND r."userId"=q."userId" AND r."workspaceId"=q."workspaceId"
-      AND r."issueId" IS NULL AND r."botId" IS NULL AND r."deletedAt" IS NULL
+      AND r."issueId" IS NULL AND r."botId" IS NOT DISTINCT FROM root."botId" AND r."deletedAt" IS NULL
       AND (q.status='queued' OR r.id=q."claimRunId")
     ORDER BY r."createdAt" DESC,r.id DESC LIMIT 1
   ) turn ON true
   WHERE q."systemEvent" IS NULL AND root."issueId" IS NULL AND root.thread_id IS NOT NULL
-    AND root."botId" IS NULL AND root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL
+    AND root."deletedAt" IS NULL AND root."threadReplacedBy" IS NULL
     AND (q.status='queued' OR (q.status='delivering' AND q."claimMode"='afterRun'))
     AND turn.status='succeeded' AND turn."stopRequestedAt" IS NULL`
 

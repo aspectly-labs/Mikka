@@ -1,5 +1,8 @@
 import { z } from 'zod'
+import type { FactoryNeedsYou, FactoryPublicStage } from './factory/public-flow'
 import { pullRequestSchema } from './issue-metadata'
+import type { UserWorkStatus } from './user-work-status'
+import type { WorkAttentionKind } from './work-attention'
 
 export const archiveIdleDays = [0, 3, 7, 14, 30, 90] as const
 
@@ -42,7 +45,9 @@ export interface ConversationDirectoryPage {
     threadId?: string
     botId?: string | null
     linkedTasks?: DirectoryTaskLink[]
-    state: DirectoryState; at: string; pinned: boolean; unread?: boolean
+    state: DirectoryState; workStatus: UserWorkStatus; attentionKind: WorkAttentionKind | null
+    needsYouKind?: FactoryNeedsYou['kind'] | null; factoryStage?: FactoryPublicStage | null
+    at: string; pinned: boolean; unread?: boolean
     folder?: string | null; tags?: string[]
   }[]
   cursor: NonNullable<DirectoryInput['cursor']> | null

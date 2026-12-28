@@ -34,6 +34,14 @@ export async function readOwnedBotEnvironment(q: Query, owner: Owner, botId: str
   return bot
 }
 
+export async function readOwnedBotForEnvironment(q: Query, owner: Owner, environmentId: string) {
+  const { rows: [bot] } = await rows<{id: string; environmentId: string}>(q, sql`SELECT id, "environmentId" FROM ${bots}
+    WHERE "ownerId"=${owner.ownerId} AND "workspaceId"=${owner.workspaceId}::uuid
+      AND "environmentId"=${environmentId}::uuid AND "archivedAt" IS NULL
+    ORDER BY "createdAt" ASC, id ASC LIMIT 1`)
+  return bot
+}
+
 export async function readBotTaskRequest(q: Query, scope: Owner & {botId: string}, eventId: string) {
   const { rows: [event] } = await rows<{
     payload: Record<string, unknown> & {taskCommand?: DispatchTaskIntent}
