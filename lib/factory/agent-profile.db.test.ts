@@ -499,10 +499,10 @@ test('Agent Profiles: real PostgreSQL isolation, immutable versions, exact-sourc
     const botId = await seedBoundBot(pool, scope.workspaceId, scope.ownerId), owner = { ...scope, botId }
     const receipt = await recordPersonalSubmission(db, scope.ownerId, 'Use the preferred models for this task.', { botId, submissionId: randomUUID(), profileId: 'default' })
     assert.equal((await pool.query('SELECT payload FROM coordinator_events WHERE id=$1', [receipt.eventId])).rows[0].payload.profileId, 'default')
-    const profileId = (await requestedTaskSelection(pool, owner, receipt.eventId, review.id)).profileId
+    const profileId = (await requestedTaskSelection(pool, { ...owner, issueId }, receipt.eventId, review.id, {})).profileId
     assert.equal(profileId, 'default', 'the stored task choice wins over the model-proposed review role')
-    await assert.rejects(requestedTaskSelection(pool, { ...owner, ownerId: foreign.ownerId }, receipt.eventId, 'default'), { code: 'agentProfilePinConflict' })
-    await assert.rejects(requestedTaskSelection(pool, { ...owner, botId: randomUUID() }, receipt.eventId, 'default'), { code: 'agentProfilePinConflict' })
+    await assert.rejects(requestedTaskSelection(pool, { ...owner, issueId, ownerId: foreign.ownerId }, receipt.eventId, 'default', {}), { code: 'runInvalid' })
+    await assert.rejects(requestedTaskSelection(pool, { ...owner, issueId, botId: randomUUID() }, receipt.eventId, 'default', {}), { code: 'runInvalid' })
     const beforeBindings = (await pool.query('SELECT * FROM byos_bindings WHERE "ownerId"=$1 ORDER BY id', [scope.ownerId])).rows
     assert.deepEqual(await profiles.agentProfileDispatchAvailability(pool, owner, { profileId, asked: { harness: 'codex' }, location: 'local' }), { available: true })
     assert.deepEqual((await pool.query('SELECT * FROM byos_bindings WHERE "ownerId"=$1 ORDER BY id', [scope.ownerId])).rows, beforeBindings, 'preview remains read-only')
