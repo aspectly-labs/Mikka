@@ -17,10 +17,10 @@ const removed: string[] = []
 let failRemoval = false
 let holdRemoval: ((signal: AbortSignal) => Promise<void>) | undefined
 mock.module('@/lib/api-auth', { namedExports: {
-  auth: { api: { getSession: async () => caller ? {
+  getApiSession: async () => caller ? {
     user: { ...caller, name: 'Artifact fixture', email: `${caller.id}@example.invalid`, image: null, [enterprisePrincipal]: { kind: 'session', sessionId: 'artifact-delete-fixture' } },
     session: { id: 'artifact-delete-fixture' },
-  } : null } },
+  } : null,
 } })
 mock.module(new URL('../lib/artifacts/storage.ts', import.meta.url).href, { namedExports: {
   deleteArtifactObject: async (key: string, signal: AbortSignal) => {

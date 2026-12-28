@@ -49,7 +49,6 @@ export const PATCH = defineRoute<'human-session-only', 'none', Params, unknown, 
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
-    write: true,
     maxBodyBytes: 16_000,
     bodySchema: updateWorkspaceMcpSchema,
   },
@@ -70,7 +69,6 @@ export const DELETE = defineRoute<'human-session-only', 'none', Params>(
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
-    write: true,
   },
   async ({ request, params, session, requestId }) => {
     const ids = validateIds(params, requestId)

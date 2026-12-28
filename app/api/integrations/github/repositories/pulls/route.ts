@@ -1,12 +1,11 @@
 import { repositoryPullDirectory } from '@/lib/github/pull-directory'
 import { pullPageInput } from '@/lib/pull-directory'
 import { defineRoute } from '@/lib/primitives/define-route'
-import { pullQuery, repositoryRead } from '../request'
+import { pullQuery, repositoryAuthRequired, repositoryRead } from '../request'
 
-export const GET = defineRoute(
-  { auth: 'public', origin: 'any', workspace: 'none', freshSession: true },
+export const GET = defineRoute<'human-session-only', 'none'>(
+  { route: '/api/integrations/github/repositories/pulls', auth: 'human-session-only', origin: 'any', workspace: 'none', freshSession: true, onAuthFailure: repositoryAuthRequired },
   repositoryRead(
-    '/api/integrations/github/repositories/pulls',
     pullQuery(pullPageInput),
     async (userId, input, budget) => {
       const page = await repositoryPullDirectory(userId, input, budget)

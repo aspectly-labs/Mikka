@@ -1,5 +1,5 @@
 import { RouteResponse } from '@/lib/server-runtime/server'
-import { auth } from '@/lib/api-auth'
+import { getApiSession } from '@/lib/api-auth'
 import { activeTaskWorkspaces } from '@/lib/task-workspace'
 import { LIVE_ID } from '@mikka/protocol/live'
 import { liveGatewayConfig } from '@/lib/live/scope'
@@ -16,7 +16,7 @@ async function ticket(request: Request) {
   const bearerHeaders = request.headers.has('authorization') ? desktopBearerHeaders(request) : null
   if (request.headers.has('authorization') && !bearerHeaders) return RouteResponse.json({ error: 'authRequired' }, { status: 401, headers })
   // A new capability must not extend a revoked session through its cached cookie.
-  const session = await auth.api.getSession({ headers: bearerHeaders ?? request.headers, query: { disableCookieCache: true } })
+  const session = await getApiSession({ headers: bearerHeaders ?? request.headers, query: { disableCookieCache: true } })
   if (!session?.user) return RouteResponse.json({ error: 'authRequired' }, { status: 401, headers })
   const workspaceId = (new URL(request.url).searchParams.get('workspace') ?? '').toLowerCase()
   if (!LIVE_ID.test(workspaceId)) return RouteResponse.json({ error: 'workspaceAccessDenied' }, { status: 403, headers })

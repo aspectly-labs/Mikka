@@ -130,7 +130,7 @@ test('Link GitHub from the desktop links the app\'s account, never the browser\'
   }
   const confirm = async (as: string, token: string, verifier: string) => {
     sessionUser = as
-    return (await confirmRoute(new Request('https://mikka.test/mikka/api/integrations/github/connect/intent/confirm', { method: 'POST', body: JSON.stringify({ token, verifier }), headers: { 'content-type': 'application/json' } }))).status
+    return (await confirmRoute(new Request('https://mikka.test/mikka/api/integrations/github/connect/intent/confirm', { method: 'POST', body: JSON.stringify({ token, verifier }), headers: { 'content-type': 'application/json', authorization: 'Bearer ' + randomBytes(32).toString('base64url') } }))).status
   }
   t.after(() => { globalThis.fetch = realFetch })
 

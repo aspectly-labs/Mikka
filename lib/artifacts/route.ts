@@ -1,5 +1,5 @@
 import 'server-only'
-import { auth } from '@/lib/api-auth'
+import { getApiSession } from '@/lib/api-auth'
 import { readArtifactContent } from '@/lib/artifacts/store'
 import { artifactOutsideToken } from '@/lib/tokens/scope'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
@@ -8,7 +8,7 @@ import { enterprisePrincipal } from '@/lib/enterprise/principal'
 
 /** The signed-in person's artifact file for a route's `[artifactId]/versions/[version]`, or a response to send instead. */
 export async function routeArtifact(request: Request, params: { artifactId: string; version: string }) {
-  const session = await auth.api.getSession({ headers: request.headers })
+  const session = await getApiSession({ headers: request.headers })
   if (!session?.user) return new Response('Sign in to view this.', { status: 401 })
   const { artifactId, version } = params
   const number = Number(version)

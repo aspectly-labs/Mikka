@@ -10,7 +10,7 @@ const slackRef: RunOriginRef = { kind: 'slack', teamId: 'T123', channelId: 'C123
 let signedIn = true, outside = false, reads = 0
 let evidence: { run: { id: string; origin: RunOrigin | null; originRef: RunOriginRef | null }; recording: boolean; captures: unknown[]; artifacts: unknown[] } | null
 mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: {
-  auth: { api: { getSession: async () => signedIn ? { user: { id: owner } } : null } },
+  getApiSession: async () => signedIn ? { user: { id: owner } } : null,
 } })
 mock.module(new URL('./store.ts', import.meta.url).href, { namedExports: {
   runEvidence: async (userId: string, id: string) => {

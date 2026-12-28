@@ -9,7 +9,7 @@ stub('../lib/auth.ts', { auth: { api: { getSession: async (options: { headers: H
   calls.push({ kind: 'browser', options })
   return options.headers.get('cookie') === 'browser-fixture' && user ? { user, session: { id: "browser-session" } } : null
 } } } })
-stub('../lib/api-auth.ts', { auth: { api: { getSession: async () => { throw Error('Workspace API token identity cannot authorize a complete account export') } } } })
+stub('../lib/api-auth.ts', { getApiSession: async () => { throw Error('Workspace API token identity cannot authorize a complete account export') } })
 stub('../lib/account/export.ts', {
   claimExport: async (owner: string) => { calls.push({ kind: 'claim', owner }); return valid ? busy ? { status: 'busy' } : { status: 'claimed', transfer: { release() { calls.push({ kind: 'release', owner }) } } } : { status: 'invalid' } },
   isExportCurrent: async (owner: string) => { calls.push({ kind: 'check', owner }); return valid },

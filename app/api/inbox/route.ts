@@ -8,6 +8,6 @@ export const GET = defineRoute<'session', 'none'>(
 )
 
 export const POST = defineRoute<'session', 'none'>(
-  { route: '/api/inbox', auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none', write: true },
+  { route: '/api/inbox', auth: 'session', origin: 'same-origin-or-desktop', workspace: 'none' },
   async ({ request, user }) => handleInbox(request, user, inbox()),
 )

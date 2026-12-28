@@ -66,7 +66,6 @@ export const POST = defineRoute<'session', 'none'>(
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'none',
-    write: true,
   },
   ({ request, user }) => refreshSuggestions(request, user),
 )

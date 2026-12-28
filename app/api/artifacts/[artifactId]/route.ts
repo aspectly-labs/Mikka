@@ -16,7 +16,6 @@ export const DELETE = defineRoute<'session', 'none', { artifactId: string }>(
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'none',
-    write: true,
     freshSession: true,
   },
   async ({ user, params }) => {
