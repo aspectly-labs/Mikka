@@ -13,7 +13,7 @@ import { afterEach, describe, expect, it } from "vitest"
 
 import { Daemon } from "../src/main"
 import { parseClaudeInitialize, parseCodexModelList, probeHarnessModels, sweepModelProbeHomes } from "../src/model-probe"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, tempDir, waitFor } from "./helpers"
 
 const FIXTURES = resolve(import.meta.dirname, "fixtures")

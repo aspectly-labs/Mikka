@@ -9,7 +9,7 @@ import { MockAdapter } from "../src/adapters/mock"
 import type { StartOptions } from "../src/adapters/types"
 import { Daemon } from "../src/main"
 import { RunJournal } from "../src/runs/journal"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, makeRepo, tempDir, waitFor } from "./helpers"
 
 const DEVICE = "device-1"
