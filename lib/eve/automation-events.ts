@@ -33,19 +33,18 @@ export async function forwardAutomationDelivery<T>(input: AutomationDelivery): P
   const body = JSON.stringify(automationDelivery.parse(input))
   const timestamp = String(Date.now())
   const proof = `${timestamp}.${signature(secret, timestamp, body).toString('hex')}`
-  if (input.source === 'clock' && readEnv('MIKKA_DEPLOYMENT_STAGE') === 'preview' && readEnv('MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT')) {
-    try {
-      const { observeScheduledDelivery } = await import('./scheduled-delivery-evidence')
-      await observeScheduledDelivery(input.occurrence.id, proof)
-    } catch {
-      // error-cause: missing observation must fail the private verifier, never the real clock dispatch.
-    }
-  }
   const { proxyEveRequest } = await import('../eve-service-proxy')
-  const response = await proxyEveRequest(new Request(new URL(AUTOMATION_DELIVERY_PATH, INTERNAL_PRODUCT_ORIGIN), {
+  const send = () => proxyEveRequest(new Request(new URL(AUTOMATION_DELIVERY_PATH, INTERNAL_PRODUCT_ORIGIN), {
     method: 'POST', body, headers: { 'content-type': 'application/json',
       'x-mikka-automation-proof': proof },
   }), AUTOMATION_DELIVERY_PATH)
+  // Observe before dispatch. Resolve or reject invokes the same single signed send;
+  // a failure of send itself is never caught, retried, or reported as success.
+  const response = input.source === 'clock' && readEnv('MIKKA_DEPLOYMENT_STAGE') === 'preview' && readEnv('MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT')
+    ? await import('./scheduled-delivery-evidence')
+        .then(({ observeScheduledDelivery }) => observeScheduledDelivery(input.occurrence.id, proof))
+        .then(send, send)
+    : await send()
   if (response.status === 404 || response.status === 409) {
     const { ScheduleError } = await import('../schedules/contract')
     const reason = z.object({ error: z.string() }).parse(await response.json())

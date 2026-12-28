@@ -39,7 +39,7 @@ export async function probeEvePreviewStore(env, expected, aliases, challenge, re
     const rows=(await response.json()).rows
     return Array.isArray(rows)&&rows.length===1&&rows[0]?.length===1&&rows[0][0]==='verified'
   } catch {
-    // error-cause: a denied or unavailable proof must abort private validation, never use an alternate database.
-    return false
+    // error-cause: the original transport exception may expose the database URL or credentials.
+    throw new Error('Preview database witness transport unavailable')
   }
 }

@@ -24,6 +24,8 @@ test('Cloudflare Eve private preflight covers each effective DSN and stays inert
     assert.equal(await read({MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT:undefined}),false)
     assert.equal(await read({EVE_ENV_MIKKA_DEPLOYMENT_STAGE:'production'}),false)
     f.mock.mockImplementation(async()=>Response.json({rows:[['different']]}));assert.equal(await read({}),false)
+    f.mock.mockImplementation(async()=>{throw Error('synthetic fixture secret')})
+    await assert.rejects(read({}),error=>error.message==='Preview database witness transport unavailable' && !error.cause)
   } finally {hooks.deregister()}
 })
 
