@@ -2,30 +2,30 @@ import { z } from 'zod'
 import { mailboxAck, mailboxSend } from '@mikka/protocol/mailbox'
 import { MailboxError, type MailboxActor, type SessionMailbox } from './session-mailbox'
 
-export const personalMailboxRequest = z.discriminatedUnion('action', [
+const personalMailboxRequest = z.discriminatedUnion('action', [
   z.object({ action: z.literal('send'), ...mailboxSend.shape }).strict(),
   z.object({ action: z.literal('ack'), ...mailboxAck.shape }).strict(),
   z.object({ action: z.enum(['recipients', 'inbox', 'sent']) }).strict(),
 ])
-/** Neither actor nor capability enablement is accepted from request JSON. */
-export async function personalMailboxAction(input: unknown, dependencies: {
-  enabled: boolean
-  store: Pick<SessionMailbox, 'recipients' | 'send' | 'inbox' | 'ack' | 'sent'>
-  actor: () => Promise<MailboxActor>
-}): Promise<{ status: number; body: unknown }> {
-  if (!dependencies.enabled) return { status: 503, body: { error: 'personal_mailbox_unavailable' } }
+export type MailboxToolRequest = z.infer<typeof personalMailboxRequest>
+
+/** Only the parsed action selects the host's grant. Identity never comes from request JSON. */
+export async function personalMailboxAction(
+  input: unknown,
+  resolve: (action: MailboxToolRequest['action']) => Promise<{ store: SessionMailbox; actor: MailboxActor }>,
+  wakeAfterSend: (userId: string) => Promise<void>,
+): Promise<{ status: number; body: unknown }> {
   const parsed = personalMailboxRequest.safeParse(input)
   if (!parsed.success) return { status: 400, body: { error: 'Invalid mailbox request' } }
+  const request = parsed.data
   try {
-    const actor = await dependencies.actor(), request = parsed.data
-    let body: unknown
-    switch (request.action) {
-      case 'recipients': body = await dependencies.store.recipients(actor); break
-      case 'send': body = await dependencies.store.send(actor, request); break
-      case 'inbox': body = await dependencies.store.inbox(actor); break
-      case 'ack': body = await dependencies.store.ack(actor, request.ids); break
-      case 'sent': body = await dependencies.store.sent(actor); break
+    const { store, actor } = await resolve(request.action)
+    if (request.action === 'send') {
+      const body = await store.send(actor, request)
+      await wakeAfterSend(actor.userId)
+      return { status: 200, body }
     }
+    const body = request.action === 'ack' ? await store.ack(actor, request.ids) : await store[request.action](actor)
     return { status: 200, body }
   } catch (error) {
     if (error instanceof MailboxError) return { status: error.status, body: { error: error.message, ...(error.commitState ? { commitState: error.commitState } : {}) } }
