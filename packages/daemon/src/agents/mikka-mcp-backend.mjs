@@ -886,7 +886,10 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
       case "ping":
         return reply(id, {})
       case "tools/list":
-        return reply(id, { tools: await readTools() })
+        return reply(id, { tools: toolCatalogue({
+          repositorySelection: repositoryRoot, profileSkills: profileSkillsDir,
+          captures: capturesDir, factoryVerify, artifactInspection: artifactRoot,
+        }, await decisionTools(), decisionMcpAvailable && preparedDecisionCatalogue !== undefined) })
       case "tools/call": {
         if (decisionMcpAvailable && params?.name === 'record_decision') return reply(id, await recordDecision(params.arguments ?? {}))
         if (decisionMcpAvailable && params?.name === PR_STATUS_TOOL.name) {
@@ -953,15 +956,6 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
 
   }
 
-  function readTools() {
-    return decisionTools().then(decisions => structuredClone([
-      ...TOOLS, ...decisions, ...(decisionMcpAvailable && preparedDecisionCatalogue !== undefined ? [PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS] : []),
-      ...(repositoryRoot ? [REPOSITORY_TOOL] : []),
-      ...(profileSkillsDir ? [LOAD_SKILL_TOOL] : []),
-      ...(capturesDir ? [CAPTURE_TOOL] : []), ...(factoryVerify ? [VERIFY_TOOL] : []),
-      ...(artifactRoot ? [ARTIFACT_TOOL, INSPECT_REPOSITORY_TOOL] : []),
-    ]))
-  }
   function handle(message) {
     if (closed || lifetime.signal.aborted) return Promise.resolve(fail(message?.id ?? null, -32603, 'Mikka tool unavailable'))
     const request = Promise.resolve().then(() => {
@@ -993,19 +987,21 @@ export function createMikkaMcpBackend(config, { signal, assertLive } = {}) {
   } }
 }
 
+function toolCatalogue(profile, decisions, includeWorkerTools) {
+  return structuredClone([
+    ...TOOLS, ...decisions, ...(includeWorkerTools ? [PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS] : []),
+    ...(profile.repositorySelection ? [REPOSITORY_TOOL] : []), ...(profile.profileSkills ? [LOAD_SKILL_TOOL] : []),
+    ...(profile.captures ? [CAPTURE_TOOL] : []), ...(profile.factoryVerify ? [VERIFY_TOOL] : []),
+    ...(profile.artifactInspection ? [ARTIFACT_TOOL, INSPECT_REPOSITORY_TOOL] : []),
+  ])
+}
 
 /** Static metadata for the same implemented tools. No placeholder tools and
  * no authorization are introduced by advertising this catalogue. */
-export function mikkaMcpToolCatalogue({
-  decisionCatalogue, repositorySelection = false, captures = false,
-  factoryVerify = false, artifactInspection = false, profileSkills = false,
-} = {}) {
-  return structuredClone([
-    ...TOOLS, ...(decisionCatalogue === undefined ? [] : [readPreparedDecisionCatalogue(decisionCatalogue), PR_STATUS_TOOL, DELEGATE_SUBAGENT_TOOL, ...PR_WATCH_TOOLS]),
-    ...(repositorySelection ? [REPOSITORY_TOOL] : []), ...(captures ? [CAPTURE_TOOL] : []),
-    ...(factoryVerify ? [VERIFY_TOOL] : []), ...(artifactInspection ? [ARTIFACT_TOOL, INSPECT_REPOSITORY_TOOL] : []),
-    ...(profileSkills ? [LOAD_SKILL_TOOL] : []),
-  ])
+export function mikkaMcpToolCatalogue(profile = {}) {
+  const { decisionCatalogue } = profile
+  const prepared = decisionCatalogue !== undefined
+  return toolCatalogue(profile, prepared ? [readPreparedDecisionCatalogue(decisionCatalogue)] : [], prepared)
 }
 
 /**
