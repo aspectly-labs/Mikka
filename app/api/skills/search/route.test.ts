@@ -10,8 +10,7 @@ mock.module('@vercel/oidc', { namedExports: { getVercelOidcToken: async () => {
   if (oidcUnavailable) throw new Error('unconfigured')
   return 'test-vercel-oidc-token'
 } } })
-mock.module('@/lib/api-auth', { namedExports: { auth: { api: { getSession: async () => ({ user: { id: 'fixture-user' } }) } } } })
-mock.module('@/lib/request-log', { namedExports: { noteLogUser: () => {}, noteLogRpcAction: () => {}, withRequestLog: (_path: string, handler: unknown) => handler } })
+mock.module('@/lib/api-auth', { namedExports: { getApiSession: async () => ({ user: { id: 'fixture-user' } }) } })
 const { GET } = await import('./route')
 
 test('skills catalog requires deployment OIDC and preserves authenticated access', async t => {

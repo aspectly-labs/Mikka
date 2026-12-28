@@ -13,7 +13,7 @@ import {
   uninstallForWorkspace,
   updatePreferences,
 } from '@/lib/slack/installation-store'
-import { hasPatAuthorizationHeader, isPatSession, sameOriginMutationAllowed } from '@/lib/http-security'
+import { sameOriginMutationAllowed } from '@/lib/http-security'
 import {
   DEFAULT_MAX_BODY_BYTES,
   defineRoute,
@@ -208,13 +208,15 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
   },
 )
 
-export const POST = defineRoute<'session', 'pat-scoped', Record<string, string>, unknown, SlackMutationBody>(
+export const POST = defineRoute<'human-session-only', 'pat-scoped', Record<string, string>, unknown, SlackMutationBody>(
   {
     route: '/api/integrations/slack',
-    auth: 'session',
+    auth: 'human-session-only',
+    onAuthFailure: (reason, { requestId }) => reason === 'unauthenticated'
+      ? routeJson({ error: 'authRequired' }, 401)
+      : routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), { requestId }),
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
     freshSession: true,
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: slackMutationBodySchema,
@@ -225,7 +227,7 @@ export const POST = defineRoute<'session', 'pat-scoped', Record<string, string>,
     if (!sameOriginMutationAllowed(request)) {
       return routeJson({ error: 'originRejected' }, 403)
     }
-    if (hasPatAuthorizationHeader(request) || isPatSession(session) || body.viewerId !== session.user.id) {
+    if (body.viewerId !== session.user.id) {
       return routeError(toMikkaErrorContract('WORKSPACE_ACCESS_DENIED'), { requestId })
     }
 

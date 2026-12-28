@@ -3,7 +3,7 @@ import { RouteResponse } from '@/lib/server-runtime/server'
 import { afterJob } from '@/lib/background'
 import { z } from 'zod'
 import { start } from 'workflow/api'
-import { auth } from '@/lib/api-auth'
+import type { RouteContext } from '@/lib/primitives/define-route'
 import { pool } from '@/lib/db'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { ComputerError } from '@/lib/computer/store'
@@ -13,24 +13,26 @@ import { startSubagentSchema } from '@mikka/protocol/subagent'
 import { SubagentStore } from './subagents'
 import { webSubagentWorkflow } from '@/workflows/subagent/workflow'
 const headers = { 'Cache-Control': 'private, no-store' }
-export async function subagentRoute(
-  request: Request,
-  botId: string,
-  id?: string,
-  action?: 'viewer' | 'stop',
-  idempotencyKey?: string,
-) {
+type SubagentRequest = RouteContext<'session', 'member', { botId: string; id: string }, unknown, undefined, 'optional' | undefined>
+  | RouteContext<'session', 'pat-scoped', { botId: string }, unknown, undefined, 'optional'>
+
+export function browserUnavailable(error: unknown, lookup?: 'session' | 'workspace') {
+  if (lookup === 'session') throw error
+  return RouteResponse.json({ error: 'Browser runtime unavailable' }, { status: 503, headers })
+}
+
+export async function subagentRoute(context: SubagentRequest, action?: 'viewer' | 'stop') {
+  const { request, session, params: { botId } } = context
   const response = (body: unknown, status = 200) => RouteResponse.json(body, { status, headers })
   try {
-    const session = await auth.api.getSession({ headers: request.headers })
-    if (!session?.user) return response({ error: 'authRequired' }, 401)
     if (request.method !== 'GET' && request.headers.get('origin') !== new URL(request.url).origin) return response({ error: 'Invalid origin' }, 403)
-    z.uuid().parse(botId); if (id) z.uuid().parse(id)
-    const context = await loadWorkspaceContext(undefined, session.user)
-    const actor = { userId: session.user.id, workspaceId: context.workspace.id }
+    z.uuid().parse(botId)
     const store = new SubagentStore(pool)
-    if (!id) {
+    if (!context.workspace) {
       const { task } = startSubagentSchema.parse(await request.json())
+      const { idempotencyKey, requestedWorkspaceId } = context
+      const { workspace } = await loadWorkspaceContext(requestedWorkspaceId ?? undefined, session.user)
+      const actor = { userId: session.user.id, workspaceId: workspace.id }
       const deterministicId = idempotencyKey
         ? factoryEventId('web-subagent', `${actor.userId}:${actor.workspaceId}:${botId}:${idempotencyKey}`)
         : undefined
@@ -41,6 +43,8 @@ export async function subagentRoute(
       }
       return response({ subagentId: row.id, state: row.status, workStatus: execution.workStatus, execution }, 202)
     }
+    const id = z.uuid().parse(context.params.id)
+    const actor = { userId: session.user.id, workspaceId: context.workspace.id }
     if (action === 'viewer') return response(await store.viewer(actor, botId, id))
     if (action === 'stop') {
       const row = await store.stop(actor, botId, id)
@@ -54,6 +58,6 @@ export async function subagentRoute(
   } catch (error) {
     if (error instanceof ComputerError) return response({ error: error.message }, error.status)
     if (error instanceof z.ZodError || error instanceof SyntaxError) return response({ error: 'Invalid request' }, 400)
-    return response({ error: 'Browser runtime unavailable' }, 503)
+    return browserUnavailable(error)
   }
 }

@@ -1,8 +1,8 @@
 import { mergePullRequest, pullMergeDependencies } from '@/lib/github/pull-merge'
-import { writeAllowed } from '@/lib/mobile-api'
+import { nativeWriteAllowed } from '@/lib/http-security'
 import { defineRoute, NO_STORE_PRIVATE_HEADERS as headers } from '@/lib/primitives/define-route'
 import { pullMergeInput } from '@/lib/pull-directory'
-import { repositorySession } from '../../request'
+import { repositoryAuthRequired } from '../../request'
 import { pullMutation } from '../mutation'
 
 export const maxDuration = 60
@@ -18,10 +18,10 @@ const merge = pullMutation(
   'Pull request merge failed',
 )
 
-export const POST = defineRoute(
-  { auth: 'public', origin: 'any', workspace: 'none', freshSession: true },
-  repositorySession('/api/integrations/github/repositories/pulls/merge', async (request, user) => {
-    if (!writeAllowed(request)) return Response.json({ error: 'originNotAllowed' }, { status: 403, headers })
-    return merge({ request, user })
-  }),
+export const POST = defineRoute<'human-session-only', 'none'>(
+  { route: '/api/integrations/github/repositories/pulls/merge', auth: 'human-session-only', origin: 'any', workspace: 'none', freshSession: true, onAuthFailure: repositoryAuthRequired },
+  async context => {
+    if (!nativeWriteAllowed(context.request)) return Response.json({ error: 'originNotAllowed' }, { status: 403, headers })
+    return merge(context)
+  },
 )

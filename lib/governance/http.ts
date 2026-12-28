@@ -2,14 +2,14 @@ import 'server-only'
 import { boundedBytes } from '@mikka/protocol/bounded-json'
 import { z } from 'zod'
 import { desktopSameOriginRequest } from '@/lib/desktop-auth'
-import { auth, apiWorkspaceAllowed } from '@/lib/api-auth'
+import { getApiSession, apiWorkspaceAllowed } from '@/lib/api-auth'
 import { WorkspaceError } from '@/lib/workspace-error'
 import { MailboxError } from '@/lib/mailbox-error'
 import { ActionFailureError } from '@/lib/action-error'
 import { GovernanceError } from './errors'
 
 export async function governanceSession(request: Request, workspaceId?: string) {
-  const session = await auth.api.getSession({ headers: request.headers, query: { disableCookieCache: true } })
+  const session = await getApiSession({ headers: request.headers, query: { disableCookieCache: true } })
   if (!session || (workspaceId ? !apiWorkspaceAllowed(session, workspaceId) : !!session.tokenWorkspaceId)) throw new GovernanceError('access_denied')
   return session
 }

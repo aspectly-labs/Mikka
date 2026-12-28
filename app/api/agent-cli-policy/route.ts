@@ -15,7 +15,6 @@ export const POST = defineRoute<'human-session-only', 'none'>(
     origin: 'same-origin-or-desktop',
     workspace: 'none',
     freshSession: true,
-    write: true,
     onOriginFailure: unauthorized,
     onAuthFailure: unauthorized,
   },

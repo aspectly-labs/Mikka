@@ -1,4 +1,4 @@
-import { subagentCredentialRoute } from '@/lib/credentials/route'
+import { credentialRoute } from '@/lib/credentials/route'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 
@@ -7,7 +7,6 @@ export const POST = defineRoute<'session', 'pat-scoped', { botId: string; id: st
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
   },
-  ({ request, params }) => subagentCredentialRoute(request, params.botId, params.id, 'challenge'),
+  context => credentialRoute(context, 'challenge'),
 )

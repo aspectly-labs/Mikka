@@ -13,7 +13,6 @@ const intents: Record<string, unknown>[] = []
 
 const stub = (path: string, exports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports: exports })
 mock.module('@/lib/server-runtime/server', { namedExports: { RouteRequest, RouteResponse, after: () => {} } })
-stub('../../../../../../lib/request-log.ts', { noteLogUser: () => {}, noteLogRpcAction: () => {}, withRequestLog: (_path: string, handler: unknown) => handler })
 stub('../../../../../../lib/fresh-session.ts', { withFreshSession: (work: () => unknown) => work() })
 stub('../../../../../../lib/auth.ts', { auth: { api: { getSession: async () => sessionUser ? { user: { id: sessionUser }, session: { id: 'intent-session' } } : null } }, authBaseURL: 'https://example.test' })
 stub('../../../../../../lib/composio.ts', { getComposio: () => composio })

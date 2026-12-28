@@ -75,7 +75,6 @@ export const POST = defineRoute<'session', 'pat-scoped', Params, unknown, Billin
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
     freshSession: true,
     maxBodyBytes: 16_384,
     bodySchema: billingMutationBodySchema,

@@ -5,7 +5,6 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { users } from '@/lib/db/schema'
 import { actingContext, type ActivityActor } from '@/lib/activity-actor'
-import { getSession } from '@/lib/session'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { enterprisePrincipal, type EnterprisePrincipal } from '@/lib/enterprise/principal'
 import { ActionFailureError } from '@/lib/action-error'
@@ -46,6 +45,7 @@ export async function currentUser(): Promise<{ id: string; name: string; email: 
       [tokenWorkspace]: { value: acting.tokenWorkspaceId }, [enterprisePrincipal]: { value: acting.enterprisePrincipal },
     })
   }
+  const { getSession } = await import('@/lib/session')
   const session = await getSession()
   const user = session ? Object.defineProperty({ ...session.user }, enterprisePrincipal, { value: { kind: 'session', sessionId: session.session.id } }) : null
   noteLogUser(user?.id)

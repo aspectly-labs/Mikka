@@ -942,11 +942,6 @@
       "3e59243e2bc4907b33bf8684": 1
     }
   },
-  "lib/credentials/route.ts": {
-    "fingerprints": {
-      "c6af1ecf1db8650743bc6dd9": 1
-    }
-  },
   "packages/credential-security/src/access.ts": {
     "fingerprints": {
       "125c0d4afd0cef49301bb1f1": 1,

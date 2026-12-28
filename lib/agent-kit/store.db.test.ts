@@ -319,7 +319,8 @@ test('approval and rollback bind exact candidate, baseline and scoped evidence (
 })
 test('authenticated HTTP commands use the actual PostgreSQL store with optimistic versions',async()=>{
   const scope=await owner();const origin='https://example.test'
-  const handler=createAgentDefinitionHandler({enabled:()=>true,authenticate:async()=>scope.ownerId,scope:async()=>scope,store,defaults,evaluate:async()=>{throw new Error('not invoked')}})
+  const handler=createAgentDefinitionHandler({enabled:()=>true,scope:async()=>scope,store,defaults,evaluate:async()=>{throw new Error('not invoked')}})
+    .bind(null, { user: { id:scope.ownerId,name:'Owner',email:'owner@example.test' },session: { id:randomUUID() } })
   const url=`${origin}/api/bots/${scope.botId}/definition`
   assert.equal((await handler(new Request(url),scope.botId!)).status,200)
   const command={action:'save',definition:{...defaults,instructions:'HTTP version'},expectedVersion:1,requestId:randomUUID()}
