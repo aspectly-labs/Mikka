@@ -20,7 +20,7 @@ import { requireIssueAccessWithoutBody } from '@/lib/issue-access'
 import type { ThreadQuestionAnswer } from '@/lib/issue-run-conversation'
 import type { ThreadQuestionDeadline } from '@/lib/issue-thread-questions'
 import { canReadThread, type IssueThread } from '@/lib/issue-threads'
-import { executionBotName, runBotId, runBotName, threadNameLines } from '@/lib/run-bot-name'
+import { runAgentName, runBotId, runBotName, threadNameLines } from '@/lib/run-bot-name'
 import { headers } from '@/lib/server-runtime/headers'
 import type { ThreadChunkCursor } from '@/lib/thread-chunks'
 import type { ThreadHistoryPage } from '@/lib/thread-history'
@@ -177,7 +177,7 @@ export async function readDevices(userId: string) {
 
 export async function readAgents(userId: string): Promise<AgentView[]> {
   return db.select({
-    id: agents.id, name: executionBotName, description: agents.description, instructions: agents.instructions,
+    id: agents.id, name: runAgentName, description: agents.description, instructions: agents.instructions,
     harness: agents.harness, deviceId: agents.deviceId, deviceName: devices.name,
   }).from(agents).leftJoin(devices, eq(devices.id, agents.deviceId))
     .where(and(eq(agents.userId, userId), sql`not exists (select 1 from bot_cloud_runtimes bcr where bcr."agentId" = ${agents.id})`)).orderBy(asc(agents.name))
