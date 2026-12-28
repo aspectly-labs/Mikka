@@ -1,5 +1,7 @@
 import { observePoolCommits } from './db/commit-effects'
-import { seedBoundBot, seedIssue } from '../tests/support/workspace-admin-db'
+import { seedBoundBot, seedIssue, seedPersonalWorkspace } from '../tests/support/workspace-admin-db'
+import { ALLOWED_MODEL, seedAllowedModel } from '../tests/support/allowed-model'
+import { measured } from '../tests/helpers/read-metrics'
 import assert from 'node:assert/strict'
 import test, { mock } from 'node:test'
 import { randomBytes, randomUUID } from 'node:crypto'
@@ -122,6 +124,54 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
       assert.ok(await readArtifact(requester, result.artifactId))
       assert.equal(await readArtifact(other, result.artifactId), null)
       await assert.rejects(() => submitArtifact({ userId: other, runId, issueId: issue, authorName: 'Codex' }, { title: 'Wrong owner', kind: 'markdown', content: 'Synthetic' }), ExecutionIdentityError)
+    })
+    await t.test('local dispatch freezes the task subscription and principal with or without mailbox access', async t => {
+      const { queueRun } = await import('./agent-runs')
+      const { SubscriptionRepository } = await import('./subscription-repository')
+      const subscriptions = new SubscriptionRepository(pool)
+      const { connectionId } = await seedAllowedModel(pool, requester, { workspaceId: workspace, deviceIds: [device] })
+      const binding = await subscriptions.bind(requester, workspace, agent, connectionId, 1, 'codex_cli', ALLOWED_MODEL)
+      // A newer binding for the same Agent must not override the task's workspace.
+      const personal = await seedAllowedModel(pool, requester, { workspaceId: await seedPersonalWorkspace(pool, requester) })
+      await subscriptions.bind(requester, personal.workspaceId, agent, personal.connectionId, 1, 'codex_cli', ALLOWED_MODEL)
+      const unowned = await seedBoundBot(pool, workspace, other)
+      const snapshot = makeSnapshot(randomUUID(), 1, { ...DEFAULT_AGENT_DEFINITION, tools: ['mailbox_inbox'] }, 'HOST', { harness: 'ai_sdk', model: 'synthetic' })
+      const execution = { id: randomUUID(), status: 'running' as const, snapshot }
+      overrideDeploymentSwitch('byos', true)
+      t.after(() => overrideDeploymentSwitch('byos', undefined))
+      t.after(() => overrideDeploymentSwitch('personalMailbox', undefined))
+      for (const [botId, enabled] of [[bot, true], [null, true], [bot, false]] as const) {
+        overrideDeploymentSwitch('personalMailbox', enabled)
+        const issueId = await seedIssue(pool, requester, workspace, { registered: true })
+        const input = { issueId, agentId: agent, repo: 'https://github.com/example/fixture.git', model: ALLOWED_MODEL }
+        if (botId) {
+          await assert.rejects(measured(() => queueRun(requester, input, unowned, execution),
+            sql => assert.doesNotMatch(sql, /\binsert\s+into\s+"?agent_runs\b/i)), { code: 'botNotFound' })
+          assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [issueId])).rowCount, 0)
+        }
+        let workspaceReads = 0
+        const { value: queued } = await measured(() => queueRun(requester, input, botId, execution), sql => {
+          if (/^\s*select\s+"workspaceId"\s+from\s+"?bots"?\s/i.test(sql) && !/for\s+share/i.test(sql)) workspaceReads++
+        })
+        const { rows: [run] } = await pool.query('SELECT * FROM agent_runs WHERE id=$1', [queued.runId])
+        assert.partialDeepStrictEqual(run, {
+          userId: requester, workspaceId: workspace, botId, issueId, agentId: agent, deviceId: device, status: 'queued',
+          agentDefinition: {
+            harness: 'codex', model: ALLOWED_MODEL, modelSource: 'subscription', parent: { executionId: execution.id },
+            subscription: { bindingId: binding, modelId: ALLOWED_MODEL, route: 'codex_cli' },
+            repositoryAdmission: { userId: requester, deviceId: device, remoteUrl: input.repo },
+            executionIdentity: { requester, executionPrincipal: requester, outputOwner: requester, workspaceId: workspace, botId, botOwner: botId ? requester : null,
+              billingAccount: { model: { kind: 'subscription', ownerId: requester, resourceId: binding } } },
+          },
+        })
+        if (enabled) {
+          assert.equal(personalWorkerMailboxScopeMatches('codex', run.agentDefinition, { botId, workspaceId: workspace }), true)
+          assert.deepEqual(run.agentDefinition.mailbox.tools, ['mailbox_inbox'])
+        } else {
+          assert.equal(run.agentDefinition.mailbox, undefined)
+          assert.equal(workspaceReads, 1, 'only the ownership check reads the Bot workspace before admission')
+        }
+      }
     })
     await t.test('cloud dispatch and quota continuation retain the authorized principal', async t => {
       const { queueCloudRun } = await import('./computer/queue-run')
