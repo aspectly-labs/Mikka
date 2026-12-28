@@ -59,11 +59,11 @@ const {
   bindSlackThread, listThreadChildren, sharedThread, spawnThread, threadToAutomation, ThreadSpawnConflictError,
 } = await import('../lib/thread-lifecycle.js')
 const {
-  createThreadShare, revokeThreadShares, deleteThread, moveThread, patchThread, removeThread, restoreThread,
+  createThreadShare, revokeThreadShares, deleteThread, moveThread, patchThread, removeThread, restoreThread, undoRemoveThread,
 } = await import('../lib/thread-lifecycle-owner.js')
 
 test('fork full replays transcript and anchors to the chain root; side thread anchors to its message', async () => {
-  const { rootId } = await fixture()
+  const { rootId, agentId } = await fixture()
   const attempt = randomUUID(), latestAgent = await seedAgent(pool, owner.id)
   await pool.query(`UPDATE agent_runs SET "agentDefinition"='{"model":"original"}' WHERE id=$1`, [rootId])
   await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId",status,"retryOf",thread_id,"agentDefinition")
@@ -79,7 +79,8 @@ test('fork full replays transcript and anchors to the chain root; side thread an
   assert.equal(full.threadRelation, 'fork')
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [full.id])).rows[0].n, 2)
 
-  const summary = await spawnThread(owner, rootId, { relation: 'fork', mode: 'summary' })
+  const input = { relation: 'fork', mode: 'summary', idempotencyKey: randomUUID() } as const
+  const summary = await spawnThread(owner, rootId, input)
   assert.ok(summary)
   kept.push(summary.id)
   assert.match(summary.prompt, /first/)
@@ -101,6 +102,16 @@ test('fork full replays transcript and anchors to the chain root; side thread an
   // A non-owner spawns nothing, shares nothing, and sees no children.
   assert.equal(await spawnThread(outsider, rootId, { relation: 'fork', mode: 'full' }), null)
   assert.equal(await listThreadChildren(outsider, rootId), null)
+
+  // REST can restore the root after a later attempt has already expired.
+  assert.ok(await removeThread(owner, rootId))
+  await pool.query(`UPDATE agent_runs SET "deletedAt"=now()-interval '31 days' WHERE id=$1`, [attempt])
+  assert.equal(await restoreThread(owner, rootId), true)
+  assert.ok((await pool.query('SELECT "deletedAt" FROM agent_runs WHERE id=$1', [attempt])).rows[0].deletedAt)
+  assert.equal(await spawnThread(owner, attempt, { relation: 'side' }), null)
+  const restored = await spawnThread(owner, rootId, { relation: 'fork' })
+  assert.equal(restored?.agentId, agentId)
+  assert.equal((await spawnThread(owner, rootId, input))?.id, summary.id)
 })
 
 test('a failed bounded fork rolls back its thread, messages and receipt before device or list wakes', async t => {
@@ -169,7 +180,8 @@ test('spawnThread reuses an idempotencyKey after the previous child is soft-dele
   const { rootId } = await fixture()
   await pool.query(`INSERT INTO run_messages (id,"runId","userId",text) VALUES ($1,$2,$3,'seed message')`, [randomUUID(), rootId, owner.id])
   const key = `fork-deleted-${randomUUID()}`
-  const first = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
+  const input = { relation: 'fork', mode: 'full', idempotencyKey: key } as const
+  const first = await spawnThread(owner, rootId, input)
   assert.ok(first)
   kept.push(first.id)
   assert.equal(await deleteThread(owner, first.id), true)
@@ -178,7 +190,7 @@ test('spawnThread reuses an idempotencyKey after the previous child is soft-dele
   assert.ok(tombstone.deletedAt)
   assert.equal(tombstone.dispatchKey, null)
 
-  const again = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
+  const again = await spawnThread(owner, rootId, input)
   assert.ok(again)
   kept.push(again.id)
   assert.notEqual(again.id, first.id)
@@ -186,7 +198,7 @@ test('spawnThread reuses an idempotencyKey after the previous child is soft-dele
   assert.equal(again.dispatchKey, `thread_spawn:fork:${key}`)
   assert.equal((await pool.query(`SELECT count(*)::int AS n FROM run_messages WHERE "runId"=$1`, [again.id])).rows[0].n, 1)
 
-  const replay = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
+  const replay = await spawnThread(owner, rootId, input)
   assert.ok(replay)
   assert.equal(replay.id, again.id)
   effects.length = 0
@@ -195,7 +207,12 @@ test('spawnThread reuses an idempotencyKey after the previous child is soft-dele
   await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [again.id])
   assert.ok(await removeThread(owner, again.id))
   assert.deepEqual(effects, [`list:${again.id}:${again.issueId}`])
-  const fresh = await spawnThread(owner, rootId, { relation: 'fork', mode: 'full', idempotencyKey: key })
+  // An invalid replacement must leave the removed child's receipt available for Undo.
+  assert.equal(await spawnThread(owner, rootId, { ...input, fromMessageId: randomUUID() }), null)
+  assert.ok(await undoRemoveThread(owner, again.id))
+  assert.equal((await spawnThread(owner, rootId, input))?.id, again.id)
+  assert.ok(await removeThread(owner, again.id))
+  const fresh = await spawnThread(owner, rootId, input)
   assert.ok(fresh && fresh.id !== again.id && fresh.dispatchKey === again.dispatchKey)
 })
 

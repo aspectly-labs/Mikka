@@ -122,12 +122,15 @@ async function lockTarget(client: PoolClient, anchor: Anchor, edit: Edit, spawn?
     FROM ${agentRuns} WHERE ${scope(anchor)} ORDER BY id FOR UPDATE`)
   const chain = await readThreadRunIds(client, ownerId, anchor.id)
   if (chain?.threadId !== threadId || members.length !== chain.runIds.length) return null
-  const first = members.find(r => r.id === chain.rootRunId)
-  const source = anchor.exact ? members.find(r => r.id === anchor.id) : first
+  const byId = new Map(members.map(run => [run.id, run]))
+  const first = byId.get(chain.rootRunId)
+  const source = anchor.exact ? byId.get(anchor.id) : first
   if (!first || !source) return null
   if (edit === 'delete' && source.deletedAt) return null
   if ((edit === 'source' || edit === 'organize' || edit === 'move' || typeof edit === 'object') && (first.deletedAt || source.deletedAt)) return null
-  return { ...anchor, root: first.id, latest: chain.runIds.at(-1)!, runIds: chain.runIds, first, source, members }
+  // Row-wise restore can leave expired attempts. Keep the full chain for recovery.
+  const runIds = spawn || edit === 'move' ? chain.runIds.filter(id => byId.get(id)?.deletedAt === null) : chain.runIds
+  return { ...anchor, root: first.id, latest: runIds.at(-1)!, runIds, first, source, members }
 }
 
 async function editThread<T>(user: User, id: string, edit: Edit, apply: (client: PoolClient, t: Locked) => Promise<T>, spawn?: Spawn) {

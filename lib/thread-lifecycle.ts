@@ -63,7 +63,7 @@ async function spawnSource(client: PoolClient, ownerId: string, selected: string
     (SELECT b."botId" FROM computer_run_bindings b WHERE b."runId"=p.id AND b."ownerId"=p."userId"
       AND b."workspaceId"=p."workspaceId" AND (p."botId" IS NULL OR p."botId"=b."botId") FOR SHARE) AS "boundBotId"
     FROM ${agentRuns} s JOIN ${agentRuns} p ON p.id=${latest} AND p."userId"=s."userId"
-    WHERE s.id=${selected} AND s."userId"=${ownerId} AND p."deletedAt" IS NULL`)
+    WHERE s.id=${selected} AND s."userId"=${ownerId}`)
   return source
 }
 
@@ -153,16 +153,16 @@ export async function spawnThread(user: ApiUser, runId: string, input: {
     const dispatchFingerprint = dispatchKey
       ? buildSpawnDispatchFingerprint({ root, sourceRunId: source.id, relation, mode: input.mode, fromMessageId: input.fromMessageId, outcome: factoryExecution.outcome, trimmedQuestion })
       : null
-    if (dispatchKey) {
-      const run = await replaySpawn(client, user.id, dispatchKey, dispatchFingerprint)
-      if (run) return { run, route: 'replay' as const }
-    }
     let cutoff: string | null = null
     if (input.fromMessageId) {
       const { rows: [message] } = await drizzle(client).execute<{ at: string }>(sql`SELECT "createdAt"::text AS at
         FROM ${runMessages} WHERE id=${input.fromMessageId} AND "runId"=ANY(${sql.param(runIds)}::uuid[])`)
       if (!message) return null
       cutoff = message.at
+    }
+    if (dispatchKey) {
+      const run = await replaySpawn(client, user.id, dispatchKey, dispatchFingerprint)
+      if (run) return { run, route: 'replay' as const }
     }
     const prompt = await buildSpawnPrompt(source, relation, input, limit => transcriptExcerpt(client, runIds, limit, cutoff))
     const child = { root, prompt, relation, fromMessageId: input.fromMessageId, dispatchKey, dispatchFingerprint, factoryExecution }
