@@ -222,7 +222,7 @@ export async function selectAcceptance(env, event, { fetchImpl = fetch, now = Da
   assertReleaseIdentity(expected, workflow, upstream)
   const artifactExpected = { ...expected, repositoryId: Number(publicRepositoryId), repositoryFullName: REPOSITORY }
   const release = selectRelease(expected, await read(`/actions/runs/${upstream.id}/attempts/${upstream.run_attempt}/jobs?per_page=100`), [])
-  check(release.runtime === 'validated_and_published', 'runtime')
+  check(release.runtime === 'validated_and_published' && release.publication === 'build_time', 'runtime')
   const web = await webProof({ expectedBuild: sourceCommit, token: env.GITHUB_TOKEN, fetchImpl, maxWaitMs: 60_000 })
   const artifacts = await read(`/actions/runs/${upstream.id}/artifacts?per_page=100`)
   check(Array.isArray(artifacts.artifacts) && artifacts.total_count === artifacts.artifacts.length && artifacts.total_count <= 100, 'release_artifact')
@@ -239,7 +239,7 @@ export async function selectAcceptance(env, event, { fetchImpl = fetch, now = Da
     check(!selected || prior.reused || prior.attempts < budget, 'attempt_budget')
     return [item.id, { ...prior, execute: selected && !prior.reused }]
   }))
-  return { ...empty('exact_pr_merge_and_release'), selected: true, window, web, upstream: expected, artifact, cases }
+  return { ...empty('exact_pr_merge_and_release'), selected: true, window, web, upstream: expected, publication: release.publication, artifact, cases }
 }
 
 export async function attestAcceptance(env, event, dependencies = {}) {
@@ -249,7 +249,7 @@ export async function attestAcceptance(env, event, dependencies = {}) {
     cwd: ROOT, encoding: 'utf8', timeout: 30_000, maxBuffer: 1024, stdio: ['ignore', 'pipe', 'pipe'],
   }).trim()
   const bytes = await downloadReleaseReport(proof, { token: env.GITHUB_TOKEN, fetchImpl: dependencies.fetchImpl ?? fetch })
-  const pins = releasePins(bytes, proof.upstream, workerSha)
+  const pins = releasePins(bytes, proof.upstream, workerSha, proof.publication)
   // releasePins validates all three published templates. A no-repository Bot
   // computer actually uses desktop, even when its agent harness is Claude.
   pins.templates.desktop = JSON.parse(bytes).templates.desktop.templateId

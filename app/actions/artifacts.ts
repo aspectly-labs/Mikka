@@ -1,7 +1,6 @@
 'use server'
 
 import { headers } from '@/lib/server-runtime/headers'
-import { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
 import { auth } from '@/lib/auth'
@@ -13,7 +12,6 @@ import { tokenWorkspace } from '@/lib/tokens/principal'
 import { enterprisePrincipal } from '@/lib/enterprise/principal'
 import type { CreatedArtifactShare } from '@mikka/protocol/artifact-share'
 import type { ShareVisibility } from '@mikka/protocol/settings'
-import { artifactSaveVersionInput, artifactShareInput } from '@/lib/artifacts/share-input'
 
 export type { SaveArtifactVersionInput }
 
@@ -47,16 +45,12 @@ export async function listArtifacts(): Promise<ArtifactListItem[]> {
 
 /** What one of the person's runs handed over, for that thread's 「Artifact · N」. */
 export async function listRunArtifacts(runId: string): Promise<ArtifactListItem[]> {
-  const reader = await getReader()
-  const parsed = z.uuid().safeParse(runId)
-  return parsed.success ? listOwnRunArtifacts(reader, parsed.data) : []
+  return listOwnRunArtifacts(await getReader(), runId)
 }
 
 /** The current reader's admitted documents for one task, across its runs. */
 export async function listTaskArtifacts(issueId: string): Promise<ArtifactListItem[]> {
-  const reader = await getReader()
-  const parsed = z.uuid().safeParse(issueId)
-  return parsed.success ? listOwnTaskArtifacts(reader, parsed.data) : []
+  return listOwnTaskArtifacts(await getReader(), issueId)
 }
 
 /** One of the person's artifacts with its versions, or null. */
@@ -76,10 +70,7 @@ export async function getArtifactText(artifactId: string, version: number): Prom
 /** A new share link for the artifact; the token comes back once. */
 export async function shareArtifact(artifactId: string, visibility?: ShareVisibility): Promise<ActionResult<CreatedArtifactShare>> {
   return runAction(async () => {
-    const reader = await getReader(true)
-    const parsed = artifactShareInput.safeParse([artifactId, visibility])
-    if (!parsed.success) throw new ActionFailureError('validationGeneric')
-    const share = await createShare(reader, ...parsed.data)
+    const share = await createShare(await getReader(true), artifactId, visibility)
     if (!share) throw new ActionFailureError('artifactNotFound')
     return share
   })
@@ -97,10 +88,7 @@ export async function saveArtifactVersion(
 ): Promise<ActionResult<SavedArtifactVersion>> {
   return runAction(async () => {
     const editor = await getReader(true)
-    const parsed = artifactSaveVersionInput.safeParse([artifactId, input])
-    if (!parsed.success) throw new ActionFailureError('validationGeneric')
-    const [id, payload] = parsed.data
-    const saved = await saveOwnArtifactVersion(editor, id, payload)
+    const saved = await saveOwnArtifactVersion(editor, artifactId, input)
     if ('error' in saved) {
       if (saved.error === 'version_conflict') {
         throw new ActionFailureError(

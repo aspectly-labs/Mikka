@@ -9,7 +9,6 @@ import { runAwaitingApproval, runDeviceOffline } from './task-state-query'
 import { threadUnread } from './thread-read-query'
 import { latestThreadRunsSql } from './threads/history-sql'
 import type { ThreadQueryable } from './threads/read'
-import { UNFINISHED_RUN_STATUSES } from './agent-run-statuses'
 import { threadName } from './issue-threads'
 import { directoryPullSchema, type DirectoryPull } from './conversation-directory-input'
 import { threadTitle } from './short-title'
@@ -158,30 +157,6 @@ export async function directoryThreadReferences(database: ThreadQueryable, reade
     }
   })
   return result
-}
-
-/** Human device view over the same first-class roots and Task ACL as the thread directory. */
-export async function activeThreadsOnOwnedDevice(database: ThreadQueryable, reader: ConversationReader, workspaceId: string, deviceId: string, after?: string) {
-  const { userId } = taskReaderScope(reader)
-  return withConversationWorkspace(reader, workspaceId, async () => {
-    const values = [...facts.params, userId, workspaceId]
-    const device = '$' + values.push(deviceId)
-    const statuses = '$' + values.push([...UNFINISHED_RUN_STATUSES])
-    const cursor = '$' + values.push(after ?? null)
-    const result = await database.query(conversationQuery() + `
-      SELECT v.id, v."runStatus" AS status FROM devices d
-      LEFT JOIN LATERAL (
-        SELECT id,"runStatus" FROM roots WHERE "currentDeviceId"=d.id
-          AND NOT replaced AND "runStatus"=ANY(${statuses}::text[])
-          AND (${cursor}::uuid IS NULL OR id>${cursor}::uuid)
-        ORDER BY id LIMIT 101
-      ) v ON true
-      WHERE d.id=${device} AND d."ownerId"=$${facts.params.length + 1}
-        AND d.kind='local' AND d."removedAt" IS NULL ORDER BY v.id`, values)
-    if (!result.rows.length) return null
-    const threads = result.rows.slice(0, 100).flatMap(row => row.id ? [{ id: String(row.id), status: String(row.status) }] : [])
-    return { threads, cursor: result.rows.length > 100 ? threads.at(-1)!.id : null }
-  })
 }
 
 export async function effectiveConversationOrganization(

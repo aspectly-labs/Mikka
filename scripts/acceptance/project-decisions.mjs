@@ -466,7 +466,7 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
     const result = { case: item.id, model: item.model, harness: item.harness, credentialType: item.kind, status: 'running',
       cleanup: { state: 'not_created', orderRestored: true } }
     const marker = '1245-' + guard.revision.slice(0, 12) + '-' + item.id
-    let project, issue, bot, state, runId, originalOrder, testOrder, orderTouched = false, directionToken, initial, redirected
+    let project, issue, bot, state, runId, originalOrder, testOrder, orderTouched = false, directionToken
     const runIds = new Set()
     const scope = () => ({ projectId: project.id, workspaceId, issueId: issue.id, botId: bot.id, ownerId,
       runId, model: item.model, harness: item.harness })
@@ -556,6 +556,7 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
         state = await task()
         const rows = await decisions()
         if (botRecord) {
+          report.botRecord = null
           const recorded = oneDecision(rows, marker + ' bot')
           if (recorded) report.botRecord = { projectId: project.id, botId: bot.id, ...decisionProof(recorded, { ...scope(), actor: 'bot', kind: 'confirm' }) }
         }
@@ -572,7 +573,7 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
             if (receipt) throw new AcceptanceError('provider_refused', 'blocked', { providerKind: receipt.kind, providerStatus: receipt.status })
             check(!(detail.thread?.modelFallback ?? []).some(value => value.state === 'switched'), 'model_changed', 'failed')
             const chosen = oneDecision(rows, marker + ' choose')
-            if (chosen) { initial = decisionProof(chosen, { ...scope(), kind: 'choose', selectedOptionId: 'baseline' }); result.decisions = [initial] }
+            const initial = chosen && decisionProof(chosen, { ...scope(), kind: 'choose', selectedOptionId: 'baseline' })
             if (initial && !directionToken) {
               check(detail.thread?.latestRunId === runId && detail.thread.status === 'running', 'mid_run_window_missed')
               directionToken = newId()
@@ -599,11 +600,11 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
               result.midRun = { runId, observedWorking: true, queued: true, sentAt: new Date(now()).toISOString() }
             }
             const changed = oneDecision(rows, marker + ' redirect')
+            let redirected
             if (changed) {
               check(directionToken && initial, 'decision_direction', 'failed')
               redirected = decisionProof(changed, { ...scope(), kind: 'redirect', selectedOptionId: 'revised',
                 predecessorId: initial.id, directionToken })
-              result.decisions = [initial, redirected]
             }
             const candidate = state.candidates?.find(value => value.id === state.task.candidateId)
             const checks = (state.attempts ?? []).filter(attempt => attempt.candidateId === candidate?.id && attempt.status === 'passed')
@@ -624,6 +625,7 @@ export async function runProjectDecisionsAcceptance({ env = process.env, event, 
               const expected = 'project-decisions:' + marker + '\nroute=revised\n' + directionToken + '\n'
               check(bytes.length <= 4096 && bytes.equals(Buffer.from(expected, 'utf8')), 'artifact_content', 'failed')
               result.artifact = { id: artifact.id, bytes: bytes.length, sha256: digest(bytes) }
+              result.decisions = [initial, redirected]
               result.status = 'pass'
               break
             }

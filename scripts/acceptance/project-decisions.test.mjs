@@ -690,6 +690,36 @@ test('active subscriptions need working-time steering, same-run decisions, one B
 
 
 
+for (const [missing, status, code] of [
+  ['redirect', 'blocked', 'task_timeout'], ['choose', 'failed', 'decision_direction'], ['confirm', 'blocked', 'bot_decision_missing'],
+]) test(`losing the ${missing} record before verification finishes cannot pass or leave a partial decision receipt`, async () => {
+  const f = fixture({ active: true })
+  let redirectReads = 0
+  const fetchImpl = async (url, init) => {
+    const response = await f.fetchImpl(url, init), bot = f.bots[0]
+    if (!bot?.steered) return response
+    if (!redirectReads && url.pathname.endsWith('/tasks/' + bot.taskId)) {
+      const state = await response.json()
+      state.attempts.find(attempt => attempt.stage === 'verify').status = 'running'
+      return Response.json(state)
+    }
+    if (!url.pathname.endsWith('/' + bot.projectId + '/decisions')) return response
+    const snapshot = await response.json()
+    if (snapshot.decisions.some(row => row.kind === 'redirect') && ++redirectReads > 1) {
+      snapshot.decisions = snapshot.decisions.filter(row => row.kind !== missing)
+      await f.wait(600000)
+    }
+    return Response.json(snapshot)
+  }
+  const report = await runProjectDecisionsAcceptance({ env: env('active'), event: event('active'), attestation: attestation('active'),
+    ...f, fetchImpl, newId: () => DIRECTION })
+  assert.equal(redirectReads, 2)
+  assert.equal(report.cases[0].status, status)
+  assert.equal(report.cases[0].code, code)
+  assert.equal(report.cases[0].decisions, undefined)
+  assert.equal(report.cases[1].status, 'pass')
+})
+
 test('a promotion after the version check cannot move fixture reads or writes to another release', async () => {
   // Two releases of the same commit publish the same action names (a rerun gets
   // a new deployment id). The public gateway (cloudflare/web/gateway.mjs) sends

@@ -3,20 +3,17 @@
 
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 
-import type {
-  MikkaBridge, DesktopMenuCommand, DesktopNotificationAccess, SshInstallState,
-  BundledBridge, BundledLiveEvent, BundledViewerEvent,
-} from '@mikka/protocol/bridge'
+import type { MikkaBridge, DesktopMenuCommand, BundledBridge } from '@mikka/protocol/bridge'
 import { IPC, BUNDLED_IPC } from '@mikka/protocol/ipc'
 import { windowKindFromArgv, trayBridge } from '../window-kind'
 
 const prefix = '--mikka-app-origin='
 const appOrigin = process.argv.find(argument => argument.startsWith(prefix))?.slice(prefix.length)
 
-function onNotificationClick(listener: (href: string) => void): () => void {
-  const handler = (_event: IpcRendererEvent, href: string) => listener(href)
-  ipcRenderer.on(IPC.notificationsClicked, handler)
-  return () => { ipcRenderer.removeListener(IPC.notificationsClicked, handler) }
+function subscribe<T>(channel: string, listener: (value: T) => void): () => void {
+  const handler = (_event: IpcRendererEvent, value: T) => listener(value)
+  ipcRenderer.on(channel, handler)
+  return () => { ipcRenderer.removeListener(channel, handler) }
 }
 
 const localOrigin = `${window.location.protocol}//${window.location.host}`
@@ -27,9 +24,9 @@ const localPage = (decodedPath === '/mikka' || decodedPath.startsWith('/mikka/')
 if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin && localPage : window.location.origin === appOrigin)) {
   // Lets the page reserve room for the macOS traffic lights and draw its own drag region.
   // The preload runs before <html> exists, so wait for the document.
+  const windowKind = windowKindFromArgv(process.argv)
   const markPlatform = () => {
     document.documentElement.dataset.desktopPlatform = process.platform
-    const windowKind = windowKindFromArgv(process.argv)
     if (windowKind) document.documentElement.dataset.desktopWindow = windowKind
   }
   if (document.documentElement) markPlatform()
@@ -54,18 +51,10 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       openExternal: (url: unknown) => ipcRenderer.invoke(IPC.appOpenExternal, url),
       prepareAuth: (state: unknown) => ipcRenderer.invoke(IPC.appPrepareAuth, state),
       prepareReturn: (state: unknown) => ipcRenderer.invoke(IPC.appPrepareReturn, state),
-      onReturn: (listener: (event: { state: string; result: 'connected' | 'failed' | 'cancelled' }) => void) => {
-        const handler = (_event: IpcRendererEvent, returned: { state: string; result: 'connected' | 'failed' | 'cancelled' }) => listener(returned)
-        ipcRenderer.on(IPC.appReturned, handler)
-        return () => { ipcRenderer.removeListener(IPC.appReturned, handler) }
-      },
+      onReturn: listener => subscribe(IPC.appReturned, listener),
       claudeCallback: (authorizationUrl: unknown) => ipcRenderer.invoke(IPC.appClaudeCallback, authorizationUrl),
       updateReady: () => ipcRenderer.invoke(IPC.appUpdateReady),
-      onUpdateReady: (listener: (version: string) => void) => {
-        const handler = (_event: IpcRendererEvent, version: string) => listener(version)
-        ipcRenderer.on(IPC.appUpdateReady, handler)
-        return () => { ipcRenderer.removeListener(IPC.appUpdateReady, handler) }
-      },
+      onUpdateReady: listener => subscribe(IPC.appUpdateReady, listener),
       installUpdate: () => ipcRenderer.invoke(IPC.appInstallUpdate),
       requireUpdate: () => ipcRenderer.invoke(IPC.appRequireUpdate),
       // Native menu commands (⌘W, ⌘T, ⌘1–9 …), sent by main to this window; the page validates each one.
@@ -82,22 +71,14 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
     notifications: {
       show: (notification: unknown) => ipcRenderer.invoke(IPC.notificationsShow, notification),
       setBadge: (count: unknown) => ipcRenderer.invoke(IPC.notificationsSetBadge, count),
-      onClick: onNotificationClick,
+      onClick: listener => subscribe(IPC.notificationsClicked, listener),
       consumePendingClick: () => ipcRenderer.invoke(IPC.notificationsConsumePendingClick),
       access: () => ipcRenderer.invoke(IPC.notificationsAccess),
-      onAccessChange: listener => {
-        const handler = (_event: IpcRendererEvent, access: DesktopNotificationAccess) => listener(access)
-        ipcRenderer.on(IPC.notificationsAccessChanged, handler)
-        return () => { ipcRenderer.removeListener(IPC.notificationsAccessChanged, handler) }
-      },
+      onAccessChange: listener => subscribe(IPC.notificationsAccessChanged, listener),
       openSystemSettings: () => ipcRenderer.invoke(IPC.notificationsOpenSettings),
     },
     ssh: {
-      onChange: (listener: (state: SshInstallState) => void) => {
-        const handler = (_event: IpcRendererEvent, state: SshInstallState) => listener(state)
-        ipcRenderer.on(IPC.sshChanged, handler)
-        return () => { ipcRenderer.removeListener(IPC.sshChanged, handler) }
-      },
+      onChange: listener => subscribe(IPC.sshChanged, listener),
       hosts: () => ipcRenderer.invoke(IPC.sshHosts),
       begin: (target: unknown) => ipcRenderer.invoke(IPC.sshBegin, target),
       cancel: (id: unknown) => ipcRenderer.invoke(IPC.sshCancel, id),
@@ -110,7 +91,6 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
     device: {
       status: () => ipcRenderer.invoke(IPC.deviceStatus),
       pickRepo: () => ipcRenderer.invoke(IPC.devicePickRepo),
-      agentLogins: () => ipcRenderer.invoke(IPC.deviceAgentLogins),
     },
     quota: {
       get: () => ipcRenderer.invoke(IPC.quotaGet),
@@ -122,15 +102,13 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       read: () => ipcRenderer.invoke(IPC.appSettingsRead),
       write: (patch: unknown) => ipcRenderer.invoke(IPC.appSettingsWrite, patch),
     },
-    tray: trayBridge(windowKindFromArgv(process.argv), state => ipcRenderer.invoke(IPC.trayUpdate, state)),
+    tray: trayBridge(windowKind, state => ipcRenderer.invoke(IPC.trayUpdate, state)),
   } satisfies MikkaBridge
   const bundledBridge: BundledBridge = {
     session: () => ipcRenderer.invoke(BUNDLED_IPC.session),
     signIn: input => ipcRenderer.invoke(BUNDLED_IPC.signIn, input),
     signInEmail: input => ipcRenderer.invoke(BUNDLED_IPC.signInEmail, input),
     signOut: () => ipcRenderer.invoke(BUNDLED_IPC.signOut),
-    accounts: () => ipcRenderer.invoke(BUNDLED_IPC.accounts),
-    linkAccount: provider => ipcRenderer.invoke(BUNDLED_IPC.linkAccount, provider),
     server: {
       state: () => ipcRenderer.invoke(BUNDLED_IPC.serverState),
       probe: address => ipcRenderer.invoke(BUNDLED_IPC.serverProbe, address),
@@ -142,32 +120,13 @@ if (appOrigin && window.top === window && (bundled ? localOrigin === appOrigin &
       setEnabled: enabled => ipcRenderer.invoke(BUNDLED_IPC.telemetrySet, enabled),
       capture: (event, properties) => { ipcRenderer.send(BUNDLED_IPC.telemetryCapture, event, properties) },
     },
-    onSessionChanged: listener => {
-      const handler = () => listener()
-      ipcRenderer.on(BUNDLED_IPC.sessionChanged, handler)
-      return () => { ipcRenderer.removeListener(BUNDLED_IPC.sessionChanged, handler) }
-    },
+    onSessionChanged: listener => subscribe(BUNDLED_IPC.sessionChanged, () => listener()),
     live: {
       prepare: workspace => ipcRenderer.invoke(BUNDLED_IPC.livePrepare, workspace),
       connect: id => ipcRenderer.invoke(BUNDLED_IPC.liveConnect, id),
       send: (id, data) => ipcRenderer.invoke(BUNDLED_IPC.liveSend, id, data),
       close: id => ipcRenderer.invoke(BUNDLED_IPC.liveClose, id),
-      onEvent: listener => {
-        const handler = (_event: IpcRendererEvent, event: BundledLiveEvent) => listener(event)
-        ipcRenderer.on(BUNDLED_IPC.liveEvent, handler)
-        return () => { ipcRenderer.removeListener(BUNDLED_IPC.liveEvent, handler) }
-      },
-    },
-    viewer: {
-      prepare: input => ipcRenderer.invoke(BUNDLED_IPC.viewerPrepare, input),
-      connect: id => ipcRenderer.invoke(BUNDLED_IPC.viewerConnect, id),
-      send: (id, data) => ipcRenderer.invoke(BUNDLED_IPC.viewerSend, id, data),
-      close: id => ipcRenderer.invoke(BUNDLED_IPC.viewerClose, id),
-      onEvent: listener => {
-        const handler = (_event: IpcRendererEvent, event: BundledViewerEvent) => listener(event)
-        ipcRenderer.on(BUNDLED_IPC.viewerEvent, handler)
-        return () => { ipcRenderer.removeListener(BUNDLED_IPC.viewerEvent, handler) }
-      },
+      onEvent: listener => subscribe(BUNDLED_IPC.liveEvent, listener),
     },
   }
   contextBridge.exposeInMainWorld('mikka', { ...bridge, ...(bundled ? { bundled: bundledBridge } : {}) })

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { modelId, ownRunIdentity, runStatuses } from './model-order-cases.mjs'
+import { entryKey, modelId, ownRunIdentity, runStatuses } from './model-order-cases.mjs'
 import { actionsMikkaRepository } from '../cloudflare-source.mjs'
 import { observeEveSession, submitEveMessage } from './eve-session.mjs'
 /** Epic #1687. Ordinary shared-account APIs, only inside the existing OIDC job.
@@ -130,13 +130,13 @@ async function inventory(client, shared) {
   ])
   check(Array.isArray(bots) && Array.isArray(resources.environments)
     && Array.isArray(github.repositories) && github.viewerId === shared.ownerId && Array.isArray(management.profiles)
-    && Array.isArray(management.catalog?.models) && Array.isArray(order.candidates), 'response_invalid')
+    && Array.isArray(management.catalog?.models) && Array.isArray(order.candidates) && Array.isArray(order.entries), 'response_invalid')
   chatFallback(keys)
   check(management.profiles.length < 101, 'profile_inventory_truncated')
   const sources = order.candidates.filter(row => row.source?.kind === 'subscription' && uuid(row.source.connectionId)
     && row.credentialOwnerId === shared.ownerId && modelId(row.model) && CASES.some(item => row.harness === item.harness))
   const sharedEnvironments = resources.environments.filter(row => row.scope === 'workspace')
-  return { bots, resources: { ...resources, environments: sharedEnvironments }, github, management, sources, keys }
+  return { bots, resources: { ...resources, environments: sharedEnvironments }, github, management, sources, entries: order.entries, keys }
 }
 const sameSource = (row, item, connectionId) => row?.harness === item.harness && row?.model === item.model
   && row.source?.kind === 'subscription' && row.source.connectionId === connectionId
@@ -605,8 +605,10 @@ export async function runDomainAcceptance({ env = process.env, fetchImpl = fetch
     if (options.scope) options.scope.cases = CASES.map(item => {
       const { connectionId, profileId } = options.scope.models[item.id]
       const fixed = state.management.profiles.find(profile => profile.id === profileId)?.model
-      const selected = state.sources.find(row => row.harness === item.harness && row.source.connectionId === connectionId
+      const choices = state.sources.filter(row => row.harness === item.harness && row.source.connectionId === connectionId
         && (!profileId || fixed?.model === row.model))
+      const selected = choices.length === 1 ? choices[0]
+        : state.entries.find(entry => choices.some(row => entryKey(row) === entryKey(entry)))
       return { ...item, model: selected?.model }
     })
     report.preflight = await preflightSummary(client, shared, state, options)

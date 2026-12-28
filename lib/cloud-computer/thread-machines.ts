@@ -264,11 +264,6 @@ export const THREAD_MACHINE_SQL = {
         WHERE id=$1 AND "userId"=$2 AND status NOT IN ('succeeded','failed','stopped','cancelled') RETURNING id`,
 } as const
 
-export function buildBootstrapPublishCommand(handoff: string) {
-    const publish = `install -o user -g user -m 600 ${handoff} /home/user/.mikka/bootstrap.next && install -o user -g user -m 600 ${handoff}.run /home/user/.mikka/initial-run.next && mv /home/user/.mikka/initial-run.next /home/user/.mikka/initial-run.json && install -o user -g user -m 600 ${handoff}.claude /home/user/.mikka/anonymous-claude.next && mv /home/user/.mikka/anonymous-claude.next /home/user/.mikka/anonymous-claude.json && install -o user -g user -m 600 ${handoff}.codex /home/user/.mikka/anonymous-codex.next && mv /home/user/.mikka/anonymous-codex.next /home/user/.mikka/anonymous-codex.json && mv /home/user/.mikka/bootstrap.next /home/user/.mikka/bootstrap.json && unlink ${handoff} && unlink ${handoff}.run && unlink ${handoff}.claude && unlink ${handoff}.codex`
-    return publish
-}
-
 /** Register only while this provisioning lease still owns a non-ended row. */
 export async function recordThreadSandbox(pool: Pick<Pool, 'query'>, runId: string, sandboxId: string, leaseId: string, operationId: string, stagePortableWorkspace = false) {
   const recorded = await attachThreadSandbox(pool, runId, sandboxId, operationId, { leaseId, stagePortableWorkspace })
@@ -320,7 +315,7 @@ export async function threadMachineAction(
   if (action === 'refresh_runtime') return ensureThreadMachine(pool, actor, runId, threadMachineProvider, threadDesktop, true)
   if (action === 'resume') return ensureThreadMachine(pool, actor, runId)
   if (!machine.sandboxId) throw new ComputerError(409, 'Thread machine has not started')
-  await parkThreadMachine(pool, actor, runId, undefined, undefined, undefined, {
+  await parkThreadMachine(pool, actor, runId, undefined, undefined, {
     ...expectedFence,
     epoch: expectedFence?.epoch ?? machine.epoch,
     sandboxId: expectedFence?.sandboxId ?? machine.sandboxId,

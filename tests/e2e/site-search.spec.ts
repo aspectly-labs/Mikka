@@ -307,10 +307,10 @@ test('retired archive title hit locates owner history beyond the latest 100 with
   // Archive GET refreshes cookies; explicitly suppress the API context's cookie jar.
   expect((await request.get(endpoint, { headers: { cookie: '' } })).status()).toBe(401)
   const generated = await request.post('http://127.0.0.1:3210/mikka/api/agent', { headers: { cookie }, data: { prompt: 'synthetic retired generation must not execute' } })
-  expect(generated.status()).toBe(405)
+  expect(generated.status()).toBe(404)
   const retained = await pool.query('select completion from agent_turns where "sessionId"=$1', [archivedId])
   expect(retained.rows.map(row => row.completion)).toEqual([archivedCompletion])
-  console.log('search131 retired archive locator: title/id beyond recent100 -> owner GET 200, foreign/missing 404, unauthenticated 401, generation POST 405; selected title remains outside recent list')
+  console.log('search131 retired archive locator: title/id beyond recent100 -> owner GET 200, foreign/missing 404, unauthenticated 401, generation POST 404; selected title remains outside recent list')
 })
 
 test('searchable task grants no colleague thread content, old history or private DM authority', async ({ request }) => {
@@ -342,9 +342,11 @@ test('searchable task grants no colleague thread content, old history or private
   // This is not an HTTP action claim and does not replace auth/permission implementations.
   const script = `
     import assert from 'node:assert/strict'
-    import { listIssueThreads, getIssueThread, sendIssueThreadMessage } from './app/actions/agents.ts'
+    import { pollIssueThreads, getIssueThread, sendIssueThreadReply } from './app/actions/agents.ts'
     import { actAs } from './lib/acting-user.ts'
-    import { pool as applicationPool } from './lib/db/index.ts'
+    import { eq } from 'drizzle-orm'
+    import { db, pool as applicationPool } from './lib/db/index.ts'
+    import { runMessages } from './lib/db/schema.ts'
     import { workspaceDb } from './lib/workspace-db.ts'
     import { tokenWorkspace } from './lib/tokens/principal.ts'
     import { enterprisePrincipal } from './lib/enterprise/principal.ts'
@@ -352,7 +354,7 @@ test('searchable task grants no colleague thread content, old history or private
     const ownerReader = { id: owner, [tokenWorkspace]: workspace, [enterprisePrincipal]: { kind: 'session', sessionId } }
     const outsiderReader = { id: outsider, [tokenWorkspace]: workspace, [enterprisePrincipal]: { kind: 'session', sessionId: foreignSessionId } }
     try {
-      const rows = await actAs(ownerReader, () => listIssueThreads(boundary.issue))
+      const { threads: rows } = await actAs(ownerReader, () => pollIssueThreads(boundary.issue))
       assert.equal(rows.length, 1)
       assert.equal(rows[0].id, boundary.run)
       assert.equal(rows[0].detail, null)
@@ -361,9 +363,9 @@ test('searchable task grants no colleague thread content, old history or private
       assert.ok(!JSON.stringify(rows).includes('BOUNDARY_PRIVATE_'))
       const denied = error => error?.code === 'runNotFound'
       await assert.rejects(actAs(ownerReader, () => getIssueThread(boundary.issue, boundary.run)), denied)
-      await assert.rejects(actAs(ownerReader, () => sendIssueThreadMessage({ issueId: boundary.issue, runId: boundary.run, text: 'must not be written' })), denied)
-      const messages = await applicationPool.query('select count(*)::int n from run_messages where "runId"=$1', [boundary.run])
-      assert.equal(messages.rows[0].n, 0)
+      assert.equal((await actAs(ownerReader, () => sendIssueThreadReply({ issueId: boundary.issue, runId: boundary.run, text: 'must not be written' }))).error, 'runNotFound')
+      const messages = await db.select({ id: runMessages.id }).from(runMessages).where(eq(runMessages.runId, boundary.run)).limit(1)
+      assert.deepEqual(messages, [])
       const own = await actAs(outsiderReader, () => getIssueThread(boundary.issue, boundary.run))
       assert.equal(own.thread.prompt, 'BOUNDARY_PRIVATE_PROMPT')
       assert.ok(JSON.stringify(own.chunks).includes('BOUNDARY_PRIVATE_CHUNK'))

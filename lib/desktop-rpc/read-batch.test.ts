@@ -7,12 +7,13 @@ import { withRequestLog } from '../request-log'
 import { createDesktopRpc, type DesktopActions } from './handler'
 import { createReadBatch } from './read-batch'
 import { readBatchOwnerRevisions } from './read-batch-context'
-import { READ_BATCH_ACTION, READ_BATCH_ACTIONS, type BatchReadAction, type ReadBatchCall } from './read-batch-contract'
+import { READ_BATCH_ACTIONS, type BatchReadAction, type ReadBatchCall } from './read-batch-contract'
 import { desktopActionSchemas } from './schemas'
-import { currentDesktopSession, withDesktopSession } from './session'
+import { currentDesktopSession, withDesktopReadSession } from './session'
 import { decode, encode } from './wire'
 import { createRequestScope, requestCache, runRequestScope } from '../../apps/api/src/context'
 
+const READ_BATCH_ACTION = 'desktop.readBatch'
 const owner = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
 const peer = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb'
 const token = 'synthetic-read-batch-token-'.padEnd(40, 'a')
@@ -40,7 +41,7 @@ function fixture(overrides: Partial<Record<BatchReadAction, (args: never[]) => P
       const bearer = headers.get('authorization')?.slice(7)
       return bearer === token || bearer === otherToken ? { user: { id: bearer === token ? owner : peer }, session: { id: bearer === token ? 'a' : 'b' } } : null
     },
-    scope: withDesktopSession, actions,
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work), actions,
     error: error => error instanceof ActionFailureError ? { status: error.code === 'authRequired' ? 401 : 400, code: error.code }
       : error instanceof WorkspaceError ? { status: 403, code: 'workspaceAccessDenied' } : { status: 500, code: 'desktop_rpc_failed' },
   }), line => { lines.push(line) })
@@ -205,7 +206,7 @@ test('batch items apply the same producer output schema before aggregation', asy
   actions[READ_BATCH_ACTION] = { args: desktopActionSchemas[READ_BATCH_ACTION], invoke: async ([calls]) => batch(calls) }
   const handle = createDesktopRpc({
     authenticate: async () => ({ user: { id: owner }, session: { id: 'a' } }),
-    scope: withDesktopSession,
+    scope: (session, work) => withDesktopReadSession(session, { fresh: true, refresh: assert.fail }, work),
     actions,
   })
   const response = await handle(request([teams]))

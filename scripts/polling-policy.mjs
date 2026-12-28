@@ -105,10 +105,6 @@ export const pollingAllowlist = {
     "bounded cleanup retries after a revision conflict in explicit startup acceptance; no idle service reader",
     1,
   ),
-  "scripts/acceptance/device-closeout.mjs": harness(
-    "bounded acceptance wait for a requested device-closeout result",
-    1,
-  ),
   "scripts/acceptance/factory-continuation.mjs": harness(
     "bounded test waits while an explicitly created factory task runs; not background product polling",
     1,
@@ -118,14 +114,6 @@ export const pollingAllowlist = {
     reason: "heartbeat keeps the explicit live-inbox acceptance WebSocket open; no business state reads",
     hits: 1,
   },
-  "scripts/acceptance/owned-process-supervisor.py": local(
-    "bounded wait for an owned child process to exit during explicit supervisor acceptance",
-    1,
-  ),
-  "scripts/acceptance/owned-process-tree.mjs": local(
-    "bounded process-tree teardown wait after explicit acceptance sends SIGTERM",
-    1,
-  ),
   "scripts/acceptance/project-decisions.mjs": harness(
     "bounded integration acceptance observes its owned test request and protects its test order from mutation",
     1,
@@ -135,14 +123,6 @@ export const pollingAllowlist = {
     reason: "WebSocket heartbeat and one-shot capability renewal for a live acceptance connection; reconnect triggers one catch-up read",
     hits: 2,
   },
-  "scripts/acceptance/runtime-performance.mjs": local(
-    "samples OS process memory during an explicit performance test; no application or database reads",
-    1,
-  ),
-  "scripts/acceptance/wake-consumer-closeout.mjs": harness(
-    "waits until the persisted nextWakeAt deadline during explicit wake-recovery acceptance",
-    1,
-  ),
   "scripts/dev-local.mjs": local(
     "local developer fixture refresh retries account linking and seed setup; not a shipped runtime or production reader",
     1,

@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
+import { buildTimeJobs, subscriptionJobs } from './release-jobs.fixture.mjs'
 import { assertAttestation, assertReleaseIdentity, completeEvidence, expectedRelease, lifecycleChanged,
   providerReceipt, REPOSITORY, RELEASE_NAME, RELEASE_WORKFLOW, selectRelease, verifyRelease } from './thread-lifecycle-ci.mjs'
 
@@ -43,26 +44,7 @@ test('the shared release guard admits the transferred official repository with c
   }
 })
 
-function jobs(validated = true) {
-  const names = ['test', 'check', validated ? 'validate / build' : 'validate', 'await-web', 'subscriptions',
-    validated ? 'publish / deploy' : 'publish', 'cleanup']
-  return { total_count: names.length, jobs: names.map((name, index) => ({ id: index + 1, name,
-    run_id: run.id, run_attempt: run.run_attempt, head_sha: SHA, status: 'completed',
-    conclusion: validated || index < 2 ? 'success' : 'skipped' })) }
-}
-function buildTimeJobs() {
-  // Official run 44140435060/1: #2789 retained the build, publication and
-  // cleanup jobs, and retired the separate subscription/deploy jobs.
-  const names = ['test', 'check', 'web-ready', 'release / recheck', 'release / validate / build',
-    'release / await-web', 'release / templates', 'release / cleanup', 'release / remember-failure']
-  return { total_count: names.length, jobs: names.map((name, index) => ({ id: index + 1, name,
-    run_id: run.id, run_attempt: run.run_attempt, head_sha: SHA, status: 'completed',
-    conclusion: name === 'release / remember-failure' ? 'skipped' : 'success',
-    ...(name === 'release / templates' ? { steps: [
-      { number: 11, name: 'Make only fully accepted candidates public', status: 'completed', conclusion: 'success' },
-      { number: 12, name: 'Preserve the complete public release report', status: 'completed', conclusion: 'success' },
-    ] } : {}) })) }
-}
+const jobs = validated => subscriptionJobs(run, validated)
 const relevant = ['scripts/acceptance/thread-lifecycle.mjs']
 const workflowText = readFileSync(new URL('../../.github/workflows/thread-lifecycle-acceptance.yml', import.meta.url), 'utf8')
 
@@ -214,7 +196,7 @@ test('cost selection requires related source changes or a real validated and pub
 })
 
 test('the current official publication shape requires its complete templates release proof', () => {
-  const selected = selectRelease(expected(), buildTimeJobs(), [])
+  const selected = selectRelease(expected(), buildTimeJobs(run), [])
   assert.equal(selected.runtime, 'validated_and_published')
   assert.equal(selected.publication, 'build_time')
   assert.equal(selected.jobs.templates, 7)
@@ -227,7 +209,7 @@ test('the current official publication shape requires its complete templates rel
     data => { data.jobs.push({ ...data.jobs[6], name: 'release / subscriptions', id: 99 }); data.total_count++ },
     data => { data.jobs[6].head_sha = OTHER },
   ]) {
-    const data = buildTimeJobs(); mutate(data)
+    const data = buildTimeJobs(run); mutate(data)
     assert.throws(() => selectRelease(expected(), data, []), /thread_lifecycle_ci:jobs/)
   }
 })
@@ -294,7 +276,7 @@ function apiFixture({ rerun = false, mainMoved = false, releaseEvent = run.event
     if (route === '/actions/runs/123') return Response.json({ ...run, event: releaseEvent, repository, head_repository: repository,
       run_started_at: new Date(now - 60000).toISOString(), run_attempt: rerun && ++runs > 1 ? 3 : 2 })
     if (route === '/git/ref/heads/main') return Response.json({ object: { type: 'commit', sha: mainMoved && ++refs > 1 ? OTHER : SHA } })
-    if (route === '/actions/runs/123/attempts/2/jobs?per_page=100') return Response.json(buildTime ? buildTimeJobs() : jobs(validated))
+    if (route === '/actions/runs/123/attempts/2/jobs?per_page=100') return Response.json(buildTime ? buildTimeJobs(run) : jobs(validated))
     if (buildTime && route === '/actions/runs/123/artifacts?per_page=100') return Response.json({ total_count: 1, artifacts: [artifact] })
     if (buildTime && route === '/actions/artifacts/321') return Response.json(artifact)
     assert.fail('Unexpected fixture endpoint')
