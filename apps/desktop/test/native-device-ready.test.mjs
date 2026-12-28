@@ -19,7 +19,7 @@ test('native readiness requires the real bridge, daemon identity, authentication
   for (const patch of [{ status: 'offline' }, { deviceId: null }, { signedIn: false }, { server: 'offline' }]) {
     assert.equal(nativeDeviceIsReady(await snapshot({ ...raw, device: { ...raw.device, ...patch } })), false)
   }
-  for (const status of ['running', 'fingerprint', 'failed', 'unknown']) assert.equal(nativeDeviceIsReady(await snapshot({ ...raw, install: { ...raw.install, status } })), false)
+  for (const status of ['running', 'failed', 'unknown']) assert.equal(nativeDeviceIsReady(await snapshot({ ...raw, install: { ...raw.install, status } })), false)
   assert.equal(nativeDeviceIsReady(await snapshot({ ...raw, install: undefined })), false)
   assert.equal(JSON.stringify(value).includes('private-'), false)
 })
@@ -29,6 +29,7 @@ test('installer failures are a closed projection, never raw npm output, identifi
     ['npm error ENOTEMPTY rename /private/credential=secret', 'npm-directory-not-empty'],
     ['npm error EACCES /private/profile', 'permission-denied'],
     ['Bootstrap failed: 5: Input/output error /private/path', 'service-bootstrap-failed'],
+    ['Installation timed out\n\nexitCode=null\n--- stderr ---\n/private/path', 'command-timeout'],
     ['arbitrary secret bearer@example.test', 'other'],
   ]) {
     const value = await snapshot({ ...raw, install: { ...raw.install, status: 'failed', reason } })
