@@ -13,6 +13,7 @@
  * No endpoint provides a hard dollar cap or synchronous native-attempt fence.
  * PostHog/APM ingestion and real browser replay require independent verification.
  */
+import { AcceptanceError as EvidenceError, SUBSCRIPTION_CASES as CASES, WORKSPACE_READS, assertRunEvidence, assertWorkspaceBotsIdle, entryKey, modelId, ownedSource, ownRunIdentity, runStatuses, subscriptionOptions } from './model-order-cases.mjs'
 import { createHash, randomBytes } from 'node:crypto'
 import { appendFile, mkdir, open, rename, unlink, writeFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
@@ -26,14 +27,10 @@ import { ownedThreadId } from './rpc-actions.mjs'
 import { submitEveMessage } from './eve-session.mjs'
 
 export const ORIGIN = 'https://app.aspectlylabs.com'
-export const CASES = Object.freeze([
-  Object.freeze({ id: 'claude', model: 'claude-haiku-5-5', harness: 'claude_code', provider: 'claude' }),
-  Object.freeze({ id: 'codex', model: 'gpt-6-luna', harness: 'codex', provider: 'codex' }),
-])
+export { CASES }
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 const SHA = /^[0-9a-f]{40}$/
 const WORKFLOW = /^wrun_[A-Za-z0-9_-]{10,160}$/
-const nativeStatuses = new Set(['queued', 'preparing', 'running', 'waiting_input', 'paused', 'finishing', 'succeeded', 'failed', 'stopped', 'cancelled'])
 const nativeTerminal = new Set(['succeeded', 'failed', 'stopped', 'cancelled'])
 const taskStages = new Set(['clarify', 'spec', 'execute', 'review', 'verify', 'approval', 'publish', 'monitor'])
 const taskStatuses = new Set(['pending', 'running', 'waiting', 'passed', 'failed', 'blocked', 'cancelled', 'revoked', 'completed', 'succeeded'])
@@ -64,7 +61,6 @@ const settledTask = (task, candidates = []) => ['cancelled', 'revoked', 'complet
     || task.stage === 'approval' && (Object.hasOwn(task, 'candidateSha') ? task.candidateSha : candidates.find(value => value.id === task.candidateId)?.sha) === null)
 const sameModel = (a, b) => a?.id === b?.id && a?.kind === b?.kind && a?.modelId === b?.modelId && a?.provider === b?.provider
   && a?.chosen === true && a.available === true && !a.fallback && a.route?.connectionId === b?.route?.connectionId
-const sourceKey = value => JSON.stringify([value?.harness, value?.model, value?.source?.kind, value?.source?.connectionId])
 const profilePath = (workspaceId, id = '') => '/api/factory/agent-profiles' + (id ? '/' + id : '') + '?workspaceId=' + workspaceId
 const profileDefinition = value => Object.fromEntries(['name', 'description', 'roles', 'enabled', 'harness', 'model', 'effort', 'instructions', 'skills']
   .filter(key => value[key] !== undefined).map(key => [key, structuredClone(value[key])]))
@@ -142,7 +138,7 @@ export async function issueInventory(read, workspaceId) {
 }
 
 export function publicFailure(error) {
-  return { status: 'blocked', code: error instanceof AcceptanceError ? error.code : 'acceptance_failed',
+  return { status: 'blocked', code: error instanceof AcceptanceError ? error.code : error instanceof EvidenceError ? error.message : 'acceptance_failed',
     ...(Number.isInteger(error?.httpStatus) && error.httpStatus >= 100 && error.httpStatus <= 599 ? { httpStatus: error.httpStatus } : {}),
     ...(serverCodes.has(error?.serverCode) ? { serverCode: error.serverCode } : {}) }
 }
@@ -159,7 +155,7 @@ export function fixtureTask(revision, item) {
   const content = 'mikka-observability:' + fixture.marker + '\nstatus=ready\n'
   const input = '请创建且只创建一个 Factory 任务，标题必须为 ' + fixture.marker + '。在所选云端和固定 Agent Profile 上完成一次很小的真实交付：创建名称为 ' + title
     + ' 的纯文本 Artifact，UTF-8 内容必须精确等于这个 JSON 字符串解码后的字节（包括末尾换行）：' + JSON.stringify(content)
-    + '。实际读取文件验证后，作为无仓库 deliverable 候选通过正常 Artifact 工具提交，交给当前 Factory 流程的独立 review；只有旧版流程需要独立 verify。等待正常交付验收，不合并或发布仓库。使用选中的 Profile，所有阶段只允许我的官方订阅 ' + item.model
+    + '。实际读取文件验证后，作为无仓库 deliverable 候选通过正常 Artifact 工具提交，交给当前 Factory 流程的独立 review；只有旧版流程需要独立 verify。等待正常交付验收，不合并或发布仓库。使用选中的 Profile，所有阶段只允许我当前选中的官方订阅'
     + '，失败就停止；不要切换账号、API Key、模型，或重试/修复/创建第二个任务。不要外部发消息、推送代码或改别的资源。完成后只回复此任务、线程和 Artifact 链接。'
   return { ...fixture, title, content, input }
 }
@@ -182,39 +178,15 @@ export function preflightCase(item, { ownerId, menu, order, connections, keys, p
   check(keys?.apiKeyAfterQuota === false, 'paid_fallback_enabled')
   check(profiles.profiles.every(profile => profile.enabled === false || profile.archivedAt), 'profiles_active')
   const current = menu.current
-  const options = menu.groups.filter(group => group.kind === 'subscription').flatMap(group => group.options ?? [])
-    .filter(option => option.modelId === item.model && option.provider === item.provider && uuid(option.id))
-  check(options.length === 1, options.length ? 'source_ambiguous' : 'source_missing')
-  const connected = new Set(connections.connections.filter(value => value.provider === item.provider && value.state === 'connected' && !value.paused).map(value => value.id))
-  const choices = order.candidates.filter(value => value.model === item.model && value.harness === item.harness
-    && value.source?.kind === 'subscription' && connected.has(value.source.connectionId) && value.credentialOwnerId === ownerId)
-  check(choices.length > 0, 'source_missing')
-  check(new Set(choices.map(sourceKey)).size === 1, 'source_ambiguous')
-  const source = choices[0], row = order.entries.find(entry => sourceKey(entry) === sourceKey(source))
-  check(!row?.block, 'source_blocked')
-  check(order.location === 'cloud' && order.cloudReady === true && (!row || order.cloudModels?.[row.id] === 'ready'), 'cloud_unavailable')
-  const offered = profiles.catalog?.models?.find(value => sourceKey(value) === sourceKey(source))
-  check(offered?.available === true, 'source_blocked')
   check(current?.chosen === true && current.available === true && !current.fallback
-    && current.kind === 'subscription' && current.provider === item.provider && current.modelId === item.model
-    && current.id === options[0].id && current.route?.connectionId === source.source.connectionId, 'model_selection')
+    && current.kind === 'subscription' && current.provider === item.provider && modelId(current.modelId), 'model_selection')
+  const options = subscriptionOptions(menu, item.provider, { model: current.modelId, source: current.route })
+  check(options.length === 1, options.length ? 'source_ambiguous' : 'model_selection')
+  const source = ownedSource({ ...item, kind: 'subscription', model: current.modelId }, { order, connections, ownerId })
+  const offered = profiles.catalog?.models?.find(value => entryKey(value) === entryKey(source))
+  check(offered?.available === true, 'source_blocked')
+  check(current.id === options[0].id && current.route?.connectionId === source.source.connectionId, 'model_selection')
   return { source }
-}
-export function runProof(found, { item, ownerId, workspaceId, botId, issueId, profileId }) {
-  const run = found?.run, identity = run?.executionIdentity
-  check(uuid(run?.id) && run.botId === botId && run.issueId === issueId && nativeStatuses.has(run.status), 'run_scope')
-  check(run.model === item.model && run.harness === item.harness && run.credentialType === 'subscription'
-    && run.subscriptionRoute === (item.harness === 'codex' ? 'codex_cli' : 'claude_code_cli'), 'run_model')
-  check(run.agentProfile?.profileId === profileId && run.agentProfile.version === 1, 'run_profile')
-  check(identity?.version === 1 && identity.requester === ownerId && identity.executionPrincipal === ownerId
-    && identity.outputOwner === ownerId && identity.botOwner === ownerId && identity.botId === botId
-    && identity.workspaceId === workspaceId && identity.personalResourcePolicy === 'requester_only', 'run_identity')
-  const payer = identity.billingAccount?.model, runtime = identity.billingAccount?.runtime
-  check(payer?.kind === 'subscription' && payer.ownerId === ownerId && identity.resourceBindings?.some(value =>
-    value.kind === 'subscription' && value.id === payer.resourceId && value.ownerId === ownerId && value.access === 'owner')
-    && runtime?.kind === 'e2b' && runtime.ownerId === ownerId, 'run_identity')
-  return { runId: run.id, status: run.status, harness: item.harness, model: item.model, subscriptionRoute: run.subscriptionRoute,
-    profileId, ownSubscription: true, ownCloudRuntime: true }
 }
 export function assertAttemptBudget(attempts, flowVersion = 1) {
   const runs = attempts.filter(attempt => uuid(attempt.runId))
@@ -381,7 +353,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     return value
   }
   async function rpc(action, args, options = {}) {
-    check(['issues.getIssue', 'agents.getIssueThread', 'task-runs.pollThreads',
+    check([...Object.values(WORKSPACE_READS), 'issues.getIssue', 'agents.getIssueThread', 'task-runs.pollThreads',
       'task-runs.pollTaskRuns', 'execution-settings.getBotModelMenu', 'agents.stopThread', 'agents.getThreadMachine',
       'coordinator.syncCoordinatorChat', 'coordinator.stopCoordinatorTurn', 'model-api-keys.updateApiKeyAfterQuota', 'workspace.switchWorkspace'].includes(action), 'configuration_required')
     const value = await read('/api/rpc', { ...options, body: { version: DESKTOP_RPC_VERSION, action, args: encode(args) },
@@ -408,6 +380,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       && matches[0].workspaceId === workspaceId, 'bot_configuration')
     return matches[0].id
   }
+  const readKeys = options => rpc(WORKSPACE_READS.getApiKeys, [workspaceId], options)
   const menuRead = (id, options) => rpc('execution-settings.getBotModelMenu', [id, workspaceId], options)
   async function readBot(id, options) {
     const [{ chat }, page] = await Promise.all([
@@ -417,18 +390,17 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     check(chat?.botId === id && chat.enabled === true, 'coordinator_disabled')
     check(Array.isArray(chat.items) && page.live?.ownerId === ownerId && page.live.workspaceId === workspaceId
       && Array.isArray(page.items) && page.items.length < 200 && page.nextCursor == null && !page.delta && !page.unchanged && !page.truncated && !page.hasMore
-      && page.items.every(row => uuid(row?.id) && nativeStatuses.has(row.status)), 'response_invalid')
+      && page.items.every(row => uuid(row?.id) && runStatuses.has(row.status)), 'response_invalid')
     // The idle gate includes standalone work. Scope to the smoke Bot only
     // when discovering runs owned by this submission.
     return { chat, threads: page.items }
   }
   async function quiet(botId) {
     const [bots, { threads, chat }, tasks] = await Promise.all([
-      read('/api/settings/workspace-bots'), readBot(botId), issueInventory(read, workspaceId),
+      rpc(WORKSPACE_READS.listWorkspaceBots, [workspaceId]), readBot(botId), issueInventory(read, workspaceId),
     ])
-    check(Array.isArray(bots?.bots), 'response_invalid')
-    check(bots.bots.every(bot => bot.status === 'idle' && bot.runningThreads === 0)
-      && threads.every(thread => nativeTerminal.has(thread.status)), 'workspace_busy')
+    assertWorkspaceBotsIdle(bots)
+    check(threads.every(thread => nativeTerminal.has(thread.status)), 'workspace_busy')
     for (let index = 0; index < tasks.length; index += 10) {
       await Promise.all(tasks.slice(index, index + 10).map(async issue => {
         const ledger = await read('/api/factory/tasks?issueId=' + issue.id)
@@ -452,8 +424,8 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
   }
   async function inventory() {
     const [order, connections, keys, profiles] = await Promise.all([
-      read('/api/settings/model-order?workspace=' + workspaceId), read('/api/subscriptions?workspace=' + workspaceId),
-      read('/api/settings/api-keys?workspace=' + workspaceId), profileRead(),
+      rpc(WORKSPACE_READS.getModelOrder, [workspaceId]), read('/api/subscriptions?workspace=' + workspaceId),
+      readKeys(), profileRead(),
     ])
     return { ownerId, order, connections, keys, profiles }
   }
@@ -497,7 +469,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
           && result.live?.ownerId === ownerId && result.live.workspaceId === workspace.id, 'owner_inventory_incomplete')
         const ids = result.items.map(value => kind === 'threads' ? value?.id : value?.runId)
         check(ids.every(uuid) && new Set(ids).size === ids.length
-          && result.items.every(value => nativeStatuses.has(value?.status)), 'owner_inventory_incomplete')
+          && result.items.every(value => runStatuses.has(value?.status)), 'owner_inventory_incomplete')
         if (kind === 'threads') {
           check(typeof result.version === 'string' && /^[0-9a-f]{32}$/.test(result.version) && Array.isArray(result.positions)
             && result.positions.length === ids.length && new Set(result.positions.map(value => value?.id)).size === ids.length
@@ -546,7 +518,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     if (gates.every(Boolean)) throw gates[0]
     if (state.keys.apiKeyAfterQuota) {
       await ownerIdle()
-      check((await read('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === true, 'preparation_conflict')
+      check((await readKeys()).apiKeyAfterQuota === true, 'preparation_conflict')
       const journal = recovery.preparation.fallback = { before: true, intended: false, write: 'intent', restored: false }
       await checkpoint()
       preparation.fallback = { before: true, acknowledged: false, journal }
@@ -617,7 +589,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     if (preparation.fallback) {
       try {
         await ownerIdle(true)
-        const current = (await read('/api/settings/api-keys?workspace=' + workspaceId, { cleanup: true })).apiKeyAfterQuota
+        const current = (await readKeys({ cleanup: true })).apiKeyAfterQuota
         if (current !== preparation.fallback.before) {
           // This existing boolean setting has no version/CAS API. Compare its
           // last acknowledged value immediately before restoring, never guess.
@@ -633,7 +605,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     }
   }
   async function runCase(item) {
-    const result = { case: item.id, model: item.model, status: 'running', cleanup: { state: 'not_created' } }
+    const result = { case: item.id, harness: item.harness, status: 'running', cleanup: { state: 'not_created' } }
     const fixture = fixtureTask(revision, item)
     const started = now()
     let botId, baseline, selectedModel, journal, profileCreated = false, submitted = false, browserWaiting = false, live, task, foreignActivity = false
@@ -643,9 +615,8 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
     function ownRun(found, runId) {
       const run = found?.run, identity = run?.executionIdentity
       check(run?.id === runId && !baseline.threads.has(runId) && run.botId === botId && issueIds.has(run.issueId)
-        && run.agentProfile?.profileId === fixture.profileId && identity?.requester === ownerId
-        && identity.executionPrincipal === ownerId && identity.outputOwner === ownerId && identity.botOwner === ownerId
-        && identity.botId === botId && identity.workspaceId === workspaceId && nativeStatuses.has(run.status), 'run_scope')
+        && run.agentProfile?.profileId === fixture.profileId && ownRunIdentity(identity, { ownerId, botId, workspaceId })
+        && runStatuses.has(run.status), 'run_scope')
       return run
     }
     async function inspect(cleanup = false) {
@@ -704,7 +675,12 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         const found = await read('/api/runs/' + runId + '/evidence', { cleanup: true })
         const run = ownRun(found, runId)
         if (cleanup) proofs.set(runId, { ...(proofs.get(runId) ?? { runId }), status: run.status, issueId: run.issueId })
-        else proofs.set(runId, runProof(found, { item, ownerId, workspaceId, botId, issueId: [...issueIds][0], profileId: fixture.profileId }))
+        else {
+          check(run.agentProfile.version === 1, 'run_profile')
+          const proof = assertRunEvidence(found, { ownerId, workspaceId, botId, issueId: [...issueIds][0],
+            harness: item.harness, model: result.model })
+          proofs.set(runId, { ...proof, profileId: fixture.profileId })
+        }
       }
       result.workflowRunIds = [...workflowIds]
       result.runs = [...proofs.values()]
@@ -812,6 +788,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       const menu = await menuRead(botId)
       const planned = preflightCase(item, { ...await inventory(), menu })
       selectedModel = menu.current
+      result.model = selectedModel.modelId
       check(!await profileRead(fixture.profileId, { missing: true }), 'previous_fixture')
       live = await openLiveImpl(read, workspaceId, { now })
       result.preflight = { ownSubscription: true, cloudReady: true, workspaceIdle: true, modelPreconfigured: true, paidFallbackOff: true, soleFixedProfileAvailable: true, liveReady: true }
@@ -821,7 +798,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       await quiet(botId)
       await checkpoint()
       const profile = { name: fixture.marker, description: 'Issue #1512 bounded acceptance', enabled: true, harness: item.harness,
-        model: { mode: 'fixed', harness: item.harness, model: item.model, source: planned.source.source }, effort: 'low', roles: [], skills: [], instructions: '' }
+        model: { mode: 'fixed', harness: item.harness, model: result.model, source: planned.source.source }, effort: 'low', roles: [], skills: [], instructions: '' }
       // Deterministic request ID prevents a runner retry from spending again.
       profileCreated = true
       const created = await read(profilePath(workspaceId), { body: { workspaceId, requestId: fixture.profileId, profile } })
@@ -832,7 +809,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
       const available = await profileRead()
       check(available.profiles.filter(value => value.enabled && !value.archivedAt).every(value => value.id === fixture.profileId)
         && available.availability?.[fixture.profileId]?.available === true, 'profile_changed')
-      check((await read('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+      check((await readKeys()).apiKeyAfterQuota === false, 'paid_fallback_enabled')
       check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
       const deadline = now() + timeoutMs
       if (browserSubmit) {
@@ -841,7 +818,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         // submission/trace/replay IDs; the driver neither obtains nor injects them.
         browserWaiting = true; result.submission = { source: 'browser', observed: false }
         await onBrowserReady({ type: 'mikka_observability_browser_ready', version: 1, revision, case: item.id,
-          workspaceId, botId, profileId: fixture.profileId, marker: fixture.marker, model: item.model, harness: item.harness,
+          workspaceId, botId, profileId: fixture.profileId, marker: fixture.marker, harness: item.harness,
           destination: 'cloud', input, artifact: { title, content }, expiresAt: new Date(deadline).toISOString() })
       } else {
         const traceId = randomBytes(16).toString('hex'), parentSpanId = randomBytes(8).toString('hex')
@@ -866,7 +843,7 @@ export async function runObservabilityAcceptance({ env = process.env, execute = 
         check(profiles.profiles.filter(value => value.enabled && !value.archivedAt).length === 1
           && profiles.profiles.some(value => value.id === fixture.profileId && value.version === 1 && value.enabled), 'profile_changed')
         check(sameModel((await menuRead(botId)).current, selectedModel), 'model_changed')
-        check((await read('/api/settings/api-keys?workspace=' + workspaceId)).apiKeyAfterQuota === false, 'paid_fallback_enabled')
+        check((await readKeys()).apiKeyAfterQuota === false, 'paid_fallback_enabled')
         if (task) {
           check([...proofs.values()].every(proof => !['failed', 'stopped', 'cancelled', 'paused', 'waiting_input'].includes(proof.status)), 'run_failed')
           const reviewed = factoryReviewProof(task, proofs)
@@ -974,7 +951,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   await mkdir(directory, { recursive: true, mode: 0o700 })
   await writeFile(directory + '/report.json', JSON.stringify(report, null, 2) + '\n', { mode: 0o600 })
   const summary = '## Run observability acceptance\n\nResult: ' + report.status + (report.code ? ' (' + report.code + ')' : '')
-    + '\n\n' + (report.cases ?? []).map(value => '- ' + value.model + ': ' + value.status + (value.code ? ' (' + value.code + ')' : '')).join('\n')
+    + '\n\n' + (report.cases ?? []).map(value => '- ' + (value.model ?? value.case) + ': ' + value.status + (value.code ? ' (' + value.code + ')' : '')).join('\n')
     + '\n\nPostHog ingestion and real browser replay are separate verification steps.\n'
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, summary)
   console.log(summary)

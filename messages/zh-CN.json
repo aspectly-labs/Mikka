@@ -1374,7 +1374,6 @@
     "emptyHint": "{name} 会开任务、派 Agent 去做，PR 准备好时叫你"
   },
   "Errors": {
-    "issueScopeInLinear": "请先确认如何处理 Linear 中的任务，再转为个人任务。",
     "sharedWorkNotAllowed": "个人工作区的线程和 Bot 只能设为私有。",
     "inviteInvalidEmails": "邮箱地址无效、为空或数量过多，请检查后重试。",
     "executionAccountUnavailable": "此账号不可用。",
@@ -1386,7 +1385,6 @@
     "scheduleAgentReadUnavailable": "自动化暂时无法运行模型，请稍后重试。",
     "factoryQuestionClosed": "此问题已停止接收回答。",
     "deviceHasActiveRuns": "此设备仍有运行中的线程，请先停止后再移除。",
-    "issueScopeInvalid": "归属只能是工作区或个人。",
     "suggestionNotFound": "这条建议已经处理过了。",
     "invalidSuggestion": "这条建议无效。",
     "invalidAttachmentsQuery": "附件查询参数无效。",
@@ -1437,7 +1435,6 @@
     "executionPlaceInvalid": "请选择可用设备或云端。",
     "threadCannotContinue": "这个线程没有关联任务，无法再次运行。",
     "scheduleNotFound": "自动化不存在或已删除。",
-    "issueScopeOwnerOnly": "只有任务所有者可以修改归属。",
     "factoryStopped": "任务已停止。",
     "executionCommandNotFound": "找不到这次检测。",
     "issueStateDefaultLocked": "先把另一个状态设为默认，再删除这个。",
@@ -1470,7 +1467,6 @@
     "scheduleNotActive": "自动化已暂停或已结束，恢复后方可运行。",
     "workspaceNotFound": "没有可访问的工作区。",
     "passwordIncorrect": "当前密码不正确。",
-    "issueScopeConfirmationRequired": "转为个人任务前，请确认外部平台的副本可能仍然可见。",
     "scheduleRunAsConsentRequired": "只有运行身份本人或所有者、管理员可以这样做。",
     "taskWorkspaceMismatch": "任务、线程、Artifact 和 Agent 必须属于同一工作区。请使用当前工作区的资源。",
     "issueChildTitleRequired": "子任务标题不能为空",
@@ -1493,7 +1489,6 @@
     "accountDeletionPending": "账户删除等待清理完成。",
     "messageTooLong": "消息过长，请缩短后重试。",
     "factoryQuestionExpired": "问题已过期。",
-    "issueScopeTeamRequired": "转到工作区前，请先明确选择 Mikka 团队。",
     "teamIssueChanged": "团队或任务已发生变化，请刷新后重试。",
     "apiKeyBaseUrlInvalid": "Base URL 需要是公网上的 https 地址。",
     "ambiguousLocalTime": "这个时间在夏令时切换当天出现两次，请选择较早或较晚的一次。",
@@ -4094,31 +4089,6 @@
       "waiting": "等待你",
       "error": "Agent 出错"
     },
-    "scope": {
-      "confirm": {
-        "action": "改为个人",
-        "checking": "正在检查 Linear 同步记录…",
-        "archiveIsNotErasure": "Linear 中的原议题和评论仍可能可见。",
-        "alreadyPersonal": "这个任务已经是个人任务。",
-        "linearCopy": "已同步到 Linear 的副本可能仍对团队可见；没有同步记录也不能证明不存在历史副本。",
-        "description": "改为个人后，团队成员在 Mikka 中将不再看到这个任务。",
-        "title": "改为个人任务？",
-        "recheck": "重新检查",
-        "blocked": "这个任务在 Linear 中有关联、发布或未完成的同步记录。处理方式确定前，暂时不能改为个人。"
-      },
-      "linearSync": "Linear 同步",
-      "workspaceUnavailable": "无法获取所属工作区",
-      "linearDisabled": "已关闭 Linear 同步。",
-      "movedToPersonal": "已改为个人任务，只留在 Mikka。",
-      "linearEnabled": "已启用",
-      "judgedByAgent": "自动判断",
-      "workspace": "工作区",
-      "disableLinear": "关闭 Linear 同步",
-      "disableLinkedLinear": "解除关联的 Linear 议题",
-      "label": "归属",
-      "movedToWorkspace": "已移到工作区。",
-      "personal": "个人"
-    },
     "status": {
       "doing": "进行中",
       "done": "已完成",
@@ -4660,11 +4630,6 @@
       "label": "出现合并冲突时唤醒 Agent",
       "keywords": "出现合并冲突时唤醒 Agent"
     }
-  },
-  "MobilePush": {
-    "verificationCode": "收到一条验证码",
-    "genericNotification": "新消息",
-    "testNotification": "测试通知"
   },
   "Projects": {
     "form": {

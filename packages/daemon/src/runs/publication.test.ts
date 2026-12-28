@@ -21,12 +21,14 @@ it.each([true, false])("honors the Factory check's command inference setting (%s
   const publish = vi.fn<NonNullable<PublicationDeps["publisher"]>["publish"]>(async () => ({
     branch: "mikka/issue", commit: "a".repeat(40), pushed: false, remote: null,
   }))
+  const snapshot = vi.fn(async () => "verified-tree")
   const result = await verifyAndPublish({
     deps: {
+      adapterStateDir: "/fixture/adapters",
       journal: { get: () => undefined, update: vi.fn() },
       worktrees: { changedFiles: async () => ["package.json"] },
       verify,
-      publisher: { snapshot: async () => "verified-tree", publish },
+      publisher: { snapshot, publish },
     },
     runId: assignment.runId,
     assignment,
@@ -34,18 +36,18 @@ it.each([true, false])("honors the Factory check's command inference setting (%s
     worktree: "/worktree",
     signal,
     assertLive: () => signal.throwIfAborted(),
-    githubEnvironment: () => undefined,
-    getStopReason: () => "submitted",
+    active: { cancelRequested: false },
     isStopping: () => false,
-    cancelRequested: false,
     logPublishError: vi.fn(),
     emitPublish: vi.fn(),
   }, {
     type: "exit",
     outcome: "succeeded",
+    stopReason: "submitted",
     report: { verificationCommand: { command: "pnpm test", basis: "package.json test script" } },
   })
 
+  expect(snapshot).toHaveBeenCalledTimes(inferCommand ? 2 : 0)
   if (inferCommand) {
     expect(verify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ command: "pnpm test" }))
     expect(publish).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ tree: "verified-tree" }))
@@ -76,7 +78,7 @@ it("completes a late cancellation with the journal's source commit, not the agen
   const complete = vi.fn()
   finishRun({
     runId: runAssignment.runId,
-    journal: { get: () => journalEntry, update: vi.fn() },
+    entry: journalEntry,
     active: { cancelRequested: true, session: null },
     closeOutput: vi.fn(),
     setState,

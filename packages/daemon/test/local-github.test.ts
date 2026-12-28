@@ -199,7 +199,7 @@ it.each(['submitted', 'start-failure', 'cancelled'] as const)('keeps the local c
       }, async cancel() { stop() }, async send() {} }
     }, async resume() { throw Error('Unexpected resume') },
   }
-  const supervisor = new RunSupervisor({ journal, log: createLogger({ level: 'silent' }),
+  const supervisor = new RunSupervisor({ adapterStateDir: join(f.root, 'adapters'), journal, log: createLogger({ level: 'silent' }),
     outbox: { push() {}, async compact() {}, lastChunkSeq() { return 0 } } as unknown as SupervisorDeps['outbox'],
     adapters: new Map([['mock', adapter]]), worktrees: new WorktreeManager(join(f.root, 'worktrees')),
     repository: () => ({ repoId: 'repo', name: 'fixture', path: repo }), baseRef: async () => 'main',

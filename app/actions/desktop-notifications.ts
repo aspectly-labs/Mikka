@@ -6,9 +6,9 @@ import type { z } from 'zod'
 import { ActionFailureError, runAction } from '@/lib/action-error'
 import type { ActionResult } from '@/lib/action-result'
 import { auth } from '@/lib/auth'
-import { desktopNotifyQuestions, filterDesktopCandidates, readDesktopNotify, type DesktopCandidate } from '@/lib/platform/desktop-notifications'
+import { desktopNotifyQuestions, readDesktopNotify, type DesktopCandidate } from '@/lib/platform/desktop-notifications'
 import { readPreferences } from '@/lib/preferences'
-import { inDndWindow, pushAllowed } from '@/lib/push-allowed'
+import { inDndWindow } from '@/lib/push-allowed'
 import { readDesktopNotificationRuntime } from '@/lib/settings/notification-preferences'
 import { listTaskRuns, listThreads } from './task-runs'
 
@@ -69,19 +69,12 @@ export async function chooseDesktopNotifications(raw: unknown): Promise<ActionRe
     if (!candidates.length) return { show: [] }
     const runtime = await readDesktopNotificationRuntime(userId)
     if (inDndWindow(runtime.dnd, runtime.timeZone)) return { show: [] }
-    let finishedAllowed = true
-    // Preferences affect completed-run notifications unless overridden by desktop-specific settings.
+    let finishedAllowed = false
     if (candidates.some(candidate => candidate.kind === 'finished')) {
       const preferences = await readPreferences(userId)
-      finishedAllowed = pushAllowed(preferences, ['finished'], { overrides: runtime.desktop, dnd: runtime.dnd, timeZone: runtime.timeZone })
+      finishedAllowed = preferences.proactive && (runtime.finished ?? preferences.pushFinished)
     }
-    candidates = filterDesktopCandidates(candidates, {
-      dnd: runtime.dnd,
-      timeZone: runtime.timeZone,
-      overrides: runtime.desktop,
-      legacyDecide: runtime.legacyPushDecide,
-      finishedAllowed,
-    })
+    candidates = candidates.filter(candidate => candidate.kind === 'finished' ? finishedAllowed : runtime.decide)
     if (!candidates.length) return { show: [] }
     const [{ decide }, { hostedBillingScope }, { executionWorkspace }] = await Promise.all([import('@/lib/coordinator/decide'), import('@/lib/abuse/context'), import('@/lib/execution-settings')])
     let answers = null

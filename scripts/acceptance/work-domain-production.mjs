@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { entryKey, modelId, ownRunIdentity, runStatuses } from './model-order-cases.mjs'
 import { actionsMikkaRepository } from '../cloudflare-source.mjs'
 import { observeEveSession, submitEveMessage } from './eve-session.mjs'
 /** Epic #1687. Ordinary shared-account APIs, only inside the existing OIDC job.
@@ -16,9 +17,9 @@ import { createSessionClient, decodeWire, smokeAcceptanceAccount, selectAcceptan
 
 export const ORIGIN = 'https://app.aspectlylabs.com'
 export const CASES = Object.freeze([
-  { id: 'claude', harness: 'claude_code', model: 'claude-haiku-5-5', title: '核对领域模型上线与迁移说明',
+  { id: 'claude', harness: 'claude_code', title: '核对领域模型上线与迁移说明',
     work: '审阅当前仓库的 README、开发/部署文档和已有数据库迁移。对照 Epic #1687 的稳定 Task 编号、Team 归档保留和未知归属隔离要求，以及 #4066 的旧 Project 退役和历史保留，交付一份有文件定位的上线核对报告。Mikka 本体重点核对 docs/operations/domain-model-rollout.md 与实际 migration/backfill 顺序；其他仓库则明确说明现有结构如何接入这些约束。只报告可从实际文件证实的缺口；不存在的文件或契约必须标为未验证，不猜测。' },
-  { id: 'codex', harness: 'codex', model: 'gpt-6-luna', title: '审阅项目仓库环境准入与历史兼容',
+  { id: 'codex', harness: 'codex', title: '审阅项目仓库环境准入与历史兼容',
     work: '审阅当前仓库的执行、CI 和环境配置约束，交付 Epic #1687 / #4066 的 Workspace 仓库和 Environment 准入与历史保留核对报告。Mikka 本体重点检查 lib/project-resources、queue/claim 和 daemon 的配置冻结、归档拒绝和 continuation；其他仓库则据其真实 README/CI 配置列出接入时需要的 branch、runtime、harness 约束。列出具体文件依据、风险和行动项；没有依据的部分标为未验证，不宣称已做生产测试。' },
 ])
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
@@ -125,17 +126,17 @@ async function inventory(client, shared) {
     client.rpc('bots.listBots', []),
     client.rpc('project-resources.listProjectResources', [shared.workspaceId]), client.json('/api/integrations/github'),
     client.json('/api/factory/agent-profiles?workspaceId=' + shared.workspaceId + '&location=cloud'),
-    client.rpc('model-order.getModelOrder', [shared.workspaceId]), client.json('/api/settings/api-keys?workspace=' + shared.workspaceId),
+    client.rpc('model-order.getModelOrder', [shared.workspaceId]), client.rpc('model-api-keys.getApiKeys', [shared.workspaceId]),
   ])
   check(Array.isArray(bots) && Array.isArray(resources.environments)
     && Array.isArray(github.repositories) && github.viewerId === shared.ownerId && Array.isArray(management.profiles)
-    && Array.isArray(management.catalog?.models) && Array.isArray(order.candidates), 'response_invalid')
+    && Array.isArray(management.catalog?.models) && Array.isArray(order.candidates) && Array.isArray(order.entries), 'response_invalid')
   chatFallback(keys)
   check(management.profiles.length < 101, 'profile_inventory_truncated')
   const sources = order.candidates.filter(row => row.source?.kind === 'subscription' && uuid(row.source.connectionId)
-    && row.credentialOwnerId === shared.ownerId && CASES.some(item => row.harness === item.harness && row.model === item.model))
+    && row.credentialOwnerId === shared.ownerId && modelId(row.model) && CASES.some(item => row.harness === item.harness))
   const sharedEnvironments = resources.environments.filter(row => row.scope === 'workspace')
-  return { bots, resources: { ...resources, environments: sharedEnvironments }, github, management, sources, keys }
+  return { bots, resources: { ...resources, environments: sharedEnvironments }, github, management, sources, entries: order.entries, keys }
 }
 const sameSource = (row, item, connectionId) => row?.harness === item.harness && row?.model === item.model
   && row.source?.kind === 'subscription' && row.source.connectionId === connectionId
@@ -144,7 +145,7 @@ const sameSource = (row, item, connectionId) => row?.harness === item.harness &&
  * quotaFallbackKey/apiKeyChatBaseUrl contract: the fallback flag alone cannot
  * move a fixed Profile Run; a chat needs an owner key serving that exact model.
  * A teammate's shared key is not part of this catalog or that fallback path. */
-function chatFallback(keys, modelId) {
+function chatFallback(keys, models = []) {
   check(typeof keys?.apiKeyAfterQuota === 'boolean' && Array.isArray(keys.keys), 'response_invalid', 'api_key_catalog')
   for (const key of keys.keys) check(uuid(key?.id) && ['anthropic', 'openai', 'deepseek', 'kimi', 'custom'].includes(key.provider)
     && ['anthropic', 'openai'].includes(key.protocol) && (key.baseUrl === null || typeof key.baseUrl === 'string')
@@ -152,17 +153,17 @@ function chatFallback(keys, modelId) {
       && ['https:', 'http:'].includes(new URL(key.baseUrl).protocol))
     && Array.isArray(key.models) && key.models.every(model => typeof model === 'string' && model.length > 0), 'response_invalid', 'api_key_catalog')
   return { enabled: keys.apiKeyAfterQuota, reachable: keys.apiKeyAfterQuota && keys.keys.some(key =>
-    (key.provider !== 'custom' || key.protocol === 'openai') && (modelId ? key.models.includes(modelId) : CASES.some(item => key.models.includes(item.model)))) }
+    (key.provider !== 'custom' || key.protocol === 'openai') && models.some(model => key.models.includes(model))) }
 }
 
 /** Automatic review selects among all enabled Profiles, not the producer's pin.
- * Require a closed set of fixed small subscriptions BEFORE any paid submission.
+ * Require a closed set of fixed owner subscriptions before any paid submission.
  * Fixed Profiles also refuse provider fallback; inherited/default routing cannot
  * prove this boundary from the ordinary API and is therefore blocked here. */
 export function reviewGuard(state, scope, chatModelId) {
-  check(!chatFallback(state.keys, chatModelId).reachable, 'paid_fallback_enabled')
+  check(!chatFallback(state.keys, chatModelId ? [chatModelId] : scope.cases.map(item => item.model)).reachable, 'paid_fallback_enabled')
   for (const profile of state.management.profiles.filter(row => row.enabled && !row.archivedAt)) {
-    check(profile.model?.mode === 'fixed' && CASES.some(item => sameSource(profile.model, item, scope.models[item.id].connectionId))
+    check(profile.model?.mode === 'fixed' && scope.cases.some(item => modelId(item.model) && sameSource(profile.model, item, scope.models[item.id].connectionId))
       && (profile.harness === 'auto' || profile.harness === profile.model.harness), 'review_model_unbounded')
   }
 }
@@ -175,9 +176,11 @@ async function basicScope(client, shared, state, scope) {
     && (state.resources.policy?.mode === 'inherit' || state.resources.policy?.mode === 'restricted'
       && state.resources.policy.repositoryKeys?.includes(scope.repositoryKey)), 'repository_denied')
   const menu = await client.rpc('execution-settings.getBotModelMenu', [scope.botId])
-  check(menu.current?.kind === 'subscription' && menu.current.chosen === true && !menu.current.fallback
-    && CASES.some(item => item.model === menu.current.modelId && item.harness === (menu.current.provider === 'claude' ? 'claude_code' : menu.current.provider))
-    && (menu.current.available === true || menu.current.availability === 'checking'), 'chat_model_unbounded')
+  const current = menu.current
+  check(current?.kind === 'subscription' && current.chosen === true && !current.fallback && current.route?.source === 'subscription'
+    && scope.cases.some(item => item.id === current.provider && modelId(item.model) && item.model === current.modelId
+      && scope.models[item.id].connectionId === current.route.connectionId)
+    && (current.available === true || current.availability === 'checking'), 'chat_model_unbounded')
   reviewGuard(state, scope, menu.current.modelId)
   return menu.current.modelId
 }
@@ -236,7 +239,7 @@ async function profileFor(client, state, scope, item, fingerprint, record) {
   let profile = source.profileId ? state.management.profiles.find(row => row.id === source.profileId) : null
   if (!source.profileId) {
     const id = stableUuid('profile:' + fingerprint)
-    const definition = { name: '领域模型审阅 · ' + (item.id === 'claude' ? 'Haiku' : 'Luna'),
+    const definition = { name: '领域模型审阅 · ' + item.id,
       description: 'Epic #1687 的一次正式只读报告；完成后归档此专用 Profile。', enabled: true,
       harness: item.harness, model: { mode: 'fixed', harness: item.harness, model: item.model,
         source: { kind: 'subscription', connectionId: source.connectionId } }, effort: 'low', roles: [], skills: [],
@@ -345,16 +348,13 @@ async function factoryState(client, record, shared) {
 
 export function runReceipt(evidence, shared, scope, issueId) {
   const run = evidence?.run, identity = run?.executionIdentity
-  const item = CASES.find(value => value.harness === run?.harness && value.model === run?.model)
+  const item = scope.cases.find(value => value.harness === run?.harness && modelId(value.model) && value.model === run?.model)
   const subscriptions = identity?.resourceBindings?.filter(row => row.kind === 'subscription') ?? []
   const device = identity?.resourceBindings?.find(row => row.kind === 'device')
   check(uuid(run?.id) && run.issueId === issueId && item && run.credentialType === 'subscription'
-    && ['queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing', ...TERMINAL].includes(run.status) && uuid(run.agentProfile?.profileId)
+    && (runStatuses.has(run.status) || run.status === 'completed') && uuid(run.agentProfile?.profileId)
     && run.subscriptionRoute === (item.harness === 'codex' ? 'codex_cli' : 'claude_code_cli'), 'run_model_mismatch')
-  check(identity?.version === 1 && identity.workspaceId === scope.workspaceId && identity.requester === shared.ownerId
-    && identity.executionPrincipal === shared.ownerId && identity.outputOwner === shared.ownerId
-    && identity.botOwner === shared.ownerId && identity.botId === shared.botId
-    && identity.personalResourcePolicy === 'requester_only' && uuid(device?.id) && device.ownerId === shared.ownerId && device.access === 'owner'
+  check(ownRunIdentity(identity, { ownerId: shared.ownerId, botId: shared.botId, workspaceId: scope.workspaceId }) && uuid(device?.id) && device.ownerId === shared.ownerId && device.access === 'owner'
     && subscriptions.length === 1 && subscriptions[0].ownerId === shared.ownerId && subscriptions[0].access === 'owner'
     && identity.billingAccount?.model?.kind === 'subscription' && identity.billingAccount.model.ownerId === shared.ownerId
     && identity.billingAccount.model.resourceId === subscriptions[0].id && identity.billingAccount?.runtime?.kind === 'e2b'
@@ -516,7 +516,7 @@ async function runCase(client, shared, options, item, deps, pin) {
         : !['done', 'canceled', 'duplicate'].includes(presentation.state) && presentation.group !== 'done')
       && (presentation.reason !== 'approval' || presentation.state === 'waiting' && presentation.group === 'pending'
         && presentation.needsAction !== 'quota' && presentation.blockedReason !== 'quota')
-      && [null, 'queued', 'preparing', 'running', 'paused', 'waiting_input', 'finishing', ...TERMINAL].includes(presentation.runStatus)
+      && (presentation.runStatus === null || presentation.runStatus === 'completed' || runStatuses.has(presentation.runStatus))
       && [null, 'triage', 'spec', 'implement', 'review', 'handoff', 'completed', 'cancelled'].includes(presentation.factoryStage)
       && [null, 'accepted', 'merged'].includes(presentation.completion)
       && (presentation.completion === null || presentation.factoryStage === 'completed'), 'response_invalid', 'task_presentation')
@@ -538,7 +538,7 @@ async function preflightSummary(client, shared, state, options) {
   const summary = { workspaceId: shared.workspaceId, workspaceRole: context.role,
     selectionRequired: !options.scope?.environmentId,
     counts: { bots: state.bots.length, environments: state.resources.environments.length,
-      profiles: state.management.profiles.length, sharedSmallModelSources: state.sources.length, authorizedRepositories: state.github.repositories.length },
+      profiles: state.management.profiles.length, ownSubscriptionSources: state.sources.length, authorizedRepositories: state.github.repositories.length },
     authorizedRepositoryKeys: state.github.repositories.map(row => 'v2/github.com/' + row.fullName?.toLowerCase()).filter(key => REPOSITORY.test(key)).sort().slice(0, 25),
     authorizedRepositoriesTruncated: state.github.repositories.length > 25,
     botIds: state.bots.map(row => row.id).filter(uuid).sort().slice(0, 25),
@@ -547,17 +547,17 @@ async function preflightSummary(client, shared, state, options) {
       scope: row.scope, runtime: row.configuration.runtime, harness: row.configuration.harness, repositoryCount: row.repositories.length,
       repositories: row.repositories.map(({ key, baseBranch, primary, clone }) => ({ repositoryKey: key, baseBranch, primary, clone })) })),
     sources: state.sources.map(row => ({ harness: row.harness, model: row.model, connectionId: row.source.connectionId,
-      cloudAvailable: state.management.catalog.models.some(model => sameSource(model, CASES.find(item => item.harness === row.harness), row.source.connectionId) && model.available === true) })),
+      cloudAvailable: state.management.catalog.models.some(model => sameSource(model, row, row.source.connectionId) && model.available === true) })),
     profiles: state.management.profiles.map(row => ({ profileId: row.id, version: row.version, enabled: row.enabled,
-      fixed: row.model?.mode === 'fixed', permittedSmallModel: CASES.some(item => row.model?.harness === item.harness && row.model?.model === item.model && row.model?.source?.kind === 'subscription') })),
+      fixed: row.model?.mode === 'fixed', permittedSubscription: state.sources.some(item => sameSource(row.model, item, item.source.connectionId)) })),
     apiKeyFallbackDisabled: state.keys.apiKeyAfterQuota === false,
-    ownChatKeyFallbackReachable: chatFallback(state.keys).reachable }
+    ownChatKeyFallbackReachable: chatFallback(state.keys, state.sources.map(row => row.model)).reachable }
   if (options.scope?.environmentId) {
     try {
       const selected = await selectedScope(client, shared, state, options.scope)
       summary.selection = selected.summary; summary.activeScopeVerified = true
-      summary.ownChatKeyFallbackReachable = chatFallback(state.keys, selected.summary.coordinatorModel).reachable
-      summary.models = CASES.map(item => {
+      summary.ownChatKeyFallbackReachable = chatFallback(state.keys, [selected.summary.coordinatorModel]).reachable
+      summary.models = options.scope.cases.map(item => {
         try {
           check(['any', item.harness].includes(selected.environment.configuration.harness), 'environment_incompatible')
           modelReady(state, options.scope, item)
@@ -602,12 +602,21 @@ export async function runDomainAcceptance({ env = process.env, fetchImpl = fetch
     const shared = await selectAcceptanceTeam(client, { ownerId, workspace: options.scope?.workspaceId }, id => { originalWorkspaceId = id })
     report.team = shared.evidence
     const state = await inventory(client, shared)
+    if (options.scope) options.scope.cases = CASES.map(item => {
+      const { connectionId, profileId } = options.scope.models[item.id]
+      const fixed = state.management.profiles.find(profile => profile.id === profileId)?.model
+      const choices = state.sources.filter(row => row.harness === item.harness && row.source.connectionId === connectionId
+        && (!profileId || fixed?.model === row.model))
+      const selected = choices.length === 1 ? choices[0]
+        : state.entries.find(entry => choices.some(row => entryKey(row) === entryKey(entry)))
+      return { ...item, model: selected?.model }
+    })
     report.preflight = await preflightSummary(client, shared, state, options)
     if (options.mode === 'preflight') report.status = report.preflight.failure || report.preflight.models?.some(row => !row.ready) ? 'blocked' : 'preflight_complete'
     else {
       shared.botId = options.scope.botId
       const deps = { WebSocketImpl, now, signal, observe, cleanupClient, workDeadline }
-      for (const item of CASES) {
+      for (const item of options.scope.cases) {
         if (signal?.aborted) throw new DomainError('interrupted')
         report.cases.push(await runCase(client, shared, options, item, deps, pin))
       }

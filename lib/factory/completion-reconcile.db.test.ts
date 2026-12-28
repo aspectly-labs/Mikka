@@ -968,12 +968,12 @@ test("run completion enters review without the Coordinator; replays do not advan
       assert.equal(await providerContinuationLaunchMatches(pool, prior, queued), true, 'guard mutations are rolled back');
     });
 
-    await t.test('provider handoff rejects changed standing scope, repository and monitor placement with no orphan queue row', async () => {
+    await t.test('provider handoff rejects changed scope, permissions, repository, epoch or a retired monitor retry without orphaning the child', async () => {
       const otherRepoId = randomUUID();
       await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,'owner','v2/github.com/acme/other-provider-fixture','https://github.com/acme/other-provider-fixture.git')`, [otherRepoId, deviceId]);
-      for (const fault of ['scope', 'permissions', 'repository', 'epoch', 'monitor-placement']) {
+      for (const fault of ['scope', 'permissions', 'repository', 'epoch', 'monitor']) {
         const f = await providerSource();
-        if (fault === 'monitor-placement') {
+        if (fault === 'monitor') {
           await pool.query("UPDATE factory_tasks SET stage='monitor' WHERE id=$1", [f.task.id]);
           await pool.query("UPDATE factory_attempts SET stage='monitor' WHERE id=$1", [f.task.attemptId]);
         }
@@ -987,9 +987,13 @@ test("run completion enters review without the Coordinator; replays do not advan
               { code: '23514', message: 'taskWorkspaceMismatch' }, 'a frozen identity cannot move the child into another workspace');
           }
           if (fault === 'permissions') await tx.query(`UPDATE agent_runs SET "agentDefinition"="agentDefinition"-'readOnly' WHERE id=$1`, [childId]);
-          if (fault === 'repository' || fault === 'monitor-placement') await tx.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [childId, otherRepoId]);
+          if (fault === 'repository') await tx.query('UPDATE agent_runs SET "deviceRepoId"=$2 WHERE id=$1', [childId, otherRepoId]);
           if (fault === 'epoch') await tx.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{requestEpoch}',to_jsonb($2::text)) WHERE id=$1`, [f.task.attemptId, randomUUID()]);
-          if (fault !== 'scope') await assert.rejects(adoptProviderContinuation(tx, 'owner', f.runId, childId, () => store), error => error instanceof FactoryError && ['factoryRunMismatch', 'factoryStale'].includes(error.code), fault);
+          if (fault !== 'scope') {
+            const expected = fault === 'monitor' ? 'factoryTransition' : fault === 'epoch' ? 'factoryStale' : 'factoryRunMismatch';
+            await assert.rejects(adoptProviderContinuation(tx, 'owner', f.runId, childId, () => store),
+              error => error instanceof FactoryError && error.code === expected, fault);
+          }
         } finally { await tx.query('ROLLBACK'); tx.release(); }
         assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE id=$1', [childId])).rowCount, 0, fault);
         const current = await store.read('owner', f.task.id);

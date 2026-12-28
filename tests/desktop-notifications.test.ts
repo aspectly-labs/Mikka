@@ -11,11 +11,8 @@ test('desktop decisions read completion preferences only for a currently owned c
   let runtime = {
     dnd: { enabled: false, start: '22:00', end: '08:00', days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const },
     timeZone: null as string | null,
-    mobile: { decide: null, review: null, finished: null, briefing: null },
-    desktop: { decide: null as boolean | null, review: null, finished: null as boolean | null, briefing: null },
-    emailInvitations: null,
-    sound: 'default' as const,
-    legacyPushDecide: null as boolean | null,
+    decide: true,
+    finished: null as boolean | null,
   }
   let runReads = 0, threadReads = 0, preferenceReads = 0, runtimeReads = 0, decisions = 0
   let threads: { id: string; pullState: string | null; title: string | null; prompt: string; agentName: string }[] = []
@@ -29,6 +26,12 @@ test('desktop decisions read completion preferences only for a currently owned c
       listTaskRuns: async () => { runReads++; return runs },
       listThreads: async () => { threadReads++; return threads },
     } }),
+    mock.module('@/lib/db', { namedExports: { pool: {
+      query: async (_sql: string, [ids, owner]: [string[], string]) => {
+        assert.equal(owner, userId)
+        return { rows: ids.map(id => ({ id, title: 'Release', author: 'Sam' })) }
+      },
+    } } }),
     mock.module(new URL('../lib/preferences.ts', import.meta.url).href, { namedExports: {
       readPreferences: async (owner: string) => {
         assert.equal(owner, userId, 'preferences always belong to the authenticated person')
@@ -113,9 +116,11 @@ test('desktop decisions read completion preferences only for a currently owned c
     await t.test('scheduled DND and per-channel desktop overrides filter candidates before asking the model', async () => {
       runs = [owned('finished', 'succeeded'), owned('awaiting', 'waiting_input')]
       preferences = { proactive: true, pushFinished: false }
-      runtime = { ...runtime, desktop: { ...runtime.desktop, decide: false, finished: true } }
+      runtime = { ...runtime, decide: false, finished: true }
       assert.deepEqual(await chooseDesktopNotifications([candidate('finished'), candidate('awaiting')]), { show: [candidate('finished').id] })
       assert.equal(decisions, 4)
+      preferences = { proactive: false, pushFinished: true }
+      assert.deepEqual(await chooseDesktopNotifications([candidate('finished')]), { show: [] }, 'a completion override cannot bypass proactive=false')
 
       runtime = { ...runtime, dnd: { enabled: true, start: '00:00', end: '00:00', days: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] } }
       const beforeReads = preferenceReads
@@ -125,7 +130,7 @@ test('desktop decisions read completion preferences only for a currently owned c
       assert.ok(runtimeReads >= 2)
     })
     await t.test('a merged pull request is judged only for a thread of the person that the list says merged', async () => {
-      runtime = { ...runtime, dnd: { ...runtime.dnd, enabled: false }, desktop: { ...runtime.desktop, decide: true } }
+      runtime = { ...runtime, dnd: { ...runtime.dnd, enabled: false }, decide: true }
       threads = [
         { id: 'run-merged', pullState: 'merged', title: 'Login fix', prompt: 'Fix login', agentName: 'Codex' },
         { id: 'run-open', pullState: 'open', title: null, prompt: 'Other', agentName: 'Codex' },
@@ -137,6 +142,11 @@ test('desktop decisions read completion preferences only for a currently owned c
       assert.deepEqual(judged.at(-1), ['merged:run-merged'])
       assert.equal(threadReads, 1)
       assert.equal(runReads, runsBefore, 'no task-run read without a run candidate')
+      const mention = { id: 'mentioned:one', kind: 'mentioned', messageId: '10000000-0000-4000-8000-000000000002' }
+      assert.deepEqual(await chooseDesktopNotifications([mention]), { show: [mention.id] })
+      runtime.decide = false
+      assert.deepEqual(await chooseDesktopNotifications([mention, merged('run-merged')]), { show: [] })
+      assert.equal(decisions, before + 2, 'muted mentions and merges do not reach the model')
       assert.deepEqual(await chooseDesktopNotifications([{ id: 'mentioned:x', kind: 'mentioned', messageId: 'not-a-uuid' }]), { show: [] }, 'a malformed mention is dropped before any read')
     })
   } finally { for (const handle of mocks.reverse()) handle.restore() }

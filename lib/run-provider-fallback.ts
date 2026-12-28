@@ -104,7 +104,7 @@ export async function providerContinuationLaunchMatches(query: Query, prior: Run
     JOIN factory_attempts a ON a.id=t."attemptId" AND a."taskId"=t.id AND a.stage=t.stage
     JOIN factory_attempts previous ON previous."taskId"=t.id AND previous."runId"=$1 AND previous.stage=a.stage AND previous.status='failed'
     JOIN factory_events e ON e."taskId"=t.id AND e."eventId"=$4
-    WHERE t."userId"=$3 AND t."issueId"=$5 AND t.status='running' AND t.stage IN ('review','verify','monitor')
+    WHERE t."userId"=$3 AND t."issueId"=$5 AND t.status='running' AND t.stage IN ('review','verify')
       AND a."runId"=$2 AND a.output->>'requestEpoch'=t."sourceEventId"::text
       AND previous.output->>'requestEpoch'=t."sourceEventId"::text
       AND a."candidateId" IS NOT DISTINCT FROM t."candidateId" AND previous."candidateId" IS NOT DISTINCT FROM t."candidateId"
@@ -384,12 +384,12 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
     LEFT JOIN device_repos repo ON repo.id=$3 AND repo."userId"=$2 WHERE d.id=$1 AND d."ownerId"=$2`, [source.deviceId, source.userId, source.deviceRepoId])
   if (!origin) return blocked()
   const location = origin.kind === 'cloud' && !source.agentDefinition.allowLocalRecovery ? 'cloud' : source.agentDefinition.modelDispatch.location
-  // A monitor's candidate environment is fixed. Its next model must run on that same machine; Factory admission rechecks the exact repository.
   const monitor = (await pool.query(`SELECT 1 FROM factory_tasks t JOIN factory_attempts a ON a.id=t."attemptId"
     WHERE t."userId"=$1 AND a."runId"=$2 AND t.stage='monitor'`, [userId, source.id])).rowCount !== 0
+  if (monitor) return blocked()
   const checkpointUnavailable = source.report?.providerCheckpoint === 'unavailable'
   for (let index = 0; index <= stored.entries.length; index++) {
-    const selected: ModelDispatch = await resolveModelDispatch(pool, scope, null, location, source.agentDefinition.pinnedDeviceId ?? ((monitor || checkpointUnavailable) && origin.kind === 'local' ? source.deviceId ?? undefined : undefined),
+    const selected: ModelDispatch = await resolveModelDispatch(pool, scope, null, location, source.agentDefinition.pinnedDeviceId ?? (checkpointUnavailable && origin.kind === 'local' ? source.deviceId ?? undefined : undefined),
       { excludeEntryKeys: [...attempted].map(key => decodeURIComponent(key)), cloudPurpose: origin.remoteUrl ? 'task' : 'desktop', harness })
     if (selected.kind === 'none') return blocked(selected.skipped)
     attempted.add(attemptKey(selected.entry))
@@ -405,8 +405,7 @@ async function recoverAuthorizedProviderFailure(pool: Pool, source: Run, initial
     }
     try {
       const target = await prepareFallbackTarget(pool, scope, source, origin, selected, checkpointUnavailable)
-      if (target && (!monitor || (target.deviceId === source.deviceId && target.deviceRepoId === source.deviceRepoId)))
-        return await settle(pool, source, { ...initial, attempted: [...attempted] }, target)
+      if (target) return await settle(pool, source, { ...initial, attempted: [...attempted] }, target)
     } catch (error) {
       // Selection and admission are separate authorized reads; a removed credential or device marks this candidate unavailable, while unexpected faults propagate.
       if (error instanceof ActionFailureError && ['executionAccountUnavailable', 'executionModelUnknown', 'agentNoDevice', 'agentHarnessMissing'].includes(error.code)) {
