@@ -123,6 +123,7 @@ export const desktopActionOutputSchemas: Partial<Record<DesktopActionName, z.Zod
   'agents.getThreadInstructions': z.string(),
   'agents.getThreadMachine': threadMachineOutput,
   'agents.getThreadMachineOptions': threadMachineOptionsOutput,
+  'agents.moveThreadToTarget': z.boolean().nullable(),
   'agents.getThreadName': z.string().nullable(),
   'agents.getThreadSummary': threadSummaryOutput,
   'agents.getThreadChanges': threadChangesOutput,

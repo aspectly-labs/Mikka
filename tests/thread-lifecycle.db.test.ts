@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
+import { DatabaseError } from 'pg'
 import { pool } from '../lib/db'
 import { remoteKey } from '@mikka/protocol/repository'
 import { ownLiveRuntime } from './support/live-runtime'
@@ -113,7 +114,8 @@ test('a failed bounded fork rolls back its thread, messages and receipt before d
   t.after(async () => { await pool.query(`DROP INDEX IF EXISTS ${probe}`) })
   const input = { relation: 'fork', mode: 'full', idempotencyKey: randomUUID() } as const
   effects.length = 0
-  await assert.rejects(spawnThread(owner, rootId, input), { code: '23505', constraint: probe })
+  await assert.rejects(spawnThread(owner, rootId, input), error => error instanceof Error && error.cause instanceof DatabaseError
+    && error.cause.code === '23505' && error.cause.constraint === probe)
   assert.equal((await pool.query('SELECT id FROM threads WHERE owner_id=$1', [owner.id])).rowCount, 1)
   assert.deepEqual(await listThreadChildren(owner, rootId), [])
   assert.deepEqual(effects, [])
@@ -219,7 +221,7 @@ test('patch moves task binding and tags on the root; foreign, cross-workspace an
   const linkedTask = async () => (await pool.query('SELECT issue_id FROM threads WHERE id=$1', [threadId])).rows[0]?.issue_id
   effects.length = 0
   await assert.rejects(patchThread(owner, rootId, { taskId: next, folder: 'invalid\0' }),
-    error => error instanceof Error && (error.cause as { code?: string })?.code === '22021')
+    error => error instanceof Error && error.cause instanceof DatabaseError && error.cause.code === '22021')
   assert.equal(await linkedTask(), (await pool.query('SELECT "issueId" FROM agent_runs WHERE id=$1', [rootId])).rows[0].issueId)
   assert.notEqual(await linkedTask(), next)
   assert.deepEqual(effects, [])

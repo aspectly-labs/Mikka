@@ -110,7 +110,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const { DESKTOP_RPC_VERSION: version, decode } = await import('../lib/desktop-rpc/wire')
     const rpc = async (name: string, ...args: unknown[]) => {
       const request = new Request(`${origin}/mikka/api/desktop/rpc`, {
-        method: 'POST', headers, body: JSON.stringify({ action: 'task-runs.' + name, args, version }),
+        method: 'POST', headers, body: JSON.stringify({ action: name.includes('.') ? name : 'task-runs.' + name, args, version }),
       })
       const response = await send(request, () => dispatch(request))
       const body = await response.json()
@@ -239,20 +239,71 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
           SELECT 1 FROM pg_locks WHERE database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND locktype='advisory' AND NOT granted
             AND classid=parts.hi AND objid=CASE WHEN low>=2147483648 THEN (low-4294967296)::int ELSE low::int END
         )`, [JSON.stringify(['task-thread', owner, lockedIssueId])])).rowCount),
-      'DELETE did not wait for the thread dispatch fence')
-    const holdThreadLocks = async (lockedIssueId: string) => {
+      'The lifecycle write skipped the dispatch fence')
+    const whileBlocked = async <T>(task: string, write: () => Promise<T>, change: (client: import('pg').PoolClient) => Promise<unknown>) => {
       const client = await pool.connect()
-      await client.query('BEGIN')
-      for (const kind of ['task-thread', 'dispatch-issue'])
-        await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, owner, lockedIssueId])])
-      let held = true
-      return async () => {
-        if (!held) return
-        held = false
+      try {
+        await client.query('BEGIN')
+        for (const kind of ['task-thread', 'dispatch-issue'])
+          await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, owner, task])])
+        const pending = write()
+        await waitForAdvisoryWaiter(task)
+        await change(client)
+        await client.query('COMMIT')
+        return pending
+      } catch (error) {
         await client.query('ROLLBACK')
-        client.release()
-      }
+        throw error
+      } finally { client.release() }
     }
+
+    await t.test('the issued machine command resolves the real task and refuses stale moves after a retarget', async () => {
+      const input = await work(issueId)
+      const { threadId } = input
+      const run = await seedRun(pool, { ...input, status: 'queued' })
+      const from = randomUUID(), to = randomUUID(), repo = randomUUID()
+      await pool.query(`INSERT INTO devices (id,"ownerId",name) VALUES ($1,$3,'from'),($2,$3,'to')`, [from, to, owner])
+      await pool.query(`INSERT INTO device_repos (id,"deviceId","userId","repoPath","remoteUrl") VALUES ($1,$2,$3,'test','https://github.com/acme/test.git')`, [repo, from, owner])
+      await pool.query('UPDATE agent_runs SET "deviceId"=$2,"deviceRepoId"=$3 WHERE id=$1', [run, from, repo])
+      const move = (task: string | null, deviceId: string) => rpc('agents.moveThreadToTarget', task, threadId, { deviceId })
+      assert.equal(await move(issueId, 'cloud'), null)
+      assert.equal(await move(null, to), true)
+      const other = await seedIssue(pool, owner, workspace.id)
+      const result = await whileBlocked(issueId, () => move(null, from), async client => {
+        await client.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=$1', [run, other])
+        await client.query('UPDATE threads SET issue_id=$2 WHERE id=$1', [threadId, other])
+      })
+      assert.equal(result, null)
+      assert.equal(await move(issueId, from), null)
+      assert.equal((await pool.query('SELECT "deviceId" FROM agent_runs WHERE id=$1', [run])).rows[0].deviceId, to)
+      assert.equal(await move(other, from), true)
+    })
+
+    await t.test('a revoked parent grant hides content and blocks pending writes, but the creator can still revoke a link', async () => {
+      const task = await seedIssue(pool, teammate, workspace.id)
+      const input = await work(task)
+      const run = await seedRun(pool, input)
+      await pool.query("UPDATE resource_access_policies SET visibility='private' WHERE kind='task' AND id=$1", [task])
+      await pool.query(`INSERT INTO resource_access_grants ("resourceKind","resourceId","subjectKind","subjectId",capabilities)
+        VALUES ('task',$1,'account',$2,'{canReadContent}')`, [task, owner])
+      assert.deepEqual(await rpc('threadFolder', run, 'Private'), { threadId: input.threadId, folder: 'Private' })
+      assert.deepEqual(await rpc('updateThread', run, { taskId: null }), { error: 'taskNotFound' })
+      assert.ok((await rpc('shareThread', run) as { url: string }).url)
+      const pending = await whileBlocked(task, () => rpc('shareThread', run), client =>
+        client.query(`DELETE FROM resource_access_grants WHERE "resourceKind"='task' AND "resourceId"=$1 AND "subjectId"=$2`, [task, owner]))
+      assert.deepEqual(pending, { error: 'runNotFound' })
+      for (const name of ['shareThread', 'threadTags', 'threadFolder', 'threadAutomationSeed', 'removeThread', 'restoreThread', 'undoRemoveThread'])
+        assert.deepEqual(await rpc(name, run), { error: 'runNotFound' }, name)
+      assert.deepEqual(await rpc('listThreadFolders'), { folders: [] })
+      assert.equal(await rpc('agents.moveThreadToTarget', null, run, { deviceId: 'cloud' }), null)
+      assert.equal((await call('PATCH', run, ownerToken, workspace.id, '{"folder":"Changed"}')).status, 404)
+      assert.equal((await call('DELETE', run)).status, 404)
+      assert.equal((await restore(run)).status, 404)
+      const { threadToAutomation, spawnThread } = await import('../lib/thread-lifecycle')
+      assert.equal(await threadToAutomation(...actor(run), {}), null)
+      assert.equal(await spawnThread(...actor(run), { relation: 'fork' }), null)
+      assert.deepEqual(await rpc('revokeThreadShare', run), { revoked: 1 })
+    })
 
     await t.test('DELETE tombstones the question attempt and clears its dispatch receipt', async () => {
       const { latestTaskRun } = await import('../lib/thread-dispatch')
@@ -282,31 +333,20 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
       const task = await seedIssue(pool, owner, workspace.id)
       const input = await work(task)
       const parent = await seedRun(pool, input)
-      const release = await holdThreadLocks(task)
       const inFlight = await seedRun(pool, { ...input, threadId: null })
-      try {
-        const removing = call('DELETE', parent)
-        await waitForAdvisoryWaiter(task)
-        await pool.query('UPDATE agent_runs SET "continuesRunId"=$2,thread_id=$3 WHERE id=$1', [inFlight, parent, input.threadId])
-        await release()
-        const removed = await removing
-        assert.equal(removed.status, 200)
-        assert.ok((await deletedAt([parent, inFlight])).every(row => row.deletedAt !== null),
-          'the chain snapshot must start after the in-flight continuation commits')
-      } finally { await release() }
+      const removed = await whileBlocked(task, () => call('DELETE', parent), client =>
+        client.query('UPDATE agent_runs SET "continuesRunId"=$2,thread_id=$3 WHERE id=$1', [inFlight, parent, input.threadId]))
+      assert.equal(removed.status, 200)
+      assert.ok((await deletedAt([parent, inFlight])).every(row => row.deletedAt !== null),
+        'the chain snapshot must start after the in-flight continuation commits')
     })
 
     await t.test('Desktop removal sees work admitted while waiting for the task lock', async () => {
       const { root, next } = await thread()
-      const release = await holdThreadLocks(issueId)
-      try {
-        const removal = rpc('removeThread', root)
-        await waitForAdvisoryWaiter(issueId)
-        await pool.query(`UPDATE agent_runs SET status='queued' WHERE id=$1`, [next])
-        await release()
-        assert.deepEqual(await removal, { error: 'threadWorking' })
-        assert.ok((await deletedAt([root, next])).every(row => !row.deletedAt))
-      } finally { await release() }
+      const removal = await whileBlocked(issueId, () => rpc('removeThread', root), client =>
+        client.query(`UPDATE agent_runs SET status='queued' WHERE id=$1`, [next]))
+      assert.deepEqual(removal, { error: 'threadWorking' })
+      assert.ok((await deletedAt([root, next])).every(row => !row.deletedAt))
     })
 
     await t.test('standalone removal waits on the Thread and keeps original admission through REST recovery', async () => {
@@ -333,15 +373,10 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     await t.test('DELETE does not follow a concurrently retargeted thread', async () => {
       const { root, next } = await thread()
       const movedTo = await seedIssue(pool, owner, workspace.id)
-      const release = await holdThreadLocks(issueId)
-      try {
-        const removing = call('DELETE', root)
-        await waitForAdvisoryWaiter(issueId)
-        await pool.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[root, next], movedTo])
-        await release()
-        assert.equal((await removing).status, 404)
-        assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
-      } finally { await release() }
+      const removed = await whileBlocked(issueId, () => call('DELETE', root), client =>
+        client.query('UPDATE agent_runs SET "issueId"=$2 WHERE id=ANY($1::uuid[])', [[root, next], movedTo]))
+      assert.equal(removed.status, 404)
+      assert.ok((await deletedAt([root, next])).every(row => row.deletedAt === null))
     })
   })
 

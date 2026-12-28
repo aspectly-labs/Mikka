@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 68,
-  "schemaDigest": "22301bd7a14e1f3194ef065afe09d23cae8e2380d685466caa8486dd277fd6ab",
+  "frozenActionCount": 69,
+  "schemaDigest": "24ad52b5db067ab6caa324eb3f307eabed9984e410e29707ca7a4dd27ec94c01",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -2169,6 +2169,16 @@
             ],
             "type": "object"
           }
+        ]
+      }
+    },
+    "agents.moveThreadToTarget": {
+      "schemaDigest": "60096374c8971d176ed76fd75db895e6c1e042d27e7a11667bfa833ff728c65d",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": [
+          "boolean",
+          "null"
         ]
       }
     },

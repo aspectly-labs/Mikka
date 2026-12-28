@@ -10,13 +10,14 @@ import { pool } from './db'
 import { agentRuns, issues, threads } from './db/schema'
 import { ExecutionIdentityError } from './execution-identity'
 import { isThreadRun } from './issue-threads'
+import { issueVisibilityPredicate } from './issue-visibility-policy'
 import { runListChanged } from './live/lists'
 import { issueThreadsChanged, runChanged } from './live/panels'
 import { writeTransaction } from './operations/write-transaction'
 import { effectiveRequestWorkspace, type RequestWorkspaceUser as User } from './request-workspace'
 import { lockResourcesAccess } from './resource-access/store'
 import { withTaskWorkspace } from './task-workspace'
-import { executionBinding, threadAnchor } from './tenant-data/thread-bindings'
+import { executionBinding, threadAnchor, threadParentVisible } from './tenant-data/thread-bindings'
 import { readRunChain, readThreadRootRunId, readThreadRunIds, type RunChain, type ThreadQueryable } from './threads/read'
 import { tokenWorkspace } from './tokens/principal'
 
@@ -74,12 +75,13 @@ export async function threadSource(user: User, id: string) {
   if (!t) return null
   const [source] = await drizzle(pool).select(runRecord).from(agentRuns).where(sql`
     id=${t.exact ? t.id : t.root} AND ${scope(t)} AND "deletedAt" IS NULL
+      AND ${threadParentVisible(user.id, t.workspaceId)}
       AND EXISTS (SELECT 1 FROM ${agentRuns} WHERE id=${t.root} AND "deletedAt" IS NULL)`)
   return source ? { source, root: t.root } : null
 }
 
 type Patch = { taskId?: string | null; tags?: string[]; folder?: string | null }
-type Edit = 'remove' | 'undo' | 'delete' | 'restore' | 'share' | 'organize' | 'move' | Patch
+type Edit = 'remove' | 'undo' | 'delete' | 'restore' | 'source' | 'revoke' | 'organize' | 'move' | Patch
 type LockedRun = Pick<typeof agentRuns.$inferSelect, 'id' | 'status' | 'botId' | 'deletedAt' | 'kind' | 'threadRelation'> & { restorable: boolean }
 type Locked = Anchor & { root: string; source: LockedRun; runIds: string[]; first: LockedRun; members: LockedRun[] }
 const cutoff = sql`statement_timestamp()-make_interval(days => ${THREAD_RESTORE_DAYS})`
@@ -94,17 +96,17 @@ async function lockTarget(client: PoolClient, anchor: Anchor, edit: Edit): Promi
   for (const kind of ['task-thread', 'dispatch-issue']) {
     for (const id of tasks) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [JSON.stringify([kind, ownerId, id])])
   }
-  if (taskId !== undefined) {
-    await lockResourcesAccess(tx, ownerId, tasks.map(id => ({ reference: { kind: 'task', workspaceId, id }, action: 'canSteer' })), false, false)
-  }
-  if (tasks.length) {
-    const { rows } = await tx.execute(sql`SELECT id FROM ${issues}
-      WHERE id=ANY(${sql.param(tasks)}::uuid[]) AND "workspaceId"=${workspaceId} AND "ownershipState"='bound'
-        ${taskId === undefined ? sql`` : sql`AND coalesce(content #>> '{attrs,mikka,deletedAt}', content #>> '{attrs,orvilo,deletedAt}') IS NULL`}
-      ORDER BY id FOR SHARE`)
-    if (rows.length !== tasks.length) {
-      if (taskId !== undefined) throw new ActionFailureError('issueNotFound')
-      return null
+  // A creator can always withdraw a public link, even after losing Task access.
+  if (tasks.length && edit !== 'revoke') {
+    const action = taskId === undefined ? 'canReadContent' : 'canSteer'
+    try {
+      await lockResourcesAccess(tx, ownerId, tasks.map(id => ({ reference: { kind: 'task', workspaceId, id }, action })), false, false)
+      const { rows } = await tx.execute(sql`SELECT id FROM ${issues} WHERE id=ANY(${sql.param(tasks)}::uuid[])
+        AND ${issueVisibilityPredicate(ownerId, [workspaceId])} ORDER BY id FOR SHARE`)
+      if (rows.length !== tasks.length) throw new ActionFailureError('issueNotFound')
+    } catch (error) {
+      if (taskId === undefined && error instanceof ActionFailureError && error.code === 'issueNotFound') return null
+      throw error
     }
   }
   const { rowCount } = await tx.execute(sql`SELECT id FROM ${threads} WHERE id=${threadId} AND owner_id=${ownerId}
@@ -118,7 +120,7 @@ async function lockTarget(client: PoolClient, anchor: Anchor, edit: Edit): Promi
   const source = anchor.exact ? members.find(r => r.id === anchor.id) : first
   if (!first || !source) return null
   if (edit === 'delete' && source.deletedAt) return null
-  if ((edit === 'share' || edit === 'organize' || edit === 'move' || typeof edit === 'object') && (first.deletedAt || source.deletedAt)) return null
+  if ((edit === 'source' || edit === 'organize' || edit === 'move' || typeof edit === 'object') && (first.deletedAt || source.deletedAt)) return null
   return { ...anchor, root: first.id, runIds: chain.runIds, first, source, members }
 }
 
@@ -131,7 +133,7 @@ async function editThread<T>(user: User, id: string, edit: Edit, apply: (client:
   }))
   if (!result) return null
   const { t, value } = result
-  if (value === null || value === 'working' || edit === 'share') return value
+  if (value === null || value === 'working' || edit === 'source' || edit === 'revoke') return value
   if (edit === 'remove' || edit === 'undo' || edit === 'organize') {
     for (const runId of t.runIds) await runListChanged(pool, runId)
   } else {
@@ -141,6 +143,11 @@ async function editThread<T>(user: User, id: string, edit: Edit, apply: (client:
       await issueThreadsChanged(pool, t.issueId)
   }
   return value
+}
+
+/** Related records use the locked source and create their own invalidations. */
+export function withThreadSource<T>(user: User, id: string, apply: (client: PoolClient, t: Locked) => Promise<T>) {
+  return editThread(user, id, 'source', apply)
 }
 
 export type ThreadDeletion = { threadId: string; deletedAt: Date | null; restorableUntil: Date | null }
@@ -267,7 +274,8 @@ export async function threadMetadata(user: User, id: string, fields: Pick<Patch,
     })
   const t = await readTarget(user, id)
   if (!t) return null
-  const [row] = await drizzle(pool).select(metadata).from(agentRuns).where(sql`id=${t.root} AND ${scope(t)} AND "deletedAt" IS NULL`)
+  const [row] = await drizzle(pool).select(metadata).from(agentRuns).where(sql`id=${t.root} AND ${scope(t)}
+    AND ${threadParentVisible(user.id, t.workspaceId)} AND "deletedAt" IS NULL`)
   return row ?? null
 }
 
@@ -276,7 +284,7 @@ export async function listWorkspaceThreadFolders(user: User) {
   if (!workspaceId) return []
   const { rows } = await drizzle(pool).execute<{ folder: string }>(sql`
     SELECT DISTINCT folder FROM ${agentRuns} WHERE "userId"=${user.id} AND "workspaceId"=${workspaceId}
-      AND "deletedAt" IS NULL AND folder IS NOT NULL AND btrim(folder) <> '' ORDER BY folder LIMIT 100`)
+      AND ${threadParentVisible(user.id, workspaceId)} AND "deletedAt" IS NULL AND folder IS NOT NULL AND btrim(folder) <> '' ORDER BY folder LIMIT 100`)
   return rows.map(row => row.folder)
 }
 
@@ -284,21 +292,24 @@ export async function threadAutomationSeed(user: User, id: string) {
   const t = await readTarget(user, id)
   if (!t) return null
   const { rows: [root] } = await drizzle(pool).execute<{ title: string; asked: string }>(sql`
-    SELECT coalesce(r.title,i.title,'') AS title,
+    SELECT coalesce(r.title,${issues.title},'') AS title,
       CASE WHEN r."promptTaskStart">=0 AND r."promptTaskLength" BETWEEN 0 AND length(r.prompt)-r."promptTaskStart"::bigint
         THEN substr(r.prompt,r."promptTaskStart"+1,r."promptTaskLength") ELSE r.prompt END AS asked
-    FROM ${agentRuns} r LEFT JOIN ${issues} i ON i.id=r."issueId" AND i."workspaceId"=r."workspaceId" AND i."ownershipState"='bound'
+    FROM ${agentRuns} r LEFT JOIN ${issues} ON ${issues.id}=r."issueId" AND ${issueVisibilityPredicate(user.id, [t.workspaceId])}
     WHERE r.id=${t.root} AND r.thread_id=${t.threadId} AND r."userId"=${t.ownerId} AND r."workspaceId"=${t.workspaceId}
-      AND r."deletedAt" IS NULL AND r."issueId" IS NOT DISTINCT FROM i.id AND i.id IS NOT DISTINCT FROM ${t.issueId}::uuid`)
+      AND r."deletedAt" IS NULL AND r."issueId" IS NOT DISTINCT FROM ${issues.id} AND ${issues.id} IS NOT DISTINCT FROM ${t.issueId}::uuid`)
   if (!root) return null
   return t.issueId ? { singleThreadId: t.root, title: root.title.slice(0, 200), prompt: root.asked.trim().slice(0, 10_000) } : 'noTask' as const
 }
 
-export async function moveThread(user: User, id: string, { deviceId }: { deviceId: string }) {
+export async function moveThread(user: User, id: string, { deviceId }: { deviceId: string }, expectedIssue?: string | null) {
   if (deviceId !== 'cloud' && !z.guid().safeParse(deviceId).success) return null
   const { moveLockedThread } = await import('./thread-lifecycle-move')
   try {
-    return await editThread(user, id, 'move', (client, t) => moveLockedThread(client, t, deviceId))
+    return await editThread(user, id, 'move', async (client, t) => {
+      if (expectedIssue != null && expectedIssue.toLowerCase() !== t.issueId) return null
+      return moveLockedThread(client, t, deviceId)
+    })
   } catch (error) {
     if (error instanceof ExecutionIdentityError) return null
     throw error
@@ -309,7 +320,7 @@ export const SHARE_PREFIX = 'mkt_'
 export const hashToken = (token: string) => createHash('sha256').update(token).digest('hex')
 
 export function createThreadShare(user: User, id: string) {
-  return editThread(user, id, 'share', async (client, t) => {
+  return withThreadSource(user, id, async (client, t) => {
     const token = `${SHARE_PREFIX}${randomBytes(24).toString('base64url')}`
     const shareId = randomUUID()
     await client.query('INSERT INTO run_thread_shares(id,"runId","tokenHash","createdBy") VALUES($1,$2,$3,$4)',
@@ -319,7 +330,7 @@ export function createThreadShare(user: User, id: string) {
 }
 
 export function revokeThreadShares(user: User, id: string) {
-  return editThread(user, id, 'share', async (client, t) => {
+  return editThread(user, id, 'revoke', async (client, t) => {
     const { rowCount } = await client.query(`UPDATE run_thread_shares SET "revokedAt"=now()
       WHERE "runId"=$1 AND "createdBy"=$2 AND "revokedAt" IS NULL`, [t.root, user.id])
     return rowCount ?? 0

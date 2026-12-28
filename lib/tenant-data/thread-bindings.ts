@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQLWrapper } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { PoolClient } from 'pg'
 import type { Harness } from '@mikka/protocol/harness'
@@ -101,6 +101,12 @@ export async function billableExecution(q: Query, owner: Owner, runId: string) {
   const statement = dialect.sqlToQuery(sql`SELECT thread_id, "agentDefinition"#>>'{projectExecution,projectId}' AS "projectId"
     FROM ${agentRuns} WHERE id=${runId} AND ${ownedRuns(owner)} AND "stopRequestedAt" IS NULL`)
   return (await q.query(statement.sql, statement.params)).rows[0]
+}
+
+/** Request reads intersect ownership with the same live parent Task as the directory. */
+export function threadParentVisible(userId: string, workspaceId: string, issue: SQLWrapper = agentRuns.issueId) {
+  return sql`(${issue} IS NULL OR EXISTS (SELECT 1 FROM ${issues}
+    WHERE ${issues.id}=${issue} AND ${issueVisibilityPredicate(userId, [workspaceId])}))`
 }
 
 /** Select one execution to locate the chain. An ID naming two different

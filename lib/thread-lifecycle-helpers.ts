@@ -1,7 +1,7 @@
 import 'server-only'
 import { sql } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { PoolClient } from 'pg'
 import { pool } from '@/lib/db'
 import { agentRuns } from './db/schema'
@@ -10,11 +10,9 @@ import { runListChanged } from '@/lib/live/lists'
 import { runChanged } from '@/lib/live/panels'
 import { notifyDeviceWork } from '@/lib/device-gateway-notify'
 import { ensureDeviceRepository } from '@/lib/device-repositories'
-import { schedules } from '@/lib/schedules/runtime'
 import { ComputerError, TaskWorkspaceArchiveUnavailable } from './computer/store'
 import { taskProviderUnavailableMessage } from './cloud-computer/task-provider-admission'
 import { workerDefinitionDigest } from './agent-kit/worker-digest'
-import { factoryEventId } from './factory/event-id'
 import type { FactoryExecutionEnvelope } from './factory/execution-envelope'
 
 type Run = Record<string, any>
@@ -181,36 +179,4 @@ export async function wakeSpawnedChild(
   await runListChanged(pool, String(run.id))
   await runChanged(pool, String(run.id))
   return run
-}
-
-export async function bindSlackThreadForRoot(userId: string, root: string, input: { linkId: string; channelId: string; threadTs: string }): Promise<boolean> {
-  const { rowCount } = await pool.query(
-    `UPDATE slack_thread_bots SET "boundRunId"=$4 WHERE "linkId"=$1 AND "channelId"=$2 AND "threadTs"=$3 AND "ownerId"=$5`,
-    [input.linkId, input.channelId, input.threadTs, root, userId],
-  )
-  return Boolean(rowCount)
-}
-
-export async function createThreadAutomationForRoot(
-  userId: string,
-  root: string,
-  source: Run,
-  definition: Record<string, unknown>,
-  idempotencyKey?: string | null,
-): Promise<Record<string, unknown> | 'forbidden'> {
-  const normalizedKey = idempotencyKey?.trim() || null
-  const requestId = normalizedKey
-    ? factoryEventId('thread-automation', `${userId}:${root}:${normalizedKey}`)
-    : randomUUID()
-  const store = schedules()
-  const result = await store.command(
-    { ownerId: userId, workspaceId: source.workspaceId ?? null, botId: source.botId ?? null, direct: true },
-    { action: 'create', requestId, definition },
-  )
-  const schedule = (result as { schedule?: { id: string }; replayed?: boolean })?.schedule
-  if (!schedule) return 'forbidden'
-  if (!(result as { replayed?: boolean }).replayed) {
-    await pool.query(`UPDATE user_schedules SET source_run_id=$1 WHERE id=$2 AND source_run_id IS NULL`, [root, schedule.id])
-  }
-  return result as Record<string, unknown>
 }

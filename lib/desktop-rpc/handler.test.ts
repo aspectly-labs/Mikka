@@ -243,7 +243,6 @@ test('the server rejects retired methods, other module exports and inherited pro
     'devices.updatePolicy', 'devices.upsertRepository', 'billing.saveAutoRechargePolicy', 'ops-metrics.getWorkspaceOpsMetrics',
     'onboarding.saveOnboardingStep', 'onboarding.setupChecklist', 'onboarding.onboardingDone',
     'agents.openThreadTerminal', 'agents.openThreadBrowser', 'agents.getThreadGitHistory', 'automations.automationRunAsChoices',
-    'agents.moveThreadToTarget',
     'settings.getSettings', 'settings.patchPersonalSettings', 'settings.getInstructionPreview',
     'review-settings.saveCodeReviewRepository', 'review-settings.deleteCodeReviewRepository',
     'passkeys.renamePasskey', 'passkeys.deletePasskey',
@@ -255,6 +254,14 @@ test('the server rejects retired methods, other module exports and inherited pro
     assert.equal(response.status, 404, name)
     assert.equal(response.headers.get('x-mikka-action-not-found'), '1', name)
   }
+})
+
+test('machine moves accept the issued task and run tuple with a single device or cloud target', () => {
+  const move = desktopActionSchemas['agents.moveThreadToTarget']
+  assert.ok(move.safeParse([null, owner, { deviceId: 'cloud' }]).success)
+  assert.ok(move.safeParse([owner, peer, { deviceId: owner }]).success)
+  for (const args of [[owner, peer, { deviceId: 'local' }], [null, peer, { deviceId: owner, issueId: owner }], [peer, { deviceId: owner }]])
+    assert.equal(move.safeParse(args).success, false)
 })
 
 test('issue thread lists accept only a task ID and refuse the retired work and activity arguments', () => {
