@@ -698,16 +698,6 @@
       "sourceHash": "a180e53e26b83cca08f603040b5fb55d542ef5328c5d85493f2c95026eb9009a"
     },
     {
-      "path": "/mikka/api/cron/account-deletions",
-      "template": "/api/cron/account-deletions",
-      "source": "app/api/cron/account-deletions/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "maxDuration": 60,
-      "sourceHash": "16a8b0b507b50981559e9057e30d062abf97871d91649c1f080aad5c1b833b69"
-    },
-    {
       "path": "/mikka/api/cron/audit-retention",
       "template": "/api/cron/audit-retention",
       "source": "app/api/cron/audit-retention/route.ts",
@@ -732,30 +722,10 @@
       "template": "/api/cron/coordinator-wakes",
       "source": "app/api/cron/coordinator-wakes/route.ts",
       "methods": [
-        "GET",
         "POST"
       ],
       "maxDuration": 60,
-      "sourceHash": "3e5ea99e2fa9dbb495592722db972c3c824b4cd56fe251f2cc2b92d2fe58028a"
-    },
-    {
-      "path": "/mikka/api/cron/credential-cleanup",
-      "template": "/api/cron/credential-cleanup",
-      "source": "app/api/cron/credential-cleanup/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "65c11eebb284fc9457f0fd74dc71abaa1640a65ac3254de254634f9257d8c8c4"
-    },
-    {
-      "path": "/mikka/api/cron/linear-sync",
-      "template": "/api/cron/linear-sync",
-      "source": "app/api/cron/linear-sync/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "maxDuration": 60,
-      "sourceHash": "1e9ac19a58a54d86474f135e54aa1875ba54495d774bf268e24d90d8f7e92a13"
+      "sourceHash": "b6c9c44bbb65f2302b6520c1605174e8f24d192ed184a6acddc4b2c3cd701d07"
     },
     {
       "path": "/mikka/api/cron/ops-monitor",
@@ -776,16 +746,6 @@
       ],
       "maxDuration": 300,
       "sourceHash": "d7051a54d2a4347d1ff8b27050b8be0ae7832c76adafcc868206a1263a973a15"
-    },
-    {
-      "path": "/mikka/api/cron/run-recovery",
-      "template": "/api/cron/run-recovery",
-      "source": "app/api/cron/run-recovery/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "maxDuration": 300,
-      "sourceHash": "2c3274e4d48362587227e09940ccbf797fca8e1664b34ef110b1c89c3f32214e"
     },
     {
       "path": "/mikka/api/cron/schedules",
