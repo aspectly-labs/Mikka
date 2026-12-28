@@ -4,37 +4,20 @@ This file is the single definition of these words. Specs, designs, issues and
 code comments use them in this sense. Follow the source order in [the design entry point](README.md) when a
 newer accepted decision changes a definition here.
 
-The thread and task definitions follow Alex’s [November 13 decision](https://github.com/alexj11324/Mikka/issues/2262), [task detail decision](https://github.com/alexj11324/Mikka/issues/2271), and the [2026-12-06 product architecture subtraction decision](decisions/2026-12-06-1325-product-architecture-subtraction.md): Mikka centers on **3 core objects** (**Bot**, **Thread**, **Environment**) plus **4 auxiliary features** (**Task**, **Automation**, **PR**, **Artifact**). Legacy **Project** is retired in favor of **Environment** (`workspace_environments`), and **Run** (`agent_runs`) is an internal execution/ledger concept only (never exposed to end users).
+The thread and task definitions follow Alex’s [November 13 decision](https://github.com/alexj11324/Mikka/issues/2262), [task detail decision](https://github.com/alexj11324/Mikka/issues/2271), the [2026-12-06 product architecture subtraction decision](decisions/2026-12-06-1325-product-architecture-subtraction.md), and the [2026-12-28 Bot/Factory unification decision](decisions/2026-12-28-1417-unify-bot-factory-flatten-tree.md): Mikka centers on **3 core objects** (**Bot**, **Thread**, **Environment**) plus **4 auxiliary features** (**Task**, **Automation**, **PR**, **Artifact**). Legacy **Project** is retired in favor of **Environment** (`workspace_environments`), and **Run** (`agent_runs`) is an internal execution/ledger concept only (never exposed to end users). Under Option A, **One Factory = One Bot (bound to one `Environment`) + Foreman** front-door voice, and every user request converges on one unified **Thread** (Work Item).
 
 ## Threads, tasks and execution
 
 | Word | 中文 | What it is | Where it shows | Its name |
 | --- | --- | --- | --- | --- |
-| **Bot** | Bot | Chats with people and owns/manages work threads (`Bot -> Thread` management ownership). Every Bot owns its work, binds one Environment and can hold a continuous responsibility. “Coordinator” is the initial display name of the first Bot, not a role or exception. | **Bot list** (left column), one row per bot or group chat. | The bot's own name, e.g. "Mikka Frontend". |
-| **Thread** | 线程 | First-class, independent (**Thread-first**, not Task-first) work and conversation container that a person opens, names, reads and replies to; can start, execute and open PRs without any Task. Managed by at most one Bot (`thread.bot_id` nullable for standalone threads). Its `Environment` is immutable once created (standalone threads may pick an Environment or `null` for non-repo work; work threads may reparent between Bots of the same Environment or move between standalone and a same-Environment Bot, never across different Environments; `bot_home` primary chat threads are never reparentable). Per-Thread overridable options are `Model`, `Machine` and thread-scoped env vars only. Owns its internal execution `Run`s (`run.thread_id`; currently backed by `rootRunId` chains until Stage 4–6 cutover). Code says `thread`. | The 线程 directory, the Bot sidebar and a task's thread list. | Its stored title or the existing fallback. |
-| **Environment** | 环境 | Sole runtime resource configuration (`workspace_environments`: repositories, setup script, environment variables, secrets, machine defaults), matching Capy's Project. All Bots bind rigidly to one Environment at creation, and a Thread's Environment is immutable once created (with per-run config snapshots and personal vs. shared secret isolation). Replaces legacy Project ([2026-12-06-1325](decisions/2026-12-06-1325-product-architecture-subtraction.md)). | Settings › Environments and Bot/thread environment pickers. | Its environment name. |
-| **Bot or group chat** | Bot 聊天 / 群聊 | Conversation with one Bot or a group. A group keeps its messages and reply status together. An explicit delegation can link a separately tracked piece of work. A Bot can take part in multiple chats. | The selected chat. | Its Bot or group name. |
-| **Task** | 任务 | Optional planning/board work item with its own ID, title, assignee and status. May link to `Thread`(s) (defaulting to a single primary execution Thread to prevent duplicate dispatch), and a Thread may attach or detach a Task at any time; execution, automation, CI wakeups and recovery operate on `Thread` and never require a Task. | Board, task list and task detail. | Its task title and issued identifier. |
+| **Bot** | Bot | One **Factory** (rigidly bound to one `Environment`) plus its **Foreman** front-door voice. Chats with people, answers simple Q&A inline, orchestrates dynamic coding stages, and owns/manages its Factory's work threads. Every Bot owns its work, binds one Environment, and can hold a continuous responsibility. “Coordinator” is only the initial display name of the first Bot, never a role or exception ([2026-12-17-1800](decisions/2026-12-17-1800-one-bot-model.md)). | Top **Workspace / Factory (Bot) switcher** (replacing the retired 2-level left-column `Bot -> Thread` tree) and group chats. | The bot's own name, e.g. "Mikka Frontend". |
+| **Thread** | 线程 | First-class, independent (**Thread-first**, not Task-first) unified Work Item and conversation container that a person opens, names, reads, and replies to; can start, execute, and open PRs without any Task. Every newly created Thread is owned by the active Factory's Bot (`thread.bot_id` non-null on new writes) and inherits that Bot's immutable `Environment` — orphan `bot_id = null` standalone thread creation and the `bot_home` mega-chat vs. `WorkThread` split are retired (historical `bot_id = null` and `bot_home` rows remain read-compatible under R1–R8). Simple Q&A uses a fast inline/read-only path (`completion: 'answered'`, 0 PR); coding work routes dynamically (`triage -> [spec] -> implement -> [review] -> handoff`) with same-worker persistent conversations and in-thread worker expansion. Work threads may reparent only between Bots of the same `Environment` (never across Environments or into an orphan `bot_id = null` state; historical `bot_home` threads stay non-reparentable). Per-Thread overridable options are `Model`, `Machine`, and thread-scoped env vars only. Owns its internal execution `Run`s (`run.thread_id`) and direct Factory lifecycle (`factory_tasks.thread_id`). Code says `thread`. | Active Factory's flat `Pinned` / `Recents` sidebar list, `Inbox (Waiting on you)`, the `线程` directory, and a task's thread list. | Its stored title or the existing fallback. |
+| **Environment** | 环境 | Sole runtime resource configuration (`workspace_environments`: repositories, setup script, environment variables, secrets, machine defaults), matching Capy's Project. All Bots bind rigidly to one Environment at creation, and a Thread's Environment is immutable once created (with per-run config snapshots and personal vs. shared secret isolation). Replaces legacy Project ([2026-12-06-1325](decisions/2026-12-06-1325-product-architecture-subtraction.md)). | Settings › Environments and Bot/Factory environment bindings. | Its environment name. |
+| **Bot or group chat** | Bot 聊天 / 群聊 | Multi-participant group chat (`群聊`) keeps its messages and reply status together and can explicitly delegate work into unified Factory Threads. For 1:1 work with a Bot, new requests use unified Factory Threads rather than a separate `bot_home` mega-chat; historical `bot_home` Bot chats remain read-compatible ([2026-12-28-1417](decisions/2026-12-28-1417-unify-bot-factory-flatten-tree.md)). | Group chats and read-compatible historical Bot chats. | Its Bot or group name. |
+| **Task** | 任务 | Optional planning/board work item with its own ID, title, assignee and status. May link to `Thread`(s) (defaulting to a single primary execution Thread to prevent duplicate dispatch), and a Thread may attach or detach a Task at any time; execution, Factory orchestration, automation, CI wakeups and recovery operate on `Thread` and never require a Task. | Board, task list and task detail. | Its task title and issued identifier. |
 | **Run** _(internal only)_ | _(internal)_ | Internal execution record in `agent_runs`. Work attempts belong to their Thread. A `group_chat` row tracks a reply on the source conversation and has no independent work identity. | Internal execution, admission, billing ledger and deep-link routing only. | Never shown as a user-facing concept. |
 
-How they connect: Mikka is **Thread-first** (not Task-first). A person chats
-with a bot (center) or opens a standalone Thread directly. Each Bot is
-bound to one Environment and manages work threads in that Environment. A web
-task stays with the bot: one of its sub-agents (分身) does it in its own
-browser, it shows only as a card in the chat, outside the task lists, and the
-bot reports the result itself (R-72). A thread is executed by a coding Agent
-(Claude Code, Codex, Cursor), never by the bot itself, so copy still never says
-an Agent *dispatched* a thread (`{agent} 派出`). Because a Bot manages its
-threads, management-ownership copy such as 「所属 Bot」 / 「<Bot> 的线程」 is
-permitted ([2026-12-06-1325](decisions/2026-12-06-1325-product-architecture-subtraction.md)).
-Work threads may be reparented between Bots of the **same `Environment`** or
-moved between standalone (`bot_id = null`) and a same-Environment Bot without
-changing their Thread ID, history, Environment, machine, model, PR or personal
-credential boundaries; cross-Environment reparenting and `bot_home` reparenting
-are forbidden. Task rows show the task's own state icon, and thread execution
-stretches show their state icon. The Agent's mark identifies the coding Agent
-where it is named (R-52, R-74, R-78). A cloud thread runs on its own thread
-machine, not on the dispatching bot's machine (`cloud-computer-backend.md` § 2).
+How they connect: Mikka is **Thread-first** (not Task-first), and **One Factory = One Bot (bound to one `Environment`) + Foreman** ([2026-12-28-1417](decisions/2026-12-28-1417-unify-bot-factory-flatten-tree.md)). A person selects a Factory (Bot) in the top switcher and opens a unified **Thread** (Work Item) directly — there is no split between a `bot_home` mega-chat and `WorkThread`s, and no new orphan `bot_id = null` standalone threads. Simple Q&A runs inline through the Bot/Foreman (`outcome: 'answer'`, `completion: 'answered'`, 0 PR, no double-hop latency). A web task stays with the bot: one of its sub-agents (分身) does it in its own browser, it shows only as a card in the chat, outside the task lists, and the bot reports the result itself (R-72). Coding stages of a thread are executed by a coding Agent (Claude Code, Codex, Cursor) with same-worker persistent conversations and in-thread worker expansion, never claimed as dispatched by the Agent (`{agent} 派出`). Because a Bot manages its Factory's threads, management-ownership copy such as 「所属 Bot」 / 「<Bot> 的线程」 is permitted ([2026-12-06-1325](decisions/2026-12-06-1325-product-architecture-subtraction.md)). Work threads may be reparented between Bots of the **same `Environment`** without changing their Thread ID, history, Environment, machine, model, PR, or personal credential boundaries; cross-Environment reparenting, detaching into an orphan `bot_id = null` state, and reparenting historical `bot_home` threads are forbidden (historical `bot_id = null` and `bot_home` rows remain read-compatible under R1–R8). Task rows show the task's own state icon, and thread execution stretches show their state icon. The Agent's mark identifies the coding Agent where it is named (R-52, R-74, R-78). A cloud thread runs on its own thread machine, not on the dispatching bot's machine (`cloud-computer-backend.md` § 2).
 
 ## Workspaces
 
@@ -52,21 +35,11 @@ Collaboration and financial authority: [2026-11-10-0017](decisions/2026-11-10-00
 
 ## Rules for designs
 
-- The left column is the **bot list**. In the hosted shell a Bot expands
-  its dispatched tasks and Agent work below its own row, like Capy's Captains
-  ([2026-11-10](https://github.com/aspectly-labs/mikka-hosted-ui/blob/main/docs/design/decisions/2026-11-10-1317-capy-sidebar-and-task-layout.md)).
-  Bot and group rows keep their own avatars. A child is named for its work;
-  a task carries its own state, and the Agent's mark identifies its executor.
-  This navigation does not change the distinction between dispatching Bot,
-  task and executing Agent.
+- The left column replaces the retired 2-level `Bot -> Thread` work tree with a top **Workspace / Factory (Bot) switcher**, **`Inbox (Waiting on you)`**, a unified **`New thread`** action, and a flat **`Pinned` / `Recents`** Thread list scoped to the active Factory (Bot) ([2026-12-28-1417](decisions/2026-12-28-1417-unify-bot-factory-flatten-tree.md)). Sidebar rows and Inbox entries project the canonical 6-state `UserWorkStatus` (`working | waiting | needs_you | done | blocked | archived`) plus `attentionKind` (`question | answered_question | spec_review | pr_review | blocked | failed`).
 - Task lists show one row per task. The workspace 线程 directory opens threads directly, including those without a task. A task’s thread list opens the same thread with the same access checks.
-- The right panel's 概览 header is the selected bot (the same avatar and
-  name as its left row), followed by the tabs 详情 / 任务 / PR / 电脑. A
-  task's title appears in its task row and detail, never as that
-  bot header (Alex, 2026-10-28; `mikka-hosted-ui/docs/design/rules.md` R-02, R-50).
-- Choosing another bot on the left changes the center chat and the right
-  column's dispatched tasks and computer together.
-- Inside one thread, read its runs oldest first and address the latest eligible run when replying. A task can link to several distinct roots. Activity shows human-level changes and comments. Its Work section presents the linked threads, PRs and expandable run progress.
+- The right contextual panel reflects the active Factory (Bot) / Thread's real capabilities and resources (Overview, Open PRs, Waiting Threads, Environment, Artifacts, acceptance/diff, and Phase 2 Blueprint / Workers views). A task's title appears in its task row and detail, never as the Bot/Factory header (Alex, 2026-10-28; `mikka-hosted-ui/docs/design/rules.md` R-02, R-50).
+- Switching the active Factory (Bot) in the top switcher updates the flat thread list, `New thread` default target, and contextual right-rail resources together.
+- Inside one unified thread, read its runs oldest first and address the latest eligible run when replying; worker execution stretches expand inline inside the thread under the Foreman narrative. A task can link to several distinct threads. Activity shows human-level changes and comments. Its Work section presents the linked threads, PRs and expandable progress.
 - **Attempt** is an internal data term only (`factory_attempts`, a thread's
   runs). User-facing copy never says 「尝试」 or "attempt".
 
@@ -134,7 +107,7 @@ Decided by Alex, 2026-10-28.
 | --- | --- | --- |
 | **Artifact** | Artifact | Something a thread produces for the person to look at or accept, such as an acceptance (验收), a PR, a document or a web page. The word is never translated (not 产物, 工件 or 成果). Lives on the Artifact rail page (R-56). An open thread's header always has an Artifact button, and the message that finishes a thread carries its Artifact card (Alex, 2026-11-06). |
 | **Agent** | Agent | The coding agent that runs a thread: Claude Code, Codex, Cursor (`agents` table, a harness). It does the coding work; a bot never does. Every dispatch names its Agent (none named: `agentRequired`), and a thread keeps that one Agent for life: retries and continuations never switch to another ([2026-11-17-1800](decisions/2026-11-17-1800-one-agent-per-thread.md)). Each Agent has its own 优先使用的模型 list; the other Agent's list is never a fallback. Shown by its own brand mark wherever a thread or run has an icon (R-78). Never called harness or 执行器 in the UI (R-43). |
-| **Agent Profile** | Agent 配置 | A reusable logical coding role owned by a person in a workspace: responsibilities, capabilities, Agent/model policy, effort, private instructions and controlled Skills. Several Profiles may use the same physical Agent/model. Managed in Settings › Models and subscriptions; frozen into each selected run. Has its own mark (a glyph and colour), the main mark of its Agent stretches (R-78). It never becomes a Bot or a left-column row. [Spec](factory-agent-profiles.md). |
+| **Agent Profile / Worker** | Agent 配置 / Worker | A reusable logical coding role owned by a person in a workspace: responsibilities, capabilities, private instructions and controlled Skills. Managed in Settings › Models and subscriptions; frozen into each selected run. Has its own mark (a glyph and colour), the main mark of its Agent stretches (R-78). It never becomes a Bot or a left-column row. [Spec](factory-agent-profiles.md). In Phase 2 of [2026-12-28-1417](decisions/2026-12-28-1417-unify-bot-factory-flatten-tree.md), `factory_agent_profiles` and `eve_factory` stage roles consolidate into unified Factory **Workers** orchestrated by MIT Open Factory Spec (`v0.2.0`) aligned declarative **Blueprints** (Stages/nested scopes, natural-language semantic Transitions, Human Gates). |
 | **Library** | 资料库 | A bot's files, listed under 概览 › 详情; the person can delete their own (R-51). Files are added with the composer's 「+」. |
 | **Browser** | 浏览器 | The person's own local browser, one for the whole app, opened from the globe in the top bar (R-57). |
 | **Computer** | 电脑 | A bot's cloud computer: its own desktop (X display) on its owner's bot machine, which is one per person per workspace (`cloud_machines` keyed by `workspaceId`, `ownerId`; `bot_desktops` keyed by `botId`). Used by that bot only; a thread that needs a desktop gets its own machine ([0251](decisions/2026-11-02-0251-desktop-runs-get-their-own-machine.md)). Shown in the 电脑 tab of 概览 (R-50). Never called 浏览器. |
@@ -144,7 +117,7 @@ Decided by Alex, 2026-10-28.
 
 ## Words to avoid
 
-- Use **Bot list** for the Bot navigation. The 线程 directory lists threads, Bot chats and group chats, so its English name stays **Conversations**.
+- Use **Factory / Bot switcher** for switching the active Bot (Factory); the 2-level left-column Bot tree is retired ([2026-12-28-1417](decisions/2026-12-28-1417-unify-bot-factory-flatten-tree.md)). The 线程 directory lists threads, historical Bot chats and group chats, so its English name stays **Conversations**.
 - Use **Thread / 线程 / `thread`** for what a person opens, names and replies to, **Environment / 环境** for repo + runtime configuration, and **Task / 任务** for the auxiliary work item. Never expose **Run** (`一次运行` / `运行记录` / `此运行`) or retired **Project** (`项目`) as user-facing product concepts ([2026-12-06-1325](decisions/2026-12-06-1325-product-architecture-subtraction.md)). `Run` (`agent_runs`) stays internal to backend execution, admission, ledger and debugging code.
 - 对话 anywhere in the Chinese UI (Alex, 2026-11-15): use 线程 for Agent work, Bot 聊天 for messages exchanged with a Bot, and 群聊 for group chats; only 对话框 (a dialog box) keeps the characters. `pnpm i18n:check` fails on any other 对话.
 - For a thread: 会话, 执行线程, 运行链 in Chinese; "Conversation", "session" or "run chain" in English UI; `conversation` or `session` in code. Code keeps `conversation` for the `conversations` table family (`conversations`, `conversation_members`, `conversation_messages`, `conversation_reads`, `conversation_links`, `telegram_conversations`) and the code about it. `session` stays for sign-in sessions and the harness's own `agent_runs.sessionId`. 会话 stays only for a sign-in session.
@@ -215,8 +188,7 @@ _Avoid_: user, seat (a seat is a billing count), collaborator.
 ### Work
 
 **Bot**:
-As defined above. It lives in one workspace and has one owner account; a
-person's Coordinator is their bot in that workspace.
+As defined above: one **Factory** rigidly bound to one `Environment`, plus its **Foreman** front-door voice. It lives in one workspace and has one owner account; “Coordinator” is only the initial display name of the first Bot, never a privileged role ([2026-12-17-1800](decisions/2026-12-17-1800-one-bot-model.md), [2026-12-28-1417](decisions/2026-12-28-1417-unify-bot-factory-flatten-tree.md)).
 _Owner_: the workspace, held by the owner account (Bot aggregate).
 _Avoid_: Agent, assistant, 机器人.
 
@@ -228,14 +200,16 @@ _Owner_: the account (Agent aggregate).
 _Avoid_: harness, 执行器, bot.
 
 **Thread (线程)**:
-As defined above: the first-class, independent (**Thread-first**) conversation
-and work container managed by at most one Bot (`thread.bot_id` nullable for
-standalone threads) and executed by an Agent. Its `Environment` is immutable
-once created; work threads may be reparented between Bots of the same
-Environment or moved between standalone and a same-Environment Bot without
-changing Thread ID, history, Environment, machine, model, PR or credentials
-(cross-Environment and `bot_home` reparenting are forbidden).
-_Owner_: the workspace, optionally managed by one Bot (Thread aggregate).
+As defined above: the first-class, independent (**Thread-first**) unified Work Item
+and conversation container owned by its active Factory's Bot (`thread.bot_id`
+non-null on new writes; historical `bot_id = null` and `bot_home` rows remain
+read-compatible under R1–R8) and executed inline by the Bot/Foreman (simple Q&A)
+or dynamically by a coding Agent/Worker. Its `Environment` is immutable once
+created; work threads may be reparented between Bots of the same `Environment`
+without changing Thread ID, history, Environment, machine, model, PR or
+credentials (cross-Environment reparenting, detaching into `bot_id = null`, and
+reparenting historical `bot_home` threads are forbidden).
+_Owner_: the workspace, owned by one Factory/Bot (Thread aggregate).
 _Avoid_: 对话, 会话, 执行线程, 运行链, conversation, session, 任务, run (internal execution row only).
 
 **Task (任务)**:
@@ -329,7 +303,7 @@ read the code name in the sense given below.
 | `agent` | Three things: an `agents` row is a harness configuration and subscription-consumer identity registered against a device (`lib/db/schema.ts`, `lib/device-agents.ts`); the Agent brand (Claude Code, Codex), stored as `harness`; and a group-chat member/author type `'agent'` plus `conversations.leadAgentId` (`lib/db/schema.ts`, `lib/group-conversations-store.ts`). A cloud task's actual execution device is `agent_runs.deviceId`, proved by that run's owner-bound `computer_run_bindings` and `thread_machines`; host placement can differ from the configuration's registered device. | Agent configuration identity for the row; the run and its machine binding for execution placement; `harness` for the brand; **bot** for the group-chat member, author and lead. | Local execution retains the registered-device check. Cloud placement retains the exact owner, workspace, bot, issue, device and repository checks. The UI word **Agent** above is unchanged: the coding Agent runs on the thread machine, and the bot only dispatches. |
 | 团队 / `teams` | Both a team workspace (`workspaces.kind = 'team'`, `lib/db/workspace-schema.ts`) and a sub-team inside a workspace (`mikka_teams`, `lib/db/team-schema.ts`). | **Team** (团队, `mikka_teams`) is only the sub-team inside a workspace, matching Linear's Team, since tasks sync to Linear. The team workspace becomes **shared workspace** (共享工作区) in code and copy, opposite **personal workspace**. | Copy renamed 2026-11-08 (UI audit gap-12); code names (`workspaces.kind = 'team'`) still to rename. |
 | `issues.scope` `'personal'` / `'workspace'` | Linear-sync visibility of an issue (`lib/db/schema.ts`), not the personal workspace. | `'unsynced'` (not synced to Linear) for `'personal'`. | Collides with **Personal workspace**. Renaming needs a migration. |
-| `factory_tasks` | A factory job, not a task (`lib/db/schema.ts`). | `factory_jobs`. | "Task" means only an issue (`MIK-xx`); `TaskDetail` (`components/workspace/task-detail.tsx`) loads a task and keeps its name. |
+| `factory_tasks` | A factory job, not a task (`lib/db/schema.ts`). | `factory_jobs` (thread-bound via `thread_id` FK). | "Task" means only an issue (`MIK-xx`); Phase 1 of [2026-12-28-1417](decisions/2026-12-28-1417-unify-bot-factory-flatten-tree.md) makes `issueId` and `sourceEventId` nullable and binds `factory_tasks` directly to `threads.id` via `thread_id`. |
 | Chat key | One chat, three encodings: `conversation_reads` id `'coordinator'` or `'bot:<uuid>'` (`lib/conversation-reads-store.ts`); `chat_preferences.chatKey` = raw bot id; `bot_model_choices.botKey` = bot id or `'coordinator'` (`lib/model-api-keys.ts`). | One `chatKey(botId)` format. | Remove the `'coordinator'` sentinel with a migration. |
 | `agentName` on a run | The name of the bot that dispatched the run, not an Agent's (`lib/agent-runs.ts:59`, from `runBotName` in `lib/run-bot-name.ts`). | `botName`. | Code unchanged for now (2026-11-02). Read it as the dispatching bot. |
 | `conversation` for the 线程 directory | The directory and its per-person state cover threads as well as Bot and group chats: `lib/conversation-directory.ts`, `lib/conversation-organization.ts`, `lib/conversation-workspace.ts` (`withConversationWorkspace`), the mobile `apps/mobile/lib/conversation-journal.ts` and `conversation-submission.ts` (one outbox for chats and threads), the `task-runs` actions `listConversations`, `readConversationOrganization`, `setConversationOrganization`, the inbox entry type `'conversation'`, the `agent_runs` columns `conversationPinnedAt`, `conversationArchivedAt` and `conversationRestoredAt`, and the `task-conversation` slot (a task's threads). | `thread` where only threads are meant; `conversation` where the `conversations` table family is. | Left on the thread rename (2026-11-15) because each mixes threads and chats or is a slot contract; split when that code next changes. |
