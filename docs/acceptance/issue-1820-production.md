@@ -1,16 +1,16 @@
 # Inbox production acceptance (#1820)
 
-Use this guide to run and recover the issue 1820 production acceptance as its
-release operator. The driver is `scripts/acceptance/inbox-production.mjs`. It uses the existing
-`self-hosted-production.yml` current-main dispatch, the normal
-shared smoke account, and owner HTTP APIs. Its credentials are still the two
-named Infisical `prod:/` smoke secrets delivered by the existing OIDC identity.
-No database access, provider credential export, synthetic webhook, model prompt,
-GitHub permission grant, or new identity is part of this driver.
+> Archived. This procedure applied only to the merge of #1822. The release
+> window closed and the Inbox driver and workflow have retired.
 
-This file describes a runnable acceptance path, not a production pass receipt.
-The production result remains incomplete until every coverage field and cleanup
-check in `self-hosted-production-report/inbox.json` passes.
+`scripts/acceptance/inbox-production.mjs` used the `self-hosted-production.yml`
+dispatch on main, the shared smoke account, and owner HTTP APIs. The existing
+OIDC identity delivered the two named Infisical `prod:/` smoke secrets.
+The driver required no database access, provider credential export, synthetic
+webhook, model prompt, GitHub permission grant, or new identity.
+
+Only a complete `self-hosted-production-report/inbox.json` receipt could
+establish that all coverage and cleanup checks passed.
 
 ## Select the actual release before credentials
 
@@ -266,7 +266,7 @@ earlier session requires independent exact evidence for normal owner cleanup.
 
 ## Verification and retained files
 
-Run the exact workflow offline guard command:
+The retired workflow ran these offline guards.
 
 ```sh
 node --import tsx --test scripts/acceptance/self-hosted-production.test.mjs scripts/ops/production-mobile-daemon.test.mjs scripts/acceptance/inbox-production.test.mjs scripts/acceptance/inbox-production-target.test.mjs scripts/acceptance/inbox-production-recovery.test.mjs

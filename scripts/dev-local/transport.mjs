@@ -1,7 +1,6 @@
 import { MVP_SERVICES } from '../../tests/mvp/isolated-env.mjs'
 import { assertDevLocal } from './guard.mjs'
 import { LOCAL_RESEND_KEY, LOCAL_LITELLM_KEY, LOCAL_LITELLM_URL } from './services.mjs'
-import { assertTestModelRequest } from '../test-model-policy.mjs'
 import { FAKE_MODEL_KEY } from '../../tests/fakes/litellm.mjs'
 
 const marker = Symbol.for('mikka.dev-local.loopback-fetch.v1')
@@ -33,7 +32,7 @@ export function devLocalTarget(href, env) {
   if (url.origin === 'https://api.github.com') return `${MVP_SERVICES}/github${url.pathname}${url.search}`
   if (env.MIKKA_LITELLM_URL === LOCAL_LITELLM_URL && env.MIKKA_LITELLM_MASTER_KEY === LOCAL_LITELLM_KEY
     && url.href.startsWith(LOCAL_LITELLM_URL + '/v1/')) return url.href
-  if (env.MIKKA_LOCAL_LIVE_MODELS !== '1' && url.origin === 'https://api.deepseek.com' && ['/models', '/v1/models'].includes(url.pathname) && !url.search)
+  if (url.origin === 'https://api.deepseek.com' && ['/models', '/v1/models'].includes(url.pathname) && !url.search)
     return `${LOCAL_LITELLM_URL}/v1/models`
   if (url.href === 'https://api.resend.com/emails' && env.RESEND_API_KEY === LOCAL_RESEND_KEY) return `${MVP_SERVICES}/resend/emails`
   return null
@@ -56,7 +55,6 @@ export function installDevLocalTransport(env = process.env, upstreamFetch = glob
       return Promise.resolve(new Response(null, { status: 204, headers: { [responseHeader]: response } }))
     }
     const target = devLocalTarget(request.url, env)
-    if (!target) await assertTestModelRequest(request)
     if (target) {
       const forwarded = new Request(target, request)
       if (new URL(request.url).origin === 'https://api.deepseek.com') {
@@ -67,8 +65,6 @@ export function installDevLocalTransport(env = process.env, upstreamFetch = glob
     }
     const url = new URL(request.url)
     if (['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) && url.protocol === 'http:') return upstreamFetch(request, { redirect: 'error' })
-    const liveBase = env.MIKKA_LOCAL_LIVE_MODELS === '1' && env.MIKKA_LITELLM_URL?.replace(/\/+$/, '')
-    if (liveBase && request.url.startsWith(`${liveBase}/v1/`)) return upstreamFetch(request, { redirect: 'error' })
     throw new Error('Local scripted transport refused an unstubbed external request')
   }
   const installed = Object.freeze({

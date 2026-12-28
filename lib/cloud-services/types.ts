@@ -10,13 +10,6 @@ export type CloudToken = {
   accessToken: string; refreshToken?: string; expiresAt: number; scopes: CloudScope[]
   serverId: string; workspaceId: string; subject: string; grantType: 'user' | 'server_key'
 }
-export type CloudConnectionView = {
-  registered: boolean; serverId: string | null; serviceUrl: string; administrator: boolean
-  pushContent: 'full' | 'reminder'
-  team: { connected: boolean; scopes: CloudScope[] }
-  personal: { connected: boolean; revoked: boolean; scopes: CloudScope[] }
-}
-
 export function cloudScopes(value: unknown): CloudScope[] | null {
   if (typeof value !== 'string') return null
   const values = value.trim().split(/\s+/)

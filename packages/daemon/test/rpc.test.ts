@@ -8,7 +8,7 @@ import {
   connectDaemonInDataDir,
   isProtocolMismatch,
 } from "../src/rpc/client"
-import { MemoryServer } from "../src/server-link"
+import { MemoryServer } from "./memory-server"
 import { cleanupTempDirs, tempDir } from "./helpers"
 
 const CLIENT = { name: "test", version: "0" }

@@ -24,8 +24,12 @@ and live-push tickets out of the renderer.
 | Dock/taskbar badge (`notifications.setBadge`) | no | yes |
 | Native folder picker (`device.pickRepo`) | no | yes, native dialog and Git repository validation |
 | Quota snapshot from the local daemon (`quota.get`) | no | yes |
-| Stable preview scheme (`preview.html`) | no | yes, bounded in-memory opaque previews |
 | Native preferences (`appSettings.read`, `appSettings.write`) | no | yes, login on supported systems, tray visibility and sleep prevention |
+
+Both clients render HTML artifacts in a sandboxed frame through
+`ArtifactHtmlPreview` or `ArtifactWindow` in Mikka-frontend. The bundled
+renderer already uses these components. Custom renderers using the retired
+`window.mikka.preview.html` method must use the same artifact view.
 
 ## Rules
 

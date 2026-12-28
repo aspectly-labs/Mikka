@@ -103,10 +103,14 @@ try {
   assert.equal(new URL(page.url()).hostname, 'app')
   const boundary = await page.evaluate(() => ({
     require: typeof window.require, process: typeof window.process,
+    runtime: window.mikka.app.runtime, auth: typeof window.mikka.auth,
     cookies: document.cookie, flavor: window.mikka.app.flavor,
     mainFrame: window.top === window,
   }))
-  assert.deepEqual(boundary, { require: 'undefined', process: 'undefined', cookies: '', flavor: 'dev', mainFrame: true })
+  assert.deepEqual(boundary, {
+    require: 'undefined', process: 'undefined', runtime: 'electron', auth: 'undefined',
+    cookies: '', flavor: 'dev', mainFrame: true,
+  })
   check('packaged local origin and isolated renderer')
   if (picker) {
     await verifyLinuxRepositoryDialog(page, picker)

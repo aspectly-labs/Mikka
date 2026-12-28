@@ -23,15 +23,6 @@
       "sourceHash": "5ab3dcd550234bdbe962c19453826e1d383be0dcc4a6b485bf0732c91367c1cd"
     },
     {
-      "path": "/mikka/api/acceptance",
-      "template": "/api/acceptance",
-      "source": "app/api/acceptance/route.ts",
-      "methods": [
-        "GET"
-      ],
-      "sourceHash": "684b35326bd52ccc64fccb82f5c9eaf8bc817cb45b76d377778c52949ab03ff3"
-    },
-    {
       "path": "/mikka/api/account/deletion",
       "template": "/api/account/deletion",
       "source": "app/api/account/deletion/route.ts",
@@ -520,7 +511,7 @@
       "methods": [
         "GET"
       ],
-      "sourceHash": "5ee15a2010f44ecc54c9aa81af7264f10fe0ceb368b0f659efec70341978f1df"
+      "sourceHash": "06542e9fbf9211712c9532c619a7ae1c05aed5b881e203ca3d21745940b00972"
     },
     {
       "path": "/mikka/api/cloud/webhooks/github",
@@ -2956,15 +2947,6 @@
         "GET"
       ],
       "sourceHash": "606ed5ffaa9732c01eb2ed1a2521f683ed1a6251fa3ae7a274a4478dcfb4c969"
-    },
-    {
-      "path": "/mikka/api/test-workspace",
-      "template": "/api/test-workspace",
-      "source": "app/api/test-workspace/route.ts",
-      "methods": [
-        "POST"
-      ],
-      "sourceHash": "97160ef08aeda0279da1af86713bf254c9bcf74c4aa6f41991d15d4eb28a622e"
     },
     {
       "path": "/mikka/api/threads/shared/[token]",
