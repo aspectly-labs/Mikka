@@ -44,6 +44,7 @@
 /scripts/compat-lifecycle-ledger.json  @alexj11324
 /lib/desktop-rpc/output-schemas.ts     @alexj11324
 /lib/desktop-rpc/registry.ts           @alexj11324
+/lib/desktop-rpc/schemas.ts            @alexj11324
 /lib/desktop-rpc/version.ts            @alexj11324
 /lib/desktop-rpc/wire.ts               @alexj11324
 /scripts/desktop-output-schema-baseline.json @alexj11324

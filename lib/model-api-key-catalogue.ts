@@ -3,7 +3,7 @@ import { lookup } from 'node:dns/promises'
 import { isIP } from 'node:net'
 import { boundedJson } from '@mikka/protocol/bounded-json'
 import { runtimeEnv } from './env/server'
-import { isPrivateAddress } from './link-preview-parse'
+import { isPrivateAddress } from './private-address'
 import { isLoopbackHost } from './loopback'
 import {
   API_KEY_PRESET_ENDPOINTS, MAX_MODELS, customModelsUrl, detectProtocolInput, modelId,
@@ -13,6 +13,7 @@ import { modelEnabled, type ModelSettings } from './enabled-models-policy'
 import { parseGatewayFeatures } from './model-gateway/features'
 import { cyberAccessProgram, DAYBREAK_TIERS, parseDaybreakAccess, type DaybreakAccess, type DaybreakTier } from './model-capabilities'
 import { extractProviderSpeedModes, type ModelSpeedMode } from './model-routing'
+import { modelDetails } from './model-catalog'
 import { WorkspaceError } from './workspace-error'
 
 export interface ProviderOptions {
@@ -44,27 +45,15 @@ export function keyView(row: KeyMetadata): ApiKeyView {
   }
 }
 
-function parseStoredSpeedModes(settings: ModelSettings | null): Record<string, readonly ModelSpeedMode[]> | undefined {
-  const raw = settings?.speedModes
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
-  const out: Record<string, readonly ModelSpeedMode[]> = {}
-  for (const [id, list] of Object.entries(raw)) {
-    if (!Array.isArray(list)) continue
-    const modes = list.filter((m): m is ModelSpeedMode => m === 'fast' || m === 'ultrafast')
-    out[id] = modes
-  }
-  return Object.keys(out).length ? out : undefined
-}
-
-/** Apply the same enabled-model and speed evidence to picker and member views.
- * A workspace key names its workspace, never the admin who added it. */
+// Both views read the exact credential's last provider response.
 export function usableKey(row: KeyMetadata) {
-  const modelSpeedModes = parseStoredSpeedModes(row.modelSettings)
+  const { speedModes, modelInfo } = row.modelsError ? {} : row.modelSettings ?? {}
   const mine = row.ownerId !== null
   return {
     ...keyView(row), ownerId: row.ownerId ?? row.workspaceId!, mine, workspace: !mine,
     models: row.models.filter(id => modelEnabled(row.modelSettings, id)),
-    ...(modelSpeedModes ? { modelSpeedModes } : {}),
+    ...(speedModes ? { modelSpeedModes: speedModes } : {}),
+    ...(modelInfo ? { modelInfo } : {}),
   }
 }
 
@@ -153,7 +142,7 @@ async function catalogue(target: Target, apiKey: string, fetchImpl: typeof fetch
 }
 
 export type ApiKeyVerifyResult =
-  | { ok: true; models: string[]; speedModes?: Record<string, readonly ModelSpeedMode[]> }
+  | { ok: true; models: string[]; evidence?: Pick<ModelSettings, 'speedModes' | 'modelInfo'> }
   | Failure
 
 /** Adding, testing, rotating and refreshing keys only read the provider's model list. */
@@ -161,15 +150,19 @@ export async function verifyApiKey(target: Target, apiKey: string, fetchImpl = f
   const result = await catalogue(target, apiKey, fetchImpl)
   if (!result.ok) return result
   const models = new Set<string>()
-  const speedModes: Record<string, readonly ModelSpeedMode[]> = {}
+  const speedModes: Record<string, readonly ModelSpeedMode[]> = Object.create(null)
+  const modelInfo: Record<string, ReturnType<typeof modelDetails>> = Object.create(null)
   for (const { id, entry } of result.entries) {
     if (models.has(id)) continue
     models.add(id)
     const advertised = result.gemini ? undefined : extractProviderSpeedModes(entry)
     if (advertised !== undefined) speedModes[id] = advertised
+    const info = modelDetails(entry)
+    if (info.name || info.contextWindow || info.pricing || info.reasoning.length || info.webSearch || info.pro) modelInfo[id] = info
     if (models.size === MAX_MODELS) break
   }
-  return { ok: true, models: [...models], ...(Object.keys(speedModes).length ? { speedModes } : {}) }
+  const evidence = Object.keys(speedModes).length || Object.keys(modelInfo).length ? { speedModes, modelInfo } : undefined
+  return { ok: true, models: [...models], ...(evidence ? { evidence } : {}) }
 }
 
 export function verifiedModels(result: ApiKeyVerifyResult) {

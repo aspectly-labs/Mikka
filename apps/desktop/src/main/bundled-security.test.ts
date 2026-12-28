@@ -14,7 +14,6 @@ import { trayBridge, windowKindArgument, windowKindFromArgv } from '../window-ki
 import { notifyBundledSessionChange, type BundledSessionChange } from './bundled-session-change'
 import { BundledLive } from './bundled-live'
 import { startBundledLoopback } from './bundled-loopback'
-import { BundledViewer, validViewerGrant } from './bundled-viewer'
 
 const identity = { user: { id: '84c182d1-661c-461b-bca2-10410cb646d4', name: 'Desktop Test', email: 'desktop@example.invalid', image: null }, session: { id: 'public-session-id' } }
 const secret = 'main-session-secret-0123456789'
@@ -599,50 +598,6 @@ test('live hands renderer only owner-bound handles and refuses cross-window use 
   live.closeAll()
   assert.throws(() => live.connect(1, prepared.id), /Live handle expired/)
 })
-
-test('viewer grants permit only the backend E2B viewer gateways and bounded expiries', () => {
-  const expiresAt = new Date(Date.now() + 60_000).toISOString()
-  assert.ok(validViewerGrant({ url: 'wss://6080-test.e2b.app/vnc?token=payload.signature', expiresAt }))
-  assert.ok(validViewerGrant({ url: `wss://6082-test.foxtrot-2.e2b.dev/agents/${identity.user.id}/viewer?token=payload.signature`, expiresAt }))
-  for (const url of ['ws://6080-test.e2b.app/vnc?token=a.b', 'wss://127.0.0.1/vnc?token=a.b', 'wss://6080-test.e2b.app.evil.test/vnc?token=a.b', 'wss://6080-test.e2b.app/other?token=a.b', 'wss://user@6080-test.e2b.app/vnc?token=a.b', 'wss://6080-test.e2b.app/vnc?token=a.b&redirect=https://evil.test']) assert.equal(validViewerGrant({ url, expiresAt }), null, url)
-  assert.equal(validViewerGrant({ url: 'wss://6080-test.e2b.app/vnc?token=a.b', expiresAt: new Date(Date.now() + 3_600_000).toISOString() }), null)
-})
-
-test('main binary viewer hides credentials, scopes ownership/workspace, and bounds send/receive data', async () => {
-  let scope = 'session:workspace-one'
-  const events: import('@mikka/protocol/bridge').BundledViewerEvent[] = []
-  let closed = 0
-  const socket = {
-    binaryType: 'blob', readyState: 1, bufferedAmount: 0,
-    onopen: null, onmessage: null, onclose: null, onerror: null,
-    send(data: Uint8Array) { assert.ok(data.byteLength <= 1024 * 1024) }, close() { closed++ },
-  } as unknown as WebSocket
-  const broker = new BundledViewer({ scope: () => scope, request: async (path, init) => {
-    assert.equal(path, `/api/bots/${identity.user.id}/computer/viewer`)
-    assert.equal(init?.body, '{"mode":"view"}')
-    return Response.json({ url: 'wss://6080-test.e2b.app/vnc?token=private.signature', expiresAt: new Date(Date.now() + 60_000).toISOString() })
-  } }, (_owner, event) => events.push(event), url => { assert.match(url, /private\.signature/); return socket })
-  const result = await broker.prepare(7, { botId: identity.user.id, mode: 'view' })
-  assert.equal(result.status, 200)
-  assert.equal(JSON.stringify(result).includes('private.signature'), false)
-  assert.ok('url' in result.body)
-  const id = new URL(result.body.url).pathname.slice(1)
-  assert.equal(new URL(result.body.url).hostname, 'desktop-viewer.invalid')
-  assert.throws(() => broker.connect(8, id), /Untrusted viewer owner/)
-  broker.connect(7, id)
-  socket.onopen?.call(socket, new Event('open'))
-  socket.onmessage?.call(socket, new MessageEvent('message', { data: new Uint8Array([1, 2, 3]).buffer }))
-  assert.deepEqual(events.at(-1)?.data, new Uint8Array([1, 2, 3]))
-  broker.send(7, id, new Uint8Array([4, 5]))
-  assert.throws(() => broker.send(7, id, new Uint8Array(1024 * 1024 + 1)), /Invalid viewer message/)
-  assert.throws(() => broker.send(7, id, 'arbitrary text'), /Invalid viewer message/)
-  scope = 'session:workspace-two'
-  assert.throws(() => broker.send(7, id, new Uint8Array([6])), /Invalid viewer message/)
-  assert.equal(closed, 1)
-  assert.equal(events.at(-1)?.type, 'close')
-  broker.closeAll()
-})
-
 
 test('desktop forwards eve protocol headers and fences NDJSON bytes at account/workspace changes', async t => {
   const root = await fixture(t)

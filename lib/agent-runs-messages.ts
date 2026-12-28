@@ -72,20 +72,11 @@ async function answerEndedFactoryQuestion(
   // legacy Factory task is unscoped; neither the caller nor worker chooses it.
   const factoryQuestions = factoryRuntimeForBot(identity.botId).questions
   const q = await factoryQuestions.read(userId, identity.id)
-  if (q.status === 'resolved' && q.continuationRunId) {
-    const previous = q.answer as {
-      input?: { text?: string; reference?: unknown }
-    } | null
-    if (previous?.input?.text !== text) {
-      return addRunMessage(userId, { runId: q.continuationRunId, text }, source, messageId)
-    }
-  }
+  const previous = q.answer as { input?: { text?: string; reference?: typeof q.reference } } | null
+  if (q.status === 'resolved' && q.continuationRunId && previous?.input?.text !== text)
+    return addRunMessage(userId, { runId: q.continuationRunId, text }, source, messageId)
   const { factoryEventId } = await import('@/lib/factory/event-id')
-  const { questionReference } = await import('@/lib/factory/questions/store')
   const { questionFingerprint } = await import('@/lib/factory/questions/contract')
-  const previous = q.answer as {
-    input?: { reference?: ReturnType<typeof questionReference> }
-  } | null
   const answerId = factoryEventId(
     'task-thread-question-answer',
     questionFingerprint({ questionId: q.id, userId, text }),
@@ -96,7 +87,7 @@ async function answerEndedFactoryQuestion(
       reference:
         q.answerId === answerId && previous?.input?.reference
           ? previous.input.reference
-          : questionReference(q),
+          : q.reference,
       answerId,
       text,
     },

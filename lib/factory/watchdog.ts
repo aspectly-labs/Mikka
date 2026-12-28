@@ -17,7 +17,7 @@ import { factoryEventId } from './event-id'
 import { persistFactoryHandoff } from './handoff'
 import type { FactoryTask, createFactoryStore } from './store'
 
-export const WATCHDOG_MAX_RECOVERIES = 3
+const WATCHDOG_MAX_RECOVERIES = 3
 const TERMINAL = ['succeeded', 'completed', 'failed', 'stopped', 'cancelled']
 export type Progress = FactoryProgress & { task: FactoryTask }
 

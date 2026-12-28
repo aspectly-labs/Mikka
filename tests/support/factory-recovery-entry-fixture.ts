@@ -92,7 +92,6 @@ export async function exerciseFactoryRecoveryEntry(
     stub("../../lib/telegram/client.ts", { postTelegramText: unused });
     stub("../../lib/attention/store.ts", {
       recordDecision: unused,
-      settleTurn: unused,
     });
     stub("../../lib/composio-actions.ts", {
       createComposioAITools: () => ({}),

@@ -84,7 +84,7 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
   })
 
   await t.test('HTTP lifecycle includes cloud question continuations and preserves legacy responses', async t => {
-    const { DELETE } = await import('../app/api/threads/[runId]/route')
+    const { DELETE, PATCH } = await import('../app/api/threads/[runId]/route')
     const { POST } = await import('../app/api/threads/[runId]/restore/route')
     const { createRequestScope, runRequestScope } = await import('../apps/api/src/context')
     const { auth } = await import('../lib/auth')
@@ -93,12 +93,12 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const teammateSession = await authContext.internalAdapter.createSession(teammate)
     assert.ok(ownerSession?.token && teammateSession?.token)
     const ownerToken = ownerSession.token
-    const call = async (method: 'POST' | 'DELETE', runId: string, token = ownerToken, workspaceId: string = workspace.id) => {
+    const call = async (method: 'POST' | 'DELETE' | 'PATCH', runId: string, token = ownerToken, workspaceId: string = workspace.id, body?: string) => {
       const request = new Request(`${origin}/mikka/api/threads/${runId}${method === 'POST' ? '/restore' : ''}`, {
-        method, headers: { origin, authorization: `Bearer ${token}`, 'x-mikka-workspace-id': workspaceId },
+        method, body, headers: { origin, authorization: `Bearer ${token}`, 'x-mikka-workspace-id': workspaceId },
       })
       const scope = createRequestScope(request)
-      const handler = method === 'POST' ? POST : DELETE
+      const handler = { POST, PATCH, DELETE }[method]
       try { return await runRequestScope(scope, () => handler(request, { params: Promise.resolve({ runId }) })) }
       finally { await scope.after.finish() }
     }
@@ -134,6 +134,8 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
     const remainingTombstones = new Map((await deletedAt([root, next])).map(row => [row.id, row.deletedAt]))
     assert.ok(remainingTombstones.get(root))
     assert.equal(remainingTombstones.get(next), null)
+    for (const patch of [{}, { tags: ['new'], folder: 'move' }])
+      assert.equal((await call('PATCH', next, ownerToken, workspace.id, JSON.stringify(patch))).status, 404)
 
     const unbound = randomUUID()
     await pool.query('INSERT INTO agent_runs (id,"userId","agentId",status,"deletedAt") VALUES ($1,$2,$3,\'succeeded\',now())', [unbound, owner, agent])
@@ -239,8 +241,8 @@ test('thread lifecycle: delete, restore, tags, automation seed, fork context', {
 
   await t.test('tags are normalized, live on the root, and only the owner reads or writes them', async () => {
     assert.deepEqual(lifecycle.normalizeThreadTags([' bug ', 'Bug', 'ui  polish', '']), ['bug', 'ui polish'])
-    assert.equal(lifecycle.normalizeThreadTags(['x'.repeat(lifecycle.THREAD_TAG_LENGTH + 1)]), null)
-    assert.equal(lifecycle.normalizeThreadTags(Array.from({ length: lifecycle.THREAD_TAG_MAX + 1 }, (_, i) => `t${i}`)), null)
+    assert.equal(lifecycle.normalizeThreadTags(['x'.repeat(61)]), null)
+    assert.equal(lifecycle.normalizeThreadTags(Array.from({ length: 21 }, (_, i) => `t${i}`)), null)
     assert.equal(lifecycle.normalizeThreadTags('bug'), null)
     assert.equal(lifecycle.normalizeThreadTags([1]), null)
     const { root, next, threadId } = await thread()

@@ -33,7 +33,7 @@ import { agentProfileReferenceSchema, BUILTIN_AGENT_PROFILE_ID } from '@/lib/fac
 import { stopOwnedRun } from '@/lib/run-control'
 import { resolveStopTargets } from '@/lib/threads/read'
 import { afterRunEnded } from '@/lib/run-completion-effects'
-import { runBotName, threadNameHead } from '@/lib/run-bot-name'
+import { runBotName } from '@/lib/run-bot-name'
 import { requireTaskWorkspace } from '@/lib/task-workspace'
 import { resolveRunOrigin, type RunOrigin, type RunOriginRef } from '@/lib/run-origin'
 import {
@@ -267,25 +267,6 @@ export async function runVisibilityPredicate(reader: IssueReader) {
   // Task-bound runs use the exact same Task gate for every reader. Factoring
   // it once avoids sending and evaluating the full recursive ACL twice.
   return and(tenant, or(and(eq(agentRuns.userId, userId), isNull(agentRuns.issueId)), task))
-}
-
-/**
- * The cited runs' names only (the bot list's preview line, `namedCitations`):
- * the same visibility as `visibleRuns`, with each own run's prompt cut to what
- * `threadName` reads (`threadNameHead`), and a teammate's run named by its harness
- * as `workspaceRunView` does. No report, error or provenance.
- */
-export async function visibleRunNames(reader: IssueReader, runIds: string[]): Promise<{ id: string; own: boolean; hasIssue: boolean; agentName: string; harness: string; promptHead: string | null; title: string | null }[]> {
-  const userId = typeof reader === 'string' ? reader : reader.id
-  if (!runIds.length || runIds.some(id => !z.uuid().safeParse(id).success)) return []
-  const visible = await runVisibilityPredicate(reader)
-  const rows = await db.select({ id: agentRuns.id, ownerId: agentRuns.userId, hasIssue: sql<boolean>`agent_runs."issueId" is not null`, agentName: runBotName, harness: runViewColumns.harness,
-    promptHead: sql<string | null>`case when agent_runs."userId" = ${userId} then ${threadNameHead} end`,
-    // The conversation's own stored title, for its owner only, as its prompt is.
-    title: sql<string | null>`case when agent_runs."userId" = ${userId} then agent_runs.title end` }).from(agentRuns)
-    .innerJoin(agents, eq(agents.id, agentRuns.agentId)).leftJoin(issues, eq(issues.id, agentRuns.issueId))
-    .where(and(visible, inArray(agentRuns.id, runIds))).limit(Math.max(1, Math.min(runIds.length, 100)))
-  return rows.map(({ ownerId, ...row }) => ({ ...row, own: ownerId === userId }))
 }
 
 type RunListFilter = { issueId?: string; activeOnly?: boolean; limit?: number }

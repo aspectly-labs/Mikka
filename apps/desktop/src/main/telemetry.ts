@@ -121,7 +121,7 @@ export class DesktopTelemetry {
     return { available: Boolean(this.config.key) && this.identity.cloud(), enabled }
   }
 
-  async setEnabled(enabled: boolean): Promise<BundledTelemetryState> {
+  async setEnabled(enabled: unknown): Promise<BundledTelemetryState> {
     if (typeof enabled !== 'boolean') throw new TypeError('telemetry_choice_invalid')
     const preferences = { ...await this.load(), enabled }
     await this.save(preferences)

@@ -22,7 +22,7 @@ export const AUDIT_ACTIONS = {
   'member.role_changed': 'member',
   'bot.taken_over': 'member',
   'bot.transferred': 'member',
-  // An admin deleting another member's task comment (app/actions/task-comments.ts).
+  // An admin deleting another member's task comment (lib/task-comments/store.ts).
   'task.comment_deleted': 'member',
   // 权限
   'team.access_changed': 'permission',
@@ -79,7 +79,7 @@ export const AUDIT_ACTIONS = {
   'billing.credit_share_changed': 'billing',
 } as const satisfies Record<string, AuditCategory>
 
-export type AuditAction = keyof typeof AUDIT_ACTIONS
+type AuditAction = keyof typeof AUDIT_ACTIONS
 
 // Per-action metadata allowlist. Every key an action may store is listed here
 // (and nothing else is accepted), so UI ICU templates can use them as named

@@ -5,7 +5,7 @@ import { cloudTaskTarget, ownedCloudTaskTarget } from '../computer/cloud-task-ta
 import type { PoolClient } from "pg";
 import type { RunReport } from '@mikka/protocol/run';
 import { isDeepStrictEqual } from 'node:util';
-import { orchestratorSettings } from '@mikka/protocol/orchestrator';
+import { MAX_FIX_ATTEMPTS } from './check-recovery-evidence';
 import { deviceIsOnline } from "../device-presence";
 import {
   readOnlyRunPolicy,
@@ -100,7 +100,7 @@ async function consumedFactoryAnswer(tx: Query, task: FactoryTask, inheritedId?:
   let candidateId = task.candidateId ?? inheritedId;
   const seen = new Set<string>();
   for (let repairs = inheritedId ? 1 : 0; candidateId; repairs++) {
-    if (seen.has(candidateId) || repairs > orchestratorSettings({}).maxFixAttempts) throw new FactoryError('factoryRecoveryBudgetExceeded');
+    if (seen.has(candidateId) || repairs > MAX_FIX_ATTEMPTS) throw new FactoryError('factoryRecoveryBudgetExceeded');
     seen.add(candidateId);
     const { rows: [row] } = await tx.query(`SELECT producer.id AS "runId",producer."sessionId",producer."questionContinuation",a.id AS "producerAttemptId",
         producer.status='succeeded' AND producer."stopReason"='submitted' AND producer."stopRequestedAt" IS NULL AS "producerComplete",

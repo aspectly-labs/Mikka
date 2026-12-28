@@ -2,11 +2,27 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import ts from 'typescript'
 
 export const BASELINE_PATH = 'scripts/desktop-output-schema-baseline.json'
 
-export function actionNames(registrySource) {
-  return [...new Set([...registrySource.matchAll(/^  '([^']+)':/gm)].map(match => match[1]))].sort()
+/** Read the literal schema keys without evaluating any server action or module. */
+export function actionNames(source) {
+  const file = ts.createSourceFile('schemas.ts', source, ts.ScriptTarget.Latest, true)
+  for (const statement of file.statements) {
+    if (!ts.isVariableStatement(statement)) continue
+    for (const declaration of statement.declarationList.declarations) {
+      if (!ts.isIdentifier(declaration.name) || declaration.name.text !== 'desktopActionSchemas') continue
+      const { initializer } = declaration
+      const value = initializer && ts.isSatisfiesExpression(initializer) ? initializer.expression : initializer
+      if (!value || !ts.isObjectLiteralExpression(value)) throw new Error('FRONTEND_RPC_REGISTRY_LITERAL_REQUIRED')
+      return value.properties.map(property => {
+        if (!ts.isPropertyAssignment(property) || !ts.isStringLiteral(property.name)) throw new Error('FRONTEND_RPC_REGISTRY_LITERAL_REQUIRED')
+        return property.name.text
+      }).sort()
+    }
+  }
+  throw new Error('FRONTEND_RPC_REGISTRY_LITERAL_REQUIRED')
 }
 
 export function outputSchemaNames(outputSource) {
@@ -36,7 +52,7 @@ export function outputSchemaViolations(registrySource, outputSource, baseline) {
 
 export function readSources(root = fileURLToPath(new URL('..', import.meta.url))) {
   const read = path => readFileSync(join(root, path), 'utf8')
-  return { registry: read('lib/desktop-rpc/registry.ts'), outputs: read('lib/desktop-rpc/output-schemas.ts'), baseline: JSON.parse(read(BASELINE_PATH)) }
+  return { registry: read('lib/desktop-rpc/schemas.ts'), outputs: read('lib/desktop-rpc/output-schemas.ts'), baseline: JSON.parse(read(BASELINE_PATH)) }
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {

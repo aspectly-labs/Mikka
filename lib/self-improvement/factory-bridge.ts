@@ -1,12 +1,12 @@
 import type { FactoryWorkspaceBoundary } from '../factory/background-workspace'
-import type { Pool } from 'pg'
+import type { Pool, PoolClient } from 'pg'
 import { notifyQueuedLocalRun } from '../device-gateway-notify'
 import type { createFactoryStore } from '../factory/store'
 import type { createFactoryDispatch } from '../factory/dispatch'
-import { bindingSchema } from '../factory/contract'
+import { withFactoryTransaction } from '../factory/transaction'
 import { BASELINE_ARTIFACT, BASELINE_MARKDOWN } from './builtin-skill'
 import { assignedSkillForRun } from './assignments'
-import { commandSchema, digest, ImprovementError, type ImprovementHandoff, type ImprovementRehearsal } from './contract'
+import { digest, ImprovementError, type ImprovementHandoff, type ImprovementRehearsal } from './contract'
 import type { createSkillAssignments } from './assignments'
 import { createGenerationRequest, generationNote, failureQuality, type FailureQualityProvider } from './regression'
 
@@ -15,47 +15,42 @@ export function createImprovementFactoryBridge(pool: Pool, factory: ReturnType<t
   // Host/test dependency only; request input never supplies a tenant or bypass.
   withWorkspace: FactoryWorkspaceBoundary = async (userId, taskId, work) =>
     (await import('../factory/background-workspace')).withFactoryBackgroundWorkspace(pool,userId,{kind:'task',id:taskId,botId:null},work)) {
+  function execute<T extends { runId: string; replayed: boolean }>(userId: string, taskId: string, write: (tx: PoolClient) => Promise<T>) {
+    return withWorkspace(userId, taskId, async () => {
+      const result = await withFactoryTransaction(pool, write)
+      if (!result.replayed) await notifyQueuedLocalRun(pool, userId, result.runId)
+      return { ...result, productionEligible: false }
+    })
+  }
+
+  async function lockExecution(userId: string, { binding }: ImprovementRehearsal | ImprovementHandoff, tx: PoolClient) {
+    const task = await factory.lockForDispatch(userId, binding, binding.attemptId, tx)
+    if (task.stage !== 'execute') throw new ImprovementError('runUnavailable')
+  }
+
   return {
-    async rehearse(userId:string,input:ImprovementRehearsal) {
-      const parsed=commandSchema.safeParse(input)
-      if (!parsed.success || parsed.data.action!=='rehearse') throw new ImprovementError('invalid')
-      const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../factory/transaction')
-      const req=parsed.data
-      return withWorkspace(userId,req.binding.taskId,async()=>{
-      const tx=await pool.connect()
-      try {
-        await beginFactoryTransaction(tx)
-        const task=await factory.lockForDispatch(userId,req.binding,req.binding.attemptId,tx)
-        if (task.stage!=='execute') throw new ImprovementError('runUnavailable')
-        const result=await dispatch(userId,{binding:req.binding,agentId:req.agentId,deviceRepoId:req.deviceRepoId},tx)
-        const selection=await assignments.selectBaseline(userId,result.runId,tx)
-        await commitFactoryTransaction(tx)
-        if (!result.replayed) await notifyQueuedLocalRun(tx, userId, result.runId)
-        return {...result,selection,productionEligible:false}
-      } catch(error) {await rollbackFactoryTransaction(tx);throw error} finally {forgetFactoryTransaction(tx);tx.release()}
+    rehearse(userId: string, req: ImprovementRehearsal) {
+      return execute(userId, req.binding.taskId, async tx => {
+        await lockExecution(userId, req, tx)
+        const { binding, agentId, deviceRepoId } = req
+        const result = await dispatch(userId, { binding, agentId, deviceRepoId }, tx)
+        const selection = await assignments.selectBaseline(userId, result.runId, tx)
+        return { ...result, selection }
       })
     },
-    async handoff(userId: string, input: ImprovementHandoff) {
-      const parsed = commandSchema.safeParse(input)
-      if (!parsed.success || parsed.data.action !== 'handoff') throw new ImprovementError('invalid')
-      const { beginFactoryTransaction, commitFactoryTransaction, rollbackFactoryTransaction, forgetFactoryTransaction } = await import('../factory/transaction')
-      const req = parsed.data
+    async handoff(userId: string, req: ImprovementHandoff) {
       const { rows: [hint] } = await pool.query<{ issueId: string }>(
         'SELECT "issueId" FROM improvement_proposals WHERE id=$1 AND "userId"=$2', [req.proposalId,userId])
       if (!hint || hint.issueId !== req.binding.issueId) throw new ImprovementError('notFound')
-      return withWorkspace(userId,req.binding.taskId,async()=>{
-      const tx = await pool.connect()
-      try {
-        await beginFactoryTransaction(tx)
+      return execute(userId, req.binding.taskId, async tx => {
         await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`improvement-handoff:${userId}:${req.proposalId}`])
         const { rows: [proposal] } = await tx.query('SELECT * FROM improvement_proposals WHERE id=$1 AND "userId"=$2', [req.proposalId,userId])
         if (!proposal || proposal.issueId !== req.binding.issueId) throw new ImprovementError('notFound')
-        const { rows: [previous] } = await tx.query('SELECT * FROM improvement_factory_links WHERE "proposalId"=$1', [req.proposalId])
+        const { rows: [previous] } = await tx.query<{ request: unknown; runId: string }>('SELECT * FROM improvement_factory_links WHERE "proposalId"=$1', [req.proposalId])
         if (previous && digest(previous.request) !== digest(req)) throw new ImprovementError('conflict')
         // Current Factory authorization/fence still applies on replay. This
         // service never routes a request, creates an approval or passes a gate.
-        const task = await factory.lockForDispatch(userId, req.binding, req.binding.attemptId, tx)
-        if (task.stage !== 'execute') throw new ImprovementError('runUnavailable')
+        await lockExecution(userId, req, tx)
         const { rows: sources } = await tx.query(`SELECT r.*,s.snapshot,s.reason,s.outcome,s."scorerDigest",s.bucket AS "scoreBucket",src.bucket AS "sourceBucket",src."scoreId" AS "scoreId",coalesce(repo."remoteUrl",repo."repoPath") AS repository FROM improvement_proposal_sources src
           JOIN improvement_scores s ON s.id=src."scoreId" AND s."userId"=src."userId" JOIN agent_runs r ON r.id=src."runId" AND r.id=s."runId"
           JOIN device_repos repo ON repo.id=r."deviceRepoId" AND repo."userId"=$2
@@ -79,18 +74,12 @@ export function createImprovementFactoryBridge(pool: Pool, factory: ReturnType<t
         const expected = createGenerationRequest(failures, BASELINE_MARKDOWN, BASELINE_ARTIFACT, await failureQuality(qualityProvider, tx, userId, failures))
         if (proposal.status !== 'awaiting_model_candidate' || digest(proposal.candidate) !== digest(expected.candidate) ||
           digest(proposal.result) !== digest(expected.result)) throw new ImprovementError('sourceMismatch')
-        if (previous) {
-          await commitFactoryTransaction(tx)
-          return { ...previous, binding: bindingSchema.parse(req.binding), replayed: true, productionEligible: false }
-        }
+        if (previous) return { ...previous, binding: req.binding, replayed: true }
         const note = generationNote(proposal.id, expected.candidate)
         const result = await dispatch(userId,{ binding:req.binding,agentId:req.agentId,deviceRepoId:req.deviceRepoId,note },tx)
         await tx.query(`INSERT INTO improvement_factory_links("proposalId","userId","issueId","taskId","attemptId","runId",request)
           VALUES($1,$2,$3,$4,$5,$6,$7)`, [req.proposalId,userId,proposal.issueId,req.binding.taskId,req.binding.attemptId,result.runId,JSON.stringify(req)])
-        await commitFactoryTransaction(tx)
-        if (!result.replayed) await notifyQueuedLocalRun(tx, userId, result.runId)
-        return { ...result, proposalId:req.proposalId, productionEligible:false }
-      } catch (error) { await rollbackFactoryTransaction(tx); throw error } finally { forgetFactoryTransaction(tx); tx.release() }
+        return { ...result, proposalId: req.proposalId }
       })
     },
     async status(userId: string, proposalId: string) {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { hostedBillingScope } from '../abuse/context'
 import { beforeEach, after, test, mock } from 'node:test'
 import { createHash } from 'node:crypto'
 import { DEFAULT_AGENT_DEFINITION } from './builtin'
@@ -6,7 +7,7 @@ import { digest } from './definition'
 import { CORE_EVAL_CASES, bindSemanticEvidence, compareReports, runEvalSuite, type SemanticJudgeInput } from './evals'
 import { DECISION_MODEL } from '../coordinator/decision'
 import { judgeLiveTrace } from './semantic-judge'
-mock.module(new URL('../abuse/context.ts',import.meta.url).href,{namedExports:{hostedBillingScope:{getStore:()=>({workspaceId:'fixture-workspace',ownerId:'fixture-owner'})}}})
+mock.method(hostedBillingScope, 'getStore', () => ({ workspaceId: 'fixture-workspace', ownerId: 'fixture-owner' }))
 mock.module(new URL('../abuse/runtime.ts',import.meta.url).href,{namedExports:{canUseMikkaPaid:async()=>{},hostedUsage:{reserve:async()=>{},settle:async()=>{}}}})
 mock.module(new URL('../abuse/alerts.ts',import.meta.url).href,{namedExports:{checkAbuseAlerts:async()=>{}}})
 mock.module(new URL('../credit-shares.ts',import.meta.url).href,{namedExports:{withSharedCredits:async(workspaceId:string,attempt:(payer:string)=>unknown)=>attempt(workspaceId)}})

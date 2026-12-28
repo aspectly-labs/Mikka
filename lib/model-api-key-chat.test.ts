@@ -3,7 +3,7 @@ import { mock, test } from 'node:test'
 
 let allowed = true, opens = 0, calls = 0
 let keyProvider: 'openai' | 'anthropic' | 'custom' = 'custom'
-let advertisedModels = ['gpt-5.5'], responsesApi = true, searchTags = ['web-search']
+let advertisedModels = ['gpt-5.5'], responsesApi = true, searchModel = 'gpt-5.5'
 let keySpeedModes: Record<string, readonly ('fast' | 'ultrafast')[]> | undefined
 let keyDaybreak: import('./model-capabilities').DaybreakAccess | undefined
 let rateAllowed = true
@@ -12,7 +12,7 @@ const credentials: unknown[] = []
 const callOpts: unknown[] = []
 mock.module(new URL('./db/index.ts', import.meta.url).href, { namedExports: { pool: {} } })
 mock.module(new URL('./model-api-keys.ts', import.meta.url).href, { namedExports: {
-  usableApiKeys: async () => [{ provider: keyProvider, responsesApi, models: advertisedModels }],
+  usableApiKeys: async () => [{ provider: keyProvider, responsesApi, models: advertisedModels, modelInfo: { [searchModel]: { webSearch: true } } }],
   openApiKeyForChat: async () => {
     opens++
     if (!allowed) throw Error('apiKeyNotFound')
@@ -24,12 +24,6 @@ mock.module(new URL('./model-api-keys.ts', import.meta.url).href, { namedExports
       ...(keyDaybreak ? { daybreak: keyDaybreak } : {}),
     }
   },
-} })
-mock.module(new URL('./model-catalog-server.ts', import.meta.url).href, { namedExports: {
-  modelCatalog: async () => [
-    { id: 'openai/gpt-5.5', vendor: 'openai', tags: searchTags },
-    { id: 'anthropic/claude-haiku-5.5', vendor: 'anthropic', tags: searchTags },
-  ],
 } })
 mock.module(new URL('./model-gateway/litellm-client.ts', import.meta.url).href, { namedExports: {
   createLiteLLMModel: (modelId: string, options: unknown) => {
@@ -101,14 +95,15 @@ test('native search follows the actual key, endpoint protocol and advertised mod
   advertisedModels = []
   assert.equal(await apiKeyNativeSearchBackend(selection), undefined)
   advertisedModels = ['gpt-5.5']
-  searchTags = []
+  searchModel = ''
   assert.equal(await apiKeyNativeSearchBackend(selection), undefined)
-  searchTags = ['web-search']
+  searchModel = 'gpt-5.5'
   keyProvider = 'custom'
   assert.equal(await apiKeyNativeSearchBackend(selection), undefined)
   keyProvider = 'anthropic'
   responsesApi = false
   advertisedModels = ['claude-haiku-5-5', 'gpt-5.5']
+  searchModel = 'claude-haiku-5-5'
   assert.equal(await apiKeyNativeSearchBackend(selection), undefined)
   assert.equal(await apiKeyNativeSearchBackend({ ...selection, modelId: 'claude-haiku-5-5' }), 'anthropic')
 })
@@ -118,6 +113,7 @@ test('native search refreshes capability and shares the web limit before provide
   const selection = { type: 'api_key', ownerId: 'owner', workspaceId: 'workspace', keyId: 'key', modelId: 'gpt-5.5' } as const
   keyProvider = 'openai'
   responsesApi = true
+  searchModel = 'gpt-5.5'
   const model = await resolveApiKeyChatModel(selection)
   if (typeof model !== 'object' || model.specificationVersion !== 'v4') throw Error('Expected a model')
   const before = calls

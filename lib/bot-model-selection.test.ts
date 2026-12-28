@@ -30,6 +30,7 @@ let workspaceCalls = 0
 let botActive = true
 const workspaceBots: (string | null)[] = []
 let hostedEnabled = true
+mock.module('./credits-models', { namedExports: { creditsModels: async () => [{ id: CREDITS_MODEL, reasoning: ['high'] }] } })
 mock.module('./enabled-models', { namedExports: { hostedModelEnabled: async () => hostedEnabled } })
 const hostedCalls: unknown[][] = []
 const hostedModel = { modelId: 'hosted-fixture' }

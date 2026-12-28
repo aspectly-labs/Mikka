@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { offerCreditsModel } from '../../tests/support/allowed-model'
 import { before, beforeEach, mock, test } from 'node:test'
 import { ActionFailureError } from '../action-error'
 import type { BotSubscriptionChoice } from '../bot-model-choice'
@@ -12,8 +13,6 @@ let fallback: { key: UsableApiKey; model: string } | null = null
 const scopes: Array<{ ownerId: string; workspaceId: string }> = []
 mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool: { query: async (sql: string, args: unknown[]) => {
   assert.match(sql, /^SELECT /, 'readiness never writes a default or clones a binding')
-  // No Mikka Cloud connection: this community server has no model of its own to fall back to.
-  if (sql.includes('FROM cloud_service_bindings')) return { rows: [] }
   if (sql.includes("'hostedModelEnabled'")) {
     assert.deepEqual(args, ['alice'])
     return { rows: [{ enabled: true }] }
@@ -38,13 +37,11 @@ mock.module(new URL('../model-api-keys.ts', import.meta.url).href, { namedExport
   usableApiKeys: async () => keys,
 } })
 mock.module(new URL('../quota-fallback.ts', import.meta.url).href, { namedExports: { quotaFallbackKey: async () => fallback } })
-// The existing core hosted ledger admits an unmetered community default;
-// readiness must still reject that default when no provider is configured.
 mock.module(new URL('../points-fallback.ts', import.meta.url).href, { namedExports: {
   hostedPointsRefusal: async () => null, pointsFallback: async () => null,
 } })
 let botModelReady: typeof import('./model-ready')['botModelReady']
-before(async () => { process.env.MIKKA_EDITION = 'community'; ({ botModelReady } = await import('./model-ready')) })
+before(async () => { process.env.MIKKA_EDITION = 'cloud'; ({ botModelReady } = await import('./model-ready')) })
 beforeEach(() => { selected = undefined; rows = []; keys = []; key = undefined; credits = undefined; fallback = null; scopes.length = 0 })
 function subscription(provider = 'claude', used = 0.2, age = 0): BotSubscriptionChoice {
   return { bindingId: 'fixture-binding', connectionId: 'fixture-connection', ownerId: 'alice', provider,
@@ -92,9 +89,9 @@ test('a selected usable API key works; an inaccessible or unsupported key does n
   assert.equal(await botModelReady('alice', botId), false)
 })
 
-test('a chat on a Mikka 额度 model wakes like one on a subscription or key', async () => {
+test('a chat on a Mikka 额度 model wakes like one on a subscription or key', async t => {
   // Alex, 2026-11-16: background wakes treat every model source alike.
-  credits = 'deepseek/deepseek-v4-pro'
+  credits = offerCreditsModel(t)
   assert.equal(await botModelReady('alice', botId), true)
   credits = undefined
   assert.equal(await botModelReady('alice', botId), false, 'still no model when nothing is chosen and nothing is connected')

@@ -361,3 +361,20 @@ for (const outcome of ['complete', 'cancel', 'error'] as const) test(`adapted We
   assert.deepEqual(seen, ['request', 'request', 'request'])
   assert.equal(currentRequestScope(), undefined)
 })
+
+test('mksvc_ service bearers are admitted only on /api/v1 interop routes and refused on retired service-identity project paths', async () => {
+  let interopCalls = 0, transportCalls = 0
+  const app = createApiHandler([
+    fixture('v1/bots', { GET: () => { interopCalls++; return Response.json({ bots: [] }) } }),
+    fixture('service-identity/projects', { GET: () => Response.json({ projects: [] }) }),
+  ], undefined, async () => { transportCalls++; return null })
+  const headers = { authorization: `Bearer mksvc_${'a'.repeat(43)}` }
+  const allowed = await app.fetch(request('v1/bots', { headers }))
+  assert.equal(allowed.status, 200)
+  assert.deepEqual(await allowed.json(), { bots: [] })
+  assert.equal(interopCalls, 1)
+  const retired = await app.fetch(request('service-identity/projects', { headers }))
+  assert.equal(retired.status, 401)
+  assert.equal(retired.headers.get('cache-control'), 'no-store')
+  assert.equal(transportCalls, 0)
+})

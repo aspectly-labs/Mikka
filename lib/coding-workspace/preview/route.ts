@@ -1,5 +1,6 @@
 import 'server-only'
-import { taskReviewAuthority, withTaskReviewAuthority, ReviewAuthorityError } from '../review-authority'
+import { ReviewAuthorityError } from '../review-authority'
+import { taskReviewAuthority, withTaskReviewAuthority } from '../http'
 import { isPreviewPort } from './port'
 import { beginReviewSession, readReviewSession, revokeReviewSession } from '../review-sessions'
 import { resumeReviewMachine } from '../review-machine'

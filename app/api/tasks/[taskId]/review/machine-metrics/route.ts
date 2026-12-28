@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { computerGone, readComputerMetrics } from '@/lib/computer/e2b-provider'
-import { ReviewAuthorityError, taskReviewAuthority } from '@/lib/coding-workspace/review-authority'
+import { ReviewAuthorityError } from '@/lib/coding-workspace/review-authority'
+import { taskReviewAuthority } from '@/lib/coding-workspace/http'
 import { E2BKeyError } from '@/lib/secrets/flag'
 import { defineRoute } from '@/lib/primitives/define-route'
 

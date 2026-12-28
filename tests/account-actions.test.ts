@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { before, beforeEach, mock, test } from 'node:test'
 import { browserAuthentication } from '../lib/browser-rpc/session'
-import { withDesktopSession, desktopRotatedToken } from '../lib/desktop-rpc/session'
+import { withDesktopReadSession, desktopRotatedToken } from '../lib/desktop-rpc/session'
 
 // Settings › 账户 actions: each one reads the person from the session (never
 // from its input), validates on the server and returns a coded failure.
@@ -49,7 +49,7 @@ stub('../lib/auth.ts', { auth: { $context: Promise.resolve({ sessionConfig: { fr
 } } })
 stub('../lib/mcp/resource.ts', { appOrigin: 'https://app.example.com' })
 stub('../lib/account/avatar.ts', { saveAvatar: calls.saveAvatar })
-stub('../lib/account/sessions.ts', { listSignedInDevices: calls.listDevices, sessionTokenFor: async (userId: string, id: string) => tokens[`${userId}:${id}`] ?? null, endSignedInDevice: async (userId: string, id: string) => tokens[`${userId}:${id}`] ? [tokens[`${userId}:${id}`]] : [] })
+stub('../lib/account/sessions.ts', { listSignedInDevices: calls.listDevices, sessionTokenFor: async (userId: string, id: string) => tokens[`${userId}:${id}`] ?? null })
 stub('../lib/account/export.ts', { EXPORT_LINK_TTL_MS: 86_400_000, reserveExport: calls.reserveExport, releaseExport: calls.releaseExport })
 stub('../lib/account/mail.ts', { accountMailConfigured: () => mailConfigured, sendAccountMail: calls.sendMail })
 stub('../lib/account/shared-links.ts', { listSharedArtifacts: calls.listShared })
@@ -224,7 +224,7 @@ test('deletion requires a fresh authoritative sign-in; recent session activity d
 
 test('desktop password rotation stays outside action data and is available only to the current main-process response', async () => {
   calls.changePassword.mock.mockImplementationOnce(async () => ({ token: 'rotated-private-session-token' }))
-  await withDesktopSession(ALICE, async () => {
+  await withDesktopReadSession(ALICE, { fresh: true, refresh: assert.fail }, async () => {
     const result = await account.changePassword({ currentPassword: 'old-password', newPassword: 'new-password', revokeOtherSessions: true })
     assert.deepEqual(result, { revokedOtherSessions: true })
     assert.equal(desktopRotatedToken(), 'rotated-private-session-token')
