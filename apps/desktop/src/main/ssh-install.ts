@@ -85,8 +85,11 @@ export class LocalInstaller {
     // Cancellation reports failure before the old command has closed.
     if (this.controller.signal.aborted) await this.pending
     if (this.current?.status === 'running' && this.ownerId !== ownerId) await this.cancel(this.current.id)
-    if (action === 'none') return null
     if (this.current?.status === 'running') return this.state()
+    if (action === 'none') {
+      this.current = undefined
+      return null
+    }
     this.controller = new AbortController()
     this.nodeBin = undefined
     this.ownerId = ownerId

@@ -183,6 +183,6 @@ test('switching to the daemon owner aborts a pending enrollment before login', a
   const switching = setup()
   await t.waitFor(() => assert.equal(request?.signal?.aborted, true))
   assert.equal(await switching, null)
-  assert.equal(installer.state()?.error?.cause, 'cancelled')
+  assert.equal(installer.state(), null, 'the current owner sees a healthy daemon, with no previous account failure')
   assert.equal(commands.some(command => command.includes('daemon login')), false)
 })
