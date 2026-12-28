@@ -19,7 +19,7 @@ import { createHash } from 'node:crypto'
 import { assertNativeToolScope, type NativeToolScope } from './tool-scope'
 import { and, asc, desc, eq } from 'drizzle-orm'
 import { ActionFailureError } from '@/lib/action-error'
-import type { ThreadReplacement } from '@/lib/thread-dispatch'
+import type { TaskThreadRun, ThreadReplacement } from '@/lib/thread-dispatch'
 import { actAs } from '@/lib/acting-user'
 import { tokenWorkspace } from '@/lib/tokens/principal'
 import { coordinatorTaskWorkspace } from '@/lib/coordinator/issue-team'
@@ -324,6 +324,20 @@ function namedThreadProfile(previous: import('@/lib/computer/run-model').RunMode
   return builtinAgentProfileSelection(scope, entry)
 }
 
+async function taskModelRefusal(userId: string, workspaceId: string, request: { issueId: string; profileId?: string },
+  asked: Parameters<typeof import('@/lib/model-dispatch').modelNotAllowed>[2], previous: TaskThreadRun | null, working: boolean) {
+  const { modelNotAllowed } = await import('@/lib/model-dispatch')
+  const refusal = await modelNotAllowed(pool, { ownerId: userId, workspaceId }, asked)
+  if (refusal) return { ...refusal, issueId: request.issueId }
+  if (!previous) return
+  const profile = previous.runModel?.agentProfile
+  // A message cannot change an active worker's model. A custom Profile also fixes it across runs.
+  const fixed = working || (profile && profile.source !== 'default')
+  if ((asked && asked.harness !== previous.harness) || (request.profileId && request.profileId !== profile?.profileId) ||
+    (fixed && asked?.model && asked.model !== previous.runModel?.model))
+    return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
+}
+
 export async function dispatchRun(userId: string, input: { brief?: string; issueId: string; profileId?: string; agentId?: string; repo?: string; note?: string; requestKey?:string; readOnly?: boolean; needsSpec?: boolean; newThread?: boolean; sourceEventId?: string; origin?: RunOrigin; originRef?: RunOriginRef | null; target?: import('@/lib/dispatch-target').DispatchTarget; model?: { harness: 'claude_code' | 'codex'; model?: string } }, scope: NativeToolScope | undefined, botId: string, execution?: AgentExecution, requestEventId?: string) {
   'use step'
   // The performance boundary includes initial scope and Profile admission.
@@ -366,7 +380,6 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
   const initial = withBotDispatchDefaults({ place: target, model: request.model, profileId: request.profileId, agentId: request.agentId }, botDefaults)
   const ownedAgent = async (id: string) => (await pool.query<{ deviceId: string | null; harness: 'codex' | 'claude_code' }>(
     'SELECT a."deviceId",a.harness FROM agents a WHERE a.id=$1 AND a."userId"=$2', [id, userId])).rows[0]
-  const { modelNotAllowed } = await import('@/lib/model-dispatch')
   const { dispatchToTask, explicitNewThread } = await import('@/lib/thread-dispatch')
   const { movesThread, runPlacement } = await import('@/lib/dispatch-target')
   // The result says where the work actually runs, so the reply names that place and no other (decision 2026-11-01-1330).
@@ -407,22 +420,21 @@ async function dispatchRunBody(userId: string, input: { issueId: string; profile
     // repository the person named that is not the thread's ("It's in the mikka-web repo"): the work goes there, in a new thread.
     moves: async previous => movesThread(target, await runPlacement(pool, userId, previous.id)) || await movesRepository(previous),
     explicit: !sourceEventId ? undefined : async () => (repositoryMove && await personNamed(userId, botId, sourceEventId, request.repo!)) || explicitNewThread(userId, botId, sourceEventId),
-    start: async (previous, note, replaces) => {
+    checkModel: async (previous, working) => {
       if (!previous && (command?.creation ? !selection.agent : !initial.model && !initial.agentId)) return { error: 'agentRequired' as const, issueId: request.issueId }
       const selected = previous ? undefined : requestedModel
       const harness = initial.model?.harness ?? (selected && initial.agentId ? (await ownedAgent(initial.agentId))?.harness : undefined)
       if (selected && !harness) return { error: 'agentProfileUnavailable' as const }
       const asked = selected && harness ? { harness, model: selected.id } : previous ? request.model : initial.model
-      const refusal = await modelNotAllowed(pool, { ownerId: userId, workspaceId: previous?.cloud?.workspaceId ?? workspaceId }, asked)
-      if (refusal) return { ...refusal, issueId: request.issueId }
+      return taskModelRefusal(userId, previous?.cloud?.workspaceId ?? workspaceId, request, asked, previous, working)
+    },
+    start: async (previous, note, replaces) => {
       if (!previous) return byRules(note, target, request.repo?.trim() || replaces?.remoteUrl || botDefaults?.repository, { replacement: replaces?.primary })
       // The thread's next run goes where the thread ran, so its session can be resumed; elsewhere it starts fresh with the note's context.
       // It keeps the thread's own model and account, or the one the person just named; never another one silently.
       const { chooseCloudRunModel, chooseLocalRunModel } = await import('@/lib/computer/run-model')
       const threadModel = previous.runModel
-      if (request.profileId && request.profileId !== threadModel?.agentProfile?.profileId) return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
       const customProfile = threadModel?.agentProfile && threadModel.agentProfile.source !== 'default'
-      if (request.model && (request.model.harness !== previous.harness || (customProfile && request.model.model && request.model.model !== threadModel?.model))) return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
       const replacement = customProfile ? undefined : request.model?.model
       const unavailable = { error: 'threadModelUnavailable' as const, issueId: request.issueId, threadRunId: previous.id }
       if (previous?.cloud && (previous.harness === 'codex' || previous.harness === 'claude_code')) {
@@ -657,26 +669,25 @@ export async function dispatchComputerThread(userId: string, input: { brief?: st
   const initialAgent = command?.creation ? selection.agent : request.harness
   const initial = initialAgent && { harness: initialAgent, model: requestedModel?.id ?? (command?.creation ? undefined : offered) }
   const proposal = request.harness && { harness: request.harness, model: offered }
-  const { modelNotAllowed, bindAgentToConnection } = await import('@/lib/model-dispatch')
+  const { bindAgentToConnection } = await import('@/lib/model-dispatch')
   const { dispatchToTask, explicitNewThread } = await import('@/lib/thread-dispatch')
   return withDispatchBrief(userId, brief, await asToolResult(() => dispatchToTask(userId, request.issueId, {
     note: request.note, newThread, sourceEventId: requestEventId, command,
     explicit: !sourceEventId ? undefined : () => explicitNewThread(userId, chatBotId ?? request.botId, sourceEventId),
-    // Read-only sticks across the thread's runs, as on a computer.
-    start: async (previous, note, replaces) => {
+    checkModel: async (previous, working) => {
       const choice = previous ? proposal : initial
       if (!choice && offered && !request.harness && !command?.creation) return { error: 'modelNotAllowed' as const, issueId: request.issueId }
       if (!previous && !initial) return { error: 'agentRequired' as const, issueId: request.issueId }
-      const refusal = await modelNotAllowed(pool, { ownerId: userId, workspaceId: bot.workspaceId }, choice)
-      if (refusal) return { ...refusal, issueId: request.issueId }
+      return taskModelRefusal(userId, bot.workspaceId, request, choice, previous, working)
+    },
+    // Read-only sticks across the thread's runs, as on a computer.
+    start: async (previous, note, replaces) => {
       let harness: 'claude_code' | 'codex'
       let runModel: import('@/lib/computer/run-model').RunModel
       if (previous) {
         if (previous.harness !== 'claude_code' && previous.harness !== 'codex') return { error: 'threadModelUnavailable' as const }
         const kept = previous.runModel
         const customProfile = kept?.agentProfile && kept.agentProfile.source !== 'default'
-        if ((request.harness && request.harness !== previous.harness) || (customProfile && offered && offered !== kept?.model) ||
-          (request.profileId && request.profileId !== kept?.agentProfile?.profileId)) return { error: 'threadProfileMismatch' as const, issueId: request.issueId, threadRunId: previous.id }
         harness = previous.harness
         if (offered && !customProfile) {
           const { chooseCloudRunModel } = await import('@/lib/computer/run-model')

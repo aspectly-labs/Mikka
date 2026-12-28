@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { afterEach, before, beforeEach, mock, test } from 'node:test'
+import { asSchema } from 'ai'
 import { createIssueInput, requestIssueInput, updateIssueInput } from './issue-input'
 import { DEFAULT_AGENT_DEFINITION } from '@/lib/agent-kit/builtin'
 import { AGENT_TOOL_IDS, SCHEDULE_TOOL_IDS } from '@/lib/agent-kit/registry'
@@ -141,15 +142,25 @@ test('ordinary issue creation receives the original host request; model input ca
   assert.equal(createIssueInput.safeParse({title:'Task',sourceEventId:'forged'}).success,false)
 })
 
-test('dispatch uses the same host event as task creation and exposes no event argument to the model', async () => {
-  const eventId = 'b4000000-0000-4000-8000-000000000004'
-  const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { taskEventId: eventId, computerEnabled: true })
-  const input = { issueId: 'b4000000-0000-4000-8000-000000000005', agentId: 'b4000000-0000-4000-8000-000000000006', repo: 'example/repository' }
-  await tools.dispatch_run!.execute!(input, { toolCallId: 'dispatch', messages: [], context: {} })
-  assert.deepEqual(dispatched.mock.calls.at(-1)!.arguments, ['owner', {...input,requestKey:'dispatch:dispatch'}, undefined, COORDINATOR_BOT, undefined, eventId])
-  await tools.dispatch_bot_computer!.execute!({ issueId: input.issueId, harness: 'codex' }, { toolCallId: 'desktop', messages: [], context: {} })
-  assert.deepEqual(dispatched.mock.calls.at(-1)!.arguments, ['owner', { issueId: input.issueId, harness: 'codex', botId: COORDINATOR_BOT, sourceEventId: eventId }, 'desktop', undefined, undefined, COORDINATOR_BOT])
-  assert.equal(tools.request_repository_push_approval, undefined, 'agents push with the person\'s own GitHub credential; Mikka asks for no approval')
+test('both dispatch tools keep the original task event separate from the current owner message', async () => {
+  const taskEventId = 'b4000000-0000-4000-8000-000000000004'
+  const desktop = { issueId: 'b4000000-0000-4000-8000-000000000005', harness: 'codex' as const }
+  const input = { issueId: desktop.issueId, agentId: 'b4000000-0000-4000-8000-000000000006', repo: 'example/repository', model: { harness: desktop.harness } }
+  for (const sourceEventId of [undefined, 'b4000000-0000-4000-8000-000000000007']) {
+    const tools = registry.coordinatorTools('owner', COORDINATOR_BOT, undefined, { taskEventId, sourceEventId, computerEnabled: true })
+    const source = sourceEventId ? { sourceEventId } : {}
+    for (const [tool, args, toolCallId] of [[tools.dispatch_run!, input, 'dispatch'], [tools.dispatch_bot_computer!, desktop, 'desktop']] as const) {
+      const parsed = await asSchema(tool.inputSchema).validate!({ ...args, sourceEventId: taskEventId, taskEventId, requestEventId: taskEventId })
+      assert.ok(parsed.success)
+      assert.deepEqual(parsed.value, args)
+      await tool.execute!(parsed.value, { toolCallId, messages: [], context: {} })
+    }
+    assert.deepEqual(dispatched.mock.calls.slice(-2).map(call => call.arguments), [
+      ['owner', { ...input, requestKey: 'dispatch:dispatch', ...source }, undefined, COORDINATOR_BOT, undefined, taskEventId],
+      ['owner', { ...desktop, botId: COORDINATOR_BOT, ...source }, 'desktop', undefined, undefined, COORDINATOR_BOT, taskEventId],
+    ])
+    assert.equal(tools.request_repository_push_approval, undefined, 'agents push with the person\'s own GitHub credential; Mikka asks for no approval')
+  }
 })
 
 test('one task, one thread: dispatch takes newThread from the model but the person\'s message only from the host', async () => {

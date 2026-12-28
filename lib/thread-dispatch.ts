@@ -123,7 +123,7 @@ export async function explicitNewThread(userId: string, botId: string | null, so
  * must carry the new run's id. Admission commits the predecessor with the run;
  * a replay must never rewrite a committed link.
  */
-export async function dispatchToTask<R extends { runId: string }, E extends { error: string } = never>(userId: string, issueId: string, input: {
+export async function dispatchToTask<R extends { runId: string }, E extends { error: string } = never, M extends { error: string } = never>(userId: string, issueId: string, input: {
   note?: string
   /** Host-bound raw owner turn, never a model-generated dispatch note. */
   sourceEventId?: string
@@ -138,12 +138,16 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
   /** The dispatch names another place than where the thread ran: moving a thread is a new thread, granted the same way. */
   moves?: (previous: TaskThreadRun) => Promise<boolean>
   explicit?: () => Promise<boolean>
+  /** Check the selected thread after receipt replay, before starting a run or sending a message. */
+  checkModel?: (previous: TaskThreadRun | null, working: boolean) => Promise<M | undefined>
   start: (previous: TaskThreadRun | null, note: string | undefined, replaces?: ReplacementTarget) => Promise<R | E>
-}): Promise<ThreadDispatch<R> | E> {
+}): Promise<ThreadDispatch<R> | E | M> {
   // An error the caller can act on (no machine, say) queued nothing; it goes back as it is.
   const queued = (result: R | E): result is R => 'runId' in result && typeof result.runId === 'string'
   let pending: string | undefined
   const root = async (replaces?: ReplacementTarget) => {
+    const refusal = await input.checkModel?.(null, false)
+    if (refusal) return refusal
     const result = await input.start(null, input.note, replaces)
     if (!queued(result)) return result
     const threadId = await admittedThreadId(userId, issueId, result.runId)
@@ -199,6 +203,8 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
   async function follow(previous: TaskThreadRun, threadId: string) {
     const working = UNFINISHED_RUN_STATUSES.some(status => status === previous.status)
     if (working && input.requireContinuation) throw new ActionFailureError('threadCannotContinue')
+    const refusal = await input.checkModel?.(previous, working)
+    if (refusal) return refusal
     if (working) {
       // Stopping: its next run would race it for the worktree. The person can send again once it has stopped.
       if (previous.stopRequestedAt) throw new ActionFailureError('threadStopping')
