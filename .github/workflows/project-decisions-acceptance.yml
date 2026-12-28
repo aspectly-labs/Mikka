@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Read-only preflight, or three independent real model cases
+        description: Read-only preflight or the two official subscription cases
         type: choice
         options: [preflight, active]
         default: preflight
@@ -27,7 +27,7 @@ jobs:
       id-token: write
     env:
       MIKKA_EXPECTED_DEPLOYMENT_SHA: ${{ github.sha }}
-      MIKKA_PROJECT_DECISIONS_MODE: ${{ github.event.inputs.mode || 'active' }}
+      MIKKA_PROJECT_DECISIONS_MODE: ${{ github.event.inputs.mode || 'preflight' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -37,10 +37,8 @@ jobs:
         with:
           node-version: 24
       - uses: ./.github/actions/zero-install-protocol
-      - name: Verify the acceptance guards and permitted API model
-        run: |
-          node --test scripts/acceptance/project-decisions.test.mjs
-          node scripts/assert-test-model.mjs deepseek-flash
+      - name: Verify the acceptance guards
+        run: node --test scripts/acceptance/project-decisions.test.mjs
       - name: Attest the exact live application and official runtime before reading credentials
         id: attest
         run: node scripts/acceptance/project-decisions.mjs --attest
@@ -58,7 +56,7 @@ jobs:
           secret-path: /
           recursive: false
           include-imports: false
-      - name: Run independent API and official subscription decision cases
+      - name: Run the official subscription decision cases
         if: steps.attest.outputs.ready == 'true'
         run: node scripts/acceptance/project-decisions.mjs
       - if: always()
