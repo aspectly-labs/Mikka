@@ -91,8 +91,15 @@ test('only the master can read verified Gateway assignments from the serving con
   assert.equal((await catalog(rows, authorization, 502)).status, 502)
 })
 
-test('ambiguous, shadowed and non-Gateway roles have no Gateway quote', async () => {
-  for (const rows of ['[', null, [], [title, title], [title, { ...title, model_name: 'mikka-credits/fixture/one' }], [{ ...title, model_name: 'arbitrary' }],
+test('additional named deployments do not mask an unrelated Gateway role', async () => {
+  const other = { model_name: 'secondary', litellm_params: { model: 'openai/fixture-aux', api_key: 'os.environ/NEON_AI_GATEWAY_TOKEN' } }
+  assert.deepEqual((await (await catalog([title, other])).json()).roles, { 'mikka-title': 'fixture/one' })
+  for (const raw of ['[', null, ...['*', 'mikka-credits/fixture/one', 'mikka-native-responses/openai/one', 'openai/one', 'anthropic/one'].map(model_name => [title, { ...other, model_name }])])
+    await assert.rejects(catalog(raw), { message: 'LITELLM_CONFIGURATION_INVALID' })
+})
+
+test('ambiguous and non-Gateway roles have no Gateway quote', async () => {
+  for (const rows of [[], [title, title], [{ ...title, model_name: 'arbitrary' }],
     [{ ...title, litellm_params: { ...title.litellm_params, custom_llm_provider: 'elsewhere' } }],
     [{ ...title, litellm_params: { ...title.litellm_params, api_base: 'https://elsewhere.invalid' } }],
     [{ ...title, litellm_params: { ...title.litellm_params, api_key: 'os.environ/NEON_AI_GATEWAY_TOKEN' } }],

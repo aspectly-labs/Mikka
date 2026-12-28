@@ -14,11 +14,12 @@ const roles = ['mikka-default', 'mikka-title', 'mikka-planning', 'mikka-decision
 // Do not infer a Gateway tariff from another provider's model name.
 function roleAssignments(raw) {
   let rows
-  try { rows = JSON.parse(raw) } catch {
-    // boundary-fallback: Malformed operator JSON cannot authorize a paid deployment.
-    return {}
-  }
-  if (!Array.isArray(rows) || rows.some(row => !roles.includes(row?.model_name))) return {}
+  try { rows = JSON.parse(raw) } catch { throw new Error('LITELLM_CONFIGURATION_INVALID') }
+  // An exact replacement for a fixed route in config.yaml would route an
+  // already quoted request using different credentials or a different tariff.
+  const reserved = /^(?:mikka-credits|mikka-native-responses|openai|anthropic)\//
+  if (!Array.isArray(rows) || rows.some(row => typeof row?.model_name !== 'string'
+    || row.model_name.includes('*') || reserved.test(row.model_name))) throw new Error('LITELLM_CONFIGURATION_INVALID')
   const assignments = {}
   for (const role of roles) {
     const targets = rows.filter(row => row.model_name === role)

@@ -4,6 +4,10 @@ Before upgrading the bundled converter, move the role deployments you use into t
 
 Use `mikka-default` for the coordinator, `mikka-title` for titles, `mikka-planning` for planning and `mikka-decision` for Decisions. Keep each deployment’s `model_name`, `litellm_params` and `model_info` together. Set the approved upstream ID in `litellm_params.model` and reference credentials through `os.environ/`. Preserve the title allocation’s `reasoning_effort` and the Decisions deployment’s `api_base`, `model_info.mode` of `decisions` and billing `base_model`.
 
+For metered roles, the bundled converter binds the quoted catalog entry to one deployment in the serving list. Use `vercel_ai_gateway/<vendor>/<id>` for chat. For Decisions use `openai/<vendor>/<id>`, `api_base: os.environ/VERCEL_AI_GATEWAY_API_BASE` and a billing `base_model` from that same vendor. Both use `os.environ/AI_GATEWAY_API_KEY`. A role with multiple deployments or no matching priced offer cannot authorize a charge. Extra named deployments can coexist with these roles. Wildcards and overrides of the fixed credits, native, OpenAI and Anthropic routes are invalid.
+
+Upgrade the converter first. Verify that an authenticated catalog read exposes each paid assignment and its revision, then upgrade the caller. A list change between quote and dispatch requires a new quote. To roll back, restore the previous caller before the converter. A standalone catalog without assignment metadata cannot price paid role aliases.
+
 Supply numeric `input_cost_per_token`, `output_cost_per_token` and applicable cache and long-context rates in `model_info` from the current upstream tariff. Verify the call ID and response cost against a known usage receipt before enabling traffic. [The isolated conversion check](../deploy/litellm/conversion-check.sh) shows the binding format with synthetic assignments.
 
 ## Bot web access
