@@ -25,7 +25,7 @@ async function fixture() {
   let restore, reads = 0
   const restoring = new Promise(resolve => { restore = resolve })
   const calls = []
-  const auth = { whenRestored: () => restoring, signOut: () => calls.push('sign-out'), session: () => { reads++; return { user: { id: 'retained' }, session: { id: 'public-session' } } } }
+  const auth = { restore: () => restoring, signOut: () => calls.push('sign-out'), session: () => { reads++; return { user: { id: 'retained' }, session: { id: 'public-session' } } } }
   const live = { closeOwner: id => calls.push(id), closeAll: () => calls.push('all') }
   const servers = { select: () => calls.push('select'), disconnect: () => calls.push('disconnect') }
   module.exports.registerBundledBridge(auth, live, servers, {})

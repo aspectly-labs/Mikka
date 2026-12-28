@@ -9,7 +9,7 @@ type Fetcher = (url: string, init: RequestInit) => Promise<Response>
  * built in main from its own probe and vault; the renderer only names a URL. */
 export class BundledServers {
   constructor(
-    private readonly auth: Pick<BundledAuth, 'serverUrl' | 'targetUrl' | 'serverAccounts' | 'setTarget' | 'signOutServer' | 'whenRestored'>,
+    private readonly auth: Pick<BundledAuth, 'serverUrl' | 'targetUrl' | 'serverAccounts' | 'setTarget' | 'signOut' | 'restore'>,
     private readonly directory: ServerDirectory,
     private readonly options: { fetch: Fetcher; appVersion: string; enforceMinimum: boolean },
   ) {}
@@ -20,7 +20,7 @@ export class BundledServers {
   }
 
   async state(): Promise<BundledServerState> {
-    await this.auth.whenRestored()
+    await this.auth.restore()
     const accounts = this.auth.serverAccounts()
     const urls = new Set([this.directory.cloud, ...accounts.keys()])
     return { current: this.describe(this.auth.serverUrl(), accounts), target: this.describe(this.auth.targetUrl(), accounts), servers: [...urls].map(url => this.describe(url, accounts)) }
@@ -42,7 +42,7 @@ export class BundledServers {
 
   async disconnect(url: unknown): Promise<BundledServerState> {
     if (typeof url !== 'string') throw new Error('Invalid server')
-    await this.auth.signOutServer(url)
+    await this.auth.signOut(url)
     this.directory.forget(url)
     return this.state()
   }
