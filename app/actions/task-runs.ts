@@ -137,17 +137,6 @@ export async function readThreadSummary(runId: string): Promise<ActionResult<imp
 }
 
 /**
- * A thread's machine workspace for the right column's Files and Setup tabs (#2928, #2940): its checkout, machine,
- * frozen Environment and uploads (lib/thread-workspace.ts). Only the thread's owner reads it; anyone else gets runNotFound.
- */
-export async function readThreadWorkspace(runId: string): Promise<ActionResult<import('@/lib/thread-workspace-read').ThreadWorkspace, 'runNotFound'>> {
-  const { ownerId, workspaceId } = await conversationActor()
-  const { pool } = await import('@/lib/db')
-  const read = await (await import('@/lib/thread-workspace-read')).readThreadWorkspace(pool, { ownerId, workspaceId, runId })
-  return read ?? { error: 'runNotFound' }
-}
-
-/**
  * The live sandbox's latest recorded load (CPU, memory, disk) for the Setup tab, read from the provider without waking
  * it; null for a thread that runs elsewhere or is not running. Only the thread's owner reads it.
  */
@@ -166,7 +155,7 @@ export async function readThreadMachineMetrics(runId: string): Promise<import('@
 }
 
 /** The files the person sent in their chat with a Bot, for the Files tab's Uploads view; null when the Bot is not in this workspace. */
-export async function readBotChatUploads(botId: string): Promise<ActionResult<import('@/lib/thread-workspace-read').ThreadWorkspace['uploads'], 'botNotFound'>> {
+export async function readBotChatUploads(botId: string): Promise<ActionResult<import('@/lib/thread-workspace-read').BotChatUpload[], 'botNotFound'>> {
   const { ownerId, workspaceId } = await conversationActor()
   const { pool } = await import('@/lib/db')
   const uploads = await (await import('@/lib/thread-workspace-read')).readBotChatUploads(pool, { ownerId, workspaceId, botId })
@@ -261,44 +250,6 @@ export async function setConversationOrganization(target: ConversationTarget, ch
   return organizeTarget(target, actor, change)
 }
 
-/** ⋯ menu thread actions (#2931) — same lifecycle functions the /api/threads routes call; only the owner succeeds. */
-export async function shareThread(runId: string): Promise<ActionResult<{ shareId: string; url: string }, 'runNotFound'>> {
-  const { reader } = await conversationActor()
-  const lc = await import('@/lib/thread-lifecycle')
-  if (!lc.isRunId(runId)) return { error: 'runNotFound' }
-  const share = await lc.createThreadShare(reader, runId)
-  return share ? { shareId: share.shareId, url: `/threads/shared/${share.token}` } : { error: 'runNotFound' }
-}
-
-export async function revokeThreadShare(runId: string): Promise<ActionResult<{ revoked: number }, 'runNotFound'>> {
-  const { reader } = await conversationActor()
-  const lc = await import('@/lib/thread-lifecycle')
-  if (!lc.isRunId(runId)) return { error: 'runNotFound' }
-  const revoked = await lc.revokeThreadShares(reader, runId)
-  return revoked === null ? { error: 'runNotFound' } : { revoked }
-}
-
-export async function forkThread(runId: string, mode?: 'full' | 'summary'): Promise<ActionResult<{ runId: string; threadId?: string }, 'runNotFound'>> {
-  const { reader } = await conversationActor()
-  const lc = await import('@/lib/thread-lifecycle')
-  if (!lc.isRunId(runId) || (mode !== undefined && mode !== 'full' && mode !== 'summary')) return { error: 'runNotFound' }
-  const run = await lc.spawnThread(reader, runId, { relation: 'fork', mode: mode ?? 'full' })
-  return run ? { runId: run.id, ...(run.thread_id ? { threadId: run.thread_id } : {}) } : { error: 'runNotFound' }
-}
-
-export async function updateThread(runId: string, input: { taskId?: string | null; tags?: string[]; folder?: string | null }): Promise<ActionResult<{ updated: true }, 'runNotFound' | 'taskNotFound' | 'validationGeneric'>> {
-  const { reader } = await conversationActor()
-  const lc = await import('@/lib/thread-lifecycle')
-  const taskId = input?.taskId === undefined ? undefined : input.taskId === null ? null : typeof input.taskId === 'string' && lc.isRunId(input.taskId) ? input.taskId : undefined
-  const tags = input?.tags === undefined ? undefined : Array.isArray(input.tags) ? input.tags.filter((tag): tag is string => typeof tag === 'string' && tag.trim().length > 0 && tag.trim().length <= 60).slice(0, 20).map(tag => tag.trim()) : undefined
-  const ownerLc = await import('@/lib/thread-lifecycle-owner')
-  const folder = input?.folder === undefined ? undefined : ownerLc.normalizeThreadFolder(input.folder)
-  if (!lc.isRunId(runId) || (input?.taskId !== undefined && taskId === undefined) || (input?.tags !== undefined && tags === undefined) || (input?.folder !== undefined && folder === undefined) || (taskId === undefined && tags === undefined && folder === undefined))
-    return { error: 'validationGeneric' }
-  const run = await lc.patchThread(reader, runId, { ...(taskId !== undefined ? { taskId } : {}), ...(tags ? { tags } : {}), ...(folder !== undefined ? { folder } : {}) })
-  return run === 'forbidden' ? { error: 'taskNotFound' } : run ? { updated: true } : { error: 'runNotFound' }
-}
-
 /** Read or update a thread's folder (#3333 `/folder`). Owner only. */
 export async function threadFolder(runId: string, folder?: string | null): Promise<ActionResult<{ threadId: string; folder: string | null }, 'runNotFound' | 'validationGeneric'>> {
   const { ownerId, workspaceId } = await conversationActor()
@@ -326,30 +277,6 @@ export async function deleteAllThreads(input: { workspaceId: string; confirm: tr
   const { userId: ownerId, workspaceId } = await currentWorkspaceActor(input.workspaceId)
   const { deleteOwnedWorkspaceThreads } = await import('@/lib/settings/delete-threads')
   return deleteOwnedWorkspaceThreads(ownerId, workspaceId)
-}
-
-export async function deleteThread(runId: string): Promise<ActionResult<{ recoveryDays: number }, 'runNotFound'>> {
-  const { reader } = await conversationActor()
-  const lc = await import('@/lib/thread-lifecycle')
-  if (!lc.isRunId(runId)) return { error: 'runNotFound' }
-  const deleted = await lc.deleteThread(reader, runId)
-  return deleted === null ? { error: 'runNotFound' } : { recoveryDays: 30 }
-}
-
-export async function restoreThread(runId: string): Promise<ActionResult<{ restored: true }, 'runNotFound' | 'restoreExpired'>> {
-  const { reader } = await conversationActor()
-  const lc = await import('@/lib/thread-lifecycle')
-  if (!lc.isRunId(runId)) return { error: 'runNotFound' }
-  const restored = await lc.restoreThread(reader, runId)
-  return restored === null ? { error: 'runNotFound' } : restored ? { restored: true } : { error: 'restoreExpired' }
-}
-
-export async function threadAutomation(runId: string, definition: Record<string, unknown>): Promise<ActionResult<Record<string, unknown>, 'runNotFound' | 'scheduleRejected' | 'validationGeneric'>> {
-  const { reader } = await conversationActor()
-  const lc = await import('@/lib/thread-lifecycle')
-  if (!lc.isRunId(runId) || !definition || typeof definition !== 'object' || Array.isArray(definition)) return { error: 'validationGeneric' }
-  const result = await lc.threadToAutomation(reader, runId, definition)
-  return result === 'forbidden' ? { error: 'scheduleRejected' } : result ? result as Record<string, unknown> : { error: 'runNotFound' }
 }
 
 export async function listConversations(input: DirectoryInput) {

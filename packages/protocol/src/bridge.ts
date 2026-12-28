@@ -317,4 +317,4 @@ export interface MikkaBridge {
     html(html: string): Promise<string>
   }
 }
-export type { BundledBridge, BundledSession, BundledSignIn, BundledLiveEvent, LivePrepareResult, BundledViewerInput, BundledViewerEvent, BundledViewerResult, BundledServer, BundledServerState, BundledServerProbe, BundledTelemetryState } from './bundled'
+export type { BundledBridge, BundledSession, BundledSignIn, BundledLiveEvent, LivePrepareResult, BundledServer, BundledServerState, BundledServerProbe, BundledTelemetryState } from './bundled'

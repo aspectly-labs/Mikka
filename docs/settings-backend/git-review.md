@@ -124,9 +124,7 @@ This list has no inherited scalar values. GET requires membership; PATCH
 and DELETE require current administrator membership. Enabling requires an
 installed repository in that workspace. Unknown fields, another workspace,
 another owner supplied in the body and malformed repository keys are
-rejected. Desktop RPC uses `review-settings.getCodeReviewRepositories`,
-`review-settings.saveCodeReviewRepository` and
-`review-settings.deleteCodeReviewRepository` through the same actions.
+rejected. Desktop RPC retains the read method `review-settings.getCodeReviewRepositories`.
 
 Enabling creates or resumes one ordinary schedule for PR opened and pushed
 events. Disabling pauses it; deleting uses the normal schedule deletion

@@ -8,10 +8,6 @@ import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
 import { getLocale } from '@/lib/intl/i18n-server'
 import { pointsPurchase, pointsPurchaseUrl } from '@/lib/billing/points-purchase'
 import { workspaceCreditBillingView, type CreditBillingView } from '@/lib/billing/history'
-import { readWorkspaceBillingSettings, writeWorkspaceAutoRecharge, writeWorkspaceOveragePolicy } from '@/lib/billing/settings'
-import type { WorkspaceBillingSettingsView } from '@/lib/billing/contract'
-import { enterprisePrincipal } from '@/lib/enterprise/principal'
-import { requireUser } from '@/lib/issue-access'
 import { currentDesktopSession } from '@/lib/desktop-rpc/session'
 
 function withBillingActor<T>(
@@ -19,16 +15,6 @@ function withBillingActor<T>(
   work: (actor: Awaited<ReturnType<typeof currentWorkspaceActor>>) => Promise<T>,
 ): Promise<ActionResult<T>> {
   return workspaceAction(async () => work(await currentWorkspaceActor(workspaceId)))
-}
-
-function withBillingPrincipal<T>(
-  workspaceId: string | undefined,
-  work: (userId: string, resolvedWorkspaceId: string, principal: Awaited<ReturnType<typeof requireUser>>[typeof enterprisePrincipal]) => Promise<T>,
-): Promise<ActionResult<T>> {
-  return workspaceAction(async () => {
-    const [user, actor] = await Promise.all([requireUser(), currentWorkspaceActor(workspaceId)])
-    return work(actor.userId, actor.workspaceId, user[enterprisePrincipal])
-  })
 }
 
 /** 设置 › 计费. Admins only. */
@@ -90,25 +76,3 @@ export async function getHostedUsage(workspaceId?: string) {
       recent: actor.role === 'admin' ? await hostedUsage.recent(account.accountWorkspaceId, actor.workspaceId) : [] }
   })
 }
-
-export async function getBillingSettings(workspaceId?: string): Promise<ActionResult<WorkspaceBillingSettingsView>> {
-  return withBillingPrincipal(workspaceId, (userId, resolvedWorkspaceId, principal) => readWorkspaceBillingSettings(userId, resolvedWorkspaceId, principal))
-}
-
-async function saveAutoRechargePolicyActionBody(
-  policy: unknown,
-  workspaceId?: string,
-): Promise<ActionResult<WorkspaceBillingSettingsView>> {
-  return withBillingPrincipal(workspaceId, (userId, resolvedWorkspaceId, principal) => writeWorkspaceAutoRecharge(userId, resolvedWorkspaceId, policy, principal))
-}
-
-async function saveOveragePolicyActionBody(
-  policy: unknown,
-  workspaceId?: string,
-): Promise<ActionResult<WorkspaceBillingSettingsView>> {
-  return withBillingPrincipal(workspaceId, (userId, resolvedWorkspaceId, principal) => writeWorkspaceOveragePolicy(userId, resolvedWorkspaceId, policy, principal))
-}
-
-// Money, permissions, credentials and deletion: the session is read from the database, not the cookie cache.
-export async function saveAutoRechargePolicy(...args: Parameters<typeof saveAutoRechargePolicyActionBody>) { return withFreshSession(() => saveAutoRechargePolicyActionBody(...args)) }
-export async function saveOveragePolicy(...args: Parameters<typeof saveOveragePolicyActionBody>) { return withFreshSession(() => saveOveragePolicyActionBody(...args)) }

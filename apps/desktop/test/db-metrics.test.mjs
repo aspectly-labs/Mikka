@@ -331,12 +331,12 @@ test('unattributed source refinement fits the unchanged control-response limit a
   assert.deepEqual(projectQuerySnapshot(value, counterIdentity).unattributedSources, sources)
 })
 
-test('the 78-source refinement rejects a historical 75-key partition without backfilling it', () => {
-  assert.equal(unattributedSourceKeys.length, 78)
+test('the 77-source refinement rejects a historical 74-key partition without backfilling it', () => {
+  assert.equal(unattributedSourceKeys.length, 77)
   const historical = sourceCounts({ otherScoped: 5 })
   for (const key of ['/api/approved-writes', '/api/conversations/[id]/read', '/api/mobile/chat/image']) delete historical[key]
   const original = JSON.stringify(historical)
-  assert.equal(Object.keys(historical).length, 75)
+  assert.equal(Object.keys(historical).length, 74)
   assert.throws(() => projectQuerySnapshot(counterSample({
     queryOperations: operationCounts({ unattributed: 5 }), unattributedSources: historical,
   }), counterIdentity), /LIFECYCLE_QUERY_COUNTER_SNAPSHOT_INVALID/)

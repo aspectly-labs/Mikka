@@ -8,7 +8,7 @@ import { E2B_MACHINE_SIZES } from '@/lib/cloud-computer/e2b-template-pricing'
 export const projectRepositoryKey = z.string().trim().toLowerCase()
   .regex(/^v2\/[a-z0-9.-]+\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/)
   .refine(value => value.split('/').every(part => part !== '.' && part !== '..'))
-export const projectBranch = z.string().trim().min(1).max(250)
+const projectBranch = z.string().trim().min(1).max(250)
   .refine(value => ![...value].some(char => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127 || '~^:?*[\\'.includes(char))
     && !value.includes('..') && !value.includes('@{') && !value.endsWith('.') && !value.endsWith('/') && !value.startsWith('-')
     && value.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock')))

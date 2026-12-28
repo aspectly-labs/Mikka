@@ -3,7 +3,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import { stripVTControlCharacters } from 'node:util'
 import { basePath as appBasePath } from '@mikka/protocol/app-paths'
 
-export const previewWarmupPaths = ['/', '/api/agent', '/api/agent/sessions', '/api/workspace']
+export const previewWarmupPaths = ['/', '/api/agent/sessions', '/api/workspace']
 
 export function isPreviewWarmupEnabled(env = process.env) {
   return env.PREVIEW_WARMUP !== '0'

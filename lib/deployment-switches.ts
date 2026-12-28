@@ -94,10 +94,6 @@ export const DEPLOYMENT_SWITCHES = {
   byosCodexOAuth: { flag: 'mikka-byos-codex-oauth', kind: 'gate', legacy: exact('MIKKA_BYOS_CODEX_OAUTH'), fallback: false },
   /** Subscription (BYOS) enrollment custody. Keeps its variable: on in production, off by default, so a fresh process reads the variable until PostHog answers. */
   byosEnrollment: { flag: 'mikka-byos-enrollment', kind: 'gate', legacy: exact('MIKKA_BYOS_ENROLLMENT_ENABLED'), fallback: false },
-  /** Factory's Vercel deployment publication. */
-  factoryVercelPublication: { flag: 'mikka-factory-vercel-publication', kind: 'gate', legacy: exact('FACTORY_VERCEL_PUBLICATION'), fallback: false },
-  /** Factory publication to the production Vercel target. */
-  factoryVercelProduction: { flag: 'mikka-factory-vercel-production', kind: 'gate', legacy: exact('FACTORY_VERCEL_PRODUCTION'), fallback: false },
   /** Device routes take the credential fence once per burst of statements, not once per statement (lib/db/device-scope.ts). */
   deviceUnitFence: { flag: 'mikka-device-unit-fence-off', kind: 'kill', fallback: true },
   /** The sampled database egress log (lib/db/egress-sample.ts): 1% of queries write their route, tables, rows and bytes. */
@@ -113,7 +109,7 @@ const PRODUCTION_SWITCH_DEFAULTS: Readonly<Record<DeploymentSwitch, boolean>> = 
   issueTools: true, factoryRouting: true, factoryLifecycle: true, personalMailbox: true, personalWrites: true, personalSkillOnDemand: true,
   skillModelEvaluation: false, proactiveProfile: false, groupContribution: true,
   byos: true, byosClaudeOAuth: true, byosCodexOAuth: true, byosEnrollment: true,
-  factoryVercelPublication: false, factoryVercelProduction: false, deviceUnitFence: true, dbEgressSample: true,
+  deviceUnitFence: true, dbEgressSample: true,
 }
 
 /**

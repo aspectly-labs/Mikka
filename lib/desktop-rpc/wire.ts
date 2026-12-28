@@ -1,6 +1,4 @@
 /** Pure JSON codec shared with the bundled renderer. No server dependencies. */
-import { AVATAR_MAX_BYTES } from '../account/avatar-file.ts'
-
 export { DESKTOP_RPC_VERSION, DESKTOP_RPC_PREVIOUS_VERSION, UPDATE_REQUIRED } from './version.ts'
 
 export type Wire =
@@ -66,26 +64,7 @@ export function decode(value: unknown, depth = 0): unknown {
   throw new TypeError('desktop_rpc_value_invalid')
 }
 
-/** The only binary action argument is the existing, bounded avatar upload. */
-export async function encodeArgs(args: unknown[]): Promise<Wire> {
-  return Promise.all(args.map(async value => {
-    if (!(value instanceof FormData)) return encode(value)
-    const entries: Wire[] = []
-    for (const [key, item] of value.entries()) {
-      if (typeof item === 'string') entries.push([key, item])
-      else {
-        if (item.size > AVATAR_MAX_BYTES) throw new TypeError('desktop_rpc_value_invalid')
-        const bytes = new Uint8Array(await item.arrayBuffer())
-        let binary = ''
-        for (const byte of bytes) binary += String.fromCharCode(byte)
-        entries.push([key, { name: item.name, type: item.type, data: btoa(binary) }])
-      }
-    }
-    return { $mikka: 'form', value: entries }
-  }))
-}
-
-export type DesktopUser = {
+type DesktopUser = {
   id: string
   name: string
   email: string

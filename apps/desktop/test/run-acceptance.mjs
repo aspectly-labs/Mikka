@@ -1,6 +1,6 @@
 // Playwright errors may embed a loopback URL or browser request. Keep raw
 // authentication material out of CI logs while retaining the useful failure.
-const allowed = new Set(['bundled-smoke', 'parity', 'lifecycle', 'idle'])
+const allowed = new Set(['bundled-smoke'])
 const names = process.argv.slice(2)
 if (!names.length || names.some(name => !allowed.has(name))) throw new Error('DESKTOP_ACCEPTANCE_SCRIPT_REQUIRED')
 for (const name of names) {
