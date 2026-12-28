@@ -372,6 +372,7 @@
   },
   "devDependencies": {
     "@mikka/cloudflare-api-ingress": "link:cloudflare/api/ingress",
+    "@mikka/cloudflare-litellm": "link:cloudflare/litellm",
     "@mikka/cloudflare-web": "link:cloudflare/web",
     "@mikka/daemon": "workspace:*",
     "@mikka/desktop": "workspace:*",

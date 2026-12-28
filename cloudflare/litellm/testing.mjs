@@ -28,7 +28,7 @@ const hooks = registerHooks({ resolve(specifier, context, nextResolve) {
   if (Object.hasOwn(modules, specifier)) return { url: 'data:text/javascript,' + encodeURIComponent(modules[specifier]), shortCircuit: true }
   return nextResolve(specifier, context)
 }})
-const { LiteLlm, default: LiteLlmService } = await import('../../cloudflare/litellm/worker.mjs')
+const { LiteLlm, default: LiteLlmService } = await import('./worker.mjs')
 hooks.deregister()
 export { LiteLlm }
 

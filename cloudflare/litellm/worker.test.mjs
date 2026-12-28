@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { converter, LiteLlm, masterKey, sharedContext } from '../../tests/fakes/litellm-container.mjs'
+import { converter, LiteLlm, masterKey, sharedContext } from './testing.mjs'
 
 async function reload(ctx, models, abort = new AbortController().signal) {
   const worker = new LiteLlm(ctx, { LITELLM_MASTER_KEY: masterKey, MIKKA_LITELLM_MODELS: models })

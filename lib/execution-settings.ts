@@ -5,6 +5,9 @@ import { ActionFailureError } from "./action-error";
 import { stableIdentity } from "@/lib/stable-identity";
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
+import { and, eq, isNull } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { bots } from "./db/schema";
 import { parseCreditsOption } from "./bot-model-menu-view";
 import { creditsModel } from "./credits-models";
 import { subscriptionRouteReady } from "./subscription-routes";
@@ -34,10 +37,10 @@ export class ExecutionSettings {
 
   /** False once the owner left or was suspended and the bot was archived (§8.3), or when it is not theirs. */
   async botActive(scope: ExecutionSettingsScope, botId: string) {
-    return Boolean((await this.pool.query(
-      'SELECT 1 FROM bots WHERE id=$1 AND "ownerId"=$2 AND "workspaceId"=$3 AND "archivedAt" IS NULL',
-      [botId, scope.ownerId, scope.workspaceId],
-    )).rowCount);
+    const [active] = await drizzle(this.pool).select({ id: bots.id }).from(bots).where(and(
+      eq(bots.id, botId), eq(bots.ownerId, scope.ownerId), eq(bots.workspaceId, scope.workspaceId), isNull(bots.archivedAt),
+    ));
+    return Boolean(active);
   }
   /** Execution resolves its saved binding independently of the deduplicated catalogue. */
   async botBinding(scope: ExecutionSettingsScope, bindingId: string) {

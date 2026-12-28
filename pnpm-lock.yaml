@@ -263,6 +263,9 @@ importers:
       '@mikka/cloudflare-api-ingress':
         specifier: link:cloudflare/api/ingress
         version: link:cloudflare/api/ingress
+      '@mikka/cloudflare-litellm':
+        specifier: link:cloudflare/litellm
+        version: link:cloudflare/litellm
       '@mikka/cloudflare-web':
         specifier: link:cloudflare/web
         version: link:cloudflare/web

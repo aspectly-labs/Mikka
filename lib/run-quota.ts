@@ -393,9 +393,11 @@ export function resumeQuotaPausedRunOnCredits(userId: string, runId: string, mod
 export async function pausedQuotaRuns(userId: string): Promise<string[]> {
   const acting = actingContext.getStore()
   if (acting && acting.userId !== userId) throw new ActionFailureError('runNotFound')
-  return (await pool.query<{ id: string }>(
-    `SELECT id FROM agent_runs WHERE "userId"=$1 AND status='paused' AND "pauseReason"='quota_exhausted'
-       AND ($2::uuid IS NULL OR "workspaceId"=$2) ORDER BY "createdAt"`, [userId, acting?.tokenWorkspaceId ?? null])).rows.map(row => row.id)
+  const rows = await db.select({ id: agentRuns.id }).from(agentRuns).where(and(
+    eq(agentRuns.userId, userId), eq(agentRuns.status, 'paused'), eq(agentRuns.pauseReason, 'quota_exhausted'),
+    acting?.tokenWorkspaceId == null ? undefined : eq(agentRuns.workspaceId, acting.tokenWorkspaceId),
+  )).orderBy(asc(agentRuns.createdAt))
+  return rows.map(row => row.id)
 }
 
 /** #2938 (5): bulk-switch all quota-paused threads to Mikka 额度; per-run failures are skipped. */
