@@ -1,5 +1,7 @@
 # Factory monitor consumer (#195)
 
+> Historical design. Factory retired monitor execution. See the [current flow contract](1276-flow-v2.md#historical-monitor-attempts) for retained operations.
+
 This independent candidate composes the frozen common issue-query baseline `87696d6344f65a6369117e8145759462f0e59ef7`, monitor-cycle increment `6509bf19fc2043b990026f0aced8098a5e40a5b2`, #193 checks `750dcd07f44fe840edd006578ce04bfca42dc0bc` and #194 publication receipt `2df5354753be0cf5ce10218237ec13bdf23a7d01`. It originally branched from PR #197 `605bf086d4371e19f2df2e2857a487f1decd649d`. Query and monitor HTTP commands, documents and tests remain available. Read the full [issue](https://github.com/alexj11324/Mikka/issues/195), `AGENTS.md`, `192-contract-v1.md`, `contract.ts` and the frozen [publication handoff](194-195-publication-handoff.md). Neither the checkout nor the frozen tree contains `.agents/skills`.
 
 ## System integration and receipt provenance
@@ -34,7 +36,7 @@ The parent-frozen monitor-cycle increment allows existing `retry` from `monitor/
 
 Responses follow existing API conventions: 401 session/account authorization failure, 403 Origin/provider permission denial, 404 inaccessible incident/issue, 422 invalid request, 409 stopped/stale/target conflict and sanitized 503 local infrastructure failure. Provider availability failures retain their existing GitHub error/status. The Linear projection is only the logical issue's current verified link with an active team and unrevoked connection; it never inherits a completed source's destination or enables bidirectional sync.
 
-`tests/factory-monitor-followup.db.test.ts` covers real issue creation, concurrent dedupe, rollback/numbering, privacy and retained recovery state. `tests/factory-monitor-issue-links.db.test.ts` exercises the actual exported routes, production scope checks, real PG and a loopback GitHub HTTP receiver: session/Origin/schema/tenant denials, ten concurrent links, response replay, immutable targets, repository removal, workspace revocation during readback, and one logical issue with a verified Linear import plus explicit GitHub mapping. Authentication/provider resources are isolated fixtures; no live SaaS mutation is performed.
+`tests/factory-monitor-issue-links.db.test.ts` exercises the actual exported routes, production scope checks, real PG and a loopback GitHub HTTP receiver: session/Origin/schema/tenant denials, ten concurrent links, response replay, immutable targets, repository removal, workspace revocation during readback, and one logical issue with a verified Linear import plus explicit GitHub mapping. Authentication/provider resources are isolated fixtures; no live SaaS mutation is performed.
 
 Automatic external issue creation remains a difference from the original #195 acceptance text. The current GitHub grant/transport is not extended to `issues:write`, and a personal follow-up receives no implicit Linear publication grant. Live deployed-fault and external-mutation acceptance is skipped when the authorized environment/write scope is unavailable; it does not block other backend work. Alex has already completed OAuth acceptance, as recorded in `docs/design/decisions.md`; this batch does not repeat it. #195 remains open for its remaining applicable real recovery/mutation acceptance.
 

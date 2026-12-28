@@ -304,8 +304,8 @@ also needs alias assignment. Metadata alone cannot prove code identity. Lost
 responses use complete bounded GET/list inspection. No promotion, domain change,
 new resource or credential creation is included.
 
-`readFactoryPublicationReceiptV2(tx, userId, taskId, candidateId)` requires the
-producer's authorized task lock and returns the same V2 envelope:
+The [retired monitor reader](1276-flow-v2.md#historical-monitor-attempts) required
+the producer's authorized task lock and returned the same V2 envelope.
 
 ```ts
 {

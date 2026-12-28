@@ -4,12 +4,10 @@ import type { PoolClient } from 'pg'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { RunCompleteRequest } from '@mikka/protocol/run'
 import { FactoryError } from './factory/contract'
-import { lockSkillScope } from './self-improvement/registry'
 import { armDueTimerSoon } from '@/lib/due-timer'
 import { taskActivityChanged } from './factory/activity-live'
 
 type RunIdentity = { id: string; userId: string; botId: string | null }
-type RunScope = { issueId: string | null; deviceRepoId: string | null }
 
 /** Cancellation and answers lock Factory task before issue/run. Include old
  * attempts and continuations so a late completion never reverses that order. */
@@ -21,24 +19,7 @@ export async function lockFactoryCompletionTasks(client: PoolClient, userId: str
   return rows.length > 0
 }
 
-/** Called after the issue lock and before the run lock, like skill selection
- * and claim. The monitor's activation scope is pinned by its locked task. */
-export async function lockCompletionSkillScopes(client: PoolClient, userId: string, runId: string, scope: RunScope, factoryBound: boolean) {
-  if (!scope.issueId) return
-  const scopes = new Map<string, { issueId: string; repoId: string }>()
-  const add = (issueId: string, repoId: string) => scopes.set(JSON.stringify([userId, issueId, repoId]), { issueId, repoId })
-  if (scope.deviceRepoId) add(scope.issueId, scope.deviceRepoId)
-  if (factoryBound) {
-    const { rows } = await client.query(`SELECT c."issueId",c."repoId" FROM factory_tasks t
-      JOIN factory_attempts a ON a.id=t."attemptId"
-      JOIN improvement_skill_candidates c ON c."factoryTaskId"=t.id AND c."candidateId"=t."candidateId" AND c."userId"=t."userId"
-      WHERE a."runId"=$1 AND t."userId"=$2 AND t.stage='monitor' AND c."issueId"=$3`, [runId, userId, scope.issueId])
-    for (const row of rows) add(row.issueId, row.repoId)
-  }
-  for (const [, value] of [...scopes].sort(([a], [b]) => a.localeCompare(b))) await lockSkillScope(client, userId, value.issueId, value.repoId)
-}
-
-async function optionalFactoryEffect(client: PoolClient, name: 'completion_monitor_probe' | 'completion_question_settle' | 'completion_question_record', effect: () => Promise<unknown>) {
+async function optionalFactoryEffect(client: PoolClient, name: 'completion_question_settle' | 'completion_question_record', effect: () => Promise<unknown>) {
   await client.query(`SAVEPOINT ${name}`)
   try { await effect() }
   catch (error) {
@@ -49,7 +30,7 @@ async function optionalFactoryEffect(client: PoolClient, name: 'completion_monit
 
 /** This must run only for the first completion, before the terminal run write,
  * using the same transaction as its immutable report and publication receipt. */
-export async function prepareRunCompletionEffects(client: PoolClient, run: RunIdentity, completion: RunCompleteRequest, factoryBound: boolean) {
+export async function prepareRunCompletionEffects(client: PoolClient, run: RunIdentity, completion: RunCompleteRequest) {
   let report = completion.report
   if (report?.skillMount || report?.execution || report?.runtime) {
     const { recordCompletionSkillMount } = await import('./self-improvement/skill-mounts')
@@ -58,12 +39,6 @@ export async function prepareRunCompletionEffects(client: PoolClient, run: RunId
     report = await recordCompletionSkillMount(client, run.userId, run.id, completion.stopReason, report,
       async (userId, issueId, tx) => Boolean(await issueForUser(userId, issueId, false, drizzle(tx))),
       skillEvaluations.authorizeEvaluation, skillEvaluations.validateExecution)
-  }
-  if (factoryBound && completion.stopReason === 'submitted') {
-    const { factoryMonitor } = await import('./factory/server')
-    // Existing adapters do bounded readback: a five-second local child or
-    // provider HTTP timeouts. Keep their task/run binding held through IO.
-    await optionalFactoryEffect(client, 'completion_monitor_probe', () => factoryMonitor.probeRun(run.userId, run.id, client, report))
   }
   return report
 }

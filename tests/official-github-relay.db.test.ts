@@ -560,7 +560,7 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     assert.equal(seen.length, 0)
   })
 
-  test('the actual authenticated hourly HTTP route recovers after lost starts even when both existing branches fail', async () => {
+  test('the actual authenticated hourly HTTP route recovers after lost starts even when the suggestions backfill fails', async () => {
     const previous = new Map<string, string | undefined>()
     for (const [key, value] of Object.entries({ ...env, CRON_SECRET: 'fixture-relay-cron-secret' })) { previous.set(key, process.env[key]); process.env[key] = value }
     previous.set('MIKKA_DEPLOYMENT_ID', process.env.MIKKA_DEPLOYMENT_ID); delete process.env.MIKKA_DEPLOYMENT_ID
@@ -572,7 +572,6 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
     dueTimerTransport.start = async kind => { hints.push({ kind }); throw new Error('fixture-workflow-unavailable') }
     wakeTransport.resume = async (token, payload) => { hints.push({ token, payload }); throw new Error('fixture-token-missing') }
     mock.module(new URL('../lib/suggestions/reconcile.ts', import.meta.url).href, { namedExports: { reconcileSuggestions: async () => { throw new Error('fixture-old-branch') } } })
-    mock.module(new URL('../lib/factory/monitor-cron.ts', import.meta.url).href, { namedExports: { runFactoryMonitorCron: async () => { throw new Error('fixture-old-monitor') } } })
     const originalFetch = globalThis.fetch
     const fetchMock = mock.method(globalThis, 'fetch', (input: string | URL | Request, init?: RequestInit) =>
       String(input) === `${env.MIKKA_CLOUD_BACKEND_URL}/mikka/cloud/v1/github/webhook` ? originalFetch(`${origin}/mikka/cloud/v1/github/webhook`, init) : originalFetch(input, init))
@@ -595,10 +594,10 @@ describe('official relay durable recovery with PostgreSQL and actual HTTP', { sk
       const response = await originalFetch(`${origin}/api/cron/suggestions-reconcile?stage=production&recipient=https://unrelated.example.test&kind=other`, {
         headers: { authorization: 'Bearer fixture-relay-cron-secret' },
       })
-      assert.equal(response.status, 502, 'older branch failures remain visible')
+      assert.equal(response.status, 502, 'the backfill failure remains visible')
       const result = await response.json()
       assert.equal(result.officialGitHubRelay.delivered, 1)
-      assert.deepEqual(result.outcome, { suggestions: 'failed', factoryMonitor: 'failed', officialGitHubRelay: 'ok' })
+      assert.deepEqual(result.outcome, { suggestions: 'failed', officialGitHubRelay: 'ok' })
       assert.deepEqual(seen.map(row => row.deliveryId), ['cron-recovered'])
       assert.equal((await pool.query("SELECT state FROM official_github_relay_receipts WHERE delivery_id='different-stage'")).rows[0].state, 'pending')
       assert.deepEqual(hints, Array.from({ length: 3 }, () => [
