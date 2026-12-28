@@ -14,7 +14,7 @@ export interface ReportQualitySignals {
   fields: Record<ReportField, { missing: number; incorrect: number }>
 }
 export type FailureQualityProvider = (tx: PoolClient, userId: string,
-  sources: readonly { id: string; runId: string; reportDigest: string }[]) => Promise<ReportQualitySignals>
+  sources: readonly { id: string; runId: string; reportDigest: string }[], frozen?: ReportQualitySignals) => Promise<ReportQualitySignals>
 
 export interface FailureSource {
   id: string
@@ -56,14 +56,15 @@ export function aggregateFailureSignals(sources: readonly FailureSource[], repor
   return signals
 }
 
+export const UNEVALUATED_PROPOSAL = Object.freeze({ kind: 'not_evaluated', state: 'not_evaluated', independentVerification: false, productionEligible: false })
+
 export function createGenerationRequest(sources: readonly FailureSource[], baseline: string,
   baselineArtifact: import('@mikka/protocol/skill').SkillArtifactRef, reportQuality: ReportQualitySignals) {
   return {
     candidate: { kind: 'feedback_candidate_request_v1' as const, path: SKILL_PATH, baseline,
       baselineDigest: baselineArtifact.sha256, baselineArtifact,
       sourceIds: sources.map(source => source.id).sort(), signals: aggregateFailureSignals(sources, reportQuality) },
-    result: { kind: 'not_evaluated' as const, state: 'not_evaluated' as const,
-      independentVerification: false as const, productionEligible: false as const },
+    result: UNEVALUATED_PROPOSAL,
   }
 }
 

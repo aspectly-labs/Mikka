@@ -95,10 +95,10 @@ function bridgeFixture() {
   const proposal={id:request.proposalId,issueId,bucket:'bucket',scorerDigest:SCORER_DIGEST,status:'awaiting_model_candidate',
     ...createGenerationRequest(failures,BASELINE_MARKDOWN,BASELINE_ARTIFACT,evaluated)}
   const state={run,proposal,previous:null as null|{request:typeof request},sourceCount:1,notes:[] as string[]}
-  const tx={async query(sql:string){
+  const tx={async query(sql:string, params: unknown[] = []){
     if(sql.includes('FROM improvement_proposals'))return {rows:[state.proposal]}
     if(sql.includes('FROM improvement_factory_links'))return {rows:state.previous?[state.previous]:[]}
-    if(sql.includes('FROM improvement_proposal_sources src'))return {rows:[state.run]}
+    if(sql.includes('FROM improvement_proposal_sources src'))return {rows:!state.run.stopRequestedAt && params[3] === state.run.agentId ? [state.run] : []}
     if(sql.includes('SELECT count(*)'))return {rows:[{total:state.sourceCount}]}
     if(sql.includes('SELECT artifact,markdown FROM improvement_skill_versions'))return {rows:[{artifact:BASELINE_ARTIFACT,markdown:BASELINE_MARKDOWN}]}
     if(sql.includes('FROM improvement_skill_receipts'))return {rows:[{userId,receipt,artifact:BASELINE_ARTIFACT,markdown:BASELINE_MARKDOWN}]}
