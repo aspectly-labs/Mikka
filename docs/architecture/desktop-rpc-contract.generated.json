@@ -8,8 +8,8 @@
     "outputSchemas": "lib/desktop-rpc/output-schemas.ts",
     "wireCodec": "lib/desktop-rpc/wire.ts"
   },
-  "frozenActionCount": 64,
-  "schemaDigest": "d4d725d4f28d4512de1443d5cd56552dcf310837d7cd592d01d16c5438d0d6f3",
+  "frozenActionCount": 69,
+  "schemaDigest": "24ad52b5db067ab6caa324eb3f307eabed9984e410e29707ca7a4dd27ec94c01",
   "actions": {
     "account.getPasswordStatus": {
       "schemaDigest": "791dea9ee90cd4175deff53954841382a4b1a4556cef8f161563aed1973bc20a",
@@ -2169,6 +2169,16 @@
             ],
             "type": "object"
           }
+        ]
+      }
+    },
+    "agents.moveThreadToTarget": {
+      "schemaDigest": "60096374c8971d176ed76fd75db895e6c1e042d27e7a11667bfa833ff728c65d",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": [
+          "boolean",
+          "null"
         ]
       }
     },
@@ -8111,6 +8121,156 @@
             "properties": {
               "error": {
                 "const": "runNotFound",
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "task-runs.restoreThread": {
+      "schemaDigest": "ad4511e4dd46d38a4f3f9d59ec77cc1d5bda49b6dddfc38405ea8f56bf9cb368",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "restored": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "restored"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "runNotFound",
+                  "restoreExpired"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "task-runs.revokeThreadShare": {
+      "schemaDigest": "9cbe5297b7a0fb59c9454190af70c20e98b77a4781ace9932f63e09ab9d1c7a2",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "revoked": {
+                "maximum": 9007199254740991,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "revoked"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "const": "runNotFound",
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "task-runs.shareThread": {
+      "schemaDigest": "bbd3bf28d76b1ed4ad1298df90066dc105528dbc2dbb9488952bf3ee2f103371",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "shareId": {
+                "format": "uuid",
+                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
+                "type": "string"
+              },
+              "url": {
+                "pattern": "^\\/threads\\/shared\\/mkt_[A-Za-z0-9_-]{32}$",
+                "type": "string"
+              }
+            },
+            "required": [
+              "shareId",
+              "url"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "const": "runNotFound",
+                "type": "string"
+              }
+            },
+            "required": [
+              "error"
+            ],
+            "type": "object"
+          }
+        ]
+      }
+    },
+    "task-runs.updateThread": {
+      "schemaDigest": "0409f4b21172a7a52cb1c599695dea819973fbd827080bdfe35df8c0a133bcb5",
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "anyOf": [
+          {
+            "additionalProperties": false,
+            "properties": {
+              "updated": {
+                "const": true,
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "updated"
+            ],
+            "type": "object"
+          },
+          {
+            "additionalProperties": false,
+            "properties": {
+              "error": {
+                "enum": [
+                  "runNotFound",
+                  "taskNotFound",
+                  "validationGeneric"
+                ],
                 "type": "string"
               }
             },
