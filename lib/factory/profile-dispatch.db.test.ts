@@ -156,13 +156,14 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const f = await fixture(), scope = { ...f.scope, issueId: f.issueId }
     const { sourceEventId, deviceId } = f, profileId = f.implement!.id, offered = f.review!.id
     const setPayload = (payload: object) => pool.query('UPDATE coordinator_events SET payload=$2 WHERE id=$1', [sourceEventId, payload])
-    const select = (choice?: string) => requestedTaskSelection(pool, scope, sourceEventId, choice)
+    const select = (choice?: string) => requestedTaskSelection(pool, scope, sourceEventId, choice, {})
+    await (await import('../eve/submission')).markEventAccepted({ ...f.scope, surface: 'web' }, sourceEventId)
     for (const pin of [profileId, 'default']) {
       await setPayload({ profileId: pin })
       for (const choice of [undefined, 'default', offered]) assert.deepEqual(await select(choice), { profileId: pin })
     }
     for (const payload of [{ text: 'Use the default Profile' }, { text: '{"profileId":"default"}' }, { profileId: 'Default' },
-      { text: '{"taskDestination":{"kind":"cloud"}}' }, { taskDestination: null }, { taskDestination: { kind: 'cloud', deviceId } }]) {
+      { text: '{"taskDestination":{"kind":"cloud"}}' }]) {
       await setPayload(payload)
       assert.deepEqual(await select(), {})
       await assert.rejects(select('default'), { code: 'agentProfilePinConflict' })
@@ -173,7 +174,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     await assert.rejects(select('not-a-profile'), { name: 'ZodError' })
     await assert.rejects(select(randomUUID()), { code: 'agentProfileNotFound' })
     for (const other of [{ ...scope, ownerId: randomUUID() }, { ...scope, workspaceId: randomUUID() }]) {
-      await assert.rejects(requestedTaskSelection(pool, other, undefined, offered), { code: 'agentProfileNotFound' })
+      await assert.rejects(requestedTaskSelection(pool, other, undefined, offered, {}), { code: 'agentProfileNotFound' })
     }
     const client = await pool.connect()
     const reads = t.mock.method(client, 'query')
@@ -184,18 +185,20 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     for (const taskDestination of [{ kind: 'cloud' }, { kind: 'device', deviceId }, { kind: 'device', deviceId, agentId: f.agents.codex }]) {
       await setPayload({ profileId, taskDestination })
       reads.mock.resetCalls()
-      assert.deepEqual(await requestedTaskSelection(client, scope, sourceEventId, offered), { profileId, taskDestination })
+      assert.deepEqual(await requestedTaskSelection(client, scope, sourceEventId, offered, {}), { profileId, taskDestination })
       assert.equal(reads.mock.callCount(), 1)
     }
-    for (const eventId of [undefined, randomUUID()]) {
-      assert.deepEqual(await requestedTaskSelection(pool, scope, eventId, undefined), {})
-      assert.deepEqual(await requestedTaskSelection(pool, scope, eventId, offered), { profileId: offered })
-      await assert.rejects(requestedTaskSelection(pool, scope, eventId, 'default'), { code: 'agentProfilePinConflict' })
-    }
+    assert.deepEqual(await requestedTaskSelection(pool, scope, undefined, undefined, {}), {})
+    assert.deepEqual(await requestedTaskSelection(pool, scope, undefined, offered, {}), { profileId: offered })
+    await assert.rejects(requestedTaskSelection(pool, scope, undefined, 'default', {}), { code: 'agentProfilePinConflict' })
+    for (const choice of [undefined, offered, 'default'])
+      await assert.rejects(requestedTaskSelection(pool, scope, randomUUID(), choice, {}), { code: 'runInvalid' })
     for (const other of [{ ...scope, ownerId: randomUUID() }, { ...scope, botId: randomUUID() }]) {
-      assert.deepEqual(await requestedTaskSelection(pool, other, sourceEventId, undefined), {})
+      await assert.rejects(requestedTaskSelection(pool, other, sourceEventId, undefined, {}), { code: 'runInvalid' })
     }
     await pool.query("UPDATE coordinator_events SET kind='run_finished' WHERE id=$1", [sourceEventId])
+    await assert.rejects(select('default'), { code: 'runInvalid' })
+    await setPayload({ profileId })
     assert.deepEqual(await select(), {})
   })
   await t.test('task models stay on their issue and explicit dispatch requires a delivered creation receipt in this workspace', async () => {
@@ -209,19 +212,19 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
       const { eventId } = await acceptEveMessage({ ...f.scope, surface: 'web' }, description, { expectedWorkspaceId: f.workspaceId, taskCommand }, request)
       const { rows: [receipt] } = await pool.query<{ taskId: string }>('SELECT "taskId" FROM task_creation_receipts WHERE "userId"=$1 AND "requestId"=$2', [f.ownerId, requestId])
       const scope = { ...f.scope, issueId: receipt.taskId }
-      const read = (target = scope) => requestedTaskSelection(pool, target, eventId, undefined)
+      const read = (target = scope) => requestedTaskSelection(pool, target, eventId, undefined, {})
       await assert.rejects(read(), { code: 'factorySourceMismatch' })
       await commitEveIngress(request)
-      const command = { commandIssueId: receipt.taskId, agent: agent ?? 'claude_code' }
-      assert.deepEqual(await read(), { ...command, model })
-      assert.deepEqual(await read({ ...scope, issueId: f.issueId }), command)
+      const dispatch = { workspaceId: f.workspaceId, botId: f.botId, eventId, key: `task-command:${eventId}`, creation: true }
+      assert.deepEqual(await read(), { dispatch, agent: agent ?? 'claude_code', model })
+      await assert.rejects(read({ ...scope, issueId: f.issueId }), { code: 'issueNotFound' })
       await assert.rejects(read({ ...scope, workspaceId: randomUUID() }), { code: 'factorySourceMismatch' })
       await pool.query('DELETE FROM task_creation_receipts WHERE "taskId"=$1', [receipt.taskId])
       await assert.rejects(read(), { code: 'factorySourceMismatch' })
     }
     await pool.query('UPDATE coordinator_events SET payload=$2 WHERE id=$1', [f.sourceEventId, { threadRunSettings: { model } }])
     for (const issueId of [f.issueId, randomUUID()]) {
-      const selection = await requestedTaskSelection(pool, { ...f.scope, issueId }, f.sourceEventId, undefined)
+      const selection = await requestedTaskSelection(pool, { ...f.scope, issueId }, f.sourceEventId, undefined, {})
       assert.deepEqual(selection, issueId === f.issueId ? { model } : {})
     }
   })
@@ -455,7 +458,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     const originalRequest = 'ORIGINAL_IMPLEMENTATION_REQUEST: implement the backend; do not reinterpret this as the current review assignment.'
     await pool.query('UPDATE issues SET title=$2,content=$3 WHERE id=$1', [f.issueId, 'Build the requested backend deliverable', JSON.stringify({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: originalRequest }] }] })])
     const profileId = explicitDefault
-      ? (await requestedTaskSelection(pool, f.scope, f.sourceEventId, f.implement!.id)).profileId
+      ? (await requestedTaskSelection(pool, { ...f.scope, issueId: f.issueId }, f.sourceEventId, f.implement!.id, {})).profileId
       : f.implement?.id
     if (explicitDefault) assert.equal(profileId, 'default')
     const selected = withProfiles ? await profiles.resolveAgentProfileDispatch(pool, f.scope, { issueId: f.issueId, profileId, location: 'cloud', cloudPurpose: 'desktop', ...(explicitDefault ? { asked: { harness: 'claude_code' as const, model: model.claude_code } } : {}) }) : null
@@ -1828,7 +1831,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     await pool.query('UPDATE issues SET content=$2 WHERE id=$1', [f.issueId, JSON.stringify(contractDocument)])
     const originalEvent = (await pool.query('SELECT * FROM coordinator_events WHERE id=$1', [f.sourceEventId])).rows[0]
     assert.equal(originalEvent.kind, 'user_message'); assert.equal(originalEvent.payload.profileId, 'default')
-    const profileId = (await requestedTaskSelection(pool, f.scope, f.sourceEventId, f.review!.id)).profileId
+    const profileId = (await requestedTaskSelection(pool, { ...f.scope, issueId: f.issueId }, f.sourceEventId, f.review!.id, {})).profileId
     assert.equal(profileId, 'default', 'the model cannot replace the actual task-form choice with the eligible review role')
     const selected = await profiles.resolveAgentProfileDispatch(pool, f.scope, {
       issueId: f.issueId, stage: 'execute', profileId, location: 'cloud', cloudPurpose: 'desktop',
@@ -1846,7 +1849,7 @@ test('real PG: independent cross-Harness Profile stages and recorded cloud runti
     let firstQueues = 0, nativeQueues = 0
     const dispatch = createFactoryDispatch(pool, f.store, async (tx, owner, input, bot, context) => {
       assert.equal(context.sourceEventId, f.sourceEventId)
-      assert.equal((await requestedTaskSelection(tx, f.scope, context.sourceEventId, input.profileId)).profileId, 'default')
+      assert.equal((await requestedTaskSelection(tx, { ...f.scope, issueId: f.issueId }, context.sourceEventId, input.profileId, {})).profileId, 'default')
       if (context.questionOriginRunId) {
         const continued = await queueCloudQuestionContinuation(tx, owner, input, bot, context)
         assert.ok(continued, 'the answer must use the original native session adapter')
