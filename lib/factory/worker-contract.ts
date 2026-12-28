@@ -8,14 +8,12 @@ import { resolveExecutionRoute, type ExecutionRoute } from './execution-route'
 /**
  * Unified Factory Worker domain contract bridging Agent Profiles, Eve Factory's
  * 4 capability roles, and the #3081 place x harness/provider execution matrix.
- * Fail-closed: `eve_factory` is cloud-only and `reviewer` is always `isolated`.
+ * Fail-closed: `eve_factory` / provider routes are cloud-only and `reviewer` is always `isolated`.
  */
-export const WORKER_HARNESSES = ['inherit', 'claude_code', 'codex', 'eve_factory'] as const
-export type WorkerHarness = (typeof WORKER_HARNESSES)[number]
-
+const WORKER_HARNESSES = ['inherit', 'claude_code', 'codex', 'eve_factory'] as const
 const WORKER_PLACES = ['inherit', 'cloud', 'device'] as const
-export const WORKER_CONVERSATION_MODES = ['isolated', 'persistent'] as const
-export type WorkerConversationMode = (typeof WORKER_CONVERSATION_MODES)[number]
+const WORKER_CONVERSATION_MODES = ['isolated', 'persistent'] as const
+type WorkerConversationMode = (typeof WORKER_CONVERSATION_MODES)[number]
 
 const WORKER_CAPABILITY_ROLES = ['classifier', 'analyst', 'implementer', 'reviewer'] as const
 export type WorkerCapabilityRole = (typeof WORKER_CAPABILITY_ROLES)[number]
@@ -24,7 +22,7 @@ const WORKER_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 const providerIdSchema = z.string().trim().min(1).max(128).regex(/^[a-z0-9][a-z0-9_.:/-]*$/i)
 
-export const workerRoutingSchema = z.strictObject({
+const workerRoutingSchema = z.strictObject({
   harness: z.enum(WORKER_HARNESSES).default('inherit'),
   place: z.enum(WORKER_PLACES).default('inherit'),
   provider: providerIdSchema.nullable().default(null),
@@ -33,6 +31,9 @@ export const workerRoutingSchema = z.strictObject({
 }).superRefine((routing, ctx) => {
   if (routing.harness === 'eve_factory' && routing.place === 'device') {
     ctx.addIssue({ code: 'custom', path: ['place'], message: 'eve_factory workers execute on cloud only and cannot target a local device' })
+  }
+  if (routing.provider !== null && routing.place === 'device') {
+    ctx.addIssue({ code: 'custom', path: ['place'], message: 'Provider routes execute on cloud only and cannot target a local device' })
   }
   if (routing.provider !== null && (routing.harness === 'claude_code' || routing.harness === 'codex')) {
     ctx.addIssue({ code: 'custom', path: ['provider'], message: 'Native CLI harnesses cannot combine with an eve_factory provider' })
@@ -54,6 +55,36 @@ function validateWorkerInvariants(
   }
   if (new Set(worker.skills).size !== worker.skills.length) {
     ctx.addIssue({ code: 'custom', path: ['skills'], message: 'Duplicate skill reference' })
+  }
+}
+
+/**
+ * Custom workers persist content-only via `AgentProfileStore` (`contentOnlyAgentProfile`);
+ * reject non-default routing/mode/role/stage overrides fail-closed instead of silently discarding them.
+ */
+function validateCustomWorkerMutation(
+  input: {
+    capabilityRole: WorkerCapabilityRole
+    conversationMode: WorkerConversationMode
+    stageIds: readonly string[]
+    skills: readonly string[]
+    routing: WorkerRouting
+  },
+  ctx: z.RefinementCtx,
+): void {
+  validateWorkerInvariants(input, ctx)
+  const { routing } = input
+  if (routing.harness !== 'inherit' || routing.place !== 'inherit' || routing.provider !== null || routing.model !== null || routing.effort !== null) {
+    ctx.addIssue({ code: 'custom', path: ['routing'], message: 'Custom workers inherit task routing and cannot persist routing overrides' })
+  }
+  if (input.conversationMode !== 'isolated') {
+    ctx.addIssue({ code: 'custom', path: ['conversationMode'], message: 'Custom workers use isolated conversation mode' })
+  }
+  if (input.capabilityRole !== 'implementer') {
+    ctx.addIssue({ code: 'custom', path: ['capabilityRole'], message: 'Custom workers persist content-only implementer profiles' })
+  }
+  if (input.stageIds.length > 0 && !(input.stageIds.length === 1 && input.stageIds[0] === 'implement')) {
+    ctx.addIssue({ code: 'custom', path: ['stageIds'], message: 'Custom workers cannot persist custom stage bindings' })
   }
 }
 
@@ -92,14 +123,13 @@ const workerMutationFields = {
   mark: profileMarkInputSchema.optional(),
 }
 
-export const workerCreateInputSchema = z.strictObject({ ...workerMutationFields, requestId: z.uuid().optional() }).superRefine(validateWorkerInvariants)
+export const workerCreateInputSchema = z.strictObject({ ...workerMutationFields, requestId: z.uuid().optional() }).superRefine(validateCustomWorkerMutation)
 export type WorkerCreateInput = z.infer<typeof workerCreateInputSchema>
 
-export const workerUpdateInputSchema = z.strictObject({ version: z.number().int().positive().optional(), ...workerMutationFields }).superRefine(validateWorkerInvariants)
+export const workerUpdateInputSchema = z.strictObject({ version: z.number().int().positive().optional(), ...workerMutationFields }).superRefine(validateCustomWorkerMutation)
 export type WorkerUpdateInput = z.infer<typeof workerUpdateInputSchema>
 
 export const workerArchiveInputSchema = z.strictObject({ version: z.number().int().positive().optional() })
-export type WorkerArchiveInput = z.infer<typeof workerArchiveInputSchema>
 
 /** Built-in stage workers matching the Core Factory blueprint stages and Eve capability roles. */
 export const BUILTIN_FACTORY_WORKERS: readonly FactoryWorker[] = Object.freeze([
@@ -138,11 +168,7 @@ export function resolveWorkerForStage(
   if (targetStageId === 'approval' || targetStageId === 'publish' || targetStageId === 'monitor' || targetStageId === 'handoff') {
     return null
   }
-  const matched = workers.find(worker => worker.enabled && !worker.archivedAt && worker.stageIds.includes(targetStageId)) ?? null
-  if (!matched) return null
-  return matched.capabilityRole === 'reviewer' && matched.conversationMode !== 'isolated'
-    ? { ...matched, conversationMode: 'isolated' }
-    : matched
+  return workers.find(worker => worker.enabled && !worker.archivedAt && worker.stageIds.includes(targetStageId)) ?? null
 }
 
 /** Resolve a worker's routing against task defaults via the #3081 `resolveExecutionRoute` matrix. */

@@ -1,9 +1,7 @@
 import { pool } from '@/lib/db'
 import { AgentProfileStore } from '@/lib/factory/agent-profile-store'
 import {
-  workerArchiveInputSchema,
   workerUpdateInputSchema,
-  type WorkerArchiveInput,
   type WorkerUpdateInput,
 } from '@/lib/factory/worker-contract'
 import {
@@ -31,14 +29,13 @@ export const GET = defineRoute<'session', 'member', { workerId: string }>(
     handleFactoryWorkerGet(workerStore, { ownerId: user.id, workspaceId: workspace.id }, params.workerId, requestId),
 )
 
-export const PATCH = defineRoute<'session', 'member', { workerId: string }, unknown, WorkerUpdateInput, 'optional'>(
+export const PATCH = defineRoute<'session', 'member', { workerId: string }, unknown, WorkerUpdateInput>(
   {
     route: '/api/factory/workers/[workerId]',
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'member',
     freshSession: true,
-    idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: workerUpdateInputSchema,
     workspaceId: queryWorkspaceId,
@@ -47,18 +44,16 @@ export const PATCH = defineRoute<'session', 'member', { workerId: string }, unkn
     handleFactoryWorkerUpdate(workerStore, { ownerId: user.id, workspaceId: workspace.id }, params.workerId, body, requestId),
 )
 
-export const DELETE = defineRoute<'session', 'member', { workerId: string }, unknown, WorkerArchiveInput, 'optional'>(
+export const DELETE = defineRoute<'session', 'member', { workerId: string }>(
   {
     route: '/api/factory/workers/[workerId]',
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'member',
     freshSession: true,
-    idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
-    bodySchema: workerArchiveInputSchema,
     workspaceId: queryWorkspaceId,
   },
-  ({ user, workspace, params, body, requestId }) =>
-    handleFactoryWorkerArchive(workerStore, { ownerId: user.id, workspaceId: workspace.id }, params.workerId, body, requestId),
+  ({ user, workspace, params, request, requestId }) =>
+    handleFactoryWorkerArchive(workerStore, { ownerId: user.id, workspaceId: workspace.id }, params.workerId, request, requestId),
 )

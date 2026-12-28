@@ -70,16 +70,19 @@ test('evaluateBlueprintNextStage achieves 100% parity with nextStageForOutcome a
   )
 })
 
-test('stageRequiresGate enforces spec_approval and human_review and skips gates for answer outcomes', () => {
+test('stageRequiresGate enforces spec_approval and human_review across handoff stages and skips gates for answer outcomes', () => {
   assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'spec', 'pull_request'), 'spec_approval')
   assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'approval', 'pull_request'), 'human_review')
-  assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'publish', 'pull_request'), null)
+  assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'publish', 'pull_request'), 'human_review')
+  assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'monitor', 'pull_request'), 'human_review')
   assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'execute', 'pull_request'), null)
   assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'review', 'pull_request'), null)
 
   // Answer outcomes skip all human gates.
   assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'spec', 'answer'), null)
   assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'approval', 'answer'), null)
+  assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'publish', 'answer'), null)
+  assert.equal(stageRequiresGate(CORE_FACTORY_BLUEPRINT, 'monitor', 'answer'), null)
 
   // Legacy v1 has human_review on approval but no spec_approval gate.
   assert.equal(stageRequiresGate(LEGACY_V1_FACTORY_BLUEPRINT, 'spec', 'detect'), null)
@@ -108,7 +111,7 @@ test('resolveBlueprintStageId maps internal stages onto core diagram stage IDs',
   assert.equal(resolveBlueprintStageId(CORE_FACTORY_BLUEPRINT, 'review'), 'review')
   assert.equal(resolveBlueprintStageId(CORE_FACTORY_BLUEPRINT, 'approval'), 'handoff')
   assert.equal(resolveBlueprintStageId(CORE_FACTORY_BLUEPRINT, 'publish'), 'handoff')
-  assert.equal(resolveBlueprintStageId(CORE_FACTORY_BLUEPRINT, 'monitor'), null)
+  assert.equal(resolveBlueprintStageId(CORE_FACTORY_BLUEPRINT, 'monitor'), 'handoff')
 })
 
 test('factoryNextStage delegates cleanly through the declarative blueprint engine', async () => {

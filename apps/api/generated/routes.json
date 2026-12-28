@@ -1289,7 +1289,7 @@
         "GET",
         "PATCH"
       ],
-      "sourceHash": "5bd1fc1878d4758098734431db371a755b244c49c25197bf3385ade609b0074f"
+      "sourceHash": "c23cc7060e4c9aa765b8802098bba261e70ca38e1e3538fb81e00c4b1cbd7bae"
     },
     {
       "path": "/mikka/api/frontend/oauth-consent",

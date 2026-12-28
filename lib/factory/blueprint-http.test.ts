@@ -3,8 +3,9 @@ import { randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { formatBlueprintsError, readWorkspaceBlueprints } from './blueprint-http'
 import { OPEN_FACTORY_SPEC_VERSION } from './blueprint-spec'
+import { factorySourceAllowed } from './public-flow'
 
-test('readWorkspaceBlueprints aggregates scoped tasks in one query, computes humanReviewCount, and caps recentRuns', async () => {
+test('readWorkspaceBlueprints enforces ACL/deleted/cancelled SQL filters, computes humanReviewCount, and caps recentRuns', async () => {
   const workspaceId = randomUUID()
   const ownerId = 'owner-bp-1'
   const queries: Array<{ sql: string; values: unknown[] }> = []
@@ -15,7 +16,7 @@ test('readWorkspaceBlueprints aggregates scoped tasks in one query, computes hum
     issueId: randomUUID(),
     threadId: i % 2 === 0 ? randomUUID() : null,
     title: `Task ${i + 1}`,
-    stage: i === 0 ? 'approval' : 'execute',
+    stage: i === 0 ? 'publish' : 'execute',
     status: i === 0 ? 'pending' : 'running',
     flowVersion: 2 as const,
     outcome: 'pull_request',
@@ -38,8 +39,8 @@ test('readWorkspaceBlueprints aggregates scoped tasks in one query, computes hum
               { stage: 'execute', status: 'running', flowVersion: 2, outcome: 'pull_request', blueprintId: null, hasPendingQuestion: false, merged: false, accepted: false, cnt: 2 },
               // 1 spec task passed awaiting spec_approval gate -> waiting + humanReviewCount
               { stage: 'spec', status: 'passed', flowVersion: 2, outcome: 'pull_request', blueprintId: null, hasPendingQuestion: false, merged: false, accepted: false, cnt: 1 },
-              // 1 approval task awaiting human_review -> waiting + humanReviewCount
-              { stage: 'approval', status: 'pending', flowVersion: 2, outcome: 'pull_request', blueprintId: null, hasPendingQuestion: false, merged: false, accepted: false, cnt: 1 },
+              // 1 publish task awaiting handoff human_review -> waiting + humanReviewCount
+              { stage: 'publish', status: 'pending', flowVersion: 2, outcome: 'pull_request', blueprintId: null, hasPendingQuestion: false, merged: false, accepted: false, cnt: 1 },
               // 1 failed review task -> failed + humanReviewCount
               { stage: 'review', status: 'failed', flowVersion: 2, outcome: 'pull_request', blueprintId: null, hasPendingQuestion: false, merged: false, accepted: false, cnt: 1 },
               // 1 execute task with a pending question -> waiting + humanReviewCount
@@ -59,8 +60,20 @@ test('readWorkspaceBlueprints aggregates scoped tasks in one query, computes hum
   const result = await readWorkspaceBlueprints(pool as never, { ownerId, workspaceId })
   assert.equal(queries.length, 1)
   assert.deepEqual(queries[0].values, [ownerId, workspaceId])
-  // Verify SQL never selects prompt, content, or rationale columns.
-  assert.equal(/\br\.prompt\b|\bi\.content\b|\bt\.reason\b/.test(queries[0].sql), false)
+
+  const sql = queries[0].sql
+  // Verify SQL never selects prompt, content, or rationale columns directly, and enforces ACL + visibility filters.
+  assert.equal(/\br\.prompt\b|\bt\.reason\b/.test(sql), false)
+  assert.ok(sql.includes('INNER JOIN issues i ON i.id = t."issueId" AND i."workspaceId" = t."workspaceId" AND i."ownershipState" = \'bound\''))
+  assert.ok(sql.includes("t.status NOT IN ('cancelled', 'revoked')"))
+  assert.ok(sql.includes("coalesce(i.content->'attrs'->'mikka', i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL"))
+  assert.ok(sql.includes("i.status NOT IN ('done', 'canceled', 'duplicate')"))
+  assert.ok(sql.includes("mikka_resource_acl_allowed('account', $1, i.\"workspaceId\", 'task', i.id, 'canReadContent')"))
+  assert.ok(sql.includes(factorySourceAllowed))
+  assert.ok(sql.includes('r."deletedAt" IS NULL'))
+  assert.ok(sql.includes('q."candidateId" IS NOT DISTINCT FROM t."candidateId"'))
+  assert.ok(sql.includes('q."answerId" IS NULL'))
+  assert.ok(sql.includes('(q."expiresAt" IS NULL OR q."expiresAt" > now())'))
 
   assert.equal(result.version, 1)
   assert.equal(result.specVersion, OPEN_FACTORY_SPEC_VERSION)
@@ -85,25 +98,37 @@ test('readWorkspaceBlueprints aggregates scoped tasks in one query, computes hum
   assert.equal('route' in result.recentRuns[0], false)
 })
 
-test('formatBlueprintsError maps invalid scope ZodError to 400 Stripe error envelope', async () => {
-  const pool = {
+test('formatBlueprintsError maps only scope validation errors to 400 and lets DB row parse errors propagate as 500', async () => {
+  const emptyPool = {
     query: async () => ({ rows: [{ stageRows: [], recentRows: [] }] }),
   }
-  const ok = await readWorkspaceBlueprints(pool as never, { ownerId: 'owner-1', workspaceId: randomUUID() })
+  const ok = await readWorkspaceBlueprints(emptyPool as never, { ownerId: 'owner-1', workspaceId: randomUUID() })
   assert.equal(ok.activeBlueprintId, 'core')
   assert.equal(ok.humanReviewCount, 0)
 
-  let caught: unknown
+  let scopeError: unknown
   try {
-    await readWorkspaceBlueprints(pool as never, { ownerId: 'owner-1', workspaceId: 'not-a-uuid' })
+    await readWorkspaceBlueprints(emptyPool as never, { ownerId: 'owner-1', workspaceId: 'not-a-uuid' })
   } catch (error) {
-    caught = error
+    scopeError = error
   }
-  const bad = formatBlueprintsError(caught, 'req_test_bp_2')
+  const bad = formatBlueprintsError(scopeError, 'req_test_bp_2')
   assert.equal(bad.status, 400)
   assert.equal(bad.headers.get('x-request-id'), 'req_test_bp_2')
   const errBody = await bad.json() as { error: { code: string; param: string; requestId: string } }
   assert.equal(errBody.error.code, 'VALIDATION_ERROR')
   assert.equal(errBody.error.param, 'workspaceId')
   assert.equal(errBody.error.requestId, 'req_test_bp_2')
+
+  // Corrupted DB row ZodError must NOT be downgraded to 400 VALIDATION_ERROR!
+  const corruptedPool = {
+    query: async () => ({ rows: [{ stageRows: [{ stage: 'corrupted_stage' }], recentRows: [] }] }),
+  }
+  let dbParseError: unknown
+  try {
+    await readWorkspaceBlueprints(corruptedPool as never, { ownerId: 'owner-1', workspaceId: randomUUID() })
+  } catch (error) {
+    dbParseError = error
+  }
+  assert.throws(() => formatBlueprintsError(dbParseError, 'req_test_bp_db'))
 })

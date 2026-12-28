@@ -5,19 +5,13 @@ import { AgentProfileError, type AgentProfile, type AgentProfileScope } from './
 import { validateProfileScope, type AgentProfileStore } from './agent-profile-store'
 import {
   BUILTIN_FACTORY_WORKERS,
-  WORKER_CONVERSATION_MODES,
-  WORKER_HARNESSES,
   factoryWorkerSchema,
-  resolveWorkerExecutionRoute,
   workerArchiveInputSchema,
   workerCreateInputSchema,
-  workerRoutingSchema,
   workerUpdateInputSchema,
   type FactoryWorker,
   type WorkerCapabilityRole,
-  type WorkerConversationMode,
   type WorkerCreateInput,
-  type WorkerHarness,
   type WorkerUpdateInput,
 } from './worker-contract'
 
@@ -40,22 +34,9 @@ function inferCapabilityRole(roles: readonly string[]): WorkerCapabilityRole {
   return 'implementer'
 }
 
-function toWorkerHarness(harness: AgentProfile['harness']): WorkerHarness {
-  if (harness === 'auto') return 'inherit'
-  return (WORKER_HARNESSES as readonly string[]).includes(harness) ? (harness as WorkerHarness) : 'inherit'
-}
-
 /** Project a persisted content-only `AgentProfile` row into the unified `FactoryWorker` contract. */
 function agentProfileToWorker(profile: AgentProfile): FactoryWorker {
   const capabilityRole = inferCapabilityRole(profile.roles)
-  const conversationMode: WorkerConversationMode = WORKER_CONVERSATION_MODES[0]
-  const routing = workerRoutingSchema.parse({
-    harness: toWorkerHarness(profile.harness),
-    place: 'inherit',
-    provider: null,
-    model: profile.model.mode === 'fixed' ? profile.model.model : null,
-    effort: profile.effort ?? null,
-  })
   return factoryWorkerSchema.parse({
     id: profile.id,
     name: profile.name,
@@ -63,8 +44,14 @@ function agentProfileToWorker(profile: AgentProfile): FactoryWorker {
     kind: 'custom',
     capabilityRole,
     stageIds: [...ROLE_DEFAULT_STAGES[capabilityRole]],
-    conversationMode,
-    routing,
+    conversationMode: 'isolated',
+    routing: {
+      harness: profile.harness === 'auto' ? 'inherit' : profile.harness,
+      place: 'inherit',
+      provider: null,
+      model: profile.model.mode === 'fixed' ? profile.model.model : null,
+      effort: profile.effort ?? null,
+    },
     instructions: profile.instructions,
     skills: profile.skills,
     enabled: profile.enabled,
@@ -89,21 +76,10 @@ function toAgentProfileInput(input: Pick<WorkerCreateInput, 'name' | 'descriptio
   }
 }
 
-/** Validate any explicit routing combination against the #3081 place x harness/provider matrix. */
-function assertWorkerRoutingAdmissible(routing: WorkerCreateInput['routing']): void {
-  if (routing.harness === 'inherit' && routing.place === 'inherit' && routing.provider === null) return
-  if (routing.place === 'inherit') return
-  if (routing.harness === 'inherit' && routing.provider === null) return
-  if (routing.harness === 'eve_factory' && routing.provider === null) return
-  resolveWorkerExecutionRoute({ routing }, { place: routing.place, provider: routing.provider })
-}
-
-/** Map an arbitrary Stripe `Idempotency-Key` onto a scope-bound deterministic RFC 4122 UUID. */
-function idempotencyKeyToRequestId(scope: AgentProfileScope, key: string): string {
-  const trimmed = key.trim()
-  if (z.uuid().safeParse(trimmed).success) return trimmed.toLowerCase()
+/** Always hash `(ownerId, workspaceId, key)` into a scope-bound v5 UUID to prevent cross-tenant PK collisions. */
+function deriveScopedRequestId(scope: AgentProfileScope, key: string): string {
   const bytes = createHash('sha256')
-    .update(['factory-worker-create', scope.ownerId, scope.workspaceId, trimmed].join('\0'))
+    .update(JSON.stringify(['factory-worker-create', scope.ownerId, scope.workspaceId, key.trim()]))
     .digest()
     .subarray(0, 16)
   bytes[6] = (bytes[6] & 0x0f) | 0x50
@@ -152,8 +128,13 @@ export async function createWorkspaceWorker(
 ): Promise<FactoryWorker> {
   validateProfileScope(scope)
   const input: WorkerCreateInput = workerCreateInputSchema.parse(rawInput)
-  assertWorkerRoutingAdmissible(input.routing)
-  const requestId = input.requestId ?? (options?.idempotencyKey ? idempotencyKeyToRequestId(scope, options.idempotencyKey) : undefined)
+  const bodyKey = input.requestId?.trim()
+  const headerKey = options?.idempotencyKey?.trim()
+  if (bodyKey && headerKey && bodyKey.toLowerCase() !== headerKey.toLowerCase()) {
+    throw new AgentProfileError('agentProfileRequestConflict', 409)
+  }
+  const effectiveKey = bodyKey ? bodyKey.toLowerCase() : headerKey
+  const requestId = effectiveKey ? deriveScopedRequestId(scope, effectiveKey) : undefined
   const created = await store.create(scope, toAgentProfileInput(input), requestId, input.mark)
   return agentProfileToWorker(created)
 }
@@ -168,7 +149,6 @@ export async function updateWorkspaceWorker(
   validateProfileScope(scope)
   const id = assertMutableWorkerId(workerId)
   const input: WorkerUpdateInput = workerUpdateInputSchema.parse(rawInput)
-  assertWorkerRoutingAdmissible(input.routing)
   const version = input.version ?? (await store.get(scope, id)).version
   const updated = await store.update(scope, id, version, toAgentProfileInput(input), input.mark)
   return agentProfileToWorker(updated)

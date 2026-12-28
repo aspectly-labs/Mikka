@@ -177,7 +177,7 @@ export const CORE_FACTORY_BLUEPRINT: FactoryBlueprint = factoryBlueprintSchema.p
     },
     {
       id: 'handoff', name: 'Handoff', description: 'Human review, approval, and publication or acceptance of the candidate.',
-      internalStage: 'approval', internalStages: ['approval', 'publish'], gate: 'human_review', skippable: true,
+      internalStage: 'approval', internalStages: ['approval', 'publish', 'monitor'], gate: 'human_review', skippable: true,
       to: [
         { to: 'completed', when: 'Answer outcome skips human handoff', rule: { outcomeIn: ['answer'] } },
         { to: 'completed', when: 'Human approved and changes published or accepted' },

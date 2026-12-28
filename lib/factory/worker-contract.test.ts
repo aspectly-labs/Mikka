@@ -6,19 +6,14 @@ import { eveFactoryConversationAddress, eveFactoryScopeAuth, eveFactorySessionAu
 import { FactoryError } from './contract'
 import {
   BUILTIN_FACTORY_WORKERS,
-  WORKER_CONVERSATION_MODES,
-  WORKER_HARNESSES,
   factoryWorkerSchema,
   resolveWorkerExecutionRoute,
   resolveWorkerForStage,
   workerCreateInputSchema,
-  workerRoutingSchema,
   workerUpdateInputSchema,
 } from './worker-contract'
 
 test('built-in Factory workers cover all 5 core stages with implementer persistent and reviewer isolated', () => {
-  assert.deepEqual([...WORKER_HARNESSES], ['inherit', 'claude_code', 'codex', 'eve_factory'])
-  assert.deepEqual([...WORKER_CONVERSATION_MODES], ['isolated', 'persistent'])
   assert.deepEqual(
     BUILTIN_FACTORY_WORKERS.map(worker => worker.id),
     ['researcher', 'triager', 'planner', 'implementer', 'reviewer'],
@@ -30,7 +25,7 @@ test('built-in Factory workers cover all 5 core stages with implementer persiste
   assert.equal(BUILTIN_FACTORY_WORKERS.find(w => w.id === 'reviewer')?.conversationMode, 'isolated')
 })
 
-test('fail-closed worker contract invariants reject persistent reviewer and device eve_factory', () => {
+test('fail-closed worker contract invariants reject persistent reviewer, device eve_factory/provider, and unpersisted custom overrides', () => {
   // Reviewer cannot use persistent conversation mode on any schema.
   const persistentReviewer = {
     id: 'custom-reviewer',
@@ -59,31 +54,41 @@ test('fail-closed worker contract invariants reject persistent reviewer and devi
     false,
   )
 
-  // eve_factory executes on cloud only (reject place === 'device').
-  assert.equal(
-    workerRoutingSchema.safeParse({ harness: 'eve_factory', place: 'device', provider: 'openrouter' }).success,
-    false,
-  )
-  assert.equal(
-    workerRoutingSchema.safeParse({ harness: 'eve_factory', place: 'cloud', provider: 'openrouter' }).success,
-    true,
-  )
+  // eve_factory and any provider route execute on cloud only (reject place === 'device').
+  const workerWithRouting = (routing: Record<string, unknown>) =>
+    factoryWorkerSchema.safeParse({
+      id: 'worker-a',
+      name: 'Worker A',
+      kind: 'custom',
+      capabilityRole: 'implementer',
+      routing,
+    })
+  assert.equal(workerWithRouting({ harness: 'eve_factory', place: 'device', provider: 'openrouter' }).success, false)
+  assert.equal(workerWithRouting({ harness: 'inherit', place: 'device', provider: 'openrouter' }).success, false)
+  assert.equal(workerWithRouting({ harness: 'eve_factory', place: 'cloud', provider: 'openrouter' }).success, true)
+  assert.equal(workerWithRouting({ harness: 'codex', place: 'cloud', provider: 'openrouter' }).success, false)
 
-  // Native CLI harnesses cannot combine with an eve_factory provider.
-  assert.equal(
-    workerRoutingSchema.safeParse({ harness: 'codex', place: 'cloud', provider: 'openrouter' }).success,
-    false,
-  )
+  // Custom worker mutations reject non-default fields that content-only AgentProfileStore does not persist.
+  const checkCustomRejection = (payload: Record<string, unknown>, expectedPath: string) => {
+    const createRes = workerCreateInputSchema.safeParse({ name: 'Custom', ...payload })
+    assert.equal(createRes.success, false)
+    assert.equal(createRes.error.issues[0]?.path.join('.'), expectedPath)
+    const updateRes = workerUpdateInputSchema.safeParse({ version: 1, name: 'Custom', ...payload })
+    assert.equal(updateRes.success, false)
+    assert.equal(updateRes.error.issues[0]?.path.join('.'), expectedPath)
+  }
+  checkCustomRejection({ routing: { harness: 'codex', place: 'cloud' } }, 'routing')
+  checkCustomRejection({ conversationMode: 'persistent' }, 'conversationMode')
+  checkCustomRejection({ capabilityRole: 'analyst' }, 'capabilityRole')
+  checkCustomRejection({ stageIds: ['review'] }, 'stageIds')
+
+  // Default content-only custom worker payload succeeds (including echoing default stageIds: ['implement']).
+  assert.equal(workerCreateInputSchema.safeParse({ name: 'Content Only', instructions: 'Be strict.' }).success, true)
+  assert.equal(workerUpdateInputSchema.safeParse({ version: 1, name: 'Content Only', stageIds: ['implement'] }).success, true)
 
   // Duplicate stageIds/skills and extra fields fail closed.
-  assert.equal(
-    workerCreateInputSchema.safeParse({ name: 'Dup', stageIds: ['implement', 'implement'] }).success,
-    false,
-  )
-  assert.equal(
-    workerCreateInputSchema.safeParse({ name: 'Extra', token: 'secret' }).success,
-    false,
-  )
+  assert.equal(workerCreateInputSchema.safeParse({ name: 'Dup', stageIds: ['implement', 'implement'] }).success, false)
+  assert.equal(workerCreateInputSchema.safeParse({ name: 'Extra', token: 'secret' }).success, false)
 })
 
 test('resolveWorkerForStage maps internal and blueprint stages and leaves human gates unassigned', () => {
@@ -102,31 +107,36 @@ test('resolveWorkerForStage maps internal and blueprint stages and leaves human 
 })
 
 test('resolveWorkerExecutionRoute reuses #3081 matrix and refuses eve_factory on device', () => {
-  const mkRouting = (overrides: Record<string, unknown>) => ({
-    routing: workerRoutingSchema.parse(overrides),
-  })
+  const mkWorker = (routing: Record<string, unknown>) =>
+    factoryWorkerSchema.parse({
+      id: 'route-test',
+      name: 'Route Test',
+      kind: 'custom',
+      capabilityRole: 'implementer',
+      routing,
+    })
 
   assert.equal(
-    resolveWorkerExecutionRoute(mkRouting({ harness: 'inherit', place: 'inherit' }), { place: 'cloud', harness: 'claude_code' }).routeId,
+    resolveWorkerExecutionRoute(mkWorker({ harness: 'inherit', place: 'inherit' }), { place: 'cloud', harness: 'claude_code' }).routeId,
     'cloud.claude_code',
   )
   assert.equal(
-    resolveWorkerExecutionRoute(mkRouting({ harness: 'codex', place: 'device' }), { place: 'cloud', harness: 'claude_code' }).routeId,
+    resolveWorkerExecutionRoute(mkWorker({ harness: 'codex', place: 'device' }), { place: 'cloud', harness: 'claude_code' }).routeId,
     'device.codex',
   )
   assert.equal(
-    resolveWorkerExecutionRoute(mkRouting({ harness: 'eve_factory', place: 'cloud', provider: 'openrouter' }), { place: 'cloud' }).routeId,
+    resolveWorkerExecutionRoute(mkWorker({ harness: 'eve_factory', place: 'cloud', provider: 'openrouter' }), { place: 'cloud' }).routeId,
     'cloud.eve_factory',
   )
 
   // eve_factory with inherited device place refuses fail-closed!
   assert.throws(
-    () => resolveWorkerExecutionRoute(mkRouting({ harness: 'eve_factory', place: 'inherit', provider: 'openrouter' }), { place: 'device' }),
+    () => resolveWorkerExecutionRoute(mkWorker({ harness: 'eve_factory', place: 'inherit', provider: 'openrouter' }), { place: 'device' }),
     (error: unknown) => error instanceof FactoryError && error.code === 'factoryRouteUnavailable',
   )
 })
 
-test('Eve Factory plan schema and session addressing preserve persistent implementer and isolated reviewer invariants', () => {
+test('Eve Factory plan/session schemas and addressing enforce isolated reviewer invariants', () => {
   const basePlan = {
     version: EVE_FACTORY_CONTRACT_VERSION,
     role: 'implementer' as const,
@@ -144,7 +154,7 @@ test('Eve Factory plan schema and session addressing preserve persistent impleme
   const parsedDefault = eveFactoryPlanSchema.parse(basePlan)
   assert.equal(parsedDefault.conversationMode, 'isolated')
 
-  // Implementer may use persistent mode with workerId.
+  // Implementer may declare persistent mode on contract schema with workerId.
   const parsedPersistent = eveFactoryPlanSchema.parse({
     ...basePlan,
     workerId: 'implementer',
@@ -153,7 +163,7 @@ test('Eve Factory plan schema and session addressing preserve persistent impleme
   assert.equal(parsedPersistent.conversationMode, 'persistent')
   assert.equal(parsedPersistent.workerId, 'implementer')
 
-  // Reviewer + persistent fails closed at schema boundary.
+  // Reviewer + persistent fails closed on BOTH eveFactoryPlanSchema and eveFactorySessionSchema!
   assert.equal(
     eveFactoryPlanSchema.safeParse({
       ...basePlan,
@@ -162,6 +172,30 @@ test('Eve Factory plan schema and session addressing preserve persistent impleme
       conversationMode: 'persistent',
     }).success,
     false,
+  )
+  assert.equal(
+    eveFactorySessionAuth({
+      authenticator: 'mikka',
+      principalType: 'user',
+      principalId: 'owner-1',
+      attributes: {
+        surface: 'factory',
+        eveFactory: JSON.stringify({
+          version: EVE_FACTORY_CONTRACT_VERSION,
+          runId: randomUUID(),
+          taskId: randomUUID(),
+          attemptId: randomUUID(),
+          role: 'reviewer',
+          provider: 'openrouter',
+          model: 'openrouter/vendor/model-a',
+          effort: null,
+          readOnly: true,
+          workerId: 'reviewer',
+          conversationMode: 'persistent',
+        }),
+      },
+    }),
+    null,
   )
 
   // Session address: persistent implementer shares address across attempts on the same task.

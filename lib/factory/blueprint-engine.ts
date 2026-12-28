@@ -63,8 +63,7 @@ export function stageRequiresGate(
   outcome: FactoryOutcome = 'detect',
 ): BlueprintGateKind | null {
   if (outcome === 'answer') return null
-  const entry = flattenBlueprintStages(blueprint).find(candidate => candidate.stage.internalStage === internalStage)
-  return entry?.gate?.kind ?? null
+  return findEntryForInternalStage(flattenBlueprintStages(blueprint), internalStage)?.gate?.kind ?? null
 }
 
 /** Evaluate ordered transitions declared by a blueprint with 100% parity across v1, v2, and answer outcomes. */
@@ -85,9 +84,9 @@ export function evaluateBlueprintNextStage(
     return { nextInternalStage: resolveTargetInternalStage(blueprint, matched.to), matchedTransition: matched, requiredGate }
   }
 
-  // Advance inside multi-step internal progression (e.g. handoff: approval -> publish) before leaving the stage.
+  // Advance inside multi-step internal progression (e.g. handoff: approval -> publish), keeping publish terminal.
   const subIndex = current.ownedInternalStages.indexOf(input.currentInternalStage)
-  if (subIndex >= 0 && subIndex + 1 < current.ownedInternalStages.length) {
+  if (input.currentInternalStage !== 'publish' && subIndex >= 0 && subIndex + 1 < current.ownedInternalStages.length) {
     return { nextInternalStage: current.ownedInternalStages[subIndex + 1], matchedTransition: matched, requiredGate }
   }
 

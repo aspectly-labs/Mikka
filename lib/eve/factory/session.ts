@@ -18,6 +18,14 @@ const eveFactorySessionSchema = z.strictObject({
   readOnly: z.boolean(),
   workerId: z.string().trim().min(1).max(64).optional(),
   conversationMode: z.enum(['isolated', 'persistent']).default('isolated'),
+}).superRefine((value, ctx) => {
+  if (value.role === 'reviewer' && value.conversationMode !== 'isolated') {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['conversationMode'],
+      message: 'Reviewer Eve Factory sessions must remain isolated',
+    })
+  }
 })
 type EveFactorySession = z.infer<typeof eveFactorySessionSchema>
 

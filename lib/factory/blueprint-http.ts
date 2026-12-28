@@ -7,26 +7,32 @@ import {
   OPEN_FACTORY_SPEC_VERSION,
   blueprintDigest,
   blueprintToYaml,
-  factoryBlueprintSchema,
-  flattenBlueprintStages,
-  type FactoryBlueprint,
+  type factoryBlueprintSchema,
 } from './blueprint-spec'
 import { resolveBlueprintStageId, resolveTaskBlueprint, stageRequiresGate } from './blueprint-engine'
 import { FACTORY_STAGES, FACTORY_STATUSES, factoryOutcome, type FactoryStage, type FactoryStatus } from './contract'
-import { publicFactoryState } from './public-flow'
+import { factoryAccepted, factoryMerged, factorySourceAllowed, publicFactoryState } from './public-flow'
 import { resolveWorkerForStage } from './worker-contract'
 
 type BlueprintQuery = Pick<Pool, 'query'>
+type CoreBlueprintStageId = 'research' | 'triage' | 'spec' | 'implement' | 'review' | 'handoff'
 interface StageCountBucket { active: number; waiting: number; failed: number; total: number }
 interface BlueprintStageRun {
-  id: string; issueId: string; threadId: string | null; title: string; stage: string
+  id: string; issueId: string; threadId: string | null; title: string; stage: CoreBlueprintStageId
   internalStage: FactoryStage; status: FactoryStatus; workStatus: string; workerId: string | null; updatedAt: string
 }
-interface BlueprintDocumentView extends FactoryBlueprint { digest: string; yaml: string }
+type BlueprintDocumentView = z.infer<typeof factoryBlueprintSchema> & { digest: string; yaml: string }
 interface WorkspaceBlueprintsResponse {
   version: 1; specVersion: typeof OPEN_FACTORY_SPEC_VERSION; activeBlueprintId: string
-  blueprints: BlueprintDocumentView[]; stageCounts: Record<string, StageCountBucket>
+  blueprints: BlueprintDocumentView[]; stageCounts: Record<CoreBlueprintStageId, StageCountBucket>
   recentRuns: BlueprintStageRun[]; humanReviewCount: number
+}
+
+class BlueprintScopeError extends Error {
+  constructor(cause: unknown) {
+    super('Invalid blueprint scope', { cause })
+    this.name = 'BlueprintScopeError'
+  }
 }
 
 const MAX_RECENT_RUNS = 25
@@ -49,16 +55,27 @@ WITH scoped_tasks AS (
     CASE WHEN (t.route->>'flowVersion') = '2' THEN 2 ELSE 1 END AS "flowVersion",
     t.route->>'outcome' AS outcome, t.route->>'blueprintId' AS "blueprintId",
     t."updatedAt", i.title, r.thread_id AS "threadId", a.output->'eveFactory'->>'workerId' AS "workerId",
-    EXISTS (SELECT 1 FROM factory_questions q WHERE q."taskId" = t.id AND q."userId" = t."userId" AND q.status = 'waiting_user') AS "hasPendingQuestion",
-    EXISTS (SELECT 1 FROM factory_merges m JOIN factory_candidates c ON c.id = t."candidateId" AND c."taskId" = t.id
-      WHERE m."taskId" = t.id AND m."candidateId" = t."candidateId" AND m."userId" = t."userId" AND m.status = 'merged' AND c.kind = 'repository') AS merged,
-    EXISTS (SELECT 1 FROM factory_deliverable_acceptances acc JOIN factory_candidates c ON c.id = t."candidateId" AND c."taskId" = t.id
-      WHERE acc."taskId" = t.id AND acc."candidateId" = t."candidateId" AND acc."userId" = t."userId" AND c.kind IN ('report', 'deliverable')) AS accepted
+    EXISTS (
+      SELECT 1 FROM factory_questions q
+      WHERE q."taskId" = t.id AND q."userId" = t."userId"
+        AND q.status = 'waiting_user'
+        AND q."candidateId" IS NOT DISTINCT FROM t."candidateId"
+        AND q."answerId" IS NULL
+        AND (q."expiresAt" IS NULL OR q."expiresAt" > now())
+    ) AS "hasPendingQuestion",
+    ${factoryMerged} AS merged,
+    ${factoryAccepted} AS accepted
   FROM factory_tasks t
-  LEFT JOIN issues i ON i.id = t."issueId" AND i."userId" = t."userId"
+  INNER JOIN issues i ON i.id = t."issueId" AND i."workspaceId" = t."workspaceId" AND i."ownershipState" = 'bound'
+  LEFT JOIN factory_candidates candidate ON candidate.id = t."candidateId" AND candidate."taskId" = t.id
   LEFT JOIN factory_attempts a ON a.id = t."attemptId" AND a."taskId" = t.id
-  LEFT JOIN agent_runs r ON r.id = a."runId" AND r."userId" = t."userId"
+  LEFT JOIN agent_runs r ON r.id = a."runId" AND r."userId" = t."userId" AND r."deletedAt" IS NULL
   WHERE t."userId" = $1 AND t."workspaceId" = $2
+    AND t.status NOT IN ('cancelled', 'revoked')
+    AND coalesce(i.content->'attrs'->'mikka', i.content->'attrs'->'orvilo')->>'deletedAt' IS NULL
+    AND i.status NOT IN ('done', 'canceled', 'duplicate')
+    AND mikka_resource_acl_allowed('account', $1, i."workspaceId", 'task', i.id, 'canReadContent')
+    AND ${factorySourceAllowed}
 ),
 stage_agg AS (
   SELECT stage, status, "flowVersion", outcome, "blueprintId", "hasPendingQuestion", merged, accepted, count(*)::integer AS cnt
@@ -72,15 +89,27 @@ recent AS (
 SELECT (SELECT COALESCE(json_agg(stage_agg), '[]'::json) FROM stage_agg) AS "stageRows",
   (SELECT COALESCE(json_agg(recent), '[]'::json) FROM recent) AS "recentRows"`
 
-const CORE_BLUEPRINT_VIEW: BlueprintDocumentView = (() => {
-  const validated = factoryBlueprintSchema.parse(CORE_FACTORY_BLUEPRINT)
-  return { ...validated, digest: blueprintDigest(validated), yaml: blueprintToYaml(validated) }
-})()
+const CORE_BLUEPRINT_VIEW: BlueprintDocumentView = {
+  ...CORE_FACTORY_BLUEPRINT,
+  digest: blueprintDigest(CORE_FACTORY_BLUEPRINT),
+  yaml: blueprintToYaml(CORE_FACTORY_BLUEPRINT),
+}
 
-function mapInternalToDiagramStage(internalStage: FactoryStage): string {
+function mapInternalToDiagramStage(internalStage: FactoryStage): CoreBlueprintStageId {
   const direct = resolveBlueprintStageId(CORE_FACTORY_BLUEPRINT, internalStage)
-  if (direct) return direct
-  return internalStage === 'verify' ? 'implement' : 'handoff'
+  if (direct) return direct as CoreBlueprintStageId
+  return 'implement'
+}
+
+function emptyStageCounts(): Record<CoreBlueprintStageId, StageCountBucket> {
+  return {
+    research: { active: 0, waiting: 0, failed: 0, total: 0 },
+    triage: { active: 0, waiting: 0, failed: 0, total: 0 },
+    spec: { active: 0, waiting: 0, failed: 0, total: 0 },
+    implement: { active: 0, waiting: 0, failed: 0, total: 0 },
+    review: { active: 0, waiting: 0, failed: 0, total: 0 },
+    handoff: { active: 0, waiting: 0, failed: 0, total: 0 },
+  }
 }
 
 /** Single scoped SQL read projecting Blueprint definitions, stage counts, recent runs (<= 25), and humanReviewCount. */
@@ -88,30 +117,27 @@ export async function readWorkspaceBlueprints(
   pool: BlueprintQuery,
   rawScope: { ownerId: string; workspaceId: string },
 ): Promise<WorkspaceBlueprintsResponse> {
-  const scope = scopeSchema.parse(rawScope)
+  const parsedScope = scopeSchema.safeParse(rawScope)
+  if (!parsedScope.success) throw new BlueprintScopeError(parsedScope.error)
   const { rows: [result] } = await pool.query<{ stageRows: unknown; recentRows: unknown }>(
     WORKSPACE_BLUEPRINTS_SQL,
-    [scope.ownerId, scope.workspaceId],
+    [parsedScope.data.ownerId, parsedScope.data.workspaceId],
   )
   const stageRows = z.array(stageAggRowSchema).parse(result?.stageRows ?? [])
   const recentRows = z.array(recentRunRowSchema).max(MAX_RECENT_RUNS).parse(result?.recentRows ?? [])
 
-  const stageCounts: Record<string, StageCountBucket> = {}
-  for (const entry of flattenBlueprintStages(CORE_FACTORY_BLUEPRINT)) {
-    stageCounts[entry.stage.id] = { active: 0, waiting: 0, failed: 0, total: 0 }
-  }
-
+  const stageCounts = emptyStageCounts()
   let humanReviewCount = 0
   for (const row of stageRows) {
     const routeMeta = { flowVersion: row.flowVersion, outcome: row.outcome, blueprintId: row.blueprintId }
     const outcome = factoryOutcome({ route: routeMeta })
     const blueprint = resolveTaskBlueprint({ route: routeMeta })
     const stageId = mapInternalToDiagramStage(row.stage)
-    const bucket = stageCounts[stageId] ?? (stageCounts[stageId] = { active: 0, waiting: 0, failed: 0, total: 0 })
+    const bucket = stageCounts[stageId]
     bucket.total += row.cnt
 
     const completed = row.merged || row.accepted || (row.status === 'passed' && outcome === 'answer' && row.stage === 'execute')
-    if (completed || row.status === 'cancelled' || row.status === 'revoked') continue
+    if (completed) continue
 
     const gate = stageRequiresGate(blueprint, row.stage, outcome)
     const waitingHuman = row.hasPendingQuestion || row.status === 'waiting'
@@ -129,7 +155,7 @@ export async function readWorkspaceBlueprints(
     }
   }
 
-  const recentRuns: BlueprintStageRun[] = recentRows.slice(0, MAX_RECENT_RUNS).map(row => {
+  const recentRuns: BlueprintStageRun[] = recentRows.map(row => {
     const routeMeta = { flowVersion: row.flowVersion, outcome: row.outcome, blueprintId: row.blueprintId }
     const outcome = factoryOutcome({ route: routeMeta })
     const stageId = mapInternalToDiagramStage(row.stage)
@@ -152,7 +178,7 @@ export async function readWorkspaceBlueprints(
 }
 
 export function formatBlueprintsError(error: unknown, requestId: string): Response {
-  if (error instanceof z.ZodError) {
+  if (error instanceof BlueprintScopeError) {
     return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
   }
   throw error

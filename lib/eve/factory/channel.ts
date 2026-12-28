@@ -50,7 +50,9 @@ export function eveFactoryAttemptsRoute() {
         if (plan.sessionId && plan.deliveryId) return { ok: true as const, sessionId: plan.sessionId, deliveryId: plan.deliveryId }
         const role = row.agentDefinition.role as EveFactoryDispatchRole
         const readOnly = row.agentDefinition.readOnly === true || role !== 'implementer'
-        const conversationMode = role === 'reviewer' ? 'isolated' : plan.conversationMode
+        // Sandbox provider binds one runId per Eve session (`sandbox.ts:53`); keep
+        // runtime Eve Factory sessions isolated per attempt until multi-run resume exists.
+        const conversationMode = 'isolated' as const
         const source = args.from(eveFactoryConversationAddress({
           ownerId: row.ownerId, workspaceId: scope.workspaceId, taskId: row.taskId, attemptId: row.attemptId,
           role, workerId: plan.workerId, conversationMode,
