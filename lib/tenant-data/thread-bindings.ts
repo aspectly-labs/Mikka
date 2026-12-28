@@ -5,7 +5,7 @@ import type { Harness } from '@mikka/protocol/harness'
 import { isNativeThreadPlanHarness } from '@mikka/protocol/slash-commands'
 import { UNFINISHED_RUN_STATUSES } from '../agent-run-statuses'
 import { currentTaskThreadRunSql } from '../task-thread-run'
-import { agents, agentRuns, bots, deviceRepos, factoryAttempts, issues, runPublications, threads } from '../db/schema'
+import { agents, agentRuns, bots, coordinatorEvents, deviceRepos, factoryAttempts, issues, runPublications, threads } from '../db/schema'
 import { issueVisibilityPredicate } from '../issue-visibility-policy'
 
 /** A retired task can leave a run with a null issue. Only a thread with
@@ -36,6 +36,17 @@ export function standaloneRunBinding(userId: string, workspaceId: string | { wor
 }
 
 const dialect = new PgDialect()
+
+/** Called under the completion lock. The submission receipt belongs to this
+ * exact turn, even when it delivered a new version of an older artifact. */
+export async function readStandaloneCompletion(db: Pick<typeof import('../db').db, 'execute'>, run: typeof agentRuns.$inferSelect) {
+  if (run.issueId || !run.threadId || !run.workspaceId) return
+  const { rows: [bound] } = await db.execute<{ hasArtifact: boolean }>(sql`
+    SELECT EXISTS (SELECT 1 FROM ${coordinatorEvents} e WHERE e."userId"=${run.userId}
+      AND e."runId"=${run.id} AND e."issueId" IS NULL AND e.kind='artifact_submitted') AS "hasArtifact"
+    FROM (${standaloneRunBinding(run.userId, run.workspaceId, run.id)}) t WHERE t.id=${run.threadId}`)
+  return bound
+}
 
 // A queued standalone retry and its machine binding commit together. Only
 // the machine lifecycle can acknowledge Stop and preserve the original VM.
