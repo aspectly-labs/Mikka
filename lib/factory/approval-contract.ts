@@ -10,7 +10,13 @@ export {
 export type { FactoryBinding, FactoryEvidence } from "./contract";
 
 // Additive consumer contract: stage/candidate ownership remains #192's source.
-export const publicationAction = z.enum([
+export const skillTarget = z.object({
+  action: z.literal("activate_skill"),
+  target: z.literal("mikka-builtin:run-report"),
+  targetEnvironment: z.enum(["preview", "production"]),
+});
+// The ledger and historical reconciliation include earlier action names.
+const publicationAction = z.enum([
   "deploy_preview",
   "deploy_production",
   "merge",

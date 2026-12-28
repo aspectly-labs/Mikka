@@ -1,6 +1,6 @@
 import { withPoolTransaction } from "../db/pool-transaction";
 import { randomUUID } from "node:crypto";
-import { factoryChanged, factoryCommitted } from '../live/factory';
+import { factoryChanged } from '../live/factory';
 import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { factoryBinding, revisionBindingSchema, type FactoryRevisionBinding } from './contract';
@@ -10,10 +10,12 @@ import {
   approvalRequest,
   approvalControl,
   publicationRequest,
+  skillTarget,
   rejectRequest,
   FactoryError,
   type FactoryActor,
   type FactoryBinding,
+  type FactoryEvidence,
 } from "./approval-contract";
 import {
   approvalEvidence,
@@ -26,16 +28,9 @@ import type {
   FactoryTask,
   FactoryApprovalStore,
 } from "./approval-dependencies";
-import {
-  publicationAdapterReceipt,
-  assertPublicationTarget,
-  type PublicationAdapterReceipt,
-} from "./publication-receipt";
-import {
-  PublicationDeferred,
-  publicationBindingHash,
-  type PublicationInput,
-} from "./publication-operation";
+import { skillReceipt, checkedSkillReceipt, type SkillReceipt } from "./publication-receipt";
+import { PublicationDeferred, type PublicationInput } from "./publication-operation";
+import { activateSkill, type SkillActivationDependencies } from "../self-improvement/activation";
 import { acceptedDeliverableFor, mergedFor } from "./merge";
 
 const principalId = (actor: FactoryActor) =>
@@ -46,10 +41,6 @@ type ControlRequest = z.infer<typeof approvalControl> | (z.infer<typeof rejectRe
 
 const awaitingApproval = (task: FactoryTask) =>
   task.stage === "approval" && ["pending", "waiting"].includes(task.status);
-
-function publicationFor({ action, target, targetEnvironment }: ApprovalRequest, approvalId: string, binding: FactoryBinding) {
-  return { binding, eventId: randomUUID(), approvalId, action, target, targetEnvironment };
-}
 
 function checkReplay(
   prior: { request: { binding: unknown }; principalId: string },
@@ -98,7 +89,7 @@ const output = z
 
 /** The partial unique index factory_publications_active_key serializes
  * concurrent reservations. Only a confirmed failure frees the key (BE-4). */
-export async function reservePublication(
+async function reservePublication(
   tx: PoolClient,
   request: PublicationRequest & { binding: FactoryBinding },
 ) {
@@ -164,7 +155,7 @@ async function boundApproval(
 
 type PublicationResult = {
   publicationId: string;
-  receipt: PublicationAdapterReceipt;
+  receipt: SkillReceipt;
   binding: FactoryBinding;
 };
 
@@ -174,21 +165,17 @@ async function verifySucceededPublication(
   publication: { candidateId: string; result: unknown },
   approvalId: string,
   publishRevision: number,
-  matchFullBinding = false,
 ): Promise<PublicationResult> {
   const result = publication.result as PublicationResult | undefined;
-  const staleBinding = matchFullBinding
-    ? digest(factoryBinding(task)) !== digest(result?.binding)
-    : task.revision !== result?.binding?.revision;
   if (
     task.stage !== "publish" ||
     task.status !== "passed" ||
     task.candidateId !== publication.candidateId ||
-    staleBinding
+    !result?.binding || digest(factoryBinding(task)) !== digest(result.binding)
   )
     fail("factoryStale");
   await boundApproval(tx, { ...task, revision: publishRevision }, approvalId, true);
-  return result!;
+  return result;
 }
 
 /** Evidence is for display; only replacement of the candidate invalidates approval. */
@@ -222,8 +209,7 @@ export function createFactoryApprovalGates() {
     if (mergeId !== undefined) return mergedFor(tx, task, mergeId);
     const parsed = output.safeParse(change.output);
     if (!parsed.success || !parsed.data.publicationId) return false;
-    // complete() authorized the approval and verified this receipt against it earlier in the
-    // same locked transaction; the gate only confirms the named publication is that row.
+    // The receipt and activation share the transaction with this transition.
     const {
       rows: [p],
     } = await tx.query(
@@ -238,9 +224,9 @@ export function createFactoryApprovalGates() {
         task.attemptId,
       ],
     );
-    const receipt = publicationAdapterReceipt.safeParse(p?.receipt);
+    const receipt = skillReceipt.safeParse(p?.receipt);
     return (
-      receipt.success &&
+      receipt.success && receipt.data.verifiedTarget.operationId === parsed.data.publicationId &&
       new Date(receipt.data.verifiedTarget.observedAt).getTime() >=
         p.createdAt.getTime()
     );
@@ -250,70 +236,11 @@ export function createFactoryApprovalGates() {
 }
 export const { approval: approvalGate, publish: publishGate } = createFactoryApprovalGates();
 
-export interface PublicationAdapter {
-  // Registered by trusted backend code. Never accept a callback/command from a tool.
-  action: PublicationRequest["action"];
-  target: string;
-  environment: string;
-  execute(
-    input: PublicationInput,
-    tx?: PoolClient,
-  ): Promise<PublicationAdapterReceipt>;
-  /** Read-only inspection. This method must never create/promote a deployment. */
-  reconcile?(
-    input: PublicationInput,
-    checkpoint: unknown,
-    tx?: PoolClient,
-  ): Promise<PublicationAdapterReceipt>;
-}
-
-/** Records a deferred/failed provider outcome on a live reservation, then rethrows.
- * failed and succeeded are terminal: the WHERE clause never rewrites them (B2). */
-export async function deferPublication(
-  pool: Pick<Pool, "query">,
-  publicationId: string,
-  error: unknown,
-): Promise<never> {
-  const state =
-    error instanceof PublicationDeferred ? error.state : "uncertain";
-  const checkpoint =
-    error instanceof PublicationDeferred ? error.checkpoint : null;
-  const updated = await pool.query(
-    `UPDATE factory_publications SET status=$2,receipt=coalesce($3::jsonb,receipt),"finishedAt"=clock_timestamp() WHERE id=$1 AND status NOT IN ('succeeded','failed') RETURNING "taskId"`,
-    [
-      publicationId,
-      state === "pending" ? "reserved" : state,
-      checkpoint == null ? null : JSON.stringify(checkpoint),
-    ],
-  );
-  if (updated.rows?.[0]?.taskId) await factoryCommitted(updated.rows[0].taskId);
-  if (error instanceof PublicationDeferred)
-    throw new PublicationDeferred(publicationId, state, checkpoint);
-  if (error instanceof FactoryError && error.code.startsWith("factoryVercel"))
-    throw new PublicationDeferred(publicationId, "uncertain");
-  throw error;
-}
-
-/** Only a live reservation (reserved/uncertain) can succeed; failed stays failed (B2). */
-export async function markPublicationSucceeded(
-  tx: Pick<PoolClient, "query">,
-  publicationId: string,
-  receipt: PublicationAdapterReceipt,
-) {
-  const { rowCount } = await tx.query(
-    `UPDATE factory_publications SET status='succeeded',receipt=$2,"finishedAt"=clock_timestamp() WHERE id=$1 AND status IN ('reserved','uncertain')`,
-    [publicationId, JSON.stringify(receipt)],
-  );
-  if (rowCount !== 1) fail("factoryPublicationAlreadyClaimed");
-}
-
 export function createFactoryApprovals(
   pool: Pool,
   authorize: FactoryAuthorize,
   store: FactoryApprovalStore,
-  adapters: PublicationAdapter[] = [],
-  /** codeCandidatesMerge (#528): only a skill is approved here; a code candidate is accepted by merging its PR. */
-  options: { codeCandidatesMerge?: boolean } = {},
+  skills?: SkillActivationDependencies,
 ) {
   async function owned(
     tx: PoolClient,
@@ -331,10 +258,13 @@ export function createFactoryApprovals(
     if (actor.sessionId) await humanApproval(tx, actor);
     return task;
   }
-  function withTask<T>(
-    actor: FactoryActor, taskId: string, work: (tx: PoolClient, task: FactoryTask) => Promise<T>, allowStopped = false,
+  async function withTask<T>(
+    actor: FactoryActor, taskId: string, work: (tx: PoolClient, task: FactoryTask) => Promise<T | FactoryError>, allowStopped = false,
   ) {
-    return withPoolTransaction(pool, async tx => work(tx, await owned(tx, actor, taskId, allowStopped)));
+    const result = await withPoolTransaction(pool, async tx => work(tx, await owned(tx, actor, taskId, allowStopped)));
+    // A blocked evidence gate or a legacy retry transition must survive the HTTP conflict.
+    if (result instanceof FactoryError) throw result;
+    return result;
   }
   async function transition(
     tx: PoolClient, userId: string, binding: FactoryRevisionBinding, eventId: string,
@@ -347,113 +277,50 @@ export function createFactoryApprovals(
     if (task.id !== binding.taskId || task.revision !== binding.revision)
       fail("factoryStale");
   }
-  async function defer(error: unknown, publicationId: string): Promise<never> {
-    try { return await deferPublication(pool, publicationId, error); }
-    catch (failure) {
-      if (failure instanceof PublicationDeferred && failure.state === 'failed') {
-        await withPoolTransaction(pool, async tx => {
-          const { rows: [publication] } = await tx.query(`SELECT p.*,a."userId" FROM factory_publications p JOIN factory_approvals a ON a.id=p."approvalId" WHERE p.id=$1`, [publicationId]);
-          if (!publication) return;
-          const task = await store.lockTask(tx, publication.userId, publication.taskId);
-          if (task.stage !== 'publish' || task.status !== 'pending' || task.candidateId !== publication.candidateId || task.revision !== publication.request?.binding?.revision) return;
-          await store.apply(task.userId, factoryBinding(task), randomUUID(), { action: 'retry_publication', publicationId, reason: 'Publication failed; approve this candidate again to retry' }, tx);
-        });
-      }
-      throw failure;
-    }
-  }
   async function complete(
     tx: PoolClient,
     task: FactoryTask,
-    req: PublicationRequest,
-    publicationId: string,
-    operation: { adapter: PublicationAdapter; actor: FactoryActor } | { checkpoint: unknown },
+    input: PublicationInput,
+    evidence: FactoryEvidence[],
+    mode: FactoryActor | "inspect",
   ) {
-    const a = await boundApproval(tx, task, req.approvalId, true);
-    const current = await approvedEvidence(tx, task, a);
-    const input: PublicationInput = {
-      idempotencyKey: publicationId,
-      candidate: a.candidate,
-      authorization: {
-        ...req,
-        approvalId: a.id,
-        ownerId: task.userId,
-        humanSessionId: a.humanSessionId,
-        // Historical receipt metadata stays immutable. It is not a grant lease.
-        expiresAt: a.request.expiresAt,
-        binding: factoryBinding(task),
-      },
-    };
-    const bindingHash = publicationBindingHash(input);
-    let outcome: PublicationAdapterReceipt;
-    if ("adapter" in operation) {
-      // Hold the task and approval locks and recheck ownership immediately before POST.
-      input.beforeCreate = async () => {
-        fence(await owned(tx, operation.actor, task.id), req.binding);
-      };
-      outcome = await operation.adapter.execute(input, tx);
-    } else {
-      const adapter = requireAdapter({ action: a.action, target: a.target, targetEnvironment: a.request.targetEnvironment });
-      if (!adapter.reconcile) fail("factoryPublicationUnavailable");
-      outcome = await adapter.reconcile(input, operation.checkpoint, tx);
-    }
-    const receipt = publicationAdapterReceipt.parse(outcome);
-    assertPublicationTarget(
-      receipt,
-      a.candidate,
-      a.action,
-      a.target,
-      a.request.targetEnvironment,
-      publicationId,
-      bindingHash,
+    if (!skills) fail("factoryPublicationUnavailable");
+    const { idempotencyKey: publicationId, authorization: req } = input;
+    const beforeWrite = mode === "inspect" ? mode : async () => fence(await owned(tx, mode, task.id), req.binding);
+    const receipt = checkedSkillReceipt(await activateSkill(tx, skills, task, input, beforeWrite), input);
+    const updated = await tx.query(
+      `UPDATE factory_publications SET status='succeeded',receipt=$2,"finishedAt"=clock_timestamp()
+        WHERE id=$1 AND status IN ('reserved','uncertain')`,
+      [publicationId, JSON.stringify(receipt)],
     );
-    const { provider } = receipt.verifiedTarget;
-    if (provider && provider.bindingHash !== bindingHash)
-      fail("factoryPublicationReceiptMismatch");
-    await markPublicationSucceeded(tx, publicationId, receipt);
+    if (updated.rowCount !== 1) fail("factoryPublicationAlreadyClaimed");
     const binding = await transition(tx, task.userId, req.binding, req.eventId, {
       action: "finish",
       status: "passed",
-      reason: "Trusted publication adapter returned a verified receipt",
-      evidence: current.evidence,
-      output: { approvalId: a.id, publicationId },
+      reason: "Activated the approved Skill and verified its registered version",
+      evidence,
+      output: { approvalId: req.approvalId, publicationId },
     });
-    const response = { publicationId, receipt, binding };
-    await tx.query("UPDATE factory_publications SET result=$2 WHERE id=$1", [
-      publicationId,
-      JSON.stringify(response),
-    ]);
-    return response;
-  }
-  function requireAdapter({ action, target, targetEnvironment }: Pick<PublicationRequest, "action" | "target" | "targetEnvironment">) {
-    const adapter = adapters.find(a => a.action === action && a.target === target && a.environment === targetEnvironment);
-    if (!adapter) fail("factoryPublicationUnavailable");
-    return adapter;
+    const result = { publicationId, receipt, binding };
+    await tx.query("UPDATE factory_publications SET result=$2 WHERE id=$1", [publicationId, JSON.stringify(result)]);
+    return result;
   }
 
   async function approve(actor: FactoryActor, req: ApprovalRequest) {
-    const result = await withTask(actor, req.binding.taskId, async (tx, task) => {
+    if (!skills || !skillTarget.safeParse(req).success) fail("factoryPublicationUnavailable");
+    return withTask(actor, req.binding.taskId, async (tx, task) => {
       const { rows: [prior] } = await tx.query(
-        `SELECT a.id,a.request,a."principalId",a."publishRevision",p.status,p.result,p."candidateId"
-           FROM factory_approvals a LEFT JOIN factory_publications p
-             ON p."approvalId"=a.id AND p."taskId"=a."taskId"
-          WHERE a."taskId"=$1 AND a."eventId"=$2 AND a."userId"=$3`,
+        'SELECT id,request,"principalId" FROM factory_approvals WHERE "taskId"=$1 AND "eventId"=$2 AND "userId"=$3',
         [task.id, req.eventId, actor.userId],
       );
       if (prior) {
         checkReplay(prior, actor, req);
-        if (prior.status === "succeeded")
-          await verifySucceededPublication(tx, task, prior, prior.id, prior.publishRevision);
-        else await boundApproval(tx, task, prior.id, true);
-        return { approvalId: prior.id, binding: factoryBinding(task) };
+        const recorded = await resume(tx, task, actor, { ...req, approvalId: prior.id, binding: factoryBinding(task) });
+        return recorded instanceof FactoryError ? recorded : { ...recorded, approvalId: prior.id as string };
       }
       fence(task, req.binding);
       if (!awaitingApproval(task)) fail("factoryTransition");
-      // #528: where code candidates are accepted by merging their PR (production),
-      // approving one is refused rather than leaving it approved but unpublished.
-      if (options.codeCandidatesMerge && req.action !== "activate_skill")
-        fail("factoryAcceptanceIsMerge");
-      await humanApproval(tx, actor);
+      if (!actor.sessionId) fail("factoryHumanRequired");
       const refusal = await blockFactoryApprovalWithoutEvidence(tx, task, store, req.eventId);
       if (refusal) return refusal;
       const current = await approvalEvidence(tx, task);
@@ -492,94 +359,78 @@ export function createFactoryApprovals(
         evidence: current.evidence,
         output: { approvalId },
       });
-      const binding = await transition(tx, actor.userId, approved, randomUUID(), {
-        action: "advance", stage: "publish", reason: "Approved publication reserved",
-      });
+      const { task: publishing } = await store.apply(actor.userId, approved, randomUUID(), {
+        action: "advance", stage: "publish", reason: "Approved Skill activation",
+      }, tx);
+      const binding = factoryBinding(publishing);
       await tx.query(
         'UPDATE factory_approvals SET "publishAttemptId"=$2,"publishRevision"=$3 WHERE id=$1',
         [approvalId, binding.attemptId, binding.revision],
       );
-      await reservePublication(tx, publicationFor(req, approvalId, binding));
-      return { approvalId, binding };
+      const { action, target, targetEnvironment } = req;
+      const request = { binding, approvalId, eventId: randomUUID(), action, target, targetEnvironment };
+      const idempotencyKey = await reservePublication(tx, request);
+      const result = await complete(tx, publishing, {
+        idempotencyKey,
+        candidate: req.candidate,
+        authorization: { ...request, ownerId: actor.userId, humanSessionId: actor.sessionId, expiresAt: receiptTimestamp },
+      }, current.evidence, actor);
+      return { ...result, approvalId };
     });
-    // The blocked task survives the HTTP conflict; throwing inside the
-    // transaction would silently roll it back to waiting for acceptance.
-    if (result instanceof FactoryError) throw result;
-    return result;
   }
 
-  async function publish(actor: FactoryActor, requested: PublicationRequest, adapter: PublicationAdapter) {
-    const reservation = await withTask(actor, requested.binding.taskId, async (tx, task) => {
-      // Never reuse a lifecycle event to authorize an external effect.
-      const event = [task.id, requested.eventId];
-      if ((await tx.query('SELECT 1 FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', event)).rowCount)
-        fail("factoryReplayMismatch");
-      const { rows: [p] } = await tx.query(
-        'SELECT * FROM factory_publications WHERE "taskId"=$1 AND "approvalId"=$2 FOR UPDATE',
-        [task.id, requested.approvalId],
-      );
-      if (!p) {
-        if ((await tx.query('SELECT 1 FROM factory_publications WHERE "taskId"=$1 AND "eventId"=$2', event)).rowCount)
-          fail("factoryReplayMismatch");
-        fence(task, requested.binding);
-        if (task.stage !== "publish" || task.status !== "pending")
-          fail("factoryTransition");
-        // Only approve() can issue a durable effect key, never a publish retry.
-        fail("factoryApprovalInvalid");
-      }
-      const req = publicationRequest.parse(p.request);
-      if (
-        req.action !== requested.action ||
-        req.target !== requested.target ||
-        req.targetEnvironment !== requested.targetEnvironment
-      )
-        fail("factoryApprovalInvalid");
-      if (
-        requested.binding.revision !== req.binding.revision &&
-        (p.status !== "succeeded" || requested.binding.revision !== p.result?.binding?.revision)
-      )
-        fail("factoryStale");
-      if (p.status === "failed") throw new PublicationDeferred(p.id, "failed", p.receipt);
-      if (p.status === "succeeded")
-        return { result: await verifySucceededPublication(tx, task, p, req.approvalId, req.binding.revision) };
-      fence(task, req.binding);
-      if (p.status === "uncertain" || p.receipt !== null)
-        throw new PublicationDeferred(p.id, p.status === "uncertain" ? "uncertain" : "pending", p.receipt);
-      const a = await boundApproval(tx, task, req.approvalId, true);
-      await approvedEvidence(tx, task, a);
-      // Commit the effect claim BEFORE provider IO. A crash from here on
-      // is reconciled, never interpreted as permission to POST again.
-      await tx.query("UPDATE factory_publications SET status='uncertain' WHERE id=$1", [p.id]);
-      await factoryChanged(tx, task);
-      return { id: p.id as string, req };
-    }).catch(error => error instanceof PublicationDeferred && error.state === 'failed' ? defer(error, error.publicationId) : Promise.reject(error));
-    if ("result" in reservation) return reservation.result;
-    const { id: publicationId, req } = reservation;
-    // Durable reservation precedes the effect: on crash/unknown outcome it
-    // is never retried automatically. Hold the task lock through execution,
-    // so cancellation/revocation cannot interleave with the final fence.
-    try {
-      return await withTask(actor, req.binding.taskId, async (tx, task) => {
-        const {
-          rows: [claim],
-        } = await tx.query(
-          'SELECT status,receipt,result,"candidateId" FROM factory_publications WHERE id=$1 FOR UPDATE',
-          [publicationId],
-        );
-        if (claim?.status === 'succeeded') {
-          return verifySucceededPublication(tx, task, claim, req.approvalId, req.binding.revision);
-        }
-        if (!claim) fail('factoryPublicationAlreadyClaimed');
-        if (claim.receipt !== null)
-          throw new PublicationDeferred(publicationId, claim.status === 'uncertain' ? 'uncertain' : 'pending', claim.receipt);
-        fence(task, req.binding);
-        if (claim.status !== "uncertain")
-          fail("factoryPublicationAlreadyClaimed");
-        return complete(tx, task, req, publicationId, { adapter, actor });
-      });
-    } catch (error) {
-      return defer(error, publicationId);
+  // Successful approvals replay here. Only a pre-cutover reservation can still be
+  // pending when this transaction begins. Inspection never inserts an activation.
+  async function resume(
+    tx: PoolClient,
+    task: FactoryTask,
+    actor: FactoryActor,
+    requested: PublicationRequest,
+    publicationId?: string,
+  ): Promise<PublicationResult | PublicationDeferred> {
+    const { rows: [p] } = await tx.query(
+      'SELECT * FROM factory_publications WHERE "taskId"=$1 AND "approvalId"=$2 FOR UPDATE',
+      [task.id, requested.approvalId],
+    );
+    if (publicationId && p?.id !== publicationId) fail("factoryPublicationReceiptRequired");
+    if (!p) fail("factoryApprovalInvalid");
+    const req = parseRequest(publicationRequest, p.request);
+    if (publicationId && digest({ ...req, eventId: requested.eventId }) !== digest(requested))
+      fail("factoryReplayMismatch");
+    if (req.approvalId !== requested.approvalId || req.binding.taskId !== task.id ||
+        req.action !== requested.action || req.target !== requested.target ||
+        req.targetEnvironment !== requested.targetEnvironment)
+      fail("factoryApprovalInvalid");
+    if (requested.binding.revision !== req.binding.revision &&
+        (p.status !== "succeeded" || requested.binding.revision !== p.result?.binding?.revision))
+      fail("factoryStale");
+    if (p.status === "succeeded")
+      return verifySucceededPublication(tx, task, p, req.approvalId, req.binding.revision);
+    if (p.status === "failed") {
+      if (task.stage === "publish" && task.status === "pending" && task.candidateId === p.candidateId &&
+          task.revision === req.binding.revision)
+        await store.apply(task.userId, factoryBinding(task), randomUUID(), {
+          action: "retry_publication", publicationId: p.id, reason: "Publication failed; approve this candidate again to retry",
+        }, tx);
+      return new PublicationDeferred(p.id, "failed");
     }
+    fence(task, req.binding);
+    if (task.stage !== "publish" || task.status !== "pending") fail("factoryTransition");
+    if (!publicationId && (p.status === "uncertain" || p.receipt !== null))
+      throw new PublicationDeferred(p.id, p.status === "uncertain" ? "uncertain" : "pending");
+    if (!skillTarget.safeParse(req).success) fail("factoryPublicationUnavailable");
+    const a = await boundApproval(tx, task, req.approvalId, true);
+    if (digest(p.request.binding) !== digest(factoryBinding(task)) || p.candidateId !== task.candidateId ||
+        p.eventId !== req.eventId || p.action !== req.action || p.target !== req.target ||
+        a.action !== req.action || a.target !== req.target || a.request.targetEnvironment !== req.targetEnvironment)
+      fail("factoryApprovalInvalid");
+    const current = await approvedEvidence(tx, task, a);
+    return complete(tx, task, {
+      idempotencyKey: p.id,
+      candidate: a.candidate,
+      authorization: { ...req, ownerId: task.userId, humanSessionId: a.humanSessionId,
+        expiresAt: a.request.expiresAt, binding: factoryBinding(task) },
+    }, current.evidence, publicationId ? "inspect" : actor);
   }
 
   return {
@@ -669,18 +520,14 @@ export function createFactoryApprovals(
     async approve(actor: FactoryActor, input: unknown) {
       return approve(actor, parseRequest(approvalRequest, input));
     },
-    /** The browser both approves and starts the durable reservation. A direct
-     * publish request can only consume or read an existing reservation. */
-    async approveAndPublish(actor: FactoryActor, input: unknown) {
-      const req = parseRequest(approvalRequest, input);
-      const adapter = requireAdapter(req);
-      const { approvalId, binding } = await approve(actor, req);
-      const result = await publish(actor, publicationFor(req, approvalId, binding), adapter);
-      return { ...result, approvalId };
-    },
     async publish(actor: FactoryActor, input: unknown) {
       const req = parseRequest(publicationRequest, input);
-      return publish(actor, req, requireAdapter(req));
+      if (!skills || !skillTarget.safeParse(req).success) fail("factoryPublicationUnavailable");
+      return withTask(actor, req.binding.taskId, async (tx, task) => {
+        const event = await tx.query('SELECT 1 FROM factory_events WHERE "taskId"=$1 AND "eventId"=$2', [task.id, req.eventId]);
+        if (event.rowCount) fail("factoryReplayMismatch");
+        return resume(tx, task, actor, req);
+      });
     },
     /** Human "request changes" on the candidate awaiting approval. Revokes any
      * open grant for that candidate and sends the task back to execute. */
@@ -777,43 +624,7 @@ export function createFactoryApprovals(
     },
     async reconcile(actor: FactoryActor, input: unknown) {
       const { publicationId, ...requested } = parseRequest(reconciliationRequest, input);
-      try {
-        return await withTask(actor, requested.binding.taskId, async (tx, task) => {
-          const {
-            rows: [p],
-          } = await tx.query(
-            'SELECT * FROM factory_publications WHERE id=$1 AND "taskId"=$2 AND "approvalId"=$3 FOR UPDATE',
-            [publicationId, task.id, requested.approvalId],
-          );
-          if (!p) fail("factoryPublicationReceiptRequired");
-          const req = publicationRequest.parse(p.request);
-          if (digest({ ...req, eventId: requested.eventId }) !== digest(requested))
-            fail("factoryReplayMismatch");
-          // Terminal: a confirmed provider failure is not asked again (B2).
-          if (p.status === "failed")
-            throw new PublicationDeferred(p.id, "failed", p.receipt);
-          // Reconcile reports an already reserved publication: the caller's normal acceptance
-          // auth (owned) is enough, so an expired grant or a signed-out approver never hides a
-          // deployment the provider already made. Revocation still blocks (boundApproval).
-          if (p.status === "succeeded") {
-            return verifySucceededPublication(tx, task, p, req.approvalId, req.binding.revision, true);
-          }
-          fence(task, req.binding);
-          if (task.stage !== "publish" || task.status !== "pending")
-            fail("factoryTransition");
-          return complete(tx, task, req, publicationId, { checkpoint: p.receipt });
-        });
-      } catch (error) {
-        // Only actual provider/deferred failures update an existing reservation.
-        // Invalid ownership/fence/request errors must not mutate another grant.
-        if (
-          error instanceof PublicationDeferred ||
-          (error instanceof FactoryError &&
-            error.code.startsWith("factoryVercel"))
-        )
-          return defer(error, publicationId);
-        throw error;
-      }
+      return withTask(actor, requested.binding.taskId, (tx, task) => resume(tx, task, actor, requested, publicationId));
     },
   };
 }
