@@ -8,12 +8,11 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { mock, test } from 'node:test'
-import { DAEMON_PROTOCOL_VERSION } from '@mikka/protocol/daemon'
 import { MODEL_CREDENTIAL_HEADER, PROJECT_ENVIRONMENT_HEADER, RECOVERY_WORKTREE_HEADER, REPO_ORIGIN_HEADER } from '@mikka/protocol/device'
 import { normalizeRepository } from '@mikka/protocol/repository'
 import { emptyRunReport } from '@mikka/protocol/run'
-import { dbUrl, seedBoundBot, seedIssue, seedUser, seedWorkspace } from './support/workspace-admin-db'
-import { recordPushGrant } from './support/github-app-stub'
+import { dbUrl, seedBoundBot, seedWorkspace } from './support/workspace-admin-db'
+import { localRunFixture } from './support/local-run-fixture'
 import { enterprisePrincipal } from '../lib/enterprise/principal'
 import { sealSecret, userE2bKeyAad } from '../lib/secrets/crypto'
 import { seedRunProjectResources } from './helpers/run-project-resources'
@@ -61,7 +60,6 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
   const { reclaimLostRuns } = await import('../lib/run-leases')
   const quota = await import('../lib/run-quota')
   const { threadQuotaView } = await import('../lib/run-quota-view')
-  const { hashDeviceToken } = await import('../lib/device-link')
   const claimRoute = await import('../app/v1/devices/[deviceId]/runs/[runId]/claim/route')
   const users: string[] = []
   const cloudWorkspaces: string[] = []
@@ -97,41 +95,8 @@ test('quota exhausted mid-run: continue on the person\'s key, else pause with th
     await Promise.all([pool.end(), appPool.end(), workspacePool.end()])
   })
 
-  const models = (ids: string[]) => (async () => Response.json({ data: ids.map(id => ({ id })) })) as unknown as typeof fetch
-  const addKey = (ownerId: string, provider: 'anthropic' | 'openai', listed: string[]) =>
-    keys.addApiKey(pool, ownerId, { provider, apiKey: `sk-${randomBytes(16).toString('hex')}` }, { env: process.env, fetch: models(listed) })
-  const task = async (ownerId: string, workspaceId: string) => {
-    const issueId = await seedIssue(pool, ownerId, workspaceId)
-    await pool.query(`UPDATE issues SET content=$2 WHERE id=$1`, [issueId, JSON.stringify({ type: 'doc', attrs: { mikka: { number: Math.floor(Math.random() * 1e6) + 1 } } })])
-    return issueId
-  }
-  /** A person, their workspace and bot, and their own device with Claude Code and Codex. */
-  const person = async (label: string) => {
-    const id = await seedUser(pool, label)
-    users.push(id)
-    const ws = await seedWorkspace(pool, id, [{ userId: id, role: 'admin' }])
-    const botId = await seedBoundBot(pool, ws.id, id)
-    const remote = `https://github.com/mikka-ci/run-quota-${randomUUID()}.git`
-    // An installation row an earlier build recorded; admission no longer reads it (decision 2026-11-02-1600).
-    await recordPushGrant(pool, id, normalizeRepository(remote).key)
-    const deviceId = randomUUID()
-    await pool.query(`INSERT INTO devices (id,"ownerId",name,kind,enabled,"protocolVersion","lastSeenAt",harnesses,"sessionOpenedAt") VALUES ($1,$2,'Laptop','local',true,$3,now(),$4,now())`,
-      [deviceId, id, DAEMON_PROTOCOL_VERSION, JSON.stringify([{ harness: 'claude_code', installed: true, toolApproval: true }, { harness: 'codex', installed: true, toolApproval: true }])])
-    const agents: Record<'claude_code' | 'codex', string> = { claude_code: randomUUID(), codex: randomUUID() }
-    for (const [harness, agentId] of Object.entries(agents)) await pool.query('INSERT INTO agents (id,"userId","deviceId",harness,name) VALUES ($1,$2,$3,$4,$5)', [agentId, id, deviceId, harness, `${harness}-${agentId.slice(0, 8)}`])
-    const token = `synthetic-${randomUUID()}`
-    await pool.query('INSERT INTO device_tokens (id,"userId","tokenHash") VALUES ($1,$2,$3)', [randomUUID(), id, hashDeviceToken(token)])
-    return { id, workspaceId: ws.id, botId, remote, deviceId, agents, token }
-  }
+  const { person, task, subscribe, models, addKey } = await localRunFixture(pool, users, 'run-quota')
   type Person = Awaited<ReturnType<typeof person>>
-  /** A connected Claude subscription bound to the person's Claude Code Agent. */
-  const subscribe = async (p: Person) => {
-    const connection = randomUUID()
-    await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject") VALUES ($1,$2,$3,'claude','connected',1,$5,$4,'synthetic-subject')`, [connection, p.id, p.workspaceId, 'a'.repeat(64), `synthetic-${connection}`])
-    const binding = randomUUID()
-    await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId") VALUES ($1,$2,$3,$4,$5,1,'claude_code_cli','subscription-model')`, [binding, p.id, p.workspaceId, p.agents.claude_code, connection])
-    return { connection, binding }
-  }
   const start = async ({ runId }: { runId: string }) => {
     await pool.query(`UPDATE agent_runs SET status='running',"sessionId"=$2,"worktreePath"='/tmp/wt',"startedAt"=now(),"leaseExpiresAt"=now()+interval '5 minutes' WHERE id=$1`, [runId, `session-${runId}`])
     return runId
