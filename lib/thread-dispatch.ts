@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import { agentRuns, issues } from './db/schema'
 import type { PoolClient } from 'pg'
+import type { TaskDispatchCommand } from './factory/profile-request'
 import { ActionFailureError } from '@/lib/action-error'
 import { UNFINISHED_RUN_STATUSES } from '@/lib/agent-run-statuses'
 import { db, pool } from '@/lib/db'
@@ -113,8 +114,7 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
   note?: string
   /** Host-bound raw owner turn, never a model-generated dispatch note. */
   sourceEventId?: string
-  /** A host receipt bound this exact Task to the explicit creation command. */
-  creation?: { eventId: string; botId: string; workspaceId: string }
+  command?: TaskDispatchCommand
   /** A reply must still target its original run after acquiring the task lock. */
   expectedRunId?: string
   sibling?: { runId: string; relation: 'side' | 'fork' }
@@ -129,33 +129,30 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
 }): Promise<ThreadDispatch<R> | E> {
   // An error the caller can act on (no machine, say) queued nothing; it goes back as it is.
   const queued = (result: R | E): result is R => 'runId' in result && typeof result.runId === 'string'
+  let pending: string | undefined
   const root = async (replaces?: ReplacementTarget) => {
     const result = await input.start(null, input.note, replaces)
     if (!queued(result)) return result
     const threadId = await admittedThreadId(userId, issueId, result.runId)
-    if ('replayed' in result && result.replayed) return { thread: 'existing' as const, runId: result.runId, threadId }
+    if ('replayed' in result && result.replayed) {
+      if ('pending' in result && result.pending) pending = result.runId
+      return { thread: 'existing' as const, runId: result.runId, threadId }
+    }
     return { ...result, thread: 'new' as const, threadId, ...(replaces ? { replacedThreadId: replaces.primary.threadId } : {}) }
   }
   const current = () => input.sibling
     ? readRelationTaskRun(pool, userId, issueId, input.sibling.runId, input.sibling.relation)
     : latestTaskRun(pool, userId, issueId)
+  const replay = async () => {
+    if (!input.command) return
+    const { factoryDispatchReceipt } = await import('./factory/task-dispatch')
+    const prior = await factoryDispatchReceipt(pool, userId, issueId, input.command.botId, input.command)
+    if (prior?.pending) pending = prior.runId
+    if (prior?.threadId) return { thread: 'existing' as const, runId: prior.runId, threadId: prior.threadId }
+  }
   const result = await withTaskDispatchLock(userId, issueId, async () => {
-    if (input.creation) {
-      const { eventId, botId, workspaceId } = input.creation
-      // The Factory event and its physical Run commit together. Replaying the
-      // human turn after completion must not start a continuation or send a note.
-      const replay = dialect.sqlToQuery(sql`SELECT r.id, r.thread_id AS "threadId" FROM factory_tasks t
-        JOIN factory_events e ON e."taskId"=t.id AND e.request->>'sourceEventId'=${eventId} AND e.result ? 'runId'
-        LEFT JOIN ${agentRuns} r ON r.id::text=e.result->>'runId' AND r."userId"=t."userId"
-          AND r."issueId"=t."issueId" AND r."workspaceId"=t."workspaceId"
-        WHERE t."userId"=${userId} AND t."issueId"=${issueId} AND t."botId"=${botId} AND t."workspaceId"=${workspaceId}
-        ORDER BY r."createdAt",r.id LIMIT 1`)
-      const { rows: [prior] } = await pool.query<{ id: string | null; threadId: string | null }>(replay.sql, replay.params)
-      if (prior) {
-        if (!prior.id || !prior.threadId) throw new ActionFailureError('runNotFound')
-        return { thread: 'existing' as const, runId: prior.id, threadId: prior.threadId }
-      }
-    }
+    const prior = await replay()
+    if (prior) return prior
     const previous = await current()
     if (input.expectedRunId && previous?.id !== input.expectedRunId) throw new ActionFailureError('threadReplaced')
     if (!previous) return root()
@@ -173,13 +170,18 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
         return root({ remoteUrl: previous.remoteUrl, primary: { runId: previous.id, threadId, rootRunId: chain.rootRunId } })
       }
       return withTaskDispatchLock(userId, issueId, async () => {
+        const prior = await replay()
+        if (prior) return prior
         const latest = await current()
         if (latest?.id !== previous.id || latest.threadId !== threadId) throw new ActionFailureError('threadReplaced')
         return follow(latest, threadId)
       })
     }
   })
-  return typeof result === 'function' ? result() : result
+  const outcome = typeof result === 'function' ? await result() : result
+  if (pending && input.command) await (await import('./run-leases')).startThreadMachine(
+    { userId, workspaceId: input.command.workspaceId }, pending, true, 'factoryPending')
+  return outcome
 
   async function follow(previous: TaskThreadRun, threadId: string) {
     const working = UNFINISHED_RUN_STATUSES.some(status => status === previous.status)

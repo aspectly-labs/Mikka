@@ -102,7 +102,7 @@ mock.module(new URL('../workspace-db.ts', import.meta.url).href, { namedExports:
 let locked: () => Promise<void> = async () => {}
 mock.module(new URL('./runtime.ts', import.meta.url).href, { namedExports: {
   factoryLifecycleEnabled: () => true,
-  factoryRuntimeForBot: () => ({ store: { lockTask: async () => { await locked() } } }),
+  factoryRuntimeForBot: () => ({ store: { lockTask: async () => { await locked(); return { status: 'pending' } } } }),
 } })
 const { queueFactoryTask } = await import('./task-dispatch')
 const { requireProjectResourceLease } = await import('../project-resources/store')
@@ -111,7 +111,7 @@ afterEach(() => { if (scopeFixture) assert.equal(scopeFixture.depth, 0); scopeFi
 after(async () => { mock.restoreAll(); await Promise.all([applicationPool.end(), workspaceModule.workspacePool.end()]) })
 const input = () => ({ issueId: randomUUID(), botId: null, agentId: randomUUID(), deviceRepoId: randomUUID(), key: randomUUID(), queue: async () => { assert.fail('a durable replay cannot enqueue') } })
 const select = (rows: Record<string, unknown>[]) => ({ command: 'SELECT', rows, rowCount: rows.length, fields: [] })
-const receipt = () => select([{ same: true, status: 'pending', taskId: randomUUID(), result: { runId: 'already-queued' } }])
+const receipt = () => select([{ same: true, taskId: randomUUID(), result: { runId: 'already-queued' } }])
 const isLock = (sql: string) => sql.startsWith('SELECT pg_advisory_xact_lock')
 function fixture(response?: unknown, failure?: Error) {
   const request = input()

@@ -42,7 +42,6 @@ const selectedStages: (string | undefined)[] = []
 const selectedProfiles: (string | undefined)[] = []
 const selectedLocations: (string | undefined)[] = []
 let preferLocal = false
-const hostSourceQueries: string[] = []
 const profileSourceQueries: string[] = []
 type RequestSource = { userId: string; botId: string; issueId: string | null; kind: string; deliveredAt: Date | null; payload: Record<string, unknown> }
 let requestSource: RequestSource | null = null
@@ -58,21 +57,11 @@ async function query(sql: string, values: unknown[] = []) {
   if (sql.includes('FROM suggestion_executions')) return { rows: [], rowCount: Number(suggestionAllowed) }
   if (sql.startsWith('SELECT "agentDefinition"')) return { rows: [{ agentDefinition: { model, subscription: { bindingId } } }], rowCount: 1 }
   if (sql.includes('FROM coordinator_events')) {
-    // Profile selection now joins the creation receipt in the same source read.
-    // Its qualified payload projection is separate from destination admission.
-    if (sql.startsWith('SELECT payload') || sql.startsWith('SELECT e.payload,e."issueId",c."taskId" AS "commandIssueId",b."defaultAgent" FROM coordinator_events e')) {
-      profileSourceQueries.push(sql)
-      assert.deepEqual(values, [workspaceId, sourceEventId, owner, botId])
-      const ownSource = requestSource?.userId === values[2] && requestSource?.botId === values[3] && requestSource?.kind === 'user_message'
-      return { rows: ownSource ? [{ payload: requestSource!.payload, issueId: requestSource!.issueId, commandIssueId: null }] : [], rowCount: Number(ownSource) }
-    }
-    hostSourceQueries.push(sql)
-    const projected = requestSource && sql.includes('"hasTaskDestination"')
-      ? { userId: requestSource.userId, botId: requestSource.botId, issueId: requestSource.issueId, kind: requestSource.kind,
-        deliveredAt: requestSource.deliveredAt, hasTaskDestination: Object.hasOwn(requestSource.payload, 'taskDestination'), taskDestination: requestSource.payload.taskDestination ?? null }
-      : requestSource
-    return { rows: projected ? [projected] : [], rowCount: Number(Boolean(projected)) }
+    profileSourceQueries.push(sql)
+    const ownSource = requestSource?.userId === values[2] && requestSource?.botId === values[3]
+    return { rows: ownSource ? [{ ...requestSource, system: requestSource?.kind !== 'user_message', activeBot: true }] : [], rowCount: Number(ownSource) }
   }
+  if (sql.includes('FROM factory_events')) return { rows: [], rowCount: 0 }
   if (sql.includes('EXISTS (SELECT 1 FROM computer_run_bindings')) return { rows: [{ cloud: previous?.localDeviceId === undefined, deviceId: previous?.localDeviceId, name: 'Computer' }], rowCount: 1 }
   if (sql.startsWith('SELECT a."deviceId",a.harness FROM agents a')) {
     assert.deepEqual(values, [agentId, owner])
@@ -234,7 +223,7 @@ beforeEach(() => {
   permission = undefined; awake = credentialAvailable = true; switchedCredential = moveDevice = replaceAgent = revokeDuringWake = revokeWorkspaceDuringWake = false
   selectedSource = 'subscription'; selectedHarness = 'codex'; selectedModel = model; deviceId = 'device'; repoId = 'repo'
   previous = null; pendingSpec = false; requestSource = null; preferLocal = false
-  selectedStages.length = selectedProfiles.length = selectedLocations.length = hostSourceQueries.length = profileSourceQueries.length = 0; modelResolutions = bindingSelections = credentialReads = factoryReadCalls = 0; queued.clear()
+  selectedStages.length = selectedProfiles.length = selectedLocations.length = profileSourceQueries.length = 0; modelResolutions = bindingSelections = credentialReads = factoryReadCalls = 0; queued.clear()
 })
 
 const cloudTaskSource = (): RequestSource => ({ userId: owner, botId, issueId, kind: 'user_message', deliveredAt: new Date(),
@@ -255,10 +244,6 @@ for (const target of ['cloud', undefined] as const) test(`a bound task-form sour
   assert.equal((input?.modelDispatch as { location?: string })?.location, 'cloud')
   assert.equal(input?.allowLocalRecovery, undefined, 'a fixed cloud destination never grants local fallback')
   assert.equal(profileSourceQueries.length, 1, 'Profile and receipt selection retain one authenticated source read')
-  assert.equal(hostSourceQueries.length, 1, 'source admission retains one database read')
-  assert.match(hostSourceQueries[0], /payload\s*\?\s*'taskDestination'/)
-  assert.match(hostSourceQueries[0], /payload->'taskDestination'/)
-  assert.doesNotMatch(hostSourceQueries[0], /\bpayload\s*(?:,|FROM)/, 'the source guard must not fetch the human prompt or complete payload')
 })
 
 for (const refusal of ['missing', 'owner', 'bot', 'issue', 'unbound', 'kind', 'undelivered', 'device', 'malformed', 'null'] as const) {

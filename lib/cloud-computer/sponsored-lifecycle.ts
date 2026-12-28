@@ -69,7 +69,7 @@ async function resolveSponsoredRestoreCheckpoint(
   return requiredCheckpoint
 }
 
-async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string): Promise<Handoff | null> {
+async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string, pending: boolean): Promise<Handoff | null> {
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', ['thread-machine:' + runId])
   const parent = (
     await tx.query(`SELECT "issueId","questionContinuation",status,"startedAt" FROM agent_runs WHERE id=$1 AND "userId"=$2 AND "workspaceId"=$3`, [
@@ -89,6 +89,7 @@ async function reserve(tx: PoolClient, actor: TaskMachineActor, runId: string): 
   await tx.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [
     'thread-task-machine:' + actor.userId + ':' + actor.workspaceId + ':' + parent.issueId,
   ])
+  if (pending) await (await import('../computer/queued-thread-placeholder')).lockPendingFactoryStartup(tx, actor, runId)
   const run = (
     await tx.query(
       `SELECT r.*,repo."repoPath",repo."remoteUrl",repo."verifyCommand" FROM agent_runs r
@@ -174,9 +175,9 @@ export async function recordSponsoredTaskAllocation(pool: Pool, actor: TaskMachi
   })
 }
 
-export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineActor, runId: string) {
+export async function ensureSponsoredTaskMachine(pool: Pool, actor: TaskMachineActor, runId: string, pending = false) {
   const handoff = await writeTransaction(pool, async reservation => {
-    const reserved = await reserve(reservation, actor, runId)
+    const reserved = await reserve(reservation, actor, runId, pending)
     if (reserved) armDueTimerAfterCommit(reservation, 'run-recovery')
     return reserved
   })
