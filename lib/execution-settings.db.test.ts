@@ -501,8 +501,6 @@ test(
       await assert.rejects(freezeBotModel({ownerId:alice.ownerId,workspaceId:alice.workspaceId,botId:null},dependencies),{code:'executionModelUnknown'},'the Coordinator with no bound subscription asks for a model (no Mikka 默认)');
       await pool.query(`UPDATE byos_connections SET state='connected' WHERE id=ANY($1::uuid[])`,[[revoked.id,...others.rows.map(row=>row.id)]]);
 
-      // Decision 2026-11-01-2240: a subscription connected once, in alice's first workspace, runs her own bots in team B
-      // with no share row and no switch; 分享给团队成员 and the admin switch decide only other members' use.
       const teamB = { ownerId: alice.ownerId, workspaceId: randomUUID() };
       const teamBot = randomUUID(), bobBot = randomUUID();
       await pool.query('INSERT INTO mikka_workspaces(id) VALUES ($1)', [teamB.workspaceId]);

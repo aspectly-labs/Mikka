@@ -8,7 +8,6 @@ import { designateOwnCard, paymentDesignation, releasePaymentDesignation, type P
 import { workspaceAction } from '@/lib/workspace-admin/action'
 import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
 
-/** 团队权限 › 订阅与 API Key: may members share their API keys with teammates here. Every member reads; `canEdit` for admins. */
 export async function getSharePolicy(workspaceId?: string): Promise<ActionResult<MemberSubscriptionPolicy>> {
   return workspaceAction(async () => {
     const actor = await currentWorkspaceActor(workspaceId)
@@ -16,7 +15,6 @@ export async function getSharePolicy(workspaceId?: string): Promise<ActionResult
   })
 }
 
-/** Admins of a team workspace only; audited. 禁止 stops only teammates' runs on shared credentials (decision 2026-11-01-2240). */
 export async function updateSharePolicy(allowed: boolean, workspaceId?: string): Promise<ActionResult<MemberSubscriptionPolicy>> {
   return workspaceAction(async () => {
     const actor = await currentWorkspaceActor(workspaceId)
