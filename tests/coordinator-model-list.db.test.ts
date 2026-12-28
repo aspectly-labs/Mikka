@@ -146,6 +146,27 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
     assert.equal(await runs(), 2)
   })
 
+  for (const route of ['repository', 'desktop']) await t.test(`${route} checks a named model before messaging an active thread`, async () => {
+    const issueId = await seedIssue(pool, userId, ws.id)
+    const model = { harness: 'codex', model: 'fx-codex-a' } as const
+    const first = await steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model }, undefined, coordinator)
+    assert.ok('runId' in first, JSON.stringify(first))
+    const note = 'Also cover the empty input.'
+    const send = (asked: { harness: 'codex' | 'claude_code'; model?: string }, sourceEventId?: string) => route === 'desktop'
+      ? steps.dispatchComputerThread(userId, { issueId, botId: coordinator, ...asked, note, sourceEventId }, randomUUID())
+      : steps.dispatchRun(userId, { issueId, model: asked, note, sourceEventId, requestKey: randomUUID() }, undefined, coordinator)
+    const { eventId } = await pick(model.model)
+    const asked = { ...model, model: 'fx-not-offered' }
+    assert.partialDeepStrictEqual(await send(asked, eventId), { error: 'modelNotAllowed', asked, issueId, allowed: [model] })
+    const mismatch = { error: 'threadProfileMismatch', issueId, threadRunId: first.runId }
+    assert.deepEqual(await send({ ...model, model: 'fx-codex-c' }, eventId), mismatch)
+    assert.deepEqual(await send({ harness: 'claude_code' }, eventId), mismatch)
+    assert.equal((await pool.query(`SELECT 1 FROM factory_events e JOIN factory_tasks t ON t.id=e."taskId"
+      WHERE t."issueId"=$1 AND e.request->>'kind'='request_epoch'`, [issueId])).rowCount, 0)
+    assert.partialDeepStrictEqual(await send(model), { status: 'messageSent', runId: first.runId })
+    assert.deepEqual((await pool.query('SELECT text FROM run_messages WHERE "runId"=$1', [first.runId])).rows, [{ text: note }])
+  })
+
   await t.test('an Agent ID without a tool model keeps the authenticated thread pick ahead of preferences', async () => {
     const issueId = await seedIssue(pool, userId, ws.id)
     const missing = await dispatchByAgent(issueId, 'fx-codex-c', randomUUID())
