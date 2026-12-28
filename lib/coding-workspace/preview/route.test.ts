@@ -22,8 +22,8 @@ const outsideLock = (name: string) => {
   state.events.push(name)
 }
 
-mock.module('../review-authority', { namedExports: {
-  ReviewAuthorityError: AuthorityFailure,
+mock.module('../review-authority', { namedExports: { ReviewAuthorityError: AuthorityFailure } })
+mock.module('../http', { namedExports: {
   taskReviewAuthority: async () => {
     state.events.push('authorize')
     if (state.authorityFailure) throw state.authorityFailure

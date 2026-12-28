@@ -12,7 +12,6 @@ import { LocalInstaller } from './ssh-install'
 import type { Updates } from './updates'
 import { trustedIpcSender } from './security'
 import { localSetupController } from './local-setup'
-import { localSetupAction, localSetupNeedsOwnership } from '../../../../lib/local-device-setup'
 
 export interface BridgeOptions {
   appUrl: string
@@ -21,7 +20,7 @@ export interface BridgeOptions {
   rendererUrl?: string
   /** The desktop's flavor: 添加这台电脑 installs the matching daemon. */
   flavor?: 'prod' | 'dev'
-  mintEnrollment(): Promise<string>
+  mintEnrollment(signal: AbortSignal): Promise<string>
   openExternal(url: string): Promise<void>
   prepareAuth(state: string): Promise<string>
   prepareReturn(state: string): Promise<string>
@@ -61,15 +60,8 @@ export function registerBridge(options: BridgeOptions): void {
     if (current.ownerId !== ownerId) throw new Error('Signed-in account changed')
     return current.deviceIds.includes(deviceId)
   }, options.flavor)
-  const local = localSetupController(installer, options.localOwner)
   handle(IPC.sshState, () => installer.state())
-  // The authenticated account is read in main; a workspace is not an identity.
-  handle(IPC.sshAutoLocal, async () => {
-    const device = await options.localDevice()
-    const ids = localSetupNeedsOwnership(device) ? (await options.localAccount()).deviceIds : []
-    const action = localSetupAction(device, ids)
-    return action === 'none' ? null : local(action)
-  })
+  handle(IPC.sshAutoLocal, localSetupController(installer, options))
   handle(IPC.sshCancel, id => {
     if (typeof id !== 'string') throw new Error('Invalid installation id')
     return installer.cancel(id)

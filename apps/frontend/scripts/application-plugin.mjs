@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
+import { actionNames } from '../../../scripts/check-desktop-output-schemas.mjs'
 import { uiOverlay } from '../../../lib/ui-overlay.mjs'
 
 export const frontend = resolve(dirname(fileURLToPath(import.meta.url)), '..')
@@ -32,24 +33,6 @@ function serverFile(filename) {
     || /\/next\/dist\/(?:server|compiled\/webpack)/.test(slash(filename))
 }
 
-/** Read the literal registry without evaluating any server action or module. */
-export function registryActionNames(source) {
-  const file = ts.createSourceFile('registry.ts', source, ts.ScriptTarget.Latest, true)
-  for (const statement of file.statements) {
-    if (!ts.isVariableStatement(statement)) continue
-    for (const declaration of statement.declarationList.declarations) {
-      if (!ts.isIdentifier(declaration.name) || declaration.name.text !== 'functions') continue
-      const value = ts.isSatisfiesExpression(declaration.initializer) ? declaration.initializer.expression : declaration.initializer
-      if (!value || !ts.isObjectLiteralExpression(value)) throw new Error('FRONTEND_RPC_REGISTRY_LITERAL_REQUIRED')
-      return new Set(value.properties.map(property => {
-        if (!ts.isPropertyAssignment(property) || !ts.isStringLiteral(property.name)) throw new Error('FRONTEND_RPC_REGISTRY_LITERAL_REQUIRED')
-        return property.name.text
-      }))
-    }
-  }
-  throw new Error('FRONTEND_RPC_REGISTRY_LITERAL_REQUIRED')
-}
-
 // Read the shared client's RPC call sites without executing the checkout or
 // importing a server action. Each branch of a conditional is a possible call.
 function clientActions(code, filename) {
@@ -73,7 +56,7 @@ function clientActions(code, filename) {
 
 export async function applicationPlugin(target, { overlay = uiOverlay(repository) } = {}) {
   if (!['web', 'desktop'].includes(target)) throw new Error('FRONTEND_TARGET_INVALID')
-  const allowed = registryActionNames(await readFile(resolve(repository, 'lib/desktop-rpc/registry.ts'), 'utf8'))
+  const allowed = new Set(actionNames(await readFile(resolve(repository, 'lib/desktop-rpc/schemas.ts'), 'utf8')))
   const client = overlay.dir && resolve(overlay.dir, 'packages/client/src') + sep
   const calls = new Map()
   let inventory
