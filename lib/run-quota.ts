@@ -20,7 +20,7 @@ import { agentRuns, issues } from '@/lib/db/schema'
 import { recordCoordinatorEvent } from '@/lib/coordinator-event-store'
 import { runCredentialSwitchedEvent, runQuotaPausedEvent, type QuotaApiKey, type QuotaSubscription } from '@/lib/coordinator-events'
 import { assertRunProjectResources, isProjectExecutionRefusal, type ProjectExecutionRefusal } from './project-resources/run-lease'
-import { buildQuotaResourcesBlockedEvent, continuationDefinition, quotaTarget, type QuotaChoice, type QuotaTarget } from './run-quota-continuation'
+import { buildQuotaResourcesBlockedEvent, continuationDefinition, quotaTarget, type QuotaChoice } from './run-quota-continuation'
 import { quotaContinuationNote, quotaContinuationPrompt, retryFields } from '@/lib/run-retry'
 import { tiptapToText } from '@/lib/tiptap-text'
 import { creditsModel } from './credits-models'
@@ -37,6 +37,7 @@ import { resolveRunOrigin } from '@/lib/run-origin'
 // credential after the reset. Each outcome is one coordinator event.
 
 type Run = typeof agentRuns.$inferSelect
+type QuotaTarget = NonNullable<Run['agentDefinition']>
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0]
 type Query = Pick<PoolClient, 'query'>
 
@@ -77,7 +78,7 @@ interface QuotaScope {
 }
 
 /** What the server does with a `quota_exhausted` run. Null: it was not on a subscription, so it is an ordinary error. */
-export type QuotaPlan = QuotaScope & { resourceRefusal?: ProjectExecutionRefusal } & ({ key: QuotaApiKey; why?: never } | { key?: never; why: 'apiKeyAfterQuotaOff' | 'noApiKey' })
+export type QuotaPlan = QuotaScope & { resourceRefusal?: ProjectExecutionRefusal } & ({ key: QuotaApiKey; target: QuotaTarget; why?: never } | { key?: never; why: 'apiKeyAfterQuotaOff' | 'noApiKey' })
 
 async function quotaScope(query: Query, run: Run): Promise<QuotaScope | null> {
   // A run already on an API key is never switched; its rate limit is an error.
@@ -112,34 +113,25 @@ async function quotaScope(query: Query, run: Run): Promise<QuotaScope | null> {
     workspaceId: scope.workspaceId }
 }
 
-async function quotaKey(query: Query, run: Run, scope: QuotaScope): Promise<QuotaApiKey | undefined> {
-  const model = run.agentDefinition?.cliModelSelection === 'explicit' ? run.agentDefinition.model : run.agentDefinition?.subscription?.modelId
-  const routing = run.agentDefinition?.modelDispatch?.routing
-  if (routing && routing.model !== model) return undefined
-  const { quotaFallbackApiKey } = await import('@/lib/run-credential-source')
-  const key = await quotaFallbackApiKey(query, { ownerId: run.userId, workspaceId: scope.workspaceId, harness: scope.harness, model })
-  if (!key) return undefined
-  const { rows: [row] } = await query.query<{ provider: string; name: string | null; last4: string }>('SELECT provider,name,last4 FROM model_api_keys WHERE id=$1', [key.keyId])
-  return row && { keyId: key.keyId, provider: row.provider, name: row.name, last4: row.last4, model: key.model }
-}
-
 /** Read in the completion transaction: the setting, then the key the run would go on with. */
 export async function planQuotaExhausted(query: Query, run: Run): Promise<QuotaPlan | null> {
   const scope = await quotaScope(query, run)
   if (!scope) return null
   const { apiKeyAfterQuota } = await import('@/lib/model-api-keys')
   if (!(await apiKeyAfterQuota(query, run.userId))) return { ...scope, why: 'apiKeyAfterQuotaOff' }
-  const key = await quotaKey(query, run, scope)
-  if (key && !scope.cloud) {
+  const selected = await quotaTarget(query, run, scope, 'apiKey')
+  if (!selected?.key) return { ...scope, why: 'noApiKey' }
+  const plan = { ...scope, key: selected.key, target: selected.target }
+  if (!scope.cloud) {
     try { await assertRunProjectResources(query, run) }
     catch (error) {
       // The worker's quota report remains a valid completion even when the
       // administrator has withdrawn permission to create its continuation.
       if (!isProjectExecutionRefusal(error)) throw error
-      return { ...scope, key, resourceRefusal: error.code }
+      return { ...plan, resourceRefusal: error.code }
     }
   }
-  return key ? { ...scope, key } : { ...scope, why: 'noApiKey' }
+  return plan
 }
 
 /** Keep the device and worktree for a local run or a retained Thread machine. */
@@ -190,7 +182,8 @@ export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding
           .orderBy(asc(agentRuns.createdAt)).limit(1)
         if (prior) return prior.id
         if (!run.deviceRepoId) throw new ActionFailureError('runInvalid')
-        const selected = await quotaTarget(client, run, scope, choice)
+        const selected = (await quotaTarget(client, run, scope, choice))?.target
+        if (!selected) throw new ActionFailureError('apiKeyNotFound')
         if (!run.issueId) {
           // A standalone retry needs its original journal. Only transfer a
           // machine bound to the same coordinator, tenant and checkout.
@@ -212,14 +205,15 @@ export async function queueCloudQuotaContinuation(hint: Run, cloud: CloudBinding
           WHERE runtime."botId"=$1 AND runtime."ownerId"=$2 AND runtime.harness=$3`, [cloud.botId, run.userId, run.agentDefinition!.harness, run.deviceRepoId])
         if (!target) throw new ActionFailureError('runInvalid')
         const repoId = target.remoteUrl ? (await (await import('@/lib/device-repositories')).ensureDeviceRepository(run.userId, target.deviceId, target.remoteUrl, client)).id : target.repoId
-        const model = !selected ? { ...threadRunModel(run.agentDefinition), model: run.agentDefinition?.model ?? '' }
-          : 'keyId' in selected ? { apiKey: selected, model: selected.model } : selected
+        const model = threadRunModel(selected)
+        if (!model) throw new ActionFailureError('runModelMissing')
         const { runId } = await queueCloudRun(pool, actor, { botId: cloud.botId, issueId: run.issueId, agentId: target.agentId, deviceRepoId: repoId, readOnly: run.agentDefinition?.readOnly, title: issue.title, body: tiptapToText(issue.content),
           // The quota continuation keeps the paused run's entry; a legacy run
           // keeps the host's automatic recovery as its origin, never 'web'.
           ...resolveRunOrigin({ sourceRun: run, defaultOrigin: 'automation' }),
           allowLocalRecovery: run.agentDefinition?.allowLocalRecovery, sourceEventId: run.agentDefinition?.allowLocalRecovery ? request?.sourceEventId : undefined,
-          executionNote: quotaContinuationNote(), withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${!selected ? 'original' : 'keyId' in selected ? 'api_key' : 'credits'}`, threadRunId: run.id, retry: { attempt: run.attempt },
+          executionNote: quotaContinuationNote(), withoutBot: run.botId === null, idempotencyKey: `quota:${run.id}:${choice ? selected.modelSource : 'original'}`,
+          ...(choice ? { frozenSourceRunId: run.id } : { threadRunId: run.id }), retry: { attempt: run.attempt },
           // Preserve the selected model and credential; tenant admission grants neither.
           ...model }, client)
         const [queued] = await db.select().from(agentRuns).where(and(eq(agentRuns.id, runId), eq(agentRuns.userId, run.userId), eq(agentRuns.workspaceId, workspaceId))).limit(1)
@@ -257,7 +251,7 @@ export async function settleQuotaExhausted(tx: Tx, run: Run, plan: QuotaPlan, re
   }
   if (plan.key && plan.cloud) return { cloud: true }
   if (plan.key) {
-    const retryRunId = await queueDeviceContinuation(tx, query, run, plan.key)
+    const retryRunId = await queueDeviceContinuation(tx, query, run, plan.target)
     await recordCoordinatorEvent(tx, runCredentialSwitchedEvent(run, plan.from, plan.key, retryRunId, resetsAt))
     return { cloud: false, deviceId: run.deviceId }
   }
@@ -334,10 +328,10 @@ async function continuePausedRun(userId: string, runId: string, mode: 'apiKey' |
         const { run } = locked
         const scope = await quotaScope(client, run)
         if (!scope) throw new ActionFailureError('runInvalid')
-        const key = mode === 'apiKey' ? await quotaKey(client, run, scope) ?? null : null
-        if (mode === 'apiKey' && !key) throw new ActionFailureError('apiKeyNotFound')
+        const selected = await quotaTarget(client, run, scope, mode === 'apiKey' ? mode : scope.cloud ? null : credits)
+        if (!selected) throw new ActionFailureError('apiKeyNotFound')
+        const { key, target } = selected
         if (scope.cloud) return { run, cloud: scope.cloud, from: scope.from, key }
-        const target = await quotaTarget(client, run, scope, key ?? credits)
         if (!await endPausedRun(tx, run.id, userId, workspaceId)) throw new ActionFailureError('runNotActive')
         const continuation = await queueDeviceContinuation(tx, client, run, target)
         if (key) await recordCoordinatorEvent(tx, runCredentialSwitchedEvent(run, scope.from, key, continuation, run.quotaResetsAt?.toISOString() ?? null))
@@ -413,5 +407,5 @@ export async function resumeAllQuotaPausedOnCredits(userId: string, model: strin
 /** For the quota card: whether a key the paused run could go on with exists now (added since it paused). */
 export async function quotaKeyReady(query: Query, run: Run): Promise<boolean> {
   const scope = await quotaScope(query, run)
-  return Boolean(scope && await quotaKey(query, run, scope))
+  return Boolean(scope && await quotaTarget(query, run, scope, 'apiKey'))
 }

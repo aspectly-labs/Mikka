@@ -231,7 +231,13 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
         await pool.query('UPDATE agent_runs SET status=\'paused\',"pauseReason"=\'quota_exhausted\',"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1', [source.runId])
         const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [source.runId])).rows[0]
         assert.equal(original.agentDefinition.executionIdentity.resourceBindings[0].id, originalChild.deviceId)
-        const nextId = await queueCloudQuotaContinuation(original, { workspaceId: workspace, botId: bot }, { keyId: ownKey, model: 'gpt-5' })
+        const choice = { keyId: ownKey, model: original.agentDefinition.model }
+        const resume = () => queueCloudQuotaContinuation(original, { workspaceId: workspace, botId: bot }, choice)
+        // The key's catalogue refresh listed a new model. It remains disabled until the owner enables it.
+        await assert.rejects(resume(), { code: 'apiKeyNotFound' })
+        await (await import('./enabled-models')).changeEnabledModels(pool, { ownerId: requester, workspaceId: workspace }, ownKey,
+          { kind: 'model', modelId: choice.model, enabled: true })
+        const nextId = await resume()
         const queued = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [nextId])).rows[0]
         assert.equal(queued.deviceId, cloudDevice)
         assert.equal(queued.agentDefinition.executionIdentity.resourceBindings[0].id, cloudDevice)

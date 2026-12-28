@@ -5,6 +5,9 @@ import { gatewayKeyHarnesses, type ApiKeyHarness } from '@/lib/model-api-key-pro
 import { isCatalogId, presetCatalogId } from '@/lib/model-catalog'
 import { ActionFailureError } from './action-error'
 import type { RunModel } from './computer/run-model'
+import type { QuotaApiKey } from './coordinator-events'
+import { apiKeyCapabilities } from './model-capabilities-server'
+import type { ModelRoutingEffort } from './model-routing'
 import { subscriptionAvailability } from './subscription-quota'
 
 type Query = Pick<Pool | PoolClient, 'query'>
@@ -89,10 +92,11 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
 
 /** A quota retry can only use a key serving the frozen model literally. */
 export async function quotaFallbackApiKey(query: Query, input: {
-  ownerId: string; workspaceId: string; harness: string; model?: string
-}): Promise<RunApiKey | undefined> {
+  ownerId: string; workspaceId: string; harness: string; model?: string; keyId?: string; effort?: ModelRoutingEffort
+}): Promise<QuotaApiKey | undefined> {
   const { ownerId, workspaceId, harness, model } = input
   if (!model || (harness !== 'codex' && harness !== 'claude_code')) return undefined
-  const key = (await runKeys(query, ownerId, workspaceId, harness)).find(key => key.models.includes(model))
-  if (key) return { keyId: key.id, model }
+  const key = (await runKeys(query, ownerId, workspaceId, harness)).find(key => (!input.keyId || input.keyId === key.id) &&
+    key.models.includes(model) && (!input.effort || apiKeyCapabilities(key, model).efforts.includes(input.effort)))
+  if (key) return { keyId: key.id, model, provider: key.provider, name: key.name, last4: key.last4 }
 }
