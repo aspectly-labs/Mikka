@@ -84,7 +84,8 @@ test('a frozen binding and its owner-scoped connection use one fresh query witho
   const pool = new Pool({ connectionString: databaseURL, options: `-c search_path=${schema}` })
   try {
     await pool.query(`CREATE TABLE byos_connections (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,provider text,state text,epoch bigint,quota jsonb,"accountLabel" text,paused boolean,"custodyAccessRef" text);
-      CREATE TABLE byos_bindings (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,"consumerId" text,"connectionId" uuid,"connectionRevision" bigint,route text,"modelId" text)`)
+      CREATE TABLE byos_bindings (id uuid PRIMARY KEY,"ownerId" text,"workspaceId" text,"consumerId" text,"connectionId" uuid,"connectionRevision" bigint,route text,"modelId" text);
+      CREATE TABLE workspace_personal_policies ("workspaceId" uuid PRIMARY KEY,subscriptions boolean NOT NULL DEFAULT true)`)
     const workspace = randomUUID(), custodyWorkspace = randomUUID(), consumer = randomUUID(), bindingId = randomUUID(), connectionId = randomUUID()
     await pool.query(`INSERT INTO byos_connections VALUES ($1,'alice',$2,'claude','connected',7,'{}','Fixture',false,'private-fixture-reference')`, [connectionId, custodyWorkspace])
     await pool.query(`INSERT INTO byos_bindings VALUES ($1,'alice',$2,$3,$4,7,'claude_cpa','fixture-model')`, [bindingId, workspace, consumer, connectionId])
@@ -96,9 +97,16 @@ test('a frozen binding and its owner-scoped connection use one fresh query witho
     assert.deepEqual(first.binding, { id: bindingId, ownerId: 'alice', workspaceId: workspace, consumerId: consumer, connectionId, connectionRevision: 7, route: 'claude_cpa', modelId: 'fixture-model' })
     assert.deepEqual(first.connection, { id: connectionId, ownerId: 'alice', workspaceId: custodyWorkspace, provider: 'claude', state: 'connected', epoch: '7', quota: {}, accountLabel: 'Fixture', paused: false })
 
+    await pool.query('INSERT INTO workspace_personal_policies VALUES ($1,false),($2,true)', [workspace, custodyWorkspace])
+    await assert.rejects(repository.binding('alice', bindingId), { code: 'binding_required' })
+    await assert.rejects(repository.bindingConnection('alice', bindingId), { code: 'binding_required' })
+    await pool.query('UPDATE workspace_personal_policies SET subscriptions=NOT subscriptions')
+    assert.deepEqual(await repository.binding('alice', bindingId), first.binding)
+    assert.deepEqual(await repository.bindingConnection('alice', bindingId), first)
+
     await pool.query(`UPDATE byos_connections SET state='disconnected',epoch=8,paused=true WHERE id=$1`, [connectionId])
     const revoked = await repository.bindingConnection('alice', bindingId)
-    assert.equal(reads, 2)
+    assert.equal(reads, 6, 'one query per binding read across policy and connection changes')
     assert.equal(revoked.connection?.state, 'disconnected')
     assert.equal(revoked.connection?.epoch, '8')
     assert.equal(revoked.connection?.paused, true)

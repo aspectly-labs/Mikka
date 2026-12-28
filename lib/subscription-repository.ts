@@ -50,7 +50,7 @@ export class SubscriptionRepository {
     return id
   }
   async binding(ownerId: string, id: string) {
-    const { rows } = await this.pool.query('select id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId" from byos_bindings where id=$1 and "ownerId"=$2', [id, ownerId])
+    const { rows } = await this.pool.query(`select id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId" from byos_bindings b where b.id=$1 and ${runMayUseCredentialSql('b."ownerId"', '$2', 'b."workspaceId"')}`, [id, ownerId])
     const row = rows[0]
     if (!row) throw new SubscriptionRefusal('binding_required')
     const { modelId, ...binding } = row
@@ -66,7 +66,7 @@ export class SubscriptionRepository {
           'state',c.state,'epoch',c.epoch::text,'quota',c.quota,'accountLabel',c."accountLabel",'paused',c.paused
         ) end as connection
       from byos_bindings b left join byos_connections c on c.id=b."connectionId" and c."ownerId"=b."ownerId"
-      where b.id=$1 and b."ownerId"=$2`, [id, ownerId])
+      where b.id=$1 and ${runMayUseCredentialSql('b."ownerId"', '$2', 'b."workspaceId"')}`, [id, ownerId])
     const row = rows[0]
     if (!row) throw new SubscriptionRefusal('binding_required')
     const { modelId, connection, ...binding } = row

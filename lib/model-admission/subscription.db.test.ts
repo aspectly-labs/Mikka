@@ -119,6 +119,9 @@ test('managed subscription routes authorize the existing service and native HTTP
       assert.equal(await output.text, 'permitted')
       const deniedBinding = await bind(two.id, botId, route)
       const before = workerCalls
+      await pool.query('INSERT INTO workspace_personal_policies ("workspaceId",subscriptions) VALUES ($1,false)', [one.id])
+      await assert.rejects(async () => model.doStream({ prompt: [] }), { code: 'binding_required' })
+      await pool.query('DELETE FROM workspace_personal_policies WHERE "workspaceId"=$1', [one.id])
       await assert.rejects(service.model({ ownerId, workspaceId: two.id, consumerId: botId, bindingId: deniedBinding, execution: 'model' }), /modelRouteDenied/)
       assert.equal(workerCalls, before)
     }
