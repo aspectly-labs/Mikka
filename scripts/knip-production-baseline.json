@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1017,
+  "count": 1014,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -141,7 +141,6 @@
     "export::lib/captures/poster.ts::capturePosterBinary",
     "export::lib/captures/private-download.ts::createCaptureDownloads",
     "export::lib/captures/publication.ts::factoryPublicationEvidenceReady",
-    "export::lib/captures/publication.ts::withFactoryPublicationEvidence",
     "export::lib/captures/screen.ts::ScreenCaptures",
     "export::lib/captures/store.ts::captureView",
     "export::lib/captures/store.ts::RECORDING_STEPS_MAX",
@@ -724,10 +723,8 @@
     "export::lib/schedules/runtime.ts::scheduleActor",
     "export::lib/schedules/store.ts::SCHEDULE_LEASE_MS",
     "export::lib/schedules/store.ts::scheduledInbox",
-    "export::lib/schedules/time.ts::dailyTimeRepeats",
     "export::lib/schedules/time.ts::resolveLocal",
     "export::lib/schedules/tools.ts::scheduleTools",
-    "export::lib/schedules/wall-time.ts::dailyTimeRepeats",
     "export::lib/search/index.ts::createSearchService",
     "export::lib/search/index.ts::createWebService",
     "export::lib/search/index.ts::webScrape",

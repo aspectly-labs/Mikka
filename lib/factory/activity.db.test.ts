@@ -31,7 +31,7 @@ import { createFactoryReconciler } from './reconcile'
 import { reconcileFactoryCheck } from './reconcile-check'
 import { createFactoryApprovalGates, createFactoryApprovals } from './approval'
 import { freezeWorkerDefinition } from '../agent-kit/worker'
-import { prepareFactoryPublicationEvidence, withFactoryPublicationEvidence } from '../captures/publication'
+import { lockFactoryPublicationEvidence, prepareFactoryPublicationEvidence } from '../captures/publication'
 
 const base = process.env.E2E_DATABASE_URL
 if (process.env.REQUIRE_DB === '1') assert.ok(base && disposableDatabase(), 'isolated database is required')
@@ -331,8 +331,9 @@ test('Factory activity: one owner-scoped SQL read model for every run, computer 
         {userId:owner,issueId:f.issueId,runId:producer.runId,sha},'https://evidence.example.invalid')
       // GitHub acknowledgement is the external fixture boundary. The current
       // capture, share locks, receipt digest and all Factory transitions are real.
-      await withFactoryPublicationEvidence(pool,publicReceipt,async()=>{
-        await pool.query(`INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
+      await withPoolTransaction(pool, async tx => {
+        await lockFactoryPublicationEvidence(tx, publicReceipt)
+        await tx.query(`INSERT INTO run_publications("runId","userId","issueId","remoteUrl","remoteKey",status,"pullRequest")
           VALUES($1,$2,$3,$4,'acme/visual-retry-fixture','published',$5)`,[producer.runId,owner,f.issueId,repository,
           JSON.stringify({url:'https://github.com/acme/visual-retry-fixture/pull/1',state:'open',evidenceDigest:publicReceipt.digest})])
       })
