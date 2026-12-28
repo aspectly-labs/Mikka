@@ -46,7 +46,7 @@ export type FactoryCompletion = 'merged' | 'accepted' | 'answered';
 export type FactorySkillHandoff =
   | { kind: 'activate'; candidate: { sha: string; repository: string; environment: string; scope: string } }
   | { kind: 'resume'; approvalId: string; eventId: string; targetEnvironment: 'preview' | 'production' }
-  | { kind: 'assessment_pending' | 'assessment_not_passed' }
+  | { kind: 'assessment_pending' | 'assessment_not_passed' | 'read_only' }
   | { kind: 'activated'; at: string };
 export interface FactoryFlowView {
   version: 2; id: string; issueId: string; botId: string | null; revision: number;
@@ -158,6 +158,8 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
       WHEN current.stage='publish' AND current.status='pending' AND activation.status IN ('reserved','uncertain')
         AND activation."publishRevision"=$6 AND activation."revokedAt" IS NULL THEN
         jsonb_build_object('kind','resume','approvalId',activation."approvalId",'eventId',activation."eventId",'targetEnvironment',activation."targetEnvironment")
+      WHEN current.stage IN ('approval','publish') AND (skill."versionId" IS NOT NULL OR activation."approvalId" IS NOT NULL)
+        THEN jsonb_build_object('kind','read_only')
     END AS "skillHandoff",
     publication."pullRequest" AS "reviewPublication",publication.branch AS "publicationBranch",
     CASE WHEN publication."pullRequest" IS NULL THEN NULL ELSE jsonb_build_object('url',left(publication."pullRequest"->>'url',2000),'state',
@@ -171,8 +173,8 @@ export async function readFactoryFlow(tx: Pick<PoolClient, 'query'>, task: Facto
     LEFT JOIN artifact_versions report_version ON report_version."artifactId"=a.id AND report_version.version=a."latestVersion" AND report_version.sha256=report.sha256
     LEFT JOIN LATERAL (SELECT "candidateId",output FROM factory_attempts WHERE "taskId"=$1 AND stage='review' AND "runId" IS NOT NULL AND status IN ('passed','failed','blocked','waiting') ORDER BY position DESC LIMIT 1) review ON true
     LEFT JOIN factory_candidates candidate ON candidate.id=$3 AND candidate."taskId"=$1
-    LEFT JOIN improvement_skill_candidates skill ON current.stage='approval' AND skill."factoryTaskId"=$1 AND skill."candidateId"=$3 AND skill."userId"=$2 AND skill."issueId"=$5
-    LEFT JOIN LATERAL (${latestSkillAssessment}) assessment ON skill."versionId" IS NOT NULL
+    LEFT JOIN improvement_skill_candidates skill ON current.stage IN ('approval','publish') AND skill."factoryTaskId"=$1 AND skill."candidateId"=$3 AND skill."userId"=$2 AND skill."issueId"=$5
+    LEFT JOIN LATERAL (${latestSkillAssessment}) assessment ON current.stage='approval' AND current.status IN ('pending','waiting') AND skill."versionId" IS NOT NULL
     LEFT JOIN LATERAL (SELECT p.status,p."approvalId",p."eventId",p.request->>'targetEnvironment' AS "targetEnvironment",a."publishRevision",a."revokedAt"
       FROM factory_publications p JOIN factory_approvals a ON a.id=p."approvalId" AND a."taskId"=p."taskId" AND a."candidateId"=p."candidateId" AND a."userId"=$2
       WHERE current.stage='publish' AND a."publishAttemptId"=current.id AND p."taskId"=$1 AND p."candidateId"=$3 AND p.action='activate_skill'
