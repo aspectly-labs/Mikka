@@ -27,20 +27,3 @@ export function resolveLocal(local: number, zone: string, fold: 'earlier' | 'lat
   if (candidates.length > 1 && fold === 'reject') throw new ScheduleError('ambiguousLocalTime', 400)
   return candidates[fold === 'later' ? candidates.length - 1 : 0]
 }
-export function dailyTimeRepeats(time: string, zoneName: string, from: Date): boolean {
-  const zone = timezone(zoneName)
-  const [hour, minute] = time.split(':').map(Number)
-  const localNow = new Date(wall(Math.floor(from.getTime() / 1000) * 1000, zone))
-  const start = Date.UTC(localNow.getUTCFullYear(), localNow.getUTCMonth(), localNow.getUTCDate(), hour, minute)
-  // Only a day whose offset changes can repeat a time; check the noon offsets first to skip the rest.
-  const noonOffset = (day: number) => { const at = start + day * 86400000 + (12 - hour) * 3600000; return wall(at, zone) - at }
-  for (let day = 0; day < 370; day++) {
-    if (noonOffset(day) === noonOffset(day + 1)) continue
-    for (const candidate of [day, day + 1]) {
-      try { resolveLocal(start + candidate * 86400000, zone, 'reject') } catch (error) { if (error instanceof ScheduleError && error.code === 'ambiguousLocalTime') return true; throw error }
-    }
-  }
-  return false
-}
-
-/** When a schedule runs on its own: manual-only schedules wait for 立即运行. */
