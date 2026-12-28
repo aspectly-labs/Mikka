@@ -39,7 +39,7 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
     workspace: 'pat-scoped',
     onAuthFailure: credentialAuthRequired,
   },
-  async ({ request, requestId }) => {
+  async ({ request, requestId, session, requestedWorkspaceId }) => {
     if (new URL(request.url).searchParams.size > 0) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
         requestId,
@@ -48,7 +48,7 @@ export const GET = defineRoute<'session', 'pat-scoped'>(
       })
     }
     try {
-      const actor = await credentialActor(request)
+      const actor = await credentialActor(session, requestedWorkspaceId)
       return Response.json({ logins: await credentialStore.list(actor) }, { headers: privateHeaders })
     } catch (error) {
       return credentialFailure(error)
@@ -65,14 +65,13 @@ export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
     freshSession: true,
-    write: true,
     idempotency: 'optional',
     maxBodyBytes: MAX_BODY_BYTES,
     bodySchema: deleteCredentialSchema,
     onOriginFailure: credentialCsrfRejected,
     onAuthFailure: credentialAuthRequired,
   },
-  async ({ request, body, requestId }) => {
+  async ({ request, body, requestId, session, requestedWorkspaceId }) => {
     if (new URL(request.url).searchParams.size > 0) {
       return routeError(toMikkaErrorContract('VALIDATION_ERROR'), {
         requestId,
@@ -85,9 +84,7 @@ export const DELETE = defineRoute<'session', 'pat-scoped', Record<string, string
       if (request.headers.get('content-type')?.split(';')[0].trim() !== 'application/json') {
         throw new CredentialError('credential_json_required', 415)
       }
-      const headers = new Headers(request.headers)
-      headers.delete('content-length')
-      const actor = await credentialActor({ headers })
+      const actor = await credentialActor(session, requestedWorkspaceId)
       // IDNA can expand the origin. Bound the canonical payload as well as the wire bytes.
       if (Buffer.byteLength(JSON.stringify(body)) > MAX_BODY_BYTES) throw new CredentialError('credential_body_too_large', 413)
       if (body.origin.length > MAX_ORIGIN_LENGTH) throw new CredentialError('credential_submission_invalid', 400)

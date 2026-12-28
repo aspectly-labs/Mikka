@@ -24,7 +24,6 @@ const stub = (path: string, namedExports: Record<string, unknown>) =>
   mock.module(new URL(path, import.meta.url).href, { namedExports })
 stub('../../../../../lib/auth.ts', { auth: { api: { getSession: async () => viewer ? { user: { id: viewer } } : null } } })
 stub('../../../../../lib/db/index.ts', { pool: {} })
-stub('../../../../../lib/request-log.ts', { withRequestLog: (_path: string, handler: unknown) => handler })
 stub('../../../../../lib/primitives/define-route.ts', {
   defineRoute: (_spec: unknown, handler: (ctx: { request: Request }) => Response) =>
     (request: Request) => handler({ request }),

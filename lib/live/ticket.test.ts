@@ -18,11 +18,11 @@ const previous = { url: process.env.DEVICE_GATEWAY_URL, secret: process.env.DEVI
 before(async () => {
   process.env.DEVICE_GATEWAY_URL = 'https://gateway.test'
   process.env.DEVICE_GATEWAY_PUSH_SECRET = secret
-  mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async (input: { headers: Headers; query: { disableCookieCache: boolean } }) => {
+  mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async (input: { headers: Headers; query: { disableCookieCache: boolean } }) => {
     assert.equal(input.query.disableCookieCache, true)
     sessionHeaders = input.headers
     return owner ? { user: { id: owner }, session: { id: `session-${owner}` } } : null
-  } } } } })
+  } } })
   // Route/codec fixture only. The real membership, SSO and revocation barriers
   // are exercised without authorization mocks in live-authority.db.test.ts.
   mock.module(new URL('../task-workspace.ts', import.meta.url).href, { namedExports: { activeTaskWorkspaces: async (reader: { id: string }, workspaceId: string) => {
@@ -33,7 +33,6 @@ before(async () => {
   mock.module(new URL('../enterprise/live-authority.ts', import.meta.url).href, { namedExports: { workspaceLiveTicket: async (
     scope: { ownerId: string; workspaceId: string }, sessionId: string, config: Parameters<typeof liveTicket>[1],
   ) => ({ status: 'allowed', ticket: liveTicket(scope, config, Date.now(), sessionId) }) } })
-  mock.module(new URL('../request-log.ts', import.meta.url).href, { namedExports: { noteLogRpcAction: () => {}, noteLogUser: () => {}, withRequestLog: (_name: string, handler: (request: Request) => Promise<Response>) => handler } })
   route = await import('../../app/api/live/ticket/route')
 })
 

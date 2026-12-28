@@ -24,7 +24,6 @@ export const PUT = defineRoute<'session', 'pat-scoped'>(
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
   },
   ({ request, requestId }) => {
     const firstQueryKey = new URL(request.url).searchParams.keys().next().value

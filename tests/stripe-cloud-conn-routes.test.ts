@@ -218,16 +218,9 @@ before(async () => {
       withFreshSession: <T>(fn: () => T) => fn(),
     },
   })
-  mock.module('@/lib/request-log', {
-    namedExports: {
-      withRequestLog: (_route: string, handler: unknown) => handler,
-      noteLogUser: () => {},
-      currentRequestId: () => undefined,
-    },
-  })
   mock.module('@/lib/api-auth', {
     namedExports: {
-      auth: { api: { getSession: async () => apiSession } },
+      getApiSession: async () => apiSession,
     },
   })
   mock.module('@/lib/server-admin', {

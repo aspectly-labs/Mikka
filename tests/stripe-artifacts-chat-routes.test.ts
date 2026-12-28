@@ -70,7 +70,6 @@ type MockFileRow = {
 const state = {
   user: null as Record<PropertyKey, unknown> | null,
   tokenWorkspaceId: undefined as string | undefined,
-  writeAllowed: true,
   workspaceContextId: WS_A,
   workspaceContextThrows: null as Error | null,
   outsideToken: false,
@@ -122,16 +121,8 @@ function buildSession() {
 mock.module('@/lib/api-auth', {
   namedExports: {
     getApiSession: async () => buildSession(),
-    auth: { api: { getSession: async () => buildSession() } },
     apiWorkspaceAllowed: (session: { tokenWorkspaceId?: string } | null, workspaceId: string) =>
       !session?.tokenWorkspaceId || session.tokenWorkspaceId.toLowerCase() === workspaceId.toLowerCase(),
-  },
-})
-
-mock.module('@/lib/mobile-api', {
-  namedExports: {
-    mobileUser: async () => state.user,
-    writeAllowed: () => state.writeAllowed,
   },
 })
 
@@ -337,7 +328,6 @@ beforeEach(() => {
   process.env.OPEN_ARTIFACT_BRIDGE_SECRET = BRIDGE_SECRET
   process.env.OPEN_ARTIFACT_HOST_ORIGIN = HOST_ORIGIN
   setUser()
-  state.writeAllowed = true
   state.workspaceContextId = WS_A
   state.workspaceContextThrows = null
   state.outsideToken = false
@@ -742,7 +732,6 @@ test('chat/attachments preserves binary streaming + JSON control flow while enfo
   setUser()
 
   // Cross-origin -> 403 preserving string error + additive errorContract
-  state.writeAllowed = false
   const cross = await attachmentsPOST(
     new Request(baseUrl, {
       method: 'POST',
@@ -754,7 +743,6 @@ test('chat/attachments preserves binary streaming + JSON control flow while enfo
   const crossBody = await cross.json()
   assert.equal(crossBody.error, 'originNotAllowed')
   assert.equal(isMikkaErrorContract(crossBody.errorContract), true)
-  state.writeAllowed = true
 
   // JSON init with transport=direct + X-Request-Id; non-idempotent POST must NOT falsely echo Idempotency-Key
   const initRes = await attachmentsPOST(
@@ -1131,10 +1119,8 @@ test('chat/attachments/[id] preserves binary download & security headers while e
   assert.equal(delQuery.status, 400)
   assert.equal((await delQuery.json()).error.param, 'force')
 
-  state.writeAllowed = false
   const delCross = await delReq(FILE_ID, '', { origin: 'https://evil.example' })
   assert.equal(delCross.status, 403)
-  state.writeAllowed = true
 })
 
 // ---------------------------------------------------------------------------
@@ -1177,9 +1163,7 @@ test('chat/dictation enforces audio MIME allowlist, single-pass 10 MiB tooLarge 
   }
 
   // Cross-origin rejected fail-closed
-  state.writeAllowed = false
   assert.equal((await send(audioBytes, 'audio/webm', { origin: 'https://evil.example' })).status, 403)
-  state.writeAllowed = true
 
   // Null / empty body / malformed content-length rejected 400
   assert.equal((await send(null, 'audio/webm')).status, 400)

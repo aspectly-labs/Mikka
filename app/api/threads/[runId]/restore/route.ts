@@ -9,7 +9,6 @@ export const POST = defineRoute<'session', 'pat-scoped', { runId: string }>(
     auth: 'session',
     origin: 'same-origin-or-desktop',
     workspace: 'pat-scoped',
-    write: true,
   },
   async ({ request, params, user }) => {
     const respond = (body: unknown, status: number) => RouteResponse.json(body, { status, headers: { 'Cache-Control': 'private, no-store' } })

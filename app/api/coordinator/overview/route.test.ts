@@ -8,7 +8,7 @@ const overview = {
   running: [{ runId: '20000000-0000-4000-8000-000000000001', threadId: '30000000-0000-4000-8000-000000000001', issueId: '10000000-0000-4000-8000-000000000001', title: 'Fixture', status: 'running', updatedAt: '2026-11-22T11:00:00.000Z' }],
   pullRequests: [{ issueId: '10000000-0000-4000-8000-000000000001', branch: 'feat', url: 'https://example.invalid/pr/1', state: 'open', status: 'published', updatedAt: '2026-11-22T11:00:00.000Z' }],
 }
-mock.module(new URL('../../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async () => signedIn ? { user: identity } : null } } } })
+mock.module(new URL('../../../../lib/api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async () => signedIn ? { user: identity } : null } })
 mock.module(new URL('../../../../lib/coordinator/overview.ts', import.meta.url).href, { namedExports: { readCoordinatorOverview: async (user: { id: string }, workspaceId?: string) => { assert.equal(user.id, identity.id); assert.equal(workspaceId, requestedWorkspace); reads++; return overview } } })
 let requestedWorkspace: string | undefined
 let GET: typeof import('./route')['GET']

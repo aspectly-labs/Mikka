@@ -8,8 +8,8 @@ import { ACCEPTED_BOT_SHAPES, BOT_NAME_MAX, isStoredBotColor } from '@/lib/bot-s
 import { BOT_DEFAULT_AGENTS, botAliasSchema, botRunsOnSchema } from '@/lib/bot-settings'
 import { taskDestinationSchema } from '@/lib/task-destination'
 import { MODEL_ROUTING_EFFORTS } from '@/lib/model-routing'
-import { botRoute } from '@/lib/bot-route'
-import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeError, routeJson } from '@/lib/primitives/define-route'
+import { botFailure, botNotFound, botRequestError } from '@/lib/bot-route'
+import { DEFAULT_MAX_BODY_BYTES, defineRoute, routeError, routeJson, type RouteContext } from '@/lib/primitives/define-route'
 import { toMikkaErrorContract } from '@/lib/primitives/error-contract'
 import { withTaskWorkspace } from '@/lib/task-workspace'
 import { workspaceIdQuery } from '@/lib/workspace-selection'
@@ -35,20 +35,24 @@ const patchSchema = z.object({
 
 type BotPatchBody = z.infer<typeof patchSchema>
 
-const botNotFoundOnWorkspaceError = () => routeJson({ error: 'botNotFound' }, 404)
-
 /** The owner's Bot: its look and Captain settings (GET), or a change to them (PATCH). */
-function handle(request: Request, params: { botId: string }, parsedPatch?: BotPatchBody) {
-  return botRoute(request, params, async ({ userId, workspaceId, botId }) => {
+async function handle({ request, requestId, params: { botId }, user, workspace, body: parsedPatch }:
+  RouteContext<'session', 'member', { botId: string }, unknown, BotPatchBody | undefined, 'optional' | undefined>) {
+  if (workspaceIdQuery({ request }) === null) {
+    return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
+  }
+  const invalid = botRequestError(request, botId)
+  if (invalid) return invalid
+  const userId = user.id, workspaceId = workspace.id
+  try {
     const owner = { ownerId: userId, workspaceId }
     const store = await import('@/lib/bot-settings-store')
     const access = await import('@/lib/bot-access')
     const actor = { userId, workspaceId }
-    if (request.method === 'PATCH') {
-      if (!parsedPatch) throw new ActionFailureError('validationGeneric')
+    if (parsedPatch) {
       const { effort, visibility, subscribers, ...fields } = parsedPatch
       // One change, one transaction: a refused part leaves the Bot as it was.
-      await withTaskWorkspace(userId, workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
+      await withTaskWorkspace(user, workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
         if (Object.keys(fields).length) await updateOwnedBot(owner, { botId, ...fields })
         if (effort !== undefined) await store.setBotModelEffort(owner, botId, effort)
         if (visibility) await access.setBotVisibility(actor, botId, visibility, tx)
@@ -59,43 +63,33 @@ function handle(request: Request, params: { botId: string }, parsedPatch?: BotPa
       .where(and(eq(bots.id, botId), eq(bots.ownerId, userId), eq(bots.workspaceId, workspaceId))).limit(1)
     const settings = bot ? await store.readOwnedBotSettings(pool, owner, botId) : null
     if (!bot || !settings) throw new ActionFailureError('botNotFound')
-    return { ...bot, ...settings, ...(await access.botAccess(actor, botId)) }
-  })
+    return routeJson({ ...bot, ...settings, ...(await access.botAccess(actor, botId)) })
+  } catch (error) { return botFailure(error) }
 }
 
-export const GET = defineRoute<'session', 'pat-scoped', { botId: string }>(
+export const GET = defineRoute<'session', 'member', { botId: string }>(
   {
     auth: 'session',
     origin: 'any',
-    workspace: 'pat-scoped',
+    freshSession: true,
+    workspace: 'member',
     workspaceId: workspaceIdQuery,
-    onWorkspaceError: botNotFoundOnWorkspaceError,
+    onWorkspaceError: botNotFound,
   },
-  ({ request, params, requestId }) => {
-    if (workspaceIdQuery({ request }) === null) {
-      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
-    }
-    return handle(request, params)
-  },
+  handle,
 )
 
-export const PATCH = defineRoute<'session', 'pat-scoped', { botId: string }, unknown, BotPatchBody, 'optional'>(
+export const PATCH = defineRoute<'session', 'member', { botId: string }, unknown, BotPatchBody, 'optional'>(
   {
     auth: 'session',
     origin: 'same-origin-or-desktop',
-    workspace: 'pat-scoped',
+    workspace: 'member',
     workspaceId: workspaceIdQuery,
-    onWorkspaceError: botNotFoundOnWorkspaceError,
+    onWorkspaceError: botNotFound,
     freshSession: true,
-    write: true,
     idempotency: 'optional',
     maxBodyBytes: DEFAULT_MAX_BODY_BYTES,
     bodySchema: patchSchema,
   },
-  ({ request, params, requestId, body }) => {
-    if (workspaceIdQuery({ request }) === null) {
-      return routeError(toMikkaErrorContract('VALIDATION_ERROR'), { requestId, param: 'workspaceId' })
-    }
-    return handle(request, params, body)
-  },
+  handle,
 )

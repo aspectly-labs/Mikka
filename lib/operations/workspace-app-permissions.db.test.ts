@@ -64,35 +64,36 @@ test('workspace app permissions', { skip: !dbUrl }, async t => {
     const { agentKitDefaults, agentKitStore, agentScope } = await import('../agent-kit/service')
     const handler = createAgentDefinitionHandler({
       enabled: () => true,
-      authenticate: async request => request.headers.get('x-test-owner'),
-      scope: async (ownerId, botId) => agentScope(ownerId, botId),
+      scope: async ({ user }, botId) => agentScope(user.id, botId),
       store: agentKitStore,
       writePolicy: { enabled: () => true, settings },
       defaults: agentKitDefaults(),
       evaluate: async () => ({}),
     })
-    const command = (ownerId: string, botId: string, permissions: unknown, expectedVersion: string, extra = {}) => new Request(`https://fixture.invalid/api/bots/${botId}/definition`, {
-      method: 'POST',
-      headers: { origin: 'https://fixture.invalid', 'content-type': 'application/json', 'x-test-owner': ownerId },
-      body: JSON.stringify({ action: 'set_workspace_write_policy', permissions, expectedVersion, ...extra }),
-    })
+    const command = (ownerId: string, botId: string, permissions: unknown, expectedVersion: string, extra = {}) => handler(
+      { user: { id: ownerId, name: ownerId, email: ownerId + '@example.test' }, session: { id: ownerId } },
+      new Request(`https://fixture.invalid/api/bots/${botId}/definition`, {
+        method: 'POST',
+        headers: { origin: 'https://fixture.invalid', 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'set_workspace_write_policy', permissions, expectedVersion, ...extra }),
+      }), botId)
     const version = (await settings.readWorkspace(workspaceScope)).version
     await settings.setWorkspace(workspaceScope, { ...(await settings.readWorkspace(workspaceScope)).permissions, slack: 'deny' }, version)
     const before = (await settings.readWorkspace(workspaceScope)).version
-    const denied = await handler(command(member, memberBot, { slack: 'allow' }, before), memberBot)
+    const denied = await command(member, memberBot, { slack: 'allow' }, before)
     assert.equal(denied.status, 403)
     assert.deepEqual(await denied.json(), { error: 'workspaceAccessDenied' })
     assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'deny')
     const permissions = Object.fromEntries(Array.from({ length: 99 }, (_, i) => [`tool_${i}`, 'deny']))
     const full = { ...permissions, slack: 'allow' }
     for (const extra of [{ action: 'set_write_policy' }, { ownerId: member }, { expectedVersion: '00' }, { expectedVersion: 0 }])
-      assert.equal((await handler(command(admin, bot, full, before, extra), bot)).status, 400)
+      assert.equal((await command(admin, bot, full, before, extra)).status, 400)
     for (const invalid of [{ slack: 'ask' }, { browser_payment: 'ask' }, { github: 'permit' }, { 'Bad-Key': 'deny' }, { ...full, extra: 'deny' }]) {
-      assert.equal((await handler(command(admin, bot, invalid, before), bot)).status, 400)
+      assert.equal((await command(admin, bot, invalid, before)).status, 400)
       await assert.rejects(async () => settings.setWorkspace(workspaceScope, invalid, before), { name: 'ZodError' })
     }
     assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'deny')
-    const saved = await handler(command(admin, bot, full, before), bot)
+    const saved = await command(admin, bot, full, before)
     assert.equal(saved.status, 200)
     assert.equal((await settings.readWorkspace(workspaceScope)).permissions.slack, 'allow')
   })

@@ -3,7 +3,8 @@ import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { pool } from '@/lib/db'
 import { workspacePool } from '@/lib/workspace-db'
 import { discoverRunWorktree } from '@/lib/coding-workspace/identity'
-import { runWorkspaceFailure, runWorkspaceHeaders as headers, workspaceSessionStillValid } from '@/lib/coding-workspace/http'
+import { workspaceSessionStillValid } from '@/lib/http-security'
+import { runWorkspaceFailure, runWorkspaceHeaders as headers } from '@/lib/coding-workspace/http'
 import { defineRoute } from '@/lib/primitives/define-route'
 
 const workspaceId = ({ request }: { request: Request }) => new URL(request.url).searchParams.get('workspaceId')

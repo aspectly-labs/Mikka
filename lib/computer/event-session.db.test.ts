@@ -27,12 +27,9 @@ test('computer events authorize real sessions and read bounded owner/workspace p
     fresh.readFreshSessionsInScope(auth.api)
     // Only inject the isolated dependencies. Session verification, signed cache
     // cookies, membership SQL and event reads all use their real implementations.
-    mocks.push(mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { auth } }))
+    mocks.push(mock.module(new URL('../api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: auth.api.getSession } }))
     mocks.push(mock.module(new URL('../db/index.ts', import.meta.url).href, { namedExports: { pool: database } }))
     mocks.push(mock.module(new URL('../workspace-db.ts', import.meta.url).href, { namedExports: { workspacePool: database } }))
-    mocks.push(mock.module(new URL('../request-log.ts', import.meta.url).href, {
-      namedExports: { noteLogRpcAction: () => {}, withRequestLog: (_name: string, route: (request: Request) => Promise<Response>) => route },
-    }))
     const { GET } = await import('../../app/api/computer/events/route')
 
     const register = async (name: string) => {

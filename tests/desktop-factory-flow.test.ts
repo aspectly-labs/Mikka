@@ -11,7 +11,7 @@ test('Factory flow routes accept only a freshly verified native or browser human
   const verifiedUsers = new WeakSet<object>()
   const tx = { query: async () => ({ rows: [] }), release: () => {} }
   const mocks = [
-    mock.module(new URL('../lib/api-auth.ts', import.meta.url).href, { namedExports: { auth: { api: { getSession: async (input: { headers: Headers; query: { disableCookieCache: boolean } }) => {
+    mock.module(new URL('../lib/api-auth.ts', import.meta.url).href, { namedExports: { getApiSession: async (input: { headers: Headers; query: { disableCookieCache: boolean } }) => {
       authReads++
       assert.equal(input.query.disableCookieCache, true, 'every GET and approval revalidates the database session')
       observed.push(input.headers)
@@ -21,7 +21,7 @@ test('Factory flow routes accept only a freshly verified native or browser human
       const user = { id: 'owner' }
       verifiedUsers.add(user)
       return { user, session: { id: native ? 'native-session' : 'browser-session' } }
-    } } } } }),
+    } } }),
     // This unit retains the actual human credential/origin/core adapters.
     // Real Workspace/APP admission and tenant refusals have a separate PG suite.
     mock.module(new URL('../lib/factory/workspace-http.ts', import.meta.url).href, { namedExports: {
@@ -31,7 +31,6 @@ test('Factory flow routes accept only a freshly verified native or browser human
       },
     } }),
     mock.module(new URL('../lib/db/index.ts', import.meta.url).href, { namedExports: { pool: { connect: async () => tx } } }),
-    mock.module(new URL('../lib/request-log.ts', import.meta.url).href, { namedExports: { noteLogRpcAction: () => {}, withRequestLog: (_name: string, handler: unknown) => handler, noteLogUser: () => {} } }),
     mock.module(new URL('../lib/factory/server.ts', import.meta.url).href, { namedExports: {
       factoryHumanStore: { readTask: async (client: unknown, userId: string, id: string) => {
         readTasks++

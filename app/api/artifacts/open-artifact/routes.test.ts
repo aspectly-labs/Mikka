@@ -58,7 +58,6 @@ const getSessionMock = mock.fn(async () => ({
 mock.module('@/lib/api-auth', {
   namedExports: {
     getApiSession: getSessionMock,
-    auth: { api: { getSession: getSessionMock } },
   },
 })
 

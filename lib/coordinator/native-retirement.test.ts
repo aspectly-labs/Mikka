@@ -6,7 +6,7 @@ const forbidden=()=>{effects++;throw Error('Retired runtime cannot execute')}
 const stub=(path:string,namedExports:Record<string,unknown>)=>mock.module(new URL(path,import.meta.url).href,{namedExports})
 stub('../device-route.ts',{withDeviceRoute:(handler:unknown)=>handler})
 stub('../device-link.ts',{authenticateDevice:async()=>deviceOwner?{userId:deviceOwner}:null,ownsDevice:async(deviceId:string,owner:string)=>{ownershipReads++;return deviceId==='owned-device'&&owner==='owner'}})
-stub('../api-auth.ts',{auth:{api:{getSession:async()=>sessionOwner?{user:{id:sessionOwner}}:null}}})
+stub('../api-auth.ts',{getApiSession: async()=>sessionOwner?{user:{id:sessionOwner}}:null})
 stub('./native.ts',{nativeCoordinatorStore:new Proxy({},{get:()=>forbidden})})
 const deviceRoute=await import('../../app/v1/devices/[deviceId]/coordinator/route')
 const runtimeRoute=await import('../../app/api/coordinator/runtime/route')
