@@ -12,7 +12,6 @@ import { createOwnedBot, type CreateBotInput } from '@/lib/bot-create'
 import { pool } from '@/lib/db'
 import { deleteOwnedBot, ownArchivedBots, setOwnedBotArchived } from '@/lib/bot-lifecycle'
 import { currentWorkspaceActor } from '@/lib/workspace-admin/current'
-import { withTaskWorkspace } from '@/lib/task-workspace'
 import { botDefaultOptions, saveBotDefaults, workspaceBots, type BotDefaultOptions, type BotDefaults, type WorkspaceBotView } from '@/lib/workspace-admin/bots'
 
 /** A bot in the left column. Its instructions grow inside its chat, so they are not here. */
@@ -98,44 +97,11 @@ export async function listBotEnvironments(workspaceId?: string): Promise<ActionR
   })
 }
 
-/** The reasoning effort of the Bot's chat model; null is the model's default. */
-export async function setBotEffort(botId: string, effort: string | null, workspaceId?: string): Promise<ActionResult<{ id: string; effort: string | null }>> {
-  return workspaceAction(async () => {
-    await (await import('@/lib/bot-settings-store')).setBotModelEffort(await getOwner(workspaceId), botId, effort)
-    return { id: botId, effort }
-  })
-}
-
 const actorOf = async (workspaceId?: string) => { const owner = await getOwner(workspaceId); return { userId: owner.ownerId, workspaceId: owner.workspaceId } }
 
 /** Who can find the Bot and who follows it. */
 export async function getBotAccess(botId: string, workspaceId?: string): Promise<ActionResult<import('@/lib/bot-access').BotAccessView>> {
   return workspaceAction(async () => (await import('@/lib/bot-access')).botAccess(await actorOf(workspaceId), botId))
-}
-
-/** Share: the owner makes the Bot shared with the workspace or private, and sets its followers. */
-export async function setBotAccess(botId: string, input: { visibility?: 'shared' | 'private'; subscribers?: string[] }, workspaceId?: string): Promise<ActionResult<import('@/lib/bot-access').BotAccessView>> {
-  return workspaceAction(async () => {
-    const access = await import('@/lib/bot-access')
-    const actor = await actorOf(workspaceId)
-    const { db, withDatabaseTransaction } = await import('@/lib/db')
-    // Access and followers change together or not at all.
-    return withTaskWorkspace(actor.userId, actor.workspaceId, () => db.transaction(tx => withDatabaseTransaction(tx, async () => {
-      let view = input.visibility ? await access.setBotVisibility(actor, botId, input.visibility, tx) : await access.botAccess(actor, botId)
-      if (input.subscribers) view = await access.setBotSubscribers(actor, botId, input.subscribers)
-      return view
-    })))
-  })
-}
-
-/** Follow or stop following a Bot one can find. */
-export async function followBot(botId: string, follow: boolean, workspaceId?: string): Promise<ActionResult<{ subscribed: boolean }>> {
-  return workspaceAction(async () => (await import('@/lib/bot-access')).followBot(await actorOf(workspaceId), botId, follow))
-}
-
-/** Transfer ownership to another active member; the Bot's unfinished runs stop. */
-export async function transferBot(botId: string, toUserId: string, workspaceId?: string): Promise<ActionResult<{ id: string; ownerId: string }>> {
-  return workspaceAction(async () => (await import('@/lib/bot-access')).transferBotOwnership(await actorOf(workspaceId), botId, toUserId))
 }
 
 /** 归档 / 取消归档 one of the person's own bots (not the Coordinator), from its sidebar row (lib/bot-lifecycle.ts). */

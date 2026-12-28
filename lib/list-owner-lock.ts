@@ -2,8 +2,8 @@ import "server-only";
 import type { Pool, PoolClient } from "pg";
 
 /**
- * Runs `work` in one transaction that holds a per-person, per-workspace lock, so a limit counted
- * inside it (pins, saved views) cannot be passed by two concurrent writes. Read committed: each
+ * Runs `work` in one transaction that holds a per-person, per-workspace lock, so concurrent pins
+ * cannot both take the last available place. Under read committed isolation, each
  * statement after the lock sees every write committed before it was granted.
  */
 export async function withListOwnerLock<T>(

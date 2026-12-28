@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { cleanupLifecycleCase, createProviderObserver, isExactNativeCommand, lifecycleHash, MODELS, nativeEvidence, nativeSnapshotCommand,
   readOptions, reviewDeliveryValidation, runLifecycleCase, runThreadLifecycle, safeError } from './thread-lifecycle.mjs'
 import { watchRun } from './cloud-startup.mjs'
+import { actionNames } from '../check-desktop-output-schemas.mjs'
 
 // These cases select a fixture team by its admin's digest (the staging path); the default
 // temporary-team path is covered in scripts/acceptance/team-workspace.test.mjs.
@@ -81,16 +82,12 @@ test('entry requires main workflow, exact source, runner temp, and the existing 
   assert.deepEqual(MODELS, { claude_code: 'claude-haiku-5-5', codex: 'gpt-6-luna' })
 })
 
-test('Owner RPC action literals belong to the real registry and argument-schema closed sets', () => {
-  const actionNames = path => new Set([...readFileSync(new URL(path, import.meta.url), 'utf8')
-    .matchAll(/^  '([^']+)':/gm)].map(match => match[1]))
-  const registry = actionNames('../../lib/desktop-rpc/registry.ts')
-  const schemas = actionNames('../../lib/desktop-rpc/schemas.ts')
+test('Owner RPC action literals belong to the closed RPC input schemas', () => {
+  const schemas = new Set(actionNames(readFileSync(new URL('../../lib/desktop-rpc/schemas.ts', import.meta.url), 'utf8')))
   const source = readFileSync(new URL('./thread-lifecycle.mjs', import.meta.url), 'utf8')
   const used = new Set([...source.matchAll(/\.rpc\(\s*['"]([^'"]+)['"]/g)].map(match => match[1]))
-  assert.ok(used.size > 0 && registry.size > 0 && schemas.size > 0)
+  assert.ok(used.size > 0 && schemas.size > 0)
   for (const action of used) {
-    assert.ok(registry.has(action), `${action} is absent from the real RPC registry`)
     assert.ok(schemas.has(action), `${action} is absent from the real RPC argument schemas`)
   }
 })

@@ -4,8 +4,8 @@ import * as Y from 'yjs'
 import { addThread, replyToThread } from '@/lib/rich-text/comments-model'
 import { readDocumentThreads } from '@/lib/task-activity-wake'
 import { sniffTaskFileMediaType, taskFileDisplayPath, taskFileDownloadPath, taskInlineFileUploadPath } from '@/lib/task-attachments/contract'
-import { editTaskCommentInput, isReactionEmoji, setTaskCommentReactionInput } from './contract'
-import { deleteThreadMessage, editThreadMessage, findThreadMessage, liveMessageIds, referencedTaskFileIds } from './document'
+import { editTaskCommentInput, isDeletedMessage, setTaskCommentReactionInput } from './contract'
+import { deleteThreadMessage, editThreadMessage, findThreadMessage, referencedTaskFileIds } from './document'
 
 const AT = '2026-11-25T10:00:00.000Z'
 const LATER = '2026-11-25T11:00:00.000Z'
@@ -47,11 +47,12 @@ test('deleting a comment with replies leaves a tombstone; deleting the last live
   assert.deepEqual([tombstone.body, tombstone.deletedAt, tombstone.deletedBy, tombstone.attachments, tombstone.editedAt], ['', LATER, 'ann', undefined, undefined])
   assert.equal(reply.body, 'Reply')
   assert.deepEqual(thread(doc)!.messages.map(message => message.id), ['discussion-1-1', 'reply-1'])
-  assert.deepEqual([...liveMessageIds(readDocumentThreads(doc))], ['reply-1'])
+  assert.deepEqual(thread(doc)!.messages.filter(message => !isDeletedMessage(message)).map(message => message.id), ['reply-1'])
+  assert.deepEqual(referencedTaskFileIds(null, readDocumentThreads(doc)), [])
   // The last live message goes with its whole thread, tombstones included.
   const last = deleteThreadMessage(doc, findThreadMessage(doc, 'discussion-1', 'reply-1')!, 'bo', LATER)
   assert.deepEqual(last, { result: 'removed', threadRemoved: true, messageIds: ['discussion-1-1', 'reply-1'] })
-  assert.deepEqual(liveMessageIds(readDocumentThreads(doc)).size, 0)
+  assert.ok(thread(doc)!.messages.every(isDeletedMessage))
   doc.destroy()
 })
 
@@ -62,7 +63,7 @@ test('a reply written offline survives concurrent deletion of the only saved com
   const before = Y.encodeStateVector(offline)
   replyToThread(offline, 'discussion-1', { id: 'reply', author: 'Bo', body: 'Reply', at: LATER })
   deleteThreadMessage(server, findThreadMessage(server, 'discussion-1', 'discussion-1-1')!, 'ann', LATER)
-  assert.deepEqual(liveMessageIds(readDocumentThreads(server)).size, 0)
+  assert.ok(thread(server)!.messages.every(isDeletedMessage))
   Y.applyUpdate(server, Y.encodeStateAsUpdate(offline, before))
   Y.applyUpdate(offline, Y.encodeStateAsUpdate(server, Y.encodeStateVector(offline)))
   for (const peer of [server, offline]) {
@@ -110,11 +111,10 @@ test('inline files are referenced by taskFile nodes, task-file links and live co
 })
 
 test('reactions take exactly one emoji; edits and reactions validate their input', () => {
-  for (const emoji of ['👍', '❤️', '👍🏽', '👩‍💻', '🇨🇳', '1️⃣', '🎉']) assert.equal(isReactionEmoji(emoji), true, emoji)
-  for (const value of ['', 'a', '👍👍', ' 👍', '👍 ', 'ok👍', '<script>', '😀'.repeat(20), 42, null]) assert.equal(isReactionEmoji(value), false, String(value))
   const ref = { taskId: FILE, threadId: 'discussion-1', messageId: 'discussion-1-1' }
-  assert.equal(setTaskCommentReactionInput.safeParse({ ...ref, emoji: '🚀', reacted: true }).success, true)
-  assert.equal(setTaskCommentReactionInput.safeParse({ ...ref, emoji: 'x', reacted: true }).success, false)
+  const accepts = (emoji: unknown) => setTaskCommentReactionInput.safeParse({ ...ref, emoji, reacted: true }).success
+  for (const emoji of ['👍', '❤️', '👍🏽', '👩‍💻', '🇨🇳', '1️⃣', '🎉', '🚀']) assert.equal(accepts(emoji), true, emoji)
+  for (const value of ['', 'a', '👍👍', ' 👍', '👍 ', 'ok👍', '<script>', '😀'.repeat(20), 42, null]) assert.equal(accepts(value), false, String(value))
   assert.equal(editTaskCommentInput.parse({ ...ref, body: '  hi  ' }).body, 'hi')
   for (const bad of [{ ...ref, body: '   ' }, { ...ref, body: 'x'.repeat(2001) }, { ...ref, body: 'ok', extra: 1 },
     { ...ref, body: 'ok', attachments: [{ id: FILE, name: 'a', size: 1, mediaType: null }, { id: FILE, name: 'b', size: 1, mediaType: null }] },

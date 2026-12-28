@@ -30,7 +30,7 @@ import { tokenWorkspace } from '@/lib/tokens/principal'
 import { loadWorkspaceContext } from '@/lib/workspace-access'
 import { workspaceDb } from '@/lib/workspace-db'
 
-export interface DeviceRepoView {
+interface DeviceRepoView {
   id: string
   repoPath: string
   baseBranch: string | null
@@ -185,11 +185,11 @@ export async function readAgents(userId: string): Promise<AgentView[]> {
 
 /** Who currently collaborates on the issue (R-26): they see that its threads exist. */
 export async function issueThreadAccess(issueId: string) {
-  const { issue, user, teamId } = await requireIssueAccessWithoutBody(issueId)
+  const { issue, user } = await requireIssueAccessWithoutBody(issueId)
   if (!issue.workspaceId) throw new ActionFailureError('issueNotFound')
   const members = await workspaceDb.select({ id: workspaceMembers.userId }).from(workspaceMembers)
     .where(and(eq(workspaceMembers.workspaceId, issue.workspaceId), eq(workspaceMembers.status, 'active')))
-  return { issue, user, teamId, memberIds: new Set(members.map(member => member.id)) }
+  return { issue, user, memberIds: new Set(members.map(member => member.id)) }
 }
 
 export const threadColumns = {
@@ -240,9 +240,9 @@ async function readableThreadSelect(issueId: string, runId: string, columns: Thr
   return { row, user: access.user, issue: access.issue }
 }
 
-export function readableThread(issueId: string | null, runId: string, columns: typeof threadColumns): Promise<ReadableThreadResult<typeof threadColumns>>
-export function readableThread(issueId: string | null, runId: string, columns: typeof threadCursorColumns): Promise<ReadableThreadResult<typeof threadCursorColumns>>
-export function readableThread(issueId: string | null, runId: string, columns: typeof threadIdentityColumns): Promise<ReadableThreadResult<typeof threadIdentityColumns>>
+/** Issue reads require current membership and ownership. Standalone reads bind the
+ * same owner and workspace in the query, including when resolving a linked run. */
+export function readableThread<T extends ThreadColumns>(issueId: string | null, runId: string, columns: T): Promise<ReadableThreadResult<T>>
 export async function readableThread(issueId: string | null, runId: string, columns: ThreadColumns): Promise<ReadableThreadResult<ThreadColumns>> {
   if (issueId !== null) return readableThreadSelect(issueId, runId, columns)
   const user = await getWorkspaceReader()
@@ -270,12 +270,12 @@ export async function readableThread(issueId: string | null, runId: string, colu
 }
 
 /** Something a person says in a running thread; the daemon delivers it to the agent. */
-export async function requireThreadHumanSession(userId: string) {
+export async function requireThreadHumanSession(userId: string, mismatch: 'authRequired' | 'runNotFound' = 'authRequired') {
   const requestHeaders = await headers()
   if (!desktopHumanSessionId() && (requestHeaders.has('authorization') || !requestHeaders.get('cookie')))
     throw new ActionFailureError('authRequired')
   const session = await auth.api.getSession({ headers: requestHeaders, query: { disableCookieCache: true } })
-  if (!session?.user || !session.session?.id || session.user.id !== userId) throw new ActionFailureError('authRequired')
+  if (!session?.user || !session.session?.id || session.user.id !== userId) throw new ActionFailureError(mismatch)
   return session
 }
 
