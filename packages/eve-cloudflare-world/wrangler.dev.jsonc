@@ -8,7 +8,7 @@
   "vars": {
     "WORLD_WORKLOAD": "eve",
     "EVE_WORLD_NAMESPACE": "epic3076-dev",
-    "EVE_RELEASES": "{\"8ba495970a-1-1\":\"EVE_DELIVERY_DEV\"}"
+    "EVE_RELEASES": { "8ba495970a-1-1": "EVE_DELIVERY_DEV" }
   },
   "durable_objects": {
     "bindings": [
