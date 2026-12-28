@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomBytes, randomUUID } from 'node:crypto'
 import test from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { Pool } from 'pg'
+import { Connection, Pool } from 'pg'
 import { ActionFailureError } from '../lib/action-error'
 import { overrideDeploymentSwitch } from '../lib/deployment-switches'
 import { decode, DESKTOP_RPC_PREVIOUS_VERSION, DESKTOP_RPC_VERSION } from '../lib/desktop-rpc/wire'
@@ -252,8 +252,19 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
     return { id, attemptId, sourceEventId }
   }
 
-  await t.test('only the owner sees the current question and authorized Factory task', async () => {
+  await t.test('only the owner sees the current question and authorized Factory task', async t => {
     const { detail, list, target: { runId, issueId }, send, messages } = await thread('stopped')
+    // Observe the real driver so a redacted response cannot hide a private read.
+    const parsed = t.mock.method(Connection.prototype, 'parse').mock
+    const checkReads = async <T>(read: () => Promise<T>, questions: number, tasks?: number) => {
+      parsed.resetCalls()
+      const result = await read()
+      const count = (table: string, field: string) => parsed.calls.filter(({ arguments: [query] }) =>
+        query.text.includes(table) && query.text.includes(field)).length
+      assert.equal(count('factory_questions', 'afterMs'), questions, 'question badge reads')
+      if (tasks !== undefined) assert.equal(count('factory_tasks', 'sourceAllowed'), tasks, 'Factory task reads')
+      return result
+    }
     const badges = async () => [(await detail()).thread.question, (await list()).threads[0].question]
     const flags = ['factoryRouting', 'factoryLifecycle'] as const
     for (const flag of flags) overrideDeploymentSwitch(flag, true)
@@ -265,14 +276,15 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
         VALUES ($1,$2,$3,$4,$5,'verify',$6,'original',1,'{}','decision','Private choice?','{}','waiting_user','Waiting',$7)`,
       [randomUUID(), owner, issueId, task.id, task.attemptId, runId, task.sourceEventId])
       assert.partialDeepStrictEqual((await detail()).thread, { issueId, factoryTaskId: task.id, replyAvailable: false, retryAvailable: false })
-      assert.deepEqual(await badges(), ['waiting', 'waiting'])
+      assert.deepEqual(await checkReads(badges, 2, 1), ['waiting', 'waiting'])
       assert.deepEqual(await send('Answer'), refused('threadCannotContinue'))
-      const listed = await rpc(await desktop(member), 'pollIssueThreads', [issueId]) as Awaited<ReturnType<typeof actions.pollIssueThreads>>
+      const listed = await checkReads(async () =>
+        rpc(await desktop(member), 'pollIssueThreads', [issueId]), 0, 0) as Awaited<ReturnType<typeof actions.pollIssueThreads>>
       assert.partialDeepStrictEqual(listed.threads[0], { id: runId, detail: null, question: null })
       assert.doesNotMatch(JSON.stringify(listed), /Private choice|Private thread|Owned Bot/)
       for (const flag of flags) {
         overrideDeploymentSwitch(flag, false)
-        assert.deepEqual(await badges(), [null, null], flag)
+        assert.deepEqual(await checkReads(badges, 0), [null, null], flag)
         overrideDeploymentSwitch(flag, true)
       }
       await pool.query('UPDATE factory_questions SET "userId"=$2 WHERE "originRunId"=$1', [runId, member])
@@ -284,16 +296,16 @@ test('Thread actions use the signed-in owner and the current attempt', { skip: !
       await pool.query("UPDATE factory_questions SET status='resuming' WHERE \"originRunId\"=$1", [runId])
       assert.deepEqual(await badges(), ['resuming', 'resuming'])
       await pool.query("UPDATE agent_runs SET status='running' WHERE id=$1", [runId])
-      assert.deepEqual(await badges(), [null, null])
+      assert.deepEqual(await checkReads(badges, 0), [null, null])
       const newer = await bindStage(issueId, null, 'execute')
       assert.equal((await detail()).thread.factoryTaskId, newer.id)
       await pool.query('UPDATE coordinator_events SET "userId"=$2 WHERE id=$1', [newer.sourceEventId, member])
       assert.partialDeepStrictEqual((await detail()).thread, { issueId, factoryTaskId: null })
-      assert.equal(await rpc(await desktop(member), 'getIssueThread', [issueId, runId], 400), 'runNotFound')
+      assert.equal(await checkReads(async () => rpc(await desktop(member), 'getIssueThread', [issueId, runId], 400), 0, 0), 'runNotFound')
       const pending = randomUUID()
       await pool.query(`INSERT INTO issues(id,"userId",title,content,status,priority)
         VALUES ($1,$2,'Unbound','{"type":"doc"}','todo','normal')`, [pending, owner])
-      assert.equal(await rpc(browser, 'getIssueThread', [pending, runId], 400), 'issueNotFound')
+      assert.equal(await checkReads(() => rpc(browser, 'getIssueThread', [pending, runId], 400), 0, 0), 'issueNotFound')
       assert.deepEqual(await messages(), [])
     } finally { for (const flag of flags) overrideDeploymentSwitch(flag, undefined) }
   })
