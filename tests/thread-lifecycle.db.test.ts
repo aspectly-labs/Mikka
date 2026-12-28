@@ -347,6 +347,11 @@ test('move retargets a queued run device↔device and a settled thread to cloud,
   await pool.query(`INSERT INTO agent_runs (id,"userId","agentId","workspaceId","issueId","botId",status,"retryOf","deviceId","deviceRepoId",thread_id)
     SELECT $1,"userId","agentId","workspaceId","issueId","botId",'queued',$2,$3,$4,thread_id FROM agent_runs WHERE id=$2`, [queuedId, rootId, sourceDevice, sourceRepo])
   kept.push(queuedId)
+  // A device UUID cannot turn a queued move into a cloud deployment.
+  effects.length = 0
+  assert.equal(await moveThread(owner, rootId, { deviceId: cloudDevice }), null)
+  assert.deepEqual(effects, [])
+  assert.equal((await pool.query('SELECT "deviceId" FROM agent_runs WHERE id=$1', [queuedId])).rows[0].deviceId, sourceDevice)
   // A queued run's claim re-validates the frozen identity — freeze one on the
   // source device so the move proves the rebind actually retargets it.
   await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2 WHERE id=$1`, [queuedId, JSON.stringify({ harness: 'codex', executionIdentity: {

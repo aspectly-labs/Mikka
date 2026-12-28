@@ -27,7 +27,8 @@ async function resolveMoveTarget(client: PoolClient, { ownerId, source, runIds }
       WHERE s.id=ANY(${sql.param(runIds)}::uuid[]) ORDER BY array_position(${sql.param(runIds)}::uuid[],s.id) DESC LIMIT 1`)
     return runtime ?? null
   }
-  const { rows: [device] } = await tx.execute(sql`SELECT id FROM ${devices} WHERE id=${target} AND "ownerId"=${ownerId}`)
+  const { rows: [device] } = await tx.execute(sql`SELECT id FROM ${devices}
+    WHERE id=${target} AND "ownerId"=${ownerId} AND kind='local' AND enabled AND "removedAt" IS NULL`)
   if (!device) return null
   if (queued) return { deviceId: target, agentId: null, workspaceId: null }
   const { rows: [agent] } = await tx.execute<{ id: string }>(sql`
