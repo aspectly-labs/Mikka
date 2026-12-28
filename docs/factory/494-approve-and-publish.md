@@ -19,3 +19,5 @@ Keep the legacy *unfinished-row* continuation until (1) all writers run the atom
 ## Verification
 
 Use `pnpm test:factory-approval-db`, `pnpm test:factory-activity-http-db`, and the self-improvement registry/evaluation suites against an explicit disposable PostgreSQL 17 target. Tests verify concurrent click replay, transaction rollback after a local effect, scoped continuation of old rows, verified model evidence, ordinary browser credentials and unchanged code acceptance. No test performs a GitHub merge or cloud deployment.
+
+A registered skill is not a passing assessment. The renderer displays the latest recorded model assessment, with a separate non-actionable pending/not-passed state; the write owner still rebinds all current evidence within its transaction. A verified skill receipt closes the task for the detailed thread, board, inbox and activity, with its original completion instant. Existing v2 consumers see the stable completed/done state, not a fictitious PR merge, answer or accepted deliverable. The additive skill detail identifies the effect and timestamp. The receipt and human decisions remain readable after completion.

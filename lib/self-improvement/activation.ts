@@ -9,6 +9,7 @@ import {
 } from "../factory/publication-operation";
 import type { SkillPublicationReceipt } from "../factory/publication-receipt";
 import { digest, ImprovementError } from "./contract";
+import { latestSkillAssessment } from "./evaluation-comparison";
 import { resolveSkillVersion } from "./registry";
 
 const SKILL_ACTIVATION_TARGET = "mikka-builtin:run-report";
@@ -69,9 +70,8 @@ async function verifyActivationEvidence(
     if (!metadata || metadata.commitSha !== input.candidate.sha || metadata.repository !== input.candidate.repository
       || metadata.candidateId !== task.candidateId || metadata.issueId !== task.issueId) fail();
     const {rows:[latest]} = await tx.query<{id: string}>(`
-      SELECT e.id FROM improvement_skill_evaluations e JOIN improvement_evaluation_results r ON r."evaluationId"=e.id
-      WHERE e."userId"=$1 AND e."proposalId"=$2 AND e."candidateVersionId"=$3
-      ORDER BY e."createdAt" DESC,e.id DESC LIMIT 1`, [auth.ownerId, metadata.proposalId, metadata.versionId]);
+      SELECT assessment.id FROM (VALUES($1::text,$2::uuid,$3::uuid)) AS skill("userId","proposalId","versionId")
+      CROSS JOIN LATERAL (${latestSkillAssessment}) assessment`, [auth.ownerId, metadata.proposalId, metadata.versionId]);
     if (!latest) fail();
     const evaluation = await dependencies.passingEvaluation(tx, auth.ownerId, metadata.proposalId, metadata.versionId, latest.id);
     return { registered, metadata, evaluation };
