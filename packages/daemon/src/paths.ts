@@ -62,7 +62,6 @@ export function daemonPaths(dataDir: string) {
     /** Pinned Claude Code and Codex the daemon installs for its runs. */
     harness: join(dataDir, "harness"),
     logs: join(dataDir, "logs"),
-    devRepos: join(dataDir, "dev-repos.json"),
   }
 }
 export type DaemonPaths = ReturnType<typeof daemonPaths>

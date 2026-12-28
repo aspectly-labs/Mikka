@@ -1,5 +1,5 @@
 import { captureRunFailure } from '@mikka/protocol/run-failure'
-import { CLOUD_ERROR_CODES, CloudServiceError } from './cloud-services/errors'
+import { CLOUD_ERROR_STATUS, CloudServiceError } from './cloud-services/errors'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { chatFailure, failureMessageKey } from './chat-failure'
@@ -149,7 +149,7 @@ test('a cloud refusal crossing the model streaming step keeps its code and billi
   assert.deepEqual(chatFailure({ working: false, error: observed }),
     { kind: 'failed', cloudCode: 'cloud_quota_exhausted', raw: 'cloud_quota_exhausted' })
   for (const version of ['2.0.80', '2.1.0', '3.0.0-beta.1']) {
-    for (const code of CLOUD_ERROR_CODES) {
+    for (const code of Object.keys(CLOUD_ERROR_STATUS)) {
       const error = `Step "step//@ai-sdk/workflow@${version}//doStreamStep" failed after 0 retries: ${code} (response)`
       const failure = chatFailure({ working: false, error })!
       assert.deepEqual(failure, { kind: 'failed', cloudCode: code, raw: `${code} (response)` })

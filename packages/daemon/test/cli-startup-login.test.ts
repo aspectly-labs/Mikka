@@ -1,11 +1,11 @@
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { Daemon } from '../src/main'
 import { runCli } from '../src/cli'
 import { createLogger } from '../src/log'
 import { daemonPaths } from '../src/paths'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { connectDaemonInDataDir } from '../src/rpc/client'
 import { RpcServer } from '../src/rpc/server'
 import { writeJsonAtomic } from '../src/fs-util'
@@ -31,6 +31,12 @@ function daemon(dataDir: string) {
   daemons.push(process)
   return { process, register, link, server }
 }
+
+it('rejects a non-URL server without creating a device credential in dev', async () => {
+  const root = tempDir()
+  expect(await runCli(['daemon', '--dev', '--server', 'memory', '--data-dir', root], io)).toBe(2)
+  expect(existsSync(daemonPaths(root).device)).toBe(false)
+})
 
 it('keeps the no-daemon login persisted for a later normal start', async () => {
   const root = tempDir()

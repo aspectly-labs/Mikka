@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { expect, it } from 'vitest'
 import { withChatFiles } from '@mikka/protocol/chat-attachments'
 import { Daemon } from '../src/main'
-import { MemoryServer } from '../src/server-link'
+import { MemoryServer } from './memory-server'
 import { makeRepo, tempDir, waitFor } from './helpers'
 
 it('the real daemon materializes initial and live-input files before handing their paths to the harness', async () => {

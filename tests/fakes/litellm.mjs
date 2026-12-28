@@ -4,7 +4,7 @@ import { createServer } from 'node:http'
 
 export const FAKE_LITELLM_KEY = 'mikka-local-litellm'
 export const FAKE_MODEL_KEY = 'mikka-local-model-placeholder'
-export const FAKE_MODELS = ['mikka-default', 'mikka-title', 'mikka-decision', 'mikka-planning', 'mikka-test', 'mvp-subscription-model', 'deepseek-flash', 'deepseek-v4.1-flash']
+export const FAKE_MODELS = ['fixture-account', 'mikka-default', 'mikka-title', 'mikka-decision', 'mikka-planning', 'mikka-test', 'mvp-subscription-model']
 const MAX_BODY = 16 * 1024 * 1024
 const parts = text => String(text).match(/[\s\S]{1,24}/g) ?? []
 const unbox = value => { try { return JSON.parse(value) } catch { return value } }

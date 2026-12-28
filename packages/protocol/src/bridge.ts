@@ -241,10 +241,5 @@ export interface MikkaBridge {
   quota: {
     get(): Promise<QuotaSnapshotReport>
   }
-  /** Deliverable previews, isolated from the app (see `./preview`). */
-  preview: {
-    /** Hands an HTML page to main; returns the URL to load in the iframe. */
-    html(html: string): Promise<string>
-  }
 }
 export type { BundledBridge, BundledSession, BundledSignIn, BundledLiveEvent, LivePrepareResult, BundledServer, BundledServerState, BundledServerProbe, BundledTelemetryState } from './bundled'

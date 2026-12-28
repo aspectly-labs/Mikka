@@ -1,10 +1,8 @@
-/** Local-only DeepSeek setup. Provider keys stay in process memory. */
+/** Install the local fixture key and follow its advertised model order. */
 import type { Pool } from 'pg'
 import type { OrderChange } from '@/lib/model-order'
 import { entryKey, type OrderEntry, type OrderHarness } from '@/lib/model-order-plan'
-import { assertFlashTestModel } from '../test-model-policy.mjs'
 
-export const DEV_MODEL_PREFERENCE = [/v4\.1.*flash/i, /flash/i]
 interface ModelKey { id: string; models: string[] }
 export interface SeedDeps {
   owners(): Promise<{ ownerId: string; key?: ModelKey }[]>
@@ -14,7 +12,7 @@ export interface SeedDeps {
   choose(scope: { ownerId: string; workspaceId: string }, botId: string | null, keyId: string, model: string): Promise<void>
 }
 
-/** The next production writer change that puts the local Flash API-key entry at
+/** The next production writer change that puts the first reported API-key model at
  * dispatch position zero. `bot_model_choices` is only Bot chat preference; this
  * action is the separate coding-run model-order preference. */
 export function modelOrderSeedAction(order: { preferredHarness: OrderHarness; entries: Pick<OrderEntry, 'id' | 'harness' | 'model' | 'source'>[] }, keyId: string, model: string): OrderChange | null {
@@ -26,16 +24,6 @@ export function modelOrderSeedAction(order: { preferredHarness: OrderHarness; en
   return { kind: 'reorder', ids: [existing.id, ...order.entries.filter(entry => entry.id !== existing.id).map(entry => entry.id)] }
 }
 export type SeedState = Map<string, { failures: number; retryAt: number }>
-export function preferredModel(models: string[]): string | undefined {
-  for (const pattern of DEV_MODEL_PREFERENCE) {
-    const hit = models.find(model => {
-      if (!pattern.test(model)) return false
-      try { assertFlashTestModel(model); return true } catch { return false }
-    })
-    if (hit) return hit
-  }
-  return undefined
-}
 
 /** Failures are isolated and backed off; existing keys never refetch /models. */
 export async function seedModelKeys(apiKey: string | undefined, deps: SeedDeps, log: (line: string) => void = () => {}, state: SeedState = new Map(), now = Date.now): Promise<number> {
@@ -45,14 +33,14 @@ export async function seedModelKeys(apiKey: string | undefined, deps: SeedDeps, 
     if ((state.get(ownerId)?.retryAt ?? 0) > now()) continue
     try {
       const key = existing ?? await deps.addKey(ownerId, apiKey)
-      const model = preferredModel(key.models)
-      if (!model) throw new Error('DS 4.1 Flash is not listed by the DeepSeek key')
+      const [model] = key.models
+      if (!model) throw new Error('The fixture returned no models')
       for (const scope of await deps.scopes(ownerId, key.id, model)) {
         await deps.prefer({ ownerId, workspaceId: scope.workspaceId }, key.id, model)
         for (const botId of scope.botIds) await deps.choose({ ownerId, workspaceId: scope.workspaceId }, botId, key.id, model)
       }
       state.delete(ownerId)
-      if (!existing) { log(`seeded DeepSeek key for 1 account (model ${model})`); seeded++ }
+      if (!existing) { log('seeded a fixture key for 1 account'); seeded++ }
     } catch {
       const failures = (state.get(ownerId)?.failures ?? 0) + 1
       const delay = Math.min(300_000, 30_000 * 2 ** Math.min(failures - 1, 4))

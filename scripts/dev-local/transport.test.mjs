@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { FAKE_MODEL_KEY } from '../../tests/fakes/litellm.mjs'
-import { localModelEnvironment } from './model-environment.mjs'
 import { LOCAL_LITELLM_KEY, LOCAL_LITELLM_URL } from './services.mjs'
 import { devLocalMode } from './guard.mjs'
 import { devLocalTarget, installDevLocalTransport } from './transport.mjs'
@@ -45,29 +44,18 @@ test('the transport refuses to install outside dev:local and rewrites only match
   assert.deepEqual(seen, ['http://127.0.0.1:3191/github/user/4242', 'http://127.0.0.1:3191/litellm/v1/models'])
 })
 
-test('scripted acceptance refuses all live inference, preserving model-selection validation', async () => {
+test('local acceptance rejects live inference even with inherited credentials and the retired live flag', async () => {
+  const env = { ...local, MIKKA_LOCAL_LIVE_MODELS: '1', MIKKA_LITELLM_URL: 'https://manual.invalid', MIKKA_LITELLM_MASTER_KEY: 'fixture' }
   const seen = []
-  const restore = installDevLocalTransport(local, async request => { seen.push(request.url); return new Response('ok') })
+  const restore = installDevLocalTransport(env, async request => { seen.push(request.url); return new Response('ok') })
   try {
-    for (const [url, method, body] of [
-      ['https://api.deepseek.com/v1/chat/completions', 'POST', { model: 'deepseek-v4-pro' }],
-      ['https://api.deepseek.com/anthropic/v1/messages', 'POST', { model: 'deepseek-v4-pro' }],
-      ['https://ai-gateway.vercel.sh/v1/responses', 'POST', { model: 'deepseek/deepseek-v4-pro' }],
-      ['http://127.0.0.1:3000/mikka/api/rpc', 'POST', { version: 1, action: 'execution-settings.chooseBotModel', args: [null, 'apikey:fixture:deepseek-v4-pro'] }],
-    ]) await assert.rejects(() => fetch(url, { method, body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), /Flash-only test policy/)
-    assert.deepEqual(seen, [], 'A rejected Pro request must never reach upstream fetch')
-    await assert.rejects(() => fetch('https://api.deepseek.com/v1/chat/completions', { method: 'POST', body: JSON.stringify({ model: 'deepseek-flash' }) }), /unstubbed external request/)
-    assert.equal(seen.length, 0)
+    for (const url of [
+      'https://api.deepseek.com/v1/chat/completions',
+      'https://api.deepseek.com/anthropic/v1/messages',
+      'https://ai-gateway.vercel.sh/v1/responses',
+      env.MIKKA_LITELLM_URL + '/v1/chat/completions',
+    ]) await assert.rejects(fetch(url, { method: 'POST', body: '{}' }), /unstubbed external request/)
+    await assert.rejects(fetch('https://api.deepseek.com/v1/models', { headers: { authorization: 'Bearer inherited' } }), /Synthetic/)
+    assert.deepEqual(seen, [])
   } finally { restore() }
-})
-
-
-test('scripted configuration overwrites inherited model keys and live mode requires deliberate manual configuration', () => {
-  assert.deepEqual(localModelEnvironment({ MIKKA_LITELLM_URL: 'https://real.invalid', MIKKA_LITELLM_MASTER_KEY: 'inherited', DEEPSEEK_API_KEY: 'inherited' }), {
-    MIKKA_LITELLM_URL: LOCAL_LITELLM_URL, MIKKA_LITELLM_MASTER_KEY: LOCAL_LITELLM_KEY, DEEPSEEK_API_KEY: FAKE_MODEL_KEY,
-  })
-  const manual = { MIKKA_LOCAL_LIVE_MODELS: '1', MIKKA_LITELLM_URL: 'https://manual.invalid', MIKKA_LITELLM_MASTER_KEY: 'explicit', DEEPSEEK_API_KEY: 'explicit' }
-  assert.equal(localModelEnvironment(manual).MIKKA_LITELLM_URL, manual.MIKKA_LITELLM_URL)
-  for (const flags of [{ CI: '1' }, { GITHUB_ACTIONS: 'true' }, { LOCAL_LOOP_ITEMS: '1' }, { MIKKA_LOCAL_LOOP: '1' }]) assert.throws(() => localModelEnvironment({ ...manual, ...flags }), /forbidden/)
-  assert.throws(() => localModelEnvironment({ MIKKA_LOCAL_LIVE_MODELS: '1' }), /requires an explicit/)
 })

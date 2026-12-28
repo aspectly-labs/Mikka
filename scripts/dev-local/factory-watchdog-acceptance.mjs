@@ -9,7 +9,6 @@ import { randomUUID } from 'node:crypto'
 import { readFile, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { assertFlashTestModel } from '../test-model-policy.mjs'
 import { assertOnlineDaemonStatus, beginAutomaticHandoff, daemonStatus, waitForOnlineDaemonStatus } from './factory-handoff-acceptance.mjs'
 import { nativeRunIdentity, nativeTerminationState, ownedDaemonGroups, processTable, suspendNativeRun } from './daemon-fault.mjs'
 
@@ -46,7 +45,7 @@ export async function verifyFactoryWatchdog(context) {
   const evidence = { version: 1, marker, status: 'running', startedAt: new Date().toISOString(),
     scenario: 'online-server-watchdog-with-stale-checkpoint-block', daemonDefaultStallMinutes: 10, daemonStallMinutes: 60,
     factoryExecuteWindowMs: EXECUTE_WINDOW_MS, checkpointRecoveryWindowMinutes: 30,
-    boundaries: ['Normal owner APIs and real DeepSeek Flash initial execution', 'Existing independent minute cron; no private sweep calls or SQL writes',
+    boundaries: ['Normal owner APIs and scripted LiteLLM execution', 'Existing independent minute cron; no private sweep calls or SQL writes',
       'Native executor only is suspended; daemon heartbeat and lease remain live', 'Server watchdog isolation, not default-daemon latency, a before/after benchmark, or cloud-device acceptance',
       'A stale checkpoint must block B before native/model execution; no recovery success is inferred'], samples: [] }
   const record = async (phase, data = {}) => {
@@ -194,7 +193,7 @@ This task exercises the host's existing stall recovery. Do not commit, push, cre
     assert.equal(retry.report?.summary, STALE_CHECKPOINT)
     assert.equal(retry.startedAt, null, 'B must reject the stale snapshot before native/model execution')
     assert.equal(retry.sessionId, null)
-    assertFlashTestModel(retry.agentDefinition?.model)
+    assert.equal(retry.agentDefinition?.model, original.agentDefinition.model)
     assert.ok(time(retry.createdAt) >= time(acknowledged.finishedAt), 'B was admitted before A acknowledged the stop')
     assert.equal(retry.agentDefinition.executionIdentity.requester, original.agentDefinition.executionIdentity.requester)
     assert.equal(retry.agentDefinition.executionIdentity.outputOwner, original.agentDefinition.executionIdentity.outputOwner)
