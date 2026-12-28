@@ -388,6 +388,11 @@ Choose a published image and its matching Compose file. Pin the image digest or 
 
 The server works without a Mikka account. For optional official GitHub and hosted models, set `MIKKA_SERVER_ADMIN_USER_IDS` to the explicit local administrator IDs and use Settings → Mikka Cloud. Each person binds their own cloud account under Settings → Account, or the administrator supplies a team server key. The account settings show which credits apply. See [the public API contract](cloud-services-api.md).
 
+Mobile push delivery has been retired. When upgrading a custom client, remove
+the `push-content` action from `POST /api/cloud/connect` and the `pushContent`
+field from status reads. The server rejects that action with HTTP 400 and
+leaves stored preferences untouched.
+
 See [BYOK services](self-hosting-byok.md) for SMTP, S3, local vault and default-model configuration, and [builtin realtime](self-hosting-realtime.md) for multi-instance operation.
 
 A public checkout builds the server with a page that only says where to get an official client, for `pnpm build`, `pnpm build:app` and `pnpm --filter @mikka/frontend build`; its manifest marks it `headless`. Official Web and Desktop builds compile the interface from a separate private Git checkout at its matching revision ([UI overlay](ui-overlay.md)), and a production Desktop build refuses to run without one.
