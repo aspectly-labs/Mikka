@@ -775,7 +775,7 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     await assert.rejects(queue(foreign.binding, `foreign:${randomUUID()}`, await task(p.id, p.workspaceId)), cloud ? { status: 409 } : { code: 'executionAccountUnavailable' }, 'an id never grants access to another Agent or owner’s subscription')
   })
 
-  await t.test('cloud queue refuses a key withdrawn after preflight even when another key serves the same model', async () => {
+  await t.test('device and cloud queues refuse a key withdrawn after preflight even when another key serves the same model', async () => {
     const p = await person('key-withdrawn-before-cloud-queue')
     const selected = await addKey(p.id, 'anthropic', `sk-ant-${randomBytes(16).toString('hex')}`, ['key-model-a'])
     // Both presets can serve the selected model through the real gateway route.
@@ -799,6 +799,8 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
       (SELECT count(*) FROM thread_machines WHERE "ownerId"=$1) AS machines,
       (SELECT count(*) FROM run_publications WHERE "userId"=$1) AS publications`, [p.id])).rows[0]
     const before = await snapshot()
+    await assert.rejects(queueRun(p.id, { issueId: p.issueId, agentId: p.agents.claude_code, repo: p.remote,
+      model: 'key-model-a', apiKeyId: selected.id, readOnly: true }, p.botId), { code: 'executionAccountUnavailable' })
     await assert.rejects(queueCloudRun(pool, { userId: p.id, workspaceId: p.workspaceId }, {
       botId: p.botId, issueId: p.issueId, agentId, deviceRepoId: repoId, title: 'Keep selected key', body: '', model: 'key-model-a', apiKeyId: selected.id, readOnly: true,
     }), { status: 409 })

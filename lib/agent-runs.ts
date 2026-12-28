@@ -232,6 +232,7 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
     selection: { modelDispatch: input.modelDispatch, subscriptionBindingId: parsed.data.subscriptionBindingId },
     botWorkspaceId: botId ? workspaceId : null, choiceWorkspaceId: workspaceId, localLogin: true,
   })
+  if (parsed.data.apiKeyId && apiKey?.keyId !== parsed.data.apiKeyId) throw new ActionFailureError('executionAccountUnavailable')
   const mailboxEnabled = personalMailboxEnabled()
   let mailboxScope: { botId: string | null; workspaceId: string } | undefined
   if (mailboxEnabled && snapshotMailboxTools(execution?.snapshot).length) {
