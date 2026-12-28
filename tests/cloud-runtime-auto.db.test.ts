@@ -263,6 +263,44 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     assert.equal(await count('SELECT count(*)::int AS n FROM agent_runs WHERE "userId"=$1',[a.id]),0);
   });
 
+  for (const [route, name, defaultAgent, agent, harness] of [
+    ['desktop', 'missing', null, undefined, 'codex'],
+    ['repository', 'missing', null, undefined, 'codex'],
+    ['desktop', 'inherited', 'codex', undefined, 'claude_code'],
+    ['repository', 'inherited', 'codex', undefined, 'claude_code'],
+    ['desktop', 'inherited with no tool harness', 'codex', undefined, undefined],
+    ['desktop', 'explicit', 'claude_code', 'codex', 'claude_code'],
+  ] as const) await t.test(`${route} dispatch honors a task command with its Agent ${name}`, async () => {
+    const { id, workspaceId, botId, connection } = await person(`${route}-command-${name}`)
+    const { db } = await import('../lib/db')
+    const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
+    const { createIssueFromRequest } = await import('../lib/coordinator/issue-create')
+    const { markEventAccepted } = await import('../lib/eve/submission')
+    const { coordinatorTools } = await import('../workflows/coordinator/tools')
+    await pool.query('UPDATE bots SET "defaultAgent"=$2 WHERE id=$1', [botId, defaultAgent])
+    const { entries: [entry] } = await order.readOrder(pool, { ownerId: id, workspaceId })
+    const description = 'Prepare the release notes.'
+    const { eventId } = await recordPersonalSubmission(db, id, description, { botId, submissionId: randomUUID(),
+      taskCommand: { version: 1, intent: 'create_and_dispatch', description, agent, run: { model: { id: entry.model } } } })
+    const { issueId } = await createIssueFromRequest(id, { sourceEventId: eventId, title: description })
+    await markEventAccepted({ ownerId: id, workspaceId, botId, surface: 'web' }, eventId)
+    const tools = coordinatorTools(id, botId, undefined, { taskEventId: eventId, computerEnabled: true })
+    const call = { toolCallId: randomUUID(), messages: [], context: {} }
+    const result = route === 'desktop'
+      ? await tools.dispatch_bot_computer!.execute!({ issueId, harness }, call)
+      : await tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo', model: { harness } }, call)
+    const { rows } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE "issueId"=$1', [issueId])
+    if (!defaultAgent && !agent) {
+      assert.deepEqual(result, { error: 'agentRequired', issueId })
+      assert.equal(rows.length, 0)
+      return
+    }
+    assert.equal(rows.length, 1, JSON.stringify(result))
+    const { model, modelDispatch } = rows[0].agentDefinition
+    assert.deepEqual([model, modelDispatch.mode, modelDispatch.entry.harness, modelDispatch.entry.source],
+      [entry.model, 'picked', 'codex', { kind: 'subscription', connectionId: connection }])
+  })
+
   await t.test('ordinary tasks use existing metadata without waking a sleeping or disconnected parent', async () => {
     const a = await person('sleeping-runtime')
     await dispatch(a.id, a.issueId, a.botId)
