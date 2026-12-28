@@ -271,7 +271,13 @@ describe("mock runs", () => {
     writeFileSync(join(fixturesDir, "details.jsonl"), JSON.stringify({ t: 0, submit: {
       summary: "Checked criterion", previewDatabaseBranch: "  preview/541  ", reviewVerdict: "needs_judgment",
       verify: { status: "failed", command: "forged" },
-      criteria: [{ criterionId, passed: true, command: "  pnpm check:criterion  ", exitCode: 0, evidence: "passed" }, { text: 'A criterion with no UUID', passed: false, status: 'unverified', reason: 'No executable command exists.', resolution: 'Documented the missing observation.' }],
+      criteria: [
+        { criterionId, passed: true, command: "  pnpm check:criterion  ", exitCode: 0, evidence: "passed" },
+        { text: "Contradictory", passed: true, status: "failed" },
+        { text: "Untyped", passed: "true" },
+        { text: " ", passed: true },
+        { text: 'A criterion with no UUID', passed: false, status: 'unverified', reason: 'No executable command exists.', resolution: 'Documented the missing observation.' },
+      ],
     } }) + "\n")
     const daemon = await boot(server, dataDir, Number.POSITIVE_INFINITY, undefined, fixturesDir)
     const runId = queue(server, "details")
