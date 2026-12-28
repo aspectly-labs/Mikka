@@ -161,7 +161,11 @@ test('Drive CAS on PG17: conflicts refuse with zero side effects, replays land o
 
   // A restore brings an earlier version back as a NEW version: history grows,
   // and the version it replaced is still readable (ALE-35).
-  const history = await readDriveHistory(pool as never, actor, volume.id)
+  let historyReads = 0
+  const { value: history } = await measured(() => readDriveHistory(pool as never, actor, volume.id), statement => {
+    if (/\bSELECT\b.*\bFROM\s+drive_volumes\b/is.test(statement)) historyReads++
+  })
+  assert.equal(historyReads, 1, 'the owner decision and ordered immutable history share one database statement')
   assert.equal(history[0]!.threadId, null, 'the fixture wrote without a thread')
   assert.equal(history[0]!.authorName, actor.authorName)
   assert.equal(history[1]!.threadId, author.threadId)
@@ -182,6 +186,17 @@ test('Drive CAS on PG17: conflicts refuse with zero side effects, replays land o
   const restoreVersion = await readDriveVersion(pool as never, actor, volume.id, restored.headVersionId)
   assert.equal(restoreVersion.kind, 'restore')
   assert.equal(restoreVersion.restoredFromVersionId, seedVersion.id)
+
+  await t.test('write and restore share the volume receipt namespace without confusing their payloads', async () => {
+    const receipt = { versionId: seedVersion.id, expectedDigest: expectedHead, mutationId: 'mut_restore_01' }
+    assert.deepEqual(await restoreDriveVersion(pool, scope, actor, receipt), { ...restored, replayed: true })
+    await assert.rejects(restoreDriveVersion(pool, scope, actor, { ...receipt, expectedDigest: restored.headDigest }),
+      { code: 'drive_replay_mismatch', status: 409 })
+    await assert.rejects(applyDriveWrite(pool, scope, actor, {
+      expectedDigest: restored.headDigest, mutationId: receipt.mutationId, changes: [put('not-a-restore')],
+    }), { code: 'drive_replay_mismatch', status: 409 })
+    assert.deepEqual(await snapshot(pool, volume.id), afterRestore)
+  })
 
   // A second volume with the same name in another scope is allowed, and one of
   // another owner is never listed.
