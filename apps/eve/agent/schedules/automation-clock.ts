@@ -40,7 +40,10 @@ export default defineDynamicSchedules({
   events: {
     'occurrence.dispatched': ({ occurrence, sessionIds }) => {
       if (readEnv('MIKKA_DEPLOYMENT_STAGE') !== 'preview') return
+      const instance = readEnv('CLOUDFLARE_DURABLE_OBJECT_ID')
+      if (!instance || !/^[a-f0-9]{64}$/.test(instance)) return
       console.info(JSON.stringify({ msg: 'eve_schedule_dispatched',
+        instanceSha256: createHash('sha256').update(instance).digest('hex'),
         operationSha256: createHash('sha256').update(occurrence.executionId).digest('hex'),
         startedSessions: sessionIds?.length ?? 0 }))
     },

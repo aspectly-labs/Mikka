@@ -133,3 +133,18 @@ test('the existing API Container installs private redelivery interception withou
   assert.deepEqual(interceptions, [])
   assert.equal(unbound.envVars.NODE_EXTRA_CA_CERTS, undefined)
 })
+
+test('private staging equality check cannot wake containers, expose DSNs, or inspect public traffic', async () => {
+  const { default: Ingress } = await ingressModule()
+  const host='ep-isolated-qa.foo.neon.tech',dsn='postgresql://fixture:private@'+host+'/mikka_staging?sslmode=require'
+  let checked=0
+  const env={MIKKA_DEPLOYMENT_STAGE:'preview',MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT:host,DATABASE_URL:dsn,MIKKA_DATABASE_URL:dsn,
+    EVE_SERVICE:{ scheduledProofStore:async()=>{checked++;return true}},BUSINESS_API:{getByName(){throw Error('must not wake')}}}
+  const run=changes=>new Ingress({}, {...env,...changes}).scheduledProofStore()
+  assert.equal(await run({}),true)
+  for(const delta of [{MIKKA_DEPLOYMENT_STAGE:'production'},{MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT:undefined},{DATABASE_URL:dsn+'&host=shared'},
+    {MIKKA_DATABASE_URL:dsn.replace(host,'ep-shared.foo.neon.tech')},{DATABASE_URL:dsn.replace('mikka_staging','live')}])
+    assert.equal(await run(delta),false)
+  assert.equal(checked,1)
+  assert.equal(await run({EVE_SERVICE:{scheduledProofStore:async()=>false}}),false)
+})

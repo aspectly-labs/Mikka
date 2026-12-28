@@ -164,6 +164,7 @@ release; it does not own another copy of the rule, retry ledger or agent loop. A
 reminder produces a schedule execution ID and a chat result. The authored callback starts no child session of its own; committing the report can independently wake the Coordinator and trigger model-based triage. Use a genuinely isolated, no-provider-egress staging target to qualify it.
 
 The preview-only observer registers at `automation-clock.ts` → `events['occurrence.dispatched']`.
+It hashes the platform-supplied [Cloudflare Durable Object instance ID](https://developers.cloudflare.com/containers/configuration/environment-variables/) so the callback can be joined to the actual placement, not another container in the application. No instance ID or secret is returned to public clients.
 Changing or removing that one observer changes evidence only, not dispatch, session
 authority or timing. Its provider contract is tested against Eve 1.9.0 from the workspace lockfile; production
 emits nothing. For an upgrade, use the upstream public extension, tool, sandbox and
@@ -173,3 +174,5 @@ switching, schedule on release A, introduce B, then independently verify the old
 occurrence resumes on A, writes once to the original chat, and reaches idle. A new
 SDK's root-turn observation ID is not a replacement for an operation ID, lease, or
 the visible result. Do not replace the selected production World to claim a staging pass.
+
+For isolated staging only, the existing API and Eve service bindings expose a no-argument database equality check. It returns only a boolean, before any Linux container wake, when the release explicitly supplies the non-secret qualification endpoint. No public URL is added. Unset the endpoint to disable the checks; removing the two binding methods and their shared parser does not affect serving or scheduling.

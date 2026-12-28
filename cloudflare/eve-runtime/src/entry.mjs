@@ -1,3 +1,4 @@
+import { matchesEvePreviewStore } from '@mikka/protocol/eve-preview-store'
 import { WorkerEntrypoint } from 'cloudflare:workers'
 import { liteLlmRequest } from '@mikka/protocol/model-gateway-routes'
 import { productRequest } from '../runtime/product.mjs'
@@ -41,6 +42,13 @@ function forward(request, env, headers) {
 }
 
 export class EveService extends WorkerEntrypoint {
+  scheduledProofStore() {
+    const runtime = hostConfiguration(this.env).runtimeEnv
+    const aliases=['MIKKA_DATABASE_URL','DATABASE_URL','WORKFLOW_POSTGRES_URL']
+    if (runtime.MIKKA_DATABASE_URL_UNPOOLED) aliases.push('MIKKA_DATABASE_URL_UNPOOLED')
+    return matchesEvePreviewStore(runtime,this.env.MIKKA_EVE_SCHEDULE_PROOF_ENDPOINT,aliases)
+  }
+
   async fetch(request) {
     const url = new URL(request.url)
     if (url.origin !== 'https://eve.internal' || !url.pathname.startsWith('/eve/v1/') || /%2e|%2f|%5c/i.test(url.pathname)) return missing()
