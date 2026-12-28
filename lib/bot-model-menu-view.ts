@@ -4,7 +4,7 @@
  * and tests can read it.
  */
 
-import { modelKeyOf, type ModelModes } from './model-capabilities'
+import type { ModelModes } from './model-capabilities'
 import type { ModelRouteHealth } from './model-route-rejection'
 
 /** The menu's id for a catalogue model run on Mikka 额度: `credits:<vendor/model>`. */
@@ -123,8 +123,7 @@ export interface ModelRouteGroup { key: string; name: string; routes: BotModelMe
 
 export function groupModelOptions(groups: BotModelMenuGroup[]): ModelRouteGroup[] {
   const options = groups.flatMap(group => group.options)
-  const byModel = Map.groupBy(options, option =>
-    option.modelKey ?? modelKeyOf(option.modelId, option.provider, option.route?.label))
+  const byModel = Map.groupBy(options, option => option.modelKey ?? option.id)
   return Array.from(byModel, ([key, routes]) => ({
     key, routes,
     name: routes.find(route => route.name && route.name !== route.modelId)?.name ?? routes[0].modelId,

@@ -107,7 +107,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     const gpt = await binding("alice", workspace, codex, "gpt-fixture", "codex_cpa");
     const stale = await binding("alice", workspace, gone, "claude-stale-fixture", "claude_cpa");
     const bobsModel = await binding("bob", workspace, bobs, "claude-bob-fixture", "claude_cpa");
-    const elsewhereModel = await binding("alice", elsewhere, otherWs, "claude-elsewhere-fixture", "claude_cpa");
+    const elsewhereModel = await binding("alice", elsewhere, otherWs, "claude-Sonnet.fixture", "claude_cpa");
 
     // 1. Only credentials usable here: Mikka 额度, then Claude, then ChatGPT; never another person's or a disconnected one.
     // A subscription is the person's own from any workspace once shared here (decision 2026-10-31-2130), so the
@@ -188,6 +188,9 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         assert.deepEqual(deviceB.preferredRoutes, { [modelKey]: second });
         await assert.rejects(setPreferredRoute(pool, settings, alice, botA, modelKey, bobsModel), /executionModelUnknown/);
         await assert.rejects(setPreferredRoute(pool, settings, alice, botA, modelKey, opus), /executionModelUnknown/);
+        const other = menu.groups.flatMap(group => group.options).find(option => option.id === elsewhereModel)!;
+        await assert.rejects(setPreferredRoute(pool, settings, alice, botA, modelKey, other.entryId!), /executionModelUnknown/);
+        assert.equal(other.modelKey, "anthropic/claude-Sonnet.fixture");
         const next = await botModelMenu(pool, settings, alice, botA);
         assert.deepEqual(next.preferredRoutes, {});
         assert.equal(next.current.id, menu.current.id);
@@ -199,7 +202,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     await t.test("Mikka credits lists every authorized catalogue model without featured subset filtering", async () => {
       const extra = {
         id: "acme/unfeatured-credit-model",
-        vendor: "acme",
+        vendor: "different-owner",
         name: "Unfeatured Credit Model",
         contextWindow: 128000,
         maxTokens: 16384,
@@ -217,6 +220,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
         assert.equal(hosted.options.length, catalogue.length + 1);
         const extraOption = hosted.options.find(option => option.modelId === extra.id);
         assert.ok(extraOption, "the newly advertised model is selectable");
+        assert.equal(extraOption.modelKey, extraOption.id, "a mismatched owner cannot identify the native model");
         assert.equal(hosted.options.every(option => !("featured" in option)), true,
           "Mikka-credit options omit the removed featured property");
         assert.ok(listedMenu.models?.some(model => model.routes.some(route => route.id === extraOption.id)));
@@ -599,6 +603,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
     const secondKey = await addApiKey(pool, "alice", { provider: "kimi", apiKey: `test-second-${randomUUID()}` }, { env, fetch: listing });
     const twoKeys = (await botModelMenu(pool, settings, alice, defaultBot)).groups.filter(group => group.kind === "apiKey" && group.options.some(option => option.modelId === "deepseek-v4-pro"));
     assert.equal(twoKeys.length, 2);
+    assert.deepEqual(new Set(twoKeys.map(group => group.options[0].modelKey)), new Set(["deepseek/deepseek-v4-pro", "moonshotai/deepseek-v4-pro"]));
     assert.deepEqual(new Set(twoKeys.map(group => group.credentialLabel)), new Set([`····${key.last4}`, `····${secondKey.last4}`]));
     // An invalid saved key follows the very same subscription fallback as reservation.
     await chooseBotModel(pool, settings, alice, defaultBot, keyOption);
@@ -679,7 +684,7 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       // OpenAI BYOK key with verified Daybreak red unlocks Daybreak and freezes daybreak_red,
       // but switching from Daybreak-enabled Codex subscription must reset daybreak=false until re-enabled.
       await pool.query(`DELETE FROM model_api_keys WHERE id=$1`, [rejectedFallback.id]);
-      const openaiFetch = (async () => new Response(JSON.stringify({ data: [{ id: "gpt-6-cyber", context_window: 96000, service_tiers: ["priority"], reasoning_options: [{ values: ["high"] }] }, { id: "gpt-6-luna" }] }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
+      const openaiFetch = (async () => new Response(JSON.stringify({ data: [{ id: "gpt-6-cyber", context_window: 96000, service_tiers: ["priority"], reasoning_options: [{ values: ["high"] }] }, { id: "gpt-6-luna" }, { id: "Team/gpt-6-luna" }] }), { status: 200, headers: { "content-type": "application/json" } })) as typeof fetch;
       const openaiKey = await addApiKey(pool, "alice", { provider: "openai", apiKey: `test-openai-${randomUUID()}` }, { env, fetch: openaiFetch });
       const daybreakGrant = { checkedAt: new Date().toISOString(), granted: ["gpt-6-cyber", "gpt-6-luna"], tiers: ["red"], grants: [{ tier: "red", granted: ["gpt-6-cyber", "gpt-6-luna"] }] };
       await pool.query(`UPDATE model_api_keys SET daybreak=$2::jsonb WHERE id=$1`, [openaiKey.id, JSON.stringify(daybreakGrant)]);
@@ -690,6 +695,9 @@ test("bot model menu: usable credentials, per-bot choice, Coordinator, unavailab
       assert.deepEqual(preByokMenu.current.capabilities?.efforts, ["high"]);
       assert.equal(preByokMenu.current.capabilities?.contextWindow, 96000);
       const keyLuna = preByokMenu.groups.flatMap(group => group.options).find(option => option.id === `apikey:${openaiKey.id}:gpt-6-luna`)!;
+      assert.deepEqual(preByokMenu.models!.find(model => model.key === "openai/gpt-6-luna")?.routes.map(option => option.route?.source),
+        ["subscription", "byok", "credits"]);
+      assert.ok(preByokMenu.models!.some(model => model.key === "openai/Team/gpt-6-luna"));
       assert.equal(keyLuna.price, undefined, "a same-name credits price does not describe the key");
       assert.equal(keyLuna.capabilities?.pro, false);
       assert.equal(preByokMenu.chat?.modes?.daybreak, false, "switching to another Daybreak-eligible route clears Daybreak opt-in");
