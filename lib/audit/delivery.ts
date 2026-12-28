@@ -14,14 +14,22 @@ import { auditDigest } from './integrity'
 import { armDueTimerAfterCommit } from '@/lib/due-timer'
 
 export type AuditRequestContext = ReturnType<typeof import('./events').auditRequestContext>
-/** Validate before the business transaction can commit; never store secrets or arbitrary payloads. */
-export async function enqueueWorkspaceAudit(tx: Pick<WorkspaceTransaction, 'insert'>, event: AuditEvent) {
-  const id = randomUUID()
-  const payload = { ...toAuditRow(event), workspaceId: event.workspaceId.toLowerCase() }
-  await tx.insert(workspaceAuditOutbox).values({ id, workspaceId: payload.workspaceId, payload, createdAt: new Date() })
-  // Delivered to the main store right after the business change commits, by the audit-retention due timer (#1371).
-  armDueTimerAfterCommit(tx, 'audit-retention')
+type AuditWriter = Pick<WorkspaceTransaction, 'insert'>
+
+export async function enqueueWorkspaceAudit(tx: AuditWriter, event: AuditEvent) {
+  const [id] = await enqueueWorkspaceAudits(tx, [event])
   return id
+}
+
+/** Validate every event before writing the batch in the business transaction. */
+export async function enqueueWorkspaceAudits(tx: AuditWriter, events: readonly AuditEvent[]) {
+  const receipts = events.map(event => {
+    const payload = toAuditRow(event)
+    return { id: randomUUID(), workspaceId: payload.workspaceId, payload, createdAt: new Date() }
+  })
+  await tx.insert(workspaceAuditOutbox).values(receipts)
+  armDueTimerAfterCommit(tx, 'audit-retention')
+  return receipts.map(receipt => receipt.id)
 }
 type Targets = { main: Pool; workspace: Pool }
 interface Receipt { id: string; workspaceId: string; payload: AuditRow; createdAt: Date }
