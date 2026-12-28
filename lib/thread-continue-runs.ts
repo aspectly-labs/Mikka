@@ -182,25 +182,32 @@ async function prepareLocalSideDefinition(
   if (control) nextDef.followUpControl = control
   else delete nextDef.followUpControl
 
-  if (modelChoice && run.workspaceId && previous.harness) {
+  if (modelChoice) {
+    if (!run.workspaceId || !previous.harness || runModel.model !== modelChoice.model) throw new ActionFailureError('executionAccountUnavailable')
     const [{ nativeRunBinding }, { runCredentialSource }] = await Promise.all([
       import('@/lib/computer/native-run-binding'),
       import('@/lib/run-credential-source'),
     ])
-    const binding = await nativeRunBinding(client, userId, run.agentId, previous.harness, run.workspaceId, runModel.subscriptionBindingId)
-    if (runModel.subscriptionBindingId && (!binding || runModel.model !== binding.modelId)) {
-      throw new ActionFailureError('executionAccountUnavailable')
-    }
-    const creds = await runCredentialSource(client, {
+    const binding = runModel.subscriptionBindingId
+      ? await nativeRunBinding(client, userId, run.agentId, previous.harness, run.workspaceId, runModel.subscriptionBindingId) : null
+    const { apiKey, subscription } = await runCredentialSource(client, {
       ownerId: userId, workspaceId: run.workspaceId, harness: previous.harness, model: runModel.model,
       keyId: runModel.apiKeyId, subscription: binding, localLogin: true,
     })
-    if (creds.subscription) nextDef.subscription = creds.subscription
-    else delete nextDef.subscription
-    if (creds.apiKey) nextDef.apiKey = creds.apiKey
-    else delete nextDef.apiKey
-    if (creds.credits) nextDef.credits = creds.credits
-    else delete nextDef.credits
+    const { source } = modelChoice
+    if (source.kind === 'subscription') {
+      if (!subscription || subscription.id !== runModel.subscriptionBindingId || subscription.connectionId !== source.connectionId ||
+          subscription.modelId !== runModel.model) throw new ActionFailureError('executionAccountUnavailable')
+      nextDef.subscription = (await import('./agent-kit/worker')).workerSubscriptionSnapshot(subscription)
+      delete nextDef.apiKey
+    } else {
+      if (apiKey?.keyId !== source.keyId || apiKey.model !== runModel.model) throw new ActionFailureError('executionAccountUnavailable')
+      nextDef.apiKey = apiKey
+      delete nextDef.subscription
+    }
+    delete nextDef.credits
+    nextDef.modelSource = source.kind
+    nextDef.cliModelSelection = 'explicit'
   }
   if (typeof nextDef.harness === 'string' && nextDef.harness && typeof nextDef.instructions === 'string') {
     nextDef.definitionDigest = workerDefinitionDigest(nextDef as Parameters<typeof workerDefinitionDigest>[0])

@@ -121,6 +121,10 @@ export interface WorkerDefinitionSnapshot {
   delegation?: { parentRunId: string }
 }
 
+export function workerSubscriptionSnapshot(binding: { id: string; modelId: string; route: string }) {
+  return { bindingId: z.uuid().parse(binding.id), modelId: z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).parse(binding.modelId), route: binding.route }
+}
+
 /** Captured atomically with dispatch, not retroactively inferred from a renamed Agent. */
 export function freezeWorkerDefinition(input: { harness: Harness; instructions: string; prompt: string; parent: DefinitionSnapshot | null; executionId: string | null; model?: string; modelDispatch?: WorkerModelDispatch; agentProfile?: AgentProfileSelection; policyCeiling?: RunPolicy; pinnedDeviceId?: string; allowLocalRecovery?: true; subscription?: { id: string; modelId: string; route: string } | null; apiKey?: { keyId: string; model: string } | null; credits?: { model: string } | null; mailboxEnabled?: boolean; mailboxScope?: WorkerMailboxScope; readOnly?: boolean }): WorkerDefinitionSnapshot {
   if (Boolean(input.parent) !== Boolean(input.executionId)) throw new Error('agentWorkerParentIncomplete')
@@ -128,7 +132,7 @@ export function freezeWorkerDefinition(input: { harness: Harness; instructions: 
   if (input.credits && input.harness !== 'codex' && input.harness !== 'claude_code') throw new Error('agentWorkerApiKeyMismatch')
   if (input.apiKey && input.harness !== 'codex' && input.harness !== 'claude_code') throw new Error('agentWorkerApiKeyMismatch')
   const apiKey = input.apiKey ? { keyId: z.uuid().parse(input.apiKey.keyId), model: z.string().trim().min(1).max(128).parse(input.apiKey.model) } : undefined
-  const subscription = input.subscription ? { bindingId:z.uuid().parse(input.subscription.id),modelId:z.string().regex(/^[A-Za-z0-9._:-]{1,128}$/).parse(input.subscription.modelId),route:input.subscription.route } : undefined
+  const subscription = input.subscription ? workerSubscriptionSnapshot(input.subscription) : undefined
   if (subscription && subscription.route !== (input.harness === 'codex' ? 'codex_cli' : input.harness === 'claude_code' ? 'claude_code_cli' : null)) throw new Error('agentWorkerSubscriptionMismatch')
   if (subscription && input.model && input.model !== subscription.modelId) throw new Error('agentWorkerSubscriptionMismatch')
   // Explicit dispatches already carry the provider model from their exact

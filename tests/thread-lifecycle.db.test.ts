@@ -346,7 +346,10 @@ test('slack binding attaches a Slack thread to this thread only for its owner', 
   assert.equal(await bindSlackThread(outsider, rootId, { linkId, channelId: 'C1', threadTs: '1720.0001' }), null)
 })
 
-test('continuing a completed side thread preserves its side chain and leaves the primary Factory task unchanged', async () => {
+test('continuing a completed side thread preserves its side chain and leaves the primary Factory task unchanged', async t => {
+  const previousByos = process.env.MIKKA_BYOS_ENABLED
+  process.env.MIKKA_BYOS_ENABLED = '1'
+  t.after(() => { if (previousByos === undefined) delete process.env.MIKKA_BYOS_ENABLED; else process.env.MIKKA_BYOS_ENABLED = previousByos })
   const { rootId, workspace, agentId, issueId, threadId } = await fixture()
   const deviceId = randomUUID(), repoId = randomUUID()
   const remote = 'https://github.com/acme/side-cont.git'
@@ -425,10 +428,37 @@ test('continuing a completed side thread preserves its side chain and leaves the
   // Primary task latestTaskRun must still return rootId, never the side continuation.
   const { latestTaskRun } = await import('../lib/thread-dispatch.js')
   assert.equal((await latestTaskRun(pool, owner.id, issueId))?.id, rootId)
-  // Even if the side continuation switches models, latestThreadRunModel for the primary task retains rootId's model.
-  await pool.query(`UPDATE agent_runs SET "agentDefinition"=$2::jsonb WHERE id=$1`, [
-    followUp.runId, JSON.stringify({ harness: 'codex', model: 'gpt-5.4-pro' }),
-  ])
+  // Both sources offer the same model. Switch only the side thread from a subscription to its chosen key.
+  const connectionId = randomUUID(), keyId = randomUUID()
+  await pool.query(`UPDATE devices SET "lastSeenAt"=now(),"sessionOpenedAt"=now(),
+    harnesses='[{"harness":"codex","installed":true,"subscriptionBroker":true}]' WHERE id=$1`, [deviceId])
+  await pool.query(`INSERT INTO byos_connections (id,"ownerId","workspaceId",provider,state,epoch,"secretName","secretDigest","providerSubject","modelCatalog",quota)
+    VALUES ($1,$2,$3,'codex','connected',1,$4,$5,'fixture','{"revision":"1","models":["shared-model"]}',$6)`,
+    [connectionId, owner.id, workspace.id, `synthetic-${connectionId}`, 'a'.repeat(64), JSON.stringify({ vendor: 'codex', source: 'official',
+      status: 'ok', plan: 'Pro', observedAt: new Date().toISOString(), windows: [{ kind: 'five_hour', used: .2, resetsAt: null }] })])
+  await pool.query(`INSERT INTO byos_bindings (id,"ownerId","workspaceId","consumerId","connectionId","connectionRevision",route,"modelId")
+    VALUES ($1,$2,$3,'catalogue',$4,1,'codex_cpa','shared-model')`, [randomUUID(), owner.id, workspace.id, connectionId])
+  await pool.query(`INSERT INTO model_api_keys (id,"ownerId",provider,protocol,ciphertext,iv,"keyVersion",last4,models,"responsesApi")
+    VALUES ($1,$2,'openai','openai','synthetic','synthetic',1,'test','["shared-model"]',true)`, [keyId, owner.id])
+  const change = async (id: string, choice: import('../lib/thread-model-choice').ThreadModelChoice) => {
+    await pool.query(`UPDATE agent_runs SET status='succeeded' WHERE id=$1`, [id])
+    const reply = await sendThreadMessage(owner.id, id, 'Use ' + choice.model, 'user', randomUUID(), undefined, choice)
+    kept.push(reply.runId)
+    const { rows: [row] } = await pool.query('SELECT thread_id,"agentDefinition" FROM agent_runs WHERE id=$1', [reply.runId])
+    assert.equal(row.thread_id, side.thread_id)
+    assert.equal(row.agentDefinition.modelSource, choice.source.kind)
+    assert.equal(row.agentDefinition.cliModelSelection, 'explicit')
+    assert.deepEqual(row.agentDefinition.modelDispatch.entry.source, choice.source)
+    return { ...reply, frozen: row.agentDefinition }
+  }
+  const seat = await change(edited.runId, { model: 'shared-model', source: { kind: 'subscription', connectionId } })
+  const { rows: [binding] } = await pool.query('SELECT id FROM byos_bindings WHERE "consumerId"=$1 AND "connectionId"=$2', [agentId, connectionId])
+  assert.deepEqual(seat.frozen.subscription, { bindingId: binding.id, modelId: 'shared-model', route: 'codex_cli' })
+  assert.equal(seat.frozen.executionIdentity.billingAccount.model.resourceId, binding.id)
+  const keyed = await change(seat.runId, { model: 'shared-model', source: { kind: 'api_key', keyId } })
+  assert.deepEqual(keyed.frozen.apiKey, { keyId, model: 'shared-model' })
+  assert.equal(keyed.frozen.subscription, undefined)
+  assert.equal(keyed.frozen.executionIdentity.billingAccount.model.resourceId, keyId)
   const { latestThreadRunModel } = await import('../lib/computer/run-model.js')
   assert.equal((await latestThreadRunModel(pool, owner.id, issueId, agentId))?.model, 'gpt-5.4')
 })
