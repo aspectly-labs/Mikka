@@ -167,7 +167,7 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     const {evaluatedFactorySkill}=await import('./support/self-improvement/evaluated-factory-skill')
     // Users first open the durable work thread. No task ID is injected into the renderer.
     async function taskFromThread(issueId:string,runId:string) {
-      const { rows:[anchor] }=await pool.query('SELECT "threadId" FROM agent_runs WHERE id=$1 AND "issueId"=$2 AND "userId"=$3 AND "workspaceId"=$4',[runId,issueId,owner,workspace.id])
+      const { rows:[anchor] }=await pool.query('SELECT thread_id AS "threadId" FROM agent_runs WHERE id=$1 AND "issueId"=$2 AND "userId"=$3 AND "workspaceId"=$4',[runId,issueId,owner,workspace.id])
       assert.ok(anchor?.threadId)
       const init={method:'POST',headers:{'content-type':'application/json','x-mikka-rpc':'1'},
         body:JSON.stringify({version:DESKTOP_RPC_VERSION,action:'agents.getIssueThread',args:encode([null,anchor.threadId,{kind:'history'}])})}
