@@ -2,7 +2,6 @@ import { z } from "zod";
 import { factoryWriteOriginAllowed } from "./http";
 import type { FactoryHuman } from "./approval-contract";
 import type { createFactoryApprovals } from "./approval";
-import { PublicationDeferred } from "./publication-operation";
 import { FactoryMergeRefused, type createFactoryMerges } from "./merge";
 
 export interface ApprovalHttpRequest {
@@ -56,21 +55,13 @@ export async function handleFactoryApproval(
       const result = await merges.accept(req.actor, input, async () => (await req.githubToken?.()) ?? null);
       return { status: result.status === "merging" ? 202 : 200, body: result };
     }
-    return { status: 200, body: await (operation === 'approve' ? service.approveAndPublish(req.actor, input) : service[operation](req.actor, input)) };
+    return { status: 200, body: await service[operation](req.actor, input) };
   } catch (error) {
     // GitHub refused the person's merge (or could not be asked): the task keeps waiting.
     if (error instanceof FactoryMergeRefused)
       return { status: 409, body: { error: error.code, pullRequestUrl: error.pullRequestUrl } };
-    if (error instanceof PublicationDeferred)
-      return {
-        status: error.state === "pending" ? 202 : 409,
-        body: {
-          error: error.code,
-          publicationId: error.publicationId,
-          status: error.state,
-          nextOperation: error.state === "failed" ? null : "reconcile",
-        },
-      };
+    if (error instanceof Error && "code" in error && error.code === "factoryPublicationFailed" && "publicationId" in error)
+      return { status: 409, body: { error: error.code, publicationId: error.publicationId, status: "failed", nextOperation: null } };
     // #192's store may throw its own Error class; consume its public error code,
     // not an instanceof identity tied to a second copy of the stage module.
     if (

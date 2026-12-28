@@ -1,3 +1,4 @@
+import { withPoolTransaction } from '../lib/db/pool-transaction'
 import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
@@ -20,6 +21,7 @@ import type { FactoryExecutionView } from '../lib/factory/execution-view'
 import { assertE2eTarget, disposableDatabase } from './helpers/e2e-target.mjs'
 import { createTestDatabase, dropTestDatabase } from './support/drop-test-database'
 import { seedAgent, seedBot, seedTeam, seedWorkspace } from './support/workspace-admin-db'
+import { addFactoryVisualEvidence } from './helpers/factory-visual-evidence'
 import { WORKSPACE_SELECTION_HEADER } from '../lib/workspace-selection'
 
 const execute = promisify(execFile)
@@ -161,6 +163,192 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
   }
   const ownerRequest=(path:string,init:RequestInit={})=>selectedRequest(accounts!.owner,path,init)
   const peerRequest=(path:string,init:RequestInit={})=>selectedRequest(accounts!.peer,path,init)
+  await t.test('human HTTP activation commits the registered evaluated skill; retry and ledger preserve its identity',async()=>{
+    const {evaluatedFactorySkill}=await import('./support/self-improvement/evaluated-factory-skill')
+    // Users first open the durable work thread. No task ID is injected into the renderer.
+    async function taskFromThread(issueId:string,runId:string) {
+      const init={method:'POST',headers:{'content-type':'application/json','x-mikka-rpc':'1'},
+        body:JSON.stringify({version:DESKTOP_RPC_VERSION,action:'agents.getIssueThread',args:encode([issueId,runId,null])})}
+      const res=await ownerRequest('/api/rpc',init), envelope=await res.json()
+      assert.equal(res.status,200);assert.equal(envelope.ok,true,JSON.stringify(envelope.error))
+      const taskId=(decode(envelope.result) as {thread:{factoryTaskId:string|null}}).thread.factoryTaskId
+      assert.ok(taskId,'owner thread resolves its Factory task')
+      const other=await peerRequest('/api/rpc',init),redacted=await other.json()
+      if(redacted.ok)assert.notEqual((decode(redacted.result) as {thread?:{factoryTaskId?:string|null}}|null)?.thread?.factoryTaskId,taskId)
+      else assert.ok(other.status===403 || other.status===404 || (other.status===200 && redacted.ok===false))
+      return taskId
+    }
+    type Media={captureId:string;movieId:string}
+    async function selectedMedia(taskPath:string, media:Media, unselected:string, frozen?:string) {
+      const response=await ownerRequest(taskPath+'/approval'), value=await response.json()
+      assert.equal(response.status,200,JSON.stringify(value));if(frozen)assert.equal(value.evidenceDigest,frozen)
+      const refs=(value.manifest.artifacts as {captureId?:string}[]).flatMap(v=>v.captureId?[v.captureId]:[]).sort()
+      assert.deepEqual(refs,[media.captureId,media.movieId].sort(),'only the original attempts’ selected captures')
+      const data=await ownerRequest(taskPath+'/evidence/'+media.captureId);assert.equal(data.status,200)
+      assert.equal(data.headers.get('content-type'),'image/png')
+      assert.equal(Buffer.from(await data.arrayBuffer()).subarray(0,8).toString('hex'),'89504e470d0a1a0a')
+      const movie=await ownerRequest(taskPath+'/evidence/'+media.movieId,{headers:{Range:'bytes=0-31'}})
+      assert.equal(movie.status,206);assert.match(movie.headers.get('content-range')??'',/^bytes 0-31\//)
+      const expected=await readFile(new URL('./fixtures/factory-visual-evidence.mp4',import.meta.url))
+      assert.deepEqual(Buffer.from(await movie.arrayBuffer()),expected.subarray(0,32))
+      assert.equal((await ownerRequest(taskPath+'/evidence/'+unselected)).status,404)
+      assert.equal((await peerRequest(taskPath+'/evidence/'+media.captureId)).status,404)
+      assert.equal((await ownerRequest(taskPath+'/approval',{headers:{[WORKSPACE_SELECTION_HEADER]:outsideWorkspace.id}})).status,404)
+      return value.evidenceDigest as string
+    }
+    const active=await evaluatedFactorySkill(pool,owner,workspace.id),{issueId:approvalIssueId,command,registered,evaluation}=active
+    const taskId=await taskFromThread(active.issueId,active.executeRunId);assert.equal(taskId,active.taskId)
+    const unselected=await addFactoryVisualEvidence(pool,active.executeRunId),taskPath='/api/factory/tasks/'+taskId
+    const frozen=await selectedMedia(taskPath,active.media,unselected)
+    const path=taskPath+'/approval'
+    const flowPath='/api/factory/tasks/'+taskId+'/flow'
+    async function openTask(){
+      const response=await ownerRequest(flowPath);assert.equal(response.status,200);return response.json()
+    }
+    const waiting=await openTask();assert.equal(waiting.needsYou.kind,'pr_review')
+    const inboxApproval=async()=>{const res=await ownerRequest('/api/inbox?workspaceId='+workspace.id);assert.equal(res.status,200);return (await res.json()).items.find((item:{id:string})=>item.id===approvalIssueId)}
+    assert.equal((await inboxApproval())?.reason,'review','the outstanding approval is visible to its owner')
+    assert.deepEqual(waiting.skillHandoff,{kind:'activate',candidate:command.input.candidate})
+    // The same explicit input as the official shared renderer: this is a live activation of the task scope, never a dry run.
+    const input={...command.input,candidate:waiting.skillHandoff.candidate,targetEnvironment:'production'}
+    const body=JSON.stringify({operation:'approve',input}),post={method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':input.eventId},body}
+    const denied=await peerRequest(path,post);assert.equal(denied.status,404)
+    const wrong=await ownerRequest(path,{...post,headers:{...post.headers,[WORKSPACE_SELECTION_HEADER]:outsideWorkspace.id}});assert.equal(wrong.status,404)
+    const approved=await ownerRequest(path,post),result=await approved.json()
+    assert.equal(approved.status,200,JSON.stringify(result));assert.equal(result.receipt.verifiedTarget.skill.versionId,registered.versionId)
+    assert.equal(result.receipt.verifiedTarget.skill.evaluationId,evaluation.id)
+    const replay=await ownerRequest(path,post);assert.equal(replay.status,200);assert.deepEqual(await replay.json(),result)
+    const response=await ownerRequest(path+'?view=ledger');assert.equal(response.status,200)
+    const ledger=await response.json();assert.equal(ledger.publications.length,1);assert.equal(ledger.publications[0].id,result.publicationId)
+    assert.equal(ledger.publications[0].status,'succeeded');assert.equal(ledger.approvals.length,1)
+    const life=await pool.query('SELECT "publicationId","versionId" FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[result.publicationId])
+    assert.deepEqual(life.rows,[{publicationId:result.publicationId,versionId:registered.versionId}])
+    await selectedMedia(taskPath,active.media,unselected,frozen)
+    const terminal=await openTask()
+    assert.equal(await inboxApproval(),undefined,'a received activation is no longer an outstanding review')
+    assert.deepEqual(terminal.skillHandoff,{kind:'activated',at:ledger.publications[0].finishedAt});assert.equal(terminal.stage,'completed');assert.equal(terminal.workStatus,'done')
+    assert.equal(terminal.needsYou,undefined);assert.equal(terminal.completion,undefined,'not reported as PR merge or delivered artifact')
+    const current=(await pool.query('SELECT id,stage,status,route FROM factory_tasks WHERE id=$1',[taskId])).rows[0]
+    const {readFactoryFlowStates}=await import('../lib/factory/public-flow')
+    const card=(await readFactoryFlowStates(pool,[current])).get(taskId)!
+    assert.equal(card.stage,'completed');assert.equal(card.workStatus,'done');assert.equal(card.needsYou,undefined)
+    const timeline=await (await ownerRequest('/api/factory/tasks/'+taskId+'/activity')).json()
+    assert.equal(timeline.task.endedAt,ledger.publications[0].finishedAt)
+    const failed=await evaluatedFactorySkill(pool,owner,workspace.id,{outcome:'regressed',beforeAssessment:async id=>{
+      const flow=await(await ownerRequest('/api/factory/tasks/'+id+'/flow')).json()
+      assert.deepEqual(flow.skillHandoff,{kind:'assessment_pending'})
+    }})
+    const failedPath='/api/factory/tasks/'+failed.taskId
+    assert.deepEqual((await(await ownerRequest(failedPath+'/flow')).json()).skillHandoff,{kind:'assessment_not_passed'})
+    const refused=await ownerRequest(failedPath+'/approval',{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':failed.command.input.eventId},body:JSON.stringify(failed.command)})
+    assert.equal(refused.status,409)
+    assert.equal((await pool.query('SELECT id FROM factory_publications WHERE "taskId"=$1',[failed.taskId])).rowCount,0)
+    const sessionId=(await pool.query('SELECT "humanSessionId" FROM factory_approvals WHERE id=$1',[result.approvalId])).rows[0].humanSessionId
+    for(const scenario of ['reserved','uncertain','stopped','failed'] as const){
+      const status=scenario==='stopped'?'reserved':scenario
+      // A separate candidate/approval/publication for each real interruption; the append-only effect is never removed.
+      const old=await evaluatedFactorySkill(pool,owner,workspace.id)
+      const oldPath='/api/factory/tasks/'+await taskFromThread(old.issueId,old.executeRunId)
+      assert.equal(oldPath,'/api/factory/tasks/'+old.taskId)
+      const omitted=await addFactoryVisualEvidence(pool,old.executeRunId)
+      const read=async (suffix:string, init:RequestInit={})=>ownerRequest(oldPath+suffix,init)
+      const evidence=await (await read('/approval')).json(), grantId=randomUUID(), publicationId=randomUUID(), publishId=randomUUID(), eventId=randomUUID()
+      const binding={...evidence.binding,attemptId:publishId,revision:evidence.binding.revision+2}
+      const request={approvalId:grantId,eventId,binding,action:scenario==='failed'?'deploy_preview':'activate_skill',
+        target:scenario==='failed'?'historical-preview':'mikka-builtin:run-report',targetEnvironment:'production'}
+      await withPoolTransaction(pool,async tx=>{
+        const {approvalEvidence}=await import('../lib/factory/evidence')
+        const current=await approvalEvidence(tx,(await tx.query('SELECT * FROM factory_tasks WHERE id=$1',[old.taskId])).rows[0])
+        assert.equal(current.evidenceDigest,evidence.evidenceDigest)
+        await tx.query(`UPDATE factory_attempts SET status='passed',output=jsonb_build_object('approvalId',$2::text),"finishedAt"=now() WHERE id=$1`,[evidence.binding.attemptId,grantId])
+        await tx.query(`INSERT INTO factory_attempts(id,"taskId","candidateId",stage,ordinal,position,status,reason)
+          SELECT $1,"taskId","candidateId",'publish',1,position+1,'pending','Interrupted old release' FROM factory_attempts WHERE id=$2`,[publishId,evidence.binding.attemptId])
+        await tx.query(`UPDATE factory_tasks SET stage='publish',status='pending',"attemptId"=$2,revision=$3 WHERE id=$1`,[old.taskId,publishId,binding.revision])
+        const expiresAt=new Date(Date.now()+3600000).toISOString(), original={...old.command.input,binding:evidence.binding,action:request.action,target:request.target,targetEnvironment:'production',expiresAt}
+        await tx.query(`INSERT INTO factory_approvals(id,"taskId","candidateId","attemptId","userId","principalId","humanSessionId","eventId",request,candidate,action,target,"evidenceDigest",evidence,"approvedRevision","publishAttemptId","publishRevision","expiresAt")
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$17,$18,$11,$12,$13,$14,$15,$16)`,
+          [grantId,old.taskId,binding.candidateId,evidence.binding.attemptId,owner,'session:'+sessionId,sessionId,original.eventId,original,original.candidate,scenario==='uncertain'?current.evidenceDigest:null,current.manifest,evidence.binding.revision,publishId,binding.revision,expiresAt,request.action,request.target])
+        await tx.query(`INSERT INTO factory_publications(id,"approvalId","taskId","candidateId",action,target,"eventId",request,status) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [publicationId,grantId,old.taskId,binding.candidateId,request.action,request.target,eventId,request,status])
+        if(status==='uncertain')await tx.query(`INSERT INTO improvement_skill_lifecycle(id,"userId","issueId","repoId","versionId",operation,"publicationId","approvalId")
+          VALUES ($1,$2,$3,$4,$5,'activate',$6,$7)`,[randomUUID(),owner,old.issueId,old.repoId,old.registered.versionId,publicationId,grantId])
+      })
+      if(scenario==='failed'){
+        // A pre-retirement provider failed and the old writer refused its handoff pending
+        // evidence. Its delivery callback may request ONE new human decision, never a redeploy.
+        const refused=randomUUID(),reason='Historical handoff waits for the candidate’s own published evidence'
+        const {rows:[task]}=await pool.query('SELECT * FROM factory_tasks WHERE id=$1',[old.taskId])
+        const gate={code:'factory_public_evidence_required',eventId:refused,action:'retry_publication',candidateId:task.candidateId,
+          sourceEventId:task.sourceEventId,stage:'publish',status:'pending',reason}
+        const {createFactoryStore}=await import('../lib/factory/store'),store=createFactoryStore(pool,old.authorize)
+        await withPoolTransaction(pool,async tx=>{
+          await tx.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{handoffEvidence}',$2::jsonb) WHERE id=$1`,[publishId,JSON.stringify(gate)])
+          await tx.query(`UPDATE factory_tasks SET revision=revision+1,status='blocked' WHERE id=$1`,[task.id])
+          await tx.query(`INSERT INTO factory_events("taskId","eventId",request,result) VALUES ($1,$2,$3,$4)`,[task.id,refused,
+            {binding:{taskId:task.id,revision:task.revision},change:{action:'retry_publication',publicationId,reason}},
+            {task:{...task,revision:task.revision+1,status:'blocked'}}])
+        })
+        assert.equal(await store.resumeEvidenceHandoff(peer,old.executeRunId),null)
+        assert.equal(await store.resumeEvidenceHandoff(owner,randomUUID()),null)
+        await pool.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{handoffEvidence,sourceEventId}',to_jsonb($2::text)) WHERE id=$1`,[publishId,randomUUID()])
+        assert.equal(await store.resumeEvidenceHandoff(owner,old.executeRunId),null,'not the rejected source epoch')
+        await pool.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{handoffEvidence}',$2::jsonb) WHERE id=$1`,[publishId,JSON.stringify(gate)])
+        const recovered=await store.resumeEvidenceHandoff(owner,old.executeRunId)
+        assert.ok(recovered);assert.equal(recovered.task.stage,'approval');assert.equal(recovered.task.status,'pending')
+        assert.equal(recovered.task.candidateId,task.candidateId);assert.equal(recovered.task.sourceEventId,task.sourceEventId)
+        assert.equal(await store.resumeEvidenceHandoff(owner,old.executeRunId),null)
+        assert.equal((await pool.query('SELECT stage,status FROM factory_attempts WHERE id=$1',[publishId])).rows[0].status,'failed')
+        const receipt=await (await read('/approval?view=ledger')).json()
+        assert.deepEqual(receipt.publications.map((r:{id:string;status:string})=>[r.id,r.status]),[[publicationId,'failed']])
+        assert.deepEqual(receipt.approvals.map((r:{id:string})=>r.id),[grantId])
+        assert.equal((await pool.query('SELECT id FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[publicationId])).rowCount,0)
+        continue
+      }
+      await selectedMedia(oldPath,old.media,omitted,evidence.evidenceDigest)
+      const before=await (await read('/flow')).json(), resume=before.skillHandoff
+      const prior=await (await read('/approval?view=ledger')).json()
+      assert.deepEqual(resume,{kind:'resume',approvalId:grantId,eventId,targetEnvironment:request.targetEnvironment})
+      assert.equal((await peerRequest(oldPath+'/flow')).status,404)
+      const effects=()=>pool.query('SELECT "publicationId","versionId" FROM improvement_skill_lifecycle WHERE "publicationId"=$1',[publicationId])
+      assert.equal((await effects()).rowCount,status==='uncertain'?1:0)
+      const recover={method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':eventId},body:JSON.stringify({operation:'publish',input:{...request,binding:{taskId:old.taskId,revision:before.revision}}})}
+      assert.equal((await peerRequest(oldPath+'/approval',recover)).status,404)
+      assert.equal((await read('/approval',{...recover,headers:{...recover.headers,[WORKSPACE_SELECTION_HEADER]:outsideWorkspace.id}})).status,404)
+      if(scenario==='stopped') {
+        const stopId=randomUUID()
+        const cancelled=await ownerRequest(oldPath,{method:'POST',headers:{'Content-Type':'application/json','Idempotency-Key':stopId},
+          body:JSON.stringify({action:'cancel',eventId:stopId,binding:{taskId:old.taskId,revision:before.revision},reason:'Stop current Factory work'})})
+        assert.equal(cancelled.status,200,await cancelled.text())
+        const stopped=await(await read('/flow')).json()
+        assert.equal(stopped.stage,'cancelled');assert.deepEqual(stopped.skillHandoff,{kind:'read_only'})
+        const readOnly=await(await read('/approval?view=ledger')).json()
+        assert.equal(readOnly.capabilities.reject,false);assert.deepEqual(readOnly.approvals,prior.approvals)
+        await selectedMedia(oldPath,old.media,omitted,evidence.evidenceDigest)
+        for(const operation of ['publish','reconcile']) {
+          const stoppedResponse=await read('/approval',{...recover,body:JSON.stringify({operation,input:{...request,...(operation==='reconcile'?{publicationId}:{}),binding:{taskId:old.taskId,revision:stopped.revision}}})})
+          assert.equal(stoppedResponse.status,409)
+        }
+        const edits=[['approve',{...old.command.input}],['revoke',{approvalId:grantId}],['reject',{candidateId:binding.candidateId,note:'Reopen stopped work'}]] as const
+        for(const [operation,fields] of edits){
+          const id=randomUUID()
+          assert.equal((await read('/approval',{method:'POST',headers:{'content-type':'application/json','Idempotency-Key':id},
+            body:JSON.stringify({operation,input:{...fields,eventId:id,binding:{taskId:old.taskId,revision:stopped.revision}}})})).status,409)
+        }
+        assert.deepEqual((await (await read('/approval?view=ledger')).json()).approvals,prior.approvals)
+        await pool.query(`UPDATE factory_attempts SET output=jsonb_set(output,'{requestEpoch}',to_jsonb($2::text)) WHERE id=$1`,[evidence.binding.attemptId,randomUUID()])
+        assert.equal((await read('/approval')).status,409,'the selected archive is not the current epoch')
+        assert.equal((await effects()).rowCount,0)
+        continue
+      }
+      const done=await read('/approval',recover),accepted=await done.json();assert.equal(done.status,200,JSON.stringify(accepted));assert.equal(accepted.publicationId,publicationId)
+      assert.equal(accepted.receipt.verifiedTarget.skill.evaluationId,old.evaluation.id)
+      assert.deepEqual(await (await read('/approval',recover)).json(),accepted)
+      const historical=await (await read('/approval?view=ledger')).json()
+      assert.deepEqual(historical.approvals,prior.approvals);assert.equal(historical.publications.length,1)
+      assert.equal(historical.publications[0].createdAt,prior.publications[0].createdAt);assert.deepEqual(historical.publications[0].request,prior.publications[0].request)
+      assert.deepEqual((await effects()).rows,[{publicationId,versionId:old.registered.versionId}])
+    }
+  })
   const bot=await seedBot(pool,workspace.id,owner),agent=await seedAgent(pool,owner),team=await seedTeam(pool,workspace.id,owner)
   const issueId=randomUUID(),taskId=randomUUID(),source=randomUUID(),candidate=randomUUID()
   const runs=Array.from({length:24},(_,index)=>({id:randomUUID(),attemptId:randomUUID(),stage:index===0?'spec':index===2?'review':'execute'}))
@@ -244,6 +432,22 @@ test('real Vite/Nitro HTTP: authenticated activity, all-run media, immutable ver
     assert.equal(response.status,status,`${path.split('/').at(-1)} denial status`)
     assert.equal(response.headers.get('cache-control'),'private, no-store')
   }
+
+  await t.test('credential-only humans can inspect their approval ledger; delegated identity and external-deploy inputs never gain a grant',async()=>{
+    const path=`/api/factory/tasks/${taskId}/approval`;
+    const entry=await ownerRequest(path+'?view=ledger');
+    assert.equal(entry.status,200);assert.equal(entry.headers.get('cache-control'),'private, no-store');
+    const ledger=await entry.json();
+    assert.deepEqual(ledger.approvals,[]);assert.deepEqual(ledger.publications,[]);
+    assert.equal((await peerRequest(path+'?view=ledger')).status,404);
+    assert.equal((await anonymous(path+'?view=ledger')).status,401);
+    assert.equal((await anonymous(path+'?view=ledger','synthetic-delegated-token')).status,401);
+    const body=JSON.stringify({operation:'approve',input:{binding:ledger.binding,candidate:{repository:'fixture/repository',
+      sha:'a'.repeat(40),environment:'fixture',scope:'fixture'},eventId:randomUUID(),action:'deploy_preview',target:'outside',targetEnvironment:'preview'}});
+    // Test accounts fix Origin to the authorized app. Cross-origin denials are exercised at the handler.
+    const denied=await ownerRequest(path,{method:'POST',headers:{'Content-Type':'application/json'},body});assert.equal(denied.status,409);
+    assert.deepEqual((await pool.query('SELECT id FROM factory_approvals WHERE "taskId"=$1',[taskId])).rows,[]);
+  });
 
   await t.test('real route manifest returns all 24 attempts and every submitted version with base-path-safe links',async()=>{
     const response=await ownerRequest(activityPath)

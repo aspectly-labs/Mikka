@@ -328,10 +328,10 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
       assert.deepEqual(await x.rows(), [{ status: "merged", source: "mikka", code: null, sha: x.candidate.sha, headSha: x.candidate.sha, mergeCommitSha: "m".repeat(40) }]);
       const { rows: [publication] } = await pool.query('SELECT "pullRequest"->>\'state\' AS state FROM run_publications WHERE "pullRequest"->>\'url\'=$1', [x.pr]);
       assert.equal(publication.state, "merged", "the candidate card reads merged before the webhook");
-      const ledger = await f.service([]).ledger(actor, x.task.id);
+      const ledger = await f.service().ledger(actor, x.task.id);
       assert.equal(ledger.merges.length, 1);
       assert.equal(ledger.merges[0].status, "merged");
-      const shown = await f.service([]).evidence(actor, x.task.id);
+      const shown = await f.service().evidence(actor, x.task.id);
       assert.ok(shown.manifest.artifacts.length > 0, "a merged candidate keeps showing its evidence");
     });
 
@@ -831,12 +831,12 @@ test("acceptance merges the PR as the person", { skip: !db, timeout: 180000 }, a
 
     await t.test("a code candidate cannot be approved into an unpublished state; HTTP refusals carry the PR", async () => {
       const x = await prepared();
-      await assert.rejects(() => createFactoryApprovals(pool, f.authorize, f.store, [], { codeCandidatesMerge: true }).approve(actor, x.approval), (e) => e instanceof FactoryError && e.code === "factoryAcceptanceIsMerge");
+      await assert.rejects(() => createFactoryApprovals(pool, f.authorize, f.store).approve(actor, { ...x.approval, action: "deploy_preview" }), (e) => e instanceof FactoryError && e.code === "factoryAcceptanceIsMerge");
       x.github.state.merge = async () => ({ merged: false, status: 403 });
       const request = { actor, authorization: null, method: "POST", taskId: x.task.id, origin: "https://mikka.test", url: `https://mikka.test/api/factory/tasks/${x.task.id}/approval` };
-      const http = await handleFactoryApproval(f.service([]), { ...request, body: { operation: "accept", input: { binding: x.approval.binding, eventId: randomUUID() } }, githubToken: async () => TOKEN }, x.merges);
+      const http = await handleFactoryApproval(f.service(), { ...request, body: { operation: "accept", input: { binding: x.approval.binding, eventId: randomUUID() } }, githubToken: async () => TOKEN }, x.merges);
       assert.deepEqual(http, { status: 409, body: { error: "githubMergeForbidden", pullRequestUrl: x.pr } });
-      const agent = await handleFactoryApproval(f.service([]), { ...request, authorization: "Bearer run-token", body: { operation: "accept", input: { binding: x.approval.binding, eventId: randomUUID() } }, githubToken: async () => TOKEN }, x.merges);
+      const agent = await handleFactoryApproval(f.service(), { ...request, authorization: "Bearer run-token", body: { operation: "accept", input: { binding: x.approval.binding, eventId: randomUUID() } }, githubToken: async () => TOKEN }, x.merges);
       assert.deepEqual(agent, { status: 401, body: { error: "factoryHumanRequired" } }, "agents and workers never reach the merge");
       assert.equal(x.github.calls.filter((c) => c.op === "merge").length, 1);
     });

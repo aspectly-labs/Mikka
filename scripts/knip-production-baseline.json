@@ -1,7 +1,7 @@
 {
   "version": 1,
   "description": "Shrink-only Knip --production ratchet baseline (files, dependencies, exports, types). Blocks new test-only orphan modules and unwired exports.",
-  "count": 1040,
+  "count": 1029,
   "entries": [
     "dep::apps/eve/package.json::@mikka/eve-cloudflare-world",
     "dep::apps/eve/package.json::@workflow/world-postgres",
@@ -414,9 +414,6 @@
     "export::lib/factory/agent-profile.ts::AgentProfileStore",
     "export::lib/factory/agent-profile.ts::listPublicAgentProfiles",
     "export::lib/factory/approval.ts::createFactoryApprovalGates",
-    "export::lib/factory/approval.ts::deferPublication",
-    "export::lib/factory/approval.ts::markPublicationSucceeded",
-    "export::lib/factory/approval.ts::reservePublication",
     "export::lib/factory/attempt-view.ts::factoryAttemptTitle",
     "export::lib/factory/browser-human.ts::factoryBrowserHuman",
     "export::lib/factory/check-independence.ts::FACTORY_CHECK_ANCESTRY_CONTRACT_VERSION",
@@ -758,7 +755,6 @@
     "export::lib/secrets/runtime.ts::reservedInjectionFilter",
     "export::lib/secrets/runtime.ts::taskSecretMetadata",
     "export::lib/secrets/runtime.ts::workspaceSecretMasker",
-    "export::lib/self-improvement/activation.ts::readSkillApprovalEvidence",
     "export::lib/self-improvement/activation.ts::withdrawSkillApproval",
     "export::lib/self-improvement/evaluations.ts::benchmarkEvidence",
     "export::lib/self-improvement/registered-evaluation.ts::createRegisteredSkillEvaluator",
