@@ -246,9 +246,10 @@ type ComparisonRun = Parameters<typeof benchmarkEvidence>[0] & {
 }
 
 /** Reuse the owned source, Factory fence and resolved version once for all eight runs. */
-async function loadComparisonState(ctx: EvaluationContext, tx: PoolClient, userId: string, evaluationId: string, expectedDigest?: string) {
-  await lockEvaluationTask(tx, userId, evaluationId)
-  const { evaluation, instance, resolved, metadata, task, candidate } = await loadEvalBinding(ctx, tx, userId, evaluationId)
+async function loadComparisonState(ctx: EvaluationContext, tx: PoolClient, userId: string, requestedId: string, expectedDigest?: string) {
+  await lockEvaluationTask(tx, userId, requestedId)
+  const { evaluation, instance, resolved, metadata, task, candidate } = await loadEvalBinding(ctx, tx, userId, requestedId)
+  const evaluationId = evaluation.id
   const { source, sourceReceipt, sourceCommit, instanceDigest, settings } = instance
   if (sourceReceipt.runId !== instance.sourceRunId || !(Date.parse(sourceReceipt.assignedAt) <= Number(source.finishedAt) &&
     Number(source.finishedAt) <= Date.now()) || !/^[a-f0-9]{40}$/.test(metadata.commitSha) || !/^[a-f0-9]{40}$/.test(sourceCommit))
@@ -257,7 +258,7 @@ async function loadComparisonState(ctx: EvaluationContext, tx: PoolClient, userI
   // Check slot count before joining so missing provenance cannot hide a surplus assignment.
   // Preserve the ordered prefix for historical digests and keep new provenance separate.
   const query = dialect.sqlToQuery(sql`WITH slots AS (
-    SELECT * FROM improvement_benchmark_runs WHERE "evaluationId"=${evaluation.id} AND "userId"=${userId}
+    SELECT * FROM improvement_benchmark_runs WHERE "evaluationId"=${evaluationId} AND "userId"=${userId}
   ) SELECT b.*,r.status,r.report,r."sessionId",r."stopRequestedAt",r."finishedAt",r."deviceId",to_jsonb(m) AS mount,
     jsonb_build_object('startedAt',r."startedAt",'prompt',r.prompt,'receipt',rc.receipt,'repoPath',repo."repoPath") AS provenance
     FROM slots b JOIN ${agentRuns} r ON r.id=b."runId" AND r."userId"=b."userId"
@@ -324,11 +325,12 @@ async function loadComparisonState(ctx: EvaluationContext, tx: PoolClient, userI
   return { snapshot, evidence, documents, result: stored ? currentModelEvaluation(stored, snapshot) : null }
 }
 
-async function compareEvaluation(ctx: EvaluationContext, userId: string, evaluationId: string) {
+async function compareEvaluation(ctx: EvaluationContext, userId: string, requestedId: string) {
   const { pool, dependencies } = ctx
-  const before = await withFactoryTransaction(pool, tx => loadComparisonState(ctx, tx, userId, evaluationId))
+  const before = await withFactoryTransaction(pool, tx => loadComparisonState(ctx, tx, userId, requestedId))
   if (before.result) return before.result
   const { snapshot, evidence, documents } = before
+  const { evaluationId } = snapshot
   const refresh = (tx: PoolClient) => loadComparisonState(ctx, tx, userId, evaluationId, evidence.evidenceDigest)
   const comparison = await collectComparison(userId, evidence, documents, dependencies.readObject)
   let assessment: RegisteredAssessment | undefined
@@ -424,7 +426,7 @@ export function createSkillEvaluations(pool: Pool, dependencies: EvaluationDepen
       if (!result) throw new ImprovementError('sourceRequired')
       if (!result.passed || result.proposalId !== proposalId || result.candidateVersionId !== candidateVersionId)
         throw new ImprovementError('sourceMismatch')
-      return { evaluationId, digest: digest(result), result }
+      return { evaluationId: result.evaluationId, digest: digest(result), result }
     },
     trainingQuality: ((tx, userId, sources) => computeTrainingQuality(ctx, tx, userId, sources)) as FailureQualityProvider,
   }

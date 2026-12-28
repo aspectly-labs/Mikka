@@ -182,9 +182,12 @@ test('PG frozen benchmark queues actual owned assignments atomically and keeps s
       await settle(next.runId,index>=REPORT_BENCHMARK.evaluationCaseIds.length)
     }
     assert.equal((await service.dispatchNext(userId,evaluation.id)).complete,true)
-    const result=await service.compare(userId,evaluation.id)
+    // PostgreSQL accepts mixed-case UUIDs. Their spelling must not change an immutable judgment.
+    const mixedCaseId = evaluation.id.replace(/[a-f]/, digit => digit.toUpperCase())
+    const result=await service.compare(userId,mixedCaseId)
     assert.equal(result.passed,true)
     assert.deepEqual(await service.compare(userId,evaluation.id),result)
+    assert.equal(result.evaluationId,evaluation.id)
     // Reorder heap rows physically: replay identities remain ordered by immutable case identity.
     await pool.query('CREATE INDEX evaluation_reorder_fixture ON improvement_benchmark_runs("caseId" DESC,arm DESC)')
     await pool.query('CLUSTER improvement_benchmark_runs USING evaluation_reorder_fixture')
