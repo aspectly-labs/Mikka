@@ -201,7 +201,12 @@ test('one task, one thread: dispatch continues the task\'s thread unless the per
     assert.equal(judgments.length, before)
     // The person explicitly asked to start over in a new session.
     judged = 0.97
-    const fresh = await dispatch(a, { newThread: true, sourceEventId: await said(a, '换一个 session 重新开始做这个任务') })
+    const sourceEventId = await said(a, '换一个 session 重新开始做这个任务')
+    const refused = await dispatch(a, { newThread: true, sourceEventId, model: { harness: 'codex', model: 'unlisted' } })
+    assert.equal(refused.error, 'modelNotAllowed')
+    assert.equal((await pool.query('SELECT "stopRequestedAt" FROM agent_runs WHERE id=$1', [continued[1].id])).rows[0].stopRequestedAt, null)
+    assert.deepEqual(await runs(a.id), continued)
+    const fresh = await dispatch(a, { newThread: true, sourceEventId })
     assert.equal(fresh.thread, 'new')
     assert.notEqual(fresh.runId, first.runId)
     assert.equal(fresh.replacedThreadId, first.threadId)

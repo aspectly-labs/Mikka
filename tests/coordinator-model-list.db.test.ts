@@ -101,23 +101,23 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
   const dispatchByAgent = async (issueId: string, id: string, agent = agentId) =>
     steps.dispatchRun(userId, { issueId, repo: 'octo/repo', agentId: agent, sourceEventId: (await pick(id)).eventId }, undefined, coordinator)
 
-  await t.test('both dispatch tools refuse unlisted IDs from the owner or the tool before queueing', async () => {
-    const issueId = await seedIssue(pool, userId, ws.id)
-    for (const [id, offered] of [['fx-not-offered', 'fx-codex-a'], ['fx-codex-a', 'fx-not-offered']]) {
-      const { eventId: sourceEventId } = await pick(id)
-      const model = { harness: 'codex', model: offered } as const
-      const repository = await steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model, sourceEventId }, undefined, coordinator)
-      const desktop = await steps.dispatchComputerThread(userId, { issueId, botId: coordinator, ...model, sourceEventId }, randomUUID())
-      for (const result of [repository, desktop]) assert.equal('error' in result && result.error, 'modelNotAllowed')
+  const refuseModel = async (issueId: string, ownerPick: string, toolPick: string, expected: string) => {
+    const { eventId: sourceEventId } = await pick(ownerPick)
+    const model = { harness: 'codex', model: toolPick } as const
+    const repository = await steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model, sourceEventId }, undefined, coordinator)
+    const desktop = await steps.dispatchComputerThread(userId, { issueId, botId: coordinator, ...model, sourceEventId }, randomUUID())
+    for (const result of [repository, desktop]) {
+      assert.equal('error' in result && result.error, 'modelNotAllowed')
+      assert.deepEqual('asked' in result && result.asked, { harness: 'codex', model: expected })
     }
-    assert.equal(await runs(), 0)
-  })
+  }
 
   await t.test('dispatch_run: a model outside the list, even one an account offers, is refused and nothing is queued', async () => {
     const issueId = await seedIssue(pool, userId, ws.id)
     // A numbered task, so its thread gets a publication branch.
     await pool.query(`UPDATE issues SET content='{"type":"doc","attrs":{"mikka":{"number":7}}}' WHERE id=$1`, [issueId])
     const dispatch = (model: { harness: 'codex' | 'claude_code'; model?: string }) => steps.dispatchRun(userId, { issueId, repo: 'octo/repo', model, requestKey: `dispatch:${randomUUID()}` }, undefined, coordinator)
+    await refuseModel(issueId, 'fx-not-offered', 'fx-codex-a', 'fx-not-offered')
     const unknown = await dispatch({ harness: 'codex', model: 'fx-not-offered' }) as { error: string; allowed: { harness: string; model: string }[] }
     assert.equal(unknown.error, 'modelNotAllowed')
     assert.deepEqual(unknown.allowed.map(item => `${item.harness}:${item.model}`), listed)
@@ -133,6 +133,9 @@ test('allowed models: every entry in every Bot\'s cached prompt, and a model out
     const queued = await dispatch({ harness: 'codex', model: 'fx-codex-a' }) as { status?: string; error?: string }
     assert.equal(queued.status, 'queued', JSON.stringify(queued))
     assert.deepEqual((await pool.query('SELECT "agentDefinition"->>\'model\' AS model,"deviceId" FROM agent_runs WHERE "userId"=$1', [userId])).rows, [{ model: 'fx-codex-a', deviceId }], 'only the computer with subscription injection')
+    // Run settings only apply to a new root. On a continuation the explicit replacement must itself be listed.
+    await pool.query(`UPDATE agent_runs SET status='failed',"finishedAt"=now() WHERE "issueId"=$1`, [issueId])
+    await refuseModel(issueId, 'fx-codex-a', 'fx-codex-b', 'fx-codex-b')
     // An allowed model absent from CLI shortcuts runs exactly as selected.
     const other = await seedIssue(pool, userId, ws.id)
     await pool.query(`UPDATE issues SET content='{"type":"doc","attrs":{"mikka":{"number":8}}}' WHERE id=$1`, [other])

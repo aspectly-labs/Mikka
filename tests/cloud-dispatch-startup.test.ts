@@ -40,12 +40,11 @@ let previous: { id: string; status: string; stopRequestedAt: null; agentId: stri
 let pendingSpec = false
 const selectedStages: (string | undefined)[] = []
 const selectedProfiles: (string | undefined)[] = []
-const selectedModels: unknown[] = []
 const selectedLocations: (string | undefined)[] = []
 let preferLocal = false
 const hostSourceQueries: string[] = []
 const profileSourceQueries: string[] = []
-type RequestSource = { userId: string; botId: string; issueId: string | null; commandIssueId?: string; kind: string; deliveredAt: Date | null; payload: Record<string, unknown> }
+type RequestSource = { userId: string; botId: string; issueId: string | null; kind: string; deliveredAt: Date | null; payload: Record<string, unknown> }
 let requestSource: RequestSource | null = null
 let modelResolutions = 0, bindingSelections = 0, credentialReads = 0, factoryReadCalls = 0
 const queued = new Map<string, Record<string, unknown>>()
@@ -65,7 +64,7 @@ async function query(sql: string, values: unknown[] = []) {
       profileSourceQueries.push(sql)
       assert.deepEqual(values, [workspaceId, sourceEventId, owner, botId])
       const ownSource = requestSource?.userId === values[2] && requestSource?.botId === values[3] && requestSource?.kind === 'user_message'
-      return { rows: ownSource ? [{ payload: requestSource!.payload, issueId: requestSource!.issueId, commandIssueId: requestSource!.commandIssueId ?? null }] : [], rowCount: Number(ownSource) }
+      return { rows: ownSource ? [{ payload: requestSource!.payload, issueId: requestSource!.issueId, commandIssueId: null }] : [], rowCount: Number(ownSource) }
     }
     hostSourceQueries.push(sql)
     const projected = requestSource && sql.includes('"hasTaskDestination"')
@@ -165,7 +164,6 @@ stub('../lib/factory/agent-profile.ts', { ...profileDefinitions, assertProfileTa
   resolveAgentProfileDispatch: async (db: unknown, scope: unknown, request: import('../lib/factory/agent-profile').AgentProfileDispatchRequest) => {
     selectedStages.push(request.stage)
     selectedProfiles.push(request.profileId)
-    selectedModels.push({ asked: request.asked, requestedModel: request.requestedModel })
     selectedLocations.push(request.location)
     const { resolveModelDispatch } = await import('../lib/model-dispatch')
     const selected = await resolveModelDispatch(db as never, scope as never, request.asked as never)
@@ -236,7 +234,7 @@ beforeEach(() => {
   permission = undefined; awake = credentialAvailable = true; switchedCredential = moveDevice = replaceAgent = revokeDuringWake = revokeWorkspaceDuringWake = false
   selectedSource = 'subscription'; selectedHarness = 'codex'; selectedModel = model; deviceId = 'device'; repoId = 'repo'
   previous = null; pendingSpec = false; requestSource = null; preferLocal = false
-  selectedStages.length = selectedModels.length = selectedProfiles.length = selectedLocations.length = hostSourceQueries.length = profileSourceQueries.length = 0; modelResolutions = bindingSelections = credentialReads = factoryReadCalls = 0; queued.clear()
+  selectedStages.length = selectedProfiles.length = selectedLocations.length = hostSourceQueries.length = profileSourceQueries.length = 0; modelResolutions = bindingSelections = credentialReads = factoryReadCalls = 0; queued.clear()
 })
 
 const cloudTaskSource = (): RequestSource => ({ userId: owner, botId, issueId, kind: 'user_message', deliveredAt: new Date(),
@@ -285,27 +283,15 @@ for (const refusal of ['missing', 'owner', 'bot', 'issue', 'unbound', 'kind', 'u
 }
 
 test('ordinary existing-issue chat retains automatic placement and its selected Profile', async () => {
-  const requested = { id: model, effort: 'high' }
-  requestSource = { ...cloudTaskSource(), issueId: null, payload: { profileId, threadRunSettings: { model: requested } } }
-  const tool = { harness: 'codex', model: 'other-model' } as const
-  const result = await dispatchRun(owner, { issueId, repo: 'owner/repository', requestKey: 'cloud-form-call', model: tool }, undefined, botId, undefined, sourceEventId)
+  requestSource = { ...cloudTaskSource(), issueId: null, payload: { profileId } }
+  const result = await dispatchRepository()
   assert.ok('runId' in result, JSON.stringify(result))
-  const desktop = await dispatchThread(owner, { botId, issueId, ...tool, sourceEventId }, 'desktop-call')
+  const desktop = await dispatchThread(owner, { botId, issueId, harness: 'codex', sourceEventId }, 'desktop-call')
   assert.ok('runId' in desktop, JSON.stringify(desktop))
   assert.deepEqual(selectedProfiles, [profileId, profileId])
-  const intent = { asked: { harness: 'codex', model }, requestedModel: requested }
-  assert.deepEqual(selectedModels, [intent, intent])
   const input = queued.get('coordinator:rule:cloud-form-call')
   assert.equal((input?.modelDispatch as { location?: string })?.location, undefined)
   assert.equal(input?.allowLocalRecovery, true)
-})
-
-test('a desktop dispatch keeps the Agent and model of the bound task command', async () => {
-  const requestedModel = { id: model, effort: 'high' }
-  requestSource = { ...cloudTaskSource(), commandIssueId: issueId, payload: { taskCommand: { intent: 'create_and_dispatch', agent: 'codex', run: { model: requestedModel } } } }
-  const result = await dispatchThread(owner, { botId, issueId, harness: 'claude_code', model: 'other-model', sourceEventId }, 'desktop-command')
-  assert.ok('runId' in result, JSON.stringify(result))
-  assert.deepEqual(selectedModels, [{ asked: { harness: 'codex', model }, requestedModel }])
 })
 
 test('a new thread without an Agent is refused with agentRequired; the chat\'s own model is never a default', async () => {

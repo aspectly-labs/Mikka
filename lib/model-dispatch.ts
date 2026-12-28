@@ -52,15 +52,13 @@ export type ModelDispatch =
 
 type ModelRequest = { harness: OrderEntry['harness']; model?: string }
 
-/** Check raw IDs against one snapshot of the allowed list before a dispatch
- * can replace a thread. Qualified IDs are verified against the actual source. */
-export async function modelNotAllowed(pool: Pool, scope: OrderScope, ...requests: (ModelRequest | null | undefined)[]) {
-  const named = requests.filter((request): request is ModelRequest => Boolean(request?.model && !isCatalogId(request.model)))
-  if (!named.length) return null
+/** Qualified IDs are verified against the actual source. */
+export async function modelNotAllowed(pool: Pool, scope: OrderScope, asked?: ModelRequest) {
+  if (!asked?.model || isCatalogId(asked.model)) return null
   await new (await import('./execution-settings')).ExecutionSettings(pool).ensureCatalogues(scope)
   const { entries } = await readOrder(pool, scope)
-  const asked = named.find(item => !entries.some(entry => entry.harness === item.harness && entry.model === item.model))
-  return asked ? { error: 'modelNotAllowed' as const, asked, allowed: entries.map(({ harness, model }) => ({ harness, model })) } : null
+  if (entries.some(entry => entry.harness === asked.harness && entry.model === asked.model)) return null
+  return { error: 'modelNotAllowed' as const, asked, allowed: entries.map(({ harness, model }) => ({ harness, model })) }
 }
 
 type DispatchOptions = {

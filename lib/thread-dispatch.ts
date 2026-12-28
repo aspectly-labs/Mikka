@@ -106,7 +106,7 @@ export async function explicitNewThread(userId: string, botId: string | null, so
  * must carry the new run's id. Admission commits the predecessor with the run;
  * a replay must never rewrite a committed link.
  */
-export async function dispatchToTask<R extends { runId: string }, E extends { error: string } = never>(userId: string, issueId: string, input: {
+export async function dispatchToTask<R extends { runId: string }, E extends { error: string } = never, Refusal extends { error: string } = never>(userId: string, issueId: string, input: {
   note?: string
   /** Host-bound raw owner turn, never a model-generated dispatch note. */
   sourceEventId?: string
@@ -122,9 +122,11 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
   /** The dispatch names another place than where the thread ran: moving a thread is a new thread, granted the same way. */
   moves?: (previous: TaskThreadRun) => Promise<boolean>
   explicit?: () => Promise<boolean>
+  /** Validate the chosen root or continuation under the lock, before stopping any work. */
+  beforeStart?: (previous: TaskThreadRun | null) => Promise<Refusal | null>
   /** `replaces`: the thread a new thread replaces, so it can keep that thread's repository when none is named. */
   start: (previous: TaskThreadRun | null, note: string | undefined, replaces?: TaskThreadRun) => Promise<R | E>
-}): Promise<ThreadDispatch<R> | E> {
+}): Promise<ThreadDispatch<R> | E | (Refusal & { issueId: string })> {
   // An error the caller can act on (no machine, say) queued nothing; it goes back as it is.
   const queued = (result: R | E): result is R => 'runId' in result && typeof result.runId === 'string'
   return withTaskDispatchLock(userId, issueId, async () => {
@@ -148,35 +150,33 @@ export async function dispatchToTask<R extends { runId: string }, E extends { er
       ? await readRelationTaskRun(pool, userId, issueId, input.sibling.runId, input.sibling.relation)
       : await latestTaskRun(pool, userId, issueId)
     if (input.expectedRunId && previous?.id !== input.expectedRunId) throw new ActionFailureError('threadReplaced')
-    if (!previous) {
-      const result = await input.start(null, input.note)
-      return queued(result) ? { ...result, thread: 'new' as const, threadId: await admittedThreadId(userId, issueId, result.runId) } : result
-    }
-    const { threadId } = previous
-    if (!threadId) throw new ActionFailureError('threadCannotContinue')
-    const working = UNFINISHED_RUN_STATUSES.some(status => status === previous.status)
+    const threadId = previous?.threadId
+    if (previous && !threadId) throw new ActionFailureError('threadCannotContinue')
+    const working = previous && UNFINISHED_RUN_STATUSES.some(status => status === previous.status)
+    if (working && input.requireContinuation) throw new ActionFailureError('threadCannotContinue')
     // A move is judged even when the caller asked for a new thread: the person naming the other place is what grants it.
-    const moves = await input.moves?.(previous) ?? false
-    const wantsNew = input.newThread || moves
-    if (wantsNew && await (input.explicit?.() ?? Promise.resolve(false))) {
-      const chain = await readRunChain(pool, userId, previous.id)
-      if (chain?.threadId !== threadId) throw new ActionFailureError('threadCannotContinue')
+    const moves = previous && await input.moves?.(previous)
+    const replace = previous && (input.newThread || moves) && await input.explicit?.()
+    const refusal = (!working || replace) && await input.beforeStart?.(replace ? null : previous)
+    if (refusal) return { ...refusal, issueId }
+    if (!threadId || replace) {
+      const chain = previous && await readRunChain(pool, userId, previous.id)
+      if (threadId && chain?.threadId !== threadId) throw new ActionFailureError('threadCannotContinue')
       if (working) {
-        if (input.requireContinuation) throw new ActionFailureError('threadCannotContinue')
         // A previous epoch may already have requested this stop. Queued runs
         // still need the canonical stop to finish; a flag alone is not an ack.
         try { await (await import('@/lib/agent-runs')).requestRunStop(userId, previous.id) }
         catch (error) { if (!(error instanceof ActionFailureError && error.code === 'runChainEnded')) throw error }
       }
-      const result = await input.start(null, input.note, previous)
+      const result = await input.start(null, input.note, previous ?? undefined)
       if (!queued(result)) return result
       const newThreadId = await admittedThreadId(userId, issueId, result.runId)
+      if (!chain) return { ...result, thread: 'new' as const, threadId: newThreadId }
       const replaced = await db.execute(sql`UPDATE agent_runs SET "threadReplacedBy"=${result.runId}::uuid,"updatedAt"=now() WHERE id=${chain.rootRunId}::uuid AND "userId"=${userId} RETURNING id`)
       if (replaced.rowCount) { await runListChanged(db, chain.rootRunId); await runChanged(db, chain.rootRunId) }
-      return { ...result, thread: 'new' as const, threadId: newThreadId, replacedThreadId: threadId }
+      return { ...result, thread: 'new' as const, threadId: newThreadId, replacedThreadId: chain.threadId }
     }
     if (working) {
-      if (input.requireContinuation) throw new ActionFailureError('threadCannotContinue')
       // Stopping: its next run would race it for the worktree. The person can send again once it has stopped.
       if (previous.stopRequestedAt) throw new ActionFailureError('threadStopping')
       if (!input.note?.trim()) return { thread: 'message' as const, runId: previous.id, threadId, status: 'alreadyWorking' as const }

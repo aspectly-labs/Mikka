@@ -279,16 +279,19 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     const { coordinatorTools } = await import('../workflows/coordinator/tools')
     await pool.query('UPDATE bots SET "defaultAgent"=$2 WHERE id=$1', [botId, defaultAgent])
     const { entries: [entry] } = await order.readOrder(pool, { ownerId: id, workspaceId })
+    await pool.query('UPDATE byos_connections SET "modelCatalog"=$2::jsonb WHERE id=$1', [connection,
+      JSON.stringify({ revision: '1', models: [entry.model], effortSupport: { [entry.model]: ['high'] } })])
     const description = 'Prepare the release notes.'
     const { eventId } = await recordPersonalSubmission(db, id, description, { botId, submissionId: randomUUID(),
-      taskCommand: { version: 1, intent: 'create_and_dispatch', description, agent, run: { model: { id: entry.model } } } })
+      taskCommand: { version: 1, intent: 'create_and_dispatch', description, agent, run: { model: { id: entry.model, effort: 'high' } } } })
     const { issueId } = await createIssueFromRequest(id, { sourceEventId: eventId, title: description })
     await markEventAccepted({ ownerId: id, workspaceId, botId, surface: 'web' }, eventId)
     const tools = coordinatorTools(id, botId, undefined, { taskEventId: eventId, computerEnabled: true })
     const call = { toolCallId: randomUUID(), messages: [], context: {} }
+    const proposed = 'fx-not-offered'
     const result = route === 'desktop'
-      ? await tools.dispatch_bot_computer!.execute!({ issueId, harness }, call)
-      : await tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo', model: { harness } }, call)
+      ? await tools.dispatch_bot_computer!.execute!({ issueId, harness, model: proposed }, call)
+      : await tools.dispatch_run!.execute!({ issueId, repo: 'octo/repo', model: { harness, model: proposed } }, call)
     const { rows } = await pool.query('SELECT "agentDefinition" FROM agent_runs WHERE "issueId"=$1', [issueId])
     if (!defaultAgent && !agent) {
       assert.deepEqual(result, { error: 'agentRequired', issueId })
@@ -297,8 +300,8 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
     }
     assert.equal(rows.length, 1, JSON.stringify(result))
     const { model, modelDispatch } = rows[0].agentDefinition
-    assert.deepEqual([model, modelDispatch.mode, modelDispatch.entry.harness, modelDispatch.entry.source],
-      [entry.model, 'picked', 'codex', { kind: 'subscription', connectionId: connection }])
+    assert.deepEqual([model, modelDispatch.mode, modelDispatch.effort, modelDispatch.entry.harness, modelDispatch.entry.source],
+      [entry.model, 'picked', 'high', 'codex', { kind: 'subscription', connectionId: connection }])
   })
 
   await t.test('ordinary tasks use existing metadata without waking a sleeping or disconnected parent', async () => {
@@ -435,7 +438,7 @@ test('cloud runs: the bot runtime is created on dispatch, once; the kill switch 
       const { recordPersonalSubmission } = await import('../lib/coordinator-submission')
       const { eventId } = await recordPersonalSubmission(db, who.id, 'Work on this task.', { botId: who.botId, submissionId: randomUUID(),
         threadRunSettings: { model: { id: 'gpt-5', effort: 'high' } } })
-      const first = await steps.dispatchRun(who.id, { issueId: who.issueId, repo: 'octo/repo', model: { harness: 'codex', model: 'gpt-5-next' },
+      const first = await steps.dispatchRun(who.id, { issueId: who.issueId, repo: 'octo/repo', model: { harness: 'codex', model: entryPoint === 'coordinator' ? 'fx-not-offered' : 'gpt-5-next' },
         sourceEventId: eventId }, undefined, who.botId)
       assert.ok('runId' in first, JSON.stringify(first))
       const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [first.runId])).rows[0]
