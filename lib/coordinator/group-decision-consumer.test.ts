@@ -14,7 +14,7 @@ mock.method(hostedBillingScope, 'getStore', () => billingScope)
 mock.module(new URL('../abuse/runtime.ts',import.meta.url).href,{namedExports:{canUseMikkaPaid:async()=>{},hostedUsage:{reserve:async()=>{},settle:async()=>{}}}})
 mock.module(new URL('../abuse/alerts.ts',import.meta.url).href,{namedExports:{checkAbuseAlerts:async()=>{}}})
 mock.module(new URL('../credit-shares.ts',import.meta.url).href,{namedExports:{withSharedCredits:async(workspaceId:string,attempt:(payer:string)=>unknown)=>attempt(workspaceId)}})
-mock.module(new URL('../model-admission/runtime.ts',import.meta.url).href,{namedExports:{assertLiteLLMModelTransport:async()=>{},assertSubscriptionModelTransport:async()=>{}}})
+mock.module(new URL('../model-admission/runtime.ts',import.meta.url).href,{namedExports:{assertLiteLLMModelTransport:async()=>{}}})
 let groupReply: unknown
 const generationInputs: unknown[] = []
 const groupModel = new MockLanguageModelV3({ doGenerate: async options => {
@@ -137,8 +137,6 @@ test('Bot group streams use the frozen subscription or API key and its effort, w
   const subscription = { ...identity, type: 'subscription' as const, bindingId: '00000000-0000-4000-8000-000000000004',
     connectionId: '00000000-0000-4000-8000-000000000005', connectionRevision: 1, route: 'codex_cpa' as const }
   const key = { ...identity, type: 'api_key' as const, keyId: '00000000-0000-4000-8000-000000000006' }
-  const binding = { ...subscription, id: subscription.bindingId }
-  const connection = { ownerId: scope.ownerId, epoch: 1, state: 'connected' }
   let selection: typeof subscription | typeof key = subscription
   let refusal = false, invalid = false
   let streamError: unknown
@@ -161,7 +159,6 @@ test('Bot group streams use the frozen subscription or API key and its effort, w
         modelSelection: { ...selection, ...(invalid ? { bearer: 'fixture-must-be-rejected' } : {}) }, secret: 'fixture-must-not-be-persisted' }
     } } }),
     mock.module(new URL('../subscription-runtime.ts', import.meta.url).href, { namedExports: { subscriptionRuntime: () => ({
-      repository: { binding: async () => binding, bindingConnection: async () => ({ binding, connection }) },
       model: async () => streamModel,
     }), authorizeSubscriptionWorkspace: async () => {} } }),
     mock.module(new URL('../model-api-key-chat.ts', import.meta.url).href, { namedExports: { resolveApiKeyChatModel: async (actual: unknown) => {
