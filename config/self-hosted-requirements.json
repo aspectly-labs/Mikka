@@ -3085,8 +3085,8 @@
     "mode": "built-in",
     "environment": [],
     "behavior": "Chooses a run's subscription, own key or credits source from the installation database.",
-    "test": "lib/run-credential-source.test.ts",
-    "suite": "test:subscription-usability"
+    "test": "tests/api-key-runs.db.test.ts",
+    "suite": "test:bot-threads-db"
   },
   "app/api/integrations/github/repositories/pulls/route.ts": {
     "mode": "built-in",

@@ -8,6 +8,7 @@ import type { RunModel } from './computer/run-model'
 import type { QuotaApiKey } from './coordinator-events'
 import { apiKeyCapabilities } from './model-capabilities-server'
 import type { ModelRoutingEffort } from './model-routing'
+import { jsonbTextSql } from './primitives/jsonb-predicates'
 import { subscriptionAvailability } from './subscription-quota'
 
 type Query = Pick<Pool | PoolClient, 'query'>
@@ -21,27 +22,6 @@ interface Binding { ownerId: string; connectionId: string; connectionRevision: n
 async function runKeys(query: Query, ownerId: string, workspaceId: string, harness: ApiKeyHarness) {
   const keys = await usableApiKeys(query, ownerId, workspaceId)
   return keys.filter(key => key.modelsError !== 'invalid' && gatewayKeyHarnesses(key).includes(harness))
-}
-
-async function subscriptionOffers(query: Query, ownerId: string, harness: ApiKeyHarness, model: string, subscription: Binding | null) {
-  // nativeBinding already authorized the selected credential for this run. A
-  // teammate's subscription is still owned by that teammate: checking only
-  // the borrower's accounts would silently turn it into a paid Key run.
-  const { rowCount } = await query.query(`SELECT 1 FROM byos_connections WHERE "ownerId"=$1 AND provider=$2 AND state='connected' AND paused=false
-    AND ($4::uuid IS NULL OR (id=$4::uuid AND epoch=$5::bigint))
-    AND "modelCatalog"->>'revision'=epoch::text AND "modelCatalog"->'models' ? $3 LIMIT 1`,
-    [subscription?.ownerId ?? ownerId, harness === 'codex' ? 'codex' : 'claude', model, subscription?.connectionId ?? null, subscription?.connectionRevision ?? null])
-  return Boolean(rowCount)
-}
-
-/** Connected, not paused, on the binding's revision: what a subscription run can be leased now. */
-async function subscriptionState(query: Query, binding: Binding, harness: string, model: string): Promise<'usable' | 'exhausted' | 'unusable'> {
-  const { rows: [row] } = await query.query<{ state: string; paused: boolean; epoch: string; quota: unknown }>(
-    'SELECT state,paused,epoch,quota FROM byos_connections WHERE id=$1 AND "ownerId"=$2', [binding.connectionId, binding.ownerId])
-  if (!row || row.state !== 'connected' || row.paused || Number(row.epoch) !== binding.connectionRevision) return 'unusable'
-  // Unknown allowance stays with the subscription for the execution check;
-  // only an applicable, fresh exhausted window authorizes a paid fallback.
-  return subscriptionAvailability(row.quota, model, harness === 'codex' ? 'codex' : 'claude').status === 'exhausted' ? 'exhausted' : 'usable'
 }
 
 /**
@@ -70,24 +50,31 @@ export async function runCredentialSource<S extends Binding>(query: Query, input
   if (keyId) {
     if (keys.some(key => key.id === keyId && key.models.includes(model))) return { subscription: null, apiKey: { keyId, model } }
     // Admission already resolved any preset alias. A withdrawn key/model pair cannot be resolved again.
-    if (input.selection) return { subscription: null }
+    return { subscription: null }
   }
   const key = keys.find(key => key.models.includes(model))
   // A qualified ID can name a preset's native model only after literal matches.
-  if (!subscription && isCatalogId(model) && (!key || keyId)) {
+  if (!subscription && !key && isCatalogId(model)) {
     const native = model.slice(model.indexOf('/') + 1)
-    const preset = keys.find(key => (!keyId || key.id === keyId) && key.models.includes(native) && presetCatalogId(key.provider, native) === model)
+    const preset = keys.find(key => key.models.includes(native) && presetCatalogId(key.provider, native) === model)
     if (preset) return { subscription: null, apiKey: { keyId: preset.id, model: native } }
-    return keyId ? kept : { subscription: null, credits: { model } }
+    return { subscription: null, credits: { model } }
   }
   if (!key) return kept
   const keyed = { subscription: null, apiKey: { keyId: key.id, model } }
-  if (!await subscriptionOffers(query, ownerId, harness, model, subscription)) return keyed
-  if (input.localLogin) return kept
-  if (!subscription) return keyed
-  const state = await subscriptionState(query, subscription, harness, model)
-  if (state === 'usable' || (state === 'exhausted' && !await apiKeyAfterQuota(query, ownerId))) return kept
-  return keyed
+  if (!subscription && !input.localLogin) return keyed
+  // nativeRunBinding admits only the run owner's account. An unbound local CLI
+  // may still use its login when that owner has a current offer for the model.
+  const provider = harness === 'codex' ? 'codex' : 'claude'
+  const { rows: [offer] } = await query.query<{ quota: unknown }>(`SELECT quota FROM byos_connections
+    WHERE "ownerId"=$1 AND provider=$2 AND state='connected' AND paused=false
+      AND ($4::uuid IS NULL OR (id=$4::uuid AND epoch=$5::bigint))
+      AND ${jsonbTextSql('"modelCatalog"', 'revision')}=epoch::text AND "modelCatalog"->'models' ? $3 LIMIT 1`,
+    [ownerId, provider, model, subscription?.connectionId ?? null, subscription?.connectionRevision ?? null])
+  if (!offer) return keyed
+  // Unknown allowance stays with the subscription until the execution check.
+  if (input.localLogin || subscriptionAvailability(offer.quota, model, provider).status !== 'exhausted') return kept
+  return await apiKeyAfterQuota(query, ownerId) ? keyed : kept
 }
 
 /** A quota retry can only use a key serving the frozen model literally. */
