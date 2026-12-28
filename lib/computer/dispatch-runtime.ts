@@ -13,7 +13,8 @@ type CloudSelection = Pick<RunModel, 'subscriptionBindingId' | 'apiKeyId' | 'mod
 /** Check the selected account before wake and again inside the queue transaction. */
 export async function cloudRunCredentials(query: Pick<Pool, 'query'>, actor: Actor, input: CloudSelection & { apiKey?: RunApiKey },
   harness: string, model: string) {
-  const binding = await nativeRunBinding(query, actor.userId, input.agentId, harness, actor.workspaceId, input.subscriptionBindingId)
+  const binding = input.apiKeyId || input.apiKey ? null
+    : await nativeRunBinding(query, actor.userId, input.agentId, harness, actor.workspaceId, input.subscriptionBindingId)
   if (input.subscriptionBindingId && (!binding || binding.id !== input.subscriptionBindingId || model !== binding.modelId)) throw new ComputerError(409, 'Bot subscription unavailable')
   const { subscription, apiKey, credits } = input.apiKey ? { subscription: null, apiKey: input.apiKey, credits: undefined }
     : await runCredentialSource(query, { ownerId: actor.userId, workspaceId: actor.workspaceId, harness, model,

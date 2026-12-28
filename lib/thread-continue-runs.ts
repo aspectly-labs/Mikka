@@ -192,7 +192,7 @@ async function prepareLocalSideDefinition(
       ? await nativeRunBinding(client, userId, run.agentId, previous.harness, run.workspaceId, runModel.subscriptionBindingId) : null
     const { apiKey, subscription } = await runCredentialSource(client, {
       ownerId: userId, workspaceId: run.workspaceId, harness: previous.harness, model: runModel.model,
-      keyId: runModel.apiKeyId, subscription: binding, localLogin: true,
+      keyId: runModel.apiKeyId, selection: runModel, subscription: binding, localLogin: true,
     })
     const { source } = modelChoice
     if (source.kind === 'subscription') {

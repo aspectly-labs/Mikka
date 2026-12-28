@@ -223,7 +223,7 @@ async function queueAdmittedRun(userId: string, input: Omit<LocalDispatchInput, 
     if (!botWorkspaceId) throw new ActionFailureError('botNotFound')
     if (botWorkspaceId !== workspaceId) throw new ActionFailureError('runInvalid', { reason: 'botUnavailable' })
   }
-  const found = byosEnabled() ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, parsed.data.subscriptionBindingId) : null
+  const found = byosEnabled() && !parsed.data.apiKeyId ? await nativeRunBinding(query, userId, agent.id, agent.harness, workspaceId, parsed.data.subscriptionBindingId) : null
   if (parsed.data.subscriptionBindingId && (!found || (parsed.data.model && parsed.data.model !== found.modelId))) throw new ActionFailureError('executionAccountUnavailable')
   const model = parsed.data.subscriptionBindingId ? found?.modelId : parsed.data.model
   if (!model) throw new ActionFailureError('runModelMissing')

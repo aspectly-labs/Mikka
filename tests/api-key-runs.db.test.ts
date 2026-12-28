@@ -829,6 +829,34 @@ test('API-key runs: frozen by id at dispatch, scoped gateway token at claim, sub
     assert.deepEqual(await snapshot(), before, 'a refused credential creates no run, binding, task machine or publication')
   })
 
+  for (const cloud of [false, true]) await t.test(`${cloud ? 'cloud' : 'device'} rejects a withdrawn literal model even when the chosen key still offers its native alias`, async () => {
+    const p = await person('withdrawn-literal')
+    const { presetCatalogId } = await import('../lib/model-catalog')
+    const { chooseCloudRunModel, chooseLocalRunModel, threadRunModel } = await import('../lib/computer/run-model')
+    const native = randomUUID(), literal = presetCatalogId('anthropic', native)!
+    const key = await addKey(p.id, 'anthropic', randomUUID(), [native, literal])
+    const scope = { ownerId: p.id, workspaceId: p.workspaceId, botId: p.botId }
+    const actor = { userId: p.id, workspaceId: p.workspaceId }
+    const { agentId, repoId } = cloud ? await botComputer(p) : { agentId: p.agents.claude_code, repoId: '' }
+    const picked = cloud
+      ? await chooseCloudRunModel(pool, scope, agentId, 'claude_code', literal, 'repository_admission')
+      : await chooseLocalRunModel(pool, scope, { id: agentId, deviceId: p.deviceId, harness: 'claude_code' }, literal)
+    assert.ok(!('error' in picked), JSON.stringify(picked))
+    const queue = (choice: import('../lib/computer/run-model').RunModel, threadRunId?: string) => cloud
+      ? queueCloudRun(pool, actor, { ...choice, botId: p.botId, issueId: p.issueId, agentId, deviceRepoId: repoId, title: 'Read', body: '', readOnly: true, threadRunId })
+      : queueRun(p.id, { ...choice, issueId: p.issueId, agentId, repo: p.remote, readOnly: true, threadRunId }, p.botId)
+    const { runId } = await queue(picked)
+    const kept = threadRunModel(await definition(runId))!
+    assert.deepEqual([kept.model, kept.apiKeyId], [literal, key.id])
+    await pool.query(`UPDATE agent_runs SET status='succeeded',"finishedAt"=now() WHERE id=$1`, [runId])
+    if (cloud) assert.ok(await (await import('../lib/computer/dispatch-runtime')).prepareBotCloudTaskRuntime(pool, actor,
+      { ...kept, botId: p.botId, harness: 'claude_code', agentId, repo: p.remote }))
+    const refreshed = await keys.refreshApiKeyModels(pool, p.id, key.id, { fetch: models([native]) })
+    assert.deepEqual(refreshed.models, [native])
+    await assert.rejects(queue(kept, runId), cloud ? { status: 409, message: 'Bot subscription unavailable' } : { code: 'executionAccountUnavailable' })
+    assert.equal((await pool.query('SELECT id FROM agent_runs WHERE "issueId"=$1', [p.issueId])).rowCount, 1)
+  })
+
   await t.test('standalone cloud claim keeps the thread, gateway identity and private machine across turns', async t => {
     const workflow = await import('workflow/api')
     const scheduler = mock.module('workflow/api', { namedExports: {
