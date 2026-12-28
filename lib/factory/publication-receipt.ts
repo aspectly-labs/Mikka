@@ -26,8 +26,9 @@ export const skillReceipt = z.strictObject({
     }),
   }),
 });
+export type SkillReceipt = z.infer<typeof skillReceipt>;
 
-export function checkedSkillReceipt(value: unknown, input: PublicationInput) {
+export function checkedSkillReceipt(value: unknown, input: PublicationInput): SkillReceipt {
   const receipt = skillReceipt.safeParse(value);
   if (!receipt.success) throw new FactoryError("factoryPublicationReceiptMismatch");
   const { verifiedTarget: v, reference } = receipt.data;
