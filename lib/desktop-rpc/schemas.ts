@@ -10,12 +10,6 @@ import { startThreadInput } from '@/lib/threads/standalone-input'
 
 const factSubject = s.text(200).trim().min(1)
 const memberId = s.text(128).min(1)
-const encodedState = s.text(1_400_000).regex(/^[A-Za-z0-9+/]*={0,2}$/).optional()
-const documentExchange = s.object({
-  id: s.uuid, vector: encodedState, update: encodedState, seed: encodedState, known: s.version.optional(), inlineFiles: z.literal(1).optional(),
-  restore: s.object({ versionId: s.uuid, revision: s.positive, documentVersion: s.version }).optional(),
-})
-export type DocumentExchangeInput = z.output<typeof documentExchange>
 
 const threadTitleInput = s.object({
   workspaceId: s.workspace,
@@ -177,7 +171,6 @@ export const desktopActionSchemas = {
   'automations.cancelAutomationRun': s.tuple(s.object({ scheduleId: s.uuid, version: s.positive, runId: s.uuid }), s.workspace),
   'automations.runAutomationNow': s.tuple(s.object({ scheduleId: s.uuid, version: s.positive, requestId: s.uuid }), s.workspace),
   'bots.listBotsForWorkspace': s.oneId,
-  'collaboration.exchangeDocument': s.tuple(documentExchange),
   'collaboration.listMembers': s.oneId,
   'collaboration.inviteMember': s.tuple(s.uuid, z.email().max(254).toLowerCase()),
   'collaboration.removeMember': s.tuple(s.uuid, memberId),
@@ -210,10 +203,6 @@ export const desktopActionSchemas = {
   'issue-prefix.getIssuePrefixState': s.none,
   'issue-prefix.saveIssuePrefix': s.tuple(s.object({ prefix: s.text(20).min(1) })),
   'issue-states.getIssueStates': s.oneId,
-  'task-comments.getTaskCommentState': s.oneId,
-  'task-comments.editTaskComment': s.tuple(s.editTaskCommentInput),
-  'task-comments.deleteTaskComment': s.tuple(s.taskCommentRefSchema),
-  'task-comments.setTaskCommentReaction': s.tuple(s.setTaskCommentReactionInput),
   'task-list.countTaskListViews': s.oneId,
   'task-list.listUnreadTaskIds': s.oneId,
   'task-list.setTaskUnread': s.tuple(s.object({ id: s.uuid, unread: s.bool })),
