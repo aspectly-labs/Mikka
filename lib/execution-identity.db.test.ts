@@ -125,7 +125,8 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
     })
     await t.test('cloud dispatch and quota continuation retain the authorized principal', async t => {
       const { queueCloudRun } = await import('./computer/queue-run')
-      const { queueCloudQuotaContinuation } = await import('./run-quota')
+      const { resumeQuotaPausedRunOnApiKey } = await import('./run-quota')
+      t.mock.module('workflow/api', { namedExports: { start: async () => ({ runId: 'synthetic-workflow' }) } })
       const { claimCloudRun } = await import('./computer/claim')
       const { revalidateExecutionIdentity } = await import('./execution-identity')
       const { fakeThreadMachines } = await import('../tests/support/thread-machine-fake')
@@ -228,26 +229,28 @@ test('real claim, MCP tools, key disclosure and artifacts enforce the frozen exe
         assert.equal(scheduled.agentDefinition.subscription?.bindingId, binding)
         assert.equal(scheduled.agentDefinition.apiKey, undefined, 'the quota source starts on its subscribed model, before any API-key continuation')
         const originalChild = await machines.start(actor, source.runId)
-        await pool.query('UPDATE agent_runs SET status=\'paused\',"pauseReason"=\'quota_exhausted\',"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1', [source.runId])
+        await pool.query('UPDATE agent_runs SET status=\'paused\',"pauseReason"=\'quota_exhausted\',"stopReason"=\'quota_exhausted\',"startedAt"=now(),"leaseExpiresAt"=NULL WHERE id=$1', [source.runId])
         const original = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [source.runId])).rows[0]
         assert.equal(original.agentDefinition.executionIdentity.resourceBindings[0].id, originalChild.deviceId)
-        const choice = { keyId: ownKey, model: original.agentDefinition.model }
-        const resume = () => queueCloudQuotaContinuation(original, { workspaceId: workspace, botId: bot }, choice)
+        const resume = () => resumeQuotaPausedRunOnApiKey(requester, source.runId)
         // The key's catalogue refresh listed a new model. It remains disabled until the owner enables it.
         await assert.rejects(resume(), { code: 'apiKeyNotFound' })
         await (await import('./enabled-models')).changeEnabledModels(pool, { ownerId: requester, workspaceId: workspace }, ownKey,
-          { kind: 'model', modelId: choice.model, enabled: true })
-        const nextId = await resume()
-        const queued = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [nextId])).rows[0]
+          { kind: 'model', modelId: original.agentDefinition.model, enabled: true })
+        // An ended old sandbox makes the existing provider path create the next child.
+        await pool.query(`UPDATE thread_machines SET state='ended',"endedAt"=now() WHERE "runId"=$1`, [source.runId])
+        let queued: typeof original
+        machines.beforeNextCreate(async () => {
+          queued = (await pool.query('SELECT * FROM agent_runs WHERE "retryOf"=$1', [source.runId])).rows[0]
+          await revalidateExecutionIdentity(pool, queued, pool)
+        })
+        const { runId: nextId } = await resume()
+        assert.equal(queued.id, nextId)
         assert.equal(queued.deviceId, cloudDevice)
         assert.equal(queued.agentDefinition.executionIdentity.resourceBindings[0].id, cloudDevice)
         assert.equal(queued.agentDefinition.repositoryAdmission.deviceId, cloudDevice)
         assert.equal(queued.agentDefinition.executionIdentity.billingAccount.model.resourceId, ownKey)
-        await revalidateExecutionIdentity(pool, queued, pool)
-        // An ended old sandbox makes the existing provider path create the next child.
-        await pool.query('UPDATE agent_runs SET status=\'failed\',"finishedAt"=now() WHERE id=$1', [source.runId])
-        await pool.query('UPDATE thread_machines SET state=\'ended\',"endedAt"=now() WHERE "runId"=$1', [source.runId])
-        const nextChild = await machines.start(actor, nextId)
+        const nextChild = (await pool.query('SELECT "deviceId" FROM thread_machines WHERE "runId"=$1', [nextId])).rows[0]
         assert.notEqual(nextChild.deviceId, originalChild.deviceId)
         const moved = (await pool.query('SELECT * FROM agent_runs WHERE id=$1', [nextId])).rows[0]
         assert.equal(moved.agentDefinition.executionIdentity.resourceBindings[0].id, nextChild.deviceId)
