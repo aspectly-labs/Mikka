@@ -856,7 +856,7 @@ test(
           stage,
         ]);
         phase = await store.read("owner", phase.task.id);
-        const runs = ["spec", "execute", "review", "verify", "monitor"].includes(stage);
+        const runs = ["spec", "execute", "review", "verify"].includes(stage);
         const phaseRun = runs ? randomUUID() : null,
           phaseSession = runs ? `phase-${randomUUID()}` : null;
         if (phaseRun) {

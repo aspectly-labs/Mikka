@@ -183,6 +183,8 @@ test("the host flow version keeps old Verify history while new tasks hand off af
   assert.equal(factoryFlowVersion({ route: { flowVersion: 2 } }), 2);
   assert.equal(nextStage('review'), 'verify');
   assert.equal(nextStage('verify'), 'approval');
+  assert.equal(nextStage('publish'), undefined);
+  assert.equal(nextStage('publish', 2), undefined);
   assert.equal(nextStage('review', 2), 'approval');
   assert.equal(nextStage('execute', 2, false), 'review');
   assert.equal(nextStage('execute', 2, true), 'approval');

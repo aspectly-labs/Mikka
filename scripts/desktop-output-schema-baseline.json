@@ -1,5 +1,5 @@
 {
-  "unfrozenCount": 288,
+  "unfrozenCount": 283,
   "frozenActions": [
     "account.getPasswordStatus",
     "account.listSessions",
@@ -169,15 +169,10 @@
     "collaboration.removeMember",
     "collaboration.setMemberRole",
     "collaboration.setMemberSubscribed",
-    "coordinator.coordinatorCitationSources",
     "coordinator.coordinatorHistory",
-    "coordinator.coordinatorReasoning",
-    "coordinator.coordinatorToolCall",
-    "coordinator.coordinatorTurnVersions",
     "coordinator.getBotCommands",
     "coordinator.pollCoordinatorChat",
     "coordinator.retryCoordinatorTurn",
-    "coordinator.reviseCoordinatorTurn",
     "coordinator.sendSuggestion",
     "coordinator.stopCoordinatorTurn",
     "coordinator.syncCoordinatorChat",

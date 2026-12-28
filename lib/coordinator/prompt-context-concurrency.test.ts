@@ -5,14 +5,12 @@ import { makeSnapshot } from '../agent-kit/definition'
 import { DEFAULT_AGENT_DEFINITION } from '../agent-kit/builtin'
 import { executionInstructions } from '../agent-kit/execution-instructions'
 import { withCoordinatorPresentation } from './native-prompt'
-import { cachedContextLines, instructionsWithPersonal, instructionsWithWorkspace, promptWithCachedContext, type StoredMessage } from './context'
+import { cachedContextLines, instructionsWithPersonal, instructionsWithWorkspace, promptWithCachedContext } from './context'
 import { SCHEDULE_INSTRUCTIONS } from '../schedules/instructions'
 
 const owner = 'synthetic-prompt-owner', bot = '10000000-0000-4000-8000-000000000001'
 const snapshot = makeSnapshot('10000000-0000-4000-8000-000000000002', 1, DEFAULT_AGENT_DEFINITION, 'Synthetic frozen host policy', { harness: 'ai_sdk', model: 'synthetic' })
-const conversation: { summary: string | null; memory: string; messages: StoredMessage[] } = {
-  summary: null, memory: 'Synthetic saved memory', messages: [{ position: 1, message: { role: 'user', content: 'Synthetic request' } }],
-}
+const memory = 'Synthetic saved memory'
 type Reader = 'execution' | 'personal' | 'github' | 'memory'
 function deferred() {
   let resolve!: () => void
@@ -32,8 +30,9 @@ const enter = async (reader: Reader, args: unknown[]) => {
 const forbidden = () => { throw new Error('No database, provider or tool effects in prompt concurrency fixture') }
 const stub = (path: string, namedExports: Record<string, unknown>) => mock.module(new URL(path, import.meta.url).href, { namedExports })
 
-stub('./store.ts', { loadProductPromptContext: async () => ({ ...conversation, personalInstructions: personal, memoryEnabled: true }), saveSummary: forbidden })
-stub('./prompt-context.ts', { loadProductPromptContext: async () => ({ ...conversation, personalInstructions: personal, memoryEnabled: true }) })
+const readHistory = mock.fn(forbidden)
+stub('../eve/history.ts', { priorHistory: readHistory })
+stub('./prompt-context.ts', { loadProductPromptContext: async () => ({ memory, personalInstructions: personal, memoryEnabled: true }) })
 stub('../profile/memory.ts', { memoryForBotPrompt: async (...args: unknown[]) => { await enter('memory', args); return '' } })
 stub('./workspace-instructions.ts', { readScopedPromptInstructionsForBot: async (userId: string, botId: string) => {
   assert.equal(userId, owner); assert.equal(botId, bot)
@@ -80,7 +79,7 @@ beforeEach(() => {
 
 function expectedPrompt() {
   const rules = instructionsWithPersonal(instructionsWithWorkspace(withCoordinatorPresentation(executionInstructions(snapshot)), workspaceText ?? ''), personal)
-  return promptWithCachedContext(rules, cachedContextLines(github, facts.models), conversation.memory, '\n' + SCHEDULE_INSTRUCTIONS + '\n' + facts.live).instructions
+  return promptWithCachedContext(rules, cachedContextLines(github, facts.models), memory, '\n' + SCHEDULE_INSTRUCTIONS + '\n' + facts.live).instructions
 }
 
 test('all independent prompt reads start before any completes, keeping bytes, scope and one call each', async () => {
@@ -125,7 +124,7 @@ test('Eve instructions keep frozen discovery grants and leave history to eve', a
   const instructions = await composeEveInstructions(owner, bot, selected)
   assert.deepEqual(calls.find(call => call.reader === 'github')?.args, [owner, { hosted: true, readOnly: false, effectiveTools: [] }, undefined, undefined, bot])
   assert.equal(typeof instructions, 'string')
-  assert.doesNotMatch(instructions, /Synthetic request/)
+  assert.equal(readHistory.mock.callCount(), 0)
 })
 
 test('workspace instructions are reread each turn before personal instructions without changing platform policy', async () => {

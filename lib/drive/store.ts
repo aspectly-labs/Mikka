@@ -66,7 +66,7 @@ export interface DriveConflictDetail {
 const sha256Hex = (text: string) => createHash('sha256').update(text).digest('hex')
 
 /** One digest over a whole request, so a replayed id can prove it is the same write. */
-export function driveRequestDigest(write: DriveWrite): string {
+function driveRequestDigest(write: DriveWrite): string {
   return sha256Hex(JSON.stringify([
     write.expectedDigest,
     write.changes.map(change => (change.op === 'delete'
@@ -165,7 +165,7 @@ async function blobSizes(client: Pick<PoolClient, 'query'>, ownerId: string, dig
  */
 export async function applyDriveWrite(
   database: Database,
-  scope: { ownerId: string; volumeId: string; driveScope?: DriveScope },
+  scope: { ownerId: string; volumeId: string; driveScope: DriveScope },
   actor: DriveActor,
   write: DriveWrite,
 ): Promise<DriveWriteResult> {
@@ -178,8 +178,7 @@ export async function applyDriveWrite(
     const { rows: [volume] } = await client.query<{
       id: string; ownerId: string; workspaceId: string | null; driveScope: DriveScope; headVersionId: string; headDigest: string; entryCount: number; totalBytes: string
     }>('SELECT id,"ownerId","workspaceId","driveScope","headVersionId","headDigest","entryCount","totalBytes" FROM drive_volumes WHERE id=$1 AND "archivedAt" IS NULL FOR UPDATE', [scope.volumeId])
-    if (!volume || volume.ownerId !== scope.ownerId) throw new DriveError('drive_not_found', 404)
-    if (scope.driveScope && volume.driveScope !== scope.driveScope) throw new DriveError('drive_not_found', 404)
+    if (!volume || volume.ownerId !== scope.ownerId || volume.driveScope !== scope.driveScope) throw new DriveError('drive_not_found', 404)
 
     const replayed = await findReplayedMutation(client, volume.id, write.mutationId, requestDigest)
     if (replayed) return replayed
@@ -194,8 +193,6 @@ export async function applyDriveWrite(
     const sizes = await blobSizes(client, volume.ownerId, write.changes.filter(change => change.op === 'put').map(change => change.sha256))
     const applied = applyDriveChanges(current, write.changes, digest => sizes.get(digest))
     if ('problem' in applied) throw new DriveError(applied.problem === 'blob_unknown' ? 'drive_blob_unknown' : 'drive_blob_size_mismatch', 422)
-    const manifestProblem = driveManifestProblem(applied.manifest)
-    if (manifestProblem) throw new DriveError(manifestProblem === 'too_many_entries' ? 'drive_limit_exceeded' : 'drive_manifest_invalid', manifestProblem === 'too_many_entries' ? 413 : 422)
 
     return commitVersion(client, volume, current, applied.manifest, actor, 'autosave', null, write.mutationId, requestDigest, write.expectedDigest)
   })
@@ -221,13 +218,16 @@ async function commitVersion(
   requestDigest: string | null,
   expectedDigest: string | null,
 ): Promise<DriveWriteResult> {
+  const problem = driveManifestProblem(manifest)
+  if (problem === 'too_many_entries') throw new DriveError('drive_limit_exceeded', 413)
+  if (problem) throw new DriveError('drive_manifest_invalid', 422)
   if (volume.workspaceId) {
     const { checkDriveStorage, lockWorkspaceStorage, readStoragePolicy } = await import('../workspace-storage/quota')
     const policy = await readStoragePolicy(client, volume.workspaceId)
     await lockWorkspaceStorage(client, volume.workspaceId)
     await checkDriveStorage(client, volume.workspaceId, volume.id, volume.ownerId, manifest, policy)
   }
-  const digest = manifestDigestOf(manifest)!
+  const digest = sha256Hex(manifestCanonicalText(manifest))
   const nextSeq = await nextSequence(client, volume.id)
   const versionId = versionIdFor()
   const totalBytes = manifest.reduce((sum, entry) => sum + entry.sizeBytes, 0)
@@ -265,13 +265,6 @@ async function commitVersion(
     await workspaceListChanged(client, volume.workspaceId, ['workspace_settings'])
   }
   return { headVersionId: versionId, headDigest: digest, seq: nextSeq, entryCount: manifest.length, totalBytes, replayed: false }
-}
-
-const digest = (entries: readonly DriveManifestEntry[]) => sha256Hex(manifestCanonicalText(entries))
-/** The digest of a tree, for callers that already hold its entries. */
-export function manifestDigestOf(entries: readonly DriveManifestEntry[]): string | undefined {
-  const problem = driveManifestProblem(entries)
-  return problem ? undefined : digest(entries)
 }
 
 async function nextSequence(client: Pick<PoolClient, 'query'>, volumeId: string): Promise<number> {

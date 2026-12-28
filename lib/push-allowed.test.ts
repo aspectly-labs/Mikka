@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { DEFAULT_PREFERENCES } from './preferences'
-import { filterDesktopCandidates, type DesktopCandidate } from './platform/desktop-notifications'
-import { DEFAULT_DND_SCHEDULE, DND_DAYS, NOTIFICATION_SOUNDS, inDndWindow, pushAllowed, type DndSchedule } from './push-allowed'
+import { DEFAULT_DND_SCHEDULE, DND_DAYS, NOTIFICATION_SOUNDS, inDndWindow, type DndSchedule } from './push-allowed'
 import { SETTINGS_REGISTRY, parseSettingsPatch, resolveSettingValue, settingsSchema } from './settings/registry'
 
 const WS_C_KEYS = [
@@ -122,44 +120,4 @@ test('scheduled DND handles overnight and same-day windows in IANA time zones wi
   assert.equal(inDndWindow(overnightAllDays, 'Invalid/Zone', new Date('2026-11-21T12:00:00Z')), false)
   assert.equal(inDndWindow(DEFAULT_DND_SCHEDULE, 'UTC', new Date('2026-11-21T23:00:00Z')), false)
   assert.equal(inDndWindow({ ...overnightAllDays, days: [] }, 'UTC', new Date('2026-11-21T23:00:00Z')), false)
-})
-
-test('channel x category overrides decouple mobile and desktop while falling back to user_preferences', () => {
-  const legacyFinishedOff = { ...DEFAULT_PREFERENCES, pushFinished: false, pushDecide: true }
-  // Unset override falls back to legacy pushFinished=false
-  assert.equal(pushAllowed(legacyFinishedOff, ['finished'], { overrides: { finished: null } }), false)
-  // Explicit per-channel override=true wins over legacy pushFinished=false
-  assert.equal(pushAllowed(legacyFinishedOff, ['finished'], { overrides: { finished: true } }), true)
-  // Explicit per-channel override=false wins over legacy pushDecide=true
-  assert.equal(pushAllowed(legacyFinishedOff, ['decide'], { overrides: { decide: false } }), false)
-  // Active DND suppresses even when override=true
-  assert.equal(pushAllowed(DEFAULT_PREFERENCES, ['decide'], {
-    overrides: { decide: true },
-    dnd: { enabled: true, start: '22:00', end: '08:00', days: DND_DAYS },
-    timeZone: 'UTC',
-    now: new Date('2026-11-21T23:30:00Z'),
-  }), false)
-
-  const candidates: DesktopCandidate[] = [
-    { id: '1', kind: 'awaiting', title: 'Need input', agent: 'Codex' },
-    { id: '2', kind: 'failed', title: 'Build failed', agent: 'Codex' },
-    { id: '3', kind: 'finished', title: 'Done', agent: 'Codex' },
-  ]
-
-  assert.deepEqual(
-    filterDesktopCandidates(candidates, { overrides: { decide: false }, finishedAllowed: true }).map(c => c.id),
-    ['3'],
-  )
-  assert.deepEqual(
-    filterDesktopCandidates(candidates, { overrides: { decide: true }, legacyDecide: false, finishedAllowed: false }).map(c => c.id),
-    ['1', '2'],
-  )
-  assert.deepEqual(
-    filterDesktopCandidates(candidates, {
-      dnd: { enabled: true, start: '22:00', end: '08:00', days: DND_DAYS },
-      timeZone: 'UTC',
-      now: new Date('2026-11-21T01:00:00Z'),
-    }),
-    [],
-  )
 })

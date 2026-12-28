@@ -282,12 +282,11 @@ export const pollingAllowlist = {
     "CHECKPOINT_EVERY_MS: a periodic write, not a read; saves an idle run's checkpoint to the server at most every 2 min",
     1,
   ),
-  // Third-party APIs.
-  "apps/desktop/src/main/ssh-install.ts": external(
-    "bounded SSH installation handshake (30 attempts) reads remote daemon status after an explicit user install; not idle application polling",
+  // Same machine only.
+  "apps/desktop/src/main/ssh-install.ts": local(
+    "checks the local daemon status for up to 30 attempts during setup or repair",
     1,
   ),
-  // Same machine only.
   "packages/daemon/src/lock.ts": local("waits for the daemon file lock", 1),
   "packages/daemon/src/repositories.ts": local(
     "waits for the repository cache file lock",

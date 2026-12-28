@@ -216,7 +216,7 @@ Not substituted:
 | Stripe checkout and webhooks | Billing pages say billing is not configured; the local credit above is what runs need. |
 | BYOS subscription worker and Infisical custody | Off (`MIKKA_BYOS_ENABLED` unset): subscription model routes answer `backend_unavailable`. |
 | Credential KMS (saved logins, `packages/credential-security/src/kms.ts`) | Saving a login fails; decryption serves only E2B computers. |
-| Composio, Linear, Slack, Telegram, Firecrawl, Expo push, Turnstile | Off without their keys, with no effect on the loop. |
+| Composio, Linear, Slack, Telegram, Firecrawl, Turnstile | Off without their keys, with no effect on the loop. |
 
 `pnpm test:dev-local` covers the guard, the routing, the cron schedule and the
 real OpenAI-compatible Chat Completions provider and LiteLLM-shaped Decisions

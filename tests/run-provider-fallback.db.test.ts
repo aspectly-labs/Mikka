@@ -263,6 +263,24 @@ test('provider failure continues the same task through its own Agent\'s authoriz
     })
   }
 
+  await t.test('provider failure cannot restart a historical Factory monitor on the next preferred model', async () => {
+    const { p } = await twoModels('provider-retired-monitor', true)
+    const runId = await running(p)
+    const { issueId } = await row(runId)
+    const taskId = randomUUID(), attemptId = randomUUID(), source = randomUUID()
+    await pool.query(`INSERT INTO coordinator_events(id,"userId","botId","issueId",kind,"dedupeKey",payload)
+      VALUES($1,$2,$3,$4,'user_message',$5,'{}')`, [source, p.id, p.botId, issueId, `historical:${source}`])
+    await pool.query(`WITH task AS (
+      INSERT INTO factory_tasks(id,"userId","botId","issueId","sourceEventId",route,stage,status,"attemptId",reason)
+      VALUES($1,$2,$3,$4,$5,'{}','monitor','running',$6,'Historical observation') RETURNING id
+    ) INSERT INTO factory_attempts(id,"taskId",stage,ordinal,position,status,"runId",reason)
+      SELECT $6,id,'monitor',1,1,'running',$7,'Historical observation' FROM task`, [taskId, p.id, p.botId, issueId, source, attemptId, runId])
+    await end(p, runId, balance)
+    assert.equal((await row(runId)).report.modelFallback.state, 'blocked')
+    assert.equal(await recoverProviderFailure(pool, p.id, runId), null)
+    assert.equal((await pool.query('SELECT 1 FROM agent_runs WHERE "issueId"=$1', [issueId])).rowCount, 1)
+  })
+
   await t.test('a real Factory review keeps its candidate checkout SHA and frozen Project Environment across provider fallback', async () => {
     const { p, second } = await twoModels('provider-candidate-checkout', true)
     const [{ createFactoryStore }, { createFactoryDispatch: rawDispatch, factoryBinding }, { queueFactoryRun },

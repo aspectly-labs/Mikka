@@ -215,11 +215,6 @@ export class CloudClientStore {
       personal: { connected: Boolean(personal && !personal.revoked), revoked: Boolean(personal?.revoked), scopes: personal?.scopes ?? [] } }
   }
 
-  async pushContent(): Promise<'full' | 'reminder'> {
-    const { rows: [row] } = await this.pool.query<{ push_content: 'full' | 'reminder' }>('SELECT push_content FROM cloud_service_registration WHERE id=true')
-    return row?.push_content ?? 'full'
-  }
-
   async setPushContent(value: 'full' | 'reminder'): Promise<void> {
     if (value !== 'full' && value !== 'reminder') throw new CloudServiceError('cloud_invalid_request', 'configuration')
     const result = await this.pool.query('UPDATE cloud_service_registration SET push_content=$1 WHERE id=true RETURNING server_id', [value])
