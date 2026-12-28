@@ -155,13 +155,9 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
     }
     assert.equal(daemon.status().session,'open','the daemon holds its gateway session')
     assert.equal(session?.open,true,'the gateway reported the session to the application')
-    const deviceDirectory = 'devices/'+deviceId+'/active-threads'
-    async function directory() {
-      const response = await owner.request(deviceDirectory)
-      assert.equal(response.status,200)
-      return response.json()
-    }
-    assert.deepEqual(await directory(),{threads:[],cursor:null})
+    const retiredActiveThreads = 'devices/'+deviceId+'/active-threads'
+    assert.equal((await owner.request(retiredActiveThreads)).status,404)
+    assert.equal((await peer.request(retiredActiveThreads)).status,404)
     t.diagnostic('Paired daemon online. Owner and peer have separate leased password sessions.')
     const {taskId} = await rpc('issues.createTaskOnly',[{version:1,intent:'create_only',requestId:randomUUID(),
       workspaceId:owner.workspace,title:'Paired device Task',content:{type:'doc',content:[]},status:'todo',priority:'normal'}])
@@ -191,7 +187,7 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
         if (phase!==lastPhase) { t.diagnostic('Daemon Run '+phase); lastPhase=phase }
         if (latest?.status==='running') sawRunning = true
         if (sawRunning) assert.notEqual(latest?.status,'preparing','a running Task must not return to preparation')
-        // The checkout and first persisted output tie the directory read to the opened turn.
+        // The checkout and first persisted output tie the active run check to the opened turn.
         if (latest?.status===status && (status!=='running' || (latest.checkout && latest.replied))) return
         assert.ok(!['failed','succeeded','stopped','cancelled'].includes(latest?.status),
           'unexpected terminal status '+latest?.status+', reason '+latest?.stopReason)
@@ -200,23 +196,25 @@ test('a paired daemon runs the owner’s retried Task and its active directory f
       assert.fail('expected '+status+', last persisted status '+latest?.status)
     }
     await waitForStatus('running')
-    assert.deepEqual(await directory(),{threads:[{id:original,status:'running'}],cursor:null})
-    assert.equal((await peer.request(deviceDirectory)).status,404)
-    const {rows:[active]} = await pool.query(`select r."worktreePath" as checkout from agent_runs r join device_tokens t on t.id=r."deviceTokenId"
+    assert.equal((await owner.request(retiredActiveThreads)).status,404)
+    assert.equal((await peer.request(retiredActiveThreads)).status,404)
+    const {rows:[active]} = await pool.query(`select r."worktreePath" as checkout, r.status from agent_runs r join device_tokens t on t.id=r."deviceTokenId"
       where r.id=$1 and r."userId"=$2 and r."workspaceId"=$3 and r."issueId"=$4 and r."continuesRunId"=$5 and r."deviceId"=$6
       and r.thread_id=$7 and t."userId"=r."userId" and r."startedAt" is not null`,[runId,owner.id,owner.workspace,taskId,original,deviceId,threadId])
+    assert.equal(active?.status,'running')
     assert.equal(active?.checkout,join(dataDir,'worktrees',runId))
     assert.equal(execFileSync('git',['-C',active.checkout,'rev-parse','HEAD'],{encoding:'utf8'}).trim(),base)
-    t.diagnostic('The signed directory returned the stable root as running. Device token, Task, new Run and local Git HEAD matched. Peer received 404.')
+    t.diagnostic('Active run matched Device token, Task, thread root and local Git HEAD. Retired active-threads route returned 404 for owner and peer.')
     assert.ok((await rpc('agents.stopRun',[runId])).stoppedRunIds.includes(runId))
     await waitForStatus('cancelled')
-    assert.deepEqual(await directory(),{threads:[],cursor:null})
+    const {rows:unfinished} = await pool.query(`select id from agent_runs where "deviceId"=$1 and status in ('queued','preparing','running','finishing','waiting_input','paused')`,[deviceId])
+    assert.deepEqual(unfinished,[])
     const tokens = (await (await owner.request('device-tokens')).json()).tokens
     assert.equal(tokens.length,1)
     const revoked = await owner.request('device-tokens/'+tokens[0].id+'/revoke','POST')
     assert.equal((await revoked.json()).revokedBy,owner.id)
     assert.equal((await rpc('agents.removeDevice',[deviceId])).id,deviceId)
-    t.diagnostic('Owner stop was acknowledged by the daemon. The task left the directory and its device credential was revoked.')
+    t.diagnostic('Owner stop was acknowledged by the daemon. The run transitioned to cancelled with no active runs left on the device and its device credential was revoked.')
   } finally {
     try {
       await daemon?.stop()

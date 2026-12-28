@@ -4,23 +4,9 @@
       "53cf3f1985c3458d2ad8febe": 1,
       "81d8a8918b46d503f44eab66": 1,
       "85cc85d1ade9d7d62a170923": 1,
-      "a4b282d2100712174d67518e": 1,
-      "bb5ae9b8137a61f665d32843": 2,
       "c1ff96855ee2e40363d333d4": 1,
       "df36245a8082446d7dd7ecfc": 1,
-      "e351e436093c0947b1775af7": 1,
-      "f3319b67a7cdfeb92021638f": 1
-    }
-  },
-  "app/actions/artifacts.ts": {
-    "fingerprints": {
-      "2c8c3a7d7d593ea016ddfc4b": 1,
-      "40e6c86d92c7ad607a0161d8": 1
-    }
-  },
-  "app/actions/bots.ts": {
-    "fingerprints": {
-      "4006ff91cab025eee0927eca": 1
+      "e351e436093c0947b1775af7": 1
     }
   },
   "app/actions/coordinator.ts": {
@@ -31,15 +17,10 @@
   "app/actions/issues.ts": {
     "fingerprints": {
       "199c62d5db79b82bfb5b1ea2": 2,
-      "65f826d12a5f9d82c46d6f8d": 2,
+      "65f826d12a5f9d82c46d6f8d": 1,
       "aa0ba66aa740e921e587de29": 1,
       "b2c51876fb3ceef4d6fbb0f2": 1,
       "dcd2f35b955962443d22770d": 1
-    }
-  },
-  "app/actions/onboarding.ts": {
-    "fingerprints": {
-      "f90187d68f4491d90df4b722": 1
     }
   },
   "app/actions/task-runs.ts": {
@@ -2230,17 +2211,12 @@
   "lib/thread-workspace-read.ts": {
     "fingerprints": {
       "0514611472431b83375588c0": 1,
-      "07673b029502b92521c9cd91": 2,
-      "4ac3f477e4689d86126debfb": 1,
-      "6f21b58d5ba9b633cee95378": 1,
-      "a13a93aad7b57d7e96d4b53e": 1
+      "4ac3f477e4689d86126debfb": 1
     }
   },
   "lib/thread-workspace.ts": {
     "fingerprints": {
-      "7f1a35a2cb147052a3330f4b": 1,
-      "bcac5d9113fd876160e33ba2": 1,
-      "dfd9e251fc1c9d70d30bddb4": 1
+      "bcac5d9113fd876160e33ba2": 1
     }
   },
   "lib/tokens/format.ts": {
@@ -2572,7 +2548,6 @@
     "fingerprints": {
       "0c1fcc884f18f2bb52419ba6": 1,
       "30c50133c95b16eb9fa0904b": 1,
-      "3b822c6d879dc2de02dc2bfb": 3,
       "811aee3d0a265aceeca891b0": 2,
       "c17bfc7a10fc2a5bd6edc87e": 1,
       "c1ccd853dbc7bb8799e7a428": 1,
@@ -2725,17 +2700,13 @@
   },
   "tests/issue-threads.integration.ts": {
     "fingerprints": {
-      "009265862145fcf313e868f1": 1,
-      "086876e66e2025d7390a3a6c": 1,
       "0ba701854c7708ae6eb7e269": 1,
       "0dfacc987dfcf7f403545ef8": 3,
       "12b7aab51f2b0415ee6da3cb": 1,
       "20fe108544262a1cafe32498": 1,
       "26875575d99cf21d0f3729c8": 2,
-      "3774aee51bb2612255067440": 1,
       "77a48054d6656df510ccaa65": 1,
       "9fd6d5cd6f780d3d9e2acbf7": 1,
-      "b3d5624b6de4f76e9d1b0b62": 1,
       "d1d4e1ddbbc2d10ca4c177ee": 1
     }
   },

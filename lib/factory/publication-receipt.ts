@@ -29,7 +29,7 @@ export const skillActivationProof = z
   })
   .strict();
 
-export const verifiedPublicationTarget = z
+const verifiedPublicationTarget = z
   .object({
     kind: z.enum([
       "local-artifact",

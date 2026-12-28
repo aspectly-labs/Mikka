@@ -26,8 +26,6 @@ import { factoryCheckGates } from "./checks";
 import { createFactoryMonitor, monitorGate } from "./monitor";
 import { appendMonitorEvidence } from "./monitor-evidence";
 import type { FactoryAuthorize } from "./store";
-import { configuredMonitorProbes } from "./monitor-probe";
-import { runtimeEnv } from '@/lib/env/server';
 import { monitorWorkspacePartition } from "./monitor-fingerprint";
 import { createFactoryMonitorIssueLinks } from "./monitor-issue-links";
 
@@ -163,7 +161,7 @@ export const factoryMonitor = createFactoryMonitor(
   authorize,
   factoryMonitorWorkspaceKey,
   appendMonitorEvidence,
-  configuredMonitorProbes(runtimeEnv()),
+  [],
   null,
   backgroundWorkspace,
 );

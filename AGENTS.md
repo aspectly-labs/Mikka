@@ -2,7 +2,7 @@
 
 Apply the universal invariants below on every task, then load the matching Tier 1 standard or skill from the branch table before acting.
 
-## Standing rules (Alex, 2026-11-25 / 2026-11-28 / 2026-12-26)
+## Standing rules (Alex, 2026-11-25 / 2026-11-28 / 2026-12-26 / 2026-12-27)
 
 Every session and every agent follows these across this repository and the sole active frontend `aspectly-labs/Mikka-frontend`. Do not ask Alex about them again.
 
@@ -13,6 +13,8 @@ Every session and every agent follows these across this repository and the sole 
 5. **No sprints or cycles (迭代).** No agent product has them, so Mikka does not build them.
 6. **Connected model subscriptions (Claude Max and others): decided, risk accepted (Alex, 2026-11-28).** Do not raise their terms-of-service or risk question again, do not research or relay providers' terms about them, and do not suggest removing or renaming the feature, here, in the website (`mikka-web`) or anywhere else. Write about them like any other feature.
 7. **Decision log on delivery (Alex, 2026-12-26).** Continuously record unspecified taste and design decisions encountered during implementation—including alternatives considered and the rationale for each choice—and present that decision list on delivery.
+8. **Subagent role separation & zero-cold-start handoffs (Alex, 2026-12-27).** Keep discovery, implementation, and review separated across subagents: delegate codebase/subsystem discovery to read-only research subagents, pass verified blueprints (exact target files, callers/boundaries, edit scope, preserved invariants, verification commands) to parallel write subagents in isolated git worktrees so write subagents never burn turns cold-starting, and run mandatory read-only diff-only (`origin/main...HEAD`) blind review before push/merge.
+9. **Top-down business-first subtraction & no churn refactors (Alex, 2026-12-27).** Judge architecture subtraction **top-down from product necessity, real callers, and data ownership first** — retire whole dead subsystems, zero-caller route families, or obsolete layers (or cleanly replace them from minimal business contracts). Use `knip`, `rg`, and paginated open-PR overlap checks only to verify zero callers, zero collisions, and companion-registry cleanup; never chase file-length/catch rankings or micro-exports as a substitute for subsystem judgment. Before dispatching any write subagent, estimate net LOC reduction and `+`/`-` churn: **reject** high-churn, low-yield refactors (wrapping active functions in callbacks, re-indenting hundreds of lines to shave dozens, code-golf, or file-splitting). Full verification checklist and false-positive guardrails: [Architecture Subtraction Playbook](docs/architecture/anti-bloat-and-boundaries.md#7-architecture-subtraction-playbook).
 
 ## Authority and boundaries
 
@@ -83,7 +85,7 @@ Vendored checklists in `.claude/skills/` never override this file, `docs/design/
 | **Spec Kit** (SDD constitution, plan reuse audit, `/speckit-*` skills) | [constitution.md](.specify/memory/constitution.md), [plan-template override](.specify/templates/overrides/plan-template.md) |
 | **Primitives** (UI, error, route-guard, protocol, SQL/JSONB, ops, rule-as-code) | [primitives.md](docs/architecture/primitives.md) |
 | **Five-tier truth**, env, billing/model catalogs, runtime config, or G1–G6 / semantic lint | [five-tier-truth](docs/architecture/five-tier-truth.md), [config-contracts](docs/operations/config-contracts.md) |
-| **Anti-bloat**, hard boundaries, silent catches, or speculative-defense review | [anti-bloat-and-boundaries](docs/architecture/anti-bloat-and-boundaries.md), [deep-review](.claude/skills/deep-review/SKILL.md) |
+| **Anti-bloat**, hard boundaries, silent catches, speculative-defense, or architecture subtraction | [anti-bloat-and-boundaries](docs/architecture/anti-bloat-and-boundaries.md), [deep-review](.claude/skills/deep-review/SKILL.md) |
 | **Product framing, UI/Figma loop, or PR review** | [product-design](.claude/skills/product-design/SKILL.md), [deep-review](.claude/skills/deep-review/SKILL.md). Use Mikka-frontend for UI and Figma work and Mikka for lifecycle orchestration. |
 | **Design**, tokens, components, copy, or UI review | [design README](docs/design/README.md), [frontend design](https://github.com/aspectly-labs/Mikka-frontend/blob/main/DESIGN.md), [quality gates](https://github.com/aspectly-labs/Mikka-frontend/blob/main/docs/engineering/quality-gates.md), [review checklist](docs/review-checklist.md) |
 | **UX/UI audits**, missing actions, or competitor/HIG red-team | [mikka-zero-base-ui-review](.claude/skills/mikka-zero-base-ui-review/SKILL.md), [mikka-ux-quality-audit](.claude/skills/mikka-ux-quality-audit/SKILL.md), [mikka-action-coverage](.claude/skills/mikka-action-coverage/SKILL.md), [mikka-competitor-redteam-gate](.claude/skills/mikka-competitor-redteam-gate/SKILL.md) |

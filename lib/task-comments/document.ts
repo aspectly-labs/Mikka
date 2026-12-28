@@ -4,7 +4,7 @@ import type { ThreadMessage, ThreadRecord } from '@/lib/task-discussion'
 import { threadMap } from '@/lib/rich-text/comments-model'
 import { isDeletedMessage, TASK_FILE_NODE, type TaskCommentAttachment } from './contract'
 
-// Edits to a task document's discussions made by the server (app/actions/task-comments.ts).
+// Edits to a task document's discussions made by the server (lib/task-comments/store.ts).
 // A thread's messages are plain values in a Y.Array; a message keeps its index for
 // good, because wake keys (lib/task-activity-wake.ts) and Linear mappings name it by
 // position or id. So a message is never spliced out of a thread that stays: it becomes
@@ -59,11 +59,6 @@ export function deleteThreadMessage(doc: Y.Doc, located: LocatedMessage, by: str
   // discard those inserts when their client reconnects.
   if (!othersLive) return { result: 'removed', threadRemoved: true, messageIds: list.map(message => message.id) }
   return { result: 'tombstone', threadRemoved: false, messageIds: [located.message.id] }
-}
-
-/** Ids of the messages that carry content: not deleted, in a thread that still exists. */
-export function liveMessageIds(threads: readonly ThreadRecord[]): Set<string> {
-  return new Set(threads.flatMap(thread => thread.messages.filter(message => message && !isDeletedMessage(message)).map(message => message.id)))
 }
 
 const TASK_FILE_HREF = /\/api\/tasks\/[^/?#]+\/attachments\?(?:[^#]*&)?id=([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(?:[&#]|$)/i
