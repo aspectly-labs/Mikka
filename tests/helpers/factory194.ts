@@ -6,7 +6,6 @@ import { observePoolCommits } from "../../lib/db/commit-effects";
 import {
   createFactoryApprovalGates,
   createFactoryApprovals,
-  type PublicationAdapter,
 } from "../../lib/factory/approval";
 import type {
   FactoryApprovalStore,
@@ -15,15 +14,7 @@ import type {
 import {
   FactoryError,
   type FactoryBinding,
-  type FactoryActor,
-  approvalRequest,
 } from "../../lib/factory/approval-contract";
-import type { z } from "zod";
-import {
-  createVercelPublicationAdapter,
-  MIKKA_VERCEL,
-} from "./factory-vercel-publication";
-import { vercelProtocolFixture } from "./factory-vercel";
 import { factory194Target } from "./factory194-target";
 import { addFactoryPublicationEvidence, addFactoryVisualEvidence } from './factory-visual-evidence';
 
@@ -102,9 +93,8 @@ export async function factory194Fixture(connectionString: string) {
         )
       ).rowCount,
     );
-  const approvalRequestForHuman = (input: z.infer<typeof approvalRequest>) => input;
   const gates = createFactoryApprovalGates();
-  function makeStore(installedGates = gates): FactoryApprovalStore {
+  function makeStore(): FactoryApprovalStore {
     return {
       async lockTask(tx, userId, taskId) {
         const {
@@ -134,12 +124,6 @@ export async function factory194Fixture(connectionString: string) {
           'INSERT INTO factory_events ("taskId","eventId") VALUES ($1,$2)',
           [task.id, eventId],
         );
-        if (change.action === 'retry_publication') {
-          const attemptId = randomUUID();
-          await tx.query(`UPDATE factory_attempts SET status='failed',"finishedAt"=clock_timestamp() WHERE id=$1`, [task.attemptId]);
-          await tx.query(`INSERT INTO factory_attempts(id,"taskId","candidateId",stage,position,status,evidence,output) VALUES($1,$2,$3,'approval',99,'pending','[]','{}')`, [attemptId,task.id,task.candidateId]);
-          return { task: (await tx.query<FactoryTask>(`UPDATE factory_tasks SET stage='approval',status='pending',"attemptId"=$2,revision=revision+1 WHERE id=$1 RETURNING *`, [task.id,attemptId])).rows[0] };
-        }
         if (change.action === "finish" && (change.status === "failed" || change.status === "blocked")) {
           // Contract substitute for #192: failing never needs a consumer gate.
           await tx.query(
@@ -174,8 +158,8 @@ export async function factory194Fixture(connectionString: string) {
         if (change.action === "finish") {
           const gate =
             task.stage === "approval"
-              ? installedGates.approval
-              : installedGates.publish;
+              ? gates.approval
+              : gates.publish;
           assert.equal(await gate(tx, task, {}, change), true);
           await tx.query(
             "UPDATE factory_attempts SET status='passed',output=$2,\"finishedAt\"=clock_timestamp() WHERE id=$1",
@@ -190,6 +174,7 @@ export async function factory194Fixture(connectionString: string) {
             ).rows[0],
           };
         }
+        assert.equal(change.action, "advance");
         assert.equal(task.stage, "approval");
         assert.equal(task.status, "passed");
         const attempt = randomUUID();
@@ -209,22 +194,9 @@ export async function factory194Fixture(connectionString: string) {
     };
   }
   const store = makeStore();
-  const provider = await vercelProtocolFixture(),
-    adapter = createVercelPublicationAdapter(
-      { ...MIKKA_VERCEL, environment: "preview" },
-      provider.client,
-    );
-  const service = (
-    adapters: PublicationAdapter[] = [adapter],
-  ) =>
-    createFactoryApprovals(
-      pool,
-      authorize,
-      store,
-      adapters,
-    );
+  const service = createFactoryApprovals(pool, authorize, store);
   /** `capture`: the verify run also took a screenshot, referenced as run capture evidence (A3). */
-  async function prepare(executionActor: FactoryActor = actor, options: { capture?: boolean; visual?: boolean; publication?: boolean } = {}) {
+  async function prepare(options: { capture?: boolean } = {}) {
     let captureId: string | null = null;
     const task: FactoryTask & { workspaceId: string } = {
       id: randomUUID(),
@@ -239,7 +211,7 @@ export async function factory194Fixture(connectionString: string) {
     };
     const candidate = {
       sha: "a".repeat(40),
-      repository: MIKKA_VERCEL.repository,
+      repository: "https://github.com/alexj11324/Mikka.git",
       environment: `device:${randomUUID()}`,
       scope: "synthetic upstream approval contract",
     };
@@ -328,10 +300,8 @@ export async function factory194Fixture(connectionString: string) {
       const evidenceList: Record<string, unknown>[] = [evidence];
       if (stage === 'execute') {
         await pool.query('UPDATE factory_candidates SET "runId"=$2 WHERE id=$1', [task.candidateId,runId]);
-        if (options.visual !== false) {
-          const producerCaptureId = await addFactoryVisualEvidence(pool,runId);
-          evidenceList.push({ ...evidence,artifact:`run-capture:${producerCaptureId}`,kind:'screenshot' });
-        }
+        const producerCaptureId = await addFactoryVisualEvidence(pool, runId);
+        evidenceList.push({ ...evidence, artifact: `run-capture:${producerCaptureId}`, kind: 'screenshot' });
       }
       if (options.capture && stage === "verify") {
         captureId = randomUUID();
@@ -360,45 +330,29 @@ export async function factory194Fixture(connectionString: string) {
       `INSERT INTO factory_attempts (id,"taskId","candidateId",stage,position,status,evidence,output) VALUES ($1,$2,$3,'approval',3,'pending','[]','{}')`,
       [task.attemptId, task.id, task.candidateId],
     );
-    if (options.visual !== false && options.publication !== false) await addFactoryPublicationEvidence(pool,task.id);
-    const e = await service().evidence(executionActor, task.id);
+    await addFactoryPublicationEvidence(pool, task.id);
     const approval = {
       binding: binding(task),
       eventId: randomUUID(),
       candidate,
       action: "deploy_preview" as const,
-      target: adapter.target,
+      target: "historical-preview",
       targetEnvironment: "preview",
       expiresAt: new Date(Date.now() + 600000).toISOString(),
-      evidenceDigest: e.evidenceDigest,
     };
-    Object.assign(approval, approvalRequestForHuman(approval));
-    const approve = () => service().approve(executionActor, approval);
-    const publication = async () => ({
-      ...(await approve()),
-      eventId: randomUUID(),
-      action: approval.action,
-      target: approval.target,
-      targetEnvironment: approval.targetEnvironment,
-    });
-    return { task, candidate, approval, approve, publication, captureId };
+    return { task, candidate, approval, captureId };
   }
   return {
     permission,
     source,
     store,
-    makeStore,
     authorize,
-    approvalRequestForHuman,
     pool,
     actor,
     workspaceId,
-    provider,
-    adapter,
     service,
     prepare,
     async close() {
-      await provider.close();
       await pool.end();
       console.info("Factory194 retained schema", schema);
       await admin.end();
