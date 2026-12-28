@@ -30,7 +30,6 @@ test('five accounts and their workspace selections round-trip only as encrypted 
   const value = { activeUserId: 'b', accounts }
   await vault.saveAccounts(value)
   assert.deepEqual(await vault.loadAccounts(), value)
-  assert.deepEqual(await vault.load(), accounts[1])
   const ciphertext = await readFile(path)
   for (const entry of accounts) {
     assert.equal(ciphertext.includes(entry.token), false)
@@ -46,7 +45,6 @@ test('v1 ciphertext migrates atomically to one active v2 account and retains its
   const expected = { activeUserId: 'legacy', accounts: [value] }
   assert.deepEqual(await vault.loadAccounts(), expected)
   assert.deepEqual(JSON.parse(await crypto.decrypt(await readFile(path))), { version: 2, server, value: expected })
-  assert.deepEqual(await vault.load(), value)
 })
 
 test('duplicate owners, an unknown active owner, excess accounts and malformed secrets fail closed', async t => {
@@ -80,20 +78,23 @@ test('queued writes snapshot their accounts and preserve the last explicit activ
     vault.saveAccounts({ activeUserId: 'a', accounts: [account('a'), b] }),
     vault.saveAccounts({ activeUserId: 'b', accounts: [account('a'), b] }),
   ])
-  assert.deepEqual(await vault.load(), b)
+  assert.deepEqual(await vault.loadAccounts(), { activeUserId: 'b', accounts: [account('a'), b] })
 })
 
 test('wrong origins, a locked keychain, malformed ciphertext and logout expose no retained account', async t => {
   const { vault, directory, path, crypto } = await fixture(t)
   await vault.saveAccounts({ activeUserId: 'a', accounts: [account('a'), account('b')] })
   assert.equal(await new SessionVault(directory, 'https://other.test/mikka', crypto).loadAccounts(), null)
-  const locked = new SessionVault(directory, server, { ...crypto, available: async () => false })
+  let encrypted = false
+  const locked = new SessionVault(directory, server, {
+    ...crypto, available: async () => false, async encrypt(value) { encrypted = true; return crypto.encrypt(value) },
+  })
   assert.equal(await locked.loadAccounts(), null)
   await assert.rejects(locked.saveAccounts({ activeUserId: 'a', accounts: [account('a')] }), /Secure session storage unavailable/)
+  assert.equal(encrypted, false)
   await writeFile(path, 'corrupt')
   assert.equal(await vault.loadAccounts(), null)
-  await vault.save(account('legacy-api'))
-  assert.deepEqual(await vault.load(), account('legacy-api'))
-  await vault.save(null)
+  await vault.saveAccounts({ activeUserId: 'a', accounts: [account('a')] })
+  await vault.saveAccounts(null)
   assert.equal(await vault.loadAccounts(), null)
 })

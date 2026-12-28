@@ -109,9 +109,8 @@ async function handleEveMessage(ctx: EveMessageCtx, message: EveMessageInput) {
     }))
     throw new HttpError(409)
   }
-  const restored = scope.surface === 'web' && await (await import('../coordinator/turn-revisions')).claimRevisionImport((await import('../db')).pool, { userId: scope.ownerId, botId: scope.botId })
   const auth = accepted.goalStart ? eveGoalAuth(scope, accepted.goalStart) : eveEventAuth(scope, accepted.eventId, accepted.planMode)
-  return { auth, context: accepted.context, clientContext: [], ...(restored ? { history: await priorHistory(scope) } : {}) }
+  return { auth, context: accepted.context, clientContext: [] }
 }
 
 /** Keep eve's protocol, changing only ownership, prior history and product ingress. */

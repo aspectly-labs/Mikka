@@ -17,14 +17,13 @@ import { rebindExecutionDevice, revalidateExecutionIdentity } from '../execution
 import { matchesRepositoryAdmission } from '@/lib/repository-admission'
 import { ComputerError } from '@/lib/computer/store'
 import { computerPermission } from '@/lib/computer/permission'
-import { CLOUD_WORKER_COMMAND, CLOUD_PRELOADER_WAKE_COMMAND, CLOUD_PRELOADER_WAKE_RECEIPT } from '@/lib/computer/worker-command'
 import { type CloudTemplateKind } from '@/lib/cloud-template-models'
 import { stageOfficialWorkerRelease, switchOfficialWorkerRelease, runtimeCommandOptions, runtimeRequestOptions, type RuntimeBudget } from '@/lib/computer/official-runtime'
 import { secretMaskerFor } from '@/lib/secrets/runtime'
 import { afterRunEnded } from '@/lib/run-completion-effects'
 import { logThreadLifecycle } from './thread-lifecycle-log'
-import { readWorkerTail, saveWorkerTail, workerCommand, type RuntimeRefreshPhase } from './thread-worker-logs'
-import { registrationCommand, quoteShell, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
+import { readWorkerTail, saveWorkerTail, type RuntimeRefreshPhase } from './thread-worker-logs'
+import { registrationCommand, type threadWorkerPublication, REGISTRATION_COMPLETE, REGISTRATION_LEGACY } from '@/lib/computer/registration-command'
 import type { WorkerBootstrapBroker } from '@/lib/computer/bootstrap-broker'
 import type { cloudStartupPhases } from '@/lib/computer/startup-tracing'
 import { finishThreadRegistration, prepareThreadRegistration } from './thread-registration'
@@ -75,7 +74,7 @@ export type ProvisionContext = {
   portableTransfer: { archive: Awaited<ReturnType<typeof loadTaskWorkspaceArchive>> }
   run?: any; machine?: ThreadMachineRecord; sandbox?: Sandbox
   expectedSha?: string; sourceSha?: string
-  officialKind?: CloudTemplateKind | null; origin?: URL; handoff?: string; directory?: string; publish?: string
+  officialKind?: CloudTemplateKind | null; origin?: URL
   registrationWaiting?: boolean; onRegistrationOutput?: (chunk: string) => void
 }
 
@@ -367,7 +366,9 @@ async function waitForLegacyWorkerRegistration(ctx: ProvisionContext, deviceId: 
   if (!ready) throw new Error('Thread worker did not register')
 }
 
-export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Promise<ThreadMachineActionResult & { registeredStandalone?: boolean }> {
+export async function publishAndRegisterThreadWorker(
+  ctx: ProvisionContext, { handoff, directory, prepare, ...commands }: ReturnType<typeof threadWorkerPublication>,
+): Promise<ThreadMachineActionResult & { registeredStandalone?: boolean }> {
   const { pool, client, actor, runId, leaseId, machine, sandbox } = ctx
   const deviceId = machine!.deviceId ?? randomUUID()
   const repoId = machine!.repoId ?? randomUUID()
@@ -384,10 +385,10 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
     ...(protectionBypass ? { protectionBypass } : {}) })
   const initialRun = ctx.refreshRuntime ? '' : JSON.stringify({ version: 1, runId, bootstrapSha256: sha256Hex(bootstrap) })
   const uploads = [
-    { path: ctx.handoff!, data: bootstrap }, { path: `${ctx.handoff!}.run`, data: initialRun },
+    { path: handoff, data: bootstrap }, { path: `${handoff}.run`, data: initialRun },
     // Released brokers validate four manifest entries. Empty sidecars are
     // their existing representation for a run with no pre-claim hints.
-    { path: `${ctx.handoff!}.claude`, data: '' }, { path: `${ctx.handoff!}.codex`, data: '' },
+    { path: `${handoff}.claude`, data: '' }, { path: `${handoff}.codex`, data: '' },
   ]
   if (ctx.workerBroker?.active) ctx.workerBroker.assertAwaitingUpload()
   await sandbox!.files.write(uploads, { user: 'root', useOctetStream: false, ...runtimeRequestOptions(ctx.refreshBudget) })
@@ -407,13 +408,10 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
     if (ctx.workerBroker?.active) await ctx.workerBroker.commit(uploads, { deviceId, workspaceId: actor.workspaceId, tokenSha256 })
     const publication = ctx.workerBroker?.active
       ? await ctx.workerBroker.result
-      : await sandbox!.commands.run(`install -d -o user -g user -m 700 /home/user/.mikka ${ctx.directory!} && ${registrationCommand({
-      directory: ctx.directory!, deviceId, workspaceId: actor.workspaceId, workerSha: ctx.expectedSha ?? '', tokenSha256,
-      publish: ctx.publish!, wake: `runuser -u user -- sh -c ${quoteShell(CLOUD_PRELOADER_WAKE_COMMAND)}`,
-      wakeReceipt: CLOUD_PRELOADER_WAKE_RECEIPT,
-      start: `runuser -u user -- sh -c ${quoteShell(workerCommand(CLOUD_WORKER_COMMAND))}`,
-      timeoutMs: ctx.refreshBudget ? ctx.refreshBudget(30_000) : 30_000,
-    })}`, { user: 'root', ...runtimeCommandOptions(40_000, ctx.refreshBudget), onStdout: ctx.onRegistrationOutput })
+      : await sandbox!.commands.run(`${prepare} && ${registrationCommand({
+        directory, deviceId, workspaceId: actor.workspaceId, workerSha: ctx.expectedSha ?? '', tokenSha256, ...commands,
+        timeoutMs: ctx.refreshBudget ? ctx.refreshBudget(30_000) : 30_000,
+      })}`, { user: 'root', ...runtimeCommandOptions(40_000, ctx.refreshBudget), onStdout: ctx.onRegistrationOutput })
     const messages = publication.stdout.split('\n')
     if (messages.includes(REGISTRATION_LEGACY)) await waitForLegacyWorkerRegistration(ctx, deviceId, tokenSha256, handoffStartedAt)
     else if (!messages.includes(REGISTRATION_COMPLETE)) throw new Error('Thread worker did not register')
@@ -422,7 +420,7 @@ export async function publishAndRegisterThreadWorker(ctx: ProvisionContext): Pro
     if (!ctx.registrationWaiting) throw error
     const mask = await secretMaskerFor({ workspaceId: actor.workspaceId, ownerId: actor.userId })
     // boundary-fallback: saving diagnostic worker log tail must not mask the worker registration timeout error
-    await saveWorkerTail(pool, runId, await readWorkerTail(async () => sandbox!), mask, ctx.refreshRuntime ? undefined : 'Thread worker did not register').catch(() => undefined)
+    await saveWorkerTail(pool, runId, await readWorkerTail(sandbox!), mask, ctx.refreshRuntime ? undefined : 'Thread worker did not register').catch(() => undefined)
     throw new Error('Thread worker did not register', { cause: error })
   }
   await ctx.workerBroker?.close()

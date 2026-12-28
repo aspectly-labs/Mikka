@@ -81,7 +81,7 @@ export function promptMessages(summary: string | null, messages: readonly Stored
 }
 
 /** Internal bookkeeping: attention decisions and execution-identity discovery stay out of the chat. */
-export const HIDDEN_TOOLS = new Set(['record_attention', 'list_agents'])
+const HIDDEN_TOOLS = new Set(['record_attention', 'list_agents'])
 
 /** Longest the memory may grow; past this the Coordinator must forget something first. */
 const MEMORY_MAX_CHARS = 8000
@@ -347,7 +347,7 @@ export function chatItems(rows: readonly (StoredMessage & { createdAt: Date; pen
   }
   for (const row of rows) {
     const { id, position, message: storedMessage, createdAt } = row
-    // A turn an Edit or Regenerate replaced is read back only as a version (lib/coordinator/turn-revisions.ts).
+    // Historical edits must not bring the replaced text back into the chat.
     if ((storedMessage as { mikkaSuperseded?: unknown }).mikkaSuperseded) continue
     const display = messageDisplay(storedMessage)
     const message = display?.kind === 'reply' ? { ...storedMessage, role: 'assistant' as const, content: storedMessage.role === 'assistant' && (storedMessage as { mikkaStopped?: unknown }).mikkaStopped === true && Array.isArray(storedMessage.content)

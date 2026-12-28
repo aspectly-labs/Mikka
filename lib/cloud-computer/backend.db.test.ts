@@ -10,7 +10,6 @@ import { applySettingsMigration } from '../../tests/support/settings-migration'
 import { SubagentStore } from './subagents'
 import { wakeTokens, wakeTransport } from '@/lib/workflow-wake'
 import { setTimeout as delay } from 'node:timers/promises'
-import { startSuggestion } from './suggestions'
 import { nativeRunBinding } from '@/lib/computer/native-run-binding'
 import { claimCloudRun } from '@/lib/computer/claim'
 import { recordCancelledSandbox, recordThreadSandbox, threadMachineAction } from './thread-machines'
@@ -70,29 +69,6 @@ test('real DB: additive migration, subagent owner isolation and separate thread 
     // The snapshot migration's columns; this fixture applies only the history it exercises.
     await pool.query(`ALTER TABLE thread_machines ADD COLUMN "filesystemSnapshotId" text, ADD COLUMN "snapshotOperationId" uuid,
       ADD COLUMN "snapshotTakenAt" timestamptz, ADD COLUMN "snapshotState" text NOT NULL DEFAULT 'none', ADD COLUMN "restoreStartedAt" timestamptz`)
-    await pool.query(`ALTER TABLE suggestions ADD COLUMN "userId" text, ADD COLUMN shown boolean DEFAULT true, ADD COLUMN "dismissedAt" timestamptz, ADD COLUMN source text, ADD COLUMN actor text, ADD COLUMN url text, ADD COLUMN title text, ADD COLUMN action text, ADD COLUMN "actionTitle" text;
-      CREATE TABLE coordinator_messages(id uuid PRIMARY KEY,"userId" text,"botId" uuid,position integer,message jsonb,UNIQUE NULLS NOT DISTINCT("userId","botId",position));
-      CREATE TABLE coordinator_events(id uuid PRIMARY KEY,"userId" text,"botId" uuid,kind text,"dedupeKey" text UNIQUE,payload jsonb);
-    `)
-    const suggestionId = randomUUID()
-    await pool.query(`INSERT INTO suggestions(id,"userId",source,actor,url,title,action,"actionTitle") VALUES ($1,'alice','github','account-a','https://example.invalid/source','Review backend change','review','Review the backend change before Friday')`, [suggestionId])
-    const clicks = await Promise.all([startSuggestion(pool, alice, suggestionId), startSuggestion(pool, alice, suggestionId)])
-    assert.ok(clicks.every(result => result.state === 'starting'))
-    assert.equal(Number((await pool.query('SELECT count(*) AS n FROM suggestion_executions')).rows[0].n), 1)
-    const chat = (await pool.query('SELECT * FROM coordinator_messages ORDER BY position')).rows
-    assert.equal(chat.length, 2, 'one visible card followed by one complete instruction')
-    assert.equal(chat[0].botId, null, 'the Coordinator is the null Bot chat, never the first created Bot')
-    assert.equal(chat[0].message.content, 'Review the backend change before Friday')
-    assert.match(chat[1].message.content, /Account owner: alice/)
-    assert.match(chat[1].message.content, /Source: github/)
-    assert.match(chat[1].message.content, /Stop and ask for confirmation before any irreversible operation/)
-    assert.equal(Number((await pool.query('SELECT count(*) AS n FROM coordinator_events')).rows[0].n), 1)
-    await assert.rejects(startSuggestion(pool, bob, suggestionId), { status: 404 })
-    await assert.rejects(startSuggestion(pool, stranger, suggestionId), { status: 404 })
-    const additional = [randomUUID(), randomUUID()]
-    for (const id of additional) await pool.query(`INSERT INTO suggestions(id,"userId",source,title,action) VALUES ($1,'alice','mail','Another source','read')`, [id])
-    await Promise.all(additional.map(id => startSuggestion(pool, alice, id)))
-    assert.equal(new Set((await pool.query('SELECT position FROM coordinator_messages')).rows.map(row => row.position)).size, 6, 'concurrent distinct clicks serialize chat positions')
     const store = new SubagentStore(pool)
     const botA = randomUUID(), botB = randomUUID()
     await pool.query('INSERT INTO bots(id,"workspaceId","ownerId",name) VALUES ($1,$2,\'alice\',\'A\'),($3,$2,\'bob\',\'B\')', [botA, alice.workspaceId, botB])

@@ -552,14 +552,6 @@
       "125c0d4afd0cef49301bb1f1": 1
     }
   },
-  "lib/cloud-computer/suggestions.ts": {
-    "fingerprints": {
-      "5bab7384c726e27a0ac5143e": 1,
-      "62ef58d3a3098df008e46d19": 1,
-      "8d1929cb32aceb3eb68b7a8e": 1,
-      "9285ad1d6a288623dc1e5b49": 1
-    }
-  },
   "lib/cloud-computer/task-compute-provider.ts": {
     "fingerprints": {
       "220a97bc888d95ce2ba87ee4": 1
@@ -950,11 +942,6 @@
       "83d9b06a257da648d88e62af": 1
     }
   },
-  "lib/coordinator/turn-revisions.ts": {
-    "fingerprints": {
-      "0599f2398d35023becfe4b17": 1
-    }
-  },
   "lib/coordinator/wake.ts": {
     "fingerprints": {
       "3e59243e2bc4907b33bf8684": 1
@@ -1068,11 +1055,6 @@
   "lib/eve/factory/sandbox.ts": {
     "fingerprints": {
       "a9d3fa1dc02064f9edfbac3e": 1
-    }
-  },
-  "lib/eve/history.ts": {
-    "fingerprints": {
-      "95eb44ffa96bbd741b12a241": 1
     }
   },
   "lib/eve/outcome-delivery.ts": {
