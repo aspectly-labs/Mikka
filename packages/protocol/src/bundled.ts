@@ -20,10 +20,6 @@ export interface BundledLiveEvent {
 
 export type LivePrepareResult = { id: string; expiresAt: number } | { status: 401 | 403 }
 
-export interface BundledViewerInput { botId: string; mode: 'view' | 'control'; takeover?: boolean; subagentId?: string }
-export interface BundledViewerEvent { id: string; type: 'open' | 'message' | 'close' | 'error'; data?: Uint8Array }
-export type BundledViewerResult = { status: number; body: { url: string; expiresAt: string } | { error: string } }
-
 /** A server the desktop can talk to (#1557). Public facts only, from its discovery read. */
 export interface BundledServer {
   /** Origin plus base path, exactly as probed. */
@@ -95,13 +91,6 @@ export interface BundledBridge {
     setEnabled(enabled: boolean): Promise<BundledTelemetryState>
     capture(event: string, properties: Record<string, unknown>): void
   }
-  viewer: {
-    prepare(input: BundledViewerInput): Promise<BundledViewerResult>
-    connect(id: string): Promise<void>
-    send(id: string, data: Uint8Array): Promise<void>
-    close(id: string): Promise<void>
-    onEvent(listener: (event: BundledViewerEvent) => void): () => void
-  }
 }
 
 export const BUNDLED_IPC = {
@@ -110,8 +99,6 @@ export const BUNDLED_IPC = {
   sessionChanged: 'bundled:session-changed', livePrepare: 'bundled:live-prepare',
   liveConnect: 'bundled:live-connect', liveSend: 'bundled:live-send', liveClose: 'bundled:live-close',
   liveEvent: 'bundled:live-event',
-  viewerPrepare: 'bundled:viewer-prepare', viewerConnect: 'bundled:viewer-connect',
-  viewerSend: 'bundled:viewer-send', viewerClose: 'bundled:viewer-close', viewerEvent: 'bundled:viewer-event',
   serverState: 'bundled:server-state', serverProbe: 'bundled:server-probe', serverSelect: 'bundled:server-select',
   serverDisconnect: 'bundled:server-disconnect',
   /** Synchronous, once per page load: the preload's `app.serverUrl`. */

@@ -188,7 +188,7 @@ export const issueToolCalls = pgTable('issue_tool_calls', {
   inputHash: text('inputHash').notNull(),
   issueId: uuid('issueId').notNull(),
   result: jsonb('result').$type<Record<string, unknown>>().notNull(),
-  effects: jsonb('effects').$type<import('@/lib/issue-effects').IssueEffect[]>().notNull().default([]),
+  effects: jsonb('effects').notNull().default([]),
   createdAt: timestamp('createdAt', { withTimezone: true }).notNull().defaultNow(),
 }, table => [primaryKey({ columns: [table.userId, table.toolCallId] })])
 /**
